@@ -3134,7 +3134,7 @@ export function RoomsMap(props: RoomsMapProps) {
 
           <PendingMoveLayer places={pendingPlan.asks} onOpen={setOpenMoveId} />
           <FlightMoveLayer places={pendingPlan.flights} />
-          <LensOverlay resolved={resolved} anchors={anchors} graph={graph} />
+          <LensOverlay prepared={prepared} resolved={resolved} anchors={anchors} graph={graph} />
 
           {folder && folderParent && windowPlace && folderPack && (
             <FolderWindow

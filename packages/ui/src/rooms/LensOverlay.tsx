@@ -60,6 +60,7 @@ export function useFocusLens(prepared: PreparedLens, focus: EdgeEnd | null): Res
 const LAYER: Record<EdgeState, number> = { dim: 0, rest: 1, focus: 2 };
 
 export interface LensOverlayProps {
+  readonly prepared?: PreparedLens;
   readonly resolved: ResolvedLens;
   readonly anchors: ReadonlyMap<EdgeEnd, Anchor>;
   readonly graph: Graph;
@@ -95,11 +96,32 @@ const envLabel = ({ titles, count }: EnvTag) =>
     ? `${titles[0]}: ${count} env ${count === 1 ? "key blocks" : "keys block"} the next deploy`
     : `${titles.join(", ")}: ${count} env keys block their next deploys`;
 
-export function LensOverlay({ resolved, anchors, graph }: LensOverlayProps) {
-  const drawn = useMemo(
-    () => layoutEdges(resolved.edges, anchors).sort((a, b) => LAYER[a.edge.state] - LAYER[b.edge.state]),
-    [resolved.edges, anchors],
+export function LensOverlay({ prepared, resolved, anchors, graph }: LensOverlayProps) {
+  // When every prepared edge stays drawn regardless of focus (e.g. Links), compute cable geometry once per map/lens
+  // change so hover focus updates only re-attach edge state and paint order.
+  const stablePrepared = prepared !== undefined && !prepared.edges.some((edge) => edge.incident);
+  const baseGeometry = useMemo(
+    () =>
+      stablePrepared
+        ? layoutEdges(
+            prepared.edges.map(({ incident: _incident, ...edge }) => ({ ...edge, state: "rest" as const })),
+            anchors,
+          )
+        : null,
+    [stablePrepared, prepared, anchors],
   );
+  const drawn = useMemo(() => {
+    if (baseGeometry !== null) {
+      const byKey = new Map(resolved.edges.map((edge) => [edge.key, edge]));
+      return baseGeometry
+        .flatMap((item) => {
+          const edge = byKey.get(item.edge.key);
+          return edge === undefined ? [] : [{ ...item, edge }];
+        })
+        .sort((a, b) => LAYER[a.edge.state] - LAYER[b.edge.state]);
+    }
+    return layoutEdges(resolved.edges, anchors).sort((a, b) => LAYER[a.edge.state] - LAYER[b.edge.state]);
+  }, [baseGeometry, resolved.edges, anchors]);
   const tags = envTagsOf(resolved, anchors, graph);
   return (
     <>

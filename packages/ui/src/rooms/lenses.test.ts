@@ -612,6 +612,14 @@ describe("canvas lenses", () => {
     expect(drawn!.mid.y).toBeLessThan(80);
     expect(drawn!.mid.x).toBeGreaterThan(112);
     expect(drawn!.mid.x).toBeLessThan(122);
+    // Two parallel same-side arches between the same close neighbours nest instead of crossing.
+    const second: LensEdge = { ...edge, key: "peer", kind: "peer", label: "peer · use" };
+    const [firstArch, secondArch] = layoutEdges([edge, second], anchors);
+    const tipX = (head: string | null) => Number(head?.match(/^M (-?\d+(?:\.\d+)?)/)?.[1]);
+    expect(firstArch!.start.x).toBeLessThan(secondArch!.start.x);
+    expect(tipX(firstArch!.head)).toBeGreaterThan(tipX(secondArch!.head));
+    // A short curve lifts its pill clear above the dart tip so the arrowhead stays readable.
+    expect(firstArch!.label.y).toBeLessThanOrEqual(firstArch!.mid.y - 24);
   });
 
   it("reads the lens of the tab back safely, and drops ids that left the graph", () => {

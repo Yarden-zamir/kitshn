@@ -249,16 +249,22 @@
   background: var(--accent);
   color: var(--accent-fg);
 }
-.lens-trigger-pair > .tip-anchor:has(+ .tip-anchor) > .btn {
+.lens-trigger-pair > .tip-anchor:has(~ .tip-anchor) > .btn {
   border-top-right-radius: 0;
   border-bottom-right-radius: 0;
 }
-.lens-trigger-pair > .tip-anchor + .tip-anchor {
+.lens-trigger-pair > .tip-anchor ~ .tip-anchor {
   margin-left: calc(-1 * var(--bw));
 }
-.lens-trigger-pair > .tip-anchor + .tip-anchor > .btn {
+.lens-trigger-pair > .tip-anchor ~ .tip-anchor > .btn {
   border-top-left-radius: 0;
   border-bottom-left-radius: 0;
+}
+.btn.lens-clear {
+  width: 28px;
+  min-width: 28px;
+  padding-inline: 0;
+  justify-content: center;
 }
 /* An overlay that has something on the map. */
 .lens-mark {
@@ -447,14 +453,21 @@
     display: none;
   }
 }
-/* The `×` beside an active lens takes the width that the search gives up, so a lens never wraps the topbar: 27px is
-   the `×` (27.7px) less the border it shares with the Eye, rounded up so a sub-pixel layout never wraps. */
+/* The `×` beside an active lens has a fixed 28px width and overlaps the Eye by `--bw`, so subtracting `28px - --bw`
+   from `.top-search`'s min-width keeps the total topbar width identical on Clean <-> lens (zero wrap/jump). */
 .topbar:has(.lens-clear) .top-search {
-  min-width: calc(8rem - 27px);
+  min-width: calc(8rem - 28px + var(--bw));
 }
 @media (max-width: 720px) {
   .topbar:has(.lens-clear) .top-search {
-    min-width: calc(6rem - 27px);
+    min-width: calc(6rem - 28px + var(--bw));
+  }
+}
+/* Below 400px, a narrower search keeps both Clean and active lenses on two topbar rows instead of jumping 3 <-> 2. */
+@media (max-width: 399px) {
+  .topbar .top-search,
+  .topbar:has(.lens-clear) .top-search {
+    min-width: 4rem;
   }
 }
 /* Phone: the popover spans the screen below the topbar. */

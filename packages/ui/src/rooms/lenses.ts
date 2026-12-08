@@ -1021,11 +1021,19 @@ export function layoutEdges(
   for (const { anchor, side, ports } of sides.values()) {
     const { lo, hi } = sideSpan(anchor.box, side);
     const crossOf = (other: Box) => (upright(side) ? centreOf(other).y : centreOf(other).x);
-    // The same order at both ends of a pair (the edge key breaks a tie), so the cables between two boxes never cross.
-    ports.sort(
-      (p, q) =>
-        crossOf(p.other) - crossOf(q.other) || (drawn[p.index]!.edge.key < drawn[q.index]!.edge.key ? -1 : 1),
-    );
+    // The same order at both ends of a pair keeps facing cables parallel; on same-side arches, reversing the `to` end
+    // nests outer arches over inner arches so parallel arches between close neighbours do not cross.
+    ports.sort((p, q) => {
+      const byOther = crossOf(p.other) - crossOf(q.other);
+      if (byOther !== 0) return byOther;
+      const cmp = drawn[p.index]!.edge.key < drawn[q.index]!.edge.key ? -1 : 1;
+      const sameArch =
+        p.end === "to" &&
+        q.end === "to" &&
+        drawn[p.index]!.fromSide === drawn[p.index]!.toSide &&
+        drawn[q.index]!.fromSide === drawn[q.index]!.toSide;
+      return sameArch ? -cmp : cmp;
+    });
     const centre = ports.reduce((sum, port) => sum + idealCross(anchor, side, port.other), 0) / ports.length;
     const gap = ports.length > 1 ? Math.min(PORT_GAP, (hi - lo) / (ports.length - 1)) : 0;
     const span = gap * (ports.length - 1);
@@ -1055,13 +1063,15 @@ export function layoutEdges(
     }
     const mid = cubicAt(start, c1, c2, end, 0.5);
     const short = Math.hypot(tip.x - start.x, tip.y - start.y) < SHORT_CURVE;
+    // Lift short-curve pills clear above the dart tip, start dot and curve peak so the arrowhead stays readable.
+    const label = short ? { x: mid.x, y: Math.min(mid.y, tip.y, start.y) - 24 } : mid;
     return {
       edge,
       path: `M ${fixed(start)} C ${fixed(c1)}, ${fixed(c2)}, ${fixed(end)}`,
       start,
       head,
       mid,
-      label: short ? { x: mid.x, y: mid.y - 18 } : mid,
+      label,
     };
   });
 }
