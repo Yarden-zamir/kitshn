@@ -288,19 +288,19 @@ describe("stores", () => {
       ["C", "a\nb"],
       ["D", "a\\nb"],
     ]);
-    const pem = 'OK=1\nKEY="-----BEGIN KEY-----\nabc\n-----END KEY-----"\nNEXT=2';
+    const pem = 'OK=1\nKEY="-----BEGIN KEY-----\nabcdEFGH1234xyz=\n-----END KEY-----"\nNEXT=2';
     expect(parseEnv(pem)).toEqual({
       entries: [
         ["OK", "1"],
         ["NEXT", "2"],
       ],
-      invalid: 3,
+      invalid: 1,
     });
   });
 
   it("says which lines a store leaves out", async () => {
     const payload = loose(file(".env", 'A=1\nKEY="multi\nline"\n'));
-    expect((await pick(payload, "stores:secret-store")).note).toContain("2 lines are not KEY=VALUE");
+    expect((await pick(payload, "stores:secret-store")).note).toContain("1 line is not KEY=VALUE");
   });
 
   it("an .env file is a secret store, a value store and a file", async () => {
@@ -733,6 +733,7 @@ describe("external plugins", () => {
     const payload = loose(file("scene.blend", "x"));
     expect(await ids(payload, ctx({ machines }))).toEqual(["blender:blender.render:Render", "files:file"]);
     const choice = await pick(payload, "blender:blender.render:Render", ctx({ machines }));
+    expect(canRunImmediately([choice])).toBeNull();
     const { ops, calls } = fakeOps();
     await choice.run(input(choice), ops);
     expect(calls[0]?.input).toMatchObject({
@@ -745,6 +746,36 @@ describe("external plugins", () => {
       input: { cardId: "card1", urls: [], text: null, files: [{ path: "scene.blend", size: 1, text: null }] },
     });
     expect(await ids(loose(file("a.txt")), ctx({ machines }))).toEqual(["files:file"]);
+  });
+
+  it("caps total inline text across files in an external plugin drop", async () => {
+    const machines = [
+      {
+        ...machine("m1"),
+        accepts: [{ plugin: "notes", spec: { label: "Import", extensions: [".txt"], op: "notes.import" } }],
+      },
+    ];
+    const chunk = "a".repeat(200 * 1024);
+    const bigFiles = Array.from({ length: 12 }, (_, i) => file(`f${i}.txt`, chunk, "text/plain"));
+    const choice = await pick(folder("notes", ...bigFiles), "notes:notes.import:Import", ctx({ machines }));
+    const { ops, calls } = fakeOps();
+    await choice.run(input(choice), ops);
+    const sent = ((calls[1]?.input ?? { files: [] }) as { files: { text: string | null }[] }).files;
+    expect(sent.filter((each) => each.text !== null)).toHaveLength(10);
+    expect(sent.filter((each) => each.text === null)).toHaveLength(2);
+  });
+
+  it("throws DropFailed when rollback cannot delete the Folder it created", async () => {
+    const payload = folder("pics", file("a.txt", "a"), file("b.txt", "b"));
+    const choice = await pick(payload, "files:folder");
+    const { ops } = fakeOps({
+      "room.delete": new Error("no"),
+      "files.publish": new Error("boom"),
+    });
+    await expect(choice.run(input(choice), ops)).rejects.toMatchObject({
+      leftCardIds: [],
+      leftFolderId: "folder1",
+    });
   });
 
   it("keeps two different accepts of the same plugin on two machines apart", async () => {

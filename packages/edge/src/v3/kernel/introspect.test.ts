@@ -22,6 +22,8 @@ describe("ownAccepts", () => {
       ops: [
         { name: "t3.open", mode: "call", level: "use" },
         { name: "t3.tail", mode: "session", level: "use" },
+        // Even if a forged report lists another plugin's op in its own ops array, acceptProblem rejects it.
+        { name: "compose.down", mode: "call", level: "control" },
       ],
       accepts: [
         own,

@@ -13,6 +13,13 @@ export interface EnvParse {
 /** The escapes of a double-quoted value, as dotenv reads them. Any other `\x` is `x`, so `\\` is `\` and `\"` is `"`. */
 const ESCAPES: Readonly<Record<string, string>> = { n: "\n", r: "\r", t: "\t" };
 
+/** Index of the closing `quote` in `text` from `start` (skipping `\\.` in double quotes), or -1 if unclosed. */
+function closingQuoteIndex(text: string, quote: '"' | "'", start: number): number {
+  let index = start;
+  while (index < text.length && text[index] !== quote) index += quote === '"' && text[index] === "\\" ? 2 : 1;
+  return index < text.length ? index : -1;
+}
+
 /**
  * The value of `KEY=<raw>`, or null when it is not one. A quoted value must close on its line: a multi-line value,
  * such as a PEM key, counts as invalid rather than keeping its first line only.
@@ -25,9 +32,8 @@ function valueOf(raw: string): string | null {
     const comment = value.indexOf(" #");
     return (comment === -1 ? value : value.slice(0, comment)).trim();
   }
-  let end = 1;
-  while (end < value.length && value[end] !== quote) end += quote === '"' && value[end] === "\\" ? 2 : 1;
-  if (end >= value.length) return null;
+  const end = closingQuoteIndex(value, quote, 1);
+  if (end === -1) return null;
   const rest = value.slice(end + 1).trim();
   if (rest !== "" && !rest.startsWith("#")) return null;
   const inner = value.slice(1, end);
@@ -39,15 +45,32 @@ function valueOf(raw: string): string | null {
 export function parseEnv(text: string): EnvParse {
   const entries = new Map<string, string>();
   let invalid = 0;
-  for (const raw of text.split(/\r?\n/)) {
-    const line = raw.trim();
+  const lines = text.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = (lines[i] ?? "").trim();
     if (line === "" || line.startsWith("#")) continue;
     const body = line.startsWith("export ") ? line.slice("export ".length).trimStart() : line;
     const equals = body.indexOf("=");
     const key = equals > 0 ? body.slice(0, equals).trim() : "";
-    const value = ENV_KEY.test(key) ? valueOf(body.slice(equals + 1)) : null;
-    if (value === null) invalid += 1;
-    else entries.set(key, value);
+    const rawValue = equals > 0 ? body.slice(equals + 1).trim() : "";
+    const value = ENV_KEY.test(key) ? valueOf(rawValue) : null;
+    if (value !== null) {
+      entries.set(key, value);
+      continue;
+    }
+    invalid += 1;
+    // Skip continuation lines of a multi-line quoted value (e.g. a PEM key) so a base64 `=` line is not parsed as a key.
+    const quote = rawValue[0];
+    if (
+      ENV_KEY.test(key) &&
+      (quote === '"' || quote === "'") &&
+      closingQuoteIndex(rawValue, quote, 1) === -1
+    ) {
+      while (i + 1 < lines.length) {
+        i += 1;
+        if (closingQuoteIndex(lines[i] ?? "", quote, 0) !== -1) break;
+      }
+    }
   }
   return { entries: [...entries], invalid };
 }

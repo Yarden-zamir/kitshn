@@ -193,5 +193,27 @@ describe("fitAttachment", () => {
     const fitted = fitAttachment(many);
     expect(fitted.every((each) => each.accepts === undefined)).toBe(true);
     expect(fitted.map((each) => each.plugin)).toEqual(many.map((each) => each.plugin));
+
+    // Structured-clone stores non-Latin1 strings at 2 bytes per UTF-16 code unit, so a ~9 KB JSON payload with
+    // non-Latin1 text still exceeds the 12 KiB budget and must have its accepts stripped.
+    const wideAccept = {
+      label: `—${"a".repeat(58)}`,
+      description: `—${"b".repeat(158)}`,
+      extensions: Array.from({ length: 10 }, (_, i) => `.—${"x".repeat(20)}${i}`),
+      filenames: Array.from({ length: 10 }, (_, i) => `—${"f".repeat(61)}${i}`),
+      urlPatterns: Array.from({ length: 5 }, (_, i) => `https://—${"u".repeat(117)}${i}`),
+      op: "t3.open",
+    };
+    const wide = [
+      {
+        plugin: "t3",
+        version: "1",
+        external: true,
+        ops: [{ name: "t3.open", mode: "call" as const, level: "use" as const }],
+        accepts: Array.from({ length: 5 }, () => wideAccept),
+      },
+    ];
+    expect(new TextEncoder().encode(JSON.stringify(wide)).length).toBeLessThan(12 * 1024);
+    expect(fitAttachment(wide)[0]?.accepts).toBeUndefined();
   });
 });

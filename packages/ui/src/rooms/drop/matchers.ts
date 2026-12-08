@@ -722,7 +722,8 @@ function externalChoices(payload: DroppedPayload, ctx: MatchContext): DropCandid
       label: spec.label,
       description: spec.description ?? `Hand the drop to the ${plugin} plugin (${spec.op}).`,
       priority: 70,
-      needsInput: machines.length > 1 ? ["machine"] : [],
+      // An external plugin can declare broad accepts, so the person confirms in the dialog, never on the drop alone.
+      needsInput: machines.length > 1 ? ["machine", "title"] : ["title"],
       machines,
       defaultTitle: title.slice(0, 80),
       run: (input, ops) =>

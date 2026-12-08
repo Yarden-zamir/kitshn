@@ -42,12 +42,14 @@ const refusalOf = (result: { readonly askId: string } | { readonly error: { read
     ? "This waits for an approval. It runs once someone approves the Ask; drop again after that."
     : result.error.message;
 
-/** A drop that failed after it made cards, and could not take back `leftCardIds`. */
+/** A drop that failed after it made cards or a Folder, and could not take them back. */
 export class DropFailed extends Error {
   readonly leftCardIds: readonly CardId[];
-  constructor(message: string, leftCardIds: readonly CardId[]) {
+  readonly leftFolderId?: RoomId;
+  constructor(message: string, leftCardIds: readonly CardId[], leftFolderId?: RoomId) {
     super(message);
     this.leftCardIds = leftCardIds;
+    if (leftFolderId !== undefined) this.leftFolderId = leftFolderId;
   }
 }
 
@@ -58,8 +60,8 @@ interface Made {
 }
 
 /**
- * Runs `work`. When it fails, the cards and the Folder that it made go again (best effort) and the error goes on; a
- * card that does not go is named in a `DropFailed`, so the dialog does not make it again.
+ * Runs `work`. When it fails, the cards and the Folder that it made go again (best effort) and the error goes on; any
+ * card or Folder that does not go is named in a `DropFailed`, so the dialog does not make it again.
  */
 async function undoOnFailure(ops: DropOps, work: (made: Made) => Promise<DropResult>): Promise<DropResult> {
   const made: Made = { cards: [], folder: null };
@@ -71,13 +73,18 @@ async function undoOnFailure(ops: DropOps, work: (made: Made) => Promise<DropRes
       const deleted = await ops.kernel("card.delete", { cardId }).catch(() => null);
       if (deleted?.ok !== true) left.push(cardId);
     }
-    if (made.folder !== null && left.length === 0)
-      await ops.kernel("room.delete", { roomId: made.folder }).catch(() => null);
-    if (left.length === 0) throw error;
+    let leftFolder: RoomId | undefined;
+    if (made.folder !== null && left.length === 0) {
+      const deletedFolder = await ops.kernel("room.delete", { roomId: made.folder }).catch(() => null);
+      if (deletedFolder?.ok !== true) leftFolder = made.folder;
+    }
+    if (left.length === 0 && leftFolder === undefined) throw error;
     const message = error instanceof Error ? error.message : String(error);
+    const items = leftFolder === undefined ? left : [...left, `folder ${leftFolder}`];
     throw new DropFailed(
-      `${message} The drop could not take back ${left.join(", ")}: delete ${left.length === 1 ? "it" : "them"} on the map before you drop again.`,
+      `${message} The drop could not take back ${items.join(", ")}: delete ${items.length === 1 ? "it" : "them"} on the map before you drop again.`,
       left,
+      leftFolder,
     );
   }
 }
@@ -424,6 +431,8 @@ export async function deployRepo(repo: string, input: DropInput, ops: DropOps): 
 
 /** How much of each text file an external plugin gets inline. Its op is JSON over `/connect`, so no bytes. */
 const EXTERNAL_TEXT_BYTES = 256 * 1024;
+/** Total inline text across all files in one external plugin drop, so a big folder stays inside one JSON request. */
+const EXTERNAL_TOTAL_TEXT_BYTES = 2 * 1024 * 1024;
 
 /** A card of the plugin on the chosen machine, then its accept `op` with `{ cardId, urls, text, files }`. */
 export async function deployExternal(
@@ -438,17 +447,26 @@ export async function deployExternal(
   ops: DropOps,
 ): Promise<DropResult> {
   const machineId = needs(input.machineId, "a machine");
-  const files = await Promise.all(
-    payload.files.map(async (file) => ({
-      path: file.path,
-      size: file.file.size,
-      type: typeOf(file),
-      text:
-        file.file.size <= EXTERNAL_TEXT_BYTES && typeOf(file).startsWith("text/")
-          ? await file.file.text()
-          : null,
-    })),
-  );
+  let totalTextBytes = 0;
+  const files: {
+    readonly path: string;
+    readonly size: number;
+    readonly type: string;
+    readonly text: string | null;
+  }[] = [];
+  for (const file of payload.files) {
+    const type = typeOf(file);
+    let text: string | null = null;
+    if (
+      file.file.size <= EXTERNAL_TEXT_BYTES &&
+      totalTextBytes + file.file.size <= EXTERNAL_TOTAL_TEXT_BYTES &&
+      type.startsWith("text/")
+    ) {
+      text = await file.file.text();
+      totalTextBytes += file.file.size;
+    }
+    files.push({ path: file.path, size: file.file.size, type, text });
+  }
   return undoOnFailure(ops, async (made) => {
     const cardId = await createCard(ops, made, input.roomId, cardKind, machineId, { title: input.title });
     await call(ops, op, { cardId, urls: payload.urls, text: payload.text, files });

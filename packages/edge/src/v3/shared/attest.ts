@@ -111,7 +111,7 @@ export function acceptProblem(
   ops: readonly { readonly name: string; readonly mode: string }[],
   accept: { readonly op: string; readonly cardKind?: string },
 ): string | null {
-  if (!ops.some((op) => op.mode === "call" && op.name === accept.op))
+  if (!accept.op.startsWith(`${plugin}.`) || !ops.some((op) => op.mode === "call" && op.name === accept.op))
     return `${accept.op} is no call op of ${plugin}`;
   if (accept.cardKind !== undefined && !pluginOwnsKind(plugin, accept.cardKind))
     return `${accept.cardKind} is no card kind of ${plugin}`;
