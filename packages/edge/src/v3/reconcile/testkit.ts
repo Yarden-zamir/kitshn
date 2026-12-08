@@ -66,6 +66,8 @@ export function world(
   wires: readonly Wire[],
   options: {
     publicSite?: boolean;
+    /** The kind and body of the card `site`; a `compose-app` with no body by default. */
+    site?: Partial<Pick<Card, "kind" | "body">>;
     /** More cards in room `work`, placed on `mac`. */
     cards?: ReadonlyArray<{ readonly id: string; readonly kind: string; readonly public?: boolean }>;
   } = {},
@@ -76,6 +78,7 @@ export function world(
     placeId: null,
     roomId: "work" as RoomId,
     body: null,
+    ...options.site,
   };
   const mac: Card = { ...site, id: "mac" as CardId, kind: "place" };
   const more = (options.cards ?? []).map((card): Card => ({

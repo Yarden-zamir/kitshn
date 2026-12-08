@@ -118,7 +118,7 @@ async function kv(
 ): Promise<Response> {
   const method = request.method;
   const allowed = target.state ? ["GET", "PUT", "PATCH"] : ["GET", "PUT", "PATCH", "DELETE"];
-  if (!allowed.includes(method)) return fail(405, "invalid", `Use ${allowed.join(", ")}.`, {});
+  if (!allowed.includes(method)) return fail(405, "invalid", `Use ${allowed.join(", ")}.`);
   const problem = target.state ? null : keyProblem(target.key, target.personal ? "me" : "shared");
   if (problem !== null) return fail(400, "invalid", problem);
   const mutating = MUTATING.has(method);

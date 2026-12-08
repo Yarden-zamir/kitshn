@@ -109,12 +109,8 @@ function siteKeys(prefix: string, pathname: string): string[] {
   return last.includes(".") ? [`${prefix}${path}`] : [`${prefix}${path}`, `${prefix}${path}/index.html`];
 }
 
-function hostContent(
-  sql: SqlStorage,
-  hostname: string,
-  pathname: string,
-  viewer: ContentViewer,
-): ContentAnswer {
+/** The `file` or `site` card that owns a hostname, null for none, or `broken` when several claim it. */
+function cardOfHost(sql: SqlStorage, hostname: string): store.Card | null | { readonly broken: string } {
   const rows = sql
     .exec<{ id: string }>(
       "SELECT id FROM cards WHERE kind IN (?, ?) AND lower(json_extract(body, '$.hostname')) = ?",
@@ -123,11 +119,20 @@ function hostContent(
       hostname.toLowerCase(),
     )
     .toArray();
-  if (rows.length > 1) return { kind: "broken", reason: `several cards claim ${hostname}` };
+  if (rows.length > 1) return { broken: `several cards claim ${hostname}` };
   const [row] = rows;
-  if (row === undefined) return NONE;
-  const card = store.getCard(sql, row.id);
+  return row === undefined ? null : store.getCard(sql, row.id);
+}
+
+function hostContent(
+  sql: SqlStorage,
+  hostname: string,
+  pathname: string,
+  viewer: ContentViewer,
+): ContentAnswer {
+  const card = cardOfHost(sql, hostname);
   if (card === null) return NONE;
+  if ("broken" in card) return { kind: "broken", reason: card.broken };
   const access = readable(sql, card.id, viewer);
   if (access === false) return { kind: "private" };
   const data = Option.getOrNull(Schema.decodeUnknownOption(FilesData)(card.body));
@@ -270,17 +275,8 @@ export function resolveActiveSite(
   hostname: string,
   viewer: ContentViewer,
 ): ActiveSiteAnswer {
-  const rows = sql
-    .exec<{ id: string }>(
-      "SELECT id FROM cards WHERE kind IN (?, ?) AND lower(json_extract(body, '$.hostname')) = ?",
-      FILE_KIND,
-      SITE_KIND,
-      hostname.toLowerCase(),
-    )
-    .toArray();
-  if (rows.length > 1) return { kind: "broken", reason: `several cards claim ${hostname}` };
-  const [row] = rows;
-  const card = row === undefined ? null : store.getCard(sql, row.id);
+  const card = cardOfHost(sql, hostname);
+  if (card !== null && "broken" in card) return { kind: "broken", reason: card.broken };
   if (card === null || card.kind !== SITE_KIND) return { kind: "none" };
   const config = activeConfigOf(card.body);
   if (!hasActiveFeatures(config)) return { kind: "none" };
