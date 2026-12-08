@@ -31,7 +31,8 @@ function oracle(input: GraphInput) {
   const leaves = (id: MemberId): MemberId[] => {
     const member = memberOf(id);
     if (!member) throw new Error(`no member ${id}`);
-    return member.kind === "leaf" ? [member.id] : member.memberIds.flatMap(leaves);
+    if (member.kind === "leaf") return [member.id];
+    return (member.kind === "identity" ? member.leafIds : member.memberIds).flatMap(leaves);
   };
   const chain = (target: Target): string[] => {
     const roomChain = (roomId: string): string[] => {

@@ -1,6 +1,6 @@
 // K-1601, K-1617: phone and desktop app invites. An owner makes a one-time code with `device.invite`. The app trades
-// it on the public `POST /join/device` for a new Access service token, whose `token` leaf joins a Member set, so the
-// Wires of that set reach it. The app then reads `GET /device/machines` with that token. `device.revoke` removes it.
+// it on the public `POST /join/device` for a new Access service token, whose `token` leaf joins a Member set, an
+// identity or both, so the Wires of those Members reach it. The app then reads `GET /device/machines` with that token. `device.revoke` removes it.
 import {
   roomTarget,
   KITSHN_ROOM_ID,
@@ -10,7 +10,9 @@ import {
   higherLevel,
   type CardId,
   type ChangeId,
+  childrenOf,
   type Graph,
+  type IdentityMember,
   type Level,
   type MemberId,
   type SetMember,
@@ -45,7 +47,10 @@ const MemberIdSchema = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLe
 
 const InviteRecord = Schema.Struct({
   name: Schema.String,
-  memberSetId: Schema.String,
+  /** null: the device joins only its identity. */
+  memberSetId: Schema.NullOr(Schema.String),
+  /** The identity that the device token joins. Missing on invites from before identities. */
+  identityId: Schema.optionalKey(Schema.String),
   createdBy: Schema.String,
   expiresAt: Schema.Int,
 });
@@ -91,6 +96,33 @@ const setsHolding = (graph: Graph, leaf: MemberId): SetMember[] =>
     (member): member is SetMember => member.kind === "set" && member.memberIds.includes(leaf),
   );
 
+/** Where a new device token goes: an identity, a Member set, or both. At least one is not null. */
+interface DeviceHome {
+  readonly identity: IdentityMember | null;
+  readonly set: SetMember | null;
+}
+
+/**
+ * The home of a new device token. With `identityId`, the token joins that identity, and a set only when `memberSetId`
+ * names one. Without it, the token joins a set as before identities (`targetSet`).
+ */
+function deviceHome(
+  graph: Graph,
+  inviter: MemberId,
+  named: { readonly memberSetId?: string; readonly identityId?: string },
+): DeviceHome {
+  if (named.identityId === undefined)
+    return { identity: null, set: targetSet(graph, inviter, named.memberSetId) };
+  const member = graph.members.get(named.identityId as MemberId);
+  if (member === undefined) throw new PluginError("not-found", `No member ${named.identityId}.`);
+  if (member.kind !== "identity")
+    throw new PluginError("invalid", `Member ${named.identityId} is a ${member.kind}, not an identity.`);
+  return {
+    identity: member,
+    set: named.memberSetId === undefined ? null : targetSet(graph, inviter, named.memberSetId),
+  };
+}
+
 /**
  * The Member set that a new device token joins: the one that the inviter names, else the one set that holds the
  * inviter directly. Throws when that set is missing or not one set.
@@ -99,7 +131,8 @@ function targetSet(graph: Graph, inviter: MemberId, named: string | undefined): 
   if (named !== undefined) {
     const member = graph.members.get(named as MemberId);
     if (member === undefined) throw new PluginError("not-found", `No member ${named}.`);
-    if (member.kind !== "set") throw new PluginError("invalid", `Member ${named} is a leaf, not a set.`);
+    if (member.kind !== "set")
+      throw new PluginError("invalid", `Member ${named} is a ${member.kind}, not a set.`);
     return member;
   }
   const [only, ...more] = setsHolding(graph, inviter);
@@ -154,14 +187,20 @@ export function devicePlugin(config: DevicePluginConfig): Plugin {
     ops: {
       invite: callOp({
         description:
-          "Make a one-time link (15 minutes) that pairs a phone or desktop app. The app gets its own token in a Member set (default: the set that holds you).",
-        input: Schema.Struct({ name: DeviceName, memberSetId: Schema.optionalKey(MemberIdSchema) }),
+          "Make a one-time link (15 minutes) that pairs a phone or desktop app. The app gets its own token in an identity (identityId), a Member set (memberSetId), or both. With neither, it joins the set that holds you.",
+        input: Schema.Struct({
+          name: DeviceName,
+          memberSetId: Schema.optionalKey(MemberIdSchema),
+          identityId: Schema.optionalKey(MemberIdSchema),
+        }),
         output: Schema.Struct({
           code: Schema.String,
           link: Schema.NullOr(Schema.String),
           name: Schema.String,
-          memberSetId: Schema.String,
-          memberSetName: Schema.String,
+          memberSetId: Schema.NullOr(Schema.String),
+          memberSetName: Schema.NullOr(Schema.String),
+          identityId: Schema.NullOr(Schema.String),
+          identityName: Schema.NullOr(Schema.String),
           expiresAt: Schema.Int,
         }),
         level: "control",
@@ -170,7 +209,7 @@ export function devicePlugin(config: DevicePluginConfig): Plugin {
           if (config.account() === null)
             throw new PluginError("internal", "kitshn has no Cloudflare API token here, so no app pairs.");
           if (!config.deviceApp()) throw new PluginError("internal", NO_DEVICE_APP);
-          const set = targetSet(loadGraph(sql), context.caller.memberId, input.memberSetId);
+          const { identity, set } = deviceHome(loadGraph(sql), context.caller.memberId, input);
           const code = hex(crypto.getRandomValues(new Uint8Array(16)));
           const expiresAt = context.now + DEVICE_INVITE_TTL_MS;
           const hash = await sha256Hex(code);
@@ -181,7 +220,8 @@ export function devicePlugin(config: DevicePluginConfig): Plugin {
             hash,
             encodeInvite({
               name: input.name,
-              memberSetId: set.id,
+              memberSetId: set?.id ?? null,
+              ...(identity === null ? {} : { identityId: identity.id }),
               createdBy: context.caller.memberId,
               expiresAt,
             }),
@@ -191,15 +231,17 @@ export function devicePlugin(config: DevicePluginConfig): Plugin {
             code,
             link: host === null ? null : `https://${host}${DEVICE_JOIN_PATH}#code=${code}`,
             name: input.name,
-            memberSetId: set.id,
-            memberSetName: set.name,
+            memberSetId: set?.id ?? null,
+            memberSetName: set?.name ?? null,
+            identityId: identity?.id ?? null,
+            identityName: identity?.name ?? null,
             expiresAt,
           };
         },
       }),
       revoke: callOp({
         description:
-          "Remove a device token: its Member, its set edges and its Wires. kitshn deletes the Access service token of a device that an invite paired.",
+          "Remove a device token: its Member, its place in identities and sets, and its Wires. kitshn deletes the Access service token of a device that an invite paired.",
         input: Schema.Struct({ memberId: MemberIdSchema }),
         output: Schema.Struct({ changeId: Schema.String, serviceTokenDeleted: Schema.Boolean }),
         level: "control",
@@ -228,12 +270,14 @@ export function devicePlugin(config: DevicePluginConfig): Plugin {
           const changeId = storage.transactionSync(() => {
             const writer = new Writer(sql);
             for (const wire of graph.wires.values()) if (wire.who === leafId) writer.wire(wire.id, null);
-            for (const set of setsHolding(graph, leafId)) {
-              const setRow = store.getMember(sql, set.id);
-              if (setRow === null) continue;
-              writer.member(set.id, {
-                member: setRow,
-                memberIds: set.memberIds.filter((id) => id !== leafId),
+            for (const holder of graph.members.values()) {
+              const children = childrenOf(holder);
+              if (!children.includes(leafId)) continue;
+              const holderRow = store.getMember(sql, holder.id);
+              if (holderRow === null) continue;
+              writer.member(holder.id, {
+                member: holderRow,
+                memberIds: children.filter((id) => id !== leafId),
               });
             }
             writer.member(leafId, null);
@@ -277,7 +321,7 @@ export interface DeviceExchangeContext {
 
 /**
  * Public route (K-1601): trades an invite code, once and before it ends, for a new Access service token. Its `token`
- * leaf joins the Member set of the invite in one change. The code goes before the Cloudflare call, so two trades of
+ * leaf joins the Member set and the identity of the invite in one change. The code goes before the Cloudflare call, so two trades of
  * one code never both get a token; a failed call puts it back. The answer keeps the kitshn 2 shape.
  */
 export async function exchangeDevice(request: Request, context: DeviceExchangeContext): Promise<JoinAnswer> {
@@ -335,17 +379,23 @@ export async function exchangeDevice(request: Request, context: DeviceExchangeCo
     return answer(refuse(423, "kitshn is paused. Try the invite again after Resume."));
   }
   const graph = loadGraph(sql);
-  const set = graph.members.get(record.memberSetId as MemberId);
-  if (set === undefined || set.kind !== "set") {
+  const set = record.memberSetId === null ? null : graph.members.get(record.memberSetId as MemberId);
+  const identity = record.identityId === undefined ? null : graph.members.get(record.identityId as MemberId);
+  if (set === undefined || set?.kind === "leaf" || set?.kind === "identity") {
     await drop();
     return answer(refuse(410, "The Member set of this invite is gone. Ask the owner for a new invite."));
   }
+  if (identity === undefined || identity?.kind === "leaf" || identity?.kind === "set") {
+    await drop();
+    return answer(refuse(410, "The identity of this invite is gone. Ask the owner for a new invite."));
+  }
+  const homes = [set, identity].filter((home) => home !== null);
+  const [actor] = homes;
+  if (actor === undefined) throw new Error("an invite names neither a set nor an identity");
   const leafId = crypto.randomUUID() as MemberId;
   let changeId: ChangeId;
   try {
     changeId = storage.transactionSync(() => {
-      const setRow = store.getMember(sql, set.id);
-      if (setRow === null) throw new Error(`the set ${set.id} went away`);
       const writer = new Writer(sql);
       writer.member(leafId, {
         member: {
@@ -357,9 +407,14 @@ export async function exchangeDevice(request: Request, context: DeviceExchangeCo
         },
         memberIds: [],
       });
-      writer.member(set.id, { member: setRow, memberIds: [...set.memberIds, leafId] });
+      for (const home of homes) {
+        const homeRow = store.getMember(sql, home.id);
+        if (homeRow === null) throw new Error(`the member ${home.id} went away`);
+        writer.member(home.id, { member: homeRow, memberIds: [...childrenOf(home), leafId] });
+      }
       // `said` comes from the anonymous caller, so History marks it as the app's own words.
-      const summary = `device.join ${record.name} in ${set.name}${said === "" ? "" : ` (the app says: ${said})`}`;
+      const where = homes.map((home) => home.name).join(" and ");
+      const summary = `device.join ${record.name} in ${where}${said === "" ? "" : ` (the app says: ${said})`}`;
       return commit(sql, writer, record.createdBy as MemberId, summary, now, null);
     });
   } catch (writeError) {
@@ -373,7 +428,9 @@ export async function exchangeDevice(request: Request, context: DeviceExchangeCo
       clientId: token.client_id,
       name: record.name,
       memberId: leafId,
-      actor: { id: set.id, name: set.name },
+      // The identity names the device's owner best; an invite without one names its set, as in kitshn 2.
+      actor:
+        identity === null ? { id: actor.id, name: actor.name } : { id: identity.id, name: identity.name },
       serviceToken: { clientId: token.client_id, clientSecret: token.client_secret },
       machines: context.machines(leafId),
       machinesUrl: `${origin}${DEVICE_MACHINES_PATH}`,

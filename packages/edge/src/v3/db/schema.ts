@@ -23,6 +23,7 @@ import { ICON_LIMIT, ICON_TYPES } from "kitshn/icon";
 
 export const LEVELS = ["view", "use", "control"] as const;
 export const TARGET_KINDS = ["room", "card"] as const;
+/** The `kind` column of `members`. An identity is a `set` row with `identity = 1` (schema 6), so its leaves are edges. */
 export const MEMBER_KINDS = ["leaf", "set"] as const;
 
 export type Level = (typeof LEVELS)[number];
@@ -356,6 +357,22 @@ const MIGRATIONS: ReadonlyArray<ReadonlyArray<string>> = [
     "ALTER TABLE jobs_next RENAME TO jobs",
     "CREATE INDEX jobs_place_state ON jobs (place_id, state)",
     "CREATE INDEX jobs_created_at ON jobs (created_at)",
+  ],
+  // Identities. SQLite cannot widen the `kind` CHECK without a rebuild of `members`, and that rebuild would cascade
+  // to every Wire and edge (foreign keys stay on in a Durable Object), so a flag marks the `set` rows that are identities.
+  [
+    `ALTER TABLE members ADD COLUMN identity INTEGER NOT NULL DEFAULT 0
+       CHECK (identity IN (0, 1) AND (identity = 0 OR kind = 'set'))`,
+    `CREATE TRIGGER members_identity_update BEFORE UPDATE OF identity ON members WHEN NEW.identity != OLD.identity
+     BEGIN ${fail("member kind does not change")}; END`,
+    `CREATE TRIGGER member_edges_identity_leaf BEFORE INSERT ON member_edges
+     WHEN (SELECT identity FROM members WHERE id = NEW.set_id) = 1
+       AND (NEW.member_id = '${EVERYONE_MEMBER_ID}' OR (SELECT kind FROM members WHERE id = NEW.member_id) != 'leaf')
+     BEGIN ${fail("member edge: an identity holds only leaves")}; END`,
+    `CREATE TRIGGER member_edges_one_identity BEFORE INSERT ON member_edges
+     WHEN (SELECT identity FROM members WHERE id = NEW.set_id) = 1 AND EXISTS (
+       SELECT 1 FROM member_edges e JOIN members m ON m.id = e.set_id WHERE e.member_id = NEW.member_id AND m.identity = 1)
+     BEGIN ${fail("member edge: the leaf sits in another identity")}; END`,
   ],
 ];
 

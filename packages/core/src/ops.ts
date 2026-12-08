@@ -218,20 +218,25 @@ export const kernelOps = {
       }),
       Schema.Struct({
         ...memberFields,
+        kind: Schema.Literal("identity"),
+        leafIds: Schema.Array(MemberId).check(Schema.isMaxLength(100), Schema.isUnique()),
+      }),
+      Schema.Struct({
+        ...memberFields,
         kind: Schema.Literal("set"),
         memberIds: Schema.Array(MemberId).check(Schema.isMaxLength(500), Schema.isUnique()),
       }),
     ]),
     output: Schema.Struct({ memberId: MemberId, changeId: ChangeId }),
     description:
-      "Create or edit a Member: a leaf (one person, service token, repo or machine identity) or a set of Members. memberId null creates one.",
+      "Create or edit a Member: a leaf (one person, service token, repo or machine identity), an identity (one person or account behind several leaves, such as an email and phone tokens; a leaf sits in at most one) or a set of Members. memberId null creates one.",
     ask: { text: "set the {kind} Member {memberId} named {name}" },
   }),
   "member.delete": defineOp({
     input: Schema.Struct({ memberId: MemberId }),
     output: Changed,
     description:
-      "Delete a person, repo or set Member, its Wires and its place in Member sets. Revoke a token with device.revoke. The everyone Member, a machine whose place card exists, and a Member that approves a Wire (asks) stay.",
+      "Delete a person, repo, identity or set Member, its Wires and its place in identities and Member sets. Revoke a token with device.revoke. The everyone Member, a machine whose place card exists, and a Member that approves a Wire (asks) stay.",
     ask: { text: "delete the Member {memberId}" },
   }),
   "place.set_labels": defineOp({

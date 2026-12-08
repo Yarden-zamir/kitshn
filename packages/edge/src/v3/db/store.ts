@@ -167,16 +167,20 @@ export type Member =
       readonly externalId: string;
       readonly body: Json;
     }
+  | { readonly id: string; readonly kind: "identity"; readonly body: Json }
   | { readonly id: string; readonly kind: "set"; readonly body: Json };
 type MemberRow = {
   id: string;
   kind: string;
   verifier: string | null;
   external_id: string | null;
+  /** 1 on the `set` rows that are identities (schema 6). */
+  identity: number;
   body: string;
 };
 const member = (row: MemberRow): Member => {
   const body = parse(row.body);
+  if (row.kind === "set" && row.identity === 1) return { id: row.id, kind: "identity", body };
   if (row.kind === "set") return { id: row.id, kind: "set", body };
   if (row.kind === "leaf" && row.verifier !== null && row.external_id !== null)
     return { id: row.id, kind: "leaf", verifier: row.verifier, externalId: row.external_id, body };
@@ -186,13 +190,14 @@ const member = (row: MemberRow): Member => {
 export const putMember = (sql: SqlStorage, value: Member): void => {
   const [verifier, externalId] = value.kind === "leaf" ? [value.verifier, value.externalId] : [null, null];
   sql.exec(
-    `INSERT INTO members (id, kind, verifier, external_id, body) VALUES (?, ?, ?, ?, ?)
+    `INSERT INTO members (id, kind, verifier, external_id, identity, body) VALUES (?, ?, ?, ?, ?, ?)
      ON CONFLICT (id) DO UPDATE SET kind = excluded.kind, verifier = excluded.verifier,
-       external_id = excluded.external_id, body = excluded.body`,
+       external_id = excluded.external_id, identity = excluded.identity, body = excluded.body`,
     value.id,
-    value.kind,
+    value.kind === "leaf" ? "leaf" : "set",
     verifier,
     externalId,
+    value.kind === "identity" ? 1 : 0,
     JSON.stringify(value.body),
   );
 };
@@ -220,7 +225,10 @@ export const deleteMember = (sql: SqlStorage, id: string): void => {
   sql.exec("DELETE FROM members WHERE id = ?", id);
 };
 
-/** Throws when `setId` is no set, when the edge is a self-loop, or when it closes a cycle (schema triggers). */
+/**
+ * Throws when `setId` is no identity or set, when the edge is a self-loop or closes a cycle, or when an identity takes
+ * a non-leaf or a leaf of another identity (schema triggers).
+ */
 export const addMemberEdge = (sql: SqlStorage, setId: string, memberId: string): void => {
   sql.exec("INSERT INTO member_edges (set_id, member_id) VALUES (?, ?)", setId, memberId);
 };
@@ -229,7 +237,7 @@ export const removeMemberEdge = (sql: SqlStorage, setId: string, memberId: strin
   sql.exec("DELETE FROM member_edges WHERE set_id = ? AND member_id = ?", setId, memberId);
 };
 
-/** The direct members of a set. */
+/** The direct members of an identity or a set. */
 export const membersOf = (sql: SqlStorage, setId: string): ReadonlyArray<string> =>
   sql
     .exec<{ member_id: string }>(
@@ -238,6 +246,15 @@ export const membersOf = (sql: SqlStorage, setId: string): ReadonlyArray<string>
     )
     .toArray()
     .map((row) => row.member_id);
+
+/** The identity that holds the leaf `leafId`, or null. */
+export const identityHolding = (sql: SqlStorage, leafId: string): string | null =>
+  sql
+    .exec<{ set_id: string }>(
+      "SELECT e.set_id FROM member_edges e JOIN members m ON m.id = e.set_id WHERE e.member_id = ? AND m.identity = 1",
+      leafId,
+    )
+    .toArray()[0]?.set_id ?? null;
 
 // ── wires ─────────────────────────────────────────────────────────────────────
 

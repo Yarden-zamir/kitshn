@@ -140,13 +140,29 @@ export type LeafMember = {
   /** The identity that the verifier proves: an email, a service token client id, a repo, a machine id. */
   readonly externalId: string;
 };
+/**
+ * One person or account behind several leaves, such as an email and the tokens of their phones. A Wire to it reaches
+ * each of its leaves, and `principalOf` names it for any of them.
+ */
+export type IdentityMember = {
+  readonly kind: "identity";
+  readonly id: MemberId;
+  readonly name: string;
+  /** Leaves only, never `everyone`, and a leaf sits in at most one identity (`buildGraph` checks both). */
+  readonly leafIds: readonly MemberId[];
+};
+/** A group of Members: leaves, identities and other sets, with no cycle. */
 export type SetMember = {
   readonly kind: "set";
   readonly id: MemberId;
   readonly name: string;
   readonly memberIds: readonly MemberId[];
 };
-export type Member = LeafMember | SetMember;
+export type Member = LeafMember | IdentityMember | SetMember;
+
+/** The direct Members of an identity or a set; a leaf holds none. */
+export const childrenOf = (member: Member): readonly MemberId[] =>
+  member.kind === "leaf" ? [] : member.kind === "identity" ? member.leafIds : member.memberIds;
 
 export interface GraphInput {
   readonly rooms: readonly Room[];
@@ -162,8 +178,10 @@ export interface Graph {
   readonly wires: ReadonlyMap<WireId, Wire>;
   readonly members: ReadonlyMap<MemberId, Member>;
   readonly wiresOn: ReadonlyMap<string, readonly Wire[]>;
-  /** The leaves of each Member, sets expanded transitively. A leaf holds only itself. */
+  /** The leaves of each Member, identities and sets expanded transitively. A leaf holds only itself. */
   readonly leavesOf: ReadonlyMap<MemberId, ReadonlySet<MemberId>>;
+  /** The identity of each leaf that sits in one. */
+  readonly identityOf: ReadonlyMap<MemberId, MemberId>;
 }
 
 export type Noun = "room" | "card" | "wire" | "member";
@@ -184,7 +202,15 @@ export type GraphIssue =
   | { readonly issue: "place-not-a-place"; readonly cardId: CardId; readonly placeId: CardId }
   | { readonly issue: "bad-top-room"; readonly reason: "has-parent" | "holds-folder" | "holds-card" }
   /** Only the `everyone` Member is a leaf with the `everyone` verifier. */
-  | { readonly issue: "bad-everyone"; readonly memberId: MemberId };
+  | { readonly issue: "bad-everyone"; readonly memberId: MemberId }
+  /** An identity holds only leaves, and never `everyone`. */
+  | { readonly issue: "identity-holds-non-leaf"; readonly identityId: MemberId; readonly memberId: MemberId }
+  /** A leaf sits in at most one identity. */
+  | {
+      readonly issue: "leaf-in-two-identities";
+      readonly leafId: MemberId;
+      readonly identityIds: readonly MemberId[];
+    };
 
 export class GraphError extends Error {
   readonly issues: readonly GraphIssue[];
@@ -244,8 +270,28 @@ export function getMember(graph: Graph, id: MemberId): Member {
 
 export function getLeaf(graph: Graph, id: MemberId): LeafMember {
   const member = getMember(graph, id);
-  if (member.kind !== "leaf") throw new Error(`Member ${id} is a set, not a leaf`);
+  if (member.kind !== "leaf") throw new Error(`Member ${id} is a ${member.kind}, not a leaf`);
   return member;
+}
+
+/** Who a leaf is to people: its identity when it sits in one, else the leaf itself. */
+export interface Principal {
+  readonly id: MemberId;
+  readonly name: string;
+  readonly kind: "identity" | "leaf";
+}
+
+/** The Principal of a leaf, or of an identity (itself). A set stands for no one, so it throws. */
+export function principalOf(graph: Graph, memberId: MemberId): Principal {
+  const member = getMember(graph, memberId);
+  if (member.kind === "set") throw new Error(`Member ${memberId} is a set, not a leaf or an identity`);
+  const identityId = member.kind === "leaf" ? graph.identityOf.get(memberId) : undefined;
+  const principal = identityId === undefined ? member : getMember(graph, identityId);
+  return {
+    id: principal.id,
+    name: principal.name,
+    kind: principal.kind === "identity" ? "identity" : "leaf",
+  };
 }
 
 export function leavesOf(graph: Graph, id: MemberId): ReadonlySet<MemberId> {

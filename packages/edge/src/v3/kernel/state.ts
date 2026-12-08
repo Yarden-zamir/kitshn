@@ -3,6 +3,7 @@ import {
   KITSHN_ROOM_ID,
   type CardHealth,
   callerLeaves,
+  childrenOf,
   cardTarget,
   covers,
   effectiveAudience,
@@ -163,12 +164,11 @@ export function readState(sql: SqlStorage, graph: Graph, viewer: MemberId, now: 
     rooms,
     cards,
     members,
+    // The edges of identities and sets alike: `setId` names the identity or set.
     memberEdges: members.flatMap((member) =>
-      member.kind === "set"
-        ? member.memberIds
-            .filter((memberId) => shown.has(memberId))
-            .map((memberId) => ({ setId: member.id, memberId }))
-        : [],
+      childrenOf(member)
+        .filter((memberId) => shown.has(memberId))
+        .map((memberId) => ({ setId: member.id, memberId })),
     ),
     wires,
     uiLayout,

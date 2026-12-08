@@ -113,10 +113,11 @@ export const RoomView = Schema.Struct({
 });
 const MemberView = Schema.Struct({
   id: Schema.String,
-  kind: Schema.Literals(["leaf", "set"]),
+  kind: Schema.Literals(["leaf", "identity", "set"]),
   name: Schema.String,
   verifier: Schema.NullOr(Schema.Literals(VERIFIERS)),
   externalId: Schema.NullOr(Schema.String),
+  /** The leaves of an identity, or the members of a set. */
   memberIds: Schema.Array(Schema.String),
 });
 export const AskSummary = Schema.Struct({

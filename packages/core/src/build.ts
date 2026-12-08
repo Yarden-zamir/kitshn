@@ -5,6 +5,7 @@ import {
   GraphError,
   KITSHN_ROOM_ID,
   PLACE_KIND,
+  childrenOf,
   targetKey,
   type Graph,
   type GraphInput,
@@ -85,6 +86,21 @@ function build(input: GraphInput): { graph: Graph; issues: GraphIssue[] } {
       for (const ref of member.memberIds)
         if (!members.has(ref)) missing("member", member.id, "memberIds", ref);
 
+  const identityOf = new Map<MemberId, MemberId>();
+  for (const member of members.values()) {
+    if (member.kind !== "identity") continue;
+    for (const ref of member.leafIds) {
+      const held = members.get(ref);
+      if (!held) missing("member", member.id, "leafIds", ref);
+      else if (held.kind !== "leaf" || held.id === EVERYONE_MEMBER_ID)
+        issues.push({ issue: "identity-holds-non-leaf", identityId: member.id, memberId: ref });
+      const other = identityOf.get(ref);
+      if (other !== undefined)
+        issues.push({ issue: "leaf-in-two-identities", leafId: ref, identityIds: [other, member.id] });
+      else identityOf.set(ref, member.id);
+    }
+  }
+
   const wiresOn = new Map<string, Wire[]>();
   for (const wire of wires.values()) {
     const targetExists = wire.targetKind === "room" ? rooms.has(wire.targetId) : cards.has(wire.targetId);
@@ -101,10 +117,10 @@ function build(input: GraphInput): { graph: Graph; issues: GraphIssue[] } {
   const { leavesOf, cycles } = expandMembers(members);
   for (const path of cycles) issues.push({ issue: "member-cycle", path });
 
-  return { graph: { rooms, cards, wires, members, wiresOn, leavesOf }, issues };
+  return { graph: { rooms, cards, wires, members, wiresOn, leavesOf, identityOf }, issues };
 }
 
-/** Expands every set to its leaves with one depth-first walk, and reports each cycle once. */
+/** Expands every identity and set to its leaves with one depth-first walk, and reports each cycle once. */
 function expandMembers(members: ReadonlyMap<MemberId, Member>) {
   const leavesOf = new Map<MemberId, ReadonlySet<MemberId>>();
   const cycles: MemberId[][] = [];
@@ -127,7 +143,7 @@ function expandMembers(members: ReadonlyMap<MemberId, Member>) {
     }
     onPath.push(id);
     const leaves = new Set<MemberId>();
-    for (const ref of member.memberIds) for (const leaf of visit(ref)) leaves.add(leaf);
+    for (const ref of childrenOf(member)) for (const leaf of visit(ref)) leaves.add(leaf);
     onPath.pop();
     leavesOf.set(id, leaves);
     return leaves;

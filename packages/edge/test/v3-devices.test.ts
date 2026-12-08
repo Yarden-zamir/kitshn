@@ -134,7 +134,7 @@ async function machines(object: string, who: Identity) {
 async function invite(object: string, input: unknown = { name: "Pixel" }) {
   const { status, body } = await op(object, ana, "device.invite", input);
   expect(status, JSON.stringify(body)).toBe(200);
-  return body.data as { code: string; link: string; memberSetId: string; expiresAt: number };
+  return body.data as { code: string; link: string; memberSetId: string | null; expiresAt: number };
 }
 
 const accountCalls = (object: string) =>
@@ -295,6 +295,44 @@ describe("device invites (K-1601)", () => {
       ["ana"],
     ]);
     expect((await machines(object, device)).status).toBe(403);
+  });
+
+  it("pairs a device into an identity: the token joins it, reaches its Wires, and leaves it on revoke", async () => {
+    const object = await seed();
+    // `ana-me` is ana's identity. Its Wire reaches the card t3-b, which the set `ana-devices` does not reach.
+    await inDb(object, (sql) => {
+      putMember(sql, { id: "ana-me", kind: "identity", body: { name: "Ana herself" } });
+      addMemberEdge(sql, "ana-me", "ana");
+      putWire(sql, wire("w-t3b", { targetKind: "card", targetId: "t3-b", who: "ana-me" }));
+    });
+    expect(
+      (await op(object, ana, "device.invite", { name: "Pixel", identityId: "nope" })).body.error?.code,
+    ).toBe("not-found");
+    expect(
+      (await op(object, ana, "device.invite", { name: "Pixel", identityId: "ana-devices" })).body.error?.code,
+    ).toBe("invalid");
+
+    const made = await invite(object, { name: "Pixel", identityId: "ana-me" });
+    expect(made).toMatchObject({ memberSetId: null, identityId: "ana-me", identityName: "Ana herself" });
+    const joined = await redeem(object, { code: made.code });
+    expect(joined.status, JSON.stringify(joined.body)).toBe(200);
+    expect(joined.body["actor"]).toEqual({ id: "ana-me", name: "Ana herself" });
+    expect((joined.body["machines"] as { card: string }[]).map((machine) => machine.card)).toEqual(["t3-b"]);
+    const leafId = joined.body["memberId"] as string;
+    expect(await inDb(object, (sql) => [membersOf(sql, "ana-me"), membersOf(sql, "ana-devices")])).toEqual([
+      ["ana", leafId].toSorted(),
+      ["ana"],
+    ]);
+
+    // An identity and a set together: the token joins both.
+    const both = await invite(object, { name: "Tablet", identityId: "ana-me", memberSetId: "guests" });
+    const tablet = (await redeem(object, { code: both.code })).body["memberId"] as string;
+    expect(
+      await inDb(object, (sql) => [membersOf(sql, "ana-me").includes(tablet), membersOf(sql, "guests")]),
+    ).toEqual([true, [tablet]]);
+
+    expect((await op(object, ana, "device.revoke", { memberId: leafId })).status).toBe(200);
+    expect(await inDb(object, (sql) => membersOf(sql, "ana-me"))).toEqual(["ana", tablet].toSorted());
   });
 
   it("refuses invites and redeems while the /device Access app is missing, and keeps the code", async () => {

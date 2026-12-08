@@ -11,6 +11,7 @@ import {
   type Card,
   type CardId,
   type GraphInput,
+  type IdentityMember,
   type LeafMember,
   type Member,
   type MemberId,
@@ -60,6 +61,13 @@ export const set = (id: string, ...memberIds: string[]): SetMember => ({
   id: M(id),
   name: id,
   memberIds: memberIds.map(M),
+});
+
+export const identity = (id: string, ...leafIds: string[]): IdentityMember => ({
+  kind: "identity",
+  id: M(id),
+  name: id,
+  leafIds: leafIds.map(M),
 });
 
 export type WireOptions = Partial<Pick<Wire, "level" | "ops" | "needsPasskey" | "endsAt">> & {
@@ -139,7 +147,7 @@ export const RANDOM_OPS = ["a.x", "a.y", "b.z"] as const;
 const RANDOM_OP_PATTERNS = [...RANDOM_OPS, "a.*", "*"] as const;
 export const RANDOM_NOW = 1_000_000;
 
-/** A valid random graph: Folders, sometimes the top Room, nested acyclic sets, `everyone`, timed, scoped, passkey and ask Wires. */
+/** A valid random graph: Folders, sometimes the top Room, identities, nested acyclic sets, `everyone`, timed, scoped, passkey and ask Wires. */
 export function randomGraph(seed: number): GraphInput {
   const rng = random(seed);
   const rooms: Room[] = [];
@@ -158,6 +166,14 @@ export function randomGraph(seed: number): GraphInput {
     // A place leaf is a machine when it names a place card, else an attested sub-identity of one.
     const machine = verifier === "place" && placeCount > 0 && rng.chance(0.5);
     members.push(leaf(`l${i}`, verifier, machine ? `p${rng.int(0, placeCount - 1)}` : undefined));
+  }
+  // An identity takes some leaves that no other identity holds; never `everyone`.
+  const free = members.filter((member) => member.kind === "leaf" && member.id !== EVERYONE_MEMBER_ID);
+  const identityCount = rng.int(0, 2);
+  for (let i = 0; i < identityCount; i++) {
+    const taken = free.filter(() => rng.chance(0.5));
+    for (const each of taken) free.splice(free.indexOf(each), 1);
+    members.push(identity(`i${i}`, ...taken.map((member) => member.id)));
   }
   // A set refers only to Members made before it, so the sets stay acyclic.
   const setCount = rng.int(0, 3);
