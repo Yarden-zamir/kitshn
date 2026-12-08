@@ -1,11 +1,13 @@
 // The Rooms map: a dots canvas with pan, zoom and Fit, top-level Rooms, the flush Private room, Folder windows,
 // drag and drop on the logical grid, selection (click, Shift or ⌘ and a click, a marquee, a touch long-press), the Who
-// drawer and the Access Matrix. On a phone it opens on one room; one finger pans, two fingers zoom, and the pager jumps.
+// highlight pill, the canvas lenses and the Access Matrix. On a phone it opens on one room; one finger pans, two
+// fingers zoom, and the pager jumps.
 import {
   cardTarget,
   roomTarget,
   targetKey,
   type Card,
+  type CardHealth,
   type CardId,
   type Graph,
   type KernelCall,
@@ -132,6 +134,7 @@ import {
   publicRoomIds,
   roomColors,
   packRoomSlots,
+  reachedRooms,
   roomInHighlight,
   savedSpan,
   searchReach,
@@ -146,7 +149,6 @@ import { addressUrl } from "../viewers/AddressPill.tsx";
 import { cardFace } from "./face.ts";
 import type { RoomsSnapshot } from "./source.ts";
 import { moveCards, type Flight, type useRooms } from "./store.ts";
-import { WhoDrawer } from "./WhoDrawer.tsx";
 import {
   FlightMoveLayer,
   PendingMoveDialog,
@@ -225,7 +227,18 @@ type DragKind =
       /** A Folder lands only in a slot of a top-level Room: Folders hold no Folders. */
       readonly intent: SlotIntent | null;
     }
-  | { readonly kind: "who"; readonly who: MemberId; readonly over: string | null }
+  | {
+      readonly kind: "who";
+      readonly who: MemberId;
+      readonly over: string | null;
+      /** The pressed row or handle rect: staying inside it acts as a cancel zone so sloppy clicks never wire. */
+      readonly originRect: {
+        readonly left: number;
+        readonly right: number;
+        readonly top: number;
+        readonly bottom: number;
+      } | null;
+    }
   | {
       readonly kind: "room";
       readonly roomId: RoomId;
@@ -280,7 +293,7 @@ const GHOST_BEHIND = 3;
 const STEP_X = CELL_W + GAP;
 const STEP_Y = CELL_H + GAP;
 const MAX_WINDOW = 6;
-/** On a phone a room jump puts the room title at the top: the Who button sits in the pager. */
+/** On a phone a room jump puts the room title near the top edge. */
 const PHONE_TOP = 10;
 /** A room tilts this much of a card's tilt while it moves: it is much bigger. */
 const ROOM_TILT = 0.3;
@@ -309,6 +322,7 @@ const NO_CARDS: ReadonlySet<CardId> = new Set();
 const NO_CHECKS: ReadonlyMap<CardId, AppEnvCheck> = new Map();
 const NO_MOVES: readonly PendingMove[] = [];
 const NO_NEEDS: Readonly<Record<string, readonly CardId[]>> = {};
+const NO_HEALTH: Readonly<Record<string, CardHealth>> = {};
 const NO_ROOMS: ReadonlySet<RoomId> = new Set();
 
 /** `set` with `id` added, or removed when it is there. */
@@ -474,10 +488,6 @@ export interface RoomsMapProps {
   readonly onOpenCard: (cardId: CardId) => void;
   /** The app cards whose app this tab removed: their delete needs no warning. */
   readonly removedApps: ReadonlySet<CardId>;
-  /** Opens the Member editor: null for a new Member. */
-  readonly onEditMember: (memberId: MemberId | null) => void;
-  /** Opens the device invite dialog. */
-  readonly onInviteDevice: () => void;
   /** Files dropped on a Room or Folder window. */
   readonly onDropFiles: (roomId: RoomId, files: readonly File[]) => void;
   /** The pending Asks that the viewer answers: a move among them draws on the map. */
@@ -497,7 +507,7 @@ export interface RoomsMapProps {
   readonly onOpenHistory?: (init: { readonly cardId?: CardId; readonly roomId?: RoomId }) => void;
   /** Hears each change of the highlighted Member, so the Who panel shows its lens. */
   readonly onHighlightChange?: (who: MemberId | null) => void;
-  /** Opens the Who panel on a Member: the `Manage` of the Who drawer and Member chips of the matrix. */
+  /** Opens the Who panel on a Member: the highlight pill, the canvas menu and Member chips of the matrix. */
   readonly onInspectMember?: (memberId: MemberId | null) => void;
   /** Opens the New Member wizard from the Wire editor of the Access Matrix, with its target and level. */
   readonly onNewMember?: (target: Target, level: Level) => void;
@@ -512,15 +522,21 @@ export interface RoomsMapHandle {
   readonly fit: () => void;
   /** Shows a Room; a Folder opens in its parent. */
   readonly focusRoom: (roomId: RoomId) => void;
-  /** Highlights where a Member reaches, as a click in the Who drawer does. null clears it. */
+  /** Highlights where a Member reaches. null clears it. */
   readonly highlight: (memberId: MemberId | null) => void;
   /** Switches the canvas lens (lenses.ts), as the lens dock does. */
   readonly setLens: (lens: BaseLens) => void;
+  /**
+   * A pointer press on a Member outside the map (a row of the Who panel). Past the drag slop it becomes a drag that
+   * wires the Member onto the Room, card or Access Matrix tier under the release. A release before the slop does
+   * nothing here, so the click of the row still selects it.
+   */
+  readonly startMemberDrag: (memberId: MemberId, event: ReactPointerEvent<HTMLElement>) => void;
 }
 
 /**
  * The lens of this tab, and the lens that a Who pick left: clearing the Member goes back to it, so a pick in the Who
- * drawer from another lens is a round trip.
+ * panel from another lens is a round trip.
  */
 interface LensSlot {
   readonly lens: BaseLens;
@@ -548,8 +564,6 @@ export function RoomsMap(props: RoomsMapProps) {
     onSelect,
     onOpenCard,
     removedApps,
-    onEditMember,
-    onInviteDevice,
     onDropFiles,
     asksToAnswer: asksGiven,
     myAsks: myAsksGiven,
@@ -607,12 +621,11 @@ export function RoomsMap(props: RoomsMapProps) {
   const [deleting, setDeleting] = useState<CardId | null>(null);
   const [fileOver, setFileOver] = useState<RoomId | null>(null);
   const longPress = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const [whoOpen, setWhoOpen] = useState(false);
   const [lensSlot, setLensSlot] = useState<LensSlot>(() => ({ lens: readLens(), beforeWho: null }));
   const lens = useMemo(() => liveLens(lensSlot.lens, graph), [lensSlot.lens, graph]);
   useEffect(() => writeLens(lensSlot.lens), [lensSlot.lens]);
   const setLens = useCallback((next: BaseLens) => setLensSlot({ lens: next, beforeWho: null }), []);
-  /** The Member of the Access lens is the Who highlight: the Who drawer and the lens dock set the same state. */
+  /** The Member of the Access lens is the Who highlight: the Who panel, its pill and the lens dock set one state. */
   const who = lens.id === "access" ? lens.memberId : null;
   const setWho = useCallback(
     (next: MemberId | null | ((current: MemberId | null) => MemberId | null)) =>
@@ -748,9 +761,10 @@ export function RoomsMap(props: RoomsMapProps) {
   );
   const [checks, setChecks] = useState<ReadonlyMap<CardId, AppEnvCheck>>(NO_CHECKS);
   const recipeNeeds = snapshot.recipeNeeds ?? NO_NEEDS;
+  const cardHealth = snapshot.cardHealth ?? NO_HEALTH;
   const prepared = useMemo(
-    () => prepareLens({ graph, now, lens, overlays, override, recipeNeeds, checks, activity }),
-    [graph, now, lens, overlays, override, recipeNeeds, checks, activity],
+    () => prepareLens({ graph, now, lens, overlays, override, recipeNeeds, cardHealth, checks, activity }),
+    [graph, now, lens, overlays, override, recipeNeeds, cardHealth, checks, activity],
   );
   /** The cards whose hover changes the lens: the ends of its edges, or the machines of Placement. */
   const hoverable = useMemo<ReadonlySet<CardId>>(() => {
@@ -825,6 +839,9 @@ export function RoomsMap(props: RoomsMapProps) {
     () => [...graph.cards.values()].some((card) => appKindOf(card.kind) !== null),
     [graph],
   );
+  /** The highlighted Member, which the highlight pill names with the top-level Rooms it reaches. */
+  const activeMember = who === null ? undefined : graph.members.get(who);
+  const whoRooms = activeMember && highlight ? reachedRooms(graph, highlight) : 0;
 
   const folder = openFolder === null ? undefined : graph.rooms.get(openFolder);
   const folderParent = folder ? boxes.find((box) => box.room.id === folder.parentRoomId) : undefined;
@@ -1131,29 +1148,13 @@ export function RoomsMap(props: RoomsMapProps) {
   const matrixRoomId = matrix?.targetKind === "room" ? matrix.targetId : null;
   const toggleMatrix = (roomId: RoomId) => setMatrix(matrixRoomId === roomId ? null : roomTarget(roomId));
 
-  useImperativeHandle(ref, () => ({
-    fit,
-    focusRoom(roomId) {
-      const room = graph.rooms.get(roomId);
-      if (!room) return;
-      const top = room.parentRoomId ?? room.id;
-      const index = boxes.findIndex((box) => box.room.id === top);
-      const box = boxes[index];
-      if (!box) return;
-      focusRoom(box);
-      if (room.parentRoomId !== null) setOpenFolder(room.id);
-    },
-    highlight: (memberId) => setWho(memberId),
-    setLens,
-  }));
-
   // Two fingers on a trackpad pan; a pinch on it (a wheel with ctrlKey) zooms toward the pointer.
   const onWheel = useEffectEvent((event: WheelEvent) => {
     if (
       !event.ctrlKey &&
       !event.metaKey &&
       event.target instanceof Element &&
-      event.target.closest(".who, .matrix") !== null
+      event.target.closest(".who-dock, .matrix") !== null
     )
       return;
     event.preventDefault();
@@ -1357,10 +1358,20 @@ export function RoomsMap(props: RoomsMapProps) {
     void store.run("room.move", { roomId: folder.id, toParentRoomId: intent.roomId });
   };
 
-  /** A drop of a Who chip: a full Wire for the Member, `everyone` too, never on the Private room. */
+  /** A drop of a Member from the Who panel: a full Wire for the Member, `everyone` too, never on the Private room. */
   const wireWho = (who: MemberId, value: string) => {
     const spot = parseDrop(value);
-    const at = (target: Target, level: Level) => void store.runCall(newWireCall(target, who, level));
+    const memberName = graph.members.get(who)?.name ?? who;
+    const targetName = (target: Target) => {
+      if (target.targetKind === "room") return graph.rooms.get(target.targetId)?.name ?? target.targetId;
+      const card = graph.cards.get(target.targetId);
+      return card ? cardFace(card).title : target.targetId;
+    };
+    const at = (target: Target, level: Level) =>
+      void store.runCall(newWireCall(target, who, level)).then((result) => {
+        if (result.ok)
+          store.setNotice(`${memberName} now has ${level} on ${targetName(target)}. Undo reverts it.`);
+      });
     switch (spot.kind) {
       case "room":
         if (spot.roomId === PRIVATE_ROOM_ID)
@@ -1444,8 +1455,9 @@ export function RoomsMap(props: RoomsMapProps) {
     window.addEventListener("pointermove", stableDragListeners.move);
     window.addEventListener("pointerup", stableDragListeners.up);
     window.addEventListener("pointercancel", stableDragListeners.up);
-    window.addEventListener("keydown", stableDragListeners.modifier);
-    window.addEventListener("keyup", stableDragListeners.modifier);
+    // Capture phase so Escape mid-drag cancels the drag before an OverlayPanel closes itself.
+    window.addEventListener("keydown", stableDragListeners.modifier, true);
+    window.addEventListener("keyup", stableDragListeners.modifier, true);
     window.addEventListener("selectstart", stableDragListeners.selectStart);
   }, [stableDragListeners]);
 
@@ -1455,10 +1467,18 @@ export function RoomsMap(props: RoomsMapProps) {
     window.removeEventListener("pointermove", stableDragListeners.move);
     window.removeEventListener("pointerup", stableDragListeners.up);
     window.removeEventListener("pointercancel", stableDragListeners.up);
-    window.removeEventListener("keydown", stableDragListeners.modifier);
-    window.removeEventListener("keyup", stableDragListeners.modifier);
+    window.removeEventListener("keydown", stableDragListeners.modifier, true);
+    window.removeEventListener("keyup", stableDragListeners.modifier, true);
     window.removeEventListener("selectstart", stableDragListeners.selectStart);
   }, [stableDragListeners]);
+
+  const cancelDrag = useCallback(() => {
+    cancelLongPress();
+    detachDragListeners();
+    viewport.current?.classList.remove("pan-active", "drag-active");
+    clearRoomTilts(dragRef.current);
+    commitDragState(null);
+  }, [clearRoomTilts, commitDragState, detachDragListeners]);
 
   /** Starts a drag in `dragRef` without forcing a React render on press; visual drag state commits only once moved. */
   const beginDrag = (next: Drag) => {
@@ -1469,7 +1489,8 @@ export function RoomsMap(props: RoomsMapProps) {
 
   const press = (event: ReactPointerEvent<HTMLElement>, kind: DragKind) => {
     if (event.button !== 0) return;
-    event.stopPropagation();
+    // Keep pointerdown bubbling for Who rows so an open Menu's outside-click listener still closes it.
+    if (kind.kind !== "who") event.stopPropagation();
     stopMotion();
     const start = { x: event.clientX, y: event.clientY };
     const touch = event.pointerType === "touch";
@@ -1486,6 +1507,32 @@ export function RoomsMap(props: RoomsMapProps) {
       setPicking(new Set([cardId]));
     }, LONG_PRESS_MS);
   };
+
+  useImperativeHandle(ref, () => ({
+    fit,
+    focusRoom(roomId) {
+      const room = graph.rooms.get(roomId);
+      if (!room) return;
+      const top = room.parentRoomId ?? room.id;
+      const index = boxes.findIndex((box) => box.room.id === top);
+      const box = boxes[index];
+      if (!box) return;
+      focusRoom(box);
+      if (room.parentRoomId !== null) setOpenFolder(room.id);
+    },
+    highlight: (memberId) => setWho(memberId),
+    setLens,
+    startMemberDrag: (memberId, event) => {
+      // Touch devices use the Who panel as a bottom sheet over the map, so skip drag-to-wire on touch.
+      if (event.pointerType === "touch") return;
+      const rect = event.currentTarget.getBoundingClientRect();
+      const originRect =
+        rect.width > 0 && rect.height > 0
+          ? { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom }
+          : null;
+      press(event, { kind: "who", who: memberId, over: null, originRect });
+    },
+  }));
 
   /** The selection that tiles show: the marquee under way, the touch draft, or the selection. */
   const chosen: ReadonlySet<CardId> =
@@ -1779,13 +1826,25 @@ export function RoomsMap(props: RoomsMapProps) {
     if (touches.current.has(event.pointerId)) touches.current.set(event.pointerId, pointer);
     const current = dragRef.current;
     if (!current) return;
+    // A mouse button released outside the window drops `pointerup`; cancel cleanly on the next move.
+    if (event.pointerType === "mouse" && event.buttons === 0) {
+      cancelDrag();
+      return;
+    }
     if (current.kind === "pinch") {
       pinchTo(current);
       return;
     }
     const sx = pointer.x - current.start.x;
     const sy = pointer.y - current.start.y;
-    if (!current.moved && Math.hypot(sx, sy) < current.slop) return;
+    const inWhoOrigin =
+      current.kind === "who" &&
+      current.originRect !== null &&
+      pointer.x >= current.originRect.left &&
+      pointer.x <= current.originRect.right &&
+      pointer.y >= current.originRect.top &&
+      pointer.y <= current.originRect.bottom;
+    if (!current.moved && (Math.hypot(sx, sy) < current.slop || inWhoOrigin)) return;
     const firstMove = !current.moved;
     cancelLongPress();
     const dx = sx / viewRef.current.s;
@@ -1934,7 +1993,9 @@ export function RoomsMap(props: RoomsMapProps) {
         return;
       }
       case "who": {
-        const over = dropAt(pointer, () => true);
+        // Returning onto the pressed row or onto an open overlay panel cancels the drop target.
+        const top = document.elementsFromPoint(pointer.x, pointer.y)[0];
+        const over = inWhoOrigin || top?.closest(".overlay") ? null : dropAt(pointer, () => true);
         const next: Drag = { ...current, ...moved, over };
         dragRef.current = next;
         syncDragDom(next);
@@ -1970,7 +2031,6 @@ export function RoomsMap(props: RoomsMapProps) {
         const folderId = current.folder.room.id;
         setOpenFolder((id) => (id === folderId ? null : folderId));
       }
-      if (current.kind === "who") setWho((picked) => (picked === current.who ? null : current.who));
       return;
     }
     switch (current.kind) {
@@ -2015,7 +2075,8 @@ export function RoomsMap(props: RoomsMapProps) {
         scheduleRetilt();
         return;
       case "who":
-        if (current.over) wireWho(current.who, current.over);
+        // A cancel (a touch that the browser takes for a scroll of the Who list) wires nothing.
+        if (current.over && event.type !== "pointercancel") wireWho(current.who, current.over);
         return;
       case "tile-size": {
         const grid = grids.get(current.roomId);
@@ -2028,11 +2089,17 @@ export function RoomsMap(props: RoomsMapProps) {
     }
   });
 
-  /** ⌘ or Ctrl, pressed or let go mid-drag, flips Sum (a card) or nest (a Room) at once, with no pointer move. */
+  /** Escape cancels an active drag; ⌘ or Ctrl flips Sum (a card) or nest (a Room) mid-drag. */
   const onModifier = useEffectEvent((event: KeyboardEvent) => {
-    if (event.key !== "Meta" && event.key !== "Control") return;
     const current = dragRef.current;
     if (!current || !current.moved) return;
+    if (event.type === "keydown" && event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      cancelDrag();
+      return;
+    }
+    if (event.key !== "Meta" && event.key !== "Control") return;
     const held = event.metaKey || event.ctrlKey;
     if (current.kind === "card" && current.sum !== held) commitDragState({ ...current, sum: held });
     if (current.kind === "room" && current.group.length === 0 && current.nest !== held) {
@@ -2118,13 +2185,19 @@ export function RoomsMap(props: RoomsMapProps) {
     if (event.key !== "Escape") return;
     if (matrix !== null) setMatrix(null);
     else if (openFolder !== null) setOpenFolder(null);
+    // The phone lens sheet hides the highlight pill, so it closes before the pick that it hides clears.
+    else if (lensSheet) setLensSheet(false);
+    // Clearing a Who pick goes back to the lens before it, or to the Access overview when it was picked in Access.
+    else if (who !== null) setWho(null);
     else if (picking !== null) setPicking(null);
     else if (selection.size > 0 || selectedRooms.size > 0) clearSelection();
-    else if (lensSheet) setLensSheet(false);
     else if (free && lens.id !== "clean") setLens(escapeLens(lens));
   });
   useEffect(() => {
-    const release = () => setSpace(false);
+    const release = () => {
+      setSpace(false);
+      if (dragRef.current !== null) cancelDrag();
+    };
     window.addEventListener("keydown", onKey);
     window.addEventListener("keyup", onKey);
     window.addEventListener("blur", release);
@@ -2133,7 +2206,7 @@ export function RoomsMap(props: RoomsMapProps) {
       window.removeEventListener("keyup", onKey);
       window.removeEventListener("blur", release);
     };
-  }, []);
+  }, [cancelDrag]);
 
   // --- render ----------------------------------------------------------------------------------------------
 
@@ -2162,7 +2235,6 @@ export function RoomsMap(props: RoomsMapProps) {
     ) => {},
     folderDown: (_item: FolderItem, _event: ReactPointerEvent<HTMLElement>) => {},
     folderCardDown: (_card: Card, _event: ReactPointerEvent<HTMLElement>) => {},
-    whoDown: (_pick: MemberId, _event: ReactPointerEvent<HTMLElement>) => {},
   });
   useLayoutEffect(() => {
     tileActionsRef.current = {
@@ -2191,9 +2263,6 @@ export function RoomsMap(props: RoomsMapProps) {
           { id: targetKey(cardTarget(card.id)), col: 0, row: 0, w: span.w, h: span.h },
           event,
         );
-      },
-      whoDown(pick, event) {
-        press(event, { kind: "who", who: pick, over: null });
       },
     };
   });
@@ -2249,12 +2318,6 @@ export function RoomsMap(props: RoomsMapProps) {
       ...(onInspectMember ? { onInspectMember } : {}),
     }),
     [onInspectMember],
-  );
-
-  const toggleWho = useCallback(() => setWhoOpen((open) => !open), []);
-  const pressWho = useCallback(
-    (pick: MemberId, event: ReactPointerEvent<HTMLElement>) => tileActionsRef.current.whoDown(pick, event),
-    [],
   );
 
   const renderItem = (item: GridItem, roomId: RoomId, preview: RoomPreview | null) => {
@@ -2325,6 +2388,7 @@ export function RoomsMap(props: RoomsMapProps) {
         }
         landed={landed === item.rect.id}
         activity={activity.get(card.id)}
+        health={cardHealth[card.id]}
         onMenu={onCardMenu}
         display={displayOf(layout, card)}
         siteMeta={store.siteMeta}
@@ -2550,7 +2614,7 @@ export function RoomsMap(props: RoomsMapProps) {
     { id: "fit", label: "Fit to screen", onSelect: fit },
     { id: "in", label: "Zoom in", onSelect: () => zoomBy(1.2) },
     { id: "out", label: "Zoom out", onSelect: () => zoomBy(1 / 1.2) },
-    { id: "who", label: whoOpen ? "Hide Who" : "Show Who", onSelect: toggleWho },
+    ...(onInspectMember ? [{ id: "who", label: "Who", onSelect: () => onInspectMember(who) }] : []),
   ];
   /** Right-click on the map: the menu of the Folder, Room or empty canvas under the pointer. Cards open their own. */
   const onMapContextMenu = (event: ReactMouseEvent<HTMLDivElement>) => {
@@ -2760,7 +2824,13 @@ export function RoomsMap(props: RoomsMapProps) {
   return (
     <div
       ref={viewport}
-      className={cx("map dots", mode === "hand" && !phone && "hand", space && "space")}
+      className={cx(
+        "map dots",
+        mode === "hand" && !phone && "hand",
+        space && "space",
+        // A Member dragged out of the Who panel: who-panel.css lets the drop through a Split view panel.
+        drag?.kind === "who" && drag.moved && "who-drag",
+      )}
       aria-label="Rooms map"
       role="application"
       onPointerDownCapture={(event) => {
@@ -2795,7 +2865,7 @@ export function RoomsMap(props: RoomsMapProps) {
         const target = event.target as Element;
         if (
           target.closest(
-            "[data-card], [data-folder], button, input, a, .knob, .matrix, .who, .pick-bar, .lens-dock",
+            "[data-card], [data-folder], button, input, a, .knob, .matrix, .who-dock, .pick-bar, .lens-dock",
           )
         )
           return;
@@ -2846,7 +2916,9 @@ export function RoomsMap(props: RoomsMapProps) {
       onContextMenu={onMapContextMenu}
       onDoubleClick={(event) => {
         const target = event.target as Element;
-        if (target.closest("[data-card], [data-folder], button, input, .matrix, .who, .window, .lens-dock"))
+        if (
+          target.closest("[data-card], [data-folder], button, input, .matrix, .who-dock, .window, .lens-dock")
+        )
           return;
         const roomElement = target.closest<HTMLElement>("[data-drop^='room|']");
         const index = roomElement
@@ -3081,20 +3153,26 @@ export function RoomsMap(props: RoomsMapProps) {
       </div>
       <div className="map-shield" aria-hidden="true" />
 
-      <div className="who-dock">
-        <WhoDrawer
-          graph={graph}
-          now={now}
-          open={whoOpen}
-          active={who}
-          onToggle={toggleWho}
-          onHighlight={setWho}
-          onEdit={onEditMember}
-          onInvite={onInviteDevice}
-          onManage={onInspectMember}
-          onPress={pressWho}
-        />
-      </div>
+      {activeMember && picking === null && !(phone && lensSheet) && (
+        <div className="who-dock" onPointerDown={(event) => event.stopPropagation()}>
+          <span className="who-pill">
+            <Button
+              size="sm"
+              variant="primary"
+              className="who-pill-main"
+              aria-label={`${activeMember.name}, ${whoRooms} ${whoRooms === 1 ? "room" : "rooms"}: open in Who`}
+              onClick={() => onInspectMember?.(activeMember.id)}
+            >
+              <Icon name={memberIcon(activeMember)} />
+              <span className="clip">{activeMember.name}</span>
+              <span className="who-pill-count">{`· ${whoRooms} ${whoRooms === 1 ? "room" : "rooms"}`}</span>
+            </Button>
+            <Button size="sm" icon aria-label="Clear highlight" onClick={() => setWho(null)}>
+              ×
+            </Button>
+          </span>
+        </div>
+      )}
 
       {matrix !== null && matrixValid && (
         <AccessMatrix
@@ -3201,9 +3279,6 @@ export function RoomsMap(props: RoomsMapProps) {
           </span>
           <Button icon aria-label="Next room" onClick={() => step(1)}>
             ›
-          </Button>
-          <Button size="sm" icon aria-label="Who" pressed={whoOpen} onClick={() => setWhoOpen(!whoOpen)}>
-            <Icon name="people" />
           </Button>
           <Button
             size="sm"

@@ -1,6 +1,7 @@
 // Where the Rooms app reads the graph and sends ops. `httpRoomsSource` talks to the Worker; demo.ts fakes it.
 import type {
   Card,
+  CardHealth,
   CardId,
   GraphInput,
   MemberId,
@@ -49,6 +50,8 @@ export interface RoomsSnapshot {
   readonly layout: Layout;
   /** The recipe `needs` between visible cards (app card → the cards that it needs), for the Links lens. */
   readonly recipeNeeds?: Readonly<Record<string, readonly CardId[]>>;
+  /** The Compose cards with a health problem, kept live by `card.health`. A missing card is healthy. */
+  readonly cardHealth?: Readonly<Record<string, CardHealth>>;
 }
 
 /** The live events of the Worker (packages/edge/src/v3/kernel/events.ts). They carry ids only. */
@@ -66,7 +69,9 @@ export type LiveEvent =
       readonly kind: string;
       /** The progress line; null when the op reports none. */
       readonly progress: string | null;
-    };
+    }
+  /** Only to tabs whose viewer sees the card; null when it is healthy again. */
+  | { readonly type: "card.health"; readonly cardId: string; readonly health: CardHealth | null };
 
 export interface RoomsSource {
   readonly load: () => Promise<RoomsSnapshot>;
@@ -119,6 +124,7 @@ const EVENT_TYPES = [
   "ask.created",
   "ask.answered",
   "job.updated",
+  "card.health",
 ] as const;
 
 export const isLiveEvent = (value: unknown): value is LiveEvent =>
@@ -131,7 +137,18 @@ const snapshotOfState = (state: KernelState): RoomsSnapshot => ({
   admin: state.admin,
   layout: decodeLayout(state.uiLayout[LAYOUT_SCOPE]),
   recipeNeeds: isRecord(state.recipeNeeds) ? state.recipeNeeds : {},
+  cardHealth: state.cardHealth ?? {},
 });
+
+/** The snapshot with the new health of one card; a healthy card leaves the map. */
+export function withCardHealth(
+  snapshot: RoomsSnapshot,
+  cardId: string,
+  health: CardHealth | null,
+): RoomsSnapshot {
+  const { [cardId]: _old, ...rest } = snapshot.cardHealth ?? {};
+  return { ...snapshot, cardHealth: health === null ? rest : { ...rest, [cardId]: health } };
+}
 
 /** The Rooms snapshot of a `GET /api/state` body. */
 export function snapshotOf(body: unknown): RoomsSnapshot {

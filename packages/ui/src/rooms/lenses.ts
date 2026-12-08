@@ -15,6 +15,7 @@ import {
   ownerPlace,
   targetKey,
   type Card,
+  type CardHealth,
   type CardId,
   type Graph,
   type Grant,
@@ -26,8 +27,10 @@ import { conventionStore, type AppEnvCheck } from "@kitshn/edge/store-env";
 import { bindingsOf, isStoreCard } from "../viewers/stores.ts";
 import type { Activity } from "./activity.ts";
 import { appKindOf } from "./app-ops.ts";
+import { configDriftOf } from "./deployments.ts";
 import { cardFace } from "./face.ts";
 import { CELL_H, CELL_W, HEAD, PAD, cellOrigin, spanPx, type Box, type WindowPlace } from "./grid.ts";
+import { effectiveStatus } from "./health.ts";
 import { WIN_HEAD } from "./FolderWindow.tsx";
 import { PRIVATE_ROOM_ID, memberReach, type GridItem, type Highlight, type RoomBox } from "./model.ts";
 
@@ -297,7 +300,10 @@ export type TileTone = "hit" | "dim" | "dim-soft" | null;
 
 export interface TileLens {
   readonly tone: TileTone;
-  /** Placement problems: coral for a card that is down or failed, amber for an unknown status or a blocking env. */
+  /**
+   * Placement problems: coral for a card that is down, failed, out of memory or crash looping; amber for an unknown
+   * status, a failed health check, a blocking env or a config that is out of date.
+   */
   readonly outline: "problem" | "warn" | null;
   /** The level of the highlighted Member (Access) or the spotlight, as the CTRL/USE/VIEW mark. */
   readonly tier: Level | null;
@@ -329,6 +335,8 @@ export interface LensInput {
   /** The spotlight or search highlight: it wins over the base lens. */
   readonly override: Highlight | null;
   readonly recipeNeeds: Readonly<Record<string, readonly CardId[]>>;
+  /** The Compose cards with a health problem (health.ts); a missing card is healthy. */
+  readonly cardHealth: Readonly<Record<string, CardHealth>>;
   readonly checks: ReadonlyMap<CardId, AppEnvCheck>;
   readonly activity: ReadonlyMap<CardId, Activity>;
 }
@@ -371,7 +379,7 @@ const belowTop = (grant: Grant) =>
 
 /** Everything a lens shows except what depends on the focused card. */
 export function prepareLens(input: LensInput): PreparedLens {
-  const { graph, now, overlays, override, checks, activity } = input;
+  const { graph, now, overlays, override, checks, activity, cardHealth } = input;
   const lens = liveLens(input.lens, graph);
   const stores = storeLinks(graph);
   const bloomedStores = new Set(
@@ -491,11 +499,15 @@ export function prepareLens(input: LensInput): PreparedLens {
       for (const card of graph.cards.values()) {
         const host = ownerPlace(card);
         const place = host === null ? undefined : graph.cards.get(host);
-        const status = cardFace(card).status;
+        const status = effectiveStatus(cardFace(card).status, cardHealth[card.id]);
         const failed = activity.get(card.id)?.state === "failed";
         const env = checks.get(card.id)?.blocksDeploy.length ?? 0;
         const outline =
-          PROBLEM_STATES.has(status) || failed ? "problem" : status === "unknown" || env > 0 ? "warn" : null;
+          PROBLEM_STATES.has(status) || failed
+            ? "problem"
+            : status === "unknown" || env > 0 || configDriftOf(card) !== null
+              ? "warn"
+              : null;
         const onFilter =
           placeFilter === "all" || (placeFilter === "edge" ? host === null : host === placeFilter);
         const hit = onFilter && (!problemsOnly || outline !== null);

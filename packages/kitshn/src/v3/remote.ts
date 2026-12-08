@@ -136,6 +136,21 @@ export async function placeOf(client: OpClient, target: string): Promise<string>
   return usage(`No machine is named ${target}. The machines that you reach: ${known || "none"}.`);
 }
 
+/** The card of `kitshn stats`: a machine (by name or id), or a Compose app. Any other card fails with what it is. */
+export async function statsTarget(
+  client: OpClient,
+  target: string,
+): Promise<{ readonly cardId: string; readonly kind: "place" | "compose" }> {
+  const { places, cards } = await readState(client);
+  const place = findPlace(places, target);
+  if (place !== null) return { cardId: place.placeId, kind: "place" };
+  const card = cards.find((entry) => entry.id === target);
+  if (card?.kind === "compose-app") return { cardId: card.id, kind: "compose" };
+  if (card !== undefined)
+    return usage(`${target} is a ${card.kind} card: stats reads a machine or a Compose app.`);
+  return usage(`No machine or card is named ${target}.`);
+}
+
 /** A machine name becomes its place card; any other card id stays as it is. */
 async function cardOf(client: OpClient, target: string): Promise<string> {
   return findPlace((await readState(client)).places, target)?.placeId ?? target;

@@ -140,6 +140,7 @@ function input(lens: BaseLens, patch: Partial<LensInput> = {}, graph = demo()): 
     overlays: { pendingMoves: true, envAlerts: true },
     override: null,
     recipeNeeds: demoRecipeNeeds(demoGraph(NOW)),
+    cardHealth: {},
     checks: new Map(),
     activity: new Map(),
     ...patch,
@@ -270,6 +271,7 @@ describe("canvas lenses", () => {
       "tether studio>jellyfin",
       "tether studio>minecraft",
       "tether studio>notes",
+      "tether studio>pr-88",
       "tether studio>riffle",
     ]);
     // All machines: a machine's tethers show only while it has the focus.
@@ -278,11 +280,30 @@ describe("canvas lenses", () => {
     const problems = resolveLens(input({ id: "placement", placeFilter: "all", problemsOnly: true }), null);
     expect(problems.tiles.get(C("photos"))).toMatchObject({ tone: "hit", outline: "problem" });
     expect(problems.tiles.get(C("pr-415"))).toMatchObject({ tone: "hit", outline: "warn" });
-    expect(problems.tiles.get(C("riffle"))?.tone).toBe("dim");
+    expect(problems.tiles.get(C("jellyfin"))?.tone).toBe("dim");
     // The Placement legend names the outlines, so they show without the problems-only filter too.
     expect(all.tiles.get(C("photos"))?.outline).toBe("problem");
     expect(all.tiles.get(C("pr-415"))?.outline).toBe("warn");
-    expect(studio.tiles.get(C("riffle"))?.outline).toBeNull();
+    expect(studio.tiles.get(C("jellyfin"))?.outline).toBeNull();
+  });
+
+  it("outlines Placement problems from card health and config drift", () => {
+    const problemsOnly: BaseLens = { id: "placement", placeFilter: "all", problemsOnly: true };
+    // riffle has a config that is out of date in the demo (deployments.ts), so it needs a look even when healthy.
+    const healthy = resolveLens(input(problemsOnly), null);
+    expect(healthy.tiles.get(C("riffle"))).toMatchObject({ tone: "hit", outline: "warn" });
+    expect(healthy.tiles.get(C("pr-88"))?.tone).toBe("dim");
+    const sick = resolveLens(
+      input(problemsOnly, {
+        cardHealth: {
+          "pr-88": { state: "oom-killed", since: NOW, service: "web", restarts: 2, exitCode: 137 },
+          jellyfin: { state: "unhealthy", since: NOW, service: null, restarts: 0, exitCode: null },
+        },
+      }),
+      null,
+    );
+    expect(sick.tiles.get(C("pr-88"))).toMatchObject({ tone: "hit", outline: "problem" });
+    expect(sick.tiles.get(C("jellyfin"))).toMatchObject({ tone: "hit", outline: "warn" });
   });
 
   it("blooms a Private store that an app reads, and tags apps whose env blocks a deploy only with Env alerts on", async () => {

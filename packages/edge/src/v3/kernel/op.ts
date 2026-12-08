@@ -92,6 +92,7 @@ import { READ_MAP, holdsTopRoom } from "./state.ts";
 import { cardHostnames, claimedHostnames } from "./hosts.ts";
 import { BUILT_IN_CARD_KINDS, isReservedPluginName } from "../shared/kinds.ts";
 import { isExecOp, runExec, type ApprovedRun, type ExecRuntime } from "./exec.ts";
+import { isStatsOp, runStats, type StatsRuntime } from "./stats.ts";
 import { approvedWireProblem, createsMembers, defaultWires, wireGrant } from "./suggest.ts";
 import { newJoinCode, storeJoin } from "./join.ts";
 import { placeMachines } from "./connect.ts";
@@ -253,12 +254,16 @@ export interface PluginRun {
   readonly publish: (events: readonly Broadcast[]) => void;
   /** Live daemon online/os status for place matching in `ask.answer` and `deploy.ensure_card`. */
   readonly machineStatus?: (placeId: CardId) => PlaceRuntimeInfo;
+  /** Called when a Job that an op recorded ended, so the Durable Object can keep the release state of an app. */
+  readonly onJobDone?: (job: store.Job) => Promise<void>;
   /** Called after an Ask is approved so the Durable Object can auto-rerun a waiting GitHub Actions run. */
   readonly onApprovedAsk?: (spec: AskSpec) => void;
   /** The admin host of this kitshn, for the absolute `/ask/<askId>` link of `ask.read`. */
   readonly host?: string | null;
   /** The daemons, stores and SSH CA of the exec ops (exec.ts). Without it, those ops are unknown. */
   readonly exec?: ExecRuntime;
+  /** The daemons of the stats ops (stats.ts). Without it, those ops are unknown. */
+  readonly stats?: StatsRuntime;
   /** Whether kitshn can make the service token and tunnel of a machine. Missing or false: `machine.join` fails. */
   readonly joinsMachines?: boolean;
   /** The DNS zones of this kitshn (`KITSHN_ZONE`, `KITSHN_ZONES`), whose zone cards stay. */
@@ -331,6 +336,7 @@ export async function runOp(
         `A plugin call without a subject reaches only ${BARE_PLUGIN_OPS.join(", ")}.`,
       );
     if (isExecOp(name)) return await runExec(storage, caller, name, rawInput, now, plugins);
+    if (isStatsOp(name)) return await runStats(storage, caller, name, rawInput, now, plugins);
     if (!isOpName(name) && plugins.registry.ops.has(name))
       return await runPlugin(storage, caller, name, rawInput, now, plugins);
     return await run(storage, caller, name, rawInput, now, plugins);
@@ -633,7 +639,7 @@ async function runPlugin(
     now,
     body: plugins.body,
   };
-  const output = await withJob(storage, graph, caller, call, now, plugins.publish, () =>
+  const output = await withJob(storage, graph, caller, call, now, plugins, () =>
     plugins.registry.run(call, context),
   );
   // Encoding drops every field that the output schema does not name, so a handler cannot leak more than it declares.
@@ -648,7 +654,7 @@ async function withJob(
   caller: Caller,
   call: PreparedCall,
   now: number,
-  publish: PluginRun["publish"],
+  { publish, onJobDone }: Pick<PluginRun, "publish" | "onJobDone">,
   run: () => Promise<unknown>,
 ): Promise<unknown> {
   const kind = call.op.job;
@@ -682,7 +688,18 @@ async function withJob(
     save({ ...job, state: "failed", summary });
     throw error;
   }
-  save({ ...job, state: "succeeded" });
+  // A Compose deploy, rollback or restart answers the release that runs now (`DeployMeta`), which the Job keeps.
+  const deploy =
+    typeof output === "object" && output !== null && "deploy" in output
+      ? ((output as { deploy: unknown }).deploy as store.Json)
+      : undefined;
+  const done: store.Job = {
+    ...job,
+    state: "succeeded",
+    ...(deploy === undefined ? {} : { progress: { deploy } }),
+  };
+  save(done);
+  await onJobDone?.(done);
   return output;
 }
 

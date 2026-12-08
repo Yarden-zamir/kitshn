@@ -14,8 +14,8 @@ on:
   workflow_dispatch:
     inputs:
       pr:
-        description: The number of the PR whose head to build
-        required: true
+        description: Optional PR number whose head to build (leave empty to release and deploy main)
+        required: false
         type: number
 
 permissions:
@@ -155,7 +155,7 @@ jobs:
           done
 
   deploy:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && !inputs.pr)) && github.ref == 'refs/heads/main'
     needs: [release]
     runs-on: ubuntu-latest
     timeout-minutes: 10

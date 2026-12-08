@@ -30,9 +30,14 @@ const CONFIG = {
 /** A fake runner that answers `docker compose config` with `CONFIG`. */
 function composeRunner(answer: (command: string, call: Call) => Partial<Ran> | void = () => {}) {
   return fakeRunner((command, call) =>
-    command.includes(" config --format json") ? { stdout: JSON.stringify(CONFIG) } : answer(command, call),
+    command.includes(" config ") && command.endsWith("--format json")
+      ? { stdout: JSON.stringify(CONFIG) }
+      : answer(command, call),
   );
 }
+
+/** The `up` call of a deploy. */
+const upOf = (calls: readonly Call[]) => calls.find((call) => call.argv.includes("up"));
 
 /** The Access table of a machine where the Worker pushed the audiences of `cardId`. */
 function accessFor(cardId: string) {
@@ -106,28 +111,30 @@ describe("compose plugin", () => {
     expect(result.service.kind).toBe("unix");
     expect(result.service.path.endsWith("/default.sock")).toBe(true);
     const folder = join(data, "apps", "shop");
-    expect(calls.map((call) => [call.argv, call.options?.cwd])).toEqual([
-      [["docker", "compose", "-p", "shop", "-f", "compose.yaml", "config", "--format", "json"], folder],
+    const up = upOf(calls);
+    expect([calls[0]?.argv, calls[0]?.options?.cwd]).toEqual([
+      ["docker", "compose", "-p", "shop", "-f", "compose.yaml", "config", "--format", "json"],
+      folder,
+    ]);
+    expect([up?.argv, up?.options?.cwd]).toEqual([
       [
-        [
-          "docker",
-          "compose",
-          "-p",
-          "shop",
-          "--project-directory",
-          folder,
-          "-f",
-          "-",
-          "up",
-          "-d",
-          "--remove-orphans",
-        ],
+        "docker",
+        "compose",
+        "-p",
+        "shop",
+        "--project-directory",
         folder,
+        "-f",
+        "-",
+        "up",
+        "-d",
+        "--remove-orphans",
       ],
+      folder,
     ]);
     // `config` interpolates `${VAR}` lines with the same values that `up` gets.
-    expect(calls[0]?.options?.env).toEqual(calls[1]?.options?.env);
-    expect(calls[1]?.options?.env).toMatchObject({
+    expect(calls[0]?.options?.env).toEqual(up?.options?.env);
+    expect(up?.options?.env).toMatchObject({
       TOKEN: "s3cret",
       KITSHN_ACCESS_TEAM_DOMAIN: "team.cloudflareaccess.com",
       KITSHN_ACCESS_AUDIENCES: "aud-1,aud-2",
@@ -137,7 +144,7 @@ describe("compose plugin", () => {
       KITSHN_SOCKET_DIR: join(result.service.path, ".."),
       KITSHN_PARAMS_FILE: join(folder, "params.env"),
     });
-    expectInjected(calls[1], KITSHN_NAMES, "s3cret");
+    expectInjected(up, KITSHN_NAMES, "s3cret");
     expect(statSync(join(folder, "params.env")).mode & 0o777).toBe(0o600);
     expect(readFileSync(join(data, "apps", "shop", "compose.yaml"), "utf8")).toBe(deployInput.compose);
     expect(readFileSync(join(data, "apps", "shop", "kitshn.json"), "utf8")).not.toContain("s3cret");
@@ -152,7 +159,7 @@ describe("compose plugin", () => {
     const host = new PluginHost([composePlugin({ data, runner, access: accessFor("other") })]);
     const { recipeKey: _recipeKey, environment: _environment, ...old } = deployInput;
     await host.call("compose.deploy", at("shop", old));
-    const env = calls[1]?.options?.env ?? {};
+    const env = upOf(calls)?.options?.env ?? {};
     for (const name of [
       "KITSHN_ACCESS_TEAM_DOMAIN",
       "KITSHN_ACCESS_AUDIENCES",
@@ -160,7 +167,7 @@ describe("compose plugin", () => {
       "KITSHN_ENVIRONMENT",
     ])
       expect(env, name).not.toHaveProperty(name);
-    expectInjected(calls[1], ["KITSHN_DEPLOYMENT", "KITSHN_DATA_DIR", "TOKEN"], "s3cret");
+    expectInjected(upOf(calls), ["KITSHN_DEPLOYMENT", "KITSHN_DATA_DIR", "TOKEN"], "s3cret");
   });
 
   it("refuses settings whose service environment is not a map, before `up`", async () => {
@@ -204,6 +211,56 @@ describe("compose plugin", () => {
     await host.call("compose.remove", at("shop", { volumes: false }));
     expect(commands()).toContain("docker compose -p shop down --remove-orphans");
     expect(host.exposures()).toEqual([]);
+  });
+
+  it("caps a preview with its group and never production (K-906)", async () => {
+    const data = tempFolder();
+    const { runner, calls } = composeRunner();
+    const deployed: string[] = [];
+    const removed: string[] = [];
+    const host = new PluginHost([
+      composePlugin({
+        data,
+        runner,
+        cgroup: { runner, platform: "darwin" },
+        onDeployed: (cardId) => deployed.push(cardId),
+        onRemoved: (cardId) => removed.push(cardId),
+      }),
+    ]);
+    const limits = { cpus: 1, memoryBytes: 512 * 1024 * 1024 };
+    const ups = () => calls.filter((call) => call.argv.includes("up"));
+    // A production card that names itself as its group gets no cap.
+    const prod = await host.call(
+      "compose.deploy",
+      at("shop", { ...deployInput, previewGroup: "shop", previewLimits: limits }),
+    );
+    expect(prod).not.toHaveProperty("warning");
+    expect(ups()[0]?.options?.stdin).not.toContain("resources");
+    const preview = (await host.call(
+      "compose.deploy",
+      at("shop-pr-1", {
+        ...deployInput,
+        hostname: "pr-1.example.com",
+        previewGroup: "shop",
+        previewLimits: limits,
+      }),
+    )) as { warning?: string };
+    expect(preview.warning).toContain("even share");
+    const config = JSON.parse(ups()[1]?.options?.stdin ?? "") as {
+      services: Record<string, { deploy?: { resources: { limits: object } } }>;
+    };
+    // One preview, two services: each service takes half of the cap.
+    expect(config.services["web"]?.deploy?.resources.limits).toEqual({
+      cpus: 0.5,
+      memory: 256 * 1024 * 1024,
+    });
+    const record = JSON.parse(readFileSync(join(data, "apps", "shop-pr-1", "kitshn.json"), "utf8")) as {
+      preview: { group: string; mode: string };
+    };
+    expect(record.preview).toMatchObject({ group: "shop", mode: "compose-divided" });
+    expect(deployed).toEqual(["shop", "shop-pr-1"]);
+    await host.call("compose.remove", at("shop-pr-1", { volumes: true }));
+    expect(removed).toEqual(["shop-pr-1"]);
   });
 
   it("follows the logs of an app in a Session (compose.logs_live)", async () => {
@@ -310,7 +367,7 @@ describe("compose plugin", () => {
       "--build",
       "--remove-orphans",
     ]);
-    const config = calls.find((c) => c.argv.includes("config"));
+    const config = calls.find((c) => c.argv.includes("config") && !c.argv.includes("--no-interpolate"));
     expect(config?.argv.slice(-4)).toEqual([
       join(realpathSync(stage), "compose.yml"),
       "config",

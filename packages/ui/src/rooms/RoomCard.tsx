@@ -1,4 +1,4 @@
-import type { Card, CardId, Level, Room, RoomId } from "@kitshn/core/client";
+import type { Card, CardHealth, CardId, Level, Room, RoomId } from "@kitshn/core/client";
 import {
   memo,
   useState,
@@ -26,7 +26,9 @@ import {
   type GridRect,
   type Span,
 } from "./grid.ts";
+import { configDriftOf, driftText } from "./deployments.ts";
 import { cardFace, kindLabel, type CardFace, type CardIcon } from "./face.ts";
+import { HEALTH_BADGES, effectiveStatus, healthText } from "./health.ts";
 import { PIP_GLYPH, PIP_TEXT, type TileLens } from "./lenses.ts";
 import { LEVEL_MARK, type GridItem } from "./model.ts";
 import type { FlightMove, PendingMove } from "./pending-moves.ts";
@@ -219,6 +221,32 @@ const chromeBar = (host: string) => (
   </span>
 );
 
+/** The badge of a health problem of a Compose card: short on a tile two cells wide or less, else its full name. */
+export const healthBadge = (health: CardHealth | undefined, tips: boolean, compact: boolean) => {
+  const badge = health === undefined ? null : HEALTH_BADGES[health.state];
+  if (health === undefined || badge === null) return null;
+  return tip(
+    tips,
+    badge.text,
+    <span className={cx("health-badge", badge.tone)} role="img" aria-label={healthText(health)}>
+      {compact ? badge.short : badge.label}
+    </span>,
+  );
+};
+
+/** "Out of date": a store value that the app reads changed after its deploy (#384). The tooltip names the stores. */
+const driftTag = (card: Card, tips: boolean) => {
+  const drift = configDriftOf(card);
+  if (drift === null) return null;
+  return tip(
+    tips,
+    driftText(drift),
+    <span className="tile-drift">
+      <Tag tone="warning">Out of date</Tag>
+    </span>,
+  );
+};
+
 const jobTag = (activity: Activity, withText: boolean) => (
   <span className="tile-job">
     <Tag tone={activityTone(activity)}>{activityLabel(activity)}</Tag>
@@ -239,6 +267,8 @@ export interface TileFaceProps {
   readonly tips: boolean;
   /** How the tile shows its site. The drag ghost shows it with no live frame. */
   readonly site?: TileSite;
+  /** The health problem of a Compose card; undefined when it is healthy. */
+  readonly health?: CardHealth | undefined;
 }
 
 export interface TileSite {
@@ -264,22 +294,21 @@ export function TileFace(props: TileFaceProps) {
       <TileGlyph icon={face.icon} favicon={look.favicon} />
     </span>,
   );
-  const status = tip(
-    tips,
-    DOT_TEXT[face.status],
-    <Dot state={face.status} label={`${face.title} is ${face.status}`} />,
-  );
+  const dot = effectiveStatus(face.status, props.health);
+  const status = tip(tips, DOT_TEXT[dot], <Dot state={dot} label={`${face.title} is ${dot}`} />);
   const kindTag = <span className="kind-tag">{card.kind}</span>;
   if (w === 1)
     return (
       <>
         <span className="tile-badges">
+          {/* Not top left: the `⋯` menu button of a hovered or selected tile sits there. */}
+          {healthBadge(props.health, tips, true)}
           {marks}
           {status}
         </span>
         {icon}
         <span className="tile-name">{face.title}</span>
-        {activity && jobTag(activity, false)}
+        {activity ? jobTag(activity, false) : driftTag(card, tips)}
       </>
     );
   if (h === 1)
@@ -292,6 +321,8 @@ export function TileFace(props: TileFaceProps) {
             <span className="tile-name clip">{face.title}</span>
             {activity ? (
               jobTag(activity, true)
+            ) : configDriftOf(card) !== null ? (
+              driftTag(card, tips)
             ) : (
               <span className="tile-sub">
                 {look.subDescription && meta?.description != null
@@ -303,6 +334,8 @@ export function TileFace(props: TileFaceProps) {
             )}
           </span>
           <span className="tile-marks">
+            {/* A 2×1 tile also shows a job tag in its row, so the badge stays short there. */}
+            {healthBadge(props.health, tips, w <= 2)}
             {marks}
             {status}
           </span>
@@ -343,10 +376,15 @@ export function TileFace(props: TileFaceProps) {
           )}
         </span>
       )}
-      {activity && <span className="art-job">{jobTag(activity, true)}</span>}
+      {activity ? (
+        <span className="art-job">{jobTag(activity, true)}</span>
+      ) : (
+        configDriftOf(card) !== null && <span className="art-job">{driftTag(card, tips)}</span>
+      )}
       <span className="tile-titlebar">
         <span className="tile-name clip">{face.title}</span>
         {kindTag}
+        {healthBadge(props.health, tips, false)}
         {marks}
         {status}
       </span>
@@ -381,6 +419,8 @@ export interface RoomCardProps extends TileProps {
   readonly lens?: TileLens | undefined;
   /** K-808: a Private store that an app reads shows its color. */
   readonly bloom?: boolean;
+  /** The health problem of a Compose card (`cardHealth` of the snapshot); undefined when it is healthy. */
+  readonly health?: CardHealth | undefined;
 }
 
 /** How a card tile of `span` shows its site: the look, the cached metadata and the live frame address. */
@@ -458,6 +498,7 @@ export const RoomCard = memo(function RoomCard(props: RoomCardProps) {
   /** Settings → "Show card part tooltips". */
   const tips = useUiPrefs().tooltips;
   const style = place(rect, props.pushedTo);
+  const dot = effectiveStatus(face.status, props.health);
   return (
     <>
       <div
@@ -466,7 +507,8 @@ export const RoomCard = memo(function RoomCard(props: RoomCardProps) {
         aria-label={[
           face.title,
           card.kind,
-          face.status,
+          dot,
+          ...(props.health && HEALTH_BADGES[props.health.state] ? [healthText(props.health)] : []),
           ...(props.lit ? [] : ["private"]),
           ...(props.directPublic ? ["public"] : []),
           ...(activity ? [activityLabel(activity)] : []),
@@ -480,7 +522,7 @@ export const RoomCard = memo(function RoomCard(props: RoomCardProps) {
           `s${rect.w}x${rect.h}`,
           card.kind === MACHINE_KIND && "machine",
           props.lit ? "lit" : "muted",
-          (face.status === "offline" || face.status === "stopped") && "down",
+          (dot === "offline" || dot === "stopped") && "down",
           props.selected && "selected",
           props.dim && "dim",
           props.lens?.tone === "dim-soft" && "lens-soft",
@@ -514,6 +556,7 @@ export const RoomCard = memo(function RoomCard(props: RoomCardProps) {
           activity={activity}
           tips={tips}
           site={site}
+          health={props.health}
           marks={
             <>
               {reachMark(props.reach)}

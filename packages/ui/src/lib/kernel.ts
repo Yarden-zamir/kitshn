@@ -6,6 +6,7 @@ import {
   type AskDuration,
   type AskId,
   type Card,
+  type CardHealth,
   type CardId,
   type Member,
   type MemberId,
@@ -41,6 +42,8 @@ export interface KernelState {
   readonly siteMeta?: Readonly<Record<string, unknown>>;
   /** The recipe `needs` between visible cards (app card → the cards that it needs). Omitted by older Workers. */
   readonly recipeNeeds?: Readonly<Record<string, readonly CardId[]>>;
+  /** The Compose cards with a health problem; a missing card is healthy (omitted by older Workers). */
+  readonly cardHealth?: Readonly<Record<string, CardHealth>>;
 }
 
 export const ASK_STATES = ["pending", "approved", "denied", "expired"] as const;

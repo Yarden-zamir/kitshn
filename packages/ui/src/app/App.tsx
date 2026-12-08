@@ -18,6 +18,7 @@ import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, use
 import { useNow } from "../ask/AskApp.tsx";
 import type { AskView } from "../ask/model.ts";
 import { PASSKEY_START_PATH, promptPasskeyLogin } from "../lib/op.ts";
+import { canRunPassive } from "../lib/passive.ts";
 import { useUiPrefs, writeUiPrefs } from "../lib/prefs.ts";
 import type { LiveStatus } from "../lib/ws.ts";
 import { Button } from "../primitives/Button.tsx";
@@ -45,6 +46,7 @@ import type { Layout } from "../rooms/grid.ts";
 import { useSyncedLayout } from "../rooms/layout.ts";
 import { CardChip, EntityText, RoomColors, RoomSwatch, type EntityNav } from "../rooms/EntityText.tsx";
 import { cardFace, kindLabel } from "../rooms/face.ts";
+import { effectiveStatus } from "../rooms/health.ts";
 import { logsGate } from "../rooms/logs.ts";
 import { GroupPanel } from "../rooms/GroupPanel.tsx";
 import { MemberEditor } from "../rooms/MemberEditor.tsx";
@@ -67,6 +69,8 @@ import { AskToast, InboxPanel } from "../viewers/Inbox.tsx";
 import { SessionViewer } from "../viewers/SessionViewer.tsx";
 import { StoreEditor } from "../viewers/StoreEditor.tsx";
 import { AppTabs, type AppTab } from "../viewers/AppTabs.tsx";
+import { CardStats } from "../viewers/CardStats.tsx";
+import { COMPOSE_APP_KIND } from "@kitshn/edge/kinds";
 import { appKindOf } from "../rooms/app-ops.ts";
 import { isStoreCard } from "../viewers/stores.ts";
 import { BackupsPanel } from "../panels/BackupsPanel.tsx";
@@ -343,12 +347,6 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
     setSpotlight(null);
     setInboxOpen(false);
   }, []);
-  /** `null`: the New Member wizard; an id: the editor of that Member. */
-  const editMember = useCallback((member: MemberId | null) => {
-    if (member === null) setWizard({});
-    else setMemberEdit(member);
-  }, []);
-  const inviteDevice = useCallback(() => setWizard({ initialKind: "device" }), []);
   /** Opens the Who panel on a Member, or on the first one. */
   const inspectMember = useCallback((memberId: MemberId | null) => {
     setInboxOpen(false);
@@ -735,8 +733,6 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
               onOpenCard={openCardPanel}
               envCheck={source.stores.check}
               removedApps={removedApps}
-              onEditMember={editMember}
-              onInviteDevice={inviteDevice}
               onDropFiles={(roomId, files) => void dropFiles(roomId, files)}
               asksToAnswer={asks}
               myAsks={myAsks}
@@ -762,6 +758,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
                 initialNonce={whoInit.nonce}
                 focused={mapWho}
                 onFocusMember={(memberId) => map.current?.highlight(memberId)}
+                onDragMember={(memberId, event) => map.current?.startMemberDrag(memberId, event)}
                 onOpenNewMember={setWizard}
                 onEditMember={setMemberEdit}
                 onOpenInbox={openInbox}
@@ -805,6 +802,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
                 graph={ready}
                 nav={entityNav}
                 onRemove={(cardId) => store.run("card.delete", { cardId })}
+                passiveStats={(placeId) => canRunPassive(ready, snapshot.viewer, placeId, "place.stats", now)}
                 onClose={closePanel}
               />
             )}
@@ -1066,6 +1064,8 @@ function CardPanel({
   onClose,
 }: CardPanelProps) {
   const face = cardFace(card);
+  const health = snapshot.cardHealth?.[card.id];
+  const status = effectiveStatus(face.status, health);
   // One stream per card: a new source restarts the viewer. The panel has a `key` per card.
   const logsOf = () => ({
     source,
@@ -1098,6 +1098,8 @@ function CardPanel({
           nav={nav}
           tab={tab}
           onTab={setTab}
+          apps={source.apps}
+          gateOptions={gateOpts}
         />
       )}
       <div className="card-panel" hidden={app && tab !== "overview"}>
@@ -1106,8 +1108,8 @@ function CardPanel({
           {/* A machine shows its live connection in its details below. */}
           {!place && (
             <>
-              <Dot state={face.status} />
-              <span className="muted">{DOT_TEXT[face.status]}</span>
+              <Dot state={status} />
+              <span className="muted">{DOT_TEXT[status]}</span>
             </>
           )}
           {card.roomId === PRIVATE_ROOM_ID && <Tag tone="stone">PRIVATE</Tag>}
@@ -1124,6 +1126,7 @@ function CardPanel({
             graph={graph}
             nav={nav}
             admin={snapshot.admin}
+            passiveStats={canRunPassive(graph, snapshot.viewer, card.id, "place.stats", now)}
             onRemove={async (cardId) => {
               const result = await store.run("card.delete", { cardId });
               if (result.ok) onClose();
@@ -1131,7 +1134,7 @@ function CardPanel({
             }}
           />
         )}
-        {face.address !== null && <AddressPill address={face.address} status={face.status} />}
+        {face.address !== null && <AddressPill address={face.address} status={status} />}
         {face.address !== null && (
           <CardSitePreview
             card={card}
@@ -1146,6 +1149,15 @@ function CardPanel({
             <Tag tone={activityTone(activity)}>{activityLabel(activity)}</Tag>
             {activity.text !== null && <span className="mono">{activity.text}</span>}
           </p>
+        )}
+        {card.kind === COMPOSE_APP_KIND && card.placeId !== null && (
+          <CardStats
+            cardId={card.id}
+            title={face.title}
+            stats={source.panels.stats}
+            health={health ?? null}
+            passive={canRunPassive(graph, snapshot.viewer, card.id, "compose.stats", now)}
+          />
         )}
         <AccessMatrix
           graph={graph}

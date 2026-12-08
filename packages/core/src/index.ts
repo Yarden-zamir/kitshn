@@ -2,3 +2,5 @@
 export * from "./client.ts";
 export * from "./ops.ts";
 export * from "./exec-ops.ts";
+export * from "./stats-ops.ts";
+export * from "./compose-ops.ts";

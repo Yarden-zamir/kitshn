@@ -8,9 +8,16 @@
 //    and connects again.
 // The daemon reads no other message before `accepted`. A message that does not decode closes the connection.
 import { connectText, fingerprintOf, signText, type MachinePrivateKey } from "@kitshn/edge/machine";
-import type { CardId, DaemonGrants, JobId } from "@kitshn/core/client";
+import type { CardHealth, CardId, DaemonGrants, JobId } from "@kitshn/core/client";
 import { KEEPALIVE_MS, type SignalName } from "@kitshn/core/client";
-import type { BackupReport, ExposureOutcome, JobOutput, JobSpec, Redeemed } from "./protocol.ts";
+import type {
+  BackupReport,
+  DeployReport,
+  ExposureOutcome,
+  JobOutput,
+  JobSpec,
+  Redeemed,
+} from "./protocol.ts";
 import type { JobEvent } from "./jobs.ts";
 import type { RedeemRequest } from "./sessions.ts";
 import type { AccessTable, GrantTable } from "./grants.ts";
@@ -23,6 +30,7 @@ import {
   type JobCommand,
   type StateScope,
   V3_PROTOCOL,
+  speaksStats,
   type WorkerMessage,
   decodeWorkerMessage,
 } from "./protocol.ts";
@@ -44,7 +52,13 @@ export interface MachineIdentity {
   readonly clientSecret: string;
 }
 
-export type JobOutcome = { readonly ok: boolean; readonly output: string; readonly backup?: BackupReport };
+export type JobOutcome = {
+  readonly ok: boolean;
+  readonly output: string;
+  readonly backup?: BackupReport;
+  /** A Compose deploy: the release that it left running (#384). */
+  readonly deploy?: DeployReport;
+};
 
 /** The jobs of the kernel `jobs` table that run on this machine. */
 export interface JobRunner {
@@ -221,6 +235,12 @@ export interface ConnectionDeps {
   readonly handshakeMs?: number;
   /** Why direct Sessions to this machine do not work, for `status`. */
   readonly sessionProblem?: () => string | null;
+  /** Protocol 4.1: the metrics of this machine (metrics.ts). Missing: `stats` fails and no health goes out. */
+  readonly metrics?: {
+    stats(target: StatsTarget, windowMs: number, maxPoints: number): unknown;
+    /** Every card with a problem, for `card-health-sync`. */
+    health(): Record<CardId, CardHealth>;
+  };
   readonly log: (text: string) => void;
   /**
    * K-629: kitshn accepted this connection, so a new daemon can start to confirm its update. It names the title of
@@ -232,6 +252,9 @@ export interface ConnectionDeps {
     readonly sshCaPublicKey: string | null;
   }) => void;
 }
+
+/** The target of a `stats` request of the Worker. */
+export type StatsTarget = Extract<WorkerMessage, { type: "stats" }>["target"];
 
 /** Coordinates sequential jobs across WebSocket reconnects so `jobProgress` and `jobResult` are never lost. */
 export class JobHub {
@@ -298,6 +321,8 @@ export class Connection {
   readonly #pongWaiters = new Set<(answered: boolean) => void>();
   /** The Worker of this connection answers `CONNECT_PING`. */
   #workerPings = false;
+  /** The Worker of this connection reads `card-health` (protocol 4.1). */
+  #workerStats = false;
   /** A keepalive ping went out and nothing came back since. */
   #awaitingPong = false;
   readonly #unsubscribe: () => void;
@@ -387,6 +412,7 @@ export class Connection {
         return this.#refuse("the Worker accepted a connection that did not answer");
       this.#phase = "accepted";
       this.#workerPings = Number(message.protocol.split(".")[0]) >= 4;
+      this.#workerStats = speaksStats(message.protocol);
       if (this.deps.health) this.deps.health.pings = this.#workerPings;
       this.deps.onAccepted?.({
         machineName: message.machineName ?? null,
@@ -397,6 +423,9 @@ export class Connection {
       this.#sendExposures(true);
       this.deps.jobHub?.attach(this);
       this.deps.exec?.accepted();
+      // Healthy cards are left out, so a reconnect of a healthy machine sends an empty map and the Worker writes nothing.
+      if (this.#workerStats && this.deps.metrics !== undefined)
+        this.#send({ type: "card-health-sync", cards: this.deps.metrics.health() });
       return;
     }
     if (this.#phase !== "accepted") return this.#refuse(`the Worker sent ${message.type} before accepted`);
@@ -483,6 +512,11 @@ export class Connection {
         return void this.#respond(message.id, async () => {
           await this.#exec().stop(message.jobId, message.signal);
           return {};
+        });
+      case "stats":
+        return void this.#respond(message.id, async () => {
+          if (deps.metrics === undefined) throw new Error("this daemon keeps no metrics");
+          return deps.metrics.stats(message.target, message.windowMs, message.maxPoints);
         });
       case "job-output":
         return void this.#respond(message.id, async () =>
@@ -636,6 +670,12 @@ export class Connection {
   linkAudit(cardId: CardId, name: string, status: number) {
     if (this.#phase !== "accepted") return;
     this.#send({ type: "link-audit", cardId, name, status });
+  }
+
+  /** Protocol 4.1: a change of the health of a card. A Worker before 4.1 gets nothing. */
+  cardHealth(cardId: CardId, health: CardHealth | null) {
+    if (this.#phase !== "accepted" || !this.#workerStats) return;
+    this.#send({ type: "card-health", cardId, health });
   }
 
   cardStatus(cardId: CardId, status: "online" | "offline") {

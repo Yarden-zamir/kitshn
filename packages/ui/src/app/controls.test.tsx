@@ -80,14 +80,15 @@ describe("New Room and Room controls", () => {
 describe("Member editor", () => {
   const openWho = async () => {
     await room("Games");
-    await userEvent.click(screen.getByRole("button", { name: "Who ▸" }));
-    return screen.getByRole("complementary", { name: "Who" });
+    await userEvent.click(screen.getByRole("button", { name: "Who" }));
+    return screen.getByRole("dialog", { name: /^Who/ });
   };
+  const members = (who: HTMLElement) => within(who).getByRole("listbox", { name: "Members" });
 
   it("adds a token leaf with its Access service token id", async () => {
     const { call } = renderApp();
     const who = await openWho();
-    await userEvent.click(within(who).getByRole("button", { name: "+ Member" }));
+    await userEvent.click(within(who).getByRole("button", { name: "+ Add member" }));
     const form = await dialog("New Member");
     await userEvent.click(within(form).getByRole("button", { name: /Service token/ }));
     await userEvent.type(within(form).getByLabelText("Display name"), "ci-bot");
@@ -102,13 +103,14 @@ describe("Member editor", () => {
       externalId: "abc.access",
       serviceTokenId: "tok-1",
     });
-    expect(await within(who).findByRole("button", { name: /ci-bot/ })).toBeTruthy();
+    // The new Member takes the selection of the panel.
+    expect(await within(members(who)).findByRole("option", { name: /^ci-bot/, selected: true })).toBeTruthy();
   });
 
   it("makes a set, then blocks the cycle when its member set is edited", async () => {
     const { call } = renderApp();
     const who = await openWho();
-    await userEvent.click(within(who).getByRole("button", { name: "+ Member" }));
+    await userEvent.click(within(who).getByRole("button", { name: "+ Add member" }));
     const form = await dialog("New Member");
     await userEvent.click(within(form).getByRole("button", { name: /^Group/ }));
     await userEvent.type(within(form).getByLabelText("Display name"), "everyone");
@@ -120,10 +122,9 @@ describe("Member editor", () => {
       expect.objectContaining({ kind: "set", name: "everyone", memberIds: ["family", "you"] }),
     );
 
-    const family = await within(who).findByRole("button", { name: /^family/ });
-    family.focus();
-    await userEvent.keyboard("{Enter}");
-    await userEvent.click(within(who).getByRole("button", { name: "Edit family" }));
+    await userEvent.click(await within(members(who)).findByRole("option", { name: /^family/ }));
+    await userEvent.click(within(who).getByRole("button", { name: "More actions" }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "Edit identity…" }));
     const edit = await dialog("Edit family");
     const cycle = within(edit).getByRole("checkbox", {
       name: "everyone · holds this set",
@@ -683,8 +684,8 @@ it("renders no native title and no <select> in the new dialogs and editors", asy
   expect(document.body.querySelectorAll("[title], select")).toHaveLength(0);
   fireEvent.keyDown(window, { key: "k", metaKey: true });
   await dialog("Command palette");
-  await userEvent.click(screen.getByRole("button", { name: "Who ▸" }));
-  await userEvent.click(screen.getByRole("button", { name: "+ Member" }));
+  await userEvent.click(screen.getByRole("button", { name: "Who" }));
+  await userEvent.click(screen.getByRole("button", { name: "+ Add member" }));
   await dialog("New Member");
   await openCreate("New Room");
   expect(document.body.querySelectorAll("[title], select")).toHaveLength(0);

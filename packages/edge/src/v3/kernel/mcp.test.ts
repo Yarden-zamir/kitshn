@@ -3,7 +3,9 @@ import { describe, expect, it } from "vitest";
 import { INTENT_MAX_CHARS } from "@kitshn/core";
 import {
   MCP_PASSKEY_MESSAGE,
+  composeTools,
   execTools,
+  statsTools,
   handleMcp,
   kernelTools,
   mcpTools,
@@ -47,6 +49,16 @@ describe("kernel tools", () => {
   });
 });
 
+describe("stats tools", () => {
+  it("offer compose.stats and place.stats as reads, with no Ask arguments", () => {
+    expect(statsTools.map((tool) => tool.name)).toEqual(["compose.stats", "place.stats"]);
+    for (const tool of statsTools) {
+      expect(tool.annotations).toEqual({ readOnlyHint: true, destructiveHint: false });
+      expect(Object.keys((tool.inputSchema as { properties: object }).properties)).not.toContain("_intent");
+    }
+  });
+});
+
 describe("exec tools", () => {
   it("offer the exec ops that need no Session, as static tools beside the kernel ops", () => {
     expect(execTools.map((tool) => tool.name)).toEqual([
@@ -60,6 +72,9 @@ describe("exec tools", () => {
     expect(mcpTools(null).map((tool) => tool.name)).toEqual([
       ...opNames,
       ...execTools.map((tool) => tool.name),
+      ...statsTools.map((tool) => tool.name),
+      "compose.restart",
+      "compose.rollback",
     ]);
     const properties = (tool: string) => {
       const schema = execTools.find((each) => each.name === tool)?.inputSchema as
@@ -70,6 +85,21 @@ describe("exec tools", () => {
       expect.arrayContaining(["cardId", "action", "params", "_intent"]),
     );
     expect(properties("jobs.list")).not.toContain("_intent");
+  });
+});
+
+describe("compose tools", () => {
+  it("offer restart and rollback with their input fields and the Ask arguments", () => {
+    const properties = (tool: string) => {
+      const schema = composeTools.find((each) => each.name === tool)?.inputSchema as
+        { properties?: object } | undefined;
+      return Object.keys(schema?.properties ?? {});
+    };
+    expect(properties("compose.rollback")).toEqual(
+      expect.arrayContaining(["cardId", "releaseTag", "env", "_intent", "_duration"]),
+    );
+    expect(properties("compose.restart")).toEqual(expect.arrayContaining(["cardId", "service"]));
+    for (const tool of composeTools) expect(tool.annotations.readOnlyHint).toBe(false);
   });
 });
 

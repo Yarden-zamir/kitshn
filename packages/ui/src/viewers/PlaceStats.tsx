@@ -1,0 +1,88 @@
+// The CPU, memory and disk of a machine over 1h, 6h or 24h, with the deploys on it (`place.stats`). It reads on open,
+// on a window change and on Refresh only: no polling. When reading would ask for an approval or a passkey, it reads
+// only on Load metrics.
+import type { CardId, StatsWindow } from "@kitshn/core/client";
+import { useState } from "react";
+import { Loaded, useLoad } from "../panels/load.tsx";
+import type { StatsSource } from "../panels/source.ts";
+import { Button } from "../primitives/Button.tsx";
+import { Segmented } from "../primitives/Segmented.tsx";
+import { Sparkline } from "./Sparkline.tsx";
+import { StatsPrompt } from "./StatsPrompt.tsx";
+import { WINDOW_OPTIONS, bytesText, deployMarkers, pctText, windowSpan } from "./stats-format.ts";
+import "./stats.css";
+
+export interface PlaceStatsProps {
+  readonly placeId: CardId;
+  readonly name: string;
+  readonly stats: StatsSource;
+  /** Whether `place.stats` runs with no approval or passkey prompt (`canRunPassive`): only then does it read on open. */
+  readonly passive: boolean;
+}
+
+export function PlaceStats(props: PlaceStatsProps) {
+  const [asked, setAsked] = useState(false);
+  return props.passive || asked ? (
+    <PlaceStatsRead {...props} />
+  ) : (
+    <StatsPrompt title={props.name} className="machine-section" onLoad={() => setAsked(true)} />
+  );
+}
+
+function PlaceStatsRead({ placeId, name, stats }: PlaceStatsProps) {
+  const [window, setWindow] = useState<StatsWindow>("6h");
+  const { state, reload } = useLoad(() => stats.place(placeId, window), `${placeId} ${window}`);
+  return (
+    <section className="stats machine-section" aria-label={`Metrics of ${name}`}>
+      <div className="stats-bar">
+        <span className="label">Metrics</span>
+        <span className="grow" />
+        <Segmented label="Window" options={WINDOW_OPTIONS} value={window} onChange={setWindow} />
+        <Button size="sm" onClick={reload}>
+          Refresh
+        </Button>
+      </div>
+      <Loaded state={state} what="the metrics" onRetry={reload}>
+        {(data) => {
+          const { from, to } = windowSpan(window, data.samples);
+          const markers = deployMarkers(data.deploys);
+          const disk = data.samples.at(-1)?.diskTotalBytes ?? 0;
+          return (
+            <>
+              <Sparkline
+                label={`CPU · ${data.cpuCores} cores`}
+                points={data.samples.map((sample) => ({ at: sample.at, value: sample.cpuPct }))}
+                from={from}
+                to={to}
+                max={100}
+                tone="info"
+                format={pctText}
+                markers={markers}
+              />
+              <Sparkline
+                label={`Memory · ${bytesText(data.memTotalBytes)}`}
+                points={data.samples.map((sample) => ({ at: sample.at, value: sample.memUsedBytes }))}
+                from={from}
+                to={to}
+                max={data.memTotalBytes}
+                tone="violet"
+                format={bytesText}
+                markers={markers}
+              />
+              <Sparkline
+                label={`Disk · ${bytesText(disk)}`}
+                points={data.samples.map((sample) => ({ at: sample.at, value: sample.diskUsedBytes }))}
+                from={from}
+                to={to}
+                max={disk}
+                tone="warning"
+                format={bytesText}
+                markers={markers}
+              />
+            </>
+          );
+        }}
+      </Loaded>
+    </section>
+  );
+}

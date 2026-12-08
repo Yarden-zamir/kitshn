@@ -43,6 +43,16 @@ describe("card tile tooltips", () => {
   });
 });
 
+describe("card tile drift", () => {
+  it("tags an app whose store values changed after its deploy, and names the store in the tooltip", async () => {
+    render(<App demo source={demoRoomsSource({ latencyMs: 0, live: false })} />);
+    await screen.findByRole("region", { name: "Room Home lab" });
+    const tag = within(tile(/^riffle/)).getByText("Out of date");
+    expect(tipOf(tag.closest(".tile-drift"))).toContain("(secrets)");
+    expect(within(tile(/^trek-site/)).queryByText("Out of date")).toBeNull();
+  });
+});
+
 describe("card part tooltips setting", () => {
   it("leaves out the card part tooltips when Settings turns them off", async () => {
     localStorage.setItem("kitshn.ui.prefs", JSON.stringify({ tooltips: false }));
@@ -127,5 +137,55 @@ describe("Folder face", () => {
     expect(container.querySelector(".folder-slots")).toBeNull();
     expect(container.querySelector(".folder-mini")).toBeTruthy();
     expect(container.querySelector(".folder-count")?.textContent).toBe("5");
+  });
+});
+
+describe("card health badges", () => {
+  it("shows OOMKilled and Unhealthy with a tooltip, short on a 1×1 tile, and names them in the tile", async () => {
+    render(<App demo source={demoRoomsSource({ latencyMs: 0, live: false })} />);
+    await screen.findByRole("region", { name: "Room Sites" });
+    const riffle = tile(/^riffle,/);
+    expect(riffle.getAttribute("aria-label")).toContain("Unhealthy in web");
+    const unhealthy = within(riffle).getByRole("img", { name: "Unhealthy in web" });
+    expect(unhealthy.classList.contains("warning")).toBe(true);
+    expect(tipOf(unhealthy)).toBe("Unhealthy: a container fails its health check.");
+    const preview = tile(/^pr-88/);
+    const oom = within(preview).getByRole("img", { name: "OOMKilled in web" });
+    expect(oom.classList.contains("coral")).toBe(true);
+    // The badge text follows the tile size: the demo tiles of both are 1×1 or larger.
+    expect(["OOM", "OOMKilled"]).toContain(oom.textContent);
+    // A card with no problem has no badge.
+    expect(tile(/^trek-site/).querySelector(".health-badge")).toBeNull();
+  });
+
+  it("turns the status LED of a stopped or faulted app away from online, while its plugin status still says online", async () => {
+    const demo = demoRoomsSource({ latencyMs: 0, live: false });
+    const now = Date.now();
+    const source = {
+      ...demo,
+      load: async () => {
+        const snapshot = await demo.load();
+        return {
+          ...snapshot,
+          cardHealth: {
+            ...snapshot.cardHealth,
+            riffle: { state: "stopped", since: now, service: null, restarts: 0, exitCode: null },
+          },
+        } as typeof snapshot;
+      },
+    };
+    render(<App demo source={source} />);
+    await screen.findByRole("region", { name: "Room Sites" });
+    // Stopped: the coral LED alone says it, with no second badge.
+    const riffle = tile(/^riffle,/);
+    expect(riffle.classList.contains("down")).toBe(true);
+    expect(riffle.getAttribute("aria-label")).toBe("riffle, compose-app, stopped");
+    expect(within(riffle).getByRole("img", { name: /riffle is stopped/ }).classList).toContain("stopped");
+    expect(riffle.querySelector(".health-badge")).toBeNull();
+    // OOMKilled: offline, never the green online LED.
+    const preview = tile(/^pr-88/);
+    expect(preview.classList.contains("down")).toBe(true);
+    expect(within(preview).getByRole("img", { name: /pr-88 is offline/ }).classList).toContain("offline");
+    expect(preview.querySelector(".dot:not(.offline)")).toBeNull();
   });
 });

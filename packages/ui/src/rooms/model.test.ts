@@ -24,11 +24,11 @@ import {
   memberReach,
   memberRoomCounts,
   packRoom,
+  reachedRooms,
   rollup,
   roomColors,
   sumWires,
 } from "./model.ts";
-import { reachedRooms } from "./WhoDrawer.tsx";
 import type { RoomsSnapshot } from "./source.ts";
 
 const NOW = Date.UTC(2026, 11, 1, 12);

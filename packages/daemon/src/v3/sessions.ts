@@ -67,6 +67,8 @@ export interface SessionDeps {
   /** The folder where a command that names no `cwd` runs: the daemon user's home. */
   readonly home: string;
   readonly env?: Readonly<Record<string, string | undefined>>;
+  /** The Compose project that serves a card now (`activeProjectOf`), for an Action of a Compose service. */
+  readonly projectOf?: (cardId: CardId) => string;
 }
 
 type ProcessSpec = Extract<JobSpec, { kind: "run" | "action" }>;
@@ -82,6 +84,7 @@ export function processOf(
   spec: ProcessSpec,
   home: string,
   env: Readonly<Record<string, string | undefined>> = process.env,
+  project: (cardId: CardId) => string = projectOf,
 ): JobProcess {
   if (spec.kind === "action")
     for (const name of Object.keys(spec.env)) {
@@ -98,7 +101,7 @@ export function processOf(
         "docker",
         "compose",
         "-p",
-        projectOf(spec.cardId),
+        project(spec.cardId),
         "exec",
         "-T",
         ...(spec.cwd === null ? [] : ["-w", spec.cwd]),
@@ -232,7 +235,7 @@ class Session {
     switch (spec.kind) {
       case "run":
       case "action": {
-        const process = processOf(spec, deps.home, deps.env);
+        const process = processOf(spec, deps.home, deps.env, deps.projectOf);
         return processSession(this, (sink) => deps.jobs.start(jobId, process, sink), true);
       }
       case "attach": {
@@ -757,13 +760,13 @@ export async function waitFor(
 export function execPort(
   jobs: Jobs,
   sessions: SessionServer,
-  deps: Pick<SessionDeps, "home" | "env">,
+  deps: Pick<SessionDeps, "home" | "env" | "projectOf">,
 ): ExecPort {
   return {
     async start(jobId, spec, wait) {
       if (spec.kind !== "run" && spec.kind !== "action")
         throw new Error(`job-start runs a process, not a ${spec.kind} Session`);
-      const process = processOf(spec, deps.home, deps.env);
+      const process = processOf(spec, deps.home, deps.env, deps.projectOf);
       if (wait === null) {
         await jobs.start(jobId, process);
         return {};

@@ -46,12 +46,13 @@ import {
   type RepoPreviewPolicy,
 } from "../plugins/github.ts";
 import { RegistryError, createRegistry, type Registry } from "../plugins/registry.ts";
-import { sqlAllowedRuns } from "../plugins/sql.ts";
+import { sqlAllowedRuns, sqlCards, sqlValues } from "../plugins/sql.ts";
 import { answerableAsks, answersAsk, askUrl, askView, callerAsks, sha256Hex, type AskSpec } from "./asks.ts";
 import { askBindingKey, readSecret, secretOnce, secretsKey, writeSecret } from "./secrets.ts";
 import { CONNECT_PING, CONNECT_PONG } from "../../../../daemon/src/v3/protocol.ts";
 import { ACTIVE_JOB_STATES } from "../db/schema.ts";
-import { isExecOp, jobEvent, type ExecRuntime } from "./exec.ts";
+import { deployOf, isExecOp, jobEvent, type ExecRuntime } from "./exec.ts";
+import { isStatsOp, seesCard } from "./stats.ts";
 import { prunePasses, redeemPass } from "./passes.ts";
 import { isPasskeyCliPath, nextPasskeyCliExpiry, passkeyCliRoute, sweepPasskeyCli } from "./passkey-cli.ts";
 import { passHash, sessionHostname } from "@kitshn/core";
@@ -74,7 +75,8 @@ import {
   type HostClaimant,
 } from "./zones.ts";
 import { envOfCard, recipeCards } from "./recipes.ts";
-import type { StoreApps } from "../plugins/stores.ts";
+import { callerProdEnv, type StoreApps, type StoresConfig } from "../plugins/stores.ts";
+import { deployed, envChanged, removed, type DriftDeps } from "./drift.ts";
 import { EnvBindings, type EnvBindings as EnvBindingsType } from "../../../../kitshn/src/v3/env.ts";
 import {
   reconcileCloudflare,
@@ -432,6 +434,44 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return null;
   }
 
+  /** What the `stores` plugin and the drift check read; null without KITSHN_STORES_KEY. */
+  protected storesConfig(sql: SqlStorage): StoresConfig | null {
+    const masterKey = this.masterKey();
+    if (masterKey === null) return null;
+    return {
+      masterKey,
+      cards: sqlCards(sql),
+      rows: sqlValues(sql),
+      apps: this.storeApps(sql),
+      onEnvChange: (change) => envChanged(this.driftDeps(), change),
+    };
+  }
+
+  private driftDeps(): DriftDeps {
+    const sql = this.ctx.storage.sql;
+    return {
+      sql,
+      stores: this.storesConfig(sql),
+      now: () => Date.now(),
+      changed: () => this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]),
+    };
+  }
+
+  /**
+   * A Job ended. A deploy or rollback of an app that succeeded stores the release that runs now and the fingerprint of
+   * its env, which clears its drift (#384); a teardown drops them. A failure here only logs: the Job itself succeeded.
+   */
+  protected async jobDone(job: store.Job): Promise<void> {
+    if (job.state !== "succeeded" || job.cardId === null) return;
+    try {
+      if (job.kind === "teardown") removed(this.driftDeps(), job.cardId as CardId);
+      else if (job.kind === "deploy" || job.kind === "rollback")
+        await deployed(this.driftDeps(), job.cardId as CardId, deployOf(job.progress));
+    } catch (error) {
+      console.error(`v3 deploy state of ${job.cardId} not saved`, error);
+    }
+  }
+
   /** K-1714: the key of `askBinding`, derived once per instance. */
   protected askKey(): Promise<Uint8Array<ArrayBuffer>> {
     this.askKeyOnce ??= askBindingKey(this.ctx.storage.sql, this.masterKey());
@@ -747,6 +787,114 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return null;
   }
 
+  /**
+   * #384: starts the `kitshn.yml` workflow of a repo for a redeploy. null: no GitHub App is configured, so the caller
+   * runs `kitshn deploy` itself.
+   */
+  protected dispatchWorkflow(
+    _repoId: string,
+    _branch: string | null,
+  ): Promise<{ repo: string; branch: string; url: string }> | null {
+    return null;
+  }
+
+  /**
+   * #384: the production env of an app as the caller may read it from the stores, for a rollback or a redeploy.
+   * `elsewhere`: kitshn cannot give every key (no stored recipe, or a key that no store gives, a `KITSHN_<KEY>` param of
+   * the workflow), so the env must come from the repo. A store that the caller may not use throws `refused`, and a
+   * value or binding that is wrong throws `invalid`: neither may fall back to the workflow, which runs as the repo.
+   */
+  private async appEnvOf(
+    cardId: CardId,
+    caller: { readonly memberId: MemberId; readonly passkey: boolean },
+  ): Promise<{ readonly values: Record<string, string> } | { readonly elsewhere: string }> {
+    const sql = this.ctx.storage.sql;
+    const stores = this.storesConfig(sql);
+    const env = stores === null ? null : await callerProdEnv(stores, cardId, { ...caller, now: Date.now() });
+    if (env === null)
+      return {
+        elsewhere: `kitshn holds no stored recipe of ${cardId}, so it cannot tell its env. Run kitshn rollback from its repo, or pass env.`,
+      };
+    if (env.problems.length > 0)
+      throw new PluginError(
+        env.denied ? "refused" : "invalid",
+        `The env of ${cardId} is not ready: ${env.problems.join("; ")}.`,
+      );
+    if (env.required.length > 0)
+      return {
+        elsewhere: `No store gives ${env.required.join(", ")} of ${cardId}. Put them in a store of the app, or run kitshn rollback from its workflow.`,
+      };
+    return { values: env.values };
+  }
+
+  /** `appEnvOf` for a rollback, which has no workflow to fall back to: `elsewhere` throws `invalid`. */
+  private async appEnvFor(
+    cardId: CardId,
+    caller: { readonly memberId: MemberId; readonly passkey: boolean },
+  ): Promise<Record<string, string>> {
+    const env = await this.appEnvOf(cardId, caller);
+    if ("elsewhere" in env) throw new PluginError("invalid", env.elsewhere);
+    return env.values;
+  }
+
+  /**
+   * #384: `deploy.redeploy` on the machine: the active release starts again with the current store values, as a
+   * `rollback` Job, so a blue/green app switches only after its health check.
+   */
+  private async machineRedeploy(
+    cardId: CardId,
+    placeId: CardId,
+    caller: { readonly memberId: MemberId; readonly passkey: boolean },
+    input: { readonly releaseTag: string; readonly env: Record<string, string> },
+  ): Promise<{ jobId: string; releaseTag: string }> {
+    const bridge = this.bridge();
+    if (bridge === null) throw new PluginError("offline", "This kitshn takes no daemon connections.");
+    const sql = this.ctx.storage.sql;
+    const save = (job: store.Job) => {
+      store.putJob(sql, job);
+      const { id: jobId, state, kind } = job;
+      this.publish([
+        { event: { type: "job.updated", jobId, state, cardId, kind, progress: null }, to: "all" },
+      ]);
+    };
+    const job: store.Job = {
+      id: crypto.randomUUID(),
+      placeId,
+      cardId,
+      kind: "rollback",
+      caller: caller.memberId,
+      state: "running",
+      progress: null,
+      summary: "redeploy with the current store values",
+      createdAt: Date.now(),
+    };
+    save(job);
+    let output: unknown;
+    try {
+      output = await bridge.machineCall(placeId, cardId, "compose.rollback", caller.memberId, input);
+    } catch (error) {
+      save({
+        ...job,
+        state: "failed",
+        summary: error instanceof Error ? error.message : "The redeploy failed.",
+      });
+      throw error;
+    }
+    const deploy = deployOf({
+      deploy: (typeof output === "object" && output !== null
+        ? (output as { deploy?: unknown }).deploy
+        : null) as store.Json,
+    });
+    const done: store.Job = {
+      ...job,
+      state: "succeeded",
+      progress: { deploy: deploy as unknown as store.Json },
+    };
+    save(done);
+    await this.jobDone(done);
+    return { jobId: job.id, releaseTag: deploy?.releaseTag ?? input.releaseTag };
+  }
+
   /** Sends one Web Push message (K-1907). Tests override it, so they never reach a push service. */
   protected sendPush(
     target: PushTarget,
@@ -1018,6 +1166,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         };
       },
       machinePlugins: (placeId) => this.bridge()?.report(placeId).plugins ?? [],
+      redeploy: {
+        env: async (cardId, caller) => {
+          const env = await this.appEnvOf(cardId, caller);
+          return "elsewhere" in env ? null : env.values;
+        },
+        machine: (cardId, placeId, caller, input) => this.machineRedeploy(cardId, placeId, caller, input),
+        dispatch: (repoId, branch) => this.dispatchWorkflow(repoId, branch),
+      },
     });
     const device = devicePlugin({
       storage: this.ctx.storage,
@@ -1096,6 +1252,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
                   return ca === null ? null : caPublicLine(ca);
                 },
               },
+              (job) => void this.jobDone(job),
+              (cardId, caller) => this.appEnvFor(cardId, caller),
             );
       // K-627: the first use after a wake. A socket that hibernated through a deploy sends no new `status`.
       this.connectOnce?.updateDaemons();
@@ -1112,6 +1270,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (
       isOpName(name) ||
       isExecOp(name) ||
+      isStatsOp(name) ||
       edge.ops.has(name) ||
       edge.plugins.has(name.slice(0, name.indexOf(".")))
     )
@@ -1620,7 +1779,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
 
   /**
    * The `place` leaf of an attested subject. Its first call makes it, with a History entry by the machine, so Asks and
-   * the Who drawer name it and an owner can wire it. A token with a `group` also puts the new leaf in the Member set
+   * the Who panel name it and an owner can wire it. A token with a `group` also puts the new leaf in the Member set
    * of that group (`attestedGroupId`), which the first such leaf makes. Only the first call does this, so a leaf that
    * an owner took out of the set stays out. A read (`create` false) makes no leaf and gets null; a pause makes none
    * either (K-1504), as a new Member can raise access. Known limit: the leaf stays after its last token expires; an
@@ -1762,6 +1921,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   ): Promise<OpOutcome> {
     const askKey = await this.askKey();
     const exec = this.execRuntime();
+    const bridge = this.bridge();
     const outcome = await runOp(this.ctx.storage, caller, name, input, Date.now(), {
       askKey,
       registry: this.registryFor(name, input),
@@ -1769,8 +1929,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       publish: (events) => this.publish(events),
       machineStatus: (placeId) => this.machineStatus(placeId),
       onApprovedAsk: (spec) => this.approvedAsk(spec),
+      onJobDone: (job) => this.jobDone(job),
       host: this.deployment()?.host ?? null,
       ...(exec === undefined ? {} : { exec }),
+      ...(bridge === null
+        ? {}
+        : { stats: { speaksStats: (placeId) => bridge.speaksStats(placeId), stats: bridge.stats } }),
       joinsMachines: this.accountApi() !== null,
       zones: this.zones(),
     });
@@ -1801,11 +1965,19 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       if (!(ACTIVE_JOB_STATES as readonly string[]).includes(event.state))
         this.pushLater(`the end of job ${event.jobId}`, () => this.pushJobEnd(event.jobId));
     }
+    let graph: Graph | null = null;
     for (const { event, to } of broadcasts) {
       const sockets =
         to === "all"
           ? this.ctx.getWebSockets(TAB_TAG)
-          : [...new Set(to.flatMap((id) => this.ctx.getWebSockets(id)))];
+          : "card" in to
+            ? this.ctx.getWebSockets(TAB_TAG).filter((socket) => {
+                graph ??= loadGraph(this.ctx.storage.sql);
+                const viewer = this.ctx.getTags(socket).find((tag) => tag !== TAB_TAG) as
+                  MemberId | undefined;
+                return viewer !== undefined && seesCard(graph, viewer, to.card as CardId, Date.now());
+              })
+            : [...new Set(to.flatMap((id) => this.ctx.getWebSockets(id)))];
       const message = JSON.stringify(event satisfies LiveEvent);
       for (const socket of sockets) {
         try {

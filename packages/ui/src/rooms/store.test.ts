@@ -448,3 +448,28 @@ describe("moveCards", () => {
     );
   });
 });
+
+describe("card health", () => {
+  it("patches the badge of a card on card.health with no reload, and drops it when the card is healthy", async () => {
+    const demo = demoRoomsSource({ latencyMs: 0, live: false });
+    let push: (event: LiveEvent) => void = () => {};
+    const source: RoomsSource = {
+      ...demo,
+      load: vi.fn(demo.load),
+      subscribe: (onEvent) => {
+        push = onEvent;
+        return () => {};
+      },
+    };
+    const hook = renderHook(() => useRooms(source, () => {}));
+    await waitFor(() => expect(hook.result.current.snapshot).not.toBeNull());
+    expect(hook.result.current.snapshot?.cardHealth?.["riffle"]?.state).toBe("unhealthy");
+    const loads = vi.mocked(source.load).mock.calls.length;
+    const loop = { state: "crash-loop", since: 1, service: "web", restarts: 4, exitCode: 1 } as const;
+    act(() => push({ type: "card.health", cardId: "jellyfin", health: loop }));
+    expect(hook.result.current.snapshot?.cardHealth?.["jellyfin"]).toEqual(loop);
+    act(() => push({ type: "card.health", cardId: "riffle", health: null }));
+    expect(hook.result.current.snapshot?.cardHealth).not.toHaveProperty("riffle");
+    expect(vi.mocked(source.load).mock.calls.length).toBe(loads);
+  });
+});

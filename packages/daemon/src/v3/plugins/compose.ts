@@ -1,7 +1,7 @@
 // The `compose` machine plugin: Docker Compose apps (`compose-app` cards). By default the app listens on a Unix socket
 // at `$KITSHN_DEFAULT_SOCKET` (`$KITSHN_SOCKET_DIR/default.sock`), so no host port is taken (K-607); a recipe may name
-// a free loopback port instead.
-import type { CardId } from "@kitshn/core/client";
+// a free loopback port instead. Releases, blue/green slots and rollbacks are in compose-release.ts (#384).
+import { COMMIT_SHA, DEPLOY_STRATEGIES, type CardId } from "@kitshn/core/client";
 import { Schema } from "effect";
 import { createHash } from "node:crypto";
 import {
@@ -20,24 +20,62 @@ import type { BackupHook, BackupPath } from "../backup.ts";
 import type { JobOutcome, MachineIdentity } from "../connect.ts";
 import type { AccessTable } from "../grants.ts";
 import type { MachinePlugin } from "../plugin.ts";
-import type { ComposeDeployCommand, Exposure, Service } from "../protocol.ts";
+import type { PreviewLimitsView } from "@kitshn/core/client";
+import {
+  type ComposeDeployCommand,
+  type Exposure,
+  Healthcheck,
+  previewDeployFields,
+  type Service,
+} from "../protocol.ts";
+import {
+  preparePreviewGroup,
+  previewCap,
+  previewLimitsView,
+  releasePreviewGroup,
+  withPreviewLimits,
+  type CgroupDeps,
+  type PreviewLimits,
+  type PreviewPlan,
+} from "../preview-limits.ts";
 import { type Runner, errorText, must } from "../run.ts";
 import { withAppEnv } from "../../appEnv.ts";
-import { Command, Hostname, Port, Text, cardOf, decode, readJson, writeJson } from "./common.ts";
+import { Command, Hostname, Port, Text, cardOf, decode } from "./common.ts";
+import {
+  APP_SOCKET,
+  type AppRecord,
+  type RolloutPlan,
+  type Source,
+  activeProjectOf,
+  allProjects,
+  appFolderOf,
+  keepReleases,
+  pinVolumes,
+  previousRelease,
+  projectOf,
+  readRecord,
+  recordFileOf,
+  releaseFile,
+  removeReleases,
+  rollout,
+  withCardLock,
+} from "./compose-release.ts";
 
-/** The socket file that a Compose app serves in `$KITSHN_SOCKET_DIR` (`$KITSHN_DEFAULT_SOCKET`). */
-export const APP_SOCKET = "default.sock";
+export { APP_SOCKET, activeProjectOf, projectOf };
 const MAX_COMPOSE_BYTES = 1024 * 1024;
 /** Maximum output tail returned in a jobResult summary. */
 const MAX_OUTPUT_CHARS = 64 * 1024;
 
+const Strategy = Schema.Literals(DEPLOY_STRATEGIES);
+const Commit = Schema.String.check(Schema.isPattern(COMMIT_SHA));
+const Env = Schema.Record(Schema.String, Schema.String);
 const DeployInput = Schema.Struct({
   compose: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(MAX_COMPOSE_BYTES)),
   /**
    * The app's own values (store values and params). They go to `docker compose` in its environment, never to disk;
    * each service gets them (K-822), and `${VAR}` in the Compose file reads them too.
    */
-  env: Schema.Record(Schema.String, Schema.String),
+  env: Env,
   /** `KITSHN_RECIPE` and `KITSHN_ENVIRONMENT`. Optional, so a CLI from before them still deploys. */
   recipeKey: Schema.optionalKey(Text),
   environment: Schema.optionalKey(Text),
@@ -48,25 +86,60 @@ const DeployInput = Schema.Struct({
   port: Schema.NullOr(Port),
   /** Capability 7: a zero-downtime dump, such as `sqlite3 /data/app.db ".backup /data/dump.db"`. */
   dump: Schema.NullOr(Schema.Struct({ service: Text, command: Command })),
+  /** #384. Missing: `recreate`, as from a CLI before it. */
+  strategy: Schema.optionalKey(Strategy),
+  healthcheck: Schema.optionalKey(Healthcheck),
+  commit: Schema.optionalKey(Commit),
+  /** K-906: only for a preview card (preview-limits.ts). */
+  ...previewDeployFields,
 });
 const LogsInput = Schema.Struct({ tail: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 5000 })) });
 const RemoveInput = Schema.Struct({ volumes: Schema.Boolean });
+const RestartInput = Schema.Struct({
+  service: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$/))),
+});
+const RollbackInput = Schema.Struct({
+  releaseTag: Schema.optionalKey(Text),
+  /** The values that the release starts with: the Worker reads them from the stores, or the caller sends them. */
+  env: Schema.optionalKey(Env),
+});
 
-interface AppRecord {
-  readonly cardId: CardId;
-  readonly hostname: string;
-  readonly hostnames?: readonly string[];
-  readonly service: Service;
-  readonly dump: { readonly service: string; readonly command: readonly string[] } | null;
+/** The Compose apps of a data folder, from their records. Reads files only: no Docker. */
+export function composeApps(data: string): AppRecord[] {
+  const appsFolder = join(data, "apps");
+  if (!existsSync(appsFolder)) return [];
+  return readdirSync(appsFolder).flatMap((cardId) => {
+    try {
+      const app = readRecord(data, cardId as CardId);
+      return app === null ? [] : [app];
+    } catch {
+      return [];
+    }
+  });
 }
 
-/** A Compose project name: Docker takes only lowercase, so a card id with uppercase is refused, never folded. */
-export function projectOf(cardId: CardId): string {
-  if (!/^[a-z0-9][a-z0-9_-]*$/.test(cardId))
-    throw new Error(
-      `the card id ${cardId} is not a valid Compose project name (lowercase letters, digits, - and _)`,
-    );
-  return cardId;
+/** The cap of a preview app as `compose.stats` shows it, or null for an app with none. */
+export function composePreviewLimits(data: string, cardId: CardId): PreviewLimitsView | null {
+  const app = readRecord(data, cardId);
+  return app?.preview === undefined ? null : previewLimitsView(app.preview);
+}
+
+/**
+ * K-906: the plan of a preview deploy, or null for production and for a deploy with no cap. `count` takes the other
+ * previews of the group that this machine runs, and this one.
+ */
+async function planPreview(
+  cgroup: CgroupDeps,
+  data: string,
+  cardId: CardId,
+  input: { readonly previewGroup?: CardId | undefined; readonly previewLimits?: PreviewLimits | undefined },
+): Promise<PreviewPlan | null> {
+  const cap = previewCap(cardId, input.previewGroup, input.previewLimits);
+  if (cap === null) return null;
+  const others = composeApps(data).filter(
+    (app) => app.cardId !== cardId && app.preview?.group === cap.group,
+  ).length;
+  return preparePreviewGroup(cgroup, cap.group, cap.limits, others + 1);
 }
 
 /** K-607: short and fixed in length, so the socket path fits the 104-byte limit of macOS. */
@@ -75,7 +148,7 @@ export const composeSocketFolder = (data: string, cardId: CardId) =>
 
 /** Creates app runtime folders with container-writable socket permissions (needed for rootless Docker). */
 function prepareAppFolders(data: string, cardId: CardId) {
-  const folder = join(data, "apps", cardId);
+  const folder = appFolderOf(data, cardId);
   const dataDir = join(folder, "data");
   const logDir = join(folder, "logs");
   const paramsFile = join(folder, "params.env");
@@ -97,7 +170,8 @@ type AppFolders = ReturnType<typeof prepareAppFolders>;
 
 /**
  * K-822: the variables of a Compose app: its Access values, its own `env`, then the kitshn values, which win over
- * `env`. The Access values come from the table that the Worker pushes, so each deploy reads the current ones.
+ * `env`. The Access values come from the table that the Worker pushes, so each deploy reads the current ones. The
+ * socket folder and the port are those of the slot that the app starts in (compose-release.ts).
  */
 function appEnv(
   access: AccessTable | undefined,
@@ -105,6 +179,7 @@ function appEnv(
   folders: AppFolders,
   recipe: { readonly recipeKey?: string | undefined; readonly environment?: string | undefined },
   env: Readonly<Record<string, string>>,
+  slot: { readonly socketDir: string; readonly port: number | null },
 ): Record<string, string> {
   const teamDomain = access?.teamDomain ?? null;
   const audiences = access?.audiences(cardId) ?? [];
@@ -119,45 +194,133 @@ function appEnv(
     ...(recipe.recipeKey === undefined ? {} : { KITSHN_RECIPE: recipe.recipeKey }),
     ...(recipe.environment === undefined ? {} : { KITSHN_ENVIRONMENT: recipe.environment }),
     KITSHN_DEPLOYMENT: cardId,
-    KITSHN_SOCKET_DIR: folders.sockets,
-    KITSHN_DEFAULT_SOCKET: join(folders.sockets, APP_SOCKET),
+    KITSHN_SOCKET_DIR: slot.socketDir,
+    KITSHN_DEFAULT_SOCKET: join(slot.socketDir, APP_SOCKET),
+    ...(slot.port === null ? {} : { KITSHN_PORT: String(slot.port) }),
     KITSHN_DATA_DIR: folders.dataDir,
     KITSHN_LOG_DIR: folders.logDir,
     KITSHN_PARAMS_FILE: folders.paramsFile,
   };
 }
 
+/** `docker compose config --format json` of a file, as parsed JSON. `--no-interpolate` leaves `${VAR}` lines. */
+async function readConfig(
+  runner: Runner,
+  project: string,
+  file: string,
+  cwd: string,
+  env: Readonly<Record<string, string>>,
+  interpolate: boolean,
+): Promise<unknown> {
+  const text = await must(
+    runner,
+    "docker compose config",
+    [
+      "docker",
+      "compose",
+      "-p",
+      project,
+      "-f",
+      file,
+      "config",
+      ...(interpolate ? [] : ["--no-interpolate"]),
+      "--format",
+      "json",
+    ],
+    { cwd, env },
+  );
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    throw new Error("docker compose config gave no JSON settings.");
+  }
+}
+
 /**
  * K-822: the Compose settings for `up`, in which every service gets each variable of `env`, so the Compose file needs
  * no `${VAR}` line; a value that the app sets itself wins. Each one goes in with no value, and Compose fills it in
  * from its own environment at `up`. The result holds the values that `${VAR}` lines interpolated, so it goes to
- * `up` on stdin and never to disk or a log.
+ * `up` on stdin and never to disk or a log. Every slot shares the app's named volumes (`pinVolumes`).
+ *
+ * K-906: a preview cap goes on the settings of the slot only, never on a kept release, so a rollback starts with the
+ * cap of the app record. Known limit: during a blue/green cutover both slots run under the cap (a cgroup mode) or each
+ * with its own share (`compose-divided`) until the old slot goes.
  */
-async function composeConfig(
+function sourceOf(
   runner: Runner,
   cardId: CardId,
   file: string,
-  cwd: string,
-  env: Readonly<Record<string, string>>,
-): Promise<string> {
-  const text = await must(
-    runner,
-    "docker compose config",
-    ["docker", "compose", "-p", projectOf(cardId), "-f", file, "config", "--format", "json"],
-    { cwd, env },
-  );
-  let config: unknown;
-  try {
-    config = JSON.parse(text);
-  } catch {
-    throw new Error("docker compose config gave no JSON settings.");
-  }
-  return JSON.stringify(withAppEnv(config, { fromEnv: Object.keys(env) }));
+  where: {
+    readonly projectDir: string;
+    readonly cwd: string;
+    readonly build: boolean;
+    readonly release: string | null;
+  },
+  preview: PreviewPlan | null,
+): Source {
+  return {
+    ...where,
+    async config(project, env) {
+      const config = await readConfig(runner, project, file, where.cwd, env, true);
+      const settings = pinVolumes(withAppEnv(config, { fromEnv: Object.keys(env) }), cardId, project);
+      return JSON.stringify(preview === null ? settings : withPreviewLimits(settings, preview));
+    },
+    keep: (project) =>
+      where.release !== null
+        ? null
+        : readConfig(runner, project, file, where.cwd, {}, false).then((raw) =>
+            pinVolumes(raw, cardId, project),
+          ),
+  };
 }
 
 function recordHostnames(app: AppRecord): readonly string[] {
   return app.hostnames !== undefined && app.hostnames.length > 0 ? app.hostnames : [app.hostname];
 }
+
+/** The settings of a deploy, a bundle deploy or a rollback that a rollout needs. */
+function planOf(
+  access: AccessTable | undefined,
+  cardId: CardId,
+  folders: AppFolders,
+  input: {
+    readonly env: Readonly<Record<string, string>>;
+    readonly recipeKey?: string | undefined;
+    readonly environment?: string | undefined;
+    readonly hostnames: readonly string[];
+    readonly port: number | null;
+    readonly dump: AppRecord["dump"];
+    readonly strategy?: AppRecord["strategy"] | undefined;
+    readonly healthcheck?: AppRecord["healthcheck"] | undefined;
+    readonly commit?: string | null | undefined;
+    readonly preview: PreviewPlan | null;
+  },
+): RolloutPlan {
+  const defaultSocket = join(folders.sockets, APP_SOCKET);
+  const service: Service =
+    input.port === null ? { kind: "unix", path: defaultSocket } : { kind: "port", port: input.port };
+  return {
+    cardId,
+    sockets: folders.sockets,
+    env: (slot) => appEnv(access, cardId, folders, input, input.env, slot),
+    strategy: input.strategy ?? "recreate",
+    healthcheck: input.healthcheck,
+    port: input.port,
+    commit: input.commit ?? null,
+    record: {
+      cardId,
+      hostname: input.hostnames[0]!,
+      hostnames: [...input.hostnames],
+      service,
+      dump: input.dump,
+      ...(input.recipeKey === undefined ? {} : { recipeKey: input.recipeKey }),
+      ...(input.environment === undefined ? {} : { environment: input.environment }),
+      ...(input.preview === null ? {} : { preview: input.preview }),
+    },
+  };
+}
+
+const KEEP = () => keepReleases(process.env["KITSHN_KEEP_RELEASES"]);
 
 export interface ComposeBundleDeps {
   readonly data: string;
@@ -165,7 +328,9 @@ export interface ComposeBundleDeps {
   readonly identity: Pick<MachineIdentity, "server" | "clientId" | "clientSecret">;
   readonly access?: AccessTable;
   readonly fetcher?: typeof fetch;
-  readonly onDeployed?: () => void;
+  readonly onDeployed?: (cardId: CardId) => void;
+  /** K-906: how a preview cap reaches cgroups; `runner` on this platform when missing. */
+  readonly cgroup?: CgroupDeps;
 }
 
 /**
@@ -295,8 +460,8 @@ export function validateTarGz(bytes: Uint8Array): void {
 
 /**
  * Runs a `compose-deploy` job from a source archive stored in R2: downloads the tarball with the machine's Access
- * service token, extracts into a fresh staging folder under `apps/<cardId>`, runs `docker compose up -d --build`,
- * streams output to `onProgress`, writes `kitshn.json` with all hostnames, and cleans up old source folders.
+ * service token, extracts into a fresh staging folder under `apps/<cardId>`, rolls the release out (build, then
+ * `up` in place or in the other slot), streams output to `onProgress`, and cleans up old source folders.
  */
 export async function deployComposeBundle(
   deps: ComposeBundleDeps,
@@ -304,98 +469,81 @@ export async function deployComposeBundle(
   onProgress?: (chunk: string) => void,
 ): Promise<JobOutcome> {
   const { cardId } = command;
-  projectOf(cardId);
-  const folders = prepareAppFolders(deps.data, cardId);
-  const { folder, sockets } = folders;
-  const stage = mkdtempSync(join(folder, "src-"));
-  const archiveFile = join(stage, ".kitshn-bundle.tar.gz");
   let output = "";
   const emit = (text: string) => {
     output = (output + text).slice(-MAX_OUTPUT_CHARS);
     onProgress?.(text);
   };
   try {
-    const url = new URL(`/connect/bundle/${encodeURIComponent(command.bundleId)}`, deps.identity.server);
-    emit(`kitshn: downloading source bundle for ${cardId}...\n`);
-    const response = await (deps.fetcher ?? fetch)(url, {
-      headers: {
-        "CF-Access-Client-Id": deps.identity.clientId,
-        "CF-Access-Client-Secret": deps.identity.clientSecret,
-      },
+    projectOf(cardId);
+    return await withCardLock(deps.data, cardId, async () => {
+      const folders = prepareAppFolders(deps.data, cardId);
+      const { folder } = folders;
+      const stage = mkdtempSync(join(folder, "src-"));
+      const archiveFile = join(stage, ".kitshn-bundle.tar.gz");
+      try {
+        const url = new URL(`/connect/bundle/${encodeURIComponent(command.bundleId)}`, deps.identity.server);
+        emit(`kitshn: downloading source bundle for ${cardId}...\n`);
+        const response = await (deps.fetcher ?? fetch)(url, {
+          headers: {
+            "CF-Access-Client-Id": deps.identity.clientId,
+            "CF-Access-Client-Secret": deps.identity.clientSecret,
+          },
+        });
+        if (!response.ok) {
+          const detail = await response.text().catch(() => "");
+          throw new Error(`bundle download failed (HTTP ${response.status}): ${detail.slice(0, 300)}`);
+        }
+        const bytes = new Uint8Array(await response.arrayBuffer());
+        validateTarGz(bytes);
+        writeFileSync(archiveFile, bytes);
+        const extractArgs: [string, ...string[]] =
+          process.platform === "linux"
+            ? ["tar", "--no-same-owner", "--no-same-permissions", "-xzf", archiveFile, "-C", stage]
+            : ["tar", "-xzf", archiveFile, "-C", stage];
+        await must(deps.runner, "tar extract", extractArgs);
+        rmSync(archiveFile, { force: true });
+
+        const candidate = resolve(stage, command.file);
+        if (!existsSync(candidate)) throw new Error(`compose file ${command.file} does not exist in bundle.`);
+        const realStage = realpathSync(stage);
+        const realCompose = realpathSync(candidate);
+        if (realCompose !== realStage && !realCompose.startsWith(realStage + sep))
+          throw new Error(`compose file ${command.file} points outside the source bundle.`);
+
+        const preview = await planPreview(deps.cgroup ?? { runner: deps.runner }, deps.data, cardId, command);
+        if (preview?.warning) emit(`kitshn: warning: ${preview.warning}\n`);
+        emit(`kitshn: building and starting ${cardId} (${command.file})...\n`);
+        const { onDeployed } = deps;
+        const report = await rollout(
+          {
+            data: deps.data,
+            runner: deps.runner,
+            keep: KEEP(),
+            emit,
+            ...(onDeployed ? { onRecord: () => onDeployed(cardId) } : {}),
+          },
+          planOf(deps.access, cardId, folders, { ...command, hostnames: command.hostnames, preview }),
+          sourceOf(
+            deps.runner,
+            cardId,
+            realCompose,
+            { projectDir: dirname(realCompose), cwd: stage, build: true, release: null },
+            preview,
+          ),
+        );
+        // Clean up previous `src-*` staging folders now that the new containers are running.
+        for (const entry of readdirSync(folder)) {
+          if (entry.startsWith("src-") && join(folder, entry) !== stage)
+            rmSync(join(folder, entry), { recursive: true, force: true });
+        }
+        return { ok: true, output, deploy: report };
+      } catch (error) {
+        rmSync(stage, { recursive: true, force: true });
+        throw error;
+      }
     });
-    if (!response.ok) {
-      const detail = await response.text().catch(() => "");
-      throw new Error(`bundle download failed (HTTP ${response.status}): ${detail.slice(0, 300)}`);
-    }
-    const bytes = new Uint8Array(await response.arrayBuffer());
-    validateTarGz(bytes);
-    writeFileSync(archiveFile, bytes);
-    const extractArgs: [string, ...string[]] =
-      process.platform === "linux"
-        ? ["tar", "--no-same-owner", "--no-same-permissions", "-xzf", archiveFile, "-C", stage]
-        : ["tar", "-xzf", archiveFile, "-C", stage];
-    await must(deps.runner, "tar extract", extractArgs);
-    rmSync(archiveFile, { force: true });
-
-    const candidate = resolve(stage, command.file);
-    if (!existsSync(candidate)) throw new Error(`compose file ${command.file} does not exist in bundle.`);
-    const realStage = realpathSync(stage);
-    const realCompose = realpathSync(candidate);
-    if (realCompose !== realStage && !realCompose.startsWith(realStage + sep))
-      throw new Error(`compose file ${command.file} points outside the source bundle.`);
-
-    const defaultSocket = join(sockets, APP_SOCKET);
-    const service: Service =
-      command.port === null ? { kind: "unix", path: defaultSocket } : { kind: "port", port: command.port };
-    const runtimeEnv = appEnv(deps.access, cardId, folders, command, command.env);
-    const config = await composeConfig(deps.runner, cardId, realCompose, stage, runtimeEnv);
-
-    emit(`kitshn: building and starting ${cardId} (${command.file})...\n`);
-    const decoder = new TextDecoder();
-    const code = await deps.runner.stream(
-      [
-        "docker",
-        "compose",
-        "-p",
-        projectOf(cardId),
-        "--project-directory",
-        dirname(realCompose),
-        "-f",
-        "-",
-        "up",
-        "-d",
-        "--build",
-        "--remove-orphans",
-      ],
-      (chunk) => emit(decoder.decode(chunk, { stream: true })),
-      new AbortController().signal,
-      { cwd: stage, env: runtimeEnv, stdin: config },
-    );
-    const tail = decoder.decode();
-    if (tail) emit(tail);
-    if (code !== 0) {
-      rmSync(stage, { recursive: true, force: true });
-      return { ok: false, output: `${output}\ndocker compose up failed (exit code ${String(code)}).` };
-    }
-
-    const hostnames = [...command.hostnames];
-    writeJson(join(folder, "kitshn.json"), {
-      cardId,
-      hostname: hostnames[0]!,
-      hostnames,
-      service,
-      dump: command.dump,
-    } satisfies AppRecord);
-    deps.onDeployed?.();
-
-    // Clean up previous `src-*` staging folders now that the new containers are running.
-    for (const entry of readdirSync(folder)) {
-      if (entry.startsWith("src-") && join(folder, entry) !== stage)
-        rmSync(join(folder, entry), { recursive: true, force: true });
-    }
-    return { ok: true, output };
   } catch (error) {
-    rmSync(stage, { recursive: true, force: true });
     return { ok: false, output: `${output}\n${errorText(error)}`.trim() };
   }
 }
@@ -405,26 +553,43 @@ export interface ComposeOptions {
   readonly runner: Runner;
   /** K-822: the Access values that each app gets. */
   readonly access?: AccessTable;
+  /** K-906: how a preview cap reaches cgroups; `runner` on this platform when missing. */
+  readonly cgroup?: CgroupDeps;
+  /** A deploy or a rollback succeeded, so a health problem clears at once (metrics.ts). */
+  readonly onDeployed?: (cardId: CardId) => void;
+  /** An app went, so its samples go too (metrics.ts). */
+  readonly onRemoved?: (cardId: CardId) => void;
+  readonly log?: (text: string) => void;
 }
 
-export function composePlugin({ data, runner, access }: ComposeOptions): MachinePlugin {
-  const appsFolder = join(data, "apps");
-  const appFolder = (cardId: CardId) => join(appsFolder, cardId);
-  const recordFile = (cardId: CardId) => join(appFolder(cardId), "kitshn.json");
+export function composePlugin({
+  data,
+  runner,
+  access,
+  cgroup = { runner },
+  onDeployed,
+  onRemoved,
+  log = () => {},
+}: ComposeOptions): MachinePlugin {
+  const appFolder = (cardId: CardId) => appFolderOf(data, cardId);
+  const recordFile = (cardId: CardId) => recordFileOf(data, cardId);
   const socketFolder = (cardId: CardId) => composeSocketFolder(data, cardId);
-  const record = (cardId: CardId) => readJson<AppRecord | null>(recordFile(cardId), null);
-  const records = (): AppRecord[] =>
-    existsSync(appsFolder)
-      ? readdirSync(appsFolder)
-          .map((cardId) => record(cardId as CardId))
-          .filter((app) => app !== null)
-      : [];
+  const record = (cardId: CardId) => readRecord(data, cardId);
+  const records = (): AppRecord[] => composeApps(data);
+  /** A command for the project that serves the app now. */
   const compose = (cardId: CardId, ...args: string[]) =>
-    ["docker", "compose", "-p", projectOf(cardId), ...args] as const;
+    ["docker", "compose", "-p", activeProjectOf(data, cardId), ...args] as const;
+  const rolloutDeps = (cardId: CardId, emit: (text: string) => void = () => {}) => ({
+    data,
+    runner,
+    keep: KEEP(),
+    emit,
+    ...(onDeployed ? { onRecord: () => onDeployed(cardId) } : {}),
+  });
 
   return {
     name: "compose",
-    version: "3.0.0",
+    version: "3.1.0",
     exposures: (): Exposure[] =>
       records().flatMap((app) =>
         recordHostnames(app).map((hostname) => ({
@@ -442,30 +607,108 @@ export function composePlugin({ data, runner, access }: ComposeOptions): Machine
           const cardId = cardOf(context, "compose.deploy");
           const input = decode(DeployInput, context.input);
           projectOf(cardId);
-          const folders = prepareAppFolders(data, cardId);
-          const { folder } = folders;
-          writeFileSync(join(folder, "compose.yaml"), input.compose);
-          const env = appEnv(access, cardId, folders, input, input.env);
-          const defaultSocket = join(folders.sockets, APP_SOCKET);
-          const service: Service =
-            input.port === null ? { kind: "unix", path: defaultSocket } : { kind: "port", port: input.port };
-          const config = await composeConfig(runner, cardId, "compose.yaml", folder, env);
-          await must(
-            runner,
-            "docker compose up",
-            [...compose(cardId, "--project-directory", folder, "-f", "-", "up", "-d", "--remove-orphans")],
-            { cwd: folder, env, stdin: config },
-          );
-          const hostnames = input.hostnames ?? [input.hostname];
-          // The record goes last, so a failed `up` leaves no exposure to an app that never came up.
-          writeJson(recordFile(cardId), {
-            cardId,
-            hostname: hostnames[0]!,
-            hostnames,
-            service,
-            dump: input.dump,
-          } satisfies AppRecord);
-          return { service };
+          return withCardLock(data, cardId, async () => {
+            const folders = prepareAppFolders(data, cardId);
+            const { folder } = folders;
+            writeFileSync(join(folder, "compose.yaml"), input.compose);
+            const hostnames = input.hostnames ?? [input.hostname];
+            const preview = await planPreview(cgroup, data, cardId, input);
+            const plan = planOf(access, cardId, folders, { ...input, hostnames, preview });
+            let output = "";
+            // The record goes last, so a failed `up` leaves no exposure to an app that never came up.
+            const deploy = await rollout(
+              rolloutDeps(cardId, (text) => (output = (output + text).slice(-MAX_OUTPUT_CHARS))),
+              plan,
+              sourceOf(
+                runner,
+                cardId,
+                "compose.yaml",
+                { projectDir: folder, cwd: folder, build: false, release: null },
+                preview,
+              ),
+            ).catch((error: unknown) => {
+              throw new Error(`${errorText(error)}${output.trim() === "" ? "" : `\n${output.trim()}`}`);
+            });
+            return {
+              service: plan.record.service,
+              deploy,
+              ...(preview?.warning ? { warning: preview.warning } : {}),
+            };
+          });
+        },
+      },
+      "compose.rollback": {
+        mode: "call",
+        level: "control",
+        ask: { text: "roll {card} back[ to the release {releaseTag}]", secret: ["env"] },
+        async run(context) {
+          const cardId = cardOf(context, "compose.rollback");
+          const input = decode(RollbackInput, context.input);
+          return withCardLock(data, cardId, async () => {
+            const app = record(cardId);
+            if (app === null) throw new Error(`no Compose app ${cardId} runs on this machine.`);
+            const tag = input.releaseTag ?? previousRelease(app);
+            const file = releaseFile(data, cardId, tag);
+            const folders = prepareAppFolders(data, cardId);
+            let output = "";
+            const deploy = await rollout(
+              rolloutDeps(cardId, (text) => (output = (output + text).slice(-MAX_OUTPUT_CHARS))),
+              planOf(access, cardId, folders, {
+                env: input.env ?? {},
+                recipeKey: app.recipeKey,
+                environment: app.environment,
+                hostnames: recordHostnames(app),
+                port: app.port ?? (app.service.kind === "port" ? app.service.port : null),
+                dump: app.dump,
+                strategy: app.strategy,
+                healthcheck: app.healthcheck,
+                commit: null,
+                // K-906: the release runs again under the cap of the last deploy of this preview.
+                preview: app.preview ?? null,
+              }),
+              sourceOf(
+                runner,
+                cardId,
+                file,
+                { projectDir: dirname(file), cwd: dirname(file), build: false, release: tag },
+                app.preview ?? null,
+              ),
+            ).catch((error: unknown) => {
+              throw new Error(`${errorText(error)}${output.trim() === "" ? "" : `\n${output.trim()}`}`);
+            });
+            const { releaseTag, previousReleaseTag, commit, imageDigest, strategy, retainedReleases } =
+              deploy;
+            return {
+              releaseTag,
+              previousReleaseTag,
+              commit,
+              imageDigest,
+              strategy,
+              retainedReleases,
+              deploy,
+            };
+          });
+        },
+      },
+      "compose.restart": {
+        mode: "call",
+        level: "control",
+        ask: { text: "restart {card}[ (only the service {service})]" },
+        async run(context) {
+          const cardId = cardOf(context, "compose.restart");
+          const { service } = decode(RestartInput, context.input);
+          return withCardLock(data, cardId, async () => {
+            const app = record(cardId);
+            if (app === null) throw new Error(`no Compose app ${cardId} runs on this machine.`);
+            await must(runner, "docker compose restart", [
+              ...compose(cardId, "restart", ...(service === undefined ? [] : ["--", service])),
+            ]);
+            return {
+              restarted: true,
+              activeSlot: app.activeSlot ?? null,
+              releaseTag: app.activeRelease ?? null,
+            };
+          });
         },
       },
       "compose.logs": {
@@ -502,43 +745,59 @@ export function composePlugin({ data, runner, access }: ComposeOptions): Machine
         async run(context) {
           const cardId = cardOf(context, "compose.remove");
           const { volumes } = decode(RemoveInput, context.input);
-          await must(runner, "docker compose down", [
-            ...compose(cardId, "down", "--remove-orphans", ...(volumes ? ["--volumes"] : [])),
-          ]);
-          rmSync(socketFolder(cardId), { recursive: true, force: true });
-          // The data folder stays unless the volumes go too.
-          if (volumes) rmSync(appFolder(cardId), { recursive: true, force: true });
-          else {
-            rmSync(recordFile(cardId), { force: true });
-            rmSync(join(appFolder(cardId), "compose.yaml"), { force: true });
-            if (existsSync(appFolder(cardId))) {
-              for (const entry of readdirSync(appFolder(cardId))) {
-                if (entry.startsWith("src-"))
-                  rmSync(join(appFolder(cardId), entry), { recursive: true, force: true });
+          projectOf(cardId);
+          return withCardLock(data, cardId, async () => {
+            const preview = record(cardId)?.preview;
+            await removeReleases(runner, data, cardId, volumes);
+            onRemoved?.(cardId);
+            rmSync(socketFolder(cardId), { recursive: true, force: true });
+            // The data folder stays unless the volumes go too.
+            if (volumes) rmSync(appFolder(cardId), { recursive: true, force: true });
+            else {
+              rmSync(recordFile(cardId), { force: true });
+              rmSync(join(appFolder(cardId), "compose.yaml"), { force: true });
+              if (existsSync(appFolder(cardId))) {
+                for (const entry of readdirSync(appFolder(cardId))) {
+                  if (entry.startsWith("src-"))
+                    rmSync(join(appFolder(cardId), entry), { recursive: true, force: true });
+                }
               }
             }
-          }
-          return null;
+            // The cgroup of a group goes with its last preview.
+            if (
+              preview !== undefined &&
+              !records().some((app) => app.cardId !== cardId && app.preview?.group === preview.group)
+            )
+              await releasePreviewGroup(cgroup, preview, log);
+            return null;
+          });
         },
       },
     },
-    /** K-1811: the named volumes of the project and its data folder; K-1816: pause only a running app. */
+    /**
+     * K-1811: the named volumes of the app and its data folder; K-1816: pause only a running app. A volume carries the
+     * label of the project that made it, which can be any slot, so the list takes each project of the app.
+     */
     async backup(cardId): Promise<BackupHook | null> {
       const app = record(cardId);
       if (app === null) return null;
-      const listed = await must(runner, "docker volume ls", [
-        "docker",
-        "volume",
-        "ls",
-        "-q",
-        "--filter",
-        `label=com.docker.compose.project=${projectOf(cardId)}`,
-      ]);
-      const paths: BackupPath[] = listed
-        .split("\n")
-        .map((name) => name.trim())
-        .filter(Boolean)
-        .map((volume) => ({ name: `volume-${volume}`, volume }));
+      const names = new Set<string>();
+      for (const project of allProjects(cardId)) {
+        const listed = await must(runner, "docker volume ls", [
+          "docker",
+          "volume",
+          "ls",
+          "-q",
+          "--filter",
+          `label=com.docker.compose.project=${project}`,
+        ]);
+        for (const name of listed
+          .split("\n")
+          .map((line) => line.trim())
+          .filter(Boolean))
+          names.add(name);
+      }
+      const paths: BackupPath[] = [...names].map((volume) => ({ name: `volume-${volume}`, volume }));
       const dataFolder = join(appFolder(cardId), "data");
       if (existsSync(dataFolder)) paths.push({ name: "data", folder: dataFolder });
       const running =

@@ -259,6 +259,22 @@ interface Previews {
   readonly stores?: { readonly [storeId: string]: string | null };
 }
 
+/** A memory size as Docker takes it: a whole number and `k`, `m` or `g`, from `16m` to `512g`. */
+export type MemorySize = `${number}${"k" | "m" | "g"}`;
+
+/**
+ * K-906: one cap for all the previews of a Compose app together. Production is never limited. Set `cpus`, `memory`,
+ * or both. On a machine with no writable cgroup v2, each preview gets an even share instead, and the deploy says so.
+ */
+export interface PreviewLimits {
+  /** CPUs for all previews together, such as `1.5`; more than 0, at most 64. */
+  readonly cpus?: number;
+  readonly memory?: MemorySize;
+}
+interface ComposePreviews extends Previews {
+  readonly limits?: PreviewLimits;
+}
+
 interface AppCommon {
   /** The card id. Leave it out: kitshn then finds or creates the card of this repo and key. */
   readonly card?: string;
@@ -284,7 +300,9 @@ const app = (field: string, options: object): AppSpec => ({ [APP]: { field, opti
 export const compose = (
   options: AppCommon &
     WithEnv &
-    Placed & {
+    Omit<Placed, "previews"> & {
+      /** `true`: pull request previews at the default address. */
+      readonly previews?: true | ComposePreviews;
       /** Default `compose.yaml`, else `compose.yml`. */
       readonly file?: string;
       /** Default `<repo slug>`, or `<repo slug>-<key>` for an app other than `app`. */
@@ -294,6 +312,17 @@ export const compose = (
       readonly build?: boolean;
       /** Default `["docker"]`. */
       readonly runsOn?: readonly string[];
+      /**
+       * `"recreate"` (default) runs `docker compose up` in place. `"blue-green"` starts the new release next to the old
+       * one, waits for `healthcheck`, then switches traffic with no downtime; with `port`, listen on `${KITSHN_PORT}`.
+       */
+      readonly strategy?: "recreate" | "blue-green";
+      /** Blue-green only. `path`: an HTTP path that answers 200 to 399; without it, kitshn waits for a connection. */
+      readonly healthcheck?: {
+        readonly path?: string;
+        readonly timeoutMs?: number;
+        readonly intervalMs?: number;
+      };
       /** A dump command that runs in `service` before each backup; kitshn backs up every named volume. */
       readonly backup?: { readonly service: ComposeService; readonly dump: readonly string[] };
       readonly actions?: { readonly [name: string]: Action };
@@ -493,11 +522,12 @@ function compileApps(
     if (stores !== undefined) out["stores"] = stores;
     if (suggest !== undefined) out["suggest"] = compileSuggest(suggest as Suggest);
     if (previews !== undefined) {
-      const options: Previews = previews === true ? {} : (previews as Previews);
+      const options: ComposePreviews = previews === true ? {} : (previews as ComposePreviews);
       out["previews"] = {
         hostname: host(options.hostname ?? `${label}-pr-{pr}`),
         ...(options.suggest === undefined ? {} : { suggest: compileSuggest(options.suggest) }),
         ...(options.stores === undefined ? {} : { stores: options.stores }),
+        ...(options.limits === undefined ? {} : { limits: options.limits }),
       };
     }
     if (actions !== undefined)

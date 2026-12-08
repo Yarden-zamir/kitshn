@@ -32,6 +32,7 @@ import {
   V3_PROTOCOL,
   isRelease,
   speaksExposureResult,
+  speaksStats,
   decodeDaemonMessage,
   decodeUpgradeMessage,
   type CardAccess,
@@ -65,8 +66,19 @@ import { appKey } from "../reconcile/plan.ts";
 import { CardIdSchema, PluginError, callOp, type Plugin } from "../plugins/contract.ts";
 import { appendJobOutput, deleteBundleRecord, readJobOutputState } from "./deploy.ts";
 import { sha256Hex } from "./asks.ts";
-import { DeployActions, checkHostActions } from "./deploy.ts";
+import { checkHostActions, previewDeployOf } from "./deploy.ts";
+import { RecipeActions, RecipePreviewLimits } from "../../../../kitshn/src/v3/recipe.ts";
+
+/**
+ * What the Worker reads of a `compose.deploy` input; the daemon decodes the rest. Its own schema, not a spread of
+ * `DeployActions`: deploy.ts imports this module, so its exports are not set yet when this one loads.
+ */
+const ComposeDeployFields = Schema.Struct({
+  actions: Schema.optionalKey(RecipeActions),
+  previewLimits: Schema.optionalKey(RecipePreviewLimits),
+});
 import { endJob, jobEvent, startedJob } from "./exec.ts";
+import { STATS_TIMEOUT_MS, applyCardHealth, applyCardHealthSync, type StatsRuntime } from "./stats.ts";
 import { machineZoneRefusal, pauseModeOf } from "./op.ts";
 import {
   dropRevokedGates,
@@ -402,6 +414,8 @@ const decodeTarget = Schema.decodeUnknownOption(MachineTarget);
 /** The job kinds that a `call` op of a machine plugin records, by its short name. `remove` is the teardown of a card. */
 const MACHINE_CALL_JOBS: Readonly<Record<string, JobKind>> = {
   deploy: "deploy",
+  rollback: "rollback",
+  restart: "restart",
   backup: "backup",
   restore: "restore",
   teardown: "teardown",
@@ -435,6 +449,8 @@ export interface SessionHooks {
 
 /** The Compose deploy of a machine, which also writes the Actions of its recipe to the card. */
 const COMPOSE_DEPLOY_OP = "compose.deploy";
+/** The rollback of a Compose app, which gets its env from the stores when the caller sends none (#384). */
+const COMPOSE_ROLLBACK_OP = "compose.rollback";
 
 /** The close reason of the Sessions of a Job whose Wire went away, and of every Session in a lockdown. */
 export const REVOKED_REASON = "revoked";
@@ -470,6 +486,13 @@ export class ConnectBridge {
       redeem: async () => ({ ok: false, error: "This kitshn takes no Sessions." }),
       sshCaPublicKey: async () => null,
     },
+    /** A job that `sendJob` sent ended (a Compose bundle deploy writes its release state). */
+    private readonly jobDone: (job: store.Job) => void = () => {},
+    /** The production env of an app as a caller may read it from the stores, for a rollback with no env (#384). */
+    private readonly appEnv: (
+      cardId: CardId,
+      caller: { readonly memberId: MemberId; readonly passkey: boolean },
+    ) => Promise<Record<string, string>> = async () => ({}),
   ) {}
 
   /** The hosts of kitshn itself, in lowercase: no daemon exposure and no address of the direct path may name one. */
@@ -707,6 +730,22 @@ export class ConnectBridge {
       }
       case "exposures":
         return this.exposures(socket, attachment, message.exposures, graph(), message.plugin);
+      case "card-health":
+      case "card-health-sync": {
+        const sql = this.ctx.storage.sql;
+        const changed =
+          message.type === "card-health"
+            ? applyCardHealth(sql, graph(), attachment.placeId, message.cardId, message.health)
+            : applyCardHealthSync(sql, graph(), attachment.placeId, message.cards);
+        // Only the tabs whose viewer sees the card get its badge.
+        this.publish(
+          changed.map(({ cardId, health }) => ({
+            event: { type: "card.health", cardId, health },
+            to: { card: cardId },
+          })),
+        );
+        return;
+      }
       case "card-status":
       case "link-audit":
         // Known limit: machine state has no table yet (K-1108). Revisit with WP3 machine state.
@@ -934,13 +973,19 @@ export class ConnectBridge {
     const sql = this.ctx.storage.sql;
     const job = store.getJob(sql, String(message.id));
     if (job === null || job.placeId !== attachment.placeId || job.state !== "running") return;
-    const { ok, output, backup } = message.result;
+    const { ok, output, backup, deploy } = message.result;
     const bundleId =
       isObject(job.progress) && typeof job.progress["bundleId"] === "string"
         ? job.progress["bundleId"]
         : null;
     const progress =
-      backup === undefined ? job.progress : { ...(isObject(job.progress) ? job.progress : {}), ...backup };
+      backup === undefined && deploy === undefined
+        ? job.progress
+        : {
+            ...(isObject(job.progress) ? job.progress : {}),
+            ...backup,
+            ...(deploy === undefined ? {} : { deploy: deploy as unknown as store.Json }),
+          };
     const next: store.Job = {
       ...job,
       state: ok ? "succeeded" : "failed",
@@ -948,6 +993,7 @@ export class ConnectBridge {
       progress,
     };
     store.putJob(sql, next);
+    this.jobDone(next);
     if (!ok && output !== "" && readJobOutputState(sql, job.id).offset === 0) {
       appendJobOutput(sql, job.id, output.slice(-JOB_SUMMARY_MAX_CHARS));
     }
@@ -1242,13 +1288,29 @@ export class ConnectBridge {
                   "invalid",
                   `The config of ${kind} does not fit its schema: ${issuesText}.`,
                 );
+              // #384: a rollback with no env starts with the values that the caller may read from the app's stores.
+              if (
+                !plugin.external &&
+                name === COMPOSE_ROLLBACK_OP &&
+                isRecord(rawInput) &&
+                rawInput["env"] === undefined
+              ) {
+                const env = await this.appEnv(cardId, {
+                  memberId: context.caller.memberId,
+                  passkey: context.caller.passkey ?? false,
+                });
+                return this.call(placeId, {
+                  ...message(context.caller.memberId),
+                  input: { ...rawInput, env },
+                });
+              }
               return !plugin.external && name === COMPOSE_DEPLOY_OP
                 ? this.composeDeploy(
                     placeId,
                     cardId,
                     rawInput,
                     { memberId: context.caller.memberId, passkey: context.caller.passkey ?? false },
-                    () => this.call(placeId, message(context.caller.memberId)),
+                    (input) => this.call(placeId, { ...message(context.caller.memberId), input }),
                   )
                 : this.call(placeId, message(context.caller.memberId));
             },
@@ -1351,15 +1413,27 @@ export class ConnectBridge {
     cardId: CardId,
     rawInput: unknown,
     caller: { readonly memberId: MemberId; readonly passkey: boolean },
-    deploy: () => Promise<unknown>,
+    deploy: (input: unknown) => Promise<unknown>,
   ): Promise<unknown> {
-    const decoded = Schema.decodeUnknownOption(DeployActions)(rawInput);
+    const decoded = Schema.decodeUnknownOption(ComposeDeployFields)(rawInput);
     if (Option.isNone(decoded))
-      throw new PluginError("invalid", "The actions of the deploy do not match the recipe.");
-    const { actions } = decoded.value;
+      throw new PluginError(
+        "invalid",
+        "The actions or preview limits of the deploy do not match the recipe.",
+      );
+    const { actions, previewLimits } = decoded.value;
     const sql = this.ctx.storage.sql;
     checkHostActions(loadGraph(sql), caller, placeId, actions, Date.now());
-    const result = await deploy();
+    // K-906: the caller never names the group; the Worker sets it only for a preview card.
+    const {
+      previewGroup: _group,
+      previewLimits: _limits,
+      ...rest
+    } = isRecord(rawInput) ? rawInput : ({} as Record<string, unknown>);
+    const result = await deploy({
+      ...rest,
+      ...previewDeployOf(store.getCard(sql, cardId)?.body, previewLimits),
+    });
     const card = store.getCard(sql, cardId);
     if (actions !== undefined && card !== null) {
       const body =
@@ -1392,6 +1466,21 @@ export class ConnectBridge {
     return this.request(placeId, (id) => ({ type: "job-stop", id, jobId, signal: "TERM" }), "job-stop");
   }
 
+  /** Whether a daemon of protocol 4.1 or later (`stats`) of the place is connected now. */
+  speaksStats(placeId: CardId): boolean {
+    const connected = this.socketOf(placeId);
+    return connected !== null && speaksStats(connected.attachment.protocol ?? "3.0.0");
+  }
+
+  /** `stats`: a window of the metrics that the daemon keeps in memory. */
+  stats: StatsRuntime["stats"] = (placeId, target, windowMs, maxPoints) =>
+    this.request(
+      placeId,
+      (id) => ({ type: "stats", id, target, windowMs, maxPoints }),
+      "stats",
+      STATS_TIMEOUT_MS,
+    );
+
   /** `job-output`: reads the spool of the Job from byte offsets. */
   jobOutput(
     placeId: CardId,
@@ -1400,6 +1489,31 @@ export class ConnectBridge {
     maxBytes: number,
   ): Promise<unknown> {
     return this.request(placeId, (id) => ({ type: "job-output", id, jobId, from, maxBytes }), "job-output");
+  }
+
+  /**
+   * Calls an op of a built-in plugin on the machine of a card for a Member, after the caller passed the rule of the op
+   * that calls it (`deploy.redeploy`). Throws `offline` when the machine does not run that op.
+   */
+  machineCall(
+    placeId: CardId,
+    cardId: CardId,
+    op: string,
+    memberId: MemberId,
+    input: unknown,
+  ): Promise<unknown> {
+    const plugin = this.socketOf(placeId)?.attachment.plugins.find(
+      (each) => each.plugin === op.split(".")[0],
+    );
+    if (plugin === undefined || plugin.external || !plugin.ops.some((each: OpSpec) => each.name === op))
+      return Promise.reject(new PluginError("offline", `The machine ${placeId} does not run ${op}.`));
+    const leaf = getLeaf(loadGraph(this.ctx.storage.sql), memberId);
+    return this.call(placeId, {
+      op,
+      cardId,
+      caller: { leafId: memberId, verifier: leaf.verifier, externalId: leaf.externalId },
+      input,
+    });
   }
 
   private call(placeId: CardId, message: Omit<Extract<WorkerMessage, { type: "op" }>, "type" | "id">) {

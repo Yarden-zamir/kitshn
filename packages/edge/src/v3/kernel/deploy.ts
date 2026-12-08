@@ -26,8 +26,14 @@ import {
   type Requirement,
   type RoomId,
   type WireGrant,
+  CardDeployStateSchema,
+  CommitShaSchema,
+  DeployStrategySchema,
+  HealthcheckSchema,
+  composeOps,
+  redeployCommand,
 } from "@kitshn/core";
-import { Schema } from "effect";
+import { Option, Schema } from "effect";
 import {
   CF_APP_KIND,
   COMPOSE_APP_KIND,
@@ -38,6 +44,8 @@ import {
 import type { JobCommand, PluginReport } from "../../../../daemon/src/v3/protocol.ts";
 import {
   RecipeActions,
+  RecipePreviewLimits,
+  normalizePreviewLimits,
   Suggest,
   validateRecipe,
   type RecipeAction,
@@ -239,6 +247,19 @@ export function checkHostActions(
 /** The `actions` of a deploy input: missing keeps the Actions of the card, `{}` removes them. */
 export const DeployActions = Schema.Struct({ actions: Schema.optionalKey(RecipeActions) });
 
+/**
+ * K-906: the preview fields of a Compose deploy. Production is never limited: a card that is no preview gets neither
+ * field, whatever the caller sent. A preview gets its app card as the group, and the cap normalized to bytes.
+ */
+export function previewDeployOf(
+  body: unknown,
+  limits: RecipePreviewLimits | undefined,
+): { readonly previewGroup?: CardId; readonly previewLimits?: ReturnType<typeof normalizePreviewLimits> } {
+  const group = previewParent(body);
+  if (group === null || limits === undefined) return {};
+  return { previewGroup: group, previewLimits: normalizePreviewLimits(limits) };
+}
+
 export interface DeployPluginConfig {
   readonly sql: SqlStorage;
   /** The Durable Object storage, for the One-Rule gate of `deploy.ensure_card` (Asks need `transactionSync`). */
@@ -272,6 +293,26 @@ export interface DeployPluginConfig {
   };
   /** The plugins that a connected machine reports, for the external plugin schemas of `deploy.context`. */
   readonly machinePlugins?: (placeId: CardId) => readonly PluginReport[];
+  /** #384: what `deploy.redeploy` uses. Missing: every redeploy answers the CLI command. */
+  readonly redeploy?: {
+    /** The production env that the caller may read from the stores, or null when kitshn cannot give every key. */
+    readonly env: (
+      cardId: CardId,
+      caller: { readonly memberId: MemberId; readonly passkey: boolean },
+    ) => Promise<Record<string, string> | null>;
+    /** Starts the active release again on the machine with `env` (a `rollback` Job). */
+    readonly machine: (
+      cardId: CardId,
+      placeId: CardId,
+      caller: { readonly memberId: MemberId; readonly passkey: boolean },
+      input: { readonly releaseTag: string; readonly env: Record<string, string> },
+    ) => Promise<{ jobId: string; releaseTag: string }>;
+    /** Starts the repo's workflow; null when no GitHub App is configured. */
+    readonly dispatch: (
+      repoId: string,
+      branch: string | null,
+    ) => Promise<{ repo: string; branch: string; url: string }> | null;
+  };
 }
 
 /** A stored recipe holds at most this much JSON. */
@@ -888,6 +929,12 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
            * body; `{}` removes them. Missing: the card keeps the Actions that it has.
            */
           actions: Schema.optionalKey(RecipeActions),
+          /** K-906: the shared cap of the previews of the app. Only a preview card forwards it. */
+          previewLimits: Schema.optionalKey(RecipePreviewLimits),
+          /** #384: how the machine switches to the new release, and the commit that the bundle holds. */
+          strategy: Schema.optionalKey(DeployStrategySchema),
+          healthcheck: Schema.optionalKey(HealthcheckSchema),
+          commit: Schema.optionalKey(CommitShaSchema),
         }),
         output: Schema.Struct({ jobId: Schema.String, machine: Schema.String }),
         ...onCard("control"),
@@ -947,6 +994,10 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             recipeKey: input.recipeKey,
             env: input.env,
             dump: input.dump,
+            ...previewDeployOf(card.body, input.previewLimits),
+            ...(input.strategy === undefined ? {} : { strategy: input.strategy }),
+            ...(input.healthcheck === undefined ? {} : { healthcheck: input.healthcheck }),
+            ...(input.commit === undefined ? {} : { commit: input.commit }),
           };
           if (!bridge.sendJob(card.placeId as CardId, id, command)) {
             deleteBundleRecord(sql, input.bundleId);
@@ -984,6 +1035,60 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           const graph = loadGraph(sql);
           const placeCard = graph.cards.get(card.placeId as CardId);
           return { jobId: job.id, machine: placeCard ? cardTitle(placeCard) : card.placeId };
+        },
+      }),
+      /**
+       * #384: redeploys an app with its current store values. A Compose app whose machine keeps its active release
+       * restarts that release with no rebuild; else its GitHub workflow runs; else the caller gets the CLI command.
+       */
+      redeploy: callOp({
+        description: composeOps["deploy.redeploy"].description,
+        input: composeOps["deploy.redeploy"].input,
+        output: composeOps["deploy.redeploy"].output,
+        ...onCard("control"),
+        ask: composeOps["deploy.redeploy"].ask,
+        async run(context, input) {
+          if (context.caller.preview)
+            throw new PluginError("refused", "A pull request preview cannot redeploy an app.");
+          const card = store.getCard(sql, input.cardId);
+          if (card === null) throw new PluginError("not-found", `No card ${input.cardId}.`);
+          if (card.kind !== COMPOSE_APP_KIND && card.kind !== CF_APP_KIND)
+            throw new PluginError("invalid", `${input.cardId} is no compose-app or cf-app card.`);
+          const body = isRecord(card.body) ? card.body : {};
+          const stored = recipeByCard(sql, input.cardId);
+          const appKey =
+            typeof body["appKey"] === "string"
+              ? body["appKey"]
+              : (Object.entries(stored?.current.cards ?? {}).find(([, id]) => id === input.cardId)?.[0] ??
+                null);
+          const caller = { memberId: context.caller.memberId, passkey: context.caller.passkey ?? false };
+          const active = Schema.decodeUnknownOption(CardDeployStateSchema)(body["deploy"]);
+          const redeploy = config.redeploy;
+          if (
+            redeploy !== undefined &&
+            card.kind === COMPOSE_APP_KIND &&
+            card.placeId !== null &&
+            input.rebuild !== true &&
+            Option.isSome(active)
+          ) {
+            const env = await redeploy.env(input.cardId, caller);
+            if (env !== null) {
+              const started = await redeploy.machine(input.cardId, card.placeId as CardId, caller, {
+                releaseTag: active.value.activeRelease,
+                env,
+              });
+              return { mode: "machine" as const, ...started };
+            }
+          }
+          const repoId = body["repoId"];
+          if (redeploy !== undefined && typeof repoId === "string") {
+            const app = appKey === null ? undefined : stored?.current.apps[appKey];
+            const branch =
+              isRecord(app) && typeof app["branch"] === "string" ? (app["branch"] as string) : null;
+            const dispatched = redeploy.dispatch(repoId, branch);
+            if (dispatched !== null) return { mode: "github-dispatch" as const, ...(await dispatched) };
+          }
+          return { mode: "cli-required" as const, command: redeployCommand(appKey) };
         },
       }),
       job_status: callOp({

@@ -278,7 +278,8 @@ export async function checkAppEnv(input: EnvCheckInput, stores: StoreView): Prom
 
 /**
  * The values that a deploy gives an app (`stores.env`): every key that a store gives, checked; `missing` for the CLI's
- * `KITSHN_<KEY>` fallback and the defaults; `problems` for every key that stops the deploy.
+ * `KITSHN_<KEY>` fallback and the defaults; `problems` for every key that stops the deploy. `denied`: the caller may
+ * not see or use the store of the key, as opposed to a value or a binding that is wrong.
  */
 export async function envValues(
   input: Omit<EnvCheckInput, "candidate" | "appKey">,
@@ -287,11 +288,11 @@ export async function envValues(
 ): Promise<{
   readonly values: Record<string, string>;
   readonly missing: string[];
-  readonly problems: { readonly key: string; readonly message: string }[];
+  readonly problems: { readonly key: string; readonly message: string; readonly denied: boolean }[];
 }> {
   const values: Record<string, string> = {};
   const missing: string[] = [];
-  const problems: { key: string; message: string }[] = [];
+  const problems: { key: string; message: string; denied: boolean }[] = [];
   for (const [key, spec] of Object.entries(input.env)) {
     if (spec.kind === "literal") {
       values[key] = spec.value;
@@ -311,11 +312,16 @@ export async function envValues(
       problems.push({
         key,
         message: resolved.trouble.message ?? "comes from a store that this deploy may not see",
+        denied: resolved.trouble.status === "hidden",
       });
       continue;
     }
     if (resolved.source !== null && !stores.usable(resolved.source.storeId)) {
-      problems.push({ key, message: `comes from ${resolved.source.storeId}, which this deploy may not use` });
+      problems.push({
+        key,
+        message: `comes from ${resolved.source.storeId}, which this deploy may not use`,
+        denied: true,
+      });
       continue;
     }
     const result = await checkMode(spec, resolved, stores, preview, null);
@@ -324,8 +330,9 @@ export async function envValues(
       missing.push(key);
     else if (result.status === "preview-off") {
       if (breaksPreview(spec, result.status))
-        problems.push({ key, message: result.message ?? "is not for previews" });
-    } else if (blocks(result.status)) problems.push({ key, message: result.message ?? result.status });
+        problems.push({ key, message: result.message ?? "is not for previews", denied: false });
+    } else if (blocks(result.status))
+      problems.push({ key, message: result.message ?? result.status, denied: false });
   }
   return { values, missing, problems };
 }

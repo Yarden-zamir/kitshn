@@ -3,6 +3,8 @@
 // plugin field: a typed field for a built-in plugin, or `plugin: { kind, config }` for a custom one.
 import {
   ACTION_NAME,
+  DeployStrategySchema,
+  HealthcheckSchema,
   UnknownPlaceholder,
   fillPlaceholders,
   kernelOps,
@@ -40,6 +42,44 @@ const PreviewHostname = Schema.String.check(
     return Schema.is(Hostname)(sample) ? undefined : `${value} does not form a valid DNS hostname`;
   }),
 );
+/** K-906: a memory size as Docker takes it, such as `512m` or `2g`. */
+export const MEMORY_SIZE = /^([1-9][0-9]{0,6})([kmg])$/;
+const MEMORY_UNITS = { k: 1024, m: 1024 ** 2, g: 1024 ** 3 } as const;
+export const PREVIEW_MEMORY_MIN = 16 * 1024 ** 2;
+export const PREVIEW_MEMORY_MAX = 512 * 1024 ** 3;
+/** The bytes of a memory size, or null when it is none. */
+export function memoryBytes(text: string): number | null {
+  const match = MEMORY_SIZE.exec(text);
+  return match === null ? null : Number(match[1]) * MEMORY_UNITS[match[2] as keyof typeof MEMORY_UNITS];
+}
+const MemorySize = Schema.String.check(
+  Schema.makeFilter((value: string) => {
+    const bytes = memoryBytes(value);
+    if (bytes === null) return "a memory size such as 512m or 2g";
+    return bytes >= PREVIEW_MEMORY_MIN && bytes <= PREVIEW_MEMORY_MAX ? undefined : "a size from 16m to 512g";
+  }),
+);
+/** K-906: one cap for all the previews of a Compose app together. Production is never limited. */
+export const RecipePreviewLimits = Schema.Struct({
+  cpus: Schema.optionalKey(Schema.Number.check(Schema.isBetween({ minimum: 0.01, maximum: 64 }))),
+  memory: Schema.optionalKey(MemorySize),
+}).check(
+  Schema.makeFilter(
+    (limits: { readonly cpus?: number; readonly memory?: string }) =>
+      limits.cpus !== undefined || limits.memory !== undefined || "cpus, memory or both",
+  ),
+);
+export type RecipePreviewLimits = typeof RecipePreviewLimits.Type;
+/** The cap as the daemon takes it (`PreviewLimitsWire` of the daemon protocol). */
+export const normalizePreviewLimits = (
+  limits: RecipePreviewLimits,
+): { readonly cpus?: number; readonly memoryBytes?: number } => {
+  const bytes = limits.memory === undefined ? null : memoryBytes(limits.memory);
+  return {
+    ...(limits.cpus === undefined ? {} : { cpus: limits.cpus }),
+    ...(bytes === null ? {} : { memoryBytes: bytes }),
+  };
+};
 /** A relative path that stays inside the repo. */
 const RepoPath = Text.check(
   Schema.makeFilter((path) =>
@@ -236,6 +276,12 @@ const pluginFields = {
     build: Schema.optionalKey(Schema.Boolean),
     /** The labels that a machine needs to run a new card, such as `["docker", "arch:arm64"]`. Default `["docker"]`. */
     runsOn: Schema.optionalKey(MachineLabels),
+    /**
+     * `recreate` (default): `docker compose up` in place. `blue-green`: start a second slot, wait for `healthcheck`,
+     * then switch traffic with no downtime. A blue-green app with `port` listens on `${KITSHN_PORT}`.
+     */
+    strategy: Schema.optionalKey(DeployStrategySchema),
+    healthcheck: Schema.optionalKey(HealthcheckSchema),
   }),
   /** A Worker or Workers Static Assets site on the Cloudflare edge. Set `main`, `assets`, or both. */
   "cf-app": Schema.Struct({
@@ -358,12 +404,14 @@ const App = Schema.Struct({
    * - `hostname`: preview address pattern with `{pr}` (e.g. `app-pr-{pr}.example.com`). Enables ephemeral PR cards.
    * - `suggest`: the Room and Wires of a new preview card; default Private.
    * - `stores`: swap a store for another store card, or `null` to leave it out.
+   * - `limits`: K-906, one CPU and memory cap for all previews together (compose only).
    */
   previews: Schema.optionalKey(
     Schema.Struct({
       hostname: Schema.optionalKey(PreviewHostname),
       suggest: Schema.optionalKey(Suggest),
       stores: Schema.optionalKey(Schema.Record(CardId, Schema.NullOr(CardId))),
+      limits: Schema.optionalKey(RecipePreviewLimits),
     }),
   ),
   backup: Schema.optionalKey(Backup),
@@ -425,6 +473,17 @@ export function pluginKindOf(app: App): string {
 
 const COMPOSE_PROJECT = /^[a-z0-9][a-z0-9_-]*$/;
 
+/**
+ * What is wrong with the Compose file of an app for its recipe, or null. A blue-green app with a port starts each slot
+ * on its own loopback port behind the daemon, so the file must listen on `${KITSHN_PORT}`, not on the recipe port.
+ */
+export function composeFileIssue(compose: NonNullable<App["compose"]>, text: string): string | null {
+  if (compose.strategy !== "blue-green" || compose.port === undefined) return null;
+  return text.includes("${KITSHN_PORT") || text.includes("$KITSHN_PORT")
+    ? null
+    : `A blue-green app with a port listens on \${KITSHN_PORT} (each slot gets its own); ${compose.file} never names it.`;
+}
+
 function backupIssues(field: PluginField, backup: Backup, issue: (path: string, message: string) => void) {
   if ((backup.quiesce === undefined) !== (backup.resume === undefined))
     issue("backup", "Set quiesce and resume together.");
@@ -463,6 +522,11 @@ function appIssues(key: string, app: App): RecipeIssue[] {
   // Docker takes only lowercase project names, and the daemon names the project after the card.
   if (field === "compose" && app.card !== undefined && !COMPOSE_PROJECT.test(app.card))
     issue("card", `A Compose card id is lowercase letters, digits, - and _; ${app.card} is not.`);
+  if (field === "compose" && app.compose?.healthcheck !== undefined && app.compose.strategy !== "blue-green")
+    issue(
+      "compose.healthcheck",
+      'Only a blue-green app waits for a health check; set strategy: "blue-green".',
+    );
   if (app.suggest !== undefined && cardOf(key, app) !== null)
     issue(
       "suggest",
@@ -485,6 +549,8 @@ function appIssues(key: string, app: App): RecipeIssue[] {
   for (const { key: name, message } of envSchemaIssues(app.env ?? {})) issue(`env.${name}`, message);
   if (app.previews !== undefined && !isEnsuredField(field))
     issue("previews", "Only a compose or cf-app app has previews.");
+  else if (app.previews?.limits !== undefined && field !== "compose")
+    issue("previews.limits", "Only a compose app caps its previews: a cf-app runs on the Cloudflare edge.");
   // The same names that the daemon refuses for an external plugin.
   const kindProblem = app.plugin === undefined ? null : pluginNameProblem(app.plugin.kind, KERNEL_NAMESPACES);
   if (kindProblem !== null) issue("plugin.kind", `"${app.plugin!.kind}" is taken: ${kindProblem}.`);

@@ -306,3 +306,11 @@
     transition: none;
   }
 }
+/* A long Member or machine name clips inside its picker, so the dock (a phone sheet too) never spills sideways. */
+.lens-picker {
+  min-width: 0;
+  max-width: 100%;
+}
+.lens-picker .clip {
+  min-width: 4ch;
+}

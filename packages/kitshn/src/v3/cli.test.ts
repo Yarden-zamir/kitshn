@@ -477,7 +477,7 @@ export default defineApp(compose({ card: "app-web-1-prod", file: "compose.yml", 
         : other;
     files({
       "kitshn.recipe.ts": recipe(
-        `{ app: compose({ file: "compose.yml", hostname: "demo", previews: { suggest: { room: "family" } } }) }`,
+        `{ app: compose({ file: "compose.yml", hostname: "demo", previews: { suggest: { room: "family" }, limits: { cpus: 1, memory: "512m" } } }) }`,
       ),
       "compose.yml": "services: { app: { image: nginx } }\n",
     });
@@ -502,7 +502,9 @@ export default defineApp(compose({ card: "app-web-1-prod", file: "compose.yml", 
         (call) =>
           call.path === "/op/deploy.preview_ensure"
             ? run({ cardId: "app-demo-1-pr-42", skipped: [] })
-            : prod(call),
+            : call.path === "/op/compose.deploy"
+              ? run({ service: "app", warning: "This darwin machine has no cgroup v2" })
+              : prod(call),
         { GITHUB_EVENT_NAME: "pull_request", GITHUB_EVENT_PATH: eventFile },
       ),
     ).toBe(EXIT.ok);
@@ -515,7 +517,11 @@ export default defineApp(compose({ card: "app-web-1-prod", file: "compose.yml", 
     expect(op("compose.deploy")?.input).toMatchObject({
       cardId: "app-demo-1-pr-42",
       hostname: "kitshn-v3-pr-42.example.com",
+      // K-906: only a preview sends its cap.
+      previewLimits: { cpus: 1, memory: "512m" },
     });
+    // The daemon says when the previews do not share one cap.
+    expect(err).toContain("kitshn: warning: This darwin machine has no cgroup v2");
     // A preview never stores its recipe.
     expect(op("deploy.recipe_save")).toBeUndefined();
 
@@ -575,6 +581,98 @@ export default defineApp(compose({ card: "app-web-1-prod", file: "compose.yml", 
     expect(sentEnv["KEEP"]).toBe("ok");
     expect(sentEnv["STRIPE"]).toBeUndefined();
     expect(sentEnv["OAUTH"]).toBeUndefined();
+  });
+});
+
+describe("kitshn deploy of a blue-green Compose app (#384)", () => {
+  const apps = (port: string) => `{
+    web: compose({ card: "web", file: "compose.yaml", hostname: "web"${port}, strategy: "blue-green", healthcheck: { path: "/up", timeoutMs: 5000 } }),
+  }`;
+
+  it("sends the strategy, the health check and the commit of the release", async () => {
+    files({ "kitshn.recipe.ts": recipe(apps("")), "compose.yaml": "services: {}\n" });
+    const sha = "0123456789abcdef0123456789abcdef01234567";
+    expect(await cli(["deploy"], () => run({}), { GITHUB_SHA: sha })).toBe(EXIT.ok);
+    expect(op("compose.deploy")?.input).toMatchObject({
+      cardId: "web",
+      strategy: "blue-green",
+      healthcheck: { path: "/up", timeoutMs: 5000 },
+      commit: sha,
+    });
+  });
+
+  it("refuses a blue-green app with a port whose Compose file never names KITSHN_PORT", async () => {
+    files({
+      "kitshn.recipe.ts": recipe(apps(", port: 8080")),
+      "compose.yaml": "services: { web: { ports: ['8080:8080'] } }\n",
+    });
+    expect(await cli(["deploy"], () => run({}))).toBe(EXIT.failed);
+    expect(err.join("\n")).toContain("listens on ${KITSHN_PORT}");
+    expect(op("compose.deploy")).toBeUndefined();
+  });
+});
+
+describe("kitshn restart, rollback and redeploy (#384)", () => {
+  it("restarts one service of a card", async () => {
+    expect(
+      await cli(["restart", "web", "--service", "api"], () =>
+        run({ restarted: true, activeSlot: "g", releaseTag: "20261207120000-abc1234-1a2b" }),
+      ),
+    ).toBe(EXIT.ok);
+    expect(op("compose.restart")?.input).toEqual({ cardId: "web", service: "api" });
+    expect(out).toEqual(["kitshn: restarted api of web (release 20261207120000-abc1234-1a2b)."]);
+  });
+
+  const rolled = {
+    releaseTag: "20261206000000-aaaaaaa-0001",
+    previousReleaseTag: "20261207000000-bbbbbbb-0002",
+    commit: "aaaaaaa",
+    imageDigest: null,
+    strategy: "blue-green",
+    retainedReleases: ["20261207000000-bbbbbbb-0002", "20261206000000-aaaaaaa-0001"],
+  };
+
+  it("rolls back with the env that the recipe reads, as a deploy does", async () => {
+    files({
+      "kitshn.recipe.ts": recipe(
+        `{ web: compose({ card: "web", file: "c.yaml", hostname: "w", env: { DB: secret.string() } }) }`,
+      ),
+    });
+    const answer = (call: Recorded): Reply =>
+      call.path === "/op/stores.env" ? run({ values: { DB: "pw" }, missing: [], problems: [] }) : run(rolled);
+    expect(await cli(["rollback", "web", "--release", rolled.releaseTag], answer)).toBe(EXIT.ok);
+    expect(op("compose.rollback")?.input).toEqual({
+      cardId: "web",
+      releaseTag: rolled.releaseTag,
+      env: { DB: "pw" },
+    });
+    expect(out.at(-1)).toContain("web runs release 20261206000000-aaaaaaa-0001 (commit aaaaaaa)");
+  });
+
+  it("rolls back with no env outside the repo, so kitshn reads the stores", async () => {
+    expect(await cli(["rollback", "web"], () => run(rolled))).toBe(EXIT.ok);
+    expect(op("compose.rollback")?.input).toEqual({ cardId: "web" });
+  });
+
+  it("prints where a redeploy runs, and fails when the CLI must deploy", async () => {
+    expect(
+      await cli(["redeploy", "web", "--rebuild"], () =>
+        run({
+          mode: "github-dispatch",
+          repo: "acme/shop",
+          branch: "main",
+          url: "https://github.com/acme/shop/actions",
+        }),
+      ),
+    ).toBe(EXIT.ok);
+    expect(op("deploy.redeploy")?.input).toEqual({ cardId: "web", rebuild: true });
+    expect(out.at(-1)).toBe(
+      "kitshn: started kitshn.yml of acme/shop on main: https://github.com/acme/shop/actions",
+    );
+    expect(
+      await cli(["redeploy", "web"], () => run({ mode: "cli-required", command: "kitshn deploy --app web" })),
+    ).toBe(EXIT.failed);
+    expect(out.at(-1)).toContain("Run in its repo: kitshn deploy --app web");
   });
 });
 

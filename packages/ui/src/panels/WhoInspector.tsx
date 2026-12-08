@@ -14,7 +14,7 @@ import {
   type Target,
   type Wire,
 } from "@kitshn/core/client";
-import { useState, type KeyboardEvent, type ReactNode } from "react";
+import { useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import type { AskView } from "../ask/model.ts";
 import { resultNotice } from "../lib/op.ts";
 import { Button } from "../primitives/Button.tsx";
@@ -107,6 +107,8 @@ export interface WhoInspectorProps {
   readonly onOpenInbox: () => void;
   readonly onJumpRoom: (roomId: RoomId) => void;
   readonly nav: EntityNav;
+  /** A press on the name and icon: a drag of them wires the Member onto the map (`RoomsMapHandle.startMemberDrag`). */
+  readonly onDragMember?: ((memberId: MemberId, event: PointerEvent<HTMLElement>) => void) | undefined;
 }
 
 const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
@@ -205,10 +207,20 @@ export function WhoInspector(props: WhoInspectorProps) {
     <div className="who-insp-body" onKeyDown={onKeyDown}>
       <header className="who-insp-head">
         <div className="who-ident">
-          <KindTile graph={graph} member={member} large />
+          <span
+            className={cx("who-ident-icon", props.onDragMember && "who-drag-handle")}
+            onPointerDown={(event) => props.onDragMember?.(member.id, event)}
+          >
+            <KindTile graph={graph} member={member} large />
+          </span>
           <div className="who-ident-text">
             <div className="who-title-row">
-              <h3 id={props.headingId} tabIndex={-1}>
+              <h3
+                id={props.headingId}
+                tabIndex={-1}
+                className={cx(props.onDragMember && "who-drag-handle")}
+                onPointerDown={(event) => props.onDragMember?.(member.id, event)}
+              >
                 {member.name}
               </h3>
               <Tag tone={everyone ? "green" : group ? "violet" : "plain"}>

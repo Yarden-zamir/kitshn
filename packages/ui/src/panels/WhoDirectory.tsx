@@ -1,7 +1,7 @@
 // The directory of the Who panel: a search, kind filter chips and the Members as a listbox. Arrow keys, Home and End
 // move the selection; Enter moves the focus to the Inspector.
 import { EVERYONE_MEMBER_ID, type Graph, type MemberId } from "@kitshn/core/client";
-import { useId, type KeyboardEvent, type RefObject } from "react";
+import { useId, type KeyboardEvent, type PointerEvent, type RefObject } from "react";
 import { cx } from "../primitives/cx.ts";
 import { Icon } from "../primitives/Icons.tsx";
 import { Tag } from "../primitives/Tag.tsx";
@@ -22,6 +22,8 @@ export interface WhoDirectoryProps {
   /** Enter on a row: the Inspector takes the focus. */
   readonly onOpen: () => void;
   readonly searchRef: RefObject<HTMLInputElement | null>;
+  /** A press on a row: a drag of it wires the Member onto the map, a click still selects it. */
+  readonly onDragMember?: ((memberId: MemberId, event: PointerEvent<HTMLElement>) => void) | undefined;
 }
 
 /** The kind chips: everyone last, as the spec of the panel orders them, unlike the sections. */
@@ -109,6 +111,9 @@ export function WhoDirectory(props: WhoDirectoryProps) {
             </button>
           ))}
         </div>
+        {props.onDragMember && (
+          <p className="who-drag-hint">Drag a Member onto a Room, card or tier to wire it.</p>
+        )}
       </div>
       <div
         className="who-list"
@@ -134,6 +139,7 @@ export function WhoDirectory(props: WhoDirectoryProps) {
                 row={row}
                 selected={row.member.id === selected}
                 onSelect={() => props.onSelect(row.member.id)}
+                onDrag={props.onDragMember}
               />
             ))}
           </div>
@@ -149,6 +155,7 @@ function Row(props: {
   readonly row: MemberSummary;
   readonly selected: boolean;
   readonly onSelect: () => void;
+  readonly onDrag: WhoDirectoryProps["onDragMember"];
 }) {
   const { graph, row } = props;
   const { member } = row;
@@ -157,8 +164,9 @@ function Row(props: {
       id={props.id}
       role="option"
       aria-selected={props.selected}
-      className="who-row"
+      className={cx("who-row", props.onDrag && "who-drag-handle")}
       onClick={props.onSelect}
+      onPointerDown={(event) => props.onDrag?.(member.id, event)}
     >
       <KindTile graph={graph} member={member} />
       <span className="who-row-main">

@@ -63,6 +63,7 @@ function Picker({ label, value, items }: { label: string; value: string; items: 
       <Button
         ref={opener}
         size="sm"
+        className="lens-picker"
         aria-haspopup="menu"
         aria-expanded={anchor !== null}
         onClick={(event) => {
@@ -70,7 +71,7 @@ function Picker({ label, value, items }: { label: string; value: string; items: 
           setAnchor(anchor === null ? { x: rect.left, y: rect.top - 4 } : null);
         }}
       >
-        <span className="lens-title">{label}</span> {value} ▾
+        <span className="lens-title">{label}</span> <span className="clip">{value}</span> ▾
       </Button>
       {anchor !== null && (
         <MenuPopover

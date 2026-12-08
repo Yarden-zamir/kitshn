@@ -60,12 +60,14 @@ describe("History", () => {
 
     const categories = within(panel).getByRole("group", { name: "Category" });
     await userEvent.click(within(categories).getByRole("button", { name: /^Failures/ }));
-    // A failed and a lost run, a denied and an expired Ask, a failed backup; never the Ask that its caller canceled.
+    // A failed and a lost run, a failed deploy, a denied and an expired Ask, a failed backup; never the Ask that its
+    // caller canceled.
     await waitFor(() =>
       expect(rows(panel).sort()).toEqual([
         "Asked to run exec.run on riffle",
         "Asked to run stores.set on config",
         "Backed up photos",
+        "Deployed riffle",
         "Ran a command on riffle",
         "Ran a command on riffle",
       ]),

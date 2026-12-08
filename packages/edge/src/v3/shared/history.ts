@@ -20,13 +20,15 @@ export type HistoryStatus = (typeof HISTORY_STATUSES)[number];
 export const HISTORY_QUERY_MAX = 120;
 
 /** Job kinds that ship or remove an app. Every other kind is an execution. */
-const DEPLOY_JOB_KINDS: ReadonlySet<JobKind> = new Set(["deploy", "teardown"]);
+const DEPLOY_JOB_KINDS: ReadonlySet<JobKind> = new Set(["deploy", "teardown", "rollback", "restart"]);
 /**
  * Ask ops that ship or remove an app; every other Ask op is an execution unless it is a kernel op of the map. Known
  * limit: a new deploy op of a plugin lands in executions until it joins this list.
  */
 const DEPLOY_ASK_OPS: ReadonlySet<string> = new Set([
   "compose.deploy",
+  "compose.rollback",
+  "compose.restart",
   "compose.remove",
   "cf-app.deploy",
   "cf-app.teardown",

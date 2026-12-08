@@ -3,7 +3,10 @@ import { APP_FIELDS } from "../../../edge/src/v3/shared/kinds.ts";
 import {
   buildActionArgv,
   cardOf,
+  composeFileIssue,
   expiresInMs,
+  memoryBytes,
+  normalizePreviewLimits,
   pluginKindOf,
   validateRecipe,
   APP_FIELD_NAMES,
@@ -134,6 +137,23 @@ describe("validateRecipe", () => {
     expect(issuesOf(withApp({ ...valid.docs, previews: { hostname: "d-pr-{pr}.example.com" } }))).toEqual([
       "app.previews",
     ]);
+  });
+
+  it("takes one preview cap for a compose app only, with cpus, memory or both (K-906)", () => {
+    const { backup: _backup, ...app } = valid.web;
+    const limited = (limits: unknown, base: object = app) =>
+      issuesOf(withApp({ ...base, previews: { hostname: "p-{pr}.example.com", limits } }));
+    expect(limited({ cpus: 1.5, memory: "512m" })).toEqual([]);
+    expect(limited({ memory: "2g" })).toEqual([]);
+    expect(limited({})).toEqual(["app.previews.limits"]);
+    expect(limited({ cpus: 0 })).toEqual(["app.previews.limits.cpus"]);
+    expect(limited({ cpus: 65 })).toEqual(["app.previews.limits.cpus"]);
+    expect(limited({ memory: "8m" })).toEqual(["app.previews.limits.memory"]);
+    expect(limited({ memory: "513g" })).toEqual(["app.previews.limits.memory"]);
+    expect(limited({ memory: "1.5g" })).toEqual(["app.previews.limits.memory"]);
+    expect(limited({ cpus: 1 }, { "cf-app": valid.edge["cf-app"] })).toEqual(["app.previews.limits"]);
+    expect(memoryBytes("512m")).toBe(512 * 1024 * 1024);
+    expect(normalizePreviewLimits({ cpus: 2, memory: "1g" })).toEqual({ cpus: 2, memoryBytes: 1024 ** 3 });
   });
 
   it("checks the env: rules, defaults and preview values against their type, and Worker binding names", () => {
@@ -329,5 +349,39 @@ describe("Actions", () => {
     expect(issuesOf(withApp({ compose, actions: { restart: { ...restart, level: "view" } } }))).toHaveLength(
       1,
     );
+  });
+});
+
+describe("Compose deploy strategies (#384)", () => {
+  const compose = (fields: Record<string, unknown>) => ({
+    web: { card: "web", compose: { file: "compose.yaml", hostname: "web.example.com", ...fields } },
+  });
+
+  it("takes blue-green with a health check, and a health check only with blue-green", () => {
+    expect(
+      validateRecipe(compose({ strategy: "blue-green", healthcheck: { path: "/up", timeoutMs: 5000 } })),
+    ).toEqual([]);
+    expect(validateRecipe(compose({ healthcheck: { path: "/up" } }))).toEqual([
+      { path: "web.compose.healthcheck", message: expect.stringContaining('strategy: "blue-green"') },
+    ]);
+    expect(validateRecipe(compose({ strategy: "rolling" })).length).toBeGreaterThan(0);
+    expect(
+      validateRecipe(compose({ strategy: "blue-green", healthcheck: { timeoutMs: 10 } })).length,
+    ).toBeGreaterThan(0);
+  });
+
+  it("needs ${KITSHN_PORT} in the Compose file of a blue-green app with a port", () => {
+    const app = {
+      file: "compose.yaml",
+      hostname: "web.example.com",
+      strategy: "blue-green",
+      port: 8080,
+    } as const;
+    expect(composeFileIssue(app, "ports: ['8080:8080']")).toContain("${KITSHN_PORT}");
+    expect(composeFileIssue(app, 'command: ["serve", "--port", "${KITSHN_PORT}"]')).toBeNull();
+    expect(composeFileIssue({ ...app, strategy: "recreate" }, "")).toBeNull();
+    expect(
+      composeFileIssue({ file: "compose.yaml", hostname: "web.example.com", strategy: "blue-green" }, ""),
+    ).toBeNull();
   });
 });

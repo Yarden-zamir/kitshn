@@ -251,23 +251,26 @@ export interface CardJobsProps {
   readonly onOpen: (jobId: JobId | null) => void;
   /** A stop changed the list. */
   readonly onChanged: () => void;
+  /** The Jobs that the list shows; the rest show elsewhere (the Deployments of an app card). Default: every Job. */
+  readonly shown?: (job: JobView) => boolean;
 }
 
 /** Deploys / Jobs: one row per Job, newest first, and the output of the open Job. */
 export function CardJobs(props: CardJobsProps) {
-  const { card, graph, viewer, now, gateOptions, jobs, open, onOpen } = props;
+  const { card, graph, viewer, now, gateOptions, jobs, open, onOpen, shown } = props;
   const openJob = open === null ? null : (jobs.find((job) => job.jobId === open) ?? null);
+  const listed = shown === undefined ? jobs : jobs.filter(shown);
   // A Job that an Action just started is not in the list yet: its caller is the viewer, who needs no gate.
   const gate =
     openJob === null ? ALLOW : jobGate(graph, viewer, card, openJob, outputOp(openJob), now, gateOptions);
   return (
     <section className="card-ops" aria-label="Deploys / Jobs">
       <div className="label">Deploys / Jobs</div>
-      {jobs.length === 0 && open === null ? (
+      {listed.length === 0 && open === null ? (
         <p className="muted">No job ran on this card yet.</p>
       ) : (
         <ul className="ops-list card-ops-jobs">
-          {jobs.map((job) => (
+          {listed.map((job) => (
             <JobRow key={job.jobId} {...props} job={job} />
           ))}
         </ul>

@@ -32,6 +32,10 @@ interface View {
  * Hoist on minecraft. `flight`: a card move that waits for the Worker, drawn as a pending move. `public-full` and
  * `public-overview`: the map at each detail level after an Everyone `view` Wire on Games. `join`: the Add machine
  * dialog with its Room picker. `zone`: the Access Matrix of the zone card. `new-room`: New Room with Public on.
+ * `stats`: the metrics of the preview pr-88, with its shared cap and its OOM kill. `machine-stats`: the metrics of
+ * studio in its card panel.
+ * `deployments`: the release history of riffle. `rollback`: the confirm of a rollback to a kept release. `drift`: the
+ * "Out of date" banner of riffle after Redeploy.
  * `lens-links`: the Links lens with notes-api under the pointer. `lens-access`: the Access overview.
  * `lens-access-member`: the Access lens on sam. `lens-placement`: the Placement lens filtered to studio.
  */
@@ -67,7 +71,12 @@ type Shot =
   | "lens-links"
   | "lens-access"
   | "lens-access-member"
-  | "lens-placement";
+  | "lens-placement"
+  | "stats"
+  | "machine-stats"
+  | "deployments"
+  | "rollback"
+  | "drift";
 const UI_SHOTS = [
   "create",
   "new-card",
@@ -79,8 +88,20 @@ const UI_SHOTS = [
   "join",
   "zone",
   "new-room",
+  "stats",
+  "machine-stats",
 ] as const satisfies readonly Shot[];
-const EXEC_SHOTS = ["ask", "why", "actions", "logs", "job", "gated"] as const satisfies readonly Shot[];
+const EXEC_SHOTS = [
+  "ask",
+  "why",
+  "actions",
+  "logs",
+  "job",
+  "gated",
+  "deployments",
+  "rollback",
+  "drift",
+] as const satisfies readonly Shot[];
 const LENS_SHOTS = [
   "lens-links",
   "lens-access",
@@ -117,7 +138,18 @@ const VIEWS: readonly View[] = [
     width: 390,
     height: 844,
     themes: ["light", "dark"],
-    shots: ["fit", ...EXEC_SHOTS, "history", "who", "who-group", "wizard", ...UI_SHOTS, ...LENS_SHOTS],
+    // `who-lens` on a phone: Focus on map closes the panel, and the highlight pill holds the Member.
+    shots: [
+      "fit",
+      ...EXEC_SHOTS,
+      "history",
+      "who",
+      "who-lens",
+      "who-group",
+      "wizard",
+      ...UI_SHOTS,
+      ...LENS_SHOTS,
+    ],
   },
 ];
 
@@ -183,6 +215,17 @@ async function shootExec(page: Page, shot: (typeof EXEC_SHOTS)[number]) {
   } else if (shot === "actions") {
     await panel.getByRole("region", { name: "Deploys / Jobs" }).getByRole("listitem").first().waitFor();
     await panel.getByRole("region", { name: "Actions" }).scrollIntoViewIfNeeded();
+  } else if (shot === "deployments" || shot === "rollback") {
+    const deployments = panel.getByRole("region", { name: "Deployments" });
+    await deployments.getByRole("listitem").first().waitFor();
+    await deployments.scrollIntoViewIfNeeded();
+    if (shot === "rollback") {
+      await deployments.getByRole("button", { name: "Rollback" }).first().click();
+      await page.getByRole("dialog", { name: "Roll riffle back?" }).waitFor();
+    }
+  } else if (shot === "drift") {
+    await panel.getByRole("button", { name: "Redeploy" }).click();
+    await panel.getByText(/runs release .* again with the current store values/).waitFor();
   } else if (shot === "logs") {
     // The demo Session plays a line every 450 ms.
     await page.waitForTimeout(3200);
@@ -269,6 +312,17 @@ async function shootUi(page: Page, shot: (typeof UI_SHOTS)[number]) {
     const dialog = page.getByRole("dialog", { name: "New Room" });
     await dialog.getByLabel("Name").fill("Blog");
     await dialog.getByText("Public · a Wire for Everyone to view").click();
+  } else if (shot === "stats" || shot === "machine-stats") {
+    const name = shot === "stats" ? "pr-88" : "studio";
+    const panel = await openCard(page, name);
+    const metrics = panel.getByRole("region", { name: `Metrics of ${name}` });
+    // The demo viewer reaches both through a passkey Wire, so the metrics read on Load metrics only.
+    const load = metrics.getByRole("button", { name: "Load metrics" });
+    const cpu = metrics.getByRole("group", { name: /^CPU/ });
+    await load.or(cpu).first().waitFor();
+    if (await load.isVisible()) await load.click();
+    await cpu.waitFor();
+    await metrics.scrollIntoViewIfNeeded();
   } else if (shot === "zone") {
     const panel = await openCard(page, "example.com");
     await panel.getByRole("note").first().scrollIntoViewIfNeeded();
