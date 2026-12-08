@@ -666,21 +666,36 @@ export function RoomsMap(props: RoomsMapProps) {
   const insideDrag = useRef(false);
   useEffect(() => {
     const start = () => (insideDrag.current = true);
-    const end = () => (insideDrag.current = false);
+    const end = () => {
+      insideDrag.current = false;
+      outsideDepth.current = 0;
+      setOutsideDrag(null);
+    };
+    const onPointerDown = () => (insideDrag.current = false);
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") end();
+    };
     document.addEventListener("dragstart", start);
     document.addEventListener("dragend", end);
+    document.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("blur", end);
+    window.addEventListener("keydown", onKeyDown);
     return () => {
       document.removeEventListener("dragstart", start);
       document.removeEventListener("dragend", end);
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("blur", end);
+      window.removeEventListener("keydown", onKeyDown);
     };
   }, []);
-  /** Moves the pill of an outside drag to `point`, kept on the screen: near its right edge the pill would run off it. */
+  /** Moves the pill of an outside drag to `point`, kept inside the viewport horizontally and vertically. */
   const placeOutsidePill = (point: Point) => {
     const pill = outsidePillRef.current;
     if (pill === null) return;
     // 24: the 14px offset of `.ghost` from the pointer and a 10px gutter.
     const x = Math.max(0, Math.min(point.x, window.innerWidth - pill.offsetWidth - 24));
-    pill.style.translate = `${x}px ${point.y}px`;
+    const y = Math.max(0, Math.min(point.y, window.innerHeight - pill.offsetHeight - 24));
+    pill.style.translate = `${x}px ${y}px`;
   };
   useLayoutEffect(() => {
     if (outsideDrag !== null) placeOutsidePill(outsideDrag.at);
@@ -2557,9 +2572,13 @@ export function RoomsMap(props: RoomsMapProps) {
     );
   };
   const gateOpts = { complete: snapshot.admin, pauseMode: snapshot.pauseMode };
-  /** A drag from outside the page: no kitshn drag runs and no native drag started on the page. */
+  /** A drag from outside the page directly over the map (not a portaled menu or dialog): no kitshn drag runs. */
   const fromOutside = (event: ReactDragEvent) =>
-    !insideDrag.current && dragRef.current === null && carriesDrop([...event.dataTransfer.types]);
+    !insideDrag.current &&
+    dragRef.current === null &&
+    event.target instanceof Node &&
+    event.currentTarget.contains(event.target) &&
+    carriesDrop([...event.dataTransfer.types]);
   const endOutside = () => {
     outsideDepth.current = 0;
     setOutsideDrag(null);
@@ -2580,8 +2599,17 @@ export function RoomsMap(props: RoomsMapProps) {
       outsideDropAt(at) ??
       boxes.find((box) => !box.isPrivate && createGate(box.room.id).kind !== "deny")?.room.id ??
       null;
-    if (roomId === null)
-      return { roomId, text: "No Room here takes a drop: make a Room first", blocked: true, at };
+    if (roomId === null) {
+      const hasRooms = boxes.some((box) => !box.isPrivate);
+      return {
+        roomId,
+        text: hasRooms
+          ? "You cannot add cards to any Room here"
+          : "No Room here takes a drop: make a Room first",
+        blocked: true,
+        at,
+      };
+    }
     const gate = createGate(roomId);
     if (gate.kind === "deny")
       return { roomId, text: `${roomName(roomId)}: ${gate.reason}`, blocked: true, at };

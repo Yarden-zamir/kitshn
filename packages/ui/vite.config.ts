@@ -68,7 +68,15 @@ export default defineConfig({
       input: { index: page("index.html"), ask: page("ask.html") },
       // `vendor` holds the packages and the runtime modules of Vite itself (`\0vite/preload-helper.js`,
       // `\0vite/modulepreload-polyfill.js`): none of them is route-own code (bundle-guard.ts).
-      output: { codeSplitting: { groups: [{ name: "vendor", test: /node_modules|^\0vite\// }] } },
+      output: {
+        codeSplitting: {
+          groups: [
+            { name: "vendor", test: /node_modules|^\0vite\// },
+            // Keep tiny modules shared by `/ask` and lazy map chunks together so `/ask` avoids extra chunk overhead.
+            { name: "shared", test: /src\/(lib\/op|primitives\/cx)\.ts$/ },
+          ],
+        },
+      },
     },
   },
   test: {

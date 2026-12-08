@@ -230,6 +230,20 @@ describe("drops from outside the page", () => {
     expect(await screen.findByText(/Nothing on this map takes that drop/)).toBeTruthy();
     expect(screen.queryByRole("dialog", { name: "Drop on the map" })).toBeNull();
   });
+
+  it("ignores drags over a portaled menu above the map", async () => {
+    renderApp();
+    const games = await room("Games");
+    const machines = await room("Machines");
+    const tile = within(games).getByRole("button", { name: /^minecraft/ });
+    fireEvent.contextMenu(tile, { clientX: 40, clientY: 40 });
+    const menu = await screen.findByRole("menu");
+    const { dt } = transfer({ files: [new File(["x"], "photo.png")] });
+    pointAt(machines);
+    dragOver(menu, dt);
+    expect(framed()).toEqual([]);
+    expect(pill()).toBeNull();
+  });
 });
 
 describe("takeDataTransfer", () => {

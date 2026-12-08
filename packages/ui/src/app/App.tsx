@@ -414,7 +414,10 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
    * settle runs at once; any other drop opens the drop dialog. The demo map always opens the dialog, and its Deploy says
    * that the demo deploys nothing.
    */
-  const dropOn = async (roomId: RoomId, taken: TakenDrop) => {
+  /** Prevents a second drop from overwriting the first while it is still reading or running at once. */
+  const dropBusy = useRef(false);
+
+  const runDrop = async (roomId: RoomId, taken: TakenDrop) => {
     if (ready === null) return;
     const graphNow = ready;
     store.setNotice("Reading the drop…");
@@ -438,7 +441,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
     if (plan === null) return;
     if (plan.kind === "none") {
       store.setNotice(
-        "Nothing on this map takes that drop. Drop files, a folder, a link or an .env snippet.",
+        "Nothing on this map takes that drop. Drop files, a folder, a GitHub or localhost link, or an .env snippet.",
       );
       return;
     }
@@ -455,6 +458,17 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
       .run(drop.defaultInput(choice, roomId), ops)
       .catch(failed(`Could not make ${choice.label}`, drop.leftCardsOf));
     if (result !== null) dropDone(result, choice);
+  };
+
+  const dropOn = async (roomId: RoomId, taken: TakenDrop) => {
+    if (dropBusy.current) {
+      store.setNotice("Wait for the current drop to finish.");
+      return;
+    }
+    dropBusy.current = true;
+    await runDrop(roomId, taken).finally(() => {
+      dropBusy.current = false;
+    });
   };
   const cardActivity = useMemo(() => byCard(activities.values()), [activities]);
   const looseJobs = useMemo(
