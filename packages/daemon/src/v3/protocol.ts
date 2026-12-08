@@ -17,6 +17,7 @@ import {
   type DeployMeta,
   type HealthcheckSpec,
 } from "@kitshn/core/client";
+import { CardHealthSchema, STATS_MAX_POINTS, STATS_MIN_POINTS, STATS_WINDOWS } from "@kitshn/core";
 import { PLUGIN_NAME } from "@kitshn/edge/attest";
 import type { DaemonMessage, ServerToDaemon } from "@kitshn/edge/machine";
 import { Schema } from "effect";
@@ -32,8 +33,11 @@ import { Schema } from "effect";
  * so the old daemon decodes them and swaps its binary. Until then it gets no grants, ops or Sessions, and the machine's
  * own sshd stays as it is. A new daemon on an old Worker is the other way round: the old Worker sends it an `update`
  * to the old release, so release the Worker first (CI does).
+ *
+ * Minor 4.1 adds metrics and health: the Worker sends `stats` only to a daemon of 4.1 or later, and the daemon sends
+ * `card-health` and `card-health-sync` only to a Worker of 4.1 or later (`speaksStats`).
  */
-export const V3_PROTOCOL = "4.0.0";
+export const V3_PROTOCOL = "4.1.0";
 
 /** A release is the first 12 hex digits of its commit (`scripts/build.ts`). */
 export const isRelease = (version: string) =>
@@ -45,6 +49,14 @@ export function speaksExposureResult(protocol: string): boolean {
   const major = Number(majorText);
   const minor = Number(minorText);
   return Number.isInteger(major) && Number.isInteger(minor) && (major > 3 || (major === 3 && minor >= 1));
+}
+
+/** Whether a peer that named `protocol` speaks `stats`, `card-health` and `card-health-sync` (4.1 or later). */
+export function speaksStats(protocol: string): boolean {
+  const [majorText, minorText] = protocol.split(".");
+  const major = Number(majorText);
+  const minor = Number(minorText);
+  return Number.isInteger(major) && Number.isInteger(minor) && (major > 4 || (major === 4 && minor >= 1));
 }
 
 const Text = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096));
@@ -232,6 +244,21 @@ const RestoreCommand = Schema.Struct({
 });
 /** Legacy subset: the one job that a daemon of any protocol still gets (K-724), so it can update itself. */
 const UpdateCommand = Schema.Struct({ kind: Schema.Literal("update"), version: Text });
+/**
+ * K-906: the shared cap of the previews of one app, normalized by the Worker from `previews.limits`. It comes with
+ * `previewGroup` (the app card) and only for a preview card.
+ */
+export const PreviewLimitsWire = Schema.Struct({
+  cpus: Schema.optionalKey(Schema.Number.check(Schema.isBetween({ minimum: 0.01, maximum: 64 }))),
+  memoryBytes: Schema.optionalKey(
+    Schema.Int.check(Schema.isBetween({ minimum: 16 * 1024 * 1024, maximum: 512 * 1024 ** 3 })),
+  ),
+});
+/** The fields of a preview deploy, on both deploy paths. */
+export const previewDeployFields = {
+  previewGroup: Schema.optionalKey(CardId),
+  previewLimits: Schema.optionalKey(PreviewLimitsWire),
+};
 /** How a Compose app checks that a new slot serves (`HealthcheckSchema` of `@kitshn/core`). */
 export const Healthcheck = Schema.Struct({
   path: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^\/[\x21-\x7e]{0,511}$/))),
@@ -288,6 +315,7 @@ const ComposeDeployCommand = Schema.Struct({
   dump: Schema.NullOr(
     Schema.Struct({ service: Text, command: Schema.Array(Text).check(Schema.isMinLength(1)) }),
   ),
+  ...previewDeployFields,
   /** Missing: `recreate`, as from a Worker before #384. */
   strategy: Schema.optionalKey(DeployStrategy),
   healthcheck: Schema.optionalKey(Healthcheck),
@@ -490,6 +518,20 @@ export const WorkerMessage = Schema.Union([
     jobId: JobId,
     signal: Schema.Literals(["TERM", "KILL", "INT"]),
   }),
+  /**
+   * Protocol 4.1, `compose.stats` and `place.stats`: a window of the samples that the daemon keeps in memory. The
+   * daemon answers `result` with `PlaceStatsData` or `ComposeStatsData` of `@kitshn/core`.
+   */
+  Schema.Struct({
+    type: Schema.Literal("stats"),
+    id: Text,
+    target: Schema.Union([
+      Schema.Struct({ kind: Schema.Literal("place") }),
+      Schema.Struct({ kind: Schema.Literal("compose"), cardId: CardId }),
+    ]),
+    windowMs: Schema.Int.check(Schema.isBetween({ minimum: 60_000, maximum: STATS_WINDOWS["24h"] })),
+    maxPoints: Schema.Int.check(Schema.isBetween({ minimum: STATS_MIN_POINTS, maximum: STATS_MAX_POINTS })),
+  }),
   /** `jobs.output`: the daemon reads the spool of the Job and answers `result` with `JobOutput`. */
   Schema.Struct({
     type: Schema.Literal("job-output"),
@@ -648,6 +690,17 @@ export const DaemonV3Message = Schema.Union([
     type: Schema.Literal("card-status"),
     cardId: CardId,
     status: Schema.Literals(["online", "offline"]),
+  }),
+  /** Protocol 4.1: the health of a Compose card changed; null when it is healthy again. Sent only on a change. */
+  Schema.Struct({
+    type: Schema.Literal("card-health"),
+    cardId: CardId,
+    health: Schema.NullOr(CardHealthSchema),
+  }),
+  /** Protocol 4.1, after `accepted`: every card of this machine with a problem. A card that it leaves out is healthy. */
+  Schema.Struct({
+    type: Schema.Literal("card-health-sync"),
+    cards: Schema.Record(CardId, CardHealthSchema),
   }),
   /** K-1610: a call of the link proxy with an audit name, and the status of its answer. Never its body. */
   Schema.Struct({ type: Schema.Literal("link-audit"), cardId: CardId, name: Text, status: Schema.Int }),

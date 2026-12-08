@@ -92,6 +92,7 @@ import { READ_MAP, holdsTopRoom } from "./state.ts";
 import { cardHostnames, claimedHostnames } from "./hosts.ts";
 import { BUILT_IN_CARD_KINDS, isReservedPluginName } from "../shared/kinds.ts";
 import { isExecOp, runExec, type ApprovedRun, type ExecRuntime } from "./exec.ts";
+import { isStatsOp, runStats, type StatsRuntime } from "./stats.ts";
 import { approvedWireProblem, createsMembers, defaultWires, wireGrant } from "./suggest.ts";
 import { newJoinCode, storeJoin } from "./join.ts";
 import { placeMachines } from "./connect.ts";
@@ -261,6 +262,8 @@ export interface PluginRun {
   readonly host?: string | null;
   /** The daemons, stores and SSH CA of the exec ops (exec.ts). Without it, those ops are unknown. */
   readonly exec?: ExecRuntime;
+  /** The daemons of the stats ops (stats.ts). Without it, those ops are unknown. */
+  readonly stats?: StatsRuntime;
   /** Whether kitshn can make the service token and tunnel of a machine. Missing or false: `machine.join` fails. */
   readonly joinsMachines?: boolean;
   /** The DNS zones of this kitshn (`KITSHN_ZONE`, `KITSHN_ZONES`), whose zone cards stay. */
@@ -333,6 +336,7 @@ export async function runOp(
         `A plugin call without a subject reaches only ${BARE_PLUGIN_OPS.join(", ")}.`,
       );
     if (isExecOp(name)) return await runExec(storage, caller, name, rawInput, now, plugins);
+    if (isStatsOp(name)) return await runStats(storage, caller, name, rawInput, now, plugins);
     if (!isOpName(name) && plugins.registry.ops.has(name))
       return await runPlugin(storage, caller, name, rawInput, now, plugins);
     return await run(storage, caller, name, rawInput, now, plugins);

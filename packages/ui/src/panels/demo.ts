@@ -27,6 +27,7 @@ import type { Call } from "../rooms/source.ts";
 import { PluginOpRefused } from "../lib/op.ts";
 import { cardFace } from "../rooms/face.ts";
 import { addressUrl } from "../viewers/AddressPill.tsx";
+import { demoStats } from "./demo-stats.ts";
 import type {
   Change,
   Job,
@@ -608,6 +609,14 @@ export function demoPanelsSource({
       if (!cards().some((card) => card.id === cardId)) throw new PluginOpRefused(`No repo card ${cardId}.`);
       runs = runs.filter((run) => run.runId !== runId);
     },
+    stats: demoStats(
+      wait,
+      (cardId) => (cards().find((card) => card.id === cardId)?.placeId ?? null) as CardId | null,
+      (placeId) => {
+        const place = cards().find((card) => card.id === placeId);
+        return place !== undefined && cardFace(place).status === "online";
+      },
+    ),
     backups: {
       async backup(cardId) {
         await wait();

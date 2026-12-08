@@ -50,6 +50,7 @@ import { EMPTY_LAYOUT, decodeLayout, type Layout } from "./grid.ts";
 import { EVERYONE_MEMBER_ID, KITSHN_ROOM_ID, PRIVATE_ROOM_ID } from "./model.ts";
 import { moveInput } from "./pending-moves.ts";
 import { createSiteMetaStore } from "./site-meta.ts";
+import { demoHealth } from "../panels/demo-stats.ts";
 import type { Call, LiveEvent, RoomsSnapshot, RoomsSource } from "./source.ts";
 
 const MINUTE = 60_000;
@@ -199,6 +200,15 @@ export function demoGraph(now: number): GraphInput {
       card("config", "value-store", "sites", { title: "config" }),
       card("riffle-gh", "repo", "sites", { title: "example/riffle", repo: "example/riffle", repoId: "101" }),
       card("pr-412", "cf-app", "previews", { title: "pr-412", status: "online" }),
+      // A preview of riffle under the shared cap of its previews (K-906); it ran out of memory (demo-stats.ts). It sits
+      // in Private, where a preview card lands unless its recipe suggests a Room.
+      card(
+        "pr-88",
+        "compose-app",
+        PRIVATE_ROOM_ID,
+        { title: "pr-88", status: "online", previewOf: "riffle", pr: 88 },
+        { placeId: "studio" as CardId },
+      ),
       card("pr-415", "cf-app", "previews", { title: "pr-415", status: "unknown" }),
       card(
         "minecraft",
@@ -565,6 +575,7 @@ export function demoRoomsSource({
     viewer: DEMO_VIEWER,
     admin: true,
     layout: EMPTY_LAYOUT,
+    cardHealth: demoHealth(Date.now()),
   };
   const paused = () => snapshot.pauseMode !== "off";
   let layout = readDemoLayout();

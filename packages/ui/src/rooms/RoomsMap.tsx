@@ -2208,6 +2208,7 @@ export function RoomsMap(props: RoomsMapProps) {
         }
         landed={landed === item.rect.id}
         activity={activity.get(card.id)}
+        health={snapshot.cardHealth?.[card.id]}
         onMenu={onCardMenu}
         display={displayOf(layout, card)}
         siteMeta={store.siteMeta}

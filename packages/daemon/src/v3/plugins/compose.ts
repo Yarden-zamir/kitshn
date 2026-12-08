@@ -20,7 +20,24 @@ import type { BackupHook, BackupPath } from "../backup.ts";
 import type { JobOutcome, MachineIdentity } from "../connect.ts";
 import type { AccessTable } from "../grants.ts";
 import type { MachinePlugin } from "../plugin.ts";
-import { type ComposeDeployCommand, type Exposure, Healthcheck, type Service } from "../protocol.ts";
+import type { PreviewLimitsView } from "@kitshn/core/client";
+import {
+  type ComposeDeployCommand,
+  type Exposure,
+  Healthcheck,
+  previewDeployFields,
+  type Service,
+} from "../protocol.ts";
+import {
+  preparePreviewGroup,
+  previewCap,
+  previewLimitsView,
+  releasePreviewGroup,
+  withPreviewLimits,
+  type CgroupDeps,
+  type PreviewLimits,
+  type PreviewPlan,
+} from "../preview-limits.ts";
 import { type Runner, errorText, must } from "../run.ts";
 import { withAppEnv } from "../../appEnv.ts";
 import { Command, Hostname, Port, Text, cardOf, decode } from "./common.ts";
@@ -73,6 +90,8 @@ const DeployInput = Schema.Struct({
   strategy: Schema.optionalKey(Strategy),
   healthcheck: Schema.optionalKey(Healthcheck),
   commit: Schema.optionalKey(Commit),
+  /** K-906: only for a preview card (preview-limits.ts). */
+  ...previewDeployFields,
 });
 const LogsInput = Schema.Struct({ tail: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 5000 })) });
 const RemoveInput = Schema.Struct({ volumes: Schema.Boolean });
@@ -84,6 +103,44 @@ const RollbackInput = Schema.Struct({
   /** The values that the release starts with: the Worker reads them from the stores, or the caller sends them. */
   env: Schema.optionalKey(Env),
 });
+
+/** The Compose apps of a data folder, from their records. Reads files only: no Docker. */
+export function composeApps(data: string): AppRecord[] {
+  const appsFolder = join(data, "apps");
+  if (!existsSync(appsFolder)) return [];
+  return readdirSync(appsFolder).flatMap((cardId) => {
+    try {
+      const app = readRecord(data, cardId as CardId);
+      return app === null ? [] : [app];
+    } catch {
+      return [];
+    }
+  });
+}
+
+/** The cap of a preview app as `compose.stats` shows it, or null for an app with none. */
+export function composePreviewLimits(data: string, cardId: CardId): PreviewLimitsView | null {
+  const app = readRecord(data, cardId);
+  return app?.preview === undefined ? null : previewLimitsView(app.preview);
+}
+
+/**
+ * K-906: the plan of a preview deploy, or null for production and for a deploy with no cap. `count` takes the other
+ * previews of the group that this machine runs, and this one.
+ */
+async function planPreview(
+  cgroup: CgroupDeps,
+  data: string,
+  cardId: CardId,
+  input: { readonly previewGroup?: CardId | undefined; readonly previewLimits?: PreviewLimits | undefined },
+): Promise<PreviewPlan | null> {
+  const cap = previewCap(cardId, input.previewGroup, input.previewLimits);
+  if (cap === null) return null;
+  const others = composeApps(data).filter(
+    (app) => app.cardId !== cardId && app.preview?.group === cap.group,
+  ).length;
+  return preparePreviewGroup(cgroup, cap.group, cap.limits, others + 1);
+}
 
 /** K-607: short and fixed in length, so the socket path fits the 104-byte limit of macOS. */
 export const composeSocketFolder = (data: string, cardId: CardId) =>
@@ -184,6 +241,10 @@ async function readConfig(
  * no `${VAR}` line; a value that the app sets itself wins. Each one goes in with no value, and Compose fills it in
  * from its own environment at `up`. The result holds the values that `${VAR}` lines interpolated, so it goes to
  * `up` on stdin and never to disk or a log. Every slot shares the app's named volumes (`pinVolumes`).
+ *
+ * K-906: a preview cap goes on the settings of the slot only, never on a kept release, so a rollback starts with the
+ * cap of the app record. Known limit: during a blue/green cutover both slots run under the cap (a cgroup mode) or each
+ * with its own share (`compose-divided`) until the old slot goes.
  */
 function sourceOf(
   runner: Runner,
@@ -195,12 +256,14 @@ function sourceOf(
     readonly build: boolean;
     readonly release: string | null;
   },
+  preview: PreviewPlan | null,
 ): Source {
   return {
     ...where,
     async config(project, env) {
       const config = await readConfig(runner, project, file, where.cwd, env, true);
-      return JSON.stringify(pinVolumes(withAppEnv(config, { fromEnv: Object.keys(env) }), cardId, project));
+      const settings = pinVolumes(withAppEnv(config, { fromEnv: Object.keys(env) }), cardId, project);
+      return JSON.stringify(preview === null ? settings : withPreviewLimits(settings, preview));
     },
     keep: (project) =>
       where.release !== null
@@ -230,6 +293,7 @@ function planOf(
     readonly strategy?: AppRecord["strategy"] | undefined;
     readonly healthcheck?: AppRecord["healthcheck"] | undefined;
     readonly commit?: string | null | undefined;
+    readonly preview: PreviewPlan | null;
   },
 ): RolloutPlan {
   const defaultSocket = join(folders.sockets, APP_SOCKET);
@@ -251,6 +315,7 @@ function planOf(
       dump: input.dump,
       ...(input.recipeKey === undefined ? {} : { recipeKey: input.recipeKey }),
       ...(input.environment === undefined ? {} : { environment: input.environment }),
+      ...(input.preview === null ? {} : { preview: input.preview }),
     },
   };
 }
@@ -263,7 +328,9 @@ export interface ComposeBundleDeps {
   readonly identity: Pick<MachineIdentity, "server" | "clientId" | "clientSecret">;
   readonly access?: AccessTable;
   readonly fetcher?: typeof fetch;
-  readonly onDeployed?: () => void;
+  readonly onDeployed?: (cardId: CardId) => void;
+  /** K-906: how a preview cap reaches cgroups; `runner` on this platform when missing. */
+  readonly cgroup?: CgroupDeps;
 }
 
 /**
@@ -444,22 +511,26 @@ export async function deployComposeBundle(
         if (realCompose !== realStage && !realCompose.startsWith(realStage + sep))
           throw new Error(`compose file ${command.file} points outside the source bundle.`);
 
+        const preview = await planPreview(deps.cgroup ?? { runner: deps.runner }, deps.data, cardId, command);
+        if (preview?.warning) emit(`kitshn: warning: ${preview.warning}\n`);
         emit(`kitshn: building and starting ${cardId} (${command.file})...\n`);
+        const { onDeployed } = deps;
         const report = await rollout(
           {
             data: deps.data,
             runner: deps.runner,
             keep: KEEP(),
             emit,
-            ...(deps.onDeployed ? { onRecord: deps.onDeployed } : {}),
+            ...(onDeployed ? { onRecord: () => onDeployed(cardId) } : {}),
           },
-          planOf(deps.access, cardId, folders, { ...command, hostnames: command.hostnames }),
-          sourceOf(deps.runner, cardId, realCompose, {
-            projectDir: dirname(realCompose),
-            cwd: stage,
-            build: true,
-            release: null,
-          }),
+          planOf(deps.access, cardId, folders, { ...command, hostnames: command.hostnames, preview }),
+          sourceOf(
+            deps.runner,
+            cardId,
+            realCompose,
+            { projectDir: dirname(realCompose), cwd: stage, build: true, release: null },
+            preview,
+          ),
         );
         // Clean up previous `src-*` staging folders now that the new containers are running.
         for (const entry of readdirSync(folder)) {
@@ -482,24 +553,39 @@ export interface ComposeOptions {
   readonly runner: Runner;
   /** K-822: the Access values that each app gets. */
   readonly access?: AccessTable;
+  /** K-906: how a preview cap reaches cgroups; `runner` on this platform when missing. */
+  readonly cgroup?: CgroupDeps;
+  /** A deploy or a rollback succeeded, so a health problem clears at once (metrics.ts). */
+  readonly onDeployed?: (cardId: CardId) => void;
+  /** An app went, so its samples go too (metrics.ts). */
+  readonly onRemoved?: (cardId: CardId) => void;
+  readonly log?: (text: string) => void;
 }
 
-export function composePlugin({ data, runner, access }: ComposeOptions): MachinePlugin {
-  const appsFolder = join(data, "apps");
+export function composePlugin({
+  data,
+  runner,
+  access,
+  cgroup = { runner },
+  onDeployed,
+  onRemoved,
+  log = () => {},
+}: ComposeOptions): MachinePlugin {
   const appFolder = (cardId: CardId) => appFolderOf(data, cardId);
   const recordFile = (cardId: CardId) => recordFileOf(data, cardId);
   const socketFolder = (cardId: CardId) => composeSocketFolder(data, cardId);
   const record = (cardId: CardId) => readRecord(data, cardId);
-  const records = (): AppRecord[] =>
-    existsSync(appsFolder)
-      ? readdirSync(appsFolder)
-          .map((cardId) => record(cardId as CardId))
-          .filter((app) => app !== null)
-      : [];
+  const records = (): AppRecord[] => composeApps(data);
   /** A command for the project that serves the app now. */
   const compose = (cardId: CardId, ...args: string[]) =>
     ["docker", "compose", "-p", activeProjectOf(data, cardId), ...args] as const;
-  const rolloutDeps = (emit: (text: string) => void = () => {}) => ({ data, runner, keep: KEEP(), emit });
+  const rolloutDeps = (cardId: CardId, emit: (text: string) => void = () => {}) => ({
+    data,
+    runner,
+    keep: KEEP(),
+    emit,
+    ...(onDeployed ? { onRecord: () => onDeployed(cardId) } : {}),
+  });
 
   return {
     name: "compose",
@@ -526,22 +612,28 @@ export function composePlugin({ data, runner, access }: ComposeOptions): Machine
             const { folder } = folders;
             writeFileSync(join(folder, "compose.yaml"), input.compose);
             const hostnames = input.hostnames ?? [input.hostname];
-            const plan = planOf(access, cardId, folders, { ...input, hostnames });
+            const preview = await planPreview(cgroup, data, cardId, input);
+            const plan = planOf(access, cardId, folders, { ...input, hostnames, preview });
             let output = "";
             // The record goes last, so a failed `up` leaves no exposure to an app that never came up.
             const deploy = await rollout(
-              rolloutDeps((text) => (output = (output + text).slice(-MAX_OUTPUT_CHARS))),
+              rolloutDeps(cardId, (text) => (output = (output + text).slice(-MAX_OUTPUT_CHARS))),
               plan,
-              sourceOf(runner, cardId, "compose.yaml", {
-                projectDir: folder,
-                cwd: folder,
-                build: false,
-                release: null,
-              }),
+              sourceOf(
+                runner,
+                cardId,
+                "compose.yaml",
+                { projectDir: folder, cwd: folder, build: false, release: null },
+                preview,
+              ),
             ).catch((error: unknown) => {
               throw new Error(`${errorText(error)}${output.trim() === "" ? "" : `\n${output.trim()}`}`);
             });
-            return { service: plan.record.service, deploy };
+            return {
+              service: plan.record.service,
+              deploy,
+              ...(preview?.warning ? { warning: preview.warning } : {}),
+            };
           });
         },
       },
@@ -560,7 +652,7 @@ export function composePlugin({ data, runner, access }: ComposeOptions): Machine
             const folders = prepareAppFolders(data, cardId);
             let output = "";
             const deploy = await rollout(
-              rolloutDeps((text) => (output = (output + text).slice(-MAX_OUTPUT_CHARS))),
+              rolloutDeps(cardId, (text) => (output = (output + text).slice(-MAX_OUTPUT_CHARS))),
               planOf(access, cardId, folders, {
                 env: input.env ?? {},
                 recipeKey: app.recipeKey,
@@ -571,13 +663,16 @@ export function composePlugin({ data, runner, access }: ComposeOptions): Machine
                 strategy: app.strategy,
                 healthcheck: app.healthcheck,
                 commit: null,
+                // K-906: the release runs again under the cap of the last deploy of this preview.
+                preview: app.preview ?? null,
               }),
-              sourceOf(runner, cardId, file, {
-                projectDir: dirname(file),
-                cwd: dirname(file),
-                build: false,
-                release: tag,
-              }),
+              sourceOf(
+                runner,
+                cardId,
+                file,
+                { projectDir: dirname(file), cwd: dirname(file), build: false, release: tag },
+                app.preview ?? null,
+              ),
             ).catch((error: unknown) => {
               throw new Error(`${errorText(error)}${output.trim() === "" ? "" : `\n${output.trim()}`}`);
             });
@@ -652,7 +747,9 @@ export function composePlugin({ data, runner, access }: ComposeOptions): Machine
           const { volumes } = decode(RemoveInput, context.input);
           projectOf(cardId);
           return withCardLock(data, cardId, async () => {
+            const preview = record(cardId)?.preview;
             await removeReleases(runner, data, cardId, volumes);
+            onRemoved?.(cardId);
             rmSync(socketFolder(cardId), { recursive: true, force: true });
             // The data folder stays unless the volumes go too.
             if (volumes) rmSync(appFolder(cardId), { recursive: true, force: true });
@@ -666,6 +763,12 @@ export function composePlugin({ data, runner, access }: ComposeOptions): Machine
                 }
               }
             }
+            // The cgroup of a group goes with its last preview.
+            if (
+              preview !== undefined &&
+              !records().some((app) => app.cardId !== cardId && app.preview?.group === preview.group)
+            )
+              await releasePreviewGroup(cgroup, preview, log);
             return null;
           });
         },

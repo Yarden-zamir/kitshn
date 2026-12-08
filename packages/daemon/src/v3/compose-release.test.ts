@@ -267,6 +267,47 @@ describe("compose releases", () => {
     ).rejects.toThrow("keeps no release 20200101000000-gone");
   });
 
+  it("caps each slot of a blue/green preview and its rollback, and keeps no cap in a release (K-906)", async () => {
+    const data = tempFolder();
+    const { runner, calls } = docker();
+    const host = new PluginHost([composePlugin({ data, runner, cgroup: { runner, platform: "darwin" } })]);
+    const input = {
+      ...deployInput,
+      hostname: "pr-1.example.com",
+      strategy: "blue-green",
+      healthcheck: { intervalMs: 100, timeoutMs: 2000 },
+      previewGroup: "shop",
+      previewLimits: { cpus: 1, memoryBytes: 512 * 1024 * 1024 },
+    };
+    const limitsOf = (call: Call | undefined) =>
+      (
+        JSON.parse(call?.options?.stdin ?? "{}") as {
+          services: Record<string, { deploy?: { resources: { limits: object } } }>;
+        }
+      ).services["web"]?.deploy?.resources.limits;
+    const cap = { cpus: 1, memory: 512 * 1024 * 1024 };
+    const tags: string[] = [];
+    for (const slot of ["shop-pr-1-b", "shop-pr-1-g"]) {
+      const deployed = (await host.call("compose.deploy", at("shop-pr-1", input))) as {
+        deploy: { releaseTag: string };
+        warning?: string;
+      };
+      tags.push(deployed.deploy.releaseTag);
+      expect(deployed.warning).toContain("even share");
+      expect(upOf(calls).at(-1)?.argv).toEqual(expect.arrayContaining(["-p", slot]));
+      expect(limitsOf(upOf(calls).at(-1))).toEqual(cap);
+    }
+    const kept = readFileSync(join(data, "apps", "shop-pr-1", "releases", tags[0]!, "compose.yaml"), "utf8");
+    expect(kept).not.toContain("resources");
+
+    await host.call("compose.rollback", at("shop-pr-1", { env: { TOKEN: "s3cret" } }));
+    expect(limitsOf(upOf(calls).at(-1))).toEqual(cap);
+    expect(readRecord(data, C("shop-pr-1"))).toMatchObject({
+      activeRelease: tags[0],
+      preview: { group: "shop", mode: "compose-divided" },
+    });
+  });
+
   it("keeps the release that a rollback starts when it is past a lowered KITSHN_KEEP_RELEASES", async () => {
     const data = tempFolder();
     const { runner } = docker();

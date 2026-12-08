@@ -5,6 +5,7 @@ import {
   MCP_PASSKEY_MESSAGE,
   composeTools,
   execTools,
+  statsTools,
   handleMcp,
   kernelTools,
   mcpTools,
@@ -48,6 +49,16 @@ describe("kernel tools", () => {
   });
 });
 
+describe("stats tools", () => {
+  it("offer compose.stats and place.stats as reads, with no Ask arguments", () => {
+    expect(statsTools.map((tool) => tool.name)).toEqual(["compose.stats", "place.stats"]);
+    for (const tool of statsTools) {
+      expect(tool.annotations).toEqual({ readOnlyHint: true, destructiveHint: false });
+      expect(Object.keys((tool.inputSchema as { properties: object }).properties)).not.toContain("_intent");
+    }
+  });
+});
+
 describe("exec tools", () => {
   it("offer the exec ops that need no Session, as static tools beside the kernel ops", () => {
     expect(execTools.map((tool) => tool.name)).toEqual([
@@ -61,6 +72,7 @@ describe("exec tools", () => {
     expect(mcpTools(null).map((tool) => tool.name)).toEqual([
       ...opNames,
       ...execTools.map((tool) => tool.name),
+      ...statsTools.map((tool) => tool.name),
       "compose.restart",
       "compose.rollback",
     ]);

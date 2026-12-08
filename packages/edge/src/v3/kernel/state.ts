@@ -1,6 +1,7 @@
 // The read snapshot of the map UI (`GET /api/state`) and its layout write (`PUT /api/layout`).
 import {
   KITSHN_ROOM_ID,
+  type CardHealth,
   callerLeaves,
   cardTarget,
   covers,
@@ -24,6 +25,7 @@ import * as store from "../db/store.ts";
 import { answerableAsks } from "./asks.ts";
 import { pauseModeOf } from "./op.ts";
 import { cachedMetas } from "./site-meta.ts";
+import { cardHealthOf } from "./stats.ts";
 
 /**
  * What the map draws for one viewer: the whole graph for a reader of the whole map, else the part that the viewer reaches. It never
@@ -48,6 +50,8 @@ export interface V3State {
   readonly pendingAsksCount: number;
   /** Warm cached site metadata for cards in `cards`, keyed by card id. Cold cards still load through `/meta`. */
   readonly siteMeta: Readonly<Record<string, SiteMeta>>;
+  /** The Compose cards in `cards` with a health problem (stats.ts). A card that is missing is healthy. */
+  readonly cardHealth: Readonly<Record<string, CardHealth>>;
 }
 
 /** The map is for people. Tokens, repos, places and `everyone` call ops through `/op`, `/mcp` and `/public/op`. */
@@ -171,6 +175,7 @@ export function readState(sql: SqlStorage, graph: Graph, viewer: MemberId, now: 
     viewer,
     pendingAsksCount: answerableAsks(sql, graph, viewer, now).length,
     siteMeta: cachedMetas(sql, cards, now),
+    cardHealth: cardHealthOf(sql, graph, cards),
   };
 }
 

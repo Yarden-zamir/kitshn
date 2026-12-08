@@ -1,0 +1,167 @@
+/* Metrics of a machine or a Compose app: tick3d sparklines with flat fills, an ink line and dashed marks. Map only:
+   it never loads on /ask. */
+.stats {
+  display: grid;
+  gap: 10px;
+}
+.stats-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.stats-bar .grow {
+  flex: 1;
+}
+.stats-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  padding: 8px 10px;
+  font-size: 0.85rem;
+  line-height: 1.4;
+  background: var(--tint);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-card);
+}
+.stats-banner.coral,
+.stats-banner.warning {
+  background: var(--raised);
+  border-left: 5px solid var(--coral);
+}
+.stats-banner.warning {
+  border-left-color: var(--warning);
+}
+.stats-warning {
+  flex-basis: 100%;
+  color: var(--muted);
+}
+
+.spark {
+  margin: 0;
+  padding: 8px 10px 4px;
+  background: var(--surface);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-card);
+  box-shadow: var(--shadow-sm);
+}
+.spark-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+.spark-now {
+  font-weight: 600;
+}
+.spark-peak {
+  margin-left: auto;
+  font-size: 0.78rem;
+}
+.spark-plot {
+  position: relative;
+  height: 64px;
+  background: var(--raised);
+  border: var(--bw) solid var(--hairline);
+  border-radius: var(--r-tag);
+  cursor: crosshair;
+  touch-action: pan-y;
+}
+.spark-plot:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+.spark-plot svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.spark-area {
+  fill: var(--spark);
+}
+.spark-line {
+  fill: none;
+  stroke: var(--ink);
+  stroke-width: 2px;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+}
+.spark-cap {
+  stroke: var(--coral);
+  stroke-width: 2px;
+  stroke-dasharray: 5 4;
+  vector-effect: non-scaling-stroke;
+}
+.spark-cursor {
+  stroke: var(--ink);
+  stroke-width: 1px;
+  vector-effect: non-scaling-stroke;
+}
+.tone-info {
+  --spark: var(--info);
+}
+.tone-violet {
+  --spark: var(--violet);
+}
+.tone-warning {
+  --spark: var(--warning);
+}
+/* A deploy: a dashed vertical line with a wide, invisible hit area that takes focus. */
+.spark-marker {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 12px;
+  margin-left: -6px;
+  padding: 0;
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+.spark-marker::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 5px;
+  border-left: 2px dashed var(--ink);
+}
+.spark-marker:hover::before,
+.spark-marker:focus-visible::before {
+  border-left-style: solid;
+}
+.spark-marker:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 0;
+  border-radius: var(--r-tag);
+}
+.spark-readout {
+  min-height: 1.5em;
+  margin: 4px 0 0;
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+.stats-containers {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 0.82rem;
+}
+.stats-containers li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.stats-containers .clip {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

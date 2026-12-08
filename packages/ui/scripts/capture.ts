@@ -32,6 +32,8 @@ interface View {
  * Hoist on minecraft. `flight`: a card move that waits for the Worker, drawn as a pending move. `public-full` and
  * `public-overview`: the map at each detail level after an Everyone `view` Wire on Games. `join`: the Add machine
  * dialog with its Room picker. `zone`: the Access Matrix of the zone card. `new-room`: New Room with Public on.
+ * `stats`: the metrics of the preview pr-88, with its shared cap and its OOM kill. `machine-stats`: the metrics of
+ * studio in its card panel.
  * `deployments`: the release history of riffle. `rollback`: the confirm of a rollback to a kept release. `drift`: the
  * "Out of date" banner of riffle after Redeploy.
  */
@@ -64,6 +66,8 @@ type Shot =
   | "join"
   | "zone"
   | "new-room"
+  | "stats"
+  | "machine-stats"
   | "deployments"
   | "rollback"
   | "drift";
@@ -78,6 +82,8 @@ const UI_SHOTS = [
   "join",
   "zone",
   "new-room",
+  "stats",
+  "machine-stats",
 ] as const satisfies readonly Shot[];
 const EXEC_SHOTS = [
   "ask",
@@ -283,6 +289,17 @@ async function shootUi(page: Page, shot: (typeof UI_SHOTS)[number]) {
     const dialog = page.getByRole("dialog", { name: "New Room" });
     await dialog.getByLabel("Name").fill("Blog");
     await dialog.getByText("Public · a Wire for Everyone to view").click();
+  } else if (shot === "stats" || shot === "machine-stats") {
+    const name = shot === "stats" ? "pr-88" : "studio";
+    const panel = await openCard(page, name);
+    const metrics = panel.getByRole("region", { name: `Metrics of ${name}` });
+    // The demo viewer reaches both through a passkey Wire, so the metrics read on Load metrics only.
+    const load = metrics.getByRole("button", { name: "Load metrics" });
+    const cpu = metrics.getByRole("group", { name: /^CPU/ });
+    await load.or(cpu).first().waitFor();
+    if (await load.isVisible()) await load.click();
+    await cpu.waitFor();
+    await metrics.scrollIntoViewIfNeeded();
   } else if (shot === "zone") {
     const panel = await openCard(page, "example.com");
     await panel.getByRole("note").first().scrollIntoViewIfNeeded();

@@ -477,7 +477,7 @@ export default defineApp(compose({ card: "app-web-1-prod", file: "compose.yml", 
         : other;
     files({
       "kitshn.recipe.ts": recipe(
-        `{ app: compose({ file: "compose.yml", hostname: "demo", previews: { suggest: { room: "family" } } }) }`,
+        `{ app: compose({ file: "compose.yml", hostname: "demo", previews: { suggest: { room: "family" }, limits: { cpus: 1, memory: "512m" } } }) }`,
       ),
       "compose.yml": "services: { app: { image: nginx } }\n",
     });
@@ -502,7 +502,9 @@ export default defineApp(compose({ card: "app-web-1-prod", file: "compose.yml", 
         (call) =>
           call.path === "/op/deploy.preview_ensure"
             ? run({ cardId: "app-demo-1-pr-42", skipped: [] })
-            : prod(call),
+            : call.path === "/op/compose.deploy"
+              ? run({ service: "app", warning: "This darwin machine has no cgroup v2" })
+              : prod(call),
         { GITHUB_EVENT_NAME: "pull_request", GITHUB_EVENT_PATH: eventFile },
       ),
     ).toBe(EXIT.ok);
@@ -515,7 +517,11 @@ export default defineApp(compose({ card: "app-web-1-prod", file: "compose.yml", 
     expect(op("compose.deploy")?.input).toMatchObject({
       cardId: "app-demo-1-pr-42",
       hostname: "kitshn-v3-pr-42.example.com",
+      // K-906: only a preview sends its cap.
+      previewLimits: { cpus: 1, memory: "512m" },
     });
+    // The daemon says when the previews do not share one cap.
+    expect(err).toContain("kitshn: warning: This darwin machine has no cgroup v2");
     // A preview never stores its recipe.
     expect(op("deploy.recipe_save")).toBeUndefined();
 

@@ -8,6 +8,8 @@ import {
   execOps,
   kernelOps,
   opNames,
+  statsOpNames,
+  statsOps,
   type AskDuration,
   type ExecOpName,
 } from "@kitshn/core";
@@ -106,6 +108,11 @@ export const execTools: readonly McpTool[] = EXEC_TOOLS.map((name) => {
   return tool(name, def.input, { description: def.description, read: "read" in def && def.read === true });
 });
 
+/** The stats ops: reads that an agent calls like any tool (`readOnlyHint`). */
+export const statsTools: readonly McpTool[] = statsOpNames.map((name) =>
+  tool(name, statsOps[name].input, { description: statsOps[name].description, read: true }),
+);
+
 /**
  * The ops of the `compose` machine plugin that an agent runs to keep an app up (#384). A machine op reaches the Worker
  * only from a connected daemon, so these are static tools with the core schemas, as the exec ops are.
@@ -116,12 +123,13 @@ export const composeTools: readonly McpTool[] = COMPOSE_MACHINE_OPS.map((name) =
 });
 
 /**
- * The kernel tools, the exec tools, the compose tools and every plugin `call` op. An op with a raw body needs HTTP (`/op/<name>`), so
- * JSON-RPC does not offer it.
+ * The kernel tools, the exec tools, the stats tools, the compose tools and every plugin `call` op. An op with a raw
+ * body needs HTTP (`/op/<name>`), so JSON-RPC does not offer it.
  */
 export const mcpTools = (registry: Registry | null): readonly McpTool[] => [
   ...kernelTools,
   ...execTools,
+  ...statsTools,
   ...composeTools,
   ...[...(registry?.ops.values() ?? [])]
     .filter(({ op }) => op.body !== "bytes")

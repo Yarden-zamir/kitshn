@@ -10,6 +10,7 @@ import { Dot } from "../primitives/Dot.tsx";
 import { Tag } from "../primitives/Tag.tsx";
 import { CardChip, EntityText, RoomChip, type EntityNav } from "../rooms/EntityText.tsx";
 import { cardFace } from "../rooms/face.ts";
+import { PlaceStats } from "../viewers/PlaceStats.tsx";
 import { Loaded, messageOf, useLoad, when, type Load } from "./load.tsx";
 import {
   MACHINE_LABEL,
@@ -39,6 +40,8 @@ export const pluginsOf = (
 export interface MachineDetailProps {
   readonly source: PanelsSource;
   readonly machine: Machine;
+  /** Whether `place.stats` reads on open (`canRunPassive`). */
+  readonly passiveStats: boolean;
   /** The plugins that the daemon of this machine loaded, from `plugins.list`. */
   readonly plugins: Load<MachinePluginsInfo | undefined>;
   readonly graph?: Graph | undefined;
@@ -57,6 +60,7 @@ type Confirm =
 export function MachineDetail({
   source,
   machine,
+  passiveStats,
   plugins,
   graph,
   nav,
@@ -90,6 +94,10 @@ export function MachineDetail({
         <span className="grow" />
         {room && <RoomChip room={room} nav={nav} />}
       </div>
+
+      {machine.online && (
+        <PlaceStats placeId={machine.id} name={machine.name} stats={source.stats} passive={passiveStats} />
+      )}
 
       <section className="machine-section" aria-label={`Labels of ${machine.name} section`}>
         <span className="label">Labels</span>
@@ -317,6 +325,8 @@ export interface PlaceDetailProps {
   readonly nav?: EntityNav | undefined;
   /** Whether the viewer is an admin: only an admin reads the machine routes. */
   readonly admin: boolean;
+  /** Whether `place.stats` reads on open (`canRunPassive`). */
+  readonly passiveStats: boolean;
   readonly onRemove?: RemoveMachine | undefined;
 }
 
@@ -325,11 +335,20 @@ export function PlaceDetail(props: PlaceDetailProps) {
   return props.admin ? (
     <AdminPlaceDetail {...props} />
   ) : (
-    <HostedOnly graph={props.graph} place={props.place} nav={props.nav} />
+    <>
+      {/* `place.stats` needs only `view`, so a viewer who is no admin sees the metrics too. */}
+      <PlaceStats
+        placeId={props.place.id}
+        name={cardFace(props.place).title}
+        stats={props.source.stats}
+        passive={props.passiveStats}
+      />
+      <HostedOnly graph={props.graph} place={props.place} nav={props.nav} />
+    </>
   );
 }
 
-function AdminPlaceDetail({ source, place, graph, nav, onRemove }: PlaceDetailProps) {
+function AdminPlaceDetail({ source, place, graph, nav, onRemove, passiveStats }: PlaceDetailProps) {
   const { state, reload } = useLoad(source.machines);
   const plugins = useLoad(source.plugins).state;
   return (
@@ -340,6 +359,7 @@ function AdminPlaceDetail({ source, place, graph, nav, onRemove }: PlaceDetailPr
           <MachineDetail
             source={source}
             machine={machine}
+            passiveStats={passiveStats}
             plugins={pluginsOf(plugins, machine.id)}
             graph={graph}
             nav={nav}

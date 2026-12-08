@@ -728,3 +728,42 @@ describe("/connect Jobs and Sessions", () => {
     );
   });
 });
+
+describe("/connect metrics and health (protocol 4.1)", () => {
+  const oom = { state: "oom-killed", since: 1000, service: "web", restarts: 0, exitCode: 137 } as const;
+  const metrics = (calls: unknown[]) => ({
+    stats: (target: unknown, windowMs: number, maxPoints: number) => {
+      calls.push({ target, windowMs, maxPoints });
+      return { intervalMs: 30_000, cpuCores: 4, memTotalBytes: 8, samples: [] };
+    },
+    health: () => ({ [C("shop")]: oom }),
+  });
+
+  it("answers stats with the window of the metrics, and syncs the cards with a problem after accepted", async () => {
+    const calls: unknown[] = [];
+    const { worker, connection } = await setup({ extra: { metrics: metrics(calls) } });
+    await handshake(worker);
+    expect(await worker.next("card-health-sync")).toEqual({ type: "card-health-sync", cards: { shop: oom } });
+    worker.send({ type: "stats", id: "s1", target: { kind: "place" }, windowMs: 3_600_000, maxPoints: 120 });
+    const result = await worker.next("result");
+    expect(result).toMatchObject({ id: "s1", ok: true, data: { cpuCores: 4 } });
+    expect(calls).toEqual([{ target: { kind: "place" }, windowMs: 3_600_000, maxPoints: 120 }]);
+    connection().cardHealth(C("shop"), null);
+    expect(await worker.next("card-health")).toEqual({ type: "card-health", cardId: "shop", health: null });
+  });
+
+  it("sends no health to a Worker of protocol 4.0, which cannot read it", async () => {
+    const { worker, connection } = await setup({ extra: { metrics: metrics([]) } });
+    worker.send({ type: "challenge", challenge: "c-123", fingerprint: "fp" });
+    await worker.next("answer");
+    worker.send({ type: "accepted", fingerprint: "fp", protocol: "4.0.0" });
+    await worker.next("exposures");
+    connection().cardHealth(C("shop"), oom);
+    connection().refreshStatus();
+    await worker.next(
+      "status",
+      worker.texts.findIndex((message) => message.type === "exposures"),
+    );
+    expect(worker.texts.some((message) => message.type.startsWith("card-health"))).toBe(false);
+  });
+});

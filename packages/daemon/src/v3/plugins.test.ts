@@ -213,6 +213,56 @@ describe("compose plugin", () => {
     expect(host.exposures()).toEqual([]);
   });
 
+  it("caps a preview with its group and never production (K-906)", async () => {
+    const data = tempFolder();
+    const { runner, calls } = composeRunner();
+    const deployed: string[] = [];
+    const removed: string[] = [];
+    const host = new PluginHost([
+      composePlugin({
+        data,
+        runner,
+        cgroup: { runner, platform: "darwin" },
+        onDeployed: (cardId) => deployed.push(cardId),
+        onRemoved: (cardId) => removed.push(cardId),
+      }),
+    ]);
+    const limits = { cpus: 1, memoryBytes: 512 * 1024 * 1024 };
+    const ups = () => calls.filter((call) => call.argv.includes("up"));
+    // A production card that names itself as its group gets no cap.
+    const prod = await host.call(
+      "compose.deploy",
+      at("shop", { ...deployInput, previewGroup: "shop", previewLimits: limits }),
+    );
+    expect(prod).not.toHaveProperty("warning");
+    expect(ups()[0]?.options?.stdin).not.toContain("resources");
+    const preview = (await host.call(
+      "compose.deploy",
+      at("shop-pr-1", {
+        ...deployInput,
+        hostname: "pr-1.example.com",
+        previewGroup: "shop",
+        previewLimits: limits,
+      }),
+    )) as { warning?: string };
+    expect(preview.warning).toContain("even share");
+    const config = JSON.parse(ups()[1]?.options?.stdin ?? "") as {
+      services: Record<string, { deploy?: { resources: { limits: object } } }>;
+    };
+    // One preview, two services: each service takes half of the cap.
+    expect(config.services["web"]?.deploy?.resources.limits).toEqual({
+      cpus: 0.5,
+      memory: 256 * 1024 * 1024,
+    });
+    const record = JSON.parse(readFileSync(join(data, "apps", "shop-pr-1", "kitshn.json"), "utf8")) as {
+      preview: { group: string; mode: string };
+    };
+    expect(record.preview).toMatchObject({ group: "shop", mode: "compose-divided" });
+    expect(deployed).toEqual(["shop", "shop-pr-1"]);
+    await host.call("compose.remove", at("shop-pr-1", { volumes: true }));
+    expect(removed).toEqual(["shop-pr-1"]);
+  });
+
   it("follows the logs of an app in a Session (compose.logs_live)", async () => {
     const { runner, commands } = composeRunner((command) =>
       command.includes(" logs ") ? { stdout: "web | up\n" } : undefined,

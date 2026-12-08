@@ -42,6 +42,44 @@ const PreviewHostname = Schema.String.check(
     return Schema.is(Hostname)(sample) ? undefined : `${value} does not form a valid DNS hostname`;
   }),
 );
+/** K-906: a memory size as Docker takes it, such as `512m` or `2g`. */
+export const MEMORY_SIZE = /^([1-9][0-9]{0,6})([kmg])$/;
+const MEMORY_UNITS = { k: 1024, m: 1024 ** 2, g: 1024 ** 3 } as const;
+export const PREVIEW_MEMORY_MIN = 16 * 1024 ** 2;
+export const PREVIEW_MEMORY_MAX = 512 * 1024 ** 3;
+/** The bytes of a memory size, or null when it is none. */
+export function memoryBytes(text: string): number | null {
+  const match = MEMORY_SIZE.exec(text);
+  return match === null ? null : Number(match[1]) * MEMORY_UNITS[match[2] as keyof typeof MEMORY_UNITS];
+}
+const MemorySize = Schema.String.check(
+  Schema.makeFilter((value: string) => {
+    const bytes = memoryBytes(value);
+    if (bytes === null) return "a memory size such as 512m or 2g";
+    return bytes >= PREVIEW_MEMORY_MIN && bytes <= PREVIEW_MEMORY_MAX ? undefined : "a size from 16m to 512g";
+  }),
+);
+/** K-906: one cap for all the previews of a Compose app together. Production is never limited. */
+export const RecipePreviewLimits = Schema.Struct({
+  cpus: Schema.optionalKey(Schema.Number.check(Schema.isBetween({ minimum: 0.01, maximum: 64 }))),
+  memory: Schema.optionalKey(MemorySize),
+}).check(
+  Schema.makeFilter(
+    (limits: { readonly cpus?: number; readonly memory?: string }) =>
+      limits.cpus !== undefined || limits.memory !== undefined || "cpus, memory or both",
+  ),
+);
+export type RecipePreviewLimits = typeof RecipePreviewLimits.Type;
+/** The cap as the daemon takes it (`PreviewLimitsWire` of the daemon protocol). */
+export const normalizePreviewLimits = (
+  limits: RecipePreviewLimits,
+): { readonly cpus?: number; readonly memoryBytes?: number } => {
+  const bytes = limits.memory === undefined ? null : memoryBytes(limits.memory);
+  return {
+    ...(limits.cpus === undefined ? {} : { cpus: limits.cpus }),
+    ...(bytes === null ? {} : { memoryBytes: bytes }),
+  };
+};
 /** A relative path that stays inside the repo. */
 const RepoPath = Text.check(
   Schema.makeFilter((path) =>
@@ -366,12 +404,14 @@ const App = Schema.Struct({
    * - `hostname`: preview address pattern with `{pr}` (e.g. `app-pr-{pr}.example.com`). Enables ephemeral PR cards.
    * - `suggest`: the Room and Wires of a new preview card; default Private.
    * - `stores`: swap a store for another store card, or `null` to leave it out.
+   * - `limits`: K-906, one CPU and memory cap for all previews together (compose only).
    */
   previews: Schema.optionalKey(
     Schema.Struct({
       hostname: Schema.optionalKey(PreviewHostname),
       suggest: Schema.optionalKey(Suggest),
       stores: Schema.optionalKey(Schema.Record(CardId, Schema.NullOr(CardId))),
+      limits: Schema.optionalKey(RecipePreviewLimits),
     }),
   ),
   backup: Schema.optionalKey(Backup),
@@ -509,6 +549,8 @@ function appIssues(key: string, app: App): RecipeIssue[] {
   for (const { key: name, message } of envSchemaIssues(app.env ?? {})) issue(`env.${name}`, message);
   if (app.previews !== undefined && !isEnsuredField(field))
     issue("previews", "Only a compose or cf-app app has previews.");
+  else if (app.previews?.limits !== undefined && field !== "compose")
+    issue("previews.limits", "Only a compose app caps its previews: a cf-app runs on the Cloudflare edge.");
   // The same names that the daemon refuses for an external plugin.
   const kindProblem = app.plugin === undefined ? null : pluginNameProblem(app.plugin.kind, KERNEL_NAMESPACES);
   if (kindProblem !== null) issue("plugin.kind", `"${app.plugin!.kind}" is taken: ${kindProblem}.`);

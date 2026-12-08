@@ -32,6 +32,7 @@ import {
 import { request } from "node:http";
 import { connect, createServer, type Server, type Socket } from "node:net";
 import { join } from "node:path";
+import type { PreviewPlan } from "../preview-limits.ts";
 import type { DeployReport, Healthcheck, Service } from "../protocol.ts";
 import { type Runner, errorText, must } from "../run.ts";
 import { readJson, writeJson } from "./common.ts";
@@ -62,6 +63,8 @@ export interface AppRecord {
   readonly commit?: string | null;
   /** The kept releases, newest first. */
   readonly releases?: readonly string[];
+  /** K-906: the shared cap that the last deploy of this preview applied. */
+  readonly preview?: PreviewPlan;
 }
 
 /** `apps/<cardId>/pending.json`: a blue/green slot that started and did not take over yet. */

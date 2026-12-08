@@ -44,6 +44,8 @@ import {
 import type { JobCommand, PluginReport } from "../../../../daemon/src/v3/protocol.ts";
 import {
   RecipeActions,
+  RecipePreviewLimits,
+  normalizePreviewLimits,
   Suggest,
   validateRecipe,
   type RecipeAction,
@@ -244,6 +246,19 @@ export function checkHostActions(
 
 /** The `actions` of a deploy input: missing keeps the Actions of the card, `{}` removes them. */
 export const DeployActions = Schema.Struct({ actions: Schema.optionalKey(RecipeActions) });
+
+/**
+ * K-906: the preview fields of a Compose deploy. Production is never limited: a card that is no preview gets neither
+ * field, whatever the caller sent. A preview gets its app card as the group, and the cap normalized to bytes.
+ */
+export function previewDeployOf(
+  body: unknown,
+  limits: RecipePreviewLimits | undefined,
+): { readonly previewGroup?: CardId; readonly previewLimits?: ReturnType<typeof normalizePreviewLimits> } {
+  const group = previewParent(body);
+  if (group === null || limits === undefined) return {};
+  return { previewGroup: group, previewLimits: normalizePreviewLimits(limits) };
+}
 
 export interface DeployPluginConfig {
   readonly sql: SqlStorage;
@@ -914,6 +929,8 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
            * body; `{}` removes them. Missing: the card keeps the Actions that it has.
            */
           actions: Schema.optionalKey(RecipeActions),
+          /** K-906: the shared cap of the previews of the app. Only a preview card forwards it. */
+          previewLimits: Schema.optionalKey(RecipePreviewLimits),
           /** #384: how the machine switches to the new release, and the commit that the bundle holds. */
           strategy: Schema.optionalKey(DeployStrategySchema),
           healthcheck: Schema.optionalKey(HealthcheckSchema),
@@ -977,6 +994,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             recipeKey: input.recipeKey,
             env: input.env,
             dump: input.dump,
+            ...previewDeployOf(card.body, input.previewLimits),
             ...(input.strategy === undefined ? {} : { strategy: input.strategy }),
             ...(input.healthcheck === undefined ? {} : { healthcheck: input.healthcheck }),
             ...(input.commit === undefined ? {} : { commit: input.commit }),

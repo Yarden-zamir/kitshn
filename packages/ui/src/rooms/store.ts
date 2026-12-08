@@ -7,7 +7,7 @@ import { OpTransportError, resultNotice } from "../lib/op.ts";
 import type { LiveStatus } from "../lib/ws.ts";
 import { applyCall } from "./apply.ts";
 import { emptiedFolders } from "./model.ts";
-import type { Call, LiveEvent, RoomsSnapshot, RoomsSource } from "./source.ts";
+import { withCardHealth, type Call, type LiveEvent, type RoomsSnapshot, type RoomsSource } from "./source.ts";
 
 export type Load =
   | { readonly status: "loading" }
@@ -189,6 +189,14 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
     });
   };
   const handle = useEffectEvent((event: LiveEvent) => {
+    // A badge changes no access and no layout, so it patches the snapshot with no reload.
+    if (event.type === "card.health") {
+      setSnapshot((current) =>
+        current === null ? null : withCardHealth(current, event.cardId, event.health),
+      );
+      onEvent(event);
+      return;
+    }
     if (event.type === "graph.changed" && event.changeId !== null) {
       const state = seenChanges.current.get(event.changeId);
       if (state === "loaded") {
