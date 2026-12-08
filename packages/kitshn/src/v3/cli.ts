@@ -1,4 +1,4 @@
-// The v3 CLI: `check`, `types`, `deploy`, `logs`, `share`, `try`, `op`, `vault`, `git-cred`, `login` and the remote commands of
+// The v3 CLI: `check`, `types`, `deploy`, `logs`, `share`, `try`, `op`, `tool`, `mcp`, `vault`, `git-cred`, `login` and the remote commands of
 // remote.ts. Every command but `check`, `types` and `try` calls `/op/<plugin>.<op>` (or `/deploy/op/<plugin>.<op>` for GitHub Actions OIDC), the
 // same endpoint as the UI and `/mcp`.
 import { execFileSync } from "node:child_process";
@@ -60,6 +60,9 @@ import { StoredRecipe } from "./context.ts";
 import { portOf, shareEphemeral } from "./share.ts";
 import { nodeTryDeps, tryApp } from "./try.ts";
 import { gitCred } from "./git-cred.ts";
+import { mcpStdio } from "./mcp-stdio.ts";
+import { syncRun } from "./sync-run.ts";
+import { toolArguments, toolCall, toolList, type McpTarget } from "./tool.ts";
 import { vault } from "./vault.ts";
 
 export { EXIT, type CliIo };
@@ -89,10 +92,21 @@ kitshn op <name> [<json input> | --input <file|->] [--passkey] [--body <file>] [
                                                call any kernel or plugin op; --input reads the JSON input
                                                from a file, or from stdin with -; --intent tells the
                                                approver why, if the call waits for approval
+kitshn tool list [--json]                      the MCP tools of kitshn (/mcp tools/list), one per line
+kitshn tool call <tool> [<json> | --input <file|->] [--arg key=value]... [--intent <text>] [--json]
+                                               call one MCP tool; each --arg sets one argument (a JSON
+                                               literal, else text) over the JSON input
+kitshn mcp                                     a stdio MCP server for an MCP client: it sends each JSON-RPC
+                                               line of stdin to /mcp and prints each answer on stdout
 kitshn run <machine> [-n] [--cwd <dir>] [--env K=V]... [--secrets <store>]... [--detach] [--notify]
            [--json [--timeout <s>]] -- <command...>
                                                run a command with stdin, stdout, stderr and its exit code;
                                                --json waits on kitshn and prints the result, with no stdin
+kitshn run <machine> --sync [--dir <path>] [--out <path>]... [--cwd <subdir>] -- <command...>
+                                               send the folder (the files that git shows, else all but
+                                               .git and node_modules) to a scratch folder on the machine,
+                                               run the command there, copy each --out path back, and
+                                               delete the scratch folder
 kitshn do <card> <action> [<param>=<value>]... [--secrets <store>]... [--stdin] [--detach] [--notify]
           [--json [--timeout <s>]]             run an Action of a card
 kitshn ssh [<user>@]<machine> [--user <name>] [-- <command...>]
@@ -1119,6 +1133,9 @@ const OPTIONS = {
   public: { type: "boolean" },
   raw: { type: "boolean" },
   write: { type: "boolean" },
+  sync: { type: "boolean" },
+  out: { type: "string", multiple: true },
+  arg: { type: "string", multiple: true },
 } as const;
 
 /** The commands that call kitshn, so they need a server and credentials. `check`, `types` and `try` call one only with --server. */
@@ -1130,6 +1147,8 @@ export const SERVER_COMMANDS: ReadonlySet<string> = new Set([
   "logs",
   "share",
   "op",
+  "tool",
+  "mcp",
   "run",
   "do",
   "ssh",
@@ -1238,12 +1257,9 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
       passkey: values.passkey ?? false,
       ...(values.intent === undefined ? {} : { intent: values.intent }),
     };
-    const client = opClient(
-      server,
-      io.credentials ?? credentials(server, io.env, fetcher, store),
-      fetcher,
-      call,
-    );
+    const auth = io.credentials ?? credentials(server, io.env, fetcher, store);
+    const client = opClient(server, auth, fetcher, call);
+    const mcp: McpTarget = { server, credentials: auth, fetch: fetcher };
     const target: remote.Remote = { client, io, fetch: fetcher, login: store };
     const required = (name: "card" | "hostname") => values[name] ?? usage(`${command} needs --${name}.`);
     const flags: remote.RunFlags = {
@@ -1256,6 +1272,8 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
       json: values.json ?? false,
       timeoutMs: timeoutOf(values.timeout),
     };
+    if (values.out !== undefined && !(command === "run" && values.sync === true))
+      return usage("--out goes with run --sync: it names a path to copy back from the scratch folder.");
     switch (command) {
       case "deploy":
         return await deploy(client, io, dir, values.app ?? null);
@@ -1304,7 +1322,29 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
         return await vault(target, rest, tail, values.raw ?? false);
       case "git-cred":
         return await gitCred(target, rest[0], values.write ?? false);
+      case "tool": {
+        if (rest[0] === "list") return await toolList(mcp, io, values.json ?? false);
+        if (rest[0] !== "call") return usage("tool takes list or call, such as kitshn tool call state.read.");
+        const name = rest[1] ?? usage("tool call needs a tool name, such as state.read.");
+        if (values.input !== undefined && rest[2] !== undefined)
+          return usage("tool call takes its input as an argument or with --input, not both.");
+        const json = values.input === undefined ? rest[2] : await inputText(io, values.input);
+        return await toolCall(mcp, io, name, toolArguments(json, values.arg ?? []), {
+          json: values.json ?? false,
+          intent: values.intent,
+        });
+      }
+      case "mcp":
+        return await mcpStdio(mcp, io);
       case "run":
+        if (values.sync === true)
+          return await syncRun(
+            target,
+            rest[0] ?? usage("run needs a machine."),
+            [...rest.slice(1), ...tail],
+            flags,
+            { dir, out: values.out ?? [] },
+          );
         return await remote.run(
           target,
           rest[0] ?? usage("run needs a machine."),

@@ -1,0 +1,162 @@
+// `kitshn tool list` and `kitshn tool call`: the MCP tools of kitshn (`POST /mcp`, docs/v3/architecture.md section
+// 6.1) from a shell, with the same credentials as every other command. `kitshn mcp` (mcp-stdio.ts) sends its messages
+// through `postMcp` too.
+import { INTENT_ARG } from "@kitshn/core/client";
+import { fail } from "../cli-error.ts";
+import { askLink, type Credentials, type Fetch } from "./client.ts";
+import { AskedError, EXIT, isRecord, usage, type CliIo } from "./common.ts";
+
+/** Where `postMcp` sends: the kitshn server and the credentials of each call. */
+export interface McpTarget {
+  readonly server: string;
+  readonly credentials: Credentials;
+  readonly fetch: Fetch;
+}
+
+/** The JSON-RPC answer of one MCP message, or null for a notification (HTTP 202 with no body). */
+export async function postMcp(target: McpTarget, message: unknown, signal?: AbortSignal): Promise<unknown> {
+  const auth = await target.credentials();
+  const response = await target.fetch(new URL("/mcp", target.server), {
+    method: "POST",
+    headers: {
+      ...auth,
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+    },
+    body: JSON.stringify(message),
+    signal: signal ?? null,
+  });
+  if (response.status === 202) return null;
+  const type = response.headers.get("content-type") ?? "";
+  const text = await response.text().catch(() => "");
+  if (!type.startsWith("application/json"))
+    return fail(`/mcp answered HTTP ${response.status} with no JSON-RPC answer. ${text.slice(0, 200)}`);
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    return fail(`/mcp answered HTTP ${response.status} with JSON that does not parse.`);
+  }
+}
+
+/** The `result` of a JSON-RPC answer, or a failure with its `error`. */
+async function request(target: McpTarget, method: string, params?: object): Promise<Record<string, unknown>> {
+  const answer = await postMcp(target, {
+    jsonrpc: "2.0",
+    id: 1,
+    method,
+    ...(params === undefined ? {} : { params }),
+  });
+  if (!isRecord(answer)) return fail(`/mcp answered ${method} with no JSON-RPC answer.`);
+  const error = answer["error"];
+  if (isRecord(error))
+    return fail(`${method}: ${typeof error["message"] === "string" ? error["message"] : "failed"}.`);
+  const result = answer["result"];
+  return isRecord(result) ? result : fail(`/mcp answered ${method} with no result.`);
+}
+
+interface ToolInfo {
+  readonly name: string;
+  readonly description: string;
+}
+
+const isTool = (value: unknown): value is ToolInfo & Record<string, unknown> =>
+  isRecord(value) && typeof value["name"] === "string";
+
+/** `kitshn tool list`: one `<name>\t<description>` line per tool, or the whole tool list as JSON. */
+export async function toolList(target: McpTarget, io: CliIo, json: boolean): Promise<number> {
+  const tools = (await request(target, "tools/list"))["tools"];
+  if (!Array.isArray(tools) || !tools.every(isTool))
+    return fail("/mcp answered tools/list with no tool list.");
+  if (json) io.out(JSON.stringify(tools, null, 2));
+  else
+    for (const tool of tools)
+      io.out(`${tool.name}\t${typeof tool.description === "string" ? tool.description.split("\n")[0] : ""}`);
+  return EXIT.ok;
+}
+
+/** The value of `--arg key=value`: a JSON literal (`true`, `3`, `["a"]`, `"x"`), else the text as it is. */
+function argValue(text: string): unknown {
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    return text;
+  }
+}
+
+/** The arguments of a tool call: the JSON input with each `--arg` over it. */
+export function toolArguments(json: string | undefined, args: readonly string[]): Record<string, unknown> {
+  let input: unknown = {};
+  if (json !== undefined) {
+    try {
+      input = JSON.parse(json);
+    } catch {
+      return usage(`The tool input is not JSON: ${json.length > 200 ? `${json.slice(0, 200)}…` : json}`);
+    }
+  }
+  if (!isRecord(input)) return usage('The tool input is a JSON object, such as {"cardId": "web"}.');
+  const merged: Record<string, unknown> = { ...input };
+  for (const pair of args) {
+    const equals = pair.indexOf("=");
+    if (equals < 1) return usage(`--arg takes key=value, not ${pair}.`);
+    merged[pair.slice(0, equals)] = argValue(pair.slice(equals + 1));
+  }
+  return merged;
+}
+
+/**
+ * `kitshn tool call <name>`: prints the op data of the result (or the whole MCP result with `json`). A tool error
+ * exits 1; an Ask prints its link and exits 3, as `kitshn op` does.
+ */
+export async function toolCall(
+  target: McpTarget,
+  io: CliIo,
+  name: string,
+  args: Record<string, unknown>,
+  options: { readonly json: boolean; readonly intent: string | undefined },
+): Promise<number> {
+  const withIntent =
+    options.intent === undefined || INTENT_ARG in args ? args : { ...args, [INTENT_ARG]: options.intent };
+  const result = await request(target, "tools/call", { name, arguments: withIntent });
+  const structured = structuredOf(result);
+  if (isRecord(structured) && typeof structured["askId"] === "string") {
+    if (options.json) io.out(JSON.stringify(result, null, 2));
+    const url =
+      typeof structured["askUrl"] === "string"
+        ? structured["askUrl"]
+        : askLink(target.server, structured["askId"]);
+    throw new AskedError(`${name} waits for approval. Approve it here: ${url}`);
+  }
+  if (result["isError"] === true) {
+    if (options.json) io.out(JSON.stringify(result, null, 2));
+    const error = isRecord(structured) && isRecord(structured["error"]) ? structured["error"] : null;
+    const message = typeof error?.["message"] === "string" ? error["message"] : textOf(result) || "failed";
+    const code = typeof error?.["code"] === "string" ? ` (${error["code"]})` : "";
+    return fail(`${name}: ${message}${code}.`);
+  }
+  if (options.json) io.out(JSON.stringify(result, null, 2));
+  else
+    io.out(
+      isRecord(structured) && structured["ok"] === true && "data" in structured
+        ? JSON.stringify(structured["data"], null, 2)
+        : textOf(result),
+    );
+  return EXIT.ok;
+}
+
+/** The text blocks of a tool result, joined. */
+function textOf(result: Record<string, unknown>): string {
+  const content = Array.isArray(result["content"]) ? result["content"] : [];
+  return content
+    .flatMap((block) => (isRecord(block) && typeof block["text"] === "string" ? [block["text"]] : []))
+    .join("\n");
+}
+
+/** The structured result: `structuredContent`, else the JSON of the first text block. */
+function structuredOf(result: Record<string, unknown>): unknown {
+  if (isRecord(result["structuredContent"])) return result["structuredContent"];
+  try {
+    return JSON.parse(textOf(result)) as unknown;
+  } catch {
+    return null;
+  }
+}
