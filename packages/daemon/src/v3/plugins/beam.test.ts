@@ -5,7 +5,7 @@ import { beamNameProblem } from "kitshn/beam";
 import { describe, expect, it } from "vitest";
 import { PluginHost, type SessionIo } from "../plugin.ts";
 import { C, owner, tempFolder } from "../testkit.ts";
-import { beamPlugin, nameFor, notifyCommand } from "./beam.ts";
+import { beamPlugin, nameFor, notifyCommand, sweepStaleParts } from "./beam.ts";
 
 const text = (value: string) => new TextEncoder().encode(value);
 const sha = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
@@ -38,28 +38,38 @@ function beam(inbox = join(tempFolder(), "inbox")) {
 
 describe("beamNameProblem", () => {
   it("takes plain file names", () => {
-    for (const name of ["photo.jpg", ".env", "report final (2).pdf", "日本語.txt", "a".repeat(240)])
+    for (const name of ["photo.jpg", "report final (2).pdf", "日本語.txt", "a".repeat(240)])
       expect(beamNameProblem(name)).toBeNull();
   });
 
-  it("refuses paths, control characters, bidi tricks and names that some machine cannot hold", () => {
+  it("refuses paths, dotfiles, invisible characters, bidi tricks and names that some machine cannot hold", () => {
     for (const name of [
       "",
       ".",
       "..",
+      ".env",
+      ".hidden",
+      ".bashrc",
+      " leading.txt",
       "../etc/passwd",
       "a/b",
       "..\\boot.ini",
       "nul\0byte",
       "line\nbreak",
-      "evil‮txt.exe",
+      "evil\u202etxt.exe",
+      "zero\u200bwidth.txt",
+      "sep\u2028line.txt",
+      "lone\ud800surrogate.txt",
       "a".repeat(241),
       "é".repeat(121),
       "what?.txt",
       "trailing.",
       "trailing ",
       "NUL.txt",
+      "NUL .txt",
+      "com0",
       "com1",
+      "CONIN$",
     ])
       expect(beamNameProblem(name), JSON.stringify(name)).not.toBeNull();
   });
@@ -84,12 +94,12 @@ describe("beam.send", () => {
     expect(notes).toEqual([["kitshn: file received", `hi.txt (5 bytes) from ${owner.externalId}`]]);
   });
 
-  it("takes an empty file, and sends no notification with notify: false", async () => {
+  it("takes an empty file and always notifies on the receiver side", async () => {
     const { notes, send, files } = beam();
-    const { result } = await send({ filename: "empty", size: 0, notify: false }, []);
+    const { result } = await send({ filename: "empty", size: 0 }, []);
     expect(result["bytes"]).toBe(0);
     expect(files()).toEqual(["empty"]);
-    expect(notes).toEqual([]);
+    expect(notes).toEqual([["kitshn: file received", `empty (0 bytes) from ${owner.externalId}`]]);
   });
 
   it("gives a taken name the next free -<n>, keeping the extension", async () => {
@@ -163,6 +173,64 @@ describe("beam.send", () => {
     const { send } = beam(join(folder, "inbox"));
     await expect(send({ filename: "a", size: 1 }, [text("x")])).rejects.toThrow("is a symlink");
     expect(readdirSync(join(folder, "elsewhere"))).toEqual([]);
+  });
+
+  it("sweeps stale .part files on startup without touching real files or missing folders", async () => {
+    const missing = join(tempFolder(), "does-not-exist");
+    expect(await sweepStaleParts(missing)).toBe(0);
+    expect(() => readdirSync(missing)).toThrow();
+
+    const inbox = join(tempFolder(), "inbox");
+    mkdirSync(inbox, { recursive: true });
+    writeFileSync(join(inbox, ".kitshn-beam-old.part"), "stale");
+    writeFileSync(join(inbox, "keep.txt"), "ok");
+    expect(await sweepStaleParts(inbox)).toBe(1);
+    expect(readdirSync(inbox)).toEqual(["keep.txt"]);
+  });
+
+  it("enforces concurrent beam limit, idle timeout and post-size close timeout", async () => {
+    const inbox = join(tempFolder(), "inbox");
+    const host = new PluginHost([
+      beamPlugin({
+        inbox,
+        notify: () => {},
+        log: () => {},
+        maxConcurrent: 1,
+        idleTimeoutMs: 60,
+        closeWaitMs: 60,
+      }),
+    ]);
+    const route = host.session("beam.send");
+    if (route.kind !== "builtIn") throw new Error("beam is built in");
+    const stallIo: SessionIo = {
+      write: async () => {},
+      stdin: (async function* () {
+        yield text("ab");
+        await new Promise(() => {});
+      })(),
+      signal: new AbortController().signal,
+    };
+    const first = route.open(
+      { cardId: C("m1"), caller: owner, input: { filename: "a.txt", size: 2 } },
+      stallIo,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    // While first beam is active, a second concurrent beam is refused.
+    await expect(
+      route.open(
+        { cardId: C("m1"), caller: owner, input: { filename: "b.txt", size: 1 } },
+        {
+          write: async () => {},
+          stdin: (async function* () {
+            yield text("x");
+          })(),
+          signal: new AbortController().signal,
+        },
+      ),
+    ).rejects.toThrow("at most 1 files");
+    // The first beam sent all 2 bytes without closing, so it times out and cleans up .part.
+    await expect(first).rejects.toThrow("did not close the stream");
+    expect(readdirSync(inbox)).toEqual([]);
   });
 });
 

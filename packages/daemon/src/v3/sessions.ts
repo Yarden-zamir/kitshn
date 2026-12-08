@@ -579,6 +579,8 @@ function sessionInput(session: Session) {
   return {
     push(bytes: Uint8Array) {
       if (ended) return session.close(SESSION_CLOSE.protocol, "stdin after the close of stream 0");
+      // 0-byte frames consume no credit, so dropping them prevents unbounded queue growth on unread stdin.
+      if (bytes.byteLength === 0) return;
       chunks.push(bytes);
       wakeReader();
     },

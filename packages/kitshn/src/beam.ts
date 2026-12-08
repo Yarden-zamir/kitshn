@@ -15,32 +15,38 @@ export const MAX_BEAM_NAME_BYTES = 240;
 
 /** Characters that Windows refuses in a file name; refused everywhere, so a file can move to any machine. */
 const WINDOWS_FORBIDDEN = '<>:"|?*';
-/** Names that Windows keeps for devices, with any extension (`NUL.txt` too). */
+/** Names that Windows keeps for devices, with any extension (`NUL.txt`, `NUL .txt`, `CONIN$`). */
 const WINDOWS_DEVICES = new Set([
   "CON",
+  "CONIN$",
+  "CONOUT$",
   "PRN",
   "AUX",
   "NUL",
-  ...[1, 2, 3, 4, 5, 6, 7, 8, 9].flatMap((n) => [`COM${n}`, `LPT${n}`]),
+  ...[0, 1, 2, 3, 4, 5, 6, 7, 8, 9].flatMap((n) => [`COM${n}`, `LPT${n}`]),
 ]);
 /**
- * Control characters, and the bidi controls that make `evil‮txt.exe` read as `evilexe.txt` in a notification.
- * No string method tests a Unicode property, so this one regex stays.
+ * Control, format/zero-width, line/paragraph separator, and bidi controls that can disguise a file name or break
+ * notifications. No string method tests Unicode general categories, so this one regex stays.
  */
-const CONTROL_OR_BIDI = /[\p{Cc}\p{Bidi_Control}]/u;
+const CONTROL_OR_BIDI = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Bidi_Control}]/u;
 
-/** Why `name` is no safe file name for an inbox, or null. A safe name is one plain file name, never a path. */
+/** Why `name` is no safe file name for an inbox, or null. A safe name is one plain visible file name, never a path. */
 export function beamNameProblem(name: string): string | null {
   if (name === "" || name === "." || name === "..") return "the file name is empty, . or ..";
-  if (new TextEncoder().encode(name).byteLength > MAX_BEAM_NAME_BYTES)
-    return `the file name is longer than ${MAX_BEAM_NAME_BYTES} bytes`;
   if (name.includes("/") || name.includes("\\"))
     return "the file name has a / or a \\: name a file, not a path";
-  if (CONTROL_OR_BIDI.test(name)) return "the file name has a control character";
+  if (name.startsWith(".")) return "the file name starts with a dot: hidden files are not accepted";
+  if (name.startsWith(" ")) return "the file name starts with a space";
+  if (!name.isWellFormed()) return "the file name has an unpaired surrogate";
+  if (new TextEncoder().encode(name).byteLength > MAX_BEAM_NAME_BYTES)
+    return `the file name is longer than ${MAX_BEAM_NAME_BYTES} bytes`;
+  if (CONTROL_OR_BIDI.test(name)) return "the file name has a control or invisible formatting character";
   if ([...WINDOWS_FORBIDDEN].some((char) => name.includes(char)))
     return `the file name has one of ${WINDOWS_FORBIDDEN}`;
   if (name.endsWith(".") || name.endsWith(" ")) return "the file name ends with a dot or a space";
-  if (WINDOWS_DEVICES.has(name.split(".")[0]!.toUpperCase())) return "the file name is a Windows device name";
+  if (WINDOWS_DEVICES.has(name.split(".")[0]!.trimEnd().toUpperCase()))
+    return "the file name is a Windows device name";
   return null;
 }
 
@@ -51,8 +57,6 @@ export interface BeamInput {
   readonly size: number;
   /** The SHA-256 of the file, 64 lowercase hex characters; the daemon refuses the file when its bytes differ. */
   readonly sha256?: string;
-  /** False: no desktop notification on arrival. Missing: one. */
-  readonly notify?: boolean;
 }
 
 /** The one JSON line that `beam.send` writes on stdout once the file is in the inbox. */

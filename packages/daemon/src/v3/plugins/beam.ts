@@ -5,8 +5,8 @@ import type { Caller } from "../protocol.ts";
 import { Schema } from "effect";
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { closeSync, lstatSync, mkdirSync, openSync, renameSync, rmSync } from "node:fs";
-import { open } from "node:fs/promises";
+import { closeSync, openSync, renameSync, rmSync } from "node:fs";
+import { lstat, mkdir, open, readdir, unlink } from "node:fs/promises";
 import { extname, join } from "node:path";
 import { BEAM_OP, MAX_BEAM_BYTES, type BeamResult, beamNameProblem } from "kitshn/beam";
 import type { MachinePlugin, SessionIo } from "../plugin.ts";
@@ -16,11 +16,18 @@ const BeamInput = Schema.Struct({
   filename: Schema.String,
   size: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: MAX_BEAM_BYTES })),
   sha256: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/))),
-  notify: Schema.optionalKey(Schema.Boolean),
 });
 
 /** A taken name gets `-1`, `-2`, ... up to this many before the beam fails. */
 const MAX_NAME_TRIES = 1000;
+const PART_PREFIX = ".kitshn-beam-";
+const PART_SUFFIX = ".part";
+/** At most this many beams run at once on a machine, capping concurrent disk/memory use. */
+export const MAX_CONCURRENT_BEAMS = 4;
+/** Abort a beam that sends no chunk for this long. */
+export const BEAM_IDLE_TIMEOUT_MS = 60_000;
+/** Once all `size` bytes arrive, wait at most this long for the sender's stream close. */
+export const BEAM_CLOSE_WAIT_MS = 5_000;
 
 /** Shows a desktop notification. It never throws and never waits: a missing program only means no notification. */
 export type Notify = (title: string, body: string) => void;
@@ -30,20 +37,54 @@ export interface BeamOptions {
   readonly inbox: string;
   readonly notify: Notify;
   readonly log: (text: string) => void;
+  readonly maxConcurrent?: number;
+  readonly idleTimeoutMs?: number;
+  readonly closeWaitMs?: number;
 }
 
 /** The inbox: `KITSHN_INBOX_DIR` when it is set, else `Downloads/kitshn-inbox` in the home folder. */
 export const inboxOf = (env: Readonly<Record<string, string | undefined>>, home: string) =>
   env["KITSHN_INBOX_DIR"] || join(home, "Downloads", "kitshn-inbox");
 
-/** The inbox, made 0700 when missing. A symlink or a file in its place fails, so a beam never writes elsewhere. */
-function inboxFolder(inbox: string): string {
-  mkdirSync(inbox, { recursive: true, mode: 0o700 });
-  const stat = lstatSync(inbox);
+/**
+ * The inbox, made 0700 when missing. Async so a macOS privacy consent prompt on ~/Downloads never blocks the daemon's
+ * event loop. A symlink or a file in its place fails, so a beam never writes elsewhere.
+ */
+async function inboxFolder(inbox: string): Promise<string> {
+  await mkdir(inbox, { recursive: true, mode: 0o700 });
+  const stat = await lstat(inbox);
   if (stat.isSymbolicLink())
     throw new Error(`the inbox ${inbox} is a symlink, so beam.send writes nothing there`);
   if (!stat.isDirectory()) throw new Error(`the inbox ${inbox} is no folder`);
   return inbox;
+}
+
+/**
+ * Removes leftover `.kitshn-beam-*.part` files from an earlier daemon crash or update. Never creates the inbox folder,
+ * so booting the daemon does not touch `~/Downloads` until an actual beam arrives.
+ */
+export async function sweepStaleParts(inbox: string): Promise<number> {
+  let stat;
+  try {
+    stat = await lstat(inbox);
+  } catch {
+    return 0;
+  }
+  if (stat.isSymbolicLink() || !stat.isDirectory()) return 0;
+  let removed = 0;
+  for (const name of await readdir(inbox)) {
+    if (!name.startsWith(PART_PREFIX) || !name.endsWith(PART_SUFFIX)) continue;
+    try {
+      const entry = await lstat(join(inbox, name));
+      if (entry.isFile()) {
+        await unlink(join(inbox, name));
+        removed++;
+      }
+    } catch {
+      // Best-effort cleanup only.
+    }
+  }
+  return removed;
 }
 
 /** `name`, or `<stem>-<n><ext>` for the `n`th try. A name that starts with a dot keeps it as its stem. */
@@ -78,23 +119,66 @@ function place(inbox: string, part: string, name: string): { path: string; filen
   throw new Error(`${MAX_NAME_TRIES} files named like ${name} are in the inbox already`);
 }
 
+function nextChunk(
+  iterator: AsyncIterator<Uint8Array>,
+  timeoutMs: number,
+  timeoutMessage: string,
+): Promise<IteratorResult<Uint8Array>> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(timeoutMessage)), timeoutMs);
+    iterator.next().then(
+      (result) => {
+        clearTimeout(timer);
+        resolve(result);
+      },
+      (error) => {
+        clearTimeout(timer);
+        reject(error);
+      },
+    );
+  });
+}
+
 /** Writes the bytes of `stdin` to a new `.part` file in `inbox`: exactly `size` of them, with their SHA-256. */
-async function receive(part: string, stdin: SessionIo["stdin"], size: number, sha256?: string) {
+async function receive(
+  part: string,
+  stdin: SessionIo["stdin"],
+  size: number,
+  idleTimeoutMs: number,
+  closeWaitMs: number,
+  sha256?: string,
+) {
   const file = await open(part, "wx", 0o600);
   const hash = createHash("sha256");
+  const iterator = stdin[Symbol.asyncIterator]();
   let bytes = 0;
   try {
-    for await (const chunk of stdin) {
+    for (;;) {
+      const waitMs = bytes === size ? closeWaitMs : idleTimeoutMs;
+      const reason =
+        bytes === size
+          ? "the sender did not close the stream after sending the file"
+          : "the sender stalled before finishing the file";
+      const next = await nextChunk(iterator, waitMs, reason);
+      if (next.done) break;
+      const chunk = next.value;
       bytes += chunk.byteLength;
       if (bytes > size) throw new Error(`the sender sent more than the ${size} bytes that it named`);
       hash.update(chunk);
-      await file.write(chunk);
+      let written = 0;
+      while (written < chunk.byteLength) {
+        const step = await file.write(chunk, written, chunk.byteLength - written);
+        if (step.bytesWritten <= 0) throw new Error("short write to inbox file");
+        written += step.bytesWritten;
+      }
     }
+    if (bytes < size) throw new Error(`the sender sent ${bytes} of the ${size} bytes that it named`);
     await file.sync();
+    const stat = await file.stat();
+    if (stat.size !== size) throw new Error(`the inbox file holds ${stat.size} bytes on disk, not ${size}`);
   } finally {
     await file.close();
   }
-  if (bytes < size) throw new Error(`the sender sent ${bytes} of the ${size} bytes that it named`);
   const digest = hash.digest("hex");
   if (sha256 !== undefined && digest !== sha256)
     throw new Error(`the SHA-256 of the bytes is ${digest}, not the ${sha256} that the sender named`);
@@ -105,6 +189,13 @@ async function receive(part: string, stdin: SessionIo["stdin"], size: number, sh
 const senderOf = (caller: Caller) => caller.externalId || caller.leafId;
 
 export function beamPlugin(options: BeamOptions): MachinePlugin {
+  const maxConcurrent = options.maxConcurrent ?? MAX_CONCURRENT_BEAMS;
+  const idleTimeoutMs = options.idleTimeoutMs ?? BEAM_IDLE_TIMEOUT_MS;
+  const closeWaitMs = options.closeWaitMs ?? BEAM_CLOSE_WAIT_MS;
+  let active = 0;
+  // Best-effort sweep of orphaned `.part` files left by an earlier daemon crash or update.
+  void sweepStaleParts(options.inbox);
+
   return {
     name: "beam",
     version: "1.0.0",
@@ -117,22 +208,35 @@ export function beamPlugin(options: BeamOptions): MachinePlugin {
           const input = decode(BeamInput, context.input);
           const problem = beamNameProblem(input.filename);
           if (problem !== null) throw new Error(problem);
-          const inbox = inboxFolder(options.inbox);
-          // A dot name, so a file browser hides it and a later beam never takes it as a name.
-          const part = join(inbox, `.kitshn-beam-${randomUUID()}.part`);
+          if (active >= maxConcurrent)
+            throw new Error(`at most ${maxConcurrent} files may beam to this machine at once; try again`);
+          active++;
           let result: BeamResult;
           try {
-            const sha256 = await receive(part, io.stdin, input.size, input.sha256);
-            result = { ok: true, ...place(inbox, part, input.filename), bytes: input.size, sha256 };
+            const inbox = await inboxFolder(options.inbox);
+            // A dot name, so a file browser hides it and a later beam never takes it as a name.
+            const part = join(inbox, `${PART_PREFIX}${randomUUID()}${PART_SUFFIX}`);
+            try {
+              const sha256 = await receive(
+                part,
+                io.stdin,
+                input.size,
+                idleTimeoutMs,
+                closeWaitMs,
+                input.sha256,
+              );
+              result = { ok: true, ...place(inbox, part, input.filename), bytes: input.size, sha256 };
+            } finally {
+              rmSync(part, { force: true });
+            }
           } finally {
-            rmSync(part, { force: true });
+            active--;
           }
           options.log(`beam.send: ${senderOf(context.caller)} sent ${result.filename} (${input.size} bytes)`);
-          if (input.notify !== false)
-            options.notify(
-              "kitshn: file received",
-              `${result.filename} (${input.size} bytes) from ${senderOf(context.caller)}`,
-            );
+          options.notify(
+            "kitshn: file received",
+            `${result.filename} (${input.size} bytes) from ${senderOf(context.caller)}`,
+          );
           await io.write(new TextEncoder().encode(`${JSON.stringify(result)}\n`), "stdout");
           return { code: 0, signal: null };
         },
@@ -192,7 +296,7 @@ export function notifyCommand(
   }
 }
 
-/** The desktop notification of this platform: a detached process whose failure goes nowhere. */
+/** The desktop notification of this platform: a non-blocking child process whose failure goes nowhere. */
 export function desktopNotify(platform: NodeJS.Platform = process.platform): Notify {
   return (title, body) => {
     const command = notifyCommand(platform, title, body);

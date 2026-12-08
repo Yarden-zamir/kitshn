@@ -42,17 +42,25 @@ async function* fileBytes(
   }
 }
 
+const CONTROL_CHARS = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Bidi_Control}]/gu;
+const safeText = (text: string) => text.replace(CONTROL_CHARS, "?");
+
 /** The result line of `beam.send`, or a failure that names what came instead. */
 function resultOf(stdout: string, machine: string): BeamResult {
   let result: unknown;
   try {
     result = JSON.parse(stdout);
   } catch {
-    return fail(`${machine} answered no result for ${BEAM_OP}: ${stdout.slice(0, 200)}`);
+    return fail(`${machine} answered no result for ${BEAM_OP}: ${safeText(stdout.slice(0, 200))}`);
   }
-  if (isRecord(result) && result["ok"] === true && typeof result["path"] === "string")
+  if (
+    isRecord(result) &&
+    result["ok"] === true &&
+    typeof result["path"] === "string" &&
+    typeof result["filename"] === "string"
+  )
     return result as unknown as BeamResult;
-  return fail(`${machine} answered no result for ${BEAM_OP}: ${stdout.slice(0, 200)}`);
+  return fail(`${machine} answered no result for ${BEAM_OP}: ${safeText(stdout.slice(0, 200))}`);
 }
 
 /** `name`: the file name on the machine; missing, the name of the local file. */
@@ -113,6 +121,6 @@ export async function send(remote: Remote, path: string, target: string, name: s
       `${machine.name} did not take ${filename}: ${exit.error ?? `the op ended with code ${exit.code}`}.`,
     );
   const result = resultOf(new TextDecoder().decode(Buffer.concat(stdout)), machine.name);
-  io.out(`Sent ${result.filename} (${sizeText(size)}) -> ${machine.name}:${result.path}`);
+  io.out(`Sent ${safeText(result.filename)} (${sizeText(size)}) -> ${machine.name}:${safeText(result.path)}`);
   return EXIT.ok;
 }

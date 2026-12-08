@@ -561,4 +561,38 @@ describe("the session endpoint", () => {
     c.ws.close();
     await until(() => readdirSync(inbox).length === 0, "the .part file to go");
   });
+
+  it("drops 0-byte stdin frames on built-in session ops without queueing them", async () => {
+    let seenChunks = 0;
+    const host = new PluginHost([
+      {
+        name: "probe",
+        version: "1.0.0",
+        ops: {
+          "probe.stdin": {
+            mode: "session",
+            level: "use",
+            async open(_context, io) {
+              for await (const chunk of io.stdin) seenChunks += chunk.byteLength > 0 ? 1 : 1000;
+              return { code: 0, signal: null };
+            },
+          },
+        },
+      },
+    ]);
+    const { port } = endpoint(
+      () => ({
+        jobId: J("empty-stdin"),
+        spec: { kind: "op", op: "probe.stdin", cardId: C("m1"), caller: owner, input: {} },
+      }),
+      host,
+    );
+    const c = await client(port);
+    await c.ready();
+    for (let i = 0; i < 200; i++) c.send({ channel: "stdin", stream: 0, bytes: new Uint8Array(0) });
+    c.send({ channel: "stdin", stream: 0, bytes: new TextEncoder().encode("ok") });
+    c.send({ channel: "close", stream: 0 });
+    await until(() => c.closed() !== null, "the end");
+    expect(seenChunks).toBe(1);
+  });
 });
