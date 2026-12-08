@@ -62,11 +62,35 @@ const withDb = <R>(body: (sql: SqlStorage, storage: DurableObjectStorage) => R) 
     return body(state.storage.sql, state.storage);
   });
 
+/** A member row of a store from before schema 6, which has no `identity` column. */
+const putOldMember = (sql: SqlStorage, member: Member) =>
+  sql.exec(
+    "INSERT INTO members (id, kind, verifier, external_id, body) VALUES (?, ?, ?, ?, ?)",
+    member.id,
+    member.kind,
+    member.kind === "leaf" ? member.verifier : null,
+    member.kind === "leaf" ? member.externalId : null,
+    JSON.stringify(member.body),
+  );
+
+/** Turns a migrated store back into the shape of schema 5: no `identity` column on `members` and no identity triggers. */
+function asSchema5(sql: SqlStorage) {
+  for (const trigger of [
+    "members_identity_update",
+    "member_edges_identity_leaf",
+    "member_edges_one_identity",
+  ])
+    sql.exec(`DROP TRIGGER ${trigger}`);
+  sql.exec("ALTER TABLE members DROP COLUMN identity");
+  sql.exec("UPDATE meta SET value = '5' WHERE key = 'v3_schema_version'");
+}
+
 /**
  * Turns a migrated store back into the shape of schema 3: no `everyone` Member and its triggers, and the `public`
  * column of `rooms` and `cards`. The tests of older versions start from it.
  */
 function asSchema3(sql: SqlStorage) {
+  asSchema5(sql);
   for (const trigger of [
     "members_everyone_delete",
     "members_everyone_update",
@@ -141,7 +165,7 @@ describe("migrateV3", () => {
       sql.exec("DROP TRIGGER rooms_top_delete");
       sql.exec("DELETE FROM rooms WHERE id = ?", KITSHN_ROOM_ID);
       sql.exec("UPDATE meta SET value = '1' WHERE key = 'v3_schema_version'");
-      putMember(sql, leaf("ana"));
+      putOldMember(sql, leaf("ana"));
       putRoom(sql, room("team"));
       putCard(sql, card("app", "team"));
       putWire(sql, wire("w-ana"));
@@ -149,7 +173,9 @@ describe("migrateV3", () => {
       const rows = () => [
         sql.exec("SELECT id, kind, place_id, room_id, body FROM cards").toArray(),
         sql.exec("SELECT * FROM wires").toArray(),
-        sql.exec("SELECT * FROM members WHERE id != ?", EVERYONE_MEMBER_ID).toArray(),
+        sql
+          .exec("SELECT id, kind, verifier, external_id, body FROM members WHERE id != ?", EVERYONE_MEMBER_ID)
+          .toArray(),
       ];
       const before = rows();
 
@@ -191,8 +217,8 @@ describe("migrateV3", () => {
       sql.exec("CREATE INDEX jobs_place_state ON jobs (place_id, state)");
       sql.exec("CREATE INDEX jobs_created_at ON jobs (created_at)");
       sql.exec("UPDATE meta SET value = '2' WHERE key = 'v3_schema_version'");
-      putMember(sql, leaf("ana"));
-      putMember(sql, leaf("bo"));
+      putOldMember(sql, leaf("ana"));
+      putOldMember(sql, leaf("bo"));
       putRoom(sql, room("team"));
       putCard(sql, card("app", "team"));
       sql.exec(
@@ -276,7 +302,7 @@ describe("migrateV3", () => {
   it("takes a version 3 store to version 4: each public Room and card keeps its Bypass as an everyone Wire", () =>
     withDb((sql, storage) => {
       asSchema3(sql);
-      putMember(sql, {
+      putOldMember(sql, {
         id: "ana",
         kind: "leaf",
         verifier: "person",
@@ -438,6 +464,7 @@ describe("migrateV3", () => {
 
   it("takes a version 4 store to version 5: jobs take rollback and restart and keep every row", () =>
     withDb((sql, storage) => {
+      asSchema5(sql);
       sql.exec("DROP TABLE jobs");
       sql.exec(`CREATE TABLE jobs (
         id TEXT PRIMARY KEY,
@@ -485,6 +512,25 @@ describe("migrateV3", () => {
           .filter((name) => !name.startsWith("sqlite_"))
           .toSorted(),
       ).toEqual(["jobs_created_at", "jobs_place_state"]);
+    }));
+
+  it("takes a version 5 store to version 6: members keep every row and take the identity flag", () =>
+    withDb((sql, storage) => {
+      asSchema5(sql);
+      putRoom(sql, room("team"));
+      putOldMember(sql, set("family"));
+      putOldMember(sql, leaf("ana"));
+      addMemberEdge(sql, "family", "ana");
+      putWire(sql, wire("w"));
+      expect(migrateV3(storage)).toBe(V3_SCHEMA_VERSION);
+      expect(getMember(sql, "family")).toEqual(set("family"));
+      expect(sql.exec("SELECT id, identity FROM members ORDER BY id").toArray()).toEqual([
+        { id: "ana", identity: 0 },
+        { id: EVERYONE_MEMBER_ID, identity: 0 },
+        { id: "family", identity: 0 },
+      ]);
+      expect(getWire(sql, "w")).toEqual(wire("w"));
+      expect(() => sql.exec("UPDATE members SET identity = 1 WHERE id = 'ana'")).toThrow("SQLITE_CONSTRAINT");
     }));
 
   it("refuses a schema version newer than the code", () =>
@@ -590,6 +636,32 @@ describe("member sets", () => {
       addMemberEdge(sql, "c", "ana");
       expect(() => putMember(sql, leaf("a"))).toThrow("member kind does not change");
       expect(getMember(sql, "ana")).toEqual(leaf("ana"));
+    }));
+});
+
+describe("identities", () => {
+  const identity = (id: string): Member => ({ id, kind: "identity", body: {} });
+
+  it("hold only leaves, each leaf in one identity, and keep their kind", () =>
+    withDb((sql) => {
+      for (const id of ["me", "you"]) putMember(sql, identity(id));
+      putMember(sql, set("team"));
+      for (const id of ["ana", "phone"]) putMember(sql, leaf(id));
+      addMemberEdge(sql, "me", "ana");
+      addMemberEdge(sql, "me", "phone");
+      expect(() => addMemberEdge(sql, "you", "phone")).toThrow(
+        "member edge: the leaf sits in another identity",
+      );
+      for (const child of ["team", "you", EVERYONE_MEMBER_ID])
+        expect(() => addMemberEdge(sql, "me", child)).toThrow("member edge: an identity holds only leaves");
+      // A set may hold an identity.
+      addMemberEdge(sql, "team", "me");
+      expect(() => putMember(sql, set("me"))).toThrow("member kind does not change");
+      expect(getMember(sql, "me")).toEqual(identity("me"));
+      expect(sql.exec("SELECT kind, identity FROM members WHERE id = 'me'").one()).toEqual({
+        kind: "set",
+        identity: 1,
+      });
     }));
 });
 

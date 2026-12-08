@@ -11,8 +11,11 @@ export interface DeviceInvite {
   /** null: kitshn does not know its admin host, so only the code works. */
   readonly link: string | null;
   readonly name: string;
-  readonly memberSetId: MemberId;
-  readonly memberSetName: string;
+  /** The set and the account that the device token joins; at least one is not null. */
+  readonly memberSetId: MemberId | null;
+  readonly memberSetName: string | null;
+  readonly identityId: MemberId | null;
+  readonly identityName: string | null;
   /** Epoch ms. The code works once until then (15 minutes). */
   readonly expiresAt: number;
 }
@@ -29,14 +32,19 @@ export interface DevicesSource {
   readonly revoke: (memberId: MemberId) => Promise<DeviceRevoke>;
 }
 
+const stringOrNull = (value: unknown): value is string | null => value === null || typeof value === "string";
+
 export function decodeDeviceInvite(value: unknown): DeviceInvite {
   if (
     !isRecord(value) ||
     typeof value.code !== "string" ||
-    !(value.link === null || typeof value.link === "string") ||
+    !stringOrNull(value.link) ||
     typeof value.name !== "string" ||
-    typeof value.memberSetId !== "string" ||
-    typeof value.memberSetName !== "string" ||
+    !stringOrNull(value.memberSetId) ||
+    !stringOrNull(value.memberSetName) ||
+    // A Worker from before accounts sends no identity fields.
+    !stringOrNull(value.identityId ?? null) ||
+    !stringOrNull(value.identityName ?? null) ||
     typeof value.expiresAt !== "number"
   )
     throw new Error("device.invite: the answer is not an invite");
@@ -44,8 +52,10 @@ export function decodeDeviceInvite(value: unknown): DeviceInvite {
     code: value.code,
     link: value.link,
     name: value.name,
-    memberSetId: value.memberSetId as MemberId,
+    memberSetId: value.memberSetId as MemberId | null,
     memberSetName: value.memberSetName,
+    identityId: (value.identityId ?? null) as MemberId | null,
+    identityName: (value.identityName ?? null) as string | null,
     expiresAt: value.expiresAt,
   };
 }

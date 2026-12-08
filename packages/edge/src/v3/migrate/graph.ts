@@ -24,6 +24,8 @@ export function readV3GraphInput(sql: SqlStorage): GraphInput {
     kind: string;
     verifier: string | null;
     external_id: string | null;
+    /** 1 on a `set` row that is an identity (schema 6). */
+    identity: number;
     body: string;
   };
   const edges = sql
@@ -60,15 +62,12 @@ export function readV3GraphInput(sql: SqlStorage): GraphInput {
       .toArray()
       .map((row) => {
         const id = row.id as MemberId;
+        const children = () =>
+          edges.filter((edge) => edge.set_id === row.id).map((edge) => edge.member_id as MemberId);
+        if (row.kind === "set" && row.identity === 1)
+          return { kind: "identity" as const, id, name: nameOf(row.body), leafIds: children() };
         if (row.kind === "set")
-          return {
-            kind: "set" as const,
-            id,
-            name: nameOf(row.body),
-            memberIds: edges
-              .filter((edge) => edge.set_id === row.id)
-              .map((edge) => edge.member_id as MemberId),
-          };
+          return { kind: "set" as const, id, name: nameOf(row.body), memberIds: children() };
         if (row.verifier === null || row.external_id === null)
           throw new Error(`member ${row.id} has a bad shape`);
         return {

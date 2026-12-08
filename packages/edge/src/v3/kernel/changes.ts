@@ -2,6 +2,7 @@
 // the op touched it. Undo writes those states back, through a Writer too, so an undo is itself undoable.
 import {
   cardTarget,
+  childrenOf,
   roomTarget,
   targetKey,
   type CardId,
@@ -46,9 +47,10 @@ const MemberRow = Schema.Union([
     externalId: Schema.String,
     body: Schema.Json,
   }),
+  Schema.Struct({ id: Id, kind: Schema.Literal("identity"), body: Schema.Json }),
   Schema.Struct({ id: Id, kind: Schema.Literal("set"), body: Schema.Json }),
 ]);
-/** A member row with the direct members of a set. */
+/** A member row with the direct members of an identity or a set. */
 const MemberState = Schema.Struct({ member: MemberRow, memberIds: Schema.Array(Id) });
 
 /** One row before the op touched it; `before: null` means the op created the row. */
@@ -148,7 +150,15 @@ export function restoreConflict(sql: SqlStorage, entry: RowPatch): string | null
           return `Member ${holder} holds ${row.verifier} ${row.externalId} now.`;
       }
       const gone = memberIds.filter((id) => !member(id));
-      return gone.length > 0 ? `The members ${gone.join(", ")} of set ${row.id} are gone.` : null;
+      if (gone.length > 0) return `The members ${gone.join(", ")} of ${row.kind} ${row.id} are gone.`;
+      if (row.kind !== "identity") return null;
+      const taken = memberIds.flatMap((id) => {
+        const other = store.identityHolding(sql, id);
+        return other !== null && other !== row.id ? [`${id} (in ${other})`] : [];
+      });
+      return taken.length > 0
+        ? `The leaves ${taken.join(", ")} of identity ${row.id} sit in another identity now.`
+        : null;
     }
     case "wires": {
       const { targetKind, targetId, who, asks } = entry.before;
@@ -214,9 +224,7 @@ export function hasDependents(graph: Graph, entry: RowPatch): boolean {
       // Known limit: the Asks of a member go with it (ON DELETE CASCADE). Revisit if Asks must outlive their caller.
       return (
         [...graph.wires.values()].some((wire) => wire.who === entry.id || wire.asks === entry.id) ||
-        [...graph.members.values()].some(
-          (member) => member.kind === "set" && member.memberIds.includes(entry.id as MemberId),
-        )
+        [...graph.members.values()].some((member) => childrenOf(member).includes(entry.id as MemberId))
       );
     case "wires":
       return false;

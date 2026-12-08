@@ -27,6 +27,7 @@ import {
   getRoom,
   isOpName,
   leavesOf,
+  childrenOf,
   kernelOps,
   kernelRequirements,
   roomTarget,
@@ -43,6 +44,7 @@ import {
   type Graph,
   type GrantShape,
   type Member,
+  type IdentityMember,
   type MemberId,
   type OpError,
   type OpInput,
@@ -1748,7 +1750,10 @@ function memberSet(
           verifier: input.verifier,
           externalId: input.externalId,
         }
-      : { kind: "set", id: memberId, name: input.name, memberIds: input.memberIds };
+      : input.kind === "identity"
+        ? { kind: "identity", id: memberId, name: input.name, leafIds: input.leafIds }
+        : { kind: "set", id: memberId, name: input.name, memberIds: input.memberIds };
+  if (next.kind === "identity") checkIdentityLeaves(graph, next);
   if (
     next.kind === "leaf" &&
     [...graph.members.values()].some(
@@ -1772,14 +1777,29 @@ function memberSet(
     member:
       input.kind === "leaf"
         ? { id: memberId, kind: "leaf", verifier: input.verifier, externalId: input.externalId, body }
-        : { id: memberId, kind: "set", body },
-    memberIds: input.kind === "set" ? input.memberIds : [],
+        : { id: memberId, kind: input.kind, body },
+    memberIds: childrenOf(next),
   });
   return { memberId, changeId: done(`member.set ${memberId}`) };
 }
 
+/** The identity rules of `buildGraph`, as messages that name the leaf: only leaves, and each in one identity at most. */
+function checkIdentityLeaves(graph: Graph, identity: IdentityMember): void {
+  for (const leafId of identity.leafIds) {
+    const held = graph.members.get(leafId);
+    if (held === undefined) throw new OpFailure("not-found", `No member ${leafId}.`);
+    if (held.kind !== "leaf" || held.id === EVERYONE_MEMBER_ID)
+      throw invalid(
+        `An identity holds only leaves, and ${held.name} is ${held.kind === "leaf" ? "everyone" : `a ${held.kind}`}.`,
+      );
+    const other = graph.identityOf.get(leafId);
+    if (other !== undefined && other !== identity.id)
+      throw invalid(`${held.name} is in the identity ${nameOf(graph, other)}. Take it out there first.`);
+  }
+}
+
 /**
- * Deletes a Member with its Wires and its edges in Member sets, all through the Writer so Undo brings those rows back.
+ * Deletes a Member with its Wires and its edges in identities and Member sets, all through the Writer so Undo brings those rows back.
  * A machine's place leaf goes with its place card, a token goes through `device.revoke`, and a Member that approves a
  * Wire, or the last leaf of a set that does, stays until the Wire names another approver. K-105 runs in `commit`.
  * Like `device.revoke`, the Asks of the Member go with it (ON DELETE CASCADE), and Undo does not bring them back.
@@ -1808,11 +1828,12 @@ function memberDelete(
       `${member.name} approves the Wires ${approves.map((wire) => wire.id).join(", ")}. Change their approver first.`,
     );
   for (const wire of graph.wires.values()) if (wire.who === memberId) writer.wire(wire.id, null);
-  for (const set of graph.members.values()) {
-    if (set.kind !== "set" || !set.memberIds.includes(memberId)) continue;
-    writer.member(set.id, {
-      member: found(store.getMember(sql, set.id), "member", set.id),
-      memberIds: set.memberIds.filter((id) => id !== memberId),
+  for (const holder of graph.members.values()) {
+    const children = childrenOf(holder);
+    if (!children.includes(memberId)) continue;
+    writer.member(holder.id, {
+      member: found(store.getMember(sql, holder.id), "member", holder.id),
+      memberIds: children.filter((id) => id !== memberId),
     });
   }
   writer.member(memberId, null);

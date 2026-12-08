@@ -1667,6 +1667,79 @@ describe("everyone", () => {
   });
 });
 
+describe("identities", () => {
+  const setIdentity = (object: string, memberId: string | null, leafIds: string[]) =>
+    op(object, "ana", "member.set", { memberId, name: "Ana", kind: "identity", leafIds });
+
+  it("stores an identity of leaves, keeps each leaf in one, and shows its edges in /api/state", async () => {
+    const object = await seed();
+    const made = await setIdentity(object, null, ["ana", "agent"]);
+    expect(made.body.ok, JSON.stringify(made.body)).toBe(true);
+    const id = String(made.body.data?.memberId);
+    expect(await inDb(object, (sql) => [getMember(sql, id)?.kind, membersOf(sql, id)])).toEqual([
+      "identity",
+      ["agent", "ana"],
+    ]);
+    const taken = await setIdentity(object, null, ["agent"]);
+    expect(taken.body.error).toMatchObject({
+      code: "invalid",
+      message: expect.stringContaining("identity Ana"),
+    });
+    await inDb(object, (sql) => putMember(sql, { id: "crew", kind: "set", body: { name: "crew" } }));
+    for (const leafIds of [["crew"], ["everyone"], [id]])
+      expect((await setIdentity(object, id, leafIds)).body.error?.code).toBe("invalid");
+    expect((await setIdentity(object, id, ["ghost"])).body.error?.code).toBe("not-found");
+    // A set may hold an identity; a member keeps its kind.
+    expect(
+      (
+        await op(object, "ana", "member.set", {
+          memberId: "crew",
+          name: "crew",
+          kind: "set",
+          memberIds: [id],
+        })
+      ).body.ok,
+    ).toBe(true);
+    expect(
+      (await op(object, "ana", "member.set", { memberId: id, name: "Ana", kind: "set", memberIds: [] })).body
+        .error?.code,
+    ).toBe("invalid");
+    const state = (await (await request(object, "ana", "/api/state")).json()) as V3State;
+    expect(state.memberEdges).toEqual(
+      expect.arrayContaining([
+        { setId: id, memberId: "ana" },
+        { setId: id, memberId: "agent" },
+        { setId: "crew", memberId: id },
+      ]),
+    );
+  });
+
+  it("refuses to take the last owner out of an owner identity (K-105), and deletes an identity with Undo", async () => {
+    const object = await seed();
+    const id = String((await setIdentity(object, null, ["ana"])).body.data?.memberId);
+    await inDb(object, (sql) => {
+      putWire(sql, wire("w-me", { targetId: KITSHN_ROOM_ID, who: id }));
+      sql.exec("DELETE FROM wires WHERE id = 'w-owner'");
+    });
+    expect((await setIdentity(object, id, [])).body.error?.code).toBe("k105");
+    expect((await op(object, "ana", "member.delete", { memberId: id })).body.error?.code).toBe("k105");
+
+    await inDb(object, (sql) => putWire(sql, wire("w-owner", { targetId: KITSHN_ROOM_ID })));
+    const deleted = await op(object, "ana", "member.delete", { memberId: id });
+    expect(deleted.body.ok, JSON.stringify(deleted.body)).toBe(true);
+    expect(
+      await inDb(object, (sql) => [getMember(sql, id), getWire(sql, "w-me"), getMember(sql, "ana")?.kind]),
+    ).toEqual([null, null, "leaf"]);
+    expect((await op(object, "ana", "change.undo", { changeId: deleted.body.data?.changeId })).body.ok).toBe(
+      true,
+    );
+    expect(await inDb(object, (sql) => [membersOf(sql, id), getWire(sql, "w-me")?.who])).toEqual([
+      ["ana"],
+      id,
+    ]);
+  });
+});
+
 describe("member.delete", () => {
   /** The seed plus the set `crew` (bob, ci) inside the set `family`, and a Wire of `crew` on `lab`. */
   async function seedSets() {

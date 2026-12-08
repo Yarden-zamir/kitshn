@@ -1122,7 +1122,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
       }),
       context: callOp({
         description:
-          "Read what a recipe may use on this kitshn: its zones, the Rooms, Member sets and store keys that the caller sees, external plugin schemas, and the trusted GitHub owners. Never a value.",
+          "Read what a recipe may use on this kitshn: its zones, the Rooms, identities, Member sets and store keys that the caller sees, external plugin schemas, and the trusted GitHub owners. Never a value.",
         input: Schema.Struct({}),
         output: DeployContext,
         level: "view",
@@ -1138,13 +1138,13 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           const rooms = cardRooms(graph)
             .filter((room) => sees(graph, memberId, roomTarget(room.id), context.now))
             .map((room) => ({ id: room.id, name: room.name }));
-          // The names of the Member sets are part of the map, so a caller that does not see the Room kitshn gets
-          // only everyone.
+          // The names of the identities and Member sets are part of the map, so a caller that does not see the Room
+          // kitshn gets only everyone.
           const members = [
             { id: EVERYONE_MEMBER_ID, name: "everyone" },
             ...(sees(graph, memberId, roomTarget(KITSHN_ROOM_ID), context.now)
               ? [...graph.members.values()]
-                  .filter((member) => member.kind === "set")
+                  .filter((member) => member.kind !== "leaf")
                   .map((member) => ({ id: member.id, name: member.name ?? member.id }))
               : []),
           ];

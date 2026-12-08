@@ -1,9 +1,10 @@
-// The Member editor: edits a leaf (person, token, repo, machine) or a set through `member.set`; the New Member wizard
-// makes new ones. A set
-// cannot take a Member that already holds it (a cycle), and every save passes the local K-105 check first. A token
+// The Member editor: edits a leaf (person, token, repo, machine), an account or a set through `member.set`; the New
+// Member wizard makes new ones. A set cannot take a Member that already holds it (a cycle), an account takes only
+// leaves that no other account holds, and every save passes the local K-105 check first. A token
 // leaf goes through `device.revoke`, so kitshn also deletes the Access service token that a device invite made.
 import {
   VERIFIERS,
+  childrenOf,
   type Graph,
   type Member,
   type MemberId,
@@ -21,26 +22,28 @@ import { localRefusal } from "./apply.ts";
 import type { DevicesSource } from "./devices.ts";
 import type { RoomsSnapshot } from "./source.ts";
 import type { useRooms } from "./store.ts";
-import { holds } from "./who-model.ts";
+import { holds, signInCandidates } from "./who-model.ts";
 
 /** The kinds a Member can take here. Only the built-in `everyone` Member has the `everyone` verifier. */
 type EditableVerifier = Exclude<Verifier, "everyone">;
-type Kind = EditableVerifier | "set";
+type Kind = EditableVerifier | "identity" | "set";
 
 const KIND_LABEL: Record<Kind, string> = {
   person: "Person",
   token: "Token",
   repo: "Repo",
   place: "Machine",
+  identity: "Account",
   set: "Set",
 };
 const KIND_OPTIONS = [
   ...VERIFIERS.filter((verifier): verifier is EditableVerifier => verifier !== "everyone"),
+  "identity" as const,
   "set" as const,
 ].map((value) => ({ value, label: KIND_LABEL[value] }));
 
 function kindOf(member: Member): Kind {
-  if (member.kind === "set") return "set";
+  if (member.kind !== "leaf") return member.kind;
   if (member.verifier === "everyone") throw new Error("The built-in everyone Member has no editor");
   return member.verifier;
 }
@@ -82,9 +85,7 @@ export function MemberEditor({
   const [name, setName] = useState(member.name);
   const [externalId, setExternalId] = useState(member.kind === "leaf" ? member.externalId : "");
   const [serviceTokenId, setServiceTokenId] = useState("");
-  const [picked, setPicked] = useState<ReadonlySet<MemberId>>(
-    new Set(member.kind === "set" ? member.memberIds : []),
-  );
+  const [picked, setPicked] = useState<ReadonlySet<MemberId>>(new Set(childrenOf(member)));
   const [alert, setAlert] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   /**
@@ -99,6 +100,14 @@ export function MemberEditor({
     .sort((a, b) => a.name.localeCompare(b.name));
   /** A Member that holds the edited set would close a cycle. */
   const cycles = (id: MemberId) => holds(graph, id, member.id);
+  /** The picks of a set (any Member but a cycle) or of an account (leaves that no other account holds). */
+  const picks: readonly { readonly member: Member; readonly blocked: string | null }[] =
+    kind === "identity"
+      ? signInCandidates(graph, member.id).map(({ leaf, takenBy }) => ({
+          member: leaf,
+          blocked: takenBy === null ? null : `in ${takenBy.name}`,
+        }))
+      : others.map((each) => ({ member: each, blocked: cycles(each.id) ? "holds this set" : null }));
 
   const nameError = name.trim().length > MAX_NAME ? `At most ${MAX_NAME} characters.` : null;
   const externalError =
@@ -110,11 +119,14 @@ export function MemberEditor({
   const ready =
     name.trim() !== "" &&
     nameError === null &&
-    (kind === "set" || (externalId.trim() !== "" && externalError === null && tokenIdError === null));
+    (kind === "set" ||
+      kind === "identity" ||
+      (externalId.trim() !== "" && externalError === null && tokenIdError === null));
 
   const input = (): OpInput<"member.set"> => {
     const common = { memberId: member.id, name: name.trim() };
     if (kind === "set") return { ...common, kind: "set", memberIds: [...picked] };
+    if (kind === "identity") return { ...common, kind: "identity", leafIds: [...picked] };
     const tokenId = serviceTokenId.trim();
     return {
       ...common,
@@ -204,15 +216,17 @@ export function MemberEditor({
           autoFocus
           onChange={(event) => setName(event.target.value)}
         />
-        {kind === "set" ? (
+        {kind === "set" || kind === "identity" ? (
           <fieldset className="member-picks">
-            <legend className="label">Members of this set</legend>
-            {others.map((each) => (
+            <legend className="label">
+              {kind === "identity" ? "Sign-ins of this account" : "Members of this set"}
+            </legend>
+            {picks.map(({ member: each, blocked }) => (
               <Checkbox
                 key={each.id}
-                label={cycles(each.id) ? `${each.name} · holds this set` : each.name}
+                label={blocked === null ? each.name : `${each.name} · ${blocked}`}
                 checked={picked.has(each.id)}
-                disabled={cycles(each.id)}
+                disabled={blocked !== null}
                 onChange={(event) => {
                   const next = new Set(picked);
                   if (event.target.checked) next.add(each.id);

@@ -100,6 +100,8 @@ export const toMember = (row: store.Member, memberIds: readonly string[]): Membe
   const name = memberName(row.body, row.id);
   if (row.kind === "set")
     return { kind: "set", id: row.id as MemberId, name, memberIds: memberIds as readonly MemberId[] };
+  if (row.kind === "identity")
+    return { kind: "identity", id: row.id as MemberId, name, leafIds: memberIds as readonly MemberId[] };
   if (!isVerifier(row.verifier)) throw new Error(`member ${row.id} has unknown verifier "${row.verifier}"`);
   return {
     kind: "leaf",
@@ -127,7 +129,7 @@ export function loadGraph(sql: SqlStorage): Graph {
     rooms: rooms.map(toRoom),
     cards: cards.map(toCard),
     wires: wires.map(toWire),
-    members: members.map((row) => toMember(row, row.kind === "set" ? store.membersOf(sql, row.id) : [])),
+    members: members.map((row) => toMember(row, row.kind === "leaf" ? [] : store.membersOf(sql, row.id))),
   });
 }
 

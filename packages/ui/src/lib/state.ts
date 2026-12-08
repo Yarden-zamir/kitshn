@@ -31,8 +31,8 @@ export function decodeState(body: unknown): KernelState {
 }
 
 /**
- * The graph of a state. A set takes its members from `memberEdges`, which hold only the Members that this viewer
- * sees, so the graph never names a Member that the snapshot lacks.
+ * The graph of a state. An account or set takes its children from `memberEdges`, which hold only the Members that this
+ * viewer sees, so the graph never names a Member that the snapshot lacks.
  */
 export function graphOf(state: KernelState): GraphInput {
   const edges = Map.groupBy(state.memberEdges, (edge) => edge.setId);
@@ -40,10 +40,11 @@ export function graphOf(state: KernelState): GraphInput {
     rooms: state.rooms,
     cards: state.cards,
     wires: state.wires,
-    members: state.members.map((member) =>
-      member.kind === "set"
-        ? { ...member, memberIds: (edges.get(member.id) ?? []).map((edge) => edge.memberId) }
-        : member,
-    ),
+    members: state.members.map((member) => {
+      const children = (edges.get(member.id) ?? []).map((edge) => edge.memberId);
+      if (member.kind === "set") return { ...member, memberIds: children };
+      if (member.kind === "identity") return { ...member, leafIds: children };
+      return member;
+    }),
   };
 }

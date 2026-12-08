@@ -1,11 +1,13 @@
 // The Member Inspector of the Who panel: who a Member is, what it reaches (by Room and card, from the core audience
-// engine), its groups or, for a group, its members, and its revoke or delete. Every change shows its matrix diff
-// (`MatrixDiff`) and the local K-105 check before it runs.
+// engine), its account and groups or, for an account or a group, its sign-ins or members, and its revoke or delete.
+// Every change shows its matrix diff (`MatrixDiff`) and the local K-105 check before it runs.
 import {
   EVERYONE_MEMBER_ID,
   LEVELS,
   KITSHN_ROOM_ID,
+  childrenOf,
   type Graph,
+  type IdentityMember,
   type Level,
   type Member,
   type MemberId,
@@ -50,14 +52,17 @@ import {
   pendingAsksOf,
   placeCardOf,
   setPreview,
+  signInCandidates,
   whoKindOf,
   type CallImpact,
+  type HolderMember,
   type ReachWire,
   type WhoKind,
 } from "../rooms/who-model.ts";
 
 export const KIND_LABEL: Record<WhoKind, string> = {
   everyone: "Public",
+  identity: "Account",
   set: "Group",
   person: "Person",
   token: "Token",
@@ -87,8 +92,8 @@ type Open =
   | { readonly kind: "add-group" }
   | { readonly kind: "danger" }
   | { readonly kind: "wire"; readonly wire: Wire }
-  | { readonly kind: "leave"; readonly set: SetMember }
-  | { readonly kind: "join"; readonly set: SetMember };
+  | { readonly kind: "leave"; readonly set: HolderMember }
+  | { readonly kind: "join"; readonly set: HolderMember };
 
 export interface WhoInspectorProps {
   readonly graph: Graph;
@@ -149,8 +154,11 @@ export function WhoInspector(props: WhoInspectorProps) {
 
   const leaf = member.kind === "leaf" ? member : null;
   const group = member.kind === "set" ? member : null;
+  const account = member.kind === "identity" ? member : null;
+  /** An account or a group: the Inspector edits its children. */
+  const holder = account ?? group;
   const menu: MenuItem[] = [
-    ...(leaf !== null && !everyone
+    ...((leaf !== null || account !== null) && !everyone
       ? [{ id: "join", label: "Add to group…", onSelect: () => setOpen({ kind: "add-group" }) }]
       : []),
     ...(!everyone
@@ -175,7 +183,7 @@ export function WhoInspector(props: WhoInspectorProps) {
       ? [
           {
             id: "delete",
-            label: group ? "Delete group…" : "Delete member…",
+            label: group ? "Delete group…" : account ? "Delete account…" : "Delete member…",
             danger: true,
             onSelect: () => setOpen({ kind: "danger" }),
           },
@@ -223,7 +231,7 @@ export function WhoInspector(props: WhoInspectorProps) {
               >
                 {member.name}
               </h3>
-              <Tag tone={everyone ? "green" : group ? "violet" : "plain"}>
+              <Tag tone={everyone ? "green" : group ? "violet" : account ? "accent" : "plain"}>
                 {KIND_LABEL[whoKindOf(member)]}
               </Tag>
               {placeCard !== null && (
@@ -237,6 +245,8 @@ export function WhoInspector(props: WhoInspectorProps) {
                 "Built-in identity"
               ) : group ? (
                 `${plural(group.memberIds.length, "member")} · ${setPreview(graph, group)}`
+              ) : account ? (
+                `${plural(account.leafIds.length, "sign-in")} · ${setPreview(graph, account)}`
               ) : (
                 <>
                   <span className="mono clip">{leaf?.externalId}</span>
@@ -370,7 +380,11 @@ export function WhoInspector(props: WhoInspectorProps) {
         ))}
         {view.global.length === 0 && view.rooms.length === 0 && open?.kind !== "grant" && (
           <div className="panel-note">
-            <p>No active access yet. Grant access on a Room or Card, or add this member to a group.</p>
+            <p>
+              {member.kind === "identity"
+                ? "No wires on this account yet. Grant access on a Room or Card, or add this account to a group (linked sign-ins below may still hold their own wires)."
+                : "No active access yet. Grant access on a Room or Card, or add this member to a group."}
+            </p>
             {grantButton}
           </div>
         )}
@@ -385,35 +399,34 @@ export function WhoInspector(props: WhoInspectorProps) {
         )}
       </section>
 
-      {group !== null ? (
+      {holder !== null && (
         <GroupEditor
           // A saved edit starts a fresh draft.
-          key={group.memberIds.join(" ")}
+          key={childrenOf(holder).join(" ")}
           graph={graph}
           snapshot={snapshot}
           now={now}
-          group={group}
+          group={holder}
           sending={sending}
           onSelect={props.onSelect}
           onSave={(call) => send([call])}
           onOpenNewMember={props.onOpenNewMember}
         />
-      ) : (
-        !everyone && (
-          <LeafGroups
-            graph={graph}
-            snapshot={snapshot}
-            now={now}
-            member={member}
-            open={open}
-            sending={sending}
-            onOpen={setOpen}
-            onCancel={close}
-            onSelect={props.onSelect}
-            onApply={(call) => void send([call])}
-            onOpenNewMember={props.onOpenNewMember}
-          />
-        )
+      )}
+      {group === null && !everyone && (
+        <LeafGroups
+          graph={graph}
+          snapshot={snapshot}
+          now={now}
+          member={member}
+          open={open}
+          sending={sending}
+          onOpen={setOpen}
+          onCancel={close}
+          onSelect={props.onSelect}
+          onApply={(call) => void send([call])}
+          onOpenNewMember={props.onOpenNewMember}
+        />
       )}
 
       <DangerZone
@@ -569,13 +582,15 @@ function RenameForm(props: {
       input:
         member.kind === "set"
           ? { memberId: member.id, name: trimmed, kind: "set", memberIds: [...member.memberIds] }
-          : {
-              memberId: member.id,
-              name: trimmed,
-              kind: "leaf",
-              verifier: member.verifier,
-              externalId: member.externalId,
-            },
+          : member.kind === "identity"
+            ? { memberId: member.id, name: trimmed, kind: "identity", leafIds: [...member.leafIds] }
+            : {
+                memberId: member.id,
+                name: trimmed,
+                kind: "leaf",
+                verifier: member.verifier,
+                externalId: member.externalId,
+              },
     });
   };
   return (
@@ -781,11 +796,18 @@ function LeafGroups(props: {
   const others = [...graph.members.values()]
     .filter((each): each is SetMember => each.kind === "set" && !each.memberIds.includes(member.id))
     .sort((a, b) => a.name.localeCompare(b.name));
+  // A leaf sits in one account at most, so only a leaf with none may join one.
+  const accounts =
+    member.kind === "leaf" && groups.account === null
+      ? [...graph.members.values()]
+          .filter((each): each is IdentityMember => each.kind === "identity")
+          .sort((a, b) => a.name.localeCompare(b.name))
+      : [];
   const staged =
     open?.kind === "leave"
-      ? { set: open.set, next: open.set.memberIds.filter((id) => id !== member.id), verb: "Remove from" }
+      ? { set: open.set, next: childrenOf(open.set).filter((id) => id !== member.id), verb: "Remove from" }
       : open?.kind === "join"
-        ? { set: open.set, next: [...open.set.memberIds, member.id], verb: "Add to" }
+        ? { set: open.set, next: [...childrenOf(open.set), member.id], verb: "Add to" }
         : null;
   const impact = staged === null ? null : groupEditImpact(graph, snapshot, staged.set, staged.next, now);
   return (
@@ -800,6 +822,22 @@ function LeafGroups(props: {
           + Add to group
         </Button>
       </div>
+      {groups.account !== null && (
+        <div className="who-chips" role="group" aria-label="Account">
+          <span className="muted">Account</span>
+          <span className="who-group-chip">
+            <MemberChip member={groups.account} nav={{ onHighlightMember: props.onSelect }} />
+            <Button
+              size="sm"
+              icon
+              aria-label={`Remove from ${groups.account.name}`}
+              onClick={() => groups.account && props.onOpen({ kind: "leave", set: groups.account })}
+            >
+              ✕
+            </Button>
+          </span>
+        </div>
+      )}
       <div className="who-chips">
         {groups.direct.length === 0 && groups.indirect.length === 0 && (
           <span className="muted">In no group.</span>
@@ -837,6 +875,16 @@ function LeafGroups(props: {
             ))}
             {others.length === 0 && <span className="muted">Every group holds this Member.</span>}
           </div>
+          {accounts.length > 0 && (
+            <div className="pick" role="group" aria-label="Link to an account">
+              <span className="muted">Link to an account</span>
+              {accounts.map((each) => (
+                <Button key={each.id} size="sm" onClick={() => props.onOpen({ kind: "join", set: each })}>
+                  <Icon name="key" /> {each.name}
+                </Button>
+              ))}
+            </div>
+          )}
           <Button
             size="sm"
             onClick={() => props.onOpenNewMember({ initialKind: "set", initialMemberIds: [member.id] })}
@@ -871,52 +919,73 @@ function LeafGroups(props: {
   );
 }
 
-/** The members of a group as a draft: add and remove, then the staged diff, the K-105 check and Save. */
+/**
+ * The members of a group, or the sign-ins of an account, as a draft: add and remove, then the staged diff, the K-105
+ * check and Save. An account takes only leaves, each from no other account.
+ */
 function GroupEditor(props: {
   readonly graph: Graph;
   readonly snapshot: RoomsSnapshot;
   readonly now: number;
-  readonly group: SetMember;
+  readonly group: HolderMember;
   readonly sending: boolean;
   readonly onSelect: (memberId: MemberId) => void;
   readonly onSave: (call: Call) => Promise<boolean>;
   readonly onOpenNewMember: (launch: NewMemberLaunch) => void;
 }) {
   const { graph, snapshot, now, group } = props;
-  const [draft, setDraft] = useState<readonly MemberId[]>(group.memberIds);
+  const children = childrenOf(group);
+  const account = group.kind === "identity";
+  const [draft, setDraft] = useState<readonly MemberId[]>(children);
   const [adding, setAdding] = useState(false);
   const [search, setSearch] = useState("");
-  const added = draft.filter((id) => !group.memberIds.includes(id));
-  const removed = group.memberIds.filter((id) => !draft.includes(id));
+  const added = draft.filter((id) => !children.includes(id));
+  const removed = children.filter((id) => !draft.includes(id));
   // The same members in another order is no change.
   const dirty = added.length > 0 || removed.length > 0;
   const impact = dirty ? groupEditImpact(graph, snapshot, group, draft, now) : null;
   const parents = memberGroupsOf(graph, group.id);
   const needle = search.trim().toLowerCase();
-  const candidates = [...graph.members.values()]
-    .filter(
-      (each) => each.id !== group.id && !draft.includes(each.id) && each.name.toLowerCase().includes(needle),
-    )
-    .sort((a, b) => a.name.localeCompare(b.name));
+  /** Why a Member cannot join: a cycle for a group, another account for a sign-in. */
+  const candidates: { readonly member: Member; readonly blocked: string | null }[] = account
+    ? signInCandidates(graph, group.id).map(({ leaf, takenBy }) => ({
+        member: leaf,
+        blocked: takenBy === null ? null : `In ${takenBy.name}`,
+      }))
+    : [...graph.members.values()]
+        .filter((each) => each.id !== group.id)
+        .sort((a, b) => a.name.localeCompare(b.name))
+        .map((each) => ({
+          member: each,
+          blocked: holds(graph, each.id, group.id) ? "Holds this group (cycle)" : null,
+        }));
+  const shown = candidates.filter(
+    ({ member }) => !draft.includes(member.id) && member.name.toLowerCase().includes(needle),
+  );
   const nameOf = (id: MemberId) => graph.members.get(id)?.name ?? id;
-  const rows = [...new Set([...group.memberIds, ...draft])];
+  const rows = [...new Set([...children, ...draft])];
+  const title = account ? "Sign-ins of this account" : "Members in this group";
   /** Escape closes the tray, then drops the draft, before it reaches the panel. */
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
     if (event.key !== "Escape" || (!adding && !dirty)) return;
     event.stopPropagation();
     if (adding) setAdding(false);
-    else setDraft(group.memberIds);
+    else setDraft(children);
   };
   return (
-    <section className="who-section" aria-label="Members in this group" onKeyDown={onKeyDown}>
+    <section className="who-section" aria-label={title} onKeyDown={onKeyDown}>
       <div className="who-sec-head">
-        <span className="label">{`Members in this group (${draft.length})`}</span>
+        <span className="label">{`${title} (${draft.length})`}</span>
         <Button size="sm" pressed={adding} onClick={() => setAdding(!adding)}>
-          + Add a member
+          {account ? "+ Link a sign-in" : "+ Add a member"}
         </Button>
       </div>
       <ul className="who-members">
-        {rows.length === 0 && <li className="muted">Empty group.</li>}
+        {rows.length === 0 && (
+          <li className="muted">
+            {account ? "No sign-ins yet. Link an email, a device or a token." : "Empty group."}
+          </li>
+        )}
         {rows.map((id) => {
           const member = graph.members.get(id);
           const state = added.includes(id) ? "add" : removed.includes(id) ? "remove" : null;
@@ -926,7 +995,11 @@ function GroupEditor(props: {
               <button type="button" className="who-member-name" onClick={() => props.onSelect(id)}>
                 <strong>{nameOf(id)}</strong>
                 <span className="muted mono">
-                  {member?.kind === "set" ? plural(member.memberIds.length, "member") : member?.externalId}
+                  {member === undefined
+                    ? null
+                    : member.kind === "leaf"
+                      ? member.externalId
+                      : plural(childrenOf(member).length, member.kind === "identity" ? "sign-in" : "member")}
                 </span>
               </button>
               {id === EVERYONE_MEMBER_ID && <Tag tone="coral">Public · anyone on the internet</Tag>}
@@ -953,30 +1026,30 @@ function GroupEditor(props: {
           <input
             className="field"
             type="search"
-            aria-label="Find a Member to add"
-            placeholder="Find a Member…"
+            aria-label={account ? "Find a sign-in to link" : "Find a Member to add"}
+            placeholder={account ? "Find an email, device or token…" : "Find a Member…"}
             value={search}
             onChange={(event) => setSearch(event.target.value)}
           />
           <div className="pick">
-            {candidates.map((each) => {
-              const cycle = holds(graph, each.id, group.id);
-              return (
-                <Button
-                  key={each.id}
-                  size="sm"
-                  disabled={cycle}
-                  onClick={() => setDraft([...draft, each.id])}
-                >
-                  <Icon name={memberIcon(each)} /> {each.name}
-                  {cycle && <span className="muted"> · Holds this group (cycle)</span>}
-                </Button>
-              );
-            })}
+            {shown.map(({ member: each, blocked }) => (
+              <Button
+                key={each.id}
+                size="sm"
+                disabled={blocked !== null}
+                onClick={() => setDraft([...draft, each.id])}
+              >
+                <Icon name={memberIcon(each)} /> {each.name}
+                {blocked !== null && <span className="muted">{` · ${blocked}`}</span>}
+              </Button>
+            ))}
+            {shown.length === 0 && <span className="muted">No Member matches.</span>}
           </div>
-          <Button size="sm" onClick={() => props.onOpenNewMember({ addToSetId: group.id })}>
-            + Create new member & add…
-          </Button>
+          {!account && (
+            <Button size="sm" onClick={() => props.onOpenNewMember({ addToSetId: group.id })}>
+              + Create new member & add…
+            </Button>
+          )}
         </div>
       )}
       {parents.direct.length > 0 && (
@@ -1008,9 +1081,9 @@ function GroupEditor(props: {
                 if (call) void props.onSave(call);
               }}
             >
-              Save group
+              {account ? "Save account" : "Save group"}
             </Button>
-            <Button size="sm" onClick={() => setDraft(group.memberIds)}>
+            <Button size="sm" onClick={() => setDraft(children)}>
               Discard
             </Button>
           </div>
@@ -1057,7 +1130,13 @@ function DangerZone(props: {
       </section>
     );
   const token = member.kind === "leaf" && member.verifier === "token";
-  const verb = token ? "Revoke device / token" : member.kind === "set" ? "Delete group" : "Delete member";
+  const verb = token
+    ? "Revoke device / token"
+    : member.kind === "set"
+      ? "Delete group"
+      : member.kind === "identity"
+        ? "Delete account"
+        : "Delete member";
   if (!props.open)
     return (
       <section className="who-section who-danger" aria-label="Danger zone">
@@ -1076,6 +1155,8 @@ function DangerZone(props: {
       <div className="who-sub danger" role="group" aria-label={verb}>
         <strong>{verb}</strong>
         <p role="alert">
+          {member.kind === "identity" &&
+            "Its sign-ins stay as Members of their own, without the Wires of the account. "}
           {`${member.name}, its Wires and its places in groups go. Undo brings back the Member, its Wires and its group places${token ? ", not its Access service token" : ""}. Its pending Asks do not come back.`}
           {token && " kitshn also deletes its Cloudflare Access service token when an invite paired it."}
         </p>

@@ -112,7 +112,7 @@ export interface DeployPart {
   readonly members: readonly {
     readonly id: MemberId;
     readonly name: string;
-    readonly kind: "leaf" | "set";
+    readonly kind: "leaf" | "identity" | "set";
     readonly verifier: Verifier | null;
   }[];
 }

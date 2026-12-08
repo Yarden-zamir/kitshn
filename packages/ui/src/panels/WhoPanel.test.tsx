@@ -83,7 +83,7 @@ describe("WhoPanel", () => {
       within(list)
         .getAllByRole("group")
         .map((group) => group.getAttribute("aria-label")),
-    ).toEqual(["Public", "Groups", "People", "Devices & Tokens", "Machines", "Repos"]);
+    ).toEqual(["Public", "Accounts", "Groups", "People", "Devices & Tokens", "Machines", "Repos"]);
     expect(within(list).getByRole("option", { name: /^family/ }).textContent).toContain("dana, sam");
     await userEvent.click(within(panel).getByRole("button", { name: /^Groups/ }));
     expect(names(list)).toEqual(["agents", "family", "owners"]);
@@ -162,6 +162,60 @@ describe("WhoPanel", () => {
       {
         name: "member.set",
         input: { memberId: "family", name: "family", kind: "set", memberIds: ["dana", "sam", "you"] },
+      },
+    ]);
+  });
+
+  it("edits the sign-ins of an account: only leaves, none from another account, and saves member.set", async () => {
+    const input = demoGraph(NOW);
+    const withOther: GraphInput = {
+      ...input,
+      members: [
+        ...input.members,
+        { kind: "identity", id: M("sam-account"), name: "Sam", leafIds: [M("sam")] },
+      ],
+    };
+    const { list, inspector, store } = setup({}, withOther);
+    expect(within(list).getByRole("group", { name: "Accounts" }).textContent).toContain("dana, Dana's Pixel");
+    const [dana] = within(within(list).getByRole("group", { name: "Accounts" })).getAllByRole("option");
+    if (dana) await userEvent.click(dana);
+    expect(within(inspector).getByRole("heading", { name: "Dana" })).toBeTruthy();
+    await userEvent.click(within(inspector).getByRole("button", { name: "+ Link a sign-in" }));
+    const tray = within(inspector).getByRole("group", { name: "Add member" });
+    // Groups, accounts and everyone are no sign-ins; sam sits in another account.
+    expect(within(tray).queryByRole("button", { name: /^family/ })).toBeNull();
+    expect(within(tray).queryByRole("button", { name: /^Everyone/ })).toBeNull();
+    const taken = within(tray).getByRole("button", { name: /^sam/ }) as HTMLButtonElement;
+    expect([taken.disabled, taken.textContent?.trim()]).toEqual([true, "sam · In Sam"]);
+    await userEvent.click(within(tray).getByRole("button", { name: /^you/ }));
+    const staged = within(inspector).getByRole("group", { name: "Staged change" });
+    await userEvent.click(within(staged).getByRole("button", { name: "Save account" }));
+    expect(store.runBatch).toHaveBeenCalledWith([
+      {
+        name: "member.set",
+        input: {
+          memberId: "dana-account",
+          name: "Dana",
+          kind: "identity",
+          leafIds: ["dana", "dana-phone", "you"],
+        },
+      },
+    ]);
+  });
+
+  it("shows the account of a sign-in, and takes it out with a preview", async () => {
+    const { list, inspector, open, store } = setup();
+    expect(within(list).getByRole("option", { name: /^dana/ }).textContent).toContain("Dana");
+    await open("dana");
+    const account = within(inspector).getByRole("group", { name: "Account" });
+    expect(within(account).getByText("Dana")).toBeTruthy();
+    await userEvent.click(within(account).getByRole("button", { name: "Remove from Dana" }));
+    const staged = within(inspector).getByRole("group", { name: "Remove from Dana" });
+    await userEvent.click(within(staged).getByRole("button", { name: "Confirm" }));
+    expect(store.runBatch).toHaveBeenCalledWith([
+      {
+        name: "member.set",
+        input: { memberId: "dana-account", name: "Dana", kind: "identity", leafIds: ["dana-phone"] },
       },
     ]);
   });
@@ -313,7 +367,7 @@ describe("WhoPanel", () => {
     const { list, inspector, onClose } = setup();
     expect(within(list).getByRole("option", { selected: true }).textContent).toContain("Everyone");
     fireEvent.keyDown(list, { key: "ArrowDown" });
-    expect(within(list).getByRole("option", { selected: true }).textContent).toContain("agents");
+    expect(within(list).getByRole("option", { selected: true }).textContent).toContain("Dana's Pixel");
     fireEvent.keyDown(list, { key: "End" });
     expect(within(list).getByRole("option", { selected: true }).textContent).toContain("example/riffle");
     await userEvent.click(within(inspector).getByRole("button", { name: "Rename" }));

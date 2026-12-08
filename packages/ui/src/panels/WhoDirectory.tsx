@@ -29,7 +29,7 @@ export interface WhoDirectoryProps {
 /** The kind chips: everyone last, as the spec of the panel orders them, unlike the sections. */
 const FILTERS: readonly { readonly kind: WhoFilter; readonly label: string }[] = [
   { kind: "all", label: "All" },
-  ...(["person", "set", "token", "place", "repo", "everyone"] as const).map((kind) => ({
+  ...(["person", "identity", "set", "token", "place", "repo", "everyone"] as const).map((kind) => ({
     kind,
     label: WHO_KINDS.find((each) => each.kind === kind)?.label ?? kind,
   })),
@@ -159,6 +159,9 @@ function Row(props: {
 }) {
   const { graph, row } = props;
   const { member } = row;
+  // A sign-in of an account names it, so a leaf row reads as part of that person.
+  const accountId = graph.identityOf.get(member.id);
+  const account = accountId === undefined ? undefined : graph.members.get(accountId);
   return (
     <div
       id={props.id}
@@ -180,6 +183,13 @@ function Row(props: {
           )}
           {member.id === EVERYONE_MEMBER_ID && <Tag tone="green">PUBLIC</Tag>}
           {member.kind === "set" && <Tag tone="violet">{member.memberIds.length}</Tag>}
+          {member.kind === "identity" && <Tag tone="accent">{member.leafIds.length}</Tag>}
+          {account !== undefined && (
+            <Tag tone="plain">
+              <Icon name="key" />
+              {account.name}
+            </Tag>
+          )}
           {row.pendingAsks > 0 && <Tag tone="warning">{`${row.pendingAsks} ask`}</Tag>}
         </span>
         <span

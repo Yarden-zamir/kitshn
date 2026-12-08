@@ -8,12 +8,14 @@ import { httpRoomsSource } from "./source.ts";
 afterEach(() => vi.unstubAllGlobals());
 
 describe("httpRoomsSource", () => {
-  it("reads GET /api/state into a snapshot whose sets hold only the members that the viewer sees", async () => {
+  it("reads GET /api/state into a snapshot whose accounts and sets hold only the members that the viewer sees", async () => {
     vi.stubGlobal("fetch", vi.fn(routeFetch({ "/api/state": stateBody() })));
     const snapshot = await httpRoomsSource.load();
 
     const family = snapshot.graph.members.find((member) => member.id === "family");
     expect(family).toMatchObject({ kind: "set", memberIds: ["ana"] });
+    const account = snapshot.graph.members.find((member) => member.id === "ana-account");
+    expect(account).toMatchObject({ kind: "identity", leafIds: ["ana"] });
     // The raw `memberIds` name the hidden `bo`; the snapshot must still build.
     const graph = buildGraph(snapshot.graph);
     expect(graph.cards.get("riffle" as never)?.roomId).toBe("home-lab");

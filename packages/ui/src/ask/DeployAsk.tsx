@@ -545,7 +545,7 @@ export default function DeployAsk(props: DeployAskProps) {
                   items={deploy.members.map((member) => ({
                     id: member.id,
                     label: member.name,
-                    ...(member.verifier === null ? { hint: "set" } : { hint: member.verifier }),
+                    hint: member.verifier ?? (member.kind === "identity" ? "account" : "set"),
                     onSelect: () => setAdding({ ...adding, memberId: member.id }),
                   }))}
                 >

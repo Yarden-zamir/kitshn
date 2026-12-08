@@ -250,6 +250,14 @@ export function demoGraph(now: number): GraphInput {
       leaf("pi-agent", "agent on pi", "place", "pi"),
       leaf("riffle-repo", "example/riffle", "repo"),
       leaf("ops-bot", "ops bot", "token"),
+      leaf("dana-phone", "Dana's Pixel", "token"),
+      // An account: Dana signs in with email and with the token of her phone.
+      {
+        kind: "identity",
+        id: "dana-account" as MemberId,
+        name: "Dana",
+        leafIds: ["dana", "dana-phone"] as MemberId[],
+      },
       set("family", "family", ["dana", "sam"]),
       set("agents", "agents", ["claude-laptop", "t3-studio"]),
       // The set of the demo viewer, so `device.invite` with no set has one to pick, as on the Worker.
@@ -742,6 +750,8 @@ export function demoRoomsSource({
         name,
         memberSetId: set.id,
         memberSetName: set.name,
+        identityId: null,
+        identityName: null,
         expiresAt: Date.now() + DEVICE_INVITE_TTL_MS,
       };
     },
@@ -760,7 +770,11 @@ export function demoRoomsSource({
       const members = graph.members
         .filter((each) => each.id !== memberId)
         .map((each) =>
-          each.kind === "set" ? { ...each, memberIds: each.memberIds.filter((id) => id !== memberId) } : each,
+          each.kind === "set"
+            ? { ...each, memberIds: each.memberIds.filter((id) => id !== memberId) }
+            : each.kind === "identity"
+              ? { ...each, leafIds: each.leafIds.filter((id) => id !== memberId) }
+              : each,
         );
       const wires = graph.wires.filter((each) => each.who !== memberId);
       const next = { ...snapshot, graph: { ...graph, members, wires } };

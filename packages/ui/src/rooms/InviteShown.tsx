@@ -33,7 +33,19 @@ export function InviteShown({ invite }: { readonly invite: DeviceInvite }) {
     <div className="device-invite">
       <div className="device-invite-meta">
         <Tag tone="accent">One use</Tag>
-        <Tag tone="plain">{invite.memberSetName}</Tag>
+        {(
+          [
+            ["identity", invite.identityName],
+            ["set", invite.memberSetName],
+          ] as const
+        ).map(
+          ([kind, home]) =>
+            home !== null && (
+              <Tag key={`${kind}:${home}`} tone="plain">
+                {home}
+              </Tag>
+            ),
+        )}
         {left !== null && <span className="muted">{`Expires in ${left} (${until})`}</span>}
         {/* Only the end is spoken: a live region on the ticking count would speak every second. */}
         <span aria-live="polite">
