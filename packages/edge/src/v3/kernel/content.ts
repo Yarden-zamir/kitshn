@@ -1,7 +1,22 @@
 // Cutover: the R2 objects that answer a request on a host that is not the admin host. A `file` or `site` card owns its
 // own hostname. The v2 pages and files of `pages.<zone>` and `files.<zone>` keep their addresses (K-1003), so no
 // published link breaks at the cutover.
-import { cardTarget, effectiveAudience, everyoneViews, type CardId } from "@kitshn/core";
+import {
+  EVERYONE_MEMBER_ID,
+  cardTarget,
+  effectiveAudience,
+  everyoneViews,
+  getLeaf,
+  higherLevel,
+  isFullGrant,
+  principalOf,
+  type CardId,
+  type Graph,
+  type Level,
+  type MemberId,
+  type Verifier,
+} from "@kitshn/core";
+import { activeConfigOf, hasActiveFeatures, type ActiveConfig } from "../shared/active-site.ts";
 import { Option, Schema } from "effect";
 import { isLibraryId, objectKey } from "./library.ts";
 import * as store from "../db/store.ts";
@@ -9,7 +24,7 @@ import type { ContentLogin } from "../plugins/cf-access.ts";
 import { FILE_KIND, SITE_KIND } from "../shared/kinds.ts";
 import { FilesData, cardPrefix } from "../plugins/files.ts";
 import { isRelativePath } from "../shared/paths.ts";
-import { loadGraph } from "./graph.ts";
+import { findLeaf, loadGraph } from "./graph.ts";
 import { pauseModeOf } from "./op.ts";
 
 export type ContentRequest =
@@ -94,12 +109,8 @@ function siteKeys(prefix: string, pathname: string): string[] {
   return last.includes(".") ? [`${prefix}${path}`] : [`${prefix}${path}`, `${prefix}${path}/index.html`];
 }
 
-function hostContent(
-  sql: SqlStorage,
-  hostname: string,
-  pathname: string,
-  viewer: ContentViewer,
-): ContentAnswer {
+/** The `file` or `site` card that owns a hostname, null for none, or `broken` when several claim it. */
+function cardOfHost(sql: SqlStorage, hostname: string): store.Card | null | { readonly broken: string } {
   const rows = sql
     .exec<{ id: string }>(
       "SELECT id FROM cards WHERE kind IN (?, ?) AND lower(json_extract(body, '$.hostname')) = ?",
@@ -108,11 +119,20 @@ function hostContent(
       hostname.toLowerCase(),
     )
     .toArray();
-  if (rows.length > 1) return { kind: "broken", reason: `several cards claim ${hostname}` };
+  if (rows.length > 1) return { broken: `several cards claim ${hostname}` };
   const [row] = rows;
-  if (row === undefined) return NONE;
-  const card = store.getCard(sql, row.id);
+  return row === undefined ? null : store.getCard(sql, row.id);
+}
+
+function hostContent(
+  sql: SqlStorage,
+  hostname: string,
+  pathname: string,
+  viewer: ContentViewer,
+): ContentAnswer {
+  const card = cardOfHost(sql, hostname);
   if (card === null) return NONE;
+  if ("broken" in card) return { kind: "broken", reason: card.broken };
   const access = readable(sql, card.id, viewer);
   if (access === false) return { kind: "private" };
   const data = Option.getOrNull(Schema.decodeUnknownOption(FilesData)(card.body));
@@ -194,4 +214,111 @@ export function accessAudiences(sql: SqlStorage): string[] {
     )
     .toArray()
     .map((row) => row.aud);
+}
+
+/** Who calls an Active Site route, as `/_kitshn/me` shows it. An anonymous visitor is the `everyone` leaf. */
+export interface SiteCaller {
+  readonly signedIn: boolean;
+  /** The identity of the leaf, else the leaf itself; null for an anonymous visitor. */
+  readonly principalId: MemberId | null;
+  readonly leafId: MemberId;
+  readonly name: string | null;
+  /** `identity` for a leaf inside an identity, else the verifier of the leaf (`everyone` when anonymous). */
+  readonly kind: "identity" | Verifier;
+  /** The set Members that hold the leaf. */
+  readonly sets: readonly MemberId[];
+  /** The highest full level on the site card, or null with none. */
+  readonly level: Level | null;
+}
+
+export type ActiveSiteAnswer =
+  /** No `site` card owns the host, or it turns on no Active Site feature: the host serves as before. */
+  | { readonly kind: "none" }
+  | { readonly kind: "broken"; readonly reason: string }
+  | {
+      readonly kind: "site";
+      readonly cardId: CardId;
+      readonly config: ActiveConfig;
+      /** K-1504: any Pause refuses every runtime write; reads keep working. */
+      readonly paused: boolean;
+      readonly caller: SiteCaller;
+    };
+
+/**
+ * The highest full level (no op list, no Ask) that the leaf, or `everyone`, holds on the card. A passkey Wire counts
+ * only for a passkey login. `lockdown` drops the grants of `everyone`, as it drops every Bypass.
+ */
+function siteLevel(
+  graph: Graph,
+  cardId: CardId,
+  leafId: MemberId | null,
+  passkey: boolean,
+  lockdown: boolean,
+  now: number,
+): Level | null {
+  let best: Level | null = null;
+  for (const grant of effectiveAudience(graph, cardTarget(cardId), now).grants) {
+    if (!isFullGrant(grant) || (grant.needsPasskey && !passkey)) continue;
+    const everyone = grant.leafId === EVERYONE_MEMBER_ID;
+    if (everyone ? lockdown : grant.leafId !== leafId) continue;
+    best = best === null ? grant.level : higherLevel(best, grant.level);
+  }
+  return best;
+}
+
+/**
+ * The Active Site of a host and who calls it. A login whose email has no person leaf counts as anonymous: Access
+ * proved an email, but no Member stands behind it.
+ */
+export function resolveActiveSite(
+  sql: SqlStorage,
+  hostname: string,
+  viewer: ContentViewer,
+): ActiveSiteAnswer {
+  const card = cardOfHost(sql, hostname);
+  if (card !== null && "broken" in card) return { kind: "broken", reason: card.broken };
+  if (card === null || card.kind !== SITE_KIND) return { kind: "none" };
+  const config = activeConfigOf(card.body);
+  if (!hasActiveFeatures(config)) return { kind: "none" };
+  const graph = loadGraph(sql);
+  const cardId = card.id as CardId;
+  if (!graph.cards.has(cardId)) return { kind: "none" };
+  const pauseMode = pauseModeOf(sql);
+  const lockdown = pauseMode === "lockdown";
+  const publicLevel = siteLevel(graph, cardId, null, false, lockdown, viewer.now);
+  // Mirror `readable`: a Pause closes private sites (and Lockdown drops public Bypass too).
+  const readClosed = pauseMode !== "off" && publicLevel === null;
+  const { login } = viewer;
+  const leafId = login === null ? null : findLeaf(graph, "person", login.email.toLowerCase());
+  const caller: SiteCaller =
+    leafId === null
+      ? {
+          signedIn: false,
+          principalId: null,
+          leafId: EVERYONE_MEMBER_ID,
+          name: null,
+          kind: "everyone",
+          sets: [],
+          level: readClosed ? null : publicLevel,
+        }
+      : (() => {
+          const principal = principalOf(graph, leafId);
+          const leaf = getLeaf(graph, leafId);
+          const sets = [...graph.members.values()]
+            .filter((member) => member.kind === "set" && graph.leavesOf.get(member.id)?.has(leafId) === true)
+            .map((member) => member.id)
+            .sort();
+          return {
+            signedIn: true,
+            principalId: principal.id,
+            leafId,
+            name: principal.name,
+            kind: principal.kind === "identity" ? "identity" : leaf.verifier,
+            sets,
+            level: readClosed
+              ? null
+              : siteLevel(graph, cardId, leafId, login?.passkey === true, lockdown, viewer.now),
+          };
+        })();
+  return { kind: "site", cardId, config, paused: pauseMode !== "off", caller };
 }

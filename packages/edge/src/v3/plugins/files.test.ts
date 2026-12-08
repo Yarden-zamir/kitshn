@@ -65,6 +65,9 @@ describe("files", () => {
     expect([...objects.keys()]).toEqual(["files/s1/index.html", "files/s1/a/b.css"]);
     for (const bad of ["../f1/report.pdf", "/abs", "a//b", "a\\b", ""])
       await expect(publish(bad, "x")).rejects.toMatchObject({ code: "invalid" });
+    // The Active Site runtime keeps `/_kitshn/`, so no upload may shadow it.
+    for (const reserved of ["_kitshn/sdk.js", "_kitshn/me"])
+      await expect(publish(reserved, "x")).rejects.toMatchObject({ code: "invalid" });
     await expect(publish(null, "x")).rejects.toMatchObject({ code: "invalid" });
     await expect(publish("x.html", null)).rejects.toMatchObject({ code: "invalid" });
   });

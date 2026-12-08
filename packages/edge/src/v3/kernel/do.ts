@@ -35,7 +35,7 @@ import { Option, Schema } from "effect";
 import { V3_VERSION_KEY, migrateV3 } from "../db/schema.ts";
 import * as store from "../db/store.ts";
 import { ACCESS_KIND, importV2, upgradeImportedV2 } from "../migrate/import.ts";
-import { FILE_KIND, REPO_KIND } from "../shared/kinds.ts";
+import { FILE_KIND, REPO_KIND, SITE_KIND } from "../shared/kinds.ts";
 import type { ContentLogin } from "../plugins/cf-access.ts";
 import { PluginError, isPluginOff, type Plugin, type PluginOff } from "../plugins/contract.ts";
 import { FilesData, cardPrefix } from "../plugins/files.ts";
@@ -59,8 +59,10 @@ import { passHash, sessionHostname } from "@kitshn/core";
 import { caPublicLine, newSshCa, signUserCertificate, type StoredCa } from "./ssh.ts";
 import {
   accessAudiences,
+  resolveActiveSite,
   resolveContent,
   signedOutAt,
+  type ActiveSiteAnswer,
   type ContentAnswer,
   type ContentRequest,
 } from "./content.ts";
@@ -94,6 +96,7 @@ import {
   type CloudflareConfig,
 } from "./cloudflare.ts";
 import { Writer } from "./changes.ts";
+import { activeConfigOf, type ActiveConfig } from "../shared/active-site.ts";
 import {
   ConnectBridge,
   DAEMON_TAG,
@@ -1316,6 +1319,41 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return resolveContent(this.ctx.storage.sql, request, { login, now: Date.now() });
   }
 
+  /** RPC of the Worker: the Active Site of a host and who calls it, for its `/_kitshn/*` routes. */
+  activeSite(hostname: string, login: ContentLogin | null): ActiveSiteAnswer {
+    return resolveActiveSite(this.ctx.storage.sql, hostname, { login, now: Date.now() });
+  }
+
+  /**
+   * `site.configure`: the `active` key of a site card, written as a recorded change (History, Undo), then the
+   * reconciler, which adds or drops the split login app.
+   */
+  protected async configureSite(cardId: CardId, active: ActiveConfig, memberId: MemberId): Promise<string> {
+    const sql = this.ctx.storage.sql;
+    const now = Date.now();
+    let hadLive = false;
+    const changeId = this.ctx.storage.transactionSync(() => {
+      const card = store.getCard(sql, cardId);
+      if (card === null) throw new PluginError("not-found", `No card ${cardId}.`);
+      hadLive = activeConfigOf(card.body)?.live === true;
+      const body =
+        typeof card.body === "object" && card.body !== null && !Array.isArray(card.body) ? card.body : {};
+      const writer = new Writer(sql);
+      writer.card(cardId, { ...card, body: { ...body, active } });
+      return commit(sql, writer, memberId, `site.configure ${cardId}`, now, null);
+    });
+    if (hadLive && active.live !== true) {
+      this.ctx.waitUntil(
+        this.closeSiteSockets(cardId, false).catch((error: unknown) => {
+          console.error(`v3 site ${cardId} socket close failed`, error);
+        }),
+      );
+    }
+    this.publish([{ event: { type: "graph.changed", changeId }, to: "all" }]);
+    await this.reconcileSoon();
+    return changeId;
+  }
+
   /** RPC of the Worker: the last "Sign out everywhere" in ms (K-110), so a content login skips older tokens. */
   signedOutAt(): number {
     return signedOutAt(this.ctx.storage.sql);
@@ -2003,7 +2041,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * goes to the push devices of the people who see it.
    */
   publish(broadcasts: readonly Broadcast[]): void {
-    if (broadcasts.some(({ event }) => event.type === "graph.changed")) this.pushGrants();
+    if (broadcasts.some(({ event }) => event.type === "graph.changed")) {
+      this.pushGrants();
+      this.disconnectActiveSites();
+    }
     for (const { event } of broadcasts) {
       if (event.type !== "job.updated") continue;
       if (event.state === "failed")
@@ -2047,6 +2088,32 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       bridge.pushGrants(loadGraph(this.ctx.storage.sql), Date.now()).catch((pushError: unknown) => {
         console.error("v3 grant push failed", pushError);
       }),
+    );
+  }
+
+  /** Subclasses with a `SITE_DO` binding override this to close live sockets on Lockdown or grant changes. */
+  protected closeSiteSockets(_cardId: CardId, _onlyAnonymous: boolean): Promise<void> {
+    return Promise.resolve();
+  }
+
+  /**
+   * Disconnects open `/_kitshn/live` sockets on active `site` cards after a graph or pause change so Lockdown and
+   * Wire revocations take effect immediately. Only touches cards with `live: true`, keeping plain sites lazy.
+   */
+  private disconnectActiveSites(): void {
+    const graph = loadGraph(this.ctx.storage.sql);
+    const liveSites = [...graph.cards.values()].filter(
+      (card) => card.kind === SITE_KIND && activeConfigOf(card.body)?.live === true,
+    );
+    if (liveSites.length === 0) return;
+    this.ctx.waitUntil(
+      Promise.all(
+        liveSites.map((card) =>
+          this.closeSiteSockets(card.id, false).catch((error: unknown) => {
+            console.error(`v3 site ${card.id} socket close failed`, error);
+          }),
+        ),
+      ),
     );
   }
 

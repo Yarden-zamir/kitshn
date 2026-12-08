@@ -3,6 +3,7 @@
 // publish replaces the old bytes in place and every address stays the same.
 import { FILE_KIND, SITE_KIND } from "../shared/kinds.ts";
 import { isRelativePath } from "../shared/paths.ts";
+import { RESERVED_UPLOAD_PREFIX } from "../shared/active-site.ts";
 import type { CardId } from "@kitshn/core";
 import { Schema } from "effect";
 import {
@@ -69,6 +70,12 @@ export function filesPlugin(config: FilesConfig): Plugin {
       return `${cardPrefix(cardId)}${checkPath(data.name)}`;
     }
     if (path === null) throw new PluginError("invalid", "A site card needs the path of the object.");
+    // The runtime routes of an Active Site live below `/_kitshn/`, so no upload may shadow them.
+    if (path.startsWith(RESERVED_UPLOAD_PREFIX) || path.startsWith(`/${RESERVED_UPLOAD_PREFIX}`))
+      throw new PluginError(
+        "invalid",
+        `A site path may not start with ${RESERVED_UPLOAD_PREFIX}: kitshn keeps it.`,
+      );
     return `${cardPrefix(cardId)}${checkPath(path)}`;
   }
 

@@ -498,7 +498,8 @@ for bucket in $(printf '%s' "$session" | jq -r '.buckets[]? | join(",")'); do
   next=$(jq -r '.result.jwt // empty' "$WORK/out")
   if [ -n "$next" ]; then assets_jwt=$next; fi
 done
-migrations='{"new_tag":"v1","new_sqlite_classes":["Kitshn"]}'
+# v1 made the kernel class Kitshn; v2 adds SiteDO, the object of each Active Site. A new script gets both at once.
+migrations='{"new_tag":"v2","new_sqlite_classes":["Kitshn","SiteDO"]}'
 settings="{}"
 scripts=$(api GET "/accounts/$ACCOUNT/workers/scripts")
 if printf '%s' "$scripts" | jq -e --arg s "$SCRIPT" 'any(.[]; .id == $s)' >/dev/null; then
@@ -533,11 +534,13 @@ if [ -n "${KITSHN_ZONES:-}" ]; then
   done
   kept "further zones $KITSHN_ZONES"
 fi
-# Any tag means that the Durable Object class exists already; v1 is the only tag that kitshn makes.
+# Any tag means that the class Kitshn exists already. v2 holds SiteDO too; an older tag (v1) gets only SiteDO.
 migration_tag=$(printf '%s' "$scripts" | jq -r --arg s "$SCRIPT" 'map(select(.id == $s)) | .[0].migration_tag // empty')
-if [ -n "$migration_tag" ]; then
-  migrations=null
-fi
+case "$migration_tag" in
+  "") ;;
+  v2) migrations=null ;;
+  *) migrations=$(jq -nc --arg old "$migration_tag" '{old_tag: $old, new_tag: "v2", new_sqlite_classes: ["SiteDO"]}') ;;
+esac
 # binding_type NAME: the type of the binding NAME of the running Worker, or nothing.
 binding_type() { printf '%s' "$settings" | jq -r --arg n "$1" '[.bindings[]? | select(.name == $n) | .type][0] // empty'; }
 # The upload keeps the secret_text bindings, and an operator may set the variables below as secrets
@@ -603,6 +606,7 @@ metadata=$(jq -nc --arg jwt "$assets_jwt" --arg date "$COMPATIBILITY_DATE" --arg
     bindings: [
       {type: "assets", name: "ASSETS"},
       {type: "durable_object_namespace", name: "KITSHN", class_name: "Kitshn"},
+      {type: "durable_object_namespace", name: "SITE_DO", class_name: "SiteDO"},
       {type: "plain_text", name: "KITSHN_HOST", text: $host},
       {type: "plain_text", name: "ACCESS_TEAM_DOMAIN", text: $team},
       {type: "plain_text", name: "ACCESS_ADMIN_AUD", text: $admin_aud},

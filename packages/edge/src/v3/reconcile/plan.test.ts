@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { CardId } from "@kitshn/core/client";
+import { EVERYONE_MEMBER_ID, type CardId } from "@kitshn/core/client";
 import {
   ACCESS_NAME_PREFIX,
   PUBLIC_OP_KEY,
@@ -533,5 +533,74 @@ describe("the /public/op path of the admin host", () => {
     expect(admin(wires, "pause")).toEqual(opened);
     expect(admin(wires, "lockdown")).toEqual([]);
     expect(admin(wires, "off", T0 + HOUR)).toEqual([]);
+  });
+});
+
+describe("Active Site split login", () => {
+  const r2 = exposure({ kind: "r2" });
+  const activeSite = { kind: "site", body: { hostname: "site.example.com", active: { state: true } } };
+  const apps = (objects: readonly DesiredCfObject[]) =>
+    ofKind(objects, "access_app").map((app) => ({
+      key: app.key,
+      domain: app.body.domain,
+      pathCookie: app.body.path_cookie_attribute,
+      policies: app.body.policyKeys,
+    }));
+  const policyOf = (objects: readonly DesiredCfObject[], key: string) =>
+    ofKind(objects, "access_policy").find((policy) => policy.key === key)?.body;
+
+  it("adds a login app on /_kitshn/login that admits only use Members to a public-read Active Site", () => {
+    const { objects } = plan(
+      world(
+        [
+          wire("writer", { card: "site" }, "alice", { level: "use" }),
+          wire("owner", { room: "work" }, "bob", { level: "control" }),
+          wire("reader", { card: "site" }, "carol"),
+        ],
+        { publicSite: true, site: activeSite },
+      ),
+      [r2],
+    );
+    expect(apps(objects)).toEqual([
+      {
+        key: "site:site.example.com",
+        domain: "site.example.com",
+        pathCookie: undefined,
+        policies: ["site:bypass"],
+      },
+      {
+        key: "site:site.example.com/_kitshn/login",
+        domain: "site.example.com/_kitshn/login",
+        pathCookie: false,
+        policies: ["site:login-people"],
+      },
+    ]);
+    expect(policyOf(objects, "site:login-people")).toMatchObject({
+      name: "kitshn site login-people",
+      decision: "allow",
+      include: [{ email: { email: "alice@example.com" } }, { email: { email: "bob@example.com" } }],
+    });
+  });
+
+  it("keeps one app for a private Active Site, an open one, one with no writer, a plain static site and lockdown", () => {
+    const writer = wire("writer", { card: "site" }, "alice", { level: "use" });
+    const cases = [
+      plan(world([writer], { site: activeSite }), [r2]),
+      plan(
+        world([writer, wire("open", { card: "site" }, EVERYONE_MEMBER_ID, { level: "use" })], {
+          publicSite: true,
+          site: activeSite,
+        }),
+        [r2],
+      ),
+      plan(world([wire("reader", { card: "site" }, "carol")], { publicSite: true, site: activeSite }), [r2]),
+      plan(
+        world([writer], { publicSite: true, site: { kind: "site", body: { hostname: "site.example.com" } } }),
+        [r2],
+      ),
+      plan(world([writer], { publicSite: true, site: activeSite }), [r2], T0, "lockdown"),
+    ];
+    for (const { objects } of cases)
+      expect(apps(objects).map((app) => app.domain)).toEqual(["site.example.com"]);
   });
 });

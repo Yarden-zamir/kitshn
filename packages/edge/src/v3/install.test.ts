@@ -283,7 +283,12 @@ describe("the bootstrap on a new account (K-1201)", () => {
   });
 
   it("uploads the Worker with the Durable Object migration, the reconciler on, backups off and no v2 bindings", () => {
-    expect(metadata.migrations).toEqual({ new_tag: "v1", new_sqlite_classes: ["Kitshn"] });
+    expect(metadata.migrations).toEqual({ new_tag: "v2", new_sqlite_classes: ["Kitshn", "SiteDO"] });
+    expect(metadata.bindings).toContainEqual({
+      type: "durable_object_namespace",
+      name: "SITE_DO",
+      class_name: "SiteDO",
+    });
     expect(plain.get("KITSHN_V3_RECONCILE")).toBe("1");
     expect(plain.get("KITSHN_V3_BACKUP")).toBe("0");
     expect(plain.has("KITSHN_V3_DAEMON_UPGRADE")).toBe(false);
@@ -336,8 +341,8 @@ describe("a second bootstrap run on a migrated account (K-1205)", () => {
     ]);
   });
 
-  it("keeps the Durable Object and sends no plain_text binding that clashes with a secret", () => {
-    expect(metadata).not.toHaveProperty("migrations");
+  it("keeps the Durable Object, adds SiteDO, and sends no plain_text binding that clashes with a secret", () => {
+    expect(metadata.migrations).toEqual({ old_tag: "v1", new_tag: "v2", new_sqlite_classes: ["SiteDO"] });
     expect(MIGRATED_SECRETS.filter((name) => plain.has(name))).toEqual([]);
     expect(DEAD_V2_BINDINGS.filter((name) => plain.has(name))).toEqual([]);
     expect(plain.get("ACCESS_DEVICE_AUD")).toBe(aud(`${HOST}/device`));

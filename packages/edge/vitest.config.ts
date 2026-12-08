@@ -82,7 +82,7 @@ export default defineConfig({
             },
           }),
         ],
-        test: { name: "v3-e2e", include: ["test/v3-e2e.test.ts"] },
+        test: { name: "v3-e2e", include: ["test/v3-e2e.test.ts", "test/v3-active-site.test.ts"] },
       },
     ],
   },
