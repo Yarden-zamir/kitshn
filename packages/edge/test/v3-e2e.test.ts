@@ -4793,6 +4793,37 @@ describe("machine metrics and Compose health (protocol 4.1)", () => {
     daemon.socket.close();
   });
 
+  it("pushes place.status to the tabs that see the machine, with SSH readiness, and null when it goes offline", async () => {
+    const daemon = await statsDaemon();
+    const tabOf = async (who: "owner" | "partner") => {
+      const socket = (await send(who, "/ws", { headers: { upgrade: "websocket" } })).webSocket!;
+      socket.accept();
+      const events: Array<{ type: string; placeId?: string; status?: unknown }> = [];
+      socket.addEventListener("message", (event) => events.push(JSON.parse(String(event.data))));
+      return { socket, events };
+    };
+    const owner = await tabOf("owner");
+    const partner = await tabOf("partner");
+    const statuses = (events: Array<{ type: string }>) =>
+      events.filter((event) => event.type === "place.status");
+    daemon.send({ type: "status", version: "3.1.0", os: "linux x64", plugins: [], sshProblem: null });
+    await until(() => statuses(owner.events).length === 1, "a place.status event");
+    expect(statuses(owner.events)).toEqual([
+      {
+        type: "place.status",
+        placeId: "vps-1",
+        status: { version: "3.1.0", os: "linux x64", plugins: [], sshReady: true },
+      },
+    ]);
+    daemon.socket.close();
+    await until(() => statuses(owner.events).length === 2, "the offline place.status");
+    expect(statuses(owner.events)[1]).toEqual({ type: "place.status", placeId: "vps-1", status: null });
+    // partner does not see the place card, so it hears nothing of the machine.
+    expect(statuses(partner.events)).toEqual([]);
+    owner.socket.close();
+    partner.socket.close();
+  });
+
   it("answers the stats ops during a Pause, since they are reads", async () => {
     const daemon = await statsDaemon();
     expect((await op("owner", "pause.set", { paused: true })).status).toBe(200);
