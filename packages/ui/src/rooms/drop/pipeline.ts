@@ -1,0 +1,70 @@
+// The drop code that App.tsx loads with `import()` on the first drop on the map, so neither the first load of the map
+// nor the `/ask` page pays for the matchers, the executors and the tar packer.
+import { PLACE_KIND, ZONE_KIND, type CardId, type Graph, type RoomId } from "@kitshn/core/client";
+import type { PluginsList } from "@kitshn/edge/reads";
+import { isRecord } from "../../lib/kernel.ts";
+import { cardFace } from "../face.ts";
+import { DropFailed } from "./deploy.ts";
+import { canRunImmediately, dropMachinesOf, matchDropPayload } from "./matchers.ts";
+import { normalizeTaken } from "./normalize.ts";
+import type { TakenDrop } from "./take.ts";
+import type { DropCandidate, DropOps, MatchContext } from "./types.ts";
+
+export { httpDropOps } from "./deploy.ts";
+export { defaultInput } from "./matchers.ts";
+
+/** What a drop does: nothing takes it, the person picks or settles a choice, or its one choice runs at once. */
+export type DropPlan =
+  | { readonly kind: "none" }
+  | { readonly kind: "choose"; readonly candidates: readonly DropCandidate[] }
+  | { readonly kind: "run"; readonly choice: DropCandidate };
+
+/** Reads a taken drop and matches it. `runAtOnce: false` (the demo map) always lets the person choose. */
+export async function planDrop(taken: TakenDrop, ctx: MatchContext, runAtOnce: boolean): Promise<DropPlan> {
+  const candidates = await matchDropPayload(await normalizeTaken(taken), ctx);
+  if (candidates.length === 0) return { kind: "none" };
+  const choice = runAtOnce ? canRunImmediately(candidates) : null;
+  return choice === null ? { kind: "choose", candidates } : { kind: "run", choice };
+}
+
+/** The cards that a failed drop made and could not take back. */
+export const leftCardsOf = (error: unknown): readonly CardId[] =>
+  error instanceof DropFailed ? error.leftCardIds : [];
+
+/**
+ * The context of a drop on `roomId`, from the live map. `plugins` is the `plugins.list` read, or null when the viewer
+ * cannot list plugins (owners only): the machine cards stand in, and every built-in edge plugin counts as on.
+ */
+export function matchContextOf(graph: Graph, roomId: RoomId, plugins: PluginsList | null): MatchContext {
+  const cards = [...graph.cards.values()];
+  const places = cards
+    .filter((card) => card.kind === PLACE_KIND)
+    .map((card) => {
+      const face = cardFace(card);
+      return { id: card.id, name: face.title, online: face.status === "online" };
+    });
+  const zones = cards.flatMap((card) =>
+    card.kind === ZONE_KIND && isRecord(card.body) && typeof card.body.name === "string"
+      ? [card.body.name]
+      : [],
+  );
+  return {
+    roomId,
+    machines: dropMachinesOf(plugins, places),
+    zones,
+    edgePlugins:
+      plugins === null
+        ? null
+        : new Set(plugins.edgePlugins.filter((plugin) => plugin.enabled).map((plugin) => plugin.name)),
+  };
+}
+
+export const DEMO_DROP =
+  "The demo map shows what a drop offers but deploys nothing. Run kitshn to deploy drops for real.";
+
+/** The ops of a drop on the demo map (no Worker): every call refuses with `DEMO_DROP`, so nothing pretends to deploy. */
+export const demoDropOps: DropOps = {
+  kernel: () => Promise.reject(new Error(DEMO_DROP)),
+  plugin: () => Promise.reject(new Error(DEMO_DROP)),
+  uploadBundle: () => Promise.reject(new Error(DEMO_DROP)),
+};

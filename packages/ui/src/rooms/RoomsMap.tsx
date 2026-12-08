@@ -86,6 +86,7 @@ import {
   type SlotIntent,
 } from "./drop.ts";
 import { FolderWindow, WIN_HEAD } from "./FolderWindow.tsx";
+import { carriesDrop, takeDataTransfer, type TakenDrop } from "./drop/take.ts";
 import { INITIAL_LOD, resolveMapLod, type LodState } from "./lod.ts";
 import { MoveTo } from "./MoveTo.tsx";
 import { RoomChip } from "./EntityText.tsx";
@@ -367,6 +368,34 @@ function roomAt(point: Point): RoomId | null {
   return spot.kind === "room" ? spot.roomId : null;
 }
 
+/** The Folder tile, Folder window or Room under the pointer, for a drop from outside the page. */
+function outsideDropAt(point: Point): RoomId | null {
+  for (const element of document.elementsFromPoint(point.x, point.y)) {
+    if (!(element instanceof HTMLElement)) continue;
+    if (element.dataset.folder) return element.dataset.folder as RoomId;
+    const value = element.dataset.drop;
+    if (value === undefined || !isRoomDrop(value)) continue;
+    const spot = parseDrop(value);
+    if (spot.kind === "room") return spot.roomId;
+  }
+  return null;
+}
+
+/** A drag from outside the page over the map (files, a folder, links or text), as its pill shows it. */
+interface OutsideDrag {
+  /** The Room or Folder that takes the drop; null when none does. */
+  readonly roomId: RoomId | null;
+  readonly text: string;
+  /** The drop makes nothing (a pause, no Room, no right to add cards): the pill says why, and a drop says it again. */
+  readonly blocked: boolean;
+  /** Where the pill starts; later moves of the same verdict move it through its ref, with no render. */
+  readonly at: Point;
+}
+
+const PAUSED_DROP = "kitshn is paused: resume it to drop";
+const sameOutside = (a: OutsideDrag | null, b: OutsideDrag) =>
+  a !== null && a.roomId === b.roomId && a.text === b.text && a.blocked === b.blocked;
+
 /** The rows that a room needs to show its tiles at the cells that a preview pushes them to, and every slot. */
 function previewRows(
   items: readonly GridItem[],
@@ -493,8 +522,12 @@ export interface RoomsMapProps {
   readonly onOpenCard: (cardId: CardId) => void;
   /** The app cards whose app this tab removed: their delete needs no warning. */
   readonly removedApps: ReadonlySet<CardId>;
-  /** Files dropped on a Room or Folder window. */
-  readonly onDropFiles: (roomId: RoomId, files: readonly File[]) => void;
+  /**
+   * Files, a folder, links or text dragged from outside the page and dropped on a Room or Folder (on the open canvas:
+   * the first Room the viewer may add to). The map refuses a drop during a pause or on a Room that the viewer cannot
+   * add cards to, so this only hears drops that can make cards.
+   */
+  readonly onDrop: (roomId: RoomId, taken: TakenDrop) => void;
   /** The pending Asks that the viewer answers: a move among them draws on the map. */
   readonly asksToAnswer?: readonly AskView[];
   /** The pending Asks that the viewer made: a move among them draws on the map, and the viewer can cancel it. */
@@ -553,8 +586,6 @@ interface LensSlot {
 /** Keys of the lens shortcuts are ignored while one of these has the focus. */
 const KEEPS_KEYS = "input, textarea, select, [contenteditable='true'], [role='dialog'], [role='menu']";
 
-const hasFiles = (event: ReactDragEvent) => event.dataTransfer.types.includes("Files");
-
 export function RoomsMap(props: RoomsMapProps) {
   const {
     graph,
@@ -571,7 +602,7 @@ export function RoomsMap(props: RoomsMapProps) {
     onSelect,
     onOpenCard,
     removedApps,
-    onDropFiles,
+    onDrop,
     asksToAnswer: asksGiven,
     myAsks: myAsksGiven,
     askSource,
@@ -627,7 +658,35 @@ export function RoomsMap(props: RoomsMapProps) {
   const [moving, setMoving] = useState<CardId | null>(null);
   /** The app card whose delete waits for the warning dialog. */
   const [deleting, setDeleting] = useState<CardId | null>(null);
-  const [fileOver, setFileOver] = useState<RoomId | null>(null);
+  const [outsideDrag, setOutsideDrag] = useState<OutsideDrag | null>(null);
+  const outsidePillRef = useRef<HTMLDivElement>(null);
+  /** The `dragenter`s minus the `dragleave`s of an outside drag, so moving over the children of a Room never clears it. */
+  const outsideDepth = useRef(0);
+  /** A native drag started inside the page (a link or an image of a tile): no drop from outside. */
+  const insideDrag = useRef(false);
+  useEffect(() => {
+    const start = () => (insideDrag.current = true);
+    const end = () => (insideDrag.current = false);
+    document.addEventListener("dragstart", start);
+    document.addEventListener("dragend", end);
+    return () => {
+      document.removeEventListener("dragstart", start);
+      document.removeEventListener("dragend", end);
+    };
+  }, []);
+  /** Moves the pill of an outside drag to `point`, kept on the screen: near its right edge the pill would run off it. */
+  const placeOutsidePill = (point: Point) => {
+    const pill = outsidePillRef.current;
+    if (pill === null) return;
+    // 24: the 14px offset of `.ghost` from the pointer and a 10px gutter.
+    const x = Math.max(0, Math.min(point.x, window.innerWidth - pill.offsetWidth - 24));
+    pill.style.translate = `${x}px ${point.y}px`;
+  };
+  useLayoutEffect(() => {
+    if (outsideDrag !== null) placeOutsidePill(outsideDrag.at);
+  }, [outsideDrag]);
+  /** The Room or Folder that an outside drop frames, while the drop can make cards there. */
+  const dropRoom = outsideDrag !== null && !outsideDrag.blocked ? outsideDrag.roomId : null;
   const longPress = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [lensSlot, setLensSlot] = useState<LensSlot>(() => ({ lens: readLens(), beforeWho: null }));
   const lens = useMemo(() => liveLens(lensSlot.lens, graph), [lensSlot.lens, graph]);
@@ -2348,9 +2407,10 @@ export function RoomsMap(props: RoomsMapProps) {
           dim={folderDim(item.room.id, item.cards)}
           reach={undefined}
           target={
-            drag?.kind === "card" &&
-            drag.intent?.kind === "into-folder" &&
-            drag.intent.folder.id === item.room.id
+            (drag?.kind === "card" &&
+              drag.intent?.kind === "into-folder" &&
+              drag.intent.folder.id === item.room.id) ||
+            dropRoom === item.room.id
           }
           directWires={directWires(graph, roomTarget(item.room.id)).length}
           directPublic={directPublic.has(targetKey(roomTarget(item.room.id)))}
@@ -2497,6 +2557,36 @@ export function RoomsMap(props: RoomsMapProps) {
     );
   };
   const gateOpts = { complete: snapshot.admin, pauseMode: snapshot.pauseMode };
+  /** A drag from outside the page: no kitshn drag runs and no native drag started on the page. */
+  const fromOutside = (event: ReactDragEvent) =>
+    !insideDrag.current && dragRef.current === null && carriesDrop([...event.dataTransfer.types]);
+  const endOutside = () => {
+    outsideDepth.current = 0;
+    setOutsideDrag(null);
+  };
+  /** Whether the viewer may add a card to `roomId`: the gate of `card.create`, which a pause refuses too. */
+  const createGate = (roomId: RoomId) =>
+    kernelGate(
+      graph,
+      snapshot.viewer,
+      { op: "card.create", input: { kind: "file", roomId, placeId: null, body: {} } },
+      now,
+      gateOpts,
+    );
+  /** What an outside drop at `point` does: it lands in the Room or Folder under it, or on the open canvas in the first Room the viewer may add to. */
+  const outsideAt = (at: Point): OutsideDrag => {
+    if (snapshot.pauseMode !== "off") return { roomId: null, text: PAUSED_DROP, blocked: true, at };
+    const roomId =
+      outsideDropAt(at) ??
+      boxes.find((box) => !box.isPrivate && createGate(box.room.id).kind !== "deny")?.room.id ??
+      null;
+    if (roomId === null)
+      return { roomId, text: "No Room here takes a drop: make a Room first", blocked: true, at };
+    const gate = createGate(roomId);
+    if (gate.kind === "deny")
+      return { roomId, text: `${roomName(roomId)}: ${gate.reason}`, blocked: true, at };
+    return { roomId, text: `Drop into ${roomName(roomId)}`, blocked: false, at };
+  };
   const historyItem = (init: { readonly cardId?: CardId; readonly roomId?: RoomId }): MenuItem[] =>
     onOpenHistory ? [{ id: "history", label: "View history", onSelect: () => onOpenHistory(init) }] : [];
   const cardItems = (card: Card): MenuItem[] => {
@@ -2906,23 +2996,46 @@ export function RoomsMap(props: RoomsMapProps) {
             ...held,
           });
         }}
+        onDragEnter={(event) => {
+          if (fromOutside(event)) outsideDepth.current += 1;
+        }}
         onDragOver={(event) => {
-          if (!hasFiles(event)) return;
-          const roomId = roomAt({ x: event.clientX, y: event.clientY });
-          // Only a Room takes files: the drop elsewhere is not allowed, so the browser shows that.
-          if (roomId !== null) event.preventDefault();
-          setFileOver(roomId);
+          if (!fromOutside(event)) return;
+          // The map takes every outside drop, so the browser never opens a dropped file in place of the map. A drop
+          // that makes nothing says why in a notice.
+          event.preventDefault();
+          event.dataTransfer.dropEffect = "copy";
+          const point = { x: event.clientX, y: event.clientY };
+          placeOutsidePill(point);
+          const next = outsideAt(point);
+          setOutsideDrag((current) => (sameOutside(current, next) ? current : next));
         }}
         onDragLeave={(event) => {
-          if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setFileOver(null);
+          if (outsideDrag === null) return;
+          outsideDepth.current -= 1;
+          const related = event.relatedTarget;
+          // Safari gives no relatedTarget, so the count decides there.
+          const left =
+            related instanceof Node ? !event.currentTarget.contains(related) : outsideDepth.current <= 0;
+          if (left) endOutside();
         }}
         onDrop={(event) => {
-          if (!hasFiles(event)) return;
+          if (!fromOutside(event)) return;
           event.preventDefault();
-          setFileOver(null);
-          const roomId = roomAt({ x: event.clientX, y: event.clientY });
-          const files = [...event.dataTransfer.files];
-          if (roomId !== null && files.length > 0) onDropFiles(roomId, files);
+          const verdict = outsideAt({ x: event.clientX, y: event.clientY });
+          endOutside();
+          if (verdict.roomId === null || verdict.blocked) {
+            store.setNotice(
+              snapshot.pauseMode !== "off"
+                ? "kitshn is paused, so a drop makes nothing. Resume it, then drop again."
+                : verdict.text.endsWith(".")
+                  ? verdict.text
+                  : `${verdict.text}.`,
+            );
+            return;
+          }
+          // The DataTransfer is empty once this handler returns: take it now, before any await.
+          onDrop(verdict.roomId, takeDataTransfer(event.dataTransfer));
         }}
         onContextMenu={onMapContextMenu}
         onDoubleClick={(event) => {
@@ -2969,7 +3082,7 @@ export function RoomsMap(props: RoomsMapProps) {
                   highlight !== null ? (lit ? "lit" : "dim") : placementMiss(box) && "dim",
                   matrixRoomId === box.room.id && "open",
                   chosenRooms.has(box.room.id) && "selected",
-                  fileOver === box.room.id && "over",
+                  dropRoom === box.room.id && "over drop-target",
                   movingRooms.has(box.room.id) && "moving",
                   nesting === box.room.id && "over-combine",
                 )}
@@ -3147,7 +3260,8 @@ export function RoomsMap(props: RoomsMapProps) {
               directWires={directWires(graph, roomTarget(folder.id)).length}
               directPublic={directPublic.has(targetKey(roomTarget(folder.id)))}
               hoistRecommended={(recommendedHoistCounts.get(folder.id) ?? 0) > 0}
-              over={overRoom(folder.id) || fileOver === folder.id}
+              over={overRoom(folder.id) || dropRoom === folder.id}
+              dropTarget={dropRoom === folder.id}
               moving={(drag?.kind === "window" || drag?.kind === "window-size") && drag.roomId === folder.id}
               landed={landedRooms.has(folder.id)}
               dim={folderDim(
@@ -3171,6 +3285,16 @@ export function RoomsMap(props: RoomsMapProps) {
           )}
         </div>
         <div className="map-shield" aria-hidden="true" />
+        {outsideDrag !== null && (
+          <div
+            ref={outsidePillRef}
+            className={cx("ghost", "outside-drop", outsideDrag.blocked && "blocked")}
+            style={{ translate: `${outsideDrag.at.x}px ${outsideDrag.at.y}px` }}
+            aria-hidden="true"
+          >
+            <span className="ghost-pill">{outsideDrag.text}</span>
+          </div>
+        )}
 
         {activeMember && picking === null && (
           <div className="who-dock" onPointerDown={(event) => event.stopPropagation()}>

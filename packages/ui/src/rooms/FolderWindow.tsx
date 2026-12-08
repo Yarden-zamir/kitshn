@@ -24,6 +24,8 @@ export interface FolderWindowProps {
   readonly directPublic?: boolean;
   readonly hoistRecommended?: boolean;
   readonly over: boolean;
+  /** A drop from outside the page lands here: the dashed frame of `.drop-target`. */
+  readonly dropTarget?: boolean;
   readonly dim: boolean;
   /** Lifted while its head or knob drags; a one-shot settle on release. */
   readonly moving: boolean;
@@ -45,6 +47,7 @@ export function FolderWindow(props: FolderWindowProps) {
       className={cx(
         "room window",
         props.over && "over",
+        props.dropTarget === true && "drop-target",
         props.dim && "dim",
         props.moving && "moving",
         props.landed && !props.moving && "landed",
