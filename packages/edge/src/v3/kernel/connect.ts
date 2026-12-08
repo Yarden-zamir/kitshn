@@ -738,6 +738,21 @@ export class ConnectBridge {
           socket.serializeAttachment({ ...nextBase, plugins: stripAccepts(plugins) });
         }
         this.booted(attachment.placeId, message.bootId);
+        this.publish([
+          {
+            event: {
+              type: "place.status",
+              placeId: attachment.placeId,
+              status: {
+                version: message.version,
+                os: message.os,
+                plugins: message.plugins.map((plugin) => plugin.plugin),
+                sshReady: message.sshProblem === undefined ? null : message.sshProblem === null,
+              },
+            },
+            to: { card: attachment.placeId },
+          },
+        ]);
         return this.updateV3(socket);
       }
       case "result": {
@@ -1056,7 +1071,15 @@ export class ConnectBridge {
     });
     if (others.length > 0) return;
     // A socket that never passed the challenge was never online, so its close starts no offline episode.
-    if (attachment.phase !== "challenged") this.wentOffline(attachment.placeId);
+    if (attachment.phase !== "challenged") {
+      this.wentOffline(attachment.placeId);
+      this.publish([
+        {
+          event: { type: "place.status", placeId: attachment.placeId, status: null },
+          to: { card: attachment.placeId },
+        },
+      ]);
+    }
     const gone = new Error(`The machine ${attachment.placeId} disconnected.`);
     for (const [id, pending] of this.calls)
       if (pending.placeId === attachment.placeId) {

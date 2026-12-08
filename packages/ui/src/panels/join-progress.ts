@@ -1,0 +1,65 @@
+// The live steps of a machine join in the join dialog, from the map's own live state: the place card that the trade of
+// the code writes (`graph.changed`), then the daemon's first status (`place.status`). Nothing here polls.
+import type { CardId, Graph, PlaceLive } from "@kitshn/core/client";
+
+/**
+ * `command`: the code exists and waits for the machine. `registered`: the machine traded it, so its place card is on
+ * the map, and its daemon and tunnel start. `online`: the daemon connected and reported its status.
+ */
+export type JoinStage = "command" | "registered" | "online";
+
+/**
+ * The bar of each stage: it starts at `floor` and creeps toward `cap` while the stage waits (`progressAt`), so it
+ * never stops dead and never moves back. A real step jumps to the next floor.
+ */
+export const JOIN_BAR: Readonly<
+  Record<JoinStage, { readonly floor: number; readonly cap: number; readonly tauMs: number }>
+> = {
+  command: { floor: 0, cap: 20, tauMs: 25_000 },
+  registered: { floor: 55, cap: 92, tauMs: 18_000 },
+  online: { floor: 100, cap: 100, tauMs: 1 },
+};
+
+/** After this long without a connection, the dialog says what may hold it up. */
+export const SLOW_CONNECT_MS = 35_000;
+/** The daemon and tunnel install takes about this long after the trade, before the first connection try. */
+const INSTALL_MS = 12_000;
+
+export function joinStage(
+  graph: Pick<Graph, "cards">,
+  liveMachines: Readonly<Record<string, PlaceLive>> | undefined,
+  placeId: CardId,
+): JoinStage {
+  if (liveMachines !== undefined && Object.hasOwn(liveMachines, placeId)) return "online";
+  return graph.cards.has(placeId) ? "registered" : "command";
+}
+
+/** The bar in percent after `ms` in a stage: `floor + (cap - floor) * (1 - e^(-ms / tau))`. */
+export function progressAt(stage: JoinStage, ms: number): number {
+  const { floor, cap, tauMs } = JOIN_BAR[stage];
+  return floor + (cap - floor) * (1 - Math.exp(-Math.max(0, ms) / tauMs));
+}
+
+/** The status line of a stage after `ms` in it. */
+export function joinStatus(stage: JoinStage, ms: number): string {
+  if (stage === "online") return "The machine is online.";
+  if (stage === "command") return "Access for this machine is warming up while you run the command.";
+  if (ms < INSTALL_MS) return "Installing the daemon and the tunnel…";
+  if (ms < SLOW_CONNECT_MS) return "Waiting for the first connection…";
+  return "Still waiting on Cloudflare Access or the daemon start. You can close this dialog at any time: the machine joins anyway.";
+}
+
+/** The command that makes sshd trust kitshn (`kitshn ssh install`), for the OS that the daemon reported. */
+export function sshInstallCommand(os: string): { readonly command: string; readonly where: string } {
+  if (os.startsWith("win32"))
+    return {
+      command: '& "$env:LOCALAPPDATA\\Programs\\kitshn\\kitshn.exe" ssh install',
+      where: "Run it once in an administrator PowerShell on the machine.",
+    };
+  return {
+    command: "sudo ~/.local/bin/kitshn ssh install",
+    where: os.startsWith("darwin")
+      ? "Run it once on the machine. Turn on Remote Login in System Settings too, if it is off."
+      : "Run it once on the machine.",
+  };
+}

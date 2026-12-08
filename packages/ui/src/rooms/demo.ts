@@ -56,6 +56,8 @@ import type { Call, LiveEvent, RoomsSnapshot, RoomsSource } from "./source.ts";
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
+/** When each step of a demo join happens after the code is made (`demoJoin`). */
+const DEMO_JOIN_MS = { registered: 6000, online: 14_000, ssh: 26_000 } as const;
 const DAY = 24 * HOUR;
 const LATENCY_MS = 220;
 /** The demo announces one Ask this long after the map opens, to show the live toast. */
@@ -631,6 +633,26 @@ export function demoRoomsSource({
     );
   };
 
+  /**
+   * A demo join plays out as a real one, so the join dialog shows each step: the machine trades the code (its place
+   * card lands), its daemon connects, and later `kitshn ssh install` makes SSH ready.
+   */
+  const demoJoin = (placeId: string, roomId: string, name: string) => {
+    const status = (sshReady: boolean) =>
+      emit({
+        type: "place.status",
+        placeId,
+        status: { version: "3.0.0-demo", os: "linux x64", plugins: ["compose", "sites"], sshReady },
+      });
+    setTimeout(() => {
+      const place = card(placeId, "place", roomId, { title: name, name });
+      const next = { ...snapshot, graph: { ...snapshot.graph, cards: [...snapshot.graph.cards, place] } };
+      record(next, { summary: `machine.join ${name} ${placeId}`, memberName: "you", cards: [placeId] }, null);
+    }, DEMO_JOIN_MS.registered);
+    setTimeout(() => status(false), DEMO_JOIN_MS.online);
+    setTimeout(() => status(true), DEMO_JOIN_MS.ssh);
+  };
+
   const values = new Map(
     Object.entries(DEMO_VALUES).map(([id, rows]) => [id, new Map(Object.entries(rows))]),
   );
@@ -783,7 +805,9 @@ export function demoRoomsSource({
         return refuse("not-found", `No Room ${roomId}.`);
       joinCodes += 1;
       const token = `kjt_demo${String(joinCodes).padStart(4, "0")}`;
-      return { ok: true, data: { token, expiresAt: Date.now() + HOUR, roomId, placeId: `demo-join-${joinCodes}` } };
+      const placeId = `demo-join-${joinCodes}`;
+      demoJoin(placeId, roomId, call.input.name ?? "machine");
+      return { ok: true, data: { token, expiresAt: Date.now() + HOUR, roomId, placeId } };
     }
     if (
       call.name === "wire.set" &&

@@ -417,7 +417,7 @@ describe("topbar + menu", () => {
     expect(call).toHaveBeenLastCalledWith("machine.join", { name: "garage" });
     expect((await within(form).findByLabelText("Join command")).textContent).toContain("kjt_demo0001");
     expect(within(form).getByText(/lands in Private/)).toBeTruthy();
-    await userEvent.click(within(form).getByRole("button", { name: "Done" }));
+    await userEvent.click(within(form).getByRole("button", { name: "Close" }));
 
     await openCreate("Add machine");
     const again = await dialog("Add a machine");

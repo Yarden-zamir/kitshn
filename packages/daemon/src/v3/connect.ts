@@ -235,6 +235,8 @@ export interface ConnectionDeps {
   readonly handshakeMs?: number;
   /** Why direct Sessions to this machine do not work, for `status`. */
   readonly sessionProblem?: () => string | null;
+  /** Why `exec.ssh` does not work yet, for the map's join dialog; null when it does. */
+  readonly sshProblem?: () => string | null;
   /** Protocol 4.1: the metrics of this machine (metrics.ts). Missing: `stats` fails and no health goes out. */
   readonly metrics?: {
     stats(target: StatsTarget, windowMs: number, maxPoints: number): unknown;
@@ -370,10 +372,11 @@ export class Connection {
       plugins: this.deps.host.report(),
       ...(this.deps.user === undefined ? {} : { user: this.deps.user }),
       ...(this.deps.sessionProblem === undefined ? {} : { sessionProblem: this.deps.sessionProblem() }),
+      ...(this.deps.sshProblem === undefined ? {} : { sshProblem: this.deps.sshProblem() }),
     });
   }
 
-  /** Sends `status` again, after `sessionProblem` changed. */
+  /** Sends `status` again, after `sessionProblem` or `sshProblem` changed. */
   refreshStatus() {
     if (this.#phase === "accepted") this.#sendStatus();
   }
@@ -796,21 +799,49 @@ export function wsTransport(ws: WebSocket): Transport {
   };
 }
 
-/** Reconnects after each close, with a backoff from 1 s to 60 s, until the signal aborts. */
+/** The longest wait between tries while a fresh machine waits for its first `accepted`. */
+export const FAST_RETRY_MS = 3000;
+/** How long after the daemon starts it retries fast, unless `machine.json` is younger (`fastRetryUntil`). */
+export const FAST_RETRY_WINDOW_MS = 2 * 60_000;
+const MAX_RETRY_MS = 60_000;
+
+/**
+ * The wait before the next try: 1 s doubling to 60 s, and back to 1 s after a connection that held for a minute. While
+ * `fast` (a new machine whose Access token may still be propagating), it never waits more than `FAST_RETRY_MS`.
+ */
+export function nextConnectDelay(previous: number, heldMs: number, fast: boolean): number {
+  if (heldMs > 60_000) return 1000;
+  const next = Math.min(previous * 2, MAX_RETRY_MS);
+  return fast ? Math.min(next, FAST_RETRY_MS) : next;
+}
+
+/**
+ * Reconnects after each close until the signal aborts (`nextConnectDelay`). Until the first `accepted`, and before
+ * `fastUntil` (default: two minutes after the start), the waits stay short, so a just joined machine shows online
+ * as soon as Cloudflare Access lets it in.
+ */
 export async function connectLoop(
   deps: ConnectionDeps,
   signal: AbortSignal,
   onConnection: (connection: Connection | null) => void,
+  fastUntil: number = Date.now() + FAST_RETRY_WINDOW_MS,
 ): Promise<void> {
-  const loopDeps: ConnectionDeps = deps.jobHub ? deps : { ...deps, jobHub: new JobHub() };
+  let everAccepted = false;
+  const loopDeps: ConnectionDeps = {
+    ...deps,
+    jobHub: deps.jobHub ?? new JobHub(),
+    onAccepted: (handshake) => {
+      everAccepted = true;
+      deps.onAccepted?.(handshake);
+    },
+  };
   let delay = 1000;
   while (!signal.aborted) {
     const startedAt = Date.now();
     const code = await connect(loopDeps, onConnection);
     onConnection(null);
     deps.log(`the connection to kitshn closed (${code})`);
-    // A connection that held for a minute was healthy: the next try starts fast again.
-    delay = Date.now() - startedAt > 60_000 ? 1000 : Math.min(delay * 2, 60_000);
+    delay = nextConnectDelay(delay, Date.now() - startedAt, !everAccepted && Date.now() < fastUntil);
     await new Promise((resolve) => setTimeout(resolve, delay));
   }
 }

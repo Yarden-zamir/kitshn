@@ -19,6 +19,7 @@ import {
   realpathSync,
   renameSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { homedir, userInfo } from "node:os";
@@ -26,7 +27,7 @@ import { dirname, join, resolve } from "node:path";
 import { publicAddresses } from "../doors.ts";
 import { keyPlan } from "../keys.ts";
 import { bindMetricsPort } from "../pin.ts";
-import type { Platform } from "../service.ts";
+import { type Platform, capLogFile, macLogFile } from "../service.ts";
 import { refreshGlobalSkill } from "../skill.ts";
 import { oldBinaries } from "../update.ts";
 import { type BackupEnv, backup, finishRestores, restore, resumeQuiesced, startProxy } from "./backup.ts";
@@ -38,6 +39,7 @@ import {
   LinkHealth,
   MachineInfo,
   PluginStates,
+  FAST_RETRY_WINDOW_MS,
   connectLoop,
   redeemOverLink,
 } from "./connect.ts";
@@ -150,6 +152,8 @@ export interface DaemonOptions {
   readonly sessionListen?: SessionListen;
   /** How often the daemon pings kitshn (`KEEPALIVE_MS`). */
   readonly keepaliveMs?: number;
+  /** Until when a link that kitshn never accepted retries every few seconds (`connectLoop`). Missing: two minutes. */
+  readonly fastRetryUntil?: number;
   /** How often the daemon samples its metrics (`METRICS_INTERVAL_MS`); 0 samples nothing. */
   readonly metricsMs?: number;
 }
@@ -592,7 +596,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
         exposure: exposures.get(SESSION_EXPOSURE_PLUGIN),
         ssh,
       });
-      const changed = session !== problems.session;
+      const changed = session !== problems.session || ssh !== problems.ssh;
       problems = { session, ssh };
       if (changed) current?.refreshStatus();
     } finally {
@@ -721,6 +725,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
       health,
       ...(options.keepaliveMs === undefined ? {} : { keepaliveMs: options.keepaliveMs }),
       sessionProblem: () => problems.session,
+      sshProblem: () => problems.ssh,
       log,
       onAccepted: (handshake) => {
         accepted = true;
@@ -739,6 +744,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
       if (accepted) options.onDropped?.();
       accepted = false;
     },
+    options.fastRetryUntil,
   );
   return () => {
     stopping.abort();
@@ -815,6 +821,20 @@ export function readIdentity(
  * update. K-620: on Windows, the copies of `binary` that earlier updates renamed go. A copy that still runs stays
  * until a later start. A skill that cannot be written and a copy that cannot be deleted do not stop the start.
  */
+/**
+ * Keeps the logs of the macOS LaunchAgents bounded (`capLogFile`). Known limit: it runs on each start only; updates
+ * and restarts start the daemon often. Revisit if a log grows far past the cap between two starts.
+ */
+function capMacLogs(home: string, log: (text: string) => void) {
+  for (const service of ["daemon", "tunnel"] as const)
+    try {
+      if (capLogFile(macLogFile(home, service)))
+        log(`the ${service} log passed 5 MB and moved to its .1 file`);
+    } catch (error) {
+      log(`the ${service} log was not capped: ${String(error)}`);
+    }
+}
+
 export function startChores(
   os: Platform,
   binary: string,
@@ -828,6 +848,7 @@ export function startChores(
   } catch (error) {
     log(`the global kitshn skill was not written again: ${String(error)}`);
   }
+  if (os === "darwin") capMacLogs(home, log);
   if (os !== "win32") return;
   for (const file of oldBinaries(binary, readdirSync(dirname(binary))))
     try {
@@ -838,6 +859,9 @@ export function startChores(
     }
 }
 
+/** `machine.json` younger than this marks a machine that just joined (`fastRetryUntil`). */
+const FRESH_JOIN_MS = 3 * 60_000;
+
 /** Starts the daemon of a `kitshn run` with its self-update, and returns its stop function. */
 export async function startMachine(
   config: DaemonConfig,
@@ -846,6 +870,11 @@ export async function startMachine(
 ): Promise<() => void> {
   const identity = readIdentity(config);
   const machine: unknown = JSON.parse(readFileSync(config.machineFile, "utf8"));
+  // A machine that just joined retries fast for a while: its Access service token may still be propagating.
+  const fastRetryUntil = Math.max(
+    Date.now() + FAST_RETRY_WINDOW_MS,
+    statSync(config.machineFile).mtimeMs + FRESH_JOIN_MS,
+  );
   const fromFile = (name: string): unknown =>
     typeof machine === "object" && machine !== null ? Reflect.get(machine, name) : undefined;
   const allowed = allowedPlugins(process.env["KITSHN_ALLOWED_PLUGINS"], fromFile("allowedPlugins"));
@@ -872,6 +901,7 @@ export async function startMachine(
     identity,
     version,
     data: config.data,
+    fastRetryUntil,
     // Known limit: the address that the internet sees (K-2003) is not refreshed, so a declared address always counts.
     // Revisit when the ports plugin opens doors on a machine behind NAT.
     publicAddresses: async () => publicAddresses(),

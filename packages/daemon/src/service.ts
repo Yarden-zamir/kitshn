@@ -1,3 +1,4 @@
+import { copyFileSync, existsSync, statSync, truncateSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, win32 } from "node:path";
 
@@ -29,6 +30,28 @@ export interface Paths {
   readonly socket: string;
   /** K-701: the socket for the users in `localUsers`, in a folder of the daemon user that others can pass. */
   readonly sharedSocket: string;
+  /** The log file of the daemon; null on Linux, where the user journal keeps it. */
+  readonly log: string | null;
+  /** The log file of the tunnel: only macOS has one (launchd writes it); Linux uses the journal. */
+  readonly tunnelLog: string | null;
+}
+
+/** The log files that the macOS LaunchAgents write, in `~/Library/Logs` where Console finds them. */
+export const macLogFile = (home: string, service: "daemon" | "tunnel") =>
+  join(home, "Library", "Logs", `kitshn-${service}.log`);
+
+/** A log file over this size moves to `<file>.1` when the daemon checks it (`capLogFile`). */
+export const LOG_CAP_BYTES = 5 * 1024 * 1024;
+
+/**
+ * Keeps a log file that a service manager appends to under `maxBytes`: it copies the file to `<file>.1` and empties it.
+ * A rename would not do: launchd keeps the file open and would go on writing into `<file>.1`.
+ */
+export function capLogFile(file: string, maxBytes = LOG_CAP_BYTES): boolean {
+  if (!existsSync(file) || statSync(file).size <= maxBytes) return false;
+  copyFileSync(file, `${file}.1`);
+  truncateSync(file, 0);
+  return true;
 }
 
 export function pathsFor(
@@ -48,6 +71,9 @@ export function pathsFor(
       data: folder,
       service: win32.join(folder, "task-daemon.xml"),
       tunnelService: win32.join(folder, "task-tunnel.xml"),
+      // K-622: the daemon writes it itself (boot.ts); cloudflared on Windows logs nowhere.
+      log: win32.join(folder, "daemon.log"),
+      tunnelLog: null,
     };
   }
   if (platform === "darwin") {
@@ -59,6 +85,8 @@ export function pathsFor(
       data: support,
       service: join(home, "Library", "LaunchAgents", "com.kitshn.daemon.plist"),
       tunnelService: join(home, "Library", "LaunchAgents", "com.kitshn.tunnel.plist"),
+      log: macLogFile(home, "daemon"),
+      tunnelLog: macLogFile(home, "tunnel"),
     };
   }
   const config = env["XDG_CONFIG_HOME"] || join(home, ".config");
@@ -72,6 +100,8 @@ export function pathsFor(
     data: join(data, "kitshn"),
     service: join(config, "systemd", "user", "kitshn.service"),
     tunnelService: join(config, "systemd", "user", "kitshn-tunnel.service"),
+    log: null,
+    tunnelLog: null,
   };
 }
 
@@ -173,6 +203,7 @@ export function serviceFile(
   platform: Platform,
   binary: string,
   env: Record<string, string | undefined> = process.env,
+  home = homedir(),
 ): string {
   if (platform === "win32") return windowsTask(env, "kitshn daemon", binary, "run");
   if (platform === "darwin") {
@@ -182,6 +213,8 @@ export function serviceFile(
 <dict>
   <key>Label</key><string>com.kitshn.daemon</string>
   <key>ProgramArguments</key><array><string>${xml(binary)}</string><string>run</string></array>
+  <key>StandardOutPath</key><string>${xml(macLogFile(home, "daemon"))}</string>
+  <key>StandardErrorPath</key><string>${xml(macLogFile(home, "daemon"))}</string>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
 </dict>
@@ -214,6 +247,7 @@ export function tunnelServiceFile(
   env: Record<string, string | undefined> = process.env,
   // K-632: the tunnel's own metrics port, where the daemon reads its data centers, and the edge pin when there is one.
   tunnelArgs: ReadonlyArray<string> = [],
+  home = homedir(),
 ): string {
   // K-622: its own empty config next to the token, so the tunnel never shares a `.cloudflared` config with another
   // cloudflared on the PC.
@@ -232,6 +266,8 @@ export function tunnelServiceFile(
 <dict>
   <key>Label</key><string>com.kitshn.tunnel</string>
   <key>ProgramArguments</key><array>${args.map((arg) => `<string>${xml(arg)}</string>`).join("")}</array>
+  <key>StandardOutPath</key><string>${xml(macLogFile(home, "tunnel"))}</string>
+  <key>StandardErrorPath</key><string>${xml(macLogFile(home, "tunnel"))}</string>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
 </dict>
@@ -370,6 +406,84 @@ export function serviceCommands(platform: Platform, file: string, uid: number, b
       ["systemctl", "--user", "daemon-reload"],
     ],
   };
+}
+
+/**
+ * `kitshn service restart`: restarts the daemon service. On macOS `kickstart -k` restarts a loaded agent; an agent
+ * that is not loaded (after a `bootout`, or a failed start) needs `bootstrap`, which is `fallback`.
+ */
+export function serviceRestart(
+  platform: Platform,
+  file: string,
+  uid: number,
+  binary = process.execPath,
+): { readonly steps: ReadonlyArray<Step>; readonly fallback: ReadonlyArray<Step> } {
+  if (platform === "win32") {
+    const name = WINDOWS_TASKS.daemon;
+    return {
+      steps: [
+        { argv: ["schtasks", "/End", "/TN", name], mayFail: true },
+        { argv: stopByPath(win32.basename(binary), [binary], "run"), mayFail: true },
+        { argv: ["schtasks", "/Run", "/TN", name], mayFail: false },
+      ],
+      fallback: [],
+    };
+  }
+  if (platform === "darwin")
+    return {
+      steps: [{ argv: ["launchctl", "kickstart", "-k", `gui/${uid}/com.kitshn.daemon`], mayFail: false }],
+      fallback: [{ argv: ["launchctl", "bootstrap", `gui/${uid}`, file], mayFail: false }],
+    };
+  return {
+    steps: [{ argv: ["systemctl", "--user", "restart", "kitshn.service"], mayFail: false }],
+    fallback: [],
+  };
+}
+
+export interface LogOptions {
+  readonly tunnel: boolean;
+  readonly follow: boolean;
+  readonly lines: number;
+}
+
+/**
+ * `kitshn service logs`: the command that shows the daemon (or tunnel) log, or a reason when the platform keeps none.
+ * Linux reads the user journal; macOS and Windows read the files of `Paths`.
+ */
+export function serviceLogs(
+  platform: Platform,
+  paths: Pick<Paths, "log" | "tunnelLog">,
+  options: LogOptions,
+): { readonly argv: ReadonlyArray<string> } | { readonly reason: string } {
+  const lines = String(options.lines);
+  if (platform === "linux")
+    return {
+      argv: [
+        "journalctl",
+        "--user",
+        "-u",
+        options.tunnel ? "kitshn-tunnel.service" : "kitshn.service",
+        "-n",
+        lines,
+        "--no-pager",
+        ...(options.follow ? ["-f"] : []),
+      ],
+    };
+  const file = options.tunnel ? paths.tunnelLog : paths.log;
+  if (file === null) return { reason: "the tunnel keeps no log file on Windows." };
+  if (platform === "win32") {
+    const quoted = `'${file.replaceAll("'", "''")}'`;
+    return {
+      argv: [
+        "powershell.exe",
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        `Get-Content -Path ${quoted} -Tail ${lines}${options.follow ? " -Wait" : ""}`,
+      ],
+    };
+  }
+  return { argv: ["tail", "-n", lines, ...(options.follow ? ["-F"] : []), file] };
 }
 
 /** The cloudflared download for this platform (K-603). The daemon never uses another program's copy. */

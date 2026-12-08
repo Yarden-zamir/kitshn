@@ -2,6 +2,7 @@
 import type {
   Card,
   CardHealth,
+  PlaceLive,
   CardId,
   GraphInput,
   MemberId,
@@ -53,6 +54,12 @@ export interface RoomsSnapshot {
   readonly recipeNeeds?: Readonly<Record<string, readonly CardId[]>>;
   /** The Compose cards with a health problem, kept live by `card.health`. A missing card is healthy. */
   readonly cardHealth?: Readonly<Record<string, CardHealth>>;
+  /**
+   * The machines whose daemon reported to this tab, kept live by `place.status`; an offline machine leaves it. Known
+   * limit: `/api/state` does not carry it, so it holds only what changed since the tab opened. The join dialog needs
+   * no more; revisit when the map draws machine status from it.
+   */
+  readonly liveMachines?: Readonly<Record<string, PlaceLive>>;
 }
 
 /** The live events of the Worker (packages/edge/src/v3/kernel/events.ts). They carry ids only. */
@@ -72,7 +79,9 @@ export type LiveEvent =
       readonly progress: string | null;
     }
   /** Only to tabs whose viewer sees the card; null when it is healthy again. */
-  | { readonly type: "card.health"; readonly cardId: string; readonly health: CardHealth | null };
+  | { readonly type: "card.health"; readonly cardId: string; readonly health: CardHealth | null }
+  /** Only to tabs whose viewer sees the place card; null when its machine went offline. */
+  | { readonly type: "place.status"; readonly placeId: string; readonly status: PlaceLive | null };
 
 export interface RoomsSource {
   readonly load: () => Promise<RoomsSnapshot>;
@@ -126,6 +135,7 @@ const EVENT_TYPES = [
   "ask.answered",
   "job.updated",
   "card.health",
+  "place.status",
 ] as const;
 
 export const isLiveEvent = (value: unknown): value is LiveEvent =>
@@ -149,6 +159,16 @@ export function withCardHealth(
 ): RoomsSnapshot {
   const { [cardId]: _old, ...rest } = snapshot.cardHealth ?? {};
   return { ...snapshot, cardHealth: health === null ? rest : { ...rest, [cardId]: health } };
+}
+
+/** The snapshot with the live state of one machine; an offline machine leaves it. A reload keeps it (`snapshotOf`). */
+export function withPlaceStatus(
+  snapshot: RoomsSnapshot,
+  placeId: string,
+  status: PlaceLive | null,
+): RoomsSnapshot {
+  const { [placeId]: _old, ...rest } = snapshot.liveMachines ?? {};
+  return { ...snapshot, liveMachines: status === null ? rest : { ...rest, [placeId]: status } };
 }
 
 /** The Rooms snapshot of a `GET /api/state` body. */

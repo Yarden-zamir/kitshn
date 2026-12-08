@@ -1,5 +1,9 @@
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { tempFolder } from "./v3/testkit.ts";
 import {
+  capLogFile,
   cloudflaredUrl,
   expectedHash,
   pathsFor,
@@ -7,6 +11,8 @@ import {
   releaseFiles,
   serviceCommands,
   serviceFile,
+  serviceLogs,
+  serviceRestart,
   windowsElevated,
   tunnelCommands,
   tunnelServiceFile,
@@ -201,6 +207,66 @@ describe("daemon service (K-601)", () => {
       generation: 2,
       version: "edge-abc",
       protocol: "2.1.0",
+    });
+  });
+});
+
+describe("service logs and restart", () => {
+  it("logs both macOS LaunchAgents to ~/Library/Logs", () => {
+    const daemon = serviceFile("darwin", "/b/kitshn", {}, "/Users/u");
+    expect(daemon).toContain(
+      "<key>StandardOutPath</key><string>/Users/u/Library/Logs/kitshn-daemon.log</string>",
+    );
+    expect(daemon).toContain(
+      "<key>StandardErrorPath</key><string>/Users/u/Library/Logs/kitshn-daemon.log</string>",
+    );
+    expect(tunnelServiceFile("darwin", "/d/cloudflared", "/d/t", {}, [], "/Users/u")).toContain(
+      "<key>StandardErrorPath</key><string>/Users/u/Library/Logs/kitshn-tunnel.log</string>",
+    );
+    expect(pathsFor("darwin", {}, "/Users/u").tunnelLog).toBe("/Users/u/Library/Logs/kitshn-tunnel.log");
+  });
+
+  it("moves a log past the cap to .1 and empties it in place, so launchd keeps writing to the same file", () => {
+    const file = join(tempFolder(), "kitshn-daemon.log");
+    writeFileSync(file, "x".repeat(20));
+    expect(capLogFile(file, 100)).toBe(false);
+    expect(capLogFile(file, 10)).toBe(true);
+    expect(readFileSync(`${file}.1`, "utf8")).toBe("x".repeat(20));
+    expect(readFileSync(file, "utf8")).toBe("");
+    expect(capLogFile(join(tempFolder(), "missing.log"))).toBe(false);
+  });
+
+  it("restarts the daemon: kickstart on macOS with a bootstrap fallback, systemctl, and Task Scheduler", () => {
+    const mac = serviceRestart("darwin", "/p.plist", 501);
+    expect(mac.steps.map((step) => step.argv)).toEqual([
+      ["launchctl", "kickstart", "-k", "gui/501/com.kitshn.daemon"],
+    ]);
+    expect(mac.fallback.map((step) => step.argv)).toEqual([
+      ["launchctl", "bootstrap", "gui/501", "/p.plist"],
+    ]);
+    expect(serviceRestart("linux", "/u", 1000).steps.map((step) => step.argv)).toEqual([
+      ["systemctl", "--user", "restart", "kitshn.service"],
+    ]);
+    const windows = serviceRestart("win32", "C:\\t.xml", -1, "C:\\k\\kitshn.exe").steps;
+    expect(windows.map((step) => step.argv[1])).toEqual(["/End", "-NoProfile", "/Run"]);
+    expect(windows.at(-1)?.mayFail).toBe(false);
+  });
+
+  it("shows logs from the journal on Linux and from the log files elsewhere", () => {
+    const options = { tunnel: false, follow: true, lines: 50 };
+    expect(serviceLogs("linux", pathsFor("linux", {}, "/home/u"), { ...options, tunnel: true })).toEqual({
+      argv: ["journalctl", "--user", "-u", "kitshn-tunnel.service", "-n", "50", "--no-pager", "-f"],
+    });
+    expect(serviceLogs("darwin", pathsFor("darwin", {}, "/Users/u"), options)).toEqual({
+      argv: ["tail", "-n", "50", "-F", "/Users/u/Library/Logs/kitshn-daemon.log"],
+    });
+    const windows = pathsFor("win32", { LOCALAPPDATA: "C:\\L", USERNAME: "ya" }, "C:\\Users\\ya");
+    const command = serviceLogs("win32", windows, options);
+    expect("argv" in command && command.argv.at(-1)).toBe(
+      "Get-Content -Path 'C:\\L\\kitshn\\daemon.log' -Tail 50 -Wait",
+    );
+    expect(serviceLogs("win32", windows, { ...options, tunnel: true })).toEqual({
+      reason: "the tunnel keeps no log file on Windows.",
     });
   });
 });
