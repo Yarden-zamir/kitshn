@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -37,5 +37,17 @@ describe("the compiled daemon", () => {
     const servers = run("servers", "--help");
     expect(servers.error).toBeUndefined();
     expect(servers.status, servers.stderr).toBe(0);
+  });
+
+  it("writes the editor types of a recipe, with no tsc or source beside the binary", () => {
+    const app = join(folder, "app");
+    mkdirSync(app);
+    writeFileSync(
+      join(app, "kitshn.recipe.ts"),
+      'import { defineApp, site } from "kitshn";\nexport default defineApp(site({ folder: "." }));\n',
+    );
+    const types = run("types", "--dir", app);
+    expect(types.status, types.stderr).toBe(0);
+    expect(readFileSync(join(app, "kitshn-env.d.ts"), "utf8")).toContain("defineApp");
   });
 });
