@@ -43,7 +43,7 @@ import { type DaemonConfig, type Runtime, parseCommand, runDaemon } from "./main
 import { PluginHost } from "./plugin.ts";
 import { V3_PROTOCOL } from "./protocol.ts";
 import { servePlugins } from "./socket.ts";
-import { tempFolder } from "./testkit.ts";
+import { C, tempFolder } from "./testkit.ts";
 
 describe("the command of a daemon v3 start", () => {
   it("defaults to the paths of kitshn 2, so a machine updated across the cutover keeps its identity", () => {
@@ -151,6 +151,7 @@ describe("the command of a daemon v3 start", () => {
       kind: "status",
       json: true,
     });
+    expect(parseCommand(["mesh", "--json"], {}, "linux", "/h")).toMatchObject({ kind: "mesh", json: true });
     expect(parseCommand(["state"], {}, "linux", "/h")).toMatchObject({ kind: "state", json: false });
     expect(parseCommand(["ops", "--json"], {}, "linux", "/h")).toMatchObject({ kind: "ops", json: true });
     expect(parseCommand(["plugins", "--as-machine"], {}, "linux", "/h")).toMatchObject({
@@ -401,6 +402,7 @@ function joined(env: Record<string, string> = {}, answers: Record<string, unknow
     );
     if (
       parsed.kind !== "status" &&
+      parsed.kind !== "mesh" &&
       parsed.kind !== "state" &&
       parsed.kind !== "ops" &&
       parsed.kind !== "plugins" &&
@@ -663,6 +665,18 @@ async function serveDaemon(
       server: machine.server,
       plugins: [],
       grantsCount: 2,
+      mesh: {
+        port: 4783,
+        routes: [
+          {
+            slug: "groceries",
+            cardId: C("grocer"),
+            url: "http://groceries.kitshn.localhost:4783",
+            address: "groceries.example.com",
+            kind: "site",
+          },
+        ],
+      },
     }),
   });
   onTestFinished(() => server.stop());
@@ -746,6 +760,16 @@ describe("kitshn status (no kitshn 2 socket)", () => {
     });
     expect(await runMachineCommand(m.command(["status"]), m.io)).toBe(0);
     expect(m.out[1]).toContain("kitshn   connected");
+    expect(m.out[1]).toContain("mesh     http://<card>.kitshn.localhost:4783 (1 card");
+  });
+
+  it("lists the loopback mesh of the running daemon", async () => {
+    const m = joined();
+    await serveDaemon(m.folder);
+    expect(await runMachineCommand(m.command(["mesh"]), m.io)).toBe(0);
+    expect(m.out[0]).toBe("http://groceries.kitshn.localhost:4783  →  groceries.example.com (grocer)");
+    expect(await runMachineCommand(m.command(["mesh", "--json"]), m.io)).toBe(0);
+    expect(JSON.parse(m.out[1]!)).toMatchObject({ port: 4783, routes: [{ cardId: "grocer" }] });
   });
 
   it("asks the group socket of the split-user setup when this user has no socket of its own", async () => {

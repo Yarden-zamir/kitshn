@@ -941,6 +941,21 @@ export interface LocalStatus {
   readonly sshProblem?: string | null;
   /** The link proxy: a CLI with no machine token opens Sessions through it (`linkSocket` of the app CLI). */
   readonly linkSocket?: string;
+  /** The loopback mesh (mesh.ts): its port, null when it is off, and the peer that each of its URLs reaches. */
+  readonly mesh?: { readonly port: number | null; readonly routes: readonly MeshRoute[] };
+}
+
+/** One peer on the loopback mesh (mesh.ts), as `kitshn mesh` and the local status show it. */
+export interface MeshRoute {
+  /** The first DNS label of the address, or the card id when the address has none. */
+  readonly slug: string;
+  readonly cardId: Peer["cardId"];
+  /** Where this machine reaches the peer: its slug, or its card id when the slug is `ambiguous`. */
+  readonly url: string;
+  readonly address: string;
+  readonly kind: string;
+  /** Another peer has the same slug, or a card id that equals it, so the slug reaches no one. */
+  readonly ambiguous?: true;
 }
 
 /** The answer to `register`. */

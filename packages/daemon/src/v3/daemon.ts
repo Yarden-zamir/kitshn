@@ -46,6 +46,7 @@ import {
 import { AccessTable, GrantTable } from "./grants.ts";
 import { Jobs } from "./jobs.ts";
 import { ReachTable, serveLinks } from "./link.ts";
+import { type MeshServer, meshPortOf, serveMesh } from "./mesh.ts";
 import { PluginHost } from "./plugin.ts";
 import {
   activeProjectOf,
@@ -59,7 +60,7 @@ import { recoverReleases } from "./plugins/compose-release.ts";
 import { METRICS_INTERVAL_MS, Metrics, readHost } from "./metrics.ts";
 import { localhostPlugin } from "./plugins/localhost.ts";
 import { type PublicAddresses, portsPlugin } from "./plugins/ports.ts";
-import { type Argv, type Runner, bunRunner } from "./run.ts";
+import { type Argv, type Runner, bunRunner, errorText } from "./run.ts";
 import { probeEdge, probeTunnel, sessionProblem } from "./session-health.ts";
 import { type SessionListen, SessionServer, execPlugin, execPort } from "./sessions.ts";
 import { keepCaKey, sshProblem } from "./ssh.ts";
@@ -156,6 +157,8 @@ export interface DaemonOptions {
   readonly fastRetryUntil?: number;
   /** How often the daemon samples its metrics (`METRICS_INTERVAL_MS`); 0 samples nothing. */
   readonly metricsMs?: number;
+  /** The port of the loopback mesh (mesh.ts), 0 for a free one, null for none. Missing: `KITSHN_MESH_PORT`. */
+  readonly meshPort?: number | null;
 }
 
 /** The machine paths of this platform; kitshn runs on Linux, macOS and Windows only (K-601). */
@@ -627,17 +630,16 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
     jobs.close();
   };
   const linkSocket = linkSocketPath(data, options.pluginSocket, pluginAccess);
-  const links = await serveLinks(
-    linkSocket,
-    {
-      reach,
-      token: () => identity,
-      log,
-      zone: () => machine.get().zone,
-      audit: (cardId, name, status) => current?.linkAudit(cardId, name, status),
-    },
-    pluginAccess,
-  );
+  const linkOptions = {
+    reach,
+    token: () => identity,
+    log,
+    zone: () => machine.get().zone,
+    audit: (cardId: CardId, name: string, status: number) => current?.linkAudit(cardId, name, status),
+  };
+  const links = await serveLinks(linkSocket, linkOptions, pluginAccess);
+  /** Set once the plugin socket serves; `status` cannot run before. */
+  let mesh: MeshServer | null = null;
   let plugins: Awaited<ReturnType<typeof servePlugins>>;
   try {
     plugins = await servePlugins(
@@ -675,6 +677,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
             sessionProblem: problems.session,
             sshProblem: checks.sshProblem,
             linkSocket,
+            mesh: { port: mesh?.port ?? null, routes: mesh?.routes() ?? [] },
           };
         },
       },
@@ -685,6 +688,15 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
     stopSessions();
     throw err;
   }
+  // A bad KITSHN_MESH_PORT turns the mesh off, never the daemon, which the map needs to fix it.
+  let meshPort: number | null = null;
+  try {
+    meshPort = options.meshPort === undefined ? meshPortOf(process.env) : options.meshPort;
+  } catch (error) {
+    log(`the loopback mesh is off: ${errorText(error)}`);
+  }
+  mesh = meshPort === null ? null : await serveMesh(meshPort, linkOptions);
+  if (mesh?.port != null) log(`the loopback mesh serves http://<card>.kitshn.localhost:${mesh.port}`);
 
   const lastStatus = new Map<CardId, "online" | "offline">();
   const probe = setInterval(() => {
@@ -754,6 +766,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
     current?.close();
     clearInterval(probe);
     links.stop();
+    mesh?.stop();
     plugins.stop();
     stopSessions();
   };

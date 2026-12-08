@@ -82,7 +82,7 @@ export interface DaemonConfig {
 
 export type Command =
   | { readonly kind: "run"; readonly config: DaemonConfig }
-  | { readonly kind: "status"; readonly config: DaemonConfig; readonly json: boolean }
+  | { readonly kind: "status" | "mesh"; readonly config: DaemonConfig; readonly json: boolean }
   /**
    * `asMachine`: `--as-machine`, the explicit choice to act as the whole machine. `cardId`: the card of `inspect`;
    * null for the whole kitshn and for the other commands.
@@ -163,7 +163,8 @@ export function parseCommand(
     return { kind: "fail", error: `${name} is a kitshn 2 command that daemon v3 does not run. ${hint}.` };
   // Every other name goes to the app CLI, which owns its list (`COMMANDS` of `kitshn/v3`, checked in
   // machine-cli.ts): that module is too large for the start of the daemon (K-629).
-  const daemonCommand = name === "run" ? !isAppRun(rest) : name === "status" || isReadCommand(name);
+  const daemonCommand =
+    name === "run" ? !isAppRun(rest) : name === "status" || name === "mesh" || isReadCommand(name);
   if (!daemonCommand) {
     if (isHelp(rest) && name !== "ssh-shim") return { kind: "help", app: true };
     if (!isPlatform(os)) return { kind: "usage", error: `kitshn has no machine paths for ${os}` };
@@ -197,7 +198,7 @@ export function parseCommand(
   if (positionals.length > 0) return { kind: "usage", error: `unexpected argument ${positionals.join(" ")}` };
   const { values } = parsed;
   if (name === "run" && values.json !== undefined) return { kind: "usage", error: "run takes no --json" };
-  if ((name === "run" || name === "status") && values["as-machine"] !== undefined)
+  if ((name === "run" || name === "status" || name === "mesh") && values["as-machine"] !== undefined)
     return { kind: "usage", error: `${name} takes no --as-machine` };
   if (!isPlatform(os)) return { kind: "usage", error: `kitshn has no daemon for ${os}` };
 
@@ -222,7 +223,7 @@ export function parseCommand(
     pluginSocketNamed: values.socket !== undefined || Boolean(env["KITSHN_PLUGINS_SOCKET"]),
   };
   if (name === "run") return { kind: "run", config };
-  if (name === "status") return { kind: name, config, json: values.json ?? false };
+  if (name === "status" || name === "mesh") return { kind: name, config, json: values.json ?? false };
   // Only a read command is left here; the check tells the compiler so.
   if (!isReadCommand(name)) return { kind: "usage", error: `kitshn does not know ${name}` };
   return {
@@ -279,6 +280,7 @@ async function main() {
       return;
     }
     case "status":
+    case "mesh":
     case "state":
     case "ops":
     case "plugins":

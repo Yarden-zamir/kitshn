@@ -297,10 +297,46 @@ async function status(config: DaemonConfig, json: boolean, io: MachineIo): Promi
               : [`sessions ${daemon.sessionProblem ?? "ready"}`, `ssh      ${daemon.sshProblem ?? "ready"}`]),
             `plugins  ${daemon.plugins.map((plugin) => `${plugin.plugin} ${plugin.version}${plugin.external ? " (external)" : ""}`).join(", ")}`,
             `cards    ${daemon.grantsCount}`,
+            ...(daemon.mesh === undefined ? [] : [`mesh     ${meshLine(daemon.mesh)}`]),
           ]),
     ].join("\n"),
   );
   return daemon === null ? 1 : 0;
+}
+
+/** The `mesh` line of `status`. */
+export function meshLine(mesh: NonNullable<LocalStatus["mesh"]>): string {
+  if (mesh.port === null) return "off (set KITSHN_MESH_PORT=on to enable)";
+  const count = mesh.routes.length;
+  return `http://<card>.kitshn.localhost:${mesh.port} (${count} ${count === 1 ? "card" : "cards"}; kitshn mesh lists them)`;
+}
+
+/** `kitshn mesh`: the URL of each peer card on the loopback mesh. Exits 1 when no daemon answers or the mesh is off. */
+async function mesh(config: DaemonConfig, json: boolean, io: MachineIo): Promise<number> {
+  const socket = daemonSocketOf(config, io.exists);
+  const daemon = await askStatus(socket, io.statusTimeoutMs ?? STATUS_TIMEOUT_MS);
+  if (daemon === null) throw new CliError(`no daemon answers on ${socket}.`);
+  if (daemon.mesh === undefined)
+    throw new CliError(`the daemon runs ${daemon.version}, which has no mesh. Update it.`);
+  const { port, routes } = daemon.mesh;
+  if (json) {
+    io.out(JSON.stringify(daemon.mesh));
+    return port === null ? 1 : 0;
+  }
+  if (port === null) {
+    io.out(
+      "the loopback mesh is off: set KITSHN_MESH_PORT=on (or a port, default 4783) on the daemon service, or check the daemon log if it failed to bind.",
+    );
+    return 1;
+  }
+  if (routes.length === 0)
+    io.out(`this machine reaches no card yet: wire one to it on the map (port ${port}).`);
+  const width = Math.max(0, ...routes.map((route) => route.url.length));
+  for (const route of routes)
+    io.out(
+      `${route.url.padEnd(width)}  →  ${route.address} (${route.cardId}${route.ambiguous ? `; ${route.slug} names more than one card` : ""})`,
+    );
+  return 0;
 }
 
 /**
@@ -582,7 +618,7 @@ async function app(
 
 type MachineCommand = Extract<
   Command,
-  { kind: "status" | "state" | "ops" | "plugins" | "inspect" | "app" | "ssh-shim" }
+  { kind: "status" | "mesh" | "state" | "ops" | "plugins" | "inspect" | "app" | "ssh-shim" }
 >;
 
 /** Runs one machine command and returns its exit code. A `CliError` prints and exits 1. */
@@ -591,6 +627,8 @@ export async function runMachineCommand(command: MachineCommand, io: MachineIo):
     switch (command.kind) {
       case "status":
         return await status(command.config, command.json, io);
+      case "mesh":
+        return await mesh(command.config, command.json, io);
       case "state":
       case "ops":
       case "plugins":

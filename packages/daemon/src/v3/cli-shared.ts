@@ -6,6 +6,9 @@ import type { Platform } from "../service.ts";
 export const USAGE = `usage: kitshn run [--data <folder>] [--config <machine.json>] [--server <url>] [--socket <path>]
        kitshn status [--json] [--data <folder>] [--config <machine.json>] [--socket <path>]
                                                this machine, its key and its daemon (asks the plugin socket)
+       kitshn mesh [--json] [--data <folder>] [--config <machine.json>] [--socket <path>]
+                                               the http://<card>.kitshn.localhost URLs of the peer cards that
+                                               this machine reaches, with its token added (KITSHN_MESH_PORT)
        kitshn state [--json] [--as-machine] [--config <machine.json>] [--server <url>]
                                                the Rooms, cards, places, Wires and Asks that this identity reaches
        kitshn inspect [<cardId>] [--json] [--as-machine] [--config <machine.json>] [--server <url>]
