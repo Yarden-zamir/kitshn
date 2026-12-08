@@ -45,7 +45,15 @@ import { AccessTable, GrantTable } from "./grants.ts";
 import { Jobs } from "./jobs.ts";
 import { ReachTable, serveLinks } from "./link.ts";
 import { PluginHost } from "./plugin.ts";
-import { composeApps, composePlugin, composePreviewLimits, deployComposeBundle } from "./plugins/compose.ts";
+import {
+  activeProjectOf,
+  composeApps,
+  composePlugin,
+  composePreviewLimits,
+  composeSocketFolder,
+  deployComposeBundle,
+} from "./plugins/compose.ts";
+import { recoverReleases } from "./plugins/compose-release.ts";
 import { METRICS_INTERVAL_MS, Metrics, readHost } from "./metrics.ts";
 import { localhostPlugin } from "./plugins/localhost.ts";
 import { type PublicAddresses, portsPlugin } from "./plugins/ports.ts";
@@ -509,7 +517,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
   let current: Connection | null = null;
   const metrics = new Metrics({
     runner,
-    apps: () => composeApps(data).map((app) => app.cardId),
+    apps: () => new Map(composeApps(data).map((app) => [activeProjectOf(data, app.cardId), app.cardId])),
     previewLimits: (cardId) => composePreviewLimits(data, cardId),
     onHealth: (cardId, health) => current?.cardHealth(cardId, health),
     host: () => readHost(data),
@@ -538,6 +546,8 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
   // K-1816, K-1820: a daemon that stopped in the middle of a backup or a restore finishes it first.
   await resumeQuiesced(env, log);
   await finishRestores(env, log);
+  // #384: a blue/green rollout that a stop cut short finishes or goes, and port apps get their proxy again.
+  await recoverReleases(data, runner, (cardId) => composeSocketFolder(data, cardId), log);
 
   /** New on each start, so kitshn tells a restart from a reconnect (`ConnectionDeps.bootId`). */
   const bootId = randomUUID();
@@ -558,6 +568,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
     redeem: (request) => redeemOverLink(() => current, request),
     log,
     home: homedir(),
+    projectOf: (cardId) => activeProjectOf(data, cardId),
   });
   sessions.listen(listen);
 

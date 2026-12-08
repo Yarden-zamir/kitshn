@@ -33,7 +33,7 @@ import {
 } from "../viewers/stores.ts";
 import { applyCall, k105Refusal, pauseModeOf } from "./apply.ts";
 import { appKindOf, type AppOpsSource, type CardDiagnostics } from "./app-ops.ts";
-import { RIFFLE_ACTIONS, demoJobs, demoLogs } from "./demo-exec.ts";
+import { JELLYFIN_RELEASE, RIFFLE_ACTIONS, RIFFLE_RELEASES, demoJobs, demoLogs } from "./demo-exec.ts";
 import { demoFetchMeta } from "./demo-meta.ts";
 import {
   DEMO_ENV_CARDS,
@@ -149,7 +149,21 @@ export function demoGraph(now: number): GraphInput {
         "riffle",
         "compose-app",
         "home-lab",
-        { title: "riffle", status: "online", address: "riffle.example.com", actions: RIFFLE_ACTIONS },
+        {
+          title: "riffle",
+          status: "online",
+          address: "riffle.example.com",
+          actions: RIFFLE_ACTIONS,
+          deploy: {
+            activeRelease: RIFFLE_RELEASES[0],
+            retainedReleases: RIFFLE_RELEASES.slice(0, 3),
+            strategy: "blue-green",
+            commit: "9f3c2a1d84e6b0c55f1a2e3d4c5b6a7980f1e2d3",
+            at: now - 2 * HOUR,
+          },
+          // A store value changed after its deploy (#384): the card shows "Out of date".
+          configDrift: { since: now - 20 * MINUTE, stores: ["secrets"] },
+        },
         { placeId: "studio" as CardId },
       ),
       card("secrets", "secret-store", "home-lab", { title: "secrets" }),
@@ -157,7 +171,17 @@ export function demoGraph(now: number): GraphInput {
         "jellyfin",
         "compose-app",
         "media",
-        { title: "jellyfin", status: "online" },
+        {
+          title: "jellyfin",
+          status: "online",
+          deploy: {
+            activeRelease: JELLYFIN_RELEASE,
+            retainedReleases: [JELLYFIN_RELEASE],
+            strategy: "recreate",
+            commit: "5d2e8c4a1b0f9e8d7c6b5a49382716f5e4d3c2b1",
+            at: now - 14 * HOUR,
+          },
+        },
         { placeId: "studio" as CardId },
       ),
       card(
@@ -314,6 +338,29 @@ export function demoAppOps(wait: () => Promise<unknown>, graph: () => GraphInput
     async teardown() {
       await wait();
       return { ok: true, data: {} };
+    },
+    async restart() {
+      await wait();
+      return { ok: true, data: { restarted: true, activeSlot: "g", releaseTag: RIFFLE_RELEASES[0] } };
+    },
+    async rollback(_cardId, releaseTag) {
+      await wait();
+      return { ok: true, data: { releaseTag, previousReleaseTag: RIFFLE_RELEASES[0] } };
+    },
+    // riffle's machine keeps its release and the stores give every key; another app runs its GitHub workflow.
+    async redeploy(cardId) {
+      await wait();
+      return cardId === "riffle"
+        ? { ok: true, data: { mode: "machine", releaseTag: RIFFLE_RELEASES[0], jobId: "riffle-redeploy" } }
+        : {
+            ok: true,
+            data: {
+              mode: "github-dispatch",
+              repo: "example/riffle",
+              branch: "main",
+              url: "https://github.com/example/riffle/actions/workflows/kitshn.yml",
+            },
+          };
     },
   };
 }

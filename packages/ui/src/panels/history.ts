@@ -128,7 +128,7 @@ export function tileOf(item: HistoryItem): { readonly tone: TagTone | "raised"; 
         icon:
           item.job.kind === "backup" || item.job.kind === "restore"
             ? "database"
-            : item.job.kind === "deploy" || item.job.kind === "teardown"
+            : ["deploy", "teardown", "rollback", "restart"].includes(item.job.kind)
               ? "cloud"
               : "bolt",
       };

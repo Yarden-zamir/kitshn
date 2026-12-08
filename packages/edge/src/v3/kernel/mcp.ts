@@ -3,6 +3,8 @@
 // (pillar 3).
 import {
   ASK_DURATIONS,
+  COMPOSE_MACHINE_OPS,
+  composeOps,
   execOps,
   kernelOps,
   opNames,
@@ -112,13 +114,23 @@ export const statsTools: readonly McpTool[] = statsOpNames.map((name) =>
 );
 
 /**
- * The kernel tools, the exec tools, the stats tools and every plugin `call` op. An op with a raw body needs HTTP (`/op/<name>`), so
- * JSON-RPC does not offer it.
+ * The ops of the `compose` machine plugin that an agent runs to keep an app up (#384). A machine op reaches the Worker
+ * only from a connected daemon, so these are static tools with the core schemas, as the exec ops are.
+ */
+export const composeTools: readonly McpTool[] = COMPOSE_MACHINE_OPS.map((name) => {
+  const def = composeOps[name];
+  return tool(name, def.input, { description: def.description, read: false });
+});
+
+/**
+ * The kernel tools, the exec tools, the stats tools, the compose tools and every plugin `call` op. An op with a raw
+ * body needs HTTP (`/op/<name>`), so JSON-RPC does not offer it.
  */
 export const mcpTools = (registry: Registry | null): readonly McpTool[] => [
   ...kernelTools,
   ...execTools,
   ...statsTools,
+  ...composeTools,
   ...[...(registry?.ops.values() ?? [])]
     .filter(({ op }) => op.body !== "bytes")
     .map(({ name, op }) =>

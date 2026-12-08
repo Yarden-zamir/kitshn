@@ -1,0 +1,37 @@
+/* The Deployments section of an app card panel (CardDeployments.tsx). Map only: the /ask bundle never loads it. */
+.deploy-release {
+  font-size: 0.72rem;
+  padding: 1px 6px;
+  border: var(--bw) dashed var(--hairline);
+  border-radius: var(--r-tag);
+  cursor: help;
+}
+.deploy-release:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+.app-drift {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 10px;
+  padding: 8px 10px;
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-card);
+  background: var(--tint);
+}
+.app-drift-text {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+.app-drift-command {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 100%;
+  min-width: 0;
+}
+.app-drift-command code {
+  overflow-wrap: anywhere;
+}

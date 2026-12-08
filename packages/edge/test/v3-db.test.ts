@@ -436,6 +436,57 @@ describe("migrateV3", () => {
       });
     }));
 
+  it("takes a version 4 store to version 5: jobs take rollback and restart and keep every row", () =>
+    withDb((sql, storage) => {
+      sql.exec("DROP TABLE jobs");
+      sql.exec(`CREATE TABLE jobs (
+        id TEXT PRIMARY KEY,
+        place_id TEXT REFERENCES cards (id) ON DELETE SET NULL,
+        card_id TEXT REFERENCES cards (id) ON DELETE SET NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('deploy', 'backup', 'restore', 'teardown', 'exec.run', 'session')),
+        caller TEXT NOT NULL,
+        state TEXT NOT NULL CHECK (state IN ('queued', 'running', 'succeeded', 'failed', 'canceled', 'lost')),
+        progress TEXT CHECK (progress IS NULL OR json_valid(progress)),
+        summary TEXT,
+        created_at INTEGER NOT NULL,
+        exit_code INTEGER,
+        signal TEXT,
+        ended_at INTEGER,
+        notify INTEGER NOT NULL DEFAULT 0 CHECK (notify IN (0, 1))
+      ) STRICT`);
+      sql.exec("UPDATE meta SET value = '4' WHERE key = 'v3_schema_version'");
+      putRoom(sql, room("team"));
+      putCard(sql, card("app", "team"));
+      sql.exec(
+        `INSERT INTO jobs (id, place_id, card_id, kind, caller, state, progress, summary, created_at, exit_code, signal,
+           ended_at, notify)
+         VALUES ('j1', NULL, 'app', 'deploy', 'ana', 'succeeded', '{"bundleId":"b"}', 'done', 5, 0, NULL, 9, 1)`,
+      );
+      const before = sql.exec("SELECT * FROM jobs").toArray();
+      expect(() =>
+        sql.exec(
+          `INSERT INTO jobs (id, card_id, kind, caller, state, created_at) VALUES ('j2', 'app', 'rollback', 'ana', 'running', 6)`,
+        ),
+      ).toThrow();
+
+      expect(migrateV3(storage)).toBe(V3_SCHEMA_VERSION);
+      expect(sql.exec("SELECT * FROM jobs").toArray()).toEqual(before);
+      for (const kind of ["rollback", "restart"])
+        sql.exec(
+          `INSERT INTO jobs (id, card_id, kind, caller, state, created_at) VALUES (?, 'app', ?, 'ana', 'running', 6)`,
+          kind,
+          kind,
+        );
+      expect(
+        sql
+          .exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'jobs'")
+          .toArray()
+          .map((row) => row.name)
+          .filter((name) => !name.startsWith("sqlite_"))
+          .toSorted(),
+      ).toEqual(["jobs_created_at", "jobs_place_state"]);
+    }));
+
   it("refuses a schema version newer than the code", () =>
     withDb((sql, storage) => {
       sql.exec("UPDATE meta SET value = ? WHERE key = 'v3_schema_version'", String(V3_SCHEMA_VERSION + 1));

@@ -124,6 +124,8 @@ export interface StoreApps {
     readonly appKey: string;
     readonly env: EnvSchema;
     readonly previewStores: Readonly<Record<string, string | null>>;
+    /** The `stores` bags of the app: every key of each goes to the app. */
+    readonly stores?: readonly string[];
   } | null;
   /** Every app card with a stored recipe. */
   appCards(): readonly CardId[];
@@ -136,6 +138,13 @@ export interface StoresConfig {
   readonly rows: ValueRows;
   /** Turns on `check`, `env`, `set_bindings` and `consumers`. */
   readonly apps?: StoreApps;
+  /**
+   * A production value of a store changed (`set` or `delete` with `preview: false`), or the bindings of an app card
+   * did. The kernel checks the apps that read it for config drift (#384).
+   */
+  readonly onEnvChange?: (
+    change: { readonly storeId: CardId } | { readonly appCardId: CardId },
+  ) => Promise<void>;
 }
 
 const Candidate = Schema.Struct({ storeId: CardIdSchema, key: Key, value: Schema.NullOr(Value) });
@@ -149,7 +158,11 @@ const KeyEntry = Schema.Struct({
   previewOverride: Schema.Boolean,
 });
 
-export function storesPlugin(config: StoresConfig): Plugin {
+/** Whether a caller holds `level` on `target` for `op`. kitshn itself, for the drift check, holds everything. */
+type Runs = (target: Target, level: "view" | "use", op: string) => boolean;
+
+/** The rows of the stores in plain text, and the view of them that the env resolver reads (`StoreView`). */
+function storeAccess(config: StoresConfig) {
   const { cards, rows } = config;
   let cryptoKey: Promise<CryptoKey> | null = null;
   const keyOnce = () => (cryptoKey ??= storeKey(config.masterKey));
@@ -168,42 +181,11 @@ export function storesPlugin(config: StoresConfig): Plugin {
     return secret ? open(await keyOnce(), cardId, rowKey, row.value) : row.value;
   }
 
-  /** The value that this caller gets for a key, after the preview rules. */
-  async function valueFor(context: OpContext, cardId: CardId, key: string): Promise<string> {
-    const { secret, data } = storeOf(cardId);
-    if (context.caller.preview) {
-      const override = await plain(cardId, secret, overrideKey(key));
-      if (override !== null) return override;
-      if (!allowsPreview(data, key))
-        throw new PluginError("refused", `${key} of ${cardId} is not for previews and has no preview value.`);
-    }
-    const value = await plain(cardId, secret, key);
-    if (value === null) throw new PluginError("not-found", `${cardId} has no key ${key}.`);
-    return value;
-  }
-
-  const keysOf = (cardId: CardId) => rows.keys(cardId).filter((key) => !key.startsWith(PREVIEW_PREFIX));
-
-  const refusePreviewWrite = (context: OpContext) => {
-    if (context.caller.preview)
-      throw new PluginError("refused", "A pull request preview cannot change a store.");
-  };
-
   /**
-   * The stores as the caller of an env op sees them: nothing of a store that it neither views nor uses, so `env`,
-   * `bindings` and `from` never probe which stores or keys exist. It opens a value only of a store that it may use.
+   * The stores as a caller sees them: nothing of a store that it neither views nor uses, so `env`, `bindings` and
+   * `from` never probe which stores or keys exist. It opens a value only of a store that it may use.
    */
-  function viewFor(context: OpContext, graph: Graph): StoreView {
-    const runs = (target: Target, level: "view" | "use", op: string) =>
-      evaluateRule(
-        graph,
-        {
-          caller: context.caller.memberId,
-          passkey: context.caller.passkey ?? false,
-          requirements: [{ ...target, level, op }],
-        },
-        context.now,
-      ).verdict === "run";
+  function view(runs: Runs): StoreView {
     const storeCard = (storeId: string) => {
       const card = cards.get(storeId as CardId);
       return card !== null && STORE_KINDS.includes(card.kind) ? card : null;
@@ -232,6 +214,128 @@ export function storesPlugin(config: StoresConfig): Plugin {
       value: (storeId, key, preview) =>
         plain(storeId as CardId, storeCard(storeId)?.kind === SECRET_STORE, preview ? overrideKey(key) : key),
     };
+  }
+
+  /**
+   * The production values that the stores give an app card from its stored recipe: its `env` keys (with the defaults
+   * of value keys) and every key of its `stores` bags. `required`: the keys that no store gives, which have no default
+   * and are not optional, so a deploy needs a `KITSHN_<KEY>` param for them. `denied`: a problem is a store that the
+   * caller may not see or use. Null for a card with no stored recipe.
+   */
+  async function prodEnv(
+    cardId: CardId,
+    runs: Runs,
+  ): Promise<{
+    readonly values: Record<string, string>;
+    readonly required: readonly string[];
+    readonly problems: readonly string[];
+    readonly denied: boolean;
+    readonly bindings: EnvBindingsType;
+  } | null> {
+    const apps = config.apps;
+    const stored = apps?.envOf(cardId) ?? null;
+    const bindings = apps?.bindings(cardId) ?? null;
+    if (apps === undefined || stored === null || bindings === null) return null;
+    const stores = view(runs);
+    const values: Record<string, string> = {};
+    const problems: string[] = [];
+    let denied = false;
+    for (const bag of stored.stores ?? []) {
+      if (!stores.usable(bag)) {
+        problems.push(`the store ${bag} is not usable`);
+        denied = true;
+        continue;
+      }
+      const secret = storeOf(bag as CardId).secret;
+      for (const key of rows.keys(bag).filter((each) => !each.startsWith(PREVIEW_PREFIX)))
+        values[key] = (await plain(bag as CardId, secret, key)) ?? "";
+    }
+    const resolved = await envValues({ cardId, env: stored.env, bindings, previewSwap: {} }, stores, false);
+    Object.assign(values, resolved.values);
+    problems.push(...resolved.problems.map((each) => `${each.key} ${each.message}`));
+    denied ||= resolved.problems.some((each) => each.denied);
+    const required: string[] = [];
+    for (const key of resolved.missing) {
+      const spec = stored.env[key];
+      if (spec === undefined || spec.kind === "literal") continue;
+      if (spec.kind === "value" && spec.default !== undefined) values[key] = spec.default;
+      else if (spec.optional !== true) required.push(key);
+    }
+    return { values, required, problems, denied, bindings };
+  }
+
+  return { keyOnce, storeOf, plain, view, prodEnv };
+}
+
+/** kitshn itself reads every store, for the env fingerprint of an app (#384). Never for a caller. */
+const KERNEL_RUNS: Runs = () => true;
+
+/** The production env of an app card as kitshn itself reads it, for its env fingerprint. Null with no stored recipe. */
+export const kernelProdEnv = (config: StoresConfig, cardId: CardId) =>
+  storeAccess(config).prodEnv(cardId, KERNEL_RUNS);
+
+/** The production env of an app card as `caller` may read it: only from the stores that it may use. */
+export const callerProdEnv = (
+  config: StoresConfig,
+  cardId: CardId,
+  caller: { readonly memberId: string; readonly passkey: boolean; readonly now: number },
+) =>
+  storeAccess(config).prodEnv(cardId, (target, level, op) => {
+    const graph = config.apps?.graph();
+    return (
+      graph !== undefined &&
+      evaluateRule(
+        graph,
+        {
+          caller: caller.memberId as Parameters<typeof evaluateRule>[1]["caller"],
+          passkey: caller.passkey,
+          requirements: [{ ...target, level, op }],
+        },
+        caller.now,
+      ).verdict === "run"
+    );
+  });
+
+export function storesPlugin(config: StoresConfig): Plugin {
+  const { cards, rows } = config;
+  const access = storeAccess(config);
+  const { keyOnce, storeOf, plain } = access;
+
+  /** The value that this caller gets for a key, after the preview rules. */
+  async function valueFor(context: OpContext, cardId: CardId, key: string): Promise<string> {
+    const { secret, data } = storeOf(cardId);
+    if (context.caller.preview) {
+      const override = await plain(cardId, secret, overrideKey(key));
+      if (override !== null) return override;
+      if (!allowsPreview(data, key))
+        throw new PluginError("refused", `${key} of ${cardId} is not for previews and has no preview value.`);
+    }
+    const value = await plain(cardId, secret, key);
+    if (value === null) throw new PluginError("not-found", `${cardId} has no key ${key}.`);
+    return value;
+  }
+
+  const keysOf = (cardId: CardId) => rows.keys(cardId).filter((key) => !key.startsWith(PREVIEW_PREFIX));
+
+  const refusePreviewWrite = (context: OpContext) => {
+    if (context.caller.preview)
+      throw new PluginError("refused", "A pull request preview cannot change a store.");
+  };
+
+  /** The stores as the caller of an env op sees them (`storeAccess.view`). */
+  function viewFor(context: OpContext, graph: Graph): StoreView {
+    return access.view(
+      (target, level, op) =>
+        evaluateRule(
+          graph,
+          {
+            caller: context.caller.memberId,
+            passkey: context.caller.passkey ?? false,
+            requirements: [{ ...target, level, op }],
+          },
+          context.now,
+        ).verdict === "run",
+    );
   }
 
   /** A visitor with no login checks no env: what a store gives is not for the public, even of a public app. */
@@ -311,11 +415,12 @@ export function storesPlugin(config: StoresConfig): Plugin {
               const card = input.cardId;
               const bindings = apps.bindings(card);
               if (bindings === null) throw new PluginError("not-found", `No card ${input.cardId}.`);
-              return envValues(
+              const { values, missing, problems } = await envValues(
                 { cardId: card, env: input.env, bindings, previewSwap: input.previewStores ?? {} },
                 viewFor(context, apps.graph()),
                 context.caller.preview,
               );
+              return { values, missing, problems: problems.map(({ key, message }) => ({ key, message })) };
             },
           }),
           /** `control` on the app card: the store cards wired to it, its pins, aliases and convention opt-out. */
@@ -341,6 +446,7 @@ export function storesPlugin(config: StoresConfig): Plugin {
                   throw new PluginError("invalid", `${storeId} is no secret-store or value-store card.`);
               }
               apps.setBindings(input.cardId, input.bindings);
+              await config.onEnvChange?.({ appCardId: input.cardId });
               return {};
             },
           }),
@@ -493,6 +599,7 @@ export function storesPlugin(config: StoresConfig): Plugin {
             throw new PluginError("not-found", `${input.cardId} has no key ${input.key} to override.`);
           const value = secret ? await seal(await keyOnce(), input.cardId, rowKey, input.value) : input.value;
           rows.put({ cardId: input.cardId, key: rowKey, value, encrypted: secret });
+          if (!input.preview) await config.onEnvChange?.({ storeId: input.cardId });
           return {};
         },
       }),
@@ -508,7 +615,10 @@ export function storesPlugin(config: StoresConfig): Plugin {
           refusePreviewWrite(context);
           storeOf(input.cardId);
           rows.delete(input.cardId, overrideKey(input.key));
-          if (!input.preview) rows.delete(input.cardId, input.key);
+          if (!input.preview) {
+            rows.delete(input.cardId, input.key);
+            await config.onEnvChange?.({ storeId: input.cardId });
+          }
           return {};
         },
       }),

@@ -34,6 +34,8 @@ interface View {
  * dialog with its Room picker. `zone`: the Access Matrix of the zone card. `new-room`: New Room with Public on.
  * `stats`: the metrics of the preview pr-88, with its shared cap and its OOM kill. `machine-stats`: the metrics of
  * studio in its card panel.
+ * `deployments`: the release history of riffle. `rollback`: the confirm of a rollback to a kept release. `drift`: the
+ * "Out of date" banner of riffle after Redeploy.
  */
 type Shot =
   | "fit"
@@ -65,7 +67,10 @@ type Shot =
   | "zone"
   | "new-room"
   | "stats"
-  | "machine-stats";
+  | "machine-stats"
+  | "deployments"
+  | "rollback"
+  | "drift";
 const UI_SHOTS = [
   "create",
   "new-card",
@@ -80,7 +85,17 @@ const UI_SHOTS = [
   "stats",
   "machine-stats",
 ] as const satisfies readonly Shot[];
-const EXEC_SHOTS = ["ask", "why", "actions", "logs", "job", "gated"] as const satisfies readonly Shot[];
+const EXEC_SHOTS = [
+  "ask",
+  "why",
+  "actions",
+  "logs",
+  "job",
+  "gated",
+  "deployments",
+  "rollback",
+  "drift",
+] as const satisfies readonly Shot[];
 
 const VIEWS: readonly View[] = [
   {
@@ -177,6 +192,17 @@ async function shootExec(page: Page, shot: (typeof EXEC_SHOTS)[number]) {
   } else if (shot === "actions") {
     await panel.getByRole("region", { name: "Deploys / Jobs" }).getByRole("listitem").first().waitFor();
     await panel.getByRole("region", { name: "Actions" }).scrollIntoViewIfNeeded();
+  } else if (shot === "deployments" || shot === "rollback") {
+    const deployments = panel.getByRole("region", { name: "Deployments" });
+    await deployments.getByRole("listitem").first().waitFor();
+    await deployments.scrollIntoViewIfNeeded();
+    if (shot === "rollback") {
+      await deployments.getByRole("button", { name: "Rollback" }).first().click();
+      await page.getByRole("dialog", { name: "Roll riffle back?" }).waitFor();
+    }
+  } else if (shot === "drift") {
+    await panel.getByRole("button", { name: "Redeploy" }).click();
+    await panel.getByText(/runs release .* again with the current store values/).waitFor();
   } else if (shot === "logs") {
     // The demo Session plays a line every 450 ms.
     await page.waitForTimeout(3200);

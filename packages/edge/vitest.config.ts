@@ -49,7 +49,12 @@ export default defineConfig({
         ],
         test: {
           name: "v3-kernel",
-          include: ["test/v3-kernel.test.ts", "test/v3-devices.test.ts", "test/v3-recipe.test.ts"],
+          include: [
+            "test/v3-kernel.test.ts",
+            "test/v3-devices.test.ts",
+            "test/v3-recipe.test.ts",
+            "test/v3-deploys.test.ts",
+          ],
         },
       },
       {

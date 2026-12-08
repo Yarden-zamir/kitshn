@@ -4,7 +4,8 @@
 /**
  * What a `jobs` row records. A Session always has a Job, so its Pass names one: `exec.run` a command, `action` an
  * Action, `exec.ssh` an SSH shell, `exec.forward` a TCP forward, `ports.connect` a `kitshn connect` run, and `session`
- * a Session of a plugin op (such as the live logs of `compose.logs_live`).
+ * a Session of a plugin op (such as the live logs of `compose.logs_live`). `rollback` starts a kept release of an app and
+ * `restart` restarts its containers (#384).
  */
 export const JOB_KINDS = [
   "deploy",
@@ -17,6 +18,8 @@ export const JOB_KINDS = [
   "action",
   "ports.connect",
   "session",
+  "rollback",
+  "restart",
 ] as const;
 export type JobKind = (typeof JOB_KINDS)[number];
 

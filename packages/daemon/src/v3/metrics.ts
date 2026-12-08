@@ -430,8 +430,8 @@ export async function readContainers(
 
 export interface MetricsDeps {
   readonly runner: Runner;
-  /** The Compose apps of this machine (their card ids are their project names). */
-  readonly apps: () => readonly CardId[];
+  /** The Compose apps of this machine: the project that serves each now (a blue/green slot), to its card. */
+  readonly apps: () => ReadonlyMap<string, CardId>;
   readonly previewLimits?: (cardId: CardId) => PreviewLimitsView | null;
   /** A change of health of a card: null when it is healthy again. */
   readonly onHealth: (cardId: CardId, health: CardHealth | null) => void;
@@ -493,10 +493,10 @@ export class Metrics {
         diskUsedBytes: host.diskUsedBytes,
         diskTotalBytes: host.diskTotalBytes,
       });
-      const apps = new Set<string>(this.deps.apps());
+      const apps = this.deps.apps();
       if (apps.size > 0) {
-        const containers = await readContainers(this.deps.runner, apps);
-        for (const [cardId, list] of containers) this.#record(cardId as CardId, list, now);
+        const containers = await readContainers(this.deps.runner, new Set(apps.keys()));
+        for (const [project, list] of containers) this.#record(apps.get(project)!, list, now);
       }
       if (now - this.#lastSweep >= SWEEP_MS) this.sweep(now);
     } catch (error) {

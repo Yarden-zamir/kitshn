@@ -1088,6 +1088,8 @@ function CardPanel({
           nav={nav}
           tab={tab}
           onTab={setTab}
+          apps={source.apps}
+          gateOptions={gateOpts}
         />
       )}
       <div className="card-panel" hidden={app && tab !== "overview"}>

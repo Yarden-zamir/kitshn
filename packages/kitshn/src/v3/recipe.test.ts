@@ -3,6 +3,7 @@ import { APP_FIELDS } from "../../../edge/src/v3/shared/kinds.ts";
 import {
   buildActionArgv,
   cardOf,
+  composeFileIssue,
   expiresInMs,
   memoryBytes,
   normalizePreviewLimits,
@@ -348,5 +349,39 @@ describe("Actions", () => {
     expect(issuesOf(withApp({ compose, actions: { restart: { ...restart, level: "view" } } }))).toHaveLength(
       1,
     );
+  });
+});
+
+describe("Compose deploy strategies (#384)", () => {
+  const compose = (fields: Record<string, unknown>) => ({
+    web: { card: "web", compose: { file: "compose.yaml", hostname: "web.example.com", ...fields } },
+  });
+
+  it("takes blue-green with a health check, and a health check only with blue-green", () => {
+    expect(
+      validateRecipe(compose({ strategy: "blue-green", healthcheck: { path: "/up", timeoutMs: 5000 } })),
+    ).toEqual([]);
+    expect(validateRecipe(compose({ healthcheck: { path: "/up" } }))).toEqual([
+      { path: "web.compose.healthcheck", message: expect.stringContaining('strategy: "blue-green"') },
+    ]);
+    expect(validateRecipe(compose({ strategy: "rolling" })).length).toBeGreaterThan(0);
+    expect(
+      validateRecipe(compose({ strategy: "blue-green", healthcheck: { timeoutMs: 10 } })).length,
+    ).toBeGreaterThan(0);
+  });
+
+  it("needs ${KITSHN_PORT} in the Compose file of a blue-green app with a port", () => {
+    const app = {
+      file: "compose.yaml",
+      hostname: "web.example.com",
+      strategy: "blue-green",
+      port: 8080,
+    } as const;
+    expect(composeFileIssue(app, "ports: ['8080:8080']")).toContain("${KITSHN_PORT}");
+    expect(composeFileIssue(app, 'command: ["serve", "--port", "${KITSHN_PORT}"]')).toBeNull();
+    expect(composeFileIssue({ ...app, strategy: "recreate" }, "")).toBeNull();
+    expect(
+      composeFileIssue({ file: "compose.yaml", hostname: "web.example.com", strategy: "blue-green" }, ""),
+    ).toBeNull();
   });
 });

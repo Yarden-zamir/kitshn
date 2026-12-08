@@ -4,7 +4,10 @@ import type { Card, CardId, Graph, MemberId } from "@kitshn/core/client";
 import { useEffect, useId, useState, type KeyboardEvent } from "react";
 import { Button } from "../primitives/Button.tsx";
 import { Tag } from "../primitives/Tag.tsx";
+import type { AppOpsSource } from "../rooms/app-ops.ts";
+import { DriftBanner } from "../rooms/CardDeployments.tsx";
 import type { EntityNav } from "../rooms/EntityText.tsx";
+import type { GateOptions } from "../rooms/impact.ts";
 import { EnvPanel } from "./EnvPanel.tsx";
 import { previewOnly } from "./env-model.ts";
 import { RecipePanel } from "./RecipePanel.tsx";
@@ -29,6 +32,9 @@ export interface AppTabsProps {
   readonly nav?: EntityNav | undefined;
   readonly tab: AppTab;
   readonly onTab: (tab: AppTab) => void;
+  /** The app ops, for Redeploy on an app whose store values changed after its deploy. */
+  readonly apps: AppOpsSource;
+  readonly gateOptions: GateOptions;
 }
 
 type Summary = { readonly blocks: number; readonly previews: number } | null;
@@ -39,7 +45,8 @@ export function requestEnvFocus(cardId: CardId, key: string) {
   pendingFocus = { cardId, key };
 }
 
-export function AppTabs({ card, graph, viewer, now, stores, recipes, nav, tab, onTab }: AppTabsProps) {
+export function AppTabs(props: AppTabsProps) {
+  const { card, graph, viewer, now, stores, recipes, nav, tab, onTab } = props;
   const id = useId();
   const [summary, setSummary] = useState<Summary>(null);
   const [focusKey] = useState(() => {
@@ -101,6 +108,16 @@ export function AppTabs({ card, graph, viewer, now, stores, recipes, nav, tab, o
           </button>
         ))}
       </div>
+      {tab === "overview" && (
+        <DriftBanner
+          card={card}
+          graph={graph}
+          viewer={viewer}
+          now={now}
+          gateOptions={props.gateOptions}
+          source={props.apps}
+        />
+      )}
       {tab === "overview" && summary !== null && summary.blocks + summary.previews > 0 && (
         <p className="app-overview-env" role="status">
           <Tag tone={summary.blocks > 0 ? "coral" : "warning"}>env</Tag>

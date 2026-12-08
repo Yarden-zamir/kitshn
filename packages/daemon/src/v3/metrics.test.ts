@@ -1,4 +1,4 @@
-import type { ContainerSnapshot } from "@kitshn/core/client";
+import type { ContainerSnapshot, DeploySlot } from "@kitshn/core/client";
 import { describe, expect, it } from "vitest";
 import {
   ComposeMetricsRing,
@@ -138,9 +138,15 @@ describe("health tracker", () => {
 });
 
 describe("metrics collector", () => {
-  function collector(apps: () => string[]) {
+  /** `slot`: the apps run in that blue/green slot, so their project is `<card>-<slot>`. */
+  function collector(apps: () => string[], slot?: DeploySlot) {
+    const projectOf = (card: string) => (slot === undefined ? card : `${card}-${slot}`);
     const { runner, commands } = fakeRunner((command) => {
-      if (command.startsWith("docker ps")) return { stdout: "abc123\tshop\nzzz999\tforeign\n" };
+      if (command.startsWith("docker ps"))
+        // In a slot, `yyy888` is a leftover of the project from before slots, which no longer serves.
+        return {
+          stdout: `abc123\t${projectOf("shop")}\nzzz999\tforeign\n${slot === undefined ? "" : "yyy888\tshop\n"}`,
+        };
       if (command.startsWith("docker stats"))
         return { stdout: '{"ID":"abc123","CPUPerc":"12.5%","MemUsage":"64MiB / 1GiB"}\n' };
       if (command.startsWith("docker inspect"))
@@ -152,7 +158,10 @@ describe("metrics collector", () => {
               RestartCount: 0,
               State: { Status: "running", OOMKilled: true, ExitCode: 137, StartedAt: "2026-01-01T00:00:00Z" },
               Config: {
-                Labels: { "com.docker.compose.project": "shop", "com.docker.compose.service": "web" },
+                Labels: {
+                  "com.docker.compose.project": projectOf("shop"),
+                  "com.docker.compose.service": "web",
+                },
               },
               HostConfig: { Memory: 268435456 },
             },
@@ -163,7 +172,7 @@ describe("metrics collector", () => {
     let now = 1_000_000;
     const metrics = new Metrics({
       runner,
-      apps: () => apps().map(C),
+      apps: () => new Map(apps().map((card) => [projectOf(card), C(card)])),
       onHealth: (cardId, change) => health.push([cardId, change?.state ?? null]),
       host: () => host(250),
       now: () => (now += METRICS_INTERVAL_MS),
@@ -196,6 +205,14 @@ describe("metrics collector", () => {
     metrics.remove(C("shop"));
     expect(health.at(-1)).toEqual(["shop", null]);
     expect(metrics.trackedCards).toBe(0);
+  });
+
+  it("reads a blue/green app from the project of its active slot, under its card", async () => {
+    const { metrics, commands } = collector(() => ["shop"], "b");
+    await metrics.tick();
+    expect(commands()[1]).toContain("abc123");
+    expect(commands()[1]).not.toContain("yyy888");
+    expect(metrics.composeStats(C("shop"), 3_600_000, 120).samples[0]).toMatchObject({ cpuPct: 12.5 });
   });
 
   it("tracks at most MAX_TRACKED_CARDS apps and drops one with no sample in 24 hours", async () => {

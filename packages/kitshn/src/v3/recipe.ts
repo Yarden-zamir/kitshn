@@ -3,6 +3,8 @@
 // plugin field: a typed field for a built-in plugin, or `plugin: { kind, config }` for a custom one.
 import {
   ACTION_NAME,
+  DeployStrategySchema,
+  HealthcheckSchema,
   UnknownPlaceholder,
   fillPlaceholders,
   kernelOps,
@@ -274,6 +276,12 @@ const pluginFields = {
     build: Schema.optionalKey(Schema.Boolean),
     /** The labels that a machine needs to run a new card, such as `["docker", "arch:arm64"]`. Default `["docker"]`. */
     runsOn: Schema.optionalKey(MachineLabels),
+    /**
+     * `recreate` (default): `docker compose up` in place. `blue-green`: start a second slot, wait for `healthcheck`,
+     * then switch traffic with no downtime. A blue-green app with `port` listens on `${KITSHN_PORT}`.
+     */
+    strategy: Schema.optionalKey(DeployStrategySchema),
+    healthcheck: Schema.optionalKey(HealthcheckSchema),
   }),
   /** A Worker or Workers Static Assets site on the Cloudflare edge. Set `main`, `assets`, or both. */
   "cf-app": Schema.Struct({
@@ -465,6 +473,17 @@ export function pluginKindOf(app: App): string {
 
 const COMPOSE_PROJECT = /^[a-z0-9][a-z0-9_-]*$/;
 
+/**
+ * What is wrong with the Compose file of an app for its recipe, or null. A blue-green app with a port starts each slot
+ * on its own loopback port behind the daemon, so the file must listen on `${KITSHN_PORT}`, not on the recipe port.
+ */
+export function composeFileIssue(compose: NonNullable<App["compose"]>, text: string): string | null {
+  if (compose.strategy !== "blue-green" || compose.port === undefined) return null;
+  return text.includes("${KITSHN_PORT") || text.includes("$KITSHN_PORT")
+    ? null
+    : `A blue-green app with a port listens on \${KITSHN_PORT} (each slot gets its own); ${compose.file} never names it.`;
+}
+
 function backupIssues(field: PluginField, backup: Backup, issue: (path: string, message: string) => void) {
   if ((backup.quiesce === undefined) !== (backup.resume === undefined))
     issue("backup", "Set quiesce and resume together.");
@@ -503,6 +522,11 @@ function appIssues(key: string, app: App): RecipeIssue[] {
   // Docker takes only lowercase project names, and the daemon names the project after the card.
   if (field === "compose" && app.card !== undefined && !COMPOSE_PROJECT.test(app.card))
     issue("card", `A Compose card id is lowercase letters, digits, - and _; ${app.card} is not.`);
+  if (field === "compose" && app.compose?.healthcheck !== undefined && app.compose.strategy !== "blue-green")
+    issue(
+      "compose.healthcheck",
+      'Only a blue-green app waits for a health check; set strategy: "blue-green".',
+    );
   if (app.suggest !== undefined && cardOf(key, app) !== null)
     issue(
       "suggest",
