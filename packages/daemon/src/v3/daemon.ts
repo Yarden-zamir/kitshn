@@ -576,8 +576,11 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
   });
   sessions.listen(listen);
 
-  /** Why direct Sessions and `exec.ssh` do not work; the Worker hears the first in `status`. */
-  let problems: { session: string | null; ssh: string | null } = { session: null, ssh: null };
+  /** Why direct Sessions and `exec.ssh` do not work; `ssh` is omitted from `status` until the first check ends. */
+  let problems: { session: string | null; ssh: string | null | undefined } = {
+    session: null,
+    ssh: undefined,
+  };
   let checking = false;
   const checkSessions = async () => {
     if (checking) return;

@@ -2056,7 +2056,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     // A5: an expired Pass that no daemon redeemed ends its Job, so the Job never stays queued.
     const pass = store.nextPassExpiry(sql);
     const passkeyCli = nextPasskeyCliExpiry(sql);
-    const join = nextJoinDue(sql);
+    // Skip join-orphan wakeups when no Cloudflare account API is configured, so missing credentials never spin alarms.
+    const join = this.accountApi() !== null ? nextJoinDue(sql) : null;
     const times = [
       due,
       expiry !== null && (due === null || expiry > now) ? expiry : null,

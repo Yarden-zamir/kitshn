@@ -13,7 +13,7 @@
   height: 14px;
   overflow: hidden;
   background: var(--raised);
-  border: 2px solid var(--border);
+  border: var(--bw) solid var(--border);
   border-radius: var(--r-ctl);
   box-shadow: var(--shadow-sm);
 }
@@ -22,7 +22,7 @@
   display: block;
   height: 100%;
   background: var(--accent);
-  border-right: 2px solid var(--border);
+  border-right: var(--bw) solid var(--border);
 }
 
 /* The creep moves once a second; a real step jumps briskly; online sweeps faster toward its end. */

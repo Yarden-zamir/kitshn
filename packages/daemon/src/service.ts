@@ -479,7 +479,7 @@ export function serviceLogs(
         "-NoProfile",
         "-NonInteractive",
         "-Command",
-        `Get-Content -Path ${quoted} -Tail ${lines}${options.follow ? " -Wait" : ""}`,
+        `Get-Content -LiteralPath ${quoted} -Tail ${lines}${options.follow ? " -Wait" : ""}`,
       ],
     };
   }

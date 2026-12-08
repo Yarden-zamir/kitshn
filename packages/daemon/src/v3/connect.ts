@@ -235,8 +235,8 @@ export interface ConnectionDeps {
   readonly handshakeMs?: number;
   /** Why direct Sessions to this machine do not work, for `status`. */
   readonly sessionProblem?: () => string | null;
-  /** Why `exec.ssh` does not work yet, for the map's join dialog; null when it does. */
-  readonly sshProblem?: () => string | null;
+  /** Why `exec.ssh` does not work yet, for the map's join dialog; null when it does, undefined before the first check. */
+  readonly sshProblem?: () => string | null | undefined;
   /** Protocol 4.1: the metrics of this machine (metrics.ts). Missing: `stats` fails and no health goes out. */
   readonly metrics?: {
     stats(target: StatsTarget, windowMs: number, maxPoints: number): unknown;
@@ -364,6 +364,7 @@ export class Connection {
   }
 
   #sendStatus() {
+    const sshProblem = this.deps.sshProblem?.();
     this.#send({
       type: "status",
       version: this.deps.version,
@@ -372,7 +373,7 @@ export class Connection {
       plugins: this.deps.host.report(),
       ...(this.deps.user === undefined ? {} : { user: this.deps.user }),
       ...(this.deps.sessionProblem === undefined ? {} : { sessionProblem: this.deps.sessionProblem() }),
-      ...(this.deps.sshProblem === undefined ? {} : { sshProblem: this.deps.sshProblem() }),
+      ...(sshProblem === undefined ? {} : { sshProblem }),
     });
   }
 

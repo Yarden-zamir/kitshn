@@ -244,14 +244,25 @@ function useTick(stop: boolean): number {
  */
 function JoinProgress({ stage }: { readonly stage: JoinStage }) {
   // When the dialog first saw this stage; React's "adjust state while rendering" keeps it in step with `stage`.
-  const [since, setSince] = useState(() => ({ stage, at: Date.now(), jumped: false }));
-  if (since.stage !== stage) setSince({ stage, at: Date.now(), jumped: true });
-  const tick = useTick(stage === "online");
+  // Once online, the bar stays at 100% if the daemon briefly drops while the dialog is still open.
+  const [since, setSince] = useState(() => ({
+    stage,
+    at: Date.now(),
+    jumped: false,
+    wasOnline: stage === "online",
+  }));
+  if (since.stage !== stage)
+    setSince({ stage, at: Date.now(), jumped: true, wasOnline: since.wasOnline || stage === "online" });
+  const effectiveStage: JoinStage = since.wasOnline ? "online" : stage;
+  const tick = useTick(effectiveStage === "online");
   const elapsed = Math.max(0, tick - since.at);
-  const value = Math.round(progressAt(stage, elapsed));
-  const current = STEPS.findIndex((step) => !step.done(stage));
-  const status = joinStatus(stage, elapsed);
-  const motion = stage === "online" ? "finish" : since.jumped && elapsed < 1000 ? "jump" : "creep";
+  const value = Math.round(progressAt(effectiveStage, elapsed));
+  const current = STEPS.findIndex((step) => !step.done(effectiveStage));
+  const status =
+    since.wasOnline && stage !== "online"
+      ? "The machine went offline; waiting for it to reconnect…"
+      : joinStatus(effectiveStage, elapsed);
+  const motion = effectiveStage === "online" ? "finish" : since.jumped && elapsed < 1000 ? "jump" : "creep";
   return (
     <div className="join-live">
       <div
@@ -267,7 +278,7 @@ function JoinProgress({ stage }: { readonly stage: JoinStage }) {
       </div>
       <ol className="join-steps">
         {STEPS.map((step, index) => {
-          const state = step.done(stage) ? "done" : index === current ? "current" : "todo";
+          const state = step.done(effectiveStage) ? "done" : index === current ? "current" : "todo";
           return (
             <li key={step.label} className={cx("join-step", state)}>
               <span className="join-step-mark" aria-hidden="true">

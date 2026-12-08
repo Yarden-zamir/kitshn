@@ -263,7 +263,7 @@ describe("service logs and restart", () => {
     const windows = pathsFor("win32", { LOCALAPPDATA: "C:\\L", USERNAME: "ya" }, "C:\\Users\\ya");
     const command = serviceLogs("win32", windows, options);
     expect("argv" in command && command.argv.at(-1)).toBe(
-      "Get-Content -Path 'C:\\L\\kitshn\\daemon.log' -Tail 50 -Wait",
+      "Get-Content -LiteralPath 'C:\\L\\kitshn\\daemon.log' -Tail 50 -Wait",
     );
     expect(serviceLogs("win32", windows, { ...options, tunnel: true })).toEqual({
       reason: "the tunnel keeps no log file on Windows.",
