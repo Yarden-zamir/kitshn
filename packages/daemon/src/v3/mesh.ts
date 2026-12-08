@@ -16,19 +16,27 @@ import {
 import { HOSTNAME, type MeshRoute, type Peer } from "./protocol.ts";
 import { errorText } from "./run.ts";
 
-/** The port of the mesh when `KITSHN_MESH_PORT` does not name one. */
+/** The port of the mesh when `KITSHN_MESH_PORT=on`. */
 export const MESH_PORT = 4783;
 export const MESH_DOMAIN = "kitshn.localhost";
 
-/** The port from `KITSHN_MESH_PORT`: missing means `MESH_PORT`; `0` or `off` turns the mesh off (null). */
+/**
+ * The port from `KITSHN_MESH_PORT`. Off (null) by default to preserve K-701 OS-user isolation on shared machines;
+ * set `KITSHN_MESH_PORT=on` (uses `MESH_PORT`) or a decimal port `1`..`65535` to turn the loopback mesh on.
+ */
 export function meshPortOf(env: Record<string, string | undefined>): number | null {
   const value = env["KITSHN_MESH_PORT"]?.trim() ?? "";
-  if (value === "") return MESH_PORT;
-  if (value === "0" || value.toLowerCase() === "off") return null;
+  const lower = value.toLowerCase();
+  if (lower === "" || lower === "0" || lower === "off") return null;
+  if (lower === "on") return MESH_PORT;
+  if (!/^[0-9]+$/.test(value))
+    throw new Error(
+      `KITSHN_MESH_PORT is ${value}: give a decimal port from 1 to 65535, on (${MESH_PORT}), or off.`,
+    );
   const port = Number(value);
   if (!Number.isInteger(port) || port < 1 || port > 65_535)
     throw new Error(
-      `KITSHN_MESH_PORT is ${value}: give a port from 1 to 65535, or 0 or off to turn the mesh off.`,
+      `KITSHN_MESH_PORT is ${value}: give a decimal port from 1 to 65535, on (${MESH_PORT}), or off.`,
     );
   return port;
 }
@@ -44,11 +52,19 @@ function peersOf(peers: readonly Peer[], label: string): readonly Peer[] {
   return byCard.length > 0 ? byCard : peers.filter((peer) => firstLabel(peer.address) === label);
 }
 
+const routablePeer = (peer: Peer, scheme: "https" | "http"): boolean =>
+  HOSTNAME.test(peer.address) || (scheme === "http" && peer.address.startsWith("127.0.0.1:"));
+
 /** The route of each peer. A slug that names more than one peer, or another peer's card id, is ambiguous. */
-export function meshRoutes(peers: readonly Peer[], port: number): readonly MeshRoute[] {
-  return peers.map((peer) => {
+export function meshRoutes(
+  peers: readonly Peer[],
+  port: number,
+  scheme: "https" | "http" = "https",
+): readonly MeshRoute[] {
+  const valid = peers.filter((peer) => routablePeer(peer, scheme));
+  return valid.map((peer) => {
     const label = firstLabel(peer.address);
-    const named = label === null ? [] : peersOf(peers, label);
+    const named = label === null ? [] : peersOf(valid, label);
     const unique = named.length === 1 && named[0] === peer;
     return {
       slug: label ?? cardLabel(peer),
@@ -94,14 +110,20 @@ export function resolveMeshHost(
 
 /**
  * Whether a browser sent this request from another site. A page of the mesh calls only its own origin: an `Origin`
- * of any other page, or a cross-site fetch that is no navigation, would otherwise send the machine's token for it.
+ * of any other page, a cross-site iframe, or a non-GET/HEAD cross-site navigation would otherwise send the machine's
+ * token for it.
  */
 function fromOtherSite(request: IncomingMessage): boolean {
   const origin = request.headers.origin;
   if (origin !== undefined && origin.toLowerCase() !== `http://${(request.headers.host ?? "").toLowerCase()}`)
     return true;
   const site = request.headers["sec-fetch-site"];
-  return (site === "cross-site" || site === "same-site") && request.headers["sec-fetch-mode"] !== "navigate";
+  if (site !== "cross-site" && site !== "same-site") return false;
+  const topLevelRead =
+    (request.method === "GET" || request.method === "HEAD") &&
+    request.headers["sec-fetch-mode"] === "navigate" &&
+    request.headers["sec-fetch-dest"] === "document";
+  return !topLevelRead;
 }
 
 export interface MeshServer {
@@ -112,14 +134,15 @@ export interface MeshServer {
 }
 
 /**
- * Serves the mesh on `127.0.0.1:<port>` (0 picks a free port). It never stops the daemon: a port in use, or any
- * other listen error, logs why and gives a mesh with `port: null`.
+ * Serves the mesh on `127.0.0.1:<port>` and `[::1]:<port>` when IPv6 loopback is available (0 picks a free port).
+ * Binding both families matches OS resolvers that return `::1` first for `*.localhost` and prevents another local user
+ * from squatting the IPv6 loopback port. Never crashes the daemon: listen errors log why and return `port: null`.
  */
-export function serveMesh(port: number, options: LinkOptions): Promise<MeshServer> {
+export async function serveMesh(port: number, options: LinkOptions): Promise<MeshServer> {
   const scheme = options.scheme ?? "https";
   let bound = port;
-  const routes = () => meshRoutes(options.reach.list(), bound);
-  const listener = linkListener((request) => {
+  const routes = () => meshRoutes(options.reach.list(), bound, scheme);
+  const resolveRequest = (request: IncomingMessage) => {
     const found = resolveMeshHost(options.reach, request.headers.host, bound);
     if ("error" in found) return found;
     if (fromOtherSite(request))
@@ -133,18 +156,53 @@ export function serveMesh(port: number, options: LinkOptions): Promise<MeshServe
     if ("error" in target) return target;
     // The peer sees its own origin, as when a browser opens it directly; `fromOtherSite` checked the caller's.
     return { ...target, origin: target.target.origin };
-  }, options);
-  return new Promise((resolve) => {
-    listener.once("error", (error: NodeJS.ErrnoException) => {
-      const why =
-        error.code === "EADDRINUSE" ? `the port ${port} is in use (set KITSHN_MESH_PORT)` : errorText(error);
-      options.log(`the loopback mesh is off: ${why}`);
-      listener.close();
-      resolve({ port: null, routes: () => [], stop: () => {} });
+  };
+  const listenOn = (host: string, listenPort: number) => {
+    const entry = linkListener(resolveRequest, options);
+    return new Promise<
+      | { readonly ok: true; readonly port: number; readonly entry: typeof entry }
+      | { readonly ok: false; readonly error: NodeJS.ErrnoException }
+    >((resolve) => {
+      const onError = (error: NodeJS.ErrnoException) => {
+        entry.stop();
+        resolve({ ok: false, error });
+      };
+      entry.listener.once("error", onError);
+      entry.listener.listen(listenPort, host, () => {
+        entry.listener.off("error", onError);
+        entry.listener.on("error", (error: Error) =>
+          options.log(`the loopback mesh (${host}) failed: ${errorText(error)}`),
+        );
+        resolve({ ok: true, port: (entry.listener.address() as AddressInfo).port, entry });
+      });
     });
-    listener.listen(port, "127.0.0.1", () => {
-      bound = (listener.address() as AddressInfo).port;
-      resolve({ port: bound, routes, stop: () => listener.close() });
-    });
-  });
+  };
+  const v4 = await listenOn("127.0.0.1", port);
+  if (!v4.ok) {
+    const why =
+      v4.error.code === "EADDRINUSE"
+        ? `the port ${port} is in use (set KITSHN_MESH_PORT)`
+        : errorText(v4.error);
+    options.log(`the loopback mesh is off: ${why}`);
+    return { port: null, routes: () => [], stop: () => {} };
+  }
+  bound = v4.port;
+  const v6 = await listenOn("::1", bound);
+  if (!v6.ok && v6.error.code !== "EADDRNOTAVAIL" && v6.error.code !== "EAFNOSUPPORT") {
+    v4.entry.stop();
+    const why =
+      v6.error.code === "EADDRINUSE"
+        ? `the IPv6 loopback port ${bound} is in use (set KITSHN_MESH_PORT)`
+        : errorText(v6.error);
+    options.log(`the loopback mesh is off: ${why}`);
+    return { port: null, routes: () => [], stop: () => {} };
+  }
+  return {
+    port: bound,
+    routes,
+    stop: () => {
+      v4.entry.stop();
+      if (v6.ok) v6.entry.stop();
+    },
+  };
 }

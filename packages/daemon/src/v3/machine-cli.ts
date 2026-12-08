@@ -306,8 +306,9 @@ async function status(config: DaemonConfig, json: boolean, io: MachineIo): Promi
 
 /** The `mesh` line of `status`. */
 export function meshLine(mesh: NonNullable<LocalStatus["mesh"]>): string {
-  if (mesh.port === null) return "off (kitshn mesh)";
-  return `http://<card>.kitshn.localhost:${mesh.port} (${mesh.routes.length} cards; kitshn mesh lists them)`;
+  if (mesh.port === null) return "off (set KITSHN_MESH_PORT=on to enable)";
+  const count = mesh.routes.length;
+  return `http://<card>.kitshn.localhost:${mesh.port} (${count} ${count === 1 ? "card" : "cards"}; kitshn mesh lists them)`;
 }
 
 /** `kitshn mesh`: the URL of each peer card on the loopback mesh. Exits 1 when no daemon answers or the mesh is off. */
@@ -324,7 +325,7 @@ async function mesh(config: DaemonConfig, json: boolean, io: MachineIo): Promise
   }
   if (port === null) {
     io.out(
-      "the loopback mesh is off: the daemon log says why (KITSHN_MESH_PORT sets its port, 0 or off turns it off).",
+      "the loopback mesh is off: set KITSHN_MESH_PORT=on (or a port, default 4783) on the daemon service, or check the daemon log if it failed to bind.",
     );
     return 1;
   }

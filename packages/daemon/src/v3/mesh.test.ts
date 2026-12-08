@@ -14,12 +14,14 @@ const reachOf = (...peers: Peer[]) => {
 };
 
 describe("meshPortOf", () => {
-  it("reads KITSHN_MESH_PORT, and 0 or off turns the mesh off", () => {
-    expect(meshPortOf({})).toBe(4783);
+  it("is opt-in by default, accepts on or a decimal port, and rejects non-decimal values", () => {
+    expect(meshPortOf({})).toBeNull();
+    expect(meshPortOf({ KITSHN_MESH_PORT: "on" })).toBe(4783);
+    expect(meshPortOf({ KITSHN_MESH_PORT: "ON" })).toBe(4783);
     expect(meshPortOf({ KITSHN_MESH_PORT: "9000" })).toBe(9000);
     expect(meshPortOf({ KITSHN_MESH_PORT: "0" })).toBeNull();
     expect(meshPortOf({ KITSHN_MESH_PORT: "OFF" })).toBeNull();
-    for (const bad of ["70000", "-1", "x", "1.5"])
+    for (const bad of ["70000", "-1", "x", "1.5", "0x10", "1e3"])
       expect(() => meshPortOf({ KITSHN_MESH_PORT: bad })).toThrow();
   });
 });
@@ -184,6 +186,41 @@ describe("serveMesh on loopback", () => {
         })
       ).status,
     ).toBe(403);
+    // Cross-site iframes and POST navigations are refused; top-level GET document navigation is allowed.
+    expect(
+      (
+        await send(port, host, "/", {
+          headers: {
+            "sec-fetch-site": "cross-site",
+            "sec-fetch-mode": "navigate",
+            "sec-fetch-dest": "iframe",
+          },
+        })
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await send(port, host, "/", {
+          method: "POST",
+          headers: {
+            "sec-fetch-site": "cross-site",
+            "sec-fetch-mode": "navigate",
+            "sec-fetch-dest": "document",
+          },
+        })
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await send(port, host, "/api/nav", {
+          headers: {
+            "sec-fetch-site": "cross-site",
+            "sec-fetch-mode": "navigate",
+            "sec-fetch-dest": "document",
+          },
+        })
+      ).status,
+    ).toBe(201);
     expect((await send(port, `evil.example.com:${port}`, "/")).status).toBe(403);
     // Sessions stay on link.sock: a place id is no peer here.
     expect((await send(port, `m1.kitshn.localhost:${port}`, "/session?pass=p")).status).toBe(403);
@@ -204,7 +241,7 @@ describe("serveMesh on loopback", () => {
 
     reach.replace([]);
     expect((await send(port, host, "/api/items")).status).toBe(403);
-    expect(seen).toHaveLength(1);
+    expect(seen).toHaveLength(2);
   });
 
   it("keeps running with the mesh off when the port is in use", async () => {

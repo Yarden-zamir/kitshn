@@ -760,7 +760,7 @@ describe("kitshn status (no kitshn 2 socket)", () => {
     });
     expect(await runMachineCommand(m.command(["status"]), m.io)).toBe(0);
     expect(m.out[1]).toContain("kitshn   connected");
-    expect(m.out[1]).toContain("mesh     http://<card>.kitshn.localhost:4783 (1 cards");
+    expect(m.out[1]).toContain("mesh     http://<card>.kitshn.localhost:4783 (1 card");
   });
 
   it("lists the loopback mesh of the running daemon", async () => {

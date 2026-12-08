@@ -210,7 +210,7 @@ export function serveLinks(
   access: SocketAccess = OWNER_ONLY,
 ): Promise<{ readonly stop: () => void }> {
   const scheme = options.scheme ?? "https";
-  const listener = linkListener(
+  const { listener, stop } = linkListener(
     (request) => linkTarget(options.reach, requestUrl(request), scheme, options.zone?.() ?? null),
     options,
   );
@@ -227,13 +227,13 @@ export function serveLinks(
             if (access.group !== null) chownSync(path, process.getuid?.() ?? -1, access.group);
             if (access.mode !== 0o600) chmodSync(path, access.mode);
           } catch (error) {
-            listener.close();
+            stop();
             rmSync(path, { force: true });
             reject(error);
             return;
           }
         }
-        resolve({ stop: () => listener.close() });
+        resolve({ stop });
       });
     } finally {
       if (prevUmask !== null) process.umask(prevUmask);
@@ -257,7 +257,10 @@ export type LinkResolve = (request: IncomingMessage) => LinkFound | LinkRefusal 
  * K-1610 audit of each forwarded call. A `node:net` listener takes each connection and gives it to the HTTP server,
  * which never listens itself, so the same code serves a pipe, a Unix socket and a TCP port. `close` stops both.
  */
-export function linkListener(resolve: LinkResolve, options: LinkOptions): NetServer {
+export function linkListener(
+  resolve: LinkResolve,
+  options: LinkOptions,
+): { readonly listener: NetServer; readonly stop: () => void } {
   const refuse = (response: ServerResponse, status: number, error: string) => {
     response.writeHead(status, { "content-type": "application/json" });
     response.end(JSON.stringify({ error }));
@@ -365,8 +368,12 @@ export function linkListener(resolve: LinkResolve, options: LinkOptions): NetSer
     server.emit("connection", socket);
   });
   listener.maxConnections = LINK_CONNECTIONS;
-  listener.on("close", () => server.close());
-  return listener;
+  const stop = () => {
+    server.closeIdleConnections?.();
+    server.close();
+    listener.close();
+  };
+  return { listener, stop };
 }
 
 /** The answer head of an upgrade goes back without an Access session cookie; the bytes after it go on as they come. */
