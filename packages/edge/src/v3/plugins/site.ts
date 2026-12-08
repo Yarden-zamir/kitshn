@@ -191,7 +191,7 @@ export function sitePlugin(config: SiteConfig): Plugin {
       }),
       deliveries: callOp({
         description:
-          "List the queued hook calls of an Active Site, newest first: status, attempts and the last error. Never shows URLs or tokens.",
+          "List the queued hook calls of an Active Site, newest first: status, attempts and the last error. Needs control; never shows URLs or tokens.",
         input: Schema.Struct({
           cardId: CardIdSchema,
           hook: Schema.optionalKey(Schema.String.check(Schema.isPattern(HOOK_NAME_PATTERN))),
@@ -204,7 +204,8 @@ export function sitePlugin(config: SiteConfig): Plugin {
           ),
         }),
         output: Schema.Struct({ deliveries: Schema.Array(Delivery) }),
-        ...onCard("view"),
+        // control, not view: a public site's visitors must not read who called, the target or its errors.
+        ...onCard("control"),
         read: "rule",
         async run(_context, input) {
           const backend = activeBackend(input.cardId);
@@ -230,6 +231,8 @@ export function sitePlugin(config: SiteConfig): Plugin {
         async run(_context, input) {
           const backend = activeBackend(input.cardId);
           const delivery = backend === null ? null : await backend.replay(input.deliveryId);
+          if (delivery === "full")
+            throw new PluginError("invalid", `${input.cardId} has too many calls waiting; replay later.`);
           if (delivery === null)
             throw new PluginError(
               "not-found",

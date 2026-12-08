@@ -605,29 +605,50 @@ describe("Active Site split login", () => {
   });
 });
 
-describe("Active Site hook targets", () => {
-  const board = {
+describe("Active Site hook targets (K-414)", () => {
+  const hook = (cardId: string, grantedBy: string | null = "alice") => ({
+    target: { kind: "card", cardId, path: "/in" },
+    ...(grantedBy === null ? {} : { grantedBy }),
+  });
+  const board = (hooks: Record<string, unknown>) => ({
     id: "board",
     kind: "site",
-    body: {
-      hostname: "board.example.com",
-      active: { hooks: { submit: { target: { kind: "card", cardId: "site", path: "/in" } } } },
-    },
-  };
+    body: { hostname: "board.example.com", active: { hooks } },
+  });
+  const other = { id: "other", kind: "compose-app", body: { hostname: "other.example.com" } };
   const tokensOf = (objects: readonly DesiredCfObject[], key: string) =>
     ofKind(objects, "access_policy").find((policy) => policy.key === key)?.body.include;
+  const exposures = [
+    exposure(),
+    { ...exposure({ kind: "r2" }, "board.example.com"), cardId: "board" as CardId },
+    { ...exposure({ kind: "r2" }, "other.example.com"), cardId: "other" as CardId },
+  ];
+  const ids = new Map([
+    ["site", "token-site"],
+    ["other", "token-other"],
+  ]);
+  const uses = [wire("w", { card: "site" }, "alice", { level: "use" })];
+  const tokens = (graph: ReturnType<typeof world>, pauseMode: PauseMode = "off") => {
+    const { objects } = plan(graph, exposures, T0, pauseMode, { hookTokenIds: ids });
+    return { site: tokensOf(objects, "site:tokens"), other: tokensOf(objects, "other:tokens") };
+  };
 
-  it("admits the hook token on the app of a card that a hook calls, and on no other card", () => {
-    const graph = world([wire("w", { card: "site" }, "alice", { level: "use" })], { cards: [board] });
-    const exposures = [
-      exposure(),
-      { ...exposure({ kind: "r2" }, "board.example.com"), cardId: "board" as CardId },
+  it("admits only each target card's own token, never another card's", () => {
+    expect(tokens(world(uses, { cards: [board({ submit: hook("site") }), other] }))).toEqual({
+      site: [{ service_token: { token_id: "token-site" } }],
+      other: undefined,
+    });
+  });
+
+  it("drops the token when the grant is gone, the hook is gone, kitshn is paused, or the card is public", () => {
+    const cases = [
+      tokens(world([], { cards: [board({ submit: hook("site") }), other] })),
+      tokens(world(uses, { cards: [board({ submit: hook("site", null) }), other] })),
+      tokens(world(uses, { cards: [board({}), other] })),
+      tokens(world(uses, { cards: [board({ submit: hook("site") }), other] }), "pause"),
+      tokens(world(uses, { cards: [board({ submit: hook("site") }), other] }), "lockdown"),
+      tokens(world(uses, { publicSite: true, cards: [board({ submit: hook("site") }), other] })),
     ];
-    const { objects } = plan(graph, exposures, T0, "off", { hookTokenId: "token-hooks" });
-    expect(tokensOf(objects, "site:tokens")).toEqual([{ service_token: { token_id: "token-hooks" } }]);
-    expect(tokensOf(objects, "board:tokens")).toBeUndefined();
-    // Without a hook token, the target app keeps only its Members.
-    const without = plan(graph, exposures).objects;
-    expect(tokensOf(without, "site:tokens")).toBeUndefined();
+    for (const each of cases) expect(each).toEqual({ site: undefined, other: undefined });
   });
 });

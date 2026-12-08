@@ -141,7 +141,7 @@ export const plan = (
   now = T0,
   pauseMode: PauseMode = "off",
   more: Partial<
-    Pick<PlanInput, "teamName" | "accessApps" | "tunnels" | "sessions" | "adminHost" | "hookTokenId">
+    Pick<PlanInput, "teamName" | "accessApps" | "tunnels" | "sessions" | "adminHost" | "hookTokenIds">
   > = {},
 ) =>
   planDesired({

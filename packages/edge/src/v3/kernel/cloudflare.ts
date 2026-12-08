@@ -454,11 +454,6 @@ export interface AccountApi {
 
 /** The name of the Access service token of the session relay. */
 export const RELAY_TOKEN_NAME = "kitshn sessions proxy";
-/**
- * The name of the Access service token that the Worker sends to the card targets of Active Site hooks. It is not the
- * relay token: a target app may see the token, so it admits only other hook targets, never the sessions app.
- */
-export const HOOK_TOKEN_NAME = "kitshn hooks";
 const ServiceTokenAnswer = Schema.Struct({
   id: Schema.String,
   client_id: Schema.String,
@@ -474,7 +469,8 @@ const ListedTokens = Schema.Array(Schema.Struct({ id: Schema.String, name: Schem
  */
 export async function relayServiceToken(
   account: AccountApi,
-  name: typeof RELAY_TOKEN_NAME | typeof HOOK_TOKEN_NAME = RELAY_TOKEN_NAME,
+  /** Starts with `kitshn `, as every name that kitshn makes in Access. */
+  name: string = RELAY_TOKEN_NAME,
 ): Promise<{ readonly id: string; readonly clientId: string; readonly clientSecret: string }> {
   const base = `/accounts/${account.accountId}/access/service_tokens`;
   const listed = Schema.decodeUnknownSync(ListedTokens)(
@@ -570,8 +566,8 @@ export async function reconcileCloudflare(input: {
   readonly expired: readonly store.Wire[];
   /** The Access service token id of the Worker's session relay; null while it has none. */
   readonly relayTokenId?: string | null;
-  /** The Access service token id that hook target cards admit (`HOOK_TOKEN_NAME`); null while it has none. */
-  readonly hookTokenId?: string | null;
+  /** K-414: the hook token id of each card that has one made (`hookTokenName`). */
+  readonly hookTokenIds?: ReadonlyMap<string, string>;
 }): Promise<ReconcileResult> {
   const { sql, graph, registry, config, now, expired } = input;
   const exposures = exposuresOf(graph, registry, config, daemonTunnels(sql, graph));
@@ -597,7 +593,7 @@ export async function reconcileCloudflare(input: {
     accessApps,
     tunnels,
     adminHost: config.adminHost ?? null,
-    hookTokenId: input.hookTokenId ?? null,
+    hookTokenIds: input.hookTokenIds ?? new Map(),
   });
   if (plan.missingTokens.length > 0)
     console.warn(`v3 Members with no Access service token: ${plan.missingTokens.join(", ")}`);

@@ -1,8 +1,18 @@
 // The Active Site runtime contract (`/_kitshn/*` on the host of a `site` card): its config, the storage and live
 // primitives that a backend implements, and the pure checks that every backend shares. No Cloudflare type appears
 // here, so a machine backend (`bun:sqlite`, local disk, native WebSocket) can implement the same contract.
-import { kernelOps, type CardId } from "@kitshn/core";
+import {
+  cardTarget,
+  compileAccess,
+  evaluateRule,
+  kernelOps,
+  type CardId,
+  type Graph,
+  type MemberId,
+  type PauseMode,
+} from "@kitshn/core";
 import { Schema } from "effect";
+import { SITE_KIND } from "./kinds.ts";
 
 /** Every runtime route lives below this prefix. Static uploads may not start with it (`files.publish`). */
 export const ACTIVE_PREFIX = "/_kitshn/";
@@ -26,6 +36,13 @@ export const DEFAULT_MAX_ATTEMPTS = 10;
 export const MAX_MAX_ATTEMPTS = 50;
 /** The rate limit of a hook that sets none, on a site where `everyone` holds `use`. A private site has none. */
 export const DEFAULT_PUBLIC_RATE_LIMIT = { max: 30, windowSec: 60 } as const;
+/** All visitors together may call one hook this many times its per-visitor limit in a window. */
+export const HOOK_TOTAL_FACTOR = 10;
+/** The op names that the rule checks for the grant of a hook, so a Wire with an op list can leave hooks out. */
+export const HOOK_TARGET_OP = "site.hook";
+export const HOOK_STORE_OP = "stores.read";
+/** K-414: the Access service token of one hook target card; every name kitshn makes in Access starts with `kitshn `. */
+export const hookTokenName = (cardId: string) => `kitshn hook ${cardId}`;
 /** The Turnstile token: this header, or this field of a JSON object body (kitshn removes it before delivery). */
 export const TURNSTILE_HEADER = "cf-turnstile-response";
 export const TURNSTILE_FIELD = "_turnstile";
@@ -147,6 +164,75 @@ export const hookStores = (hook: HookConfig): SecretRef[] => [
   ...(hook.turnstile === undefined || hook.turnstile === false ? [] : [hook.turnstile.secretStore]),
 ];
 
+/**
+ * Whether the Member that configured a hook still holds full `use` on a card, for `op`. No passkey (no session proves
+ * one at delivery time), and an Ask counts as no.
+ */
+export function grantUses(
+  graph: Graph,
+  grantedBy: string | undefined,
+  cardId: string,
+  op: string,
+  now: number,
+): boolean {
+  if (grantedBy === undefined || graph.members.get(grantedBy as MemberId)?.kind !== "leaf") return false;
+  return (
+    evaluateRule(
+      graph,
+      {
+        caller: grantedBy as MemberId,
+        passkey: false,
+        requirements: [{ ...cardTarget(cardId as CardId), level: "use", op }],
+      },
+      now,
+    ).verdict === "run"
+  );
+}
+
+/** Whether Access lets anyone in to a card (an `everyone` Bypass), so a hook sends it no token. */
+export const isPublicCard = (graph: Graph, cardId: CardId, now: number) =>
+  compileAccess(graph, cardId, now, "off").bypass;
+
+/**
+ * K-414: the private cards that get a hook token now: each card that a hook calls while the Member who configured it
+ * still uses the card. None during any Pause, so Pause and Lockdown take every hook token out of Access.
+ */
+export function hookTokenCards(graph: Graph, now: number, pauseMode: PauseMode): CardId[] {
+  if (pauseMode !== "off") return [];
+  const cards = new Set<CardId>();
+  for (const site of graph.cards.values()) {
+    if (site.kind !== SITE_KIND) continue;
+    for (const hook of Object.values(activeConfigOf(site.body)?.hooks ?? {})) {
+      if (hook.target.kind !== "card") continue;
+      const cardId = hook.target.cardId as CardId;
+      if (cardId === site.id || !graph.cards.has(cardId) || isPublicCard(graph, cardId, now)) continue;
+      if (grantUses(graph, hook.grantedBy, cardId, HOOK_TARGET_OP, now)) cards.add(cardId);
+    }
+  }
+  return [...cards].sort();
+}
+
+/**
+ * The rate-limit bucket of an anonymous visitor: an IPv4 address, or the /64 of an IPv6 address, because one holder
+ * of a /64 can pick any address in it.
+ */
+export function ipBucket(ip: string | null): string {
+  const text = (ip ?? "").trim().toLowerCase().split("%")[0] ?? "";
+  if (text === "") return "unknown";
+  if (!text.includes(":")) return text;
+  if (text.startsWith("::ffff:") && text.includes(".")) return text.slice("::ffff:".length);
+  const halves = text.split("::");
+  if (halves.length > 2) return text;
+  const left = halves[0] === "" || halves[0] === undefined ? [] : halves[0].split(":");
+  const right = halves.length === 1 || halves[1] === "" ? [] : (halves[1] ?? "").split(":");
+  const fill =
+    halves.length === 2 ? Array.from({ length: Math.max(0, 8 - left.length - right.length) }, () => "0") : [];
+  const groups = [...left, ...fill, ...right].slice(0, 4).map((group) => Number.parseInt(group || "0", 16));
+  if (groups.length < 4 || groups.some((group) => !Number.isInteger(group) || group < 0 || group > 0xffff))
+    return text;
+  return `${groups.map((group) => group.toString(16)).join(":")}::/64`;
+}
+
 /** The rate limit that a hook enforces, or null for none. */
 export function rateLimitOf(
   hook: HookConfig,
@@ -261,6 +347,15 @@ export type HookResolution =
       readonly message: string;
       /** A retry cannot help (the hook or its target went, or its grant did): a queued call fails at once. */
       readonly permanent: boolean;
+      /**
+       * Only on a held problem (`offline`, `token-pending`): what a `queue` hook still needs to take the call, which then
+       * waits without spending attempts.
+       */
+      readonly held?: {
+        readonly targetCard: string;
+        readonly targetPlace: string | null;
+        readonly turnstileSecret: string | null;
+      };
     };
 
 /** The result of one attempt. `body` is the start of the answer, as text. */
@@ -467,8 +562,14 @@ export interface ActiveSiteBackend {
   write(write: KvWrite): Promise<KvWriteResult>;
   /** Takes a WebSocket upgrade of a proven viewer and answers 101. */
   live(request: Request, viewer: LiveViewer): Promise<Response>;
-  /** Counts one call of `key` in a fixed window, in memory; false when the call is over the limit. */
-  rateLimit(key: string, max: number, windowSec: number): Promise<boolean>;
+  /**
+   * Counts one call against every bucket in a fixed window, in memory. False, and nothing counted, when any bucket is
+   * full.
+   */
+  rateLimit(
+    buckets: readonly { readonly key: string; readonly max: number }[],
+    windowSec: number,
+  ): Promise<boolean>;
   /** Stores a queued call and tries it at once; null when the queue is full. */
   enqueue(call: HookEnqueue): Promise<HookDelivery | null>;
   /** The newest queued calls first. */
@@ -477,6 +578,9 @@ export interface ActiveSiteBackend {
     readonly status?: DeliveryStatus;
     readonly limit: number;
   }): Promise<readonly HookDelivery[]>;
-  /** Queues a delivered or failed call again with fresh attempts; null when no such call, or it is still pending. */
-  replay(id: string): Promise<HookDelivery | null>;
+  /**
+   * Queues a delivered or failed call again with fresh attempts; null when no such call or it is still pending,
+   * `full` when the queue holds its maximum.
+   */
+  replay(id: string): Promise<HookDelivery | null | "full">;
 }

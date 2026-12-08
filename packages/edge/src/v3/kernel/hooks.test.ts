@@ -1,11 +1,13 @@
-import type { CardId, PauseMode } from "@kitshn/core/client";
-import { describe, expect, it } from "vitest";
+import { EVERYONE_MEMBER_ID, type CardId, type PauseMode } from "@kitshn/core/client";
+import { beforeEach, describe, expect, it } from "vitest";
 import { PluginError } from "../plugins/contract.ts";
 import { T0, wire, world } from "../reconcile/testkit.ts";
 import type { HookConfig, HookResolution, SecretRef } from "../shared/active-site.ts";
 import { queueSitesOnPlace, resolveHook, type HookResolveDeps } from "./hooks.ts";
 
 const HOOK_TOKEN = { clientId: "hooks.access", clientSecret: "hooks-secret" };
+/** The cards whose hook token a resolve asked for. */
+let tokensAsked: string[] = [];
 
 /** Card `app` (on place `mac`) answers at app.example.com; `board` is the site; `vault` a secret store. */
 function deps(
@@ -14,12 +16,19 @@ function deps(
     wires?: ReturnType<typeof wire>[];
     pauseMode?: PauseMode;
     store?: (ref: SecretRef) => string;
+    offline?: boolean;
+    managed?: boolean;
+    token?: boolean;
+    publicApp?: boolean;
   } = {},
 ): HookResolveDeps {
   const graph = world(
-    more.wires ?? [
-      wire("app", { card: "app" }, "alice", { level: "use" }),
-      wire("vault", { card: "vault" }, "alice", { level: "use" }),
+    [
+      ...(more.wires ?? [
+        wire("app", { card: "app" }, "alice", { level: "use" }),
+        wire("vault", { card: "vault" }, "alice", { level: "use" }),
+      ]),
+      ...(more.publicApp === true ? [wire("open", { card: "app" }, EVERYONE_MEMBER_ID)] : []),
     ],
     {
       cards: [
@@ -34,7 +43,15 @@ function deps(
     pauseMode: more.pauseMode ?? "off",
     now: T0,
     reservedHosts: ["kit.example.com"],
-    hookToken: async () => HOOK_TOKEN,
+    hookToken: async (cardId) => {
+      tokensAsked.push(cardId);
+      return more.token === false ? null : HOOK_TOKEN;
+    },
+    managedHost: (cardId, host) => more.managed !== false && cardId === "app" && host === "app.example.com",
+    isPlaceOnline: (placeId) => {
+      expect(placeId).toBe("mac");
+      return more.offline !== true;
+    },
     readStore: async (memberId, ref) => {
       expect(memberId).toBe("alice");
       if (more.store === undefined) throw new PluginError("not-found", "no key");
@@ -58,6 +75,37 @@ const failure = (resolution: HookResolution) => {
 };
 
 describe("resolveHook", () => {
+  beforeEach(() => {
+    tokensAsked = [];
+  });
+
+  it("sends a card only its own token, and only when it is private and kitshn exposes its address", async () => {
+    const headersOf = async (input: HookResolveDeps) => {
+      const resolution = await resolveHook(input, "board", "submit", false);
+      return resolution.ok ? resolution.dispatch.headers : null;
+    };
+    expect(await headersOf(deps({ submit: toCard }))).toMatchObject({
+      "cf-access-client-id": "hooks.access",
+    });
+    expect(tokensAsked).toEqual(["app"]);
+    tokensAsked = [];
+    expect(await headersOf(deps({ submit: toCard }, { publicApp: true }))).toEqual({});
+    expect(await headersOf(deps({ submit: toCard }, { managed: false }))).toEqual({});
+    expect(tokensAsked).toEqual([]);
+  });
+
+  it("waits, with what a queue needs, while the machine is offline or the token is not made", async () => {
+    const offline = await resolveHook(deps({ submit: toCard }, { offline: true }), "board", "submit", false);
+    expect(offline).toMatchObject({
+      ok: false,
+      code: "offline",
+      permanent: false,
+      held: { targetCard: "app", targetPlace: "mac", turnstileSecret: null },
+    });
+    const pending = await resolveHook(deps({ submit: toCard }, { token: false }), "board", "submit", false);
+    expect(pending).toMatchObject({ ok: false, status: 503, code: "token-pending", permanent: false });
+  });
+
   it("resolves a card target from the map, with the hook token and the place of the card", async () => {
     expect(await resolveHook(deps({ submit: toCard }), "board", "submit", false)).toEqual({
       ok: true,
@@ -115,10 +163,13 @@ describe("resolveHook", () => {
       "https://board.example.com/_kitshn/hook/notify",
       "https://kit.example.com/op/x",
       "not a url",
-    ])
-      expect(failure(await resolveHook(at(url), "board", "notify", false)), url).toMatchObject({
-        permanent: true,
-      });
+    ]) {
+      const resolution = await resolveHook(at(url), "board", "notify", false);
+      expect(failure(resolution), url).toMatchObject({ permanent: true });
+      // The URL comes from a secret: no message names its host.
+      if (!resolution.ok && URL.canParse(url))
+        expect(resolution.message, url).not.toContain(new URL(url).hostname);
+    }
   });
 
   it("keeps trying when a store key is missing, and reads the Turnstile secret only when asked", async () => {

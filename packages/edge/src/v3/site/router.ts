@@ -8,6 +8,7 @@ import {
   DEFAULT_HOOK_BODY_BYTES,
   DEFAULT_MAX_ATTEMPTS,
   HOOK_ROUTE,
+  HOOK_TOTAL_FACTOR,
   HOP_HEADER,
   LOGIN_PATH,
   MAX_HOPS,
@@ -17,6 +18,7 @@ import {
   TURNSTILE_HEADER,
   etagOf,
   hookBody,
+  ipBucket,
   keyProblem,
   parseHop,
   parseIfMatch,
@@ -262,8 +264,13 @@ async function hook(
   if ((limit !== null || queued) && backend === null) return noBackend();
   const ip = request.headers.get("cf-connecting-ip");
   if (limit !== null) {
-    const visitor = site.caller.principalId ?? `ip:${ip ?? "unknown"}`;
-    if (!(await backend!.rateLimit(`${name}\n${visitor}`, limit.max, limit.windowSec)))
+    const visitor = site.caller.principalId ?? `ip:${ipBucket(ip)}`;
+    const buckets = [
+      { key: `${name}\n${visitor}`, max: limit.max },
+      // All visitors together: rotating addresses cannot flood one hook past this ceiling.
+      { key: `${name}\n*`, max: limit.max * HOOK_TOTAL_FACTOR },
+    ];
+    if (!(await backend!.rateLimit(buckets, limit.windowSec)))
       return json(
         { error: { code: "rate-limited", message: `At most ${limit.max} calls in ${limit.windowSec} s.` } },
         429,
@@ -277,11 +284,17 @@ async function hook(
     ? takeTurnstile(request.headers.get(TURNSTILE_HEADER), body.value)
     : { token: null, payload: body.value };
   const resolution = await runtime.resolveHook(name, turnstile);
-  if (!resolution.ok) return fail(resolution.status, resolution.code, resolution.message);
+  // A queue hook takes a call while the machine is offline or its token is pending; the call waits in the queue.
+  const held = !resolution.ok && queued ? (resolution.held ?? null) : null;
+  // A visitor sees no URL, store, card address or fetch error; `site.deliveries` shows the details to control.
+  if (!resolution.ok && held === null)
+    return resolution.permanent
+      ? fail(500, "hook-config", "Hook configuration error")
+      : fail(503, "hook-unavailable", "Hook target unavailable");
   if (turnstile) {
     if (token === null)
       return fail(403, "turnstile", `This hook needs a Turnstile token (${TURNSTILE_HEADER}).`);
-    const secret = resolution.turnstileSecret;
+    const secret = resolution.ok ? resolution.turnstileSecret : (held?.turnstileSecret ?? null);
     if (secret === null || !(await verifyTurnstile(secret, token, ip, runtime.fetch)))
       return fail(403, "turnstile", "Turnstile did not accept the token.");
   }
@@ -302,23 +315,18 @@ async function hook(
       body: text,
       hop,
       maxAttempts: config.maxAttempts ?? DEFAULT_MAX_ATTEMPTS,
-      targetCard: resolution.targetCard,
-      targetPlace: resolution.targetPlace,
+      targetCard: resolution.ok ? resolution.targetCard : (held?.targetCard ?? null),
+      targetPlace: resolution.ok ? resolution.targetPlace : (held?.targetPlace ?? null),
       createdBy: caller.principalId,
     });
     if (delivery === null) return fail(429, "queue-full", "This site has too many calls waiting; try later.");
     return json({ deliveryId: delivery.id, status: delivery.status }, 202);
   }
+  if (!resolution.ok) return fail(503, "hook-unavailable", "Hook target unavailable");
   const outcome = await deliver(resolution.dispatch, text, hop, runtime.fetch);
-  return json(
-    {
-      status: outcome.ok ? "delivered" : "failed",
-      upstreamStatus: outcome.status,
-      body: outcome.body,
-      ...(outcome.error === null ? {} : { error: outcome.error }),
-    },
-    outcome.ok ? 200 : 502,
-  );
+  return outcome.ok
+    ? json({ status: "delivered", upstreamStatus: outcome.status, body: outcome.body })
+    : json({ status: "failed", upstreamStatus: outcome.status, error: "Hook delivery failed" }, 502);
 }
 
 const featureOff = (feature: ActiveFeature) =>

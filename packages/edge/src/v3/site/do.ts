@@ -23,7 +23,7 @@ import {
   type LiveMessage,
   type LiveViewer,
 } from "../shared/active-site.ts";
-import { deliver, type Fetch } from "./hooks.ts";
+import { DELIVERY_ID_HEADER, deliver, type Fetch } from "./hooks.ts";
 
 /** The proven viewer of a live upgrade, as JSON. Only the router sets it: the object is not reachable from outside. */
 export const VIEWER_HEADER = "x-kitshn-site-viewer";
@@ -86,12 +86,42 @@ const PENDING = "status IN ('queued', 'retrying')";
 /** A site holds at most this many calls that wait, and keeps this many finished ones for the log and Replay. */
 export const MAX_PENDING = 200;
 export const KEEP_FINISHED = 200;
-/** One alarm or flush tries at most this many calls, so one run stays inside the subrequest limit. */
+/** One alarm tries at most this many calls, so one run stays inside the subrequest limit. */
 const ATTEMPTS_PER_RUN = 20;
+/**
+ * A flush on reconnect makes the waiting calls due this long after the machine connects, so its tunnel can come up
+ * first and the first try does not spend an attempt on a 502.
+ */
+export const FLUSH_DELAY_MS = 5_000;
+/** While an attempt runs, an alarm stays planned this far ahead, so a restart in the middle of it strands no call. */
+export const SAFETY_ALARM_MS = 60_000;
+/** The columns of a delivery without its payload, so a listing never loads the bodies. */
+const DELIVERY_COLUMNS = `id, site_id, hook, status, attempts, max_attempts, next_retry_at, hop, target_card,
+  target_place, last_status, last_error, created_by, created_at, updated_at`;
+const PRUNE_FINISHED = `DELETE FROM hook_deliveries WHERE status IN ('delivered', 'failed') AND id NOT IN (
+  SELECT id FROM hook_deliveries WHERE status IN ('delivered', 'failed') ORDER BY updated_at DESC LIMIT ?)`;
+
+/**
+ * How long a call waits on a problem that spends no attempt (kitshn paused, the machine offline, the card's hook
+ * token not made yet), or null for any other problem.
+ * Offline waits longest: the machine's reconnect flushes the call anyway.
+ */
+export function holdMs(code: string): number | null {
+  switch (code) {
+    case "paused":
+      return 15 * 60_000;
+    case "offline":
+      return 60 * 60_000;
+    case "token-pending":
+      return 5 * 60_000;
+    default:
+      return null;
+  }
+}
 /** The in-memory rate windows of one site; past this, expired windows go, then the oldest. */
 const MAX_RATE_WINDOWS = 10_000;
 
-const deliveryOf = (row: DeliveryRow): HookDelivery => ({
+const deliveryOf = (row: Omit<DeliveryRow, "payload_json">): HookDelivery => ({
   id: row.id,
   hook: row.hook,
   status: row.status,
@@ -249,17 +279,30 @@ export class SiteDO extends DurableObject {
     return (input, init) => fetch(input, init);
   }
 
-  /** RPC: one call of `key` in its fixed window; false when it is over `max`. A new object starts with no windows. */
-  async rateLimit(key: string, max: number, windowSec: number): Promise<boolean> {
+  /**
+   * RPC: one call against every bucket in its fixed window. False, and nothing counted, when any bucket is full. A new
+   * object starts with no windows.
+   */
+  async rateLimit(
+    buckets: readonly { readonly key: string; readonly max: number }[],
+    windowSec: number,
+  ): Promise<boolean> {
     const now = Date.now();
-    const ms = windowSec * 1000;
-    const seen = this.windows.get(key);
-    if (seen !== undefined && now - seen.start < seen.ms) {
-      if (seen.count >= max) return false;
-      seen.count++;
-      return true;
+    const current = (key: string) => {
+      const seen = this.windows.get(key);
+      return seen !== undefined && now - seen.start < seen.ms ? seen : undefined;
+    };
+    if (buckets.some(({ key, max }) => (current(key)?.count ?? 0) >= max)) return false;
+    for (const { key } of buckets) {
+      const seen = current(key);
+      if (seen !== undefined) seen.count++;
+      else this.startWindow(key, now, windowSec * 1000);
     }
-    if (seen === undefined && this.windows.size >= MAX_RATE_WINDOWS) {
+    return true;
+  }
+
+  private startWindow(key: string, now: number, ms: number): void {
+    if (!this.windows.has(key) && this.windows.size >= MAX_RATE_WINDOWS) {
       for (const [each, window] of this.windows)
         if (now - window.start >= window.ms) this.windows.delete(each);
       // Every window is current: the oldest goes, so memory stays bounded and a flood forgets its oldest senders.
@@ -269,7 +312,6 @@ export class SiteDO extends DurableObject {
       }
     }
     this.windows.set(key, { start: now, ms, count: 1 });
-    return true;
   }
 
   private row(id: string): DeliveryRow | null {
@@ -279,13 +321,17 @@ export class SiteDO extends DurableObject {
     return row ?? null;
   }
 
+  private queueFull(): boolean {
+    const [pending] = this.ctx.storage.sql
+      .exec<{ count: number }>(`SELECT COUNT(*) AS count FROM hook_deliveries WHERE ${PENDING}`)
+      .toArray();
+    return (pending?.count ?? 0) >= MAX_PENDING;
+  }
+
   /** RPC: stores a queued call, due now, so the alarm tries it at once. Null when the queue is full. */
   async enqueue(call: HookEnqueue): Promise<HookDelivery | null> {
     const sql = this.ctx.storage.sql;
-    const [pending] = sql
-      .exec<{ count: number }>(`SELECT COUNT(*) AS count FROM hook_deliveries WHERE ${PENDING}`)
-      .toArray();
-    if ((pending?.count ?? 0) >= MAX_PENDING) return null;
+    if (this.queueFull()) return null;
     const id = crypto.randomUUID();
     const now = Date.now();
     sql.exec(
@@ -305,11 +351,7 @@ export class SiteDO extends DurableObject {
       now,
       now,
     );
-    sql.exec(
-      `DELETE FROM hook_deliveries WHERE status IN ('delivered', 'failed') AND id NOT IN (
-         SELECT id FROM hook_deliveries WHERE status IN ('delivered', 'failed') ORDER BY updated_at DESC LIMIT ?)`,
-      KEEP_FINISHED,
-    );
+    sql.exec(PRUNE_FINISHED, KEEP_FINISHED);
     const row = this.row(id) as DeliveryRow;
     this.broadcastHook(row);
     await this.schedule();
@@ -334,8 +376,8 @@ export class SiteDO extends DurableObject {
     }
     const clause = where.length === 0 ? "" : `WHERE ${where.join(" AND ")}`;
     return this.ctx.storage.sql
-      .exec<DeliveryRow>(
-        `SELECT * FROM hook_deliveries ${clause} ORDER BY created_at DESC, id LIMIT ?`,
+      .exec<Omit<DeliveryRow, "payload_json">>(
+        `SELECT ${DELIVERY_COLUMNS} FROM hook_deliveries ${clause} ORDER BY created_at DESC, id LIMIT ?`,
         ...bindings,
         filter.limit,
       )
@@ -343,11 +385,12 @@ export class SiteDO extends DurableObject {
       .map(deliveryOf);
   }
 
-  /** RPC: a delivered or failed call goes back in the queue with fresh attempts, due now. */
-  async replay(id: string): Promise<HookDelivery | null> {
+  /** RPC: a delivered or failed call goes back in the queue with fresh attempts, due now; null when it cannot. */
+  async replay(id: string): Promise<HookDelivery | null | "full"> {
     const row = this.row(id);
     if (row === null || this.inflight.has(id) || (row.status !== "delivered" && row.status !== "failed"))
       return null;
+    if (this.queueFull()) return "full";
     const now = Date.now();
     this.ctx.storage.sql.exec(
       `UPDATE hook_deliveries SET status = 'queued', attempts = 0, next_retry_at = ?, last_status = NULL,
@@ -363,23 +406,19 @@ export class SiteDO extends DurableObject {
   }
 
   /**
-   * RPC of the kernel: the machine of `placeId` connected again, so every waiting call to one of its cards goes now
-   * instead of at its next retry. Returns how many it tried.
+   * RPC of the kernel: the machine of `placeId` connected again, so every waiting call to one of its cards comes due
+   * in `FLUSH_DELAY_MS` instead of at its next retry. Returns how many calls it moved.
    */
   async flushTargetPlace(placeId: string): Promise<number> {
-    const rows = this.ctx.storage.sql
-      .exec<DeliveryRow>(
-        `SELECT * FROM hook_deliveries WHERE ${PENDING} AND target_place = ? ORDER BY created_at LIMIT ?`,
-        placeId,
-        ATTEMPTS_PER_RUN + this.inflight.size,
-      )
-      .toArray()
-      .filter((row) => !this.inflight.has(row.id))
-      .slice(0, ATTEMPTS_PER_RUN);
-    if (rows.length === 0) return 0;
-    await Promise.all(rows.map((row) => this.attempt(row)));
-    await this.schedule();
-    return rows.length;
+    const due = Date.now() + FLUSH_DELAY_MS;
+    const moved = this.ctx.storage.sql.exec(
+      `UPDATE hook_deliveries SET next_retry_at = ? WHERE ${PENDING} AND target_place = ? AND next_retry_at > ?`,
+      due,
+      placeId,
+      due,
+    ).rowsWritten;
+    if (moved > 0) await this.schedule();
+    return moved;
   }
 
   /** The alarm tries every due call (at most `ATTEMPTS_PER_RUN`), then plans the next one. */
@@ -400,10 +439,10 @@ export class SiteDO extends DurableObject {
 
   /**
    * K-1302: one alarm, for the next due call that no attempt holds. A call under way keeps its due time, so a restart
-   * in the middle of an attempt tries it again (at least once, never lost).
+   * in the middle of an attempt tries it again (at least once, never lost); while one runs, a safety alarm stays.
    */
   private async schedule(): Promise<void> {
-    const next = this.ctx.storage.sql
+    const waiting = this.ctx.storage.sql
       .exec<{ id: string; next_retry_at: number | null }>(
         `SELECT id, next_retry_at FROM hook_deliveries WHERE ${PENDING}`,
       )
@@ -413,6 +452,8 @@ export class SiteDO extends DurableObject {
         (min, row) => (min === null || row.next_retry_at! < min ? row.next_retry_at : min),
         null,
       );
+    const safety = this.inflight.size > 0 ? Date.now() + SAFETY_ALARM_MS : null;
+    const next = waiting === null ? safety : safety === null ? waiting : Math.min(waiting, safety);
     const current = await this.ctx.storage.getAlarm();
     if (next === null) {
       if (current !== null) await this.ctx.storage.deleteAlarm();
@@ -421,18 +462,29 @@ export class SiteDO extends DurableObject {
     if (current === null || next < current) await this.ctx.storage.setAlarm(next);
   }
 
-  /** One attempt of a waiting call: resolve where it goes now, send it, and write the result. Never throws. */
+  /**
+   * One attempt of a waiting call: resolve where it goes now, send it, and write the result. A held problem (Pause, an
+   * offline machine, a token not made yet) waits without spending an attempt. Never throws.
+   */
   private async attempt(row: DeliveryRow): Promise<void> {
     this.inflight.add(row.id);
     let outcome: Pick<DeliveryOutcome, "ok" | "retryable" | "status" | "error">;
     let target = { card: row.target_card, place: row.target_place };
+    let hold: number | null = null;
     try {
       const resolution = await this.resolver().resolveHook(row.site_id, row.hook, false);
       if (resolution.ok) {
         target = { card: resolution.targetCard, place: resolution.targetPlace };
-        outcome = await deliver(resolution.dispatch, row.payload_json, row.hop, this.fetcher());
-      } else
+        const dispatch = {
+          ...resolution.dispatch,
+          // Each attempt names its call, so a target can drop a second copy (delivery is at least once).
+          headers: { ...resolution.dispatch.headers, [DELIVERY_ID_HEADER]: row.id },
+        };
+        outcome = await deliver(dispatch, row.payload_json, row.hop, this.fetcher());
+      } else {
+        hold = holdMs(resolution.code);
         outcome = { ok: false, retryable: !resolution.permanent, status: null, error: resolution.message };
+      }
     } catch (error) {
       console.error(`v3 site hook ${row.hook} attempt failed`, error);
       outcome = { ok: false, retryable: true, status: null, error: "kitshn could not resolve the hook." };
@@ -443,6 +495,17 @@ export class SiteDO extends DurableObject {
       if (current === null || current.attempts !== row.attempts || current.updated_at !== row.updated_at)
         return;
       const now = Date.now();
+      if (hold !== null) {
+        // The status and attempts stay; no live event, since nothing a page shows changed.
+        this.ctx.storage.sql.exec(
+          "UPDATE hook_deliveries SET next_retry_at = ?, last_error = ?, updated_at = ? WHERE id = ?",
+          now + hold,
+          outcome.error,
+          now,
+          row.id,
+        );
+        return;
+      }
       const attempts = row.attempts + 1;
       const status: DeliveryStatus = outcome.ok
         ? "delivered"
@@ -462,14 +525,16 @@ export class SiteDO extends DurableObject {
         now,
         row.id,
       );
-      this.broadcastHook(this.row(row.id) as DeliveryRow);
+      if (status !== "retrying") this.ctx.storage.sql.exec(PRUNE_FINISHED, KEEP_FINISHED);
+      const written = this.row(row.id);
+      if (written !== null) this.broadcastHook(written);
     } finally {
       this.inflight.delete(row.id);
     }
   }
 
   /** A `hook` event goes to every socket, without who sent the call or its error text. */
-  private broadcastHook(row: DeliveryRow): void {
+  private broadcastHook(row: Omit<DeliveryRow, "payload_json">): void {
     const sockets = this.ctx.getWebSockets();
     if (sockets.length === 0) return;
     const message: LiveMessage = {
@@ -617,7 +682,7 @@ export function cloudflareSiteBackend(
   return {
     read: (scope, key) => stub.read(scope, key),
     write: (write) => stub.write(write),
-    rateLimit: (key, max, windowSec) => stub.rateLimit(key, max, windowSec),
+    rateLimit: (buckets, windowSec) => stub.rateLimit(buckets, windowSec),
     enqueue: (call) => stub.enqueue(call),
     deliveries: (filter) => stub.deliveries(filter),
     replay: (id) => stub.replay(id),

@@ -10,6 +10,8 @@ import {
 export type Fetch = typeof fetch;
 
 export const DELIVERY_TIMEOUT_MS = 10_000;
+/** The id of a queued call, on each of its attempts, so a target can drop a second copy. */
+export const DELIVERY_ID_HEADER = "x-kitshn-delivery-id";
 /** The answer of a target that a caller or the delivery log sees: its first characters only. */
 export const ANSWER_MAX_CHARS = 2048;
 const ERROR_MAX_CHARS = 300;

@@ -91,7 +91,6 @@ import { deployed, envChanged, removed, type DriftDeps } from "./drift.ts";
 import { EnvBindings, type EnvBindings as EnvBindingsType } from "../../../../kitshn/src/v3/env.ts";
 import {
   reconcileCloudflare,
-  HOOK_TOKEN_NAME,
   RELAY_TOKEN_NAME,
   relayServiceToken,
   type AccountApi,
@@ -100,7 +99,8 @@ import {
 import { Writer } from "./changes.ts";
 import {
   activeConfigOf,
-  hookTargetCards,
+  hookTokenCards,
+  hookTokenName,
   type ActiveConfig,
   type HookResolution,
   type SecretRef,
@@ -221,8 +221,11 @@ export const TAB_TAG = "kitshn:tab";
 const SSH_CA_SECRET = "ssh-ca";
 /** The name of the sealed Access service token of the session relay in the `secrets` table. */
 const RELAY_TOKEN_SECRET = "session-relay-token";
-/** The name of the sealed Access service token of Active Site hooks (`HOOK_TOKEN_NAME`) in the `secrets` table. */
-const HOOK_TOKEN_SECRET = "site-hook-token";
+/**
+ * K-414: the name of the sealed hook token of one card in the `secrets` table. Sealed like the relay token, never in
+ * `plugin_kv` or the state export.
+ */
+const hookTokenSecret = (cardId: string) => `site-hook-token:${cardId}`;
 
 /** The Access service token of the session relay, as the `secrets` table keeps it. */
 const RelayToken = Schema.Struct({ id: Schema.String, clientId: Schema.String, clientSecret: Schema.String });
@@ -547,7 +550,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return values;
   }
 
-  /** A sealed service token of kitshn (`RELAY_TOKEN_SECRET`, `HOOK_TOKEN_SECRET`), or null while it has none. */
+  /** A sealed service token of kitshn (`RELAY_TOKEN_SECRET`, `hookTokenSecret`), or null while it has none. */
   private async storedToken(secret: string): Promise<RelayToken | null> {
     const key = this.secretsKey();
     if (key === null) return null;
@@ -565,10 +568,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * export. The reconciler calls it before each run. A failure is logged, and what needs the token stays off until a
    * later run.
    */
-  private async ensureToken(
-    secret: string,
-    name: typeof RELAY_TOKEN_NAME | typeof HOOK_TOKEN_NAME,
-  ): Promise<RelayToken | null> {
+  private async ensureToken(secret: string, name: string): Promise<RelayToken | null> {
     const key = this.secretsKey();
     const account = this.accountApi();
     if (key === null) return null;
@@ -592,14 +592,18 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return this.ensureToken(RELAY_TOKEN_SECRET, RELAY_TOKEN_NAME);
   }
 
-  /** The hook token, made only once a site has a hook to a card, so a kitshn with no such hook makes no token. */
-  private ensureHookToken(graph: Graph): Promise<RelayToken | null> {
-    const wanted = [...graph.cards.values()].some(
-      (card) => card.kind === SITE_KIND && hookTargetCards(activeConfigOf(card.body)).length > 0,
-    );
-    return wanted
-      ? this.ensureToken(HOOK_TOKEN_SECRET, HOOK_TOKEN_NAME)
-      : this.storedToken(HOOK_TOKEN_SECRET);
+  /**
+   * K-414: one hook token per private card that a hook may call now (`hookTokenCards`), made once. Returns the token
+   * id of each; a card whose token could not be made yet is missing, so its hooks wait (`token-pending`).
+   * Known limit: a token whose card no longer needs it stays in Access, unused by any app. Revisit if they pile up.
+   */
+  private async ensureHookTokens(graph: Graph, now: number): Promise<Map<string, string>> {
+    const ids = new Map<string, string>();
+    for (const cardId of hookTokenCards(graph, now, pauseModeOf(this.ctx.storage.sql))) {
+      const token = await this.ensureToken(hookTokenSecret(cardId), hookTokenName(cardId));
+      if (token !== null) ids.set(cardId, token.id);
+    }
+    return ids;
   }
 
   /**
@@ -1405,13 +1409,27 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         pauseMode: pauseModeOf(sql),
         now: Date.now(),
         reservedHosts: host === null ? [] : [host],
-        hookToken: () => this.storedToken(HOOK_TOKEN_SECRET),
+        hookToken: (cardId) => this.storedToken(hookTokenSecret(cardId)),
+        managedHost: (cardId, host) => this.managedHost(sql, cardId, host),
+        isPlaceOnline: (placeId) => this.machineStatus(placeId).online,
         readStore: (memberId, ref) => this.readHookStore(memberId, ref),
       },
       siteId,
       hook,
       withTurnstile,
     );
+  }
+
+  /** Whether kitshn exposes `host` for the card, in its zone or one of its extra zones (K-1111). */
+  private managedHost(sql: SqlStorage, cardId: CardId, host: string): boolean {
+    const zones = [
+      this.deployment()?.zone ?? "",
+      ...(this.cloudflare()?.extraZones ?? []).map((zone) => zone.name),
+    ]
+      .map((zone) => zone.toLowerCase())
+      .filter((zone) => zone !== "");
+    if (!zones.some((zone) => host === zone || host.endsWith(`.${zone}`))) return false;
+    return claimedHostnames(sql, loadGraph(sql)).get(host) === cardId;
   }
 
   /** One store value through `stores.read` as the Member that granted a hook; the hook resolver checked the rule. */
@@ -1441,7 +1459,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * of at their next retry. No other site wakes.
    */
   private machineCameOnline(placeId: CardId): void {
-    const sites = queueSitesOnPlace(loadGraph(this.ctx.storage.sql), placeId);
+    let sites: CardId[];
+    try {
+      sites = queueSitesOnPlace(loadGraph(this.ctx.storage.sql), placeId);
+    } catch (error) {
+      // A hook flush never breaks the handshake of a daemon.
+      console.error(`v3 hook flush for ${placeId} not planned`, error);
+      return;
+    }
     if (sites.length === 0) return;
     this.ctx.waitUntil(
       Promise.all(
@@ -2278,7 +2303,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     }
     const relay = await this.ensureRelayToken();
     const graph = loadGraph(sql);
-    const hooks = await this.ensureHookToken(graph);
+    const hookTokenIds = await this.ensureHookTokens(graph, now);
     const result = await reconcileCloudflare({
       sql,
       graph,
@@ -2287,7 +2312,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       now,
       expired,
       relayTokenId: relay?.id ?? null,
-      hookTokenId: hooks?.id ?? null,
+      hookTokenIds,
     });
     // The reconciler may have made Access apps, so daemons get their new `access` push.
     this.pushGrants();

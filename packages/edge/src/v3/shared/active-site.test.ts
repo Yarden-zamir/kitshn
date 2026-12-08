@@ -10,6 +10,7 @@ import {
   hasActiveFeatures,
   hookBody,
   hookPathProblem,
+  ipBucket,
   keyProblem,
   mergePatch,
   parseHop,
@@ -138,5 +139,18 @@ describe("Active Site hooks", () => {
     expect(takeTurnstile(null, { _turnstile: "tok", a: 1 })).toEqual({ token: "tok", payload: { a: 1 } });
     expect(takeTurnstile("head", { _turnstile: "tok" })).toEqual({ token: "head", payload: {} });
     expect(takeTurnstile(null, [1])).toEqual({ token: null, payload: [1] });
+  });
+});
+
+describe("ipBucket", () => {
+  it("keeps an IPv4 address and folds an IPv6 address into its /64", () => {
+    expect(ipBucket("203.0.113.9")).toBe("203.0.113.9");
+    expect(ipBucket("::ffff:203.0.113.9")).toBe("203.0.113.9");
+    const bucket = "2001:db8:1:2::/64";
+    for (const ip of ["2001:db8:1:2:aaaa::1", "2001:db8:1:2:ffff:1:2:3", "2001:DB8:0001:0002::9%eth0"])
+      expect(ipBucket(ip), ip).toBe(bucket);
+    expect(ipBucket("2001:db8::1")).toBe("2001:db8:0:0::/64");
+    expect(ipBucket("2001:db8:1:3::1")).not.toBe(bucket);
+    expect([ipBucket(null), ipBucket("")]).toEqual(["unknown", "unknown"]);
   });
 });

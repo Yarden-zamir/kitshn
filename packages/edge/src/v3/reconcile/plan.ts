@@ -18,7 +18,7 @@ import {
   type Graph,
   type PauseMode,
 } from "@kitshn/core/client";
-import { LOGIN_PATH, activeConfigOf, hasActiveFeatures, hookTargetCards } from "../shared/active-site.ts";
+import { LOGIN_PATH, activeConfigOf, hasActiveFeatures, hookTokenCards } from "../shared/active-site.ts";
 import { SITE_KIND } from "../shared/kinds.ts";
 
 /** Everything kitshn makes in Access has a name with this start, so kitshn never touches other objects (K-408). */
@@ -75,10 +75,10 @@ export interface PlanInput {
   /** The admin host (`KITSHN_HOST`), lowercase: its `/public/op` path gets a Bypass for `everyone`. null: none. */
   readonly adminHost?: string | null;
   /**
-   * The Access service token of Active Site hooks (`HOOK_TOKEN_NAME`). The app of each card that a hook calls admits
-   * it, so the Worker delivers hooks there; `site.configure` checked that the configurer uses that card. null: none.
+   * K-414: the hook token id of each card that has one. A card's app admits only its own token, and only while
+   * `hookTokenCards` names the card: a hook calls it, the configurer still uses it, and kitshn is not paused.
    */
-  readonly hookTokenId?: string | null;
+  readonly hookTokenIds?: ReadonlyMap<string, string>;
 }
 
 /**
@@ -573,7 +573,7 @@ export function planDesired({
   tunnels,
   sessions = null,
   adminHost = null,
-  hookTokenId = null,
+  hookTokenIds = new Map(),
 }: PlanInput): Plan {
   const objects: DesiredCfObject[] = [
     ...(sessions === null ? [] : sessionsObjects(sessions)),
@@ -581,13 +581,7 @@ export function planDesired({
   ];
   const sessionHosts = new Set(sessions?.hostnames.map((host) => host.toLowerCase()) ?? []);
   const missingTokens = new Set<string>();
-  const hookTargets = new Set<CardId>(
-    hookTokenId === null
-      ? []
-      : [...graph.cards.values()].flatMap((card) =>
-          card.kind === SITE_KIND ? hookTargetCards(activeConfigOf(card.body)) : [],
-        ),
-  );
+  const hookTargets = new Set<CardId>(hookTokenCards(graph, now, pauseMode));
   const accessOf = new Map<CardId, { access: AccessPolicy; policyKeys: string[] }>();
   const loginPolicyKeys = new Map<CardId, string[]>();
   /** The host rule of each tunnel exposure; the path rules come later. */
@@ -599,7 +593,8 @@ export function planDesired({
     let compiled = accessOf.get(cardId);
     if (compiled === undefined) {
       const access = compileAccess(graph, cardId, now, pauseMode);
-      const hookToken = hookTokenId !== null && hookTargets.has(cardId) ? [hookTokenId] : [];
+      const hookTokenId = hookTargets.has(cardId) ? hookTokenIds.get(cardId) : undefined;
+      const hookToken = hookTokenId === undefined ? [] : [hookTokenId];
       const policies = policiesOf(cardId, access, serviceTokenId, missingTokens, "", hookToken);
       objects.push(...policies);
       compiled = { access, policyKeys: policies.map((policy) => policy.key) };
