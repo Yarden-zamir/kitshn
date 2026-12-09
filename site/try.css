@@ -293,8 +293,8 @@
 .try-new {
   position: absolute;
   z-index: 3;
-  padding: 3px 12px;
-  font-size: 0.8rem;
+  padding: 2px 9px;
+  font-size: 0.75rem;
 }
 .try-new.down,
 .try-form .btn.down {

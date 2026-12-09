@@ -35,7 +35,6 @@
     control: { tag: "CONTROL", verb: "control" },
   };
 
-  // The first Room is the one that the opening drags the new site into. Private is always the last Room.
   /** The Room of the built-in Everyone Member, on both maps: a view Wire for anyone with the address. */
   const PUBLIC = {
     id: "public",
@@ -43,6 +42,7 @@
     color: "var(--green)",
     wires: [{ who: "Everyone", people: "anyone with the address", level: "view", everyone: true }],
   };
+  // The first Room is the one that the opening drags the new site into. Private is always the last Room.
   const ROOMS = [
     {
       id: "friends",
@@ -487,6 +487,7 @@
     stopHint();
     form.hidden = !form.hidden;
     if (form.hidden) return closeForm();
+    placeTools();
     input.placeholder = SUGGESTED.find((name) => !cards.some((card) => card.name === name)) ?? "My site";
     input.focus({ preventScroll: true });
   });
@@ -564,10 +565,14 @@
   /** Add site sits on the title line of Private, where new sites start, at the size of the page and not of the map. */
   function placeTools() {
     const room = rooms.at(-1);
-    const right = `${root.clientWidth - (room.x + room.w - 12) * scale}px`;
+    const rightPx = root.clientWidth - (room.x + room.w - 12) * scale;
     const top = room.y * scale - addButton.offsetHeight / 2;
-    Object.assign(addButton.style, { right, top: `${top}px` });
-    Object.assign(form.style, { right, top: `${top + addButton.offsetHeight + 8}px` });
+    Object.assign(addButton.style, { right: `${rightPx}px`, top: `${top}px` });
+    // Keep the form inside the map when Private sits on the left half of a narrow desktop hero.
+    const gutter = 8;
+    const formWidth = form.offsetWidth || 276;
+    const formRight = Math.min(rightPx, Math.max(gutter, root.clientWidth - formWidth - gutter));
+    Object.assign(form.style, { right: `${formRight}px`, top: `${top + addButton.offsetHeight + 8}px` });
   }
 
   /**
@@ -636,6 +641,7 @@
     if (!(await move(centre(addButton), 800))) return;
     if (!(await click(addButton))) return;
     form.hidden = false;
+    placeTools();
     if (!(await pause(260))) return;
     for (let typed = 1; typed <= name.length; typed += 1) {
       input.value = name.slice(0, typed);
