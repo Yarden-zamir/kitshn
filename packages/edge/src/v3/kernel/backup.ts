@@ -9,7 +9,7 @@ import { JOB_STATES } from "../db/schema.ts";
 import * as store from "../db/store.ts";
 import { CardIdSchema, PluginError, callOp, onCard, type Plugin } from "../plugins/contract.ts";
 import { placeOfClient, type ConnectBridge } from "./connect.ts";
-import type { Broadcast } from "./events.ts";
+import { jobAudience, type Broadcast } from "./events.ts";
 import { pauseModeOf } from "./op.ts";
 
 export const BACKUP_PLUGIN = "backup";
@@ -260,7 +260,7 @@ export function backups(config: BackupConfig): Backups {
     publish([
       {
         event: { type: "job.updated", jobId: job.id, state: "running", cardId, kind, progress: null },
-        to: "all",
+        to: jobAudience(job),
       },
     ]);
     return job.id;

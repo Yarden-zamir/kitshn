@@ -96,7 +96,7 @@ import {
   storePass,
   type RedeemResult,
 } from "./passes.ts";
-import type { Broadcast } from "./events.ts";
+import { jobAudience, type Broadcast } from "./events.ts";
 import { cardTitle, findLeaf, loadGraph } from "./graph.ts";
 import {
   DAEMON_EXPOSURES_KIND,
@@ -1073,7 +1073,9 @@ export class ConnectBridge {
       this.bundleDone(bundleId);
     }
     const { id: jobId, state, cardId, kind } = next;
-    this.publish([{ event: { type: "job.updated", jobId, state, cardId, kind, progress: null }, to: "all" }]);
+    this.publish([
+      { event: { type: "job.updated", jobId, state, cardId, kind, progress: null }, to: jobAudience(next) },
+    ]);
   }
 
   /** Sends a job of the `jobs` table to the v3 daemon of a place. False when that machine is not connected. */

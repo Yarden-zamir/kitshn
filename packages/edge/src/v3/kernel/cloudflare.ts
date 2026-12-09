@@ -602,6 +602,8 @@ export async function reconcileCloudflare(input: {
   });
   if (plan.missingTokens.length > 0)
     console.warn(`v3 Members with no Access service token: ${plan.missingTokens.join(", ")}`);
+  for (const { hostname, cardId, reason } of plan.conflicts)
+    console.warn(`v3 leaves ${hostname} of ${cardId} out of the plan: ${reason}`);
   for (const { tunnelId, reason } of plan.heldTunnels)
     console.warn(`v3 leaves the ingress of tunnel ${tunnelId} as it is: ${reason}`);
   if (plan.keptHostnames.length > 0)

@@ -45,8 +45,15 @@ export async function verifyAccess(
   // K-1723: only the passkey app's AUD tag proves a passkey, never `amr`. Only a person can prove one (guardrail 1).
   const passkeyApp = passkey.some((tag) => tokenAudiences.includes(tag));
   // The importer stores person leaves in lower case.
+  // K-110: the kernel refuses a person token from before the last "Sign out everywhere" (`issuedAt`).
   if (email !== "")
-    return { verifier: "person", externalId: email.toLowerCase(), passkeyApp, preview: false };
+    return {
+      verifier: "person",
+      externalId: email.toLowerCase(),
+      passkeyApp,
+      preview: false,
+      issuedAt: payload.iat ?? 0,
+    };
   if (clientId !== "") return { verifier: "token", externalId: clientId, passkeyApp: false, preview: false };
   return null;
 }

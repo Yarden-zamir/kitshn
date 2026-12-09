@@ -46,7 +46,7 @@ import { ACTIVE_JOB_STATES, type JobKind } from "../db/schema.ts";
 import * as store from "../db/store.ts";
 import { readAllNeed } from "../plugins/stores.ts";
 import { RequirementSchema, markUsed, requirementsText } from "./asks.ts";
-import type { Broadcast } from "./events.ts";
+import { jobAudience, type Broadcast } from "./events.ts";
 import { loadGraph, nameOf } from "./graph.ts";
 import {
   OpFailure,
@@ -230,7 +230,7 @@ export const jobEvent = (job: store.Job): Broadcast => ({
     kind: job.kind,
     progress: null,
   },
-  to: "all",
+  to: jobAudience(job),
 });
 
 /** The requirements that started a Job: its caller still needs them to attach to it. */

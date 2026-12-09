@@ -28,6 +28,7 @@ import { pauseModeOf } from "./kernel/op.ts";
 import {
   PASSKEY_PREFIX,
   createV3Verifier,
+  fromOtherSite,
   routeKernel,
   toForwardedCaller,
   type Verify,
@@ -126,7 +127,7 @@ export interface V3Env {
   readonly DEPLOY_TRUSTED_ACTORS?: string;
   /** Comma-separated emails. A fresh, empty store seeds them as the owners of the top Room `kitshn` (K-105). */
   readonly OWNER_EMAILS?: string;
-  /** Local development only: the email to act as. Honoured only on localhost. */
+  /** Local development only: the email to act as. Honoured only on localhost, and only while `ACCESS_TEAM_DOMAIN` is empty. */
   readonly DEV_IDENTITY?: string;
   /** Local development only: "1" seeds the demo map into an empty store. Honoured only on localhost. */
   readonly DEV_DEMO?: string;
@@ -192,13 +193,20 @@ function githubVerifyConfig(env: V3Env, deferPreviewGate = false): GithubVerifyC
 export function v3Verifier(env: V3Env): Verify {
   const access = accessConfig(env);
   const chain = access === null ? null : createV3Verifier({ access, github: githubVerifyConfig(env, true) });
-  return async (request) => {
-    const identity = chain === null ? null : await chain(request);
-    if (identity !== null) return identity;
+  return async (request, scope = "any") => {
+    const identity = chain === null ? null : await chain(request, scope);
+    if (identity !== null || scope === "deploy") return identity;
     const email = env.DEV_IDENTITY?.trim().toLowerCase() ?? "";
-    if (email === "" || !isLocalhost(request)) return null;
+    // A kitshn behind Access never takes the dev identity, whatever host a request names.
+    if (email === "" || env.ACCESS_TEAM_DOMAIN.trim() !== "" || !isLocalhost(request)) return null;
     // The dev identity counts as a passkey login, so `/op/passkey/*` works in local development.
-    return { verifier: "person", externalId: email, passkeyApp: true, preview: false };
+    return {
+      verifier: "person",
+      externalId: email,
+      passkeyApp: true,
+      preview: false,
+      issuedAt: Math.floor(Date.now() / 1000),
+    };
   };
 }
 
@@ -495,9 +503,10 @@ const hasBody = (object: R2Object): object is R2ObjectBody => "body" in object;
 const contentKeys = new Map<string, ReturnType<typeof accessKeys>>();
 
 /**
- * The Access apps whose tokens prove a visitor of a content host. A v2 page or file: the admin app and the login apps
- * of its host (K-1004). A card host: the admin app and every app in `cf_objects`; only the passkey login app of that
- * host's Active Site proves a passkey (`accessAudiences`, K-415).
+ * The Access apps whose tokens prove a visitor of a content host (H1): only the apps of that very host, never the admin
+ * app or another host's app, so a token that one app minted does not replay on another host. A v2 page or file: the
+ * login apps of its host (K-1004). A card host: the apps in `cf_objects` whose domain is on the host; only the passkey
+ * login app of that host's Active Site proves a passkey (`accessAudiences`, K-415).
  */
 async function contentAudiences(
   env: V3Env,
@@ -507,16 +516,15 @@ async function contentAudiences(
 ): Promise<ContentAudiences> {
   if (library === "page")
     return {
-      login: audTags(env.ACCESS_ADMIN_AUD, env.PAGES_LOGIN_AUD),
+      login: audTags(env.PAGES_LOGIN_AUD),
       passkey: audTags(env.PAGES_PASSKEY_AUD),
     };
   if (library === "file")
     return {
-      login: audTags(env.ACCESS_ADMIN_AUD, env.FILES_LOGIN_AUD),
+      login: audTags(env.FILES_LOGIN_AUD),
       passkey: audTags(env.FILES_PASSKEY_AUD),
     };
-  const own = await stub.contentAudiences(hostname);
-  return { login: [...audTags(env.ACCESS_ADMIN_AUD), ...own.login], passkey: own.passkey };
+  return stub.contentAudiences(hostname);
 }
 
 /** The person of a content read, from its Access tokens. Null without Access, without a token, or for a bad token. */
@@ -722,28 +730,46 @@ export async function serveAssets(request: Request, assets: Fetcher | undefined)
 /** One verifier per isolate, so the Access key set and its cache live as long as the isolate. */
 const verifiers = new WeakMap<V3Env, Verify>();
 
+/**
+ * A source bundle upload. `deploy`: `/deploy/bundle`, which Access bypasses, so it takes a GitHub Actions OIDC token
+ * only (H2). `/op/bundle` and `/op/passkey/bundle` take a login, so another site may not send them (C1).
+ */
 async function handleBundleUpload(
   request: Request,
   env: V3Env,
   stub: DurableObjectStub<ProductionKitshnV3>,
   verify: Verify,
-  passkeyRoute: boolean,
+  route: "deploy" | "op" | "passkey",
 ): Promise<Response> {
   if (request.method !== "POST")
     return Response.json(
       { ok: false, error: { code: "invalid", message: "Upload bundles with POST." } },
       { status: 405 },
     );
+  if (fromOtherSite(request, new URL(request.url).origin))
+    return Response.json(
+      { ok: false, error: { code: "refused", message: "kitshn takes no write from another site." } },
+      { status: 403 },
+    );
+  const passkeyRoute = route === "passkey";
   if (env.BUCKET === undefined)
     return Response.json(
       { ok: false, error: { code: "internal", message: "R2 BUCKET is not configured on this kitshn." } },
       { status: 503 },
     );
-  const identity = await verify(request);
+  const identity = await verify(request, route === "deploy" ? "deploy" : "any");
   if (identity === null)
     return Response.json(
       { ok: false, error: { code: "refused", message: "Sign in first." } },
       { status: 401 },
+    );
+  if (route === "deploy" && identity.verifier !== "repo")
+    return Response.json(
+      {
+        ok: false,
+        error: { code: "refused", message: "/deploy/bundle takes a GitHub Actions OIDC token only." },
+      },
+      { status: 403 },
     );
   // As routeKernel does: an Access JWT does not tell a passkey login from an OTP one, so only the passkey app counts.
   if (passkeyRoute && !identity.passkeyApp)
@@ -956,11 +982,11 @@ export default {
         headers: { "content-type": "text/plain", "cache-control": "no-store" },
       });
     }
-    if (url.pathname === "/deploy/bundle" || url.pathname === "/op/bundle")
-      return handleBundleUpload(request, env, stub, verify, false);
+    if (url.pathname === "/deploy/bundle") return handleBundleUpload(request, env, stub, verify, "deploy");
+    if (url.pathname === "/op/bundle") return handleBundleUpload(request, env, stub, verify, "op");
     // K-1723: the passkey Access app covers `/op/passkey/*`, so a caller whose Wire needs a passkey uploads here.
     if (url.pathname === `${PASSKEY_PREFIX}bundle`)
-      return handleBundleUpload(request, env, stub, verify, true);
+      return handleBundleUpload(request, env, stub, verify, "passkey");
     if (url.pathname.startsWith("/connect/bundle/"))
       return handleMachineBundleDownload(
         request,

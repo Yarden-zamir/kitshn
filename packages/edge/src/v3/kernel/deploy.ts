@@ -70,7 +70,7 @@ import { defaultScriptName } from "../plugins/cf-app.ts";
 import { callerRepo, repoRunOf } from "./asks.ts";
 import { cardTitle, loadGraph } from "./graph.ts";
 import type { ConnectBridge } from "./connect.ts";
-import type { Broadcast } from "./events.ts";
+import { jobAudience, type Broadcast } from "./events.ts";
 import { deleteCardSiteMeta } from "./site-meta.ts";
 import { trackSiteCard } from "./site-retention.ts";
 import { checkActions, stampActions } from "./schedules.ts";
@@ -1062,7 +1062,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                 kind: "deploy",
                 progress: null,
               },
-              to: "all",
+              to: jobAudience(job),
             },
           ]);
           const graph = loadGraph(sql);

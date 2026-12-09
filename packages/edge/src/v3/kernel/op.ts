@@ -111,7 +111,7 @@ import {
   type CapabilityPatch,
   type RowPatch,
 } from "./changes.ts";
-import type { Broadcast } from "./events.ts";
+import { jobAudience, type Broadcast } from "./events.ts";
 import { matchingPlaces, type PlaceRuntimeInfo } from "./placement.ts";
 import { cardTitle, findLeaf, loadGraph, madeByInvite, nameOf, serviceTokenIdOf } from "./graph.ts";
 import { READ_MAP, holdsTopRoom } from "./state.ts";
@@ -204,6 +204,30 @@ const configsHostnames = (configs: Iterable<JsonObject>) => [
   ...new Set([...configs].flatMap(configHostnames)),
 ];
 
+/** H6: the first of `hostnames` that a card other than `cardId` holds (`claimedHostnames`), or null. */
+export function takenHost(
+  claimed: ReadonlyMap<string, CardId>,
+  cardId: CardId | null,
+  hostnames: readonly string[],
+): { readonly host: string; readonly holder: CardId } | null {
+  for (const host of hostnames) {
+    const holder = claimed.get(host);
+    if (holder !== undefined && holder !== cardId) return { host, holder };
+  }
+  return null;
+}
+
+/** The card and the hostnames that a kernel write of capability configs claims, or null for any other op. */
+function writtenClaim(
+  call: AnyCall,
+): { readonly cardId: CardId | null; readonly hostnames: string[] } | null {
+  if (call.op === "card.create")
+    return { cardId: null, hostnames: configsHostnames(Object.values(call.input.capabilities)) };
+  if (call.op === "card.set_capability")
+    return { cardId: call.input.cardId, hostnames: configsHostnames([call.input.config]) };
+  return null;
+}
+
 /**
  * Why a bare plugin call may not run, or null when it may run without the one rule. It acts as its machine, so it
  * reaches only cards on that machine that hold its own `external:<plugin>` capability: `card.create` of a card with
@@ -228,11 +252,8 @@ export function pluginCardRefusal(
   if (nameProblem !== null) return refuse(`has a name that ${nameProblem}.`);
   const hosts = (cardId: CardId | null, configs: Iterable<JsonObject>) => {
     const hostnames = configsHostnames(configs);
-    const taken = hostnames.find((host) => {
-      const holder = claimed.get(host);
-      return holder !== undefined && holder !== cardId;
-    });
-    if (taken !== undefined) return refuse(`cannot name ${taken}: another card holds it.`);
+    const taken = takenHost(claimed, cardId, hostnames);
+    if (taken !== null) return refuse(`cannot name ${taken.host}: another card holds it.`);
     const zone = machineZoneRefusal(graph, claimed, placeId, { cardId, hostnames }, call.op, now);
     return zone === null ? null : refuse(`cannot name a hostname here: ${zone}.`);
   };
@@ -506,8 +527,13 @@ async function run(
       ? ({ kind: "run", approval: null } as const)
       : gate(storage, graph, caller, { op: call.op, text, hash, requirements }, paused, now);
   if (gated.kind === "ask") return gated.outcome;
-  // After the rule, so a caller without control learns nothing of the zone settings.
+  // After the rule, so a caller without control learns nothing of the zone settings or of other cards.
   if (call.op === "card.delete") zoneCardStays(graph, call.input.cardId, plugins.zones ?? []);
+  // H6: `use` on a zone and `control` on a card never take or share a hostname that another card holds.
+  const claim = writtenClaim(call);
+  const taken = claim === null ? null : takenHost(claimed, claim.cardId, claim.hostnames);
+  if (taken !== null)
+    throw new OpFailure("refused", `Hostname ${taken.host} is already claimed by ${taken.holder}.`);
   const used = gated.approval;
   if (call.op === "machine.join") {
     if (joinCode === null) throw new Error("machine.join needs its code");
@@ -537,21 +563,8 @@ const writtenCapabilities = (call: AnyCall): CapabilityKey[] => {
 
 /** A new hostname in a capability config needs `use` on the card of its zone, for the op that writes it (zones.ts). */
 function hostRequirements(graph: Graph, claimed: ReadonlyMap<string, CardId>, call: AnyCall): Requirement[] {
-  if (call.op === "card.create")
-    return zoneRequirements(
-      graph,
-      claimed,
-      { cardId: null, hostnames: configsHostnames(Object.values(call.input.capabilities)) },
-      call.op,
-    );
-  if (call.op === "card.set_capability")
-    return zoneRequirements(
-      graph,
-      claimed,
-      { cardId: call.input.cardId, hostnames: configsHostnames([call.input.config]) },
-      call.op,
-    );
-  return [];
+  const claim = writtenClaim(call);
+  return claim === null ? [] : zoneRequirements(graph, claimed, claim, call.op);
 }
 
 /** The card of a configured zone stays: the zone comes from the Worker settings (`syncZoneCards`). */
@@ -800,7 +813,9 @@ async function withJob(
     store.putJob(storage.sql, next);
     const { id: jobId, state, cardId, kind, progress } = next;
     const line = typeof progress === "string" ? progress : null;
-    publish([{ event: { type: "job.updated", jobId, state, cardId, kind, progress: line }, to: "all" }]);
+    publish([
+      { event: { type: "job.updated", jobId, state, cardId, kind, progress: line }, to: jobAudience(next) },
+    ]);
   };
   save(job);
   let output: unknown;

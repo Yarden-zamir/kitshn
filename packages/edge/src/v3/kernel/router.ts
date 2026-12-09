@@ -40,8 +40,14 @@ export interface Identity {
   readonly passkeyApp: boolean;
 }
 
+/**
+ * Which verifiers a route takes. `deploy`: the GitHub Actions OIDC bypass paths (`/deploy/*`) take a repo token only,
+ * never an Access login, so a person's cookie or JWT cannot act there.
+ */
+export type VerifyScope = "any" | "deploy";
+
 /** An identity verifier with the preview flag of the call: `createV3Verifier` chains the edge plugins. */
-export type Verify = (request: Request) => Promise<VerifiedIdentity | null>;
+export type Verify = (request: Request, scope?: VerifyScope) => Promise<VerifiedIdentity | null>;
 
 export interface V3VerifierConfig {
   readonly access: CfAccessConfig;
@@ -57,12 +63,10 @@ export interface V3VerifierConfig {
 export function createV3Verifier(config: V3VerifierConfig): Verify {
   const access = cfAccessPlugin(config.access).verifier;
   if (access === undefined) throw new Error("The cf-access plugin has no verifier");
-  const chain: IdentityVerifier[] = [
-    access,
-    ...(config.github === null ? [] : [githubVerifier(config.github)]),
-  ];
-  return async (request) => {
-    for (const verifier of chain) {
+  const github: IdentityVerifier[] = config.github === null ? [] : [githubVerifier(config.github)];
+  const chain: IdentityVerifier[] = [access, ...github];
+  return async (request, scope = "any") => {
+    for (const verifier of scope === "deploy" ? github : chain) {
       const identity = await verifier.verify(request);
       if (identity !== null) return identity;
     }
@@ -93,6 +97,10 @@ export const ForwardedCaller = Schema.Struct({
   oidcEvent: Schema.optionalKey(Schema.NullOr(Schema.String)),
   /** Verified GitHub repository owner login from OIDC, when present. */
   oidcOwner: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  /** Verified git ref (`ref`) of a GitHub Actions run, when present: the repo card's `trustedRefs` read it. */
+  oidcRef: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  /** K-110: `iat` of a person's Access token, in seconds. A token from before the last sign-out acts as no one. */
+  issuedAt: Schema.optionalKey(Schema.Number),
 });
 
 /** Packs a verified Worker identity into the `ForwardedCaller` header/RPC shape for the Durable Object. */
@@ -110,6 +118,8 @@ export function toForwardedCaller(identity: VerifiedIdentity, passkey: boolean):
     ...(identity.oidcActorId === undefined ? {} : { oidcActorId: identity.oidcActorId }),
     ...(identity.oidcEvent === undefined ? {} : { oidcEvent: identity.oidcEvent }),
     ...(identity.oidcOwner === undefined ? {} : { oidcOwner: identity.oidcOwner }),
+    ...(identity.oidcRef === undefined ? {} : { oidcRef: identity.oidcRef }),
+    ...(identity.issuedAt === undefined ? {} : { issuedAt: identity.issuedAt }),
   };
 }
 
@@ -184,6 +194,44 @@ export const error = (status: number, code: OpError["code"], message: string) =>
 const refuse = (status: number, code: "refused" | "passkey", message: string) =>
   Response.json({ ok: false, error: { code, message } }, { status });
 
+/**
+ * Whether a browser sent this from another site: an `Origin` of another page, or a `Sec-Fetch-Site` of another site.
+ * A CLI, an SDK or the loopback mesh of a daemon sends neither, or the admin origin. Another host of the same zone
+ * counts as another site: the Access cookie of the admin host goes with a same-site request.
+ */
+export function fromOtherSite(request: Request, origin: string): boolean {
+  const from = request.headers.get("origin");
+  if (from !== null && from !== origin) return true;
+  const site = request.headers.get("sec-fetch-site");
+  return site === "cross-site" || site === "same-site";
+}
+
+const SAFE_METHODS: ReadonlySet<string> = new Set(["GET", "HEAD", "OPTIONS"]);
+/** The body types of a browser write. A form or a fetch with no CORS preflight cannot send either. */
+const BROWSER_WRITE_TYPES: ReadonlySet<string> = new Set(["application/json", "application/octet-stream"]);
+
+/**
+ * C1: the CSRF guard of every kernel write that a login cookie can carry. A write or a WebSocket from another site is
+ * refused; a browser write (it sends `Origin` or `Sec-Fetch-Site`) must carry a JSON or bytes body, or none. The CLI
+ * passkey page posts its own form, which holds a one-time form token (passkey-cli.ts). Null: the request may go on.
+ */
+export function browserWriteRefusal(request: Request, url: URL): Response | null {
+  const upgrade = request.headers.get("upgrade") !== null;
+  if (SAFE_METHODS.has(request.method) && !upgrade) return null;
+  if (fromOtherSite(request, url.origin))
+    return refuse(403, "refused", "kitshn takes no write from another site.");
+  const browser = request.headers.has("origin") || request.headers.has("sec-fetch-site");
+  const type = request.headers.get("content-type");
+  if (!browser || upgrade || type === null || url.pathname === PASSKEY_CLI_PATH) return null;
+  const base = (type.split(";")[0] ?? "").trim().toLowerCase();
+  if (BROWSER_WRITE_TYPES.has(base)) return null;
+  return error(
+    415,
+    "invalid",
+    "Send a browser write as application/json, or application/octet-stream for bytes.",
+  );
+}
+
 /** The popup page of a login handshake, once Access has minted its cookie: it tells the opener, then closes. */
 const authPopupHtml = (readyMessage: string, channel: string, title: string) => `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>${title}</title></head>
@@ -222,10 +270,20 @@ export async function routeKernel(
       return refuse(403, "passkey", "Passkey ops cannot run through /public/op.");
     return forwardCaller(request, stub, toForwardedCaller(EVERYONE_IDENTITY, false));
   }
-  const identity = await verify(request);
-  if (identity === null) return refuse(401, "refused", "Sign in first.");
-  if (path.startsWith(`${DEPLOY_OP_PREFIX}passkey/`))
+  const csrf = browserWriteRefusal(request, url);
+  if (csrf !== null) return csrf;
+  const deploy = path.startsWith(DEPLOY_OP_PREFIX);
+  if (deploy && path.startsWith(`${DEPLOY_OP_PREFIX}passkey/`))
     return refuse(403, "passkey", "Passkey ops cannot run through /deploy/op.");
+  const identity = await verify(request, deploy ? "deploy" : "any");
+  if (identity === null) return refuse(401, "refused", "Sign in first.");
+  // H2: Access bypasses `/deploy`, so only a GitHub Actions OIDC token acts there, never an Access login.
+  if (deploy && identity.verifier !== "repo")
+    return refuse(
+      403,
+      "refused",
+      "/deploy/op takes a GitHub Actions OIDC token only. Call /op with a login.",
+    );
   const passkeyRoute = path.startsWith(PASSKEY_PREFIX);
   // K-1723: an Access JWT does not tell a passkey login from an OTP one, so only the passkey app's route counts.
   if (passkeyRoute && !identity.passkeyApp)

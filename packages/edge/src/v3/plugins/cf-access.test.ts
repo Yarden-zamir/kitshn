@@ -28,6 +28,7 @@ describe("cf-access", () => {
       externalId: "ann@example.com",
       passkeyApp: false,
       preview: false,
+      issuedAt: expect.any(Number),
     });
   });
 
