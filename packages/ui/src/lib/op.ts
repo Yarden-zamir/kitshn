@@ -60,25 +60,24 @@ function promptPopupLogin(
   startPath: string,
   readyMessage: string,
   channelName: string,
-  messages: readonly [unavailable: string, blocked: string, timedOut: string],
+  messages: string | readonly [unavailable: string, blocked: string, timedOut: string],
 ): Promise<void> {
   const open = loginsPending.get(startPath);
   if (open !== undefined) return open;
+  const text = (index: 0 | 1 | 2) => (typeof messages === "string" ? messages : messages[index]);
   const run = new Promise<void>((resolve, reject) => {
     const fail = (message: string) => reject(new OpTransportError(401, message));
-    if (typeof window === "undefined" || typeof window.open !== "function") return fail(messages[0]);
+    if (typeof window === "undefined" || typeof window.open !== "function") return fail(text(0));
     const popup = window.open(`${startPath}?popup=1`, channelName, "popup,width=520,height=680");
-    if (popup === null) return fail(messages[1]);
+    if (popup === null) return fail(text(1));
     let settled = false;
     let closeGrace: ReturnType<typeof setTimeout> | null = null;
     // Also listen over same-origin BroadcastChannel so the handshake still completes if an IdP sets COOP and severs window.opener.
     let channel: BroadcastChannel | null = null;
-    if (typeof BroadcastChannel === "function") {
-      try {
-        channel = new BroadcastChannel(channelName);
-      } catch {
-        channel = null;
-      }
+    try {
+      channel = new BroadcastChannel(channelName);
+    } catch {
+      channel = null;
     }
     const finish = (message?: string) => {
       if (settled) return;
@@ -109,7 +108,7 @@ function promptPopupLogin(
       } catch {
         // Ignore cross-origin window close errors while Cloudflare Access owns the popup.
       }
-      finish(messages[2]);
+      finish(text(2));
     }, LOGIN_TIMEOUT_MS);
   });
   const pending = run.finally(() => {
@@ -119,21 +118,19 @@ function promptPopupLogin(
   return pending;
 }
 
+const PASSKEY_RETRY = `open ${PASSKEY_START_PATH} in a new tab, then retry.`;
+
 /** The passkey Access login (K-1723): it mints the `/op/passkey` cookie. */
 export const promptPasskeyLogin = () =>
   promptPopupLogin(PASSKEY_START_PATH, PASSKEY_READY_MESSAGE, PASSKEY_CHANNEL, [
-    `Confirm your passkey first: open ${PASSKEY_START_PATH} in a new tab, then retry.`,
-    `Confirm your passkey first: allow popups or open ${PASSKEY_START_PATH} in a new tab, then retry.`,
+    `Confirm your passkey first: ${PASSKEY_RETRY}`,
+    `Confirm your passkey first: allow popups or ${PASSKEY_RETRY}`,
     "Passkey confirmation timed out. Try again.",
   ]);
 
 /** The plain `kitshn admin` Access login, after its session expired or Access dropped it: it mints the `/` cookie. */
 const promptSessionLogin = () =>
-  promptPopupLogin(AUTH_START_PATH, AUTH_READY_MESSAGE, AUTH_CHANNEL, [
-    SESSION_EXPIRED,
-    SESSION_EXPIRED,
-    SESSION_EXPIRED,
-  ]);
+  promptPopupLogin(AUTH_START_PATH, AUTH_READY_MESSAGE, AUTH_CHANNEL, SESSION_EXPIRED);
 
 /**
  * Runs a same-origin `fetch` with `redirect: "manual"` so an expired Cloudflare Access cookie never follows a
@@ -148,7 +145,7 @@ export async function fetchWithAuthRedirect(
   const requestInit: RequestInit = { ...init, credentials: "same-origin", redirect: "manual" };
   const first = await fetch(url, requestInit);
   if (!isRedirectResponse(first)) return first;
-  if (!passkey && typeof navigator !== "undefined" && navigator.userActivation?.isActive === false) {
+  if (!passkey && globalThis.navigator?.userActivation?.isActive === false) {
     throw new OpTransportError(401, SESSION_EXPIRED);
   }
   await (passkey ? promptPasskeyLogin() : promptSessionLogin());
