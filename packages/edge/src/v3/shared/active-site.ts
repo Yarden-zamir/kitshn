@@ -2,11 +2,15 @@
 // primitives that a backend implements, and the pure checks that every backend shares. No Cloudflare type appears
 // here, so a machine backend (`bun:sqlite`, local disk, native WebSocket) can implement the same contract.
 import {
+  EVERYONE_MEMBER_ID,
   atLeast,
   cardTarget,
   compileAccess,
+  effectiveAudience,
   evaluateRule,
+  isFullGrant,
   kernelOps,
+  type AccessPolicy,
   type CardId,
   type Graph,
   type Level,
@@ -20,8 +24,77 @@ import { SITE_KIND } from "./kinds.ts";
 export const ACTIVE_PREFIX = "/_kitshn/";
 /** The same prefix as a relative upload path. */
 export const RESERVED_UPLOAD_PREFIX = "_kitshn/";
-/** The path that the Active Site login app of Access guards (`siteLoginAccess`). */
+/** The path of the plain login app of an Active Site (`siteLogins`). */
 export const LOGIN_PATH = `${ACTIVE_PREFIX}login`;
+/**
+ * The path of the passkey login app of an Active Site (`siteLogins`). That app only ever holds a passkey policy, so the
+ * AUD of its token proves a passkey (K-1723); an Access token carries no MFA claim of its own.
+ */
+export const LOGIN_PASSKEY_PATH = `${LOGIN_PATH}/passkey`;
+/** Drops the passkey cookie of an Active Site, then goes to the Access logout of the host (`ACCESS_LOGOUT_PATH`). */
+export const LOGOUT_PATH = `${ACTIVE_PREFIX}logout`;
+/** The Access logout URL of a host: it ends the Access session of the host's apps. */
+export const ACCESS_LOGOUT_PATH = "/cdn-cgi/access/logout";
+
+/** Who the login apps of an Active Site admit; null for no such app. */
+export interface SiteLogins {
+  /**
+   * `<host>/_kitshn/login`: the Members of a full grant above what `everyone` holds that needs no passkey, and the people
+   * of such a grant that needs one, all with a plain login. Its token never proves a passkey.
+   */
+  readonly plain: AccessPolicy | null;
+  /** `<host>/_kitshn/login/passkey`: the people of such a grant that needs a passkey, and no one else. */
+  readonly passkey: AccessPolicy | null;
+}
+
+/**
+ * K-415: the login apps of an Active Site card.
+ * - A site that everyone views (a Bypass on the host, which names no one) gets a plain app while a Member holds a full
+ *   `use` or `control` grant that needs no passkey, so `/_kitshn/me` tells a writer from a reader. It also admits the
+ *   passkey writers with a plain login, so `/_kitshn/login` lets them in and the Worker sends them on to the passkey path.
+ * - A private site gets no plain app, because its host app already names the caller.
+ * - An open site (everyone uses it) gets no app at all. Known limit: a `control` Member of an open site cannot sign in
+ *   there; revisit when an open site needs `control` routes.
+ * - Any other Active Site, also a private one or one in `lockdown`, gets a passkey app while a person holds a passkey
+ *   grant that the host login cannot prove (on a public site only `use` and up count). It only ever holds the passkey
+ *   policy: a plain policy there would let a plain login count as a passkey one.
+ */
+export function siteLogins(graph: Graph, cardId: CardId, access: AccessPolicy, now: number): SiteLogins {
+  const card = graph.cards.get(cardId);
+  if (card?.kind !== SITE_KIND || !hasActiveFeatures(activeConfigOf(card.body)))
+    return { plain: null, passkey: null };
+  const minimum: Level = access.bypass ? "use" : "view";
+  const grants = effectiveAudience(graph, cardTarget(cardId), now).grants.filter(
+    (grant) => isFullGrant(grant) && atLeast(grant.level, minimum),
+  );
+  const everyoneUses = grants.some((grant) => grant.leafId === EVERYONE_MEMBER_ID && !grant.needsPasskey);
+  if (access.bypass && everyoneUses) return { plain: null, passkey: null };
+  /** The allow entries of the grants that need a passkey or not; only a person proves a passkey (guardrail 1). */
+  const entries = (passkey: boolean) => {
+    const leaves = new Set(
+      grants
+        .filter((grant) => grant.needsPasskey === passkey && grant.leafId !== EVERYONE_MEMBER_ID)
+        .map((grant) => grant.leafId),
+    );
+    return access.allow.filter(
+      (entry) =>
+        entry.needsPasskey === passkey &&
+        leaves.has(entry.leafId) &&
+        (!passkey || entry.verifier === "person"),
+    );
+  };
+  const policy = (allow: AccessPolicy["allow"]): AccessPolicy | null =>
+    allow.length === 0 ? null : { cardId, bypass: false, allow };
+  const plainWriters = access.bypass ? entries(false) : [];
+  const passkeyWriters = entries(true);
+  return {
+    plain:
+      plainWriters.length === 0
+        ? null
+        : policy([...plainWriters, ...passkeyWriters.map((entry) => ({ ...entry, needsPasskey: false }))]),
+    passkey: policy(passkeyWriters),
+  };
+}
 
 // ── Outgoing hooks ───────────────────────────────────────────────────────────
 

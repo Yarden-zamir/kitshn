@@ -5,6 +5,7 @@ import {
   EVERYONE_MEMBER_ID,
   atLeast,
   cardTarget,
+  compileAccess,
   effectiveAudience,
   everyoneViews,
   getLeaf,
@@ -18,22 +19,25 @@ import {
   type Verifier,
 } from "@kitshn/core";
 import {
+  LOGIN_PASSKEY_PATH,
   RESERVED_UPLOAD_PREFIX,
   UPLOADS_DIR,
   activeConfigOf,
   hasActiveFeatures,
+  siteLogins,
   type ActiveConfig,
 } from "../shared/active-site.ts";
 import { Option, Schema } from "effect";
 import { isLibraryId, objectKey } from "./library.ts";
 import * as store from "../db/store.ts";
-import type { ContentLogin } from "../plugins/cf-access.ts";
+import type { ContentAudiences, ContentLogin } from "../plugins/cf-access.ts";
 import { FILE_KIND, SITE_KIND } from "../shared/kinds.ts";
 import { FilesData, cardPrefix } from "../plugins/files.ts";
 import { isRelativePath } from "../shared/paths.ts";
 import { machineMember } from "./connect.ts";
 import { findLeaf, loadGraph } from "./graph.ts";
 import { pauseModeOf } from "./op.ts";
+import { appKey } from "../reconcile/plan.ts";
 
 export type ContentRequest =
   /** A hostname that a card can own, with the raw URL path. */
@@ -53,8 +57,11 @@ export type ContentAnswer =
       readonly fileName: string | null;
       readonly public: boolean;
     }
-  /** A card owns the address, but nobody may read it without a login. */
-  | { readonly kind: "private" }
+  /**
+   * A card owns the address, but nobody may read it without a login. `passkeyLogin`: the caller's passkey login on the
+   * Active Site's passkey path would open it (K-415).
+   */
+  | { readonly kind: "private"; readonly passkeyLogin?: boolean }
   /** No card owns the address. */
   | { readonly kind: "none" }
   /** The cards of the address are broken (two claim it, or a body does not decode); the reason goes to the log. */
@@ -103,6 +110,22 @@ function readable(sql: SqlStorage, cardId: string, viewer: ContentViewer): "publ
   return holds ? "private" : false;
 }
 
+/**
+ * Whether a signed-in caller without a passkey would read a private Active Site after a passkey login, through the
+ * site's passkey login app (`siteLogins`).
+ */
+function passkeyLoginOpens(sql: SqlStorage, card: store.Card, viewer: ContentViewer): boolean {
+  const { login } = viewer;
+  if (login === null || login.passkey || card.kind !== SITE_KIND) return false;
+  if (readable(sql, card.id, { ...viewer, login: { ...login, passkey: true } }) === false) return false;
+  const graph = loadGraph(sql);
+  const cardId = card.id as CardId;
+  return (
+    siteLogins(graph, cardId, compileAccess(graph, cardId, viewer.now, pauseModeOf(sql)), viewer.now)
+      .passkey !== null
+  );
+}
+
 /** The keys of a site path: the object itself, and `index.html` for a folder or a path without an extension. */
 function siteKeys(prefix: string, pathname: string): string[] {
   let path: string;
@@ -144,7 +167,7 @@ function hostContent(
   if (card === null) return NONE;
   if ("broken" in card) return { kind: "broken", reason: card.broken };
   const access = readable(sql, card.id, viewer);
-  if (access === false) return { kind: "private" };
+  if (access === false) return { kind: "private", passkeyLogin: passkeyLoginOpens(sql, card, viewer) };
   const data = Option.getOrNull(Schema.decodeUnknownOption(FilesData)(card.body));
   if (data === null) return { kind: "broken", reason: `the card ${card.id} has a body that is no file data` };
   const prefix = cardPrefix(card.id as CardId);
@@ -213,17 +236,34 @@ export function resolveContent(
 }
 
 /**
- * The AUD tags of every Access app that the reconciler applied or the importer adopted (pages, files and card apps).
- * The Worker accepts a content JWT of any of them; `readable` then decides by the proven email alone.
+ * The AUD tags of the Access apps whose tokens prove a visitor of a card host: every app that the reconciler applied or
+ * the importer adopted (pages, files and card apps). `readable` then decides by the proven email, and a passkey Wire
+ * counts only for a token of a `passkey` app. That is the passkey login app of this very host's Active Site
+ * (`siteLogins`, K-415), the one app that never holds a plain policy, and only by its exact key: a passkey login of
+ * another site proves nothing here. An AUD that any other row also holds stays plain.
  */
-export function accessAudiences(sql: SqlStorage): string[] {
-  return sql
-    .exec<{ aud: string }>(
-      `SELECT DISTINCT json_extract(applied, '$.aud') AS aud FROM cf_objects
+export function accessAudiences(sql: SqlStorage, hostname: string): ContentAudiences {
+  const rows = sql
+    .exec<{ kind: string; key: string; aud: string }>(
+      `SELECT kind, key, json_extract(applied, '$.aud') AS aud FROM cf_objects
        WHERE json_type(applied, '$.aud') = 'text' AND json_extract(applied, '$.aud') != '' ORDER BY aud`,
     )
-    .toArray()
-    .map((row) => row.aud);
+    .toArray();
+  const card = cardOfHost(sql, hostname);
+  const site =
+    card !== null &&
+    !("broken" in card) &&
+    card.kind === SITE_KIND &&
+    hasActiveFeatures(activeConfigOf(card.body))
+      ? card
+      : null;
+  const passkeyKey =
+    site === null ? null : appKey(site.id as CardId, `${hostname.toLowerCase()}${LOGIN_PASSKEY_PATH}`);
+  const isPasskey = (row: { kind: string; key: string }) =>
+    row.kind === "access_app" && row.key === passkeyKey;
+  const login = new Set(rows.filter((row) => !isPasskey(row)).map((row) => row.aud));
+  const passkey = new Set(rows.filter(isPasskey).map((row) => row.aud));
+  return { login: [...login], passkey: [...passkey].filter((aud) => !login.has(aud)) };
 }
 
 /** Who calls an Active Site route, as `/_kitshn/me` shows it. An anonymous visitor is the `everyone` leaf. */
@@ -241,6 +281,8 @@ export interface SiteCaller {
   readonly level: Level | null;
   /** The login proved a passkey (K-1723), so an op button runs under passkey Wires too. */
   readonly passkey: boolean;
+  /** The level that a passkey login would give this caller; `level` for an anonymous visitor or a passkey login. */
+  readonly passkeyLevel: Level | null;
 }
 
 export type ActiveSiteAnswer =
@@ -257,6 +299,8 @@ export type ActiveSiteAnswer =
       readonly everyoneUses: boolean;
       /** The level of `everyone` on the site now (null in Lockdown or with no grant), so a public answer may be cached. */
       readonly everyoneLevel: Level | null;
+      /** Which login apps the site has (`siteLogins`), so a refusal names the one to open. */
+      readonly logins: { readonly plain: boolean; readonly passkey: boolean };
       readonly caller: SiteCaller;
     };
 
@@ -324,6 +368,7 @@ export function resolveActiveSite(
           sets: [],
           level: readClosed ? null : publicLevel,
           passkey: false,
+          passkeyLevel: readClosed ? null : publicLevel,
         }
       : (() => {
           const principal = principalOf(graph, leafId);
@@ -343,9 +388,11 @@ export function resolveActiveSite(
               ? null
               : siteLevel(graph, cardId, leafId, login?.passkey === true, lockdown, viewer.now),
             passkey: login?.passkey === true,
+            passkeyLevel: readClosed ? null : siteLevel(graph, cardId, leafId, true, lockdown, viewer.now),
           };
         })();
   const everyoneUses = publicLevel !== null && atLeast(publicLevel, "use");
+  const logins = siteLogins(graph, cardId, compileAccess(graph, cardId, viewer.now, pauseMode), viewer.now);
   return {
     kind: "site",
     cardId,
@@ -353,6 +400,7 @@ export function resolveActiveSite(
     paused: pauseMode !== "off",
     everyoneUses,
     everyoneLevel: readClosed ? null : publicLevel,
+    logins: { plain: logins.plain !== null, passkey: logins.passkey !== null },
     caller,
   };
 }

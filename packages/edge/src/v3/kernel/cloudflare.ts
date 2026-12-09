@@ -1,7 +1,7 @@
 // The bridge from the graph and the plugin exposures (capability 3) to the single Cloudflare reconciler (WP2.2).
 import type { Card, CardId, Graph } from "@kitshn/core";
 import { Option, Schema } from "effect";
-import type { Service } from "../../../../daemon/src/v3/protocol.ts";
+import { HOSTNAME, type Service } from "../../../../daemon/src/v3/protocol.ts";
 import * as store from "../db/store.ts";
 import type { CloudflareApi } from "../plugins/cf-app.ts";
 import type { Registry } from "../plugins/registry.ts";
@@ -139,6 +139,11 @@ function declaredExposures(graph: Graph, registry: Registry, config: CloudflareC
     }
     return desired.flatMap(({ hostname, target }): Exposure[] => {
       const lower = hostname.toLowerCase();
+      // A hostname with a path would make Access keys of another card's path apps, such as a passkey login (K-415).
+      if (!HOSTNAME.test(lower)) {
+        console.warn(`v3 exposure ${hostname} of ${card.id} is no DNS name; it stays out`);
+        return [];
+      }
       // Only the daemon of a machine holds its session host (K-637).
       if (isSessionHost(lower)) return [];
       if (target.kind === "worker" || target.kind === "tunnel") {

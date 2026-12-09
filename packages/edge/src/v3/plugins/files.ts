@@ -6,6 +6,7 @@ import { FILE_KIND, SITE_KIND } from "../shared/kinds.ts";
 import { isRelativePath } from "../shared/paths.ts";
 import { RESERVED_UPLOAD_PREFIX, UPLOADS_DIR } from "../shared/active-site.ts";
 import type { CardId } from "@kitshn/core";
+import { HOSTNAME } from "../../../../daemon/src/v3/protocol.ts";
 import { Schema } from "effect";
 import {
   CardIdSchema,
@@ -37,7 +38,8 @@ export interface Bucket {
 
 export const r2Bucket = (bucket: R2Bucket): Bucket => bucket;
 
-const Hostname = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(253));
+/** A DNS name in any case: no path, port or scheme, so it never names a path app of Access (K-415). */
+const Hostname = Schema.String.check(Schema.isPattern(new RegExp(HOSTNAME.source, "i")));
 const Name = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200));
 
 /** `name`: the one object name of a `file` card; a `site` card ignores it. */

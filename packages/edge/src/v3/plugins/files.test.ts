@@ -103,4 +103,17 @@ describe("files", () => {
     ]);
     expect(registry.exposuresOf({ id: cardId("f1"), kind: "file", body: { hostname: null } })).toEqual([]);
   });
+
+  it("takes a DNS name in any case as a hostname, never a path, port or scheme (K-415)", () => {
+    const registry = createRegistry([filesPlugin({ bucket: fakeBucket().bucket, cards })]);
+    const exposed = (hostname: string) =>
+      registry.exposuresOf({ id: cardId("s1"), kind: "site", body: { hostname } });
+    expect(exposed("Docs.Example.com")).toHaveLength(1);
+    for (const bad of [
+      "app.example.com/_kitshn/login/passkey",
+      "app.example.com:8443",
+      "https://app.example.com",
+    ])
+      expect(() => exposed(bad), bad).toThrow();
+  });
 });

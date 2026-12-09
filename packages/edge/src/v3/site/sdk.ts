@@ -12,6 +12,8 @@ export class KitshnError extends Error {
     super((error && error.message) || "HTTP " + status);
     this.status = status;
     this.code = (error && error.code) || "http";
+    // A 401 (code sign-in or passkey) names where to sign in: /_kitshn/login or /_kitshn/login/passkey.
+    this.login = body && typeof body === "object" && typeof body.login === "string" ? body.login : null;
     this.body = body;
   }
 }
@@ -113,6 +115,10 @@ export const me = () => call("GET", "me");
 
 export function login(returnTo) {
   location.href = BASE + "login?next=" + enc(returnTo || location.pathname + location.search + location.hash);
+}
+
+export function logout() {
+  location.href = BASE + "logout";
 }
 
 // A key: the state document, a shared key or a key of the signed-in person. subscribe gets the entry now and after
@@ -256,7 +262,7 @@ export async function op(name, input) {
 export const notify = (message) => call("POST", "notify", message);
 
 const kitshn = {
-  me, login, state, kv, collection, query, upload, deleteUpload, hook, op, askStatus, notify, onEvent, onPresence,
+  me, login, logout, state, kv, collection, query, upload, deleteUpload, hook, op, askStatus, notify, onEvent, onPresence,
   KitshnError,
 };
 export default kitshn;

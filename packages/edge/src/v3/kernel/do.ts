@@ -39,7 +39,7 @@ import * as store from "../db/store.ts";
 import { ACCESS_KIND, importV2, upgradeImportedV2 } from "../migrate/import.ts";
 import { FILE_KIND, REPO_KIND, SECRET_STORE, SITE_KIND } from "../shared/kinds.ts";
 import { SITE_RETENTION_MS, deletedSites, forgetDeletedSite, nextSitePurge } from "./site-retention.ts";
-import type { ContentLogin } from "../plugins/cf-access.ts";
+import type { ContentAudiences, ContentLogin } from "../plugins/cf-access.ts";
 import { PluginError, isPluginOff, type Plugin, type PluginOff } from "../plugins/contract.ts";
 import { FilesData, cardPrefix } from "../plugins/files.ts";
 import {
@@ -2021,9 +2021,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     await this.deleteDrops(staleDrops(this.ctx.storage.sql, now));
   }
 
-  /** RPC of the Worker: the AUD tags of the Access apps, for the JWT check of a content request. */
-  contentAudiences(): string[] {
-    return accessAudiences(this.ctx.storage.sql);
+  /** RPC of the Worker: the AUD tags of the Access apps, for the JWT check of a content request on a card host. */
+  contentAudiences(hostname: string): ContentAudiences {
+    return accessAudiences(this.ctx.storage.sql, hostname);
   }
 
   override async fetch(request: Request): Promise<Response> {

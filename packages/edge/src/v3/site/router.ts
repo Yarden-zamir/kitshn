@@ -20,7 +20,10 @@ import {
   FIELD_PATTERN,
   HOOK_TOTAL_FACTOR,
   HOP_HEADER,
+  ACCESS_LOGOUT_PATH,
+  LOGIN_PASSKEY_PATH,
   LOGIN_PATH,
+  LOGOUT_PATH,
   MAX_HOPS,
   MAX_LIST_LIMIT,
   MAX_QUERY_PARAM_CHARS,
@@ -70,6 +73,7 @@ import {
   type SiteUpload,
   type SqlParam,
 } from "../shared/active-site.ts";
+import { PASSKEY_STEP_COOKIE, type ContentLogin } from "../plugins/cf-access.ts";
 import { deliver, verifyTurnstile, type Fetch } from "./hooks.ts";
 import { SDK_SOURCE } from "./sdk.ts";
 
@@ -123,11 +127,33 @@ export function safeNext(next: string | null, origin: string): string | null {
 
 const can = (level: Level | null, need: Level) => level !== null && atLeast(level, need);
 
-/** 401 for a visitor who may sign in, 403 for a signed-in caller who lacks the level. */
+/** Where an anonymous visitor signs in: the plain login app, else the passkey one when the site has only that. */
+const signInPath = (site: Site) =>
+  !site.logins.plain && site.logins.passkey ? LOGIN_PASSKEY_PATH : LOGIN_PATH;
+
+/** A 401 that sends an anonymous visitor to sign in. */
+const signIn = (site: Site, message: string) => fail(401, "sign-in", message, { login: signInPath(site) });
+
+/** Whether a passkey login would give a signed-in caller without one a higher level on the site. */
+const passkeyRaises = (site: Site) =>
+  site.logins.passkey &&
+  site.caller.signedIn &&
+  !site.caller.passkey &&
+  site.caller.passkeyLevel !== null &&
+  !can(site.caller.level, site.caller.passkeyLevel);
+
+/** A 401 that sends a signed-in caller to prove a passkey (K-1723). */
+const provePasskey = (what: string) =>
+  fail(401, "passkey", `Sign in with a passkey to ${what}.`, { login: LOGIN_PASSKEY_PATH });
+
+/**
+ * 401 for a visitor who may sign in, or for a signed-in caller whom a passkey login lets in; else 403 for a signed-in
+ * caller who lacks the level.
+ */
 function refuse(site: Site, need: Level): Response {
-  return site.caller.signedIn
-    ? fail(403, "refused", `This needs ${need} on the site.`)
-    : fail(401, "sign-in", `Sign in to ${need} this site.`, { login: LOGIN_PATH });
+  if (!site.caller.signedIn) return signIn(site, `Sign in to ${need} this site.`);
+  if (passkeyRaises(site) && can(site.caller.passkeyLevel, need)) return provePasskey(`${need} this site`);
+  return fail(403, "refused", `This needs ${need} on the site.`);
 }
 
 function me(site: Site): Response {
@@ -143,6 +169,7 @@ function me(site: Site): Response {
     canView: can(caller.level, "view"),
     canUse: can(caller.level, "use"),
     canControl: can(caller.level, "control"),
+    passkey: caller.passkey,
   });
 }
 
@@ -206,7 +233,7 @@ async function kv(
   // A personal key needs a signed-in principal with use, for reads too: an anonymous visitor has no keys of its own.
   const need: Level = mutating || target.personal ? "use" : "view";
   if (target.personal && caller.principalId === null)
-    return fail(401, "sign-in", "Sign in to keep keys of your own.", { login: LOGIN_PATH });
+    return signIn(site, "Sign in to keep keys of your own.");
   if (!can(caller.level, need)) return refuse(site, need);
   if (backend === null) return fail(503, "internal", "This kitshn has no SITE_DO binding for Active Sites.");
   const scope = target.personal ? personalScope(caller.principalId as string) : SHARED_SCOPE;
@@ -276,6 +303,8 @@ export interface UploadBucket {
 
 /** What the routes need besides the request and the site. */
 export interface SiteRuntime {
+  /** The Access login that the Worker verified for this request, or null. */
+  readonly login: ContentLogin | null;
   /** The storage of the site, or null when no backend is bound. Calling it creates nothing. */
   readonly backend: () => ActiveSiteBackend | null;
   /** The kernel: where a hook goes now, and its Turnstile secret when asked. */
@@ -392,11 +421,16 @@ const ruleCaller = (site: Site): RuleCaller => ({
   principalId: site.caller.principalId,
 });
 
-/** 401 for a visitor who may sign in, 403 for a signed-in caller whom the rule does not let in. */
+/**
+ * 401 for a visitor who may sign in, or for a signed-in caller whose level a passkey login raises (the rule may then
+ * let them in); else 403 for a signed-in caller whom the rule does not let in.
+ */
 const refuseRule = (site: Site, what: string) =>
-  site.caller.signedIn
-    ? fail(403, "refused", `The rules of this site do not let you ${what}.`)
-    : fail(401, "sign-in", `Sign in to ${what}.`, { login: LOGIN_PATH });
+  !site.caller.signedIn
+    ? signIn(site, `Sign in to ${what}.`)
+    : passkeyRaises(site)
+      ? provePasskey(what)
+      : fail(403, "refused", `The rules of this site do not let you ${what}.`);
 
 /** CSRF, then Pause: the guards of every write. Null when the write may go on. */
 function writeGuard(request: Request, url: URL, site: Site): Response | null {
@@ -808,8 +842,7 @@ async function opButton(
   if (request.method !== "POST") return fail(405, "invalid", "Use POST.");
   const refused = writeGuard(request, url, site);
   if (refused !== null) return refused;
-  if (!site.caller.signedIn)
-    return fail(401, "sign-in", "Sign in to use this button.", { login: LOGIN_PATH });
+  if (!site.caller.signedIn) return signIn(site, "Sign in to use this button.");
   const need: Level = config.level ?? "use";
   if (!can(site.caller.level, need)) return refuse(site, need);
   const body = await readBody(request);
@@ -836,7 +869,7 @@ async function askStatus(
   runtime: SiteRuntime,
 ): Promise<Response> {
   if (request.method !== "GET") return fail(405, "invalid", "Use GET.");
-  if (!site.caller.signedIn) return fail(401, "sign-in", "Sign in to read your Asks.", { login: LOGIN_PATH });
+  if (!site.caller.signedIn) return signIn(site, "Sign in to read your Asks.");
   const state = ASK_ID_PATTERN.test(askId) ? await runtime.askState(askId) : null;
   return state === null ? fail(404, "not-found", "No such Ask of yours.") : json({ status: state });
 }
@@ -992,6 +1025,63 @@ function sdk(request: Request): Response {
 const featureOff = (feature: ActiveFeature) =>
   fail(404, "not-found", `This site does not turn on ${feature} (site.configure).`);
 
+/** The host cookie of a passkey login, with the token and how many seconds it may live. */
+const passkeyCookie = (token: string, maxAge: number) =>
+  `${PASSKEY_STEP_COOKIE}=${token}; Max-Age=${maxAge}; Path=/; Secure; HttpOnly; SameSite=Lax`;
+
+/**
+ * `GET /_kitshn/login` and `/_kitshn/login/passkey` (K-415): Access guards each path for the Members of its app
+ * (`siteLogins`) and lets them through once it has signed them in; the Worker then sends them back to `next`.
+ * `/_kitshn/login` sends a caller on to the passkey path when only a passkey login helps them, so `kitshn.login()` works
+ * on every site. The passkey app keeps its cookie on its own path, so the passkey path copies the passkey token that the
+ * Worker verified to a host cookie that lives no longer than the token; the Worker checks it again on each request.
+ */
+function login(request: Request, url: URL, site: Site, verified: ContentLogin | null): Response {
+  if (request.method !== "GET") return fail(405, "invalid", "Use GET.");
+  const next = safeNext(url.searchParams.get("next"), url.origin);
+  if (next === null) return fail(400, "invalid", "next is a path of this site.");
+  const passkeyPath = url.pathname === LOGIN_PASSKEY_PATH;
+  const onward =
+    !passkeyPath && (site.caller.signedIn ? passkeyRaises(site) : signInPath(site) === LOGIN_PASSKEY_PATH);
+  if (onward)
+    return new Response(null, {
+      status: 302,
+      headers: { ...HEADERS, location: `${LOGIN_PASSKEY_PATH}?next=${encodeURIComponent(next)}` },
+    });
+  if (
+    passkeyPath &&
+    !site.caller.passkey &&
+    (passkeyRaises(site) || (!site.caller.signedIn && site.logins.passkey))
+  )
+    return fail(
+      403,
+      "passkey",
+      "Passkey sign-in is not ready on this address yet, or belongs to a different account. Sign out at /_kitshn/logout and try again.",
+    );
+  const headers = new Headers({ ...HEADERS, location: next });
+  if (passkeyPath && site.caller.passkey && verified?.passkey === true) {
+    const maxAge = Math.max(0, Math.floor(verified.expiresAt - Date.now() / 1000));
+    headers.append("set-cookie", passkeyCookie(verified.token, maxAge));
+  }
+  return new Response(null, { status: 302, headers });
+}
+
+/**
+ * `GET /_kitshn/logout`: drops the passkey host cookie and the path-scoped `CF_Authorization` cookie of the passkey
+ * login app, then the Access logout ends the Access session of the host. A plain link works, and a forged one only
+ * signs the visitor out.
+ */
+function logout(request: Request): Response {
+  if (request.method !== "GET") return fail(405, "invalid", "Use GET.");
+  const headers = new Headers({ ...HEADERS, location: ACCESS_LOGOUT_PATH });
+  headers.append("set-cookie", passkeyCookie("", 0));
+  headers.append(
+    "set-cookie",
+    `CF_Authorization=; Max-Age=0; Path=${LOGIN_PASSKEY_PATH}; Secure; HttpOnly; SameSite=Lax`,
+  );
+  return new Response(null, { status: 302, headers });
+}
+
 /** The route of a `/_kitshn/*` request on an Active Site. */
 export async function routeActiveSite(request: Request, site: Site, runtime: SiteRuntime): Promise<Response> {
   const { backend } = runtime;
@@ -1005,13 +1095,9 @@ export async function routeActiveSite(request: Request, site: Site, runtime: Sit
   if (path.startsWith(INBOUND_ROUTE))
     return inbound(request, url, site, path.slice(INBOUND_ROUTE.length), runtime);
   if (path === NOTIFY_PATH) return notify(request, url, site, runtime);
-  if (path === "login") {
-    // Access guards this path for use Members; once it sets the host cookie, the visitor goes back to the page.
-    if (request.method !== "GET") return fail(405, "invalid", "Use GET.");
-    const next = safeNext(url.searchParams.get("next"), url.origin);
-    if (next === null) return fail(400, "invalid", "next is a path of this site.");
-    return new Response(null, { status: 302, headers: { ...HEADERS, location: next } });
-  }
+  if (url.pathname === LOGIN_PATH || url.pathname === LOGIN_PASSKEY_PATH)
+    return login(request, url, site, runtime.login);
+  if (url.pathname === LOGOUT_PATH) return logout(request);
   if (path.startsWith(HOOK_ROUTE)) return hook(request, url, site, path.slice(HOOK_ROUTE.length), runtime);
   if (path.startsWith("data/")) return data(request, url, site, path.slice("data/".length), backend());
   if (path.startsWith("query/")) return query(request, url, site, path.slice("query/".length), backend());

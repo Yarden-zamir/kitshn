@@ -48,8 +48,14 @@ import { deletePrefix, filesPlugin, r2Bucket, type Bucket } from "./plugins/file
 import { DROPS_PATH } from "kitshn/beam";
 import { sitePlugin } from "./plugins/site.ts";
 import { SiteDO, cloudflareSiteBackend } from "./site/do.ts";
-import { routeActiveSite } from "./site/router.ts";
-import { ACTIVE_PREFIX, INBOUND_ROUTE, uploadsPrefix, type CronSchedule } from "./shared/active-site.ts";
+import { routeActiveSite, safeNext } from "./site/router.ts";
+import {
+  ACTIVE_PREFIX,
+  INBOUND_ROUTE,
+  LOGIN_PASSKEY_PATH,
+  uploadsPrefix,
+  type CronSchedule,
+} from "./shared/active-site.ts";
 import { EVERYONE_MEMBER_ID, principalOf, type CardId, type MemberId } from "@kitshn/core";
 import {
   githubAppClient,
@@ -489,11 +495,13 @@ const contentKeys = new Map<string, ReturnType<typeof accessKeys>>();
 
 /**
  * The Access apps whose tokens prove a visitor of a content host. A v2 page or file: the admin app and the login apps
- * of its host (K-1004). A card host: the admin app and every app in `cf_objects`; none of them proves a passkey.
+ * of its host (K-1004). A card host: the admin app and every app in `cf_objects`; only the passkey login app of that
+ * host's Active Site proves a passkey (`accessAudiences`, K-415).
  */
 async function contentAudiences(
   env: V3Env,
   library: "page" | "file" | null,
+  hostname: string,
   stub: DurableObjectStub<ProductionKitshnV3>,
 ): Promise<ContentAudiences> {
   if (library === "page")
@@ -506,7 +514,8 @@ async function contentAudiences(
       login: audTags(env.ACCESS_ADMIN_AUD, env.FILES_LOGIN_AUD),
       passkey: audTags(env.FILES_PASSKEY_AUD),
     };
-  return { login: [...audTags(env.ACCESS_ADMIN_AUD), ...(await stub.contentAudiences())], passkey: [] };
+  const own = await stub.contentAudiences(hostname);
+  return { login: [...audTags(env.ACCESS_ADMIN_AUD), ...own.login], passkey: own.passkey };
 }
 
 /** The person of a content read, from its Access tokens. Null without Access, without a token, or for a bad token. */
@@ -524,7 +533,7 @@ async function contentViewer(
   return verifyContentLogin(tokens, {
     teamDomain: env.ACCESS_TEAM_DOMAIN,
     keys,
-    audiences: await contentAudiences(env, library, stub),
+    audiences: await contentAudiences(env, library, new URL(request.url).hostname, stub),
     signedOutAt: await stub.signedOutAt(),
   });
 }
@@ -544,7 +553,7 @@ async function serviceViewer(
   let keys = contentKeys.get(env.ACCESS_TEAM_DOMAIN);
   if (keys === undefined)
     contentKeys.set(env.ACCESS_TEAM_DOMAIN, (keys = accessKeys(env.ACCESS_TEAM_DOMAIN)));
-  const { login } = await contentAudiences(env, null, stub);
+  const { login } = await contentAudiences(env, null, new URL(request.url).hostname, stub);
   return verifyServiceLogin(tokens, { teamDomain: env.ACCESS_TEAM_DOMAIN, keys, audiences: login });
 }
 
@@ -620,6 +629,7 @@ export async function serveHost(
     if (site.kind === "site") {
       const sites = env.SITE_DO;
       return routeActiveSite(request, site, {
+        login: viewer,
         backend: () => (sites === undefined ? null : cloudflareSiteBackend(sites, site.cardId)),
         resolveHook: (hook, withTurnstile) => stub.resolveHook(site.cardId, hook, withTurnstile),
         fetch: (input, init) => fetch(input, init),
@@ -629,7 +639,8 @@ export async function serveHost(
           (stub as unknown as Pick<ProductionKitshnV3, "siteOp">).siteOp(
             site.cardId,
             button,
-            { leafId: site.caller.leafId, passkey: site.caller.passkey },
+            // K-1723: kernel ops under a passkey Wire need a fresh 10-minute `/op/passkey/*` login, never the 24h site cookie (K-415).
+            { leafId: site.caller.leafId, passkey: false },
             given,
           ),
         askState: (askId) => stub.siteAskState(askId, site.caller.leafId),
@@ -645,8 +656,20 @@ export async function serveHost(
     viewer,
   );
   if (answer.kind === "objects") return fromBucket(request, env, answer, library !== null);
-  if (answer.kind === "private")
+  if (answer.kind === "private") {
+    // K-415: a signed-in person whom only a passkey lets in goes to the site's passkey login, not to a dead end.
+    if (answer.passkeyLogin === true && (request.method === "GET" || request.method === "HEAD")) {
+      const next = safeNext(`${url.pathname}${url.search}`, url.origin) ?? "/";
+      return new Response(null, {
+        status: 302,
+        headers: {
+          location: `${LOGIN_PASSKEY_PATH}?next=${encodeURIComponent(next)}`,
+          "cache-control": "no-store",
+        },
+      });
+    }
     return text("This address is private. Sign in with an account that holds it.", 403);
+  }
   if (answer.kind === "broken") {
     console.error(`v3 content of ${url.hostname} is broken: ${answer.reason}`);
     // The reason names cards, so only the log gets it.

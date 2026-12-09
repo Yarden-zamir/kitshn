@@ -57,8 +57,12 @@ export const accessKeys = (teamDomain: string): JWTVerifyGetKey =>
 
 // ── content logins (K-1004) ─────────────────────────────────────────────────
 
-/** K-1004: the cookie where the v2 Worker kept the token of one login step of `pages.<zone>` or `files.<zone>`. */
+/**
+ * K-1004: the cookie where the v2 Worker kept the token of one login step of `pages.<zone>` or `files.<zone>`. An
+ * Active Site keeps its passkey login token in the passkey one (`site/router.ts`).
+ */
 const stepCookie = (step: "login" | "passkey") => `__Host-kitshn-${step}-token`;
+export const PASSKEY_STEP_COOKIE = stepCookie("passkey");
 
 /** Every value of a cookie: a browser can send two with the same name (another path or a parent domain). */
 const cookieValues = (header: string | null, name: string) =>
@@ -96,12 +100,17 @@ export interface ContentLogin {
   readonly passkey: boolean;
   /** Seconds, from `iat`; 0 when the token has none, so a K-110 sign-out refuses it. */
   readonly issuedAt: number;
+  /** Seconds, from `exp`; 0 when the token has none. */
+  readonly expiresAt: number;
+  /** The verified token itself, so a route can keep it in a cookie (`site/router.ts`). */
+  readonly token: string;
 }
 
 /**
- * The best content login of a request: a passkey login wins over a plain one (K-1004), and the newest token wins in
- * each tier. A token from before the last "Sign out everywhere" (`signedOutAt`, in ms, K-110) counts as no token, so a
- * stale cookie never hides a fresh login. Null: an anonymous visitor.
+ * The best content login of a request, independent of token order: pick the person with the newest token (so a stale
+ * passkey cookie of one person never outranks a fresh login of another), and for that person prefer a passkey login
+ * over a plain one (K-1004). A token from before the last "Sign out everywhere" (`signedOutAt`, in ms, K-110) counts
+ * as no token, so a stale cookie never hides a fresh login. Null: an anonymous visitor.
  */
 export async function verifyContentLogin(
   tokens: readonly string[],
@@ -115,7 +124,7 @@ export async function verifyContentLogin(
   const { login, passkey } = config.audiences;
   const audience = [...login, ...passkey];
   if (audience.length === 0) return null;
-  let best: ContentLogin | null = null;
+  const byEmail = new Map<string, { newest: number; best: ContentLogin }>();
   for (const token of tokens) {
     let payload;
     try {
@@ -131,19 +140,34 @@ export async function verifyContentLogin(
     // A service token has no email; content opens to people only.
     if (email === "") continue;
     const tokenAudiences = typeof payload.aud === "string" ? [payload.aud] : (payload.aud ?? []);
-    const visitor = {
+    const visitor: ContentLogin = {
       email,
       passkey: passkey.some((tag) => tokenAudiences.includes(tag)),
       issuedAt: payload.iat ?? 0,
+      expiresAt: payload.exp ?? 0,
+      token,
     };
     if (visitor.issuedAt * 1000 < config.signedOutAt) continue;
+    const seen = byEmail.get(email);
+    if (seen === undefined) {
+      byEmail.set(email, { newest: visitor.issuedAt, best: visitor });
+      continue;
+    }
+    const newest = Math.max(seen.newest, visitor.issuedAt);
     const better =
-      best === null ||
-      (visitor.passkey && !best.passkey) ||
-      (visitor.passkey === best.passkey && visitor.issuedAt > best.issuedAt);
-    if (better) best = visitor;
+      visitor.passkey !== seen.best.passkey ? visitor.passkey : visitor.issuedAt > seen.best.issuedAt;
+    byEmail.set(email, { newest, best: better ? visitor : seen.best });
   }
-  return best;
+  let winner: { newest: number; best: ContentLogin } | null = null;
+  for (const entry of byEmail.values()) {
+    if (
+      winner === null ||
+      entry.newest > winner.newest ||
+      (entry.newest === winner.newest && entry.best.email < winner.best.email)
+    )
+      winner = entry;
+  }
+  return winner?.best ?? null;
 }
 
 /**

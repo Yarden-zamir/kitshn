@@ -1,7 +1,7 @@
 import { listDurableObjectIds, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { PRIVATE_ROOM_ID } from "@kitshn/core/client";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { V3_PROTOCOL } from "../../daemon/src/v3/protocol.ts";
 import { getCard, putCard, putMeta } from "../src/v3/db/store.ts";
 import { INPUT_HEADER } from "../src/v3/kernel/do.ts";
@@ -205,6 +205,7 @@ describe("an Active Site", () => {
         canView: true,
         canUse: true,
         canControl: false,
+        passkey: false,
       },
     });
     expect((await me(emails.anaPhone)).body).toMatchObject({
@@ -232,6 +233,7 @@ describe("an Active Site", () => {
         canView: true,
         canUse: false,
         canControl: false,
+        passkey: false,
       },
     });
   });
@@ -2064,5 +2066,305 @@ describe("the Active Site client module", () => {
     expect((await guess()).status).toBe(401);
     expect((await guess()).status).toBe(401);
     expect((await guess()).status).toBe(429);
+  });
+});
+
+describe("the passkey login of an Active Site (K-415)", () => {
+  // As on a live kitshn, the owner's Wire on the Room kitshn needs a passkey, so the owner is no plain writer. It turns
+  // on after the setup, whose ops would otherwise need the passkey route.
+  const ownerPasskey = async (on: boolean) => {
+    await runInDurableObject(kernel(), (_, state) => {
+      state.storage.sql.exec("UPDATE wires SET needs_passkey = ? WHERE id = 'w-owner-kitshn'", on ? 1 : 0);
+    });
+  };
+  afterEach(() => ownerPasskey(false));
+
+  const passkeyWire = (cardId: string, who: string) =>
+    made(
+      "wire.set",
+      {
+        wireId: null,
+        targetKind: "card",
+        targetId: cardId,
+        who,
+        level: "use",
+        ops: null,
+        needsPasskey: true,
+        asks: null,
+        endsAt: null,
+      },
+      "wireId",
+    );
+
+  /**
+   * A site whose writer Dana holds a `use` Wire that needs a passkey; Erin is a known person with no Wire. Public unless
+   * `private`, and with no plain writer unless `plainOwner` keeps the owner's Wire plain. `cf_objects` holds its passkey
+   * login app, as the reconciler leaves it, a policy row with the same key, and the app of another card whose key
+   * names this host's passkey path, as a forged hostname would make it.
+   */
+  async function passkeySite(
+    name: string,
+    options: { private?: boolean; plainOwner?: boolean; active?: ActiveConfig } = {},
+  ) {
+    await dev("/api/state");
+    const host = `${name}.example.com`;
+    const cardId = await made(
+      "card.create",
+      { kind: "site", roomId: PRIVATE_ROOM_ID, placeId: null, body: { hostname: host } },
+      "cardId",
+    );
+    if (options.private !== true) await wire(cardId, "everyone", "view");
+    const dana = `dana-${name}@example.com`;
+    const danaId = await person(dana);
+    await passkeyWire(cardId, danaId);
+    const erin = `erin-${name}@example.com`;
+    await person(erin);
+    await made("site.configure", { cardId, active: options.active ?? { state: true } }, "changeId");
+    const aud = { passkey: `passkey-aud-${name}`, stray: `stray-aud-${name}`, forged: `forged-aud-${name}` };
+    await runInDurableObject(kernel(), (_, state) => {
+      const row = "INSERT INTO cf_objects (kind, key, desired, applied) VALUES (?, ?, NULL, ?)";
+      const key = `${cardId}:${host}/_kitshn/login/passkey`;
+      const applied = (id: string, value: string) => JSON.stringify({ id, aud: value });
+      state.storage.sql.exec(row, "access_app", key, applied(`app-${name}`, aud.passkey));
+      state.storage.sql.exec(row, "access_policy", key, applied(`policy-${name}`, aud.stray));
+      state.storage.sql.exec(
+        row,
+        "access_app",
+        `other:${host}/_kitshn/login/passkey`,
+        applied("forged", aud.forged),
+      );
+    });
+    if (options.plainOwner !== true) await ownerPasskey(true);
+    return { host, cardId, dana, danaId, erin, aud };
+  }
+
+  const call = (host: string, path: string, headers: Record<string, string> = {}, init: RequestInit = {}) =>
+    worker.fetch(new Request(`https://${host}${path}`, { redirect: "manual", ...init, headers }), v3Env);
+  const cookie = async (aud: string, email: string, name = "CF_Authorization", issuedAt?: number) => ({
+    cookie: `${name}=${await accessToken(aud, { email }, issuedAt === undefined ? {} : { issuedAt })}`,
+  });
+  const post = (
+    host: string,
+    path: string,
+    headers: Record<string, string>,
+    body: unknown,
+    method = "POST",
+  ) =>
+    call(
+      host,
+      path,
+      { ...headers, origin: `https://${host}`, "x-kitshn-requested": "1" },
+      {
+        method,
+        body: JSON.stringify(body),
+      },
+    );
+  const putState = (host: string, headers: Record<string, string>) =>
+    post(host, "/_kitshn/state", headers, { a: 1 }, "PUT");
+  const meOf = async (host: string, headers: Record<string, string>) =>
+    (await json(await call(host, "/_kitshn/me", headers))).body;
+  const STEP = "__Host-kitshn-passkey-token";
+
+  it("sends /_kitshn/login on to the passkey path when only a passkey login helps, and keeps next on the site", async () => {
+    const { host, dana, aud } = await passkeySite("pk-redirect");
+    for (const bad of ["//evil.com", "https://evil.com", "/\\evil.com"]) {
+      expect((await call(host, `/_kitshn/login?next=${encodeURIComponent(bad)}`)).status, bad).toBe(400);
+      expect((await call(host, `/_kitshn/login/passkey?next=${encodeURIComponent(bad)}`)).status, bad).toBe(
+        400,
+      );
+    }
+    const onward = await call(host, "/_kitshn/login?next=/room");
+    expect([onward.status, onward.headers.get("location")]).toEqual([
+      302,
+      "/_kitshn/login/passkey?next=%2Froom",
+    ]);
+    // A plain login of Dana gets the same answer: only her passkey Wire lets her write.
+    const plain = await call(host, "/_kitshn/login?next=/room", await cookie("admin-aud", dana));
+    expect(plain.headers.get("location")).toBe("/_kitshn/login/passkey?next=%2Froom");
+    // Without a passkey token, `/_kitshn/login/passkey` answers 403 instead of looping back to `next`.
+    expect((await call(host, "/_kitshn/login/passkey?next=/room")).status).toBe(403);
+    expect(
+      (await call(host, "/_kitshn/login/passkey?next=/room", await cookie("admin-aud", dana))).status,
+    ).toBe(403);
+    // With a verified passkey token, it copies the token to the host cookie and returns to `next`.
+    const back = await call(host, "/_kitshn/login/passkey?next=/room", await cookie(aud.passkey, dana));
+    expect([back.status, back.headers.get("location")]).toEqual([302, "/room"]);
+    expect(back.headers.get("set-cookie")).toContain(`${STEP}=`);
+  });
+
+  it("lets a passkey writer of a site with plain writers too start at /_kitshn/login", async () => {
+    const { host, dana } = await passkeySite("pk-mixed", { plainOwner: true });
+    // The plain app answers /_kitshn/login for every writer, so an anonymous visitor is sent there.
+    expect((await json(await putState(host, {}))).body).toMatchObject({ login: "/_kitshn/login" });
+    // Access lets Dana into the plain app with a plain login; the Worker sends her on to the passkey path.
+    const plain = await call(host, "/_kitshn/login?next=/room", await cookie("admin-aud", dana));
+    expect([plain.status, plain.headers.get("location")]).toEqual([
+      302,
+      "/_kitshn/login/passkey?next=%2Froom",
+    ]);
+  });
+
+  it("names the passkey path in a refusal, to a visitor and to a plain login that a passkey would let in", async () => {
+    const { host, dana, erin } = await passkeySite("pk-refuse");
+    expect(await json(await putState(host, {}))).toMatchObject({
+      status: 401,
+      body: { error: { code: "sign-in" }, login: "/_kitshn/login/passkey" },
+    });
+    expect(await json(await putState(host, await cookie("admin-aud", dana)))).toMatchObject({
+      status: 401,
+      body: { error: { code: "passkey" }, login: "/_kitshn/login/passkey" },
+    });
+    // A signed-in person whom no passkey helps gets the plain 403.
+    expect((await putState(host, await cookie("admin-aud", erin))).status).toBe(403);
+  });
+
+  it("proves a passkey only with a token of this host's passkey login app, and keeps it in a host cookie", async () => {
+    const { host, dana, aud } = await passkeySite("pk-proof");
+    expect(await meOf(host, await cookie("admin-aud", dana))).toMatchObject({
+      signedIn: true,
+      level: "view",
+      canUse: false,
+      passkey: false,
+    });
+    // Neither a policy row with the passkey key nor another card's app on this host's passkey path proves a passkey.
+    for (const other of [aud.stray, aud.forged])
+      expect(await meOf(host, await cookie(other, dana)), other).toMatchObject({
+        signedIn: true,
+        passkey: false,
+      });
+
+    const token = await accessToken(aud.passkey, { email: dana });
+    const signedIn = await call(host, "/_kitshn/login/passkey?next=/room", {
+      "cf-access-jwt-assertion": token,
+    });
+    expect([signedIn.status, signedIn.headers.get("location")]).toEqual([302, "/room"]);
+    const set =
+      /^__Host-kitshn-passkey-token=(.+); Max-Age=(\d+); Path=\/; Secure; HttpOnly; SameSite=Lax$/.exec(
+        signedIn.headers.get("set-cookie") ?? "",
+      );
+    expect(set?.[1]).toBe(token);
+    // The cookie lives no longer than the token (5 minutes).
+    expect(Number(set?.[2])).toBeGreaterThan(200);
+    expect(Number(set?.[2])).toBeLessThanOrEqual(300);
+    const step = { cookie: `${STEP}=${token}` };
+    expect(await meOf(host, step)).toMatchObject({
+      signedIn: true,
+      level: "use",
+      canUse: true,
+      passkey: true,
+    });
+    expect((await putState(host, step)).status).toBe(200);
+    // The audience decides, not the cookie name; and a passkey login wins over a newer plain one of the same person.
+    expect(await meOf(host, await cookie(aud.passkey, dana))).toMatchObject({ level: "use" });
+    const newerPlain = (
+      await cookie("admin-aud", dana, "CF_Authorization", Math.floor(Date.now() / 1000) + 30)
+    ).cookie;
+    expect(await meOf(host, { cookie: `${step.cookie}; ${newerPlain}` })).toMatchObject({ level: "use" });
+    // A signed-in passkey caller goes straight back from /_kitshn/login.
+    expect((await call(host, "/_kitshn/login?next=/room", step)).headers.get("location")).toBe("/room");
+  });
+
+  it("copies only a passkey token that the Worker verified, never the raw Access header", async () => {
+    const { host, dana, aud } = await passkeySite("pk-copy");
+    const plainHeader = { "cf-access-jwt-assertion": await accessToken("admin-aud", { email: dana }) };
+    expect((await call(host, "/_kitshn/login/passkey", plainHeader)).headers.get("set-cookie")).toBeNull();
+    const token = await accessToken(aud.passkey, { email: dana });
+    const forged = await call(host, "/_kitshn/login/passkey", {
+      "cf-access-jwt-assertion": "forged.header.value",
+      cookie: `${STEP}=${token}`,
+    });
+    expect(forged.headers.get("set-cookie")).toMatch(new RegExp(`^${STEP}=${token};`));
+  });
+
+  it("does not take a passkey login of another site", async () => {
+    const a = await passkeySite("pk-site-a", { plainOwner: true });
+    const b = await passkeySite("pk-site-b", { plainOwner: true });
+    expect(await meOf(a.host, await cookie(b.aud.passkey, a.dana))).toMatchObject({
+      signedIn: true,
+      level: "view",
+      passkey: false,
+    });
+    expect(await meOf(b.host, await cookie(b.aud.passkey, b.dana))).toMatchObject({
+      level: "use",
+      passkey: true,
+    });
+  });
+
+  it("lets a newer login of another person win over an older passkey cookie, and signs out at /_kitshn/logout", async () => {
+    const { host, dana, erin, aud } = await passkeySite("pk-switch");
+    const now = Math.floor(Date.now() / 1000);
+    const older = (await cookie(aud.passkey, dana, STEP, now - 60)).cookie;
+    const newer = (await cookie("admin-aud", erin, "CF_Authorization", now)).cookie;
+    expect(await meOf(host, { cookie: `${older}; ${newer}` })).toMatchObject({
+      passkey: false,
+      level: "view",
+    });
+    expect((await meOf(host, { cookie: `${older}; ${newer}` }))["principalId"]).not.toBeNull();
+    expect((await meOf(host, { cookie: older }))["passkey"]).toBe(true);
+
+    const danaFreshPlain = (await cookie("admin-aud", dana, "CF_Authorization", now)).cookie;
+    const erinMid = (await cookie("admin-aud", erin, "CF_Authorization", now - 30)).cookie;
+    // Order-independent: Dana's freshest token is newer than Erin's, so Dana keeps her passkey login regardless of order.
+    for (const joined of [
+      `${older}; ${erinMid}; ${danaFreshPlain}`,
+      `${danaFreshPlain}; ${older}; ${erinMid}`,
+      `${erinMid}; ${older}; ${danaFreshPlain}`,
+    ]) {
+      expect(await meOf(host, { cookie: joined })).toMatchObject({ passkey: true, level: "use" });
+    }
+
+    const out = await call(host, "/_kitshn/logout", { cookie: older });
+    expect([out.status, out.headers.get("location")]).toEqual([302, "/cdn-cgi/access/logout"]);
+    expect(out.headers.getSetCookie()).toEqual([
+      `${STEP}=; Max-Age=0; Path=/; Secure; HttpOnly; SameSite=Lax`,
+      "CF_Authorization=; Max-Age=0; Path=/_kitshn/login/passkey; Secure; HttpOnly; SameSite=Lax",
+    ]);
+    expect((await call(host, "/_kitshn/logout", {}, { method: "POST" })).status).toBe(405);
+  });
+
+  it("sends a plain login of a private site to the passkey path when only a passkey opens it", async () => {
+    const { host, dana, erin, aud } = await passkeySite("pk-private", { private: true });
+    const page = await call(host, "/notes?x=1", await cookie("admin-aud", dana));
+    expect([page.status, page.headers.get("location")]).toEqual([
+      302,
+      "/_kitshn/login/passkey?next=%2Fnotes%3Fx%3D1",
+    ]);
+    expect((await call(host, "/", await cookie("admin-aud", dana))).headers.get("location")).toBe(
+      "/_kitshn/login/passkey?next=%2F",
+    );
+    // A path starting with `//` falls back to `/` instead of redirecting into a 400 on `safeNext`.
+    expect((await call(host, "//evil.com/x", await cookie("admin-aud", dana))).headers.get("location")).toBe(
+      "/_kitshn/login/passkey?next=%2F",
+    );
+    // A passkey does not help Erin, and a passkey login of Dana reads the site.
+    expect((await call(host, "/", await cookie("admin-aud", erin))).status).toBe(403);
+    expect([302, 403]).not.toContain((await call(host, "/", await cookie(aud.passkey, dana))).status);
+  });
+
+  it("keeps op buttons at passkey: false even with a site passkey cookie (K-1723, K-415)", async () => {
+    await dev("/api/state");
+    const target = await opTarget("pk-op-target");
+    const { host, danaId, dana, aud } = await passkeySite("pk-op", {
+      plainOwner: true,
+      active: {
+        ops: {
+          status: {
+            cardId: target,
+            op: "site.kv_set",
+            fixedInput: { key: "status" },
+            allowInputKeys: ["value"],
+          },
+        },
+      } as never,
+    });
+    await passkeyWire(target, danaId);
+    const now = Math.floor(Date.now() / 1000);
+    const pressed = await json(
+      await post(host, "/_kitshn/op/status", await cookie(aud.passkey, dana, STEP, now - 60), {
+        value: "fresh",
+      }),
+    );
+    expect(pressed).toMatchObject({ status: 403 });
+    expect(await targetKey(target, "status")).toBeNull();
   });
 });
