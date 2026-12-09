@@ -13,6 +13,7 @@ export interface RunOptions {
   readonly stdin?: string;
   readonly env?: Readonly<Record<string, string>>;
   readonly cwd?: string;
+  readonly timeoutMs?: number;
 }
 
 /** Which output of a program a chunk of `Runner.stream` comes from. */
@@ -51,12 +52,29 @@ export const bunRunner: Runner = {
         ...(options.env ? { env: { ...process.env, ...options.env } } : {}),
         ...(options.cwd ? { cwd: options.cwd } : {}),
       });
-      const [stdout, stderr, code] = await Promise.all([
-        new Response(child.stdout).text(),
-        new Response(child.stderr).text(),
-        child.exited,
-      ]);
-      return { code, stdout: stdout.slice(-STDOUT_KEEP), stderr: stderr.slice(-STDERR_KEEP) };
+      let timedOut = false;
+      const timer =
+        options.timeoutMs === undefined
+          ? undefined
+          : setTimeout(() => {
+              timedOut = true;
+              try {
+                child.kill("SIGKILL");
+              } catch {
+                // Already exited.
+              }
+            }, options.timeoutMs);
+      try {
+        const [stdout, stderr, code] = await Promise.all([
+          new Response(child.stdout).text(),
+          new Response(child.stderr).text(),
+          child.exited,
+        ]);
+        if (timedOut) return { code: null, stdout: stdout.slice(-STDOUT_KEEP), stderr: "command timed out" };
+        return { code, stdout: stdout.slice(-STDOUT_KEEP), stderr: stderr.slice(-STDERR_KEEP) };
+      } finally {
+        clearTimeout(timer);
+      }
     } catch (error) {
       return { code: null, stdout: "", stderr: String(error) };
     }

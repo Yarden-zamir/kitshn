@@ -297,9 +297,16 @@ export interface Step {
   readonly mayFail: boolean;
 }
 
+/** A restart of a running service: `steps`, or `fallback` when a step fails (macOS: an agent that is not loaded). */
+export interface Restart {
+  readonly steps: ReadonlyArray<Step>;
+  readonly fallback: ReadonlyArray<Step>;
+}
+
 /**
  * K-603: start (idempotent), restart with a changed service file, stop and read the tunnel service. On macOS a
- * changed plist needs `bootout` and `bootstrap`; `kickstart` would run the old definition.
+ * changed plist needs `bootout` and `bootstrap`; `kickstart` would run the old definition. `recover` restarts a
+ * stuck cloudflared with the same service file (K-603, tunnel-watchdog.ts).
  */
 export function tunnelCommands(
   platform: Platform,
@@ -321,6 +328,7 @@ export function tunnelCommands(
     return {
       start: [create, { ...run, mayFail: true }],
       restart: [end, kill, create, run],
+      recover: { steps: [end, kill, create, run], fallback: [] },
       stop: [end, kill, { argv: ["schtasks", "/Delete", "/TN", name, "/F"], mayFail: true }],
       // The task state of schtasks is in the language of Windows, so the check looks for the process instead.
       // Only this user's processes count; another user's kitshn tunnel is not this one.
@@ -334,7 +342,7 @@ export function tunnelCommands(
         "CSV",
         "/NH",
       ],
-    } satisfies Record<string, ReadonlyArray<Step> | ReadonlyArray<string>>;
+    } satisfies Record<string, ReadonlyArray<Step> | ReadonlyArray<string> | Restart>;
   }
   if (platform === "darwin") {
     const bootstrap = { argv: ["launchctl", "bootstrap", `gui/${uid}`, file], mayFail: false };
@@ -343,9 +351,14 @@ export function tunnelCommands(
       // `bootstrap` fails when the agent is loaded already.
       start: [{ ...bootstrap, mayFail: true }],
       restart: [bootout, bootstrap],
+      // `kickstart` fails for an agent that is not loaded, which `bootstrap` loads and starts.
+      recover: {
+        steps: [{ argv: ["launchctl", "kickstart", "-k", `gui/${uid}/com.kitshn.tunnel`], mayFail: false }],
+        fallback: [bootstrap],
+      },
       stop: [bootout],
       state: ["launchctl", "print", `gui/${uid}/com.kitshn.tunnel`],
-    } satisfies Record<string, ReadonlyArray<Step> | ReadonlyArray<string>>;
+    } satisfies Record<string, ReadonlyArray<Step> | ReadonlyArray<string> | Restart>;
   }
   const reload = { argv: ["systemctl", "--user", "daemon-reload"], mayFail: false };
   return {
@@ -358,9 +371,13 @@ export function tunnelCommands(
       { argv: ["systemctl", "--user", "enable", "kitshn-tunnel.service"], mayFail: false },
       { argv: ["systemctl", "--user", "restart", "kitshn-tunnel.service"], mayFail: false },
     ],
+    recover: {
+      steps: [{ argv: ["systemctl", "--user", "restart", "kitshn-tunnel.service"], mayFail: false }],
+      fallback: [],
+    },
     stop: [{ argv: ["systemctl", "--user", "disable", "--now", "kitshn-tunnel.service"], mayFail: true }],
     state: ["systemctl", "--user", "is-active", "kitshn-tunnel.service"],
-  } satisfies Record<string, ReadonlyArray<Step> | ReadonlyArray<string>>;
+  } satisfies Record<string, ReadonlyArray<Step> | ReadonlyArray<string> | Restart>;
 }
 
 /** K-605: the tunnel state for the status report, from the output of the state command. */
@@ -417,7 +434,7 @@ export function serviceRestart(
   file: string,
   uid: number,
   binary = process.execPath,
-): { readonly steps: ReadonlyArray<Step>; readonly fallback: ReadonlyArray<Step> } {
+): Restart {
   if (platform === "win32") {
     const name = WINDOWS_TASKS.daemon;
     return {
