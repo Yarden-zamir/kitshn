@@ -1,0 +1,239 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { ActiveConfig } from "../../../edge/src/v3/shared/active-site.ts";
+import { SDK_SOURCE } from "../../../edge/src/v3/site/sdk.ts";
+import { startActiveTry, type ActiveTryServer } from "./active-try.ts";
+
+const config = {
+  state: true,
+  kv: true,
+  live: true,
+  collections: { todos: { indexes: ["done"] }, events: { rules: { create: "none" } } },
+  queries: { mine: { sql: "SELECT id FROM rows WHERE created_by = :me AND collection = :c", params: ["c"] } },
+  uploads: { enabled: true, maxBytes: 1024 },
+  hooks: {
+    agent: { target: { kind: "card", cardId: "laptop", path: "/todo" }, delivery: "queue" },
+    ping: { target: { kind: "card", cardId: "laptop", path: "/ping" } },
+  },
+  ops: { restart: { cardId: "web", op: "compose.restart", fixedInput: { service: "app" } } },
+  inbound: {
+    gh: {
+      auth: { secretStore: { storeId: "vault", key: "GH_SECRET" } },
+      target: { kind: "collection", collection: "events" },
+    },
+  },
+  notify: { enabled: true, recipients: ["owner"] },
+} as unknown as ActiveConfig;
+
+let upstream: Server;
+let site: ActiveTryServer;
+let base: string;
+let dataDir: string;
+const logs: string[] = [];
+
+beforeAll(async () => {
+  upstream = createServer((_, res) => res.end("<h1>static</h1>"));
+  await new Promise<void>((done) => upstream.listen(0, "127.0.0.1", done));
+  dataDir = mkdtempSync(join(tmpdir(), "kitshn-active-try-"));
+  site = await startActiveTry({
+    config,
+    cardId: "board",
+    dataDir,
+    secrets: { GH_SECRET: "s3cret" },
+    log: (line) => logs.push(line),
+    port: 0,
+    upstream: `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`,
+  });
+  base = `http://127.0.0.1:${site.port}`;
+});
+afterAll(async () => {
+  await site.close();
+  await new Promise((done) => upstream.close(done));
+  rmSync(dataDir, { recursive: true, force: true });
+});
+
+type Page = { rows: { id: string }[]; cursor: string | null };
+
+/** A call from a page of the site: the CSRF header and its own Origin on every write. */
+const call = (method: string, path: string, body?: unknown, headers: Record<string, string> = {}) =>
+  fetch(`${base}/_kitshn/${path}`, {
+    method,
+    headers: {
+      ...(method === "GET" ? {} : { "x-kitshn-requested": "1", origin: base }),
+      ...(body === undefined ? {} : { "content-type": "application/json" }),
+      ...headers,
+    },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+
+describe("kitshn try: the Active Site runtime", () => {
+  it("passes static paths to wrangler and answers me and sdk.js itself", async () => {
+    expect(await (await fetch(`${base}/`)).text()).toBe("<h1>static</h1>");
+    expect(await (await call("GET", "me")).json()).toMatchObject({
+      signedIn: true,
+      principalId: "local-dev",
+      level: "control",
+      canUse: true,
+    });
+    const sdk = await call("GET", "sdk.js");
+    expect(sdk.headers.get("content-type")).toContain("javascript");
+    expect(await sdk.text()).toBe(SDK_SOURCE);
+  });
+
+  it("keeps the state document and KV keys with versions, merge patches and If-Match", async () => {
+    expect(await (await call("GET", "state")).json()).toMatchObject({ value: null, version: 0 });
+    const csrf = await fetch(`${base}/_kitshn/state`, { method: "PUT", body: "{}" });
+    expect(csrf.status).toBe(403);
+    const put = await call("PUT", "state", { a: 1, b: { c: 2 } });
+    expect(put.headers.get("etag")).toBe('"v1"');
+    const patched = await call("PATCH", "state", { b: { c: null, d: 3 } });
+    expect(await patched.json()).toMatchObject({ value: { a: 1, b: { d: 3 } }, version: 2 });
+    const stale = await call("PUT", "state", {}, { "if-match": '"v1"' });
+    expect(stale.status).toBe(409);
+    expect(await stale.json()).toMatchObject({ error: { code: "conflict" }, current: { version: 2 } });
+
+    expect((await call("GET", "kv/score")).status).toBe(404);
+    expect((await call("PUT", "kv/score", 5)).status).toBe(200);
+    expect((await call("PUT", "kv/me/draft", "mine")).status).toBe(200);
+    expect(await (await call("GET", "kv/me/draft")).json()).toMatchObject({
+      value: "mine",
+      updatedBy: "local-dev",
+    });
+    expect((await call("PUT", "kv/me", 1)).status).toBe(400);
+    expect((await call("DELETE", "kv/score")).status).toBe(204);
+    expect((await call("DELETE", "kv/score")).status).toBe(404);
+  });
+
+  it("serves collections with filters, sorts, pages, If-Match and the row rules", async () => {
+    for (const [index, done] of [false, true, false].entries())
+      expect(
+        (await call("POST", `data/todos?id=t${index}`, { title: `t${index}`, done, rank: index })).status,
+      ).toBe(201);
+    expect((await call("POST", "data/todos?id=t0", {})).status).toBe(409);
+    const open = (await (
+      await call("GET", `data/todos?where=${encodeURIComponent('{"done":false}')}&sort=data.rank&dir=asc`)
+    ).json()) as Page;
+    expect(open.rows.map((row: { id: string }) => row.id)).toEqual(["t0", "t2"]);
+    const page = (await (await call("GET", "data/todos?limit=2")).json()) as Page;
+    expect(page.rows).toHaveLength(2);
+    const next = await (
+      await call("GET", `data/todos?limit=2&cursor=${encodeURIComponent(page.cursor!)}`)
+    ).json();
+    expect(next).toMatchObject({ cursor: null, rows: [{ id: "t0" }] });
+    expect((await call("PATCH", "data/todos/t1", { done: false }, { "if-match": '"v9"' })).status).toBe(409);
+    expect(
+      await (await call("PATCH", "data/todos/t1", { done: false }, { "if-match": '"v1"' })).json(),
+    ).toMatchObject({
+      version: 2,
+      data: { title: "t1", done: false },
+    });
+    expect((await call("DELETE", "data/todos/t2")).status).toBe(204);
+    // create: "none" lets no page add a row, even one with control.
+    expect((await call("POST", "data/events", {})).status).toBe(403);
+    expect((await call("GET", "data/nope")).status).toBe(404);
+  });
+
+  it("runs a named query on the tables of SiteDO with :me", async () => {
+    const answer = (await (await call("POST", "query/mine", { params: { c: "todos" } })).json()) as Page & {
+      truncated: boolean;
+    };
+    expect(answer.truncated).toBe(false);
+    expect(answer.rows.map((row: { id: string }) => row.id).sort()).toEqual(["t0", "t1"]);
+    expect((await call("POST", "query/mine", { params: { other: 1 } })).status).toBe(400);
+  });
+
+  it("stores uploads and serves them under a sandbox CSP, within maxBytes", async () => {
+    const created = await fetch(`${base}/_kitshn/uploads`, {
+      method: "POST",
+      headers: {
+        "x-kitshn-requested": "1",
+        origin: base,
+        "content-type": "image/png",
+        "x-kitshn-filename": "a b.png",
+      },
+      body: "png-bytes",
+    });
+    expect(created.status).toBe(201);
+    const upload = (await created.json()) as { id: string; url: string };
+    expect(upload).toMatchObject({
+      filename: "a_b.png",
+      contentType: "image/png",
+      sizeBytes: 9,
+      createdBy: "local-dev",
+    });
+    const file = await fetch(`${base}${upload.url}`);
+    expect(await file.text()).toBe("png-bytes");
+    expect(file.headers.get("content-security-policy")).toBe("default-src 'none'; sandbox");
+    expect(file.headers.get("x-content-type-options")).toBe("nosniff");
+    const big = await fetch(`${base}/_kitshn/uploads`, {
+      method: "POST",
+      headers: { "x-kitshn-requested": "1", origin: base },
+      body: "x".repeat(2048),
+    });
+    expect(big.status).toBe(413);
+    expect((await call("DELETE", `uploads/${upload.id}`)).status).toBe(204);
+    expect((await fetch(`${base}${upload.url}`)).status).toBe(404);
+  });
+
+  it("prints hooks, op buttons and notifications, and answers like the Worker", async () => {
+    const sync = await call("POST", "hook/ping", { hello: 1 });
+    expect(await sync.json()).toEqual({ status: "delivered", upstreamStatus: 200, body: "" });
+    const queued = await call("POST", "hook/agent", { todo: "t1" });
+    expect(queued.status).toBe(202);
+    expect(await queued.json()).toMatchObject({ status: "queued", deliveryId: expect.any(String) });
+    expect(logs.some((line) => line.includes("hook agent") && line.includes('"payload":{"todo":"t1"}'))).toBe(
+      true,
+    );
+
+    const op = await (await call("POST", "op/restart", { service: "evil", extra: 1 })).json();
+    expect(op).toEqual({
+      status: "ok",
+      data: { try: true, op: "compose.restart", input: { service: "app", cardId: "web" } },
+    });
+    expect(await (await call("POST", "notify", { title: "Done" })).json()).toEqual({ sent: 0 });
+    expect((await call("POST", "notify", { title: "x", to: "someone" })).status).toBe(400);
+  });
+
+  it("takes an inbound webhook with its local secret only", async () => {
+    const send = (token: string) =>
+      fetch(`${base}/_kitshn/in/gh`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: JSON.stringify({ action: "push" }),
+      });
+    expect((await send("wrong")).status).toBe(401);
+    const row = await send("s3cret");
+    expect(row.status).toBe(201);
+    expect(await row.json()).toMatchObject({
+      collection: "events",
+      createdBy: null,
+      data: { action: "push" },
+    });
+  });
+
+  it("sends kv, row, hook and presence events on /_kitshn/live", async () => {
+    const events: { type: string }[] = [];
+    const socket = new WebSocket(`${base.replace("http", "ws")}/_kitshn/live`, {
+      headers: { origin: base },
+    } as never);
+    socket.onmessage = (event) => events.push(JSON.parse(String(event.data)));
+    await new Promise((done, failed) => {
+      socket.onopen = done;
+      socket.onerror = failed;
+    });
+    await call("PUT", "kv/live", 1);
+    await call("POST", "data/todos", { title: "live" });
+    await call("POST", "hook/agent", {});
+    const seen = async (type: string) => {
+      for (let i = 0; i < 100 && !events.some((event) => event.type === type); i++)
+        await new Promise((done) => setTimeout(done, 20));
+      return events.some((event) => event.type === type);
+    };
+    for (const type of ["presence", "kv", "row", "hook"]) expect(await seen(type)).toBe(true);
+    socket.close();
+  });
+});

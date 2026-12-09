@@ -41,3 +41,15 @@ Status marks: **Shipped**, **Partial** (the part that is open follows the mark),
 - **WP5.1 CLI and recipe: Shipped.** `check`, `deploy`, `logs`, `share`, `try`, `op`, and the machine commands `run`, `do`, `ssh`, `forward`, `connect`, `cp`, `jobs`, `asks` and `login`. Full app deploys for `compose`, `cf-app`, `site`, `file`, `ports` and `plugin`, with PR previews.
 - **Zero-ID onboarding: Shipped.** A `compose` or `"cf-app"` app needs no card id. Its first deploy asks the owner (`deploy.ensure_card`), and the approver picks a live machine on the `/ask` page.
 - **WP5.2 Cutover and rollout: Shipped.** The cutover, the shared `kitshn-deploy.yml` workflow and CI auto-deploy shipped. The kitshn 2 code, its packages and its deploy workflow are gone, and so are the v2 `/agent` bridge, the v2 sites shim and the logs bridge ([#389](https://github.com/Yarden-zamir/kitshn/issues/389)). `docs/internals/` now holds only the `K-` rules that something still cites: each file marks the rules that describe kitshn 2 only.
+
+## Active Sites
+
+A `site` card with a backend at `/_kitshn/*` ([architecture.md section 1.5](architecture.md#15-active-sites), [user guide](../user/active-sites.md)).
+
+- **Slice 1, identity Members: Shipped.** One account behind several leaves, so a principal is the same on every device ([#477](https://github.com/Yarden-zamir/kitshn/pull/477) "IdentityMember, one account behind several leaves").
+- **Slice 2, `SiteDO`, KV and live sync: Shipped.** The state document, KV keys, the live socket and the split login app ([#482](https://github.com/Yarden-zamir/kitshn/pull/482) "SiteDO, split auth, KV and live sync").
+- **Slice 3, hooks: Shipped.** Outgoing hooks and the queue that waits for an offline machine ([#483](https://github.com/Yarden-zamir/kitshn/pull/483) "outgoing hooks and wake-on-reconnect queue").
+- **Slice 4, rows, queries and uploads: Shipped.** Collections, named queries, uploads, export and import, and the 7-day retention ([#487](https://github.com/Yarden-zamir/kitshn/pull/487) "collections, named queries, uploads, export and undo-safe retention").
+- **Slice 5, buttons and the client: Shipped.** Op buttons, inbound webhooks, notify, crons and `/_kitshn/sdk.js` ([#489](https://github.com/Yarden-zamir/kitshn/pull/489) "op buttons, inbound webhooks, notify, crons and sdk.js").
+- **Slice 6, recipe, CLI and docs: Shipped.** `site()` takes the Active Site fields, `kitshn check` checks them, `kitshn deploy` sends them with `site.configure`, and `kitshn try` runs `/_kitshn/*` locally.
+- **Slice 7, map UI: Open.**

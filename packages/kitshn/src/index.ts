@@ -358,8 +358,138 @@ export interface CfStatic extends CfCommon {
 }
 export const cfApp = (options: CfWorker | CfStatic): AppSpec => app("cf-app", options);
 
-/** Every file under `output`, except dot files, to a `site` card. */
-export const site = (options: AppCommon & { readonly output: string }): AppSpec => app("site", options);
+// ── Active Sites ─────────────────────────────────────────────────────────────
+
+/** A level on the site. `author` matches only the signed-in person who made the row or the file. */
+export type RowRule = "view" | "use" | "control" | "author" | "author | control" | "none";
+/** Calls per visitor in a window, or `false` for no limit. */
+export type RateLimit = false | { readonly max: number; readonly windowSec: number };
+/** A key of a `secret-store` card. kitshn reads its value when it needs it, so the recipe never holds it. */
+export interface SecretRef {
+  readonly storeId: string;
+  readonly key: string;
+}
+
+/** An outgoing hook at `/_kitshn/hook/<name>`. */
+export interface SiteHook {
+  /** `card`: a path on a kitshn card, called with its own Access token. `external`: an https URL kept in a store. */
+  readonly target:
+    | {
+        readonly kind: "card";
+        readonly cardId: string;
+        readonly path: string;
+        readonly method?: "POST" | "PUT" | "PATCH";
+      }
+    | { readonly kind: "external"; readonly urlStore: SecretRef; readonly method?: "POST" | "PUT" | "PATCH" };
+  /** `kitshn` (default) wraps the body with who sent it; `raw` sends the body as it came. */
+  readonly envelope?: "kitshn" | "raw";
+  /** `sync` (default) answers with the target's answer; `queue` stores the call and retries it, also offline. */
+  readonly delivery?: "sync" | "queue";
+  readonly maxAttempts?: number;
+  readonly rateLimit?: RateLimit;
+  readonly maxBodyBytes?: number;
+  readonly turnstile?: false | { readonly secretStore: SecretRef };
+  /** Default `use`. */
+  readonly level?: "use" | "control";
+}
+
+/** The Active Site features of a `site` app. `kitshn deploy` sends them with `site.configure` after the files. */
+export interface ActiveSite {
+  /** One shared JSON document at `/_kitshn/state`. */
+  readonly state?: boolean;
+  /** Shared keys at `/_kitshn/kv/<key>` and per-person keys at `/_kitshn/kv/me/<key>`. */
+  readonly kv?: boolean;
+  /** The WebSocket at `/_kitshn/live`: changes, presence and hook deliveries. */
+  readonly live?: boolean;
+  /** Row collections at `/_kitshn/data/<name>`. Default rules: read view, create use, update and delete author | control. */
+  readonly collections?: {
+    readonly [name: string]: {
+      readonly rules?: {
+        readonly read?: RowRule;
+        readonly create?: "view" | "use" | "control" | "none";
+        readonly update?: RowRule;
+        readonly delete?: RowRule;
+      };
+      /** JSON fields that get an index, for `where` filters and `data.<field>` sorts. */
+      readonly indexes?: readonly string[];
+    };
+  };
+  /** Named read-only SQL over the tables `rows`, `kv` and `uploads` at `/_kitshn/query/<name>`; `:me` is the caller. */
+  readonly queries?: {
+    readonly [name: string]: {
+      readonly level?: "view" | "use" | "control";
+      readonly sql: string;
+      readonly params?: readonly string[];
+    };
+  };
+  /** Files at `/_kitshn/uploads`, served with a sandbox CSP. */
+  readonly uploads?: {
+    readonly enabled: boolean;
+    readonly maxBytes?: number;
+    readonly maxTotalBytes?: number;
+    readonly read?: "view" | "use" | "control";
+    readonly create?: "use" | "control";
+    readonly delete?: "author" | "author | control" | "control";
+  };
+  readonly hooks?: { readonly [name: string]: SiteHook };
+  /** Op buttons at `/_kitshn/op/<name>`: one op on one card, run under the caller's own Wires. */
+  readonly ops?: {
+    readonly [name: string]: {
+      readonly cardId: string;
+      readonly op: string;
+      /** Input that the browser can never change. */
+      readonly fixedInput?: { readonly [key: string]: unknown };
+      /** The only input keys that the browser may send. */
+      readonly allowInputKeys?: readonly string[];
+      readonly level?: "use" | "control";
+    };
+  };
+  /** Inbound webhooks at `/_kitshn/in/<name>`, which write a row or a shared KV key. */
+  readonly inbound?: {
+    readonly [name: string]: {
+      /** `wire`: a signed-in kitshn caller with use. A store: a shared secret sent as a bearer token. */
+      readonly auth: "wire" | { readonly secretStore: SecretRef };
+      readonly target:
+        | { readonly kind: "collection"; readonly collection: string }
+        | { readonly kind: "kv"; readonly key: string; readonly mode?: "put" | "patch" };
+      readonly maxBodyBytes?: number;
+      readonly rateLimit?: RateLimit;
+    };
+  };
+  /** Web Push to fixed Members at `/_kitshn/notify`. */
+  readonly notify?: {
+    readonly enabled: boolean;
+    /** Member ids (not names): a notification reaches only them; a page never names a recipient. */
+    readonly recipients: readonly string[];
+    readonly level?: "use" | "control";
+    readonly rateLimit?: RateLimit;
+  };
+  /** Scheduled calls of a hook of this site: a 5-field cron in UTC. */
+  readonly crons?: {
+    readonly [name: string]: { readonly schedule: string; readonly hook: string; readonly payload?: unknown };
+  };
+}
+/** The keys of `ActiveSite`, so `site()` can split them from the app options. */
+const ACTIVE_KEYS = [
+  "state",
+  "kv",
+  "live",
+  "collections",
+  "queries",
+  "uploads",
+  "hooks",
+  "ops",
+  "inbound",
+  "notify",
+  "crons",
+] as const satisfies readonly (keyof ActiveSite)[];
+
+/**
+ * Every file under `output`, except dot files, to a `site` card. Any Active Site field turns on its runtime at
+ * `/_kitshn/*`; `kitshn deploy` sends them all with `site.configure`, so a field that the recipe drops goes off.
+ */
+export const site = (options: AppCommon & ActiveSite & { readonly output: string }): AppSpec =>
+  app("site", options);
 /** One file to a `file` card. */
 export const file = (options: AppCommon & { readonly path: string }): AppSpec => app("file", options);
 /** A game port: DNS records, doors and a relay. */
@@ -486,6 +616,18 @@ function compileApps(
         out["ports"] = { ...config, hostname: host(String(config["hostname"])) };
         if (backup !== undefined) out["backup"] = backup;
         break;
+      case "site": {
+        const active = Object.fromEntries(
+          Object.entries(config).filter(
+            ([name, each]) => each !== undefined && (ACTIVE_KEYS as readonly string[]).includes(name),
+          ),
+        );
+        const rest = Object.fromEntries(
+          Object.entries(config).filter(([name]) => !(ACTIVE_KEYS as readonly string[]).includes(name)),
+        );
+        out["site"] = Object.keys(active).length === 0 ? rest : { ...rest, active };
+        break;
+      }
       case "plugin": {
         const { kind, config: pluginConfig } = config;
         out["plugin"] = { kind, config: pluginConfig ?? null };

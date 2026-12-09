@@ -495,6 +495,25 @@ describe("kitshn forward and connect", () => {
       socket.on("error", reject);
     });
 
+  /**
+   * A local client socket once it connected. A refused attempt tries again for a while, and any other error fails the
+   * test with its message instead of an unhandled socket error (CI saw ECONNREFUSED here).
+   */
+  const dial = async (port: number): Promise<Socket> => {
+    const deadline = Date.now() + 5000;
+    for (;;) {
+      const socket = netConnect({ port, host: "127.0.0.1", allowHalfOpen: true });
+      const error = await new Promise<NodeJS.ErrnoException | null>((done) => {
+        socket.once("connect", () => done(null));
+        socket.once("error", done);
+      });
+      if (error === null) return socket;
+      socket.destroy();
+      if (error.code !== "ECONNREFUSED" || Date.now() > deadline) throw error;
+      await new Promise((done) => setTimeout(done, 20));
+    }
+  };
+
   const listening = () =>
     until(
       () =>
@@ -543,8 +562,7 @@ describe("kitshn forward and connect", () => {
       machine,
       signal.io,
     );
-    await listening();
-    const socket = netConnect({ port: local, host: "127.0.0.1", allowHalfOpen: true });
+    const socket = await dial(await listening());
     const got: Buffer[] = [];
     socket.on("data", (chunk: Buffer) => got.push(chunk));
     socket.on("end", () => socket.end("late"));

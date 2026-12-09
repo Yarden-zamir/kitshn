@@ -13,6 +13,7 @@ kitshn v3 runs on `main`. Start here:
 ## Using kitshn
 
 - Add kitshn to an app repo: the agent skill [packages/kitshn/skill/SKILL.md](../packages/kitshn/skill/SKILL.md). On a joined machine, `kitshn skill install` installs it for coding agents.
+- [Active Sites](user/active-sites.md): shared state, rows, SQL, uploads, live updates, hooks and op buttons on a `site` card, with no server. Five copy-paste apps.
 - [Use kitshn from your terminal](user/local-cli.md): secrets with no `.env` file, git tokens, dev server shares, MCP tools, remote builds and the loopback mesh.
 - [Know who opens your app](user/app-identity.md)
 - [Trust kitshn passes in an outside service](user/passes.md): kitshn 2 only. kitshn v3 issues no passes.

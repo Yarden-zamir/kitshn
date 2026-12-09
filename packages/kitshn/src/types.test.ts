@@ -140,6 +140,38 @@ describe("recipe constructors (K-801, K-804)", () => {
     });
   });
 
+  it("moves the Active Site fields of site() under active, and leaves a plain site without one", () => {
+    expect(compile(defineApp(site({ output: "dist" })))).toEqual({ app: { site: { output: "dist" } } });
+    const board = site({
+      output: "dist",
+      card: "board",
+      state: true,
+      live: true,
+      collections: { todos: { rules: { update: "author" }, indexes: ["done"] } },
+      hooks: { agent: { target: { kind: "card", cardId: "laptop", path: "/todo" }, delivery: "queue" } },
+      crons: { nightly: { schedule: "0 3 * * *", hook: "agent" } },
+    });
+    expect(compile(defineApp(board))).toEqual({
+      app: {
+        card: "board",
+        site: {
+          output: "dist",
+          active: {
+            state: true,
+            live: true,
+            collections: { todos: { rules: { update: "author" }, indexes: ["done"] } },
+            hooks: {
+              agent: { target: { kind: "card", cardId: "laptop", path: "/todo" }, delivery: "queue" },
+            },
+            crons: { nightly: { schedule: "0 3 * * *", hook: "agent" } },
+          },
+        },
+      },
+    });
+    // @ts-expect-error: a row rule is a level, author, author | control or none.
+    site({ output: "d", collections: { a: { rules: { read: "everyone" } } } });
+  });
+
   it("refuses a needs of another recipe, the same app twice, and needs in defineApp", () => {
     const other = site({ output: "x" });
     expect(() => compile(defineApps({ a: site({ output: "d", needs: [other] }) }))).toThrow(

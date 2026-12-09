@@ -12,6 +12,7 @@ import {
   keysMatch,
   placeholdersOf,
 } from "@kitshn/core";
+import { ActiveConfigSchema } from "../../../edge/src/v3/shared/active-site.ts";
 import { pluginNameProblem } from "../../../edge/src/v3/shared/kinds.ts";
 import { Schema } from "effect";
 import { AppKey, deployOrder } from "../recipe.ts";
@@ -301,8 +302,11 @@ const pluginFields = {
     ),
     hostname: Schema.optionalKey(Hostnames),
   }),
-  /** Every file under `output`, except dot files (K-805), to a `site` card of the `files` plugin. */
-  site: Schema.Struct({ output: RepoPath }),
+  /**
+   * Every file under `output`, except dot files (K-805), to a `site` card of the `files` plugin. `active`: the Active
+   * Site config that a deploy sends with `site.configure` after the files; the same schema as the Worker's.
+   */
+  site: Schema.Struct({ output: RepoPath, active: Schema.optionalKey(ActiveConfigSchema) }),
   /** One file to a `file` card of the `files` plugin. */
   file: Schema.Struct({ path: RepoPath }),
   /** A game port: DNS records, nftables doors and a relay. */
@@ -507,6 +511,32 @@ function backupIssues(field: PluginField, backup: Backup, issue: (path: string, 
     issue("backup.paths", "List at least one path to back up.");
 }
 
+/**
+ * The rules of an Active Site config that `site.configure` checks without the map, so `kitshn check` reports them
+ * before a deploy. The checks of cards and Members stay with the Worker.
+ */
+function activeIssues(
+  active: typeof ActiveConfigSchema.Encoded,
+  issue: (path: string, message: string) => void,
+) {
+  const hooks = active.hooks ?? {};
+  for (const [name, each] of Object.entries(active.ops ?? {}))
+    if (each.grantedBy !== undefined) issue(`site.active.ops.${name}.grantedBy`, "kitshn sets grantedBy.");
+  for (const [name, each] of Object.entries(hooks))
+    if (each.grantedBy !== undefined) issue(`site.active.hooks.${name}.grantedBy`, "kitshn sets grantedBy.");
+  for (const [name, each] of Object.entries(active.inbound ?? {})) {
+    const path = `site.active.inbound.${name}`;
+    if (each.grantedBy !== undefined) issue(`${path}.grantedBy`, "kitshn sets grantedBy.");
+    if (each.target.kind === "collection" && !Object.hasOwn(active.collections ?? {}, each.target.collection))
+      issue(`${path}.target`, `${each.target.collection} is no collection of this site.`);
+    if (each.target.kind === "kv" && active.kv !== true)
+      issue(`${path}.target`, "An inbound webhook that writes a kv key needs kv: true.");
+  }
+  for (const [name, cron] of Object.entries(active.crons ?? {}))
+    if (!Object.hasOwn(hooks, cron.hook))
+      issue(`site.active.crons.${name}.hook`, `${cron.hook} is no hook of this site.`);
+}
+
 function appIssues(key: string, app: App): RecipeIssue[] {
   const issues: RecipeIssue[] = [];
   const issue = (path: string, message: string) =>
@@ -574,6 +604,7 @@ function appIssues(key: string, app: App): RecipeIssue[] {
   }
 
   if (app.actions !== undefined) actionIssues(field, app.actions, issue);
+  if (app.site?.active !== undefined) activeIssues(app.site.active, issue);
   if (app.backup === undefined) return issues;
   if (!target.backup) issue("backup", `A ${field} app has no backup: only machine apps do.`);
   else backupIssues(field, app.backup, issue);

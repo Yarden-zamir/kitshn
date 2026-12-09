@@ -300,8 +300,10 @@
               <dd><code>changes</code>: 90 days of history, for Undo</dd>
               <dd><code>values</code>: app values, and secrets, encrypted</dd>
               <dd><code>cf_objects</code>: what the reconciler wants and what Cloudflare holds</dd>
+              <dt>One more Durable Object per Active Site</dt>
+              <dd>Its keys, rows, upload list, queued hook calls and crons, in SQLite. A plain static site has none.</dd>
               <dt>R2</dt>
-              <dd>Pages and files, backups of Compose apps, and the source of a deploy while it runs</dd>
+              <dd>Pages and files, Active Site uploads, backups of Compose apps, and the source of a deploy while it runs</dd>
               <dt>Access, DNS, routes, tunnels</dt>
               <dd>Compiled from the map by one reconciler. kitshn can rebuild them at any time.</dd>
             </dl>
@@ -355,7 +357,17 @@
           <div class="card fact reveal">
             <span class="fact-icon" aria-hidden="true">🛰️</span>
             <h3>Sessions over the tunnel</h3>
-            <p><code>kitshn run</code>, <code>ssh</code>, <code>cp</code>, <code>forward</code> and live logs move their bytes in a Session: one WebSocket to the machine through its tunnel. The op answers a Pass, and the daemon checks it. No bytes pass through the Durable Object.</p>
+            <p><code>kitshn run</code>, <code>ssh</code>, <code>cp</code>, <code>send</code>, <code>forward</code> and live logs move their bytes in a Session: one WebSocket to the machine through its tunnel. The op answers a Pass, and the daemon checks it. No bytes pass through the Durable Object.</p>
+          </div>
+          <div class="card fact reveal">
+            <span class="fact-icon" aria-hidden="true">🔑</span>
+            <h3>Keys that stay home</h3>
+            <p><code>kitshn ssh-agent</code> on a laptop asks a machine to sign each SSH login or commit with <code>ssh-agent.sign</code>. Each signature waits for its approval, and the private key never leaves that machine.</p>
+          </div>
+          <div class="card fact reveal">
+            <span class="fact-icon" aria-hidden="true">🧩</span>
+            <h3>Active Sites</h3>
+            <p>A <code>site</code> card can answer <code>/_kitshn/*</code> on its own host: state, rows, read-only SQL, uploads and a live socket. Its op buttons run as the visitor, under the visitor's own Wires, and its hooks reach a machine through a queue that waits while the machine is offline.</p>
           </div>
           <div class="card fact reveal">
             <span class="fact-icon" aria-hidden="true">🛡️</span>
