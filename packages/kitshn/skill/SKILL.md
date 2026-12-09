@@ -110,9 +110,9 @@ export default defineApp(
   const me = await kitshn.me(); // { signedIn, principalId, level, canView, canUse, canControl }
   const todos = kitshn.collection("todos");
   todos.subscribe(async () => render((await todos.list({ where: { done: false }, sort: "createdAt" })).rows));
+  kitshn.state().subscribe(({ value, version }) => {});
   await todos.add({ title: "Milk", done: false });
   await todos.patch(id, { done: true }, { ifVersion: row.version }); // 409 when the row moved
-  kitshn.state().subscribe(({ value, version }) => {});
   await kitshn.kv("score").set(3, { ifVersion: 0 }); // ifVersion 0: create once
   await kitshn.query("open");
   const file = await kitshn.upload(input.files[0]); // { id, url, filename, ... }
@@ -127,11 +127,11 @@ The five kinds of Active Site:
 
 1. **Public board or party quiz:** `state`, `kv`, `live` and presence; `everyone` with `view` and `use`. Count with `kv(...).set(n + 1, { ifVersion })` and retry on 409.
 2. **Personal checklist with an agent hook:** `collections` with `author` rules for one account across phone and laptop, and a `queue` hook to a card on the laptop. A queued call waits while the machine is offline (no attempts spent, at most 7 days) and goes when it connects again; retries back off from 10 s to 1 h, up to `maxAttempts` (default 10).
-3. **Private ops dashboard:** `ops` buttons run one op on one card as the caller, under their own Wires, so an Ask or a passkey applies: an Ask answers 202 `{ status: "ask", askId, url }`; after approval, send the same op again. A button never runs `site.configure`, `site.import`, `site.export`, `site.sql` or an op of `wire.*`, `member.*`, `room.*`, `card.*`, `ask.*`, `pause.*`, `change.*`, `machine.*`, `backup.*`, `device.*`, `store.*` or `secret.*`.
+3. **Private ops dashboard:** `ops` buttons run one op on one card as the caller, under their own Wires, so an Ask or a passkey applies: an Ask answers 202 `{ status: "ask", askId, url }`; after approval, send the same op again. The Member who configured the button must hold that op outright (no Ask, no passkey) on the target card. A button never runs `site.configure`, `site.import`, `site.export`, `site.sql` or an op of `wire.*`, `member.*`, `room.*`, `card.*`, `ask.*`, `pause.*`, `change.*`, `machine.*`, `backup.*`, `device.*`, `store.*` or `secret.*`.
 4. **Media gallery or drop box:** `uploads` in R2 under `Content-Security-Policy: default-src 'none'; sandbox` and `nosniff`; `maxBytes` per file (at most 100 MiB), `maxTotalBytes` for all (250 MiB default, 1 GiB at most), `delete: "author | control"`.
 5. **Live tracker:** `inbound` webhooks write a row or a shared key, `crons` call a hook on a 5-field UTC schedule, `notify` sends Web Push to fixed Member ids. `auth: "wire"` needs a signed-in kitshn caller with `use`; a `secretStore` secret goes in `Authorization: Bearer`, and Access still stands in front, so an outside caller needs a site that `everyone` views. A GitHub repository webhook sends no bearer token: post from a GitHub Actions step with `curl`.
 
-- `kitshn deploy` publishes the files, then calls `site.configure { cardId, active }` with every Active Site field of the recipe, so a field that the recipe drops goes off. A recipe with no Active Site field leaves the config alone. `site.configure` needs `control` on the site, and `use` on each hook target card, each store and each op button card; it may wait for an Ask (exit 3, the files stay published).
+- `kitshn deploy` publishes the files, then calls `site.configure { cardId, active }` with every Active Site field of the recipe, so a field that the recipe drops goes off. A recipe with no Active Site field leaves the config alone (keep `state: false` or use **Turn off Active Site** in the map's Active Site tab to clear it). `site.configure` needs `control` on the site, and `use` on each hook target card, each store and each op button card; it fails if a grant is missing or waits for an Ask if its Wire asks (exit 3, the files stay published).
 - `kitshn check` checks the fields with the Worker's schema: names are lowercase slugs, a query is one read-only `SELECT`/`WITH` over `rows`, `kv` and `uploads` with declared `:name` params (`:me` is the caller), a cron names a hook of the site, an inbound webhook writes a collection of the site.
 - `kitshn try` runs `/_kitshn/*` locally: SQLite with the tables of `SiteDO` (queries run as on Cloudflare), one caller `local-dev` with `control`, and hooks, op buttons and notifications printed instead of sent. Inbound secrets come from `.env.local` or `--env`. It checks no Access, rate limit or Turnstile.
 - Agent ops on a site card: `site.configure`, `site.kv_get`, `site.kv_set`, `site.kv_patch`, `site.kv_delete` (key `state` is the state document), `site.rows_list`, `site.rows_mutate`, `site.sql`, `site.deliveries`, `site.replay`, `site.uploads_stats`, `site.export` and `site.import`.

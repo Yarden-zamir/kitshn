@@ -18,6 +18,7 @@ import { join } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { DatabaseSync } from "node:sqlite";
+import { CliError } from "../cli-error.ts";
 import {
   ACTIVE_PREFIX,
   DEFAULT_HOOK_BODY_BYTES,
@@ -1247,10 +1248,17 @@ function proxy(req: IncomingMessage, res: ServerResponse, upstream: URL) {
     { host: upstream.hostname, port: upstream.port, method: req.method, path: req.url, headers: req.headers },
     (answer) => {
       res.writeHead(answer.statusCode ?? 502, answer.headers);
+      answer.on("error", () => res.destroy());
       answer.pipe(res);
     },
   );
-  out.on("error", () => res.socket?.destroy());
+  out.on("error", () => {
+    if (!res.headersSent) res.socket?.destroy();
+    else res.destroy();
+  });
+  req.on("close", () => {
+    if (!req.complete) out.destroy();
+  });
   req.pipe(out);
 }
 
@@ -1267,12 +1275,12 @@ export interface ActiveTryServer {
 export async function startActiveTry(
   options: ActiveTryOptions & { readonly port: number; readonly upstream: string },
 ): Promise<ActiveTryServer> {
-  if (!hasActiveFeatures(options.config)) throw new Error("The site turns on no Active Site feature.");
+  if (!hasActiveFeatures(options.config)) throw new CliError("The site turns on no Active Site feature.");
   let sqlite: typeof import("node:sqlite");
   try {
     sqlite = await import("node:sqlite");
   } catch {
-    throw new Error("kitshn try runs an Active Site with node:sqlite: use Node 22.13 or later.");
+    throw new CliError("kitshn try runs an Active Site with node:sqlite: use Node 22.13 or later.");
   }
   mkdirSync(options.dataDir, { recursive: true });
   const db = new sqlite.DatabaseSync(join(options.dataDir, "site.sqlite"));
@@ -1292,6 +1300,8 @@ export async function startActiveTry(
   });
   const upgraded = new Set<Socket>();
   server.on("upgrade", (req: IncomingMessage, socket: Socket, head: Buffer) => {
+    // Always absorb socket errors (e.g. client resets during a refused upgrade) so kitshn try never crashes.
+    socket.on("error", () => {});
     const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "127.0.0.1"}`);
     const refuse = (status: number, text: string) =>
       socket.end(`HTTP/1.1 ${status} ${text}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n`);
@@ -1305,10 +1315,17 @@ export async function startActiveTry(
     socket.on("close", () => upgraded.delete(socket));
     serveLive(site.site, socket, key, head);
   });
-  await new Promise<void>((done, failed) => {
-    server.once("error", failed);
-    server.listen(options.port, "127.0.0.1", () => done());
-  });
+  try {
+    await new Promise<void>((done, failed) => {
+      server.once("error", failed);
+      server.listen(options.port, "127.0.0.1", () => done());
+    });
+  } catch (error) {
+    db.close();
+    throw new CliError(
+      `Could not listen on 127.0.0.1:${options.port}: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
   site.startCrons();
   return {
     port: (server.address() as AddressInfo).port,

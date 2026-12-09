@@ -35,7 +35,9 @@ Put the features on `site()` next to `output`. Every field is optional.
 
 `kitshn check` checks the fields with the same schema as the Worker, plus the rules that need no map: a cron names a hook of the site, an inbound webhook writes a collection of the site, and a kv target needs `kv: true`. The Worker checks the rest when `site.configure` runs: each card, store and Member exists.
 
-`site.configure` needs `control` on the site. A hook or an inbound webhook also needs `use` on each card and store that it reads, and an op button needs `use` on its card. kitshn records who configured them. A delivery stops when that Member loses the access. When the deploy identity lacks a grant, `site.configure` waits for an Ask and `kitshn deploy` exits 3 with the files already published.
+`site.configure` needs `control` on the site. A hook or an inbound webhook also needs `use` on each card and store that it reads. For an op button, `site.configure` checks `use` on the target card, and at each press the Member who configured the button must hold the button's op outright (with no Ask and no passkey). kitshn records who configured them; a delivery or button stops when that Member loses the access. If the deploy identity lacks a required grant, `site.configure` fails (exit 1); if its Wire carries `asks`, `site.configure` waits for approval and `kitshn deploy` exits 3 with the files already published. You can also turn on or edit every Active Site feature directly from the **Active Site** tab of a `site` card on the map.
+
+To disable an Active Site from its recipe after removing all other Active Site fields, keep `state: false` (a plain `site({ output })` with no Active Site fields skips `site.configure`) or use **Turn off Active Site** on the map.
 
 ## The client: `/_kitshn/sdk.js`
 
@@ -61,7 +63,7 @@ kitshn.onEvent((message) => {});
 
 - A key that does not exist reads as `{ value: null, version: 0 }`. `patch` is a JSON Merge Patch (RFC 7396): `null` removes a field.
 - `{ ifVersion: n }` on a write sends `If-Match: "v<n>"`. A key or row that moved answers 409 with the current value. `ifVersion: 0` creates a key only once.
-- `subscribe` calls back with the value now, then with each change. After a reconnect it reads again.
+- `subscribe` requires `live: true`. It reads the value once the live socket connects, then calls back on each change and again after a reconnect (if subscribing after the socket is already open, call `get()` or `list()` for an immediate read).
 - A failed call throws `KitshnError` with `status`, `code` and `body`.
 
 ## Five kinds of Active Site
@@ -220,7 +222,7 @@ export default defineApp(
 </script>
 ```
 
-- `compose.restart` needs `control` on `web`. For an approval on each press, give the team a Wire on `web` with `ops: ["compose.restart"]`, level `control` and `asks` set to the Owner.
+- `compose.restart` needs `control` on `web`. The deploy identity (the Member who configures the button) must hold `compose.restart` outright on `web` with no Ask and no passkey. For an approval on each press by teammates, give the team a Wire on `web` with `ops: ["compose.restart"]`, level `control` and `asks` set to the Owner.
 - An Ask answers HTTP 202 with `{ status: "ask", askId, url }`. `url` is the Approval page on the kitshn admin host.
 - The button always targets its own `cardId`. `fixedInput` is input that the browser cannot change, and the browser can send only `allowInputKeys`.
 - An op button can never run `site.configure`, `site.import`, `site.export`, `site.sql`, or an op of `wire.*`, `member.*`, `room.*`, `card.*`, `ask.*`, `pause.*`, `change.*`, `machine.*`, `backup.*`, `device.*`, `store.*` or `secret.*`. The caller must be signed in.
@@ -272,7 +274,7 @@ export default defineApp(
 ```
 
 - A file holds at most `maxBytes` (and at most 100 MiB, the limit of a Cloudflare request). All files together hold at most `maxTotalBytes`: 250 MiB when you set none, 1 GiB at most.
-- kitshn serves a file with `Content-Security-Policy: default-src 'none'; sandbox` and `X-Content-Type-Options: nosniff`, so a file never runs code on the site. Only images, PDF, plain text, audio and video open in the browser; every other type downloads.
+- kitshn serves a file with `Content-Security-Policy: default-src 'none'; sandbox` and `X-Content-Type-Options: nosniff`, so a file never runs code on the site. Only raster images (PNG, JPEG, GIF, WebP, AVIF), PDF, plain text, audio and video open inline in the browser; every other type (including HTML, XML, SVG and JS) downloads.
 - `deleteUpload` removes the file. Remove its row too: a row and a file are separate.
 
 ### 5. Live tracker with inbound webhooks, crons and notifications

@@ -52,4 +52,4 @@ A `site` card with a backend at `/_kitshn/*` ([architecture.md section 1.5](arch
 - **Slice 4, rows, queries and uploads: Shipped.** Collections, named queries, uploads, export and import, and the 7-day retention ([#487](https://github.com/Yarden-zamir/kitshn/pull/487) "collections, named queries, uploads, export and undo-safe retention").
 - **Slice 5, buttons and the client: Shipped.** Op buttons, inbound webhooks, notify, crons and `/_kitshn/sdk.js` ([#489](https://github.com/Yarden-zamir/kitshn/pull/489) "op buttons, inbound webhooks, notify, crons and sdk.js").
 - **Slice 6, recipe, CLI and docs: Shipped.** `site()` takes the Active Site fields, `kitshn check` checks them, `kitshn deploy` sends them with `site.configure`, and `kitshn try` runs `/_kitshn/*` locally.
-- **Slice 7, map UI: Open.**
+- **Slice 7, map UI: Shipped.** Active Site tab on `site` cards (access summary, Overview/Data/Deliveries/Automation editors, Data Explorer, Export/Import, Replay) and site push link opening in `sw.js`.
