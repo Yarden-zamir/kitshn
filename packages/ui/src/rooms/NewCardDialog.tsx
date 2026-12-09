@@ -1,7 +1,14 @@
 // `+ New Card`: one card of a chosen kind in a chosen Room (`card.create`, no machine). Defaults to Private for
 // owners, or the first Room the viewer can create in.
 import type { CardId, Graph, RoomId } from "@kitshn/core/client";
-import { BUILT_IN_CARD_KINDS, FILE_KIND, SECRET_STORE, SITE_KIND, VALUE_STORE } from "@kitshn/edge/kinds";
+import {
+  BUILT_IN_CARD_KINDS,
+  ENDPOINT_KIND,
+  FILE_KIND,
+  SECRET_STORE,
+  SITE_KIND,
+  VALUE_STORE,
+} from "@kitshn/edge/kinds";
 import { useState } from "react";
 import { resultNotice } from "../lib/op.ts";
 import { Button } from "../primitives/Button.tsx";
@@ -31,6 +38,8 @@ const PRESETS = {
   // The `files` plugin decodes `hostname` (null: not published) and an optional `name` of up to 200 characters.
   [FILE_KIND]: (title: string) => ({ hostname: null, title, name: title.slice(0, 200) }),
   [SITE_KIND]: (title: string) => ({ hostname: null, title, name: title.slice(0, 200) }),
+  // The `endpoint` plugin reads `name` for its loopback mesh slug; `endpoint.configure` adds the config later.
+  [ENDPOINT_KIND]: (title: string) => ({ name: title }),
 } as const satisfies Record<string, (title: string) => Record<string, unknown>>;
 type Preset = keyof typeof PRESETS;
 const PRESET_KINDS = Object.keys(PRESETS) as Preset[];

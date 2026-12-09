@@ -22,6 +22,7 @@ import { httpPanelsSource, type PanelsSource } from "../panels/source.ts";
 import type { StreamSource } from "../lib/stream.ts";
 import { httpRecipes, type RecipesSource } from "../viewers/recipes.ts";
 import { httpSites, type SitesSource } from "../viewers/active-site.ts";
+import { httpEndpoints, type EndpointsSource } from "../viewers/endpoint.ts";
 import { httpStores, type StoresSource } from "../viewers/stores.ts";
 import { httpRunAction, type RunAction } from "./actions.ts";
 import { httpAppOps, type AppOpsSource } from "./app-ops.ts";
@@ -129,6 +130,8 @@ export interface RoomsSource {
   readonly devices: DevicesSource;
   /** The `site` plugin ops of `site` cards: the Active Site config, data and hook deliveries. */
   readonly sites: SitesSource;
+  /** `endpoint.configure` of `endpoint` cards. */
+  readonly endpoints: EndpointsSource;
 }
 
 const EVENT_TYPES = [
@@ -244,6 +247,7 @@ export const httpRoomsSource: RoomsSource = {
   siteMeta: httpSiteMeta,
   devices: httpDevices,
   sites: httpSites,
+  endpoints: httpEndpoints,
   async upload(cardId, file) {
     const input = {
       cardId,

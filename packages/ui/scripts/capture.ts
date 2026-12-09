@@ -33,7 +33,7 @@ interface View {
  * `public-overview`: the map at each detail level after an Everyone `view` Wire on Games. `join`: the Add machine
  * dialog with its Room picker. `zone`: the Access Matrix of the zone card. `new-room`: New Room with Public on.
  * `stats`: the metrics of the preview pr-88, with its shared cap and its OOM kill. `machine-stats`: the metrics of
- * studio in its card panel.
+ * studio in its card panel. `endpoint`: the card panel of the endpoint Anthropic API, its addresses and config.
  * `drop-over`: a file dragged from the desktop over Games, with its drop frame and pill. `drop-dialog`: the drop dialog
  * of that file once it lands.
  * `deployments`: the release history of riffle. `rollback`: the confirm of a rollback to a kept release. `drift`: the
@@ -65,6 +65,7 @@ type Shot =
   | "palette"
   | "machines"
   | "machine-card"
+  | "endpoint"
   | "hoist"
   | "flight"
   | "public-full"
@@ -94,6 +95,7 @@ const UI_SHOTS = [
   "palette",
   "machines",
   "machine-card",
+  "endpoint",
   "hoist",
   "flight",
   "join",
@@ -398,6 +400,9 @@ async function shootUi(page: Page, shot: (typeof UI_SHOTS)[number]) {
     const panel = page.getByRole("dialog", { name: "Machines" });
     await panel.getByRole("button", { name: "Details of studio" }).click();
     await panel.getByRole("list", { name: "Loaded plugins" }).waitFor();
+  } else if (shot === "endpoint") {
+    const panel = await openCard(page, "Anthropic API");
+    await panel.getByRole("form", { name: "Endpoint config" }).scrollIntoViewIfNeeded();
   } else if (shot === "machine-card") {
     const panel = await openCard(page, "studio");
     await panel.getByRole("list", { name: "Loaded plugins" }).scrollIntoViewIfNeeded();

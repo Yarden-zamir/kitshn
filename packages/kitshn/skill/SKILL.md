@@ -138,6 +138,27 @@ The five kinds of Active Site:
 - Limits: 500 keys per scope, 256 KiB per value or row, 32 collections of 10,000 rows, 500 rows per query, 10,000 uploads, 200 queued calls. A deleted site card keeps its data 7 days for Undo, then kitshn purges it.
 - Cost on the Cloudflare Free plan: SQLite Durable Objects run there, a `SiteDO` uses no compute while nothing wakes it, live sockets hibernate (the SDK `ping` gets its `pong` without waking the object), and R2 includes 10 GB of storage.
 
+## Endpoint cards: call an outside API without its key
+
+An `endpoint` card names an outside https API. kitshn keeps the API key in a `secret-store` card and adds it to each call, so a machine, agent or app calls the API and never holds the key. Use it instead of copying an API key into a `.env` file or an agent's environment. Guide: [docs/user/endpoints.md](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/endpoints.md).
+
+```sh
+kitshn op card.create '{"kind":"endpoint","roomId":"<roomId>","placeId":null,"body":{"name":"Anthropic API"}}'
+kitshn op endpoint.configure '{"cardId":"<cardId>","endpoint":{
+  "baseUrl": "https://api.anthropic.com",
+  "auth": { "storeId": "<secret-store cardId>", "key": "ANTHROPIC_API_KEY", "header": "x-api-key" },
+  "headers": { "anthropic-version": "2023-06-01" },
+  "methods": ["POST"]
+}}'
+```
+
+- `endpoint.configure` needs `control` on the endpoint and `use` on the store. kitshn reads the key as the caller who saved the config; when that Member loses `use` on the store, run `endpoint.configure` again. For a bearer token use `"header": "authorization", "prefix": "Bearer "`. Leave out `auth` for an API with no key and `methods` for all of `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`.
+- `card.create` and `card.set_data` refuse the `endpoint` key of the body: only `endpoint.configure` writes it.
+- Give the caller `use` on the card, or a `use` Wire with `ops: ["endpoint.proxy"]` for API calls only. A Wire with an approval or a passkey refuses: a streamed call cannot wait.
+- Call `https://<admin host>/endpoint/<cardId>/<path>` with a login or a service token (`cf-access-client-id`, `cf-access-client-secret`). kitshn sends it to `<baseUrl>/<path>` and streams the answer.
+- On a joined machine with the loopback mesh on, call `http://<slug>.kitshn.localhost:4783/<path>` with no token. The slug is the card name as a DNS label plus the last 6 letters and digits of the card id (`Anthropic API` on `card-7f3a1b` gives `anthropic-api-7f3a1b`); `kitshn mesh` lists it. Point an SDK's base URL there and give it any placeholder key: kitshn replaces the key header.
+- kitshn follows no redirect, drops the caller's cookies and `authorization`, refuses its own hosts, its managed zones and private addresses, and passes back only API metadata headers.
+
 ## GitHub Actions workflow
 
 Use the shared v3 deploy workflow:
@@ -258,7 +279,7 @@ The `kitshn` binary of the daemon also runs the CLI above. It takes the server f
 | `kitshn status [--json]` | This machine, its key and its daemon. |
 | `kitshn mesh [--json]` | The loopback mesh: the `http://<name>.kitshn.localhost:<port>` address of each peer card that this machine reaches. Exits 1 when it is off. |
 
-The loopback mesh is off by default, so another OS user of a shared machine cannot borrow the machine's access through a local port (K-701). Turn it on with `KITSHN_MESH_PORT=on` (port 4783) or `KITSHN_MESH_PORT=<port>` in the environment of the daemon service, then restart it. It listens on `127.0.0.1` and `::1` only. A browser, `curl` or script on the machine then opens a peer card at `http://<name>.kitshn.localhost:<port>`, where `<name>` is the first label of the card's hostname, or its card id when two cards share that label (a `*.localhost` name needs no DNS or hosts file). The daemon adds the machine's token. It serves only the cards of the machine's reach list (its Wires), checked on each request, and refuses cross-site subrequests, iframes, and non-GET/HEAD navigations from other sites.
+The loopback mesh is off by default, so another OS user of a shared machine cannot borrow the machine's access through a local port (K-701). Turn it on with `KITSHN_MESH_PORT=on` (port 4783) or `KITSHN_MESH_PORT=<port>` in the environment of the daemon service, then restart it. It listens on `127.0.0.1` and `::1` only. A browser, `curl` or script on the machine then opens a peer card at `http://<name>.kitshn.localhost:<port>`, where `<name>` is the first label of the card's hostname (the slug of an `endpoint` card), or its card id when two cards share that label (a `*.localhost` name needs no DNS or hosts file). The daemon adds the machine's token. It serves only the cards of the machine's reach list (its Wires), checked on each request, and refuses cross-site subrequests, iframes, and non-GET/HEAD navigations from other sites.
 
 Each command that calls kitshn needs one identity:
 

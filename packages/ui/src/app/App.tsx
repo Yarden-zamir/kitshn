@@ -79,10 +79,11 @@ import { FileViewer } from "../viewers/FileViewer.tsx";
 import { AskToast, InboxPanel } from "../viewers/Inbox.tsx";
 import { SessionViewer } from "../viewers/SessionViewer.tsx";
 import { StoreEditor } from "../viewers/StoreEditor.tsx";
+import { EndpointEditor } from "../viewers/EndpointEditor.tsx";
 import { ActiveSitePanel } from "../viewers/ActiveSitePanel.tsx";
 import { AppTabs, CardTabBar, type AppTab } from "../viewers/AppTabs.tsx";
 import { CardStats } from "../viewers/CardStats.tsx";
-import { COMPOSE_APP_KIND, SITE_KIND } from "@kitshn/edge/kinds";
+import { COMPOSE_APP_KIND, ENDPOINT_KIND, SITE_KIND } from "@kitshn/edge/kinds";
 import { appKindOf } from "../rooms/app-ops.ts";
 import { isStoreCard } from "../viewers/stores.ts";
 import { BackupsPanel } from "../panels/BackupsPanel.tsx";
@@ -1165,13 +1166,14 @@ function CardPanel({
   const app = appKindOf(card.kind) !== null;
   const place = card.kind === PLACE_KIND;
   const site = card.kind === SITE_KIND;
+  const endpoint = card.kind === ENDPOINT_KIND;
   const [siteTab, setSiteTab] = useState<SiteTab>("overview");
   const siteTabs = useId();
   return (
     <OverlayPanel
       heading={face.title}
       onClose={onClose}
-      wide={app || isStoreCard(card) || (site && siteTab === "active")}
+      wide={app || isStoreCard(card) || endpoint || (site && siteTab === "active")}
     >
       {site && <CardTabBar id={siteTabs} tabs={SITE_TABS} tab={siteTab} onTab={setSiteTab} />}
       {site && siteTab === "active" && (
@@ -1295,6 +1297,16 @@ function CardPanel({
         />
         {isStoreCard(card) && (
           <StoreEditor card={card} stores={source.stores} run={store.run} graph={graph} nav={nav} />
+        )}
+        {endpoint && (
+          <EndpointEditor
+            card={card}
+            graph={graph}
+            viewer={snapshot.viewer}
+            now={now}
+            endpoints={source.endpoints}
+            gateOptions={gateOpts}
+          />
         )}
         {logs && (
           <SessionViewer

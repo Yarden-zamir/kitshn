@@ -36,6 +36,7 @@ const KINDS: Partial<Record<string, { readonly icon: IconName; readonly label: s
   "site.static": { icon: "globe", label: "Static site" },
   "site.live": { icon: "plug", label: "Live site" },
   "secret-store": { icon: "lock", label: "Secret store" },
+  endpoint: { icon: "plug", label: "Endpoint" },
   "value-store": { icon: "database", label: "Value store" },
   "local-port": { icon: "plug", label: "Local port" },
   port: { icon: "game", label: "Port" },
