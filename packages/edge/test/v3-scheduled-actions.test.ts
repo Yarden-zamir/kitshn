@@ -408,4 +408,51 @@ describe("scheduled Actions", () => {
     expect(await runWith("never", 0)).toEqual([]);
     box.socket?.close(1000);
   });
+
+  it("refuses scheduled Actions on pull-request preview cards and skips overlapping runs", async () => {
+    const box = await machine("sched-guard");
+    const owner = await ownerId();
+    await inDb((sql) => {
+      putCard(sql, {
+        id: "pr-preview-card",
+        kind: "compose-app",
+        placeId: box.id,
+        roomId: PRIVATE_ROOM_ID,
+        body: { previewOf: box.app, project: "pr-preview-card" },
+      });
+    });
+    // Configuring a scheduled Action on a preview card is refused.
+    const onPreview = await op("actions.configure", { cardId: "pr-preview-card", actions: { backup } });
+    expect([onPreview.error?.code, onPreview.error?.message]).toEqual([
+      "refused",
+      expect.stringContaining("pull request preview cannot schedule"),
+    ]);
+    // Even if a preview card already holds a scheduled Action in storage, the scheduler never runs it.
+    await inDb((sql) => {
+      putCard(sql, {
+        id: "pr-preview-card",
+        kind: "compose-app",
+        placeId: box.id,
+        roomId: PRIVATE_ROOM_ID,
+        body: {
+          previewOf: box.app,
+          project: "pr-preview-card",
+          actions: { backup: { ...backup, grantedBy: owner } },
+        },
+      });
+    });
+    const now = Date.now();
+    await runSchedules(now + 2 * MINUTE);
+    expect(await scheduleRow("pr-preview-card")).toBeUndefined();
+    expect(jobStarts(box.messages)).toEqual([]);
+
+    // Overlap guard: while a scheduled Job is still running, the next tick skips instead of piling up Jobs.
+    expect((await op("actions.configure", { cardId: box.app, actions: { backup } })).ok).toBe(true);
+    await runSchedules(now + 4 * MINUTE);
+    expect(jobStarts(box.messages)).toHaveLength(1);
+    await runSchedules(now + 6 * MINUTE);
+    expect(await scheduleRow(box.app)).toMatchObject({ lastOutcome: "skipped:running" });
+    expect(jobStarts(box.messages)).toHaveLength(1);
+    box.socket?.close(1000);
+  });
 });

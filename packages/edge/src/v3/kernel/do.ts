@@ -694,7 +694,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       zone: deployment?.zone ?? null,
       host: deployment?.host ?? null,
       connected: (placeId) => bridge.connected(placeId),
-      startJob: (placeId, jobId, spec, wait) => bridge.startJob(placeId, jobId, spec, wait),
+      startJob: (placeId, jobId, spec, wait, startTimeoutMs) =>
+        bridge.startJob(placeId, jobId, spec, wait, startTimeoutMs),
       stopJob: (placeId, jobId) => bridge.stopJob(placeId, jobId),
       jobOutput: (placeId, jobId, from, maxBytes) => bridge.jobOutput(placeId, jobId, from, maxBytes),
       osUser: (placeId) => bridge.osUser(placeId),
@@ -1756,7 +1757,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     await runDueSchedules(
       {
         sql,
-        paused: pauseModeOf(sql) !== "off",
+        isPaused: () => pauseModeOf(sql) !== "off",
         runtime: this.execRuntime(),
         publish: (events) => this.publish(events),
       },

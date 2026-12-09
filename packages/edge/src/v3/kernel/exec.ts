@@ -93,6 +93,7 @@ export interface ExecRuntime extends SessionHosts, RedeemDeps {
     jobId: JobId,
     spec: JobSpec,
     wait: { readonly timeoutMs: number; readonly maxBytes: number } | null,
+    startTimeoutMs?: number,
   ) => Promise<unknown>;
   readonly stopJob: (placeId: CardId, jobId: JobId) => Promise<unknown>;
   readonly jobOutput: (
@@ -724,8 +725,11 @@ export async function startScheduledAction(input: {
   readonly now: number;
   readonly runtime: ExecRuntime;
   readonly publish: (events: readonly Broadcast[]) => void;
+  readonly startTimeoutMs?: number;
 }): Promise<JobId> {
   const { sql, card, action } = input;
+  if (action.service !== undefined && card.kind !== COMPOSE_APP_KIND)
+    throw invalid(`Only an Action of a compose app runs in a service (card ${card.id} is a ${card.kind}).`);
   const built = buildActionArgv(action, {});
   if (!built.ok) throw invalid(built.error);
   const secrets = action.secrets ?? [];
@@ -755,6 +759,7 @@ export async function startScheduledAction(input: {
     now: input.now,
     runtime: input.runtime,
     publish: input.publish,
+    ...(input.startTimeoutMs === undefined ? {} : { startTimeoutMs: input.startTimeoutMs }),
   });
   plan.check();
   plan.write(null);
@@ -824,6 +829,7 @@ interface LaunchInput {
   readonly now: number;
   readonly runtime: ExecRuntime;
   readonly publish: (events: readonly Broadcast[]) => void;
+  readonly startTimeoutMs?: number;
 }
 
 /** A process: with `wait` the Worker waits for its end, with `detach` it starts with no Session, else it is a Pass. */
@@ -907,7 +913,7 @@ function launchPlan(input: LaunchInput): Plan {
         // The caller's own variables win over store keys of the same name. An Action has only store keys.
         const env = input.spec.kind === "action" ? actionEnv(values) : { ...values, ...input.spec.env };
         const data = await fromDaemon(() =>
-          runtime.startJob(placeId, jobId, { ...spec, env } as JobSpec, wait),
+          runtime.startJob(placeId, jobId, { ...spec, env } as JobSpec, wait, input.startTimeoutMs),
         );
         if (wait === null) {
           const started = startedJob(sql, job.id);
@@ -957,6 +963,7 @@ interface SessionInput {
   readonly now: number;
   readonly runtime: ExecRuntime;
   readonly publish: (events: readonly Broadcast[]) => void;
+  readonly startTimeoutMs?: number;
 }
 
 /** A call that answers a Pass: a new Job (or the attached one) and the Pass of its one Session. */

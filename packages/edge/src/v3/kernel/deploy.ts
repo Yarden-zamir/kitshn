@@ -931,7 +931,11 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           if (input.actions !== undefined)
             checkActions(
               loadGraph(sql),
-              { memberId: context.caller.memberId, passkey: context.caller.passkey ?? false },
+              {
+                memberId: context.caller.memberId,
+                passkey: context.caller.passkey ?? false,
+                preview: context.caller.preview,
+              },
               card,
               input.actions,
               context.now,

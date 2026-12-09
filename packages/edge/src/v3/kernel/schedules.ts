@@ -14,12 +14,14 @@ import {
   type Requirement,
 } from "@kitshn/core";
 import { actionProblems, type RecipeAction } from "../../../../kitshn/src/v3/recipe.ts";
+import { getJob } from "../db/store.ts";
 import { PluginError } from "../plugins/contract.ts";
 import { nextCronTime } from "../shared/active-site.ts";
 import { COMPOSE_APP_KIND, SECRET_STORE, VALUE_STORE } from "../shared/kinds.ts";
 import type { Broadcast } from "./events.ts";
 import { actionsOf, startScheduledAction, type ExecRuntime } from "./exec.ts";
 import { loadGraph } from "./graph.ts";
+import { previewParent } from "./zones.ts";
 
 export type Actions = Readonly<Record<string, RecipeAction>>;
 
@@ -27,9 +29,11 @@ export type Actions = Readonly<Record<string, RecipeAction>>;
 export const CONFIGURE_OP = "actions.configure";
 /** The most due runs that one alarm starts; the rest start at the next wake. */
 export const SCHEDULE_BATCH = 20;
+/** How long the alarm waits for a daemon to ack a detached scheduled Job start, so one silent daemon never stalls the alarm. */
+export const SCHEDULE_START_TIMEOUT_MS = 15_000;
 
 export type ScheduleOutcome =
-  "started" | "failed" | "skipped:paused" | "skipped:unauthorized" | "skipped:offline";
+  "started" | "failed" | "skipped:paused" | "skipped:unauthorized" | "skipped:offline" | "skipped:running";
 
 /** One row of `action_schedules`, as `actions.schedules` answers it. */
 export interface ScheduleView {
@@ -42,7 +46,12 @@ export interface ScheduleView {
 }
 
 /** A card as the graph or a store row holds it. */
-type CardRef = { readonly id: string; readonly kind: string; readonly placeId: string | null };
+type CardRef = {
+  readonly id: string;
+  readonly kind: string;
+  readonly placeId: string | null;
+  readonly body?: unknown;
+};
 
 /** The machine that runs a card: the card itself for a machine, else its place; null for a card on no machine. */
 export const placeOf = (card: CardRef): CardId | null =>
@@ -80,13 +89,22 @@ export function actionGrants(graph: Graph, placeId: CardId, actions: Actions): R
  */
 export function checkActions(
   graph: Graph,
-  caller: { readonly memberId: MemberId; readonly passkey: boolean },
+  caller: { readonly memberId: MemberId; readonly passkey: boolean; readonly preview?: boolean },
   card: CardRef,
   actions: Actions,
   now: number,
 ): void {
   const entries = Object.entries(actions);
   if (entries.length === 0) return;
+  if (caller.memberId === EVERYONE_MEMBER_ID)
+    throw new PluginError("refused", "Only a signed-in Member defines Actions.");
+  // Scheduled runs execute with `preview: false` and can inject production stores, so pull-request callers and
+  // pull-request preview cards may never schedule Actions.
+  if (
+    entries.some(([, action]) => action.schedule !== undefined) &&
+    (caller.preview === true || previewParent(card.body) !== null)
+  )
+    throw new PluginError("refused", "A pull request preview cannot schedule Actions.");
   const placeId = placeOf(card);
   if (placeId === null)
     throw new PluginError("invalid", `Card ${card.id} runs on no machine, so it has no Actions.`);
@@ -121,7 +139,7 @@ function wantedSchedules(
 ): Map<string, { cardId: CardId; actionName: string; schedule: string }> {
   const wanted = new Map<string, { cardId: CardId; actionName: string; schedule: string }>();
   for (const card of graph.cards.values()) {
-    if (placeOf(card) === null) continue;
+    if (placeOf(card) === null || previewParent(card.body) !== null) continue;
     for (const [actionName, action] of Object.entries(actionsOf(card.body)))
       if (action.schedule !== undefined)
         wanted.set(keyOf(card.id, actionName), { cardId: card.id, actionName, schedule: action.schedule });
@@ -212,27 +230,32 @@ export function scheduleViews(sql: SqlStorage, cardId: CardId): ScheduleView[] {
 /** What the alarm step needs from the Durable Object. */
 export interface ScheduleDeps {
   readonly sql: SqlStorage;
-  readonly paused: boolean;
+  /** Checked per run so a Pause or Lockdown toggled mid-batch stops remaining runs immediately. */
+  readonly isPaused: () => boolean;
   /** Undefined when this kitshn takes no machines. */
   readonly runtime: ExecRuntime | undefined;
   readonly publish: (events: readonly Broadcast[]) => void;
+  /** Override for tests; defaults to `SCHEDULE_START_TIMEOUT_MS`. */
+  readonly startTimeoutMs?: number;
 }
 
 /**
  * The alarm step: starts each due scheduled Action, at most `SCHEDULE_BATCH`. Each due row moves to its next time
  * first, so a Pause, an offline machine or a failure waits for the next tick: no retry loop and no burst of missed
- * runs.
+ * runs. Due runs dispatch concurrently with a bounded start timeout so one silent daemon never stalls the alarm.
  */
 export async function runDueSchedules(deps: ScheduleDeps, now: number): Promise<void> {
   const { sql } = deps;
   syncSchedules(sql, loadGraph(sql), now);
   const due = sql
-    .exec<{ card_id: string; action_name: string; schedule: string }>(
-      "SELECT card_id, action_name, schedule FROM action_schedules WHERE next_run_at <= ? ORDER BY next_run_at LIMIT ?",
+    .exec<{ card_id: string; action_name: string; schedule: string; last_job_id: string | null }>(
+      "SELECT card_id, action_name, schedule, last_job_id FROM action_schedules WHERE next_run_at <= ? ORDER BY next_run_at LIMIT ?",
       now,
       SCHEDULE_BATCH,
     )
     .toArray();
+  const ready: { readonly cardId: CardId; readonly actionName: string; readonly lastJobId: string | null }[] =
+    [];
   for (const row of due) {
     const where = [row.card_id, row.action_name] as const;
     // `syncSchedules` keeps only schedules that run, so a null here means the row is stale; it goes.
@@ -246,26 +269,36 @@ export async function runDueSchedules(deps: ScheduleDeps, now: number): Promise<
       next,
       ...where,
     );
-    const run = await runOne(deps, row.card_id as CardId, row.action_name, now);
-    if (run === null) {
-      sql.exec("DELETE FROM action_schedules WHERE card_id = ? AND action_name = ?", ...where);
-      continue;
-    }
-    if (run.outcome === "started" || run.outcome === "failed")
-      sql.exec(
-        "UPDATE action_schedules SET last_run_at = ?, last_job_id = COALESCE(?, last_job_id), last_outcome = ? WHERE card_id = ? AND action_name = ?",
-        now,
-        run.jobId ?? null,
-        run.outcome,
-        ...where,
-      );
-    else
-      sql.exec(
-        "UPDATE action_schedules SET last_outcome = ? WHERE card_id = ? AND action_name = ?",
-        run.outcome,
-        ...where,
-      );
+    ready.push({
+      cardId: row.card_id as CardId,
+      actionName: row.action_name,
+      lastJobId: row.last_job_id,
+    });
   }
+  await Promise.allSettled(
+    ready.map(async ({ cardId, actionName, lastJobId }) => {
+      const where = [cardId, actionName] as const;
+      const run = await runOne(deps, cardId, actionName, lastJobId, now);
+      if (run === null) {
+        sql.exec("DELETE FROM action_schedules WHERE card_id = ? AND action_name = ?", ...where);
+        return;
+      }
+      if (run.outcome === "started" || run.outcome === "failed")
+        sql.exec(
+          "UPDATE action_schedules SET last_run_at = ?, last_job_id = COALESCE(?, last_job_id), last_outcome = ? WHERE card_id = ? AND action_name = ?",
+          now,
+          run.jobId ?? null,
+          run.outcome,
+          ...where,
+        );
+      else
+        sql.exec(
+          "UPDATE action_schedules SET last_outcome = ? WHERE card_id = ? AND action_name = ?",
+          run.outcome,
+          ...where,
+        );
+    }),
+  );
 }
 
 /**
@@ -277,15 +310,22 @@ async function runOne(
   deps: ScheduleDeps,
   cardId: CardId,
   actionName: string,
+  lastJobId: string | null,
   now: number,
 ): Promise<{ readonly outcome: ScheduleOutcome; readonly jobId?: string } | null> {
-  if (deps.paused) return { outcome: "skipped:paused" };
+  if (deps.isPaused()) return { outcome: "skipped:paused" };
   const graph = loadGraph(deps.sql);
   const card = graph.cards.get(cardId);
-  if (card === undefined) return null;
+  if (card === undefined || previewParent(card.body) !== null) return null;
   const action = actionsOf(card.body)[actionName];
   const placeId = placeOf(card);
   if (action?.schedule === undefined || placeId === null) return null;
+  // Overlap guard: skip this tick while the previous scheduled Job is still active.
+  if (lastJobId !== null) {
+    const previous = getJob(deps.sql, lastJobId);
+    if (previous !== null && (previous.state === "queued" || previous.state === "running"))
+      return { outcome: "skipped:running" };
+  }
   const grantedBy = action.grantedBy as MemberId | undefined;
   let requirements: Requirement[];
   try {
@@ -316,6 +356,7 @@ async function runOne(
       now,
       runtime: deps.runtime,
       publish: deps.publish,
+      startTimeoutMs: deps.startTimeoutMs ?? SCHEDULE_START_TIMEOUT_MS,
     });
     return { outcome: "started", jobId };
   } catch (error) {

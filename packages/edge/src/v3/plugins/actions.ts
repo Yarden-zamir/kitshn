@@ -47,7 +47,7 @@ export function actionsPlugin(config: ActionsPluginConfig): Plugin {
           const actions = input.actions ?? {};
           checkActions(
             graph,
-            { memberId, passkey: context.caller.passkey ?? false },
+            { memberId, passkey: context.caller.passkey ?? false, preview },
             card,
             actions,
             context.now,
