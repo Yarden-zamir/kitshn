@@ -14,25 +14,26 @@ The workflow overview is in `docs/v3/WORKFLOW.md`. Follow these steps in order.
    - Architecture & pillars: `docs/v3/pillars.md`, `docs/v3/architecture.md`, `docs/v3/roadmap.md`.
    - UI changes: follow `.claude/skills/kitshn-ui/SKILL.md` strictly, and attach Playwright screenshots (desktop + mobile, light + dark) via `gh-pr-images`.
    - Keep `packages/core` pure and keep `effect` out of the client UI bundle.
-4. **Conventional commits:** use `feat:`, `fix:`, `docs:`, `refactor:`, `test:`, `chore:`. Never credit an AI, model, or tool.
-5. **Run full checks before every push:**
+4. **Keep all docs up to date:** before opening/readying the PR, update every affected doc (`docs/v3/`, `docs/user/`, `docs/internals/`, `docs/operations/`, `packages/kitshn/skill/SKILL.md`, `site/`, `AGENTS.md`, `.claude/skills/`) so nothing contradicts the new behavior. A PR that leaves stale docs behind is not ready to merge.
+5. **Conventional commits:** use `feat:`, `fix:`, `docs:`, `refactor:`, `test:`, `chore:`. Never credit an AI, model, or tool.
+6. **Run full checks before every push:**
    ```bash
    pnpm run check
    ```
    (Runs Prettier check, `oxlint`, `typecheck`, and all `workerd` + Bun tests.)
    - A PR that fixes a bug issue must say `Fixes #<issue>` and add or update a test that fails without the fix.
-6. **PR text:**
+7. **PR text:**
    - Start with `🤖` and keep it concise.
    - Include a **`### Decisions`** section listing every choice the brief did not make (one line each with its reason), or `none`.
    - Attach screenshots above any trailing metadata blocks.
-7. **Mark ready, get reviewed, then queue:**
+8. **Mark ready, get reviewed, then queue:**
    - Delete `PLAN.md` if still present, push final commit, verify `pnpm run check` is green.
    - Run `gh pr ready <n>`.
    - **Do not queue or enable auto-merge before coordinator go-ahead** (the coordinator runs the cross-model review of `.claude/skills/kitshn-coordinate/SKILL.md`). Delegated children end with `FINAL REPORT` naming the PR URL, head SHA, and checks state so the coordinator can review and merge or give go-ahead.
    - If fixes are pushed after queueing, dequeue the PR first via GraphQL `dequeuePullRequest`, push the fixes, and let the coordinator decide whether another review round is warranted before re-queueing.
    - Once approved/cleared, the coordinator (or the author after explicit coordinator go-ahead) runs `scripts/queue-pr.sh <n>` (enables auto-merge and handles GitHub merge-queue quirks). Do not use `--admin` (coordinator only).
    - Call `watch_pull_request` on the PR URL (unless you are a delegated child — children never watch).
-8. **When base moves:** a PR does not have to be up to date with `main`. Only if new commits conflict or change behavior you depend on, merge `origin/main` (merge, not rebase), adapt, re-run `pnpm run check`, and push.
+9. **When base moves:** a PR does not have to be up to date with `main`. Only if new commits conflict or change behavior you depend on, merge `origin/main` (merge, not rebase), adapt, re-run `pnpm run check`, and push.
 
 ## A failure that looks unrelated
 

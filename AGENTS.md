@@ -58,10 +58,10 @@ The kitshn 2 code is gone. `docs/internals/` holds the `K-` rules that code, CI,
 
 ## Documentation
 
-Follow the documentation rules of upstream T3 Code. Most code changes need no doc change: agents can read the code.
+Keep every doc in the repo strictly accurate and up to date in the same PR whenever behavior, APIs, CLI flags, UI, schema, or architecture changes. Never leave stale docs behind.
 
 - Knowledge lives in three places only: this file, `.claude/skills/`, and `docs/`. `CLAUDE.md` only imports this file, so Claude Code loads it too.
-- Keep `AGENTS.md`, `.claude/skills/`, `packages/kitshn/skill/SKILL.md`, `docs/user/`, and `site/` current as you go: when a PR uncovers a non-obvious trap, record a one-line rule in `AGENTS.md` or the matching skill; when a feature adds a new user-facing capability or app archetype (e.g., new CLI commands, Active Sites, or new card capabilities), update `packages/kitshn/skill/SKILL.md` (with concrete examples), `docs/user/`, and `site/` in the same feature batch.
+- Keep `AGENTS.md`, `.claude/skills/`, `packages/kitshn/skill/SKILL.md`, `docs/v3/` (`pillars.md`, `architecture.md`, `roadmap.md`), `docs/user/`, `docs/internals/`, `docs/operations/`, and `site/` current in the same PR whenever anything they describe changes: when a PR uncovers a non-obvious trap, record a one-line rule in `AGENTS.md` or the matching skill; when a feature adds or changes user-facing behavior, commands, or capabilities, update `packages/kitshn/skill/SKILL.md` (with concrete examples), `docs/user/`, `docs/v3/`, and `site/` before marking the PR ready.
 - `docs/v3/` holds the v3 design and status. `docs/internals/` holds one file per topic: decisions and their reasons, constraints across components, and traps that the source does not show. Before you add a line, ask what a maintainer gets wrong without it.
 - Do not enumerate features, fields or UI states, narrate control flow, or append PR summaries. Types, tests and code are the record. A local reason goes in a short code comment.
 - `docs/user/` holds task guides for users. `docs/operations/` holds maintainer procedures.
