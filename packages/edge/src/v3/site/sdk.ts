@@ -1,0 +1,249 @@
+// The zero-build client of an Active Site, served at `/_kitshn/sdk.js` as one ES module with no dependencies:
+// `import kitshn from "/_kitshn/sdk.js"`. It is plain JavaScript in a string, so the Worker serves it as written; it
+// holds no backtick and no `${`, so the template below stays a plain string. `sdk.test.ts` imports it and checks its
+// gzipped size.
+export const SDK_SOURCE = String.raw`// kitshn Active Site client. Docs: /_kitshn/ routes of this site.
+const BASE = "/_kitshn/";
+const enc = encodeURIComponent;
+
+export class KitshnError extends Error {
+  constructor(status, body) {
+    const error = body && typeof body === "object" ? body.error : null;
+    super((error && error.message) || "HTTP " + status);
+    this.status = status;
+    this.code = (error && error.code) || "http";
+    this.body = body;
+  }
+}
+
+// One call. Every write sends X-Kitshn-Requested, the CSRF header of kitshn. ifVersion sends If-Match.
+async function call(method, path, body, opts) {
+  const o = opts || {};
+  const headers = Object.assign({}, o.headers);
+  if (method !== "GET") headers["x-kitshn-requested"] = "1";
+  if (o.ifVersion !== undefined) headers["if-match"] = '"v' + o.ifVersion + '"';
+  const init = { method, headers, credentials: "same-origin" };
+  if (body !== undefined) {
+    if (!o.raw) headers["content-type"] = "application/json";
+    init.body = o.raw ? body : JSON.stringify(body);
+  }
+  const res = await fetch(BASE + path, init);
+  if (res.status === 204) return null;
+  const json = (res.headers.get("content-type") || "").includes("json");
+  const data = json ? await res.json() : await res.text();
+  if (!res.ok) throw new KitshnError(res.status, data);
+  return data;
+}
+
+// The one live socket of the page, opened on the first listener and closed after the last one. It reconnects with
+// exponential backoff and tells listeners {type: "connected"} on each open, so they read fresh values.
+const listeners = new Set();
+let socket = null;
+let retry = 0;
+let timer = null;
+
+function connect() {
+  if (socket || listeners.size === 0) return;
+  const ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + BASE + "live");
+  socket = ws;
+  let ping = null;
+  ws.onopen = () => {
+    retry = 0;
+    ping = setInterval(() => ws.send("ping"), 30000);
+    emit({ type: "connected" });
+  };
+  ws.onmessage = (event) => {
+    let message;
+    try {
+      message = JSON.parse(event.data);
+    } catch {
+      return;
+    }
+    emit(message);
+  };
+  ws.onclose = () => {
+    clearInterval(ping);
+    if (socket !== ws) return;
+    socket = null;
+    if (listeners.size > 0) timer = setTimeout(connect, Math.min(30000, 500 * 2 ** retry++));
+  };
+}
+
+function emit(message) {
+  for (const listener of [...listeners]) {
+    try {
+      listener(message);
+    } catch (error) {
+      console.error(error);
+    }
+  }
+}
+
+function listen(fn) {
+  listeners.add(fn);
+  connect();
+  return () => {
+    listeners.delete(fn);
+    if (listeners.size > 0 || !socket) return;
+    clearTimeout(timer);
+    const ws = socket;
+    socket = null;
+    ws.close();
+  };
+}
+
+export const onEvent = (cb) => listen(cb);
+export const onPresence = (cb) => listen((m) => m.type === "presence" && cb(m));
+
+export const me = () => call("GET", "me");
+
+export function login(returnTo) {
+  location.href = BASE + "login?next=" + enc(returnTo || location.pathname + location.search + location.hash);
+}
+
+// A key: the state document, a shared key or a key of the signed-in person. subscribe gets the entry now and after
+// each change; a key that does not exist reads as value null, version 0.
+function entry(path, key, mine, debounceMs) {
+  const empty = { value: null, version: 0, updatedAt: null, updatedBy: null };
+  const get = () =>
+    call("GET", path).catch((error) => {
+      if (error.status === 404) return empty;
+      throw error;
+    });
+  let pending = null;
+  const write = (kind, value, opts) => {
+    if (!debounceMs) return call(kind === "set" ? "PUT" : "PATCH", path, value, opts);
+    // Writes inside the window become one: a set replaces what waits, a patch applies to a waiting set recursively
+    // (RFC 7396), and two object patches merge recursively while keeping null deletes.
+    if (!pending) pending = { kind, value, opts, waiters: [] };
+    else {
+      if (kind === "set" || pending.kind === "set") {
+        pending.value = kind === "set" ? value : patched(pending.value, value);
+        pending.kind = "set";
+      } else pending.value = combined(pending.value, value);
+      if (opts && opts.ifVersion !== undefined) pending.opts = opts;
+    }
+    clearTimeout(pending.timer);
+    const batch = pending;
+    batch.timer = setTimeout(() => {
+      pending = null;
+      call(batch.kind === "set" ? "PUT" : "PATCH", path, batch.value, batch.opts).then(
+        (result) => batch.waiters.forEach((w) => w[0](result)),
+        (error) => batch.waiters.forEach((w) => w[1](error)),
+      );
+    }, debounceMs);
+    return new Promise((resolve, reject) => batch.waiters.push([resolve, reject]));
+  };
+  return {
+    get,
+    set: (value, opts) => write("set", value, opts),
+    patch: (patch, opts) => write("patch", patch, opts),
+    delete: (opts) => call("DELETE", path, undefined, opts),
+    subscribe(cb) {
+      let alive = true;
+      const read = () => get().then((value) => alive && cb(value), console.error);
+      const stop = listen((m) => {
+        if (m.type === "connected") read();
+        else if (m.type === "kv" && m.key === key && (mine ? m.scope !== "shared" : m.scope === "shared")) cb(m);
+      });
+      return () => {
+        alive = false;
+        stop();
+      };
+    },
+  };
+}
+
+const isObject = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
+// Recursive RFC 7396 merge patch onto a full waiting value (null removes nested keys).
+function patched(value, patch) {
+  if (!isObject(patch)) return patch;
+  const out = Object.assign({}, isObject(value) ? value : {});
+  for (const k of Object.keys(patch)) {
+    if (patch[k] === null) delete out[k];
+    else out[k] = isObject(patch[k]) ? patched(out[k], patch[k]) : patch[k];
+  }
+  return out;
+}
+// Recursive combination of two waiting patches (nulls are preserved so deletes still reach the server).
+function combined(base, next) {
+  if (!isObject(base) || !isObject(next)) return next;
+  const out = Object.assign({}, base);
+  for (const k of Object.keys(next))
+    out[k] = isObject(out[k]) && isObject(next[k]) ? combined(out[k], next[k]) : next[k];
+  return out;
+}
+
+export const state = (opts) => entry("state", "state", false, opts && opts.debounceMs);
+
+export function kv(key, opts) {
+  const mine = !!opts && opts.scope === "me";
+  return entry((mine ? "kv/me/" : "kv/") + enc(key), key, mine, opts && opts.debounceMs);
+}
+
+export function collection(name) {
+  const path = "data/" + enc(name);
+  const row = (id) => path + "/" + enc(id);
+  return {
+    list(opts) {
+      const o = opts || {};
+      const q = new URLSearchParams();
+      if (o.where) q.set("where", JSON.stringify(o.where));
+      for (const k of ["sort", "dir", "limit", "cursor"]) if (o[k] != null) q.set(k, String(o[k]));
+      const text = String(q);
+      return call("GET", path + (text ? "?" + text : ""));
+    },
+    get: (id) => call("GET", row(id)),
+    add: (data, opts) => call("POST", path + (opts && opts.id ? "?id=" + enc(opts.id) : ""), data, opts),
+    patch: (id, patch, opts) => call("PATCH", row(id), patch, opts),
+    delete: (id, opts) => call("DELETE", row(id), undefined, opts),
+    // Row events of this collection, and {type: "connected"} after each (re)connect, when a list should be read again.
+    subscribe: (cb) => listen((m) => (m.type === "row" && m.collection === name) || m.type === "connected" ? cb(m) : 0),
+  };
+}
+
+export const query = (name, params) => call("POST", "query/" + enc(name), { params: params || {} });
+
+export function upload(file, opts) {
+  const name = (opts && opts.filename) || file.name || "file";
+  return call("POST", "uploads", file, {
+    raw: true,
+    headers: { "content-type": file.type || "application/octet-stream", "x-kitshn-filename": enc(name) },
+  });
+}
+
+export const deleteUpload = (id) => call("DELETE", "uploads/" + enc(id));
+
+// A queue hook answers {deliveryId, status}; onStatus follows that call live.
+export async function hook(name, payload, opts) {
+  const result = await call("POST", "hook/" + enc(name), payload === undefined ? {} : payload, opts);
+  if (result && result.deliveryId)
+    result.onStatus = (cb) => listen((m) => m.type === "hook" && m.delivery.id === result.deliveryId && cb(m.delivery));
+  return result;
+}
+
+export const askStatus = (askId) => call("GET", "ask/" + enc(askId));
+
+// An op that needs an approval answers {status: "ask", askId, url}; wait() resolves with the final state of the Ask.
+// After "approved", call the same op with the same input again: it runs once.
+export async function op(name, input) {
+  const result = await call("POST", "op/" + enc(name), input || {});
+  if (result && result.status === "ask")
+    result.wait = async (everyMs) => {
+      for (;;) {
+        const { status } = await askStatus(result.askId);
+        if (status !== "pending") return status;
+        await new Promise((resolve) => setTimeout(resolve, everyMs || 3000));
+      }
+    };
+  return result;
+}
+
+export const notify = (message) => call("POST", "notify", message);
+
+const kitshn = {
+  me, login, state, kv, collection, query, upload, deleteUpload, hook, op, askStatus, notify, onEvent, onPresence,
+  KitshnError,
+};
+export default kitshn;
+`;

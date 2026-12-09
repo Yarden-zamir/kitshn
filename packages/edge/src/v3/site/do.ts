@@ -9,18 +9,22 @@ import {
   MAX_KEYS_PER_SCOPE,
   MAX_QUERY_ROWS,
   MAX_ROWS_PER_COLLECTION,
+  MAX_CRONS,
   PatchDepthError,
   compileQuery,
   encodeValue,
   importProblem,
   meets,
   mergePatch,
+  nextCronTime,
   receives,
   retryDelayMs,
   rowData,
   ruleAllows,
   viewOf,
   type ActiveSiteBackend,
+  type CronFire,
+  type CronSchedule,
   type DeliveryOutcome,
   type DeliveryStatus,
   type HookDelivery,
@@ -111,7 +115,24 @@ const UPLOADS_SCHEMA = `CREATE TABLE IF NOT EXISTS uploads (
   created_at   INTEGER NOT NULL
 )`;
 
-const SCHEMAS = [SCHEMA, HOOK_SCHEMA, ROWS_SCHEMA, ROWS_INDEX, UPLOADS_SCHEMA];
+/** The crons of the site (K-1302: their next run shares the one alarm with hook retries). */
+const CRON_SCHEMA = `CREATE TABLE IF NOT EXISTS cron_state (
+  name        TEXT PRIMARY KEY,
+  site_id     TEXT NOT NULL,
+  schedule    TEXT NOT NULL,
+  last_run_at INTEGER,
+  next_run_at INTEGER
+)`;
+
+const SCHEMAS = [SCHEMA, HOOK_SCHEMA, ROWS_SCHEMA, ROWS_INDEX, UPLOADS_SCHEMA, CRON_SCHEMA];
+
+type CronRow = {
+  name: string;
+  site_id: string;
+  schedule: string;
+  last_run_at: number | null;
+  next_run_at: number | null;
+};
 
 /** A site holds at most this many uploads. */
 export const MAX_UPLOADS = 10_000;
@@ -264,9 +285,10 @@ const deliveryOf = (row: Omit<DeliveryRow, "payload_json">): HookDelivery => ({
   updatedAt: row.updated_at,
 });
 
-/** The kernel call that a queued attempt makes: where the hook goes now, read fresh from the map. */
+/** The kernel calls of the alarm: where a hook goes now, and what a cron sends now, read fresh from the map. */
 interface HookResolver {
   resolveHook(siteId: string, hook: string, withTurnstile: boolean): Promise<HookResolution>;
+  resolveCron(siteId: string, name: string, scheduledAt: number): Promise<CronFire | "paused" | null>;
 }
 
 /** A socket attachment stays far below the 16 KiB limit: V8 may keep a string at 2 bytes per UTF-16 unit. */
@@ -945,7 +967,116 @@ export class SiteDO extends DurableObject {
     return moved;
   }
 
-  /** The alarm tries every due call (at most `ATTEMPTS_PER_RUN`), then plans the next one. */
+  /**
+   * RPC of the kernel after `site.configure`: the crons of the site. A new or changed schedule counts from now; a
+   * cron that the config no longer holds goes.
+   */
+  async syncCrons(siteId: string, crons: readonly CronSchedule[]): Promise<void> {
+    const sql = this.ctx.storage.sql;
+    const now = Date.now();
+    const names = new Set(crons.slice(0, MAX_CRONS).map((cron) => cron.name));
+    for (const { name } of sql.exec<{ name: string }>("SELECT name FROM cron_state").toArray())
+      if (!names.has(name)) sql.exec("DELETE FROM cron_state WHERE name = ?", name);
+    for (const cron of crons.slice(0, MAX_CRONS)) {
+      const [current] = sql.exec<CronRow>("SELECT * FROM cron_state WHERE name = ?", cron.name).toArray();
+      if (current?.schedule === cron.schedule && current.site_id === siteId) continue;
+      sql.exec(
+        `INSERT INTO cron_state (name, site_id, schedule, last_run_at, next_run_at) VALUES (?, ?, ?, NULL, ?)
+         ON CONFLICT (name) DO UPDATE SET site_id = excluded.site_id, schedule = excluded.schedule,
+           next_run_at = excluded.next_run_at`,
+        cron.name,
+        siteId,
+        cron.schedule,
+        nextCronTime(cron.schedule, now),
+      );
+    }
+    await this.schedule();
+  }
+
+  /** RPC (tests and diagnostics): the crons and their next runs. */
+  async crons(): Promise<
+    readonly { name: string; schedule: string; lastRunAt: number | null; nextRunAt: number | null }[]
+  > {
+    return this.ctx.storage.sql
+      .exec<CronRow>("SELECT * FROM cron_state ORDER BY name")
+      .toArray()
+      .map((row) => ({
+        name: row.name,
+        schedule: row.schedule,
+        lastRunAt: row.last_run_at,
+        nextRunAt: row.next_run_at,
+      }));
+  }
+
+  /**
+   * Runs every due cron once. Each one moves to its next run from now before it fires, so a crash or a failed run
+   * never fires the same run twice, and a Pause or a long sleep skips the missed runs instead of sending a backlog.
+   */
+  private async runCrons(now: number): Promise<void> {
+    const sql = this.ctx.storage.sql;
+    const due = sql
+      .exec<CronRow>(
+        "SELECT * FROM cron_state WHERE next_run_at IS NOT NULL AND next_run_at <= ? ORDER BY next_run_at LIMIT ?",
+        now,
+        MAX_CRONS,
+      )
+      .toArray();
+    for (const row of due)
+      sql.exec(
+        "UPDATE cron_state SET next_run_at = ?, last_run_at = ? WHERE name = ?",
+        nextCronTime(row.schedule, now),
+        now,
+        row.name,
+      );
+    await Promise.all(
+      due.map((row) =>
+        this.fireCron(row, now).catch((error: unknown) => {
+          console.error(`v3 site cron ${row.name} failed`, error);
+        }),
+      ),
+    );
+  }
+
+  /** One cron run: the kernel resolves what it sends; a `queue` hook queues it, a `sync` hook sends it once now. */
+  private async fireCron(row: CronRow, now: number): Promise<void> {
+    const sql = this.ctx.storage.sql;
+    const fire = await this.resolver().resolveCron(row.site_id, row.name, row.next_run_at ?? now);
+    if (fire === null) {
+      sql.exec("DELETE FROM cron_state WHERE name = ?", row.name);
+      return;
+    }
+    if (fire === "paused") return;
+    if (fire.schedule !== row.schedule)
+      sql.exec(
+        "UPDATE cron_state SET schedule = ?, next_run_at = ? WHERE name = ?",
+        fire.schedule,
+        nextCronTime(fire.schedule, now),
+        row.name,
+      );
+    if (fire.delivery === "queue") {
+      const queued = await this.enqueue({
+        siteId: row.site_id,
+        hook: fire.hook,
+        body: fire.body,
+        hop: 0,
+        maxAttempts: fire.maxAttempts,
+        targetCard: null,
+        targetPlace: null,
+        createdBy: null,
+      });
+      if (queued === null) console.warn(`v3 site cron ${row.name} dropped: the hook queue is full`);
+      return;
+    }
+    const resolution = await this.resolver().resolveHook(row.site_id, fire.hook, false);
+    if (!resolution.ok) {
+      console.warn(`v3 site cron ${row.name} not sent: ${resolution.code}`);
+      return;
+    }
+    const outcome = await deliver(resolution.dispatch, fire.body, 0, this.fetcher());
+    if (!outcome.ok) console.warn(`v3 site cron ${row.name} got ${outcome.status ?? outcome.error}`);
+  }
+
+  /** The alarm tries every due call (at most `ATTEMPTS_PER_RUN`) and runs every due cron, then plans the next one. */
   override async alarm(): Promise<void> {
     const now = Date.now();
     const due = this.ctx.storage.sql
@@ -957,13 +1088,14 @@ export class SiteDO extends DurableObject {
       .toArray()
       .filter((row) => !this.inflight.has(row.id))
       .slice(0, ATTEMPTS_PER_RUN);
-    await Promise.all(due.map((row) => this.attempt(row)));
+    await Promise.all([...due.map((row) => this.attempt(row)), this.runCrons(now)]);
     await this.schedule();
   }
 
   /**
-   * K-1302: one alarm, for the next due call that no attempt holds. A call under way keeps its due time, so a restart
-   * in the middle of an attempt tries it again (at least once, never lost); while one runs, a safety alarm stays.
+   * K-1302: one alarm, for the next due call that no attempt holds or the next cron run, whichever comes first. A call
+   * under way keeps its due time, so a restart in the middle of an attempt tries it again (at least once, never lost);
+   * while one runs, a safety alarm stays.
    */
   private async schedule(): Promise<void> {
     const waiting = this.ctx.storage.sql
@@ -977,7 +1109,11 @@ export class SiteDO extends DurableObject {
         null,
       );
     const safety = this.inflight.size > 0 ? Date.now() + SAFETY_ALARM_MS : null;
-    const next = waiting === null ? safety : safety === null ? waiting : Math.min(waiting, safety);
+    const [cron] = this.ctx.storage.sql
+      .exec<{ next: number | null }>("SELECT MIN(next_run_at) AS next FROM cron_state")
+      .toArray();
+    const times = [waiting, safety, cron?.next ?? null].filter((time): time is number => time !== null);
+    const next = times.length === 0 ? null : Math.min(...times);
     const current = await this.ctx.storage.getAlarm();
     if (next === null) {
       if (current !== null) await this.ctx.storage.deleteAlarm();

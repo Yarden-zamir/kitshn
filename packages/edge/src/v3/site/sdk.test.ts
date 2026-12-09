@@ -1,0 +1,201 @@
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { gzipSync } from "node:zlib";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { SDK_SOURCE } from "./sdk.ts";
+
+type Sdk = Record<string, (...args: unknown[]) => Promise<Record<string, unknown>> | (() => void)> & {
+  default: Record<string, unknown>;
+};
+
+/** One fake socket per `new WebSocket`, so a test can open, message and close it. */
+class FakeSocket {
+  static all: FakeSocket[] = [];
+  onopen: (() => void) | null = null;
+  onmessage: ((event: { data: string }) => void) | null = null;
+  onclose: (() => void) | null = null;
+  closed = false;
+  constructor(readonly url: string) {
+    FakeSocket.all.push(this);
+  }
+  send() {}
+  close() {
+    this.closed = true;
+    this.onclose?.();
+  }
+}
+
+let sdk: Sdk;
+const calls: { url: string; init: RequestInit }[] = [];
+let answer: (url: string) => Response = () => Response.json({});
+
+beforeAll(async () => {
+  const dir = mkdtempSync(join(tmpdir(), "kitshn-sdk-"));
+  const file = join(dir, "sdk.mjs");
+  writeFileSync(file, SDK_SOURCE);
+  vi.stubGlobal("location", {
+    protocol: "https:",
+    host: "board.example.com",
+    pathname: "/",
+    search: "",
+    hash: "",
+  });
+  vi.stubGlobal("WebSocket", FakeSocket);
+  vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+    calls.push({ url, init });
+    return answer(url);
+  });
+  sdk = (await import(/* @vite-ignore */ pathToFileURL(file).href)) as Sdk;
+});
+
+afterEach(() => {
+  calls.length = 0;
+  answer = () => Response.json({});
+});
+
+const headersOf = (index: number) => calls[index]!.init.headers as Record<string, string>;
+
+describe("the Active Site client module", () => {
+  it("stays small: at most 4500 bytes gzipped", () => {
+    expect(gzipSync(SDK_SOURCE).byteLength).toBeLessThanOrEqual(4500);
+  });
+
+  it("exports every helper on its default object", () => {
+    for (const name of [
+      "me",
+      "login",
+      "state",
+      "kv",
+      "collection",
+      "query",
+      "upload",
+      "deleteUpload",
+      "hook",
+      "op",
+      "askStatus",
+      "notify",
+      "onEvent",
+      "onPresence",
+    ])
+      expect(typeof sdk.default[name], name).toBe("function");
+  });
+
+  it("sends the CSRF header on every write and none on reads, below /_kitshn/", async () => {
+    await (sdk.default["me"] as () => Promise<unknown>)();
+    const kv = sdk.default["kv"] as (
+      key: string,
+      opts?: unknown,
+    ) => Record<string, (...a: unknown[]) => unknown>;
+    await kv("a b").set!({ n: 1 }, { ifVersion: 3 });
+    await kv("x", { scope: "me" }).patch!({ n: 2 });
+    await (sdk.default["notify"] as (m: unknown) => Promise<unknown>)({ title: "Hi" });
+    expect(calls.map((call) => [call.init.method, call.url])).toEqual([
+      ["GET", "/_kitshn/me"],
+      ["PUT", "/_kitshn/kv/a%20b"],
+      ["PATCH", "/_kitshn/kv/me/x"],
+      ["POST", "/_kitshn/notify"],
+    ]);
+    expect(headersOf(0)["x-kitshn-requested"]).toBeUndefined();
+    expect(headersOf(1)).toMatchObject({
+      "x-kitshn-requested": "1",
+      "if-match": '"v3"',
+      "content-type": "application/json",
+    });
+    expect(calls[1]!.init.body).toBe('{"n":1}');
+    expect(headersOf(3)["x-kitshn-requested"]).toBe("1");
+  });
+
+  it("throws a KitshnError with the code of a refusal, and reads a missing key as version 0", async () => {
+    answer = () => Response.json({ error: { code: "refused", message: "No." } }, { status: 403 });
+    await expect((sdk.default["op"] as (n: string) => Promise<unknown>)("restart")).rejects.toMatchObject({
+      status: 403,
+      code: "refused",
+      message: "No.",
+    });
+    answer = () => Response.json({ error: { code: "not-found", message: "No key." } }, { status: 404 });
+    const kv = sdk.default["kv"] as (key: string) => Record<string, () => Promise<unknown>>;
+    expect(await kv("gone").get!()).toEqual({ value: null, version: 0, updatedAt: null, updatedBy: null });
+  });
+
+  it("waits on an Ask of an op until it is no longer pending", async () => {
+    let reads = 0;
+    answer = (url) =>
+      url.startsWith("/_kitshn/op/")
+        ? Response.json(
+            { status: "ask", askId: "a1", url: "https://kit.example.com/ask/a1" },
+            { status: 202 },
+          )
+        : Response.json({ status: reads++ === 0 ? "pending" : "approved" });
+    const result = (await (sdk.default["op"] as (n: string, i: unknown) => Promise<Record<string, unknown>>)(
+      "deploy",
+      { tag: "v1" },
+    )) as { status: string; wait: (ms: number) => Promise<string> };
+    expect(result.status).toBe("ask");
+    expect(await result.wait(1)).toBe("approved");
+    expect(calls.map((call) => call.url)).toEqual([
+      "/_kitshn/op/deploy",
+      "/_kitshn/ask/a1",
+      "/_kitshn/ask/a1",
+    ]);
+  });
+
+  it("shares one live socket, reconnects with backoff, and stops after the last listener", async () => {
+    vi.useFakeTimers();
+    try {
+      FakeSocket.all = [];
+      const seen: unknown[] = [];
+      const presence: unknown[] = [];
+      const stopEvents = (sdk.default["onEvent"] as (cb: (m: unknown) => void) => () => void)((m) =>
+        seen.push(m),
+      );
+      const stopPresence = (sdk.default["onPresence"] as (cb: (m: unknown) => void) => () => void)((m) =>
+        presence.push(m),
+      );
+      expect(FakeSocket.all).toHaveLength(1);
+      const first = FakeSocket.all[0]!;
+      expect(first.url).toBe("wss://board.example.com/_kitshn/live");
+      first.onopen?.();
+      first.onmessage?.({ data: JSON.stringify({ type: "presence", members: [], anonymous: 1 }) });
+      first.onmessage?.({ data: "pong" });
+      expect(seen).toEqual([{ type: "connected" }, { type: "presence", members: [], anonymous: 1 }]);
+      expect(presence).toHaveLength(1);
+      first.onclose?.();
+      expect(FakeSocket.all).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(FakeSocket.all).toHaveLength(2);
+      FakeSocket.all[1]!.onclose?.();
+      await vi.advanceTimersByTimeAsync(999);
+      expect(FakeSocket.all).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(FakeSocket.all).toHaveLength(3);
+      stopEvents();
+      stopPresence();
+      expect(FakeSocket.all[2]!.closed).toBe(true);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(FakeSocket.all).toHaveLength(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("debounces state writes into one call", async () => {
+    vi.useFakeTimers();
+    try {
+      const state = (
+        sdk.default["state"] as (o: unknown) => Record<string, (v: unknown) => Promise<unknown>>
+      )({
+        debounceMs: 50,
+      });
+      const writes = [state.set!({ a: 1, b: 1 }), state.patch!({ b: null, c: 3 }), state.patch!({ d: 4 })];
+      await vi.advanceTimersByTimeAsync(50);
+      await Promise.all(writes);
+      expect(calls.map((call) => [call.init.method, call.url, call.init.body])).toEqual([
+        ["PUT", "/_kitshn/state", '{"a":1,"c":3,"d":4}'],
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

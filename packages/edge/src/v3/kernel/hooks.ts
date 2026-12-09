@@ -77,8 +77,10 @@ export async function resolveHook(
 ): Promise<HookResolution> {
   const { graph, now } = deps;
   const site = graph.cards.get(siteId as CardId);
+  const hooks = site?.kind === SITE_KIND ? activeConfigOf(site.body)?.hooks : undefined;
+  // A name like `constructor` is no hook.
   const hook: HookConfig | undefined =
-    site?.kind === SITE_KIND ? activeConfigOf(site.body)?.hooks?.[hookName] : undefined;
+    hooks !== undefined && Object.hasOwn(hooks, hookName) ? hooks[hookName] : undefined;
   if (site === undefined || hook === undefined)
     return problem(404, "not-found", `The site ${siteId} has no hook ${hookName}.`, true);
   if (deps.pauseMode !== "off")

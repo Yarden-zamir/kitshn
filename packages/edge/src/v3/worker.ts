@@ -35,6 +35,7 @@ import {
   cfAccessPlugin,
   contentTokens,
   verifyContentLogin,
+  verifyServiceLogin,
   type CfAccessConfig,
   type ContentAudiences,
   type ContentLogin,
@@ -45,7 +46,7 @@ import { deletePrefix, filesPlugin, r2Bucket } from "./plugins/files.ts";
 import { sitePlugin } from "./plugins/site.ts";
 import { SiteDO, cloudflareSiteBackend } from "./site/do.ts";
 import { routeActiveSite } from "./site/router.ts";
-import { ACTIVE_PREFIX, uploadsPrefix } from "./shared/active-site.ts";
+import { ACTIVE_PREFIX, INBOUND_ROUTE, uploadsPrefix, type CronSchedule } from "./shared/active-site.ts";
 import { EVERYONE_MEMBER_ID, principalOf, type CardId, type MemberId } from "@kitshn/core";
 import {
   githubAppClient,
@@ -281,6 +282,7 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
                   pauseModeOf(sql) === "lockdown",
                   Date.now(),
                 ),
+              memberExists: (memberId) => loadGraph(sql).members.has(memberId as MemberId),
               configure: (cardId, active, memberId) => this.configureSite(cardId, active, memberId),
             }))(env.SITE_DO),
     ];
@@ -399,6 +401,11 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
     if (bucket !== undefined) await deletePrefix(r2Bucket(bucket), uploadsPrefix(cardId));
   }
 
+  protected override async syncSiteCrons(cardId: CardId, crons: readonly CronSchedule[]): Promise<void> {
+    const sites = this.env.SITE_DO;
+    if (sites !== undefined) await sites.getByName(cardId).syncCrons(cardId, crons);
+  }
+
   protected override async flushSiteHooks(siteId: CardId, placeId: CardId): Promise<void> {
     const sites = this.env.SITE_DO;
     if (sites !== undefined) await sites.getByName(siteId).flushTargetPlace(placeId);
@@ -515,6 +522,25 @@ async function contentViewer(
   });
 }
 
+/**
+ * The client id of an Access service token on a site host (a token leaf or a machine), for inbound webhooks only.
+ * Known limit: on a site that `everyone` views, Access bypasses the host and adds no token, so a machine there uses an
+ * inbound webhook with a secret store instead. Revisit if public sites get a service-auth path.
+ */
+async function serviceViewer(
+  request: Request,
+  env: V3Env,
+  stub: DurableObjectStub<ProductionKitshnV3>,
+): Promise<string | null> {
+  const tokens = contentTokens(request);
+  if (env.ACCESS_TEAM_DOMAIN === "" || tokens.length === 0) return null;
+  let keys = contentKeys.get(env.ACCESS_TEAM_DOMAIN);
+  if (keys === undefined)
+    contentKeys.set(env.ACCESS_TEAM_DOMAIN, (keys = accessKeys(env.ACCESS_TEAM_DOMAIN)));
+  const { login } = await contentAudiences(env, null, stub);
+  return verifyServiceLogin(tokens, { teamDomain: env.ACCESS_TEAM_DOMAIN, keys, audiences: login });
+}
+
 /** The `Content-Type` of an R2 object as kitshn serves it: the type of its upload. */
 const servedType = (object: R2Object) => object.httpMetadata?.contentType ?? "application/octet-stream";
 
@@ -575,7 +601,11 @@ export async function serveHost(
   const viewer = await contentViewer(request, env, library, stub);
   // Active Sites: only a site that turns on a runtime feature takes `/_kitshn/*`; any other host serves as before.
   if (library === null && url.pathname.startsWith(ACTIVE_PREFIX)) {
-    const site = await stub.activeSite(url.hostname, viewer);
+    const service =
+      viewer === null && url.pathname.startsWith(`${ACTIVE_PREFIX}${INBOUND_ROUTE}`)
+        ? await serviceViewer(request, env, stub)
+        : null;
+    const site = await stub.activeSite(url.hostname, viewer, service);
     if (site.kind === "broken") {
       console.error(`v3 Active Site of ${url.hostname} is broken: ${site.reason}`);
       return text(`kitshn cannot serve ${url.hostname} now.`, 503);
@@ -587,6 +617,17 @@ export async function serveHost(
         resolveHook: (hook, withTurnstile) => stub.resolveHook(site.cardId, hook, withTurnstile),
         fetch: (input, init) => fetch(input, init),
         bucket: env.BUCKET ?? null,
+        // The RPC stub types recurse through `Json`, which TypeScript cannot follow; the kernel methods are the contract.
+        runOp: (button, given) =>
+          (stub as unknown as Pick<ProductionKitshnV3, "siteOp">).siteOp(
+            site.cardId,
+            button,
+            { leafId: site.caller.leafId, passkey: site.caller.passkey },
+            given,
+          ),
+        askState: (askId) => stub.siteAskState(askId, site.caller.leafId),
+        inboundSecretMatches: (name, token) => stub.inboundSecretMatches(site.cardId, name, token),
+        notify: (message) => stub.siteNotify(site.cardId, message),
       });
     }
   }

@@ -6,11 +6,13 @@ import { V3_PROTOCOL } from "../../daemon/src/v3/protocol.ts";
 import { getCard, putCard, putMeta } from "../src/v3/db/store.ts";
 import { INPUT_HEADER } from "../src/v3/kernel/do.ts";
 import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
+import { writeDevices } from "../src/v3/kernel/parity.ts";
 import { secretsKey, writeSecret } from "../src/v3/kernel/secrets.ts";
 import { personalScope, type ActiveConfig } from "../src/v3/shared/active-site.ts";
 import { connectText, fingerprintOf, newMachineKey, signText } from "../src/v3/shared/machine.ts";
 import worker, { type V3Env } from "../src/v3/worker.ts";
 import type { SiteDO } from "../src/v3/site/do.ts";
+import { SDK_SOURCE } from "../src/v3/site/sdk.ts";
 import { accessToken, stubAccessCerts } from "./access.ts";
 
 /** Active Sites slice 2: `/_kitshn/*` on a site host through the production Worker, with real Access tokens. */
@@ -1421,5 +1423,646 @@ describe("Active Site data lifecycle", () => {
     expect(await v3Env.BUCKET!.head(`files/${cardId}/index.html`)).toBeNull();
     expect((await visit(host, String(up1.body["url"]), null)).status).toBe(200);
     expect((await op("site.uploads_stats", { cardId })).data).toEqual({ count: 1, totalBytes: 8 });
+  });
+});
+
+// ── Slice 5: op buttons, inbound webhooks, notify, crons and the client module ──
+
+/** A second Active Site that op buttons act on, with a shared state document. */
+async function opTarget(name: string) {
+  const cardId = await made(
+    "card.create",
+    { kind: "site", roomId: PRIVATE_ROOM_ID, placeId: null, body: { hostname: `${name}.example.com` } },
+    "cardId",
+  );
+  await made("site.configure", { cardId, active: { kv: true } }, "changeId");
+  return cardId;
+}
+
+const press = (
+  host: string,
+  button: string,
+  who: Who,
+  input: unknown = {},
+  extra: Record<string, string> = {},
+) => write(host, `/_kitshn/op/${button}`, who, "POST", input, extra);
+
+const targetKey = async (cardId: string, key: string) =>
+  (await op("site.kv_get", { cardId, key })).data?.["value"] ?? null;
+
+/** Changes one field of the `active` config in place, as a stale or forged config would hold it. */
+const editActive = (
+  cardId: string,
+  change: (active: Record<string, Record<string, Record<string, unknown>>>) => void,
+) =>
+  runInDurableObject(kernel(), (_, state) => {
+    const card = getCard(state.storage.sql, cardId)!;
+    const body = structuredClone(card.body) as {
+      active: Record<string, Record<string, Record<string, unknown>>>;
+    };
+    change(body.active);
+    putCard(state.storage.sql, { ...card, body: body as unknown as typeof card.body });
+  });
+
+describe("an Active Site op button", () => {
+  it("runs one op on its card as the caller, with fixed input that the browser cannot change", async () => {
+    const target = await opTarget("op-target");
+    const { host, cardId, emails, identity, leaves } = await board("op-run", {
+      ops: {
+        status: {
+          cardId: target,
+          op: "site.kv_set",
+          fixedInput: { key: "status" },
+          allowInputKeys: ["value"],
+        },
+        admin: { cardId: target, op: "site.kv_set", fixedInput: { key: "admin" }, level: "control" },
+      } as never,
+    });
+    await wire(target, identity, "use");
+    const ran = await json(
+      await press(host, "status", emails.ana, {
+        value: "green",
+        key: "other",
+        cardId: "groceries",
+        extra: 1,
+      }),
+    );
+    expect(ran).toMatchObject({ status: 200, body: { status: "ok", data: { value: "green", version: 1 } } });
+    // The op ran as Ana: the entry records her principal, not the owner who configured the button.
+    expect((ran.body["data"] as Record<string, unknown>)["updatedBy"]).toBe(identity);
+    expect(await targetKey(target, "status")).toBe("green");
+    expect((await op("site.kv_get", { cardId: target, key: "other" })).data?.["version"]).toBe(0);
+    // Bob uses the board but holds no Wire on the target: the configurer's access does not lend him one.
+    expect(await errorCode(await press(host, "status", emails.bob, { value: "red" }))).toEqual([
+      403,
+      "refused",
+    ]);
+    expect(await targetKey(target, "status")).toBe("green");
+    // Guards: unknown button, method, CSRF, sign-in, level and Pause.
+    expect((await press(host, "missing", emails.ana)).status).toBe(404);
+    expect((await press(host, "constructor", emails.ana)).status).toBe(404);
+    expect((await write(host, "/_kitshn/op/status", emails.ana, "GET")).status).toBe(405);
+    const noCsrf = await visit(host, "/_kitshn/op/status", emails.ana, { method: "POST", body: "{}" });
+    expect(noCsrf.status).toBe(403);
+    expect(await errorCode(await press(host, "status", null))).toEqual([401, "sign-in"]);
+    expect(await errorCode(await press(host, "admin", emails.ana))).toEqual([403, "refused"]);
+    expect((await press(host, "status", emails.ana, [1])).status).toBe(400);
+    await setPause("pause");
+    try {
+      expect(await errorCode(await press(host, "status", emails.ana))).toEqual([503, "paused"]);
+    } finally {
+      await setPause("off");
+    }
+    // A configurer who no longer holds the call stops the button, even for a caller who does.
+    await editActive(cardId, (active) => {
+      active["ops"]!["status"]!["grantedBy"] = leaves.carol;
+    });
+    expect(await errorCode(await press(host, "status", emails.ana, { value: "x" }))).toEqual([
+      403,
+      "refused",
+    ]);
+  });
+
+  it("refuses privilege-granting and config ops (wire.set, site.configure, card.delete) on op buttons", async () => {
+    const target = await opTarget("op-scope");
+    const { host, cardId } = await board("op-scope-board", {
+      ops: {
+        status: {
+          cardId: target,
+          op: "site.kv_set",
+          fixedInput: { key: "status" },
+          allowInputKeys: ["value"],
+        },
+      },
+    } as never);
+    for (const forbidden of ["wire.set", "site.configure", "card.delete", "member.create"]) {
+      const configured = await op("site.configure", {
+        cardId,
+        active: { ops: { bad: { cardId: target, op: forbidden } } },
+      });
+      expect(configured.ok, forbidden).toBe(false);
+    }
+    // Defense in depth: even tampering the stored card body with a forbidden op cannot run it.
+    await editActive(cardId, (active) => {
+      active["ops"]!["status"]!["op"] = "wire.set";
+    });
+    const answer = await press(host, "status", "owner@example.com");
+    expect(answer.status).toBeGreaterThanOrEqual(400);
+    expect(answer.ok).toBe(false);
+  });
+
+  it("answers an Ask with its Approval page, and shows its state only to the caller", async () => {
+    const target = await opTarget("op-ask");
+    const { host, emails, crew } = await board("op-ask-board", {
+      ops: {
+        status: {
+          cardId: target,
+          op: "site.kv_set",
+          fixedInput: { key: "status" },
+          allowInputKeys: ["value"],
+        },
+      },
+    } as never);
+    expect(
+      (
+        await op("wire.set", {
+          wireId: null,
+          targetKind: "card",
+          targetId: target,
+          who: crew,
+          level: "use",
+          ops: null,
+          needsPasskey: false,
+          asks: "owner",
+          endsAt: null,
+        })
+      ).ok,
+    ).toBe(true);
+    const asked = await json(await press(host, "status", emails.bob, { value: "amber" }));
+    expect(asked).toMatchObject({ status: 202, body: { status: "ask" } });
+    const askId = String(asked.body["askId"]);
+    expect(asked.body["url"]).toBe(`https://kit.example.com/ask/${encodeURIComponent(askId)}`);
+    expect(await targetKey(target, "status")).toBeNull();
+    const status = (who: Who) => visit(host, `/_kitshn/ask/${askId}`, who);
+    expect(await json(await status(emails.bob))).toEqual({ status: 200, body: { status: "pending" } });
+    expect((await status(emails.ana)).status).toBe(404);
+    expect((await status(null)).status).toBe(401);
+    expect((await visit(host, "/_kitshn/ask/no-such-ask", emails.bob)).status).toBe(404);
+    expect(
+      (
+        await op("ask.answer", {
+          askId,
+          answer: "approve",
+          duration: "once",
+          targetScope: "card",
+          opScope: "op",
+        })
+      ).ok,
+    ).toBe(true);
+    expect(await json(await status(emails.bob))).toEqual({ status: 200, body: { status: "approved" } });
+    // The same call again runs once on the approval.
+    expect(await json(await press(host, "status", emails.bob, { value: "amber" }))).toMatchObject({
+      status: 200,
+      body: { status: "ok" },
+    });
+    expect(await targetKey(target, "status")).toBe("amber");
+  });
+
+  it("checks op button configs: the card exists and the configurer uses it", async () => {
+    const { cardId } = await board("op-config", null);
+    const configure = (ops: unknown) => op("site.configure", { cardId, active: { ops } });
+    expect((await configure({ x: { cardId: "no-such-card", op: "site.kv_set" } })).error?.code).toBe(
+      "not-found",
+    );
+    expect(
+      (await configure({ x: { cardId, op: "site.kv_set", fixedInput: { cardId: "other" } } })).error?.code,
+    ).toBe("invalid");
+    const target = await opTarget("op-config-target");
+    expect((await configure({ x: { cardId: target, op: "site.kv_set", grantedBy: "carol" } })).ok).toBe(true);
+    const stored = await runInDurableObject(kernel(), (_, state) => getCard(state.storage.sql, cardId)!.body);
+    expect((stored as { active: { ops: { x: { grantedBy: string } } } }).active.ops.x.grantedBy).toBe(
+      "owner",
+    );
+  });
+});
+
+/** An inbound call from a server: JSON, no Origin, no CSRF header. */
+const inbound = (host: string, name: string, body: unknown, headers: Record<string, string> = {}) =>
+  worker.fetch(
+    new Request(`https://${host}/_kitshn/in/${name}`, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...headers },
+      body: JSON.stringify(body),
+    }),
+    v3Env,
+  );
+
+describe("an Active Site inbound webhook", () => {
+  it("takes a bearer secret from its store, writes a row with no author, and broadcasts it live", async () => {
+    const vaultId = await vault({ GH_SECRET: "s3cret-token" });
+    const { host, cardId, leaves } = await board("in-secret", {
+      live: true,
+      collections: { events: {} },
+      inbound: {
+        gh: {
+          auth: { secretStore: { storeId: vaultId, key: "GH_SECRET" } },
+          target: { kind: "collection", collection: "events" },
+        },
+      },
+    } as never);
+    const { socket, messages } = await openLive(host, null);
+    const created = await json(
+      await inbound(host, "gh", { action: "opened" }, { authorization: "Bearer s3cret-token" }),
+    );
+    expect(created).toMatchObject({
+      status: 201,
+      body: { collection: "events", data: { action: "opened" }, createdBy: null },
+    });
+    await until(() => messages.some((m) => m["type"] === "row" && m["action"] === "create"), "row event");
+    expect((await inbound(host, "gh", { n: 2 }, { "x-kitshn-secret": "s3cret-token" })).status).toBe(201);
+    for (const headers of [
+      {},
+      { authorization: "Bearer wrong" },
+      { authorization: "Basic s3cret-token" },
+      { "x-kitshn-secret": "s3cret-tokenx" },
+    ])
+      expect(await errorCode(await inbound(host, "gh", {}, headers)), JSON.stringify(headers)).toEqual([
+        401,
+        "secret",
+      ]);
+    expect((await inbound(host, "gh", [1], { authorization: "Bearer s3cret-token" })).status).toBe(400);
+    expect((await inbound(host, "missing", {}, { authorization: "Bearer s3cret-token" })).status).toBe(404);
+    // A browser on another site, or a form, cannot reach it.
+    expect(
+      (
+        await inbound(
+          host,
+          "gh",
+          {},
+          { authorization: "Bearer s3cret-token", origin: "https://evil.example" },
+        )
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await inbound(
+          host,
+          "gh",
+          {},
+          { authorization: "Bearer s3cret-token", "sec-fetch-site": "cross-site" },
+        )
+      ).status,
+    ).toBe(403);
+    expect(
+      (await inbound(host, "gh", {}, { authorization: "Bearer s3cret-token", "content-type": "text/plain" }))
+        .status,
+    ).toBe(415);
+    await setPause("pause");
+    try {
+      expect((await inbound(host, "gh", {}, { authorization: "Bearer s3cret-token" })).status).toBe(503);
+    } finally {
+      await setPause("off");
+    }
+    // The grant is now a Member who does not use the store (Carol): the secret no longer opens it.
+    await editActive(cardId, (active) => {
+      active["inbound"]!["gh"]!["grantedBy"] = leaves.carol;
+    });
+    expect(await errorCode(await inbound(host, "gh", {}, { authorization: "Bearer s3cret-token" }))).toEqual([
+      401,
+      "secret",
+    ]);
+    const rows = (await op("site.rows_list", { cardId, collection: "events" })).data?.["rows"] as unknown[];
+    expect(rows).toHaveLength(2);
+    socket.close();
+  });
+
+  it("takes a kitshn login with use (a person or a service token) and writes a kv key live", async () => {
+    const { host, cardId, emails, identity } = await board("in-wire", {
+      live: true,
+      kv: true,
+      inbound: {
+        last: { auth: "wire", target: { kind: "kv", key: "last" } },
+        merge: {
+          auth: "wire",
+          target: { kind: "kv", key: "merged", mode: "patch" },
+          rateLimit: { max: 2, windowSec: 60 },
+        },
+      },
+    } as never);
+    const { socket, messages } = await openLive(host, null);
+    const cookie = async (email: string) => ({
+      cookie: `CF_Authorization=${await accessToken("admin-aud", { email })}`,
+    });
+    expect(await json(await inbound(host, "last", { sha: "abc" }, await cookie(emails.ana)))).toMatchObject({
+      status: 200,
+      body: { value: { sha: "abc" }, version: 1, updatedBy: identity },
+    });
+    await until(() => messages.some((m) => m["type"] === "kv" && m["key"] === "last"), "kv event");
+    expect((await inbound(host, "last", {}, await cookie(emails.carol))).status).toBe(403);
+    expect((await inbound(host, "last", {})).status).toBe(401);
+    // A token leaf with a Wire on the site calls with its Access service token.
+    const token = await made(
+      "member.set",
+      { memberId: null, name: "ci", kind: "leaf", verifier: "token", externalId: "ci.access" },
+      "memberId",
+    );
+    const asToken = async () => ({
+      "cf-access-jwt-assertion": await accessToken("admin-aud", { common_name: "ci.access" }),
+    });
+    expect((await inbound(host, "last", { by: "ci" }, await asToken())).status).toBe(403);
+    await wire(cardId, token, "use");
+    expect(await json(await inbound(host, "last", { by: "ci" }, await asToken()))).toMatchObject({
+      status: 200,
+      body: { value: { by: "ci" }, updatedBy: token },
+    });
+    // A service token never signs in to any other route of the site.
+    const me = await json(await visit(host, "/_kitshn/me", null, { headers: await asToken() }));
+    expect(me.body["signedIn"]).toBe(false);
+    // patch merges, and the rate limit counts per sender.
+    expect((await inbound(host, "merge", { a: 1 }, await asToken())).status).toBe(200);
+    expect(await json(await inbound(host, "merge", { b: 2 }, await asToken()))).toMatchObject({
+      body: { value: { a: 1, b: 2 } },
+    });
+    expect((await inbound(host, "merge", { c: 3 }, await asToken())).status).toBe(429);
+    socket.close();
+  });
+
+  it("checks inbound configs: stores, collections and kv", async () => {
+    const vaultId = await vault({ K: "v" });
+    const { cardId } = await board("in-config", null);
+    const configure = (active: unknown) => op("site.configure", { cardId, active });
+    expect(
+      (
+        await configure({
+          inbound: { a: { auth: "wire", target: { kind: "collection", collection: "none" } } },
+        })
+      ).error?.code,
+    ).toBe("invalid");
+    expect(
+      (await configure({ inbound: { a: { auth: "wire", target: { kind: "kv", key: "k" } } } })).error?.code,
+    ).toBe("invalid");
+    expect(
+      (
+        await configure({
+          inbound: {
+            a: { auth: { secretStore: { storeId: cardId, key: "K" } }, target: { kind: "kv", key: "k" } },
+          },
+          kv: true,
+        })
+      ).error?.code,
+    ).toBe("invalid");
+    expect(
+      (
+        await configure({
+          inbound: {
+            a: { auth: { secretStore: { storeId: vaultId, key: "K" } }, target: { kind: "kv", key: "k" } },
+          },
+          kv: true,
+        })
+      ).ok,
+    ).toBe(true);
+  });
+});
+
+/** A browser push subscription with a real P-256 key, so the Worker can encrypt to it. */
+async function pushDevice(endpoint: string) {
+  const pair = (await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, [
+    "deriveBits",
+  ])) as CryptoKeyPair;
+  const raw = new Uint8Array((await crypto.subtle.exportKey("raw", pair.publicKey)) as ArrayBuffer);
+  const b64 = (bytes: Uint8Array) =>
+    btoa(String.fromCharCode(...bytes))
+      .replaceAll("+", "-")
+      .replaceAll("/", "_")
+      .replaceAll("=", "");
+  return {
+    id: endpoint.slice(-8),
+    endpoint,
+    keys: { p256dh: b64(raw), auth: b64(crypto.getRandomValues(new Uint8Array(16))) },
+    label: null,
+    createdAt: 0,
+  };
+}
+
+describe("an Active Site notify", () => {
+  it("pushes only to its configured recipients, under the level, CSRF, Pause, path and rate limit", async () => {
+    await dev("/api/push");
+    const { host, emails, leaves, cardId } = await board("notify", {
+      notify: { enabled: true, recipients: [] as string[], rateLimit: { max: 3, windowSec: 60 } },
+    });
+    await op("site.configure", {
+      cardId,
+      active: { notify: { enabled: true, recipients: [leaves.ana], rateLimit: { max: 3, windowSec: 60 } } },
+    });
+    const devices = {
+      ana: await pushDevice("https://push.example.org/ana-device"),
+      carol: await pushDevice("https://push.example.org/carol-device"),
+    };
+    await runInDurableObject(kernel(), (_, state) => {
+      writeDevices(state.storage.sql, leaves.ana, [devices.ana]);
+      writeDevices(state.storage.sql, leaves.carol, [devices.carol]);
+    });
+    const seen = targets(() => new Response(null, { status: 201 }));
+    const send = (who: Who, body: unknown, extra: Record<string, string> = {}) =>
+      write(host, "/_kitshn/notify", who, "POST", body, extra);
+    expect(
+      await json(await send(emails.bob, { title: "Build done", body: "All green", path: "/runs/1" })),
+    ).toEqual({
+      status: 200,
+      body: { sent: 1 },
+    });
+    expect(seen.map((request) => request.url)).toEqual(["https://push.example.org/ana-device"]);
+    expect(seen[0]?.headers.get("content-encoding")).toBe("aes128gcm");
+    expect((await send(emails.bob, { title: "x", path: "https://evil.example/" })).status).toBe(400);
+    expect((await send(emails.bob, { title: "x", recipients: [leaves.carol] })).status).toBe(400);
+    expect((await send(null, { title: "x" })).status).toBe(401);
+    expect((await send(emails.carol, { title: "x" })).status).toBe(403);
+    const noCsrf = await visit(host, "/_kitshn/notify", emails.bob, {
+      method: "POST",
+      body: '{"title":"x"}',
+    });
+    expect(noCsrf.status).toBe(403);
+    await setPause("pause");
+    try {
+      expect((await send(emails.bob, { title: "x" })).status).toBe(503);
+    } finally {
+      await setPause("off");
+    }
+    // The rate limit counts each call that passed the level: the one sent and the two refused bodies.
+    expect((await send(emails.bob, { title: "again" })).status).toBe(429);
+    expect(seen.every((request) => request.url === "https://push.example.org/ana-device")).toBe(true);
+    expect((await visit(host, "/_kitshn/notify", emails.bob, { method: "GET" })).status).toBe(405);
+  });
+
+  it("refuses unknown recipients and is off unless enabled", async () => {
+    const { host, cardId, emails } = await board("notify-config", { state: true });
+    expect(
+      (await op("site.configure", { cardId, active: { notify: { enabled: true, recipients: ["nobody"] } } }))
+        .error?.code,
+    ).toBe("not-found");
+    expect((await write(host, "/_kitshn/notify", emails.ana, "POST", { title: "x" })).status).toBe(404);
+  });
+});
+
+describe("Active Site crons", () => {
+  it("fire their hook at the due time on the one alarm, skip during a Pause, and share the alarm with retries", async () => {
+    await appCard("app-cron");
+    await hookToken("app-cron");
+    let up = true;
+    // The SiteDO sends these, so their bodies are read where they were made.
+    const bodies: unknown[] = [];
+    const seen = targets(async (request) => {
+      bodies.push(await request.json());
+      return up ? new Response("ok") : new Response("down", { status: 503 });
+    });
+    const { cardId } = await board("cron", {
+      hooks: {
+        tick: toApp("app-cron"),
+        queued: toApp("app-cron", { delivery: "queue" }),
+      },
+      crons: {
+        every: { schedule: "* * * * *", hook: "tick", payload: { n: 1 } },
+        nightly: { schedule: "0 3 * * *", hook: "queued" },
+      },
+    } as never);
+    const site = v3Env.SITE_DO!.getByName(cardId) as unknown as DurableObjectStub<SiteDO>;
+    const crons = () =>
+      runInDurableObject(site, async (instance: SiteDO) =>
+        (await instance.crons()).map((cron) => ({ ...cron, nextRunAt: Number(cron.nextRunAt) })),
+      );
+    const alarm = () => runInDurableObject(site, (_: SiteDO, state) => state.storage.getAlarm());
+    const deliveries = async () =>
+      ((await op("site.deliveries", { cardId })).data?.["deliveries"] ?? []) as Array<
+        Record<string, unknown>
+      >;
+    const due = (name: string, at = 0) =>
+      runInDurableObject(site, (_: SiteDO, state) =>
+        state.storage.sql.exec("UPDATE cron_state SET next_run_at = ? WHERE name = ?", at, name),
+      );
+    const listed = await crons();
+    expect(listed.map((cron) => cron.name)).toEqual(["every", "nightly"]);
+    const every = listed[0]!;
+    expect(every.nextRunAt).toBeGreaterThan(Date.now());
+    expect(every.nextRunAt).toBeLessThanOrEqual(Date.now() + 60_000);
+    expect(every.nextRunAt % 60_000).toBe(0);
+    expect(await alarm()).toBe(every.nextRunAt);
+
+    await due("every");
+    await runDurableObjectAlarm(site);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]?.url).toBe("https://app-cron.example.com/api/hooks/in");
+    expect(seen[0]?.headers.get("cf-access-client-id")).toBe(tokenOf("app-cron").clientId);
+    expect(bodies[0]).toMatchObject({
+      actor: { principalId: null, kind: "cron" },
+      cardId,
+      hook: "tick",
+      payload: { cron: "every", scheduledAt: new Date(0).toISOString(), payload: { n: 1 } },
+    });
+    const after = (await crons())[0]!;
+    expect(after.nextRunAt).toBeGreaterThan(Date.now());
+    expect(after.lastRunAt).not.toBeNull();
+
+    // A Pause skips the run and moves on; waking up sends no backlog.
+    await due("every");
+    await setPause("pause");
+    try {
+      await runDurableObjectAlarm(site);
+    } finally {
+      await setPause("off");
+    }
+    expect(seen).toHaveLength(1);
+    expect((await crons())[0]!.nextRunAt).toBeGreaterThan(Date.now());
+
+    // A queue cron queues its call; a failed attempt retries on the same alarm as the crons.
+    up = false;
+    await due("nightly");
+    await runDurableObjectAlarm(site);
+    const [delivery] = await deliveries();
+    expect(delivery).toMatchObject({ hook: "queued", createdBy: null });
+    await runDurableObjectAlarm(site);
+    const [retrying] = await deliveries();
+    expect(retrying).toMatchObject({ status: "retrying", attempts: 1 });
+    const nextEvery = (await crons()).find((cron) => cron.name === "every")!.nextRunAt;
+    expect(await alarm()).toBe(Math.min(Number(retrying!["nextRetryAt"]), nextEvery));
+    await due("every", Date.now() + 5_000);
+    expect(
+      await runInDurableObject(site, async (instance: SiteDO) => {
+        await instance.syncCrons(cardId, [{ name: "every", schedule: "* * * * *" }]);
+        return (await instance.crons()).map((cron) => cron.name);
+      }),
+    ).toEqual(["every"]);
+
+    // A configure without crons removes them; the alarm then serves only the retry.
+    await made(
+      "site.configure",
+      { cardId, active: { hooks: { queued: toApp("app-cron", { delivery: "queue" }) } } },
+      "changeId",
+    );
+    expect(await crons()).toEqual([]);
+    // The alarm only moves earlier, so an early one may still come; it runs nothing and plans the retry only.
+    await runDurableObjectAlarm(site);
+    expect(await alarm()).toBe(Number(retrying!["nextRetryAt"]));
+    expect(bodies).toHaveLength(2);
+  });
+
+  it("refuses a cron whose hook the config does not hold", async () => {
+    const { cardId } = await board("cron-config", null);
+    const answer = await op("site.configure", {
+      cardId,
+      active: { crons: { daily: { schedule: "0 0 * * *", hook: "none" } } },
+    });
+    expect(answer.error?.code).toBe("invalid");
+  });
+});
+
+describe("the Active Site client module", () => {
+  it("serves /_kitshn/sdk.js as a small, cacheable ES module on any Active Site", async () => {
+    const { host } = await board("sdk", { state: true });
+    const response = await visit(host, "/_kitshn/sdk.js", null);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toBe("application/javascript; charset=utf-8");
+    expect(response.headers.get("cache-control")).toBe("public, max-age=300");
+    expect(response.headers.get("x-content-type-options")).toBe("nosniff");
+    const text = await response.text();
+    expect(text).toBe(SDK_SOURCE);
+    expect(text).toContain("export default kitshn");
+    const gzipped = await new Response(
+      new Blob([text]).stream().pipeThrough(new CompressionStream("gzip")),
+    ).arrayBuffer();
+    expect(gzipped.byteLength).toBeLessThanOrEqual(4500);
+    expect((await visit(host, "/_kitshn/sdk.js", null, { method: "POST" })).status).toBe(405);
+  });
+
+  it("refuses anonymous callers on inbound wire webhooks and throttles wrong secrets before compare", async () => {
+    const vaultId = await vault({ K: "real-secret" });
+    const { host, cardId } = await board("in-hardened", {
+      kv: true,
+      collections: { events: { rules: { create: "control" } } },
+      inbound: {
+        ev: { auth: "wire", target: { kind: "collection", collection: "events" } },
+        hook: {
+          auth: { secretStore: { storeId: vaultId, key: "K" } },
+          target: { kind: "kv", key: "last" },
+          rateLimit: { max: 2, windowSec: 60 },
+        },
+      },
+    } as never);
+    // Even if everyone has `use` on the site, anonymous callers are refused on `auth: "wire"`.
+    await made(
+      "wire.set",
+      {
+        wireId: null,
+        targetKind: "card",
+        targetId: cardId,
+        who: "everyone",
+        level: "use",
+        ops: null,
+        needsPasskey: false,
+        asks: null,
+        endsAt: null,
+      },
+      "wireId",
+    );
+    const anonWire = await visit(host, "/_kitshn/in/ev", null, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ x: 1 }),
+    });
+    expect(await errorCode(anonWire)).toEqual([401, "sign-in"]);
+
+    // Wrong secrets are counted by rateLimit before compare, so a 3rd attempt hits 429.
+    const guess = () =>
+      visit(host, "/_kitshn/in/hook", null, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: "Bearer wrong",
+          "cf-connecting-ip": "198.51.100.7",
+        },
+        body: JSON.stringify({ x: 1 }),
+      });
+    expect((await guess()).status).toBe(401);
+    expect((await guess()).status).toBe(401);
+    expect((await guess()).status).toBe(429);
   });
 });

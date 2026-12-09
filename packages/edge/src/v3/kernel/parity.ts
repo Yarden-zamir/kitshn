@@ -477,6 +477,13 @@ export interface PushDeviceTarget {
   readonly device: PushDevice;
 }
 
+/** The devices of these Members (an Active Site `notify`), with no mute check: the site names them. */
+export function devicesOf(sql: SqlStorage, viewers: readonly MemberId[]): PushDeviceTarget[] {
+  return [...new Set(viewers)].flatMap((viewer) =>
+    readDevices(sql, viewer).map((device) => ({ viewer, device })),
+  );
+}
+
 /**
  * The devices that hear of a new Ask: those of each leaf that can answer it (the rule of `answerableAsks`) and that did
  * not mute or snooze Asks.
