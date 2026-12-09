@@ -9,7 +9,7 @@ import { Button } from "../primitives/Button.tsx";
 import { Dialog } from "../primitives/Dialog.tsx";
 import { Tag } from "../primitives/Tag.tsx";
 import { Checkbox } from "../primitives/Toggle.tsx";
-import type { RunAction } from "./actions.ts";
+import type { ActionSchedulesSource, RunAction } from "./actions.ts";
 import { appKindOf, problemsOf, type AppKind, type AppOpsSource, type CfObject } from "./app-ops.ts";
 import { CardActions, CardJobs } from "./CardJobs.tsx";
 import { CardDeployments } from "./CardDeployments.tsx";
@@ -55,6 +55,8 @@ export interface CardOpsProps {
   readonly source: AppOpsSource;
   readonly jobs: JobsSource;
   readonly runAction: RunAction;
+  /** `actions.schedules`: the next and last run of each scheduled Action. */
+  readonly actionSchedules: ActionSchedulesSource;
   /** The map and the viewer, for the gate of each Action, Attach and Stop. */
   readonly graph: Graph;
   readonly viewer: MemberId;
@@ -85,6 +87,7 @@ export function CardOps(props: CardOpsProps) {
       <CardActions
         {...props}
         run={props.runAction}
+        schedules={props.actionSchedules}
         onStarted={(jobId) => {
           setOpen(jobId);
           jobs.reload();

@@ -58,6 +58,10 @@ A `site` card with a backend at `/_kitshn/*` ([architecture.md section 1.5](arch
 
 - **Endpoint cards: Shipped.** An `endpoint` card calls an outside https API with a key from a `secret-store`: `endpoint.configure`, the `/endpoint/<cardId>/<path>` proxy and the loopback mesh slug ([#492](https://github.com/Yarden-zamir/kitshn/pull/492) "endpoint cards, an outside API called with a key that stays in a secret store"). The map creates and configures them, and the demo map has one. Guide: [docs/user/endpoints.md](../user/endpoints.md).
 
+## Card Actions
+
+- **Scheduled card Actions: Shipped.** Any card that runs on a machine takes Actions, through `actions.configure` or `cardActions({ card, actions })` in a recipe. An Action with `schedule` runs on a 5-field UTC cron as the Member who defined it, with `notify`, `cwd` and `secrets`, and `actions.schedules` reads its next and last run ([#498](https://github.com/Yarden-zamir/kitshn/pull/498) "scheduled card Actions"). The map shows the schedule of each Action, and the demo machine `studio` has one. Guide: [docs/user/actions.md](../user/actions.md).
+
 ## Devices
 
 - **Ephemeral clipboard: Shipped.** `clipboard.write`, `clipboard.read` and `clipboard.clear` keep a text slot in the memory of the Durable Object for at most 15 minutes, and `kitshn clip` and `kitshn paste` use it ([#494](https://github.com/Yarden-zamir/kitshn/pull/494) "ephemeral cross-device clipboard"). Guide: [docs/user/local-cli.md](../user/local-cli.md#copy-text-between-your-devices-kitshn-clip-and-kitshn-paste).

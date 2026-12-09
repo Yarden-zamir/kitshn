@@ -88,6 +88,15 @@ It sends a copy of the folder (default: the current one) to a new scratch folder
 
 Without `--out`, a run is one `exec.run` call; with `--out`, it is two. Each run of the same command makes the same calls, so after you approve an Ask `once`, run the command again and it goes through.
 
+## Run a named command of a card: `kitshn do`
+
+```sh
+kitshn do nas backup
+kitshn do riffle migrate step=14 --detach
+```
+
+An Action is a command that a recipe or `actions.configure` gave a card, such as a machine or a Compose app. You run it by name with typed params, and never send the command itself. An Action can also run on a UTC cron schedule. See [Card Actions](actions.md).
+
 ## Send a file to a machine: `kitshn send`
 
 ```sh

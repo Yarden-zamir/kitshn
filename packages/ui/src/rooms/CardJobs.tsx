@@ -1,11 +1,12 @@
 // The Actions and the Jobs of a card panel. An Action button runs `action.<name>` detached, with its params and, when
-// the preview gates it with an Ask, the "Why?" step. A Job row shows its state (`lost` too) and exit code, its output in
-// the Session viewer, and Attach and Stop where the viewer may use them.
+// the preview gates it with an Ask, the "Why?" step. An Action with a schedule, a notify policy, a folder or stores gets
+// a row that says so, with the next and last scheduled run from `actions.schedules`. A Job row shows its state (`lost`
+// too) and exit code, its output in the Session viewer, and Attach and Stop where the viewer may use them.
 import type { Card, CardId, Graph, JobId, JobView, MemberId } from "@kitshn/core/client";
 import { useState, type ReactNode } from "react";
 import { resultNotice, type PluginOpResult } from "../lib/op.ts";
 import { grantOf, type StreamSource } from "../lib/stream.ts";
-import { messageOf, when } from "../panels/load.tsx";
+import { messageOf, useLoad, when } from "../panels/load.tsx";
 import { Button } from "../primitives/Button.tsx";
 import { Dialog } from "../primitives/Dialog.tsx";
 import { Field } from "../primitives/Field.tsx";
@@ -18,11 +19,16 @@ import {
   actionGate,
   actionsOf,
   firstDrafts,
+  notifyText,
+  outcomeText,
   paramsOf,
+  type ActionSchedule,
+  type ActionSchedulesSource,
   type CardAction,
   type ParamDrafts,
   type RunAction,
 } from "./actions.ts";
+import { cardFace } from "./face.ts";
 import { ALLOW, type Gate, type GateOptions } from "./impact.ts";
 import {
   LOST_TEXT,
@@ -63,18 +69,38 @@ export interface CardActionsProps {
   readonly now: number;
   readonly gateOptions: GateOptions;
   readonly run: RunAction;
+  /** `actions.schedules`, read only when an Action that the viewer sees has a schedule. */
+  readonly schedules: ActionSchedulesSource;
+  /** Changes when a job of the card moves, so the schedules load again (a scheduled run moved them). */
+  readonly refreshKey: string;
   /** A run started this Job: show its output. */
   readonly onStarted: (jobId: JobId) => void;
 }
 
-/** One button for each Action of the card that the viewer may run; none when the body has no Actions. */
-export function CardActions({ card, graph, viewer, now, gateOptions, run, onStarted }: CardActionsProps) {
+/** An Action that needs a row of its own to say how it runs, not only a button. */
+const hasDetails = (action: CardAction) =>
+  action.schedule !== null ||
+  notifyText(action.notify) !== null ||
+  action.cwd !== null ||
+  action.secrets.length > 0;
+
+/**
+ * One button for each Action of the card that the viewer may run, and a row for each that runs on a schedule, notifies,
+ * or sets a folder or stores; none when the body has no Actions.
+ */
+export function CardActions(props: CardActionsProps) {
+  const { card, graph, viewer, now, gateOptions, run, schedules, refreshKey, onStarted } = props;
   const [open, setOpen] = useState<CardAction | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [outcome, setOutcome] = useState<Outcome | null>(null);
   const shown = actionsOf(card)
     .map((action) => ({ action, gate: actionGate(graph, viewer, card, action, now, gateOptions) }))
     .filter(({ gate }) => gate.kind !== "deny");
+  const scheduled = shown.some(({ action }) => action.schedule !== null);
+  const rows = useLoad(
+    async () => (scheduled ? schedules(card.id) : null),
+    `${card.id} ${refreshKey} ${scheduled}`,
+  );
   if (shown.length === 0) return null;
 
   const send = async (
@@ -97,29 +123,47 @@ export function CardActions({ card, graph, viewer, now, gateOptions, run, onStar
     setBusy(null);
   };
 
+  const button = ({ action, gate }: (typeof shown)[number]) => {
+    const hasParams = Object.keys(action.params).length > 0;
+    return (
+      <ActionGate
+        key={action.name}
+        size="sm"
+        gate={gate}
+        // The params dialog holds the "Why?" field of an Action with params.
+        askStep={!hasParams}
+        disabled={busy !== null}
+        onRun={(passkey, intent) => (hasParams ? setOpen(action) : void send(action, {}, passkey, intent))}
+      >
+        {busy === action.name ? "Starting…" : action.title}
+      </ActionGate>
+    );
+  };
+  const plain = shown.filter(({ action }) => !hasDetails(action));
+  const detailed = shown.filter(({ action }) => hasDetails(action));
+  const views = rows.state.status === "ready" ? rows.state.data : null;
+
   return (
     <section className="card-ops" aria-label="Actions">
       <div className="label">Actions</div>
-      <div className="card-actions">
-        {shown.map(({ action, gate }) => {
-          const hasParams = Object.keys(action.params).length > 0;
-          return (
-            <ActionGate
-              key={action.name}
-              size="sm"
-              gate={gate}
-              // The params dialog holds the "Why?" field of an Action with params.
-              askStep={!hasParams}
-              disabled={busy !== null}
-              onRun={(passkey, intent) =>
-                hasParams ? setOpen(action) : void send(action, {}, passkey, intent)
-              }
-            >
-              {busy === action.name ? "Starting…" : action.title}
-            </ActionGate>
-          );
-        })}
-      </div>
+      {plain.length > 0 && <div className="card-actions">{plain.map(button)}</div>}
+      {detailed.length > 0 && (
+        <ul className="ops-list">
+          {detailed.map((each) => (
+            <li key={each.action.name} className="ops-item card-action-row" aria-label={each.action.title}>
+              <ActionDetails
+                action={each.action}
+                graph={graph}
+                view={views?.find((view) => view.actionName === each.action.name) ?? null}
+              />
+              {button(each)}
+            </li>
+          ))}
+        </ul>
+      )}
+      {scheduled && rows.state.status === "failed" && (
+        <p className="muted card-ops-hint">Next runs are hidden: {rows.state.message}</p>
+      )}
       {outcome !== null && <OutcomeNote outcome={outcome} />}
       {open !== null && (
         <ParamsDialog
@@ -134,6 +178,52 @@ export function CardActions({ card, graph, viewer, now, gateOptions, run, onStar
         />
       )}
     </section>
+  );
+}
+
+/**
+ * How an Action runs besides its button: its UTC cron with the next and last scheduled run, its notify policy, its
+ * folder, and the names of its stores (never their values).
+ */
+function ActionDetails({
+  action,
+  graph,
+  view,
+}: {
+  readonly action: CardAction;
+  readonly graph: Graph;
+  /** The schedule row of the Action; null before it loads, on an older Worker, or for an Action with no schedule. */
+  readonly view: ActionSchedule | null;
+}) {
+  const notify = notifyText(action.notify);
+  const ranAt = view?.lastOutcome === "started" || view?.lastOutcome === "failed" ? view.lastRunAt : null;
+  const stores = action.secrets.map((storeId) => {
+    const store = graph.cards.get(storeId);
+    return store === undefined ? storeId : cardFace(store).title;
+  });
+  return (
+    <div className="ops-item-main">
+      {(action.schedule !== null || notify !== null) && (
+        <span className="card-panel-row">
+          {action.schedule !== null && (
+            <span className="action-cron">
+              <Tag tone="info">{`${action.schedule} UTC`}</Tag>
+            </span>
+          )}
+          {notify !== null && <Tag tone={action.notify === "on-fail" ? "warning" : "plain"}>{notify}</Tag>}
+        </span>
+      )}
+      {view !== null && (
+        <span className="muted ops-meta">
+          Next run {when(view.nextRunAt)}
+          {view.lastOutcome !== null &&
+            // A skipped tick keeps `lastRunAt` of the run before it, so only a run that happened shows its time.
+            ` · last run ${ranAt === null ? "" : `${when(ranAt)} `}${outcomeText(view.lastOutcome)}`}
+        </span>
+      )}
+      {action.cwd !== null && <span className="ops-meta mono card-ops-wrap">in {action.cwd}</span>}
+      {stores.length > 0 && <span className="ops-meta card-ops-wrap">Stores: {stores.join(", ")}</span>}
+    </div>
   );
 }
 
