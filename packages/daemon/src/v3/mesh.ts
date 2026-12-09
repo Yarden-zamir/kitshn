@@ -12,6 +12,7 @@ import {
   linkListener,
   peerTarget,
   requestUrl,
+  peerAddress,
 } from "./link.ts";
 import { HOSTNAME, type MeshRoute, type Peer } from "./protocol.ts";
 import { errorText } from "./run.ts";
@@ -43,17 +44,21 @@ export function meshPortOf(env: Record<string, string | undefined>): number | nu
 
 const firstLabel = (address: string): string | null =>
   HOSTNAME.test(address) ? address.slice(0, address.indexOf(".")) : null;
+/** The mesh name of a peer: its `slug` (an `endpoint` card), else the first label of its address. */
+const peerLabel = (peer: Peer): string | null => peer.slug ?? firstLabel(peer.address);
 const cardLabel = (peer: Peer) => peer.cardId.toLowerCase();
 const meshUrl = (label: string, port: number) => `http://${label}.${MESH_DOMAIN}:${port}`;
 
-/** The peers that `label` names: by card id first, which always wins, then by first label. */
+/** The peers that `label` names: by card id first, then by exposed hostname label, then by card slug. */
 function peersOf(peers: readonly Peer[], label: string): readonly Peer[] {
   const byCard = peers.filter((peer) => cardLabel(peer) === label);
-  return byCard.length > 0 ? byCard : peers.filter((peer) => firstLabel(peer.address) === label);
+  if (byCard.length > 0) return byCard;
+  const byHost = peers.filter((peer) => firstLabel(peer.address) === label);
+  if (byHost.length > 0) return byHost;
+  return peers.filter((peer) => peer.slug === label);
 }
 
-const routablePeer = (peer: Peer, scheme: "https" | "http"): boolean =>
-  HOSTNAME.test(peer.address) || (scheme === "http" && peer.address.startsWith("127.0.0.1:"));
+const routablePeer = (peer: Peer, scheme: "https" | "http"): boolean => peerAddress(peer, scheme) !== null;
 
 /** The route of each peer. A slug that names more than one peer, or another peer's card id, is ambiguous. */
 export function meshRoutes(
@@ -63,7 +68,7 @@ export function meshRoutes(
 ): readonly MeshRoute[] {
   const valid = peers.filter((peer) => routablePeer(peer, scheme));
   return valid.map((peer) => {
-    const label = firstLabel(peer.address);
+    const label = peerLabel(peer);
     const named = label === null ? [] : peersOf(valid, label);
     const unique = named.length === 1 && named[0] === peer;
     return {

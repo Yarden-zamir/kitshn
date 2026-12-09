@@ -10,6 +10,7 @@ import {
   PLACE_KIND,
   cardTarget,
   daemonGrants,
+  evaluateRule,
   getLeaf,
   higherLevel,
   isOpName,
@@ -98,7 +99,8 @@ import {
   exposureScopeKey,
   type DaemonTunnel,
 } from "./hosts.ts";
-import { MACHINE_PLUGIN_KINDS, isReservedPluginName } from "../shared/kinds.ts";
+import { ENDPOINT_KIND, MACHINE_PLUGIN_KINDS, isReservedPluginName } from "../shared/kinds.ts";
+import { ENDPOINT_PROXY_OP, endpointConfigOf, endpointPath, endpointSlug } from "../plugins/endpoint.ts";
 
 export { DAEMON_EXPOSURES_KIND, daemonTunnels, type DaemonTunnel };
 
@@ -1168,6 +1170,7 @@ export class ConnectBridge {
       extraZones: this.config.extraZones ?? [],
       reserved: this.reservedHosts(),
       claimed: claimedHostnames(sql, graph),
+      adminHost: this.config.hosts[0]?.toLowerCase() ?? null,
     });
     await this.pushOnce(socket, "reachHash", peers, (hash) => ({ type: "reach", peers, hash }));
   }
@@ -1685,7 +1688,7 @@ function reachOf(
   placeId: CardId,
   now: number,
   tunnels: ReadonlyMap<CardId, string>,
-  rules: ExposureRules,
+  rules: ExposureRules & { readonly adminHost: string | null },
 ): Peer[] {
   const leaf = findLeaf(graph, "place", placeId);
   if (leaf === null) return [];
@@ -1699,6 +1702,11 @@ function reachOf(
   };
   const peers: Peer[] = [];
   for (const card of graph.cards.values()) {
+    if (card.kind === ENDPOINT_KIND) {
+      const peer = rules.adminHost === null ? null : endpointPeer(graph, card, leaf, rules.adminHost, now);
+      if (peer !== null) peers.push(peer);
+      continue;
+    }
     const machineId = ownerPlace(card);
     if (machineId === null || machineId === placeId) continue;
     const level = daemonGrants(graph, card.id, now)
@@ -1724,6 +1732,36 @@ function reachOf(
       peers.push({ cardId: card.id, machineId, address, kind: card.kind, level });
   }
   return peers.sort((a, b) => (a.cardId < b.cardId ? -1 : 1));
+}
+
+/**
+ * A configured `endpoint` card that the place leaf calls with no passkey and no Ask, as the proxy route checks it. Its
+ * address is `<admin host>/endpoint/<cardId>`: a daemon that knows no path in an address refuses it (no hostname), so
+ * an older daemon never sends the machine token to another route of the admin host.
+ */
+function endpointPeer(graph: Graph, card: Card, leaf: MemberId, adminHost: string, now: number): Peer | null {
+  if (endpointConfigOf(card.body) === null) return null;
+  const decision = evaluateRule(
+    graph,
+    {
+      caller: leaf,
+      passkey: false,
+      requirements: [{ ...cardTarget(card.id), level: "use", op: ENDPOINT_PROXY_OP }],
+    },
+    now,
+  );
+  if (decision.verdict !== "run") return null;
+  const slug = endpointSlug(card.id, card.body);
+  const held = daemonGrants(graph, card.id, now).rows.filter((row) => row.leafId === leaf);
+  return {
+    cardId: card.id,
+    // An endpoint runs on the edge, on no machine.
+    machineId: "edge",
+    address: `${adminHost}${endpointPath(card.id)}`,
+    kind: card.kind,
+    level: held.reduce<Level>((best, row) => higherLevel(best, row.level), "use"),
+    ...(slug === null ? {} : { slug }),
+  };
 }
 
 export const placeKey = (graph: Graph, placeId: CardId): MachineKey | null => {

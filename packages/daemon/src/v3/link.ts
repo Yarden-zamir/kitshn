@@ -106,29 +106,54 @@ export function linkTarget(
   return peerTarget(peer, `/${rest.join("/")}${url.search}`, scheme);
 }
 
+/** The kitshn route of an `endpoint` card on the admin host (packages/edge/src/v3/plugins/endpoint.ts). */
+export const endpointBase = (cardId: string) => `/endpoint/${cardId}`;
+
 /**
- * The URL of `pathAndSearch` on the address of `peer`. The address must be a bare hostname (no scheme, path, port,
- * user or space) and the path cannot change the host, so the machine's credentials reach only the card's own address.
+ * The host and the base path of a peer address, or null. A card's own exposure is a bare `host`; only an `endpoint`
+ * card has `<admin host>/endpoint/<its card id>`, and no other path counts. `http` is for tests only
+ * (`LinkOptions.scheme`): their peers listen on a loopback port.
+ */
+export function peerAddress(
+  peer: Peer,
+  scheme: "https" | "http",
+): { readonly host: string; readonly base: string } | null {
+  const slash = peer.address.indexOf("/");
+  const host = slash < 0 ? peer.address : peer.address.slice(0, slash);
+  const base = slash < 0 ? "" : peer.address.slice(slash);
+  const testPeer = scheme === "http" && host.startsWith("127.0.0.1:");
+  if (!HOSTNAME.test(host) && !testPeer) return null;
+  return base === "" || (peer.kind === "endpoint" && base === endpointBase(peer.cardId))
+    ? { host, base }
+    : null;
+}
+
+/**
+ * The URL of `pathAndSearch` on the address of `peer`. The address must be a bare hostname (no scheme, port, user or
+ * space), or the endpoint route of an `endpoint` card (`peerAddress`), and the path can change neither the host nor
+ * leave that route, so the machine's credentials reach only the card's own address.
  */
 export function peerTarget(
   peer: Peer,
   pathAndSearch: string,
   scheme: "https" | "http",
 ): LinkFound | LinkRefusal {
-  // `http` is for tests only (`LinkOptions.scheme`): their peers listen on a loopback port.
-  const testPeer = scheme === "http" && peer.address.startsWith("127.0.0.1:");
-  if (!HOSTNAME.test(peer.address) && !testPeer)
+  const address = peerAddress(peer, scheme);
+  if (address === null)
     return {
       error: `the card ${peer.cardId} has the address ${peer.address}, which is no hostname.`,
       status: 502,
     };
+  const { host, base } = address;
   let target: URL;
   try {
-    target = new URL(`${scheme}://${peer.address}${pathAndSearch}`);
+    target = new URL(`${scheme}://${host}${base}${pathAndSearch}`);
   } catch {
     return { error: `${pathAndSearch} makes no URL.`, status: 400 };
   }
-  if (target.host !== peer.address) return { error: `${pathAndSearch} leaves ${peer.address}.`, status: 400 };
+  const inside = base === "" || target.pathname === base || target.pathname.startsWith(`${base}/`);
+  if (target.host !== host || !inside)
+    return { error: `${pathAndSearch} leaves ${peer.address}.`, status: 400 };
   return { cardId: peer.cardId, target };
 }
 

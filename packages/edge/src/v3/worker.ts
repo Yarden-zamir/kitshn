@@ -16,6 +16,8 @@ import { appKey } from "./reconcile/plan.ts";
 import { INPUT_HEADER, KitshnV3 } from "./kernel/do.ts";
 import type { BucketLister } from "./kernel/backup.ts";
 import { serveRestic } from "./kernel/restic.ts";
+import { proxyEndpoint } from "./kernel/endpoint.ts";
+import { ENDPOINT_ROUTE } from "./plugins/endpoint.ts";
 import { CardIdSchema } from "./plugins/contract.ts";
 import { Schema } from "effect";
 import type { Deployment } from "./kernel/introspect.ts";
@@ -894,6 +896,14 @@ export default {
     if (url.pathname.startsWith(BACKUPS_ROUTE))
       return handleMachineBackups(request, env, stub, verify, url.pathname.slice(BACKUPS_ROUTE.length));
     if (url.pathname === SESSION_PATH) return relaySession(request, stub, verify);
+    if (url.pathname.startsWith(ENDPOINT_ROUTE)) {
+      return proxyEndpoint(request, {
+        verify,
+        resolve: (identity, cardId, method) =>
+          stub.endpointProxy(toForwardedCaller(identity, false), cardId, method),
+        fetch: (upstream) => fetch(upstream),
+      });
+    }
     // K-602, K-1706: `kitshn join` and `kitshn rekey` trade a one-time code below the public Access path `/join`.
     const join = routeJoin(request, stub);
     if (join !== null) return join;
