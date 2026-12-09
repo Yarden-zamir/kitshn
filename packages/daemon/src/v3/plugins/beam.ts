@@ -35,6 +35,8 @@ export type Notify = (title: string, body: string) => void;
 export interface BeamOptions {
   /** The folder that received files go into (`inboxOf`). */
   readonly inbox: string;
+  /** The startup `sweepStaleParts` of `inbox`, when the daemon shares one with the drop drainer. Missing: its own. */
+  readonly swept?: Promise<unknown>;
   readonly notify: Notify;
   readonly log: (text: string) => void;
   readonly maxConcurrent?: number;
@@ -50,7 +52,7 @@ export const inboxOf = (env: Readonly<Record<string, string | undefined>>, home:
  * The inbox, made 0700 when missing. Async so a macOS privacy consent prompt on ~/Downloads never blocks the daemon's
  * event loop. A symlink or a file in its place fails, so a beam never writes elsewhere.
  */
-async function inboxFolder(inbox: string): Promise<string> {
+export async function inboxFolder(inbox: string): Promise<string> {
   await mkdir(inbox, { recursive: true, mode: 0o700 });
   const stat = await lstat(inbox);
   if (stat.isSymbolicLink())
@@ -98,7 +100,7 @@ export function nameFor(name: string, n: number): string {
  * Moves the finished `.part` file to the first free name. `wx` (O_CREAT | O_EXCL) takes the name, so two beams never
  * pick the same one and no symlink is followed; the rename then replaces that empty file.
  */
-function place(inbox: string, part: string, name: string): { path: string; filename: string } {
+export function place(inbox: string, part: string, name: string): { path: string; filename: string } {
   for (let n = 0; n < MAX_NAME_TRIES; n++) {
     const filename = nameFor(name, n);
     const candidate = join(inbox, filename);
@@ -139,8 +141,14 @@ function nextChunk(
   });
 }
 
-/** Writes the bytes of `stdin` to a new `.part` file in `inbox`: exactly `size` of them, with their SHA-256. */
-async function receive(
+/** A new `.part` path in `inbox`: a dot name, so a file browser hides it and a later beam never takes it as a name. */
+export const partPath = (inbox: string) => join(inbox, `${PART_PREFIX}${randomUUID()}${PART_SUFFIX}`);
+
+/**
+ * Writes the bytes of `stdin` to a new `.part` file in `inbox`: exactly `size` of them, with their SHA-256, synced to
+ * disk before it returns.
+ */
+export async function receive(
   part: string,
   stdin: SessionIo["stdin"],
   size: number,
@@ -195,7 +203,7 @@ export function beamPlugin(options: BeamOptions): MachinePlugin {
   let active = 0;
   // Best-effort sweep of orphaned `.part` files left by an earlier daemon crash or update. Every beam awaits this
   // before creating its own `.part` file so the startup sweep can never unlink an in-flight transfer.
-  const swept = sweepStaleParts(options.inbox).catch(() => 0);
+  const swept = options.swept ?? sweepStaleParts(options.inbox).catch(() => 0);
 
   return {
     name: "beam",
@@ -216,8 +224,7 @@ export function beamPlugin(options: BeamOptions): MachinePlugin {
           try {
             await swept;
             const inbox = await inboxFolder(options.inbox);
-            // A dot name, so a file browser hides it and a later beam never takes it as a name.
-            const part = join(inbox, `${PART_PREFIX}${randomUUID()}${PART_SUFFIX}`);
+            const part = partPath(inbox);
             try {
               const sha256 = await receive(
                 part,

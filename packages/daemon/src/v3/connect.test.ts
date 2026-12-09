@@ -770,6 +770,23 @@ describe("/connect metrics and health (protocol 4.1)", () => {
   });
 });
 
+describe("/connect offline drops (protocol 4.2)", () => {
+  it("pulls on accepted by a Worker of 4.2 and on each drops.ready, never from an older Worker", async () => {
+    let pulls = 0;
+    const drops = { ready: () => void (pulls += 1) };
+    const current = await setup({ extra: { drops } });
+    await handshake(current.worker);
+    expect(pulls).toBe(1);
+    current.worker.send({ type: "drops.ready" });
+    await until(() => pulls === 2, "a pull on drops.ready");
+
+    pulls = 0;
+    const older = await setup({ extra: { drops } });
+    await handshake(older.worker, { protocol: "4.1.0" });
+    expect(pulls).toBe(0);
+  });
+});
+
 describe("connectLoop retry delays", () => {
   it("waits at most 3 s while a fresh machine waits for its first accepted, then backs off to 60 s", () => {
     const delays = (fast: boolean) => {

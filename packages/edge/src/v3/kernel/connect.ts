@@ -33,6 +33,7 @@ import {
   V3_PROTOCOL,
   isRelease,
   speaksExposureResult,
+  speaksDrops,
   speaksStats,
   decodeDaemonMessage,
   decodeUpgradeMessage,
@@ -1532,6 +1533,17 @@ export class ConnectBridge {
   speaksStats(placeId: CardId): boolean {
     const connected = this.socketOf(placeId);
     return connected !== null && speaksStats(connected.attachment.protocol ?? "3.0.0");
+  }
+
+  /**
+   * Protocol 4.2: tells the daemon of a place that offline drops wait for it. False when it is not connected, or is
+   * older and pulls them only on its next connection to a Worker of 4.2.
+   */
+  wakeDrops(placeId: CardId): boolean {
+    const connected = this.socketOf(placeId);
+    if (connected === null || !speaksDrops(connected.attachment.protocol ?? "3.0.0")) return false;
+    send(connected.socket, { type: "drops.ready" });
+    return true;
   }
 
   /** `stats`: a window of the metrics that the daemon keeps in memory. */

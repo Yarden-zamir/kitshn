@@ -69,3 +69,56 @@ export interface BeamResult {
   readonly bytes: number;
   readonly sha256: string;
 }
+
+// ── Offline drops ────────────────────────────────────────────────────────────
+// `kitshn send --offline` calls `files.drop_offline` (plugins/files.ts of the edge): the Worker keeps the file in R2
+// until the daemon of the machine pulls it from `DROPS_PATH` (packages/daemon/src/v3/drops.ts) into the same inbox as
+// a beam. It is its own op, so a Wire of `ops: ["beam.send"]` lets a friend beam while the machine is online and never
+// reaches R2.
+
+export const DROP_OP = "files.drop_offline";
+
+/** The largest file of one offline drop: 100 MiB. R2 and the Worker hold it, so the cap is far below a beam's. */
+export const MAX_DROP_BYTES = 100 * 1024 ** 2;
+/** A machine holds at most this many pending drops, and at most `MAX_PENDING_DROP_BYTES` of them. */
+export const MAX_PENDING_DROPS = 32;
+export const MAX_PENDING_DROP_BYTES = 500 * 1024 ** 2;
+
+export const DROP_MIN_TTL_SECONDS = 3600;
+export const DROP_MAX_TTL_SECONDS = 14 * 86_400;
+export const DROP_DEFAULT_TTL_SECONDS = 7 * 86_400;
+
+/** The routes of the daemon of the target machine: `GET` lists, `GET /<dropId>` downloads, `DELETE /<dropId>` acks. */
+export const DROPS_PATH = "/connect/drops";
+
+/** The input of `files.drop_offline`; the bytes are the raw request body. */
+export interface DropInput {
+  readonly cardId: string;
+  readonly filename: string;
+  readonly size: number;
+  /** The SHA-256 of the file, 64 lowercase hex characters; the Worker refuses the file when its bytes differ. */
+  readonly sha256: string;
+  readonly ttlSeconds?: number;
+}
+
+export interface DropResult {
+  readonly ok: true;
+  readonly dropId: string;
+  readonly filename: string;
+  readonly size: number;
+  readonly sha256: string;
+  /** Milliseconds since the epoch; the Worker deletes the drop then if no daemon took it. */
+  readonly expiresAt: number;
+}
+
+/** One drop of `GET /connect/drops`. */
+export interface PendingDrop {
+  readonly id: string;
+  readonly filename: string;
+  readonly size: number;
+  readonly sha256: string;
+  /** The name of the Member that queued it. */
+  readonly sender: string;
+  readonly createdAt: number;
+  readonly expiresAt: number;
+}

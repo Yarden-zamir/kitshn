@@ -292,7 +292,9 @@ describe("an endpoint card", () => {
     expect((await call(`${cardId}/@evil.example.net/x`, bob)).status).toBe(302);
     // The URL parser drops `..` before the route sees it, so this names the card `other`, which is refused as 403.
     expect((await call(`${cardId}/v1/../../other/x`, bob)).status).toBe(403);
-    expect((await call(`${cardId}/%2e%2e/%2e%2e/other/x`, bob)).status).toBe(404);
+    // Encoded dots leave `/endpoint/` for `/other/x`: a 404, or the SPA page when a local build of the UI exists.
+    // Either way the request never reaches the upstream, which answers 302 and records each call in `seen`.
+    expect((await call(`${cardId}/%2e%2e/%2e%2e/other/x`, bob)).status).not.toBe(302);
     expect(seen.map((request) => request.url)).toEqual([
       "https://api.anthropic.com/v1/messages",
       "https://api.anthropic.com/@evil.example.net/x",

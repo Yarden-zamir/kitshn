@@ -30,6 +30,7 @@ import {
   type JobCommand,
   type StateScope,
   V3_PROTOCOL,
+  speaksDrops,
   speaksStats,
   type WorkerMessage,
   decodeWorkerMessage,
@@ -243,6 +244,8 @@ export interface ConnectionDeps {
     /** Every card with a problem, for `card-health-sync`. */
     health(): Record<CardId, CardHealth>;
   };
+  /** Protocol 4.2: pulls the offline drops of this machine (drops.ts). Missing: the daemon pulls none. */
+  readonly drops?: { ready(): void };
   readonly log: (text: string) => void;
   /**
    * K-629: kitshn accepted this connection, so a new daemon can start to confirm its update. It names the title of
@@ -430,6 +433,8 @@ export class Connection {
       // Healthy cards are left out, so a reconnect of a healthy machine sends an empty map and the Worker writes nothing.
       if (this.#workerStats && this.deps.metrics !== undefined)
         this.#send({ type: "card-health-sync", cards: this.deps.metrics.health() });
+      // An older Worker serves no `/connect/drops`, so the daemon asks only a Worker of 4.2.
+      if (speaksDrops(message.protocol)) this.deps.drops?.ready();
       return;
     }
     if (this.#phase !== "accepted") return this.#refuse(`the Worker sent ${message.type} before accepted`);
@@ -483,6 +488,9 @@ export class Connection {
         return;
       case "state":
         deps.states.set(message.plugin, message.scope ?? "machine", message.blob, message.rev);
+        return;
+      case "drops.ready":
+        deps.drops?.ready();
         return;
       case "exposure-result":
         // The Worker checks a list only when it gets it. So a bucket with a dropped hostname goes out again with the

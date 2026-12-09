@@ -44,7 +44,8 @@ import {
 } from "./plugins/cf-access.ts";
 import { cfAppPlugin, cloudflareApi } from "./plugins/cf-app.ts";
 import type { Plugin, PluginOff } from "./plugins/contract.ts";
-import { deletePrefix, filesPlugin, r2Bucket } from "./plugins/files.ts";
+import { deletePrefix, filesPlugin, r2Bucket, type Bucket } from "./plugins/files.ts";
+import { DROPS_PATH } from "kitshn/beam";
 import { sitePlugin } from "./plugins/site.ts";
 import { SiteDO, cloudflareSiteBackend } from "./site/do.ts";
 import { routeActiveSite } from "./site/router.ts";
@@ -265,7 +266,7 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
           })
         : off("cf-app", "CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID"),
       env.BUCKET
-        ? filesPlugin({ bucket: r2Bucket(env.BUCKET), cards })
+        ? filesPlugin({ bucket: r2Bucket(env.BUCKET), cards, drops: this.dropQueue(sql) })
         : off("files", "The R2 binding BUCKET"),
       ((sites) =>
         sites === undefined
@@ -366,6 +367,10 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
 
   protected override backupBucket(): BucketLister | null {
     return this.env.BUCKET ?? null;
+  }
+
+  protected override dropBucket(): Pick<Bucket, "delete"> | null {
+    return this.env.BUCKET === undefined ? null : r2Bucket(this.env.BUCKET);
   }
 
   protected override previewGateConfig() {
@@ -815,6 +820,53 @@ async function handleMachineBackups(
   return serveRestic(env.BUCKET, repository, slash < 0 ? "" : rest.slice(slash), request);
 }
 
+/** A drop id as `files.drop_offline` makes it (`crypto.randomUUID`); anything else never reaches the object. */
+const isDropId = (text: string) =>
+  text.length === 36 && [...text].every((char) => "0123456789abcdef-".includes(char));
+
+/**
+ * The offline drops of a machine (`files.drop_offline`): `GET /connect/drops` lists them, `GET /connect/drops/<id>`
+ * downloads one, and `DELETE /connect/drops/<id>` acks one once it is in the inbox. Only the machine's own service
+ * token reaches them, and only its own drops: the object finds the place of the token, never of the request.
+ */
+async function handleMachineDrops(
+  request: Request,
+  env: V3Env,
+  stub: DurableObjectStub<ProductionKitshnV3>,
+  verify: Verify,
+  rest: string,
+): Promise<Response> {
+  const identity = await verify(request);
+  if (identity === null) return text("Sign in with the machine's service token.", 401);
+  if (identity.verifier !== "token") return text("Only a machine's service token reaches its drops.", 403);
+  if (rest === "") {
+    if (request.method !== "GET") return text("Use GET.", 405);
+    const drops = await stub.machineDrops(identity.externalId);
+    if (drops === null) return text("No machine with a key has this service token.", 403);
+    return Response.json({ drops }, { headers: { "cache-control": "no-store" } });
+  }
+  if (!isDropId(rest)) return text("No such drop.", 404);
+  if (request.method === "DELETE") {
+    if (!(await stub.ackDrop(identity.externalId, rest)))
+      return text("No machine with a key has this service token.", 403);
+    return Response.json({ ok: true });
+  }
+  if (request.method !== "GET") return text("Use GET or DELETE.", 405);
+  if (env.BUCKET === undefined) return text("R2 BUCKET is not configured.", 503);
+  const drop = await stub.machineDrop(identity.externalId, rest);
+  const object = drop === null ? null : await env.BUCKET.get(drop.key);
+  if (drop === null || object === null) return text("No such drop.", 404);
+  return new Response(object.body, {
+    headers: {
+      "content-type": "application/octet-stream",
+      "content-length": String(object.size),
+      "content-disposition": `attachment; filename*=UTF-8''${encodeURIComponent(drop.filename)}`,
+      "x-content-type-options": "nosniff",
+      "cache-control": "no-store",
+    },
+  });
+}
+
 /** The headers of a WebSocket upgrade that the relay passes on. Every other header stays behind, the Access cookie too. */
 const UPGRADE_HEADERS = [
   "upgrade",
@@ -895,6 +947,8 @@ export default {
       );
     if (url.pathname.startsWith(BACKUPS_ROUTE))
       return handleMachineBackups(request, env, stub, verify, url.pathname.slice(BACKUPS_ROUTE.length));
+    if (url.pathname === DROPS_PATH || url.pathname.startsWith(`${DROPS_PATH}/`))
+      return handleMachineDrops(request, env, stub, verify, url.pathname.slice(DROPS_PATH.length + 1));
     if (url.pathname === SESSION_PATH) return relaySession(request, stub, verify);
     if (url.pathname.startsWith(ENDPOINT_ROUTE)) {
       return proxyEndpoint(request, {

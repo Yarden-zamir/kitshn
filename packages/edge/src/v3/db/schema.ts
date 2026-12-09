@@ -170,6 +170,20 @@ export const TABLES = {
   // Kernel-only secrets (SSH CA key and session relay token, sealed with KITSHN_STORES_KEY) plus short-lived unsealed
   // `passkey-cli:*` handoff rows (swept on expiry and deleted on redeem). Out of the state export, as `values` is.
   secrets: "CREATE TABLE secrets (name TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT",
+  // `files.drop_offline` (plugins/drops.ts): one row per file that waits in R2 under `_drops/<place_id>/<id>` for the
+  // daemon of its machine. No foreign key: the alarm deletes the rows of a deleted place card with their R2 objects.
+  // `uploading` holds a quota slot while the bytes stream in; only `ready` reaches the daemon. Out of the state export.
+  offline_drops: `CREATE TABLE IF NOT EXISTS offline_drops (
+    id TEXT PRIMARY KEY,
+    place_id TEXT NOT NULL,
+    filename TEXT NOT NULL,
+    size INTEGER NOT NULL CHECK (size >= 0),
+    sha256 TEXT NOT NULL,
+    sender TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('uploading', 'ready')),
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL
+  ) STRICT`,
 } as const satisfies Record<string, string>;
 
 export type TableName = keyof typeof TABLES;
@@ -247,7 +261,12 @@ const INDEXES = [
 ];
 
 /** The tables that a later version than 1 makes (`meta` comes before every version). */
-const LATER_TABLES: ReadonlySet<string> = new Set(["meta", "passes", "secrets"] satisfies TableName[]);
+const LATER_TABLES: ReadonlySet<string> = new Set([
+  "meta",
+  "passes",
+  "secrets",
+  "offline_drops",
+] satisfies TableName[]);
 
 /** `rooms` and `cards` as schema 1 made them, with the `public` column that schema 4 drops. */
 const V1_TABLES: Partial<Record<TableName, string>> = {
@@ -373,6 +392,12 @@ const MIGRATIONS: ReadonlyArray<ReadonlyArray<string>> = [
      WHEN (SELECT identity FROM members WHERE id = NEW.set_id) = 1 AND EXISTS (
        SELECT 1 FROM member_edges e JOIN members m ON m.id = e.set_id WHERE e.member_id = NEW.member_id AND m.identity = 1)
      BEGIN ${fail("member edge: the leaf sits in another identity")}; END`,
+  ],
+  // Offline file drops (`files.drop_offline`). An older Worker ignores the table.
+  [
+    TABLES.offline_drops,
+    "CREATE INDEX IF NOT EXISTS offline_drops_place ON offline_drops (place_id, state)",
+    "CREATE INDEX IF NOT EXISTS offline_drops_expires ON offline_drops (expires_at)",
   ],
 ];
 

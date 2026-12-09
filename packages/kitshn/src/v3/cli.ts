@@ -118,8 +118,12 @@ kitshn forward <machine> <port>[:<local>]      forward a TCP port of a machine t
 kitshn connect <port card> [--port <local>]    connect to a port card on localhost
 kitshn cp <from> <to>                          copy a file or folder into the folder <to>; one side is
                                                <machine>:<path>
-kitshn send <path> <machine> [--name <file>]   send one file into ~/Downloads/kitshn-inbox of a machine that
-                                               is online (op beam.send), with a desktop notification there
+kitshn send <path> <machine> [--name <file>] [--offline [--ttl <dur>]]
+                                               send one file into ~/Downloads/kitshn-inbox of a machine that
+                                               is online (op beam.send), with a desktop notification there;
+                                               --offline queues it in kitshn (op files.drop_offline, at most
+                                               100 MiB) until the machine connects, for --ttl (default 7d,
+                                               1h to 14d)
 kitshn ssh-agent --target <machine> [--socket <path>] [--ask-timeout <s>] [--env] [-- <command...>]
                                                an SSH agent whose keys stay on <machine>: each signature is
                                                op ssh-agent.sign there, after its Ask; with -- <command>, the
@@ -1168,6 +1172,7 @@ const OPTIONS = {
   from: { type: "string" },
   once: { type: "boolean" },
   clear: { type: "boolean" },
+  offline: { type: "boolean" },
   copy: { type: "boolean", short: "c" },
   help: { type: "boolean", short: "h" },
 } as const;
@@ -1343,6 +1348,8 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
     );
     if (clipFlag !== undefined && command !== "clip" && command !== "paste")
       return usage(`--${clipFlag} goes with clip or paste, not ${command}.`);
+    if (values.offline !== undefined && command !== "send")
+      return usage(`--offline goes with send, not ${command}.`);
     if (values.out !== undefined && !(command === "run" && values.sync === true))
       return usage("--out goes with run --sync: it names a path to copy back from the scratch folder.");
     switch (command) {
@@ -1480,7 +1487,7 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
           target,
           rest[0] ?? usage("send needs a file and a machine."),
           rest[1] ?? usage("send needs a file and a machine."),
-          values.name,
+          { name: values.name, offline: values.offline ?? false, ttl: values.ttl },
         );
       case "jobs": {
         const sub = remote.isJobCommand(rest[0]) ? rest[0] : null;

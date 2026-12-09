@@ -1,4 +1,5 @@
-// The `files` edge plugin: `file` and `site` cards in R2 with an `r2` exposure, and the ops `publish` and `delete`.
+// The `files` edge plugin: `file` and `site` cards in R2 with an `r2` exposure, the ops `publish` and `delete`, and
+// `drop_offline` (drops.ts), which queues a file for a machine.
 // `publish` streams the request body straight into R2 under a name that only the card and path decide, so a new
 // publish replaces the old bytes in place and every address stays the same.
 import { FILE_KIND, SITE_KIND } from "../shared/kinds.ts";
@@ -15,6 +16,7 @@ import {
   type CardReader,
   type Plugin,
 } from "./contract.ts";
+import { dropOfflineOp, type DropQueue } from "./drops.ts";
 
 const FILES_KINDS = [FILE_KIND, SITE_KIND];
 
@@ -79,6 +81,8 @@ export async function deletePrefix(
 export interface FilesConfig {
   readonly bucket: Bucket;
   readonly cards: CardReader;
+  /** The queue of `drop_offline`; missing turns that op off. */
+  readonly drops?: DropQueue;
 }
 
 export function filesPlugin(config: FilesConfig): Plugin {
@@ -170,6 +174,9 @@ export function filesPlugin(config: FilesConfig): Plugin {
           return {};
         },
       }),
+      ...(config.drops === undefined
+        ? {}
+        : { drop_offline: dropOfflineOp(bucket, config.cards, config.drops) }),
     },
   };
 }
