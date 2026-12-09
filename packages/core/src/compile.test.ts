@@ -130,6 +130,15 @@ describe("daemon grant tables", () => {
     ]);
   });
 
+  it("closes a public card in lockdown, but not in a plain pause", () => {
+    const graph = buildGraph(
+      world([wire("e", onRoom("pub"), "everyone")], { rooms: [room("pub")], cards: [card("p", "pub")] }),
+    );
+    expect(daemonGrants(graph, C("p"), 0).public).toBe(true);
+    expect(daemonGrants(graph, C("p"), 0, "pause").public).toBe(true);
+    expect(daemonGrants(graph, C("p"), 0, "lockdown").public).toBe(false);
+  });
+
   it("opens a LAN door only for a card that everyone views on a lan machine and that names a lanPort", () => {
     const lanWorld = (ingress: "tunnel" | "lan", lanPort: number | undefined, wires: readonly Wire[]) =>
       buildGraph({

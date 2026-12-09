@@ -144,9 +144,9 @@ export interface DaemonGrants {
    */
   readonly capabilities?: readonly string[];
   /**
-   * Anyone gets `view`: `everyone` holds a full-level grant. Limit: an `everyone` grant above `view` reaches the daemon
-   * as `view` only; the `/op` middleware enforces the rest. Revisit when a daemon plugin checks `use` for visitors
-   * that hold no Wire of their own.
+   * Anyone gets `view`: `everyone` holds a full-level grant and kitshn is not in Lockdown. Limit: an `everyone` grant
+   * above `view` reaches the daemon as `view` only; the `/op` middleware enforces the rest. Revisit when a daemon
+   * plugin checks `use` for visitors that hold no Wire of their own.
    */
   readonly public: boolean;
   /**
@@ -195,14 +195,14 @@ export function daemonGrants(
     });
   }
   const card = graph.cards.get(cardId);
-  // K-1504: Lockdown drops every Bypass, and a LAN door is one, so it closes too.
-  const lanPort =
-    card === undefined || !publicView || pauseMode === "lockdown" ? null : lanDoorPort(graph, card);
+  // K-1504: Lockdown drops every Bypass. A public card and a LAN door are Bypasses too, so they close as well.
+  const open = publicView && pauseMode !== "lockdown";
+  const lanPort = card === undefined || !open ? null : lanDoorPort(graph, card);
   const data = card === undefined || workloadDriver(card) !== "site" ? null : capabilityConfig(card, "data");
   return {
     cardId,
     ...(card === undefined ? {} : { capabilities: capabilityKeys(card) }),
-    public: publicView,
+    public: open,
     ...(lanPort === null ? {} : { lanPort }),
     rows: [...rows.values()].sort(byLeafThenPasskey),
     ...(data === null
