@@ -4,6 +4,7 @@
 import type { Card, CardId, Graph, OpName, OpResult, RoomId } from "@kitshn/core/client";
 import { useState } from "react";
 import { resultNotice } from "../lib/op.ts";
+import type { StatsRead } from "../lib/passive.ts";
 import { Button } from "../primitives/Button.tsx";
 import { CopyButton } from "../primitives/CopyButton.tsx";
 import { Dot } from "../primitives/Dot.tsx";
@@ -40,8 +41,8 @@ export const pluginsOf = (
 export interface MachineDetailProps {
   readonly source: PanelsSource;
   readonly machine: Machine;
-  /** Whether `place.stats` reads on open (`canRunPassive`). */
-  readonly passiveStats: boolean;
+  /** How `place.stats` reads (`statsRead`). */
+  readonly statsRead: StatsRead;
   /** The plugins that the daemon of this machine loaded, from `plugins.list`. */
   readonly plugins: Load<MachinePluginsInfo | undefined>;
   readonly graph?: Graph | undefined;
@@ -60,7 +61,7 @@ type Confirm =
 export function MachineDetail({
   source,
   machine,
-  passiveStats,
+  statsRead,
   plugins,
   graph,
   nav,
@@ -96,7 +97,7 @@ export function MachineDetail({
       </div>
 
       {machine.online && (
-        <PlaceStats placeId={machine.id} name={machine.name} stats={source.stats} passive={passiveStats} />
+        <PlaceStats placeId={machine.id} name={machine.name} stats={source.stats} read={statsRead} />
       )}
 
       <section className="machine-section" aria-label={`Labels of ${machine.name} section`}>
@@ -325,8 +326,8 @@ export interface PlaceDetailProps {
   readonly nav?: EntityNav | undefined;
   /** Whether the viewer is an admin: only an admin reads the machine routes. */
   readonly admin: boolean;
-  /** Whether `place.stats` reads on open (`canRunPassive`). */
-  readonly passiveStats: boolean;
+  /** How `place.stats` reads (`statsRead`). */
+  readonly statsRead: StatsRead;
   readonly onRemove?: RemoveMachine | undefined;
 }
 
@@ -341,14 +342,14 @@ export function PlaceDetail(props: PlaceDetailProps) {
         placeId={props.place.id}
         name={cardFace(props.place).title}
         stats={props.source.stats}
-        passive={props.passiveStats}
+        read={props.statsRead}
       />
       <HostedOnly graph={props.graph} place={props.place} nav={props.nav} />
     </>
   );
 }
 
-function AdminPlaceDetail({ source, place, graph, nav, onRemove, passiveStats }: PlaceDetailProps) {
+function AdminPlaceDetail({ source, place, graph, nav, onRemove, statsRead }: PlaceDetailProps) {
   const { state, reload } = useLoad(source.machines);
   const plugins = useLoad(source.plugins).state;
   return (
@@ -359,7 +360,7 @@ function AdminPlaceDetail({ source, place, graph, nav, onRemove, passiveStats }:
           <MachineDetail
             source={source}
             machine={machine}
-            passiveStats={passiveStats}
+            statsRead={statsRead}
             plugins={pluginsOf(plugins, machine.id)}
             graph={graph}
             nav={nav}

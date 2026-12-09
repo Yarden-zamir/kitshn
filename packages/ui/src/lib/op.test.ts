@@ -33,12 +33,73 @@ describe("callOp", () => {
     expect(fetch.mock.calls[0]![1].redirect).toBe("manual");
   });
 
-  it("throws a clear session-expired error on an opaque redirect for non-passkey ops", async () => {
+  it("throws a clear session-expired error on an opaque redirect for non-passkey ops with no popup", async () => {
     vi.stubGlobal("fetch", async () => ({ type: "opaqueredirect", status: 0 }) as Response);
     await expect(callOp("pause.set", { paused: true })).rejects.toMatchObject({
       status: 401,
-      message: expect.stringContaining("session expired"),
+      message: "Your login session expired. Reload the page to sign in again.",
     });
+  });
+
+  /** A window whose popup posts `ready` (or closes with no message when null) right after it opens. */
+  function popupWindow(ready: string | null) {
+    const listeners = new Set<(event: MessageEvent) => void>();
+    const popup = { closed: false, close: vi.fn() };
+    const open = vi.fn(() => {
+      queueMicrotask(() => {
+        if (ready === null) popup.closed = true;
+        else
+          for (const listener of listeners)
+            listener({ origin: "https://kit.example.com", data: { type: ready } } as MessageEvent);
+      });
+      return popup;
+    });
+    vi.stubGlobal("window", {
+      location: { origin: "https://kit.example.com" },
+      open,
+      addEventListener: (_type: string, fn: (event: MessageEvent) => void) => listeners.add(fn),
+      removeEventListener: (_type: string, fn: (event: MessageEvent) => void) => listeners.delete(fn),
+    });
+    return open;
+  }
+
+  it("renews an expired plain session in the /api/auth/start popup and retries once", async () => {
+    const open = popupWindow("kitshn:auth-ready");
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce({ type: "opaqueredirect", status: 0 } as Response)
+      .mockResolvedValueOnce(new Response(JSON.stringify({ ok: true, data: { changeId: "c3" } })));
+    vi.stubGlobal("fetch", fetch);
+    expect(await callOp("pause.set", { paused: true })).toEqual({ ok: true, data: { changeId: "c3" } });
+    expect(open).toHaveBeenCalledWith("/api/auth/start?popup=1", "kitshn-auth", "popup,width=520,height=680");
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual(["/op/pause.set", "/op/pause.set"]);
+  });
+
+  it("says the session expired when the login popup is blocked, or closes and the retry still redirects", async () => {
+    const expired = { status: 401, message: "Your login session expired. Reload the page to sign in again." };
+    const fetch = vi.fn(async () => ({ type: "opaqueredirect", status: 0 }) as Response);
+    vi.stubGlobal("fetch", fetch);
+    vi.stubGlobal("window", { location: { origin: "https://kit.example.com" }, open: vi.fn(() => null) });
+    await expect(callOp("pause.set", { paused: true })).rejects.toMatchObject(expired);
+    expect(fetch).toHaveBeenCalledTimes(1);
+
+    popupWindow(null);
+    await expect(callOp("pause.set", { paused: true })).rejects.toMatchObject(expired);
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
+
+  it("does not open a plain login popup when no user gesture is active (passive reads)", async () => {
+    const open = vi.fn(() => ({ closed: false, close: vi.fn() }));
+    vi.stubGlobal("window", { location: { origin: "https://kit.example.com" }, open });
+    vi.stubGlobal("navigator", { userActivation: { isActive: false } });
+    const fetch = vi.fn(async () => ({ type: "opaqueredirect", status: 0 }) as Response);
+    vi.stubGlobal("fetch", fetch);
+    await expect(callOp("pause.set", { paused: true })).rejects.toMatchObject({
+      status: 401,
+      message: "Your login session expired. Reload the page to sign in again.",
+    });
+    expect(open).not.toHaveBeenCalled();
+    expect(fetch).toHaveBeenCalledTimes(1);
   });
 
   it("opens the passkey popup and retries once when a passkey op gets an opaque redirect", async () => {

@@ -3,6 +3,7 @@
 // only on Load metrics.
 import type { CardId, StatsWindow } from "@kitshn/core/client";
 import { useState } from "react";
+import type { StatsRead } from "../lib/passive.ts";
 import { Loaded, useLoad } from "../panels/load.tsx";
 import type { StatsSource } from "../panels/source.ts";
 import { Button } from "../primitives/Button.tsx";
@@ -16,22 +17,25 @@ export interface PlaceStatsProps {
   readonly placeId: CardId;
   readonly name: string;
   readonly stats: StatsSource;
-  /** Whether `place.stats` runs with no approval or passkey prompt (`canRunPassive`): only then does it read on open. */
-  readonly passive: boolean;
+  /** `open` reads on open; `load` and `passkey` wait for Load metrics (`statsRead`). */
+  readonly read: StatsRead;
 }
 
 export function PlaceStats(props: PlaceStatsProps) {
   const [askedFor, setAskedFor] = useState<CardId | null>(null);
-  return props.passive || askedFor === props.placeId ? (
+  return props.read === "open" || askedFor === props.placeId ? (
     <PlaceStatsRead {...props} />
   ) : (
     <StatsPrompt title={props.name} className="machine-section" onLoad={() => setAskedFor(props.placeId)} />
   );
 }
 
-function PlaceStatsRead({ placeId, name, stats }: PlaceStatsProps) {
+function PlaceStatsRead({ placeId, name, stats, read }: PlaceStatsProps) {
   const [window, setWindow] = useState<StatsWindow>("6h");
-  const { state, reload } = useLoad(() => stats.place(placeId, window), `${placeId} ${window}`);
+  const { state, reload } = useLoad(
+    () => stats.place(placeId, window, { passkey: read === "passkey" }),
+    `${placeId} ${window}`,
+  );
   return (
     <section className="stats machine-section" aria-label={`Metrics of ${name}`}>
       <div className="stats-bar">

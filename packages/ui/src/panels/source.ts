@@ -194,18 +194,29 @@ export interface PanelsSource {
  * text. The Worker owns the output, so `data` passes as is.
  */
 export interface StatsSource {
-  readonly compose: (cardId: CardId, window: StatsWindow) => Promise<StatsOpOutput<"compose.stats">>;
-  readonly place: (cardId: CardId, window: StatsWindow) => Promise<StatsOpOutput<"place.stats">>;
+  readonly compose: (
+    cardId: CardId,
+    window: StatsWindow,
+    opts?: StatsCallOptions,
+  ) => Promise<StatsOpOutput<"compose.stats">>;
+  readonly place: (
+    cardId: CardId,
+    window: StatsWindow,
+    opts?: StatsCallOptions,
+  ) => Promise<StatsOpOutput<"place.stats">>;
 }
 
+/** `passkey` calls `/op/passkey/<op>` first (`callPluginOpWithPasskey`). */
+export type StatsCallOptions = { readonly passkey?: boolean };
+
 export const httpStats: StatsSource = {
-  compose: async (cardId, window) =>
+  compose: async (cardId, window, opts) =>
     pluginData(
-      await callPluginOpWithPasskey("compose.stats", { cardId, window }),
+      await callPluginOpWithPasskey("compose.stats", { cardId, window }, null, opts),
     ) as StatsOpOutput<"compose.stats">,
-  place: async (cardId, window) =>
+  place: async (cardId, window, opts) =>
     pluginData(
-      await callPluginOpWithPasskey("place.stats", { cardId, window }),
+      await callPluginOpWithPasskey("place.stats", { cardId, window }, null, opts),
     ) as StatsOpOutput<"place.stats">,
 };
 

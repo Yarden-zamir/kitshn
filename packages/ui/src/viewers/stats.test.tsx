@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { DEMO_PREVIEW_LIMITS, demoStats } from "../panels/demo-stats.ts";
 import type { StatsSource } from "../panels/source.ts";
-import { canRunPassive } from "../lib/passive.ts";
+import { canRunPassive, statsRead } from "../lib/passive.ts";
 import { demoGraph } from "../rooms/demo.ts";
 import { CardStats } from "./CardStats.tsx";
 import { PlaceStats } from "./PlaceStats.tsx";
@@ -70,12 +70,12 @@ describe("Sparkline", () => {
 describe("CardStats", () => {
   it("reads 6h on open, again on a window change and on Refresh, and never polls", async () => {
     const stats = source();
-    render(<CardStats cardId={C("riffle")} title="riffle" stats={stats} health={null} passive />);
+    render(<CardStats cardId={C("riffle")} title="riffle" stats={stats} health={null} read="open" />);
     expect(await screen.findByText("CPU")).toBeTruthy();
-    expect(stats.compose).toHaveBeenLastCalledWith("riffle", "6h");
+    expect(stats.compose).toHaveBeenLastCalledWith("riffle", "6h", { passkey: false });
     await userEvent.click(screen.getByRole("button", { name: "Last 24 hours" }));
     await screen.findByText("CPU");
-    expect(stats.compose).toHaveBeenLastCalledWith("riffle", "24h");
+    expect(stats.compose).toHaveBeenLastCalledWith("riffle", "24h", { passkey: false });
     await userEvent.click(screen.getByRole("button", { name: "Refresh" }));
     expect(stats.compose).toHaveBeenCalledTimes(3);
     expect(screen.getAllByRole("button", { name: /^Deploy succeeded at/ }).length).toBeGreaterThan(0);
@@ -83,7 +83,7 @@ describe("CardStats", () => {
 
   it("shows the shared cap of a preview and ties an OOM kill to its memory cap", async () => {
     const health = { state: "oom-killed", since: 1, service: "web", restarts: 2, exitCode: 137 } as const;
-    render(<CardStats cardId={C("pr-88")} title="pr-88" stats={source()} health={health} passive />);
+    render(<CardStats cardId={C("pr-88")} title="pr-88" stats={source()} health={health} read="open" />);
     const cap = await screen.findByRole("note");
     expect(cap.textContent).toContain(`All previews of ${DEMO_PREVIEW_LIMITS.group} share 1 CPU and 256 MiB`);
     const status = screen.getByRole("status");
@@ -100,7 +100,7 @@ describe("CardStats", () => {
       },
       place: async () => ({}) as StatsOpOutput<"place.stats">,
     };
-    render(<CardStats cardId={C("photos")} title="photos" stats={stats} health={null} passive />);
+    render(<CardStats cardId={C("photos")} title="photos" stats={stats} health={null} read="open" />);
     expect((await screen.findByRole("alert")).textContent).toContain("pi is offline");
   });
 });
@@ -108,11 +108,11 @@ describe("CardStats", () => {
 describe("PlaceStats", () => {
   it("draws CPU, memory and disk of a machine", async () => {
     const stats = source();
-    render(<PlaceStats placeId={C("studio")} name="studio" stats={stats} passive />);
+    render(<PlaceStats placeId={C("studio")} name="studio" stats={stats} read="open" />);
     expect(await screen.findByText("CPU · 8 cores")).toBeTruthy();
     expect(screen.getByText("Memory · 16.0 GiB")).toBeTruthy();
     expect(screen.getByText("Disk · 512.0 GiB")).toBeTruthy();
-    expect(stats.place).toHaveBeenCalledWith("studio", "6h");
+    expect(stats.place).toHaveBeenCalledWith("studio", "6h", { passkey: false });
   });
 });
 
@@ -126,14 +126,36 @@ describe("passive metrics", () => {
     // `games` reaches you through a Wire that asks dana; `machines` needs your passkey.
     expect(canRunPassive(graph, you, C("minecraft"), "compose.stats", now)).toBe(false);
     expect(canRunPassive(graph, you, C("studio"), "place.stats", now)).toBe(false);
+    expect(statsRead(graph, you, C("riffle"), "compose.stats", now)).toBe("open");
+    expect(statsRead(graph, you, C("minecraft"), "compose.stats", now)).toBe("load");
+    expect(statsRead(graph, you, C("studio"), "place.stats", now)).toBe("passkey");
+  });
+
+  it("reads through the passkey route on Load metrics when the Wire needs a passkey", async () => {
+    const stats = source();
+    render(
+      <>
+        <CardStats cardId={C("atuin")} title="atuin" stats={stats} health={null} read="passkey" />
+        <PlaceStats placeId={C("studio")} name="studio" stats={stats} read="passkey" />
+      </>,
+    );
+    expect(stats.compose).not.toHaveBeenCalled();
+    for (const name of ["atuin", "studio"])
+      await userEvent.click(
+        within(screen.getByRole("region", { name: `Metrics of ${name}` })).getByRole("button", {
+          name: "Load metrics",
+        }),
+      );
+    expect(stats.compose).toHaveBeenCalledWith("atuin", "6h", { passkey: true });
+    expect(stats.place).toHaveBeenCalledWith("studio", "6h", { passkey: true });
   });
 
   it("sends no stats request on open for an asks or passkey Wire, and reads on Load metrics", async () => {
     const stats = source();
     render(
       <>
-        <CardStats cardId={C("minecraft")} title="minecraft" stats={stats} health={null} passive={false} />
-        <PlaceStats placeId={C("studio")} name="studio" stats={stats} passive={false} />
+        <CardStats cardId={C("minecraft")} title="minecraft" stats={stats} health={null} read="load" />
+        <PlaceStats placeId={C("studio")} name="studio" stats={stats} read="load" />
       </>,
     );
     const card = screen.getByRole("region", { name: "Metrics of minecraft" });
@@ -141,7 +163,7 @@ describe("passive metrics", () => {
     expect(stats.compose).not.toHaveBeenCalled();
     expect(stats.place).not.toHaveBeenCalled();
     await userEvent.click(within(card).getByRole("button", { name: "Load metrics" }));
-    expect(stats.compose).toHaveBeenCalledWith("minecraft", "6h");
+    expect(stats.compose).toHaveBeenCalledWith("minecraft", "6h", { passkey: false });
     expect(stats.place).not.toHaveBeenCalled();
   });
 
@@ -149,8 +171,8 @@ describe("passive metrics", () => {
     const stats = source();
     const { rerender } = render(
       <>
-        <CardStats cardId={C("minecraft")} title="minecraft" stats={stats} health={null} passive={false} />
-        <PlaceStats placeId={C("studio")} name="studio" stats={stats} passive={false} />
+        <CardStats cardId={C("minecraft")} title="minecraft" stats={stats} health={null} read="load" />
+        <PlaceStats placeId={C("studio")} name="studio" stats={stats} read="load" />
       </>,
     );
     await userEvent.click(
@@ -168,8 +190,8 @@ describe("passive metrics", () => {
 
     rerender(
       <>
-        <CardStats cardId={C("riffle")} title="riffle" stats={stats} health={null} passive={false} />
-        <PlaceStats placeId={C("pi")} name="pi" stats={stats} passive={false} />
+        <CardStats cardId={C("riffle")} title="riffle" stats={stats} health={null} read="load" />
+        <PlaceStats placeId={C("pi")} name="pi" stats={stats} read="load" />
       </>,
     );
     expect(

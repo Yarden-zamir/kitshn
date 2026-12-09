@@ -1,0 +1,20 @@
+/* Tooltip styles. Only Tooltip.tsx imports this file, so the /ask bundle stays small. */
+.tip {
+  position: fixed;
+  z-index: 100;
+  max-width: min(16rem, calc(100vw - 16px));
+  padding: 4px 8px;
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: var(--ink);
+  background: var(--surface);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-ctl);
+  box-shadow: var(--shadow-sm);
+  pointer-events: none;
+  /* A tooltip that lists Wires puts one on each line. */
+  white-space: pre-line;
+}
+.tip-anchor {
+  display: inline-flex;
+}

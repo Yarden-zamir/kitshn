@@ -2,6 +2,7 @@
 // the app owns), and per machine its details (MachineDetail.tsx): labels, plugins, cards, Reset key and Remove.
 import type { CardId, Graph, RoomId } from "@kitshn/core/client";
 import { useState } from "react";
+import type { StatsRead } from "../lib/passive.ts";
 import { Button } from "../primitives/Button.tsx";
 import { Dot } from "../primitives/Dot.tsx";
 import { OverlayPanel } from "../primitives/OverlayPanel.tsx";
@@ -19,8 +20,8 @@ export interface MachinesPanelProps {
   readonly nav?: EntityNav;
   /** Offers Remove on each machine when given. */
   readonly onRemove?: RemoveMachine;
-  /** Whether `place.stats` of a machine reads when its details open (`canRunPassive`). */
-  readonly passiveStats: (placeId: CardId) => boolean;
+  /** How `place.stats` of a machine reads when its details open (`statsRead`). */
+  readonly statsRead: (placeId: CardId) => StatsRead;
   readonly onClose: () => void;
 }
 
@@ -30,7 +31,7 @@ export function MachinesPanel({
   graph,
   nav,
   onRemove,
-  passiveStats,
+  statsRead,
   onClose,
 }: MachinesPanelProps) {
   const { state, reload } = useLoad(source.machines);
@@ -60,7 +61,7 @@ export function MachinesPanel({
                     machine={machine}
                     plugins={plugins}
                     graph={graph}
-                    passiveStats={passiveStats(machine.id)}
+                    statsRead={statsRead(machine.id)}
                     nav={nav}
                     onRemove={
                       onRemove &&
@@ -88,7 +89,7 @@ function MachineItem({
   machine,
   plugins,
   graph,
-  passiveStats,
+  statsRead,
   nav,
   onRemove,
   onChanged,
@@ -97,7 +98,7 @@ function MachineItem({
   readonly machine: Machine;
   readonly plugins: Load<PluginsList>;
   readonly graph: Graph | undefined;
-  readonly passiveStats: boolean;
+  readonly statsRead: StatsRead;
   readonly nav: EntityNav | undefined;
   readonly onRemove: RemoveMachine | undefined;
   readonly onChanged: () => void;
@@ -132,7 +133,7 @@ function MachineItem({
         <MachineDetail
           source={source}
           machine={machine}
-          passiveStats={passiveStats}
+          statsRead={statsRead}
           plugins={pluginsOf(plugins, machine.id)}
           graph={graph}
           nav={nav}

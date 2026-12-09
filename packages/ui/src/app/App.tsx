@@ -29,7 +29,7 @@ import {
 import { useNow } from "../ask/AskApp.tsx";
 import type { AskView } from "../ask/model.ts";
 import { PASSKEY_START_PATH, promptPasskeyLogin } from "../lib/op.ts";
-import { canRunPassive } from "../lib/passive.ts";
+import { statsRead } from "../lib/passive.ts";
 import type { LiveStatus } from "../lib/ws.ts";
 import { Button } from "../primitives/Button.tsx";
 import { DOT_TEXT, Dot, type DotState } from "../primitives/Dot.tsx";
@@ -863,7 +863,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
                 graph={ready}
                 nav={entityNav}
                 onRemove={(cardId) => store.run("card.delete", { cardId })}
-                passiveStats={(placeId) => canRunPassive(ready, snapshot.viewer, placeId, "place.stats", now)}
+                statsRead={(placeId) => statsRead(ready, snapshot.viewer, placeId, "place.stats", now)}
                 onClose={closePanel}
               />
             )}
@@ -1229,7 +1229,7 @@ function CardPanel({
             graph={graph}
             nav={nav}
             admin={snapshot.admin}
-            passiveStats={canRunPassive(graph, snapshot.viewer, card.id, "place.stats", now)}
+            statsRead={statsRead(graph, snapshot.viewer, card.id, "place.stats", now)}
             onRemove={async (cardId) => {
               const result = await store.run("card.delete", { cardId });
               if (result.ok) onClose();
@@ -1259,7 +1259,7 @@ function CardPanel({
             title={face.title}
             stats={source.panels.stats}
             health={health ?? null}
-            passive={canRunPassive(graph, snapshot.viewer, card.id, "compose.stats", now)}
+            read={statsRead(graph, snapshot.viewer, card.id, "compose.stats", now)}
           />
         )}
         <AccessMatrix

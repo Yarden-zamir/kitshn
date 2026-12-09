@@ -362,57 +362,6 @@
   border-top: var(--bw) solid var(--hairline);
 }
 
-.overlay {
-  position: absolute;
-  z-index: 60;
-  right: 12px;
-  top: 12px;
-  width: min(26rem, calc(100% - 24px));
-  max-height: calc(100% - 24px);
-  display: flex;
-  flex-direction: column;
-  background: var(--surface);
-  border: var(--bw) solid var(--border);
-  border-radius: var(--r-room);
-  box-shadow: var(--shadow);
-}
-.overlay.enlarged {
-  left: 12px;
-  bottom: 12px;
-  width: auto;
-}
-/* On a phone a panel is a bottom sheet. */
-@media (max-width: 720px) {
-  .overlay:not(.enlarged) {
-    top: auto;
-    left: 6px;
-    right: 6px;
-    bottom: 6px;
-    width: auto;
-    max-height: 76%;
-  }
-}
-
-.tip {
-  position: fixed;
-  z-index: 100;
-  max-width: min(16rem, calc(100vw - 16px));
-  padding: 4px 8px;
-  font-size: 0.76rem;
-  font-weight: 600;
-  color: var(--ink);
-  background: var(--surface);
-  border: var(--bw) solid var(--border);
-  border-radius: var(--r-ctl);
-  box-shadow: var(--shadow-sm);
-  pointer-events: none;
-  /* A tooltip that lists Wires puts one on each line. */
-  white-space: pre-line;
-}
-.tip-anchor {
-  display: inline-flex;
-}
-
 .toasts {
   position: fixed;
   z-index: 95;

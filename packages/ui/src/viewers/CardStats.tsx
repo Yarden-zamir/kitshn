@@ -3,6 +3,7 @@
 // an approval or a passkey, it reads only on Load metrics, so opening the card never files an Ask.
 import type { CardHealth, CardId, StatsWindow } from "@kitshn/core/client";
 import { useState } from "react";
+import type { StatsRead } from "../lib/passive.ts";
 import { Loaded, useLoad } from "../panels/load.tsx";
 import type { StatsSource } from "../panels/source.ts";
 import { Button } from "../primitives/Button.tsx";
@@ -20,22 +21,25 @@ export interface CardStatsProps {
   readonly stats: StatsSource;
   /** The live health of the card from the map, which can be newer than the last read. */
   readonly health: CardHealth | null;
-  /** Whether `compose.stats` runs with no approval or passkey prompt (`canRunPassive`): only then does it read on open. */
-  readonly passive: boolean;
+  /** `open` reads on open; `load` and `passkey` wait for Load metrics (`statsRead`). */
+  readonly read: StatsRead;
 }
 
 export function CardStats(props: CardStatsProps) {
   const [askedFor, setAskedFor] = useState<CardId | null>(null);
-  return props.passive || askedFor === props.cardId ? (
+  return props.read === "open" || askedFor === props.cardId ? (
     <CardStatsRead {...props} />
   ) : (
     <StatsPrompt title={props.title} onLoad={() => setAskedFor(props.cardId)} />
   );
 }
 
-function CardStatsRead({ cardId, title, stats, health }: CardStatsProps) {
+function CardStatsRead({ cardId, title, stats, health, read }: CardStatsProps) {
   const [window, setWindow] = useState<StatsWindow>("6h");
-  const { state, reload } = useLoad(() => stats.compose(cardId, window), `${cardId} ${window}`);
+  const { state, reload } = useLoad(
+    () => stats.compose(cardId, window, { passkey: read === "passkey" }),
+    `${cardId} ${window}`,
+  );
   return (
     <section className="stats" aria-label={`Metrics of ${title}`}>
       <div className="stats-bar">
