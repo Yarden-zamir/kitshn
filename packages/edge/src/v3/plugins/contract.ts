@@ -1,8 +1,14 @@
 // The plugin contract of kitshn v3 (docs/v3/architecture.md section 1.2): eight optional capabilities. Built-in edge
 // plugins implement it as plain modules; machine and remote plugins speak the same shapes over their transports.
 import {
+  capabilityConfig,
   cardTarget,
   kernelOps,
+  workloadDriver,
+  type CapabilityKey,
+  type Card,
+  type CardLook,
+  type WorkloadDriver,
   type AskTemplate,
   type CardId,
   type Level,
@@ -56,12 +62,8 @@ export interface IdentityVerifier {
 
 // ── 1. Cards ─────────────────────────────────────────────────────────────────
 
-/** A card as a plugin reads it. `body` is the opaque data blob of the card; the plugin decodes it. */
-export interface PluginCard {
-  readonly id: CardId;
-  readonly kind: string;
-  readonly body: unknown;
-}
+/** A card as a plugin reads it: the plugin decodes the config of the capability that it owns. */
+export type PluginCard = Card;
 
 /** The cards that a plugin reads. The kernel gives each plugin one, backed by the Durable Object. */
 export interface CardReader {
@@ -74,27 +76,50 @@ export interface CardFact {
   readonly value: string;
 }
 
-export interface CardKind {
-  readonly kind: string;
+/** How the map shows a card of one look (`cardLook`) that a plugin serves. */
+export interface CardLookSpec {
+  readonly look: CardLook;
   readonly title: string;
   readonly icon: string;
-  /** The status and facts that the map shows, from the card's data blob. */
-  summarize?(body: unknown): { readonly status: CardStatus; readonly facts: readonly CardFact[] };
+  /** The status and facts that the map shows, from the card. */
+  summarize?(card: PluginCard): { readonly status: CardStatus; readonly facts: readonly CardFact[] };
 }
 
-/** The card with this id, of one of these kinds, with its data decoded. A wrong kind is invalid input. */
-export function readCard<T>(
+const missing = (id: CardId) => new PluginError("not-found", `No card ${id}.`);
+
+/**
+ * The card with this id and its config of `capability`, decoded. A card without the capability is invalid input; a
+ * config that does not decode is a kitshn bug or a bad import, so it throws as an internal error.
+ */
+export function readCapability<T>(
   cards: CardReader,
   id: CardId,
-  kinds: readonly string[],
+  capability: CapabilityKey,
   data: Schema.Decoder<T>,
 ): { readonly card: PluginCard; readonly data: T } {
   const card = cards.get(id);
-  if (card === null) throw new PluginError("not-found", `No card ${id}.`);
-  if (!kinds.includes(card.kind))
-    throw new PluginError("invalid", `Card ${id} is a ${card.kind}, not a ${kinds.join(" or ")}.`);
-  // A body that does not decode is a kitshn bug or a bad import, so it throws as an internal error.
-  return { card, data: Schema.decodeUnknownSync(data)(card.body) };
+  if (card === null) throw missing(id);
+  const config = capabilityConfig(card, capability);
+  if (config === null) throw new PluginError("invalid", `Card ${id} has no ${capability} capability.`);
+  return { card, data: Schema.decodeUnknownSync(data)(config) };
+}
+
+/** The card with this id, whose `workload` has one of these drivers, with its workload config decoded. */
+export function readWorkload<T>(
+  cards: CardReader,
+  id: CardId,
+  drivers: readonly WorkloadDriver[],
+  data: Schema.Decoder<T>,
+): { readonly card: PluginCard; readonly data: T } {
+  const card = cards.get(id);
+  if (card === null) throw missing(id);
+  const driver = workloadDriver(card);
+  if (driver === null || !drivers.includes(driver))
+    throw new PluginError(
+      "invalid",
+      `Card ${id} is ${driver === null ? "no workload" : `a ${driver} workload`}, not a ${drivers.join(" or ")} workload.`,
+    );
+  return { card, data: Schema.decodeUnknownSync(data)(capabilityConfig(card, "workload")) };
 }
 
 // ── 2. Operations ────────────────────────────────────────────────────────────
@@ -126,8 +151,11 @@ export interface OpContext {
   readonly body: ReadableStream<Uint8Array> | null;
 }
 
-/** One `(target, level)` that an op needs. The registry adds the op name to make a core `Requirement`. */
-export type Need = Target & { readonly level: Level };
+/**
+ * One `(target, level)` that an op needs. The registry adds the op name to make a core `Requirement`, or takes `op`:
+ * the op name with one more segment (`secrets.read.API_KEY`), or one of `requirementOps` of the op with one.
+ */
+export type Need = Target & { readonly level: Level; readonly op?: string };
 
 /**
  * The methods use method syntax on purpose: it lets a handler of a narrow input sit in a record of `PluginOp`. The
@@ -180,6 +208,8 @@ interface OpBase<I extends Schema.Top> {
    * (`key`) of an op that answers a Pass. The Pass binds that key instead.
    */
   readonly unbound?: readonly string[];
+  /** Op names that `requires` may name with one more segment instead of this op, such as `values.read`. */
+  readonly requirementOps?: readonly string[];
 }
 
 export interface CallOp<I extends Schema.Top, O extends Schema.Top> extends OpBase<I> {
@@ -279,7 +309,7 @@ export interface BackupHook {
 /** A plugin: its kind (the namespace of its ops) and any of the eight capabilities. */
 export interface Plugin {
   readonly kind: string;
-  readonly cards?: readonly CardKind[];
+  readonly cards?: readonly CardLookSpec[];
   /** Keyed by the short op name; the registry names each op `<kind>.<short>`. */
   readonly ops?: Readonly<Record<string, PluginOp>>;
   readonly exposures?: Exposures;

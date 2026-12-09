@@ -1,9 +1,9 @@
 // The projections of the audience that leave the kernel: Cloudflare Access, the daemon grant tables (K-706) and
 // the game-port doors (K-2005). Only full-level, no-ask grants cross this boundary: of persons, tokens and machines,
 // and of attested place sub-identities in the grant tables only. The `/op` middleware alone enforces `ops` and `asks`.
+import { capabilityKeys, isPlaceCard } from "./card.ts";
 import { effectiveAudience, everyoneViews, isFullGrant, type Grant } from "./audience.ts";
 import {
-  PLACE_KIND,
   cardTarget,
   higherLevel,
   ownerPlace,
@@ -35,9 +35,13 @@ const isDaemonGrant = (grant: Grant): grant is DaemonGrant =>
  * attested sub-identity (`<placeId>/<plugin>:<subject>`) names no card and holds no service token, so only the
  * daemon checks it.
  */
+const isPlaceCardId = (graph: Graph, cardId: CardId) => {
+  const card = graph.cards.get(cardId);
+  return card !== undefined && isPlaceCard(card);
+};
+
 const isAccessGrant = (graph: Graph, grant: Grant): grant is DaemonGrant =>
-  isDaemonGrant(grant) &&
-  (grant.verifier !== "place" || graph.cards.get(grant.externalId as CardId)?.kind === PLACE_KIND);
+  isDaemonGrant(grant) && (grant.verifier !== "place" || isPlaceCardId(graph, grant.externalId as CardId));
 
 /**
  * The grants of a card that may compile into Access and doors: of persons, tokens and machines. `publicView`: anyone
@@ -125,10 +129,10 @@ export interface GrantRow {
 export interface DaemonGrants {
   readonly cardId: CardId;
   /**
-   * The card kind, so the daemon lets an external plugin expose only cards of its own kinds. Optional because a Worker
-   * older than this field sends none; the daemon then refuses every exposure of an external plugin.
+   * The capability keys of the card, so the daemon lets an external plugin expose only cards that hold its own
+   * `external:<plugin>` capability. A table without them gets no exposure of an external plugin.
    */
-  readonly kind?: string;
+  readonly capabilities?: readonly string[];
   /**
    * Anyone gets `view`: `everyone` holds a full-level grant. Limit: an `everyone` grant above `view` reaches the daemon
    * as `view` only; the `/op` middleware enforces the rest. Revisit when a daemon plugin checks `use` for visitors
@@ -155,10 +159,10 @@ export function daemonGrants(graph: Graph, cardId: CardId, now: number): DaemonG
       needsPasskey: grant.needsPasskey,
     });
   }
-  const kind = graph.cards.get(cardId)?.kind;
+  const card = graph.cards.get(cardId);
   return {
     cardId,
-    ...(kind === undefined ? {} : { kind }),
+    ...(card === undefined ? {} : { capabilities: capabilityKeys(card) }),
     public: publicView,
     rows: [...rows.values()].sort(byLeafThenPasskey),
   };

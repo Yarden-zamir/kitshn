@@ -20,6 +20,7 @@ import { ENV_FINGERPRINT_KIND, readFingerprint } from "../src/v3/kernel/drift.ts
 import { jobView } from "../src/v3/kernel/exec.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import worker, { TEST_IDENTITY_HEADER, TEST_OBJECT_HEADER, type TestEnv } from "./v3-kernel-worker.ts";
+import { legacyCard } from "../src/v3/db/testkit.ts";
 
 const testEnv = env as unknown as TestEnv;
 type Identity = { verifier: string; externalId: string } & Record<string, unknown>;
@@ -103,18 +104,27 @@ async function seed(body: Record<string, unknown> = {}) {
     });
     putWire(sql, wire("w-owner", {}));
     putWire(sql, wire("w-shop", { targetId: "team", who: "repo:acme/shop" }));
-    putCard(sql, { id: "box", kind: "place", placeId: null, roomId: "team", body: { name: "box" } });
-    putCard(sql, {
-      id: "web",
-      kind: "compose-app",
-      placeId: "box",
-      roomId: "team",
-      body: { name: "web", appKey: "app", repoId: "777", ...body },
-    });
-    putCard(sql, { id: "web-secrets", kind: "secret-store", placeId: null, roomId: "team", body: {} });
-    putCard(sql, { id: "other", kind: "secret-store", placeId: null, roomId: "team", body: {} });
+    putCard(
+      sql,
+      legacyCard({ id: "box", kind: "place", placeId: null, roomId: "team", body: { name: "box" } }),
+    );
+    putCard(
+      sql,
+      legacyCard({
+        id: "web",
+        kind: "compose-app",
+        placeId: "box",
+        roomId: "team",
+        body: { name: "web", appKey: "app", repoId: "777", ...body },
+      }),
+    );
+    putCard(
+      sql,
+      legacyCard({ id: "web-secrets", kind: "secret-store", placeId: null, roomId: "team", body: {} }),
+    );
+    putCard(sql, legacyCard({ id: "other", kind: "secret-store", placeId: null, roomId: "team", body: {} }));
   });
-  await data(object, ana, "stores.set", {
+  await data(object, ana, "secrets.set", {
     cardId: "web-secrets",
     key: "DB",
     value: "first-secret",
@@ -159,8 +169,9 @@ async function deployed(object: string, kind: Job["kind"] = "deploy") {
   });
 }
 
+/** The workload config of the app card `web`, where its release state and drift live. */
 const bodyOf = (object: string) =>
-  inDb(object, (sql) => getCard(sql, "web")!.body as Record<string, unknown>);
+  inDb(object, (sql) => getCard(sql, "web")!.capabilities.workload!.config as Record<string, unknown>);
 
 describe("the release state of an app card", () => {
   it("keeps the active release and a fingerprint of its env after a deploy", async () => {
@@ -198,7 +209,7 @@ describe("config drift", () => {
   it("marks an app out of date when a store that it reads changes, and clears it when the edit is undone", async () => {
     const object = await seed();
     await deployed(object);
-    await data(object, ana, "stores.set", {
+    await data(object, ana, "secrets.set", {
       cardId: "web-secrets",
       key: "DB",
       value: "second-secret",
@@ -208,7 +219,7 @@ describe("config drift", () => {
     expect(drifted["configDrift"]).toEqual({ since: expect.any(Number), stores: ["web-secrets"] });
     expect(JSON.stringify(drifted)).not.toContain("second-secret");
 
-    await data(object, ana, "stores.set", {
+    await data(object, ana, "secrets.set", {
       cardId: "web-secrets",
       key: "DB",
       value: "first-secret",
@@ -220,13 +231,18 @@ describe("config drift", () => {
   it("ignores preview values and stores that the app does not read, and counts a bindings change", async () => {
     const object = await seed();
     await deployed(object);
-    await data(object, ana, "stores.set", {
+    await data(object, ana, "secrets.set", {
       cardId: "web-secrets",
       key: "DB",
       value: "for-previews",
       preview: true,
     });
-    await data(object, ana, "stores.set", { cardId: "other", key: "DB", value: "elsewhere", preview: false });
+    await data(object, ana, "secrets.set", {
+      cardId: "other",
+      key: "DB",
+      value: "elsewhere",
+      preview: false,
+    });
     expect((await bodyOf(object))["configDrift"]).toBeUndefined();
 
     await data(object, ana, "stores.set_bindings", {
@@ -242,7 +258,7 @@ describe("config drift", () => {
   it("drops the release state, the drift and the fingerprint when the app is torn down", async () => {
     const object = await seed();
     await deployed(object);
-    await data(object, ana, "stores.set", {
+    await data(object, ana, "secrets.set", {
       cardId: "web-secrets",
       key: "DB",
       value: "second-secret",
@@ -258,7 +274,7 @@ describe("config drift", () => {
 
   it("marks nothing for an app that kitshn never fingerprinted", async () => {
     const object = await seed();
-    await data(object, ana, "stores.set", {
+    await data(object, ana, "secrets.set", {
       cardId: "web-secrets",
       key: "DB",
       value: "second-secret",
@@ -286,7 +302,7 @@ describe("deploy.redeploy", () => {
       branch: "main",
       url: "https://github.com/acme/shop/actions/workflows/kitshn.yml",
     });
-    await data(object, ana, "stores.delete", { cardId: "web-secrets", key: "DB", preview: false });
+    await data(object, ana, "secrets.delete", { cardId: "web-secrets", key: "DB", preview: false });
     expect((await data(object, ana, "deploy.redeploy", { cardId: "web" }))["mode"]).toBe("github-dispatch");
     expect(await runInDurableObject(stub(object), (instance) => instance.dispatches)).toEqual([
       "777 default",
@@ -316,8 +332,11 @@ describe("deploy.redeploy", () => {
     const object = await seed({ repoId: undefined });
     await inDb(object, (sql) => {
       const card = getCard(sql, "web")!;
-      const { repoId: _repoId, ...rest } = card.body as Record<string, unknown>;
-      putCard(sql, { ...card, body: rest as never });
+      const { repoId: _repoId, ...rest } = card.capabilities.workload!.config;
+      putCard(sql, {
+        ...card,
+        capabilities: { ...card.capabilities, workload: { ...card.capabilities.workload!, config: rest } },
+      });
     });
     expect(await data(object, ana, "deploy.redeploy", { cardId: "web" })).toEqual({
       mode: "cli-required",

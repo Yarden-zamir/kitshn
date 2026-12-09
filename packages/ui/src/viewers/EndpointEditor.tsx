@@ -13,16 +13,16 @@ import { cardOpGate, worstGate, type GateOptions } from "../rooms/impact.ts";
 import { Pick, storeOptions } from "./ActiveSiteParts.tsx";
 import {
   ENDPOINT_CONFIGURE_OP,
-  ENDPOINT_METHODS,
-  ENDPOINT_PROXY_OP,
+  PROXY_METHODS,
+  PROXY_CALL_OP,
   MAX_FIXED_HEADERS,
   endpointOf,
-  endpointPath,
+  proxyPath,
   formOf,
   formProblems,
   inputOf,
   meshUrl,
-  type EndpointConfig,
+  type ProxyConfig,
   type EndpointForm,
   type EndpointsSource,
   type HeaderRow,
@@ -63,11 +63,11 @@ function Route({
 
 export function EndpointEditor({ card, graph, viewer, now, endpoints, gateOptions }: EndpointEditorProps) {
   const serverConfig = endpointOf(card);
-  const [localConfig, setLocalConfig] = useState<EndpointConfig | null>(null);
+  const [localConfig, setLocalConfig] = useState<ProxyConfig | null>(null);
   // Reset optimistic config once the live snapshot delivers a fresh card body.
   useEffect(() => {
     setLocalConfig(null);
-  }, [card.body]);
+  }, [card.capabilities.proxy?.version, card.links]);
   const config = localConfig ?? serverConfig;
   const [form, setForm] = useState<EndpointForm>(() => formOf(config));
   const [rowIds, setRowIds] = useState<readonly number[]>(() => form.headers.map((_, index) => index));
@@ -129,7 +129,7 @@ export function EndpointEditor({ card, graph, viewer, now, endpoints, gateOption
   };
 
   const origin = typeof window === "undefined" ? "" : window.location.origin;
-  const proxyBase = `${origin}${endpointPath(card.id)}`;
+  const proxyBase = `${origin}${proxyPath(card.id)}`;
   const granter =
     config?.grantedBy === undefined ? undefined : graph.members.get(config.grantedBy as MemberId);
 
@@ -149,7 +149,7 @@ export function EndpointEditor({ card, graph, viewer, now, endpoints, gateOption
           <Route label="On a machine (loopback mesh)" text={meshUrl(card)} />
         )}
         <p className="muted">
-          A caller needs <code>use</code> on this card, or a Wire that names <code>{ENDPOINT_PROXY_OP}</code>,
+          A caller needs <code>use</code> on this card, or a Wire that names <code>{PROXY_CALL_OP}</code>,
           with no approval and no passkey. kitshn adds the key, so the caller never sees it. A machine reaches
           it on the mesh when its daemon runs with <code>KITSHN_MESH_PORT=on</code>.
         </p>
@@ -249,7 +249,7 @@ export function EndpointEditor({ card, graph, viewer, now, endpoints, gateOption
         <fieldset className="ep-methods" disabled={!editable}>
           <legend className="label">Allowed methods</legend>
           <div className="ep-chips">
-            {ENDPOINT_METHODS.map((method) => (
+            {PROXY_METHODS.map((method) => (
               <Checkbox
                 key={method}
                 label={<span className="mono">{method}</span>}

@@ -2,7 +2,7 @@ import { EVERYONE_MEMBER_ID, type CardId, type PauseMode } from "@kitshn/core/cl
 import { beforeEach, describe, expect, it } from "vitest";
 import { PluginError } from "../plugins/contract.ts";
 import { T0, wire, world } from "../reconcile/testkit.ts";
-import type { HookConfig, HookResolution, SecretRef } from "../shared/active-site.ts";
+import type { HookConfig, HookResolution, SecretRef } from "@kitshn/core/active-site";
 import { queueSitesOnPlace, resolveHook, type HookResolveDeps } from "./hooks.ts";
 
 const HOOK_TOKEN = { clientId: "hooks.access", clientSecret: "hooks-secret" };
@@ -26,7 +26,8 @@ function deps(
     [
       ...(more.wires ?? [
         wire("app", { card: "app" }, "alice", { level: "use" }),
-        wire("vault", { card: "vault" }, "alice", { level: "use" }),
+        // Reading a secret needs `control`, narrowed to the secrets that the hooks read.
+        wire("vault", { card: "vault" }, "alice", { level: "control", ops: ["secrets.read.*"] }),
       ]),
       ...(more.publicApp === true ? [wire("open", { card: "app" }, EVERYONE_MEMBER_ID)] : []),
     ],
@@ -52,7 +53,7 @@ function deps(
       expect(placeId).toBe("mac");
       return more.offline !== true;
     },
-    readStore: async (memberId, ref) => {
+    readSecret: async (memberId, ref) => {
       expect(memberId).toBe("alice");
       if (more.store === undefined) throw new PluginError("not-found", "no key");
       return more.store(ref);

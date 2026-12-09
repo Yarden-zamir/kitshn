@@ -118,7 +118,7 @@ async function setup(name: string) {
     "cardId",
   );
   expect(
-    (await op("stores.set", { cardId: vault, key: "ANTHROPIC_API_KEY", value: SECRET, preview: false })).ok,
+    (await op("secrets.set", { cardId: vault, key: "ANTHROPIC_API_KEY", value: SECRET, preview: false })).ok,
   ).toBe(true);
   const cardId = await made(
     "card.create",

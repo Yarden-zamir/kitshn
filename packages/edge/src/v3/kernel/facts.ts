@@ -1,4 +1,4 @@
-import type { MachineStatus } from "../shared/machine.ts";
+import type { MachineStatus } from "@kitshn/core/machine";
 
 /** K-524: the systems that a machine card shows an icon for. */
 const MACHINE_OS = ["macos", "linux", "windows"] as const;

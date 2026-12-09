@@ -25,14 +25,9 @@
     "wrangler": "4.170.0"
   },
   "exports": {
-    "./machine": "./src/v3/shared/machine.ts",
-    "./attest": "./src/v3/shared/attest.ts",
-    "./kinds": "./src/v3/shared/kinds.ts",
     "./reads": "./src/v3/shared/reads.ts",
-    "./backups": "./src/v3/shared/backups.ts",
-    "./history": "./src/v3/shared/history.ts",
     "./store-env": "./src/v3/shared/store-env.ts",
-    "./paths": "./src/v3/shared/paths.ts"
+    "./legacy-cards": "./src/v3/db/legacy-cards.ts"
   },
   "version": "0.0.0"
 }

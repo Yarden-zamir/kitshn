@@ -1,14 +1,6 @@
-// `+ New Card`: one card of a chosen kind in a chosen Room (`card.create`, no machine). Defaults to Private for
-// owners, or the first Room the viewer can create in.
-import type { CardId, Graph, RoomId } from "@kitshn/core/client";
-import {
-  BUILT_IN_CARD_KINDS,
-  ENDPOINT_KIND,
-  FILE_KIND,
-  SECRET_STORE,
-  SITE_KIND,
-  VALUE_STORE,
-} from "@kitshn/edge/kinds";
+// `+ New Card`: one card from a preset of capabilities in a chosen Room (`card.create`, no machine). Defaults to
+// Private for owners, or the first Room the viewer can create in.
+import type { CardId, Graph, JsonObject, RoomId } from "@kitshn/core/client";
 import { useState } from "react";
 import { resultNotice } from "../lib/op.ts";
 import { Button } from "../primitives/Button.tsx";
@@ -28,26 +20,21 @@ import type { RoomsSnapshot } from "./source.ts";
 import type { useRooms } from "./store.ts";
 
 /**
- * The kinds that an edge plugin serves with no machine and no setup (packages/edge/src/v3/shared/kinds.ts), with the
- * body each one reads. Limit: the browser gets no list of creatable kinds from the Worker; revisit when `/api/state`
- * lists the card kinds of the installed plugins. `Other` makes any non-built-in kind with a plain body.
+ * The presets of a new card with no machine and no setup, each as the capabilities that it starts with: a UI shortcut,
+ * since a card has no kind. Every card holds secrets and values; a vault adds their preview policy (`values_meta`).
+ * `plain` is a card with no capability.
  */
 const PRESETS = {
-  [SECRET_STORE]: (title: string) => ({ title }),
-  [VALUE_STORE]: (title: string) => ({ title }),
+  vault: () => ({ values_meta: {} }),
   // The `files` plugin decodes `hostname` (null: not published) and an optional `name` of up to 200 characters.
-  [FILE_KIND]: (title: string) => ({ hostname: null, title, name: title.slice(0, 200) }),
-  [SITE_KIND]: (title: string) => ({ hostname: null, title, name: title.slice(0, 200) }),
-  // The `endpoint` plugin reads `name` for its loopback mesh slug; `endpoint.configure` adds the config later.
-  [ENDPOINT_KIND]: (title: string) => ({ name: title }),
-} as const satisfies Record<string, (title: string) => Record<string, unknown>>;
-type Preset = keyof typeof PRESETS;
-const PRESET_KINDS = Object.keys(PRESETS) as Preset[];
-const OTHER = "other";
-type Choice = Preset | typeof OTHER;
-
-/** `CardKind` of the core ops. */
-const CARD_KIND = /^[a-z][a-z0-9-]{0,63}$/;
+  file: (title: string) => ({ workload: { driver: "file", hostname: null, name: title.slice(0, 200) } }),
+  site: (title: string) => ({ workload: { driver: "site", hostname: null, name: title.slice(0, 200) } }),
+  // `proxy.configure` adds the upstream and the key later.
+  proxy: () => ({ proxy: {} }),
+  plain: () => ({}),
+} as const satisfies Record<string, (title: string) => Record<string, JsonObject>>;
+type Choice = keyof typeof PRESETS;
+const PRESET_LOOKS = Object.keys(PRESETS) as Choice[];
 const MAX_NAME = 80;
 const FORM_ID = "new-card-form";
 
@@ -57,9 +44,26 @@ const isValidFileName = (name: string) =>
   ![...name].some((char) => char === "\\" || char.charCodeAt(0) < 0x20 || char === "\u007f") &&
   !name.split("/").some((segment) => segment === "" || segment === "." || segment === "..");
 
-/** The icon of a kind, as its card face draws it. */
-const kindGlyph = (kind: string) =>
-  glyph(cardFace({ id: kind as CardId, kind, roomId: PRIVATE_ROOM_ID, placeId: null, body: {} }).icon);
+/** The icon of a preset, as the face of its card draws it. */
+const presetGlyph = (choice: Choice) =>
+  glyph(
+    cardFace({
+      id: choice as CardId,
+      roomId: PRIVATE_ROOM_ID,
+      placeId: null,
+      name: choice,
+      icon: null,
+      notes: "",
+      links: [],
+      tags: [],
+      capabilities: Object.fromEntries(
+        Object.entries(PRESETS[choice](choice) as Record<string, JsonObject>).map(([key, config]) => [
+          key,
+          { version: 1, config, grantedBy: null },
+        ]),
+      ),
+    }).icon,
+  );
 
 export interface NewCardDialogProps {
   readonly graph: Graph;
@@ -74,57 +78,46 @@ export interface NewCardDialogProps {
 export function NewCardDialog({ graph, snapshot, now, run, onCreated, onClose }: NewCardDialogProps) {
   const rooms = mapRooms(graph);
   const gateOpts = { complete: snapshot.admin, pauseMode: snapshot.pauseMode };
-  const gateFor = (targetRoomId: RoomId, targetKind: string) =>
+  const gateFor = (targetRoomId: RoomId) =>
     kernelGate(
       graph,
       snapshot.viewer,
       kernelCall({
         name: "card.create",
-        input: { kind: targetKind, roomId: targetRoomId, placeId: null, body: {} },
+        input: { name: "New card", roomId: targetRoomId, placeId: null, capabilities: {} },
       }),
       now,
       gateOpts,
     );
 
-  const [choice, setChoice] = useState<Choice>(SECRET_STORE);
-  const [other, setOther] = useState("");
+  const [choice, setChoice] = useState<Choice>("vault");
   const [name, setName] = useState("");
   const [roomId, setRoomId] = useState<RoomId>(() => {
     // Prefer Private whenever the viewer can create there (including behind a passkey or Ask) so an owner never
     // accidentally drops a new card into a shared Room.
-    if (gateFor(PRIVATE_ROOM_ID, SECRET_STORE).kind !== "deny") return PRIVATE_ROOM_ID;
+    if (gateFor(PRIVATE_ROOM_ID).kind !== "deny") return PRIVATE_ROOM_ID;
     const room =
-      rooms.find((each) => gateFor(each.id, SECRET_STORE).kind === "allow") ??
-      rooms.find((each) => gateFor(each.id, SECRET_STORE).kind !== "deny");
+      rooms.find((each) => gateFor(each.id).kind === "allow") ??
+      rooms.find((each) => gateFor(each.id).kind !== "deny");
     return room?.id ?? PRIVATE_ROOM_ID;
   });
   const [alert, setAlert] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
 
-  const kind = choice === OTHER ? other.trim() : choice;
   const title = name.trim();
-  const badKind = choice === OTHER && kind !== "" && !CARD_KIND.test(kind);
-  const reservedKind = choice === OTHER && kind !== "" && !badKind && BUILT_IN_CARD_KINDS.has(kind);
-  const badFileName = choice === FILE_KIND && title !== "" && !isValidFileName(title);
-  const gate = gateFor(roomId, kind || SECRET_STORE);
-  const ready =
-    title !== "" &&
-    kind !== "" &&
-    !badKind &&
-    !reservedKind &&
-    !badFileName &&
-    gate.kind !== "deny" &&
-    !sending;
+  const badFileName = choice === "file" && title !== "" && !isValidFileName(title);
+  const gate = gateFor(roomId);
+  const ready = title !== "" && !badFileName && gate.kind !== "deny" && !sending;
 
   const create = async () => {
     setSending(true);
     setAlert(null);
     try {
       const created = await run("card.create", {
-        kind,
+        name: title,
         roomId,
         placeId: null,
-        body: choice === OTHER ? { title } : PRESETS[choice](title),
+        capabilities: PRESETS[choice](title),
       });
       if (created.ok) {
         onClose();
@@ -165,41 +158,24 @@ export function NewCardDialog({ graph, snapshot, now, run, onCreated, onClose }:
         }}
       >
         <div className="new-card-section">
-          <span className="label">Kind</span>
-          <div className="new-card-kinds" role="group" aria-label="Kind">
-            {[...PRESET_KINDS, OTHER].map((each) => (
+          <span className="label">Preset</span>
+          <div className="new-card-kinds" role="group" aria-label="Preset">
+            {PRESET_LOOKS.map((each) => (
               <button
                 key={each}
                 type="button"
                 className="new-card-kind"
                 aria-pressed={choice === each}
-                onClick={() => setChoice(each as Choice)}
+                onClick={() => setChoice(each)}
               >
                 <span className="new-card-kind-icon" aria-hidden="true">
-                  {each === OTHER ? <Icon name="plus" /> : kindGlyph(each)}
+                  {each === "plain" ? <Icon name="plus" /> : presetGlyph(each)}
                 </span>
-                <span className="clip">{each === OTHER ? "Other kind" : kindLabel(each)}</span>
+                <span className="clip">{kindLabel(each)}</span>
               </button>
             ))}
           </div>
         </div>
-        {choice === OTHER && (
-          <Field
-            label="Kind name"
-            value={other}
-            maxLength={64}
-            placeholder="my-plugin-card"
-            className="mono"
-            onChange={(event) => setOther(event.target.value)}
-            error={
-              badKind
-                ? "Use lowercase letters, digits and -, starting with a letter."
-                : reservedKind
-                  ? `"${kind}" is a built-in kitshn kind; pick a preset above or use its tool.`
-                  : null
-            }
-          />
-        )}
         <Field
           label="Name"
           value={name}

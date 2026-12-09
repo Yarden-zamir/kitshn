@@ -267,8 +267,8 @@ async function storeValues(client: OpClient, app: App, preview: boolean): Promis
     const swap = app.previews?.stores ?? {};
     const cardId = preview && Object.hasOwn(swap, store) ? swap[store]! : store;
     if (cardId === null) continue;
-    const data = await callData(client, "stores.inject", { cardId, keys: null });
-    if (!isRecord(data) || !isRecord(data["values"])) return fail("stores.inject answered with no values.");
+    const data = await callData(client, "secrets.inject", { cardId, keys: null });
+    if (!isRecord(data) || !isRecord(data["values"])) return fail("secrets.inject answered with no values.");
     for (const [key, value] of Object.entries(data["values"])) {
       // Two stores with one key would leave the app with whichever came last.
       if (from.has(key)) return fail(`The stores ${from.get(key)} and ${cardId} both give ${key}.`);
@@ -452,7 +452,7 @@ async function ensureCard(
   const hostname = field === "compose" ? app.compose!.hostname : app["cf-app"]!.hostname;
   const answer = await client.call("deploy.ensure_card", {
     key,
-    kind: ENSURED_FIELDS[field],
+    driver: ENSURED_FIELDS[field],
     hostnames: hostname === undefined ? [] : [...hostnamesOf(hostname)],
     cardId: null,
     ...(field === "compose" ? { runsOn: [...(app.compose!.runsOn ?? ["docker"])] } : {}),

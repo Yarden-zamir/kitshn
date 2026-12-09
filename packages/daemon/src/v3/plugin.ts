@@ -9,6 +9,7 @@ import {
   type OpSpec,
   type PluginRecipe,
   type DropAccept,
+  type PluginCapability,
   type PluginReport,
   pluginOf,
 } from "./protocol.ts";
@@ -76,6 +77,8 @@ export type OpHandler = {
 export interface MachinePlugin {
   readonly name: string;
   readonly version: string;
+  /** The cards that its ops reach: a `workload` driver, or the `place` card of this machine (`PluginReport`). */
+  readonly capability: PluginCapability;
   /** Keyed by the full op name, `<plugin>.<op>`. */
   readonly ops: Readonly<Record<string, OpHandler>>;
   /** Capability 3: the current exposures. The host reads them again after each op of the plugin. */
@@ -91,6 +94,8 @@ export interface ExternalPlugin {
   readonly ops: readonly OpSpec[];
   readonly recipe?: PluginRecipe;
   readonly accepts?: readonly DropAccept[];
+  /** What its `external:<plugin>` capability needs and excludes on a card. */
+  readonly capability?: PluginCapability;
   call(op: string, context: OpContext): Promise<unknown>;
   openSession(op: string, context: OpContext, peer: ExternalSessionPeer): ExternalSession;
 }
@@ -189,6 +194,7 @@ export class PluginHost {
       plugin: plugin.name,
       version: plugin.version,
       external: false,
+      capability: plugin.capability,
       ops: Object.entries(plugin.ops).map(([name, handler]) => ({
         name,
         mode: handler.mode,
@@ -204,6 +210,7 @@ export class PluginHost {
       ops: [...plugin.ops],
       ...(plugin.recipe === undefined ? {} : { recipe: plugin.recipe }),
       ...(plugin.accepts === undefined ? {} : { accepts: plugin.accepts }),
+      ...(plugin.capability === undefined ? {} : { capability: plugin.capability }),
     }));
     return [...builtIns, ...externals];
   }

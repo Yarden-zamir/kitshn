@@ -1,18 +1,28 @@
-// Config drift of app cards (#384). Each deploy, rollback or redeploy of a `compose-app` or `cf-app` card stores a
+// Config drift of app cards (#384). Each deploy, rollback or redeploy of a `compose` or `cf-worker` workload stores a
 // fingerprint of the production env that kitshn's stores give it, with its env bindings. When a store value or the
 // bindings change, kitshn computes it again for the apps that read that store: a different fingerprint sets
-// `card.body.configDrift` ("Out of date"), the same one (an edit that was undone) clears it. The fingerprint is an
-// HMAC under a key derived from KITSHN_STORES_KEY, so it tells nothing about a value; the card body names stores only.
-import type { CardConfigDrift, CardDeployState, CardId, DeployMeta } from "@kitshn/core";
+// `configDrift` in the workload config ("Out of date"), the same one (an edit that was undone) clears it. The
+// fingerprint is an HMAC under a key derived from KITSHN_STORES_KEY, so it tells nothing about a value; the config names
+// stores only.
+import {
+  previewOf,
+  workloadDriver,
+  type CardConfigDrift,
+  type CardDeployState,
+  type CardId,
+  type DeployMeta,
+  type JsonObject,
+} from "@kitshn/core";
 import type { EnvBindings } from "../../../../kitshn/src/v3/env.ts";
 import { conventionStore } from "../../../../kitshn/src/v3/env-rules.ts";
 import * as store from "../db/store.ts";
-import { CF_APP_KIND, COMPOSE_APP_KIND } from "../shared/kinds.ts";
 import { kernelProdEnv, type StoresConfig } from "../plugins/stores.ts";
 
 export const ENV_FINGERPRINT_KIND = "deploy-env-fp";
-/** The kinds of app card whose deploys kitshn fingerprints. */
-const APP_KINDS: readonly string[] = [COMPOSE_APP_KIND, CF_APP_KIND];
+/** The workload drivers whose deploys kitshn fingerprints. */
+const APP_DRIVERS: readonly string[] = ["compose", "cf-worker"];
+
+const isAppCard = (card: store.Card) => APP_DRIVERS.includes(workloadDriver(card) ?? "");
 
 const encoder = new TextEncoder();
 
@@ -72,16 +82,11 @@ function writeFingerprint(sql: SqlStorage, cardId: CardId, fingerprint: string) 
   store.putPluginKv(sql, ENV_FINGERPRINT_KIND, cardId, encoder.encode(fingerprint).buffer as ArrayBuffer);
 }
 
-const bodyOf = (card: store.Card): Record<string, store.Json> =>
-  typeof card.body === "object" && card.body !== null && !Array.isArray(card.body)
-    ? (card.body as Record<string, store.Json>)
-    : {};
-
-/** A production app card of a kind that kitshn fingerprints. A preview reads preview values, so it is left out. */
+/** A production app card that kitshn fingerprints. A preview reads preview values, so it is left out. */
 function appCard(sql: SqlStorage, cardId: CardId): store.Card | null {
   const card = store.getCard(sql, cardId);
-  if (card === null || !APP_KINDS.includes(card.kind)) return null;
-  return typeof bodyOf(card)["previewOf"] === "string" ? null : card;
+  if (card === null || !isAppCard(card)) return null;
+  return previewOf(card) === null ? card : null;
 }
 
 /** The fingerprint of the env that the stores give a card now, or null when kitshn cannot read it. */
@@ -103,7 +108,7 @@ export interface DriftDeps {
 
 /**
  * A deploy, rollback or redeploy of `cardId` succeeded: store its fingerprint and clear its drift. With `deploy`, the
- * release that runs now goes to `card.body.deploy`.
+ * release that runs now goes to `deploy` of the workload config.
  */
 export async function deployed(deps: DriftDeps, cardId: CardId, deploy: DeployMeta | null): Promise<void> {
   const { sql } = deps;
@@ -111,20 +116,19 @@ export async function deployed(deps: DriftDeps, cardId: CardId, deploy: DeployMe
   if (card === null) return;
   const fingerprint = deps.stores === null ? null : await currentFingerprint(deps.stores, cardId);
   if (fingerprint !== null) writeFingerprint(sql, cardId, fingerprint);
-  const body = bodyOf(card);
-  const next: Record<string, store.Json> = { ...body };
-  delete next["configDrift"];
-  if (deploy !== null)
-    next["deploy"] = {
+  const changed = store.patchCapabilityConfig(sql, cardId, "workload", (config) => {
+    const { configDrift: _drift, ...next } = config;
+    if (deploy === null) return next;
+    const state: CardDeployState = {
       activeRelease: deploy.releaseTag,
       retainedReleases: [...deploy.retainedReleases],
       strategy: deploy.strategy,
       commit: deploy.commit,
       at: deps.now(),
-    } satisfies CardDeployState;
-  if (JSON.stringify(next) === JSON.stringify(body)) return;
-  store.putCard(sql, { ...card, body: next });
-  deps.changed();
+    };
+    return { ...next, deploy: state as unknown as JsonObject };
+  });
+  if (changed) deps.changed();
 }
 
 /**
@@ -135,12 +139,12 @@ export function removed(deps: DriftDeps, cardId: CardId): void {
   const { sql } = deps;
   store.deletePluginKv(sql, ENV_FINGERPRINT_KIND, cardId);
   const card = store.getCard(sql, cardId);
-  if (card === null || !APP_KINDS.includes(card.kind)) return;
-  const body = bodyOf(card);
-  if (!("deploy" in body) && !("configDrift" in body)) return;
-  const { deploy: _deploy, configDrift: _drift, ...rest } = body;
-  store.putCard(sql, { ...card, body: rest });
-  deps.changed();
+  if (card === null || !isAppCard(card)) return;
+  const changed = store.patchCapabilityConfig(sql, cardId, "workload", (config) => {
+    const { deploy: _deploy, configDrift: _drift, ...rest } = config;
+    return rest;
+  });
+  if (changed) deps.changed();
 }
 
 /** Whether an app reads keys of `storeId`: its bags, its bindings, a `from` of its env, or its convention stores. */
@@ -181,20 +185,18 @@ export async function envChanged(
     if (card === null || stored === null) continue;
     const now = await currentFingerprint(stores, cardId);
     if (now === null) continue;
-    const body = bodyOf(card);
-    const previous = body["configDrift"] as CardConfigDrift | null | undefined;
-    const next: Record<string, store.Json> = { ...body };
-    if (now === stored) delete next["configDrift"];
-    else {
-      const named = "storeId" in change ? [change.storeId] : [];
-      next["configDrift"] = {
-        since: previous?.since ?? deps.now(),
-        stores: [...new Set([...(previous?.stores ?? []), ...named])],
-      } satisfies CardConfigDrift;
-    }
-    if (JSON.stringify(next) === JSON.stringify(body)) continue;
-    store.putCard(sql, { ...card, body: next });
-    changed = true;
+    changed =
+      store.patchCapabilityConfig(sql, cardId, "workload", (config) => {
+        const previous = config["configDrift"] as CardConfigDrift | null | undefined;
+        const { configDrift: _drift, ...next } = config;
+        if (now === stored) return next;
+        const named = "storeId" in change ? [change.storeId] : [];
+        const drift: CardConfigDrift = {
+          since: previous?.since ?? deps.now(),
+          stores: [...new Set([...(previous?.stores ?? []), ...named])],
+        };
+        return { ...next, configDrift: drift as unknown as JsonObject };
+      }) || changed;
   }
   if (changed) deps.changed();
 }

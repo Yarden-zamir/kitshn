@@ -7,7 +7,7 @@ import {
   type HistoryItem,
   type HistoryQuery,
   type HistoryResponse,
-} from "@kitshn/edge/history";
+} from "@kitshn/core/history";
 import type { PluginsList } from "@kitshn/edge/reads";
 import { getJson, isRecord } from "../lib/kernel.ts";
 import { callOp, fetchWithAuthRedirect, OpTransportError, pluginData } from "../lib/op.ts";
@@ -357,7 +357,7 @@ export function decodePlugins(body: unknown): PluginsList {
   listOf(body, "edgePlugins", path, {
     name: str,
     enabled: bool,
-    cardKinds: Array.isArray,
+    looks: Array.isArray,
     ops: Array.isArray,
   });
   listOf(body, "machines", path, {

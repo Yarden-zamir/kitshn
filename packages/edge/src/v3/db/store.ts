@@ -1,4 +1,17 @@
-import { EVERYONE_MEMBER_ID } from "@kitshn/core/client";
+import {
+  CARD_TAGS,
+  EVERYONE_MEMBER_ID,
+  LINK_RELATIONS,
+  isCapabilityKey,
+  isJsonObject,
+  type CapabilityKey,
+  type CardCapabilities,
+  type CardCapability,
+  type CardLink,
+  type CardTag,
+  type JsonObject,
+  type LinkRelation,
+} from "@kitshn/core/client";
 import { ICON_TYPES, type IconType } from "kitshn/icon";
 import {
   ACTIVE_JOB_STATES,
@@ -108,53 +121,294 @@ export const deleteRoom = (sql: SqlStorage, id: string): void => {
 
 // ── cards ─────────────────────────────────────────────────────────────────────
 
+/** A card row with its capabilities, links and tags. The whole state that `putCard` writes. */
 export interface Card {
   readonly id: string;
-  readonly kind: string;
   readonly placeId: string | null;
   readonly roomId: string;
-  /** Exposures and plugin data; the kernel decodes it. */
-  readonly body: Json;
+  readonly name: string;
+  readonly icon: string | null;
+  readonly notes: string;
+  readonly capabilities: CardCapabilities;
+  readonly links: ReadonlyArray<CardLink>;
+  readonly tags: ReadonlyArray<CardTag>;
 }
+/** A card without its capabilities: what the `cards` row, `card_links` and `card_tags` hold. */
+export type CardRowState = Omit<Card, "capabilities">;
 type CardRow = {
   id: string;
-  kind: string;
   place_id: string | null;
   room_id: string;
-  body: string;
+  name: string;
+  icon: string | null;
+  notes: string;
 };
-const card = (row: CardRow): Card => ({
+type CapabilityRow = { capability: string; version: number; config: string; granted_by: string | null };
+type LinkRow = { relation: string; to_card_id: string; config: string };
+
+const jsonObject = (text: string): JsonObject => {
+  const value = parse(text);
+  if (!isJsonObject(value)) throw new Error(`expected a JSON object, got ${text}`);
+  return value;
+};
+
+/** The capabilities of one card. */
+export const capabilitiesOf = (sql: SqlStorage, cardId: string): CardCapabilities =>
+  Object.fromEntries(
+    sql
+      .exec<CapabilityRow>(
+        "SELECT capability, version, config, granted_by FROM card_capabilities WHERE card_id = ? ORDER BY capability",
+        cardId,
+      )
+      .toArray()
+      .map((row) => {
+        if (!isCapabilityKey(row.capability))
+          throw new Error(`card ${cardId} has the bad capability ${row.capability}`);
+        return [
+          row.capability,
+          { version: row.version, config: jsonObject(row.config), grantedBy: row.granted_by },
+        ];
+      }),
+  );
+
+export const getCapability = (sql: SqlStorage, cardId: string, key: CapabilityKey): CardCapability | null =>
+  capabilitiesOf(sql, cardId)[key] ?? null;
+
+const linksOf = (sql: SqlStorage, cardId: string): CardLink[] =>
+  sql
+    .exec<LinkRow>(
+      "SELECT relation, to_card_id, config FROM card_links WHERE from_card_id = ? ORDER BY relation, to_card_id",
+      cardId,
+    )
+    .toArray()
+    .map((row) => ({
+      relation: oneOf(LINK_RELATIONS, row.relation),
+      toCardId: row.to_card_id,
+      config: jsonObject(row.config),
+    }));
+
+const tagsOf = (sql: SqlStorage, cardId: string): CardTag[] =>
+  sql
+    .exec<{ tag: string }>("SELECT tag FROM card_tags WHERE card_id = ? ORDER BY tag", cardId)
+    .toArray()
+    .map((row) => oneOf(CARD_TAGS, row.tag));
+
+const card = (sql: SqlStorage, row: CardRow): Card => ({
   id: row.id,
-  kind: row.kind,
   placeId: row.place_id,
   roomId: row.room_id,
-  body: parse(row.body),
+  name: row.name,
+  icon: row.icon,
+  notes: row.notes,
+  capabilities: capabilitiesOf(sql, row.id),
+  links: linksOf(sql, row.id),
+  tags: tagsOf(sql, row.id),
 });
 
-export const putCard = (sql: SqlStorage, value: Card): void => {
+/** Writes the `cards` row, its links and its tags; capabilities stay as they are (`putCapability`). */
+export const putCardRow = (sql: SqlStorage, value: CardRowState): void => {
   sql.exec(
-    `INSERT INTO cards (id, kind, place_id, room_id, body) VALUES (?, ?, ?, ?, ?)
-     ON CONFLICT (id) DO UPDATE SET kind = excluded.kind, place_id = excluded.place_id,
-       room_id = excluded.room_id, body = excluded.body`,
+    `INSERT INTO cards (id, place_id, room_id, name, icon, notes) VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT (id) DO UPDATE SET place_id = excluded.place_id, room_id = excluded.room_id,
+       name = excluded.name, icon = excluded.icon, notes = excluded.notes`,
     value.id,
-    value.kind,
     value.placeId,
     value.roomId,
-    JSON.stringify(value.body),
+    value.name,
+    value.icon,
+    value.notes,
+  );
+  sql.exec("DELETE FROM card_links WHERE from_card_id = ?", value.id);
+  for (const link of value.links)
+    sql.exec(
+      "INSERT INTO card_links (from_card_id, relation, to_card_id, config) VALUES (?, ?, ?, ?)",
+      value.id,
+      link.relation,
+      link.toCardId,
+      JSON.stringify(link.config),
+    );
+  sql.exec("DELETE FROM card_tags WHERE card_id = ?", value.id);
+  for (const tag of value.tags) sql.exec("INSERT INTO card_tags (card_id, tag) VALUES (?, ?)", value.id, tag);
+};
+
+/** Writes one capability, or deletes it for null. The kernel writes through the Writer, which records it. */
+export const putCapability = (
+  sql: SqlStorage,
+  cardId: string,
+  key: CapabilityKey,
+  value: CardCapability | null,
+): void => {
+  if (value === null) {
+    sql.exec("DELETE FROM card_capabilities WHERE card_id = ? AND capability = ?", cardId, key);
+    return;
+  }
+  sql.exec(
+    `INSERT INTO card_capabilities (card_id, capability, version, config, granted_by) VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT (card_id, capability) DO UPDATE SET version = excluded.version, config = excluded.config,
+       granted_by = excluded.granted_by`,
+    cardId,
+    key,
+    value.version,
+    JSON.stringify(value.config),
+    value.grantedBy,
   );
 };
 
+/** Writes the whole state of a card: its row, links, tags and exactly these capabilities. */
+export const putCard = (sql: SqlStorage, value: Card): void => {
+  putCardRow(sql, value);
+  const keep = new Set<string>(Object.keys(value.capabilities));
+  for (const key of Object.keys(capabilitiesOf(sql, value.id)) as CapabilityKey[])
+    if (!keep.has(key)) putCapability(sql, value.id, key, null);
+  for (const [key, capability] of Object.entries(value.capabilities) as [CapabilityKey, CardCapability][])
+    putCapability(sql, value.id, key, capability);
+};
+
 export const getCard = (sql: SqlStorage, id: string): Card | null => {
-  const row = first(sql.exec<CardRow>("SELECT * FROM cards WHERE id = ?", id).toArray());
-  return row === null ? null : card(row);
+  const row = first(
+    sql
+      .exec<CardRow>("SELECT id, place_id, room_id, name, icon, notes FROM cards WHERE id = ?", id)
+      .toArray(),
+  );
+  return row === null ? null : card(sql, row);
 };
 
 export const cardsInRoom = (sql: SqlStorage, roomId: string): ReadonlyArray<Card> =>
-  sql.exec<CardRow>("SELECT * FROM cards WHERE room_id = ? ORDER BY id", roomId).toArray().map(card);
+  sql
+    .exec<CardRow>(
+      "SELECT id, place_id, room_id, name, icon, notes FROM cards WHERE room_id = ? ORDER BY id",
+      roomId,
+    )
+    .toArray()
+    .map((row) => card(sql, row));
+
+/** Every card, by id. */
+export const listCards = (sql: SqlStorage): ReadonlyArray<Card> =>
+  sql
+    .exec<CardRow>("SELECT id, place_id, room_id, name, icon, notes FROM cards ORDER BY id")
+    .toArray()
+    .map((row) => card(sql, row));
+
+/** The cards that link to `cardId`, with the relation. */
+export const linksTo = (
+  sql: SqlStorage,
+  cardId: string,
+): ReadonlyArray<{ readonly fromCardId: string; readonly relation: LinkRelation }> =>
+  sql
+    .exec<{ from_card_id: string; relation: string }>(
+      "SELECT from_card_id, relation FROM card_links WHERE to_card_id = ? ORDER BY from_card_id, relation",
+      cardId,
+    )
+    .toArray()
+    .map((row) => ({ fromCardId: row.from_card_id, relation: oneOf(LINK_RELATIONS, row.relation) }));
 
 export const deleteCard = (sql: SqlStorage, id: string): void => {
   sql.exec("DELETE FROM cards WHERE id = ?", id);
 };
+
+// ── capability_sync ───────────────────────────────────────────────────────────
+
+export interface CapabilitySync {
+  readonly cardId: string;
+  readonly capability: string;
+  /** null: the capability went, so its effects go too. */
+  readonly desiredVersion: number | null;
+  readonly appliedVersion: number | null;
+  readonly error: string | null;
+  readonly retryAt: number | null;
+}
+type SyncRow = {
+  card_id: string;
+  capability: string;
+  desired_version: number | null;
+  applied_version: number | null;
+  error: string | null;
+  retry_at: number | null;
+};
+const sync = (row: SyncRow): CapabilitySync => ({
+  cardId: row.card_id,
+  capability: row.capability,
+  desiredVersion: row.desired_version,
+  appliedVersion: row.applied_version,
+  error: row.error,
+  retryAt: row.retry_at,
+});
+
+/** A commit wants this version of a capability applied (null: removed). The error and retry of the last try go. */
+export const markCapabilityDesired = (
+  sql: SqlStorage,
+  cardId: string,
+  capability: string,
+  version: number | null,
+) => {
+  sql.exec(
+    `INSERT INTO capability_sync (card_id, capability, desired_version) VALUES (?, ?, ?)
+     ON CONFLICT (card_id, capability) DO UPDATE SET desired_version = excluded.desired_version, error = NULL,
+       retry_at = NULL`,
+    cardId,
+    capability,
+    version,
+  );
+};
+
+/** A reconciler applied what was desired: the version is applied, and a removed capability leaves no row. */
+export const markCapabilityApplied = (
+  sql: SqlStorage,
+  cardId: string,
+  capability: string,
+  version: number | null,
+) => {
+  if (version === null) {
+    sql.exec(
+      "DELETE FROM capability_sync WHERE card_id = ? AND capability = ? AND desired_version IS NULL",
+      cardId,
+      capability,
+    );
+    return;
+  }
+  sql.exec(
+    `UPDATE capability_sync SET applied_version = ?, error = NULL, retry_at = NULL
+     WHERE card_id = ? AND capability = ? AND desired_version = ?`,
+    version,
+    cardId,
+    capability,
+    version,
+  );
+};
+
+/** A reconciler failed: keep the error and when to try again. */
+export const markCapabilityFailed = (
+  sql: SqlStorage,
+  cardId: string,
+  capability: string,
+  error: string,
+  retryAt: number,
+) => {
+  sql.exec(
+    "UPDATE capability_sync SET error = ?, retry_at = ? WHERE card_id = ? AND capability = ?",
+    error,
+    retryAt,
+    cardId,
+    capability,
+  );
+};
+
+/** The capabilities whose desired version is not applied yet. */
+export const pendingCapabilitySync = (sql: SqlStorage): ReadonlyArray<CapabilitySync> =>
+  sql
+    .exec<SyncRow>(
+      `SELECT * FROM capability_sync
+       WHERE desired_version IS NULL OR applied_version IS NULL OR applied_version != desired_version
+       ORDER BY card_id, capability`,
+    )
+    .toArray()
+    .map(sync);
+
+export const capabilitySyncOf = (sql: SqlStorage, cardId: string): ReadonlyArray<CapabilitySync> =>
+  sql
+    .exec<SyncRow>("SELECT * FROM capability_sync WHERE card_id = ? ORDER BY capability", cardId)
+    .toArray()
+    .map(sync);
 
 // ── members and member sets ───────────────────────────────────────────────────
 
@@ -929,6 +1183,7 @@ export const EXPORT_EXCLUDED = [
   "secrets",
   "offline_drops",
   "action_schedules",
+  "capability_sync",
 ] as const satisfies ReadonlyArray<TableName>;
 export type ExportedTable = Exclude<TableName, (typeof EXPORT_EXCLUDED)[number]>;
 export type StateRows = Readonly<Record<ExportedTable, ReadonlyArray<Record<string, SqlStorageValue>>>>;
@@ -944,3 +1199,22 @@ export function stateRows(sql: SqlStorage): StateRows {
     names.map((name) => [name, sql.exec(`SELECT * FROM "${name}"`).toArray()]),
   ) as Record<ExportedTable, Array<Record<string, SqlStorageValue>>>;
 }
+
+/**
+ * Rewrites the config of one capability in place, at the same version and outside History: for the state that a
+ * reconciler or a Job reports back (the release that runs, config drift), never for what a caller wants. Returns
+ * whether the config changed.
+ */
+export const patchCapabilityConfig = (
+  sql: SqlStorage,
+  cardId: string,
+  key: CapabilityKey,
+  patch: (config: JsonObject) => JsonObject,
+): boolean => {
+  const current = getCapability(sql, cardId, key);
+  if (current === null) return false;
+  const config = patch(current.config);
+  if (JSON.stringify(config) === JSON.stringify(current.config)) return false;
+  putCapability(sql, cardId, key, { ...current, config });
+  return true;
+};

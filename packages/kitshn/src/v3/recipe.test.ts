@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { APP_FIELDS } from "../../../edge/src/v3/shared/kinds.ts";
+import { APP_FIELDS } from "@kitshn/core/plugin-names";
 import {
   buildActionArgv,
   cardOf,

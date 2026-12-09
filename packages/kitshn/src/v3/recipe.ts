@@ -13,8 +13,8 @@ import {
   keysMatch,
   placeholdersOf,
 } from "@kitshn/core";
-import { ActiveConfigSchema, cronProblem } from "../../../edge/src/v3/shared/active-site.ts";
-import { pluginNameProblem } from "../../../edge/src/v3/shared/kinds.ts";
+import { ActiveConfigSchema, cronProblem } from "@kitshn/core/active-site";
+import { pluginNameProblem } from "@kitshn/core/plugin-names";
 import { Schema } from "effect";
 import { AppKey, deployOrder } from "../recipe.ts";
 import { EnvSchema, envSchemaIssues } from "./env.ts";
@@ -506,7 +506,8 @@ export function pluginFieldOf(app: App): PluginField {
 }
 
 /** The fields whose card kitshn resolves on deploy with `deploy.ensure_card` when the recipe names no card. */
-export const ENSURED_FIELDS = { compose: "compose-app", "cf-app": "cf-app" } as const;
+/** The workload driver of the card that `deploy.ensure_card` finds or makes for each field. */
+export const ENSURED_FIELDS = { compose: "compose", "cf-app": "cf-worker" } as const;
 export type EnsuredField = keyof typeof ENSURED_FIELDS;
 export const isEnsuredField = (field: PluginField): field is EnsuredField =>
   Object.hasOwn(ENSURED_FIELDS, field);

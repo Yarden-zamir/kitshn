@@ -4,7 +4,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import type { ActiveConfig } from "../../../edge/src/v3/shared/active-site.ts";
+import type { ActiveConfig } from "@kitshn/core/active-site";
 import { SDK_SOURCE } from "../../../edge/src/v3/site/sdk.ts";
 import { startActiveTry, type ActiveTryServer } from "./active-try.ts";
 

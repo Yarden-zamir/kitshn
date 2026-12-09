@@ -13,8 +13,8 @@ describe("servableOps", () => {
 });
 
 describe("ownAccepts", () => {
-  it("drops a drop accept that names an op or a card kind of another plugin", () => {
-    const own = { label: "Open", extensions: [".t3"], op: "t3.open", cardKind: "t3-thread" };
+  it("drops a drop accept that names an op of another plugin", () => {
+    const own = { label: "Open", extensions: [".t3"], op: "t3.open", cardType: "thread" };
     const plugin = {
       plugin: "t3",
       version: "1",
@@ -29,7 +29,6 @@ describe("ownAccepts", () => {
         own,
         { label: "Tail", extensions: [".t3"], op: "t3.tail" },
         { label: "Forged op", extensions: [".t3"], op: "compose.down" },
-        { label: "Forged kind", extensions: [".t3"], op: "t3.open", cardKind: "compose-app" },
       ],
     } as const;
     expect(ownAccepts(plugin)).toEqual([own]);

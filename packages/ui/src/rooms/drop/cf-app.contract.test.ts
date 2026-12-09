@@ -1,7 +1,7 @@
 // @vitest-environment node
 // The cf-app executors of a drop against the real `cf-app` edge plugin: what the map sends must decode there and
 // deploy, also for a card that `card.create` made with no `script` and no `hostnames`.
-import type { CardId, RoomId } from "@kitshn/core/client";
+import type { Card, CardId, JsonObject, RoomId } from "@kitshn/core/client";
 import { describe, expect, it } from "vitest";
 import { cfAppPlugin, type CloudflareApi } from "../../../../edge/src/v3/plugins/cf-app.ts";
 import { PluginError } from "../../../../edge/src/v3/plugins/contract.ts";
@@ -13,9 +13,9 @@ import type { DropInput, DropOps } from "./types.ts";
 
 const ROOM = "team" as RoomId;
 
-/** A kitshn of one room: `card.create` keeps the body as is, `onDeploy` writes back what the kernel writes. */
+/** A kitshn of one room: `card.create` keeps the capabilities as they are, `onDeploy` writes back what the kernel writes. */
 function kitshn() {
-  const cards = new Map<string, { id: CardId; kind: string; body: Record<string, unknown> }>();
+  const cards = new Map<string, Card>();
   const cloudflare: string[] = [];
   const api: CloudflareApi = {
     async call<T>(method: string, path: string, body?: unknown) {
@@ -40,16 +40,41 @@ function kitshn() {
     cards: { get: (id) => cards.get(id) ?? null },
     onDeploy: (cardId, deployed) => {
       const card = cards.get(cardId)!;
-      card.body = { ...card.body, script: deployed.script, hostnames: [...deployed.hostnames] };
+      const workload = card.capabilities.workload!;
+      cards.set(cardId, {
+        ...card,
+        capabilities: {
+          ...card.capabilities,
+          workload: {
+            ...workload,
+            config: { ...workload.config, script: deployed.script, hostnames: [...deployed.hostnames] },
+          },
+        },
+      });
     },
   });
   let next = 0;
   const ops: DropOps = {
-    kernel: (async (name: string, input: { kind: string; body: Record<string, unknown> }) => {
+    kernel: (async (name: string, input: { name: string; capabilities: Record<string, JsonObject> }) => {
       if (name !== "card.create") throw new Error(`unexpected ${name}`);
       next += 1;
       const cardId = `card${next}` as CardId;
-      cards.set(cardId, { id: cardId, kind: input.kind, body: input.body });
+      cards.set(cardId, {
+        id: cardId,
+        roomId: ROOM,
+        placeId: null,
+        name: input.name,
+        icon: null,
+        notes: "",
+        links: [],
+        tags: [],
+        capabilities: Object.fromEntries(
+          Object.entries(input.capabilities).map(([key, config]) => [
+            key,
+            { version: 1, config, grantedBy: null },
+          ]),
+        ),
+      });
       return { ok: true, data: { cardId, changeId: "x" } };
     }) as DropOps["kernel"],
     plugin: async (name, input, bytes) => {
@@ -83,16 +108,16 @@ describe("cf-app drops against the cf-app plugin", () => {
   it("deploys a Worker with no address to the default script, and writes the script back", async () => {
     const { cards, cloudflare, ops, registry } = kitshn();
     const created = await ops.kernel("card.create", {
-      kind: "cf-app",
+      name: "fresh",
       roomId: ROOM,
       placeId: null,
-      body: { title: "fresh" },
+      capabilities: { workload: { driver: "cf-worker" } },
     });
     if (!created.ok) throw new Error("no card");
     // A card before its first deploy reads, summarizes and exposes nothing without throwing.
     const fresh = cards.get(created.data.cardId)!;
     expect(registry.exposuresOf(fresh)).toEqual([]);
-    expect(registry.cardKinds.get("cf-app")?.card.summarize?.(fresh.body)).toEqual({
+    expect(registry.looks.get("cf-worker")?.card.summarize?.(fresh)).toEqual({
       status: "unknown",
       facts: [],
     });
@@ -100,14 +125,21 @@ describe("cf-app drops against the cf-app plugin", () => {
     expect(await deployWorker("export default { fetch() {} }", input(null), ops)).toEqual({
       cardIds: ["card2"],
     });
-    expect(cards.get("card2")?.body).toEqual({ title: "blog", script: "kitshn-card2", hostnames: [] });
+    expect(cards.get("card2")?.capabilities.workload?.config).toEqual({
+      driver: "cf-worker",
+      script: "kitshn-card2",
+      hostnames: [],
+    });
     expect(cloudflare).toContain("UPLOAD /accounts/acct/workers/scripts/kitshn-card2");
   });
 
   it("deploys a Worker and a static site at an address", async () => {
     const { cards, ops, registry } = kitshn();
     await deployWorker("export default { fetch() {} }", input("w.example.com"), ops);
-    expect(cards.get("card1")?.body).toMatchObject({ script: "kitshn-card1", hostnames: ["w.example.com"] });
+    expect(cards.get("card1")?.capabilities.workload?.config).toMatchObject({
+      script: "kitshn-card1",
+      hostnames: ["w.example.com"],
+    });
     expect(registry.exposuresOf(cards.get("card1")!)).toEqual([
       {
         hostname: "w.example.com",
@@ -124,6 +156,9 @@ describe("cf-app drops against the cf-app plugin", () => {
       folderName: "blog",
     });
     await deployAssets(sitePages(site.files), input(null), ops);
-    expect(cards.get("card2")?.body).toMatchObject({ script: "kitshn-card2", hostnames: [] });
+    expect(cards.get("card2")?.capabilities.workload?.config).toMatchObject({
+      script: "kitshn-card2",
+      hostnames: [],
+    });
   });
 });

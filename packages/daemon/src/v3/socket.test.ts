@@ -1,5 +1,5 @@
-import { signAttestation, verifyAttestation, verifyPluginCall } from "@kitshn/edge/attest";
-import { newMachineKey, type MachinePrivateKey } from "@kitshn/edge/machine";
+import { signAttestation, verifyAttestation, verifyPluginCall } from "@kitshn/core/attest";
+import { newMachineKey, type MachinePrivateKey } from "@kitshn/core/machine";
 import { decodeFrame, encodeFrame } from "@kitshn/core/client";
 import { SignJWT, createLocalJWKSet, exportJWK, generateKeyPair } from "jose";
 import { existsSync, mkdirSync, statSync, symlinkSync } from "node:fs";
@@ -287,20 +287,6 @@ describe("local plugin socket", () => {
     });
     await stray.closed;
     expect(second.host.report()).toEqual([]);
-
-    // A card kind of another plugin, such as `compose-app`, is refused too.
-    const third = await setup();
-    const forged = pluginClient(third.path);
-    forged.send({
-      ...t3,
-      accepts: [{ label: "App", extensions: [".x"], op: "t3code.logs", cardKind: "compose-app" }],
-    });
-    expect(await forged.reply("1")).toMatchObject({
-      ok: false,
-      error: expect.stringContaining("compose-app is no card kind of t3code"),
-    });
-    await forged.closed;
-    expect(third.host.report()).toEqual([]);
   });
 
   it("knows a machine visitor as its place and says why a check fails", async () => {
@@ -442,14 +428,34 @@ describe("local plugin socket", () => {
     const client = pluginClient(path);
     client.send(t3);
     await client.reply("1");
-    const create = (kind: string) => ({ kind, roomId: "dev", placeId: null, body: {} });
-    client.send({ type: "call-op", id: "o1", op: "card.create", input: create("t3code-thread") });
-    client.send({ type: "call-op", id: "o2", op: "card.create", input: create("compose-app") });
+    const create = (capabilities: object) => ({ name: "Thread", roomId: "dev", placeId: null, capabilities });
+    client.send({
+      type: "call-op",
+      id: "o1",
+      op: "card.create",
+      input: create({ "external:t3code": { type: "thread" } }),
+    });
+    client.send({
+      type: "call-op",
+      id: "o2",
+      op: "card.create",
+      input: create({ workload: { driver: "compose" } }),
+    });
     client.send({ type: "call-op", id: "o3", op: "wire.set", input: {} });
+    client.send({
+      type: "call-op",
+      id: "o4",
+      op: "card.set_capability",
+      input: { cardId: "c1", capability: "external:other", config: {} },
+    });
     expect(await client.reply("o1")).toMatchObject({ ok: true });
     expect(await client.reply("o2")).toMatchObject({
       ok: false,
-      error: expect.stringContaining("t3code-<name>"),
+      error: expect.stringContaining("exactly its own capability external:t3code"),
+    });
+    expect(await client.reply("o4")).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("only its own capability external:t3code"),
     });
     expect(await client.reply("o3")).toMatchObject({
       ok: false,
@@ -474,7 +480,7 @@ describe("local plugin socket", () => {
     const client = pluginClient(path);
     client.send(t3);
     await client.reply("1");
-    const input = { kind: "t3code-thread", roomId: "dev", placeId: null, body: {} };
+    const input = { name: "Thread", roomId: "dev", placeId: null, capabilities: { "external:t3code": {} } };
     client.send({ type: "call-op", id: "o1", op: "card.create", input });
     expect(await client.reply("o1")).toMatchObject({
       ok: false,
@@ -483,23 +489,25 @@ describe("local plugin socket", () => {
     expect(calls).toHaveLength(0);
   });
 
-  it("lets a plugin expose only cards of its own kinds, with no reserved name", () => {
-    const table = (kind?: string) => ({
+  it("lets a plugin expose only cards that hold its own external capability", () => {
+    const table = (capabilities?: string[]) => ({
       cardId: C("c"),
-      ...(kind === undefined ? {} : { kind }),
+      ...(capabilities === undefined ? {} : { capabilities }),
       public: false,
       rows: [],
     });
-    expect(exposureProblem("t3code", table("t3code-app"), C("c"))).toBeNull();
-    expect(exposureProblem("t3code", table("t3code"), C("c"))).toBeNull();
+    expect(exposureProblem("t3code", table(["external:t3code"]), C("c"))).toBeNull();
+    expect(exposureProblem("t3code", table(["actions", "external:t3code"]), C("c"))).toBeNull();
     expect(exposureProblem("t3code", null, C("c"))).toContain("not placed on this machine");
-    for (const kind of ["compose-app", "claude-proxy-endpoint", "t3codex", "place"])
-      expect(exposureProblem("t3code", table(kind), C("c"))).toContain(`not ${kind}`);
-    // A name that owns a kind of kitshn itself exposes nothing, not even a card of a kind that it would own.
-    expect(exposureProblem("local", table("local-port"), C("c"))).toContain("exposes only cards");
-    expect(exposureProblem("compose", table("compose-app"), C("c"))).toContain("exposes only cards");
-    // A Worker older than the kind field sends none, so nothing is exposed until it upgrades.
-    expect(exposureProblem("t3code", table(), C("c"))).toContain("until kitshn upgrades");
+    // Another plugin's capability, a built-in one, and a table with none expose nothing.
+    for (const capabilities of [
+      ["external:claude-proxy"],
+      ["external:t3codex"],
+      ["workload"],
+      ["place"],
+      undefined,
+    ])
+      expect(exposureProblem("t3code", table(capabilities), C("c"))).toContain("exposes only cards");
   });
 
   it("routes Worker ops to the plugin process", async () => {
@@ -519,8 +527,8 @@ describe("local plugin socket", () => {
     reach.replace([{ cardId: C("peer"), machineId: "m2", address: "peer.example.com" }]);
     grants.replace(
       [
-        { cardId: C("t3"), kind: "t3code-app", public: false, rows: [] },
-        { cardId: C("app"), kind: "compose-app", public: false, rows: [] },
+        { cardId: C("t3"), capabilities: ["external:t3code"], public: false, rows: [] },
+        { cardId: C("app"), capabilities: ["workload"], public: false, rows: [] },
       ],
       "h",
     );
@@ -547,13 +555,13 @@ describe("local plugin socket", () => {
       hostname: "t3.example.com",
       service: { kind: "port", port: 3773 },
     };
-    // A placed card of another plugin's kind takes no exposure of this plugin.
+    // A placed card without this plugin's capability takes no exposure of it.
     client.send({ type: "expose", id: "e0", exposures: [{ ...tunnel, cardId: "app" }] });
     expect(await client.reply("e0")).toMatchObject({
       ok: false,
-      error: expect.stringContaining("not compose-app"),
+      error: expect.stringContaining("exposes only cards with its capability external:t3code"),
     });
-    // A card of its own kind takes an exposure at once, with no bare call-op since the daemon started.
+    // A card with its own capability takes an exposure at once, with no bare call-op since the daemon started.
     client.send({ type: "expose", id: "e1", exposures: [tunnel] });
     await client.reply("e1");
     expect(host.exposures()).toEqual([tunnel]);
@@ -621,7 +629,7 @@ describe("plugin socket: machine name, groups, Ask status, error codes and share
 
   it("pushes what kitshn did with the exposures of a plugin, checks a dropped list again, and replays on register", async () => {
     const { path, grants, host, exposures } = await setup();
-    grants.replace([{ cardId: C("t3"), kind: "t3code-app", public: false, rows: [] }], "h");
+    grants.replace([{ cardId: C("t3"), capabilities: ["external:t3code"], public: false, rows: [] }], "h");
     const client = pluginClient(path);
     client.send(t3);
     await client.reply("1");

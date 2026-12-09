@@ -24,6 +24,7 @@ import {
   type WireId,
 } from "./model.ts";
 import type { OpInput, OpName } from "./ops.ts";
+import { rulesOf } from "./capability-rules.ts";
 
 /** One `(target, level, op)` that a call needs. `op: null` asks for the full level, so only `ops: null` Wires cover it. */
 export type Requirement = Target & { readonly level: Level; readonly op: string | null };
@@ -225,8 +226,18 @@ export function kernelRequirements(graph: Graph, call: KernelCall): Requirement[
         ? [room(call.input.roomId)]
         : [room(call.input.roomId), control(cardTarget(call.input.placeId))];
     case "card.set_data":
+    case "card.set_tags":
     case "card.delete":
       return [control(cardTarget(call.input.cardId))];
+    case "card.set_capability":
+    case "card.remove_capability":
+      return [
+        {
+          ...cardTarget(call.input.cardId),
+          level: rulesOf(call.input.capability).configureLevel,
+          op: call.op,
+        },
+      ];
     case "place.set_labels":
       return [control(cardTarget(call.input.placeId))];
     case "room.rename":

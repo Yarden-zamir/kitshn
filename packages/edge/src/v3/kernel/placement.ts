@@ -1,5 +1,12 @@
 // Machine label placement and deterministic app card ID derivation for v3 deploys.
-import { PLACE_KIND, type Card, type CardId, type Graph } from "@kitshn/core";
+import {
+  type Card,
+  type CardId,
+  type Graph,
+  isPlaceCard,
+  capabilityConfig,
+  runtimeConfig,
+} from "@kitshn/core";
 import { deployLabels, machineFacts } from "./facts.ts";
 import { cardTitle } from "./graph.ts";
 
@@ -70,7 +77,7 @@ export function factLabelsFromOs(os: string | null | undefined): string[] {
 
 /** Summarizes a place card's manual labels, live fact labels, online state, and placement order. */
 export function describePlace(card: Card, runtime: PlaceRuntimeInfo): PlaceCandidate {
-  const labels = manualPlaceLabels(card.body);
+  const labels = manualPlaceLabels(capabilityConfig(card, "place"));
   const os = runtime.os ?? null;
   const factLabels = factLabelsFromOs(os);
   const allLabels = [...new Set([...labels, ...factLabels])];
@@ -79,7 +86,7 @@ export function describePlace(card: Card, runtime: PlaceRuntimeInfo): PlaceCandi
     name: cardTitle(card),
     online: runtime.online,
     os,
-    order: placeOrder(card.body),
+    order: placeOrder(capabilityConfig(card, "place")),
     labels,
     factLabels,
     allLabels,
@@ -98,7 +105,7 @@ export function matchingPlaces(
   const required = deployLabels(runsOn.map((label) => label.trim().toLowerCase()).filter(Boolean));
   const matches: PlaceCandidate[] = [];
   for (const card of graph.cards.values()) {
-    if (card.kind !== PLACE_KIND) continue;
+    if (!isPlaceCard(card)) continue;
     const candidate = describePlace(card, statusOf(card.id));
     if (required.every((need) => candidate.allLabels.includes(need))) matches.push(candidate);
   }
@@ -133,11 +140,11 @@ export function deriveAppCardId(repoId: string, repo: string, key = "app"): Card
   return resourceId as CardId;
 }
 
-/** Finds an existing card tagged with `body.repoId` and `body.appKey` so repo renames stay pinned to the same card. */
+/** Finds an existing card whose runtime config names `repoId` and `appKey`, so repo renames stay pinned to the card. */
 export function findCardByRepoKey(graph: Graph, repoId: string, key: string): CardId | null {
   for (const card of graph.cards.values()) {
-    if (!isRecord(card.body)) continue;
-    if (card.body["repoId"] === repoId && card.body["appKey"] === key) return card.id;
+    const config = runtimeConfig(card);
+    if (config !== null && config["repoId"] === repoId && config["appKey"] === key) return card.id;
   }
   return null;
 }

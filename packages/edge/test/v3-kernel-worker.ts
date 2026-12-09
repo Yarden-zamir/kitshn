@@ -11,7 +11,7 @@ import { cfAppPlugin, type CloudflareApi } from "../src/v3/plugins/cf-app.ts";
 import type { Plugin } from "../src/v3/plugins/contract.ts";
 import { filesPlugin, type Bucket } from "../src/v3/plugins/files.ts";
 import { sqlCards } from "../src/v3/plugins/sql.ts";
-import { storesPlugin } from "../src/v3/plugins/stores.ts";
+import { valuesPlugins } from "../src/v3/plugins/stores.ts";
 import { FakeCloudflare } from "../src/v3/reconcile/testkit.ts";
 import type { PushResult, PushTarget } from "../src/v3/kernel/push.ts";
 
@@ -192,7 +192,7 @@ export class TestKitshnV3 extends KitshnV3 {
   protected override createPlugins(sql: SqlStorage): readonly Plugin[] {
     const cards = sqlCards(sql);
     return [
-      storesPlugin(this.storesConfig(sql)!),
+      ...valuesPlugins(this.storesConfig(sql)!),
       filesPlugin({ bucket: this.bucket, cards }),
       cfAppPlugin({
         accountId: "acct",

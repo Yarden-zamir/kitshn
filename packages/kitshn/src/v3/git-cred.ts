@@ -46,13 +46,14 @@ export async function gitCred(remote: Remote, action: string | undefined, write:
       );
     return EXIT.ok;
   }
-  const card = (await readState(client)).cards.find(
-    (each) =>
-      each.kind === "repo" &&
-      isRecord(each.body) &&
-      typeof each.body["repo"] === "string" &&
-      each.body["repo"].toLowerCase() === repo.toLowerCase(),
-  );
+  const card = (await readState(client)).cards.find((each) => {
+    const config = each.configs["repo"];
+    return (
+      isRecord(config) &&
+      typeof config["repo"] === "string" &&
+      config["repo"].toLowerCase() === repo.toLowerCase()
+    );
+  });
   if (card === undefined) return EXIT.ok;
   const data = await callData(client, "github.mint_token", {
     cardId: card.id,

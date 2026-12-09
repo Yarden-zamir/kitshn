@@ -76,7 +76,7 @@ export function meshRoutes(
       cardId: peer.cardId,
       url: meshUrl(unique && label !== null ? label : cardLabel(peer), port),
       address: peer.address,
-      kind: peer.kind ?? "unknown",
+      capabilities: peer.capabilities ?? [],
       ...(label !== null && !unique ? { ambiguous: true as const } : {}),
     };
   });

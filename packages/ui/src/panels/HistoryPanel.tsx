@@ -18,7 +18,7 @@ import {
   type HistoryItem,
   type HistoryQuery,
   type HistoryStatus,
-} from "@kitshn/edge/history";
+} from "@kitshn/core/history";
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode, type RefObject } from "react";
 import { resultNotice } from "../lib/op.ts";
 import { Button } from "../primitives/Button.tsx";

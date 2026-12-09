@@ -1,10 +1,11 @@
 // Where an outgoing hook of an Active Site goes, read fresh from the map at each delivery: the address of its target
 // card (never a stored hostname) or the URL in its secret store, and the card's own hook token (K-414). The Member
 // that configured the hook (`grantedBy`) must still use the target card and the stores, so a revoked Wire stops it.
+import { workloadDriver } from "@kitshn/core";
 import type { CardId, Graph, MemberId, PauseMode } from "@kitshn/core";
 import { PluginError } from "../plugins/contract.ts";
 import {
-  HOOK_STORE_OP,
+  grantReadsSecret,
   HOOK_TARGET_OP,
   activeConfigOf,
   grantUses,
@@ -13,8 +14,7 @@ import {
   type HookConfig,
   type HookResolution,
   type SecretRef,
-} from "../shared/active-site.ts";
-import { SECRET_STORE, SITE_KIND } from "../shared/kinds.ts";
+} from "@kitshn/core/active-site";
 import { cardAddress, urlProblem } from "./site-meta.ts";
 
 export interface HookResolveDeps {
@@ -31,8 +31,8 @@ export interface HookResolveDeps {
   readonly managedHost: (cardId: CardId, host: string) => boolean;
   /** Whether a daemon of the place is connected now. */
   readonly isPlaceOnline: (placeId: CardId) => boolean;
-  /** One value of a store as `memberId` reads it (`stores.read`). Throws a `PluginError` when it cannot. */
-  readonly readStore: (memberId: MemberId, ref: SecretRef) => Promise<string>;
+  /** One secret of a card as `memberId` reads it (`secrets.read`). Throws a `PluginError` when it cannot. */
+  readonly readSecret: (memberId: MemberId, ref: SecretRef) => Promise<string>;
 }
 
 const problem = (
@@ -77,7 +77,8 @@ export async function resolveHook(
 ): Promise<HookResolution> {
   const { graph, now } = deps;
   const site = graph.cards.get(siteId as CardId);
-  const hooks = site?.kind === SITE_KIND ? activeConfigOf(site.body)?.hooks : undefined;
+  const hooks =
+    site !== undefined && workloadDriver(site) === "site" ? activeConfigOf(site)?.hooks : undefined;
   // A name like `constructor` is no hook.
   const hook: HookConfig | undefined =
     hooks !== undefined && Object.hasOwn(hooks, hookName) ? hooks[hookName] : undefined;
@@ -90,24 +91,19 @@ export async function resolveHook(
     return problem(403, "refused", `The hook ${hookName} has no grant; run site.configure again.`, true);
   const uses = (cardId: string, op: string) => grantUses(graph, grantor, cardId, op, now);
   for (const ref of hookStores(hook)) {
-    if (graph.cards.get(ref.storeId as CardId)?.kind !== SECRET_STORE)
-      return problem(
-        404,
-        "not-found",
-        `The hook ${hookName} reads ${ref.storeId}, which is no secret-store.`,
-        true,
-      );
-    if (!uses(ref.storeId, HOOK_STORE_OP))
+    if (!graph.cards.has(ref.storeId as CardId))
+      return problem(404, "not-found", `The hook ${hookName} reads ${ref.storeId}, which is no card.`, true);
+    if (!grantReadsSecret(graph, grantor, ref, now))
       return problem(
         403,
         "refused",
-        `The grant of the hook ${hookName} no longer uses ${ref.storeId}.`,
+        `The grant of the hook ${hookName} no longer reads ${ref.key} of ${ref.storeId}.`,
         true,
       );
   }
   const read = async (ref: SecretRef): Promise<string | HookResolution> => {
     try {
-      return await deps.readStore(grantor, ref);
+      return await deps.readSecret(grantor, ref);
     } catch (error) {
       if (!(error instanceof PluginError)) throw error;
       // A missing key can come later, so a queued call keeps trying.
@@ -183,8 +179,8 @@ export async function resolveHook(
 export function queueSitesOnPlace(graph: Graph, placeId: CardId): CardId[] {
   const sites: CardId[] = [];
   for (const card of graph.cards.values()) {
-    if (card.kind !== SITE_KIND) continue;
-    const hooks = Object.values(activeConfigOf(card.body)?.hooks ?? {});
+    if (workloadDriver(card) !== "site") continue;
+    const hooks = Object.values(activeConfigOf(card)?.hooks ?? {});
     const targets = hooks.some(
       (hook) =>
         hook.delivery === "queue" &&

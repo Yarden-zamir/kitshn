@@ -1,3 +1,4 @@
+import { kindCard } from "./kind-card.ts";
 import {
   KITSHN_ROOM_ID,
   buildGraph,
@@ -200,7 +201,7 @@ describe("canvas lenses", () => {
       const base = demoGraph(NOW);
       return buildGraph({
         ...base,
-        cards: [...base.cards, { id: C("vps"), kind: "place", placeId: null, roomId, body: {} }],
+        cards: [...base.cards, kindCard({ id: C("vps"), kind: "place", placeId: null, roomId, body: {} })],
         members: [
           ...base.members,
           { kind: "leaf", id: "vps-agent" as MemberId, name: "vps", verifier: "place", externalId: "vps" },
@@ -457,7 +458,13 @@ describe("canvas lenses", () => {
       ...base,
       cards: [
         ...base.cards,
-        { id: C("constructor"), kind: "value-store", placeId: null, roomId: "stores" as RoomId, body: {} },
+        kindCard({
+          id: C("constructor"),
+          kind: "value-store",
+          placeId: null,
+          roomId: "stores" as RoomId,
+          body: {},
+        }),
       ],
     });
     const problems = resolveLens(

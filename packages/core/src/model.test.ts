@@ -66,7 +66,7 @@ describe("graph validation", () => {
     expect(issuesOf(world([], { cards: [card("x", "home", { placeId: "doc" })] }))).toContain(
       "place-not-a-place",
     );
-    expect(issuesOf(world([], { cards: [card("old", "home", { kind: "admin" })] }))).toEqual([]);
+    expect(issuesOf(world([], { cards: [card("old", "home", { capabilities: {} })] }))).toEqual([]);
   });
 
   it("rejects an empty ops list and a non-finite end", () => {

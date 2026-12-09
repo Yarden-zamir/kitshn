@@ -36,7 +36,7 @@ const pluginsBody = {
       name: "kernel",
       scope: "edge",
       enabled: true,
-      cardKinds: ["place"],
+      looks: ["place"],
       ops: [{ name: "card.move", level: "control", mode: "call" }],
     },
     {
@@ -44,7 +44,7 @@ const pluginsBody = {
       scope: "edge",
       enabled: false,
       reason: "CLOUDFLARE_API_TOKEN is not set.",
-      cardKinds: [],
+      looks: [],
       ops: [],
     },
   ],

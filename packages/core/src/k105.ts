@@ -1,6 +1,6 @@
 // K-105: the lockout guard. The kernel runs it after every Wire and Member edit and rejects an edit that fails it.
 // Only K-105 and Pause override the owner (pillar 3).
-import { effectiveAudience } from "./audience.ts";
+import { effectiveAudience, hasFullControl } from "./audience.ts";
 import { KITSHN_ROOM_ID, roomTarget, type Graph, type MemberId } from "./model.ts";
 
 export type K105Result =
@@ -15,13 +15,7 @@ export function checkK105(graph: Graph, now: number): K105Result {
   if (!graph.rooms.has(KITSHN_ROOM_ID)) return { ok: false, reason: "no-top-room" };
   const owners = new Set<MemberId>();
   for (const grant of effectiveAudience(graph, roomTarget(KITSHN_ROOM_ID), now).grants)
-    if (
-      grant.verifier === "person" &&
-      grant.level === "control" &&
-      grant.ops === null &&
-      grant.asks === null &&
-      grant.endsAt === null
-    )
+    if (grant.verifier === "person" && hasFullControl(grant) && grant.asks === null && grant.endsAt === null)
       owners.add(grant.leafId);
   if (owners.size === 0) return { ok: false, reason: "no-permanent-owner" };
   return { ok: true, owners: [...owners].sort() };

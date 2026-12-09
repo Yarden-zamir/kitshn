@@ -51,7 +51,7 @@ The fields of `action()`:
 | `schedule` | A 5-field cron in UTC, such as `0 3 * * *`. |
 | `notify` | When a run pushes its caller: `on-fail`, `always` or `never` (default). A scheduled run pushes the Member who defined it. A failed Job always shows in the bell. |
 | `cwd` | The folder of a host Action. An Action with a `service` takes no `cwd`. |
-| `secrets` | Up to 10 `secret-store` or `value-store` cards. The process gets their keys as variables. |
+| `secrets` | Up to 10 cards whose keys the process gets as variables, secrets and plain values alike. |
 
 ## Define Actions without a recipe
 
@@ -73,10 +73,10 @@ Who may define Actions:
 
 - The caller needs `control` on the card.
 - A host Action runs a command on the machine, so the caller also needs `exec.run` or full `control` on the machine.
-- Each store in `secrets` needs `use`.
+- Each card in `secrets` needs `control` with `secrets.read.*`, or full `control`.
 - Only a signed-in Member defines Actions: not `everyone`, and not a pull request preview.
 
-kitshn records the change in History. Undo does not bring back earlier Actions: run `actions.configure` again. `card.create` and `card.set_data` refuse the `actions` key, and an Active Site button cannot call `actions.*` ops.
+kitshn records the change in History. Undo does not bring back earlier Actions: run `actions.configure` again. `card.create` and `card.set_capability` refuse the `actions` capability, and an Active Site button cannot call `actions.*` ops.
 
 ## Run an Action
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { TURNSTILE_VERIFY_URL, type HookDispatch } from "../shared/active-site.ts";
+import { TURNSTILE_VERIFY_URL, type HookDispatch } from "@kitshn/core/active-site";
 import { deliver, verifyTurnstile, type Fetch } from "./hooks.ts";
 
 const dispatch: HookDispatch = { url: "https://app.example.com/in", method: "PUT", headers: { "x-a": "1" } };

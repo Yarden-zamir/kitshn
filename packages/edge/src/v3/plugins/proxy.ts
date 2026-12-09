@@ -1,31 +1,28 @@
-// The `endpoint` edge plugin: an `endpoint` card names an outside HTTPS API, and kitshn calls it for whoever holds
-// `use` on the card (`/endpoint/<cardId>/<path>`, kernel/endpoint.ts). The API key stays in a `secret-store`: kitshn
-// reads it as the Member who configured the card (`grantedBy`) and adds it to each call, so no caller ever holds it.
-// Only `endpoint.configure` writes the `endpoint` key of the card body; `card.create` and `card.set_data` refuse it.
-import { cardTarget, type CardId, type MemberId } from "@kitshn/core";
+// The `proxy` edge plugin: a card with the `proxy` capability names an outside HTTPS API, and kitshn calls it for
+// whoever holds `use` on the card (`/proxy/<cardId>/<path>`, kernel/proxy.ts). The API key is a secret of the card
+// itself, or of the vault card that its `uses` link names: kitshn reads it as the Member who configured the proxy
+// (`grantedBy`) and adds it to each call, so no caller ever holds it. Only `proxy.configure` writes the capability.
+import {
+  capabilityConfig,
+  cardTarget,
+  linksOf,
+  secretReadOp,
+  type Card,
+  type CardId,
+  type MemberId,
+} from "@kitshn/core";
 import { Option, Schema } from "effect";
 import { hookUrlProblem } from "../kernel/hooks.ts";
-import { ENDPOINT_KIND, SECRET_STORE } from "../shared/kinds.ts";
-import {
-  CardIdSchema,
-  PluginError,
-  callOp,
-  readCard,
-  type CardReader,
-  type Need,
-  type Plugin,
-} from "./contract.ts";
+import { CardIdSchema, PluginError, callOp, type CardReader, type Need, type Plugin } from "./contract.ts";
 
-/** The card body key that holds the config. Only `endpoint.configure` writes it. */
-export const ENDPOINT_KEY = "endpoint";
 /** The op name that the rule checks for a proxied call, so a Wire with an op list can name it. */
-export const ENDPOINT_PROXY_OP = "endpoint.proxy";
-/** The route of the proxy on the admin host: `/endpoint/<cardId>` and `/endpoint/<cardId>/<path>`. */
-export const ENDPOINT_ROUTE = "/endpoint/";
-export const endpointPath = (cardId: string) => `${ENDPOINT_ROUTE}${cardId}`;
+export const PROXY_CALL_OP = "proxy.call";
+/** The route of the proxy on the admin host: `/proxy/<cardId>` and `/proxy/<cardId>/<path>`. */
+export const PROXY_ROUTE = "/proxy/";
+export const proxyPath = (cardId: string) => `${PROXY_ROUTE}${cardId}`;
 
-export const ENDPOINT_METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"] as const;
-export type EndpointMethod = (typeof ENDPOINT_METHODS)[number];
+export const PROXY_METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"] as const;
+export type ProxyMethod = (typeof PROXY_METHODS)[number];
 export const MAX_FIXED_HEADERS = 16;
 const MAX_BASE_URL_CHARS = 2048;
 const MAX_HEADER_VALUE_CHARS = 1024;
@@ -57,7 +54,7 @@ export function headerNameProblem(name: string): string | null {
   if (!HEADER_NAME.test(name)) return `${JSON.stringify(name)} is no HTTP header name.`;
   const lower = name.toLowerCase();
   if (FORBIDDEN_HEADERS.has(lower) || FORBIDDEN_PREFIXES.some((prefix) => lower.startsWith(prefix)))
-    return `An endpoint does not set the header ${lower}.`;
+    return `A proxy does not set the header ${lower}.`;
   return null;
 }
 
@@ -108,9 +105,7 @@ const HeaderValue = Schema.String.check(
   }),
 );
 
-const EndpointAuth = Schema.Struct({
-  /** The `secret-store` card that holds the API key. */
-  storeId: CardIdSchema,
+const ProxyAuth = Schema.Struct({
   key: Schema.String.check(Schema.isPattern(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/)),
   /** The header that carries the key, such as `x-api-key` or `authorization`. */
   header: HeaderName,
@@ -127,14 +122,14 @@ const FixedHeaders = Schema.Record(Schema.String, HeaderValue).check(
       const problem = headerNameProblem(name);
       if (problem !== null) return problem;
       if (name.toLowerCase() === "authorization")
-        return "A fixed header is no secret: put an authorization header in auth with a secret-store.";
+        return "A fixed header is no secret: put an authorization header in auth with a secret.";
     }
     const lower = new Set(names.map((name) => name.toLowerCase()));
     return lower.size === names.length || "Two fixed headers have the same name.";
   }),
 );
 
-export const EndpointConfigSchema = Schema.Struct({
+export const ProxyConfigSchema = Schema.Struct({
   baseUrl: Schema.String.check(
     Schema.makeFilter(
       (text: string) => {
@@ -144,42 +139,37 @@ export const EndpointConfigSchema = Schema.Struct({
       { expected: "an https base URL" },
     ),
   ),
-  auth: Schema.optionalKey(EndpointAuth),
+  /** The secret that goes into each call. It is a key of the vault: the card of the `uses` link, else the proxy itself. */
+  auth: Schema.optionalKey(ProxyAuth),
   /** Fixed headers that are no secret, such as `anthropic-version`. The auth header wins over them. */
   headers: Schema.optionalKey(FixedHeaders),
-  /** The methods that callers may use. Default: all of `ENDPOINT_METHODS`. */
-  methods: Schema.optionalKey(Schema.Array(Schema.Literals(ENDPOINT_METHODS)).check(Schema.isMinLength(1))),
-  /**
-   * The Member whose `use` on the store the endpoint borrows: `endpoint.configure` writes the caller here and ignores
-   * any input value. Each call checks that this Member still uses the store, so a revoked Wire stops the endpoint.
-   */
-  grantedBy: Schema.optionalKey(Schema.String),
+  /** The methods that callers may use. Default: all of `PROXY_METHODS`. */
+  methods: Schema.optionalKey(Schema.Array(Schema.Literals(PROXY_METHODS)).check(Schema.isMinLength(1))),
 });
-export type EndpointConfig = typeof EndpointConfigSchema.Type;
+export type ProxyConfig = typeof ProxyConfigSchema.Type;
 
-const decodeConfig = Schema.decodeUnknownOption(EndpointConfigSchema);
+const decodeConfig = Schema.decodeUnknownOption(ProxyConfigSchema);
 
-/** The config in an `endpoint` card body, or null while it has none or a broken one. */
-export function endpointConfigOf(body: unknown): EndpointConfig | null {
-  if (typeof body !== "object" || body === null || Array.isArray(body)) return null;
-  const raw = (body as Record<string, unknown>)[ENDPOINT_KEY];
-  if (raw === undefined) return null;
-  return Option.getOrNull(decodeConfig(raw));
+/** The config of the card's `proxy` capability, or null while it has none or a broken one. */
+export function proxyConfigOf(card: Card): ProxyConfig | null {
+  const config = capabilityConfig(card, "proxy");
+  return config === null ? null : Option.getOrNull(decodeConfig(config));
 }
 
 /**
- * The loopback mesh name of an endpoint card: its `name` or `title` as a DNS label suffixed with a short tag from its
- * card id (`Anthropic API` on `card-7f3a1b` gives `anthropic-api-7f3a1b`), or null when nothing of the name is left.
- * Suffixing keeps endpoint slugs unique and prevents free card text from taking over another card's bare hostname.
+ * The card whose secret a proxy reads: the card of its `uses` link, else the proxy card itself. A `uses` link never
+ * grants a read: the Member who configured the proxy must still read the key there (`grantedBy`).
  */
-export function endpointSlug(cardId: string, body: unknown): string | null {
-  if (typeof body !== "object" || body === null || Array.isArray(body)) return null;
-  const record = body as Record<string, unknown>;
-  const raw = [record["name"], record["title"]].find(
-    (value) => typeof value === "string" && value.trim() !== "",
-  );
-  if (typeof raw !== "string") return null;
-  const words = raw
+export const proxyVaultOf = (card: Card): CardId => (linksOf(card, "uses")[0]?.toCardId ?? card.id) as CardId;
+
+/**
+ * The loopback mesh name of a proxy card: its name as a DNS label suffixed with a short tag from its card id
+ * (`Anthropic API` on `card-7f3a1b` gives `anthropic-api-7f3a1b`), or null when nothing of the name is left.
+ * Suffixing keeps proxy slugs unique and prevents free card text from taking over another card's bare hostname.
+ */
+export function proxySlug(cardId: string, name: string): string | null {
+  if (name.trim() === "") return null;
+  const words = name
     .toLowerCase()
     .split(/[^a-z0-9]+/)
     .filter((word) => word !== "");
@@ -197,35 +187,51 @@ export function endpointSlug(cardId: string, body: unknown): string | null {
   return trimmed === "" ? tag : `${trimmed}-${tag}`;
 }
 
-export interface EndpointPluginConfig {
+export interface ProxyPluginConfig {
   readonly cards: CardReader;
-  /** The hosts of kitshn itself: no endpoint calls them. */
+  /** The hosts of kitshn itself: no proxy calls them. */
   readonly reservedHosts: () => readonly string[];
-  /** The DNS zones that kitshn manages (primary + extra zones): no endpoint calls hosts inside them. */
+  /** The DNS zones that kitshn manages (primary + extra zones): no proxy calls hosts inside them. */
   readonly reservedZones?: () => readonly string[];
-  /** Writes `endpoint` into the card body as a recorded change (History, Undo). */
-  readonly configure: (cardId: CardId, endpoint: EndpointConfig, memberId: MemberId) => Promise<string>;
+  /**
+   * Sets the `proxy` capability of the card with `grantedBy` as a recorded change (History, Undo), and its `uses` link
+   * to `vaultId` (null: the card reads its own secret).
+   */
+  readonly configure: (
+    cardId: CardId,
+    proxy: ProxyConfig,
+    memberId: MemberId,
+    vaultId: CardId | null,
+  ) => Promise<string>;
 }
 
-/** `control` on the endpoint, and `use` on the store whose key it borrows. */
-function configureNeeds(input: { readonly cardId: CardId; readonly endpoint: EndpointConfig }): Need[] {
+const ConfigureInput = Schema.Struct({
+  cardId: CardIdSchema,
+  proxy: ProxyConfigSchema,
+  /** The card that holds the secret of `auth`, through a `uses` link. Without it, the proxy card itself holds it. */
+  vaultId: Schema.optionalKey(CardIdSchema),
+});
+type ConfigureInput = typeof ConfigureInput.Type;
+
+/** `control` on the proxy card, and the read of its key on the vault, which the proxy borrows. */
+function configureNeeds(input: ConfigureInput): Need[] {
   const needs: Need[] = [{ ...cardTarget(input.cardId), level: "control" }];
-  const storeId = input.endpoint.auth?.storeId;
-  if (storeId !== undefined && storeId !== input.cardId)
-    needs.push({ ...cardTarget(storeId as CardId), level: "use" });
+  const key = input.proxy.auth?.key;
+  if (key !== undefined)
+    needs.push({ ...cardTarget(input.vaultId ?? input.cardId), level: "control", op: secretReadOp(key) });
   return needs;
 }
 
-export function endpointPlugin(config: EndpointPluginConfig): Plugin {
+export function proxyPlugin(config: ProxyPluginConfig): Plugin {
   return {
-    kind: "endpoint",
+    kind: "proxy",
     cards: [
       {
-        kind: ENDPOINT_KIND,
-        title: "Endpoint",
+        look: "proxy",
+        title: "API proxy",
         icon: "plug",
-        summarize(body) {
-          const endpoint = endpointConfigOf(body);
+        summarize(card) {
+          const endpoint = proxyConfigOf(card);
           if (endpoint === null)
             return { status: "unknown", facts: [{ label: "Upstream", value: "not configured" }] };
           return {
@@ -241,39 +247,36 @@ export function endpointPlugin(config: EndpointPluginConfig): Plugin {
     ops: {
       configure: callOp({
         description:
-          "Point an endpoint card at an outside https API (baseUrl), with the API key from a secret-store (auth) and fixed headers. Callers with use reach it at /endpoint/<cardId>/<path> and never see the key; needs use on the store.",
-        input: Schema.Struct({ cardId: CardIdSchema, endpoint: EndpointConfigSchema }),
+          "Make a card a proxy of an outside https API (baseUrl), with the API key from a secret (auth) of the card itself or of the vault card vaultId, and fixed headers. Callers with use reach it at /proxy/<cardId>/<path> and never see the key; needs secrets.read of the key on the vault.",
+        input: ConfigureInput,
         output: Schema.Struct({ changeId: Schema.String }),
         level: "control",
         requires: configureNeeds,
-        ask: { text: "configure the endpoint {card}" },
+        requirementOps: ["secrets.read"],
+        ask: { text: "configure the proxy {card}" },
         async run(context, input) {
-          readCard(config.cards, input.cardId, [ENDPOINT_KIND], Schema.Unknown);
+          if (config.cards.get(input.cardId) === null)
+            throw new PluginError("not-found", `No card ${input.cardId}.`);
+          const vaultId =
+            input.vaultId === undefined || input.vaultId === input.cardId ? null : input.vaultId;
+          if (vaultId !== null && config.cards.get(vaultId) === null)
+            throw new PluginError("invalid", `The proxy reads ${vaultId}, which is no card.`);
           const normalized = normalizeBaseUrl(
-            input.endpoint.baseUrl,
+            input.proxy.baseUrl,
             config.reservedHosts(),
             config.reservedZones?.() ?? [],
           );
           if ("problem" in normalized) throw new PluginError("invalid", normalized.problem);
-          const { auth } = input.endpoint;
-          if (auth !== undefined && config.cards.get(auth.storeId as CardId)?.kind !== SECRET_STORE)
-            throw new PluginError(
-              "invalid",
-              `The endpoint reads ${auth.storeId}, which is no secret-store card.`,
-            );
+          const { auth } = input.proxy;
           if (
             auth !== undefined &&
-            Object.keys(input.endpoint.headers ?? {}).some(
+            Object.keys(input.proxy.headers ?? {}).some(
               (name) => name.toLowerCase() === auth.header.toLowerCase(),
             )
           )
             throw new PluginError("invalid", `The fixed headers also set the key header ${auth.header}.`);
-          const endpoint: EndpointConfig = {
-            ...input.endpoint,
-            baseUrl: normalized.url,
-            grantedBy: context.caller.memberId,
-          };
-          return { changeId: await config.configure(input.cardId, endpoint, context.caller.memberId) };
+          const proxy: ProxyConfig = { ...input.proxy, baseUrl: normalized.url };
+          return { changeId: await config.configure(input.cardId, proxy, context.caller.memberId, vaultId) };
         },
       }),
     },

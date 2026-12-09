@@ -1,7 +1,6 @@
 // The `github` edge plugin: capability 8 for `repo` leaves from GitHub Actions OIDC tokens with the preview `actor`
 // gate (docs/v3/architecture.md section 2.4), the `repo` card, and the ops `github.mint_token`,
 // `github.rerun_on_allow` and `github.resolve_repo`.
-import { REPO_KIND } from "../shared/kinds.ts";
 import { KITSHN_ROOM_ID, cardTarget, roomTarget } from "@kitshn/core";
 import { createRemoteJWKSet, jwtVerify, type JWTVerifyGetKey } from "jose";
 import { Option, Schema } from "effect";
@@ -19,7 +18,7 @@ import {
   PluginError,
   callOp,
   onCard,
-  readCard,
+  readCapability,
   type CardReader,
   type IdentityVerifier,
   type Plugin,
@@ -41,7 +40,7 @@ const PREVIEW_EVENTS = new Set(["pull_request", "pull_request_target"]);
 export const PREVIEW_TRUST_MODES = ["same-repo", "strict"] as const;
 export type PreviewTrustMode = (typeof PREVIEW_TRUST_MODES)[number];
 
-/** Per-repo preview policy stored optionally on a `repo` card (`card.body`). */
+/** Per-repo preview policy stored optionally in the `repo` capability of a card. */
 export interface RepoPreviewPolicy {
   readonly previewTrust?: PreviewTrustMode;
   readonly trustedActors?: readonly string[];
@@ -350,10 +349,10 @@ const RunId = Schema.String.check(Schema.isPattern(/^[1-9][0-9]{0,19}$/));
 
 export function githubPlugin(config: GithubConfig): Plugin {
   const repoOf = (cardId: typeof CardIdSchema.Type) =>
-    readCard(config.cards, cardId, [REPO_KIND], RepoData).data;
+    readCapability(config.cards, cardId, "repo", RepoData).data;
   return {
     kind: "github",
-    cards: [{ kind: REPO_KIND, title: "Repo", icon: "github" }],
+    cards: [{ look: "repo", title: "Repo", icon: "github" }],
     verifier: githubVerifier(config.verify),
     ops: {
       mint_token: callOp({

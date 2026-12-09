@@ -1,3 +1,4 @@
+import { cardLook } from "@kitshn/core/client";
 // The live logs of app cards over the Worker (K-1801 to K-1807). A Compose app opens a Session of
 // `compose.logs_live` on its machine, which starts with the last 100 lines. A Worker shows the last hour of
 // `cf-app.logs`, then reads the Cloudflare tail of `cf-app.logs_live` itself, so its events cost kitshn nothing.
@@ -246,14 +247,14 @@ export function cardLogs(
   transport: LogsTransport = httpTransport,
   opts: PasskeyOption = {},
 ): StreamSource | null {
-  const app = appKindOf(card.kind);
+  const app = appKindOf(cardLook(card));
   if (app === "compose") return composeLogs(card.id, transport, opts);
   return app === "worker" ? workerLogs(card.id, transport, Date.now, opts) : null;
 }
 
 /** The plugin ops that start the logs of a card, all at `use`; the first one opens a Session or a tail. */
 export function logOps(card: Card): readonly PluginOpName[] {
-  const app = appKindOf(card.kind);
+  const app = appKindOf(cardLook(card));
   if (app === "compose") return ["compose.logs_live", "compose.logs"];
   return app === "worker" ? ["cf-app.logs", "cf-app.logs_live"] : [];
 }
@@ -271,6 +272,7 @@ export function logsGate(
 ): Gate {
   const gates = logOps(card).map((op) => cardOpGate(graph, viewer, card, "use", op, now, options));
   const [live, fallback] = gates;
-  if (appKindOf(card.kind) === "compose" && live?.kind === "deny" && fallback?.kind === "allow") return ALLOW;
+  if (appKindOf(cardLook(card)) === "compose" && live?.kind === "deny" && fallback?.kind === "allow")
+    return ALLOW;
   return worstGate(gates);
 }

@@ -7,7 +7,16 @@ import { ask, fakeKitshn, refuse, run, type FakeKitshn, type Recorded, type Repl
 
 const STATE = {
   rooms: [{ id: "r-home", name: "Home" }],
-  cards: [{ id: "web", kind: "compose-app", title: "Web", roomId: "r-home", placeId: "p-box", body: {} }],
+  cards: [
+    {
+      id: "web",
+      look: "compose",
+      name: "Web",
+      roomId: "r-home",
+      placeId: "p-box",
+      capabilities: { workload: { config: { driver: "compose" } } },
+    },
+  ],
   places: [
     { placeId: "p-box", name: "box", connected: true, protocol: "v3" },
     { placeId: "p-laptop", name: "Laptop", connected: false, protocol: "v3" },

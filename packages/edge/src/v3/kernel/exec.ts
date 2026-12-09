@@ -6,7 +6,9 @@ import {
   ACTION_NAME,
   EVERYONE_MEMBER_ID,
   JOB_OUTPUT_MAX_BYTES,
-  PLACE_KIND,
+  capabilityConfig,
+  isPlaceCard,
+  workloadDriver,
   WAIT_OUTPUT_MAX_BYTES,
   WAIT_TIMEOUT_MS,
   actionAsk,
@@ -42,7 +44,7 @@ import {
 import type { JobOutput, JobSpec, WaitResult } from "../../../../daemon/src/v3/protocol.ts";
 import { ACTIVE_JOB_STATES, type JobKind } from "../db/schema.ts";
 import * as store from "../db/store.ts";
-import { COMPOSE_APP_KIND, SECRET_STORE, VALUE_STORE } from "../shared/kinds.ts";
+import { readAllNeed } from "../plugins/stores.ts";
 import { RequirementSchema, markUsed, requirementsText } from "./asks.ts";
 import type { Broadcast } from "./events.ts";
 import { loadGraph, nameOf } from "./graph.ts";
@@ -139,35 +141,37 @@ const isRecord = (value: unknown): value is Record<string, store.Json> =>
 function targetCard(graph: Graph, cardId: CardId, target: "place" | "port" | "any"): Card {
   const card = graph.cards.get(cardId);
   if (card === undefined) throw new OpFailure("not-found", `No card ${cardId}.`);
-  if (target === "place" && card.kind !== PLACE_KIND)
-    throw invalid(`Card ${cardId} is a ${card.kind}, not a machine.`);
-  if (target === "port" && card.kind !== PORT_KIND)
-    throw invalid(`Card ${cardId} is a ${card.kind}, not a port.`);
+  if (target === "place" && !isPlaceCard(card)) throw invalid(`Card ${cardId} is no machine.`);
+  if (target === "port" && workloadDriver(card) !== "port")
+    throw invalid(`Card ${cardId} is no port workload.`);
   return card;
 }
 
 /** The machine that runs a card: the card itself for a machine. */
 function machineOf(card: Card): CardId {
-  const placeId = card.kind === PLACE_KIND ? card.id : card.placeId;
+  const placeId = isPlaceCard(card) ? card.id : card.placeId;
   if (placeId === null) throw invalid(`Card ${card.id} runs on no machine.`);
   return placeId;
 }
 
-const decodeActions = Schema.decodeUnknownOption(Schema.Struct({ actions: RecipeActions }));
+const decodeActions = Schema.decodeUnknownOption(RecipeActions);
 
-/** The Actions of a card body, as a deploy or `actions.configure` wrote them; none for a body without valid ones. */
-export const actionsOf = (body: unknown): Readonly<Record<string, RecipeAction>> =>
-  Option.match(decodeActions(body), { onNone: () => ({}), onSome: (decoded) => decoded.actions });
+/** The Actions of a card (its `actions` capability), as a deploy or `actions.configure` wrote them; none without valid ones. */
+export const actionsOf = (card: Pick<Card, "capabilities">): Readonly<Record<string, RecipeAction>> =>
+  Option.match(decodeActions(capabilityConfig(card, "actions") ?? {}), {
+    onNone: () => ({}),
+    onSome: (actions) => actions,
+  });
 
 /**
- * The Action `name` of a card, as its deploy wrote it to the card body. Only a Compose app runs an Action in a
+ * The Action `name` of a card, as its deploy wrote it to the card. Only a Compose app runs an Action in a
  * service: `actions.configure` refuses one elsewhere, so this only catches an older or imported body.
  */
 function actionOf(card: Card, name: string): RecipeAction {
-  const action = actionsOf(card.body)[name];
+  const action = actionsOf(card)[name];
   if (action === undefined) throw new OpFailure("not-found", `Card ${card.id} has no Action ${name}.`);
-  if (action.service !== undefined && card.kind !== COMPOSE_APP_KIND)
-    throw invalid(`Card ${card.id} is a ${card.kind}, not a Compose app, so no Action runs in a service.`);
+  if (action.service !== undefined && workloadDriver(card) !== "compose")
+    throw invalid(`Card ${card.id} is no Compose app, so no Action runs in a service.`);
   return action;
 }
 
@@ -175,14 +179,11 @@ function actionOf(card: Card, name: string): RecipeAction {
 const notifyOf = (requested: boolean | undefined, own: ActionNotify | undefined): ActionNotify =>
   requested === undefined ? (own ?? "never") : requested ? "always" : "never";
 
-/** `use` on each store whose keys the process gets (`stores.inject`), so the rule, Asks and passkeys apply. */
+/** The read of every key of each card whose values the process gets (`readAllNeed`), so the rule, Asks and passkeys apply. */
 function storeRequirements(graph: Graph, stores: readonly CardId[]): Requirement[] {
   return stores.map((storeId) => {
-    const card = graph.cards.get(storeId);
-    if (card === undefined) throw new OpFailure("not-found", `No store ${storeId}.`);
-    if (card.kind !== SECRET_STORE && card.kind !== VALUE_STORE)
-      throw invalid(`Card ${storeId} is a ${card.kind}, not a store.`);
-    return need(storeId, "use", "stores.inject");
+    if (!graph.cards.has(storeId)) throw new OpFailure("not-found", `No card ${storeId}.`);
+    return readAllNeed(storeId);
   });
 }
 
@@ -487,7 +488,7 @@ function planOf(
         spec = { kind: "forward", ports: [port] };
         summary = `port ${port}`;
       } else {
-        const port = isRecord(card.body) ? card.body["port"] : undefined;
+        const port = capabilityConfig(card, "workload")?.["port"];
         if (typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65535)
           throw invalid(`The port card ${card.id} names no port.`);
         spec = { kind: "connect", ports: [port] };
@@ -728,8 +729,8 @@ export async function startScheduledAction(input: {
   readonly startTimeoutMs?: number;
 }): Promise<JobId> {
   const { sql, card, action } = input;
-  if (action.service !== undefined && card.kind !== COMPOSE_APP_KIND)
-    throw invalid(`Only an Action of a compose app runs in a service (card ${card.id} is a ${card.kind}).`);
+  if (action.service !== undefined && workloadDriver(card) !== "compose")
+    throw invalid(`Only an Action of a compose app runs in a service (card ${card.id} is none).`);
   const built = buildActionArgv(action, {});
   if (!built.ok) throw invalid(built.error);
   const secrets = action.secrets ?? [];

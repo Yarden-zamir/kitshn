@@ -179,7 +179,7 @@ describe("card health badges", () => {
     // Stopped: the coral LED alone says it, with no second badge.
     const riffle = tile(/^riffle,/);
     expect(riffle.classList.contains("down")).toBe(true);
-    expect(riffle.getAttribute("aria-label")).toBe("riffle, compose-app, stopped");
+    expect(riffle.getAttribute("aria-label")).toBe("riffle, compose, stopped");
     expect(within(riffle).getByRole("img", { name: /riffle is stopped/ }).classList).toContain("stopped");
     expect(riffle.querySelector(".health-badge")).toBeNull();
     // OOMKilled: offline, never the green online LED.

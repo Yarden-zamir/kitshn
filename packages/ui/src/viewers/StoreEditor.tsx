@@ -1,8 +1,9 @@
-// The keys of a `secret-store` or `value-store` card: list (`stores.list`), reveal and copy (`stores.read`), add,
-// change and delete (`stores.set`, `stores.delete`), and which keys pull request previews get (`card.set_data`).
+// The keys of a vault (a card with `values_meta`): list (`secrets.list`), reveal and copy, add, change and delete
+// (`secrets.set` and `values.set`, `secrets.delete` and `values.delete`), and which keys pull request previews get
+// (`card.set_capability` of `values_meta`).
 // `stores.consumers` shows which app reads each key with what rules, which keys apps want here, and checks an edit or
 // a delete against every app that reads the key before it is saved.
-import type { Card, CardId, Graph, OpInput } from "@kitshn/core/client";
+import type { Card, CardId, Graph, JsonObject } from "@kitshn/core/client";
 import type { StoreConsumers } from "@kitshn/edge/store-env";
 import { useEffect, useRef, useState } from "react";
 import { resultNotice } from "../lib/op.ts";
@@ -84,7 +85,8 @@ export function StoreEditor({ card, stores, run, graph, nav }: StoreEditorProps)
   const undoTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const valueInput = useRef<HTMLDivElement>(null);
 
-  const secret = card.kind === SECRET_STORE;
+  // A vault with plain values only shows them; any other vault, also an empty one, keeps its values sealed.
+  const secret = load.status !== "ready" || load.list.kind === SECRET_STORE;
   const data = storeData(card);
 
   const reload = async () => {
@@ -141,9 +143,15 @@ export function StoreEditor({ card, stores, run, graph, nav }: StoreEditorProps)
     if (undoTimer.current !== null) clearTimeout(undoTimer.current);
     undoTimer.current = setTimeout(() => setUndo(null), UNDO_MS);
   };
-  const setData = async (patch: OpInput<"card.set_data">["data"]) => {
-    setNotice(resultNotice(await run("card.set_data", { cardId: card.id, data: patch })));
+  const setData = async (patch: Partial<typeof data>) => {
+    const config = { allowInPreviews: data.allowInPreviews, keys: data.keys, ...patch } as JsonObject;
+    setNotice(
+      resultNotice(await run("card.set_capability", { cardId: card.id, capability: "values_meta", config })),
+    );
   };
+  /** Whether a listed key is a secret; a new key is one when the vault keeps its values sealed. */
+  const isSecret = (key: string) =>
+    load.status === "ready" ? (load.list.keys.find((each) => each.key === key)?.secret ?? secret) : secret;
 
   const valueOf = (list: StoreList, key: string) =>
     list.kind === SECRET_STORE ? (revealed.get(key) ?? null) : (list.values[key] ?? "");
@@ -170,8 +178,10 @@ export function StoreEditor({ card, stores, run, graph, nav }: StoreEditorProps)
   const saveEdit = (current: Edit) =>
     void change(async () => {
       setEdit(null);
-      if (current.value !== "") await stores.set(card.id, current.key, current.value, false);
-      if (current.preview !== "") await stores.set(card.id, current.key, current.preview, true);
+      if (current.value !== "")
+        await stores.set(card.id, current.key, current.value, false, isSecret(current.key));
+      if (current.preview !== "")
+        await stores.set(card.id, current.key, current.preview, true, isSecret(current.key));
       hide(current.key);
     });
 
@@ -185,9 +195,10 @@ export function StoreEditor({ card, stores, run, graph, nav }: StoreEditorProps)
       setEdit(null);
       setDeleting(null);
       hide(key);
-      await stores.delete(card.id, key, false);
+      const sealed = isSecret(key);
+      await stores.delete(card.id, key, false, sealed);
       if (old !== null)
-        offerUndo(`Deleted ${key}.`, () => change(() => stores.set(card.id, key, old, false)));
+        offerUndo(`Deleted ${key}.`, () => change(() => stores.set(card.id, key, old, false, sealed)));
     });
   const askDelete = async (key: string) => {
     const readers = usage?.consumers.filter((each) => each.storeKey === key) ?? [];
@@ -224,7 +235,7 @@ export function StoreEditor({ card, stores, run, graph, nav }: StoreEditorProps)
     newKey === "" || STORE_KEY.test(newKey) ? null : "A key is a variable name, like API_TOKEN.";
   const addKey = () =>
     void change(async () => {
-      await stores.set(card.id, newKey, newValue, false);
+      await stores.set(card.id, newKey, newValue, false, secret);
       setNewKey("");
       setNewValue("");
     });
@@ -474,7 +485,7 @@ export function StoreEditor({ card, stores, run, graph, nav }: StoreEditorProps)
                           size="sm"
                           onClick={() => {
                             setEdit(null);
-                            void change(() => stores.delete(card.id, key, true));
+                            void change(() => stores.delete(card.id, key, true, isSecret(key)));
                           }}
                         >
                           Clear preview value

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { filesPlugin, type Bucket } from "./files.ts";
 import { createRegistry } from "./registry.ts";
-import { callPlugin, cardId, cardsOf } from "./testkit.ts";
+import { callPlugin, cardId, cardsOf, pluginCard } from "./testkit.ts";
 
 /** A fake R2 bucket that reads each stream to its end, as R2 does. */
 function fakeBucket() {
@@ -97,17 +97,21 @@ describe("files", () => {
   it("exposes a site with a hostname as an r2 exposure of its prefix", () => {
     const registry = createRegistry([filesPlugin({ bucket: fakeBucket().bucket, cards })]);
     expect(
-      registry.exposuresOf({ id: cardId("s1"), kind: "site", body: { hostname: "docs.example.com" } }),
+      registry.exposuresOf(
+        pluginCard({ id: cardId("s1"), kind: "site", body: { hostname: "docs.example.com" } }),
+      ),
     ).toEqual([
       { hostname: "docs.example.com", target: { kind: "r2", prefix: "files/s1/" }, offlineFallback: false },
     ]);
-    expect(registry.exposuresOf({ id: cardId("f1"), kind: "file", body: { hostname: null } })).toEqual([]);
+    expect(
+      registry.exposuresOf(pluginCard({ id: cardId("f1"), kind: "file", body: { hostname: null } })),
+    ).toEqual([]);
   });
 
   it("takes a DNS name in any case as a hostname, never a path, port or scheme (K-415)", () => {
     const registry = createRegistry([filesPlugin({ bucket: fakeBucket().bucket, cards })]);
     const exposed = (hostname: string) =>
-      registry.exposuresOf({ id: cardId("s1"), kind: "site", body: { hostname } });
+      registry.exposuresOf(pluginCard({ id: cardId("s1"), kind: "site", body: { hostname } }));
     expect(exposed("Docs.Example.com")).toHaveLength(1);
     for (const bad of [
       "app.example.com/_kitshn/login/passkey",

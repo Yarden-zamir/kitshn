@@ -28,7 +28,7 @@ import {
   type SessionsAccess,
 } from "../reconcile/plan.ts";
 import { isSessionHost, placeMachines, tunnelHostProblem } from "./connect.ts";
-import { sessionHostname } from "@kitshn/core";
+import { sessionHostname, runtimeConfig } from "@kitshn/core";
 import { cardHostnames, daemonTunnels, zoneIdForHost, type DaemonTunnel, type Zone } from "./hosts.ts";
 import { serviceTokenIdOf } from "./graph.ts";
 import { pauseModeOf } from "./op.ts";
@@ -132,7 +132,7 @@ function declaredExposures(graph: Graph, registry: Registry, config: CloudflareC
   return [...graph.cards.values()].flatMap((card): Exposure[] => {
     let desired;
     try {
-      desired = registry.exposuresOf({ id: card.id, kind: card.kind, body: card.body });
+      desired = registry.exposuresOf(card);
     } catch (error) {
       console.error(`v3 exposures of card ${card.id} failed; its hostnames stay closed`, error);
       return [];
@@ -189,15 +189,15 @@ const decodeInstances = Schema.decodeUnknownOption(V2Instances);
  * claim too (`tunnelHostProblem`), so no outside URL or host of kitshn gets an Access application.
  */
 function placedHostnames(card: Card, config: CloudflareConfig): string[] {
-  const instances = Option.match(decodeInstances(card.body), {
+  const instances = Option.match(decodeInstances(runtimeConfig(card)), {
     onNone: () => [],
-    onSome: (body) => body.v2.instances,
+    onSome: (config) => config.v2.instances,
   });
   const elsewhere = new Set(
     instances.filter((each) => each.machine !== card.placeId).map((each) => each.address.toLowerCase()),
   );
   const extraZoneNames = (config.extraZones ?? []).map((zone) => zone.name);
-  return cardHostnames(card.body).filter(
+  return cardHostnames(card).filter(
     (hostname) =>
       !elsewhere.has(hostname) &&
       tunnelHostProblem(hostname, config.zone, config.reservedHosts, extraZoneNames) === null,

@@ -10,10 +10,14 @@ export const stateBody = () => ({
   cards: [
     {
       id: "riffle",
-      kind: "compose-app",
       placeId: null,
       roomId: "home-lab",
-      body: { title: "Riffle" },
+      name: "Riffle",
+      icon: null,
+      notes: "",
+      capabilities: { workload: { version: 1, config: { driver: "compose" }, grantedBy: null } },
+      links: [],
+      tags: [],
     },
   ],
   members: [

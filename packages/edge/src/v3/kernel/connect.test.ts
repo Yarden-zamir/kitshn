@@ -3,15 +3,16 @@ import { describe, expect, it, vi } from "vitest";
 import { SESSION_EXPOSURE_PLUGIN, type Exposure } from "../../../../daemon/src/v3/protocol.ts";
 import { ConnectBridge, acceptExposures, fitAttachment, type ConnectConfig } from "./connect.ts";
 import { parseExtraZones, zoneIdForHost } from "./hosts.ts";
+import { card } from "../db/testkit.ts";
 
 const id = (text: string) => text as CardId;
-/** `acceptExposures` reads only the id, kind and place of each card. */
+/** `acceptExposures` reads only the id, capabilities and place of each card. */
 const graph = {
   cards: new Map([
-    ["app", { id: "app", kind: "compose-app", placeId: "vps" }],
-    ["web", { id: "web", kind: "compose-app", placeId: "vps" }],
-    ["vps", { id: "vps", kind: "place", placeId: null }],
-    ["far", { id: "far", kind: "place", placeId: null }],
+    ["app", card("app", { placeId: "vps", capabilities: { workload: { driver: "compose" } } })],
+    ["web", card("web", { placeId: "vps", capabilities: { workload: { driver: "compose" } } })],
+    ["vps", card("vps", { capabilities: { place: {} } })],
+    ["far", card("far", { capabilities: { place: {} } })],
   ]),
 } as unknown as Graph;
 const tunnel = (cardId: string, hostname: string): Exposure => ({

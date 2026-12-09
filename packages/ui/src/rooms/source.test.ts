@@ -57,7 +57,18 @@ describe("httpRoomsSource", () => {
     const base = stateBody();
     const withHost = {
       ...base,
-      cards: [{ ...base.cards[0]!, body: { title: "Riffle", hostname: "riffle.example.com" } }],
+      cards: [
+        {
+          ...base.cards[0]!,
+          capabilities: {
+            workload: {
+              version: 1,
+              config: { driver: "compose", hostname: "riffle.example.com" },
+              grantedBy: null,
+            },
+          },
+        },
+      ],
       siteMeta: {
         riffle: {
           cardId: "riffle",

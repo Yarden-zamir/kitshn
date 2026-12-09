@@ -14,19 +14,24 @@
 // - `status` needs no `register`: `kitshn status` asks it and closes.
 // - `forward` needs no `register` either: the CLI of a user that cannot read machine.json sends one request to kitshn
 //   with an attestation of this machine, and the daemon adds the machine's Access service token (`kitshn logs`, `op`).
-import { INTENT_HEADER, NO_ASK_HEADER, type CardId, type DaemonGrants } from "@kitshn/core/client";
+import {
+  INTENT_HEADER,
+  NO_ASK_HEADER,
+  externalCapability,
+  type CardId,
+  type DaemonGrants,
+} from "@kitshn/core/client";
 import {
   ATTEST_HEADER,
   acceptProblem,
   BARE_PLUGIN_OPS,
   PLUGIN_HEADER,
   attestedExternalId,
-  pluginOwnsKind,
   signAttestation,
   signPluginCall,
   verifyAttestation,
-} from "@kitshn/edge/attest";
-import { isReservedPluginName, pluginNameProblem } from "@kitshn/edge/kinds";
+} from "@kitshn/core/attest";
+import { pluginNameProblem } from "@kitshn/core/plugin-names";
 import { KERNEL_NAMESPACES } from "@kitshn/core";
 import { jsonSchemaProblem } from "@kitshn/core/client";
 import { decodeFrame } from "@kitshn/core/client";
@@ -119,29 +124,34 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 
 /**
  * Why a `call-op` with no subject may not run, or null. Such a call acts as the whole machine, so it reaches only the
- * plugin's own card lifecycle. The Worker checks the kind of an existing card again (`PLUGIN_HEADER`).
+ * plugin's own card lifecycle: a new card holds exactly its `external:<plugin>` capability, and `card.set_capability`
+ * names only that capability. The Worker checks an existing card again (`PLUGIN_HEADER`).
  */
 export function bareCallProblem(plugin: string, op: string, input: unknown): string | null {
   if (!(BARE_PLUGIN_OPS as readonly string[]).includes(op))
     return `${op} needs a subject: without one, a plugin calls only ${BARE_PLUGIN_OPS.join(", ")}.`;
-  if (op !== "card.create") return null;
-  const kind = isRecord(input) ? input["kind"] : undefined;
-  return typeof kind === "string" && pluginOwnsKind(plugin, kind)
-    ? null
-    : `the plugin ${plugin} creates only cards of the kind ${plugin} or ${plugin}-<name>.`;
+  const own = externalCapability(plugin);
+  if (op === "card.create") {
+    const capabilities = isRecord(input) ? input["capabilities"] : undefined;
+    const keys = isRecord(capabilities) ? Object.keys(capabilities) : [];
+    return keys.length === 1 && keys[0] === own
+      ? null
+      : `the plugin ${plugin} creates only cards with exactly its own capability ${own}.`;
+  }
+  if (op === "card.set_capability" && !(isRecord(input) && input["capability"] === own))
+    return `the plugin ${plugin} sets only its own capability ${own}.`;
+  return null;
 }
 
 /**
- * Why an external plugin may not expose a card, or null. The card must be on this machine, with a kind of the plugin
- * (`pluginOwnsKind`), and the plugin name must not own a kind of kitshn itself. A grant table without a kind comes from
- * a Worker older than the field, so every exposure is refused until that Worker upgrades.
+ * Why an external plugin may not expose a card, or null. The card must be on this machine and hold the plugin's own
+ * `external:<plugin>` capability. A grant table without capabilities gets no exposure.
  */
 export function exposureProblem(plugin: string, table: DaemonGrants | null, cardId: CardId): string | null {
   if (table === null) return `the card ${cardId} is not placed on this machine`;
-  if (table.kind === undefined)
-    return `kitshn sends no card kind for ${cardId}, so the plugin ${plugin} exposes nothing until kitshn upgrades`;
-  if (isReservedPluginName(plugin) || !pluginOwnsKind(plugin, table.kind))
-    return `the plugin ${plugin} exposes only cards of the kind ${plugin} or ${plugin}-<name>, not ${table.kind}`;
+  const own = externalCapability(plugin);
+  if (!(table.capabilities ?? []).includes(own))
+    return `the plugin ${plugin} exposes only cards with its capability ${own}`;
   return null;
 }
 
@@ -388,6 +398,7 @@ class PluginSession {
       ops: message.ops,
       ...(message.recipe === undefined ? {} : { recipe: message.recipe }),
       ...(message.accepts === undefined ? {} : { accepts: message.accepts }),
+      ...(message.capability === undefined ? {} : { capability: message.capability }),
       call: (op, context) => this.#callPlugin(op, context),
       openSession: (op, context, peer) => this.#openSession(op, context, peer),
     };

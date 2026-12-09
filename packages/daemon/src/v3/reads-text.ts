@@ -31,8 +31,8 @@ function machineText(machine: Machine): string {
 }
 
 function cardLine(card: Card, places: ReadonlyMap<string, string>): string {
-  const parts = [card.id, card.kind];
-  if (card.title !== card.id) parts.push(`"${card.title}"`);
+  const parts = [card.id, card.look];
+  if (card.name !== card.id) parts.push(`"${card.name}"`);
   if (card.placeId !== null) parts.push(`on ${places.get(card.placeId) ?? card.placeId}`);
   if (card.publicView) parts.push("public");
   if (card.status !== null)
@@ -86,7 +86,7 @@ export function pluginsText(list: PluginsList): string {
       lines.push(`${name}off  ${plugin.reason ?? ""}`);
       continue;
     }
-    const kinds = plugin.cardKinds.length === 0 ? "" : `cards ${plugin.cardKinds.join(", ")} · `;
+    const kinds = plugin.looks.length === 0 ? "" : `cards ${plugin.looks.join(", ")} · `;
     const ops = plugin.ops.map((op) => `${op.name}${op.level === null ? "" : ` ${op.level}`}`).join(", ");
     lines.push(`${name}on   ${kinds}${ops}`);
   }
@@ -117,9 +117,7 @@ export function diagnosticsText(diagnosis: Diagnostics): string {
   const lines: string[] = [];
   if (diagnosis.scope === "card") {
     const { card, room, parentRoom, machine } = diagnosis;
-    lines.push(
-      `${label("card")}${card.id}  ${card.kind}${card.title === card.id ? "" : `  "${card.title}"`}`,
-    );
+    lines.push(`${label("card")}${card.id}  ${card.look}${card.name === card.id ? "" : `  "${card.name}"`}`);
     lines.push(
       `${label("room")}${room.name} (${room.id})${parentRoom === null ? "" : ` in ${parentRoom.name}`}`,
     );

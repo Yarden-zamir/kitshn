@@ -1,3 +1,4 @@
+import { maybeLook } from "./face.ts";
 // The `site` plugin ops of `?demo=1`: the Active Site config of `trek-site` and its data, held in memory, so the Active
 // Site tab shows rows, state, deliveries and a SQL answer with no Worker.
 import type { CardId, GraphInput } from "@kitshn/core/client";
@@ -145,7 +146,7 @@ export function demoSites({ wait, graph, paused, configure }: DemoSitesOptions):
   const site = (cardId: CardId) => {
     if (paused()) throw new PluginOpRefused("kitshn is paused. Resume to change a site.");
     const found = graph().cards.find((each) => each.id === cardId);
-    if (found?.kind !== "site") throw new PluginOpRefused(`No site card ${cardId}.`);
+    if (maybeLook(found) !== "site") throw new PluginOpRefused(`No site card ${cardId}.`);
     return found;
   };
   const kv = (cardId: CardId): EntryView =>

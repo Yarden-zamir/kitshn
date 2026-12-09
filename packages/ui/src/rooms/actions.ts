@@ -3,7 +3,7 @@
 // stays in the body, so the map never sends one. Each Action runs detached, so an approval of its Ask starts it with no
 // second click. An Action with a `schedule` also runs on that UTC cron; `actions.schedules` says when.
 import type { Card, CardId, Graph, MemberId, Requirement } from "@kitshn/core/client";
-import { cardTarget } from "@kitshn/core/client";
+import { SECRETS_READ_ALL, capabilityConfig, cardTarget } from "@kitshn/core/client";
 import { isRecord } from "../lib/kernel.ts";
 import { callPluginOp, pluginData, type CallOpOptions, type PluginOpResult } from "../lib/op.ts";
 import { gateOf, type Gate, type GateOptions } from "./impact.ts";
@@ -57,7 +57,7 @@ const isParam = (value: unknown): value is ActionParam => {
  * Worker checks every run again, so the map shows only what it can read.
  */
 export function actionsOf(card: Card): readonly CardAction[] {
-  const actions = isRecord(card.body) ? card.body["actions"] : undefined;
+  const actions = capabilityConfig(card, "actions") ?? undefined;
   if (!isRecord(actions)) return [];
   return Object.entries(actions).flatMap(([name, value]): CardAction[] => {
     if (!isRecord(value) || typeof value.title !== "string") return [];
@@ -83,15 +83,15 @@ export function actionsOf(card: Card): readonly CardAction[] {
 }
 
 /**
- * What the rule needs for `action.<name>`: the level of the Action on the card, plus `use` on each store that the
- * Action injects (`stores.inject`, matching `actionPlan` on the Worker). Defining a host Action requires machine
+ * What the rule needs for `action.<name>`: the level of the Action on the card, plus `control` with
+ * `secrets.read.*` on each card whose keys the Action injects (matching `actionPlan` on the Worker). Defining a host Action requires machine
  * `exec.run` at configure/deploy time, not at manual run time (safe delegation).
  */
 export function actionRequirements(card: Card, action: CardAction): Requirement[] {
   const op = actionOp(action.name);
   const needs: Requirement[] = [{ ...cardTarget(card.id), level: action.level, op }];
   for (const storeId of action.secrets)
-    needs.push({ ...cardTarget(storeId), level: "use", op: "stores.inject" });
+    needs.push({ ...cardTarget(storeId), level: "control", op: SECRETS_READ_ALL });
   return needs;
 }
 

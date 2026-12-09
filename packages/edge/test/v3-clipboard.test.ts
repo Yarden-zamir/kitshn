@@ -6,6 +6,7 @@ import { putCard, putMeta } from "../src/v3/db/store.ts";
 import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
 import worker, { type V3Env } from "../src/v3/worker.ts";
 import { accessToken, stubAccessCerts } from "./access.ts";
+import { legacyCard, legacyOpInput } from "../src/v3/db/testkit.ts";
 
 /** The `clipboard` ops through the production Worker, with real Access tokens. */
 
@@ -29,7 +30,7 @@ async function op(name: string, input: unknown, email: string | null | "anonymou
   const init = {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify(input),
+    body: JSON.stringify(legacyOpInput(name, input)),
   };
   if (email === null) return { status: 200, body: (await (await dev(`/op/${name}`, init)).json()) as OpBody };
   const headers: Record<string, string> = { ...init.headers };
@@ -109,7 +110,10 @@ async function people(name: string) {
 /** A machine card, written straight into the graph as a join leaves it. */
 async function machine(id: string) {
   await inDb((sql) =>
-    putCard(sql, { id, kind: "place", placeId: null, roomId: PRIVATE_ROOM_ID, body: { name: id } }),
+    putCard(
+      sql,
+      legacyCard({ id, kind: "place", placeId: null, roomId: PRIVATE_ROOM_ID, body: { name: id } }),
+    ),
   );
   return id;
 }

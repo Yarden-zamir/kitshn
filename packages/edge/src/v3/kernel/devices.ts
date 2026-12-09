@@ -16,6 +16,8 @@ import {
   type Level,
   type MemberId,
   type SetMember,
+  cardLook,
+  externalPluginOf,
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import * as store from "../db/store.ts";
@@ -78,10 +80,16 @@ export interface DeviceMachine {
   readonly name: string;
   readonly origin: string;
   readonly card: string;
+  /**
+   * What the card is: its `cardLook`, with the plugin name alone for an `external:<plugin>` card. The phone and
+   * desktop apps read this field by its kitshn 2 name, and pick the cards of their own plugin (`t3`) by it.
+   */
   readonly kind: string;
   readonly level: Level;
   readonly online: boolean;
 }
+
+const deviceKind = (look: string) => externalPluginOf(look) ?? look;
 
 const refuse = (status: number, message: string) => Response.json({ error: message }, { status });
 const answer = (response: Response, changeId: ChangeId | null = null): JoinAnswer => ({
@@ -462,7 +470,7 @@ export function deviceMachines(
     if (card.placeId === null) continue;
     const place = graph.cards.get(card.placeId);
     const address =
-      tunnels.get(card.id) ?? cardHostnames(card.body).find((hostname) => claimed.get(hostname) === card.id);
+      tunnels.get(card.id) ?? cardHostnames(card).find((hostname) => claimed.get(hostname) === card.id);
     if (place === undefined || address === undefined) continue;
     const audience = effectiveAudience(graph, cardTarget(card.id), now);
     const level = audience.grants
@@ -477,7 +485,7 @@ export function deviceMachines(
       name: cardTitle(place),
       origin: `https://${address}`,
       card: card.id,
-      kind: card.kind,
+      kind: deviceKind(cardLook(card)),
       level,
       online: online(place.id),
     });

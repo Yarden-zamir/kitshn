@@ -91,30 +91,29 @@ export function attestTtl(ttlMs: number | undefined): number {
 }
 
 /** The ops that a plugin may call with the machine's own identity, with no attested subject (bare `call-op`). */
-export const BARE_PLUGIN_OPS = ["card.create", "card.set_data", "card.delete"] as const;
-
 /**
- * The card kinds of a plugin: its name, or its name and a dash, such as `t3` or `t3-thread`. A card kind has no dot
- * (core `CardKind`), so a dash is the namespace. Known limit: a plugin `claude` also owns `claude-proxy-*` kinds;
- * revisit when the allowlist takes two plugins whose names share such a prefix.
+ * The ops that a plugin may call with the machine's own identity, with no attested subject (bare `call-op`). They reach
+ * only cards that hold the plugin's own `external:<plugin>` capability.
  */
-export const pluginOwnsKind = (plugin: string, kind: string) =>
-  kind === plugin || kind.startsWith(`${plugin}-`);
+export const BARE_PLUGIN_OPS = [
+  "card.create",
+  "card.set_data",
+  "card.set_capability",
+  "card.delete",
+] as const;
 
 /**
- * Why a drop accept of a plugin is not its own, or null: its `op` must be a `call` op of the plugin, and its
- * `cardKind`, when it names one, a kind that the plugin owns. The daemon refuses such an accept; the Worker and the
- * map drop it, so a forged report cannot make the map create another plugin's card or call another plugin's op.
+ * Why a drop accept of a plugin is not its own, or null: its `op` must be a `call` op of the plugin. The card that a
+ * drop makes always holds the plugin's own `external:<plugin>` capability, so a forged report cannot make the map
+ * create another plugin's card or call another plugin's op.
  */
 export function acceptProblem(
   plugin: string,
   ops: readonly { readonly name: string; readonly mode: string }[],
-  accept: { readonly op: string; readonly cardKind?: string },
+  accept: { readonly op: string },
 ): string | null {
   if (!accept.op.startsWith(`${plugin}.`) || !ops.some((op) => op.mode === "call" && op.name === accept.op))
     return `${accept.op} is no call op of ${plugin}`;
-  if (accept.cardKind !== undefined && !pluginOwnsKind(plugin, accept.cardKind))
-    return `${accept.cardKind} is no card kind of ${plugin}`;
   return null;
 }
 

@@ -7,7 +7,7 @@ import type {
   HistoryChangeItem,
   HistoryItem,
   HistoryJobItem,
-} from "@kitshn/edge/history";
+} from "@kitshn/core/history";
 import { useEffect, useState, type ReactNode } from "react";
 import { resultNotice } from "../lib/op.ts";
 import { Button } from "../primitives/Button.tsx";

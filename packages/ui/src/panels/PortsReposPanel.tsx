@@ -1,6 +1,6 @@
 // Ports and repos: open or close the door of each `port` card, and let blocked preview runs of each `repo` card through
 // the gate (`github.rerun_on_allow`) or leave them blocked.
-import { cardTarget, type Card, type Graph, type OpName, type OpResult } from "@kitshn/core/client";
+import { cardTarget, type Card, type Graph, type OpName, type OpResult, cardLook } from "@kitshn/core/client";
 import { useState } from "react";
 import { resultNotice } from "../lib/op.ts";
 import { Button } from "../primitives/Button.tsx";
@@ -39,8 +39,8 @@ export interface PortsReposPanelProps {
 
 export function PortsReposPanel({ source, graph, setPublic, gateOf, nav, onClose }: PortsReposPanelProps) {
   const cards = [...graph.cards.values()];
-  const ports = cards.filter((card) => card.kind === PORT_KIND);
-  const repos = cards.filter((card) => card.kind === REPO_KIND);
+  const ports = cards.filter((card) => cardLook(card) === PORT_KIND);
+  const repos = cards.filter((card) => cardLook(card) === REPO_KIND);
   const [notice, setNotice] = useState<string | null>(null);
 
   const door = async (card: Card, open: boolean) => {

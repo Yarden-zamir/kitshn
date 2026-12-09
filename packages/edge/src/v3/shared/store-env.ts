@@ -12,28 +12,29 @@ import {
   conventionStore,
   envConstraint,
   envValueProblem,
-  storeKindOf,
   type KeyStatus,
 } from "../../../../kitshn/src/v3/env-rules.ts";
 
 /**
- * What the resolver reads of the stores. It reads nothing of a store that the caller may not see (`visible`), so a
- * check never tells whether such a store exists, its kind or its keys. `value` opens a secret, so it runs only where the
- * caller may use the store.
+ * What the resolver reads of the values of cards (a "store" is any card that holds values). It reads nothing of a card
+ * that the caller may not see (`visible`), so a check never tells whether such a card exists or its keys. `value` opens
+ * a secret, so it runs only where the caller may read that key.
  */
 export interface StoreView {
-  /** The caller views or uses the store. A card that is no store or does not exist is visible only to who sees all. */
+  /** The caller views the card or reads one of its keys. A card that does not exist is visible only to who sees all. */
   visible(storeId: string): boolean;
   /** No card has this id. Only the convention store of an app card asks it (see `resolveKey`). */
   missing(storeId: string): boolean;
-  /** The kind of a visible store card, or null when the card is no store or does not exist. */
-  kind(storeId: string): "secret-store" | "value-store" | null;
+  /** A visible card with this id exists. */
+  exists(storeId: string): boolean;
+  /** Whether a key of a visible card is a secret or a plain value; null when it has no such key. */
+  keyKind(storeId: string, key: string): "secret" | "value" | null;
   has(storeId: string, key: string): boolean;
-  /** Whether previews get the key from the store itself (`allowInPreviews`). */
+  /** Whether previews get the key from the card itself (`allowInPreviews` of `values_meta`). */
   allowsPreview(storeId: string, key: string): boolean;
   hasPreviewValue(storeId: string, key: string): boolean;
-  /** The caller may use the store (`stores.inject`), so kitshn may open its values for the checks. */
-  usable(storeId: string): boolean;
+  /** The caller may read the key (`secrets.read.<KEY>` or `values.read.<KEY>`), so kitshn may open it for the checks. */
+  readable(storeId: string, key: string): boolean;
   value(storeId: string, key: string, preview: boolean): Promise<string | null>;
 }
 
@@ -57,7 +58,7 @@ export function resolveKey(
   stores: StoreView,
   swap: Readonly<Record<string, string | null>> | null,
 ): Resolved {
-  const kind = storeKindOf(spec.kind);
+  const kind = spec.kind;
   const swapped = (storeId: string) =>
     swap !== null && Object.hasOwn(swap, storeId) ? swap[storeId]! : storeId;
   const hidden: Resolved = { source: null, candidates: [], trouble: { status: "hidden", message: null } };
@@ -65,18 +66,21 @@ export function resolveKey(
     const target = swapped(storeId);
     if (target === null) return { source: null, candidates: [], trouble: null };
     if (!stores.visible(target)) return hidden;
-    const found = stores.kind(target);
-    if (found === null)
+    if (!stores.exists(target))
       return {
         source: null,
         candidates: [],
         trouble: { status: "missing", message: `the store ${target} does not exist` },
       };
-    if (found !== kind)
+    const found = stores.keyKind(target, storeKey);
+    if (found !== null && found !== kind)
       return {
         source: null,
         candidates: [],
-        trouble: { status: "wrong-kind", message: `${target} is a ${found}, and ${key} needs a ${kind}` },
+        trouble: {
+          status: "wrong-kind",
+          message: `${storeKey} of ${target} is a ${found}, and ${key} needs a ${kind}`,
+        },
       };
     return { source: { storeId: target, storeKey, via }, candidates: [target], trouble: null };
   };
@@ -95,7 +99,7 @@ export function resolveKey(
   const conventionSeen =
     convention === null || stores.visible(convention) || (!conventionSwapped && stores.missing(convention));
   const gives = (storeId: string | null): storeId is string =>
-    storeId !== null && stores.visible(storeId) && stores.kind(storeId) === kind && stores.has(storeId, key);
+    storeId !== null && stores.visible(storeId) && stores.keyKind(storeId, key) === kind;
   const wired = bound.filter(gives);
   const fallback = gives(convention) ? convention : null;
   const candidates = [...new Set([...wired, ...(fallback === null ? [] : [fallback])])];
@@ -192,7 +196,8 @@ async function checkMode(
       usePreviewValue = true;
     }
   }
-  if (!stores.usable(source.storeId)) return { status: "hidden", message: null, value: null };
+  if (!stores.readable(source.storeId, source.storeKey))
+    return { status: "hidden", message: null, value: null };
   const value =
     isCandidate && !usePreviewValue
       ? candidate.value
@@ -316,10 +321,10 @@ export async function envValues(
       });
       continue;
     }
-    if (resolved.source !== null && !stores.usable(resolved.source.storeId)) {
+    if (resolved.source !== null && !stores.readable(resolved.source.storeId, resolved.source.storeKey)) {
       problems.push({
         key,
-        message: `comes from ${resolved.source.storeId}, which this deploy may not use`,
+        message: `comes from ${resolved.source.storeKey} of ${resolved.source.storeId}, which this deploy may not read`,
         denied: true,
       });
       continue;
@@ -347,13 +352,12 @@ export interface ConsumerApp {
 }
 
 /**
- * What `stores.consumers` answers for one store: each key that an app takes from it (or that it gives together with
+ * What `stores.consumers` answers for one card: each key that an app takes from it (or that it gives together with
  * another wired store, with no pin), and each key that an app wants from it. With `candidate`, as if the key held that
  * value (null: as if it were deleted).
  */
 export async function storeConsumers(
   storeId: string,
-  storeKind: "secret-store" | "value-store",
   apps: readonly ConsumerApp[],
   stores: StoreView,
   candidate: { readonly key: string; readonly value: string | null } | null,
@@ -374,7 +378,7 @@ export async function storeConsumers(
     );
     for (const each of checked.keys) {
       const spec = app.env[each.key];
-      if (spec === undefined || spec.kind === "literal" || storeKindOf(spec.kind) !== storeKind) continue;
+      if (spec === undefined || spec.kind === "literal") continue;
       const row = {
         cardId: app.cardId,
         appKey: app.appKey,
@@ -462,6 +466,5 @@ export {
   conventionStore,
   envConstraint,
   envValueProblem,
-  storeKindOf,
   type KeyStatus,
 } from "../../../../kitshn/src/v3/env-rules.ts";

@@ -56,7 +56,7 @@ describe("useRooms", () => {
     await act(async () => {
       result = await hook.result.current.run("card.set_data", {
         cardId: "docs" as CardId,
-        data: { note: "x" },
+        notes: "x",
       });
     });
     expect(result).toMatchObject({ ok: false, error: { code: "internal" } });

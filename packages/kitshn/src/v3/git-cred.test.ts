@@ -9,13 +9,20 @@ const STATE = {
   cards: [
     {
       id: "repo-site",
-      kind: "repo",
-      title: "site",
+      look: "repo",
+      name: "site",
       roomId: "r",
       placeId: null,
-      body: { repo: "Owner/Site", repoId: "1" },
+      capabilities: { repo: { config: { repo: "Owner/Site", repoId: "1" } } },
     },
-    { id: "other", kind: "compose-app", title: "x", roomId: "r", placeId: null, body: { repo: "owner/app" } },
+    {
+      id: "other",
+      look: "compose",
+      name: "x",
+      roomId: "r",
+      placeId: null,
+      capabilities: { workload: { config: { driver: "compose", repo: "owner/app" } } },
+    },
   ],
 };
 

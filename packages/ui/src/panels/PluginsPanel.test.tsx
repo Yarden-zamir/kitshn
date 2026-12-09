@@ -14,7 +14,7 @@ const LIST: PluginsList = {
       name: "files",
       scope: "edge",
       enabled: true,
-      cardKinds: ["file", "site"],
+      looks: ["file", "site"],
       ops: [
         { name: "files.list", level: "view", mode: "call" },
         { name: "files.publish", level: "control", mode: "call" },
@@ -25,7 +25,7 @@ const LIST: PluginsList = {
       scope: "edge",
       enabled: false,
       reason: "GITHUB_APP_ID or GITHUB_APP_KEY is not set.",
-      cardKinds: [],
+      looks: [],
       ops: [],
     },
   ],

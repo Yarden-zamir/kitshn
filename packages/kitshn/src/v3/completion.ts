@@ -32,9 +32,9 @@ import {
 } from "./commands.ts";
 import { AskedError, callData, isRecord } from "./common.ts";
 import { postMcp, type McpTarget } from "./tool.ts";
-import { readState } from "./remote.ts";
+import { configOf, readState } from "./remote.ts";
 import type { OpClient } from "./client.ts";
-import { STORE_KINDS, slugOf } from "./vault.ts";
+import { isVault, slugOf } from "./vault.ts";
 
 export type Shell = "zsh" | "bash" | "fish";
 export const isShell = (value: string | undefined): value is Shell =>
@@ -330,13 +330,16 @@ export function planCompletion(typed: readonly string[], scope: Scope): Plan & P
 
 // ── names from kitshn ───────────────────────────────────────────────────────
 
-/** The names of `state.read` that completion uses: no body, no value, nothing secret. */
+/** The names of `state.read` that completion uses: no config, no value, nothing secret. */
 export interface StateNames {
   readonly machines: readonly { readonly id: string; readonly name: string; readonly connected: boolean }[];
   readonly cards: readonly {
     readonly id: string;
     readonly title: string;
-    readonly kind: string;
+    /** What the card is (`cardLook`), such as `compose` or `vault`. */
+    readonly look: string;
+    /** The card holds `values_meta`: `kitshn vault` names it first. */
+    readonly vault: boolean;
     readonly actions: readonly { readonly name: string; readonly title: string }[];
   }[];
   readonly rooms: readonly { readonly id: string; readonly name: string }[];
@@ -359,16 +362,14 @@ export interface NameSource {
   readonly asks: () => Promise<readonly AskName[]>;
 }
 
-const actionsOf = (body: unknown) => {
-  const actions = isRecord(body) ? body["actions"] : undefined;
-  if (!isRecord(actions)) return [];
-  return Object.entries(actions).map(([name, action]) => ({
+/** The Actions of a card: the entries of its `actions` capability. */
+const actionsOf = (actions: Record<string, unknown>) =>
+  Object.entries(actions).map(([name, action]) => ({
     name,
     title: isRecord(action) && typeof action["title"] === "string" ? action["title"] : "",
   }));
-};
 
-/** The names of `state.read`, with every body and value left out. */
+/** The names of `state.read`, with every config and value left out. */
 export async function stateNames(client: OpClient): Promise<StateNames> {
   const state = await readState(client);
   return {
@@ -380,14 +381,15 @@ export async function stateNames(client: OpClient): Promise<StateNames> {
     cards: state.cards.map((card) => ({
       id: card.id,
       title: card.title,
-      kind: card.kind,
-      actions: actionsOf(card.body),
+      look: card.look,
+      vault: isVault(card),
+      actions: actionsOf(configOf(card, "actions")),
     })),
     rooms: state.rooms,
   };
 }
 
-/** The names from kitshn: `state.read`, the key names of `stores.list` and the tools of `/mcp`. */
+/** The names from kitshn: `state.read`, the key names of `secrets.list` and the tools of `/mcp`. */
 export function remoteSource(client: OpClient, mcp: McpTarget): NameSource {
   return {
     state: () => stateNames(client),
@@ -396,8 +398,8 @@ export function remoteSource(client: OpClient, mcp: McpTarget): NameSource {
       return [...state.myAsks, ...state.asksToAnswer].map((ask) => ({ id: ask.id, op: ask.op }));
     },
     keys: async (cardId) => {
-      // Key names only: `stores.list` also answers the values of a value store, which never reach the cache.
-      const data = await callData(client, "stores.list", { cardId });
+      // Key names only: `secrets.list` also answers the plain values that the caller reads, which never reach the cache.
+      const data = await callData(client, "secrets.list", { cardId });
       const keys = isRecord(data) && Array.isArray(data["keys"]) ? data["keys"] : [];
       return keys.flatMap((entry) =>
         isRecord(entry) && typeof entry["key"] === "string" ? [entry["key"]] : [],
@@ -422,7 +424,7 @@ const uniqueName = (name: string, id: string, names: readonly string[]) =>
   name !== "" && names.filter((each) => each === name).length === 1 ? name : id;
 
 function storeCandidates(state: StateNames): Candidate[] {
-  const stores = state.cards.filter((card) => STORE_KINDS.includes(card.kind));
+  const stores = state.cards.filter((card) => card.vault);
   const slugs = stores.map((store) => slugOf(store.title));
   return stores.map((store) => ({
     value: uniqueName(slugOf(store.title), store.id, slugs),
@@ -432,7 +434,7 @@ function storeCandidates(state: StateNames): Candidate[] {
 
 /** The card id that a store word names, as `findStore` of vault.ts reads it, or the word itself. */
 function storeIdOf(state: StateNames, word: string): string {
-  const stores = state.cards.filter((card) => STORE_KINDS.includes(card.kind));
+  const stores = state.cards.filter((card) => card.vault);
   const named = stores.filter(
     (store) =>
       store.id === word ||
@@ -471,7 +473,7 @@ export async function dynamicCandidates(dynamic: Dynamic, source: NameSource): P
         about: machine.connected ? "online" : "offline",
       }));
     case "card":
-      return state.cards.map((card) => ({ value: card.id, about: `${card.title} (${card.kind})` }));
+      return state.cards.map((card) => ({ value: card.id, about: `${card.title} (${card.look})` }));
     case "action-card":
       return state.cards
         .filter((card) => card.actions.length > 0)

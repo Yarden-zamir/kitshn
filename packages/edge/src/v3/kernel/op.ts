@@ -8,10 +8,16 @@ import {
   KITSHN_ROOM_ID,
   MissingError,
   PRIVATE_ROOM_ID,
-  CARD_BODY_MAX_CHARS,
+  KERNEL_NAMESPACES,
+  externalCapability,
+  hasCapability,
+  opWritesCapability,
+  rulesOf,
+  type CapabilityKey,
+  type CapabilityRules,
+  type Card,
+  type JsonObject,
   PAUSE_MODES,
-  PLACE_KIND,
-  ZONE_KIND,
   EVERY_OP,
   asTarget,
   callerLeaves,
@@ -65,9 +71,13 @@ import {
   renderAsk,
   showValue,
   type AskTemplate,
+  isPlaceCard,
+  isZoneCard,
+  previewLink,
 } from "@kitshn/core";
 import { Schema } from "effect";
-import { BARE_PLUGIN_OPS, pluginOwnsKind } from "../shared/attest.ts";
+import { BARE_PLUGIN_OPS } from "@kitshn/core/attest";
+import { pluginNameProblem } from "@kitshn/core/plugin-names";
 import * as store from "../db/store.ts";
 import { PluginError, type OpContext, type PluginOff, type PluginOp } from "../plugins/contract.ts";
 import type { PreparedCall, Registry } from "../plugins/registry.ts";
@@ -86,14 +96,22 @@ import {
   unusedApproval,
   type AskSpec,
 } from "./asks.ts";
-import { Writer, encodePatch, hasDependents, readChange, restoreConflict, touchedLater } from "./changes.ts";
+import {
+  Writer,
+  encodePatch,
+  hasDependents,
+  readChange,
+  restoreConflict,
+  touchedLater,
+  type CapabilityPatch,
+  type RowPatch,
+} from "./changes.ts";
 import type { Broadcast } from "./events.ts";
 import { matchingPlaces, type PlaceRuntimeInfo } from "./placement.ts";
 import { cardTitle, findLeaf, loadGraph, madeByInvite, nameOf, serviceTokenIdOf } from "./graph.ts";
 import { READ_MAP, holdsTopRoom } from "./state.ts";
-import { cardHostnames, claimedHostnames } from "./hosts.ts";
-import { BUILT_IN_CARD_KINDS, isReservedPluginName } from "../shared/kinds.ts";
-import { ENDPOINT_KEY } from "../plugins/endpoint.ts";
+import { claimedHostnames, configHostnames } from "./hosts.ts";
+import { CapabilityError, checkNewCard, removeCapability, setCapability } from "./capability-hooks.ts";
 import { isExecOp, runExec, type ApprovedRun, type ExecRuntime } from "./exec.ts";
 import { isStatsOp, runStats, type StatsRuntime } from "./stats.ts";
 import { approvedWireProblem, createsMembers, defaultWires, wireGrant } from "./suggest.ts";
@@ -176,56 +194,69 @@ export interface PluginCaller {
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
+/** The hostnames that the configs of a write name. */
+const configsHostnames = (configs: Iterable<JsonObject>) => [
+  ...new Set([...configs].flatMap(configHostnames)),
+];
+
 /**
  * Why a bare plugin call may not run, or null when it may run without the one rule. It acts as its machine, so it
- * reaches only the plugin's own cards on that machine: `card.create` of one of its kinds in Private, on that place and
- * not public, and `card.set_data` or `card.delete` of such a card. The machine owns those cards, so no Wire is needed.
- * A card kind of kitshn itself is never the plugin's own, and a body may not name a hostname that another card holds
- * (`claimed`), so a plugin cannot take over or block the hostname of another card. A new hostname in a zone also needs
- * what the Member that joined the machine holds on the zone card (`machineZoneRefusal`). Pause, the input schema and
- * K-105 still apply. A missing card is `not-found`, as for any caller.
+ * reaches only cards on that machine that hold its own `external:<plugin>` capability: `card.create` of a card with
+ * exactly that capability in Private on that place, and `card.set_data`, `card.set_capability` (of that capability
+ * only) or `card.delete` of such a card. The machine owns those cards, so no Wire is needed. A config may not name a
+ * hostname that another card holds (`claimed`), so a plugin cannot take over or block the hostname of another card. A
+ * new hostname in a zone also needs what the Member that joined the machine holds on the zone card
+ * (`machineZoneRefusal`). Pause, the input schema and K-105 still apply. A missing card is `not-found`, as for any
+ * caller.
  */
 export function pluginCardRefusal(
   graph: Graph,
   plugin: PluginCaller,
   call: AnyCall,
-  rawInput: unknown,
   claimed: ReadonlyMap<string, CardId>,
   now: number,
 ): OpFailure | null {
   const { name, placeId } = plugin;
+  const own = externalCapability(name);
   const refuse = (why: string) => new OpFailure("refused", `The plugin ${name} ${why}`);
-  if (isReservedPluginName(name)) return refuse("has a name that owns a card kind of kitshn itself.");
-  const owns = (kind: string) => pluginOwnsKind(name, kind) && !BUILT_IN_CARD_KINDS.has(kind);
-  const takenHost = (body: unknown, cardId: CardId | null) =>
-    cardHostnames(body).find((host) => {
+  const nameProblem = pluginNameProblem(name, KERNEL_NAMESPACES);
+  if (nameProblem !== null) return refuse(`has a name that ${nameProblem}.`);
+  const hosts = (cardId: CardId | null, configs: Iterable<JsonObject>) => {
+    const hostnames = configsHostnames(configs);
+    const taken = hostnames.find((host) => {
       const holder = claimed.get(host);
       return holder !== undefined && holder !== cardId;
     });
+    if (taken !== undefined) return refuse(`cannot name ${taken}: another card holds it.`);
+    const zone = machineZoneRefusal(graph, claimed, placeId, { cardId, hostnames }, call.op, now);
+    return zone === null ? null : refuse(`cannot name a hostname here: ${zone}.`);
+  };
+  const ownCard = (cardId: CardId): Card | OpFailure => {
+    const card = graph.cards.get(cardId);
+    if (card === undefined) return new OpFailure("not-found", `No card ${cardId}.`);
+    return card.placeId === placeId && hasCapability(card, own)
+      ? card
+      : refuse(`reaches only cards with its capability ${own} on ${placeId}.`);
+  };
   switch (call.op) {
     case "card.create": {
-      const { kind, roomId } = call.input;
-      if (!owns(kind)) return refuse(`creates only cards of the kind ${name} or ${name}-<name>.`);
+      const keys = Object.keys(call.input.capabilities);
+      if (keys.length !== 1 || keys[0] !== own)
+        return refuse(`creates only cards with exactly its own capability ${own}.`);
       if (call.input.placeId !== placeId) return refuse(`creates cards only on its own machine ${placeId}.`);
-      if (roomId !== PRIVATE_ROOM_ID) return refuse(`creates cards only in ${PRIVATE_ROOM_ID}.`);
-      const taken = takenHost(call.input.body, null);
-      if (taken !== undefined) return refuse(`cannot name ${taken}: another card holds it.`);
-      const claim = { cardId: null, hostnames: cardHostnames(call.input.body) };
-      const zone = machineZoneRefusal(graph, claimed, placeId, claim, call.op, now);
-      return zone === null ? null : refuse(`cannot name a hostname here: ${zone}.`);
+      if (call.input.roomId !== PRIVATE_ROOM_ID) return refuse(`creates cards only in ${PRIVATE_ROOM_ID}.`);
+      return hosts(null, Object.values(call.input.capabilities));
     }
     case "card.set_data":
     case "card.delete": {
-      const card = graph.cards.get(call.input.cardId);
-      if (card === undefined) return new OpFailure("not-found", `No card ${call.input.cardId}.`);
-      if (card.placeId !== placeId || !owns(card.kind))
-        return refuse(`reaches only its own cards of the kind ${name} or ${name}-<name> on ${placeId}.`);
-      if (call.op !== "card.set_data") return null;
-      const taken = takenHost(call.input.data, card.id);
-      if (taken !== undefined) return refuse(`cannot name ${taken}: another card holds it.`);
-      const claim = { cardId: card.id, hostnames: cardHostnames(call.input.data) };
-      const zone = machineZoneRefusal(graph, claimed, placeId, claim, call.op, now);
-      return zone === null ? null : refuse(`cannot name a hostname here: ${zone}.`);
+      const card = ownCard(call.input.cardId);
+      return card instanceof OpFailure ? card : null;
+    }
+    case "card.set_capability": {
+      const card = ownCard(call.input.cardId);
+      if (card instanceof OpFailure) return card;
+      if (call.input.capability !== own) return refuse(`sets only its own capability ${own}.`);
+      return hosts(card.id, [call.input.config]);
     }
     default:
       return refuse(`without a subject reaches only ${BARE_PLUGIN_OPS.join(", ")}.`);
@@ -313,6 +344,8 @@ export interface PluginRun {
   readonly joinsMachines?: boolean;
   /** The DNS zones of this kitshn (`KITSHN_ZONE`, `KITSHN_ZONES`), whose zone cards stay. */
   readonly zones?: readonly string[];
+  /** The rules of a capability, with what the plugin of an external capability declared (`PluginReport`). */
+  readonly capabilityRules?: (key: CapabilityKey) => CapabilityRules;
 }
 
 /** Internal signal thrown by kernel plugins that emit a rich Ask (e.g. `deploy.ensure_card`) through `gate`. */
@@ -359,6 +392,7 @@ const allowedWhilePaused = (call: AnyCall) =>
 function toOpError(error: unknown): OpError {
   if (error instanceof OpFailure || error instanceof PluginError)
     return { code: error.code, message: error.message };
+  if (error instanceof CapabilityError) return { code: "invalid", message: error.message };
   if (error instanceof MissingError) return { code: "not-found", message: error.message };
   if (error instanceof GraphError) return { code: "invalid", message: error.message };
   console.error("kernel op failed", error);
@@ -416,14 +450,13 @@ async function run(
   // Before the gate, so no one is asked to approve an op that can only fail.
   if (changesTopRoom(call))
     throw invalid("The kitshn Room stays as it is and holds no cards or folders: it only holds Wires.");
-  if (setsActions(call)) throw invalid("The actions of a card come from its deploy or actions.configure.");
-  if (setsBodyKey(call, PREVIEW_OF))
-    throw invalid("A preview card and its app come from deploy.preview_ensure, not from an op.");
-  if (setsBodyKey(call, "active"))
-    throw invalid("Active Site settings come from site.configure, not from an op.");
-  // The config names the Member whose store key it spends (`grantedBy`), so only endpoint.configure stamps it.
-  if (setsBodyKey(call, ENDPOINT_KEY))
-    throw invalid("The config of an endpoint comes from endpoint.configure, not from an op.");
+  // Structural ownership: each capability names the ops that write it (`CapabilityRules.ops`), so `card.create` and
+  // `card.set_capability` never write the Actions, Active Site, proxy, place or zone of a card.
+  const owned = writtenCapabilities(call).find((key) => !opWritesCapability(key, call.op));
+  if (owned !== undefined)
+    throw invalid(
+      `The ${owned} capability comes from ${rulesOf(owned).ops.join(", ") || "kitshn itself"}, not from ${call.op}.`,
+    );
   if (call.op === "machine.join" && caller.memberId === EVERYONE_MEMBER_ID)
     throw new OpFailure("refused", "A machine joins only for a signed-in Member.");
   if (call.op === "machine.join" && plugins.joinsMachines !== true)
@@ -442,11 +475,12 @@ async function run(
   // Before the gate too: a Wire that gives more than the caller holds is refused whoever approves it.
   if (call.op === "wire.set") capWire(graph, caller, call.input, now);
 
-  // Only the ops that write a card body read the hostnames that cards hold.
-  const claimed = writesCardBody(call) ? claimedHostnames(sql, graph) : new Map<string, CardId>();
+  // Only the ops that write a capability config read the hostnames that cards hold.
+  const claimed =
+    writtenCapabilities(call).length > 0 ? claimedHostnames(sql, graph) : new Map<string, CardId>();
   if (caller.plugin !== null) {
     // Checked on the graph that the write uses, with no await in between.
-    const refused = pluginCardRefusal(graph, caller.plugin, call, rawInput, claimed, now);
+    const refused = pluginCardRefusal(graph, caller.plugin, call, claimed, now);
     if (refused !== null) throw refused;
   }
   if (call.op === "ask.answer" || call.op === "ask.cancel" || call.op === "ask.read") {
@@ -460,7 +494,7 @@ async function run(
 
   const requirements =
     call.op === "change.undo"
-      ? undoRequirements(sql, graph, call.input.changeId)
+      ? undoRequirements(sql, graph, call.input.changeId, plugins.capabilityRules ?? rulesOf)
       : [...kernelRequirements(graph, call), ...hostRequirements(graph, claimed, call)];
   const gated =
     caller.plugin !== null
@@ -481,29 +515,35 @@ async function run(
   }
   const data = storage.transactionSync(() => {
     if (used !== null) markUsed(sql, used.id as AskId, now);
-    return execute(sql, graph, caller, call, now);
+    return execute(sql, graph, caller, call, now, plugins.capabilityRules ?? rulesOf);
   });
   const changeId = "changeId" in data ? data.changeId : null;
   const events: Broadcast[] = [{ event: { type: "graph.changed", changeId }, to: "all" }];
   return { result: { ok: true, data }, events } satisfies OpOutcome;
 }
 
-const writesCardBody = (call: AnyCall) => call.op === "card.create" || call.op === "card.set_data";
+/** The capabilities that a kernel op writes a config of. */
+const writtenCapabilities = (call: AnyCall): CapabilityKey[] => {
+  if (call.op === "card.create") return Object.keys(call.input.capabilities) as CapabilityKey[];
+  if (call.op === "card.set_capability" || call.op === "card.remove_capability")
+    return [call.input.capability];
+  return [];
+};
 
-/** A new hostname in a card body needs `use` on the card of its zone, for the op that writes it (zones.ts). */
+/** A new hostname in a capability config needs `use` on the card of its zone, for the op that writes it (zones.ts). */
 function hostRequirements(graph: Graph, claimed: ReadonlyMap<string, CardId>, call: AnyCall): Requirement[] {
   if (call.op === "card.create")
     return zoneRequirements(
       graph,
       claimed,
-      { cardId: null, hostnames: cardHostnames(call.input.body) },
+      { cardId: null, hostnames: configsHostnames(Object.values(call.input.capabilities)) },
       call.op,
     );
-  if (call.op === "card.set_data")
+  if (call.op === "card.set_capability")
     return zoneRequirements(
       graph,
       claimed,
-      { cardId: call.input.cardId, hostnames: cardHostnames(call.input.data) },
+      { cardId: call.input.cardId, hostnames: configsHostnames([call.input.config]) },
       call.op,
     );
   return [];
@@ -511,7 +551,8 @@ function hostRequirements(graph: Graph, claimed: ReadonlyMap<string, CardId>, ca
 
 /** The card of a configured zone stays: the zone comes from the Worker settings (`syncZoneCards`). */
 function zoneCardStays(graph: Graph, cardId: CardId, zones: readonly string[]): void {
-  if (graph.cards.get(cardId)?.kind !== ZONE_KIND) return;
+  const card = graph.cards.get(cardId);
+  if (card === undefined || !isZoneCard(card)) return;
   const zone = zoneOfCard(cardId);
   if (zones.some((each) => each.trim().toLowerCase() === zone))
     throw invalid(
@@ -530,14 +571,14 @@ const CLOSED_PR_TEARDOWN_OPS = new Set(["compose.remove", "cf-app.teardown"]);
  */
 export function canClosedPrTearDown(
   caller: { readonly oidcEvent?: string | null; readonly oidcHeadRef?: string | null },
-  body: unknown,
+  card: Pick<Card, "links">,
 ): boolean {
   if (caller.oidcEvent !== "pull_request") return false;
   const headRef = caller.oidcHeadRef ?? "";
   if (headRef === "") return false;
-  if (!isRecord(body)) return false;
-  if (typeof body["previewOf"] !== "string" || typeof body["pr"] !== "number") return false;
-  const storedHeadRef = body["headRef"];
+  const preview = previewLink(card);
+  if (preview === null || typeof preview.config["pr"] !== "number") return false;
+  const storedHeadRef = preview.config["headRef"];
   if (typeof storedHeadRef === "string" && storedHeadRef !== "") return storedHeadRef === headRef;
   return true;
 }
@@ -583,7 +624,7 @@ export function gate(
             throw new OpFailure("refused", `A pull request run cannot control ${targetKey(need)}.`);
           const card = graph.cards.get(need.targetId);
           if (card === undefined) throw new OpFailure("not-found", `No card ${need.targetId}.`);
-          if (!canClosedPrTearDown(caller, card.body))
+          if (!canClosedPrTearDown(caller, card))
             throw new OpFailure(
               "refused",
               `A closed pull request run (${caller.oidcHeadRef}) can tear down only its own preview card, not ${need.targetId}.`,
@@ -593,13 +634,8 @@ export function gate(
         for (const need of controlNeeds) {
           if (need.targetKind !== "card")
             throw new OpFailure("refused", `A pull request run cannot control ${targetKey(need)}.`);
-          const body = graph.cards.get(need.targetId)?.body;
-          const isOwnPreview =
-            typeof body === "object" &&
-            body !== null &&
-            !Array.isArray(body) &&
-            typeof (body as Record<string, unknown>)["previewOf"] === "string" &&
-            (body as Record<string, unknown>)["pr"] === caller.oidcPr;
+          const target = graph.cards.get(need.targetId);
+          const isOwnPreview = target !== undefined && previewLink(target)?.config["pr"] === caller.oidcPr;
           if (!isOwnPreview)
             throw new OpFailure(
               "refused",
@@ -1195,11 +1231,17 @@ async function answer(
   const memberRequirement: Requirement | null = createsMembers(approvedWires)
     ? { ...roomTarget(KITSHN_ROOM_ID), level: "control", op: "member.set" }
     : null;
-  const isZoneCard = (requirement: Requirement) =>
-    requirement.targetKind === "card" && graph.cards.get(requirement.targetId)?.kind === ZONE_KIND;
+  const cardOf = (requirement: Requirement) =>
+    requirement.targetKind === "card" ? graph.cards.get(requirement.targetId) : undefined;
+  const isZoneRequirement = (requirement: Requirement) => {
+    const card = cardOf(requirement);
+    return card !== undefined && isZoneCard(card);
+  };
   // The machine that the approver chooses replaces any machine that the Ask named when it was made, and so does a Room.
-  const isPlace = (requirement: Requirement) =>
-    requirement.targetKind === "card" && graph.cards.get(requirement.targetId)?.kind === PLACE_KIND;
+  const isPlace = (requirement: Requirement) => {
+    const card = cardOf(requirement);
+    return card !== undefined && isPlaceCard(card);
+  };
   const isRoom = (requirement: Requirement) => roomRequirement !== null && requirement.targetKind === "room";
   const allRequirements: readonly Requirement[] = [
     ...spec.requirements.filter(
@@ -1232,7 +1274,7 @@ async function answer(
             graph,
             spec,
             entry,
-            entry.requirement === chosenRequirement || isZoneCard(entry.requirement)
+            entry.requirement === chosenRequirement || isZoneRequirement(entry.requirement)
               ? { ...input, targetScope: "card" }
               : input,
             endsAt,
@@ -1417,10 +1459,16 @@ const changeNumber = (changeId: ChangeId): number => {
  * deleted card or Room that Undo brings back needs what creating it needs: its Room, or its parent Room (the top Room
  * for a top-level Room).
  */
-function undoRequirements(sql: SqlStorage, graph: Graph, changeId: ChangeId): Requirement[] {
+function undoRequirements(
+  sql: SqlStorage,
+  graph: Graph,
+  changeId: ChangeId,
+  rulesFor: (key: CapabilityKey) => CapabilityRules,
+): Requirement[] {
   const change = readChange(sql, changeNumber(changeId));
   if (change === null) throw new OpFailure("not-found", `No change ${changeId}.`);
   const targets = new Map<string, Target>();
+  const again: Requirement[] = [];
   // A row that no longer exists has no target to check; the rows that still exist carry the checks.
   const add = (target: Target) => {
     const exists =
@@ -1443,6 +1491,16 @@ function undoRequirements(sql: SqlStorage, graph: Graph, changeId: ChangeId): Re
         if (entry.before !== null && !graph.cards.has(entry.id as CardId))
           add(roomTarget(entry.before.roomId as RoomId));
         break;
+      case "card_capabilities":
+        add(cardTarget(entry.cardId as CardId));
+        // An undoable capability comes back as if the caller set it now: `card.set_capability` at its level.
+        if (rulesFor(entry.capability as CapabilityKey).undoable && graph.cards.has(entry.cardId as CardId))
+          again.push({
+            ...cardTarget(entry.cardId as CardId),
+            level: rulesFor(entry.capability as CapabilityKey).configureLevel,
+            op: "card.set_capability",
+          });
+        break;
       case "wires": {
         const now = graph.wires.get(entry.id as WireId);
         if (now !== undefined) add(asTarget(now));
@@ -1455,15 +1513,54 @@ function undoRequirements(sql: SqlStorage, graph: Graph, changeId: ChangeId): Re
     }
   }
   if (targets.size === 0) add(roomTarget(KITSHN_ROOM_ID));
-  return [...targets.values()].map((target) => ({ ...target, level: "control", op: "change.undo" }));
+  return [
+    ...[...targets.values()].map((target) => ({ ...target, level: "control" as const, op: "change.undo" })),
+    ...again,
+  ];
 }
 
-function bodyField(body: unknown, key: string): unknown {
-  if (typeof body !== "object" || body === null || Array.isArray(body)) return undefined;
-  return Object.hasOwn(body, key) ? (body as Record<string, unknown>)[key] : undefined;
+/**
+ * Why Undo may not write back this capability, or null. An `undoable` capability comes back after Undo checks again
+ * that the caller may set it (`undoRequirements`). Any other capability comes back only with its whole card (Undo of
+ * a `card.create` or a `card.delete`), and even then not one that spends the grant of a Member (`grantedBy`, or
+ * Actions that name one), which only its own op writes after its own checks.
+ */
+function capabilityUndoProblem(
+  sql: SqlStorage,
+  patch: readonly RowPatch[],
+  entry: CapabilityPatch,
+  rulesFor: (key: CapabilityKey) => CapabilityRules,
+): string | null {
+  const key = entry.capability as CapabilityKey;
+  const current = store.getCapability(sql, entry.cardId, key);
+  const same = JSON.stringify(current?.config ?? null) === JSON.stringify(entry.before?.config ?? null);
+  if (same && (current?.grantedBy ?? null) === (entry.before?.grantedBy ?? null)) return null;
+  const rules = rulesFor(key);
+  if (rules.undoable) return null;
+  const ops = rules.ops.join(", ") || "kitshn itself";
+  const wholeCard = patch.some(
+    (each) =>
+      each.table === "cards" &&
+      each.id === entry.cardId &&
+      (each.before === null || store.getCard(sql, each.id) === null),
+  );
+  if (!wholeCard) return `it restores the ${key} capability, which only ${ops} changes`;
+  if (entry.before === null) return null;
+  const spends =
+    entry.before.grantedBy !== null || (key === "actions" && Object.keys(entry.before.config).length > 0);
+  return spends
+    ? `it restores the ${key} capability, which spends the grant of a Member; run ${ops} instead`
+    : null;
 }
 
-function undo(sql: SqlStorage, graph: Graph, caller: MemberId, changeId: ChangeId, now: number) {
+function undo(
+  sql: SqlStorage,
+  graph: Graph,
+  caller: MemberId,
+  changeId: ChangeId,
+  now: number,
+  rulesFor: (key: CapabilityKey) => CapabilityRules,
+) {
   const change = readChange(sql, changeNumber(changeId));
   if (change === null) throw new OpFailure("not-found", `No change ${changeId}.`);
   if (touchedLater(sql, change))
@@ -1471,26 +1568,17 @@ function undo(sql: SqlStorage, graph: Graph, caller: MemberId, changeId: ChangeI
       "invalid",
       `A later change touches the same rows, so change ${changeId} cannot be undone.`,
     );
+  for (const entry of change.patch)
+    if (entry.table === "card_capabilities") {
+      const problem = capabilityUndoProblem(sql, change.patch, entry, rulesFor);
+      if (problem !== null)
+        throw new OpFailure("invalid", `Change ${changeId} cannot be undone: ${problem}.`);
+    }
   const writer = new Writer(sql);
-  for (const entry of [...change.patch].reverse()) {
-    // Only `endpoint.configure` writes an endpoint config (with `use` on the store and a stamped `grantedBy`), and
-    // only `actions.configure` or a deploy writes Actions (with the machine and store checks and a stamped
-    // `grantedBy`), so Undo must never restore an earlier one with only `control` on the card.
-    if (entry.table === "cards" && entry.before !== null)
-      for (const [key, writer] of [
-        [ENDPOINT_KEY, "endpoint.configure"],
-        ["actions", "actions.configure"],
-      ] as const) {
-        const before = bodyField(entry.before.body, key);
-        const current = bodyField(graph.cards.get(entry.id as CardId)?.body, key);
-        // No Actions (`{}`, which every Compose deploy writes) grant nothing, so a deleted Compose card comes back.
-        const grantsNothing = key === "actions" && JSON.stringify(before) === "{}";
-        if (before !== undefined && !grantsNothing && JSON.stringify(before) !== JSON.stringify(current))
-          throw new OpFailure(
-            "invalid",
-            `Change ${changeId} restores ${key === ENDPOINT_KEY ? "an endpoint config" : "the Actions of a card"} and cannot be undone; run ${writer} instead.`,
-          );
-      }
+  // The rows first, newest first; then the capabilities, so a card that Undo brings back has its row before them.
+  const rows = [...change.patch].reverse().filter((entry) => entry.table !== "card_capabilities");
+  const capabilities = [...change.patch].reverse().filter((entry) => entry.table === "card_capabilities");
+  for (const entry of [...rows, ...capabilities]) {
     // The graph as this Undo left it so far: a row that an earlier entry removed is no dependent.
     if (entry.before === null && hasDependents(loadGraph(sql), entry))
       throw new OpFailure("invalid", `Later changes depend on ${entry.table} ${entry.id}.`);
@@ -1541,22 +1629,6 @@ function topLevelRoom(graph: Graph, id: RoomId) {
 }
 
 /** Whether a call would change the top Room itself or put something in it. It only holds Wires. */
-/**
- * A1: the Actions of a card come only from `actions.configure` or a recipe deploy, which check who may define them
- * (`checkActions`) and stamp `grantedBy`, so no kernel op writes `actions` into a card body.
- */
-const setsActions = (call: AnyCall): boolean => setsBodyKey(call, "actions");
-
-/**
- * The body key of a preview card that names its app (deploy.ts). Recipes, backups and the zone rule trust it, so only
- * `deploy.preview_ensure`, which checks `control` on that app, writes it.
- */
-const PREVIEW_OF = "previewOf";
-
-const setsBodyKey = (call: AnyCall, key: string): boolean =>
-  (call.op === "card.create" && Object.hasOwn(call.input.body, key)) ||
-  (call.op === "card.set_data" && Object.hasOwn(call.input.data, key));
-
 function changesTopRoom(call: AnyCall): boolean {
   switch (call.op) {
     case "machine.join":
@@ -1641,6 +1713,7 @@ function execute(
   callerSession: Caller,
   call: AnyCall,
   now: number,
+  rulesFor: (key: CapabilityKey) => CapabilityRules,
 ): OpOutput<OpName> {
   const caller = callerSession.memberId;
   const writer = new Writer(sql);
@@ -1655,56 +1728,88 @@ function execute(
       return { changeId: done(`card.move ${cardId} to ${toRoomId}`) };
     }
     case "card.create": {
-      const { kind, roomId, placeId, body } = call.input;
-      // A place card names the service token that `/connect` trusts, and a zone card comes from the Worker settings:
-      // both come from the kernel, never from an op.
-      if (kind === PLACE_KIND || kind === ZONE_KIND) throw invalid(`An op cannot create a ${kind} card.`);
+      const { name, roomId, placeId, notes, capabilities } = call.input;
       getRoom(graph, roomId);
-      if (placeId !== null && getCard(graph, placeId).kind !== PLACE_KIND)
+      if (placeId !== null && !isPlaceCard(getCard(graph, placeId)))
         throw invalid(`Card ${placeId} is not a place.`);
+      checkNewCard(placeId, capabilities, rulesFor);
       const cardId = crypto.randomUUID() as CardId;
-      writer.card(cardId, { id: cardId, kind, placeId, roomId, body });
-      return { cardId, changeId: done(`card.create ${kind} ${cardId} in ${roomId}`) };
+      writer.card(cardId, {
+        id: cardId,
+        placeId,
+        roomId,
+        name,
+        icon: null,
+        notes: notes ?? "",
+        links: [],
+        tags: [],
+        capabilities: Object.fromEntries(
+          Object.entries(capabilities).map(([key, config]) => [key, { version: 1, config, grantedBy: null }]),
+        ),
+      });
+      const keys = Object.keys(capabilities).sort().join(",") || "plain";
+      return { cardId, changeId: done(`card.create ${keys} ${cardId} in ${roomId}`) };
     }
     case "card.delete": {
       const { cardId } = call.input;
       const card = found(store.getCard(sql, cardId), "card", cardId);
       if ([...graph.cards.values()].some((each) => each.placeId === cardId))
         throw invalid(`Card ${cardId} runs cards. Move or delete them first.`);
-      // Store values leave no Undo patch (the state export excludes them), so a delete never drops them silently.
+      const linked = store.linksTo(sql, cardId);
+      if (linked.length > 0)
+        throw invalid(
+          `Card ${cardId} is linked from ${linked.map((link) => `${link.fromCardId} (${link.relation})`).join(", ")}. Remove those links first.`,
+        );
+      // Values leave no Undo patch (a secret never enters History), so a delete never drops them silently.
       if (store.valueKeys(sql, cardId).length > 0)
-        throw invalid(`Card ${cardId} holds store keys. Delete them first.`);
+        throw invalid(`Card ${cardId} holds values. Delete them first.`);
       for (const wire of graph.wiresOn.get(targetKey(cardTarget(cardId))) ?? []) writer.wire(wire.id, null);
       writer.card(cardId, null);
-      return { changeId: done(`card.delete ${card.kind} ${cardId}`) };
+      return { changeId: done(`card.delete ${cardTitle(card)} ${cardId}`) };
     }
     case "card.set_data": {
-      const { cardId, data } = call.input;
+      // Only the card row: the capabilities and values of a card are other tables, which this op cannot reach.
+      const { cardId, ...fields } = call.input;
       const card = found(store.getCard(sql, cardId), "card", cardId);
-      if (card.kind === PLACE_KIND && Object.hasOwn(data, "machine"))
-        throw invalid("The machine of a place card comes from its join, not from an op.");
-      // Known limit: the kernel has no body schema per card kind, so a plugin checks the data when it reads it.
-      // Revisit when the plugin contract declares card body schemas.
-      const before = card.body;
-      if (typeof before !== "object" || before === null || Array.isArray(before))
-        throw invalid(`Card ${cardId} has a body that is not an object, so it has no keys to set.`);
-      const next = { ...before, ...data };
-      if (JSON.stringify(next).length > CARD_BODY_MAX_CHARS)
-        throw invalid(`A card body holds at most ${CARD_BODY_MAX_CHARS} characters of JSON.`);
-      writer.card(cardId, { ...card, body: next });
-      return { changeId: done(`card.set_data ${cardId} ${Object.keys(data).sort().join(",")}`) };
+      if (fields.icon !== undefined && fields.icon !== null && store.getBlob(sql, fields.icon) === null)
+        throw invalid(`No icon ${fields.icon}.`);
+      writer.cardRow(cardId, {
+        ...card,
+        ...(fields.name === undefined ? {} : { name: fields.name }),
+        ...(fields.icon === undefined ? {} : { icon: fields.icon }),
+        ...(fields.notes === undefined ? {} : { notes: fields.notes }),
+      });
+      return { changeId: done(`card.set_data ${cardId} ${Object.keys(fields).sort().join(",")}`) };
+    }
+    case "card.set_capability": {
+      const { cardId, capability, config } = call.input;
+      found(store.getCard(sql, cardId), "card", cardId);
+      setCapability(sql, writer, cardId, capability, { config, grantedBy: null }, rulesFor);
+      return { changeId: done(`card.set_capability ${cardId} ${capability}`) };
+    }
+    case "card.remove_capability": {
+      const { cardId, capability } = call.input;
+      found(store.getCard(sql, cardId), "card", cardId);
+      removeCapability(sql, writer, cardId, capability, rulesFor);
+      return { changeId: done(`card.remove_capability ${cardId} ${capability}`) };
+    }
+    case "card.set_tags": {
+      const { cardId, tags } = call.input;
+      const card = found(store.getCard(sql, cardId), "card", cardId);
+      writer.cardRow(cardId, { ...card, tags: [...tags].sort() });
+      return { changeId: done(`card.set_tags ${cardId} ${tags.join(",") || "none"}`) };
     }
     case "place.set_labels": {
       const { placeId, labels } = call.input;
       const card = found(store.getCard(sql, placeId), "card", placeId);
-      if (card.kind !== PLACE_KIND) throw invalid(`Card ${placeId} is a ${card.kind}, not a place.`);
-      const before = isRecord(card.body) ? card.body : {};
-      const machine = isRecord(before["machine"]) ? before["machine"] : null;
-      const next =
+      const place = card.capabilities.place;
+      if (place === undefined) throw invalid(`Card ${placeId} is not a place.`);
+      const machine = isRecord(place.config["machine"]) ? place.config["machine"] : null;
+      const config =
         machine !== null
-          ? { ...before, machine: { ...machine, labels: [...labels] } }
-          : { ...before, labels: [...labels] };
-      writer.card(placeId, { ...card, body: next as store.Json });
+          ? { ...place.config, machine: { ...machine, labels: [...labels] } }
+          : { ...place.config, labels: [...labels] };
+      writer.capability(placeId, "place", { config: config as JsonObject, grantedBy: place.grantedBy });
       return { changeId: done(`place.set_labels ${placeId} ${labels.join(",")}`) };
     }
     case "room.rename": {
@@ -1804,7 +1909,7 @@ function execute(
       return { paused };
     }
     case "change.undo":
-      return undo(sql, graph, caller, call.input.changeId, now);
+      return undo(sql, graph, caller, call.input.changeId, now, rulesFor);
     case "ask.answer":
     case "ask.cancel":
     case "ask.read":

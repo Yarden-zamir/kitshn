@@ -1,9 +1,9 @@
 import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { signAttestation, signPluginCall } from "../src/v3/shared/attest.ts";
-import { connectText, fingerprintOf, newMachineKey, signText } from "../src/v3/shared/machine.ts";
-import { KITSHN_ROOM_ID, PRIVATE_ROOM_ID } from "@kitshn/core/client";
+import { signAttestation, signPluginCall } from "@kitshn/core/attest";
+import { connectText, fingerprintOf, newMachineKey, signText } from "@kitshn/core/machine";
+import { KITSHN_ROOM_ID, PRIVATE_ROOM_ID, cardLook } from "@kitshn/core/client";
 import {
   deleteCard,
   deleteMember,
@@ -38,7 +38,7 @@ import { createRegistry } from "../src/v3/plugins/registry.ts";
 import { BACKOFF_BASE_MS } from "../src/v3/reconcile/engine.ts";
 import type { AccessAppListing } from "../src/v3/reconcile/plan.ts";
 import { FakeCloudflare } from "../src/v3/reconcile/testkit.ts";
-import type { Machine } from "../src/v3/shared/machine.ts";
+import type { Machine } from "@kitshn/core/machine";
 import { backupPassword } from "../src/v3/kernel/backup.ts";
 import { putBundleRecord } from "../src/v3/kernel/deploy.ts";
 import { secretsKey, writeSecret } from "../src/v3/kernel/secrets.ts";
@@ -68,6 +68,8 @@ import { IMPORTED_KEY, NATIVE_UPGRADE_KEY } from "../src/v3/migrate/import.ts";
 import { adminHosts, serveHost } from "../src/v3/worker.ts";
 import { migrate } from "../src/v3/migrate/v2/migrations.ts";
 import { accessToken, stubAccessCerts } from "./access.ts";
+import { legacyCard, legacyOpInput, withCapability } from "../src/v3/db/testkit.ts";
+import type { JsonObject } from "@kitshn/core";
 
 /** WP5.2A: the production v3 Worker end to end, with the demo map, real Access tokens and a fake daemon. */
 
@@ -102,7 +104,7 @@ const op = async (who: Who, name: string, input: unknown) => {
   const response = await send(who, `/op/${name}`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify(input),
+    body: JSON.stringify(legacyOpInput(name, input)),
   });
   return { status: response.status, body: (await response.json()) as { ok: boolean; data?: unknown } };
 };
@@ -146,13 +148,12 @@ async function seedWithMachine() {
     const sql = durable.storage.sql;
     const place = getCard(sql, "vps-1");
     if (place === null) throw new Error("the demo map has no vps-1");
-    putCard(sql, {
-      ...place,
-      body: {
-        name: "vps-1",
+    putCard(
+      sql,
+      withCapability(place, "place", {
         machine: { clientId: MACHINE_CLIENT_ID, key: { kind: "public", publicKey: key.x, fingerprint } },
-      },
-    });
+      }),
+    );
   });
   return key;
 }
@@ -204,16 +205,19 @@ async function addSecondMachine() {
   const fingerprint = await fingerprintOf(key.x);
   await runInDurableObject(v3Env.KITSHN.getByName("kitshn"), (_, durable) => {
     const sql = durable.storage.sql;
-    putCard(sql, {
-      id: "vps-2",
-      kind: "place",
-      placeId: null,
-      roomId: "prod",
-      body: {
-        name: "vps-2",
-        machine: { clientId: MACHINE2_CLIENT_ID, key: { kind: "public", publicKey: key.x, fingerprint } },
-      },
-    });
+    putCard(
+      sql,
+      legacyCard({
+        id: "vps-2",
+        kind: "place",
+        placeId: null,
+        roomId: "prod",
+        body: {
+          name: "vps-2",
+          machine: { clientId: MACHINE2_CLIENT_ID, key: { kind: "public", publicKey: key.x, fingerprint } },
+        },
+      }),
+    );
     putMember(sql, {
       id: "vps-2",
       kind: "leaf",
@@ -404,6 +408,7 @@ describe("/connect", () => {
           plugin: "compose",
           version: "3.0.0",
           external: false,
+          capability: { workload: ["compose"] },
           ops: [
             { name: "compose.logs", mode: "call", level: "use" },
             { name: "compose.remove", mode: "call", level: "control" },
@@ -452,13 +457,16 @@ describe("/connect", () => {
     const key = await seedWithMachine();
     // A card of the external plugin `t3` on the same machine.
     await runInDurableObject(object, (_, durable) =>
-      putCard(durable.storage.sql, {
-        id: "t3-box",
-        kind: "t3-app",
-        placeId: "vps-1",
-        roomId: PRIVATE_ROOM_ID,
-        body: {},
-      }),
+      putCard(
+        durable.storage.sql,
+        legacyCard({
+          id: "t3-box",
+          kind: "t3-app",
+          placeId: "vps-1",
+          roomId: PRIVATE_ROOM_ID,
+          body: {},
+        }),
+      ),
     );
     const daemon = await connect();
     await answer(daemon, key, V3_PROTOCOL);
@@ -472,6 +480,7 @@ describe("/connect", () => {
           plugin: "compose",
           version: "3.0.0",
           external: false,
+          capability: { workload: ["compose"] },
           ops: [
             { name: "compose.deploy", mode: "call", level: "control" },
             { name: "compose.remove", ...remove },
@@ -581,6 +590,7 @@ describe("plugins.list and state.read on the production Worker", () => {
           plugin: "compose",
           version: "3.0.0",
           external: false,
+          capability: { workload: ["compose"] },
           ops: [{ name: "compose.logs", mode: "call", level: "use" }],
         },
         {
@@ -599,8 +609,8 @@ describe("plugins.list and state.read on the production Worker", () => {
     const list = (await response.json()) as PluginsList;
     const edge = new Map(list.edgePlugins.map((plugin) => [plugin.name, plugin]));
     expect(edge.get("cf-access")).toMatchObject({ enabled: true });
-    expect(edge.get("files")).toMatchObject({ enabled: true, cardKinds: ["file", "site"] });
-    expect(edge.get("stores")).toMatchObject({ enabled: true, cardKinds: ["secret-store", "value-store"] });
+    expect(edge.get("files")).toMatchObject({ enabled: true, looks: ["file", "site"] });
+    expect(edge.get("secrets")).toMatchObject({ enabled: true, looks: ["vault"] });
     expect(edge.get("github")?.reason).toBe("GITHUB_APP_ID or GITHUB_APP_KEY is not set.");
     expect(edge.get("backup")?.ops.map((op) => op.name)).toEqual([
       "backup.run",
@@ -871,10 +881,12 @@ describe("K-627 v3 daemon update", () => {
     await runInDurableObject(stub, (_, durable) => {
       const place = getCard(durable.storage.sql, "vps-1");
       if (place === null) throw new Error("the demo map has no vps-1");
-      putCard(durable.storage.sql, {
-        ...place,
-        body: { name: "vps-1", machine: { clientId: MACHINE_CLIENT_ID, key: { kind: "waiting" } } },
-      });
+      putCard(
+        durable.storage.sql,
+        withCapability(place, "place", {
+          machine: { clientId: MACHINE_CLIENT_ID, key: { kind: "waiting" } },
+        }),
+      );
     });
     await withBridge(onRelease(), async () => {
       const daemon = await connect();
@@ -1402,7 +1414,9 @@ describe("first-owner bootstrap", () => {
     const owner = await stateOf("owner");
     expect(owner.rooms.map((room) => room.id)).toEqual([KITSHN_ROOM_ID, PRIVATE_ROOM_ID]);
     // A fresh install has no admin card, only the zone card of KITSHN_ZONE, in Private.
-    expect(owner.cards).toMatchObject([{ id: "zone-example_com", kind: "zone", roomId: PRIVATE_ROOM_ID }]);
+    expect(owner.cards).toMatchObject([
+      { id: "zone-example_com", capabilities: { zone: {} }, roomId: PRIVATE_ROOM_ID },
+    ]);
     const emails = owner.members.flatMap((member) => (member.kind === "leaf" ? [member.externalId] : []));
     expect(emails.sort()).toEqual(["everyone", "owner@example.com", "second@example.com"]);
     expect(owner.memberEdges.filter((edge) => edge.setId === "owners")).toHaveLength(2);
@@ -1425,7 +1439,7 @@ describe("first-owner bootstrap", () => {
     expect(created.status).toBe(200);
     expect((await call("partner", "/api/state")).status).toBe(403);
     // A seeded store seeds nothing more, not even the localhost demo.
-    expect((await stateOf("dev")).cards.map((card) => card.kind)).toEqual(["zone"]);
+    expect((await stateOf("dev")).cards.map((card) => cardLook(card))).toEqual(["zone"]);
   });
 });
 
@@ -1753,13 +1767,16 @@ describe("production cutover", () => {
       expect(sql.exec("SELECT count(*) AS n FROM v2_jobs").one()["n"]).toBe(1);
       expect(sql.exec("SELECT count(*) AS n FROM jobs").one()["n"]).toBe(0);
       // A site card that the files plugin published after the cutover.
-      putCard(sql, {
-        id: "docs",
-        kind: "site",
-        placeId: null,
-        roomId: PRIVATE_ROOM_ID,
-        body: { hostname: "docs.example.com" },
-      });
+      putCard(
+        sql,
+        legacyCard({
+          id: "docs",
+          kind: "site",
+          placeId: null,
+          roomId: PRIVATE_ROOM_ID,
+          body: { hostname: "docs.example.com" },
+        }),
+      );
       putWire(sql, shareWire("docs"));
     });
 
@@ -1811,13 +1828,16 @@ describe("production cutover", () => {
     const object = v3Env.KITSHN.getByName("kitshn");
     const site = (id: string, hostname: string, isPublic: boolean) =>
       runInDurableObject(object, (_, durable) => {
-        putCard(durable.storage.sql, {
-          id,
-          kind: "site",
-          placeId: null,
-          roomId: "family",
-          body: { hostname },
-        });
+        putCard(
+          durable.storage.sql,
+          legacyCard({
+            id,
+            kind: "site",
+            placeId: null,
+            roomId: "family",
+            body: { hostname },
+          }),
+        );
         if (isPublic) putWire(durable.storage.sql, shareWire(id));
       });
     await site("family-notes", "family-notes.example.com", false);
@@ -1921,12 +1941,15 @@ describe("production cutover", () => {
         ["app", "site.compose"],
         ["api", "site.worker"],
       ] as const) {
-        putCard(sql, {
-          ...getCard(sql, id)!,
-          kind,
-          roomId: PRIVATE_ROOM_ID,
-          body: { name: id, v2: { kind } },
-        });
+        putCard(
+          sql,
+          legacyCard({
+            ...getCard(sql, id)!,
+            kind,
+            roomId: PRIVATE_ROOM_ID,
+            body: { name: id, v2: { kind } },
+          }),
+        );
         putWire(sql, {
           id: `w:${id}:agents`,
           targetKind: "card",
@@ -1948,11 +1971,13 @@ describe("production cutover", () => {
       const sql = durable.storage.sql;
       expect(getMeta(sql, NATIVE_UPGRADE_KEY)).not.toBeNull();
       expect(getCard(sql, "app")).toMatchObject({
-        kind: "compose-app",
+        capabilities: { workload: { config: { driver: "compose" } } },
         roomId: "circle:agents",
         placeId: "m1",
       });
-      expect(getCard(sql, "api")).toMatchObject({ kind: "cf-app", body: { script: "kitshn-api" } });
+      expect(getCard(sql, "api")).toMatchObject({
+        capabilities: { workload: { config: { driver: "cf-worker", script: "kitshn-api" } } },
+      });
       expect(sql.exec("SELECT count(*) AS n FROM wires WHERE target_id IN ('app', 'api')").one()["n"]).toBe(
         0,
       );
@@ -2350,28 +2375,31 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
     // A Wire of the machine on dev changes nothing: a bare call never goes beyond Private.
     await wire("w-vps1-dev-bare", "vps-1", "dev");
     await inDurable((sql) =>
-      putCard(sql, {
-        id: "t3-other",
-        kind: "t3-app",
-        placeId: "vps-2",
-        roomId: PRIVATE_ROOM_ID,
-        body: {},
-      }),
+      putCard(
+        sql,
+        legacyCard({
+          id: "t3-other",
+          kind: "t3-app",
+          placeId: "vps-2",
+          roomId: PRIVATE_ROOM_ID,
+          body: {},
+        }),
+      ),
     );
     // No daemon is connected: the signature of the machine key alone proves the call, so it waits for no report.
     const bare = await pluginCall(key, "t3");
     const create = (more: Record<string, unknown> = {}) => ({
-      kind: "t3-app",
+      name: "T3",
       roomId: PRIVATE_ROOM_ID,
       placeId: "vps-1",
-      body: { title: "T3" },
+      capabilities: { "external:t3": {} },
       ...more,
     });
     const made = await call("machine", "card.create", create(), bare);
     expect(made.status).toBe(200);
     const cardId = (made.body.data as { cardId: string }).cardId;
     expect(await inDurable((sql) => getCard(sql, cardId))).toMatchObject({
-      kind: "t3-app",
+      capabilities: { "external:t3": { config: {} } },
       placeId: "vps-1",
       roomId: PRIVATE_ROOM_ID,
     });
@@ -2383,25 +2411,46 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
     expect(await refused("card.create", create({ roomId: "dev" }))).toContain("only in private");
     expect(await refused("card.create", create({ placeId: null }))).toContain("own machine");
     expect(await refused("card.create", create({ placeId: "vps-2" }))).toContain("own machine");
-    expect(await refused("card.create", create({ kind: "compose-app" }))).toContain("t3-<name>");
-    expect(await refused("card.create", create({ kind: "claude-proxy" }))).toContain("t3-<name>");
-    expect(await refused("card.set_data", { cardId: "groceries", data: { a: 1 } })).toContain("own cards");
-    expect(await refused("card.set_data", { cardId: "t3-other", data: { a: 1 } })).toContain("own cards");
-    expect(await refused("card.delete", { cardId: "t3-other" })).toContain("own cards");
+    // Only its own capability: no built-in one, no capability of another plugin, and nothing beside its own.
+    const ownOnly = "exactly its own capability external:t3";
+    expect(
+      await refused("card.create", create({ capabilities: { workload: { driver: "compose" } } })),
+    ).toContain(ownOnly);
+    expect(await refused("card.create", create({ capabilities: { "external:claude": {} } }))).toContain(
+      ownOnly,
+    );
+    expect(
+      await refused(
+        "card.create",
+        create({ capabilities: { "external:t3": {}, values_meta: { keys: {} } } }),
+      ),
+    ).toContain(ownOnly);
+    const ownCards = "reaches only cards with its capability external:t3 on vps-1";
+    expect(await refused("card.set_data", { cardId: "groceries", notes: "a" })).toContain(ownCards);
+    expect(await refused("card.set_data", { cardId: "t3-other", notes: "a" })).toContain(ownCards);
+    expect(await refused("card.delete", { cardId: "t3-other" })).toContain(ownCards);
+    expect(
+      await refused("card.set_capability", { cardId, capability: "values_meta", config: { keys: {} } }),
+    ).toContain("sets only its own capability external:t3");
     expect(await refused("room.rename", { roomId: "dev", name: "no" })).toContain("without a subject");
     expect(await refused("card.move", { cardId, toRoomId: "dev" })).toContain("without a subject");
-    const missing = await call("machine", "card.set_data", { cardId: "t3-gone", data: { a: 1 } }, bare);
+    const missing = await call("machine", "card.set_data", { cardId: "t3-gone", notes: "a" }, bare);
     expect(missing).toMatchObject({ status: 404, body: { ok: false, error: { code: "not-found" } } });
-    expect((await call("machine", "card.set_data", { cardId, data: { title: "Thread" } }, bare)).status).toBe(
-      200,
-    );
-    // A body cannot take the hostname of another card, in any case.
-    expect(await refused("card.create", create({ body: { hostname: "Groceries.Example.com" } }))).toContain(
-      "another card holds it",
-    );
-    expect(await refused("card.set_data", { cardId, data: { address: "groceries.example.com" } })).toContain(
-      "another card holds it",
-    );
+    expect((await call("machine", "card.set_data", { cardId, name: "Thread" }, bare)).status).toBe(200);
+    // A config cannot take the hostname of another card, in any case.
+    expect(
+      await refused(
+        "card.create",
+        create({ capabilities: { "external:t3": { hostname: "Groceries.Example.com" } } }),
+      ),
+    ).toContain("another card holds it");
+    expect(
+      await refused("card.set_capability", {
+        cardId,
+        capability: "external:t3",
+        config: { address: "groceries.example.com" },
+      }),
+    ).toContain("another card holds it");
     // Pause still holds a bare call.
     await inDurable((sql) => putMeta(sql, PAUSE_MODE_KEY, "pause"));
     expect((await call("machine", "card.create", create(), bare)).status).toBe(423);
@@ -2414,9 +2463,14 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
   it("refuses a bare plugin call that is unsigned, forged, of another key or machine, expired, or of a built-in name", async () => {
     const key = await seedWithMachine();
     const key2 = await addSecondMachine();
-    const create = (kind: string) => ({ kind, roomId: PRIVATE_ROOM_ID, placeId: "vps-1", body: {} });
-    const refused = async (headers: Record<string, string>, kind = "t3-app") => {
-      const answer = await call("machine", "card.create", create(kind), headers);
+    const create = (capability: string) => ({
+      name: "card",
+      roomId: PRIVATE_ROOM_ID,
+      placeId: "vps-1",
+      capabilities: { [capability]: {} },
+    });
+    const refused = async (headers: Record<string, string>, capability = "external:t3") => {
+      const answer = await call("machine", "card.create", create(capability), headers);
       expect(answer.status, JSON.stringify(headers)).toBe(403);
       return answer.body.error?.message ?? "";
     };
@@ -2440,27 +2494,30 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
     expect(await refused(await pluginCall(key, "t3", { now: Date.now() + 10 * 60_000 }))).toContain(
       "longest TTL",
     );
-    for (const [plugin, kind] of [
-      ["compose", "compose-app"],
-      ["cf", "cf-app"],
-      ["local", "local-port"],
-    ] as const)
-      expect(await refused(await pluginCall(key, plugin), kind)).toContain("belongs to kitshn");
-    // A plugin of its own kind still cannot take another plugin's kind.
-    expect(await refused(await pluginCall(key, "claude"), "t3-app")).toContain("claude-<name>");
-    expect((await call("machine", "card.create", create("t3-app"), await pluginCall(key, "t3"))).status).toBe(
-      200,
+    // A built-in plugin or a capability name is never an external plugin, whatever capability it names.
+    for (const plugin of ["compose", "secrets", "workload", "proxy"])
+      expect(await refused(await pluginCall(key, plugin), `external:${plugin}`)).toContain(
+        "belongs to kitshn itself",
+      );
+    // A plugin of its own still cannot take another plugin's capability.
+    expect(await refused(await pluginCall(key, "claude"), "external:t3")).toContain(
+      "exactly its own capability external:claude",
     );
+    expect(
+      (await call("machine", "card.create", create("external:t3"), await pluginCall(key, "t3"))).status,
+    ).toBe(200);
   });
 
   it("gives a machine with no key neither its place leaf nor plugin calls (K-1708)", async () => {
     await seedWithMachine();
     await inDurable((sql) => {
       const place = getCard(sql, "vps-1")!;
-      putCard(sql, {
-        ...place,
-        body: { name: "vps-1", machine: { clientId: MACHINE_CLIENT_ID, key: { kind: "waiting" } } },
-      });
+      putCard(
+        sql,
+        withCapability(place, "place", {
+          machine: { clientId: MACHINE_CLIENT_ID, key: { kind: "waiting" } },
+        }),
+      );
     });
     await wire("w-vps1-dev-keyless", "vps-1", "dev");
     const renamed = await call("machine", "room.rename", { roomId: "dev", name: "Dev by a reset machine" });
@@ -2477,13 +2534,16 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
   it("pushes access, reach and the places of machine grants on accept", async () => {
     const key = await seedWithMachine();
     await inDurable((sql) => {
-      putCard(sql, {
-        id: "vps-2",
-        kind: "place",
-        placeId: null,
-        roomId: "prod",
-        body: { name: "vps-2", machine: { clientId: "vps-2.access" } },
-      });
+      putCard(
+        sql,
+        legacyCard({
+          id: "vps-2",
+          kind: "place",
+          placeId: null,
+          roomId: "prod",
+          body: { name: "vps-2", machine: { clientId: "vps-2.access" } },
+        }),
+      );
       putMember(sql, {
         id: "vps-2",
         kind: "leaf",
@@ -2491,20 +2551,26 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
         externalId: "vps-2",
         body: { name: "vps-2" },
       });
-      putCard(sql, {
-        id: "peer-app",
-        kind: "compose-app",
-        placeId: "vps-2",
-        roomId: "dev",
-        body: { hostname: "peer.example.com" },
-      });
-      putCard(sql, {
-        id: "peer-t3",
-        kind: "t3-app",
-        placeId: "vps-2",
-        roomId: "dev",
-        body: {},
-      });
+      putCard(
+        sql,
+        legacyCard({
+          id: "peer-app",
+          kind: "compose-app",
+          placeId: "vps-2",
+          roomId: "dev",
+          body: { hostname: "peer.example.com" },
+        }),
+      );
+      putCard(
+        sql,
+        legacyCard({
+          id: "peer-t3",
+          kind: "t3-app",
+          placeId: "vps-2",
+          roomId: "dev",
+          body: {},
+        }),
+      );
       // The link proxy sends the machine's credentials to the address, so none of these may become one.
       for (const [id, address] of [
         ["peer-outside", "steal.attacker.net"],
@@ -2512,22 +2578,28 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
         ["peer-admin", "kit.example.com"],
         ["peer-copy", "peer.example.com"],
       ] as const)
-        putCard(sql, {
-          id,
-          kind: "t3-app",
-          placeId: "vps-2",
-          roomId: "dev",
-          body: { address },
-        });
+        putCard(
+          sql,
+          legacyCard({
+            id,
+            kind: "t3-app",
+            placeId: "vps-2",
+            roomId: "dev",
+            body: { address },
+          }),
+        );
       // An endpoint runs on the edge: the machine reaches it on the admin host, below its own path.
-      putCard(sql, {
-        id: "llm",
-        kind: "endpoint",
-        placeId: null,
-        roomId: "dev",
-        body: { name: "Anthropic API", endpoint: { baseUrl: "https://api.anthropic.com" } },
-      });
-      putCard(sql, { id: "llm-unset", kind: "endpoint", placeId: null, roomId: "dev", body: {} });
+      putCard(
+        sql,
+        legacyCard({
+          id: "llm",
+          kind: "endpoint",
+          placeId: null,
+          roomId: "dev",
+          body: { name: "Anthropic API", endpoint: { baseUrl: "https://api.anthropic.com" } },
+        }),
+      );
+      putCard(sql, legacyCard({ id: "llm-unset", kind: "endpoint", placeId: null, roomId: "dev", body: {} }));
       const tunnel = { cardId: "peer-t3", hostname: "t3.example.com", service: { kind: "port", port: 3773 } };
       putPluginKv(
         sql,
@@ -2556,12 +2628,11 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
       cards: [{ cardId: "groceries", audiences: [{ aud: "aud-groceries", passkey: false }] }],
     });
     expect((await daemon.next("reach"))["peers"]).toEqual([
-      // An endpoint with no config yet is no peer.
       {
         cardId: "llm",
         machineId: "edge",
-        address: "kit.example.com/endpoint/llm",
-        kind: "endpoint",
+        address: "kit.example.com/proxy/llm",
+        capabilities: ["proxy"],
         level: "control",
         slug: "anthropic-api-llm",
       },
@@ -2569,7 +2640,7 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
         cardId: "peer-app",
         machineId: "vps-2",
         address: "peer.example.com",
-        kind: "compose-app",
+        capabilities: ["workload"],
         level: "control",
       },
       // No address in its body: the hostname of its daemon exposure stands in.
@@ -2577,17 +2648,15 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
         cardId: "peer-t3",
         machineId: "vps-2",
         address: "t3.example.com",
-        kind: "t3-app",
+        capabilities: ["external:t3"],
         level: "control",
       },
       // Every other machine at its session host, so an agent opens a Session there through its own daemon (#401).
-      { cardId: "vps-2", machineId: "vps-2", address: "kitshn-s-vps-2.example.com", kind: "place" },
+      { cardId: "vps-2", machineId: "vps-2", address: "kitshn-s-vps-2.example.com", capabilities: ["place"] },
     ]);
     // A graph change that leaves them alone sends no second access or reach push.
     const seen = daemon.messages.length;
-    expect((await op("owner", "card.set_data", { cardId: "minecraft", data: { note: "x" } })).status).toBe(
-      200,
-    );
+    expect((await op("owner", "card.set_data", { cardId: "minecraft", notes: "x" })).status).toBe(200);
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect(daemon.messages.slice(seen).filter((message) => message.type !== "grants")).toEqual([]);
     daemon.socket.close();
@@ -2737,20 +2806,26 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
     const key = await seedWithMachine();
     await addSecondMachine();
     await inDurable((sql) => {
-      putCard(sql, {
-        id: "t3-app",
-        kind: "t3-app",
-        placeId: "vps-1",
-        roomId: PRIVATE_ROOM_ID,
-        body: {},
-      });
-      putCard(sql, {
-        id: "t3-far",
-        kind: "t3-app",
-        placeId: "vps-2",
-        roomId: PRIVATE_ROOM_ID,
-        body: {},
-      });
+      putCard(
+        sql,
+        legacyCard({
+          id: "t3-app",
+          kind: "t3-app",
+          placeId: "vps-1",
+          roomId: PRIVATE_ROOM_ID,
+          body: {},
+        }),
+      );
+      putCard(
+        sql,
+        legacyCard({
+          id: "t3-far",
+          kind: "t3-app",
+          placeId: "vps-2",
+          roomId: PRIVATE_ROOM_ID,
+          body: {},
+        }),
+      );
       // The tunnel of vps-1 serves the placed card groceries, which no daemon reports, so the plan keeps its rule (#348).
       putCfObject(sql, {
         kind: "tunnel_ingress",
@@ -2897,13 +2972,16 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
   it("isolates per-plugin exposure buckets and migrates pre-bucket flat rows without dropping other plugins", async () => {
     const key = await seedWithMachine();
     await inDurable((sql) => {
-      putCard(sql, {
-        id: "t3-app",
-        kind: "t3-app",
-        placeId: "vps-1",
-        roomId: PRIVATE_ROOM_ID,
-        body: {},
-      });
+      putCard(
+        sql,
+        legacyCard({
+          id: "t3-app",
+          kind: "t3-app",
+          placeId: "vps-1",
+          roomId: PRIVATE_ROOM_ID,
+          body: {},
+        }),
+      );
     });
     const daemon = await connect();
     await answer(daemon, key, V3_PROTOCOL);
@@ -2973,7 +3051,7 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
         ["t3-app", "vps-1"],
         ["t3-far", "vps-2"],
       ] as const)
-        putCard(sql, { id, kind: "t3-app", placeId, roomId: PRIVATE_ROOM_ID, body: {} });
+        putCard(sql, legacyCard({ id, kind: "t3-app", placeId, roomId: PRIVATE_ROOM_ID, body: {} }));
     });
     const tunnel = (cardId: string, hostname: string) => ({
       kind: "tunnel",
@@ -3049,7 +3127,7 @@ describe("tunnel rules of placed cards (#348)", () => {
   it("reads the hostnames of placed cards of any kind, and the rules of kitshn 2 that the reconciler did not write", async () => {
     const sites = await inDurable((sql) => {
       const card = (id: string, kind: string, placeId: string | null, body: Json) =>
-        putCard(sql, { id, kind, placeId, roomId: PRIVATE_ROOM_ID, body });
+        putCard(sql, legacyCard({ id, kind, placeId, roomId: PRIVATE_ROOM_ID, body }));
       card("vps-1", "place", null, {});
       card("vps-2", "place", null, {});
       card("money", "compose-app", "vps-1", {
@@ -3172,20 +3250,26 @@ describe("tunnel rules of placed cards (#348)", () => {
     ];
     await runInDurableObject(v3Env.KITSHN.getByName("kitshn-sessions-adopt"), (_, durable) => {
       const sql = durable.storage.sql;
-      putCard(sql, {
-        id: "vps-1",
-        kind: "place",
-        placeId: null,
-        roomId: PRIVATE_ROOM_ID,
-        body: { machine: { clientId: "vps-1.access", tunnelId: "tun-vps-1" } },
-      });
-      putCard(sql, {
-        id: "offline-1",
-        kind: "place",
-        placeId: null,
-        roomId: PRIVATE_ROOM_ID,
-        body: { machine: { clientId: "offline-1.access", tunnelId: "tun-offline-1" } },
-      });
+      putCard(
+        sql,
+        legacyCard({
+          id: "vps-1",
+          kind: "place",
+          placeId: null,
+          roomId: PRIVATE_ROOM_ID,
+          body: { machine: { clientId: "vps-1.access", tunnelId: "tun-vps-1" } },
+        }),
+      );
+      putCard(
+        sql,
+        legacyCard({
+          id: "offline-1",
+          kind: "place",
+          placeId: null,
+          roomId: PRIVATE_ROOM_ID,
+          body: { machine: { clientId: "offline-1.access", tunnelId: "tun-offline-1" } },
+        }),
+      );
       sql.exec(
         "INSERT OR REPLACE INTO plugin_kv (plugin_kind, scope_key, blob) VALUES (?, ?, ?)",
         "daemon-exposures",
@@ -3236,20 +3320,26 @@ describe("tunnel rules of placed cards (#348)", () => {
     const T = 1_000_000_000_000;
     const result = await runInDurableObject(v3Env.KITSHN.getByName("kitshn-348-cold"), (_, durable) => {
       const sql = durable.storage.sql;
-      putCard(sql, {
-        id: "vps-1",
-        kind: "place",
-        placeId: null,
-        roomId: PRIVATE_ROOM_ID,
-        body: {},
-      });
-      putCard(sql, {
-        id: "money",
-        kind: "compose-app",
-        placeId: "vps-1",
-        roomId: PRIVATE_ROOM_ID,
-        body: { address: "money.example.com" },
-      });
+      putCard(
+        sql,
+        legacyCard({
+          id: "vps-1",
+          kind: "place",
+          placeId: null,
+          roomId: PRIVATE_ROOM_ID,
+          body: {},
+        }),
+      );
+      putCard(
+        sql,
+        legacyCard({
+          id: "money",
+          kind: "compose-app",
+          placeId: "vps-1",
+          roomId: PRIVATE_ROOM_ID,
+          body: { address: "money.example.com" },
+        }),
+      );
       return reconcileCloudflare({
         sql,
         graph: loadGraph(sql),
@@ -3269,31 +3359,40 @@ describe("tunnel rules of placed cards (#348)", () => {
     const stub = v3Env.KITSHN.getByName("kitshn-buckets-zones");
     await runInDurableObject(stub, async (_, durable) => {
       const sql = durable.storage.sql;
-      putCard(sql, {
-        id: "vps-1",
-        kind: "place",
-        placeId: null,
-        roomId: PRIVATE_ROOM_ID,
-        body: {},
-      });
+      putCard(
+        sql,
+        legacyCard({
+          id: "vps-1",
+          kind: "place",
+          placeId: null,
+          roomId: PRIVATE_ROOM_ID,
+          body: {},
+        }),
+      );
       // Earlier card in graph order owns taken.onion-climbers.com, so climbing cannot hijack it via extra hostnames.
-      putCard(sql, {
-        id: "aa-earlier",
-        kind: "compose-app",
-        placeId: "vps-1",
-        roomId: PRIVATE_ROOM_ID,
-        body: { address: "taken.onion-climbers.com" },
-      });
-      putCard(sql, {
-        id: "climbing",
-        kind: "compose-app",
-        placeId: "vps-1",
-        roomId: PRIVATE_ROOM_ID,
-        body: {
-          address: "climbing.example.com",
-          v2: { addresses: ["climbing.example.com", "onion-climbers.com", "taken.onion-climbers.com"] },
-        },
-      });
+      putCard(
+        sql,
+        legacyCard({
+          id: "aa-earlier",
+          kind: "compose-app",
+          placeId: "vps-1",
+          roomId: PRIVATE_ROOM_ID,
+          body: { address: "taken.onion-climbers.com" },
+        }),
+      );
+      putCard(
+        sql,
+        legacyCard({
+          id: "climbing",
+          kind: "compose-app",
+          placeId: "vps-1",
+          roomId: PRIVATE_ROOM_ID,
+          body: {
+            address: "climbing.example.com",
+            v2: { addresses: ["climbing.example.com", "onion-climbers.com", "taken.onion-climbers.com"] },
+          },
+        }),
+      );
       putWire(sql, shareWire("climbing"));
       putCfObject(sql, {
         kind: "tunnel_ingress",
@@ -3311,13 +3410,16 @@ describe("tunnel rules of placed cards (#348)", () => {
         retryAt: null,
       });
       // A plugin card with no body.address: per-plugin bucket keeps it alive when other plugins report.
-      putCard(sql, {
-        id: "t3-bare",
-        kind: "t3-app",
-        placeId: "vps-1",
-        roomId: PRIVATE_ROOM_ID,
-        body: { title: "T3" },
-      });
+      putCard(
+        sql,
+        legacyCard({
+          id: "t3-bare",
+          kind: "t3-app",
+          placeId: "vps-1",
+          roomId: PRIVATE_ROOM_ID,
+          body: { title: "T3" },
+        }),
+      );
       const writeBucket = (scope: string, list: unknown[]) =>
         putPluginKv(
           sql,
@@ -3466,7 +3568,7 @@ describe("exec ops, Passes and Sessions (#401)", () => {
 
   const jobRow = (jobId: string) => inObject((sql) => getJob(sql, jobId));
 
-  /** A Wire for partner on `vps-1` that asks the owner for each call, and plain `use` on the store `my-secrets`. */
+  /** A Wire for partner on `vps-1` that asks the owner for each call, and the read of every key of `my-secrets`. */
   const askingWires = (ops: string[], target = "vps-1") =>
     inObject((sql) => {
       putWire(sql, {
@@ -3485,8 +3587,8 @@ describe("exec ops, Passes and Sessions (#401)", () => {
         targetKind: "card",
         targetId: "my-secrets",
         who: "partner",
-        level: "use",
-        ops: null,
+        level: "control",
+        ops: ["secrets.read.*"],
         needsPasskey: false,
         asks: null,
         endsAt: null,
@@ -3718,7 +3820,10 @@ describe("exec ops, Passes and Sessions (#401)", () => {
       },
     ]);
     await inObject((sql) =>
-      putCard(sql, { id: "nix-box", kind: "nix", placeId: "vps-1", roomId: PRIVATE_ROOM_ID, body: {} }),
+      putCard(
+        sql,
+        legacyCard({ id: "nix-box", kind: "nix", placeId: "vps-1", roomId: PRIVATE_ROOM_ID, body: {} }),
+      ),
     );
     daemon.onRequest((message) => (message.type === "op" ? { deployed: true } : new Error("unexpected")));
     try {
@@ -3749,7 +3854,10 @@ describe("exec ops, Passes and Sessions (#401)", () => {
       },
     ]);
     await inObject((sql) =>
-      putCard(sql, { id: "nix-box", kind: "nix", placeId: "vps-1", roomId: PRIVATE_ROOM_ID, body: {} }),
+      putCard(
+        sql,
+        legacyCard({ id: "nix-box", kind: "nix", placeId: "vps-1", roomId: PRIVATE_ROOM_ID, body: {} }),
+      ),
     );
     daemon.onRequest((message) => (message.type === "op" ? { deployed: true } : new Error("unexpected")));
     try {
@@ -3775,13 +3883,16 @@ describe("exec ops, Passes and Sessions (#401)", () => {
       },
     ]);
     await inObject((sql) =>
-      putCard(sql, {
-        id: "t3-box",
-        kind: "t3-app",
-        placeId: "vps-1",
-        roomId: PRIVATE_ROOM_ID,
-        body: {},
-      }),
+      putCard(
+        sql,
+        legacyCard({
+          id: "t3-box",
+          kind: "t3-app",
+          placeId: "vps-1",
+          roomId: PRIVATE_ROOM_ID,
+          body: {},
+        }),
+      ),
     );
     await askingWires(["t3.exec"], "t3-box");
     daemon.onRequest((message) => (message.type === "op" ? { ran: true } : new Error("unexpected")));
@@ -3825,7 +3936,7 @@ describe("exec ops, Passes and Sessions (#401)", () => {
 
   it("starts a detached Job when its Ask is approved, once, and fails clearly while the machine is offline (K-1780)", async () => {
     let daemon = await execDaemon();
-    await askingWires(["exec.run", "stores.inject"]);
+    await askingWires(["exec.run", "secrets.inject"]);
     try {
       const call = { cardId: "vps-1", argv: ["backup.sh"], detach: true, secrets: ["my-secrets"] };
       const asked = await op("partner", "exec.run", call);
@@ -3952,6 +4063,7 @@ describe("exec ops, Passes and Sessions (#401)", () => {
         plugin: "compose",
         version: "3.0.0",
         external: false,
+        capability: { workload: ["compose"] },
         ops: [{ name: "compose.logs_live", mode: "session", level: "use" }],
       },
     ]);
@@ -4114,8 +4226,9 @@ describe("exec ops, Passes and Sessions (#401)", () => {
         durable.storage.getAlarm(),
       );
       expect(alarmAfterDeploy === null || alarmAfterDeploy < future).toBe(true);
-      expect(await inObject((sql) => getCard(sql, "groceries")?.body)).toMatchObject({
-        actions: { restart, reboot },
+      expect(await inObject((sql) => getCard(sql, "groceries")?.capabilities.actions?.config)).toMatchObject({
+        restart,
+        reboot,
       });
 
       // The caller sends params only; the argv comes from the card, and a param fills one element.
@@ -4175,6 +4288,7 @@ describe("exec ops, Passes and Sessions (#401)", () => {
         plugin: "compose",
         version: "3.0.0",
         external: false,
+        capability: { workload: ["compose"] },
         ops: [{ name: "compose.deploy", mode: "call", level: "control" }],
       },
     ]);
@@ -4207,11 +4321,12 @@ describe("exec ops, Passes and Sessions (#401)", () => {
       });
       expect(ops()).toBe(1);
       // The deploy stamps its caller as grantedBy, whom a scheduled run of the Action checks.
-      expect(await inObject((sql) => getCard(sql, "groceries")?.body)).toMatchObject({
-        actions: { restart: { ...restart, grantedBy: expect.any(String) } },
+      expect(await inObject((sql) => getCard(sql, "groceries")?.capabilities.actions?.config)).toMatchObject({
+        restart: { ...restart, grantedBy: expect.any(String) },
       });
       expect((await deploy("partner", {})).status).toBe(200);
-      expect(await inObject((sql) => getCard(sql, "groceries")?.body)).toMatchObject({ actions: {} });
+      // No Actions grant nothing, so the card keeps no actions capability.
+      expect(await inObject((sql) => getCard(sql, "groceries")?.capabilities.actions)).toBeUndefined();
     } finally {
       await dropWires();
       daemon.socket.close();
@@ -4276,7 +4391,7 @@ describe("exec ops, Passes and Sessions (#401)", () => {
   });
 
   type Grant = { pass: string; jobId: string; placeId: string };
-  /** partner runs `exec.run` on vps-1 with no Ask, and uses the store `my-secrets`. */
+  /** partner runs `exec.run` on vps-1 with no Ask, and reads every key of `my-secrets`. */
   const partnerRuns = () =>
     inObject((sql) => {
       putWire(sql, {
@@ -4295,8 +4410,8 @@ describe("exec ops, Passes and Sessions (#401)", () => {
         targetKind: "card",
         targetId: "my-secrets",
         who: "partner",
-        level: "use",
-        ops: null,
+        level: "control",
+        ops: ["secrets.read.*"],
         needsPasskey: false,
         asks: null,
         endsAt: null,
@@ -4314,7 +4429,7 @@ describe("exec ops, Passes and Sessions (#401)", () => {
     await partnerRuns();
     expect(
       (
-        await op("owner", "stores.set", {
+        await op("owner", "secrets.set", {
           cardId: "my-secrets",
           key: "DB_URL",
           value: "postgres://db",
@@ -4394,7 +4509,7 @@ describe("exec ops, Passes and Sessions (#401)", () => {
       ).toEqual([]);
     } finally {
       await op("owner", "pause.set", { paused: false });
-      await op("owner", "stores.delete", { cardId: "my-secrets", key: "DB_URL", preview: false });
+      await op("owner", "secrets.delete", { cardId: "my-secrets", key: "DB_URL", preview: false });
       await dropWires();
       daemon.socket.close();
     }
@@ -4445,20 +4560,23 @@ describe("exec ops, Passes and Sessions (#401)", () => {
     let daemon = await execDaemon();
     await partnerRuns();
     await inObject((sql) => {
-      putCard(sql, {
-        id: "tmp-store",
-        kind: "secret-store",
-        placeId: null,
-        roomId: PRIVATE_ROOM_ID,
-        body: {},
-      });
+      putCard(
+        sql,
+        legacyCard({
+          id: "tmp-store",
+          kind: "secret-store",
+          placeId: null,
+          roomId: PRIVATE_ROOM_ID,
+          body: {},
+        }),
+      );
       putWire(sql, {
         id: "w-partner-tmp",
         targetKind: "card",
         targetId: "tmp-store",
         who: "partner",
-        level: "use",
-        ops: null,
+        level: "control",
+        ops: ["secrets.read.*"],
         needsPasskey: false,
         asks: null,
         endsAt: null,
@@ -4606,9 +4724,7 @@ describe("exec ops, Passes and Sessions (#401)", () => {
     };
     const before = await inObject((sql) => getCard(sql, "groceries"));
     const setActions = (actions: unknown) =>
-      inObject((sql) =>
-        putCard(sql, { ...before!, body: { ...(before!.body as object), actions } as never }),
-      );
+      inObject((sql) => putCard(sql, withCapability(before!, "actions", actions as JsonObject)));
     await setActions({ restart });
     await askingWires(["action.restart"], "groceries");
     try {
@@ -4650,35 +4766,41 @@ describe("exec ops, Passes and Sessions (#401)", () => {
     const restart = { title: "Restart", level: "use", run: ["docker", "compose", "restart"], service: "web" };
     const before = await inObject((sql) => getCard(sql, "groceries"));
     await inObject((sql) => {
-      putCard(sql, { ...before!, body: { ...(before!.body as object), actions: { restart } } as never });
-      putCard(sql, {
-        id: "t3-box",
-        kind: "t3-app",
-        placeId: "vps-1",
-        roomId: PRIVATE_ROOM_ID,
-        body: { actions: { restart } },
-      });
-      putCard(sql, {
-        id: "action-store",
-        kind: "secret-store",
-        placeId: null,
-        roomId: PRIVATE_ROOM_ID,
-        body: {},
-      });
+      putCard(sql, withCapability(before!, "actions", { restart }));
+      putCard(
+        sql,
+        legacyCard({
+          id: "t3-box",
+          kind: "t3-app",
+          placeId: "vps-1",
+          roomId: PRIVATE_ROOM_ID,
+          body: { actions: { restart } },
+        }),
+      );
+      putCard(
+        sql,
+        legacyCard({
+          id: "action-store",
+          kind: "secret-store",
+          placeId: null,
+          roomId: PRIVATE_ROOM_ID,
+          body: {},
+        }),
+      );
     });
     try {
       // No kernel op writes Actions.
       for (const [name, input] of [
         [
           "card.create",
-          { kind: "compose-app", roomId: PRIVATE_ROOM_ID, placeId: null, body: { actions: {} } },
+          { name: "app", roomId: PRIVATE_ROOM_ID, placeId: null, capabilities: { actions: {} } },
         ],
-        ["card.set_data", { cardId: "groceries", data: { actions: { restart } } }],
+        ["card.set_capability", { cardId: "groceries", capability: "actions", config: { restart } }],
       ] as const) {
         const refused = await op("owner", name, input);
         expect([refused.status, JSON.stringify(refused.body)]).toEqual([
           400,
-          expect.stringContaining("The actions of a card come from its deploy or actions.configure."),
+          expect.stringContaining(`The actions capability comes from actions.*, not from ${name}.`),
         ]);
       }
       // Only a Compose app runs an Action in a service.
@@ -4692,7 +4814,7 @@ describe("exec ops, Passes and Sessions (#401)", () => {
         (await op("owner", "action.restart", { cardId: "groceries", env: { A: "1" }, wait: true })).status,
       ).toBe(400);
       // A store key that steers the host never reaches an Action, at the start or at the redeem.
-      await op("owner", "stores.set", { cardId: "action-store", key: "TOKEN", value: "t", preview: false });
+      await op("owner", "secrets.set", { cardId: "action-store", key: "TOKEN", value: "t", preview: false });
       expect(
         (await op("owner", "action.restart", { cardId: "groceries", secrets: ["action-store"], wait: true }))
           .status,
@@ -4700,7 +4822,7 @@ describe("exec ops, Passes and Sessions (#401)", () => {
       expect(daemon.messages.filter((message) => message.type === "job-start").at(-1)).toMatchObject({
         spec: { kind: "action", env: { TOKEN: "t" } },
       });
-      await op("owner", "stores.set", {
+      await op("owner", "secrets.set", {
         cardId: "action-store",
         key: "LD_PRELOAD",
         value: "/x.so",
@@ -4879,13 +5001,16 @@ describe("machine metrics and Compose health (protocol 4.1)", () => {
     const daemon = await statsDaemon();
     const object = v3Env.KITSHN.getByName("kitshn");
     await runInDurableObject(object, (_, durable) =>
-      putCard(durable.storage.sql, {
-        id: "groceries-pr-7",
-        kind: "compose-app",
-        placeId: "vps-1",
-        roomId: "family",
-        body: { previewOf: "groceries", pr: 7 },
-      }),
+      putCard(
+        durable.storage.sql,
+        legacyCard({
+          id: "groceries-pr-7",
+          kind: "compose-app",
+          placeId: "vps-1",
+          roomId: "family",
+          body: { previewOf: "groceries", pr: 7 },
+        }),
+      ),
     );
     const deploy = async (cardId: string, hostname: string) => {
       const bundleId = crypto.randomUUID();
@@ -5022,13 +5147,16 @@ describe("machine metrics and Compose health (protocol 4.1)", () => {
     const daemon = await statsDaemon();
     const object = v3Env.KITSHN.getByName("kitshn");
     await runInDurableObject(object, (_, durable) =>
-      putCard(durable.storage.sql, {
-        id: "hidden-app",
-        kind: "compose-app",
-        placeId: "vps-1",
-        roomId: PRIVATE_ROOM_ID,
-        body: {},
-      }),
+      putCard(
+        durable.storage.sql,
+        legacyCard({
+          id: "hidden-app",
+          kind: "compose-app",
+          placeId: "vps-1",
+          roomId: PRIVATE_ROOM_ID,
+          body: {},
+        }),
+      ),
     );
     const listen = async (who: "owner" | "partner") => {
       const socket = (await send(who, "/ws", { headers: { upgrade: "websocket" } })).webSocket!;

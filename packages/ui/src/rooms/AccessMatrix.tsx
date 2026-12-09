@@ -2,9 +2,9 @@
 // of the direct Wires inside, and K-105 feedback before an edit leaves the owner locked out. On a card it also holds
 // the Room line with the Move picker, and Hoist and New Room. While one of them is previewed, the read-only matrix
 // diff (MatrixDiff.tsx) stands in for the editable tiers.
+import { maybeLook } from "./face.ts";
 import {
   LEVELS,
-  ZONE_KIND,
   effectiveWires,
   getMember,
   effectiveAudience,
@@ -791,7 +791,7 @@ export const AccessMatrix = memo(function AccessMatrix({
         )}
       </header>
 
-      {card?.kind === ZONE_KIND && (
+      {maybeLook(card) === "zone" && (
         <p className="matrix-note" role="note">
           A <strong>use</strong> Wire here lets a Member, repo or machine claim new hostnames in this DNS
           zone. Hostnames that a card holds already stay with it.

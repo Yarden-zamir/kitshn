@@ -1,13 +1,16 @@
 // Card Actions beyond their manual runs: who may define them (`checkActions`, for `actions.configure` and Compose
-// deploys) and their schedules. Each Action with a `schedule` in the body of a card on a machine has one row in
-// `action_schedules`, which `syncSchedules` rebuilds from the card bodies after every graph change. The alarm starts the
+// deploys) and their schedules. Each Action with a `schedule` in the `actions` capability of a card on a machine has one
+// row in `action_schedules`, which `syncSchedules` rebuilds from the cards after every graph change. The alarm starts the
 // due rows as detached Jobs of the Member who defined the Actions (`grantedBy`), after it checks that Member's Wires
 // again, so a revoked Wire stops the schedule.
 import {
   EVERYONE_MEMBER_ID,
-  PLACE_KIND,
   cardTarget,
   evaluateRule,
+  isPlaceCard,
+  previewOf,
+  workloadDriver,
+  type Card,
   type CardId,
   type Graph,
   type MemberId,
@@ -16,12 +19,11 @@ import {
 import { actionProblems, type RecipeAction } from "../../../../kitshn/src/v3/recipe.ts";
 import { getJob } from "../db/store.ts";
 import { PluginError } from "../plugins/contract.ts";
-import { nextCronTime } from "../shared/active-site.ts";
-import { COMPOSE_APP_KIND, SECRET_STORE, VALUE_STORE } from "../shared/kinds.ts";
+import { nextCronTime } from "@kitshn/core/active-site";
+import { readAllNeed } from "../plugins/stores.ts";
 import type { Broadcast } from "./events.ts";
 import { actionsOf, startScheduledAction, type ExecRuntime } from "./exec.ts";
 import { loadGraph } from "./graph.ts";
-import { previewParent } from "./zones.ts";
 
 export type Actions = Readonly<Record<string, RecipeAction>>;
 
@@ -46,22 +48,22 @@ export interface ScheduleView {
 }
 
 /** A card as the graph or a store row holds it. */
-type CardRef = {
+type CardRef = Pick<Card, "capabilities" | "links"> & {
   readonly id: string;
-  readonly kind: string;
   readonly placeId: string | null;
-  readonly body?: unknown;
 };
 
 /** The machine that runs a card: the card itself for a machine, else its place; null for a card on no machine. */
-export const placeOf = (card: CardRef): CardId | null =>
-  (card.kind === PLACE_KIND ? card.id : card.placeId) as CardId | null;
+export const placeOf = (
+  card: Pick<Card, "capabilities"> & { readonly id: string; readonly placeId: string | null },
+): CardId | null => (isPlaceCard(card) ? card.id : card.placeId) as CardId | null;
 
 /**
  * What defining these Actions needs from a Member besides `control` on the card. A1: a host Action runs a command on
  * the machine, so it needs what `exec.run` needs there: `exec.run` or full control; a Wire for deploys only, such as
  * `deploy.compose_start`, is not enough. A Compose Action runs inside the project's containers, which the card's
- * controller controls already. A2: each store that an Action injects needs `use`, as `exec.run --secrets` does.
+ * controller controls already. A2: each card whose values an Action injects needs `secrets.read.*` (`readAllNeed`), as
+ * `exec.run --secrets` does.
  */
 export function actionGrants(graph: Graph, placeId: CardId, actions: Actions): Requirement[] {
   const all = Object.values(actions);
@@ -70,14 +72,10 @@ export function actionGrants(graph: Graph, placeId: CardId, actions: Actions): R
     ...(all.some((action) => action.service === undefined)
       ? [{ ...cardTarget(placeId), level: "control" as const, op: "exec.run" }]
       : []),
-    ...stores.map((storeId) => {
-      const kind = graph.cards.get(storeId as CardId)?.kind;
-      if (kind !== SECRET_STORE && kind !== VALUE_STORE)
-        throw new PluginError(
-          "invalid",
-          `An Action injects ${storeId}, which is no secret-store or value-store card.`,
-        );
-      return { ...cardTarget(storeId as CardId), level: "use" as const, op: "stores.inject" };
+    ...stores.map((storeId): Requirement => {
+      if (!graph.cards.has(storeId as CardId))
+        throw new PluginError("invalid", `An Action injects the values of ${storeId}, which is no card.`);
+      return readAllNeed(storeId as CardId);
     }),
   ];
 }
@@ -102,14 +100,14 @@ export function checkActions(
   // pull-request preview cards may never schedule Actions.
   if (
     entries.some(([, action]) => action.schedule !== undefined) &&
-    (caller.preview === true || previewParent(card.body) !== null)
+    (caller.preview === true || previewOf(card) !== null)
   )
     throw new PluginError("refused", "A pull request preview cannot schedule Actions.");
   const placeId = placeOf(card);
   if (placeId === null)
     throw new PluginError("invalid", `Card ${card.id} runs on no machine, so it has no Actions.`);
   for (const [name, action] of entries) {
-    const [problem] = actionProblems(action, card.kind === COMPOSE_APP_KIND);
+    const [problem] = actionProblems(action, workloadDriver(card) === "compose");
     if (problem !== undefined) throw new PluginError("invalid", `Action ${name}: ${problem.message}`);
   }
   for (const requirement of actionGrants(graph, placeId, actions)) {
@@ -120,7 +118,7 @@ export function checkActions(
       "refused",
       requirement.op === "exec.run"
         ? `The Actions ${host.join(", ")} run on the host, so they need exec.run on the machine ${placeId}. Give them a service, or deploy as a member who may run commands on the machine.`
-        : `An Action injects the store ${requirement.targetId}, so it needs use on that store.`,
+        : `An Action injects the values of ${requirement.targetId}, so it needs ${requirement.op} there.`,
     );
   }
 }
@@ -139,8 +137,8 @@ function wantedSchedules(
 ): Map<string, { cardId: CardId; actionName: string; schedule: string }> {
   const wanted = new Map<string, { cardId: CardId; actionName: string; schedule: string }>();
   for (const card of graph.cards.values()) {
-    if (placeOf(card) === null || previewParent(card.body) !== null) continue;
-    for (const [actionName, action] of Object.entries(actionsOf(card.body)))
+    if (placeOf(card) === null || previewOf(card) !== null) continue;
+    for (const [actionName, action] of Object.entries(actionsOf(card)))
       if (action.schedule !== undefined)
         wanted.set(keyOf(card.id, actionName), { cardId: card.id, actionName, schedule: action.schedule });
   }
@@ -316,8 +314,8 @@ async function runOne(
   if (deps.isPaused()) return { outcome: "skipped:paused" };
   const graph = loadGraph(deps.sql);
   const card = graph.cards.get(cardId);
-  if (card === undefined || previewParent(card.body) !== null) return null;
-  const action = actionsOf(card.body)[actionName];
+  if (card === undefined || previewOf(card) !== null) return null;
+  const action = actionsOf(card)[actionName];
   const placeId = placeOf(card);
   if (action?.schedule === undefined || placeId === null) return null;
   // Overlap guard: skip this tick while the previous scheduled Job is still active.

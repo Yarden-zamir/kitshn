@@ -1,21 +1,17 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
 import type { CardId, Level, MemberId, RoomId, Wire } from "./model.ts";
 import { renderAsk } from "./ask.ts";
-import {
-  CARD_BODY_MAX_CHARS,
-  decodeOpInput,
-  isOpName,
-  kernelOps,
-  opNames,
-  type OpInput,
-  type OpName,
-} from "./ops.ts";
+import { CAPABILITY_CONFIG_MAX_CHARS } from "./capability-config.ts";
+import { decodeOpInput, isOpName, kernelOps, opNames, type OpInput, type OpName } from "./ops.ts";
 
 /** One valid input per kernel op. A new op fails to compile here until it has a sample. */
 const samples = {
   "card.move": { cardId: "c1", toRoomId: "r1" },
-  "card.create": { kind: "secret-store", roomId: "r1", placeId: null, body: { name: "Keys" } },
-  "card.set_data": { cardId: "c1", data: { allowInPreviews: false } },
+  "card.create": { name: "Keys", roomId: "r1", placeId: null, capabilities: { values_meta: {} } },
+  "card.set_data": { cardId: "c1", name: "Keys", notes: "the API keys" },
+  "card.set_capability": { cardId: "c1", capability: "values_meta", config: { allowInPreviews: false } },
+  "card.remove_capability": { cardId: "c1", capability: "external:t3" },
+  "card.set_tags": { cardId: "c1", tags: ["archived"] },
   "card.delete": { cardId: "c1" },
   "room.rename": { roomId: "r1", name: "Games" },
   "room.delete": { roomId: "r1" },
@@ -120,10 +116,22 @@ describe("OpRegistry", () => {
       ["wire.set", { ...samples["wire.set"], targetKind: "room", targetId: "" }],
       ["member.set", { ...samples["member.set"], verifier: "sso" }],
       ["member.set", { ...samples["member.set"], serviceTokenId: "has space" }],
-      ["card.create", { ...samples["card.create"], kind: "Secret Store" }],
-      ["card.create", { ...samples["card.create"], body: [1] }],
-      ["card.create", { ...samples["card.create"], body: { blob: "x".repeat(CARD_BODY_MAX_CHARS) } }],
-      ["card.set_data", { cardId: "c1", data: {} }],
+      ["card.create", { ...samples["card.create"], capabilities: { secret_store: {} } }],
+      ["card.create", { ...samples["card.create"], capabilities: { "external:": {} } }],
+      ["card.create", { ...samples["card.create"], capabilities: { values_meta: [1] } }],
+      [
+        "card.create",
+        {
+          ...samples["card.create"],
+          capabilities: { workload: { blob: "x".repeat(CAPABILITY_CONFIG_MAX_CHARS) } },
+        },
+      ],
+      ["card.set_data", { cardId: "c1" }],
+      ["card.set_capability", { ...samples["card.set_capability"], capability: "cap" }],
+      ["card.set_tags", { cardId: "c1", tags: ["public"] }],
+      ["wire.set", { ...samples["wire.set"], ops: ["secrets.read.KEY.more"] }],
+      ["wire.set", { ...samples["wire.set"], ops: ["secrets.read.1KEY"] }],
+      ["wire.set", { ...samples["wire.set"], ops: ["secrets.*.KEY"] }],
       ["room.rename", { roomId: "r1", name: "" }],
       ["ask.answer", { askId: "a1", answer: "approve" }],
       ["ask.answer", { ...samples["ask.answer"], choice: "has space" }],
@@ -138,7 +146,12 @@ describe("OpRegistry", () => {
   });
 
   it("takes an op name, a namespace pattern and `*` in the ops of a Wire", () => {
-    for (const ops of [["*"], ["card.*"], ["cf-app.*", "exec.run"]])
+    for (const ops of [
+      ["*"],
+      ["card.*"],
+      ["cf-app.*", "exec.run"],
+      ["secrets.read.API_KEY", "secrets.read.*", "values.read.region_1"],
+    ])
       expect(decodeOpInput("wire.set", { ...samples["wire.set"], ops }).ops).toEqual(ops);
   });
 

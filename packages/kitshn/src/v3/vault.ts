@@ -1,13 +1,11 @@
-// `kitshn vault`: the keys of `secret-store` and `value-store` cards from a shell, through the `stores` ops. `run`
-// puts them into the environment of one local command and writes nothing to disk; `set` takes its value from stdin
-// only, so a secret never shows in the argument list of a process.
+// `kitshn vault`: the secrets and values of any card from a shell, through the `secrets` ops. `run` puts them into the
+// environment of one local command and writes nothing to disk; `set` takes its value from stdin only, so a secret never
+// shows in the argument list of a process.
 import { spawn } from "node:child_process";
 import { constants } from "node:os";
 import { CliError, errorText, fail } from "../cli-error.ts";
 import { AskedError, EXIT, callData, isRecord, usage, type LocalSignal } from "./common.ts";
 import { readState, type CardRef, type Remote } from "./remote.ts";
-
-export const STORE_KINDS: readonly string[] = ["secret-store", "value-store"];
 
 /** A title as a slug: `Personal Tokens` → `personal-tokens`. */
 export const slugOf = (text: string) =>
@@ -17,27 +15,33 @@ export const slugOf = (text: string) =>
     .filter((part) => part !== "")
     .join("-");
 
-/** The store cards that the caller sees, with the name of their Room. */
+/** The cards that the caller sees, with the name of their Room. Any card holds secrets and values. */
 async function visibleStores(remote: Remote) {
   const { cards, rooms } = await readState(remote.client);
   const roomName = (id: string) => rooms.find((room) => room.id === id)?.name ?? id;
-  return cards
-    .filter((card) => STORE_KINDS.includes(card.kind))
-    .map((card) => ({ ...card, room: roomName(card.roomId) }));
+  return cards.map((card) => ({ ...card, room: roomName(card.roomId) }));
 }
+
+/** A vault: a card with `values_meta`, which `vault list` names. */
+export const isVault = (card: Pick<CardRef, "configs">) => card.configs["values_meta"] !== undefined;
 
 type Store = CardRef & { readonly room: string };
 
-/** The store that `name` names among `stores`: its card id, else its title or the slug of its title in any case. */
+/**
+ * The card that `name` names among `stores`: its card id, else its title or the slug of its title in any case, a vault
+ * (`values_meta`) before any other card of the same title.
+ */
 export function findStore(stores: readonly Store[], name: string): Store | null {
   const byId = stores.find((store) => store.id === name);
   if (byId !== undefined) return byId;
   const wanted = name.toLowerCase();
   const wantedSlug = slugOf(name);
-  const named = stores.filter(
+  const titled = stores.filter(
     (store) =>
       store.title.toLowerCase() === wanted || (wantedSlug !== "" && slugOf(store.title) === wantedSlug),
   );
+  const vaults = titled.filter(isVault);
+  const named = vaults.length > 0 ? vaults : titled;
   if (named.length > 1)
     return usage(
       `${named.length} stores match ${name}: name one by card id (${named.map((store) => `${store.id} in ${store.room}`).join(", ")}).`,
@@ -46,8 +50,8 @@ export function findStore(stores: readonly Store[], name: string): Store | null 
 }
 
 /**
- * The card id of a store. A caller that cannot read the map, such as a service token, names the store by its card id,
- * which then goes to the `stores` op as it is.
+ * The card id of a store. A caller that cannot read the map, such as a service token, names the card by its id, which
+ * then goes to the `secrets` op as it is.
  */
 async function storeId(remote: Remote, name: string): Promise<string> {
   let stores: Store[];
@@ -59,24 +63,25 @@ async function storeId(remote: Remote, name: string): Promise<string> {
   }
   const store = findStore(stores, name);
   if (store !== null) return store.id;
-  const known = stores.map((each) => `${each.title} (${each.id})`).join(", ");
-  return usage(`No store is named ${name}. The stores that you see: ${known || "none"}.`);
+  const known = stores
+    .filter(isVault)
+    .map((each) => `${each.title} (${each.id})`)
+    .join(", ");
+  return usage(`No card is named ${name}. The vaults that you see: ${known || "none"}.`);
 }
 
 async function list(remote: Remote, name: string | undefined): Promise<number> {
   const { io, client } = remote;
   if (name === undefined) {
-    const stores = await visibleStores(remote);
-    for (const store of stores) io.out(`${store.id}\t${store.title}\t${store.kind}\t${store.room}`);
-    if (stores.length === 0 && io.stdoutTTY === true)
-      io.err(
-        "kitshn: you see no Secrets or Values card. Add one on the map, then run kitshn vault list again.",
-      );
+    const vaults = (await visibleStores(remote)).filter(isVault);
+    for (const store of vaults) io.out(`${store.id}\t${store.title}\t${store.room}`);
+    if (vaults.length === 0 && io.stdoutTTY === true)
+      io.err("kitshn: you see no vault card. Add one on the map, then run kitshn vault list again.");
     return EXIT.ok;
   }
-  const data = await callData(client, "stores.list", { cardId: await storeId(remote, name) });
+  const data = await callData(client, "secrets.list", { cardId: await storeId(remote, name) });
   const keys = isRecord(data) && Array.isArray(data["keys"]) ? data["keys"].filter(isRecord) : [];
-  // Key names only: `stores.list` also answers the values of a value store, which this never prints.
+  // Key names only: `secrets.list` also answers the plain values that the caller reads, which this never prints.
   for (const entry of keys) if (typeof entry["key"] === "string") io.out(entry["key"]);
   return EXIT.ok;
 }
@@ -85,11 +90,11 @@ async function list(remote: Remote, name: string | undefined): Promise<number> {
 export async function injected(remote: Remote, names: readonly string[]): Promise<Record<string, string>> {
   const values: Record<string, string> = {};
   for (const name of names) {
-    const data = await callData(remote.client, "stores.inject", {
+    const data = await callData(remote.client, "secrets.inject", {
       cardId: await storeId(remote, name),
       keys: null,
     });
-    if (!isRecord(data) || !isRecord(data["values"])) return fail("stores.inject answered with no values.");
+    if (!isRecord(data) || !isRecord(data["values"])) return fail("secrets.inject answered with no values.");
     for (const [key, value] of Object.entries(data["values"])) values[key] = String(value);
   }
   return values;
@@ -126,9 +131,13 @@ async function runWith(remote: Remote, stores: string, argv: readonly string[]):
 }
 
 async function get(remote: Remote, name: string, key: string): Promise<number> {
-  const data = await callData(remote.client, "stores.read", { cardId: await storeId(remote, name), key });
-  const value = isRecord(data) ? data["value"] : undefined;
-  if (typeof value !== "string") return fail("stores.read answered with no value.");
+  // `secrets.inject` of one key reads a secret or a plain value alike, under the read op of that key.
+  const data = await callData(remote.client, "secrets.inject", {
+    cardId: await storeId(remote, name),
+    keys: [key],
+  });
+  const value = isRecord(data) && isRecord(data["values"]) ? data["values"][key] : undefined;
+  if (typeof value !== "string") return fail("secrets.inject answered with no value.");
   // The exact bytes, with no newline, so `kitshn vault get personal TOKEN | tool` passes the value as it is.
   await remote.io.write(new TextEncoder().encode(value));
   return EXIT.ok;
@@ -170,14 +179,14 @@ export async function vault(
       const cardId = await storeId(remote, store ?? needs("a store"));
       const name = key ?? needs("a key");
       const value = await stdinValue(remote, raw);
-      await callData(remote.client, "stores.set", { cardId, key: name, value, preview: false });
+      await callData(remote.client, "secrets.set", { cardId, key: name, value, preview: false });
       remote.io.err(`kitshn: set ${name} in ${cardId}.`);
       return EXIT.ok;
     }
     case "delete": {
       const cardId = await storeId(remote, store ?? needs("a store"));
       const name = key ?? needs("a key");
-      await callData(remote.client, "stores.delete", { cardId, key: name, preview: false });
+      await callData(remote.client, "secrets.delete", { cardId, key: name, preview: false });
       remote.io.err(`kitshn: deleted ${name} from ${cardId}.`);
       return EXIT.ok;
     }

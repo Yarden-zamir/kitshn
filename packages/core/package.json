@@ -8,7 +8,15 @@
   "license": "MIT",
   "exports": {
     ".": "./src/index.ts",
-    "./client": "./src/client.ts"
+    "./client": "./src/client.ts",
+    "./active-site": "./src/active-site.ts",
+    "./attest": "./src/attest.ts",
+    "./backups": "./src/backups.ts",
+    "./history": "./src/history.ts",
+    "./logs": "./src/logs.ts",
+    "./machine": "./src/machine.ts",
+    "./paths": "./src/paths.ts",
+    "./plugin-names": "./src/plugin-names.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",

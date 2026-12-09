@@ -2,7 +2,7 @@
 // session endpoint and the Jobs, the backup engine and the `/connect` loop. `main.ts` loads this file after the
 // start gate.
 import type { CardId } from "@kitshn/core/client";
-import { fingerprintOf, parsePrivateKey, type MachinePrivateKey } from "@kitshn/edge/machine";
+import { fingerprintOf, parsePrivateKey, type MachinePrivateKey } from "@kitshn/core/machine";
 import { LEASE_MS, SESSION_CLOSE, sessionHostname } from "@kitshn/core/client";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";

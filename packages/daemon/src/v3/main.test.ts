@@ -12,8 +12,8 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { signAttestation } from "@kitshn/edge/attest";
-import { type MachinePrivateKey, newMachineKey } from "@kitshn/edge/machine";
+import { signAttestation } from "@kitshn/core/attest";
+import { type MachinePrivateKey, newMachineKey } from "@kitshn/core/machine";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
@@ -765,7 +765,7 @@ async function serveDaemon(
             cardId: C("grocer"),
             url: "http://groceries.kitshn.localhost:4783",
             address: "groceries.example.com",
-            kind: "site",
+            capabilities: ["workload"],
           },
         ],
       },
@@ -1251,12 +1251,22 @@ describe("kitshn state, plugins and inspect (read ops)", () => {
   };
   const card = {
     id: "groceries",
-    kind: "compose-app",
-    title: "Groceries",
+    name: "Groceries",
+    icon: null,
+    notes: "",
+    look: "compose",
     roomId: "photos",
     placeId: "vps-1",
     publicView: false,
-    body: { hostname: "groceries.example.com" },
+    capabilities: {
+      workload: {
+        version: 1,
+        config: { driver: "compose", hostname: "groceries.example.com" },
+        grantedBy: null,
+      },
+    },
+    links: [],
+    tags: [],
     status: { status: "online", facts: [{ label: "Address", value: "groceries.example.com" }] },
     wires: [
       { ...wire, id: "w2", targetKind: "card", targetId: "groceries", whoName: "Partner", level: "view" },
@@ -1309,7 +1319,7 @@ describe("kitshn state, plugins and inspect (read ops)", () => {
         name: "kernel",
         scope: "edge",
         enabled: true,
-        cardKinds: ["admin", "place"],
+        looks: ["place", "zone"],
         ops: [{ name: "ask.answer", level: null, mode: "call" }],
       },
       {
@@ -1317,7 +1327,7 @@ describe("kitshn state, plugins and inspect (read ops)", () => {
         scope: "edge",
         enabled: false,
         reason: "KITSHN_STORES_KEY is not set.",
-        cardKinds: [],
+        looks: [],
         ops: [],
       },
     ],
@@ -1382,7 +1392,7 @@ describe("kitshn state, plugins and inspect (read ops)", () => {
       "room Family",
       "  wire Household use",
       "  folder Photos",
-      '    card groceries  compose-app  "Groceries"  on vps-1  online',
+      '    card groceries  compose  "Groceries"  on vps-1  online',
       "      wire Partner view",
       "  vps-1  v3 3.0.1  compose 3.0.1, t3 1.2.0 (external)",
       "asks       0 to answer, 1 of mine",
@@ -1418,7 +1428,7 @@ describe("kitshn state, plugins and inspect (read ops)", () => {
     expect(text).toContain("runtime    kitshn 3.0.1 on kit.example (zone example)");
     expect(text).toContain("machines 1 of 2 connected");
     expect(text).toContain("  stores  off  KITSHN_STORES_KEY is not set.");
-    expect(text).toContain("  kernel  on   cards admin, place · ask.answer");
+    expect(text).toContain("  kernel  on   cards place, zone · ask.answer");
     expect(text).toContain("    compose: compose.logs use");
     expect(text).toContain("  pi  offline");
   });

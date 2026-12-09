@@ -1,15 +1,16 @@
 // The plugin registry: one table of plugin kinds, card kinds and `<plugin>.<op>` names, checked once at start, so a
 // clash fails the Worker at deploy instead of shadowing an op at run time.
-import { KERNEL_NAMESPACES, PLACE_KIND, ZONE_KIND, type Requirement } from "@kitshn/core";
+import { KERNEL_NAMESPACES, cardLook, type CardLook, type Requirement } from "@kitshn/core";
 import { Schema } from "effect";
 import {
   PluginError,
   checksCallerItself,
-  type CardKind,
+  type CardLookSpec,
   type Exposure,
   type OpContext,
   type Plugin,
   type PluginCard,
+  type Need,
   type PluginOp,
   type VerifiedIdentity,
 } from "./contract.ts";
@@ -21,8 +22,8 @@ const isName = (text: string, rest: string) =>
 const isPluginKind = (kind: string) => isName(kind, `${LOWER}0123456789-`);
 const isShortOpName = (name: string) => isName(name, `${LOWER}0123456789_`);
 
-/** Card kinds that the kernel owns. */
-const KERNEL_CARD_KINDS = new Set([PLACE_KIND, ZONE_KIND]);
+/** Looks of cards whose capability the kernel owns. */
+const KERNEL_LOOKS: ReadonlySet<CardLook> = new Set(["place", "zone"]);
 
 export class RegistryError extends Error {
   override readonly name = "RegistryError";
@@ -45,21 +46,21 @@ export interface PreparedCall {
 export interface Registry {
   readonly plugins: ReadonlyMap<string, Plugin>;
   readonly ops: ReadonlyMap<string, RegisteredOp>;
-  readonly cardKinds: ReadonlyMap<string, { readonly plugin: Plugin; readonly card: CardKind }>;
+  readonly looks: ReadonlyMap<CardLook, { readonly plugin: Plugin; readonly card: CardLookSpec }>;
   /** Decodes the input of a plugin op and lists its requirements. Throws a `PluginError`. */
   prepare(name: string, rawInput: unknown): PreparedCall;
   /** Runs a prepared call. Call it only after the one rule said Run for its requirements. */
   run(call: PreparedCall, context: OpContext): Promise<unknown>;
   /** Capability 8: the first verifier that proves the request, in plugin order. */
   verify(request: Request): Promise<VerifiedIdentity | null>;
-  /** The desired exposures of a card, from the plugin of its kind. */
+  /** The desired exposures of a card, from the plugin of its look. */
   exposuresOf(card: PluginCard): readonly Exposure[];
 }
 
 export function createRegistry(list: readonly Plugin[]): Registry {
   const plugins = new Map<string, Plugin>();
   const ops = new Map<string, RegisteredOp>();
-  const cardKinds = new Map<string, { plugin: Plugin; card: CardKind }>();
+  const looks = new Map<CardLook, { readonly plugin: Plugin; readonly card: CardLookSpec }>();
 
   for (const plugin of list) {
     if (!isPluginKind(plugin.kind)) throw new RegistryError(`The plugin kind "${plugin.kind}" is not valid.`);
@@ -78,14 +79,14 @@ export function createRegistry(list: readonly Plugin[]): Registry {
     }
 
     for (const card of plugin.cards ?? []) {
-      if (KERNEL_CARD_KINDS.has(card.kind))
-        throw new RegistryError(`The card kind "${card.kind}" belongs to the kernel.`);
-      const other = cardKinds.get(card.kind);
+      if (KERNEL_LOOKS.has(card.look))
+        throw new RegistryError(`The card look "${card.look}" belongs to the kernel.`);
+      const other = looks.get(card.look);
       if (other)
         throw new RegistryError(
-          `The plugins "${other.plugin.kind}" and "${plugin.kind}" both declare the card kind "${card.kind}".`,
+          `The plugins "${other.plugin.kind}" and "${plugin.kind}" both declare the card look "${card.look}".`,
         );
-      cardKinds.set(card.kind, { plugin, card });
+      looks.set(card.look, { plugin, card });
     }
   }
 
@@ -94,7 +95,7 @@ export function createRegistry(list: readonly Plugin[]): Registry {
   return {
     plugins,
     ops,
-    cardKinds,
+    looks,
     prepare(name, rawInput) {
       const registered = ops.get(name);
       if (!registered) throw new PluginError("not-found", `No op ${name}.`);
@@ -115,7 +116,23 @@ export function createRegistry(list: readonly Plugin[]): Registry {
             ? `The op ${name} checks the caller itself but names a requirement.`
             : `The op ${name} names no requirement.`,
         );
-      return { name, op, input, requirements: needs.map((need) => ({ ...need, op: name })) };
+      const prefixes = [name, ...(op.requirementOps ?? [])].map((each) => `${each}.`);
+      const requirementOp = (need: Need) => {
+        if (need.op === undefined) return name;
+        const prefix = prefixes.find((each) => need.op!.startsWith(each));
+        if (prefix === undefined || need.op.slice(prefix.length).includes("."))
+          throw new Error(`The op ${name} names the requirement op ${need.op}, which it may not.`);
+        return need.op;
+      };
+      return {
+        name,
+        op,
+        input,
+        requirements: needs.map((need) => {
+          const { op: _, ...target } = need;
+          return { ...target, op: requirementOp(need) };
+        }),
+      };
     },
     async run(call, context) {
       if ((call.op.body === "bytes") !== (context.body !== null))
@@ -133,7 +150,7 @@ export function createRegistry(list: readonly Plugin[]): Registry {
       return null;
     },
     exposuresOf(card) {
-      const owner = cardKinds.get(card.kind);
+      const owner = looks.get(cardLook(card));
       const exposures = owner?.plugin.exposures;
       if (!exposures) return [];
       const desired = exposures.desired(card);

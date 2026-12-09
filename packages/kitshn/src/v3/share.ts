@@ -10,7 +10,6 @@ import { expiresInMs } from "./recipe.ts";
 import { findPlace, readState, type Place, type Remote } from "./remote.ts";
 
 /** The kind of card that the `localhost` plugin of the daemon serves. */
-const LOCAL_PORT_KIND = "local-port";
 /** The longest --ttl: a timer cannot wait longer than about 24 days, and a share is meant to be short. */
 const MAX_TTL_MS = 7 * 86_400_000;
 const DEFAULT_TTL = "1h";
@@ -113,12 +112,7 @@ export async function shareEphemeral(remote: Remote, share: EphemeralShare): Pro
       ? (state.cards.find((card) => card.id === machine.placeId)?.roomId ??
         usage(`kitshn does not show the Room of ${machine.name}: name one with --room.`))
       : roomOf(state.rooms, share.room);
-  const zone =
-    state.cards.flatMap((card) =>
-      card.kind === "zone" && isRecord(card.body) && typeof card.body["name"] === "string"
-        ? [card.body["name"]]
-        : [],
-    )[0] ?? state.zone;
+  const zone = state.cards.flatMap((card) => (card.look === "zone" ? [card.title] : []))[0] ?? state.zone;
   const hostname =
     share.hostname ??
     (zone === null
@@ -139,10 +133,10 @@ export async function shareEphemeral(remote: Remote, share: EphemeralShare): Pro
   let exposed = false;
   try {
     const created = await callData(client, "card.create", {
-      kind: LOCAL_PORT_KIND,
+      name: `localhost:${share.port} on ${machine.name}`,
       roomId,
       placeId: machine.placeId,
-      body: { title: `localhost:${share.port} on ${machine.name}`, hostname },
+      capabilities: { workload: { driver: "local-port", hostname } },
     });
     cardId = isRecord(created) && typeof created["cardId"] === "string" ? created["cardId"] : null;
     if (cardId === null) return fail("card.create answered with no cardId.");

@@ -1,6 +1,6 @@
 // The hostnames that cards hold: in their body, or as a tunnel exposure that the daemon of their place reported
 // (connect.ts). Every comparison uses lowercase, as DNS does, so `App.example.com` cannot pass as a second hostname.
-import { runsOn, type CardId, type Graph } from "@kitshn/core";
+import { addressConfigs, runsOn, type CardCapabilities, type CardId, type Graph } from "@kitshn/core";
 import { Schema } from "effect";
 import { Service } from "../../../../daemon/src/v3/protocol.ts";
 import { CardIdSchema } from "../plugins/contract.ts";
@@ -146,7 +146,13 @@ function hostOf(text: string): string | null {
 }
 
 /** Every hostname that a card body names: `hostname`, `hostnames`, `address` and the v2 `addresses`, in lowercase. */
-export function cardHostnames(body: unknown): string[] {
+/** The hostnames that a card holds in the configs of its workload and external capabilities (`addressConfigs`). */
+export const cardHostnames = (card: { readonly capabilities: CardCapabilities }): string[] => [
+  ...new Set(addressConfigs(card).flatMap(configHostnames)),
+];
+
+/** The hostnames that one config names: `hostname`, `hostnames`, `address` and the kitshn 2 copy `v2.addresses`. */
+export function configHostnames(body: unknown): string[] {
   if (!isRecord(body)) return [];
   const v2 = isRecord(body["v2"]) ? body["v2"]["addresses"] : undefined;
   const all = [body["hostname"], body["hostnames"], body["address"], v2].flatMap(texts);
@@ -167,8 +173,7 @@ export function claimedHostnames(
 ): Map<string, CardId> {
   const claimed = new Map<string, CardId>();
   for (const card of graph.cards.values())
-    for (const hostname of cardHostnames(card.body))
-      if (!claimed.has(hostname)) claimed.set(hostname, card.id);
+    for (const hostname of cardHostnames(card)) if (!claimed.has(hostname)) claimed.set(hostname, card.id);
   for (const tunnel of rawDaemonTunnels(sql, graph)) {
     const excluded =
       exceptPlace !== null &&

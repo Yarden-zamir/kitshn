@@ -5,7 +5,7 @@ import {
   TURNSTILE_VERIFY_URL,
   type DeliveryOutcome,
   type HookDispatch,
-} from "../shared/active-site.ts";
+} from "@kitshn/core/active-site";
 
 export type Fetch = typeof fetch;
 

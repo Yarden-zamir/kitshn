@@ -1,7 +1,7 @@
 // The kitshn 2 state, as the importer reads it from a Durable Object that has not moved to v3 yet (`importV2`).
 // Only `src/v3/migrate` and its tests use this folder.
 import type { Instance } from "./instances.ts";
-import type { Machine } from "../../shared/machine.ts";
+import type { Machine } from "@kitshn/core/machine";
 
 /** All levels in one order, lowest first. A resource kind uses a subset (K-301, K-206). */
 export const LEVELS = ["view", "use", "control"] as const;

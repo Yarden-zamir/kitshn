@@ -1,5 +1,6 @@
 // The `?demo=1` graph and a fake Worker, so the Rooms app runs with no backend. Ops go through the same
 // `applyCall` and K-105 check as the optimistic UI.
+import { kindCard, plainVaults } from "./kind-card.ts";
 import {
   GraphError,
   buildGraph,
@@ -17,6 +18,8 @@ import {
   type RoomId,
   type Wire,
   type WireId,
+  cardLook,
+  type JsonObject,
 } from "@kitshn/core/client";
 import { DEMO_VIEWER, demoAsks, demoMoveAsks, demoSource } from "../ask/demo.ts";
 import type { AskView } from "../ask/model.ts";
@@ -85,13 +88,7 @@ const card = (
   roomId: string,
   body: Record<string, unknown>,
   extra: Partial<Pick<Card, "placeId">> = {},
-): Card => ({
-  id: id as CardId,
-  kind,
-  roomId: roomId as RoomId,
-  placeId: extra.placeId ?? null,
-  body,
-});
+): Card => kindCard({ id, kind, roomId, placeId: extra.placeId ?? null, body });
 
 const person = (id: string, name: string): Member => ({
   kind: "leaf",
@@ -338,7 +335,7 @@ export function demoAppOps(wait: () => Promise<unknown>, graph: () => GraphInput
         createdAt: now - ago,
       });
       const jobs =
-        appKindOf(card.kind) === null
+        appKindOf(cardLook(card)) === null
           ? []
           : [
               job(
@@ -704,12 +701,14 @@ export function demoRoomsSource({
       await wait();
       const { card: found, rows, overrides } = storeRows(cardId);
       const data = storeData(found);
+      const secret = !plainVaults.has(found.id);
       const keys = [...rows.keys()].sort().map((key) => ({
         key,
+        secret,
         allowInPreviews: allowsPreview(data, key),
         previewOverride: overrides.has(key),
       }));
-      return found.kind === SECRET_STORE
+      return secret
         ? { kind: SECRET_STORE, keys }
         : {
             kind: VALUE_STORE,
@@ -942,7 +941,7 @@ export function demoRoomsSource({
     ],
     mine: async () => [...moves.mine],
     // The demo plays live logs on each app card, as the Worker serves logs only there (K-1802).
-    logs: (card) => (appKindOf(card.kind) === null ? null : demoLogs(card.id)),
+    logs: (card) => (appKindOf(cardLook(card)) === null ? null : demoLogs(card.id)),
     apps: demoAppOps(wait, () => snapshot.graph),
     jobs,
     runAction: jobs.run,
@@ -956,7 +955,19 @@ export function demoRoomsSource({
       paused,
       configure(cardId, active) {
         const cards = snapshot.graph.cards.map((each) =>
-          each.id === cardId ? { ...each, body: { ...(each.body as object), active } } : each,
+          each.id === cardId
+            ? {
+                ...each,
+                capabilities: {
+                  ...each.capabilities,
+                  data: {
+                    version: (each.capabilities.data?.version ?? 0) + 1,
+                    config: active as JsonObject,
+                    grantedBy: "you",
+                  },
+                },
+              }
+            : each,
         );
         const next = { ...snapshot, graph: { ...snapshot.graph, cards } };
         record(next, { summary: `site.configure ${cardId}`, memberName: "you", cards: [cardId] }, null);
@@ -967,11 +978,37 @@ export function demoRoomsSource({
       graph: () => snapshot.graph,
       paused,
       configure(cardId, endpoint) {
+        const { auth, grantedBy: _, ...rest } = endpoint;
+        const vault = auth === undefined || auth.storeId === cardId ? null : auth.storeId;
+        const config = (
+          auth === undefined
+            ? rest
+            : {
+                ...rest,
+                auth: {
+                  key: auth.key,
+                  header: auth.header,
+                  ...(auth.prefix === undefined ? {} : { prefix: auth.prefix }),
+                },
+              }
+        ) as JsonObject;
         const cards = snapshot.graph.cards.map((each) =>
-          each.id === cardId ? { ...each, body: { ...(each.body as object), endpoint } } : each,
+          each.id === cardId
+            ? {
+                ...each,
+                links: [
+                  ...each.links.filter((link) => link.relation !== "uses"),
+                  ...(vault === null ? [] : [{ relation: "uses" as const, toCardId: vault, config: {} }]),
+                ],
+                capabilities: {
+                  ...each.capabilities,
+                  proxy: { version: (each.capabilities.proxy?.version ?? 0) + 1, config, grantedBy: "you" },
+                },
+              }
+            : each,
         );
         const next = { ...snapshot, graph: { ...snapshot.graph, cards } };
-        record(next, { summary: `endpoint.configure ${cardId}`, memberName: "you", cards: [cardId] }, null);
+        record(next, { summary: `proxy.configure ${cardId}`, memberName: "you", cards: [cardId] }, null);
       },
     }),
     siteMeta: createSiteMetaStore(

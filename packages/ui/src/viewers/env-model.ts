@@ -1,6 +1,7 @@
 // The pure parts of the Env & Stores panel: the words and tones of each key status, the impact of a change of
 // bindings, the value generator and the edits of `EnvBindings`. The statuses come from `stores.check`; the panel
 // never decides one itself, so it shows what the next deploy will see.
+import { SECRET_STORE, VALUE_STORE } from "./stores.ts";
 import {
   blocks,
   envValueProblem,
@@ -46,8 +47,7 @@ export const previewOnly = (check: AppEnvCheck) =>
   check.breaksPreviews.filter((key) => !check.blocksDeploy.includes(key));
 
 /** The store kind that gives a kind of key, as the Worker names it. */
-export const storeKindFor = (kind: "secret" | "value") =>
-  kind === "secret" ? "secret-store" : "value-store";
+export const storeKindFor = (kind: "secret" | "value") => (kind === "secret" ? SECRET_STORE : VALUE_STORE);
 
 /** What a change of bindings does to each key in production, as two `stores.check` answers show it. */
 export interface Impact {

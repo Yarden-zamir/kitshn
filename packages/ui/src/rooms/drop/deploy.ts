@@ -1,17 +1,9 @@
 // The executors of the drop choices: each checks its input, makes its card with `card.create`, then calls the ops of
 // its plugin exactly as the CLI does (packages/kitshn/src/v3/cli.ts). A drop that fails after it made cards takes
 // them back, so a retry makes no duplicate. `httpDropOps` talks to the Worker; tests pass fakes.
-import type { CardId, OpInput, RoomId } from "@kitshn/core/client";
-import {
-  CF_APP_KIND,
-  COMPOSE_APP_KIND,
-  FILE_KIND,
-  REPO_KIND,
-  SECRET_STORE,
-  SITE_KIND,
-  VALUE_STORE,
-} from "@kitshn/edge/kinds";
-import { isRelativePath } from "@kitshn/edge/paths";
+import { externalCapability, type CardId, type JsonObject, type RoomId } from "@kitshn/core/client";
+import { SECRET_STORE, VALUE_STORE } from "../../viewers/stores.ts";
+import { isRelativePath } from "@kitshn/core/paths";
 import { contentType } from "../../../../kitshn/src/media.ts";
 import { isHiddenName } from "../../../../kitshn/src/names.ts";
 import {
@@ -89,15 +81,21 @@ async function undoOnFailure(ops: DropOps, work: (made: Made) => Promise<DropRes
   }
 }
 
+/** `card.create` of a card named `name` with these capabilities, which the drop takes back when it fails later. */
 async function createCard(
   ops: DropOps,
   made: Made,
   roomId: RoomId,
-  kind: string,
+  name: string,
   placeId: CardId | null,
-  body: OpInput<"card.create">["body"],
+  capabilities: Readonly<Record<string, JsonObject>>,
 ): Promise<CardId> {
-  const created = await ops.kernel("card.create", { kind, roomId, placeId, body });
+  const created = await ops.kernel("card.create", {
+    name: name.slice(0, 120),
+    roomId,
+    placeId,
+    capabilities,
+  });
   if (!created.ok) throw new PluginOpRefused(refusalOf(created));
   made.cards.push(created.data.cardId);
   return created.data.cardId;
@@ -145,10 +143,8 @@ export async function deployFiles(
     for (const [index, file] of files.entries()) {
       ops.progress?.(`Uploading ${index + 1} of ${files.length}: ${file.path}`);
       const title = files.length === 1 ? input.title : file.path;
-      const cardId = await createCard(ops, made, roomId, FILE_KIND, null, {
-        hostname: input.hostname,
-        title,
-        name: objectName(file.path),
+      const cardId = await createCard(ops, made, roomId, title, null, {
+        workload: { driver: "file", hostname: input.hostname, name: objectName(file.path) },
       });
       await call(ops, "files.publish", { cardId, path: null, contentType: typeOf(file) }, file.file);
     }
@@ -174,10 +170,8 @@ export async function deploySite(
   const bad = pages.find((page) => !isRelativePath(page.path));
   if (bad !== undefined) throw new Error(`${JSON.stringify(bad.path)} cannot be a path of a site.`);
   return undoOnFailure(ops, async (made) => {
-    const cardId = await createCard(ops, made, input.roomId, SITE_KIND, null, {
-      hostname: input.hostname,
-      title: input.title,
-      name: input.title.slice(0, 200),
+    const cardId = await createCard(ops, made, input.roomId, input.title, null, {
+      workload: { driver: "site", hostname: input.hostname, name: input.title.slice(0, 200) },
     });
     for (const [index, page] of pages.entries()) {
       ops.progress?.(`Uploading ${index + 1} of ${pages.length}: ${page.path}`);
@@ -205,10 +199,11 @@ export async function deployStore(
 ): Promise<DropResult> {
   if (entries.length === 0) throw new Error("The drop has no KEY=VALUE lines.");
   return undoOnFailure(ops, async (made) => {
-    const cardId = await createCard(ops, made, input.roomId, kind, null, { title: input.title });
+    const cardId = await createCard(ops, made, input.roomId, input.title, null, { values_meta: {} });
+    const op = kind === SECRET_STORE ? "secrets.set" : "values.set";
     for (const [index, [key, value]] of entries.entries()) {
       ops.progress?.(`Setting ${index + 1} of ${entries.length}: ${key}`);
-      await call(ops, "stores.set", { cardId, key, value, preview: false });
+      await call(ops, op, { cardId, key, value, preview: false });
     }
     return { cardIds: [cardId] };
   });
@@ -231,8 +226,8 @@ export async function deployCompose(
   ops.progress?.("Packing the source");
   const bundle = await tarGzip(entries);
   return undoOnFailure(ops, async (made) => {
-    const cardId = await createCard(ops, made, input.roomId, COMPOSE_APP_KIND, machineId, {
-      title: input.title,
+    const cardId = await createCard(ops, made, input.roomId, input.title, machineId, {
+      workload: { driver: "compose" },
     });
     ops.progress?.(`Uploading the source (${Math.ceil(bundle.size / 1024)} KB)`);
     const bundleId = await ops.uploadBundle(cardId, bundle);
@@ -258,9 +253,8 @@ export async function deployCompose(
 export async function deployWorker(moduleCode: string, input: DropInput, ops: DropOps): Promise<DropResult> {
   if (moduleCode.trim() === "") throw new Error("The Worker script is empty.");
   return undoOnFailure(ops, async (made) => {
-    const cardId = await createCard(ops, made, input.roomId, CF_APP_KIND, null, {
-      title: input.title,
-      ...hostnamesOf(input),
+    const cardId = await createCard(ops, made, input.roomId, input.title, null, {
+      workload: { driver: "cf-worker", ...hostnamesOf(input) },
     });
     ops.progress?.("Deploying the Worker");
     await call(ops, "cf-app.deploy", { cardId, module: moduleCode, ...hostnamesOf(input) });
@@ -335,9 +329,8 @@ export async function deployAssets(
   }
   if (Object.keys(manifest).length === 0) throw new Error("The folder has no files to serve.");
   return undoOnFailure(ops, async (made) => {
-    const cardId = await createCard(ops, made, input.roomId, CF_APP_KIND, null, {
-      title: input.title,
-      ...hostnamesOf(input),
+    const cardId = await createCard(ops, made, input.roomId, input.title, null, {
+      workload: { driver: "cf-worker", ...hostnamesOf(input) },
     });
     const session = (await call(ops, "cf-app.assets_session", { cardId, manifest })) as {
       jwt: string;
@@ -381,9 +374,8 @@ export async function deployLocalhost(input: DropInput, ops: DropOps): Promise<D
   const hostname = needs(input.hostname, "a hostname");
   const port = needs(input.port, "a port");
   return undoOnFailure(ops, async (made) => {
-    const cardId = await createCard(ops, made, input.roomId, "local-port", machineId, {
-      title: input.title,
-      hostname,
+    const cardId = await createCard(ops, made, input.roomId, input.title, machineId, {
+      workload: { driver: "local-port", hostname },
     });
     await call(ops, "localhost.share", { cardId, hostname, port });
     return { cardIds: [cardId] };
@@ -400,11 +392,8 @@ export async function deployPort(
   const hostname = needs(input.hostname, "a hostname");
   const port = needs(input.port, "a port");
   return undoOnFailure(ops, async (made) => {
-    const cardId = await createCard(ops, made, input.roomId, "port", machineId, {
-      title: input.title,
-      hostname,
-      port,
-      protocol,
+    const cardId = await createCard(ops, made, input.roomId, input.title, machineId, {
+      workload: { driver: "port", hostname, port, protocol },
     });
     await call(ops, "ports.set", { cardId, hostname, port, protocol, srv: null, backup: null });
     return { cardIds: [cardId] };
@@ -419,10 +408,8 @@ export async function deployRepo(repo: string, input: DropInput, ops: DropOps): 
   const found = (await call(ops, "github.resolve_repo", { repo })) as { repo: string; repoId: string };
   // The card is the last call, so nothing can fail after it.
   const made: Made = { cards: [], folder: null };
-  const cardId = await createCard(ops, made, input.roomId, REPO_KIND, null, {
-    title: input.title,
-    repo: found.repo,
-    repoId: found.repoId,
+  const cardId = await createCard(ops, made, input.roomId, input.title, null, {
+    repo: { repo: found.repo, repoId: found.repoId },
   });
   return { cardIds: [cardId] };
 }
@@ -434,9 +421,13 @@ const EXTERNAL_TEXT_BYTES = 256 * 1024;
 /** Total inline text across all files in one external plugin drop, so a big folder stays inside one JSON request. */
 const EXTERNAL_TOTAL_TEXT_BYTES = 2 * 1024 * 1024;
 
-/** A card of the plugin on the chosen machine, then its accept `op` with `{ cardId, urls, text, files }`. */
+/**
+ * A card with the capability of the plugin on the chosen machine (its config names `cardType` as `type`), then its
+ * accept `op` with `{ cardId, urls, text, files }`.
+ */
 export async function deployExternal(
-  cardKind: string,
+  plugin: string,
+  cardType: string | undefined,
   op: PluginOpName,
   payload: {
     readonly files: readonly DroppedFile[];
@@ -468,7 +459,9 @@ export async function deployExternal(
     files.push({ path: file.path, size: file.file.size, type, text });
   }
   return undoOnFailure(ops, async (made) => {
-    const cardId = await createCard(ops, made, input.roomId, cardKind, machineId, { title: input.title });
+    const cardId = await createCard(ops, made, input.roomId, input.title, machineId, {
+      [externalCapability(plugin)]: cardType === undefined ? {} : { type: cardType },
+    });
     await call(ops, op, { cardId, urls: payload.urls, text: payload.text, files });
     return { cardIds: [cardId] };
   });

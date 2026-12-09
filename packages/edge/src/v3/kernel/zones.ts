@@ -2,8 +2,8 @@
 // card does not hold yet needs `use` on the card of its zone, through the one rule, on every path that claims one.
 import {
   PRIVATE_ROOM_ID,
-  ZONE_KIND,
   cardTarget,
+  isZoneCard,
   evaluateRule,
   zoneCardId,
   zoneCardIdsOf,
@@ -33,13 +33,17 @@ export function syncZoneCards(sql: SqlStorage, zones: readonly string[]): void {
     if (existing === null)
       store.putCard(sql, {
         id,
-        kind: ZONE_KIND,
         placeId: null,
         roomId: PRIVATE_ROOM_ID,
-        body: { name: domain },
+        name: domain,
+        icon: null,
+        notes: "",
+        capabilities: { zone: { version: 1, config: {}, grantedBy: null } },
+        links: [],
+        tags: [],
       });
-    else if (existing.kind !== ZONE_KIND)
-      console.error(`v3 card ${id} is a ${existing.kind}, so the zone ${domain} has no zone card.`);
+    else if (!isZoneCard(existing))
+      console.error(`v3 card ${id} has no zone capability, so the zone ${domain} has no zone card.`);
   }
 }
 
@@ -48,7 +52,12 @@ export const zoneOfCard = (cardId: CardId): string => cardId.slice("zone-".lengt
 
 /** The zone card that governs a hostname: the card of its longest zone that has one, or null. */
 export function zoneCardOf(graph: Graph, hostname: string): CardId | null {
-  return zoneCardIdsOf(hostname).find((id) => graph.cards.get(id)?.kind === ZONE_KIND) ?? null;
+  return (
+    zoneCardIdsOf(hostname).find((id) => {
+      const card = graph.cards.get(id);
+      return card !== undefined && isZoneCard(card);
+    }) ?? null
+  );
 }
 
 /** What a card claims: its hostnames, and for a preview the app card whose zones it may share. */
@@ -58,13 +67,6 @@ export interface HostClaim {
   readonly hostnames: readonly string[];
   /** A preview card's app: a hostname in a zone where the app holds one needs no further grant. */
   readonly previewOf?: CardId | null;
-}
-
-/** The app card of a preview card body (`previewOf`, deploy.ts), or null. */
-export function previewParent(body: unknown): CardId | null {
-  if (typeof body !== "object" || body === null || Array.isArray(body)) return null;
-  const parent = (body as Record<string, unknown>)["previewOf"];
-  return typeof parent === "string" && parent !== "" ? (parent as CardId) : null;
 }
 
 /** Who claims hostnames on a path that cannot Ask, for `zoneClaimRefusal`. */

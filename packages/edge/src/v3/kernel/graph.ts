@@ -33,11 +33,10 @@ export const toRoom = (row: store.Room): Room => ({
 });
 
 export const toCard = (row: store.Card): Card => ({
+  ...row,
   id: row.id as CardId,
-  kind: row.kind,
   placeId: row.placeId as CardId | null,
   roomId: row.roomId as RoomId,
-  body: row.body,
 });
 
 export const toWire = (row: store.Wire): Wire => {
@@ -69,21 +68,9 @@ export const memberName = (body: store.Json, id: string): string => {
 /** The name of a Member in the graph, or its id when it is gone. */
 export const nameOf = (graph: Graph, id: string): string => graph.members.get(id as MemberId)?.name ?? id;
 
-/**
- * The title that a card shows: its body `title` (plugin capability 1), else its body `name` (files, places), else
- * its id.
- */
-export function cardTitle(card: Card): string {
-  const body = card.body;
-  const text = (key: "title" | "name") => {
-    const value =
-      typeof body === "object" && body !== null && key in body
-        ? (body as Record<string, unknown>)[key]
-        : null;
-    return typeof value === "string" && value !== "" ? value : null;
-  };
-  return text("title") ?? text("name") ?? card.id;
-}
+/** The title that a card shows: its name, else its id. */
+export const cardTitle = (card: { readonly id: string; readonly name: string }): string =>
+  card.name === "" ? card.id : card.name;
 
 /** The Access service token id that a `token` leaf keeps in its member body (K-402), or null. */
 export const serviceTokenIdOf = (body: store.Json): string | null => {
@@ -119,7 +106,7 @@ export const toMember = (row: store.Member, memberIds: readonly string[]): Membe
  */
 export function loadGraph(sql: SqlStorage): Graph {
   const rooms = store.listRooms(sql);
-  const cards = ids(sql, "cards").map((id) => must(store.getCard(sql, id), `card ${id}`));
+  const cards = store.listCards(sql);
   const members = ids(sql, "members").map((id) => must(store.getMember(sql, id), `member ${id}`));
   const wires = [
     ...rooms.flatMap((room) => store.wiresOn(sql, "room", room.id)),

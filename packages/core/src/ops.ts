@@ -3,6 +3,8 @@
 import { Schema } from "effect";
 import type { AskTemplate } from "./ask.ts";
 import { ASK_STATES, LEVELS, VERIFIERS, type AskId as AskIdType } from "./model.ts";
+import { BUILT_IN_CAPABILITIES, CARD_TAGS, EXTERNAL_PREFIX, isCapabilityKey } from "./card.ts";
+import { CapabilityConfig } from "./capability-config.ts";
 
 const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 /** Imported v2 Room (`circle:<id>`) and Wire (`w:<63-char-card>:<63-char-circle>` = up to 129 chars) IDs. */
@@ -29,9 +31,12 @@ const Level = Schema.Literals(LEVELS);
 const Time = Schema.Int.check(Schema.isGreaterThan(0));
 /**
  * One entry of a Wire `ops` list: a namespaced op name `<plugin>.<op>`, `<plugin>.*` for every op of that plugin, or
- * `*` for every op (`opPatternCovers`).
+ * `*` for every op (`opPatternCovers`). A third segment narrows an op to one key, such as `secrets.read.API_KEY`
+ * (an environment variable name) or `secrets.read.*` for every key.
  */
-const OpPattern = Schema.String.check(Schema.isPattern(/^(?:\*|[a-z][a-z0-9-]*\.(?:\*|[a-z][a-z0-9_]*))$/));
+export const OP_PATTERN =
+  /^(?:\*|[a-z][a-z0-9-]*\.(?:\*|[a-z][a-z0-9_]*(?:\.(?:\*|[A-Za-z_][A-Za-z0-9_]{0,127}))?))$/;
+const OpPattern = Schema.String.check(Schema.isPattern(OP_PATTERN));
 const Ops = Schema.Array(OpPattern).check(Schema.isMinLength(1), Schema.isMaxLength(50), Schema.isUnique());
 
 const Changed = Schema.Struct({ changeId: ChangeId });
@@ -75,14 +80,23 @@ export type ApprovedRoom = typeof ApprovedRoomSchema.Type;
 
 const memberFields = { memberId: Schema.NullOr(MemberId), name: Name };
 
-/** The largest card body, as JSON text. A card body is plugin data, so the kernel only bounds its size. */
-export const CARD_BODY_MAX_CHARS = 16 * 1024;
-const CardBody = Schema.JsonObject.check(
-  Schema.makeFilter((body: Schema.JsonObject) => JSON.stringify(body).length <= CARD_BODY_MAX_CHARS, {
-    expected: `a card body of at most ${CARD_BODY_MAX_CHARS} characters of JSON`,
-  }),
+/** A capability key: a built-in one, or `external:<plugin>`. */
+export const CapabilityKeySchema = Schema.Union([
+  Schema.Literals(BUILT_IN_CAPABILITIES),
+  Schema.TemplateLiteral([EXTERNAL_PREFIX, Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9-]{0,63}$/))]),
+]);
+/** The capabilities of a new card: each key with its config. The kernel checks each config against its spec. */
+const NewCapabilities = Schema.Record(Schema.String, CapabilityConfig).check(
+  Schema.makeFilter(
+    (capabilities: object) =>
+      Object.keys(capabilities).length <= BUILT_IN_CAPABILITIES.length + 4 &&
+      Object.keys(capabilities).every(isCapabilityKey),
+    { expected: "capability keys (built-in, or external:<plugin>) with their configs" },
+  ),
 );
-const CardKind = Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9-]{0,63}$/));
+const Notes = Schema.String.check(Schema.isMaxLength(4000));
+const BlobId = Schema.NullOr(Id);
+const CardName = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(120));
 
 /** The windows of an approval; `once` approves the waiting call only. */
 export const ASK_DURATIONS = ["once", "15m", "1h", "24h", "forever"] as const;
@@ -137,10 +151,17 @@ export const kernelOps = {
     ask: { text: "move the card {cardId} to the Room {toRoomId}" },
   }),
   "card.create": defineOp({
-    input: Schema.Struct({ kind: CardKind, roomId: RoomId, placeId: Schema.NullOr(CardId), body: CardBody }),
+    input: Schema.Struct({
+      name: CardName,
+      roomId: RoomId,
+      placeId: Schema.NullOr(CardId),
+      notes: Schema.optionalKey(Notes),
+      capabilities: NewCapabilities,
+    }),
     output: Schema.Struct({ cardId: CardId, changeId: ChangeId }),
-    description: "Create a card of a plugin kind in a Room, optionally on a machine (placeId).",
-    ask: { text: "create a {kind} card in the Room {roomId} on the machine {placeId}" },
+    description:
+      "Create a card in a Room, optionally on a machine (placeId), with capabilities such as a workload or values_meta (a vault). An empty capabilities object makes a plain card.",
+    ask: { text: "create the card {name} with {capabilities} in the Room {roomId} on the machine {placeId}" },
   }),
   "card.delete": defineOp({
     input: Schema.Struct({ cardId: CardId }),
@@ -149,11 +170,45 @@ export const kernelOps = {
     ask: { text: "delete the card {cardId}" },
   }),
   "card.set_data": defineOp({
-    input: Schema.Struct({ cardId: CardId, data: CardBody.check(Schema.isMinProperties(1)) }),
+    input: Schema.Struct({
+      cardId: CardId,
+      name: Schema.optionalKey(CardName),
+      icon: Schema.optionalKey(BlobId),
+      notes: Schema.optionalKey(Notes),
+    }).check(
+      Schema.makeFilter(
+        (input: object) => ["name", "icon", "notes"].some((key) => Object.hasOwn(input, key)),
+        {
+          expected: "a name, icon or notes to set",
+        },
+      ),
+    ),
     output: Changed,
     description:
-      "Set top-level keys of a card body, such as allowInPreviews. Keys that data does not name stay as they are.",
-    ask: { text: "set {data} on the card {cardId}" },
+      "Set the name, icon or notes of a card. Fields that the input does not name stay as they are; capabilities and values never change here.",
+    ask: { text: "change the card {cardId}:[ name {name}][ icon {icon}][ notes {notes}]" },
+  }),
+  "card.set_capability": defineOp({
+    input: Schema.Struct({ cardId: CardId, capability: CapabilityKeySchema, config: CapabilityConfig }),
+    output: Changed,
+    description:
+      "Attach a capability to a card or replace its config, such as the preview policy of values_meta or the settings of repo. Capabilities with their own op (workload, actions, data, proxy, place) change only through that op.",
+    ask: { text: "set the {capability} capability of the card {cardId} to {config}" },
+  }),
+  "card.remove_capability": defineOp({
+    input: Schema.Struct({ cardId: CardId, capability: CapabilityKeySchema }),
+    output: Changed,
+    description: "Remove a capability from a card. Another capability that needs it blocks the removal.",
+    ask: { text: "remove the {capability} capability of the card {cardId}" },
+  }),
+  "card.set_tags": defineOp({
+    input: Schema.Struct({
+      cardId: CardId,
+      tags: Schema.Array(Schema.Literals(CARD_TAGS)).check(Schema.isUnique()),
+    }),
+    output: Changed,
+    description: "Set the tags of a card (disabled, archived). Tags never change who reaches the card.",
+    ask: { text: "set the tags of the card {cardId} to {tags}" },
   }),
   "room.rename": defineOp({
     input: Schema.Struct({ roomId: RoomId, name: Name }),

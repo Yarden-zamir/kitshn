@@ -16,6 +16,7 @@ import {
 import { DEVICE_INVITE_KIND, DEVICE_INVITE_TTL_MS } from "../src/v3/kernel/devices.ts";
 import { sha256Hex } from "../src/v3/kernel/parity.ts";
 import worker, { TEST_IDENTITY_HEADER, TEST_OBJECT_HEADER, type TestEnv } from "./v3-kernel-worker.ts";
+import { legacyCard, legacyOpInput } from "../src/v3/db/testkit.ts";
 
 /** K-1601, K-1617: device invites, the public `POST /join/device`, `GET /device/machines` and `device.revoke`. */
 
@@ -52,26 +53,32 @@ async function seed() {
   await inDb(name, (sql) => {
     for (const id of ["owner", "team", "lab", "scoped-room"])
       putRoom(sql, { id, parentRoomId: null, name: id });
-    putCard(sql, {
-      id: "mac",
-      kind: "place",
-      placeId: null,
-      roomId: "private",
-      body: { name: "Mac" },
-    });
+    putCard(
+      sql,
+      legacyCard({
+        id: "mac",
+        kind: "place",
+        placeId: null,
+        roomId: "private",
+        body: { name: "Mac" },
+      }),
+    );
     const placed = (id: string, roomId: string, body: Record<string, string>) =>
-      putCard(sql, { id, kind: "t3", placeId: "mac", roomId, body });
+      putCard(sql, legacyCard({ id, kind: "t3", placeId: "mac", roomId, body }));
     placed("t3-a", "team", { hostname: "t3-a.example.com" });
     placed("t3-b", "lab", { hostname: "t3-b.example.com" });
     placed("no-address", "team", {});
     placed("scoped", "scoped-room", { hostname: "scoped.example.com" });
-    putCard(sql, {
-      id: "edge-file",
-      kind: "file",
-      placeId: null,
-      roomId: "team",
-      body: { hostname: "file.example.com" },
-    });
+    putCard(
+      sql,
+      legacyCard({
+        id: "edge-file",
+        kind: "file",
+        placeId: null,
+        roomId: "team",
+        body: { hostname: "file.example.com" },
+      }),
+    );
     for (const [id, who] of [
       ["ana", ana],
       ["bob", bob],
@@ -117,7 +124,10 @@ interface OpAnswer {
   error?: { code: string; message: string };
 }
 async function op(object: string, who: Identity, name: string, input: unknown) {
-  const response = await call(object, who, `/op/${name}`, { method: "POST", body: JSON.stringify(input) });
+  const response = await call(object, who, `/op/${name}`, {
+    method: "POST",
+    body: JSON.stringify(legacyOpInput(name, input)),
+  });
   return { status: response.status, body: (await response.json()) as OpAnswer };
 }
 

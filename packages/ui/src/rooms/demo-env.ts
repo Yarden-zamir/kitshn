@@ -1,3 +1,5 @@
+import { kindCard, plainVaults } from "./kind-card.ts";
+import { runtimeConfig, type JsonObject } from "@kitshn/core/client";
 // The typed env of the `?demo=1` map: two apps of one repo (`notes`, `notes-api`), their stores, the stored compiled
 // recipe with the one before it, and the env ops. The ops run the resolver of the Worker (`@kitshn/edge/store-env`)
 // over the demo store rows, so every state of the Env panel is the state that the Worker would answer.
@@ -16,7 +18,7 @@ import type { Call } from "./source.ts";
 import { isRecord } from "../lib/kernel.ts";
 import { PluginOpRefused } from "../lib/op.ts";
 import { appOfCard, recipeApps, type RecipesSource } from "../viewers/recipes.ts";
-import { allowsPreview, bindingsOf, isStoreCard, storeData, type StoresSource } from "../viewers/stores.ts";
+import { allowsPreview, bindingsOf, storeData, type StoresSource } from "../viewers/stores.ts";
 import { PRIVATE_ROOM_ID, EVERYONE_MEMBER_ID } from "./model.ts";
 
 const ZONE = "example.com";
@@ -28,13 +30,8 @@ export const DEMO_ENV_ROOMS: readonly Room[] = [
   { id: "stores" as RoomId, parentRoomId: null, name: "Stores" },
 ];
 
-const card = (id: string, kind: string, roomId: string, body: Record<string, unknown>): Card => ({
-  id: id as CardId,
-  kind,
-  roomId: roomId as RoomId,
-  placeId: null,
-  body: { title: id, ...body },
-});
+const card = (id: string, kind: string, roomId: string, body: Record<string, unknown>): Card =>
+  kindCard({ id, kind, roomId, body: { title: id, ...body } });
 
 /** `envBindings` of an app card body, as `stores.set_bindings` writes it. */
 const NOTES_BINDINGS: EnvBindings = { stores: ["notes-secrets", "shared-smtp", "flags"] };
@@ -220,9 +217,10 @@ export function demoEnvOps({
   const view: StoreView = {
     visible: () => true,
     missing: (storeId) => cardOf(storeId) === null,
-    kind(storeId) {
-      const found = cardOf(storeId);
-      return found !== null && isStoreCard(found) ? (found.kind as "secret-store" | "value-store") : null;
+    exists: (storeId) => cardOf(storeId) !== null,
+    keyKind(storeId, key) {
+      if (!(rows(storeId)?.rows.has(key) ?? false)) return null;
+      return plainVaults.has(storeId) ? "value" : "secret";
     },
     has: (storeId, key) => rows(storeId)?.rows.has(key) ?? false,
     allowsPreview(storeId, key) {
@@ -230,7 +228,7 @@ export function demoEnvOps({
       return found === null ? true : allowsPreview(storeData(found), key);
     },
     hasPreviewValue: (storeId, key) => rows(storeId)?.overrides.has(key) ?? false,
-    usable: () => true,
+    readable: () => true,
     value: async (storeId, key, preview) =>
       (preview ? rows(storeId)?.overrides.get(key) : rows(storeId)?.rows.get(key)) ?? null,
   };
@@ -270,17 +268,21 @@ export function demoEnvOps({
         ...Object.values(bindings.pins ?? {}),
         ...Object.values(bindings.aliases ?? {}).map((alias) => alias.storeId),
       ]))
-        if (view.kind(storeId) === null)
-          throw new PluginOpRefused(`${storeId} is no secret-store or value-store card.`);
+        if (!view.exists(storeId)) throw new PluginOpRefused(`No card ${storeId} to bind.`);
+      const found = cardOf(cardId);
+      const config = found === null ? {} : (runtimeConfig(found) ?? {});
       await run({
-        name: "card.set_data",
-        input: { cardId: cardId as CardId, data: { envBindings: bindings } },
+        name: "card.set_capability",
+        input: {
+          cardId: cardId as CardId,
+          capability: "workload",
+          config: { ...config, envBindings: bindings as JsonObject },
+        },
       });
     },
     async consumers(storeId, candidate) {
       await wait();
-      const kind = view.kind(storeId);
-      if (kind === null) throw new PluginOpRefused(`No store card ${storeId}.`);
+      if (!view.exists(storeId)) throw new PluginOpRefused(`No card ${storeId}.`);
       const apps = recipeApps(DEMO_RECIPE.current).flatMap((app) => {
         const found = app.cardId === null ? null : cardOf(app.cardId);
         return found === null
@@ -295,7 +297,7 @@ export function demoEnvOps({
               },
             ];
       });
-      return storeConsumers(storeId, kind, apps, view, candidate ?? null);
+      return storeConsumers(storeId, apps, view, candidate ?? null);
     },
   };
 }

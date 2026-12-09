@@ -1,11 +1,24 @@
 // Test helpers of the edge plugins: a card reader, one plugin call through the registry, and a real JWT signer.
 import type { CardId, MemberId } from "@kitshn/core";
+import { legacyCard } from "../db/testkit.ts";
+import { toCard } from "../kernel/graph.ts";
 import { SignJWT, createLocalJWKSet, exportJWK, generateKeyPair, type JWTPayload } from "jose";
 import type { CardReader, Plugin, PluginCard } from "./contract.ts";
 import { createRegistry } from "./registry.ts";
 
+/** A card of schema 8 (`kind` and `body`) as the card of capabilities that Schema 9 makes of it (legacy-cards.ts). */
+export const pluginCard = (card: {
+  id: string;
+  kind: string;
+  body: unknown;
+  placeId?: string | null;
+}): PluginCard => toCard(legacyCard({ placeId: null, roomId: "private", ...card }));
+
 export const cardsOf = (...list: readonly { id: string; kind: string; body: unknown }[]): CardReader => ({
-  get: (id) => (list.find((card) => card.id === id) as PluginCard | undefined) ?? null,
+  get: (id) => {
+    const found = list.find((card) => card.id === id);
+    return found === undefined ? null : pluginCard(found);
+  },
 });
 
 export const cardId = (id: string) => id as CardId;

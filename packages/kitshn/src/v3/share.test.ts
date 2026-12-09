@@ -17,15 +17,29 @@ const STATE = {
     { placeId: "place-2", name: "pi", connected: false },
   ],
   cards: [
-    { id: "place-1", kind: "place", title: "My Box", roomId: "r-home", placeId: null, body: {} },
-    { id: "place-2", kind: "place", title: "pi", roomId: "r-home", placeId: null, body: {} },
     {
-      id: "zone-example_com",
-      kind: "zone",
-      title: "example.com",
+      id: "place-1",
+      look: "place",
+      name: "My Box",
       roomId: "r-home",
       placeId: null,
-      body: { name: "example.com" },
+      capabilities: { place: { config: {} } },
+    },
+    {
+      id: "place-2",
+      look: "place",
+      name: "pi",
+      roomId: "r-home",
+      placeId: null,
+      capabilities: { place: { config: {} } },
+    },
+    {
+      id: "zone-example_com",
+      look: "zone",
+      name: "example.com",
+      roomId: "r-home",
+      placeId: null,
+      capabilities: { zone: { config: { name: "example.com" } } },
     },
   ],
   zone: "fallback.org",
@@ -83,10 +97,10 @@ describe("kitshn share <port> with no --card", () => {
     expect(code).toBe(EXIT.ok);
     expect(paths()).toEqual(["card.create", "localhost.share", "wire.set", "localhost.stop", "card.delete"]);
     expect(input("card.create")).toEqual({
-      kind: "local-port",
+      name: "localhost:5173 on My Box",
       roomId: "r-home",
       placeId: "place-1",
-      body: { title: "localhost:5173 on My Box", hostname: "5173-my-box.example.com" },
+      capabilities: { workload: { driver: "local-port", hostname: "5173-my-box.example.com" } },
     });
     expect(input("localhost.share")).toEqual({
       cardId: "lp-1",
@@ -165,7 +179,7 @@ describe("kitshn share <port> with no --card", () => {
     expect(await cli(["share", "5173"], answers(), { sleep: async () => {} })).toBe(EXIT.ok);
     expect(input("card.create")).toMatchObject({
       placeId: "place-2",
-      body: { hostname: "5173-pi.example.com" },
+      capabilities: { workload: { hostname: "5173-pi.example.com" } },
     });
   });
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { effectiveAudience, everyoneViews } from "./audience.ts";
+import { effectiveAudience, everyoneViews, hasFullControl } from "./audience.ts";
 import { buildGraph } from "./build.ts";
 import { card, onCard, onRoom, room, set, wire, world } from "./testkit.ts";
 
@@ -47,5 +47,21 @@ describe("effectiveAudience", () => {
     expect(everyoneViews(effectiveAudience(graph, onCard("p"), 0))).toBe(true);
     expect(everyoneViews(effectiveAudience(graph, onRoom("pubFolder"), 0))).toBe(true);
     expect(everyoneViews(effectiveAudience(graph, onCard("doc"), 0))).toBe(false);
+  });
+});
+
+describe("hasFullControl", () => {
+  it("counts only a control grant with no op list: an op-scoped control Wire is no full control", () => {
+    const graph = buildGraph(
+      world([
+        wire("full", onCard("app"), "alice", { level: "control" }),
+        wire("scoped", onCard("app"), "bob", { level: "control", ops: ["secrets.read.API_KEY"] }),
+        wire("use", onCard("app"), "ci", { level: "use" }),
+      ]),
+    );
+    const full = effectiveAudience(graph, onCard("app"), 0)
+      .grants.filter(hasFullControl)
+      .map((grant) => grant.leafId);
+    expect(full).toEqual(["alice"]);
   });
 });

@@ -13,6 +13,8 @@ import {
 
 export { ACTIVE_JOB_STATES, ASK_STATES, JOB_KINDS, JOB_STATES, type AskState, type JobKind, type JobState };
 import { ICON_LIMIT, ICON_TYPES } from "kitshn/icon";
+import { BUILT_IN_CAPABILITIES, CARD_TAGS, EXTERNAL_PREFIX, LINK_RELATIONS } from "@kitshn/core/client";
+import { migrateCardsToCapabilities } from "./migrate-capabilities.ts";
 
 /**
  * The relational SQLite schema of the v3 Durable Object (docs/v3/architecture.md section 5).
@@ -66,12 +68,50 @@ export const TABLES = {
     parent_room_id TEXT REFERENCES rooms (id) ON DELETE RESTRICT CHECK (parent_room_id != id),
     name TEXT NOT NULL
   ) STRICT`,
+  // Schema 9 (pure capabilities): a card has no kind and no body. Schema 9 reaches this shape with ALTER TABLE, so
+  // the columns of an older object come in the order id, place_id, room_id, name, icon, notes.
   cards: `CREATE TABLE cards (
     id TEXT PRIMARY KEY,
-    kind TEXT NOT NULL,
     place_id TEXT REFERENCES cards (id) ON DELETE RESTRICT,
     room_id TEXT NOT NULL DEFAULT '${PRIVATE_ROOM_ID}' REFERENCES rooms (id) ON DELETE RESTRICT,
-    ${json("body")}
+    name TEXT NOT NULL DEFAULT '',
+    icon TEXT REFERENCES blobs (id) ON DELETE SET NULL,
+    notes TEXT NOT NULL DEFAULT ''
+  ) STRICT`,
+  // Built-in and external (`external:<plugin>`) capabilities in one table. Only the op that owns a capability writes it.
+  card_capabilities: `CREATE TABLE IF NOT EXISTS card_capabilities (
+    card_id TEXT NOT NULL REFERENCES cards (id) ON DELETE CASCADE,
+    capability TEXT NOT NULL CHECK (capability IN (${sqlList(BUILT_IN_CAPABILITIES)})
+      OR (capability LIKE '${EXTERNAL_PREFIX}_%')),
+    version INTEGER NOT NULL DEFAULT 1 CHECK (version >= 1),
+    ${json("config")} CHECK (json_type(config) = 'object'),
+    granted_by TEXT REFERENCES members (id) ON DELETE SET NULL,
+    PRIMARY KEY (card_id, capability)
+  ) STRICT`,
+  card_links: `CREATE TABLE IF NOT EXISTS card_links (
+    from_card_id TEXT NOT NULL REFERENCES cards (id) ON DELETE CASCADE,
+    relation TEXT NOT NULL CHECK (relation IN (${sqlList(LINK_RELATIONS)})),
+    to_card_id TEXT NOT NULL REFERENCES cards (id) ON DELETE RESTRICT,
+    config TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(config) AND json_type(config) = 'object'),
+    PRIMARY KEY (from_card_id, relation, to_card_id),
+    CHECK (from_card_id != to_card_id)
+  ) STRICT`,
+  // Empty markers. Never read for access: public access is a Wire of `everyone`.
+  card_tags: `CREATE TABLE IF NOT EXISTS card_tags (
+    card_id TEXT NOT NULL REFERENCES cards (id) ON DELETE CASCADE,
+    tag TEXT NOT NULL CHECK (tag IN (${sqlList(CARD_TAGS)})),
+    PRIMARY KEY (card_id, tag)
+  ) STRICT`,
+  // What the effects outside the Durable Object of each capability with `externalSync` hold: `desired_version` is the
+  // version that a commit wants (null: remove), `applied_version` the one that its reconciler applied.
+  capability_sync: `CREATE TABLE IF NOT EXISTS capability_sync (
+    card_id TEXT NOT NULL REFERENCES cards (id) ON DELETE CASCADE,
+    capability TEXT NOT NULL,
+    desired_version INTEGER,
+    applied_version INTEGER,
+    error TEXT,
+    retry_at INTEGER,
+    PRIMARY KEY (card_id, capability)
   ) STRICT`,
   members: `CREATE TABLE members (
     id TEXT PRIMARY KEY,
@@ -279,6 +319,10 @@ const LATER_TABLES: ReadonlySet<string> = new Set([
   "secrets",
   "offline_drops",
   "action_schedules",
+  "card_capabilities",
+  "card_links",
+  "card_tags",
+  "capability_sync",
 ] satisfies TableName[]);
 
 /** `rooms` and `cards` as schema 1 made them, with the `public` column that schema 4 drops. */
@@ -333,7 +377,7 @@ const EVERYONE_TRIGGERS = [
  * The key `v3_schema_version` differs from the v2 `schema_version`, so the in-place importer (WP1.4) can run
  * both in one Durable Object.
  */
-const MIGRATIONS: ReadonlyArray<ReadonlyArray<string>> = [
+const MIGRATIONS: ReadonlyArray<ReadonlyArray<string | ((sql: SqlStorage) => void)>> = [
   [
     ...Object.entries(TABLES)
       .filter(([name]) => !LATER_TABLES.has(name))
@@ -417,16 +461,38 @@ const MIGRATIONS: ReadonlyArray<ReadonlyArray<string>> = [
     TABLES.action_schedules,
     "CREATE INDEX IF NOT EXISTS action_schedules_next ON action_schedules (next_run_at)",
   ],
+  // Pure capabilities: `kind` and `body` of every card become capabilities, links and tags (legacy-cards.ts), the cards
+  // in History too, and the store and endpoint ops in Wires become `secrets.*`, `values.*` and `proxy.*`. It rolls
+  // forward only: an older Worker reads the dropped columns.
+  [
+    TABLES.card_capabilities,
+    TABLES.card_links,
+    TABLES.card_tags,
+    TABLES.capability_sync,
+    "ALTER TABLE cards ADD COLUMN name TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE cards ADD COLUMN icon TEXT REFERENCES blobs (id) ON DELETE SET NULL",
+    "ALTER TABLE cards ADD COLUMN notes TEXT NOT NULL DEFAULT ''",
+    migrateCardsToCapabilities,
+    "ALTER TABLE cards DROP COLUMN kind",
+    "ALTER TABLE cards DROP COLUMN body",
+    "CREATE INDEX IF NOT EXISTS card_links_to ON card_links (to_card_id)",
+    "CREATE INDEX IF NOT EXISTS card_capabilities_capability ON card_capabilities (capability)",
+    "CREATE INDEX IF NOT EXISTS capability_sync_retry ON capability_sync (retry_at) WHERE retry_at IS NOT NULL",
+  ],
 ];
 
 export const V3_SCHEMA_VERSION = MIGRATIONS.length;
 export const V3_VERSION_KEY = "v3_schema_version";
 
 /**
- * Brings the schema to `V3_SCHEMA_VERSION` in one transaction; a second call does nothing.
- * It takes the storage, not only `sql`, so a failed statement rolls the whole version back.
+ * Brings the schema to `target` (default `V3_SCHEMA_VERSION`) in one transaction; a second call does nothing. It takes
+ * the storage, not only `sql`, so a failed statement rolls the whole version back. A lower `target` builds the shape of
+ * an older schema, which the tests of the in-place migrations start from.
  */
-export function migrateV3(storage: Pick<DurableObjectStorage, "sql" | "transactionSync">): number {
+export function migrateV3(
+  storage: Pick<DurableObjectStorage, "sql" | "transactionSync">,
+  target: number = V3_SCHEMA_VERSION,
+): number {
   const sql = storage.sql;
   // Connection setting, and a no-op inside a transaction, so it runs first on every start.
   sql.exec("PRAGMA foreign_keys = ON");
@@ -435,13 +501,19 @@ export function migrateV3(storage: Pick<DurableObjectStorage, "sql" | "transacti
   const from = row === undefined ? 0 : Number(row.value);
   if (!Number.isInteger(from) || from < 0 || from > V3_SCHEMA_VERSION)
     throw new Error(`v3 schema version ${row?.value} is not one this code knows`);
+  if (!Number.isInteger(target) || target < from || target > V3_SCHEMA_VERSION)
+    throw new Error(`v3 schema version ${target} is no step forward from ${from}`);
   storage.transactionSync(() => {
-    for (const statements of MIGRATIONS.slice(from)) for (const statement of statements) sql.exec(statement);
+    for (const statements of MIGRATIONS.slice(from, target))
+      for (const statement of statements) {
+        if (typeof statement === "string") sql.exec(statement);
+        else statement(sql);
+      }
     sql.exec(
       "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
       V3_VERSION_KEY,
-      String(V3_SCHEMA_VERSION),
+      String(target),
     );
   });
-  return V3_SCHEMA_VERSION;
+  return target;
 }

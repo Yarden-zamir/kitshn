@@ -5,9 +5,10 @@ import { MAX_PENDING_DROP_BYTES, MAX_PENDING_DROPS } from "kitshn/beam";
 import { beforeEach, describe, expect, it } from "vitest";
 import { putCard, putMember, putMeta } from "../src/v3/db/store.ts";
 import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
-import { connectText, fingerprintOf, newMachineKey, signText } from "../src/v3/shared/machine.ts";
+import { connectText, fingerprintOf, newMachineKey, signText } from "@kitshn/core/machine";
 import worker, { type V3Env } from "../src/v3/worker.ts";
 import { accessToken, stubAccessCerts } from "./access.ts";
+import { legacyCard, legacyOpInput } from "../src/v3/db/testkit.ts";
 
 /** `files.drop_offline` and the `/connect/drops` routes of a machine, through the production Worker. */
 
@@ -30,7 +31,7 @@ async function op(name: string, input: unknown): Promise<OpBody> {
   const response = await dev(`/op/${name}`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify(input),
+    body: JSON.stringify(legacyOpInput(name, input)),
   });
   return (await response.json()) as OpBody;
 }
@@ -80,16 +81,19 @@ async function machine(id: string) {
   const key = await newMachineKey();
   const fingerprint = await fingerprintOf(key.x);
   await inDb((sql) => {
-    putCard(sql, {
-      id,
-      kind: "place",
-      placeId: null,
-      roomId: PRIVATE_ROOM_ID,
-      body: {
-        name: id,
-        machine: { clientId: `${id}.access`, key: { kind: "public", publicKey: key.x, fingerprint } },
-      },
-    });
+    putCard(
+      sql,
+      legacyCard({
+        id,
+        kind: "place",
+        placeId: null,
+        roomId: PRIVATE_ROOM_ID,
+        body: {
+          name: id,
+          machine: { clientId: `${id}.access`, key: { kind: "public", publicKey: key.x, fingerprint } },
+        },
+      }),
+    );
     putMember(sql, { id, kind: "leaf", verifier: "place", externalId: id, body: { name: id } });
   });
   /** A request of this machine's service token. */

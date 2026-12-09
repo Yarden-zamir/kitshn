@@ -589,6 +589,7 @@ export function composePlugin({
 
   return {
     name: "compose",
+    capability: { workload: ["compose"] },
     version: "3.1.0",
     exposures: (): Exposure[] =>
       records().flatMap((app) =>

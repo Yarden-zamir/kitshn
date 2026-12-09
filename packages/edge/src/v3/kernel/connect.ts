@@ -7,7 +7,6 @@
 // 3. A daemon of this major on another release than this Worker gets one `update` job per release too (K-627).
 // The schemas are the daemon's own, so both sides of the wire decode the same shapes.
 import {
-  PLACE_KIND,
   cardTarget,
   daemonGrants,
   evaluateRule,
@@ -25,6 +24,13 @@ import {
   type MemberId,
   type Requirement,
   type RouteOpName,
+  isPlaceCard,
+  hasCapability,
+  type JsonObject,
+  capabilityConfig,
+  externalCapability,
+  runtimeConfig,
+  capabilityKeys,
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import {
@@ -50,8 +56,7 @@ import {
   type StateScope,
   type WorkerMessage,
 } from "../../../../daemon/src/v3/protocol.ts";
-import { pluginOwnsKind } from "../shared/attest.ts";
-import { connectText, newChallenge, verifyForHosts } from "../shared/machine.ts";
+import { connectText, newChallenge, verifyForHosts } from "@kitshn/core/machine";
 import type { JobKind } from "../db/schema.ts";
 import {
   SESSION_HOST_PREFIX,
@@ -101,8 +106,9 @@ import {
   exposureScopeKey,
   type DaemonTunnel,
 } from "./hosts.ts";
-import { ENDPOINT_KIND, MACHINE_PLUGIN_KINDS, isReservedPluginName } from "../shared/kinds.ts";
-import { ENDPOINT_PROXY_OP, endpointConfigOf, endpointPath, endpointSlug } from "../plugins/endpoint.ts";
+import { pluginServesCard } from "./plugin-capabilities.ts";
+import { writeDeployedCapability } from "./capability-hooks.ts";
+import { PROXY_CALL_OP, proxyConfigOf, proxyPath, proxySlug } from "../plugins/proxy.ts";
 
 export { DAEMON_EXPOSURES_KIND, daemonTunnels, type DaemonTunnel };
 
@@ -289,8 +295,8 @@ const decodePlaceMachine = Schema.decodeUnknownOption(PlaceMachine);
 export function placeMachines(graph: Graph): ReadonlyMap<CardId, (typeof PlaceMachine.Type)["machine"]> {
   const machines = new Map<CardId, (typeof PlaceMachine.Type)["machine"]>();
   for (const card of graph.cards.values()) {
-    if (card.kind !== PLACE_KIND) continue;
-    const place = decodePlaceMachine(card.body);
+    if (!isPlaceCard(card)) continue;
+    const place = decodePlaceMachine(capabilityConfig(card, "place"));
     if (Option.isSome(place)) machines.set(card.id, place.value.machine);
   }
   return machines;
@@ -563,6 +569,16 @@ export class ConnectBridge {
         : { protocol: "legacy", version: attachment.version, plugins: [] };
     }
     return OFFLINE;
+  }
+
+  /** The plugins that every connected v3 daemon reports, for the rules of external capabilities. */
+  allReports(): PluginReport[] {
+    const reports: PluginReport[] = [];
+    for (const socket of this.ctx.getWebSockets(DAEMON_TAG)) {
+      const attachment = attachmentOf(socket);
+      if (attachment?.phase === "v3") reports.push(...attachment.plugins);
+    }
+    return reports;
   }
 
   /** K-1708: closes every socket of the place, so its daemon connects again and gets a challenge for its new key. */
@@ -942,8 +958,8 @@ export class ConnectBridge {
           const card = graph.cards.get(each.cardId);
           if (card?.placeId !== placeId) return false;
           if (coveredCards.has(each.cardId) || coveredHosts.has(each.hostname.toLowerCase())) return false;
-          // An immediate `expose([])` from a named plugin clears pre-migration flat-row entries of its own card kinds.
-          if (plugin !== "legacy" && pluginOwnsKind(plugin, card.kind)) return false;
+          // An immediate `expose([])` from a named plugin clears pre-migration flat-row entries of its own cards.
+          if (plugin !== "legacy" && hasCapability(card, externalCapability(plugin))) return false;
           return true;
         });
         if (kept.length !== oldList.length) {
@@ -1275,10 +1291,11 @@ export class ConnectBridge {
   /**
    * The machine op `name` as a one-op plugin, for the registry of one call, or null when no connected machine of the
    * target card reports it. The registry decodes the target and the one rule checks the level that the daemon
-   * declared, before `run` sends the op. An op reaches only the card kinds of its own plugin: a built-in plugin its
-   * `MACHINE_PLUGIN_KINDS` (so `exec.*` runs only on a place card, at the level of that place), an external plugin
-   * the kinds that it owns (`pluginOwnsKind`). The same null for a missing card, a card of another kind and an
-   * offline machine, so a refusal cannot tell whether a card exists.
+   * declared, before `run` sends the op. An op reaches only the cards that its plugin serves (`pluginServesCard`): a
+   * built-in plugin the workload drivers or the `place` card that its `PluginReport` declares (so `exec.*` runs only on
+   * a place card, at the level of that place), an external plugin the cards with its own `external:<plugin>`
+   * capability. The same null for a missing card, a card that the plugin does not serve and an offline machine, so a
+   * refusal cannot tell whether a card exists.
    */
   machinePlugin(graph: Graph, name: string, rawInput: unknown): Plugin | null {
     if (isOpName(name)) return null;
@@ -1290,15 +1307,12 @@ export class ConnectBridge {
     const card = graph.cards.get(target.value.cardId);
     if (card === undefined) return null;
     // `exec.run` targets the place card itself; every other machine op targets a card that runs on a place.
-    const placeId = card.kind === PLACE_KIND ? card.id : card.placeId;
+    const placeId = isPlaceCard(card) ? card.id : card.placeId;
     if (placeId === null) return null;
     const plugin = this.socketOf(placeId)?.attachment.plugins.find((each) => each.plugin === kind);
     const spec = plugin?.ops.find((op: OpSpec) => op.name === name);
     if (plugin === undefined || spec === undefined) return null;
-    const ownsCard = plugin.external
-      ? !isReservedPluginName(kind) && pluginOwnsKind(kind, card.kind)
-      : (MACHINE_PLUGIN_KINDS[kind] ?? []).includes(card.kind);
-    if (!ownsCard) return null;
+    if (!pluginServesCard(plugin, card)) return null;
     const cardId = card.id;
     const message = (memberId: MemberId) => {
       const leaf = getLeaf(graph, memberId);
@@ -1505,18 +1519,20 @@ export class ConnectBridge {
     } = isRecord(rawInput) ? rawInput : ({} as Record<string, unknown>);
     const result = await deploy({
       ...rest,
-      ...previewDeployOf(store.getCard(sql, cardId)?.body, previewLimits),
+      ...previewDeployOf(store.getCard(sql, cardId), previewLimits),
     });
-    const card = store.getCard(sql, cardId);
-    if (actions !== undefined && card !== null) {
-      const body =
-        typeof card.body === "object" && card.body !== null && !Array.isArray(card.body) ? card.body : {};
-      store.putCard(sql, {
-        ...card,
-        body: { ...body, actions: stampActions(actions, caller.memberId) as store.Json },
-      });
+    if (
+      actions !== undefined &&
+      store.getCard(sql, cardId) !== null &&
+      writeDeployedCapability(
+        sql,
+        cardId,
+        "actions",
+        { config: stampActions(actions, caller.memberId) as JsonObject, grantedBy: null },
+        true,
+      )
+    )
       this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
-    }
     return result;
   }
 
@@ -1719,7 +1735,8 @@ function reachOf(
   const leaf = findLeaf(graph, "place", placeId);
   if (leaf === null) return [];
   const bodyAddress = (card: Card) => {
-    const text = (textField(card.body, "address") ?? textField(card.body, "hostname"))?.toLowerCase();
+    const config = runtimeConfig(card);
+    const text = (textField(config, "address") ?? textField(config, "hostname"))?.toLowerCase();
     return text !== undefined &&
       tunnelHostProblem(text, rules.zone, rules.reserved, rules.extraZones) === null &&
       rules.claimed.get(text) === card.id
@@ -1728,8 +1745,8 @@ function reachOf(
   };
   const peers: Peer[] = [];
   for (const card of graph.cards.values()) {
-    if (card.kind === ENDPOINT_KIND) {
-      const peer = rules.adminHost === null ? null : endpointPeer(graph, card, leaf, rules.adminHost, now);
+    if (hasCapability(card, "proxy")) {
+      const peer = rules.adminHost === null ? null : proxyPeer(graph, card, leaf, rules.adminHost, now);
       if (peer !== null) peers.push(peer);
       continue;
     }
@@ -1738,7 +1755,7 @@ function reachOf(
     const level = daemonGrants(graph, card.id, now)
       .rows.filter((row) => row.leafId === leaf)
       .reduce<Level | null>((best, row) => (best === null ? row.level : higherLevel(best, row.level)), null);
-    if (card.kind === PLACE_KIND) {
+    if (isPlaceCard(card)) {
       // Plan #401: an agent opens a Session of another machine through its own daemon (`/<placeId>/session?pass=…` on
       // the link socket). The Pass decides and Access admits every machine, so each machine with a session host is a
       // peer at that host, with the level that this machine holds on it, if any.
@@ -1748,43 +1765,43 @@ function reachOf(
           cardId: card.id,
           machineId,
           address,
-          kind: card.kind,
+          capabilities: capabilityKeys(card),
           ...(level === null ? {} : { level }),
         });
       continue;
     }
     const address = tunnels.get(card.id) ?? bodyAddress(card);
     if (address !== null && level !== null)
-      peers.push({ cardId: card.id, machineId, address, kind: card.kind, level });
+      peers.push({ cardId: card.id, machineId, address, capabilities: capabilityKeys(card), level });
   }
   return peers.sort((a, b) => (a.cardId < b.cardId ? -1 : 1));
 }
 
 /**
- * A configured `endpoint` card that the place leaf calls with no passkey and no Ask, as the proxy route checks it. Its
- * address is `<admin host>/endpoint/<cardId>`: a daemon that knows no path in an address refuses it (no hostname), so
- * an older daemon never sends the machine token to another route of the admin host.
+ * A configured `proxy` card that the place leaf calls with no passkey and no Ask, as the proxy route checks it. Its
+ * address is `<admin host>/proxy/<cardId>`: a daemon that knows no path in an address refuses it (no hostname), so
+ * it never sends the machine token to another route of the admin host.
  */
-function endpointPeer(graph: Graph, card: Card, leaf: MemberId, adminHost: string, now: number): Peer | null {
-  if (endpointConfigOf(card.body) === null) return null;
+function proxyPeer(graph: Graph, card: Card, leaf: MemberId, adminHost: string, now: number): Peer | null {
+  if (proxyConfigOf(card) === null) return null;
   const decision = evaluateRule(
     graph,
     {
       caller: leaf,
       passkey: false,
-      requirements: [{ ...cardTarget(card.id), level: "use", op: ENDPOINT_PROXY_OP }],
+      requirements: [{ ...cardTarget(card.id), level: "use", op: PROXY_CALL_OP }],
     },
     now,
   );
   if (decision.verdict !== "run") return null;
-  const slug = endpointSlug(card.id, card.body);
+  const slug = proxySlug(card.id, card.name);
   const held = daemonGrants(graph, card.id, now).rows.filter((row) => row.leafId === leaf);
   return {
     cardId: card.id,
-    // An endpoint runs on the edge, on no machine.
+    // A proxy runs on the edge, on no machine.
     machineId: "edge",
-    address: `${adminHost}${endpointPath(card.id)}`,
-    kind: card.kind,
+    address: `${adminHost}${proxyPath(card.id)}`,
+    capabilities: capabilityKeys(card),
     level: held.reduce<Level>((best, row) => higherLevel(best, row.level), "use"),
     ...(slug === null ? {} : { slug }),
   };

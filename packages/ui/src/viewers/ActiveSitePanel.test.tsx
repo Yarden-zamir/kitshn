@@ -1,4 +1,4 @@
-import { buildGraph, type CardId, type GraphInput } from "@kitshn/core/client";
+import { buildGraph, type CardId, type GraphInput, type JsonObject } from "@kitshn/core/client";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
@@ -18,7 +18,15 @@ function graphWith(level: "view" | "use" | null, active?: unknown) {
     active === undefined
       ? input.cards
       : input.cards.map((card) =>
-          card.id === SITE ? { ...card, body: { ...(card.body as object), active } } : card,
+          card.id === SITE
+            ? {
+                ...card,
+                capabilities: {
+                  ...card.capabilities,
+                  data: { version: 1, config: active as JsonObject, grantedBy: null },
+                },
+              }
+            : card,
         );
   const next: GraphInput = {
     ...input,

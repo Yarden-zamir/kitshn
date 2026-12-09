@@ -17,9 +17,15 @@ import {
   type DeployMeta,
   type HealthcheckSpec,
 } from "@kitshn/core/client";
-import { CardHealthSchema, STATS_MAX_POINTS, STATS_MIN_POINTS, STATS_WINDOWS } from "@kitshn/core";
-import { PLUGIN_NAME } from "@kitshn/edge/attest";
-import type { DaemonMessage, ServerToDaemon } from "@kitshn/edge/machine";
+import {
+  CardHealthSchema,
+  STATS_MAX_POINTS,
+  STATS_MIN_POINTS,
+  STATS_WINDOWS,
+  WORKLOAD_DRIVERS,
+} from "@kitshn/core";
+import { PLUGIN_NAME } from "@kitshn/core/attest";
+import type { DaemonMessage, ServerToDaemon } from "@kitshn/core/machine";
 import { Schema } from "effect";
 
 /**
@@ -139,7 +145,7 @@ export type Caller = typeof Caller.Type;
 /** K-706: the grant table of one card, as `daemonGrants` in `@kitshn/core` computes it. */
 export const CardGrants = Schema.Struct({
   cardId: CardId,
-  kind: Schema.optionalKey(Text),
+  capabilities: Schema.optionalKey(Schema.Array(Text)),
   public: Schema.Boolean,
   rows: Schema.Array(
     Schema.Struct({
@@ -169,20 +175,17 @@ export type PlaceClient = typeof PlaceClient.Type;
 /** Capability 5: the revision of a plugin state. Opaque to the daemon; the Worker counts it up by one on each write. */
 const Rev = Text;
 
-/** The kind of a card, including dotted kinds carried over from imported v2 cards (e.g. `site.static`). */
-const CardKind = Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9.-]{0,63}$/));
-
 /**
- * The direct path (K-1609): a card on another machine that this machine reaches, the address of its exposure, its kind, and the highest
- * level that this machine holds on it with no Ask. `kind` and `level` are optional on the wire, so a daemon still
- * reads the `reach` of a Worker from before them. An `endpoint` card has the address `<admin host>/endpoint/<cardId>`
- * (`peerAddress` of link.ts), and `slug` names it on the loopback mesh in place of the first label of the address.
+ * The direct path (K-1609): a card on another machine that this machine reaches, the address of its exposure, its
+ * capability keys, and the highest level that this machine holds on it with no Ask. A `proxy` card has the address
+ * `<admin host>/proxy/<cardId>` (`peerAddress` of link.ts), and `slug` names it on the loopback mesh in place of the
+ * first label of the address.
  */
 export const Peer = Schema.Struct({
   cardId: CardId,
   machineId: Text,
   address: Text,
-  kind: Schema.optionalKey(CardKind),
+  capabilities: Schema.optionalKey(Schema.Array(Text).check(Schema.isMaxLength(20))),
   level: Schema.optionalKey(Level),
   slug: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/))),
 });
@@ -642,15 +645,15 @@ const acceptList = (count: number, length: number) =>
 
 /**
  * What an external plugin takes when a person drops it on the map: files by extension or name, or URLs by prefix. The
- * map offers `label` next to the built-in choices and, on a pick, creates a card of `cardKind` (default: the plugin
- * name) on the machine and calls `op` with `{ cardId, urls, text, files }` (packages/ui/src/rooms/drop). Optional, so
- * a daemon of protocol 4.1 that sends none still decodes.
+ * map offers `label` next to the built-in choices and, on a pick, creates a card with the `external:<plugin>` capability
+ * (its config names `cardType` as `type`) on the machine and calls `op` with `{ cardId, urls, text, files }`
+ * (packages/ui/src/rooms/drop). Optional, so a daemon of protocol 4.1 that sends none still decodes.
  */
 export const DropAccept = Schema.Struct({
   label: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(60)),
   description: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(160))),
-  /** A card kind that the plugin owns (`pluginOwnsKind`). */
-  cardKind: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9-]{0,63}$/))),
+  /** The `type` in the config of the new card, when the plugin makes cards of several types. */
+  cardType: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9-]{0,63}$/))),
   /** Lower-case extensions with their dot, such as `.blend`. */
   extensions: Schema.optionalKey(acceptList(10, 24)),
   /** Exact file names, such as `Procfile`. */
@@ -664,6 +667,24 @@ export type DropAccept = typeof DropAccept.Type;
 /** At most 5 accepts per plugin: about 2 KB of JSON at most each. */
 const DropAccepts = Schema.Array(DropAccept).check(Schema.isMaxLength(5));
 
+/**
+ * The capability that a plugin serves. A built-in plugin of the daemon drives `workload` drivers (`compose`) or extends
+ * the `place` card of its machine (`targets: ["place"]`). An external plugin serves only its own `external:<plugin>`
+ * capability, with the capabilities that it needs on the same card (`requires`) and those it excludes
+ * (`conflictsWith`); the Worker ignores `workload` and `targets` of an external plugin.
+ */
+export const PluginCapability = Schema.Struct({
+  workload: Schema.optionalKey(Schema.Array(Schema.Literals(WORKLOAD_DRIVERS)).check(Schema.isUnique())),
+  targets: Schema.optionalKey(Schema.Array(Schema.Literal("place")).check(Schema.isMaxLength(1))),
+  requires: Schema.optionalKey(
+    Schema.Array(Schema.String.check(Schema.isMaxLength(80))).check(Schema.isMaxLength(10)),
+  ),
+  conflictsWith: Schema.optionalKey(
+    Schema.Array(Schema.String.check(Schema.isMaxLength(80))).check(Schema.isMaxLength(10)),
+  ),
+});
+export type PluginCapability = typeof PluginCapability.Type;
+
 export const PluginReport = Schema.Struct({
   plugin: PluginName,
   version: Text,
@@ -671,6 +692,7 @@ export const PluginReport = Schema.Struct({
   ops: Schema.Array(OpSpec),
   recipe: Schema.optionalKey(PluginRecipe),
   accepts: Schema.optionalKey(DropAccepts),
+  capability: Schema.optionalKey(PluginCapability),
 });
 export type PluginReport = typeof PluginReport.Type;
 
@@ -833,6 +855,13 @@ export const PluginMessage = Schema.Union([
     ops: Schema.Array(OpSpec),
     recipe: Schema.optionalKey(PluginRecipe),
     accepts: Schema.optionalKey(DropAccepts),
+    /** What its `external:<plugin>` capability needs and excludes on a card (`requires`, `conflictsWith`). */
+    capability: Schema.optionalKey(
+      Schema.Struct({
+        requires: PluginCapability.fields.requires,
+        conflictsWith: PluginCapability.fields.conflictsWith,
+      }),
+    ),
   }),
   /** Capability 4: may the visitor with these identity headers reach the card at this level? */
   Schema.Struct({
@@ -867,7 +896,8 @@ export const PluginMessage = Schema.Union([
   }),
   /**
    * `POST /op/<op>` with the machine's Access service token. With `subject`, the call carries an attestation of that
-   * subject. Without it, only `card.create`, `card.set_data` and `card.delete` of the plugin's own card kinds pass.
+   * subject. Without it, only `card.create`, `card.set_data`, `card.set_capability` and `card.delete` of cards with the
+   * plugin's own `external:<plugin>` capability pass.
    */
   Schema.Struct({
     type: Schema.Literal("call-op"),
@@ -966,7 +996,7 @@ export interface MeshRoute {
   /** Where this machine reaches the peer: its slug, or its card id when the slug is `ambiguous`. */
   readonly url: string;
   readonly address: string;
-  readonly kind: string;
+  readonly capabilities: readonly string[];
   /** Another peer has the same slug, or a card id that equals it, so the slug reaches no one. */
   readonly ambiguous?: true;
 }

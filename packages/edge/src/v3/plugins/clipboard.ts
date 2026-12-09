@@ -3,7 +3,7 @@
 // so a restart of the object drops every slot. Without a card the slot is the caller's own: every leaf of one identity
 // shares it, and no other Member reaches it. With a `place` card the slot belongs to that machine, and the one rule
 // checks `use` on the card with the op name, so a Wire with `ops`, `asks` or `needsPasskey` gates it.
-import { EVERYONE_MEMBER_ID, PLACE_KIND, cardTarget, type CardId, type MemberId } from "@kitshn/core";
+import { EVERYONE_MEMBER_ID, cardTarget, isPlaceCard, type CardId, type MemberId } from "@kitshn/core";
 import { Schema } from "effect";
 import { CardIdSchema, PluginError, callOp, type CardReader, type Need, type Plugin } from "./contract.ts";
 
@@ -100,11 +100,8 @@ export function clipboardPlugin(config: ClipboardPluginConfig): Plugin {
       return { key: `principal:${config.principalOf(caller.memberId)}`, slot: "principal" as const };
     const card = config.cards.get(input.cardId);
     if (card === null) throw new PluginError("not-found", `No card ${input.cardId}.`);
-    if (card.kind !== PLACE_KIND)
-      throw new PluginError(
-        "invalid",
-        `Card ${input.cardId} is a ${card.kind}: only a machine has a clipboard.`,
-      );
+    if (!isPlaceCard(card))
+      throw new PluginError("invalid", `Card ${input.cardId} is no machine: only a machine has a clipboard.`);
     return { key: `card:${input.cardId}`, slot: "card" as const };
   }
 

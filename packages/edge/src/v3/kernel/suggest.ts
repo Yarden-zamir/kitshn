@@ -4,7 +4,6 @@
 import {
   EVERYONE_MEMBER_ID,
   KITSHN_ROOM_ID,
-  PLACE_KIND,
   PRIVATE_ROOM_ID,
   type ApprovedRoom,
   type ApprovedWire,
@@ -14,6 +13,8 @@ import {
   type RoomId,
   type Target,
   type WireGrant,
+  isPlaceCard,
+  capabilityConfig,
 } from "@kitshn/core";
 import { Schema } from "effect";
 import { expiresInMs, type Suggest } from "../../../../kitshn/src/v3/recipe.ts";
@@ -148,10 +149,10 @@ export function resolveSuggest(graph: Graph, suggest: Suggest | null | undefined
       case "machine": {
         const places = [...graph.cards.values()].filter(
           (card) =>
-            card.kind === PLACE_KIND &&
+            isPlaceCard(card) &&
             ("name" in who
               ? cardTitle(card).toLowerCase() === who.name.toLowerCase()
-              : who.labels.every((label) => placeLabels(card.body).includes(label))),
+              : who.labels.every((label) => placeLabels(capabilityConfig(card, "place")).includes(label))),
         );
         const what = "name" in who ? who.name : `labels ${who.labels.join(", ")}`;
         if (places.length === 0)

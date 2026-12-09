@@ -53,7 +53,7 @@ export function PluginsPanel({ source, onClose }: PluginsPanelProps) {
                       tags={
                         <>
                           <Tag tone={plugin.enabled ? "green" : "coral"}>{plugin.enabled ? "ON" : "OFF"}</Tag>
-                          {plugin.cardKinds.map((kind) => (
+                          {plugin.looks.map((kind: string) => (
                             <Tag key={kind}>{kind}</Tag>
                           ))}
                         </>

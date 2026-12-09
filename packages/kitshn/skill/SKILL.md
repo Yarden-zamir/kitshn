@@ -14,9 +14,9 @@ The source of truth is [docs/v3/architecture.md](https://github.com/Yarden-zamir
 
 | Need | Constructor in `kitshn.recipe.ts` | Target |
 | --- | --- | --- |
-| Docker Compose app (with or without `build:`) | `compose()` | A placed `compose-app` card on a machine. |
-| Static website on Cloudflare (supports `_headers`, `_redirects`, multi-hostnames) | `cfApp({ assets })` | A `cf-app` card (Workers Static Assets). |
-| Cloudflare Worker (optional `assets`, `kv`, `durableObjects`, `crons`, `env`) | `cfApp({ main, compatibilityDate })` | A `cf-app` card on the edge. |
+| Docker Compose app (with or without `build:`) | `compose()` | A placed card with a `workload` of driver `compose` on a machine. |
+| Static website on Cloudflare (supports `_headers`, `_redirects`, multi-hostnames) | `cfApp({ assets })` | A card with a `workload` of driver `cf-worker` (Workers Static Assets). |
+| Cloudflare Worker (optional `assets`, `kv`, `durableObjects`, `crons`, `env`) | `cfApp({ main, compatibilityDate })` | A card with a `workload` of driver `cf-worker` on the edge. |
 | Small folder or single file in R2 | `site()` or `file()` | A `site` or `file` card (`files.publish`). |
 | Site with shared state, rows, SQL, uploads, live updates, hooks or op buttons, and no server | `site({ output, state, kv, live, collections, ... })` | An Active Site: a `site` card with its own SQLite Durable Object at `/_kitshn/*` (see [Active Sites](#active-sites)). |
 | TCP or UDP game server port | `ports()` | A `ports` card on a machine. |
@@ -141,7 +141,7 @@ The five kinds of Active Site:
 
 ## Card Actions: named commands, by hand or on a schedule
 
-Any card that runs on a machine takes Actions: the machine (`place`) card, a `compose-app`, or any card placed on a machine. Use a scheduled Action instead of a crontab on the machine: kitshn checks the Wires before each run, records a Job with its output, and pushes on failure. Guide: [docs/user/actions.md](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/actions.md).
+Any card that runs on a machine takes Actions: the machine (`place`) card, a Compose app, or any card placed on a machine. Use a scheduled Action instead of a crontab on the machine: kitshn checks the Wires before each run, records a Job with its output, and pushes on failure. Guide: [docs/user/actions.md](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/actions.md).
 
 ```ts
 import { action, cardActions, defineApps } from "kitshn";
@@ -166,30 +166,31 @@ export default defineApps({
 ```
 
 - `kitshn deploy` sends the whole set with `actions.configure`, so an Action that the recipe drops leaves the card. Without a recipe: `kitshn op actions.configure '{"cardId":"nas","actions":{...}}'`; `null` or `{}` removes all.
-- Defining Actions needs `control` on the card, `exec.run` or full `control` on the machine for a host Action (no `service`), and `use` on each store in `secrets`. Only a signed-in Member defines them; `actions.configure` refuses pull request runs, and a pull request preview cannot schedule Actions. `card.create` and `card.set_data` refuse the `actions` key, and Undo never restores earlier Actions.
-- `service` is for a `compose-app` only, and an Action with a `service` takes no `cwd`. A scheduled Action takes no `params`.
+- Defining Actions needs `control` on the card, `exec.run` or full `control` on the machine for a host Action (no `service`), and `control` with `secrets.read.*` (or full `control`) on each card in `secrets`. Only a signed-in Member defines them; `actions.configure` refuses pull request runs, and a pull request preview cannot schedule Actions. `card.create` and `card.set_capability` refuse the `actions` capability, and Undo never restores earlier Actions.
+- `service` is for a Compose app (`workload` driver `compose`) only, and an Action with a `service` takes no `cwd`. A scheduled Action takes no `params`.
 - A scheduled run is a detached Job of the Member who defined the Actions (kitshn stamps `grantedBy`; a recipe never sets it). Before each run kitshn checks that Member's Wires again, with no passkey and no Ask. kitshn skips the run when that Member lost access, kitshn is paused, the machine is offline, or the previous scheduled run is still active, and never catches up on missed runs. `notify` pushes that Member.
 - `kitshn op actions.schedules '{"cardId":"nas"}'` (`view`) lists `actionName`, `schedule`, `nextRunAt`, `lastRunAt`, `lastJobId` and `lastOutcome` (`started`, `failed`, `skipped:paused`, `skipped:unauthorized`, `skipped:offline`, `skipped:running`). The map shows the same in the Actions section of the card.
-- Run one by hand with `kitshn do nas backup`. A manual run checks the caller's own Wires, including `use` on each store of the Action.
+- Run one by hand with `kitshn do nas backup`. A manual run checks the caller's own Wires, including `secrets.read.*` on each card in `secrets`.
 
-## Endpoint cards: call an outside API without its key
+## Proxy cards: call an outside API without its key
 
-An `endpoint` card names an outside https API. kitshn keeps the API key in a `secret-store` card and adds it to each call, so a machine, agent or app calls the API and never holds the key. Use it instead of copying an API key into a `.env` file or an agent's environment. Guide: [docs/user/endpoints.md](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/endpoints.md).
+A card with the `proxy` capability names an outside https API. kitshn keeps the API key as a secret of the proxy card itself, or of a vault card that it `uses`, and adds it to each call, so a machine, agent or app calls the API and never holds the key. Use it instead of copying an API key into a `.env` file or an agent's environment. Guide: [docs/user/proxies.md](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/proxies.md).
 
 ```sh
-kitshn op card.create '{"kind":"endpoint","roomId":"<roomId>","placeId":null,"body":{"name":"Anthropic API"}}'
-kitshn op endpoint.configure '{"cardId":"<cardId>","endpoint":{
+kitshn op card.create '{"name":"Anthropic API","roomId":"<roomId>","placeId":null,"capabilities":{"proxy":{"baseUrl":"https://api.anthropic.com"}}}'
+printf %s "$ANTHROPIC_API_KEY" | kitshn vault set <cardId> ANTHROPIC_API_KEY
+kitshn op proxy.configure '{"cardId":"<cardId>","proxy":{
   "baseUrl": "https://api.anthropic.com",
-  "auth": { "storeId": "<secret-store cardId>", "key": "ANTHROPIC_API_KEY", "header": "x-api-key" },
+  "auth": { "key": "ANTHROPIC_API_KEY", "header": "x-api-key" },
   "headers": { "anthropic-version": "2023-06-01" },
   "methods": ["POST"]
 }}'
 ```
 
-- `endpoint.configure` needs `control` on the endpoint and `use` on the store. kitshn reads the key as the caller who saved the config; when that Member loses `use` on the store, run `endpoint.configure` again. For a bearer token use `"header": "authorization", "prefix": "Bearer "`. Leave out `auth` for an API with no key and `methods` for all of `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`.
-- `card.create` and `card.set_data` refuse the `endpoint` key of the body: only `endpoint.configure` writes it.
-- Give the caller `use` on the card, or a `use` Wire with `ops: ["endpoint.proxy"]` for API calls only. A Wire with an approval or a passkey refuses: a streamed call cannot wait.
-- Call `https://<admin host>/endpoint/<cardId>/<path>` with a login or a service token (`cf-access-client-id`, `cf-access-client-secret`). kitshn sends it to `<baseUrl>/<path>` and streams the answer.
+- Add `"vaultId": "<cardId>"` next to `proxy` to read the key from a shared vault card; kitshn links the proxy to it with `uses`.
+- `proxy.configure` needs `control` on the proxy and `secrets.read.<KEY>` (or full `control`) on the card that holds the key. kitshn reads the key as the caller who saved the config; when that Member loses the read, run `proxy.configure` again. For a bearer token use `"header": "authorization", "prefix": "Bearer "`. Leave out `auth` for an API with no key and `methods` for all of `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`.
+- Give the caller `use` on the card, or a `use` Wire with `ops: ["proxy.call"]` for API calls only. A Wire with an approval or a passkey refuses: a streamed call cannot wait.
+- Call `https://<admin host>/proxy/<cardId>/<path>` with a login or a service token (`cf-access-client-id`, `cf-access-client-secret`). kitshn sends it to `<baseUrl>/<path>` and streams the answer.
 - On a joined machine with the loopback mesh on, call `http://<slug>.kitshn.localhost:4783/<path>` with no token. The slug is the card name as a DNS label plus the last 6 letters and digits of the card id (`Anthropic API` on `card-7f3a1b` gives `anthropic-api-7f3a1b`); `kitshn mesh` lists it. Point an SDK's base URL there and give it any placeholder key: kitshn replaces the key header.
 - kitshn follows no redirect, drops the caller's cookies and `authorization`, refuses its own hosts, its managed zones and private addresses, and passes back only API metadata headers.
 
@@ -237,8 +238,8 @@ jobs:
 | `kitshn tool list [--json]` | Lists the MCP tools of kitshn (`/mcp` `tools/list`) as `<name>\t<description>`, or the whole list with its input schemas as JSON. |
 | `kitshn tool call <tool> [<json> \| --input <file\|->] [--arg key=value]... [--intent <text>] [--json]` | Calls one MCP tool (`tools/call`) and prints the op data, or the whole MCP result with `--json`. Each `--arg` sets one argument over the JSON input; its value is a JSON literal (`true`, `3`, `["a"]`) or else text: `kitshn tool call jobs.list --arg cardId=box`. A tool error exits 1; an Ask prints its `/ask` link and exits 3. |
 | `kitshn mcp` | A stdio MCP server for an MCP client that starts a command: it sends each JSON-RPC line of stdin to `/mcp` with the CLI's credentials and prints each answer on stdout (diagnostics go to stderr). Client config: `{"mcpServers":{"kitshn":{"command":"kitshn","args":["mcp"],"env":{"KITSHN_SERVER":"https://kitshn.example.com"}}}}`. It reads the credentials on each call: when a `kitshn login` expires, calls fail with a JSON-RPC error until you run `kitshn login` again in a terminal; the client needs no restart. |
-| `kitshn vault list [<store>]` | Lists the `secret-store` and `value-store` cards that you see (id, title, kind, Room), or the key names of one store. Never a value. |
-| `kitshn vault run <store>[,<store>...] -- <command...>` | Runs a local command with every key of the stores in its environment (`stores.inject`), replacing matching environment variables like dotenv; a later store wins a key that two give. Writes nothing to disk, forwards signals cleanly and exits with the command's code. |
+| `kitshn vault list [<store>]` | Lists the vaults that you see (cards with `values_meta`: id, name, Room), or the key names of one card that you may read. Never a value. |
+| `kitshn vault run <store>[,<store>...] -- <command...>` | Runs a local command with every key of the stores in its environment (`secrets.inject`), replacing matching environment variables like dotenv; a later store wins a key that two give. Writes nothing to disk, forwards signals cleanly and exits with the command's code. |
 | `kitshn vault get <store> <KEY>` | Prints one value as it is, with no newline, for a pipe: `kitshn vault get personal TOKEN \| tool`. |
 | `kitshn vault set <store> <KEY> [--raw]` and `kitshn vault delete <store> <KEY>` | Sets a key from stdin only, so the value never shows in `ps` (`printf %s "$VALUE" \| kitshn vault set personal TOKEN`); one trailing newline is cut unless `--raw`. `delete` removes a key with its preview value. A store is its card id, or its title in any case. |
 | `kitshn clip [--ttl <dur>] [--once] [--to <machine> \| --card <id>] [--json]` and `kitshn clip --clear` | Puts stdin, else the clipboard of this computer, on a short-lived kitshn clipboard (`clipboard.write`). The text lives only in the Durable Object's memory (never disk, History, logs or an `/ask` page) for `--ttl` (default `2m`, `5s` to `15m`), at most 256 KiB. Without `--to` it is your own clipboard on every device of your identity and needs no Wire; `--to` uses a machine's clipboard and needs `use` on its place card. `--once`: the first paste deletes it. `clip` never prints the text. Example: `printf %s "$TOKEN" \| kitshn clip --once`. |

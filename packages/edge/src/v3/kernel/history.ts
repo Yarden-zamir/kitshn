@@ -1,5 +1,6 @@
 // The unified History of the map (`GET /api/history`) and one change in detail (`GET /api/changes/<id>`). Both read
 // the `changes`, `jobs` and `asks` tables as they are: no migration and no write.
+import type { CapabilityKey } from "@kitshn/core";
 import {
   EVERYONE_MEMBER_ID,
   JOB_STATES,
@@ -29,7 +30,7 @@ import {
   type HistoryResponse,
   type HistoryStatus,
   type LinkedAsk,
-} from "../shared/history.ts";
+} from "@kitshn/core/history";
 import { answersAsk, askState, decodeSpec } from "./asks.ts";
 import {
   decodePatch,
@@ -225,6 +226,10 @@ function patchTouches(graph: Graph, patch: readonly RowPatch[]) {
       case "cards":
         cards.push(entry.id);
         if (entry.before !== null) rooms.push(entry.before.roomId);
+        break;
+      case "card_capabilities":
+        cards.push(entry.cardId);
+        words.push(entry.capability);
         break;
       case "rooms":
         rooms.push(entry.id);
@@ -614,8 +619,12 @@ function liveRow(sql: SqlStorage, entry: RowPatch): ChangePatchDiff["after"] {
     }
     case "cards": {
       const row = store.getCard(sql, entry.id);
-      return row === null ? null : toCard(row);
+      if (row === null) return null;
+      const { capabilities: _, ...card } = toCard(row);
+      return card;
     }
+    case "card_capabilities":
+      return store.getCapability(sql, entry.cardId, entry.capability as CapabilityKey);
     case "wires": {
       const row = store.getWire(sql, entry.id);
       return row === null ? null : toWire(row);
@@ -633,8 +642,12 @@ function graphRow(entry: RowPatch): ChangePatchDiff["before"] {
   switch (entry.table) {
     case "rooms":
       return toRoom(entry.before);
-    case "cards":
-      return toCard(entry.before as store.Card);
+    case "cards": {
+      const { capabilities: _, ...card } = toCard({ ...entry.before, capabilities: {} });
+      return card;
+    }
+    case "card_capabilities":
+      return entry.before;
     case "wires":
       return toWire(entry.before);
     case "members":
@@ -644,7 +657,8 @@ function graphRow(entry: RowPatch): ChangePatchDiff["before"] {
 
 /**
  * One change with the state of each row before and after it. `after` is the `before` of the next change that touched
- * the row, else the live row. Only `rooms`, `cards`, `wires` and `members` rows are ever in a patch, never a secret.
+ * the row, else the live row. Only rows of `rooms`, `cards`, `card_capabilities`, `wires` and `members` are ever in a
+ * patch, never a value of a card, so never a secret.
  */
 export function changeDetail(context: Pick<HistoryContext, "sql" | "graph">, rawId: string): Response {
   const { sql, graph } = context;
@@ -666,6 +680,7 @@ export function changeDetail(context: Pick<HistoryContext, "sql" | "graph">, raw
     return {
       table: entry.table,
       id: entry.id,
+      ...(entry.table === "card_capabilities" ? { cardId: entry.cardId, capability: entry.capability } : {}),
       before: graphRow(entry),
       after: later === undefined ? liveRow(sql, entry) : graphRow(later),
     } as ChangePatchDiff;

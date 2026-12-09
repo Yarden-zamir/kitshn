@@ -1,15 +1,12 @@
-import { buildGraph, type CardId, type MemberId, type RoomId } from "@kitshn/core";
+import { buildGraph, type MemberId, type RoomId } from "@kitshn/core";
 import { describe, expect, it } from "vitest";
-import { hookTokenName } from "../shared/active-site.ts";
+import { legacyCard } from "../db/testkit.ts";
+import { toCard } from "./graph.ts";
+import { hookTokenName } from "@kitshn/core/active-site";
 import { RELAY_TOKEN_NAME, relayServiceToken, sessionsAccess } from "./cloudflare.ts";
 
-const place = (id: string, body: unknown) => ({
-  id: id as CardId,
-  kind: "place",
-  placeId: null,
-  roomId: "private" as RoomId,
-  body,
-});
+const place = (id: string, body: unknown) =>
+  toCard(legacyCard({ id, kind: "place", placeId: null, roomId: "private", body }));
 
 describe("sessionsAccess", () => {
   it("admits every person, token and machine, and the relay, only at exposed session hosts", () => {

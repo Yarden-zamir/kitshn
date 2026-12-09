@@ -1,6 +1,6 @@
 // Pure Cloudflare Worker / Static Assets deploy metadata helpers shared by v3 `cf-app` (zero Worker runtime deps).
 import { WORKER_ASSETS, type WorkerApp, workerBindingNames } from "kitshn/recipe";
-import type { AppAccess } from "../shared/machine.ts";
+import type { AppAccess } from "@kitshn/core/machine";
 
 /** K-805: the most text of a `_headers` or `_redirects` file that kitshn passes on. */
 export const CONFIG_FILE_LIMIT = 100_000;

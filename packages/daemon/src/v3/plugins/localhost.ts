@@ -39,6 +39,7 @@ export function localhostPlugin({ data, probe = probeLoopback }: LocalhostOption
   const shared = () => readJson<Shared[]>(file, []);
   const plugin = {
     name: "localhost",
+    capability: { workload: ["local-port"] },
     version: "3.0.0",
     exposures: (): Exposure[] =>
       shared().map((entry) => ({
