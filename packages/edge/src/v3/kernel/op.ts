@@ -17,6 +17,8 @@ import {
   type CapabilityRules,
   type Card,
   type JsonObject,
+  type JsonValue,
+  isJsonObject,
   PAUSE_MODES,
   EVERY_OP,
   asTarget,
@@ -74,6 +76,9 @@ import {
   isPlaceCard,
   isZoneCard,
   previewLink,
+  isValueReadOp,
+  SECRETS_READ_ALL,
+  VALUES_READ_ALL,
 } from "@kitshn/core";
 import { Schema } from "effect";
 import { BARE_PLUGIN_OPS } from "@kitshn/core/attest";
@@ -607,7 +612,11 @@ export function gate(
   // Pull-request OIDC runs (`caller.preview`) may control only their own PR preview card, never prod cards or
   // another PR's preview. `deploy.preview_ensure` / `deploy.preview_remove` enforce their own parent + PR checks.
   if (caller.preview && call.op !== "deploy.preview_ensure" && call.op !== "deploy.preview_remove") {
-    const controlNeeds = call.requirements.filter((requirement) => requirement.level === "control");
+    // A value read (`secrets.read.<KEY>`) needs `control` only to name the key: the secrets plugin applies the preview
+    // rules of each key itself (`allowInPreviews`, preview values), so a preview may read where its Wires reach.
+    const controlNeeds = call.requirements.filter(
+      (requirement) => requirement.level === "control" && !isValueReadOp(requirement.op),
+    );
     if (controlNeeds.length > 0) {
       if (caller.oidcPr === undefined || caller.oidcPr === null) {
         if (
@@ -1004,10 +1013,12 @@ function grantShape(
   if (target.targetKind === "room" && target.targetId === PRIVATE_ROOM_ID)
     throw new OpFailure("invalid", "The Private room holds no Wires: grant on this card instead.");
   const op = requirement.op ?? spec.op;
+  // A value read needs `control` only to name its key: "the whole level" of it is every read, never full control.
+  const level = isValueReadOp(op) ? [SECRETS_READ_ALL, VALUES_READ_ALL] : null;
   return {
     ...target,
     level: requirement.level,
-    ops: scope.opScope === "op" ? [op] : null,
+    ops: scope.opScope === "op" ? [op] : level,
     needsPasskey: entry.needsPasskey,
     endsAt,
   };
@@ -1525,6 +1536,15 @@ function undoRequirements(
  * a `card.create` or a `card.delete`), and even then not one that spends the grant of a Member (`grantedBy`, or
  * Actions that name one), which only its own op writes after its own checks.
  */
+/** Whether a config names the Member whose grant one of its entries spends (an Action, a hook, an op button, ...). */
+const namesGrant = (value: JsonValue): boolean =>
+  Array.isArray(value)
+    ? value.some(namesGrant)
+    : isJsonObject(value) &&
+      Object.entries(value).some(
+        ([key, inner]) => (key === "grantedBy" && typeof inner === "string") || namesGrant(inner),
+      );
+
 function capabilityUndoProblem(
   sql: SqlStorage,
   patch: readonly RowPatch[],
@@ -1547,7 +1567,9 @@ function capabilityUndoProblem(
   if (!wholeCard) return `it restores the ${key} capability, which only ${ops} changes`;
   if (entry.before === null) return null;
   const spends =
-    entry.before.grantedBy !== null || (key === "actions" && Object.keys(entry.before.config).length > 0);
+    entry.before.grantedBy !== null ||
+    namesGrant(entry.before.config) ||
+    (key === "actions" && Object.keys(entry.before.config).length > 0);
   return spends
     ? `it restores the ${key} capability, which spends the grant of a Member; run ${ops} instead`
     : null;
@@ -1568,6 +1590,13 @@ function undo(
       "invalid",
       `A later change touches the same rows, so change ${changeId} cannot be undone.`,
     );
+  // As `card.delete` does: the values of a card never leave with an Undo, which History could not bring back.
+  for (const entry of change.patch)
+    if (entry.table === "cards" && entry.before === null && store.valueKeys(sql, entry.id).length > 0)
+      throw new OpFailure(
+        "invalid",
+        `Change ${changeId} cannot be undone: it deletes ${entry.id}, which holds keys. Delete its keys first.`,
+      );
   for (const entry of change.patch)
     if (entry.table === "card_capabilities") {
       const problem = capabilityUndoProblem(sql, change.patch, entry, rulesFor);

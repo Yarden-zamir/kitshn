@@ -1,12 +1,14 @@
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
+import type { JsonObject } from "@kitshn/core";
 import {
   PENDING_ASKS_PER_CALLER,
   addMemberEdge,
   cfObjectsOfKind,
   getBlob,
   getCard,
+  valueKeys,
   getMember,
   getMeta,
   getPluginKv,
@@ -72,7 +74,7 @@ import worker, {
   type FakeSites,
   type TestEnv,
 } from "./v3-kernel-worker.ts";
-import { legacyCard, legacyOpInput } from "../src/v3/db/testkit.ts";
+import { legacyCard, legacyOpInput, withCapability } from "../src/v3/db/testkit.ts";
 
 /** WP2.1 and WP2.4: the v3 kernel through the Worker, in a real SQLite Durable Object, with plugins on fakes. */
 
@@ -834,6 +836,122 @@ describe("Undo of a capability", () => {
         value,
       ).toBe(false);
     expect(patches.some((patch) => patch.includes('"table":"values"'))).toBe(false);
+  });
+});
+
+describe("Undo of card.create", () => {
+  it("refuses to delete a card that holds keys, as card.delete does", async () => {
+    const object = await seed();
+    const created = await op(object, "ana", "card.create", {
+      name: "keys",
+      roomId: "team",
+      placeId: null,
+      capabilities: {},
+    });
+    const cardId = String(created.body.data?.cardId);
+    expect(
+      (await op(object, "ana", "secrets.set", { cardId, key: "TOKEN", value: "kept-secret", preview: false }))
+        .body.ok,
+    ).toBe(true);
+    const undone = await op(object, "ana", "change.undo", { changeId: created.body.data?.changeId });
+    expect(undone.body.error?.message).toContain("holds keys");
+    expect(await inDb(object, (sql) => [getCard(sql, cardId)?.name, valueKeys(sql, cardId)])).toEqual([
+      "keys",
+      ["TOKEN"],
+    ]);
+  });
+});
+
+describe("approving a read of a key", () => {
+  it("grants every read of the card at the whole level, never full control", async () => {
+    const object = await seed();
+    expect(
+      (await op(object, "ana", "secrets.set", { cardId: "vault", key: "TOKEN", value: "t", preview: false }))
+        .body.ok,
+    ).toBe(true);
+    // The agent holds team only after ana answers.
+    const asked = await op(object, "agent", "secrets.read", { cardId: "vault", key: "TOKEN" });
+    expect(asked.status).toBe(202);
+    const approve = {
+      askId: asked.body.askId,
+      answer: "approve",
+      duration: "1h",
+      targetScope: "card",
+      opScope: "level",
+    };
+    expect((await op(object, "ana", "ask.answer", approve)).body.ok).toBe(true);
+    const granted = await inDb(object, (sql) =>
+      [...loadGraph(sql).wires.values()].filter((each) => each.who === "agent" && each.targetId === "vault"),
+    );
+    expect(granted).toMatchObject([
+      { targetKind: "card", level: "control", ops: ["secrets.read.*", "values.read.*"] },
+    ]);
+  });
+});
+
+describe("card.set_capability", () => {
+  it("changes the config of a workload, never its driver", async () => {
+    const object = await seed();
+    const set = (config: JsonObject) =>
+      op(object, "ana", "card.set_capability", { cardId: "app", capability: "workload", config });
+    expect((await set({ driver: "file", name: "app.txt", hostname: "app.example.com" })).body.ok).toBe(true);
+    const changed = await set({ driver: "compose", project: "app" });
+    expect([changed.body.error?.code, changed.body.error?.message]).toEqual([
+      "invalid",
+      expect.stringContaining("remove its workload before you give it another driver"),
+    ]);
+    expect(await inDb(object, (sql) => getCard(sql, "app")?.capabilities.workload?.config["driver"])).toBe(
+      "file",
+    );
+  });
+});
+
+describe("key names of a card", () => {
+  it("shows a viewer with a Wire for one key only that key name, in /api/state and state.read", async () => {
+    const object = await seed();
+    const keys = { TOKEN: { allowInPreviews: false }, OTHER: { allowInPreviews: true } };
+    expect(
+      (
+        await op(object, "ana", "card.set_capability", {
+          cardId: "vault",
+          capability: "values_meta",
+          config: { keys },
+        })
+      ).body.ok,
+    ).toBe(true);
+    await inDb(object, (sql) =>
+      putWire(
+        sql,
+        wire("w-bob-token", {
+          targetKind: "card",
+          targetId: "vault",
+          who: "bob",
+          ops: ["secrets.read.TOKEN"],
+        }),
+      ),
+    );
+    const keysIn = (
+      cards: readonly { id: string; capabilities: { values_meta?: { config: JsonObject } } }[],
+    ) => cards.find((card) => card.id === "vault")?.capabilities.values_meta?.config["keys"];
+    const state = async (who: Who) => (await (await request(object, who, "/api/state")).json()) as V3State;
+    const read = async (who: Who) =>
+      (await op(object, who, "state.read", {})).body.data as unknown as StateSummary;
+    expect(keysIn((await state("bob")).cards)).toEqual({ TOKEN: { allowInPreviews: false } });
+    expect(keysIn((await read("bob")).cards)).toEqual({ TOKEN: { allowInPreviews: false } });
+    // A reader of the whole map, and a lister of the card, see every key name.
+    expect(keysIn((await state("ana")).cards)).toEqual(keys);
+    await inDb(object, (sql) =>
+      putWire(
+        sql,
+        wire("w-bob-token", {
+          targetKind: "card",
+          targetId: "vault",
+          who: "bob",
+          ops: ["secrets.read.TOKEN", "secrets.list"],
+        }),
+      ),
+    );
+    expect(keysIn((await read("bob")).cards)).toEqual(keys);
   });
 });
 
@@ -3425,6 +3543,60 @@ describe("introspection ops (plugins.list, state.read, diagnostics.read)", () =>
 });
 
 describe("deploy previews and OIDC isolation", () => {
+  it("lets a pull request run read keys where its Wires reach, with the preview rules of each key", async () => {
+    const object = await seed();
+    // ci reads the keys of vault and controls nothing.
+    await inDb(object, (sql) =>
+      putWire(
+        sql,
+        wire("w-ci", { targetKind: "card", targetId: "vault", who: "ci", ops: ["secrets.read.*"] }),
+      ),
+    );
+    for (const [value, preview] of [
+      ["prod-value", false],
+      ["pr-value", true],
+    ] as const)
+      expect(
+        (await op(object, "ana", "secrets.set", { cardId: "vault", key: "TOKEN", value, preview })).body.ok,
+      ).toBe(true);
+    const pr42 = { ...people.ci, preview: true, oidcPr: 42 };
+    expect((await op(object, pr42, "secrets.inject", { cardId: "vault", keys: null })).body).toEqual({
+      ok: true,
+      data: { values: { TOKEN: "pr-value" } },
+    });
+    // The read gives no control: a pull request run still controls only its own preview card.
+    expect((await op(object, pr42, "card.set_data", { cardId: "vault", notes: "x" })).status).toBe(403);
+  });
+
+  it("starts a new preview card from nothing of its app's config but its driver", async () => {
+    const object = await seed();
+    await inDb(object, (sql) =>
+      putCard(
+        sql,
+        withCapability(getCard(sql, "app")!, "workload", {
+          driver: "file",
+          hostname: "app.example.com",
+          name: "app.txt",
+          envBindings: { stores: ["vault"] },
+          v2: { addresses: ["old.example.com"] },
+        }),
+      ),
+    );
+    const pr42 = { ...people.ci, preview: true, oidcPr: 42 };
+    const ensured = await op(object, pr42, "deploy.preview_ensure", {
+      cardId: "app",
+      pr: 42,
+      hostname: "app-pr-42.example.com",
+    });
+    expect(ensured.body.ok).toBe(true);
+    expect(await inDb(object, (sql) => getCard(sql, "app-pr-42")?.capabilities.workload?.config)).toEqual({
+      driver: "file",
+      status: "online",
+      address: "app-pr-42.example.com",
+      hostnames: ["app-pr-42.example.com"],
+    });
+  });
+
   it("cleans up preview wires on preview_remove without breaking loadGraph, and enforces PR isolation + hostname checks", async () => {
     const object = await seed();
     const pr42 = { ...people.ci, preview: true, oidcPr: 42 };

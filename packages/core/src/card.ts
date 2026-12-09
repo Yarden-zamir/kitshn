@@ -130,3 +130,6 @@ export const valueReadOp = (key: string) => `values.read.${key}`;
 /** The op that reads every key of a card at once (`stores` bags, `inject` with no keys). */
 export const SECRETS_READ_ALL = "secrets.read.*";
 export const VALUES_READ_ALL = "values.read.*";
+/** A per-key read op (`secrets.read.<KEY>`, `values.read.*`, ...): it reads values, it never controls the card. */
+export const isValueReadOp = (op: string | null | undefined) =>
+  typeof op === "string" && (op.startsWith("secrets.read.") || op.startsWith("values.read."));

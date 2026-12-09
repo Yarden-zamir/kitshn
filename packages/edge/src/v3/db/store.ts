@@ -171,8 +171,18 @@ export const capabilitiesOf = (sql: SqlStorage, cardId: string): CardCapabilitie
       }),
   );
 
-export const getCapability = (sql: SqlStorage, cardId: string, key: CapabilityKey): CardCapability | null =>
-  capabilitiesOf(sql, cardId)[key] ?? null;
+export function getCapability(sql: SqlStorage, cardId: string, key: CapabilityKey): CardCapability | null {
+  const [row] = sql
+    .exec<CapabilityRow>(
+      "SELECT capability, version, config, granted_by FROM card_capabilities WHERE card_id = ? AND capability = ?",
+      cardId,
+      key,
+    )
+    .toArray();
+  return row === undefined
+    ? null
+    : { version: row.version, config: jsonObject(row.config), grantedBy: row.granted_by };
+}
 
 const linksOf = (sql: SqlStorage, cardId: string): CardLink[] =>
   sql

@@ -2495,7 +2495,7 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
       "longest TTL",
     );
     // A built-in plugin or a capability name is never an external plugin, whatever capability it names.
-    for (const plugin of ["compose", "secrets", "workload", "proxy"])
+    for (const plugin of ["compose", "secrets", "workload", "proxy", "kitshn2"])
       expect(await refused(await pluginCall(key, plugin), `external:${plugin}`)).toContain(
         "belongs to kitshn itself",
       );

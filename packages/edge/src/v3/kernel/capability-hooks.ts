@@ -8,6 +8,7 @@ import {
   capabilitySetProblem,
   capabilitySpec,
   rulesOf,
+  workloadDriver,
   type CapabilityKey,
   type CapabilityRules,
   type CardId,
@@ -61,6 +62,12 @@ export function setCapability(
   const card = store.getCard(sql, cardId);
   if (card === null) throw new CapabilityError(`No card ${cardId}.`);
   checkConfig(key, next.config, rulesFor);
+  // The runtime of the old driver would stay behind with nothing to stop it: a new driver is a new workload.
+  const driver = workloadDriver(card);
+  if (key === "workload" && driver !== null && next.config["driver"] !== driver)
+    throw new CapabilityError(
+      `Card ${cardId} runs the ${driver} driver: remove its workload before you give it another driver.`,
+    );
   const keys = [...new Set([...(Object.keys(card.capabilities) as CapabilityKey[]), key])];
   checkSet(keys, card.placeId, rulesFor);
   writer.capability(cardId, key, next);

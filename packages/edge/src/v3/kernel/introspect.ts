@@ -51,7 +51,7 @@ import { daemonTunnels } from "./hosts.ts";
 import { ACCESS_KIND } from "./kinds.ts";
 import { pauseModeOf } from "./op.ts";
 import { changeRows } from "./parity.ts";
-import { READ_MAP, holdsTopRoom, visibleGraph } from "./state.ts";
+import { READ_MAP, holdsTopRoom, shownCard, visibleGraph } from "./state.ts";
 
 /** What kitshn knows of its own deployment that no plugin or hook tells. */
 export interface Deployment {
@@ -239,7 +239,9 @@ function cardView(registry: Registry, scope: Scope, card: Card): typeof CardView
     roomId: card.roomId,
     placeId: card.placeId,
     publicView: everyoneViews(audience),
-    capabilities: capabilityRecord(card),
+    capabilities: capabilityRecord(
+      scope.admin ? card : shownCard(scope.graph, scope.viewer, card, scope.now),
+    ),
     links: card.links,
     tags: card.tags,
     status: cardStatus(registry, card),

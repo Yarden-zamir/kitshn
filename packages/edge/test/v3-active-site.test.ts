@@ -885,6 +885,33 @@ describe("an Active Site hook", () => {
     expect((await call(host, "submit", emails.ana, { _turnstile: "tok" })).status).toBe(403);
   });
 
+  it("brings a deleted site back with Undo only when none of its hooks spends a Member's grant", async () => {
+    await appCard("app-undo");
+    const undoDelete = async (cardId: string) => {
+      const deleted = await op("card.delete", { cardId });
+      expect(deleted.ok, JSON.stringify(deleted)).toBe(true);
+      return op("change.undo", { changeId: deleted.data?.["changeId"] });
+    };
+    // Plain site data names no Member, so the whole card comes back.
+    const { cardId: plain } = await board("undo-plain", null);
+    expect((await op("site.configure", { cardId: plain, active: { state: true } })).ok).toBe(true);
+    expect((await undoDelete(plain)).ok).toBe(true);
+    // A hook runs as the Member who configured it: only site.configure may arm it again, after its own checks.
+    const { cardId: hooked } = await board("undo-hooked", null);
+    expect(
+      (await op("site.configure", { cardId: hooked, active: { hooks: { x: toApp("app-undo") } } })).ok,
+    ).toBe(true);
+    const undone = await undoDelete(hooked);
+    expect([undone.error?.code, undone.error?.message]).toEqual([
+      "invalid",
+      expect.stringContaining("restores the data capability, which spends the grant of a Member"),
+    ]);
+    // The hooked site stays deleted: purge it now, so no later purge in this shared object meets it.
+    expect(
+      await runInDurableObject(kernel(), (instance) => instance.purgeDeletedSites(Date.now() + 8 * DAY_MS)),
+    ).toEqual([hooked]);
+  });
+
   it("checks hook configs: targets and stores exist, no self loop, and the grant of the configurer", async () => {
     await appCard("app-config");
     const { cardId } = await board("hook-config", null);

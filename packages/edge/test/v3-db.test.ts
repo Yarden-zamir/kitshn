@@ -561,7 +561,7 @@ describe("migrateV3", () => {
   it("takes a version 8 store to version 9: every card of a kind becomes capabilities, links and tags", () =>
     withDbAt(8, (sql, storage) => {
       putRoom(sql, room("team"));
-      for (const id of ["ana", "bob", "carol", "ci"])
+      for (const id of ["ana", "bob", "carol", "ci", "dan", "eve"])
         putOldMember(sql, {
           id,
           kind: "leaf",
@@ -584,8 +584,10 @@ describe("migrateV3", () => {
         "mac",
       );
       old("app-pr-1", "compose-app", { title: "App pr-1", previewOf: "app", pr: 1, headRef: "feat" }, "mac");
+      old("loop", "compose-app", { title: "Loop", previewOf: "loop", pr: 2 }, "mac");
       old("docs", "site", { name: "Docs", hostname: "docs.example.com", active: { state: true } });
       old("vault", "secret-store", { allowInPreviews: false, name: "Vault" });
+      old("flags", "value-store", { name: "Flags" });
       old("api", "endpoint", {
         title: "API",
         endpoint: {
@@ -599,6 +601,8 @@ describe("migrateV3", () => {
       store.putPluginKv(sql, "plugin-state", "mac/t3", new ArrayBuffer(1));
       putValue(sql, { cardId: "vault", key: "KEY", value: "v1.sealed", encrypted: true });
       putWire(sql, wire("w-ci", { level: "use", ops: ["stores.inject"], who: "ci" }));
+      putWire(sql, wire("w-dan", { level: "use", ops: ["deploy.*", "stores.inject"], who: "dan" }));
+      putWire(sql, wire("w-eve", { level: "view", who: "eve" }));
       putWire(sql, wire("w-bob", { targetKind: "card", targetId: "vault", level: "use", who: "bob" }));
       putWire(
         sql,
@@ -652,6 +656,8 @@ describe("migrateV3", () => {
       expect(getCard(sql, "app-pr-1")!.links).toEqual([
         { relation: "preview_of", toCardId: "app", config: { pr: 1, headRef: "feat" } },
       ]);
+      // A card that named itself as its own app has no link.
+      expect(getCard(sql, "loop")!.links).toEqual([]);
       expect(config("docs")).toEqual({
         workload: { driver: "site", name: "Docs", hostname: "docs.example.com" },
         data: { state: true },
@@ -686,18 +692,47 @@ describe("migrateV3", () => {
       expect(sql.exec("SELECT count(*) AS n FROM capability_sync WHERE card_id = 'vault'").one()).toEqual({
         n: 0,
       });
-      // A Wire that read a store reads the values of the card with the narrow control that a read needs now.
-      expect(getWire(sql, "w-ci")).toMatchObject({
+      // What a Wire let its holder do with the keys of a store moves to a narrow control Wire on that store card
+      // alone, never on the Room: the proxy `api` in the same Room keeps its key to itself.
+      const control = (id: string, targetId: string, who: string, ops: string[]) => ({
+        id,
+        targetKind: "card",
+        targetId,
+        who,
         level: "control",
-        ops: ["secrets.read.*", "values.read.*"],
+        ops,
       });
+      // A Wire of key ops only goes; a mixed one keeps the rest.
+      expect(getWire(sql, "w-ci")).toBeNull();
+      expect(getWire(sql, "w-ci:vault")).toMatchObject(
+        control("w-ci:vault", "vault", "ci", ["secrets.read.*"]),
+      );
+      expect(getWire(sql, "w-ci:flags")).toMatchObject(
+        control("w-ci:flags", "flags", "ci", ["values.read.*"]),
+      );
+      expect(getWire(sql, "w-dan")).toMatchObject({ targetKind: "room", level: "use", ops: ["deploy.*"] });
+      expect(getWire(sql, "w-dan:vault")).toMatchObject(
+        control("w-dan:vault", "vault", "dan", ["secrets.read.*"]),
+      );
+      // A full view Wire listed the key names of a secret store and read the values of a value store.
+      expect(getWire(sql, "w-eve")).toMatchObject({ level: "view", ops: null });
+      expect(getWire(sql, "w-eve:vault")).toMatchObject(
+        control("w-eve:vault", "vault", "eve", ["secrets.list"]),
+      );
+      expect(getWire(sql, "w-eve:flags")).toMatchObject(
+        control("w-eve:flags", "flags", "eve", ["values.read.*"]),
+      );
       expect(getWire(sql, "w-bob")).toMatchObject({ level: "use", ops: null });
-      expect(getWire(sql, "w-bob:reads")).toMatchObject({
-        targetId: "vault",
-        who: "bob",
-        level: "control",
-        ops: ["secrets.read.*", "values.read.*"],
-      });
+      expect(getWire(sql, "w-bob:vault")).toMatchObject(
+        control("w-bob:vault", "vault", "bob", ["secrets.read.*", "secrets.list"]),
+      );
+      expect(
+        sql
+          .exec(
+            "SELECT id FROM wires WHERE level = 'control' AND (target_kind = 'room' OR target_id = 'api')",
+          )
+          .toArray(),
+      ).toEqual([]);
       expect(getWire(sql, "w-carol")).toMatchObject({ level: "use", ops: ["proxy.call"] });
       // History keeps its card rows in the new shape, each capability a row of its own.
       const [change] = recentChanges(sql, 1);

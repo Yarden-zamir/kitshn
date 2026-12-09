@@ -131,6 +131,8 @@ describe("OpRegistry", () => {
       ["card.set_tags", { cardId: "c1", tags: ["public"] }],
       ["wire.set", { ...samples["wire.set"], ops: ["secrets.read.KEY.more"] }],
       ["wire.set", { ...samples["wire.set"], ops: ["secrets.read.1KEY"] }],
+      ["wire.set", { ...samples["wire.set"], ops: ["secrets.read"] }],
+      ["wire.set", { ...samples["wire.set"], ops: ["values.read"] }],
       ["wire.set", { ...samples["wire.set"], ops: ["secrets.*.KEY"] }],
       ["room.rename", { roomId: "r1", name: "" }],
       ["ask.answer", { askId: "a1", answer: "approve" }],

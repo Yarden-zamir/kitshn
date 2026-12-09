@@ -27,13 +27,14 @@ import {
   type CardReader,
   type Plugin,
 } from "./contract.ts";
+import { KITSHN2_PLUGIN } from "@kitshn/core/plugin-names";
 
 /**
  * An imported kitshn 2 static site (`external:kitshn2` with the type `site.static`), which its first v3 deploy turns
  * into a `cf-worker` workload in place.
  */
 const isLegacyStatic = (card: PluginCard) =>
-  capabilityConfig(card, externalCapability("kitshn2"))?.["type"] === "site.static";
+  capabilityConfig(card, externalCapability(KITSHN2_PLUGIN))?.["type"] === "site.static";
 
 /** A script name that Cloudflare accepts. */
 const Script = Schema.String.check(Schema.isPattern(/^[a-z0-9][a-z0-9-]{0,62}$/));

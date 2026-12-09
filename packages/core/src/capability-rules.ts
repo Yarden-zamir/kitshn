@@ -69,7 +69,8 @@ export const CAPABILITY_RULES: { readonly [K in BuiltInCapability]: CapabilityRu
     externalSync: true,
   }),
   hooks: rules({ ops: [], externalSync: false }),
-  expose: rules({ undoable: true, ops: [], externalSync: true }),
+  // Not undoable until its writer exists and checks the zone and hostnames of what Undo would bring back.
+  expose: rules({ ops: [], externalSync: true }),
 };
 
 /** The rules of an `external:<plugin>` capability: its plugin and the owners of the card write it. */

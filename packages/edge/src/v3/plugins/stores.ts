@@ -222,17 +222,22 @@ function valueAccess(config: StoresConfig) {
         : runs(cardTarget(storeId as CardId), "view", "stores.check") ||
           keysOf(storeId).some((key) => readable(storeId, key));
     const seen = (storeId: string) => visible(storeId) && exists(storeId);
+    // What a check tells about one key (its kind, whether it exists, its preview rules) is for a caller that may list
+    // the keys of the card or read that key, as `secrets.list` answers: a Wire of one key probes no sibling.
+    const knows = (storeId: string, key: string) =>
+      seen(storeId) &&
+      (runs(cardTarget(storeId as CardId), "control", "secrets.list") || readable(storeId, key));
     return {
       visible,
       missing: (storeId) => !exists(storeId),
       exists: seen,
       keyKind: (storeId, key) => {
-        const secret = seen(storeId) ? secretOf(storeId, key) : null;
+        const secret = knows(storeId, key) ? secretOf(storeId, key) : null;
         return secret === null ? null : secret ? "secret" : "value";
       },
-      has: (storeId, key) => seen(storeId) && secretOf(storeId, key) !== null,
-      allowsPreview: (storeId, key) => seen(storeId) && allowsPreview(metaOf(storeId as CardId), key),
-      hasPreviewValue: (storeId, key) => seen(storeId) && rows.get(storeId, overrideKey(key)) !== null,
+      has: (storeId, key) => knows(storeId, key) && secretOf(storeId, key) !== null,
+      allowsPreview: (storeId, key) => knows(storeId, key) && allowsPreview(metaOf(storeId as CardId), key),
+      hasPreviewValue: (storeId, key) => knows(storeId, key) && rows.get(storeId, overrideKey(key)) !== null,
       readable,
       value: (storeId, key, preview) => plain(storeId, preview ? overrideKey(key) : key),
     };

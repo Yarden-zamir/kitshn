@@ -2,14 +2,20 @@
 // converts every stored card and every card in History with it, and the kitshn 2 importer uses it for the cards that
 // it makes. A kind has no source of truth besides this table: it is the list of kinds that kitshn served.
 import {
+  SECRETS_READ_ALL,
+  VALUES_READ_ALL,
+  atLeast,
   externalCapability,
   isJsonObject,
+  opPatternCovers,
   type CapabilityKey,
+  type Level,
   type CardParts,
   type JsonObject,
   type LinkRelation,
   type WorkloadDriver,
 } from "@kitshn/core/client";
+import { KITSHN2_PLUGIN } from "@kitshn/core/plugin-names";
 
 /** The kinds of schema 8 whose card became a `workload`, with its driver. */
 const WORKLOAD_KINDS: Readonly<Record<string, WorkloadDriver>> = {
@@ -20,9 +26,6 @@ const WORKLOAD_KINDS: Readonly<Record<string, WorkloadDriver>> = {
   "local-port": "local-port",
   port: "port",
 };
-
-/** The external capability of the imported kitshn 2 cards that v3 serves with no plugin (migrate/import.ts). */
-export const KITSHN2_PLUGIN = "kitshn2";
 
 /** The external plugins that kitshn allows by default; a kind of one of them, or of `<plugin>-<name>`, is its own. */
 const DEFAULT_PLUGINS = ["t3", "claude-proxy"];
@@ -128,36 +131,45 @@ export function convertLegacyCard(row: LegacyCardRow, plugins: readonly string[]
 /** What a store card of schema 8 held: its values keep their own encryption, so only the kind name is left to map. */
 export const LEGACY_STORE_KINDS: readonly string[] = ["secret-store", "value-store"];
 
+/** The key ops of the stores of schema 8. They acted on store cards only, so they leave the Wire that held them. */
+const STORE_KEY_OPS: ReadonlySet<string> = new Set([
+  "stores.read",
+  "stores.inject",
+  "stores.list",
+  "stores.set",
+  "stores.delete",
+]);
+
 /**
- * The new entries of a Wire `ops` list of schema 8. The store ops became `secrets.*` and `values.*`, whose reads need
- * `control` (`readsOnly`: the list held reads only, so the Wire can become a narrow `control` Wire), and `endpoint`
- * became `proxy`.
+ * The ops of a Wire of schema 8 that stay on it: `endpoint` became `proxy`, and the key ops of the stores leave it
+ * for Wires on the store cards themselves (`legacyStoreOps`). `stores.*` stays for the env ops of the apps.
  */
-export function convertLegacyOps(ops: readonly string[]): {
-  readonly ops: string[];
-  readonly readsOnly: boolean;
-} {
-  const reads = ["secrets.read.*", "values.read.*"];
+export function convertLegacyOps(ops: readonly string[]): string[] {
   const out = ops.flatMap((op): string[] => {
-    switch (op) {
-      case "stores.read":
-      case "stores.inject":
-        return reads;
-      case "stores.list":
-        return ["secrets.list"];
-      case "stores.set":
-        return ["secrets.set", "values.set"];
-      case "stores.delete":
-        return ["secrets.delete", "values.delete"];
-      case "stores.*":
-        return ["stores.*", "secrets.*", "values.*"];
-      default:
-        if (op === "endpoint.proxy") return ["proxy.call"];
-        return op.startsWith("endpoint.") ? [`proxy.${op.slice("endpoint.".length)}`] : [op];
-    }
+    if (STORE_KEY_OPS.has(op)) return [];
+    if (op === "endpoint.proxy") return ["proxy.call"];
+    return op.startsWith("endpoint.") ? [`proxy.${op.slice("endpoint.".length)}`] : [op];
   });
-  const readsOnly = ops.length > 0 && ops.every((op) => op === "stores.read" || op === "stores.inject");
-  return { ops: [...new Set(out)], readsOnly };
+  return [...new Set(out)];
+}
+
+/**
+ * What a Wire of schema 8 let its holder do with the keys of one store card, as the ops of a `control` Wire of schema
+ * 9 on that card; empty for nothing beyond what the Wire still gives. Schema 8 read keys at `use` (`stores.read`,
+ * `stores.inject`), listed key names (and the values of a value store) at `view` (`stores.list`), and wrote them at
+ * `control`. A full `control` Wire keeps all of it.
+ */
+export function legacyStoreOps(level: Level, ops: readonly string[] | null, storeKind: string): string[] {
+  if (level === "control" && ops === null) return [];
+  const covers = (op: string) => ops === null || ops.some((pattern) => opPatternCovers(pattern, op));
+  const secret = storeKind === "secret-store";
+  const out: string[] = [];
+  if (atLeast(level, "use") && (covers("stores.read") || covers("stores.inject")))
+    out.push(secret ? SECRETS_READ_ALL : VALUES_READ_ALL);
+  if (covers("stores.list")) out.push(secret ? "secrets.list" : VALUES_READ_ALL);
+  if (level === "control" && covers("stores.set")) out.push(secret ? "secrets.set" : "values.set");
+  if (level === "control" && covers("stores.delete")) out.push(secret ? "secrets.delete" : "values.delete");
+  return [...new Set(out)];
 }
 
 /** A card of schema 8 as the whole state that `putCard` of store.ts writes, every capability at version 1. */

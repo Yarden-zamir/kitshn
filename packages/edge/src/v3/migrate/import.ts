@@ -61,6 +61,7 @@ import {
   putWire,
 } from "../db/store.ts";
 import { readV3GraphInput } from "./graph.ts";
+import { KITSHN2_PLUGIN } from "@kitshn/core/plugin-names";
 
 /**
  * The v2 secrets that stay in place, as the v2 state export leaves them out (K-1831). The list is the one of the
@@ -302,7 +303,7 @@ function nativeCard(
     case "kitshn.admin":
       // v3 has no admin card: the top Room holds what this card gave (`planImport`). The card stays as a plain card
       // that keeps the v2 record, and an owner can delete it.
-      return { kind: KITSHN2_KIND, body: { ...face, type: resource.kind, v2 } };
+      return { kind: KITSHN2_PLUGIN, body: { ...face, type: resource.kind, v2 } };
     case "site.compose":
       // The v2 Compose project of an app is its card id, as the v3 `compose` plugin names it (`projectOf`).
       return { kind: "compose-app", body: { ...face, project: resource.id, v2 } };
@@ -313,18 +314,12 @@ function nativeCard(
       // A Worker with no deploy has no script to name, so it stays a v2 card until its first v3 deploy.
       return isCfApp(app)
         ? { kind: "cf-app", body: app }
-        : { kind: KITSHN2_KIND, body: { ...face, type: resource.kind, v2 } };
+        : { kind: KITSHN2_PLUGIN, body: { ...face, type: resource.kind, v2 } };
     }
     default:
-      return { kind: KITSHN2_KIND, body: { ...face, type: resource.kind, v2 } };
+      return { kind: KITSHN2_PLUGIN, body: { ...face, type: resource.kind, v2 } };
   }
 }
-
-/**
- * The legacy kind of an imported kitshn 2 card that v3 serves with no plugin, such as `kitshn.admin` or `site.static`:
- * it becomes the `external:kitshn2` capability, whose config keeps the v2 kind as `type` and the v2 record.
- */
-const KITSHN2_KIND = "kitshn2";
 
 /**
  * The newest deployed Worker script of a v2 resource, from the v2 `deploys` table that the import keeps. null: the

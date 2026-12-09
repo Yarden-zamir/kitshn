@@ -111,7 +111,11 @@ describe("createRegistry", () => {
     const names = [...registry.ops.keys()];
     expect(names).toContain("cf-app.logs_live");
     expect(names).toContain("secrets.inject");
-    // The kernel decodes Wire ops with its own op name schema; every plugin op must pass it.
+    // The kernel decodes Wire ops with its own op name schema; every plugin op must pass it. A read of a card's keys
+    // names a key in a Wire (`secrets.read.<KEY>`), never the bare op.
+    const wireOps = names.map((name) =>
+      name === "secrets.read" || name === "values.read" ? `${name}.*` : name,
+    );
     expect(() =>
       decodeOpInput("wire.set", {
         wireId: null,
@@ -119,7 +123,7 @@ describe("createRegistry", () => {
         targetId: "r",
         who: "m",
         level: "use",
-        ops: names,
+        ops: wireOps,
         needsPasskey: false,
         asks: null,
         endsAt: null,

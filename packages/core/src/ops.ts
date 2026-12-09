@@ -36,7 +36,12 @@ const Time = Schema.Int.check(Schema.isGreaterThan(0));
  */
 export const OP_PATTERN =
   /^(?:\*|[a-z][a-z0-9-]*\.(?:\*|[a-z][a-z0-9_]*(?:\.(?:\*|[A-Za-z_][A-Za-z0-9_]{0,127}))?))$/;
-const OpPattern = Schema.String.check(Schema.isPattern(OP_PATTERN));
+/** The reads of a card's keys need a key in a Wire (`secrets.read.<KEY>`, `secrets.read.*`): the bare op covers none. */
+const KEYED_OPS: ReadonlySet<string> = new Set(["secrets.read", "values.read"]);
+const OpPattern = Schema.String.check(
+  Schema.isPattern(OP_PATTERN),
+  Schema.makeFilter((op: string) => (KEYED_OPS.has(op) ? `name a key: ${op}.<KEY> or ${op}.*` : undefined)),
+);
 const Ops = Schema.Array(OpPattern).check(Schema.isMinLength(1), Schema.isMaxLength(50), Schema.isUnique());
 
 const Changed = Schema.Struct({ changeId: ChangeId });

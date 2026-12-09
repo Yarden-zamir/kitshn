@@ -5,6 +5,7 @@
 // - `deploy.compose_start` / `deploy.job_status`: asynchronous Compose source-bundle deploys on the target machine
 //   daemon over `/connect`, avoiding Cloudflare's 100s proxy timeout on long Docker/Rust builds.
 import {
+  hasFullControl,
   EVERYONE_MEMBER_ID,
   KITSHN_ROOM_ID,
   PRIVATE_ROOM_ID,
@@ -41,7 +42,7 @@ import {
   type JsonObject,
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
-import { pluginNameProblem } from "@kitshn/core/plugin-names";
+import { KITSHN2_PLUGIN, pluginNameProblem } from "@kitshn/core/plugin-names";
 import type { JobCommand, PluginReport } from "../../../../daemon/src/v3/protocol.ts";
 import {
   RecipeActions,
@@ -704,7 +705,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           const previewId = previewCardId(input.cardId, input.pr);
           // A preview runs what its app runs: the workload of the app, or an imported kitshn 2 static site as a Worker.
           const legacyStatic =
-            capabilityConfig(parent, externalCapability("kitshn2"))?.["type"] === "site.static";
+            capabilityConfig(parent, externalCapability(KITSHN2_PLUGIN))?.["type"] === "site.static";
           const runtime: CapabilityKey | null = legacyStatic ? "workload" : runtimeCapability(parent);
           if (runtime === null)
             throw new PluginError("invalid", `Card ${input.cardId} runs nothing to preview.`);
@@ -767,8 +768,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                 effectiveAudience(graph, roomTarget(requested), context.now).grants.some(
                   (grant) =>
                     callerLeaves(context.caller.memberId).has(grant.leafId) &&
-                    grant.level === "control" &&
-                    grant.ops === null &&
+                    hasFullControl(grant) &&
                     grant.asks === null,
                 );
               if (!allowedRoom)
@@ -784,8 +784,11 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             const parentName = parentCard ? cardTitle(parentCard) : input.cardId;
             const title = `${parentName} pr-${input.pr}`;
             const previous = existing === null ? null : capabilityConfig(existing, runtime);
+            // A new preview takes nothing of its app's config but the `type` of an external runtime: never its
+            // hostnames, env bindings or addresses.
+            const type = legacyStatic ? undefined : capabilityConfig(parent, runtime)?.["type"];
             const config: JsonObject = {
-              ...(previous ?? (legacyStatic ? {} : capabilityConfig(parent, runtime))),
+              ...(previous ?? (typeof type === "string" ? { type } : {})),
               ...(driver === null ? {} : { driver }),
               status: "online",
               address: input.hostname,
@@ -827,8 +830,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             const alreadyControls = audience.grants.some(
               (grant) =>
                 callerLeaves(context.caller.memberId).has(grant.leafId) &&
-                grant.level === "control" &&
-                grant.ops === null &&
+                hasFullControl(grant) &&
                 grant.asks === null,
             );
             if (!alreadyControls) {

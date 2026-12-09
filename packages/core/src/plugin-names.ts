@@ -37,6 +37,12 @@ export const BUILT_IN_PLUGINS: readonly string[] = [
   ...MACHINE_BUILT_IN_PLUGINS,
 ];
 
+/**
+ * The external capability of the imported kitshn 2 cards that v3 serves with no plugin (`external:kitshn2`, its `type`
+ * the kitshn 2 kind). No plugin takes the name, so none reaches those cards.
+ */
+export const KITSHN2_PLUGIN = "kitshn2";
+
 /** The fields of an app of a recipe (`App` of packages/kitshn/src/v3/recipe.ts, whose test checks this list). */
 export const APP_FIELDS: readonly string[] = [
   "compose",
@@ -66,6 +72,7 @@ export const RECIPE_RESERVED_NAMES: ReadonlySet<string> = new Set([
   ...APP_FIELDS,
   ...BUILT_IN_PLUGINS,
   ...BUILT_IN_CAPABILITIES,
+  KITSHN2_PLUGIN,
 ]);
 
 /** Why an external plugin cannot take this name, or null. `kernelNamespaces`: the namespaces of the kernel ops. */

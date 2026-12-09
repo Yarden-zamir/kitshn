@@ -202,7 +202,7 @@ import {
   type JoinContext,
 } from "./join.ts";
 import { KERNEL_NAMESPACES as KERNEL_OP_NAMESPACES } from "@kitshn/core";
-import { pluginNameProblem } from "@kitshn/core/plugin-names";
+import { KITSHN2_PLUGIN, pluginNameProblem } from "@kitshn/core/plugin-names";
 import {
   VAPID_META_KEY,
   askPushMessage,
@@ -1243,7 +1243,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const sql = this.ctx.storage.sql;
     const card = store.getCard(sql, cardId);
     if (card === null) return;
-    const legacy = externalCapability("kitshn2");
+    const legacy = externalCapability(KITSHN2_PLUGIN);
     const previous = capabilityConfig(card, "workload") ?? capabilityConfig(card, legacy) ?? {};
     const { type: _type, ...rest } = previous;
     this.ctx.storage.transactionSync(() => {

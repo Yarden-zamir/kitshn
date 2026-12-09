@@ -1,6 +1,7 @@
 // WP2.2: the desired Cloudflare state of the graph (docs/v3/architecture.md sections 1.1 and 2.2). Pure: the engine
 // (`engine.ts`) diffs this against `cf_objects` and makes the calls.
 import {
+  hasFullControl,
   EVERYONE_MEMBER_ID,
   KITSHN_ROOM_ID,
   atLeast,
@@ -459,12 +460,7 @@ export function freshPasskeyPolicy(graph: Graph, now: number): AccessPolicyBody 
   }
   if (graph.rooms.has(KITSHN_ROOM_ID))
     for (const grant of effectiveAudience(graph, roomTarget(KITSHN_ROOM_ID), now).grants)
-      if (
-        grant.verifier === "person" &&
-        grant.level === "control" &&
-        grant.ops === null &&
-        grant.asks === null
-      )
+      if (grant.verifier === "person" && hasFullControl(grant) && grant.asks === null)
         emails.push(grant.externalId.toLowerCase());
   if (emails.length === 0) return null;
   return {

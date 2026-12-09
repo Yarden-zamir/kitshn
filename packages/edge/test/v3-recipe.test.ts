@@ -373,6 +373,29 @@ describe("typed env: stores.check, stores.env and the bindings of the map (K-808
     expect(redos.body.error?.code).toBe("invalid");
   });
 
+  it("tells a caller with a Wire for one key nothing about the other keys of the card", async () => {
+    const object = await seed();
+    await inDb(object, (sql) => {
+      putWire(sql, wire("w-eve-web", { targetKind: "card", targetId: "web", who: "eve", level: "view" }));
+      putWire(
+        sql,
+        wire("w-eve-amb", { targetKind: "card", targetId: "shared", who: "eve", ops: ["secrets.read.AMB"] }),
+      );
+    });
+    const env = {
+      AMB: { kind: "secret", from: "shared", key: "AMB" },
+      MAIL: { kind: "secret", from: "shared", key: "SMTP_PASS" },
+      NOPE: { kind: "secret", from: "shared", key: "NOPE" },
+    };
+    const check = await data(object, eve, "stores.check", { cardId: "web", env });
+    const keys = Object.fromEntries(
+      (check["keys"] as { key: string; status: string }[]).map((each) => [each.key, each.status]),
+    );
+    // A sibling that exists and one that does not answer alike, so the check probes no key name.
+    expect(keys).toEqual({ AMB: "valid", MAIL: "hidden", NOPE: "hidden" });
+    for (const secret of SECRETS) expect(JSON.stringify(check)).not.toContain(secret);
+  });
+
   it("refuses bindings to a card that does not exist, and to a caller without control", async () => {
     const object = await seed();
     const notStore = await op(object, ana, "stores.set_bindings", {

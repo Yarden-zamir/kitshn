@@ -1,17 +1,18 @@
 // Schema 9: every card of schema 8 (`kind`, `body`) becomes capabilities, links and tags, in place and in one
-// transaction with the rest of the schema step (`migrateV3`). The Wires keep their reach: a store op of a Wire becomes
-// the `secrets.*` / `values.*` op that does the same, and a Wire that read a store gets the narrow `control` that a
-// read needs now. History keeps its card rows in the new shape, so Undo still works on changes from before.
+// transaction with the rest of the schema step (`migrateV3`). The Wires keep their reach over the keys of the stores
+// through narrow `control` Wires on each store card (`migrateWires`). History keeps its card rows in the new shape, so Undo still works on changes from before.
 import {
   CAPABILITY_RULES,
   KITSHN_ROOM_ID,
   isBuiltInCapability,
   isJsonObject,
   type JsonObject,
+  type Level,
 } from "@kitshn/core/client";
 import {
   convertLegacyCard,
   convertLegacyOps,
+  legacyStoreOps,
   LEGACY_STORE_KINDS,
   type ConvertedCard,
 } from "./legacy-cards.ts";
@@ -98,9 +99,6 @@ export function migrateCardsToCapabilities(sql: SqlStorage): void {
   const rows = sql
     .exec<LegacyRow>("SELECT id, kind, place_id, room_id, body FROM cards ORDER BY id")
     .toArray();
-  const storeCards = new Set(
-    rows.filter((row) => LEGACY_STORE_KINDS.includes(row.kind)).map((row) => row.id),
-  );
   for (const row of rows) {
     const card = convertLegacyCard(
       { id: row.id, kind: row.kind, placeId: row.place_id, roomId: row.room_id, body: parseBody(row.body) },
@@ -123,9 +121,9 @@ export function migrateCardsToCapabilities(sql: SqlStorage): void {
           capability,
         );
     }
-    // A link to a card that is gone has nothing to point at; the card keeps its other parts.
+    // A link to a card that is gone, or to the card itself, points at nothing; the card keeps its other parts.
     for (const link of card.links)
-      if (exists(sql, "cards", link.toCardId))
+      if (link.toCardId !== card.id && exists(sql, "cards", link.toCardId))
         sql.exec(
           "INSERT INTO card_links (from_card_id, relation, to_card_id, config) VALUES (?, ?, ?, ?)",
           card.id,
@@ -134,58 +132,63 @@ export function migrateCardsToCapabilities(sql: SqlStorage): void {
           JSON.stringify(link.config),
         );
   }
-  migrateWires(sql, rows, storeCards);
+  migrateWires(sql, rows);
   migrateHistory(sql, plugins);
 }
 
-const READS = ["secrets.read.*", "values.read.*"];
-
-/** Whether a former store card inherits this Wire: on the card, its Room, the parent of its Room, or the top Room. */
-function reachesStore(
-  sql: SqlStorage,
+/** The former store cards that inherit a Wire: on the card, in its Room or in that Room's parent, or anywhere for the top Room. */
+function storesReached(
   wire: WireRow,
   rows: readonly LegacyRow[],
-  storeCards: ReadonlySet<string>,
-) {
-  if (wire.target_kind === "card") return storeCards.has(wire.target_id);
-  if (wire.target_id === KITSHN_ROOM_ID) return storeCards.size > 0;
+  parents: ReadonlyMap<string, string | null>,
+): LegacyRow[] {
+  return rows.filter(
+    (row) =>
+      LEGACY_STORE_KINDS.includes(row.kind) &&
+      (wire.target_kind === "card"
+        ? row.id === wire.target_id
+        : wire.target_id === KITSHN_ROOM_ID ||
+          row.room_id === wire.target_id ||
+          parents.get(row.room_id) === wire.target_id),
+  );
+}
+
+/**
+ * Each Wire keeps what it gave, minus the key ops of the stores. What it let its holder do with the keys of a store
+ * card moves to a `control` Wire on that card alone (`<wireId>:<cardId>`, `legacyStoreOps`), never on a Room: a
+ * read of a card's keys needs `control` now, and `control` with `secrets.read.*` on a Room would also read the keys
+ * of its other cards, such as the API key of a proxy. A Wire whose ops were key ops only goes.
+ */
+function migrateWires(sql: SqlStorage, rows: readonly LegacyRow[]): void {
   const parents = new Map(
     sql
       .exec<{ id: string; parent_room_id: string | null }>("SELECT id, parent_room_id FROM rooms")
       .toArray()
       .map((room) => [room.id, room.parent_room_id]),
   );
-  return rows.some(
-    (row) =>
-      storeCards.has(row.id) &&
-      (row.room_id === wire.target_id || parents.get(row.room_id) === wire.target_id),
-  );
-}
-
-function migrateWires(sql: SqlStorage, rows: readonly LegacyRow[], storeCards: ReadonlySet<string>): void {
   for (const wire of sql.exec<WireRow>("SELECT * FROM wires ORDER BY id").toArray()) {
-    if (wire.ops !== null) {
-      const before = JSON.parse(wire.ops) as string[];
-      const { ops, readsOnly } = convertLegacyOps(before);
-      const level = readsOnly ? "control" : wire.level;
-      if (JSON.stringify(ops) !== JSON.stringify(before) || level !== wire.level)
-        sql.exec("UPDATE wires SET ops = ?, level = ? WHERE id = ?", JSON.stringify(ops), level, wire.id);
-      continue;
+    const before = wire.ops === null ? null : (JSON.parse(wire.ops) as string[]);
+    const level = wire.level as Level;
+    for (const store of storesReached(wire, rows, parents)) {
+      const ops = legacyStoreOps(level, before, store.kind);
+      if (ops.length === 0) continue;
+      sql.exec(
+        `INSERT INTO wires (id, target_kind, target_id, who, level, ops, needs_passkey, asks, ends_at)
+         VALUES (?, 'card', ?, ?, 'control', ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING`,
+        `${wire.id}:${store.id}`,
+        store.id,
+        wire.who,
+        JSON.stringify(ops),
+        wire.needs_passkey,
+        wire.asks,
+        wire.ends_at,
+      );
     }
-    // A full `use` Wire read the stores below it; a read of a card's values needs `control` now, narrowed to reads.
-    if (wire.level !== "use" || !reachesStore(sql, wire, rows, storeCards)) continue;
-    sql.exec(
-      `INSERT INTO wires (id, target_kind, target_id, who, level, ops, needs_passkey, asks, ends_at)
-       VALUES (?, ?, ?, ?, 'control', ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING`,
-      `${wire.id}:reads`,
-      wire.target_kind,
-      wire.target_id,
-      wire.who,
-      JSON.stringify(READS),
-      wire.needs_passkey,
-      wire.asks,
-      wire.ends_at,
-    );
+    if (before === null) continue;
+    const ops = convertLegacyOps(before);
+    if (ops.length === 0) sql.exec("DELETE FROM wires WHERE id = ?", wire.id);
+    else if (JSON.stringify(ops) !== JSON.stringify(before))
+      sql.exec("UPDATE wires SET ops = ? WHERE id = ?", JSON.stringify(ops), wire.id);
   }
 }
 

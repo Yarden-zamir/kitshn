@@ -164,6 +164,9 @@ async function checkMode(
   }
   const isCandidate =
     candidate !== null && candidate.storeId === source.storeId && candidate.key === source.storeKey;
+  // A key that the caller may not read is hidden whether or not the card has it, so a check probes no key name.
+  if (!isCandidate && !stores.readable(source.storeId, source.storeKey))
+    return { status: "hidden", message: null, value: null };
   // Only a `from` or an alias names a store that may lack the key: as with no store, the default stands in.
   if (isCandidate ? candidate.value === null : !stores.has(source.storeId, source.storeKey)) {
     if (spec.kind === "value" && spec.default !== undefined)
