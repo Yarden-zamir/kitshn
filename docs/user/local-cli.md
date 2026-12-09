@@ -96,6 +96,30 @@ To give a local MCP client (an editor or coding agent) the same tools, add one s
 
 `kitshn mcp` uses your `kitshn login` or `KITSHN_TOKEN` and reads it on each call. When your login expires, tool calls fail until you run `kitshn login` again in a terminal; the client needs no restart.
 
+On a joined machine, `kitshn mcp` is the one MCP server that an agent needs. Its catalog holds every tool of kitshn and two tools of the machine: `local_mesh_list` lists the cards of the loopback mesh, and `local_mesh_fetch` sends one HTTP request to one of them. `KITSHN_MESH_PORT=off` leaves the local tools out.
+
+## Keep services and Actions running on this machine: `kitshn apply`
+
+A local recipe, such as one in your dotfiles, can hold `service` apps (a process that the daemon keeps running) and `cardActions` apps. `kitshn apply` puts them on this machine through kitshn, with no GitHub run:
+
+```ts
+import { action, cardActions, defineApps, secret, service } from "kitshn";
+
+export default defineApps({
+  sync: service({ command: ["rclone", "sync", "remote:", "/srv/sync"], restart: "always", env: { TOKEN: secret.string() } }),
+  chores: cardActions({
+    actions: { tidy: action({ title: "Tidy", level: "control", run: () => ["tidy.sh"], trigger: "login" }) },
+  }),
+});
+```
+
+```sh
+kitshn apply --dir ~/dotfiles
+kitshn apply --app sync --machine vps-1
+```
+
+Each app goes to the card that the recipe names in `card`, else to the card of the machine whose name is the app key: a service card for a `service` app, a card with only Actions for a `cardActions` app. When there is none, `apply` makes it in Private. A card of another kind with that name stops the apply, so it never takes over a card that is not the app's: give the app its `card`. A service runs a command of your choice on the host, so `apply` needs `exec.run` (or full `control`) on the machine. `restart` is `always`, `on-failure` (default) or `never`; after an exit the daemon waits 1 s, doubling to 1 min, and starts over after a run of a minute. The daemon keeps the env of a service in memory only: after a daemon restart, a service that has an env waits (`needs-env`) until the next `kitshn apply` instead of starting without its secrets. Read the output with `kitshn op service.logs '{"cardId":"<card>"}'`. Other apps go with `kitshn deploy`.
+
 ## Run a build on another machine: `kitshn run --sync`
 
 ```sh
@@ -192,23 +216,23 @@ When a signature asks for approval, the agent prints the `/ask` link and a short
 
 ## Reach your cards from local tools: `kitshn mesh`
 
-On a joined machine, the loopback mesh lets a browser, `curl` or a script reach the cards that the machine has Wires to, with no login. The daemon adds the machine's token.
+On a joined machine, the loopback mesh lets a browser, `curl` or a script reach the cards that the machine has Wires to, with no login. For a card on another machine, the daemon adds the machine's token. A card on this same machine gets the request straight on its local port or socket, with no token and no Cloudflare.
 
-It is off by default, because on a machine shared by several OS users, any of them could use the machine's access through the local port. Turn it on in the daemon's service environment:
+The mesh is on by default, on port 4783. On a machine shared by several OS users, any of them can use the machine's access through the local port. To turn it off, or to move it, set `KITSHN_MESH_PORT` in the daemon's service environment:
 
 ```sh
 # Linux (systemd)
 systemctl --user edit kitshn        # add the two lines below, then save
 #   [Service]
-#   Environment=KITSHN_MESH_PORT=on
+#   Environment=KITSHN_MESH_PORT=off
 systemctl --user restart kitshn
 
 # macOS (until you log out)
-launchctl setenv KITSHN_MESH_PORT on
+launchctl setenv KITSHN_MESH_PORT off
 launchctl kickstart -k gui/$(id -u)/com.kitshn.daemon
 ```
 
-`on` uses port 4783; a number picks another port. Then list the addresses:
+`off` turns it off; a number picks another port. List the addresses:
 
 ```sh
 kitshn mesh

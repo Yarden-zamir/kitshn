@@ -1,11 +1,13 @@
 // The loopback mesh: a browser, CLI or script on this machine reaches a peer card (the reach list of link.ts) at
 // `http://<slug>.kitshn.localhost:<port>`. Every `*.localhost` name resolves to loopback with no setup (RFC 6761), so
-// this needs no root, no hosts file and no mDNS. The daemon adds the machine's Access token, as link.sock does, with
-// the same forwarding (`linkListener`). Sessions stay on link.sock only: the mesh reaches peers of the reach list and
-// nothing else.
+// this needs no root, no hosts file and no mDNS. For a peer on another machine the daemon adds the machine's Access
+// token, as link.sock does, with the same forwarding (`linkListener`). A peer on this same machine (`local`) goes
+// straight to its loopback port or Unix socket, with no token and no Cloudflare in between. Sessions stay on link.sock
+// only: the mesh reaches peers of the reach list and nothing else.
 import type { IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
 import {
+  type LinkFound,
   type LinkOptions,
   type LinkRefusal,
   type ReachTable,
@@ -14,22 +16,23 @@ import {
   requestUrl,
   peerAddress,
 } from "./link.ts";
-import { HOSTNAME, type MeshRoute, type Peer } from "./protocol.ts";
+import { HOSTNAME, type MeshRoute, type Peer, type Service } from "./protocol.ts";
 import { errorText } from "./run.ts";
 
-/** The port of the mesh when `KITSHN_MESH_PORT=on`. */
+/** The port of the mesh by default and with `KITSHN_MESH_PORT=on`. */
 export const MESH_PORT = 4783;
 export const MESH_DOMAIN = "kitshn.localhost";
 
 /**
- * The port from `KITSHN_MESH_PORT`. Off (null) by default to preserve K-701 OS-user isolation on shared machines;
- * set `KITSHN_MESH_PORT=on` (uses `MESH_PORT`) or a decimal port `1`..`65535` to turn the loopback mesh on.
+ * The port from `KITSHN_MESH_PORT`: `MESH_PORT` by default, so the wired cards of a joined machine work locally out of
+ * the box. `off` (or `0`) turns it off, for a shared machine whose other OS users must not reach peers with the
+ * machine's token (K-701); a decimal port `1`..`65535` moves it.
  */
 export function meshPortOf(env: Record<string, string | undefined>): number | null {
   const value = env["KITSHN_MESH_PORT"]?.trim() ?? "";
   const lower = value.toLowerCase();
-  if (lower === "" || lower === "0" || lower === "off") return null;
-  if (lower === "on") return MESH_PORT;
+  if (lower === "0" || lower === "off") return null;
+  if (lower === "" || lower === "on") return MESH_PORT;
   if (!/^[0-9]+$/.test(value))
     throw new Error(
       `KITSHN_MESH_PORT is ${value}: give a decimal port from 1 to 65535, on (${MESH_PORT}), or off.`,
@@ -58,7 +61,35 @@ function peersOf(peers: readonly Peer[], label: string): readonly Peer[] {
   return peers.filter((peer) => peer.slug === label);
 }
 
-const routablePeer = (peer: Peer, scheme: "https" | "http"): boolean => peerAddress(peer, scheme) !== null;
+const routablePeer = (peer: Peer, scheme: "https" | "http"): boolean =>
+  peer.local === true || peerAddress(peer, scheme) !== null;
+
+/** Where the mesh sends a request for a card of this machine: its loopback port or Unix socket, or null for none. */
+export type LocalTargets = (cardId: string) => Service | null;
+
+/** The request of a `local` peer at its own service: `http://127.0.0.1:<port>` or the socket, never the machine token. */
+export function localPeerTarget(
+  peer: Peer,
+  pathAndSearch: string,
+  localTargets: LocalTargets,
+): LinkFound | LinkRefusal {
+  const service = localTargets(peer.cardId);
+  if (service === null)
+    return { error: `the card ${peer.cardId} runs on this machine but serves nothing yet.`, status: 502 };
+  const host = service.kind === "port" ? `127.0.0.1:${service.port}` : "localhost";
+  let target: URL;
+  try {
+    target = new URL(`http://${host}${pathAndSearch}`);
+  } catch {
+    return { error: `${pathAndSearch} makes no URL.`, status: 400 };
+  }
+  if (target.host !== host) return { error: `${pathAndSearch} leaves the card.`, status: 400 };
+  return {
+    cardId: peer.cardId,
+    target,
+    local: service.kind === "unix" ? { unix: service.path } : {},
+  };
+}
 
 /** The route of each peer. A slug that names more than one peer, or another peer's card id, is ambiguous. */
 export function meshRoutes(
@@ -143,7 +174,11 @@ export interface MeshServer {
  * Binding both families matches OS resolvers that return `::1` first for `*.localhost` and prevents another local user
  * from squatting the IPv6 loopback port. Never crashes the daemon: listen errors log why and return `port: null`.
  */
-export async function serveMesh(port: number, options: LinkOptions): Promise<MeshServer> {
+export async function serveMesh(
+  port: number,
+  options: LinkOptions & { readonly localTargets?: LocalTargets },
+): Promise<MeshServer> {
+  const localTargets = options.localTargets ?? (() => null);
   const scheme = options.scheme ?? "https";
   let bound = port;
   const routes = () => meshRoutes(options.reach.list(), bound, scheme);
@@ -157,7 +192,10 @@ export async function serveMesh(port: number, options: LinkOptions): Promise<Mes
       return (request.method === "GET" || request.method === "HEAD") && url.pathname === "/"
         ? { reply: { routes: routes() } }
         : { error: `${MESH_DOMAIN} lists the mesh at / and serves nothing else.`, status: 404 };
-    const target = peerTarget(found.peer, `${url.pathname}${url.search}`, scheme);
+    const target =
+      found.peer.local === true
+        ? localPeerTarget(found.peer, `${url.pathname}${url.search}`, localTargets)
+        : peerTarget(found.peer, `${url.pathname}${url.search}`, scheme);
     if ("error" in target) return target;
     // The peer sees its own origin, as when a browser opens it directly; `fromOtherSite` checked the caller's.
     return { ...target, origin: target.target.origin };

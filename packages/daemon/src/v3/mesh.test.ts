@@ -14,8 +14,9 @@ const reachOf = (...peers: Peer[]) => {
 };
 
 describe("meshPortOf", () => {
-  it("is opt-in by default, accepts on or a decimal port, and rejects non-decimal values", () => {
-    expect(meshPortOf({})).toBeNull();
+  it("is on by default, accepts on or a decimal port, turns off with off or 0, and rejects non-decimal values", () => {
+    expect(meshPortOf({})).toBe(4783);
+    expect(meshPortOf({ KITSHN_MESH_PORT: "" })).toBe(4783);
     expect(meshPortOf({ KITSHN_MESH_PORT: "on" })).toBe(4783);
     expect(meshPortOf({ KITSHN_MESH_PORT: "ON" })).toBe(4783);
     expect(meshPortOf({ KITSHN_MESH_PORT: "9000" })).toBe(9000);
@@ -363,5 +364,54 @@ describe("serveMesh on loopback", () => {
     expect(mesh.port).toBeNull();
     expect(logs.join("\n")).toContain(`the port ${port} is in use`);
     mesh.stop();
+  });
+});
+
+describe("same-machine peers", () => {
+  it("go straight to the loopback port of the card, with no machine token, and over a Unix socket too", async () => {
+    const seen: Headers[] = [];
+    const app = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch(req) {
+        seen.push(req.headers);
+        return new Response(`local ${new URL(req.url).pathname}`);
+      },
+    });
+    onTestFinished(() => void app.stop(true));
+    const socketPath = `${process.env["TMPDIR"] ?? "/tmp"}/kitshn-mesh-${crypto.randomUUID().slice(0, 8)}.sock`;
+    const viaSocket = Bun.serve({ unix: socketPath, fetch: () => new Response("over the socket") });
+    onTestFinished(() => void viaSocket.stop(true));
+    const reach = reachOf(
+      { cardId: C("web"), machineId: "m1", address: "web", local: true },
+      { cardId: C("sock"), machineId: "m1", address: "sock", local: true },
+      { cardId: C("idle"), machineId: "m1", address: "idle", local: true },
+    );
+    const mesh = await serveMesh(0, {
+      reach,
+      token: () => ({ clientId: "machine-id", clientSecret: "machine-secret" }),
+      log: () => {},
+      scheme: "http",
+      localTargets: (cardId) =>
+        cardId === "web"
+          ? { kind: "port", port: app.port! }
+          : cardId === "sock"
+            ? { kind: "unix", path: socketPath }
+            : null,
+    });
+    onTestFinished(() => mesh.stop());
+    const port = mesh.port!;
+    expect(await send(port, `web.kitshn.localhost:${port}`, "/hello")).toMatchObject({
+      status: 200,
+      body: "local /hello",
+    });
+    expect(seen[0]!.get("cf-access-client-id")).toBeNull();
+    expect(await send(port, `sock.kitshn.localhost:${port}`, "/")).toMatchObject({
+      status: 200,
+      body: "over the socket",
+    });
+    // A card that serves nothing yet answers 502, never a request elsewhere.
+    expect((await send(port, `idle.kitshn.localhost:${port}`, "/")).status).toBe(502);
+    expect(mesh.routes().map((route) => route.slug)).toEqual(["web", "sock", "idle"]);
   });
 });

@@ -8,6 +8,7 @@ import {
   planDesired,
   type AccessAppListing,
   type DesiredCfObject,
+  type Exposure,
   type PlacedTunnel,
 } from "./plan.ts";
 import { EDGE_SCRIPT, HOUR, T0, ZONE, exposure, plan, wire, world } from "./testkit.ts";
@@ -497,6 +498,50 @@ describe("planDesired tunnel ingress (K-603, K-1105, K-1623, #348)", () => {
       tunnels: placed([], { "money.example.com": "money" }),
     });
     expect(result.keptHostnames).toEqual([]);
+  });
+});
+
+describe("planDesired on a lan place (Place.ingress)", () => {
+  const onMac = (ingress: "tunnel" | "lan") =>
+    world([], {
+      ingress,
+      cards: [{ id: "app", kind: "compose-app", public: true, body: { hostnames: ["app.example.com"] } }],
+    });
+  const appExposure: Exposure = {
+    cardId: "app" as CardId,
+    hostname: "app.example.com",
+    zoneId: ZONE,
+    target: { kind: "tunnel", tunnelId: "tun-1", service: "http://localhost:8080", offline: false },
+  };
+  const placedApp: ReadonlyMap<string, PlacedTunnel> = new Map([
+    ["tun-1", { placed: new Map([["app.example.com", "app" as CardId]]), applied: [] }],
+  ]);
+
+  it("makes no DNS record, Tunnel route or Access app for a card on a lan place, even with an everyone Wire", () => {
+    const tunnel = plan(onMac("tunnel"), [appExposure]);
+    expect(tunnel.objects.map((object) => object.kind)).toEqual(
+      expect.arrayContaining(["dns", "tunnel_ingress", "access_app"]),
+    );
+    // `placedTunnels` (cloudflare.ts) names no tunnel of a lan place, so nothing there holds or keeps a route.
+    const lan = plan(onMac("lan"), [appExposure]);
+    expect(lan.objects).toEqual([]);
+    expect(lan.keptHostnames).toEqual([]);
+    // A lan card that a tunnel of the place still names keeps no Access app and no DNS record either.
+    const placed = plan(onMac("lan"), [], T0, "off", { tunnels: placedApp });
+    expect(ofKind(placed.objects, "access_app")).toEqual([]);
+    expect(ofKind(placed.objects, "dns")).toEqual([]);
+  });
+
+  it("keeps the session host of a lan machine behind the kitshn sessions app", () => {
+    const session: Exposure = {
+      ...appExposure,
+      cardId: "mac" as CardId,
+      hostname: "kitshn-s-mac.example.com",
+    };
+    const lan = plan(onMac("lan"), [session], T0, "off", {
+      sessions: { hostnames: ["kitshn-s-mac.example.com"], people: ["alice@example.com"], tokenIds: [] },
+    });
+    expect(ofKind(lan.objects, "dns").map((record) => record.key)).toEqual(["kitshn-s-mac.example.com"]);
   });
 });
 

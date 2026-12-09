@@ -94,6 +94,30 @@ describe("files", () => {
     expect([...objects.keys()]).toEqual(["files/f1/report.pdf"]);
   });
 
+  it("leaves a site on a machine to its daemon: no publish, no R2 exposure", async () => {
+    const onMachine = cardsOf({
+      id: "m1",
+      kind: "site",
+      body: { hostname: "m.example.com" },
+      placeId: "vps",
+    });
+    const files = filesPlugin({ bucket: fakeBucket().bucket, cards: onMachine });
+    await expect(
+      callPlugin(
+        files,
+        "files.publish",
+        { cardId: "m1", path: "a.html", contentType: "text/html" },
+        { body: body("a") },
+      ),
+    ).rejects.toMatchObject({ code: "invalid" });
+    const registry = createRegistry([files]);
+    expect(
+      registry.exposuresOf(
+        pluginCard({ id: cardId("m1"), kind: "site", body: { hostname: "m.example.com" }, placeId: "vps" }),
+      ),
+    ).toEqual([]);
+  });
+
   it("exposes a site with a hostname as an r2 exposure of its prefix", () => {
     const registry = createRegistry([filesPlugin({ bucket: fakeBucket().bucket, cards })]);
     expect(

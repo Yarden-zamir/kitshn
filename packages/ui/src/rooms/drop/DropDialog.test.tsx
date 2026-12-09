@@ -17,7 +17,7 @@ const machine = (id: string): DropMachine => ({
 const ops: DropOps = {
   kernel: vi.fn() as unknown as DropOps["kernel"],
   plugin: vi.fn(),
-  uploadBundle: vi.fn(),
+  deployBundle: vi.fn(),
 };
 
 const choice = (extra: Partial<DropCandidate>): DropCandidate => ({

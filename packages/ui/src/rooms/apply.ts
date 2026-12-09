@@ -38,6 +38,12 @@ export function applyCall(snapshot: RoomsSnapshot, call: Call, newId: string): R
     graph: { ...graph, ...patch },
   });
   switch (call.name) {
+    case "card.set_place": {
+      const { cardId, placeId } = call.input;
+      return withGraph({
+        cards: graph.cards.map((card) => (card.id === cardId ? { ...card, placeId } : card)),
+      });
+    }
     case "card.move": {
       const { cardId, toRoomId } = call.input;
       return withGraph({
@@ -196,6 +202,20 @@ export function applyCall(snapshot: RoomsSnapshot, call: Call, newId: string): R
             machine !== null
               ? { ...place.config, machine: { ...(machine as JsonObject), labels: [...labels] } }
               : { ...place.config, labels: [...labels] };
+          return {
+            ...card,
+            capabilities: { ...card.capabilities, place: { ...place, version: place.version + 1, config } },
+          };
+        }),
+      });
+    }
+    case "place.set_ingress": {
+      const { placeId, ingress } = call.input;
+      return withGraph({
+        cards: graph.cards.map((card) => {
+          const place = card.capabilities.place;
+          if (card.id !== placeId || place === undefined) return card;
+          const config: JsonObject = { ...place.config, ingress };
           return {
             ...card,
             capabilities: { ...card.capabilities, place: { ...place, version: place.version + 1, config } },

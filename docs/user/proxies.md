@@ -54,7 +54,7 @@ curl https://<admin host>/proxy/<cardId>/v1/messages \
   -H "content-type: application/json" -d @request.json
 ```
 
-On a joined machine, turn on the loopback mesh first (`KITSHN_MESH_PORT=on`, see [the loopback mesh](local-cli.md#reach-your-cards-from-local-tools-kitshn-mesh)). Then run `kitshn mesh` to list the address of each proxy:
+On a joined machine, the loopback mesh is on by default (see [the loopback mesh](local-cli.md#reach-your-cards-from-local-tools-kitshn-mesh)). Run `kitshn mesh` to list the address of each proxy:
 
 ```sh
 kitshn mesh

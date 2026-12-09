@@ -2,12 +2,15 @@
 // - `deploy.ensure_card`: resolves (and on the first deploy creates) the prod card of a repo app, with an Ask when
 //   the caller lacks the Room or machine.
 // - `deploy.preview_ensure` / `deploy.preview_remove`: ephemeral PR preview cards derived from a parent prod card.
-// - `deploy.compose_start` / `deploy.job_status`: asynchronous Compose source-bundle deploys on the target machine
-//   daemon over `/connect`, avoiding Cloudflare's 100s proxy timeout on long Docker/Rust builds.
+// - `deploy.start`: a deploy of a source bundle on the machine of a card. It answers the Pass of a Session to the
+//   `<driver>.deploy_bundle` op of the daemon, and the client streams the bundle over it: no copy rests in kitshn or R2,
+//   no size cap of a request applies, and an offline machine fails at once. `deploy.job_status` reads a Job's output.
 import {
   hasFullControl,
   EVERYONE_MEMBER_ID,
   KITSHN_ROOM_ID,
+  PLACE_EDGE_ID,
+  previewLink,
   PRIVATE_ROOM_ID,
   jsonSchemaProblem,
   type ApprovedRoom,
@@ -17,6 +20,7 @@ import {
   effectiveAudience,
   evaluateRule,
   holdsGrant,
+  getLeaf,
   leavesOf,
   roomTarget,
   targetKey,
@@ -27,9 +31,6 @@ import {
   type RoomId,
   type WireGrant,
   CardDeployStateSchema,
-  CommitShaSchema,
-  DeployStrategySchema,
-  HealthcheckSchema,
   composeOps,
   redeployCommand,
   isPlaceCard,
@@ -43,7 +44,7 @@ import {
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import { KITSHN2_PLUGIN, pluginNameProblem } from "@kitshn/core/plugin-names";
-import type { JobCommand, PluginReport } from "../../../../daemon/src/v3/protocol.ts";
+import type { PluginReport } from "../../../../daemon/src/v3/protocol.ts";
 import {
   RecipeActions,
   RecipePreviewLimits,
@@ -70,9 +71,10 @@ import { defaultScriptName } from "../plugins/cf-app.ts";
 import { callerRepo, repoRunOf } from "./asks.ts";
 import { cardTitle, loadGraph } from "./graph.ts";
 import type { ConnectBridge } from "./connect.ts";
-import { jobAudience, type Broadcast } from "./events.ts";
+import type { Broadcast } from "./events.ts";
 import { deleteCardSiteMeta } from "./site-meta.ts";
 import { trackSiteCard } from "./site-retention.ts";
+import { actionsOf } from "./exec.ts";
 import { checkActions, stampActions } from "./schedules.ts";
 import { PAUSED_MESSAGE, canClosedPrTearDown, gateDeployEnsure, pauseModeOf } from "./op.ts";
 import {
@@ -84,23 +86,9 @@ import {
 } from "./placement.ts";
 
 export const DEPLOY_PLUGIN = "deploy";
-export const DEPLOY_BUNDLES_KIND = "deploy-bundles";
 export const JOB_OUTPUT_KIND = "job-output";
 /** Maximum characters of streaming job output kept in `plugin_kv` per job. */
 export const JOB_OUTPUT_MAX_CHARS = 64 * 1024;
-/** Maximum source bundle size in bytes (under Cloudflare's 100 MB request body limit). */
-export const MAX_BUNDLE_BYTES = 95 * 1024 * 1024;
-
-/** Maximum age of an unclaimed or stale R2 compose bundle before the DO alarm sweeps it (1 hour). */
-export const BUNDLE_TTL_MS = 60 * 60 * 1000;
-
-export interface StoredBundle {
-  readonly cardId: CardId;
-  readonly placeId: CardId;
-  readonly createdAt: number;
-  readonly consumed?: boolean;
-}
-
 export interface JobOutputState {
   readonly offset: number;
   readonly text: string;
@@ -110,12 +98,9 @@ const Text = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096)
 const Hostname = Schema.String.check(
   Schema.isPattern(/^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/),
 );
-const Port = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65535 }));
 const PrNumber = Schema.Int.check(Schema.isGreaterThan(0), Schema.isLessThanOrEqualTo(9_999_999));
 /** The key of one app of a repo, as `AppKey` of the kitshn recipe (packages/kitshn/src/v3/recipe.ts). */
 const AppKey = Schema.String.check(Schema.isPattern(/^[a-z0-9][a-z0-9-]{0,31}$/));
-
-const newJobNumber = () => Number(crypto.getRandomValues(new BigUint64Array(1))[0]! >> 11n);
 
 const encodeJson = (value: unknown): ArrayBuffer => {
   const bytes = new TextEncoder().encode(JSON.stringify(value));
@@ -144,51 +129,6 @@ export function previewCardId(parentCardId: CardId, pr: number): CardId {
 function previewWireId(previewId: CardId, memberId: MemberId): string {
   const safeMember = memberId.replace(/[^A-Za-z0-9_.-]+/g, "_").slice(0, 60);
   return `w:${previewId}:deploy:${safeMember}`;
-}
-
-export function putBundleRecord(sql: SqlStorage, bundleId: string, record: StoredBundle): void {
-  store.putPluginKv(sql, DEPLOY_BUNDLES_KIND, bundleId, encodeJson(record));
-}
-
-export function getBundleRecord(sql: SqlStorage, bundleId: string): StoredBundle | null {
-  const blob = store.getPluginKv(sql, DEPLOY_BUNDLES_KIND, bundleId);
-  if (blob === null) return null;
-  try {
-    const parsed = JSON.parse(new TextDecoder().decode(blob)) as StoredBundle;
-    if (typeof parsed.cardId === "string" && typeof parsed.placeId === "string") return parsed;
-    return null;
-  } catch {
-    return null;
-  }
-}
-
-export function deleteBundleRecord(sql: SqlStorage, bundleId: string): void {
-  store.deletePluginKv(sql, DEPLOY_BUNDLES_KIND, bundleId);
-}
-
-/** Deletes expired bundle records older than `maxAgeMs` and returns their bundle IDs for R2 cleanup. */
-export function sweepExpiredBundles(sql: SqlStorage, now: number, maxAgeMs = BUNDLE_TTL_MS): string[] {
-  const rows = sql
-    .exec<{ scope_key: string; blob: ArrayBuffer }>(
-      "SELECT scope_key, blob FROM plugin_kv WHERE plugin_kind = ?",
-      DEPLOY_BUNDLES_KIND,
-    )
-    .toArray();
-  const expired: string[] = [];
-  for (const row of rows) {
-    let createdAt = 0;
-    try {
-      const parsed = JSON.parse(new TextDecoder().decode(row.blob)) as Partial<StoredBundle>;
-      if (typeof parsed.createdAt === "number") createdAt = parsed.createdAt;
-    } catch {
-      createdAt = 0;
-    }
-    if (now - createdAt >= maxAgeMs) {
-      store.deletePluginKv(sql, DEPLOY_BUNDLES_KIND, row.scope_key);
-      expired.push(row.scope_key);
-    }
-  }
-  return expired;
 }
 
 export function readJobOutputState(sql: SqlStorage, jobId: string): JobOutputState {
@@ -238,6 +178,12 @@ export function previewDeployOf(
   return { previewGroup: group, previewLimits: normalizePreviewLimits(limits) };
 }
 
+/** The caller of a daemon op as the daemon sees it: the leaf and what proves it. */
+function callerOf(graph: Graph, memberId: MemberId) {
+  const leaf = getLeaf(graph, memberId);
+  return { leafId: memberId, verifier: leaf.verifier, externalId: leaf.externalId };
+}
+
 export interface DeployPluginConfig {
   readonly sql: SqlStorage;
   /** The Durable Object storage, for the One-Rule gate of `deploy.ensure_card` (Asks need `transactionSync`). */
@@ -246,7 +192,7 @@ export interface DeployPluginConfig {
   readonly askKey: () => Promise<Uint8Array<ArrayBuffer>>;
   /** Live daemon status of a machine, for the machine choice of `deploy.ensure_card`. */
   readonly machineStatus: (placeId: CardId) => PlaceRuntimeInfo;
-  readonly bridge: Pick<ConnectBridge, "sendJob"> | null;
+  readonly bridge: Pick<ConnectBridge, "sendJob" | "sessionOp"> | null;
   readonly publish: (events: readonly Broadcast[]) => void;
   /** Schedules Cloudflare reconciliation after a card/wire mutation. */
   readonly scheduleReconcile: () => Promise<void>;
@@ -261,8 +207,6 @@ export interface DeployPluginConfig {
   ) => void;
   /** `use` on the zone card of each hostname that the card does not hold yet, for the gate of a first deploy. */
   readonly zoneRequirements?: (claim: HostClaim, op: string) => Requirement[];
-  /** Deletes an R2 bundle when a compose job fails to dispatch. */
-  readonly onBundleDone?: (bundleId: string) => void;
   /** The zones and the trusted GitHub owners of this kitshn, for `deploy.context`. */
   readonly context?: () => {
     readonly zone: string | null;
@@ -383,8 +327,11 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           "Find or create the app card of a deploy, by app key and hostnames. Creating a card can need approval to place it on a machine.",
         input: Schema.Struct({
           key: AppKey,
-          /** The workload driver of the app: a Compose project on a machine, or a Worker on the edge. */
-          driver: Schema.Literals(["compose", "cf-worker"]),
+          /**
+           * The workload driver of the app: a Compose project on a machine, a Worker on the edge, or a site, on the
+           * edge or, with `runsOn`, on a machine.
+           */
+          driver: Schema.Literals(["compose", "cf-worker", "site"]),
           hostnames: Schema.Array(Hostname).check(Schema.isMaxLength(5)),
           cardId: Schema.optionalKey(Schema.NullOr(CardIdSchema)),
           runsOn: Schema.optionalKey(Schema.Array(Text).check(Schema.isMaxLength(20))),
@@ -484,9 +431,11 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           ].sort();
           // The Ask text is also its argsHash: it names everything that the new card gets, so an approval covers
           // exactly this card and a call with other hostnames or Room makes a new Ask.
-          const what = input.driver === "cf-worker" ? "Worker app" : "Compose app";
-          const where =
-            input.driver === "cf-worker" ? "" : ` on a machine with ${["deploy", ...runsOn].join(", ")}`;
+          // A Worker, and a site with no `runsOn`, run on place-edge; the rest on a machine that the labels pick.
+          const onEdge =
+            input.driver === "cf-worker" || (input.driver === "site" && input.runsOn === undefined);
+          const what = { "cf-worker": "Worker app", site: "site", compose: "Compose app" }[input.driver];
+          const where = onEdge ? "" : ` on a machine with ${["deploy", ...runsOn].join(", ")}`;
           const suggested =
             suggestion.missingRoom === null && suggestion.wires.length === 0
               ? ""
@@ -498,7 +447,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           let answer: AskSpec["answer"] = null;
           // A new hostname needs `use` on its zone card: in the same gate, so one Ask covers the whole first deploy.
           const zoneNeeds = config.zoneRequirements?.({ cardId, hostnames }, ENSURE_OP) ?? [];
-          if (input.driver === "cf-worker") {
+          if (onEdge) {
             const gated = await gateDeployEnsure(storage, caller.memberId, {
               askKey: await config.askKey(),
               op: ENSURE_OP,
@@ -512,6 +461,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               now,
             });
             answer = gated.answer;
+            placeId = PLACE_EDGE_ID;
           } else {
             const candidates = matchingPlaces(graph, runsOn, config.machineStatus);
             const verdictOn = (place: PlaceCandidate) =>
@@ -648,7 +598,8 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             hostnames,
             ...(hostnames[0] === undefined ? {} : { address: hostnames[0] }),
             ...(caller.oidcRepoId ? { repoId: caller.oidcRepoId } : {}),
-            ...(input.driver === "cf-worker" ? { script: defaultScriptName(cardId) } : { project: cardId }),
+            ...(input.driver === "cf-worker" ? { script: defaultScriptName(cardId) } : {}),
+            ...(input.driver === "compose" ? { project: cardId } : {}),
           };
           // One transaction: the new Room, the new Members, the card and its Wires land together, or none does.
           const finalRoomId = storage.transactionSync(() => {
@@ -925,45 +876,55 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           return { removed: true, cardId: previewId };
         },
       }),
-      compose_start: callOp({
+      start: callOp({
         description:
-          "Start a Docker Compose deploy of an uploaded source bundle on the machine of the card. Follow the job with deploy.job_status.",
+          'Start a deploy of a source bundle on the machine of the card (a compose app, or a site on a machine). Answers the Pass of a Session: send one JSON line {"env":{...}} and then the tar.gz bundle on its stdin, and read the output; the exit code is the result. Fails at once when the machine is offline.',
         input: Schema.Struct({
           cardId: CardIdSchema,
-          bundleId: Text,
-          file: Text,
+          /** The thumbprint of the Session key, as every op that answers a Pass takes it. */
+          key: Schema.String,
           hostnames: Schema.Array(Hostname).check(Schema.isMinLength(1), Schema.isMaxLength(5)),
-          port: Schema.NullOr(Port),
-          environment: Text,
-          recipeKey: Text,
-          env: Schema.Record(Schema.String, Schema.String),
-          dump: Schema.NullOr(
-            Schema.Struct({ service: Text, command: Schema.Array(Text).check(Schema.isMinLength(1)) }),
-          ),
+          /** The input of the `<driver>.deploy_bundle` op of the daemon, which decodes it (protocol.ts). */
+          bundle: Schema.Record(Schema.String, Schema.Unknown),
           /**
-           * The Actions of the recipe (K-1781), which the deploy writes to the `actions` key of the card
-           * body; `{}` removes them. Missing: the card keeps the Actions that it has.
+           * The Actions of the recipe (K-1781), which the deploy writes to the `actions` capability; `{}` removes them.
+           * Missing: the card keeps the Actions that it has.
            */
           actions: Schema.optionalKey(RecipeActions),
           /** K-906: the shared cap of the previews of the app. Only a preview card forwards it. */
           previewLimits: Schema.optionalKey(RecipePreviewLimits),
-          /** #384: how the machine switches to the new release, and the commit that the bundle holds. */
-          strategy: Schema.optionalKey(DeployStrategySchema),
-          healthcheck: Schema.optionalKey(HealthcheckSchema),
-          commit: Schema.optionalKey(CommitShaSchema),
         }),
-        output: Schema.Struct({ jobId: Schema.String, machine: Schema.String }),
+        output: Schema.Unknown,
         ...onCard("control"),
+        // The bundle input names the env keys of the app, never their values: those go over the Session.
+        unbound: ["key"],
         async run(context, input) {
           if (bridge === null) throw new PluginError("offline", "This kitshn takes no daemon connections.");
+          const { caller } = context;
           const card = store.getCard(sql, input.cardId);
           if (card === null) throw new PluginError("not-found", `No card ${input.cardId}.`);
-          if (card.placeId === null)
-            throw new PluginError("invalid", `Card ${input.cardId} runs on no machine.`);
+          const placeId = card.placeId as CardId | null;
+          const driver = workloadDriver(card);
+          if (placeId === null || placeId === PLACE_EDGE_ID || (driver !== "compose" && driver !== "site"))
+            throw new PluginError(
+              "invalid",
+              `Card ${input.cardId} is no compose app or site on a machine: deploy.start has nothing to run there.`,
+            );
+          // A pull request run deploys only its own preview card.
+          if (caller.preview) {
+            const link = previewLink(card);
+            const pr = typeof link?.config["pr"] === "number" ? link.config["pr"] : null;
+            if (pr === null)
+              throw new PluginError(
+                "refused",
+                `A pull request run deploys only its preview card, not ${input.cardId}.`,
+              );
+            checkPrMatch(pr, caller);
+          }
           config.validateHostnames?.(input.cardId, input.hostnames, {
-            memberId: context.caller.memberId,
-            passkey: context.caller.passkey ?? false,
-            op: `${DEPLOY_PLUGIN}.compose_start`,
+            memberId: caller.memberId,
+            passkey: caller.passkey ?? false,
+            op: `${DEPLOY_PLUGIN}.start`,
             now: context.now,
             previewOf: previewOf(card) as CardId | null,
           });
@@ -971,31 +932,47 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           if (input.actions !== undefined)
             checkActions(
               loadGraph(sql),
-              {
-                memberId: context.caller.memberId,
-                passkey: context.caller.passkey ?? false,
-                preview: context.caller.preview,
-              },
+              { memberId: caller.memberId, passkey: caller.passkey ?? false, preview: caller.preview },
               card,
               input.actions,
               context.now,
             );
-          const bundle = getBundleRecord(sql, input.bundleId);
-          if (bundle === null || bundle.cardId !== input.cardId || bundle.placeId !== card.placeId)
-            throw new PluginError("invalid", `Bundle ${input.bundleId} does not belong to ${input.cardId}.`);
-          if (bundle.consumed === true)
-            throw new PluginError("invalid", `Bundle ${input.bundleId} was already used.`);
-          putBundleRecord(sql, input.bundleId, { ...bundle, consumed: true });
-
-          // Update the hostnames and address of the workload so the reconciler and claimedHostnames cover every hostname
-          // (including extra zones). The Actions of the recipe go to the `actions` capability.
+          const op = `${driver}.deploy_bundle`;
+          // The preview fields come from the card alone (`previewDeployOf`), never from the caller's bundle.
+          const { previewGroup: _group, previewLimits: _limits, ...bundle } = input.bundle;
+          // Opens the Session first, so an offline machine fails before anything changes on the card.
+          const grant = await bridge.sessionOp(
+            placeId,
+            input.cardId,
+            op,
+            { key: input.key },
+            {
+              memberId: caller.memberId,
+              preview: caller.preview,
+              passkey: caller.passkey ?? false,
+              requirements: [{ ...cardTarget(input.cardId), level: "control", op: `${DEPLOY_PLUGIN}.start` }],
+              spec: {
+                kind: "op",
+                op,
+                cardId: input.cardId,
+                caller: callerOf(loadGraph(sql), caller.memberId),
+                input: {
+                  ...bundle,
+                  hostnames: [...input.hostnames],
+                  ...previewDeployOf(card, input.previewLimits),
+                },
+              },
+              jobKind: "deploy",
+            },
+          );
+          // The hostnames and address of the workload, so the reconciler and claimedHostnames cover every hostname
+          // (extra zones too). The Actions of the recipe go to the `actions` capability.
           const workloadChanged = writeDeployedCapability(sql, input.cardId, "workload", {
             config: {
               ...capabilityConfig(card, "workload"),
-              driver: "compose",
               address: input.hostnames[0]!,
               hostnames: [...input.hostnames],
-              project: input.cardId,
+              ...(driver === "compose" ? { project: input.cardId } : {}),
               status: "online",
             },
             grantedBy: card.capabilities.workload?.grantedBy ?? null,
@@ -1006,7 +983,10 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               sql,
               input.cardId,
               "actions",
-              { config: stampActions(input.actions, context.caller.memberId) as JsonObject, grantedBy: null },
+              {
+                config: stampActions(input.actions, caller.memberId, actionsOf(card)) as JsonObject,
+                grantedBy: null,
+              },
               true,
             );
           if (workloadChanged || actionsChanged) {
@@ -1014,60 +994,11 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             // New hostnames need their DNS records and Access apps; the op returns no `graph.changed` event.
             await config.scheduleReconcile();
           }
-
-          const id = newJobNumber();
-          const command: JobCommand = {
-            kind: "compose-deploy",
-            cardId: input.cardId,
-            bundleId: input.bundleId,
-            file: input.file,
-            hostnames: [...input.hostnames],
-            port: input.port,
-            environment: input.environment,
-            recipeKey: input.recipeKey,
-            env: input.env,
-            dump: input.dump,
-            ...previewDeployOf(card, input.previewLimits),
-            ...(input.strategy === undefined ? {} : { strategy: input.strategy }),
-            ...(input.healthcheck === undefined ? {} : { healthcheck: input.healthcheck }),
-            ...(input.commit === undefined ? {} : { commit: input.commit }),
+          const placeCard = loadGraph(sql).cards.get(placeId);
+          return {
+            ...(grant as Record<string, unknown>),
+            machine: placeCard ? cardTitle(placeCard) : placeId,
           };
-          if (!bridge.sendJob(card.placeId as CardId, id, command)) {
-            deleteBundleRecord(sql, input.bundleId);
-            config.onBundleDone?.(input.bundleId);
-            throw new PluginError(
-              "offline",
-              `The machine ${card.placeId} is not connected. Try again when it is online.`,
-            );
-          }
-          const job: store.Job = {
-            id: String(id),
-            placeId: card.placeId,
-            cardId: input.cardId,
-            kind: "deploy",
-            caller: context.caller.memberId,
-            state: "running",
-            progress: { bundleId: input.bundleId },
-            summary: null,
-            createdAt: context.now,
-          };
-          store.putJob(sql, job);
-          publish([
-            {
-              event: {
-                type: "job.updated",
-                jobId: job.id,
-                state: "running",
-                cardId: input.cardId,
-                kind: "deploy",
-                progress: null,
-              },
-              to: jobAudience(job),
-            },
-          ]);
-          const graph = loadGraph(sql);
-          const placeCard = graph.cards.get(card.placeId as CardId);
-          return { jobId: job.id, machine: placeCard ? cardTitle(placeCard) : card.placeId };
         },
       }),
       /**

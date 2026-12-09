@@ -76,6 +76,11 @@ export interface LinkFound {
   readonly target: URL;
   /** The `Origin` that the target gets in place of the caller's, when the caller sent one (the loopback mesh). */
   readonly origin?: string;
+  /**
+   * A card of this same machine (the loopback mesh): the request goes to its loopback port, or to `unix` when set, and
+   * never carries the machine token.
+   */
+  readonly local?: { readonly unix?: string };
 }
 
 /** Why a link request goes nowhere: the HTTP status and the error text of the answer. */
@@ -184,7 +189,7 @@ export function withoutAccessCookie(cookie: string): string | null {
  */
 export function linkHeaders(
   rawHeaders: readonly string[],
-  token: LinkToken,
+  token: LinkToken | null,
   origin?: string,
 ): Array<[string, string]> {
   const headers: Array<[string, string]> = [];
@@ -200,7 +205,8 @@ export function linkHeaders(
     }
     headers.push([name, lower === "origin" && origin !== undefined ? origin : value]);
   }
-  headers.push(["CF-Access-Client-Id", token.clientId], ["CF-Access-Client-Secret", token.clientSecret]);
+  if (token !== null)
+    headers.push(["CF-Access-Client-Id", token.clientId], ["CF-Access-Client-Secret", token.clientSecret]);
   return headers;
 }
 
@@ -298,8 +304,9 @@ export function linkListener(
       return;
     }
     if ("error" in found) return refuse(response, found.status, found.error);
-    const token = options.token();
-    if (!token) return refuse(response, 503, "the daemon has no machine token.");
+    // A card of this machine gets no machine token: it needs no Access login, and a local app must never read it.
+    const token = found.local === undefined ? options.token() : null;
+    if (found.local === undefined && !token) return refuse(response, 503, "the daemon has no machine token.");
     const method = request.method ?? "GET";
     // A call without a valid tool name goes to History under its method and path, never its query.
     const name =
@@ -320,6 +327,7 @@ export function linkListener(
         signal: controller.signal,
         // The bytes go on as the peer sends them, so a compressed answer keeps its own encoding header.
         decompress: false,
+        ...(found.local?.unix === undefined ? {} : { unix: found.local.unix }),
         ...(method === "GET" || method === "HEAD"
           ? {}
           : { body: Readable.toWeb(request) as ReadableStream, duplex: "half" }),
@@ -348,17 +356,21 @@ export function linkListener(
   server.on("upgrade", (request: IncomingMessage, client: Socket, head: Buffer) => {
     const resolved = resolve(request);
     const found = "reply" in resolved ? { error: "no WebSocket here.", status: 400 } : resolved;
-    const token = options.token();
-    if ("error" in found || !token) {
+    const token = "error" in found || found.local !== undefined ? null : options.token();
+    if ("error" in found || (found.local === undefined && !token)) {
       client.end(`HTTP/1.1 ${"error" in found ? found.status : 503} Refused\r\nConnection: close\r\n\r\n`);
       return;
     }
     const { target } = found;
     const tls = target.protocol === "https:";
     const port = Number(target.port || (tls ? 443 : 80));
-    const upstream = tls
-      ? connectTls({ host: target.hostname, port, servername: target.hostname })
-      : connectTcp({ host: target.hostname, port });
+    const unix = found.local?.unix;
+    const upstream =
+      unix !== undefined
+        ? connectTcp({ path: unix })
+        : tls
+          ? connectTls({ host: target.hostname, port, servername: target.hostname })
+          : connectTcp({ host: target.hostname, port });
     upstream.once(tls ? "secureConnect" : "connect", () => {
       const lines = [
         `GET ${target.pathname}${target.search} HTTP/1.1`,

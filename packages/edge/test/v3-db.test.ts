@@ -196,7 +196,7 @@ describe("migrateV3", () => {
       putWire(sql, wire("w-ana"));
       // Schema 4 drops `public` and adds the `everyone` Member, so the rows compare without them.
       const rows = () => [
-        sql.exec("SELECT id, place_id, room_id FROM cards").toArray(),
+        sql.exec("SELECT id, place_id, room_id FROM cards WHERE id != 'place-edge'").toArray(),
         sql.exec("SELECT * FROM wires").toArray(),
         sql
           .exec("SELECT id, kind, verifier, external_id, body FROM members WHERE id != ?", EVERYONE_MEMBER_ID)
@@ -586,6 +586,8 @@ describe("migrateV3", () => {
       old("app-pr-1", "compose-app", { title: "App pr-1", previewOf: "app", pr: 1, headRef: "feat" }, "mac");
       old("loop", "compose-app", { title: "Loop", previewOf: "loop", pr: 2 }, "mac");
       old("docs", "site", { name: "Docs", hostname: "docs.example.com", active: { state: true } });
+      old("share", "file", { name: "report.pdf", hostname: null });
+      old("blank", "file", { hostname: null });
       old("vault", "secret-store", { allowInPreviews: false, name: "Vault" });
       old("flags", "value-store", { name: "Flags" });
       old("api", "endpoint", {
@@ -649,7 +651,22 @@ describe("migrateV3", () => {
           Object.entries(getCard(sql, id)!.capabilities).map(([key, each]) => [key, each!.config]),
         );
       expect(getCard(sql, "mac")).toMatchObject({ name: "mac", placeId: null, links: [], tags: [] });
-      expect(config("mac")).toEqual({ place: { machine: { clientId: "mac.access", labels: ["deploy"] } } });
+      expect(config("mac")).toEqual({
+        place: { kind: "machine", machine: { clientId: "mac.access", labels: ["deploy"] } },
+      });
+      // Schema 10: the built-in place-edge runs every edge workload, and a file card is a single-file site.
+      expect(config("place-edge")).toEqual({ place: { kind: "edge", ingress: "tunnel" } });
+      expect(getCard(sql, "docs")!.placeId).toBe("place-edge");
+      expect(getCard(sql, "share")!.placeId).toBe("place-edge");
+      expect(config("share")).toEqual({ workload: { driver: "site", file: "report.pdf", hostname: null } });
+      // A file card with no name gets no `file` key, never `"file": null`.
+      expect(config("blank")).toEqual({ workload: { driver: "site", hostname: null } });
+      expect(() => sql.exec("DELETE FROM cards WHERE id = 'place-edge'")).toThrow(/place-edge card stays/);
+      expect(() =>
+        sql.exec(
+          `UPDATE card_capabilities SET config = '{"kind":"edge"}' WHERE card_id = 'mac' AND capability = 'place'`,
+        ),
+      ).toThrow(/only place-edge/);
       expect(getCard(sql, "app")!.name).toBe("App");
       expect(config("app")).toEqual({
         workload: { driver: "compose", hostnames: ["app.example.com"], project: "app" },

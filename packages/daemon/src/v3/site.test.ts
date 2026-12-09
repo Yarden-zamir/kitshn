@@ -1,0 +1,295 @@
+import { describe, expect, it, onTestFinished } from "vitest";
+import { existsSync, mkdirSync, readdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { SignJWT, createLocalJWKSet, exportJWK, generateKeyPair } from "jose";
+import { AccessTable, GrantTable } from "./grants.ts";
+import { PluginHost } from "./plugin.ts";
+import {
+  currentRelease,
+  resolveSitePath,
+  siteFolderOf,
+  sitePlugin,
+  siteReleases,
+  siteSocketOf,
+  type SitePluginOptions,
+} from "./plugins/site.ts";
+import { bunRunner } from "./run.ts";
+import { C, owner, tempFolder } from "./testkit.ts";
+
+/** The site plugin with an empty grant table, as for a static site. */
+const staticSite = (data: string, more: Partial<SitePluginOptions> = {}) =>
+  sitePlugin({ data, runner: bunRunner, grants: new GrantTable(), access: new AccessTable(), ...more });
+
+/** A tar.gz of `files`, packed by tar as the CLI packs a site. */
+async function bundle(files: Record<string, string>): Promise<Uint8Array> {
+  const folder = tempFolder();
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(join(folder, path, ".."), { recursive: true });
+    writeFileSync(join(folder, path), text);
+  }
+  const tar = Bun.spawn(["tar", "-czf", "-", "-C", folder, "."], { stdout: "pipe" });
+  return new Uint8Array(await new Response(tar.stdout).arrayBuffer());
+}
+
+/** One `site.deploy_bundle` Session: the header line, then the bundle. */
+async function deploy(host: PluginHost, cardId: string, input: unknown, bytes: Uint8Array) {
+  const route = host.session("site.deploy_bundle");
+  if (route.kind !== "builtIn") throw new Error("site.deploy_bundle is no built-in Session op");
+  const out: string[] = [];
+  const status = await route.open(
+    { cardId: C(cardId), caller: owner, input },
+    {
+      write: async (chunk) => void out.push(new TextDecoder().decode(chunk)),
+      stdin: (async function* () {
+        yield new TextEncoder().encode('{"env":{}}\n');
+        yield bytes;
+      })(),
+      signal: new AbortController().signal,
+    },
+  );
+  return { status, out: out.join("") };
+}
+
+/** A GET of the site over its Unix socket. */
+const get = async (data: string, cardId: string, path: string) => {
+  const response = await fetch(`http://site${path}`, { unix: siteSocketOf(data, C(cardId)) } as RequestInit);
+  return { status: response.status, text: await response.text(), headers: response.headers };
+};
+
+describe("the site plugin (a site on a machine)", () => {
+  it("serves each release from the current link, swaps it whole, keeps old releases and rolls back", async () => {
+    const data = tempFolder();
+    const host = new PluginHost([staticSite(data)]);
+    onTestFinished(() => void host.call("site.remove", { cardId: C("docs"), caller: owner, input: {} }));
+    const first = await deploy(
+      host,
+      "docs",
+      { hostnames: ["docs.example.com"], spa: true },
+      await bundle({ "index.html": "<h1>one</h1>", "a/b.txt": "b" }),
+    );
+    expect(first.status).toMatchObject({
+      code: 0,
+      deploy: { strategy: "recreate", previousReleaseTag: null },
+    });
+    const one = currentRelease(data, C("docs"));
+    expect(await get(data, "docs", "/")).toMatchObject({ status: 200, text: "<h1>one</h1>" });
+    expect((await get(data, "docs", "/a/b.txt")).text).toBe("b");
+    // spa: an unknown path answers the index page; safe headers ride on every answer.
+    const spa = await get(data, "docs", "/some/route");
+    expect([spa.status, spa.text]).toEqual([200, "<h1>one</h1>"]);
+    expect(spa.headers.get("x-content-type-options")).toBe("nosniff");
+    // A path never leaves the release.
+    expect((await get(data, "docs", "/..%2f..%2fsite.json")).status).toBe(404);
+    // A site without the data capability answers no Active Site route and opens no database.
+    expect((await get(data, "docs", "/_kitshn/sdk.js")).status).toBe(404);
+    expect(existsSync(join(siteFolderOf(data, C("docs")), "data"))).toBe(false);
+    expect(host.exposures()).toEqual([
+      {
+        kind: "tunnel",
+        cardId: C("docs"),
+        hostname: "docs.example.com",
+        service: { kind: "unix", path: siteSocketOf(data, C("docs")) },
+      },
+    ]);
+
+    const second = await deploy(
+      host,
+      "docs",
+      { hostnames: ["docs.example.com"] },
+      await bundle({ "index.html": "two" }),
+    );
+    expect(second.status).toMatchObject({ code: 0, deploy: { previousReleaseTag: one } });
+    expect((await get(data, "docs", "/")).text).toBe("two");
+    // No spa any more: an unknown path is 404.
+    expect((await get(data, "docs", "/some/route")).status).toBe(404);
+    expect(siteReleases(data, C("docs"))).toHaveLength(2);
+
+    expect(await host.call("site.rollback", { cardId: C("docs"), caller: owner, input: {} })).toMatchObject({
+      releaseTag: one,
+    });
+    expect((await get(data, "docs", "/")).text).toBe("<h1>one</h1>");
+  });
+
+  it("lists a folder with autoindex, and refuses a bad bundle or a header that touches cookies, keeping the release", async () => {
+    const data = tempFolder();
+    const host = new PluginHost([staticSite(data)]);
+    onTestFinished(() => void host.call("site.remove", { cardId: C("files"), caller: owner, input: {} }));
+    expect(
+      (
+        await deploy(
+          host,
+          "files",
+          { hostnames: ["f.example.com"], autoindex: true },
+          await bundle({ "x/y.txt": "y" }),
+        )
+      ).status.code,
+    ).toBe(0);
+    const listing = await get(data, "files", "/x/");
+    expect(listing.text).toContain('href="/x/y.txt"');
+    const kept = currentRelease(data, C("files"));
+    const cookie = await deploy(
+      host,
+      "files",
+      { hostnames: ["f.example.com"], headers: { "Set-Cookie": "a=b" } },
+      await bundle({ "index.html": "x" }),
+    );
+    expect(cookie.status.code).toBe(1);
+    expect(cookie.out).toContain("Set-Cookie");
+    const broken = await deploy(host, "files", { hostnames: ["f.example.com"] }, new Uint8Array([1, 2, 3]));
+    expect(broken.status.code).toBe(1);
+    expect(currentRelease(data, C("files"))).toBe(kept);
+    expect(siteReleases(data, C("files"))).toEqual([kept!]);
+  });
+
+  it("serves the Active Site of a site with data from its site.db: state, kv, live and uploads, under the visitor's level", async () => {
+    const data = tempFolder();
+    const { privateKey, publicKey } = await generateKeyPair("RS256");
+    const jwks = createLocalJWKSet({ keys: [{ ...(await exportJWK(publicKey)), kid: "k1", alg: "RS256" }] });
+    const team = "team.cloudflareaccess.com";
+    const access = new AccessTable();
+    access.replace(team, [{ cardId: C("board"), audiences: [{ aud: "aud-board", passkey: false }] }]);
+    const grants = new GrantTable();
+    grants.replace(
+      [
+        {
+          cardId: C("board"),
+          public: true,
+          rows: [
+            {
+              leafId: "ann-leaf" as never,
+              verifier: "person",
+              externalId: "ann@x.io",
+              level: "use",
+              needsPasskey: false,
+            },
+          ],
+          activeSite: {
+            config: { state: true, kv: true, live: true, uploads: { enabled: true } },
+            everyoneLevel: "view",
+            paused: false,
+          },
+        },
+      ],
+      "h1",
+    );
+    const host = new PluginHost([staticSite(data, { grants, access, keys: () => jwks })]);
+    onTestFinished(() => void host.call("site.remove", { cardId: C("board"), caller: owner, input: {} }));
+    await deploy(
+      host,
+      "board",
+      { hostnames: ["board.example.com"] },
+      await bundle({ "index.html": "board" }),
+    );
+    const token = await new SignJWT({ email: "ann@x.io" })
+      .setProtectedHeader({ alg: "RS256", kid: "k1" })
+      .setIssuer(`https://${team}`)
+      .setAudience("aud-board")
+      .setExpirationTime("5m")
+      .sign(privateKey);
+    // As cloudflared sends it: the host of the site over HTTPS, and a write from a page of the site itself.
+    const site = { host: "board.example.com", "x-forwarded-proto": "https" };
+    const write = { ...site, origin: "https://board.example.com", "x-kitshn-requested": "1" };
+    const ann = { "cf-access-jwt-assertion": token };
+    const call = async (path: string, init: RequestInit = {}) => {
+      const response = await fetch(`http://site${path}`, {
+        ...init,
+        unix: siteSocketOf(data, C("board")),
+      } as RequestInit);
+      const text = await response.text();
+      return {
+        status: response.status,
+        body: text === "" ? null : (JSON.parse(text) as Record<string, unknown>),
+      };
+    };
+    const put = (path: string, value: unknown, headers: Record<string, string>) =>
+      call(path, {
+        method: "PUT",
+        headers: { ...headers, "content-type": "application/json" },
+        body: JSON.stringify(value),
+      });
+
+    // The first request opens site.db; everyone views, so an anonymous reader sees the empty state.
+    expect(await call("/_kitshn/state", { headers: site })).toMatchObject({
+      status: 200,
+      body: { version: 0 },
+    });
+    expect(existsSync(join(siteFolderOf(data, C("board")), "data", "site.db"))).toBe(true);
+    // Writing needs use: an anonymous visitor signs in, and a write from another page is refused.
+    expect((await put("/_kitshn/state", { n: 1 }, write)).status).toBe(401);
+    expect((await put("/_kitshn/state", { n: 1 }, { ...site, ...ann })).status).toBe(403);
+
+    // Live: a socket of the site gets the presence, then each write.
+    const socket = new WebSocket(`ws+unix://${siteSocketOf(data, C("board"))}:/_kitshn/live`, {
+      headers: { ...site, origin: "https://board.example.com" },
+    } as never);
+    const events: Record<string, unknown>[] = [];
+    const seen = (type: string) =>
+      new Promise<Record<string, unknown>>((resolve, reject) => {
+        const found = () => events.find((event) => event["type"] === type);
+        const timer = setTimeout(() => reject(new Error(`no ${type} event`)), 3000);
+        const check = () => {
+          const event = found();
+          if (event === undefined) return;
+          clearTimeout(timer);
+          resolve(event);
+        };
+        socket.addEventListener("message", check);
+        check();
+      });
+    socket.addEventListener("message", (event) => events.push(JSON.parse(String(event.data))));
+    expect(await seen("presence")).toMatchObject({ anonymous: 1 });
+
+    expect(await put("/_kitshn/state", { n: 1 }, { ...write, ...ann })).toMatchObject({
+      status: 200,
+      body: { value: { n: 1 }, version: 1, updatedBy: "ann-leaf" },
+    });
+    expect(await put("/_kitshn/kv/greeting", "hi", { ...write, ...ann })).toMatchObject({ status: 200 });
+    expect(await call("/_kitshn/kv/greeting", { headers: site })).toMatchObject({ body: { value: "hi" } });
+    expect(await seen("kv")).toMatchObject({ scope: "shared", key: "state", value: { n: 1 } });
+    socket.close();
+
+    // Uploads: the bytes land in the uploads folder of the site, and read back.
+    const uploaded = await call("/_kitshn/uploads?filename=note.txt", {
+      method: "POST",
+      headers: { ...write, ...ann, "content-type": "text/plain", "content-length": "5" },
+      body: "hello",
+    });
+    expect(uploaded).toMatchObject({ status: 201, body: { filename: "note.txt", sizeBytes: 5 } });
+    const id = String(uploaded.body!["id"]);
+    const file = await fetch(`http://site/_kitshn/uploads/${id}`, {
+      headers: site,
+      unix: siteSocketOf(data, C("board")),
+    } as RequestInit);
+    expect(await file.text()).toBe("hello");
+    expect(readdirSync(join(siteFolderOf(data, C("board")), "data", "uploads"))).toEqual([id]);
+    // The backup takes the data folder beside the release.
+    expect((await host.backupHook(C("board"))).paths.map((path) => path.name)).toEqual(["site", "data"]);
+  });
+
+  it("refuses a bundle with a symlink chain that would reach a folder outside the release", async () => {
+    const data = tempFolder();
+    const host = new PluginHost([staticSite(data)]);
+    onTestFinished(() => void host.call("site.remove", { cardId: C("chain"), caller: owner, input: {} }));
+    const folder = tempFolder();
+    writeFileSync(join(folder, "index.html"), "ok");
+    mkdirSync(join(folder, "d/d/d/d/d"), { recursive: true });
+    symlinkSync("../../../../..", join(folder, "d/d/d/d/d/x"));
+    symlinkSync("d/d/d/d/d/x/../../../..", join(folder, "up"));
+    const tar = Bun.spawn(["tar", "-czf", "-", "-C", folder, "."], { stdout: "pipe" });
+    const bytes = new Uint8Array(await new Response(tar.stdout).arrayBuffer());
+    const refused = await deploy(host, "chain", { hostnames: ["chain.example.com"] }, bytes);
+    expect(refused.status.code).toBe(1);
+    expect(refused.out).toContain("symlink");
+    expect(currentRelease(data, C("chain"))).toBeNull();
+  });
+
+  it("resolves a path only inside its root", () => {
+    const root = tempFolder();
+    writeFileSync(join(root, "index.html"), "i");
+    expect(resolveSitePath(root, "/", { spa: false, autoindex: false })).toEqual({
+      file: join(realpathSync(root), "index.html"),
+    });
+    expect(resolveSitePath(root, "/../../etc/passwd", { spa: false, autoindex: false })).toBeNull();
+    expect(resolveSitePath(root, "/%00", { spa: false, autoindex: false })).toBeNull();
+  });
+});

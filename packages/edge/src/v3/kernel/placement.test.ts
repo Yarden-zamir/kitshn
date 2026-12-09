@@ -1,6 +1,6 @@
 import { buildGraph, type Card, type CardId, type RoomId } from "@kitshn/core";
 import { describe, expect, it } from "vitest";
-import { legacyCard } from "../db/testkit.ts";
+import { legacyCard, placeEdgeCard } from "../db/testkit.ts";
 import { toCard } from "./graph.ts";
 import {
   deriveAppCardId,
@@ -13,7 +13,8 @@ import {
 const room = { id: "r" as RoomId, parentRoomId: null, name: "r" };
 const card = (id: string, kind: string, body: unknown): Card =>
   toCard(legacyCard({ id, kind, placeId: null, roomId: room.id, body }));
-const graphOf = (...cards: Card[]) => buildGraph({ rooms: [room], cards, wires: [], members: [] });
+const graphOf = (...cards: Card[]) =>
+  buildGraph({ rooms: [room], cards: [...cards, toCard(placeEdgeCard(room.id))], wires: [], members: [] });
 const offline: PlaceRuntimeInfo = { online: false, version: null, os: null };
 
 describe("place labels", () => {

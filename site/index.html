@@ -157,7 +157,7 @@
         <div class="head center">
           <h2>Sites that remember, with no server</h2>
           <p class="lede">
-            Turn on Active Site features in <code>site()</code>, and your pages get a small backend at <code>/_kitshn/</code>.
+            Turn on Active Site features in <code>site()</code>, and your pages get a small backend at <code>/_kitshn/</code>, on Cloudflare or on your own machine.
             Import <code>/_kitshn/sdk.js</code>, with no build step. Visitors make no account: your Wires decide who reads and who writes.
           </p>
           <p><code>kitshn try</code> runs the same backend on your laptop. <a href="https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/active-sites.md">Read the Active Sites guide</a></p>
@@ -203,14 +203,14 @@
             <svg class="fm-wires" aria-hidden="true"></svg>
             <figure class="card fm-file">
               <div class="fm-file-name"><img src="/favicon.svg" alt="" /><b>Your recipe, compiled</b><span>kitshn.recipe.ts</span></div>
-              <pre class="fm-open"><code><span class="c-kw">import</span> { cfApp, compose, defineApps } <span class="c-kw">from</span> <span class="c-str">"kitshn"</span>;
+              <pre class="fm-open"><code><span class="c-kw">import</span> { cfApp, compose, defineApps, site } <span class="c-kw">from</span> <span class="c-str">"kitshn"</span>;
 
 <span class="c-kw">const</span> storage = compose({ file: <span class="c-str">"storage.yaml"</span>,
   hostname: <span class="c-str">"storage"</span>, runsOn: [<span class="c-str">"home"</span>] });
 
 <span class="c-kw">export default</span> defineApps({</code></pre>
               <ul>
-                <li data-part="website"><pre><code>  <span class="c-key">website</span>: <span class="c-kind k-cf-app">cfApp</span>({ assets: <span class="c-str">"dist"</span>, hostname: <span class="c-str">"trips"</span>,
+                <li data-part="website"><pre><code>  <span class="c-key">website</span>: <span class="c-kind k-site">site</span>({ output: <span class="c-str">"dist"</span>, hostname: <span class="c-str">"trips"</span>,
     previews: <span class="c-kw">true</span> }),</code></pre></li>
                 <li data-part="plans"><pre><code>  <span class="c-key">plans</span>: <span class="c-kind k-cf-app">cfApp</span>({ main: <span class="c-str">"plans.ts"</span>, hostname: <span class="c-str">"plans"</span>,
     compatibilityDate: <span class="c-str">"2026-10-01"</span> }),</code></pre></li>

@@ -1,4 +1,4 @@
-// The `files` edge plugin: `file` and `site` cards in R2 with an `r2` exposure, the ops `publish` and `delete`, and
+// The `files` edge plugin: `site` cards on the edge in R2 with an `r2` exposure, the ops `publish` and `delete`, and
 // `drop_offline` (drops.ts), which queues a file for a machine.
 // `publish` streams the request body straight into R2 under a name that only the card and path decide, so a new
 // publish replaces the old bytes in place and every address stays the same.
@@ -7,7 +7,7 @@ import { RESERVED_UPLOAD_PREFIX, UPLOADS_DIR } from "@kitshn/core/active-site";
 import type { CardId } from "@kitshn/core";
 import { HOSTNAME } from "../../../../daemon/src/v3/protocol.ts";
 import { Schema } from "effect";
-import { capabilityConfig, workloadDriver } from "@kitshn/core";
+import { PLACE_EDGE_ID, capabilityConfig, siteFile } from "@kitshn/core";
 import {
   CardIdSchema,
   PluginError,
@@ -20,8 +20,8 @@ import {
 } from "./contract.ts";
 import { dropOfflineOp, type DropQueue } from "./drops.ts";
 
-/** The workload drivers whose bytes live in R2 below `files/<cardId>/`. */
-const FILES_DRIVERS = ["file", "site"] as const;
+/** The workload drivers whose bytes live in R2 below `files/<cardId>/` (a `site` on `place-edge`). */
+const FILES_DRIVERS = ["site"] as const;
 
 /** The R2 calls of the plugin. An `R2Bucket` is one (`r2Bucket` checks it); tests pass a fake. */
 export interface Bucket {
@@ -44,8 +44,17 @@ export const r2Bucket = (bucket: R2Bucket): Bucket => bucket;
 const Hostname = Schema.String.check(Schema.isPattern(new RegExp(HOSTNAME.source, "i")));
 const Name = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200));
 
-/** `name`: the one object name of a `file` card; a `site` card ignores it. */
-export const FilesData = Schema.Struct({ hostname: Schema.NullOr(Hostname), name: Schema.optionalKey(Name) });
+/** `file`: the one object name of a `site` in single-file mode (`siteFile`). */
+export const FilesData = Schema.Struct({
+  hostname: Schema.optionalKey(Schema.NullOr(Hostname)),
+  /** Every address of the site; a first deploy (`deploy.ensure_card`) and a preview write this list. */
+  hostnames: Schema.optionalKey(Schema.Array(Hostname).check(Schema.isMaxLength(5))),
+  file: Schema.optionalKey(Name),
+});
+
+/** The addresses of a site: `hostnames`, else its one `hostname`. */
+const siteHostnames = (data: typeof FilesData.Type): readonly string[] =>
+  data.hostnames ?? (data.hostname === null || data.hostname === undefined ? [] : [data.hostname]);
 
 /** All objects of a card live under one prefix, which is also the target of its exposure. */
 export const cardPrefix = (cardId: CardId) => `files/${cardId}/`;
@@ -92,13 +101,21 @@ export interface FilesConfig {
 export function filesPlugin(config: FilesConfig): Plugin {
   const { bucket } = config;
 
-  /** The object key of a path on a card: a `file` has one object and takes no path, a `site` needs one. */
+  /** A site card on the edge: a site on a machine keeps its files on that machine (`MachineSiteBackend`). */
+  function edgeSite(cardId: CardId) {
+    const read = readWorkload(config.cards, cardId, FILES_DRIVERS, FilesData);
+    if (read.card.placeId !== PLACE_EDGE_ID)
+      throw new PluginError("invalid", `The site ${cardId} runs on a machine: deploy it with deploy.start.`);
+    return read;
+  }
+
+  /** The object key of a path on a card: a single-file site has one object and takes no path, a site needs one. */
   function objectKey(cardId: CardId, path: string | null): string {
-    const { card, data } = readWorkload(config.cards, cardId, FILES_DRIVERS, FilesData);
-    if (workloadDriver(card) === "file") {
-      if (path !== null) throw new PluginError("invalid", "A file card has one object; send no path.");
-      if (data.name === undefined) throw new Error(`The file card ${cardId} has no name.`);
-      return `${cardPrefix(cardId)}${checkPath(data.name)}`;
+    const { card } = edgeSite(cardId);
+    const file = siteFile(card);
+    if (file !== null) {
+      if (path !== null) throw new PluginError("invalid", "A single-file site has one object; send no path.");
+      return `${cardPrefix(cardId)}${checkPath(file)}`;
     }
     if (path === null) throw new PluginError("invalid", "A site card needs the path of the object.");
     // The runtime routes of an Active Site live below `/_kitshn/` and its uploads below `_uploads/`, so no static
@@ -109,29 +126,37 @@ export function filesPlugin(config: FilesConfig): Plugin {
     return `${cardPrefix(cardId)}${checkPath(path)}`;
   }
 
-  const card = (look: (typeof FILES_DRIVERS)[number], title: string, icon: string) => ({
-    look,
+  const look = (cardLook: "file" | "site", title: string, icon: string) => ({
+    look: cardLook,
     title,
     icon,
     summarize(card: PluginCard) {
-      const { hostname } = Schema.decodeUnknownSync(FilesData)(capabilityConfig(card, "workload"));
+      const [hostname] = siteHostnames(
+        Schema.decodeUnknownSync(FilesData)(capabilityConfig(card, "workload")),
+      );
       return {
         status: "unknown" as const,
-        facts: hostname === null ? [] : [{ label: "Address", value: hostname }],
+        facts: hostname === undefined ? [] : [{ label: "Address", value: hostname }],
       };
     },
   });
 
   return {
     kind: "files",
-    cards: [card("file", "File", "file"), card("site", "Site", "globe")],
+    // `file` is the look of a site in single-file mode (`cardLook`); both are the same `site` workload.
+    cards: [look("file", "File", "file"), look("site", "Site", "globe")],
     exposures: {
       kinds: ["r2"],
       desired(card) {
-        const { hostname } = Schema.decodeUnknownSync(FilesData)(capabilityConfig(card, "workload"));
-        return hostname === null
-          ? []
-          : [{ hostname, target: { kind: "r2", prefix: cardPrefix(card.id) }, offlineFallback: false }];
+        // A site on a machine serves from its daemon: its exposure is the machine's tunnel, not R2.
+        if (card.placeId !== PLACE_EDGE_ID) return [];
+        return siteHostnames(Schema.decodeUnknownSync(FilesData)(capabilityConfig(card, "workload"))).map(
+          (hostname) => ({
+            hostname,
+            target: { kind: "r2", prefix: cardPrefix(card.id) },
+            offlineFallback: false,
+          }),
+        );
       },
     },
     ops: {
@@ -166,14 +191,10 @@ export function filesPlugin(config: FilesConfig): Plugin {
         lowersAccess: true,
         async run(_context, input) {
           if (input.path === null) {
-            const { card } = readWorkload(config.cards, input.cardId, FILES_DRIVERS, FilesData);
+            edgeSite(input.cardId);
             const prefix = cardPrefix(input.cardId);
             // Active Site uploads live under `_uploads/` with their own DO metadata and 7-day retention.
-            await deletePrefix(
-              bucket,
-              prefix,
-              workloadDriver(card) === "site" ? `${prefix}${UPLOADS_DIR}` : undefined,
-            );
+            await deletePrefix(bucket, prefix, `${prefix}${UPLOADS_DIR}`);
           } else await bucket.delete(objectKey(input.cardId, input.path));
           return {};
         },

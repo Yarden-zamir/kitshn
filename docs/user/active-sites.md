@@ -4,7 +4,7 @@ An Active Site is a `site` card with a small backend at `/_kitshn/*` on its own 
 
 ## How it works
 
-- Each `site` card with Active Site features gets one SQLite Durable Object (`SiteDO`), named by the card id. A plain static site gets none.
+- Each `site` card with Active Site features gets one SQLite database: a Durable Object (`SiteDO`) on `place-edge`, or `site.db` on the disk of its machine. A plain static site gets none. A site on a machine has state, KV, live, collections, queries and uploads; hooks, op buttons, inbound webhooks, notify and crons run on `place-edge` only (see [where a card runs](places.md)).
 - The page imports the client from its own host: `import kitshn from "/_kitshn/sdk.js"`. It is one ES module with no build step.
 - Cloudflare Access signs people in, as on every kitshn card. The Wires of the card decide the level of each caller: `view`, `use` or `control`.
 - A caller is a principal. When an identity Member (an account) holds your email login and your phone token, both leaves are the same principal. Rows that you add on your phone are yours on your laptop too, and `:me` in a query is the same.

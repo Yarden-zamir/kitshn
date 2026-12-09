@@ -16,7 +16,6 @@ import {
   type Graph,
   type Level,
   type MemberId,
-  type Verifier,
   workloadDriver,
   capabilityConfig,
 } from "@kitshn/core";
@@ -27,12 +26,12 @@ import {
   activeConfigOf,
   hasActiveFeatures,
   siteLogins,
-  type ActiveConfig,
 } from "@kitshn/core/active-site";
 import { Option, Schema } from "effect";
 import { isLibraryId, objectKey } from "./library.ts";
 import * as store from "../db/store.ts";
 import type { ContentAudiences, ContentLogin } from "../plugins/cf-access.ts";
+import type { ActiveSiteVisit, SiteCaller } from "../shared/site-router.ts";
 import { FilesData, cardPrefix } from "../plugins/files.ts";
 import { isRelativePath } from "@kitshn/core/paths";
 import { machineMember } from "./connect.ts";
@@ -174,11 +173,10 @@ function hostContent(
     return { kind: "broken", reason: `the card ${card.id} has a workload that is no file data` };
   const prefix = cardPrefix(card.id as CardId);
   const objects = { contentType: null, public: access === "public" } as const;
-  if (workloadDriver(card) === "site")
+  // A site in single-file mode serves its one object at every path.
+  if (data.file === undefined)
     return { kind: "objects", keys: siteKeys(prefix, pathname), fileName: null, ...objects };
-  // A file card with no upload yet has nothing to serve.
-  if (data.name === undefined) return { kind: "objects", keys: [], fileName: null, ...objects };
-  return { kind: "objects", keys: [`${prefix}${data.name}`], fileName: data.name, ...objects };
+  return { kind: "objects", keys: [`${prefix}${data.file}`], fileName: data.file, ...objects };
 }
 
 type LibraryRow = {
@@ -286,43 +284,9 @@ export function accessAudiences(sql: SqlStorage, hostname: string): ContentAudie
   return { login: [...login], passkey: [...passkey].filter((aud) => !login.has(aud)) };
 }
 
-/** Who calls an Active Site route, as `/_kitshn/me` shows it. An anonymous visitor is the `everyone` leaf. */
-export interface SiteCaller {
-  readonly signedIn: boolean;
-  /** The identity of the leaf, else the leaf itself; null for an anonymous visitor. */
-  readonly principalId: MemberId | null;
-  readonly leafId: MemberId;
-  readonly name: string | null;
-  /** `identity` for a leaf inside an identity, else the verifier of the leaf (`everyone` when anonymous). */
-  readonly kind: "identity" | Verifier;
-  /** The set Members that hold the leaf. */
-  readonly sets: readonly MemberId[];
-  /** The highest full level on the site card, or null with none. */
-  readonly level: Level | null;
-  /** The login proved a passkey (K-1723), so an op button runs under passkey Wires too. */
-  readonly passkey: boolean;
-  /** The level that a passkey login would give this caller; `level` for an anonymous visitor or a passkey login. */
-  readonly passkeyLevel: Level | null;
-}
-
 export type ActiveSiteAnswer =
   /** No `site` card owns the host, or it turns on no Active Site feature: the host serves as before. */
-  | { readonly kind: "none" }
-  | { readonly kind: "broken"; readonly reason: string }
-  | {
-      readonly kind: "site";
-      readonly cardId: CardId;
-      readonly config: ActiveConfig;
-      /** K-1504: any Pause refuses every runtime write; reads keep working. */
-      readonly paused: boolean;
-      /** `everyone` holds `use` (not in Lockdown): hooks with no rate limit of their own get the default one. */
-      readonly everyoneUses: boolean;
-      /** The level of `everyone` on the site now (null in Lockdown or with no grant), so a public answer may be cached. */
-      readonly everyoneLevel: Level | null;
-      /** Which login apps the site has (`siteLogins`), so a refusal names the one to open. */
-      readonly logins: { readonly plain: boolean; readonly passkey: boolean };
-      readonly caller: SiteCaller;
-    };
+  { readonly kind: "none" } | { readonly kind: "broken"; readonly reason: string } | ActiveSiteVisit;
 
 /**
  * The highest full level (no op list, no Ask) that the leaf, or `everyone`, holds on the card. A passkey Wire counts

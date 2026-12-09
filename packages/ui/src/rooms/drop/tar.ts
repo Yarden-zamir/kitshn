@@ -1,8 +1,11 @@
 // A Compose source bundle in the browser: a POSIX ustar archive (PAX headers for long or non-ASCII paths), gzipped by
 // the native `CompressionStream`. The archive is a Blob of parts, so no file is copied into one big buffer.
 
-/** The bundle cap of `POST /op/bundle` (`MAX_BUNDLE_BYTES` of packages/edge/src/v3/kernel/deploy.ts). */
-export const MAX_BUNDLE_BYTES = 95 * 1024 * 1024;
+/**
+ * The largest bundle that a drop packs. The Session of `deploy.start` takes any size; the page holds the gzipped bundle
+ * in memory, so it stops here. Known limit: revisit if a drop needs more; `kitshn deploy` streams from disk.
+ */
+export const MAX_BUNDLE_BYTES = 512 * 1024 * 1024;
 
 export interface TarEntry {
   readonly path: string;

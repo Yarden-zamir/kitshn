@@ -17,6 +17,7 @@ import {
   type Level,
   type MemberId,
   type SetMember,
+  machinePlace,
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import * as store from "../db/store.ts";
@@ -461,8 +462,9 @@ export function deviceMachines(
   const lockdown = pauseModeOf(sql) === "lockdown";
   const machines: DeviceMachine[] = [];
   for (const card of graph.cards.values()) {
-    if (card.placeId === null) continue;
-    const place = graph.cards.get(card.placeId);
+    const placeId = machinePlace(card);
+    if (placeId === null || placeId === card.id) continue;
+    const place = graph.cards.get(placeId);
     const address =
       tunnels.get(card.id) ?? cardHostnames(card).find((hostname) => claimed.get(hostname) === card.id);
     if (place === undefined || address === undefined) continue;

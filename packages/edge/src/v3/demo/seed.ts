@@ -9,6 +9,7 @@ import {
   type KernelCall,
   type MemberId,
   KITSHN_ROOM_ID,
+  PLACE_EDGE_ID,
   askBinding,
   kernelOps,
 } from "@kitshn/core";
@@ -104,9 +105,13 @@ const CARDS = [
     { workload: { driver: "compose", hostname: "groceries.example.com" } },
     "vps-1",
   ),
-  card("photos", "album.zip", "family", {
-    workload: { driver: "file", hostname: "photos.example.com", name: "album.zip" },
-  }),
+  card(
+    "photos",
+    "album.zip",
+    "family",
+    { workload: { driver: "site", hostname: "photos.example.com", file: "album.zip" } },
+    PLACE_EDGE_ID,
+  ),
 ];
 
 const LEAVES = [

@@ -147,6 +147,7 @@ export const CardGrants = Schema.Struct({
   cardId: CardId,
   capabilities: Schema.optionalKey(Schema.Array(Text)),
   public: Schema.Boolean,
+  lanPort: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65535 }))),
   rows: Schema.Array(
     Schema.Struct({
       leafId: MemberId,
@@ -154,6 +155,14 @@ export const CardGrants = Schema.Struct({
       externalId: Text,
       level: Level,
       needsPasskey: Schema.Boolean,
+    }),
+  ),
+  /** A `site` card with `data`: the daemon serves its Active Site (`plugins/site.ts`). */
+  activeSite: Schema.optionalKey(
+    Schema.Struct({
+      config: Schema.JsonObject,
+      everyoneLevel: Schema.NullOr(Level),
+      paused: Schema.Boolean,
     }),
   ),
 });
@@ -188,6 +197,11 @@ export const Peer = Schema.Struct({
   capabilities: Schema.optionalKey(Schema.Array(Text).check(Schema.isMaxLength(20))),
   level: Schema.optionalKey(Level),
   slug: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/))),
+  /**
+   * The card runs on this same machine: the mesh reaches its loopback port or Unix socket directly (`LocalTargets`), never
+   * through Cloudflare, and sends it no machine token.
+   */
+  local: Schema.optionalKey(Schema.Literal(true)),
 });
 export type Peer = typeof Peer.Type;
 
@@ -315,29 +329,31 @@ export type DeployReport = typeof DeployReport.Type;
 const _reportMatchesCore: DeployMeta = {} as DeployReport;
 void _reportMatchesCore;
 
-/** A Compose app deploy from a source bundle in R2, run asynchronously so long builds never hit proxy timeouts. */
-const ComposeDeployCommand = Schema.Struct({
-  kind: Schema.Literal("compose-deploy"),
-  cardId: CardId,
-  bundleId: Text,
+/**
+ * The input of `compose.deploy_bundle`, the Session op of a Compose deploy from a source bundle: the client sends the
+ * bundle on stdin (one JSON line `{ "env": {...} }`, then the tar.gz bytes), so the bundle and the env of the app never
+ * rest in kitshn.
+ */
+export const ComposeBundleInput = Schema.Struct({
   file: Text,
   hostnames: Schema.Array(Text).check(Schema.isMinLength(1)),
   port: Schema.NullOr(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65535 }))),
   environment: Text,
   recipeKey: Text,
-  env: Schema.Record(Schema.String, Schema.String),
   dump: Schema.NullOr(
     Schema.Struct({ service: Text, command: Schema.Array(Text).check(Schema.isMinLength(1)) }),
   ),
   ...previewDeployFields,
-  /** Missing: `recreate`, as from a Worker before #384. */
+  /** Missing: `recreate`. */
   strategy: Schema.optionalKey(DeployStrategy),
   healthcheck: Schema.optionalKey(Healthcheck),
   /** The commit that the bundle holds, for the release record. */
   commit: Schema.optionalKey(CommitSha),
 });
-export type ComposeDeployCommand = typeof ComposeDeployCommand.Type;
-export const JobCommand = Schema.Union([UpdateCommand, BackupCommand, RestoreCommand, ComposeDeployCommand]);
+export type ComposeBundleInput = typeof ComposeBundleInput.Type;
+/** The header line of the stdin of `compose.deploy_bundle`. */
+export const BundleHeader = Schema.Struct({ env: Schema.Record(Schema.String, Schema.String) });
+export const JobCommand = Schema.Union([UpdateCommand, BackupCommand, RestoreCommand]);
 export type JobCommand = typeof JobCommand.Type;
 
 // ---- Jobs and Sessions (section 3) ----
@@ -370,6 +386,8 @@ export const JobSpec = Schema.Union([
     kind: Schema.Literal("action"),
     cardId: CardId,
     service: Schema.NullOr(Text),
+    /** The `timeoutMs` of the Action: the job-shim stops the program after it. */
+    timeoutMs: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1000, maximum: 86_400_000 }))),
     ...ProcessSpec,
   }),
   Schema.Struct({
@@ -793,7 +811,12 @@ export const DaemonV3Message = Schema.Union([
     jobId: JobId,
     event: Schema.Union([
       Schema.Struct({ kind: Schema.Literal("start") }),
-      Schema.Struct({ kind: Schema.Literal("exit"), ...ExitStatus.fields }),
+      Schema.Struct({
+        kind: Schema.Literal("exit"),
+        ...ExitStatus.fields,
+        /** The release that a deploy Session made (`compose.deploy_bundle`), which kitshn keeps on the card. */
+        deploy: Schema.optionalKey(DeployReport),
+      }),
       Schema.Struct({ kind: Schema.Literal("lost") }),
     ]),
   }),
@@ -986,6 +1009,12 @@ export interface LocalStatus {
   readonly linkSocket?: string;
   /** The loopback mesh (mesh.ts): its port, null when it is off, and the peer that each of its URLs reaches. */
   readonly mesh?: { readonly port: number | null; readonly routes: readonly MeshRoute[] };
+  /** The LAN doors of a `lan` place (lan-doors.ts): each card that `everyone` reaches on the LAN, its port and problem. */
+  readonly lanDoors?: readonly {
+    readonly cardId: string;
+    readonly port: number;
+    readonly problem: string | null;
+  }[];
 }
 
 /** One peer on the loopback mesh (mesh.ts), as `kitshn mesh` and the local status show it. */

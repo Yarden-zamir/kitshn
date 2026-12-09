@@ -2,6 +2,7 @@ import type { JsonObject } from "./card.ts";
 import { Schema } from "effect";
 import { describe, expect, it } from "vitest";
 import {
+  machineDataProblem,
   DEFAULT_PUBLIC_RATE_LIMIT,
   MAX_HOOKS,
   MAX_PATCH_DEPTH,
@@ -556,5 +557,19 @@ describe("op buttons, inbound webhooks, notify and crons", () => {
     expect(await secretsEqual("s3cret", "s3creT")).toBe(false);
     expect(await secretsEqual("s3cre", "s3cret")).toBe(false);
     expect(await secretsEqual("", "")).toBe(false);
+  });
+});
+
+describe("machineDataProblem", () => {
+  it("refuses the features of the kernel and any WITH query on a machine site, and takes the rest", () => {
+    expect(machineDataProblem({ kv: true, queries: { open: { sql: "SELECT * FROM rows" } } })).toBeNull();
+    expect(machineDataProblem({ crons: {} })).toContain("crons");
+    const loop = "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n) SELECT x FROM n";
+    expect(machineDataProblem({ queries: { loop: { sql: loop } } })).toContain("uses WITH");
+    // SQLite allows recursive CTEs without the RECURSIVE keyword too.
+    const implicitLoop = "WITH n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n) SELECT count(*) FROM n";
+    expect(machineDataProblem({ queries: { loop: { sql: implicitLoop } } })).toContain("uses WITH");
+    // The word inside a string is no keyword.
+    expect(machineDataProblem({ queries: { q: { sql: "SELECT 'with' AS word" } } })).toBeNull();
   });
 });

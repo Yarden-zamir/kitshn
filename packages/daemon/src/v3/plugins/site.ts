@@ -1,0 +1,497 @@
+// The `site` machine plugin: a `site` workload on a machine (docs/v3/architecture.md section 1.2). `deploy.start`
+// streams a tar.gz of the files over a Session (`site.deploy_bundle`), which becomes a release folder
+// (`$DATA/sites/<cardId>/releases/<tag>`), and the `current` symlink swaps to it in one rename, so a reader never sees
+// half a release. The site serves `current` on a Unix socket with Bun: an index page for a folder (`index.html`, else
+// a listing with `autoindex`), `spa` answers `index.html` for an unknown path, and every answer carries safe headers.
+// Kept releases make `site.rollback` a swap of the link. A site with the `data` capability also answers `/_kitshn/*`
+// from its `site.db` (`site-active.ts`); a site without it opens no SQLite file.
+import type { CardId } from "@kitshn/core/client";
+import { Schema } from "effect";
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readlinkSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+} from "node:fs";
+import { join, resolve, sep } from "node:path";
+import { ACTIVE_PREFIX } from "@kitshn/core/active-site";
+import type { BackupHook } from "../backup.ts";
+import type { ExitStatus, MachinePlugin, SessionIo } from "../plugin.ts";
+import type { DeployReport, Exposure } from "../protocol.ts";
+import { type Runner, errorText, must } from "../run.ts";
+import { Hostname, cardOf, decode, readJson, writeJson } from "./common.ts";
+import { newReleaseTag } from "./compose-release.ts";
+import { receiveBundle, validateTarGz } from "./compose.ts";
+import { readFileSync } from "node:fs";
+import type { JWTVerifyGetKey } from "jose";
+import type { AccessTable, GrantTable } from "../grants.ts";
+import {
+  MachineSiteBackend,
+  activeConfigOfGrants,
+  hasDatabase,
+  serveActive,
+  siteDataOf,
+  upgradeOf,
+  visitOf,
+  visitorRequest,
+  type SiteSocket,
+} from "./site-active.ts";
+
+/** How many releases a site keeps, the current one included, for `site.rollback`. */
+export const SITE_KEEP_RELEASES = 3;
+
+/** Headers that every answer of a machine site carries. */
+const SAFE_HEADERS: Readonly<Record<string, string>> = {
+  "x-content-type-options": "nosniff",
+  "referrer-policy": "strict-origin-when-cross-origin",
+  "x-frame-options": "SAMEORIGIN",
+};
+
+/** Headers that a site config may not set: they change the transport or the cookies of the visitor. */
+const REFUSED_HEADERS = new Set([
+  "set-cookie",
+  "content-length",
+  "transfer-encoding",
+  "connection",
+  "upgrade",
+  "host",
+  "content-encoding",
+]);
+
+const HeaderName = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9-]{1,64}$/));
+
+/** The input of `site.deploy_bundle` that `deploy.start` passes on (it adds `hostnames`). */
+export const SiteBundleInput = Schema.Struct({
+  hostnames: Schema.Array(Hostname).check(Schema.isMinLength(1), Schema.isMaxLength(5)),
+  /** The folder of the bundle that the site serves; the root by default. */
+  root: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(512))),
+  /** Answer `index.html` of the root for a path that names no file (a single-page app). */
+  spa: Schema.optionalKey(Schema.Boolean),
+  /** List a folder that has no `index.html`. */
+  autoindex: Schema.optionalKey(Schema.Boolean),
+  /** Headers of every answer, besides the safe ones; transport and cookie headers are refused. */
+  headers: Schema.optionalKey(Schema.Record(HeaderName, Schema.String.check(Schema.isMaxLength(1024)))),
+  commit: Schema.optionalKey(Schema.String),
+});
+export type SiteBundleInput = typeof SiteBundleInput.Type;
+
+const RollbackInput = Schema.Struct({ release: Schema.optionalKey(Schema.String) });
+
+/** What a site keeps beside its releases: how it serves them. */
+export interface SiteRecord {
+  readonly cardId: CardId;
+  readonly hostnames: readonly string[];
+  readonly root: string;
+  readonly spa: boolean;
+  readonly autoindex: boolean;
+  readonly headers: Readonly<Record<string, string>>;
+}
+
+export const siteFolderOf = (data: string, cardId: CardId) => join(data, "sites", cardId);
+const releasesOf = (data: string, cardId: CardId) => join(siteFolderOf(data, cardId), "releases");
+const currentOf = (data: string, cardId: CardId) => join(siteFolderOf(data, cardId), "current");
+const recordOf = (data: string, cardId: CardId) => join(siteFolderOf(data, cardId), "site.json");
+export const siteSocketOf = (data: string, cardId: CardId) => join(siteFolderOf(data, cardId), "site.sock");
+
+/** Whether `path` is `base` or below it; both are real paths. */
+const within = (base: string, path: string) => path === base || path.startsWith(base + sep);
+
+/** The release that `current` points at, or null. */
+export function currentRelease(data: string, cardId: CardId): string | null {
+  try {
+    return readlinkSync(currentOf(data, cardId)).split(sep).at(-1) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** The releases of a site, newest first (a tag starts with its UTC time). */
+export function siteReleases(data: string, cardId: CardId): string[] {
+  const folder = releasesOf(data, cardId);
+  return existsSync(folder) ? readdirSync(folder).sort().reverse() : [];
+}
+
+/** Points `current` at `release` in one rename, so a reader sees the old release or the new one, never neither. */
+export function swapCurrent(data: string, cardId: CardId, release: string): void {
+  const next = `${currentOf(data, cardId)}.next`;
+  rmSync(next, { force: true });
+  symlinkSync(join("releases", release), next);
+  renameSync(next, currentOf(data, cardId));
+}
+
+/** The path of the file that answers `pathname`, or null. Nothing outside the release folder answers. */
+export function resolveSitePath(
+  root: string,
+  pathname: string,
+  options: Pick<SiteRecord, "spa" | "autoindex">,
+): { readonly file: string } | { readonly listing: string } | null {
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(pathname);
+  } catch {
+    return null;
+  }
+  if (decoded.includes("\0")) return null;
+  const base = realpathSync(root);
+  const target = resolve(base, `.${decoded.startsWith("/") ? decoded : `/${decoded}`}`);
+  if (target !== base && !target.startsWith(base + sep)) return null;
+  const inside = (path: string) => {
+    try {
+      const real = realpathSync(path);
+      return real === base || real.startsWith(base + sep) ? real : null;
+    } catch {
+      return null;
+    }
+  };
+  const found = inside(target);
+  if (found !== null) {
+    const stat = statSync(found);
+    if (stat.isFile()) return { file: found };
+    if (stat.isDirectory()) {
+      const index = inside(join(found, "index.html"));
+      if (index !== null && statSync(index).isFile()) return { file: index };
+      if (options.autoindex) return { listing: found };
+    }
+  }
+  if (options.spa) {
+    const index = inside(join(base, "index.html"));
+    if (index !== null && statSync(index).isFile()) return { file: index };
+  }
+  return null;
+}
+
+const escapeHtml = (text: string) =>
+  text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
+
+function listingPage(folder: string, pathname: string): string {
+  const entries = readdirSync(folder, { withFileTypes: true })
+    .filter((entry) => !entry.name.startsWith("."))
+    .map((entry) => `${entry.name}${entry.isDirectory() ? "/" : ""}`)
+    .sort();
+  const base = pathname.endsWith("/") ? pathname : `${pathname}/`;
+  const items = entries
+    .map((name) => `<li><a href="${escapeHtml(base + encodeURI(name))}">${escapeHtml(name)}</a></li>`)
+    .join("");
+  return `<!doctype html><meta charset="utf-8"><title>${escapeHtml(base)}</title><h1>${escapeHtml(base)}</h1><ul>${items}</ul>`;
+}
+
+/** Answers one request of a site from its current release. */
+export function serveSite(record: SiteRecord, current: string, request: Request): Response {
+  const headers = new Headers({ ...SAFE_HEADERS, ...record.headers });
+  if (request.method !== "GET" && request.method !== "HEAD")
+    return new Response("A site answers GET and HEAD.", { status: 405, headers });
+  const url = new URL(request.url);
+  if (url.pathname.startsWith(ACTIVE_PREFIX))
+    return new Response("This site turns on no Active Site features.", { status: 404, headers });
+  const root = join(current, record.root);
+  // The root of a release resolves inside the release, whatever links the disk holds.
+  const inside = existsSync(root) && within(realpathSync(current), realpathSync(root));
+  const found = inside ? resolveSitePath(root, url.pathname, record) : null;
+  if (found === null) return new Response("Not found.", { status: 404, headers });
+  if ("listing" in found) {
+    headers.set("content-type", "text/html; charset=utf-8");
+    return new Response(request.method === "HEAD" ? null : listingPage(found.listing, url.pathname), {
+      headers,
+    });
+  }
+  const file = Bun.file(found.file);
+  headers.set("content-type", file.type || "application/octet-stream");
+  return new Response(request.method === "HEAD" ? null : file, { headers });
+}
+
+export interface SitePluginOptions {
+  readonly data: string;
+  readonly runner: Runner;
+  /** The grant table: who reaches each site, and the Active Site of a site with `data`. */
+  readonly grants: GrantTable;
+  readonly access: AccessTable;
+  /** The signing keys of Access; tests pass their own. */
+  readonly keys?: (teamDomain: string) => JWTVerifyGetKey;
+  readonly log?: (text: string) => void;
+  /** A deploy or a rollback changed what a site serves, so the host reads its exposures again. */
+  readonly onChanged?: () => void;
+}
+
+/** Refuses a header that changes the transport or the cookies of a visitor. */
+function checkHeaders(headers: Readonly<Record<string, string>>): void {
+  for (const name of Object.keys(headers))
+    if (REFUSED_HEADERS.has(name.toLowerCase())) throw new Error(`a site may not set the header ${name}.`);
+}
+
+export function sitePlugin({
+  data,
+  runner,
+  grants,
+  access,
+  keys,
+  log = () => {},
+  onChanged = () => {},
+}: SitePluginOptions): MachinePlugin {
+  const servers = new Map<
+    CardId,
+    ReturnType<typeof Bun.serve<{ readonly viewer: SiteSocket["data"]["viewer"] }>>
+  >();
+  /** The open `site.db` of each site with `data`, opened at its first `/_kitshn/*` request. */
+  const backends = new Map<CardId, MachineSiteBackend>();
+  const backendOf = (cardId: CardId) => {
+    let backend = backends.get(cardId);
+    if (backend === undefined) {
+      backend = new MachineSiteBackend(siteDataOf(siteFolderOf(data, cardId)), cardId);
+      backends.set(cardId, backend);
+    }
+    return backend;
+  };
+  const closeBackend = (cardId: CardId) => {
+    backends.get(cardId)?.close();
+    backends.delete(cardId);
+  };
+  // A grant change can revoke a viewer of a live socket, so its sockets close and the pages connect again, as the
+  // Worker does on every change of the map. A site that lost its data closes its database; the file stays.
+  grants.onChange((changed) => {
+    for (const cardId of changed) {
+      const backend = backends.get(cardId);
+      if (backend === undefined) continue;
+      if (activeConfigOfGrants(grants, cardId) === null) closeBackend(cardId);
+      else backend.closeSockets();
+    }
+  });
+
+  /** `/_kitshn/*` of a site with `data`, or null when the site has none. */
+  async function active(
+    cardId: CardId,
+    request: Request,
+    server: { upgrade(request: Request, options: { data: SiteSocket["data"] }): boolean },
+  ): Promise<Response | undefined | null> {
+    const config = activeConfigOfGrants(grants, cardId);
+    if (config === null) return null;
+    const visible = visitorRequest(request);
+    const visit = await visitOf(grants, access, cardId, config, visible, keys);
+    if (visit === null) return null;
+    const backend = backendOf(cardId);
+    const response = await serveActive(visible, visit, backend);
+    const viewer = upgradeOf(response);
+    if (viewer === undefined) return response;
+    return server.upgrade(request, { data: { viewer } })
+      ? undefined
+      : new Response("Expected a WebSocket.", { status: 426 });
+  }
+  const record = (cardId: CardId) => readJson<SiteRecord | null>(recordOf(data, cardId), null);
+  const records = (): SiteRecord[] => {
+    const folder = join(data, "sites");
+    if (!existsSync(folder)) return [];
+    return readdirSync(folder).flatMap((cardId) => record(cardId as CardId) ?? []);
+  };
+
+  /** Serves the site on its socket; a running server keeps going and reads the record on each request. */
+  function serve(cardId: CardId): void {
+    if (servers.has(cardId)) return;
+    const socket = siteSocketOf(data, cardId);
+    rmSync(socket, { force: true });
+    servers.set(
+      cardId,
+      Bun.serve<{ readonly viewer: SiteSocket["data"]["viewer"] }>({
+        unix: socket,
+        async fetch(request, server) {
+          if (new URL(request.url).pathname.startsWith(ACTIVE_PREFIX)) {
+            const answer = await active(cardId, request, server);
+            if (answer !== null) return answer;
+          }
+          const current = record(cardId);
+          if (current === null || currentRelease(data, cardId) === null)
+            return new Response("This site has no release yet.", { status: 503 });
+          return serveSite(current, currentOf(data, cardId), request);
+        },
+        websocket: {
+          open: (ws) => backends.get(cardId)?.opened(ws),
+          message: (ws, message) => backends.get(cardId)?.message(ws, message),
+          close: (ws) => backends.get(cardId)?.closed(ws),
+        },
+      }),
+    );
+  }
+  // Every site that has a release serves again after a daemon restart.
+  for (const each of records()) if (currentRelease(data, each.cardId) !== null) serve(each.cardId);
+
+  /** Keeps the newest `SITE_KEEP_RELEASES` releases and the current one. */
+  function prune(cardId: CardId): string[] {
+    const current = currentRelease(data, cardId);
+    const all = siteReleases(data, cardId);
+    const kept = all.slice(0, SITE_KEEP_RELEASES);
+    if (current !== null && !kept.includes(current)) kept.push(current);
+    for (const release of all)
+      if (!kept.includes(release))
+        rmSync(join(releasesOf(data, cardId), release), { recursive: true, force: true });
+    return kept;
+  }
+
+  async function deploy(cardId: CardId, input: SiteBundleInput, io: SessionIo): Promise<ExitStatus> {
+    const encoder = new TextEncoder();
+    const say = (text: string) => io.write(encoder.encode(text), "stdout");
+    const release = newReleaseTag(new Date(), input.commit ?? null);
+    const folder = join(releasesOf(data, cardId), release);
+    mkdirSync(folder, { recursive: true, mode: 0o755 });
+    try {
+      checkHeaders(input.headers ?? {});
+      const archive = join(siteFolderOf(data, cardId), `.bundle-${release}.tar.gz`);
+      try {
+        const { bytes } = await receiveBundle(io.stdin, archive);
+        await say(`kitshn: received the site of ${cardId} (${Math.round(bytes / 1024)} KB).\n`);
+        // A site is files only: no symlink, so no link in a release can point at another folder of the machine.
+        validateTarGz(readFileSync(archive), { symlinks: false });
+        await must(
+          runner,
+          "tar extract",
+          process.platform === "linux"
+            ? ["tar", "--no-same-owner", "--no-same-permissions", "-xzf", archive, "-C", folder]
+            : ["tar", "-xzf", archive, "-C", folder],
+        );
+      } finally {
+        rmSync(archive, { force: true });
+      }
+      const root = input.root ?? "";
+      const rootPath = resolve(folder, root);
+      if (rootPath !== folder && !rootPath.startsWith(folder + sep))
+        throw new Error(`${root} leaves the bundle.`);
+      if (!existsSync(rootPath) || !lstatSync(rootPath).isDirectory())
+        throw new Error(`the bundle has no folder ${root || "."}.`);
+      if (!within(realpathSync(folder), realpathSync(rootPath)))
+        throw new Error(`${root} leaves the bundle.`);
+      const previous = currentRelease(data, cardId);
+      writeJson(recordOf(data, cardId), {
+        cardId,
+        hostnames: [...input.hostnames],
+        root,
+        spa: input.spa ?? false,
+        autoindex: input.autoindex ?? false,
+        headers: input.headers ?? {},
+      } satisfies SiteRecord);
+      swapCurrent(data, cardId, release);
+      serve(cardId);
+      const kept = prune(cardId);
+      onChanged();
+      await say(`kitshn: ${cardId} serves release ${release}.\n`);
+      const report: DeployReport = {
+        releaseTag: release,
+        previousReleaseTag: previous,
+        commit: input.commit ?? null,
+        imageDigest: null,
+        strategy: "recreate",
+        slot: null,
+        retainedReleases: kept,
+      };
+      return { code: 0, signal: null, deploy: report };
+    } catch (error) {
+      rmSync(folder, { recursive: true, force: true });
+      await say(`${errorText(error)}\n`);
+      return { code: 1, signal: null };
+    }
+  }
+
+  return {
+    name: "site",
+    capability: { workload: ["site"] },
+    version: "3.0.0",
+    services: () =>
+      records().flatMap((each) =>
+        servers.has(each.cardId)
+          ? [
+              {
+                cardId: each.cardId,
+                service: { kind: "unix" as const, path: siteSocketOf(data, each.cardId) },
+              },
+            ]
+          : [],
+      ),
+    exposures: (): Exposure[] =>
+      records().flatMap((each) =>
+        servers.has(each.cardId)
+          ? each.hostnames.map((hostname) => ({
+              kind: "tunnel" as const,
+              cardId: each.cardId,
+              hostname,
+              service: { kind: "unix" as const, path: siteSocketOf(data, each.cardId) },
+            }))
+          : [],
+      ),
+    /**
+     * The current release, and the `data` folder (`site.db` and `uploads/`) of a site that has one. Known limit: the
+     * pass copies `site.db` after a WAL checkpoint while the site runs, so a write during the pass can be missing from
+     * it, and a restore of the data takes effect when the daemon starts again (the open database keeps the old file).
+     * Revisit when a restore must apply at once or a backup must hold the last write.
+     */
+    async backup(cardId): Promise<BackupHook | null> {
+      const current = currentRelease(data, cardId);
+      if (record(cardId) === null || current === null) return null;
+      const dataFolder = siteDataOf(siteFolderOf(data, cardId));
+      backends.get(cardId)?.checkpoint();
+      return {
+        paths: [
+          { name: "site", folder: join(releasesOf(data, cardId), current) },
+          ...(hasDatabase(dataFolder) ? [{ name: "data", folder: dataFolder }] : []),
+        ],
+      };
+    },
+    ops: {
+      "site.deploy_bundle": {
+        mode: "session",
+        level: "control",
+        async open(context, io) {
+          const cardId = cardOf(context, "site.deploy_bundle");
+          let input: SiteBundleInput;
+          try {
+            input = decode(SiteBundleInput, context.input);
+          } catch (error) {
+            await io.write(new TextEncoder().encode(`${errorText(error)}\n`), "stdout");
+            return { code: 1, signal: null };
+          }
+          return deploy(cardId, input, io);
+        },
+      },
+      "site.rollback": {
+        mode: "call",
+        level: "control",
+        async run(context) {
+          const cardId = cardOf(context, "site.rollback");
+          const { release } = decode(RollbackInput, context.input);
+          const current = currentRelease(data, cardId);
+          const others = siteReleases(data, cardId).filter((each) => each !== current);
+          const target = release ?? others[0];
+          if (target === undefined || !siteReleases(data, cardId).includes(target))
+            throw new Error(`${cardId} keeps no release ${release ?? "before the current one"}.`);
+          swapCurrent(data, cardId, target);
+          onChanged();
+          log(`site ${cardId} rolled back to ${target}`);
+          return { releaseTag: target, previousReleaseTag: current, releases: siteReleases(data, cardId) };
+        },
+      },
+      "site.releases": {
+        mode: "call",
+        level: "view",
+        async run(context) {
+          const cardId = cardOf(context, "site.releases");
+          return { current: currentRelease(data, cardId), releases: siteReleases(data, cardId) };
+        },
+      },
+      "site.remove": {
+        mode: "call",
+        level: "control",
+        lowersAccess: true,
+        async run(context) {
+          const cardId = cardOf(context, "site.remove");
+          servers.get(cardId)?.stop(true);
+          servers.delete(cardId);
+          closeBackend(cardId);
+          rmSync(siteFolderOf(data, cardId), { recursive: true, force: true });
+          onChanged();
+          return {};
+        },
+      },
+    },
+  };
+}

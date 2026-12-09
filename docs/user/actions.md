@@ -49,6 +49,9 @@ The fields of `action()`:
 | `params` | Typed params: `param.int`, `param.oneOf` or `param.string`. A scheduled Action takes no params. |
 | `service` | The Compose service that runs it (compose apps only). Without it, it runs on the host. |
 | `schedule` | A 5-field cron in UTC, such as `0 3 * * *`. |
+| `trigger` | What else starts it: `login` (the daemon of its machine starts), `wake` (the machine connects to kitshn again) or `webhook` (a `POST` with the token of `actions.webhook_token`). A triggered Action takes no params. |
+| `concurrency` | While its last scheduled or triggered run still runs: `forbid` (default) skips the new run, `replace` stops the last run first. |
+| `timeoutMs` | Stops the program after this long, from 1 s to 1 day: TERM, then KILL. |
 | `notify` | When a run pushes its caller: `on-fail`, `always` or `never` (default). A scheduled run pushes the Member who defined it. A failed Job always shows in the bell. |
 | `cwd` | The folder of a host Action. An Action with a `service` takes no `cwd`. |
 | `secrets` | Up to 10 cards whose keys the process gets as variables, secrets and plain values alike. |
@@ -91,18 +94,28 @@ kitshn do riffle migrate step=14 --detach
 
 A manual run checks your own Wires: the level of the Action on the card, and `use` on each of its stores. A Wire can grant one Action only, with `ops: ["action.<name>"]`.
 
-## How a schedule runs
+## How a schedule or a trigger runs
 
 - kitshn runs a scheduled Action as a detached Job of the Member who defined it. kitshn writes that Member into the Action as `grantedBy`; a recipe cannot set it.
 - Before each run, kitshn checks that this Member still has `control` on the card and the machine and store rights above, with no passkey and no Ask. When the Member loses one, the run is skipped.
-- kitshn skips a run when kitshn is paused, the machine is offline, or the previous scheduled run is still active. It does not catch up on missed runs: the next run is the next cron time.
+- kitshn skips a run when kitshn is paused, the machine is offline, or the previous run is still active and `concurrency` is `forbid`. It does not catch up on missed runs: the next run is the next cron time.
+- A `login` Action runs when the daemon of its machine reports a new boot id: a boot, or a login of the user that runs the daemon. A `wake` Action runs each time the machine connects to kitshn again.
 
-`actions.schedules` lists the schedules of a card. It needs `view` on the card.
+To start a `webhook` Action from another service, take its token once. It needs `control` on the card:
+
+```sh
+kitshn op actions.webhook_token '{"cardId":"nas","action":"sync"}'
+curl -X POST -H "Authorization: Bearer <token>" https://kitshn.example.com/join/hooks/actions/nas/sync
+```
+
+The route sits below the public Access path `/join`: the token, not an Access login, proves the caller. kitshn keeps no token. A deploy or a new `actions.configure` keeps it. To end a token that leaked, make a new one with `kitshn op actions.webhook_token '{"cardId":"nas","action":"sync","rotate":true}'`; turning the trigger off and on again, or defining the Actions as another Member, also ends it.
+
+`actions.schedules` lists the schedules and triggers of a card. It needs `view` on the card.
 
 ```sh
 kitshn op actions.schedules '{"cardId":"nas"}'
 ```
 
-Each row has `actionName`, `schedule`, `nextRunAt`, `lastRunAt`, `lastJobId` and `lastOutcome`. The outcome is `started`, `failed` (the Job did not start), `skipped:paused`, `skipped:unauthorized`, `skipped:offline` or `skipped:running`. A skipped run keeps the `lastRunAt` of the run before it.
+Each row has `actionName`, `schedule`, `trigger`, `nextRunAt` (null for a trigger only), `lastRunAt`, `lastJobId` and `lastOutcome`. The outcome is `started`, `failed` (the Job did not start), `skipped:paused`, `skipped:unauthorized`, `skipped:offline` or `skipped:running`. A skipped run keeps the `lastRunAt` of the run before it.
 
 On the map, a scheduled Action shows its cron, its next run, its last run, its notify policy, its folder and the names of its stores. The map never shows a store value. The output of each run is under Deploys / Jobs.

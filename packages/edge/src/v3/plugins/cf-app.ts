@@ -4,15 +4,8 @@
 import { workloadDriver, capabilityConfig, previewOf, externalCapability } from "@kitshn/core";
 import type { CardId } from "@kitshn/core";
 import { Schema } from "effect";
-import { STATIC_SITE } from "kitshn/recipe";
 import type { LogAnswer } from "@kitshn/core/logs";
-import {
-  STATIC_WORKER,
-  parseConfigFile,
-  parseManifest,
-  parseWorkerSecrets,
-  workerMetadata,
-} from "./cf-worker.ts";
+import { parseConfigFile, parseManifest, parseWorkerSecrets, workerMetadata } from "./cf-worker.ts";
 import { CloudflareError, cloudflare } from "./cloudflare.ts";
 import { cardHostnames } from "../kernel/hosts.ts";
 import type { HostClaimant } from "../kernel/zones.ts";
@@ -171,11 +164,14 @@ const AssetsInput = Schema.Struct({
   redirects: Schema.optionalKey(Schema.NullOr(Schema.String)),
 });
 
+/** The compatibility date of a Worker whose deploy names none. */
+const DEFAULT_COMPATIBILITY_DATE = "2026-10-20";
+
 const DeployInput = Schema.Struct({
   cardId: CardIdSchema,
-  module: Schema.optionalKey(
-    Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(MAX_MODULE_CHARS)),
-  ),
+  /** The module of the custom Worker. A site of static files alone is a `site` card (`files.publish`). */
+  module: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(MAX_MODULE_CHARS)),
+  /** Missing: `DEFAULT_COMPATIBILITY_DATE` (a single-module drop from the map names none). */
   compatibilityDate: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^\d{4}-\d{2}-\d{2}$/))),
   compatibilityFlags: Schema.optionalKey(
     Schema.Array(Schema.String.check(Schema.isPattern(/^[a-z0-9_]{1,80}$/))).check(Schema.isMaxLength(20)),
@@ -379,8 +375,6 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
               now: context.now,
               previewOf: previewOfCard(config.cards.get(input.cardId)),
             });
-          if (input.module === undefined && input.assets === undefined)
-            throw new PluginError("invalid", "cf-app.deploy needs either a module or assets.");
           const headers = parseConfigFile("_headers", input.assets?.headers ?? null);
           if (headers !== null && typeof headers !== "string")
             throw new PluginError("invalid", headers.error);
@@ -390,23 +384,7 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
 
           let metadata: Record<string, unknown>;
           let moduleCode: string;
-          const isStatic = input.module === undefined;
-          if (isStatic) {
-            moduleCode = STATIC_WORKER;
-            metadata = {
-              main_module: "worker.js",
-              compatibility_date: input.compatibilityDate ?? STATIC_SITE.compatibilityDate,
-              bindings: [{ type: "assets", name: "ASSETS" }],
-              assets: {
-                jwt: input.assets!.jwt,
-                config: {
-                  ...STATIC_SITE.assets,
-                  ...(headers === null ? {} : { _headers: headers }),
-                  ...(redirects === null ? {} : { _redirects: redirects }),
-                },
-              },
-            };
-          } else {
+          {
             moduleCode = input.module;
             const parsedSecrets = parseWorkerSecrets(input.secrets);
             if ("error" in parsedSecrets) throw new PluginError("invalid", parsedSecrets.error);
@@ -423,7 +401,7 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
             const built = workerMetadata(
               {
                 main: "worker.js",
-                compatibilityDate: input.compatibilityDate ?? STATIC_SITE.compatibilityDate,
+                compatibilityDate: input.compatibilityDate ?? DEFAULT_COMPATIBILITY_DATE,
                 ...(input.compatibilityFlags === undefined
                   ? {}
                   : { compatibilityFlags: input.compatibilityFlags }),

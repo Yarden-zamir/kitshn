@@ -27,7 +27,7 @@ import type { useRooms } from "./store.ts";
 const PRESETS = {
   vault: () => ({ values_meta: {} }),
   // The `files` plugin decodes `hostname` (null: not published) and an optional `name` of up to 200 characters.
-  file: (title: string) => ({ workload: { driver: "file", hostname: null, name: title.slice(0, 200) } }),
+  file: (title: string) => ({ workload: { driver: "site", hostname: null, file: title.slice(0, 200) } }),
   site: (title: string) => ({ workload: { driver: "site", hostname: null, name: title.slice(0, 200) } }),
   // `proxy.configure` adds the upstream and the key later.
   proxy: () => ({ proxy: {} }),

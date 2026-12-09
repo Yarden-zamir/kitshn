@@ -239,10 +239,13 @@ export function kernelRequirements(graph: Graph, call: KernelCall): Requirement[
         },
       ];
     case "place.set_labels":
+    case "place.set_ingress":
       return [control(cardTarget(call.input.placeId))];
     case "room.rename":
     case "room.delete":
       return [room(call.input.roomId)];
+    case "card.set_place":
+      return [control(cardTarget(call.input.cardId)), control(cardTarget(call.input.placeId))];
     case "card.move":
       return call.input.toRoomId === PRIVATE_ROOM_ID
         ? [control(cardTarget(call.input.cardId))]

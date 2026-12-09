@@ -204,3 +204,36 @@ function migrateHistory(sql: SqlStorage, plugins: readonly string[]): void {
     sql.exec("UPDATE changes SET patch = ? WHERE id = ?", JSON.stringify(next), change.id);
   }
 }
+
+/** A `file` workload config of schema 9 as the `site` of single-file mode (schema 10); any other config as it is. */
+function fileAsSite(config: unknown): unknown {
+  if (!isJsonObject(config) || config["driver"] !== "file") return config;
+  const { name, ...rest } = config;
+  return { ...rest, driver: "site", ...(typeof name === "string" ? { file: name } : {}) };
+}
+
+/** Schema 10: the `file` workloads in History become `site` workloads, so Undo and History read one driver set. */
+export function migrateHistoryFileToSite(sql: SqlStorage): void {
+  for (const change of sql.exec<{ id: number; patch: string }>("SELECT id, patch FROM changes").toArray()) {
+    const patch = JSON.parse(change.patch) as unknown;
+    if (!Array.isArray(patch)) continue;
+    let changed = false;
+    const next = patch.map((entry: unknown) => {
+      if (
+        !isJsonObject(entry) ||
+        entry["table"] !== "card_capabilities" ||
+        entry["capability"] !== "workload"
+      )
+        return entry;
+      const side = (state: unknown) => {
+        if (!isJsonObject(state)) return state;
+        const config = fileAsSite(state["config"]);
+        if (config === state["config"]) return state;
+        changed = true;
+        return { ...state, config };
+      };
+      return { ...entry, before: side(entry["before"]), after: side(entry["after"]) };
+    });
+    if (changed) sql.exec("UPDATE changes SET patch = ? WHERE id = ?", JSON.stringify(next), change.id);
+  }
+}

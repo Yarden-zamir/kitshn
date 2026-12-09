@@ -116,6 +116,14 @@ describe.skipIf(process.platform === "win32")("Jobs and the job-shim", { timeout
     );
   });
 
+  it("stops a program that runs past its timeoutMs (an Action's timeoutMs), in the shim", async () => {
+    const { jobs } = jobsIn();
+    const started = Date.now();
+    const slow = await jobs.start(J("slow"), { ...sh("sleep 30"), timeoutMs: 1000 }, collect().sink);
+    expect(await slow.ended).toMatchObject({ code: null, signal: "TERM" });
+    expect(Date.now() - started).toBeLessThan(10_000);
+  });
+
   it("keeps a Job running across a daemon restart, and the new daemon hears its end", async () => {
     const first = jobsIn();
     await first.jobs.start(J("long"), sh("echo a; sleep 0.4; echo b; exit 3"));

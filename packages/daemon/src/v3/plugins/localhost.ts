@@ -41,6 +41,11 @@ export function localhostPlugin({ data, probe = probeLoopback }: LocalhostOption
     name: "localhost",
     capability: { workload: ["local-port"] },
     version: "3.0.0",
+    services: () =>
+      shared().map((entry) => ({
+        cardId: entry.cardId,
+        service: { kind: "port" as const, port: entry.port },
+      })),
     exposures: (): Exposure[] =>
       shared().map((entry) => ({
         kind: "tunnel",

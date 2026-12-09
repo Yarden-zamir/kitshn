@@ -53,11 +53,17 @@ export interface CardCapability {
 export type CardCapabilities = { readonly [K in CapabilityKey]?: CardCapability };
 
 /**
- * The runtimes of the `workload` capability: one per card, so two runtimes never own the root of one card.
- * Known limit: `file` stays apart from `site` until a site serves a single file; revisit with the unified `site`.
+ * The runtimes of the `workload` capability: one per card, so two runtimes never own the root of one card. `site` serves
+ * static files (or one file: `siteFile`) on the edge or on a machine, `cf-worker` runs custom Worker JS on the edge,
+ * `compose` and `service` run on a machine under its daemon.
  */
-export const WORKLOAD_DRIVERS = ["compose", "cf-worker", "site", "file", "local-port", "port"] as const;
+export const WORKLOAD_DRIVERS = ["compose", "service", "cf-worker", "site", "local-port", "port"] as const;
 export type WorkloadDriver = (typeof WORKLOAD_DRIVERS)[number];
+
+/** The drivers that run only on the edge (`place-edge`). `site` runs on either. */
+export const EDGE_ONLY_DRIVERS: readonly WorkloadDriver[] = ["cf-worker"];
+/** The drivers that run only on a machine. */
+export const MACHINE_ONLY_DRIVERS: readonly WorkloadDriver[] = ["compose", "service", "local-port", "port"];
 
 /** Empty state markers. They never decide access: public access is always a Wire of `everyone`. */
 export const CARD_TAGS = ["disabled", "archived"] as const;
@@ -108,7 +114,34 @@ export function workloadDriver(card: HasCapabilities): WorkloadDriver | null {
   return config["driver"];
 }
 
+/**
+ * The one object name of a `site` in single-file mode (`kitshn share <file>`): it serves that object at every path.
+ * Null for a site of many files and for a card that is no site.
+ */
+export function siteFile(card: HasCapabilities): string | null {
+  const config = capabilityConfig(card, "workload");
+  if (config === null || config["driver"] !== "site") return null;
+  return typeof config["file"] === "string" ? config["file"] : null;
+}
+
 export const isPlaceCard = (card: HasCapabilities) => hasCapability(card, "place");
+
+/** What a place is: a machine with a daemon, or the built-in edge (`PLACE_EDGE_ID`). */
+export const PLACE_KINDS = ["machine", "edge"] as const;
+export type PlaceKind = (typeof PLACE_KINDS)[number];
+
+/**
+ * How traffic reaches the cards of a place. `tunnel` (the default): Cloudflare DNS, Tunnel and Access. `lan`: no
+ * Cloudflare object at all; a card stays on loopback and the mesh until a `view` Wire of `everyone` opens it on the LAN.
+ */
+export const PLACE_INGRESSES = ["tunnel", "lan"] as const;
+export type PlaceIngress = (typeof PLACE_INGRESSES)[number];
+
+/** The ingress of a place card; `tunnel` when its config names none. */
+export function placeIngress(place: HasCapabilities): PlaceIngress {
+  const ingress = capabilityConfig(place, "place")?.["ingress"];
+  return ingress === "lan" ? "lan" : "tunnel";
+}
 export const isZoneCard = (card: HasCapabilities) => hasCapability(card, "zone");
 
 /** The external plugins whose capability the card holds. */

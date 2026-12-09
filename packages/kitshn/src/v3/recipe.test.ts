@@ -91,6 +91,14 @@ describe("validateRecipe", () => {
     expect(validateRecipe({})).toHaveLength(1);
   });
 
+  it("gives a site on a machine data, but none of the features that run on place-edge only", () => {
+    const site = (active: unknown) => withApp({ site: { output: "dist", runsOn: ["home"], active } });
+    expect(issuesOf(site({ kv: true, live: true, uploads: { enabled: true } }))).toEqual([]);
+    expect(issuesOf(site({ kv: true, notify: { enabled: true, recipients: ["family"] } }))).toEqual([
+      "app.site.active",
+    ]);
+  });
+
   it("needs exactly one plugin field", () => {
     expect(issuesOf(withApp({}))).toEqual(["app"]);
     expect(issuesOf(withApp({ ...valid.docs, ...valid.report }))).toEqual(["app"]);
@@ -129,12 +137,14 @@ describe("validateRecipe", () => {
       "app.previews.stores.flags",
     ]);
     expect(issuesOf(withApp({ ...valid.docs, stores: valid.web.stores }))).toEqual(["app.env"]);
-    expect(
-      issuesOf(
-        withApp({ "cf-app": { assets: { folder: "s" } }, env: { A: { kind: "literal", value: "1" } } }),
-      ),
-    ).toEqual(["app.env"]);
-    expect(issuesOf(withApp({ ...valid.docs, previews: { hostname: "d-pr-{pr}.example.com" } }))).toEqual([
+    // A cf-app is custom Worker JS: one with assets alone is no cf-app (a site is).
+    expect(issuesOf(withApp({ "cf-app": { assets: { folder: "s" } } }))).toEqual([
+      "app.cf-app.main",
+      "app.cf-app.compatibilityDate",
+    ]);
+    // A site has previews too; a single file has none.
+    expect(issuesOf(withApp({ ...valid.docs, previews: { hostname: "d-pr-{pr}.example.com" } }))).toEqual([]);
+    expect(issuesOf(withApp({ ...valid.report, previews: { hostname: "d-pr-{pr}.example.com" } }))).toEqual([
       "app.previews",
     ]);
   });
@@ -220,7 +230,7 @@ describe("validateRecipe", () => {
 
   it("refuses an uppercase Compose card, a shared card and a needs cycle", () => {
     expect(issuesOf(withApp({ compose: valid.web.compose, card: "Web" }))).toEqual(["app.card"]);
-    const apps: Apps = { a: valid.docs, b: { ...valid.report, card: "a" } };
+    const apps: Apps = { a: { file: { path: "a.pdf" } }, b: { ...valid.report, card: "a" } };
     expect(issuesOf(apps)).toEqual(["b"]);
     expect(
       issuesOf({
@@ -233,7 +243,9 @@ describe("validateRecipe", () => {
   it("leaves the card of a compose or cf-app app without card to deploy.ensure_card", () => {
     expect(cardOf("web", valid.web)).toBeNull();
     expect(cardOf("edge", valid.edge)).toBeNull();
-    expect(cardOf("docs", valid.docs)).toBe("docs");
+    // A site without card is found or made on deploy too; a single file deploys to the card of its key.
+    expect(cardOf("docs", valid.docs)).toBeNull();
+    expect(cardOf("report", { file: { path: "r.pdf" } })).toBe("report");
     expect(cardOf("shell", valid.shell)).toBe("nix-box");
     expect(cardOf("web", { ...valid.web, card: "app-web-1-prod" })).toBe("app-web-1-prod");
     // Two apps without card each get their own card, so they never share one.
@@ -252,7 +264,10 @@ describe("validateRecipe", () => {
     expect(issuesOf(withApp({ compose, public: true }))).toEqual(["app.public"]);
     expect(issuesOf(withApp({ compose, room: "Games" }))).toEqual(["app.room"]);
     expect(issuesOf(withApp({ compose, suggest: { room: "" } }))).toEqual(["app.suggest.room"]);
-    expect(issuesOf(withApp({ ...valid.docs, suggest: { room: "Games" } }))).toEqual(["app.suggest"]);
+    expect(issuesOf(withApp({ ...valid.docs, suggest: { room: "Games" } }))).toEqual([]);
+    expect(issuesOf(withApp({ file: { path: "r.pdf" }, suggest: { room: "Games" } }))).toEqual([
+      "app.suggest",
+    ]);
     expect(issuesOf(withApp({ compose, card: "web", suggest: { room: "Games" } }))).toEqual(["app.suggest"]);
   });
 });

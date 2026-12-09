@@ -613,7 +613,7 @@ describe("card and Room ops", () => {
     const cardId = String(created.body.data?.cardId);
     expect(await inDb(object, (sql) => getCard(sql, cardId))).toMatchObject({
       roomId: "team",
-      capabilities: { workload: { config: { driver: "file" } } },
+      capabilities: { workload: { config: { driver: "site" } } },
     });
     expect(await undo(created)).toBe(true);
     expect(await inDb(object, (sql) => getCard(sql, cardId))).toBeNull();
@@ -915,13 +915,73 @@ describe("approving a read of a key", () => {
   });
 });
 
+describe("workloads by place", () => {
+  it("runs each driver only where it can: a site on either, a Worker on place-edge, the rest on a machine", async () => {
+    const object = await seed();
+    await inDb(object, (sql) =>
+      putCard(sql, legacyCard({ id: "box", kind: "place", placeId: null, roomId: "team", body: {} })),
+    );
+    const create = (placeId: string | null, capabilities: Record<string, JsonObject>) =>
+      op(object, "ana", "card.create", { name: "x", roomId: "team", placeId, capabilities });
+    // A site with no place runs on place-edge; a site may run on a machine too.
+    const edgeSite = await create(null, { workload: { driver: "site" } });
+    expect(await inDb(object, (sql) => getCard(sql, String(edgeSite.body.data?.cardId))?.placeId)).toBe(
+      "place-edge",
+    );
+    expect((await create("box", { workload: { driver: "site" } })).body.ok).toBe(true);
+    // A Worker runs on the edge only, a Compose app or a service on a machine only.
+    expect((await create("box", { workload: { driver: "cf-worker" } })).body.error?.code).toBe("invalid");
+    expect((await create("place-edge", { workload: { driver: "compose" } })).body.error?.code).toBe(
+      "invalid",
+    );
+    expect((await create(null, { workload: { driver: "service" } })).body.error?.code).toBe("invalid");
+    expect((await create("box", { workload: { driver: "service" } })).body.ok).toBe(true);
+  });
+});
+
+describe("card.set_place", () => {
+  it("moves a site between place-edge and a machine, never a Worker to a machine, and never a site that holds data", async () => {
+    const object = await seed();
+    await inDb(object, (sql) => {
+      putCard(sql, legacyCard({ id: "box", kind: "place", placeId: null, roomId: "team", body: {} }));
+      putCard(sql, legacyCard({ id: "docs", kind: "site", placeId: null, roomId: "team", body: {} }));
+      putCard(
+        sql,
+        legacyCard({ id: "live", kind: "site", placeId: null, roomId: "team", body: { active: {} } }),
+      );
+    });
+    const move = (cardId: string, placeId: string, who: Who = "ana") =>
+      op(object, who, "card.set_place", { cardId, placeId });
+    const placeOf = (cardId: string) => inDb(object, (sql) => getCard(sql, cardId)?.placeId);
+    expect((await move("docs", "box", "bob")).body.error?.code).toBe("refused");
+    const moved = await move("docs", "box");
+    expect(moved.body.ok).toBe(true);
+    expect(await placeOf("docs")).toBe("box");
+    const back = await move("docs", "place-edge");
+    expect(back.body.ok).toBe(true);
+    expect(await placeOf("docs")).toBe("place-edge");
+    // Undo moves it back.
+    expect((await op(object, "ana", "change.undo", { changeId: back.body.data?.changeId })).body.ok).toBe(
+      true,
+    );
+    expect(await placeOf("docs")).toBe("box");
+    expect((await move("worker", "box")).body.error?.code).toBe("invalid");
+    const live = await move("live", "box");
+    expect([live.body.error?.code, live.body.error?.message]).toEqual([
+      "invalid",
+      expect.stringContaining("site.export"),
+    ]);
+    expect((await move("box", "place-edge")).body.error?.code).toBe("invalid");
+  });
+});
+
 describe("card.set_capability", () => {
   it("never takes or shares a hostname that another card holds, whatever the caller holds (H6)", async () => {
     const object = await seed();
     // Ana owns the top Room, so she holds every zone and controls every card, and still cannot take app.example.com.
     const taken = await setConfig(object, "ana", "site", {
-      driver: "file",
-      name: "site.txt",
+      driver: "site",
+      file: "site.txt",
       hostname: "APP.example.com",
     });
     expect([taken.status, taken.body.error?.message]).toEqual([
@@ -940,8 +1000,8 @@ describe("card.set_capability", () => {
     expect(
       (
         await setConfig(object, "ana", "site", {
-          driver: "file",
-          name: "site.txt",
+          driver: "site",
+          file: "site.txt",
           hostname: "site.example.com",
         })
       ).body.ok,
@@ -952,14 +1012,14 @@ describe("card.set_capability", () => {
     const object = await seed();
     const set = (config: JsonObject) =>
       op(object, "ana", "card.set_capability", { cardId: "app", capability: "workload", config });
-    expect((await set({ driver: "file", name: "app.txt", hostname: "app.example.com" })).body.ok).toBe(true);
+    expect((await set({ driver: "site", file: "app.txt", hostname: "app.example.com" })).body.ok).toBe(true);
     const changed = await set({ driver: "compose", project: "app" });
     expect([changed.body.error?.code, changed.body.error?.message]).toEqual([
       "invalid",
       expect.stringContaining("remove its workload before you give it another driver"),
     ]);
     expect(await inDb(object, (sql) => getCard(sql, "app")?.capabilities.workload?.config["driver"])).toBe(
-      "file",
+      "site",
     );
   });
 });
@@ -1060,7 +1120,7 @@ describe("room.delete and card.delete", () => {
     // The cache is not part of the Undo patch: the card comes back and fetches its metadata again.
     expect(await undo(object, deleted)).toBe(true);
     expect(await inDb(object, (sql) => getCard(sql, "app"))).toMatchObject({
-      capabilities: { workload: { config: { driver: "file" } } },
+      capabilities: { workload: { config: { driver: "site" } } },
     });
     expect(await siteCache(object, "app")).toEqual([null, null]);
 
@@ -1088,7 +1148,7 @@ describe("room.delete and card.delete", () => {
     expect(await undo(object, deleted)).toBe(true);
     expect(await inDb(object, (sql) => getCard(sql, "app"))).toMatchObject({
       roomId: "team",
-      capabilities: { workload: { config: { driver: "file" } } },
+      capabilities: { workload: { config: { driver: "site" } } },
     });
     expect(await inDb(object, (sql) => getWire(sql, "w-app"))).toMatchObject({ who: "bob" });
 
@@ -3483,7 +3543,7 @@ describe("introspection ops (plugins.list, state.read, diagnostics.read)", () =>
     const object = await seed();
     const ana = (await op(object, "ana", "state.read", {})).body.data as unknown as StateSummary;
     expect(ana.admin).toBe(true);
-    expect(ana.cards.map((card) => card.id).sort()).toEqual(["app", "site", "vault", "worker"]);
+    expect(ana.cards.map((card) => card.id).sort()).toEqual(["app", "place-edge", "site", "vault", "worker"]);
     const app = ana.cards.find((card) => card.id === "app")!;
     expect(app).toMatchObject({ look: "file", name: "app.txt", roomId: "team", publicView: false });
     expect(app.status).toEqual({
@@ -3577,7 +3637,7 @@ describe("introspection ops (plugins.list, state.read, diagnostics.read)", () =>
       scope: "system",
       pauseMode: "pause",
       // The members: the five people of `seed` and the built-in `everyone`.
-      counts: { rooms: 5, cards: 4, members: 6, wires: 5, pendingAsks: 0 },
+      counts: { rooms: 5, cards: 5, members: 6, wires: 5, pendingAsks: 0 },
     });
     expect(data.plugins.runtime.version).toBe("3.0.0-test");
     expect(data.changes.map((change) => change.summary)).toEqual([expect.stringContaining("card.set_data")]);
@@ -3639,9 +3699,9 @@ describe("deploy previews and OIDC isolation", () => {
       putCard(
         sql,
         withCapability(getCard(sql, "app")!, "workload", {
-          driver: "file",
+          driver: "site",
           hostname: "app.example.com",
-          name: "app.txt",
+          file: "app.txt",
         }),
       ),
     );
@@ -3671,9 +3731,9 @@ describe("deploy previews and OIDC isolation", () => {
       putCard(
         sql,
         withCapability(getCard(sql, "app")!, "workload", {
-          driver: "file",
+          driver: "site",
           hostname: "app.example.com",
-          name: "app.txt",
+          file: "app.txt",
           envBindings: { stores: ["vault"] },
           v2: { addresses: ["old.example.com"] },
         }),
@@ -3687,7 +3747,7 @@ describe("deploy previews and OIDC isolation", () => {
     });
     expect(ensured.body.ok).toBe(true);
     expect(await inDb(object, (sql) => getCard(sql, "app-pr-42")?.capabilities.workload?.config)).toEqual({
-      driver: "file",
+      driver: "site",
       status: "online",
       address: "app-pr-42.example.com",
       hostnames: ["app-pr-42.example.com"],
@@ -3925,6 +3985,26 @@ describe("deploy onboarding (place.set_labels, repo leaves, deploy.ensure_card)"
     expect(await labelsOf()).toEqual(["deploy", "docker"]);
   });
 
+  it("sets the ingress of a machine with place.set_ingress, and keeps place-edge on tunnel", async () => {
+    const object = await seedDeploy();
+    const ingressOf = (placeId: string) =>
+      inDb(object, (sql) => getCard(sql, placeId)?.capabilities.place?.config["ingress"]);
+    const input = { placeId: "m-c", ingress: "lan" };
+    expect((await op(object, "bob", "place.set_ingress", input)).body.error?.code).toBe("refused");
+    expect(
+      (await op(object, "ana", "place.set_ingress", { ...input, placeId: "app" })).body.error?.code,
+    ).toBe("invalid");
+    expect((await op(object, "ana", "place.set_ingress", input)).body.ok).toBe(true);
+    expect(await ingressOf("m-c")).toBe("lan");
+    // The machine keeps its key and labels: the op writes only `ingress`.
+    expect(
+      await inDb(object, (sql) => getCard(sql, "m-c")?.capabilities.place?.config["machine"]),
+    ).toBeDefined();
+    const edge = await op(object, "ana", "place.set_ingress", { placeId: "place-edge", ingress: "lan" });
+    expect(edge.body.error?.code).toBe("invalid");
+    expect(await ingressOf("place-edge")).toBe("tunnel");
+  });
+
   it("makes the leaf repo:<owner/name> with its repo id on the first op call of a repo, in no set (H4)", async () => {
     const object = await seedDeploy();
     const newco = { verifier: "repo", externalId: "newco/thing", oidcRepoId: "4242" };
@@ -3982,13 +4062,13 @@ describe("deploy onboarding (place.set_labels, repo leaves, deploy.ensure_card)"
     const input = { key: "app", driver: "cf-worker", hostnames: [], cardId: "worker" };
     expect((await op(object, "ci", "deploy.ensure_card", input)).body).toEqual({
       ok: true,
-      data: { cardId: "worker", created: false, placeId: null, roomId: null, skipped: [] },
+      data: { cardId: "worker", created: false, placeId: "place-edge", roomId: null, skipped: [] },
     });
     const preview = { ...people.ci, preview: true, oidcPr: 7 };
     expect((await op(object, preview, "deploy.ensure_card", input)).body.data).toEqual({
       cardId: "worker",
       created: false,
-      placeId: null,
+      placeId: "place-edge",
       roomId: null,
       skipped: [],
     });
@@ -4011,11 +4091,11 @@ describe("deploy onboarding (place.set_labels, repo leaves, deploy.ensure_card)"
     const created = await op(object, shop, "deploy.ensure_card", input);
     expect(created.body).toEqual({
       ok: true,
-      data: { cardId: shopCard, created: true, placeId: null, roomId: "deployments", skipped: [] },
+      data: { cardId: shopCard, created: true, placeId: "place-edge", roomId: "deployments", skipped: [] },
     });
     expect(await inDb(object, (sql) => getCard(sql, shopCard))).toMatchObject({
       roomId: "deployments",
-      placeId: null,
+      placeId: "place-edge",
       capabilities: {
         workload: {
           config: {
@@ -4032,7 +4112,7 @@ describe("deploy onboarding (place.set_labels, repo leaves, deploy.ensure_card)"
     expect((await op(object, shop, "deploy.ensure_card", input)).body.data).toMatchObject({
       cardId: shopCard,
       created: false,
-      placeId: null,
+      placeId: "place-edge",
     });
   });
 
@@ -4448,6 +4528,42 @@ describe("deploy onboarding (place.set_labels, repo leaves, deploy.ensure_card)"
     const actorBlocked = await op(object, botPr({ oidcRunId: "55504" }), "deploy.ensure_card", input);
     expect(actorBlocked.status).toBe(403);
     expect(actorBlocked.body.error?.message).toContain("blockedActors");
+
+    // C2 + H3: a card that names the same owner/name with another repo id gives the run no policy at all, so a
+    // trustedActors list there never trusts the run; the strict card of repo id 42 above is gone.
+    await inDb(object, (sql) =>
+      putCard(
+        sql,
+        legacyCard({
+          id: "repo-example-app",
+          kind: "repo",
+          placeId: null,
+          roomId: "team",
+          body: { repo: "example/app", repoId: "999", previewTrust: "strict" },
+        }),
+      ),
+    );
+    expect((await op(object, botPr({ oidcRunId: "55505" }), "deploy.ensure_card", input)).status).toBe(200);
+  });
+
+  it("writes the repo capability only through github.link_repo, never card.create or card.set_capability", async () => {
+    const object = await seed();
+    const create = await op(object, "ana", "card.create", {
+      name: "repo",
+      roomId: "team",
+      placeId: null,
+      capabilities: { repo: { repo: "example/app", repoId: "42", trustedActors: ["mallory"] } },
+    });
+    expect([create.body.error?.code, create.body.error?.message]).toEqual([
+      "invalid",
+      expect.stringContaining("github.link_repo"),
+    ]);
+    const set = await op(object, "ana", "card.set_capability", {
+      cardId: "app",
+      capability: "repo",
+      config: { repo: "example/app", repoId: "42" },
+    });
+    expect(set.body.error?.code).toBe("invalid");
   });
 
   it("runs a push as the repo only on a trusted ref, by the trustedRefs of its repo card (H4)", async () => {
@@ -4547,8 +4663,12 @@ describe("Web Push of failed jobs and offline machines (K-1907)", () => {
     // The stranger sees jobs of the place `vps`, but snoozed them.
     await mute(object, "stranger", "job", Date.now() + HOUR);
 
-    // A deploy with no module fails inside its job. Only ana is a person who reaches the card `worker`.
-    const failed = await op(object, "ana", "cf-app.deploy", { cardId: "worker" });
+    // A deploy that names a KV namespace with no storage fails inside its job. Only ana reaches the card `worker`.
+    const failed = await op(object, "ana", "cf-app.deploy", {
+      cardId: "worker",
+      module: "export default {};",
+      kv: ["CACHE"],
+    });
     expect(failed.body.error?.code).toBe("invalid");
     const pushes = () => runInDurableObject(stub(object), (instance) => [...instance.pushes]);
     await until(async () => (await pushes()).length === 2);
@@ -5196,7 +5316,7 @@ describe("zone cards", () => {
       name: "made",
       roomId: "team",
       placeId: null,
-      capabilities: { workload: { driver: "file" } },
+      capabilities: { workload: { driver: "site" } },
       links: [{ relation: "preview_of", target: "site" }],
     });
     const madeId = String(made.body.data?.cardId);

@@ -44,19 +44,16 @@ import {
   redeemOverLink,
 } from "./connect.ts";
 import { AccessTable, GrantTable } from "./grants.ts";
+import { LanDoors, wantedDoors } from "./lan-doors.ts";
 import { Jobs } from "./jobs.ts";
 import { ReachTable, serveLinks } from "./link.ts";
 import { type MeshServer, meshPortOf, serveMesh } from "./mesh.ts";
 import { PluginHost } from "./plugin.ts";
-import {
-  activeProjectOf,
-  composeApps,
-  composePlugin,
-  composePreviewLimits,
-  composeSocketFolder,
-  deployComposeBundle,
-} from "./plugins/compose.ts";
+import { activeProjectOf, composeApps, composePlugin, composePreviewLimits } from "./plugins/compose.ts";
+import { appSocketFolder } from "./apphost.ts";
 import { recoverReleases } from "./plugins/compose-release.ts";
+import { sitePlugin } from "./plugins/site.ts";
+import { servicePlugin } from "./plugins/service.ts";
 import { METRICS_INTERVAL_MS, Metrics, readHost } from "./metrics.ts";
 import { beamPlugin, desktopNotify, inboxOf, sweepStaleParts } from "./plugins/beam.ts";
 import { dropDrainer } from "./drops.ts";
@@ -80,21 +77,14 @@ import type { DaemonConfig } from "./main.ts";
 import { selfCommand } from "./self.ts";
 import { UpdateWatch, nodeUpdateIo, selfUpdater } from "./update.ts";
 
-/** The jobs of the kernel `jobs` table: backups and restores through the plugin's hook, compose builds, and the self-update. */
+/** The jobs of the kernel `jobs` table: backups and restores through the plugin's hook, and the self-update. */
 export function jobRunner(
   host: PluginHost,
   env: BackupEnv,
   update: (version: string) => Promise<{ ok: boolean; output: string }>,
-  compose?: {
-    readonly identity: Pick<MachineIdentity, "server" | "clientId" | "clientSecret">;
-    readonly access?: AccessTable;
-    readonly fetcher?: typeof fetch;
-    /** A bundle deploy succeeded (metrics.ts). */
-    readonly onDeployed?: (cardId: CardId) => void;
-  },
 ): JobRunner {
   return {
-    async run(command, onProgress) {
+    async run(command) {
       switch (command.kind) {
         case "update":
           return update(command.version);
@@ -108,23 +98,6 @@ export function jobRunner(
         }
         case "restore":
           return restore(env, command, await host.backupHook(command.cardId));
-        case "compose-deploy":
-          if (compose === undefined) throw new Error("this daemon has no compose deploy handler configured.");
-          return deployComposeBundle(
-            {
-              data: env.data,
-              runner: env.runner,
-              identity: compose.identity,
-              ...(compose.access === undefined ? {} : { access: compose.access }),
-              ...(compose.fetcher === undefined ? {} : { fetcher: compose.fetcher }),
-              onDeployed: (cardId) => {
-                host.refreshExposures();
-                compose.onDeployed?.(cardId);
-              },
-            },
-            command,
-            onProgress,
-          );
       }
     },
   };
@@ -526,6 +499,8 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
   if (process.platform !== "win32") prepareSocketFolder(options.pluginSocket, data, pluginAccess);
   const runner = options.runner ?? bunRunner;
   const grants = new GrantTable();
+  const lanDoors = new LanDoors({ localService: (cardId) => host.localService(cardId), log });
+  grants.onChange(() => void lanDoors.sync(wantedDoors(grants.all())));
   const access = new AccessTable();
   const reach = new ReachTable();
   const states = new PluginStates();
@@ -555,16 +530,23 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
   // One startup sweep of leftover `.part` files: beams and offline drops wait for it before they write their own.
   const swept = sweepStaleParts(inbox).catch(() => 0);
   const drops = dropDrainer({ identity, inbox, swept, notify, log });
+  const service = servicePlugin({ data, access, log });
   const host = new PluginHost([
     composePlugin({
       data,
       runner,
       access,
       log,
-      onDeployed: (cardId) => metrics.deployed(cardId),
+      // A bundle deploy ends outside an op call, so the host reads its exposures again here.
+      onDeployed: (cardId) => {
+        metrics.deployed(cardId);
+        host.refreshExposures();
+      },
       onRemoved: (cardId) => metrics.remove(cardId),
     }),
     localhost,
+    sitePlugin({ data, runner, grants, access, log, onChanged: () => host.refreshExposures() }),
+    service,
     portsPlugin({ data, runner, grants, publicAddresses: options.publicAddresses, log }),
     execPlugin(placeId, machine, () => sessionService),
     beamPlugin({ inbox, swept, notify, log }),
@@ -592,7 +574,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
   await resumeQuiesced(env, log);
   await finishRestores(env, log);
   // #384: a blue/green rollout that a stop cut short finishes or goes, and port apps get their proxy again.
-  await recoverReleases(data, runner, (cardId) => composeSocketFolder(data, cardId), log);
+  await recoverReleases(data, runner, (cardId) => appSocketFolder(data, cardId), log);
 
   /** New on each start, so kitshn tells a restart from a reconnect (`ConnectionDeps.bootId`). */
   const bootId = randomUUID();
@@ -757,6 +739,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
             sshProblem: checks.sshProblem,
             linkSocket,
             mesh: { port: mesh?.port ?? null, routes: mesh?.routes() ?? [] },
+            lanDoors: lanDoors.list(),
           };
         },
       },
@@ -774,7 +757,10 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
   } catch (error) {
     log(`the loopback mesh is off: ${errorText(error)}`);
   }
-  mesh = meshPort === null ? null : await serveMesh(meshPort, linkOptions);
+  mesh =
+    meshPort === null
+      ? null
+      : await serveMesh(meshPort, { ...linkOptions, localTargets: (cardId) => host.localService(cardId) });
   if (mesh?.port != null) log(`the loopback mesh serves http://<card>.kitshn.localhost:${mesh.port}`);
 
   const lastStatus = new Map<CardId, "online" | "offline">();
@@ -803,11 +789,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
       reach,
       states,
       exposures,
-      jobs: jobRunner(host, env, options.update, {
-        identity,
-        access,
-        onDeployed: (cardId) => metrics.deployed(cardId),
-      }),
+      jobs: jobRunner(host, env, options.update),
       metrics: {
         stats: (target, windowMs, maxPoints) =>
           target.kind === "place"
@@ -847,6 +829,8 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
     clearInterval(probe);
     links.stop();
     mesh?.stop();
+    lanDoors.stop();
+    service.stopAll();
     plugins.stop();
     stopSessions();
   };

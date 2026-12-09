@@ -6,7 +6,6 @@ import { acceptProblem } from "@kitshn/core/attest";
 import { SECRET_STORE, VALUE_STORE } from "../../viewers/stores.ts";
 import type { PluginsList } from "@kitshn/edge/reads";
 import {
-  deployAssets,
   deployCompose,
   deployExternal,
   deployFiles,
@@ -496,18 +495,7 @@ const cfAppHandler: DropHandler = {
             run: async (input, ops) => deployWorker(await asText(main), input, ops),
           }),
         );
-      else if (hasAssets)
-        out.push(
-          cfChoice({
-            id: "cf-app:assets",
-            label: "Cloudflare static site",
-            description: `Deploy ${entry.assets}/ as Workers static assets on Cloudflare.`,
-            priority: 105,
-            defaultTitle: name,
-            run: (input, ops) => deployAssets(sitePages(payload.files, assetsRoot), input, ops),
-          }),
-        );
-      else
+      else if (!hasAssets)
         out.push(
           cfChoice({
             id: "cf-app:build",
@@ -520,22 +508,6 @@ const cfAppHandler: DropHandler = {
           }),
         );
     }
-    const index = atRoot(payload, ["index.html"])
-      ? ""
-      : atRoot(payload, ["dist/index.html"])
-        ? "dist/"
-        : null;
-    if (index !== null && !out.some((choice) => choice.id === "cf-app:assets"))
-      out.push(
-        cfChoice({
-          id: "cf-app:assets",
-          label: "Cloudflare static site",
-          description: `Deploy ${index === "" ? "the folder" : "dist/"} as Workers static assets on Cloudflare, with _headers and _redirects.`,
-          priority: 90,
-          defaultTitle: name,
-          run: (input, ops) => deployAssets(sitePages(payload.files, index), input, ops),
-        }),
-      );
     return out;
   },
 };

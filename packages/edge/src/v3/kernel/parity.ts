@@ -11,10 +11,10 @@ import {
   type Graph,
   type MemberId,
   type RouteOpName,
-  isPlaceCard,
   workloadDriver,
   capabilityConfig,
   cardLook,
+  isMachineCard,
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import * as store from "../db/store.ts";
@@ -299,7 +299,7 @@ function notifications(context: ParityContext): Response {
     .flatMap(({ id }) => store.getJob(sql, id) ?? []);
   const events: NotificationEvent[] = [
     ...reach
-      .filter((card) => isPlaceCard(card) && !context.machineStatus(card.id).online)
+      .filter((card) => isMachineCard(card) && !context.machineStatus(card.id).online)
       .map((card): NotificationEvent => ({
         kind: "machine",
         id: `machine:${card.id}`,
@@ -758,7 +758,7 @@ async function signOutAll(context: ParityContext): Promise<Response> {
 // ── Machines ────────────────────────────────────────────────────────────────
 
 function machines(context: ParityContext): Response {
-  const places = [...context.graph.cards.values()].filter((card) => isPlaceCard(card));
+  const places = [...context.graph.cards.values()].filter((card) => isMachineCard(card));
   return Response.json({
     machines: places.map((card) => {
       const status = context.machineStatus(card.id);
@@ -785,12 +785,12 @@ const LibraryBody = Schema.Struct({
 });
 
 /**
- * The `file` and `site` cards that the viewer reaches. Known limit: `files.publish` does not record a size yet, so
+ * The `site` cards that the viewer reaches. Known limit: `files.publish` does not record a size yet, so
  * `size` is null unless the card body has one. Revisit when the files plugin writes the size of a publish.
  */
 function library(context: ParityContext): Response {
   const items = reachableCards(context)
-    .filter((card) => workloadDriver(card) === "file" || workloadDriver(card) === "site")
+    .filter((card) => workloadDriver(card) === "site")
     .map((card) => {
       const body = Option.getOrElse(
         Schema.decodeUnknownOption(LibraryBody)(capabilityConfig(card, "workload")),

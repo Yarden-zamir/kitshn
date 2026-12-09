@@ -7,13 +7,16 @@ import {
   capabilityConfigProblem,
   capabilitySetProblem,
   capabilitySpec,
+  PLACE_EDGE_ID,
   rulesOf,
   workloadDriver,
+  workloadPlaceProblem,
   type CapabilityKey,
   type CapabilityRules,
   type CardId,
   type JsonObject,
 } from "@kitshn/core";
+import { machineDataProblem } from "@kitshn/core/active-site";
 import * as store from "../db/store.ts";
 import type { Writer } from "./changes.ts";
 
@@ -48,6 +51,25 @@ export function checkNewCard(
   const keys = Object.keys(capabilities) as CapabilityKey[];
   for (const key of keys) checkConfig(key, capabilities[key]!, rulesFor);
   checkSet(keys, placeId, rulesFor);
+  checkWorkloadPlace(capabilities["workload"]?.["driver"], placeId);
+  checkDataPlace(capabilities["data"], placeId);
+}
+
+/** A workload runs only where its driver can run (`workloadPlaceProblem`). */
+export function checkWorkloadPlace(driver: unknown, placeId: string | null): void {
+  if (driver === undefined) return;
+  const problem = workloadPlaceProblem(driver, placeId);
+  if (problem !== null) throw new CapabilityError(problem);
+}
+
+/**
+ * The `data` of a site on a machine lives in its `site.db`, which the daemon serves; the features that need the kernel
+ * stay on place-edge (`machineDataProblem`).
+ */
+function checkDataPlace(config: JsonObject | undefined, placeId: string | null): void {
+  if (config === undefined || placeId === PLACE_EDGE_ID) return;
+  const problem = machineDataProblem(config);
+  if (problem !== null) throw new CapabilityError(problem);
 }
 
 /** `onAdd` and `onChange`: sets one capability of an existing card, after the checks. */
@@ -70,6 +92,8 @@ export function setCapability(
     );
   const keys = [...new Set([...(Object.keys(card.capabilities) as CapabilityKey[]), key])];
   checkSet(keys, card.placeId, rulesFor);
+  if (key === "workload") checkWorkloadPlace(next.config["driver"], card.placeId);
+  if (key === "data") checkDataPlace(next.config, card.placeId);
   writer.capability(cardId, key, next);
 }
 

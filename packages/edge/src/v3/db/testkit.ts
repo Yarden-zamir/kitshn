@@ -1,6 +1,6 @@
 // Card fixtures for tests. `card` makes a card of capabilities; `legacyCard` makes the card that schema 9 makes of a
 // card of schema 8 (`kind` and `body`), through the same converter as the in-place migration.
-import type { JsonObject } from "@kitshn/core";
+import { PLACE_EDGE_ID, defaultPlaceOf, type JsonObject } from "@kitshn/core";
 import { convertLegacyCard, legacyStoreCard } from "./legacy-cards.ts";
 import type { Card } from "./store.ts";
 
@@ -33,14 +33,21 @@ export function card(
   };
 }
 
-/** The card of Schema 9 that a card of schema 8 becomes. */
+/** The card of Schemas 9 and 10 that a card of schema 8 becomes: an edge workload with no place runs on `place-edge`. */
 export const legacyCard = (row: {
   readonly id: string;
   readonly kind: string;
   readonly placeId: string | null;
   readonly roomId: string;
   readonly body: unknown;
-}): Card => legacyStoreCard(row);
+}): Card => {
+  const converted = legacyStoreCard(row);
+  const workload = converted.capabilities.workload?.config;
+  return {
+    ...converted,
+    placeId: converted.placeId ?? defaultPlaceOf(workload === undefined ? {} : { workload }),
+  };
+};
 
 /** The input of `card.create` for what a card of schema 8 held. */
 export function legacyCreate(input: {
@@ -85,3 +92,11 @@ export function withCapability(target: Card, key: string, config: JsonObject | n
           },
   };
 }
+
+/** The built-in place-edge card as schema 10 seeds it, for a graph built outside a Durable Object. */
+export const placeEdgeCard = (roomId = "private"): Card =>
+  card(PLACE_EDGE_ID, {
+    roomId,
+    name: "Cloudflare edge",
+    capabilities: { place: { kind: "edge", ingress: "tunnel" } },
+  });

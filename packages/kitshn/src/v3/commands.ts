@@ -193,6 +193,28 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     examples: ["kitshn deploy", "kitshn deploy --app api"],
   },
   {
+    name: "apply",
+    scope: "app",
+    group: "Apps & recipes",
+    summary: "put the service and Actions apps of the recipe on this machine",
+    server: true,
+    usage: ["apply [--dir <dir>] [--app <key>] [--machine <name>]"],
+    flags: [
+      DIR,
+      { name: "app", value: "key", about: "apply only this app of the recipe" },
+      {
+        name: "machine",
+        value: "name",
+        about: "the machine of the cards (default: this machine)",
+        completes: "machine",
+      },
+    ],
+    notes: [
+      "A service app keeps a process running on the machine; a card-actions app sets the Actions of a card. apply finds the card named by the app key on the machine, or makes it, then sets it. Other apps go with kitshn deploy.",
+    ],
+    examples: ["kitshn apply --dir ~/dotfiles", "kitshn apply --app sync"],
+  },
+  {
     name: "redeploy",
     scope: "app",
     group: "Apps & recipes",
@@ -611,10 +633,13 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     name: "mcp",
     scope: "app",
     group: "Tools & API",
-    summary: "a stdio MCP server for an MCP client",
+    summary: "the one stdio MCP server of this machine: the tools of kitshn and of the local mesh",
     server: true,
     usage: ["mcp"],
     flags: [],
+    notes: [
+      "The catalog holds every tool of kitshn's /mcp, plus local_mesh_list and local_mesh_fetch, which reach the cards of the loopback mesh of this machine. KITSHN_MESH_PORT=off leaves the local tools out.",
+    ],
     examples: ['{"mcpServers":{"kitshn":{"command":"kitshn","args":["mcp"]}}}'],
   },
   {
@@ -693,7 +718,9 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     usage: ["mesh [--json] [--data <folder>] [--config <machine.json>] [--socket <path>]"],
     flags: [JSON_FLAG, DATA, CONFIG, SOCKET],
     examples: ["kitshn mesh"],
-    notes: ["Turn the mesh on with KITSHN_MESH_PORT=on on the daemon service."],
+    notes: [
+      "The mesh is on by default (port 4783); KITSHN_MESH_PORT=off on the daemon service turns it off.",
+    ],
   },
   {
     name: "join",

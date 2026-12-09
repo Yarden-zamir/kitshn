@@ -164,6 +164,8 @@ describe("CHANGE_WORDS", () => {
       "card.delete": "card.delete file notes",
       "card.set_data": "card.set_data riffle note",
       "place.set_labels": "place.set_labels studio deploy",
+      "place.set_ingress": "place.set_ingress studio lan",
+      "card.set_place": "card.set_place app place-edge",
       "room.create": "room.create Games",
       "room.rename": "room.rename games",
       "room.delete": "room.delete Old games",

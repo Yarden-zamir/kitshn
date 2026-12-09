@@ -2,11 +2,14 @@
 // reads only the parts of a card (the `/ask` page) never carries the table.
 import {
   BUILT_IN_CAPABILITIES,
+  EDGE_ONLY_DRIVERS,
+  MACHINE_ONLY_DRIVERS,
+  WORKLOAD_DRIVERS,
   isBuiltInCapability,
   type BuiltInCapability,
   type CapabilityKey,
 } from "./card.ts";
-import type { Level } from "./model.ts";
+import { PLACE_EDGE_ID, type Level } from "./model.ts";
 
 /** What a capability needs beside it, what it excludes, and how it changes. capabilities.ts adds its config schema. */
 export interface CapabilityRules {
@@ -50,11 +53,13 @@ export const CAPABILITY_RULES: { readonly [K in BuiltInCapability]: CapabilityRu
   }),
   place: rules({
     conflictsWith: ["workload", "zone", "placeId"],
-    ops: ["place.set_labels"],
+    ops: ["place.set_labels", "place.set_ingress"],
     externalSync: true,
   }),
   proxy: rules({ ops: ["card.create", "proxy.*"], externalSync: false }),
-  repo: rules({ undoable: true, ops: ["card.create", "card.set_capability"], externalSync: false }),
+  // Only an owner names the repo of a card, and kitshn takes its id from GitHub (`github.link_repo`), so OIDC runs
+  // match it by that id alone. Undo could bring back a repo or a trust list that an owner took away: not undoable.
+  repo: rules({ ops: ["github.link_repo"], externalSync: false }),
   zone: rules({ conflictsWith: ["place", "workload"], ops: [], externalSync: true }),
   values_meta: rules({
     undoable: true,
@@ -124,5 +129,29 @@ export function capabilitySetProblem(
         return `A card cannot hold both the ${key} and the ${other} capabilities.`;
     }
   }
+  return null;
+}
+
+/** The place of a new card that names none: `place-edge` for a workload that runs on the edge, else none. */
+export function defaultPlaceOf(capabilities: {
+  readonly workload?: { readonly driver?: unknown };
+}): string | null {
+  const driver = capabilities.workload?.driver;
+  return driver === "site" || (EDGE_ONLY_DRIVERS as readonly unknown[]).includes(driver)
+    ? PLACE_EDGE_ID
+    : null;
+}
+
+/**
+ * Why a workload of `driver` cannot run on `placeId`, or null. `cf-worker` runs on `place-edge` only, `compose`,
+ * `service`, `local-port` and `port` on a machine only, and `site` on either.
+ */
+export function workloadPlaceProblem(driver: unknown, placeId: string | null): string | null {
+  if (typeof driver !== "string" || !(WORKLOAD_DRIVERS as readonly string[]).includes(driver)) return null;
+  if (placeId === null) return `A ${driver} workload needs a place: place-edge or a machine.`;
+  if ((EDGE_ONLY_DRIVERS as readonly string[]).includes(driver) && placeId !== PLACE_EDGE_ID)
+    return `A ${driver} workload runs on place-edge only.`;
+  if ((MACHINE_ONLY_DRIVERS as readonly string[]).includes(driver) && placeId === PLACE_EDGE_ID)
+    return `A ${driver} workload runs on a machine, not on place-edge.`;
   return null;
 }

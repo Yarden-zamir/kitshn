@@ -10,6 +10,8 @@ import {
   getLeaf,
   isActive,
   leavesOf,
+  machinePlace,
+  placeIngress,
   roomTarget,
   type AccessAllow,
   type AccessPolicy,
@@ -539,6 +541,22 @@ function publicOpObjects(host: string): DesiredCfObject[] {
  * `compileAccess` lets through (full level, no ask, person, token or machine, or `everyone` as a Bypass) reach Access. A card with no such
  * Wire still gets an application with no policy, so its hostname fails closed.
  */
+/** The cards whose machine has `ingress: "lan"`: kitshn makes no Cloudflare object for them (section 2.2). */
+export function lanCardsOf(graph: Graph): ReadonlySet<CardId> {
+  const lanPlaces = new Set(
+    [...graph.cards.values()]
+      .filter((card) => card.capabilities.place !== undefined && placeIngress(card) === "lan")
+      .map((card) => card.id),
+  );
+  const cards = new Set<CardId>();
+  if (lanPlaces.size === 0) return cards;
+  for (const card of graph.cards.values()) {
+    const place = machinePlace(card);
+    if (place !== null && lanPlaces.has(place)) cards.add(card.id);
+  }
+  return cards;
+}
+
 export function planDesired({
   graph,
   exposures,
@@ -558,6 +576,7 @@ export function planDesired({
     ...(adminHost !== null && opensPublicOps(graph, now, pauseMode) ? publicOpObjects(adminHost) : []),
   ];
   const sessionHosts = new Set(sessions?.hostnames.map((host) => host.toLowerCase()) ?? []);
+  const lanCards = lanCardsOf(graph);
   const missingTokens = new Set<string>();
   const hookTargets = new Set<CardId>(hookTokenCards(graph, now, pauseMode));
   const accessOf = new Map<CardId, { access: AccessPolicy; policyKeys: string[] }>();
@@ -629,13 +648,15 @@ export function planDesired({
     // The plain app's cookie covers the host, so the Worker reads it on every `/_kitshn/*` route.
     if (logins.plain !== null) loginApp(LOGIN_PATH, logins.plain, "login-", SESSION_MS, false);
     // The passkey app keeps its cookie on its path, so it never replaces the host app's cookie of a private site;
-    // the Worker copies its token to a host cookie of its own (`site/router.ts`).
+    // the Worker copies its token to a host cookie of its own (`shared/site-router.ts`).
     if (logins.passkey !== null)
       loginApp(LOGIN_PASSKEY_PATH, logins.passkey, "login-passkey-", PASSKEY_LOGIN_MS, true);
     return compiled.access;
   };
 
   for (const { cardId, hostname, zoneId, target } of exposures) {
+    // A card on a `lan` place gets no DNS, Tunnel route or Access app; the session host of its machine stays.
+    if (lanCards.has(cardId) && !sessionHosts.has(hostname.toLowerCase())) continue;
     // H6: the first claim keeps a hostname; a later one stays out, so it can neither take the hostname nor stop the plan.
     if ([...hostnames].some((each) => each.toLowerCase() === hostname.toLowerCase())) {
       conflicts.push({ hostname, cardId, reason: "another exposure claims it first" });
@@ -706,7 +727,7 @@ export function planDesired({
     const placedTunnel = tunnels.get(tunnelId);
     const applied = placedTunnel?.applied ?? null;
     const missing = [...(placedTunnel?.placed ?? [])]
-      .filter(([hostname]) => !exposed.has(hostname))
+      .filter(([hostname, cardId]) => !exposed.has(hostname) && !lanCards.has(cardId))
       .sort(([a], [b]) => byText(a, b));
     // #348: a placed card keeps the Access application of a hostname that its plugin does not report now, so a late
     // plugin after a daemon restart never finds it gone, and its policies still follow the Wires.
@@ -725,7 +746,9 @@ export function planDesired({
       heldTunnels.push({ tunnelId, reason });
       for (const hostname of [
         ...(applied ?? []).map((rule) => rule.hostname.toLowerCase()),
-        ...(placedTunnel?.placed.keys() ?? []),
+        ...[...(placedTunnel?.placed ?? [])].flatMap(([host, cardId]) =>
+          lanCards.has(cardId) ? [] : [host],
+        ),
       ])
         if (!exposed.has(hostname)) keptHostnames.add(hostname);
     };

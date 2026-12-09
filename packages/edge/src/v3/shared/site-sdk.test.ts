@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { gzipSync } from "node:zlib";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { SDK_SOURCE } from "./sdk.ts";
+import { SDK_SOURCE } from "./site-sdk.ts";
 
 type Sdk = Record<string, (...args: unknown[]) => Promise<Record<string, unknown>> | (() => void)> & {
   default: Record<string, unknown>;

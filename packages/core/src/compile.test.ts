@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { compileAccess, daemonGrants, doorProjection, placeGrantTable } from "./compile.ts";
 import { buildGraph } from "./build.ts";
+import { capabilityConfigProblem, capabilitySpec } from "./capabilities.ts";
 import { KITSHN_ROOM_ID, type Wire } from "./model.ts";
 import { C, card, leaf, onCard, onRoom, room, wire, world, type WireOptions } from "./testkit.ts";
 
@@ -127,6 +128,80 @@ describe("daemon grant tables", () => {
       "alice:control:false",
       "alice:use:true",
     ]);
+  });
+
+  it("opens a LAN door only for a card that everyone views on a lan machine and that names a lanPort", () => {
+    const lanWorld = (ingress: "tunnel" | "lan", lanPort: number | undefined, wires: readonly Wire[]) =>
+      buildGraph({
+        ...world(wires),
+        cards: [
+          card("box", "home", {
+            capabilities: { place: { version: 1, config: { kind: "machine", ingress }, grantedBy: null } },
+          }),
+          card("web", "proj", {
+            placeId: "box",
+            capabilities: {
+              workload: {
+                version: 1,
+                config: { driver: "compose", ...(lanPort === undefined ? {} : { lanPort }) },
+                grantedBy: null,
+              },
+            },
+          }),
+        ],
+      });
+    const everyone = [wire("open", onCard("web"), "everyone")];
+    expect(daemonGrants(lanWorld("lan", 8080, everyone), C("web"), 0).lanPort).toBe(8080);
+    // Lockdown closes the door, as it drops every Bypass (K-1504); a plain pause keeps it.
+    expect(daemonGrants(lanWorld("lan", 8080, everyone), C("web"), 0, "lockdown").lanPort).toBeUndefined();
+    expect(daemonGrants(lanWorld("lan", 8080, everyone), C("web"), 0, "pause").lanPort).toBe(8080);
+    // The kernel takes only a real port.
+    const workload = capabilitySpec("workload");
+    expect(capabilityConfigProblem(workload, { driver: "compose", lanPort: 8080 })).toBeNull();
+    for (const lanPort of [0, 65_536, 80.5, "8080"])
+      expect(capabilityConfigProblem(workload, { driver: "compose", lanPort })).not.toBeNull();
+    // No everyone Wire: the card stays on loopback and the mesh.
+    expect(daemonGrants(lanWorld("lan", 8080, []), C("web"), 0).lanPort).toBeUndefined();
+    // A tunnel machine serves it through Cloudflare, and a card with no lanPort has no door.
+    expect(daemonGrants(lanWorld("tunnel", 8080, everyone), C("web"), 0).lanPort).toBeUndefined();
+    expect(daemonGrants(lanWorld("lan", undefined, everyone), C("web"), 0).lanPort).toBeUndefined();
+  });
+
+  it("gives a site with data its Active Site: the config, the level of everyone, and the Pause", () => {
+    const siteWorld = (capabilities: Record<string, unknown>) =>
+      buildGraph({
+        ...world([wire("open", onCard("board"), "everyone", { level: "use" })]),
+        cards: [
+          card("box", "home", {
+            capabilities: { place: { version: 1, config: { kind: "machine" }, grantedBy: null } },
+          }),
+          card("board", "proj", {
+            placeId: "box",
+            capabilities: Object.fromEntries(
+              Object.entries(capabilities).map(([key, config]) => [
+                key,
+                { version: 1, config, grantedBy: null },
+              ]),
+            ) as never,
+          }),
+        ],
+      });
+    const active = siteWorld({ workload: { driver: "site" }, data: { kv: true } });
+    expect(daemonGrants(active, C("board"), 0).activeSite).toEqual({
+      config: { kv: true },
+      everyoneLevel: "use",
+      paused: false,
+    });
+    expect(daemonGrants(active, C("board"), 0, "pause").activeSite).toMatchObject({ paused: true });
+    // Lockdown drops everyone, as it drops every Bypass.
+    expect(daemonGrants(active, C("board"), 0, "lockdown").activeSite).toMatchObject({
+      everyoneLevel: null,
+      paused: true,
+    });
+    // A static site opens no database.
+    expect(
+      daemonGrants(siteWorld({ workload: { driver: "site" } }), C("board"), 0).activeSite,
+    ).toBeUndefined();
   });
 
   it("holds every card of the place, and the place card itself", () => {

@@ -37,7 +37,7 @@ export const room = (id: string, parent: string | null = null): Room => ({
   name: id,
 });
 
-/** A card with `capabilities` (default: a `file` workload). `place: true` makes a machine. */
+/** A card with `capabilities` (default: a single-file `site` workload). `place: true` makes a machine. */
 export const card = (
   id: string,
   roomId: string,
@@ -53,7 +53,7 @@ export const card = (
     more.capabilities ??
     (more.place === true
       ? { place: { version: 1, config: {}, grantedBy: null } }
-      : { workload: { version: 1, config: { driver: "file" }, grantedBy: null } }),
+      : { workload: { version: 1, config: { driver: "site", file: id }, grantedBy: null } }),
   links: [],
   tags: [],
 });

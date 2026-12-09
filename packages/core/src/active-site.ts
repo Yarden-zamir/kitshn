@@ -940,6 +940,40 @@ export const ActiveConfigSchema = Schema.Struct({
 export type ActiveConfig = typeof ActiveConfigSchema.Type;
 
 export const ACTIVE_FEATURES = ["state", "kv", "live"] as const satisfies readonly (keyof ActiveConfig)[];
+
+/**
+ * The features that run in the kernel or on the `SiteDO` alarm, so only a site on place-edge has them. Known limit: a
+ * site on a machine has state, KV, live, collections, queries and uploads only. Revisit when the daemon can call the
+ * kernel for a hook, an op button, an inbound webhook, a notification or a cron of its sites.
+ */
+export const EDGE_ONLY_FEATURES = [
+  "hooks",
+  "ops",
+  "inbound",
+  "notify",
+  "crons",
+] as const satisfies readonly (keyof ActiveConfig)[];
+
+/**
+ * Why a site on a machine cannot hold this `data` config, or null. A named query there runs on the event loop of the
+ * daemon with no deadline, so any CTE (`WITH`, which SQLite lets recurse even without `RECURSIVE`) is refused. Known
+ * limit: non-CTE multi-way joins (for example `json_each` over a literal) can still be expensive; revisit when
+ * `site.db` moves to a Bun Worker that a deadline can stop.
+ */
+export function machineDataProblem(config: Readonly<Record<string, unknown>>): string | null {
+  const used = EDGE_ONLY_FEATURES.filter((feature) => config[feature] !== undefined);
+  if (used.length > 0) return `A site on a machine has no ${used.join(", ")}: they run on place-edge only.`;
+  const queries = config["queries"];
+  const named = typeof queries === "object" && queries !== null ? Object.entries(queries) : [];
+  for (const [name, query] of named) {
+    const sql = (query as { sql?: unknown } | null)?.sql;
+    const words = typeof sql === "string" ? (withoutStrings(sql)?.match(WORD) ?? []) : [];
+    if (words.some((word) => word.toUpperCase() === "WITH"))
+      return `The query ${name} uses WITH, which a site on a machine does not run: a recursive CTE could stop the daemon.`;
+  }
+  return null;
+}
+
 export type ActiveFeature = (typeof ACTIVE_FEATURES)[number];
 
 /** Whether a config turns on any runtime feature. Only then does the site get a backend and the split login app. */

@@ -7,8 +7,7 @@ import { cfAppPlugin, type CloudflareApi } from "../../../../edge/src/v3/plugins
 import { PluginError } from "../../../../edge/src/v3/plugins/contract.ts";
 import { createRegistry } from "../../../../edge/src/v3/plugins/registry.ts";
 import { callPlugin } from "../../../../edge/src/v3/plugins/testkit.ts";
-import { deployAssets, deployWorker, sitePages } from "./deploy.ts";
-import { payloadOf } from "./normalize.ts";
+import { deployWorker } from "./deploy.ts";
 import type { DropInput, DropOps } from "./types.ts";
 
 const ROOM = "team" as RoomId;
@@ -89,7 +88,7 @@ function kitshn() {
         throw error;
       }
     },
-    uploadBundle: async () => {
+    deployBundle: async () => {
       throw new Error("no bundles here");
     },
   };
@@ -147,18 +146,5 @@ describe("cf-app drops against the cf-app plugin", () => {
         offlineFallback: false,
       },
     ]);
-
-    const site = payloadOf({
-      files: [
-        { path: "index.html", file: new File(["<p>hi</p>"], "index.html") },
-        { path: "_headers", file: new File(["/*\n  X-A: b"], "_headers") },
-      ],
-      folderName: "blog",
-    });
-    await deployAssets(sitePages(site.files), input(null), ops);
-    expect(cards.get("card2")?.capabilities.workload?.config).toMatchObject({
-      script: "kitshn-card2",
-      hostnames: [],
-    });
   });
 });

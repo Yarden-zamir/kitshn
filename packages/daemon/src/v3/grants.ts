@@ -61,6 +61,11 @@ export class GrantTable {
     return this.#tables.size;
   }
 
+  /** Every card that the table names. */
+  all(): readonly DaemonGrants[] {
+    return [...this.#tables.values()];
+  }
+
   get(cardId: CardId): DaemonGrants | null {
     return this.#tables.get(cardId) ?? null;
   }

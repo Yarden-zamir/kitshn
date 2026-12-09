@@ -353,6 +353,12 @@ export function parseChangeSummary(summary: string, graph: Graph): Segment[] {
           : ["Cleared labels on ", cardPart(parts[1]!)];
       }
       break;
+    case "card.set_place":
+      if (parts.length === 3) return ["Moved ", cardPart(parts[1]!), " to ", cardPart(parts[2]!)];
+      break;
+    case "place.set_ingress":
+      if (parts.length === 3) return ["Set ingress of ", cardPart(parts[1]!), ` to ${parts[2]}`];
+      break;
     case "room.create":
       if (parts.length >= 2) {
         const name = parts.slice(1).join(" ");

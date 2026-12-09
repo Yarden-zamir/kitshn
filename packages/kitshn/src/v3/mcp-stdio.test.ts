@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { EXIT, runCli } from "./cli.ts";
 import type { CliIo, LocalSignal } from "./common.ts";
-import { PARSE_ERROR, SERVER_ERROR } from "./mcp-stdio.ts";
+import { LOCAL_TOOLS, PARSE_ERROR, SERVER_ERROR } from "./mcp-stdio.ts";
 import { fakeKitshn, type FakeKitshn, type Recorded, type Reply } from "./testkit.ts";
 
 let server: FakeKitshn | undefined;
@@ -56,7 +56,8 @@ describe("kitshn mcp", () => {
     expect(code).toBe(EXIT.ok);
     expect(out).toHaveLength(2);
     expect(out).toContainEqual({ jsonrpc: "2.0", id: 1, result: { protocolVersion: "2025-11-25" } });
-    expect(out).toContainEqual({ jsonrpc: "2.0", id: "two", result: { tools: [] } });
+    // One catalog: the tools of kitshn, then the tools of this machine.
+    expect(out).toContainEqual({ jsonrpc: "2.0", id: "two", result: { tools: [...LOCAL_TOOLS] } });
     expect(server?.calls.map((call) => (call.input as { method: string }).method)).toEqual([
       "initialize",
       "notifications/initialized",
@@ -147,5 +148,61 @@ describe("kitshn mcp", () => {
     release();
     expect(code).toBe(EXIT.ok);
     expect(handler).toBeNull();
+  });
+});
+
+describe("the local tools of kitshn mcp", () => {
+  const call = (id: number, name: string, args: unknown) =>
+    JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } });
+
+  it("answers a local tool through the loopback mesh of this machine, and never sends it to kitshn", async () => {
+    const seen: string[] = [];
+    const fetchLocal = (async (url: URL, init: RequestInit) => {
+      seen.push(`${init.method ?? "GET"} ${url.href}`);
+      return url.hostname === "kitshn.localhost"
+        ? new Response(JSON.stringify({ routes: [{ slug: "notes" }] }))
+        : new Response("hello", { status: 200 });
+    }) as never;
+    const { out } = await bridge(
+      () =>
+        chunks(
+          `${call(1, "local_mesh_list", {})}\n`,
+          `${call(2, "local_mesh_fetch", { card: "Notes", path: "/api?x=1" })}\n`,
+          `${call(3, "local_mesh_fetch", { card: "../evil", path: "/" })}\n`,
+        ),
+      {
+        fetch: fetchLocal,
+        env: { KITSHN_SERVER: "http://127.0.0.1:1", KITSHN_TOKEN: "id:secret", KITSHN_MESH_PORT: "5000" },
+      },
+    );
+    expect(seen).toEqual([
+      "GET http://kitshn.localhost:5000/",
+      "GET http://notes.kitshn.localhost:5000/api?x=1",
+    ]);
+    expect(out).toContainEqual({
+      jsonrpc: "2.0",
+      id: 2,
+      result: { content: [{ type: "text", text: "HTTP 200\nhello" }] },
+    });
+    expect(out.find((line) => line["id"] === 3)).toMatchObject({ result: { isError: true } });
+    expect(server?.calls).toEqual([]);
+  });
+
+  it("lists no local tool and sends every call to kitshn when the mesh is off", async () => {
+    const { out } = await bridge(() =>
+      chunks(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" })}\n`),
+    );
+    expect(out[0]).toMatchObject({ result: { tools: [...LOCAL_TOOLS] } });
+    await server?.close();
+    server = await fakeKitshn(answer);
+    const off = await runCli(["mcp"], {
+      env: { KITSHN_SERVER: server.url, KITSHN_TOKEN: "id:secret", KITSHN_MESH_PORT: "off" },
+      cwd: "/",
+      out: (line) => expect(JSON.parse(line)).toMatchObject({ result: { tools: [] } }),
+      err: () => {},
+      write: () => {},
+      input: () => chunks(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" })}\n`),
+    });
+    expect(off).toBe(EXIT.ok);
   });
 });

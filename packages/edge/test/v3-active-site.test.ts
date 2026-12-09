@@ -12,7 +12,7 @@ import { personalScope, type ActiveConfig } from "@kitshn/core/active-site";
 import { connectText, fingerprintOf, newMachineKey, signText } from "@kitshn/core/machine";
 import worker, { type V3Env } from "../src/v3/worker.ts";
 import type { SiteDO } from "../src/v3/site/do.ts";
-import { SDK_SOURCE } from "../src/v3/site/sdk.ts";
+import { SDK_SOURCE } from "../src/v3/shared/site-sdk.ts";
 import { accessToken, stubAccessCerts, devEnv } from "./access.ts";
 import { legacyCard, legacyOpInput } from "../src/v3/db/testkit.ts";
 import type { JsonObject } from "@kitshn/core";
@@ -909,6 +909,29 @@ describe("an Active Site hook", () => {
       expect(deleted.ok, JSON.stringify(deleted)).toBe(true);
       return op("change.undo", { changeId: deleted.data?.["changeId"] });
     };
+    // A site on a machine keeps its data in its site.db, without the features that run in the kernel.
+    await runInDurableObject(v3Env.KITSHN.getByName("kitshn"), (_, state) => {
+      putCard(
+        state.storage.sql,
+        legacyCard({ id: "box", kind: "place", placeId: null, roomId: PRIVATE_ROOM_ID, body: {} }),
+      );
+      putCard(
+        state.storage.sql,
+        legacyCard({ id: "box-site", kind: "site", placeId: "box", roomId: PRIVATE_ROOM_ID, body: {} }),
+      );
+    });
+    expect((await op("site.configure", { cardId: "box-site", active: { state: true } })).ok).toBe(true);
+    const refused = await op("site.configure", {
+      cardId: "box-site",
+      active: { state: true, hooks: { x: toApp("app-undo") } },
+    });
+    expect([refused.ok, refused.error?.message]).toEqual([
+      false,
+      "A site on a machine has no hooks: they run on place-edge only.",
+    ]);
+    // Its data is not in a SiteDO, so the data ops of place-edge refuse it.
+    const read = await op("site.kv_get", { cardId: "box-site", key: "state" });
+    expect([read.ok, read.error?.message]).toEqual([false, expect.stringContaining("runs on a machine")]);
     // Plain site data names no Member, so the whole card comes back.
     const { cardId: plain } = await board("undo-plain", null);
     expect((await op("site.configure", { cardId: plain, active: { state: true } })).ok).toBe(true);

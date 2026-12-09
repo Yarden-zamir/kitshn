@@ -6,15 +6,19 @@ import { SignJWT, createLocalJWKSet, exportJWK, generateKeyPair, type JWTPayload
 import type { CardReader, Plugin, PluginCard } from "./contract.ts";
 import { createRegistry } from "./registry.ts";
 
-/** A card of schema 8 (`kind` and `body`) as the card of capabilities that Schema 9 makes of it (legacy-cards.ts). */
+/** A card of schema 8 (`kind` and `body`) as the card of capabilities that Schemas 9 and 10 make of it. */
 export const pluginCard = (card: {
   id: string;
   kind: string;
   body: unknown;
   placeId?: string | null;
-}): PluginCard => toCard(legacyCard({ placeId: null, roomId: "private", ...card }));
+}): PluginCard => {
+  return toCard(legacyCard({ placeId: null, roomId: "private", ...card }));
+};
 
-export const cardsOf = (...list: readonly { id: string; kind: string; body: unknown }[]): CardReader => ({
+export const cardsOf = (
+  ...list: readonly { id: string; kind: string; body: unknown; placeId?: string | null }[]
+): CardReader => ({
   get: (id) => {
     const found = list.find((card) => card.id === id);
     return found === undefined ? null : pluginCard(found);

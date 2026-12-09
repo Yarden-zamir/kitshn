@@ -1,7 +1,14 @@
 // The `github` edge plugin: capability 8 for `repo` leaves from GitHub Actions OIDC tokens with the preview `actor`
-// gate (docs/v3/architecture.md section 2.4), the `repo` card, and the ops `github.mint_token`,
-// `github.rerun_on_allow` and `github.resolve_repo`.
-import { KITSHN_ROOM_ID, cardTarget, roomTarget } from "@kitshn/core";
+// gate (docs/v3/architecture.md section 2.4), the `repo` capability, and the ops `github.mint_token`,
+// `github.rerun_on_allow`, `github.resolve_repo` and `github.link_repo` (the only writer of `repo`).
+import {
+  KITSHN_ROOM_ID,
+  capabilityConfig,
+  cardTarget,
+  roomTarget,
+  type CardId,
+  type MemberId,
+} from "@kitshn/core";
 import { createRemoteJWKSet, jwtVerify, type JWTVerifyGetKey } from "jose";
 import { Option, Schema } from "effect";
 import {
@@ -342,23 +349,26 @@ const RepoPolicySchema = Schema.Struct({
 const decodeRepoPolicy = Schema.decodeUnknownOption(RepoPolicySchema);
 
 /**
- * Extracts optional preview trust settings from a `repo` card body if it names the repo of the run: by its GitHub id
- * when both have one (a repo that was deleted and made again under the same name gets another id), else by its
- * `owner/name` (case-insensitive).
+ * The preview trust settings of a `repo` capability whose `repoId` is the `repository_id` of the OIDC token. Never by
+ * the `owner/name`: a name moves on a rename or transfer, and only the id that `github.link_repo` took from GitHub
+ * proves which repo the card means. A card that names the run's repo with no id was never linked by id: it fails
+ * closed to `strict` until an owner links it again, so its looser settings never apply and the default never does.
  */
 export function repoPolicyFromBody(
   body: unknown,
-  repo: string,
-  repoId?: string | null,
+  run: { readonly repoId: string; readonly repo: string },
 ): RepoPreviewPolicy | null {
   const decoded = decodeRepoPolicy(body);
   if (Option.isNone(decoded)) return null;
-  const card = decoded.value;
-  const matches =
-    card.repoId !== undefined && card.repoId !== "" && repoId != null && repoId !== ""
-      ? card.repoId === repoId
-      : card.repo !== undefined && card.repo.toLowerCase() === repo.toLowerCase();
-  if (!matches) return null;
+  if (
+    decoded.value.repoId === undefined &&
+    decoded.value.repo !== undefined &&
+    run.repo !== "" &&
+    decoded.value.repo.toLowerCase() === run.repo.toLowerCase()
+  )
+    return { previewTrust: "strict" };
+  if (run.repoId === "" || decoded.value.repoId === undefined || decoded.value.repoId !== run.repoId)
+    return null;
   return {
     ...(decoded.value.trustedRefs === undefined ? {} : { trustedRefs: decoded.value.trustedRefs }),
     ...(decoded.value.previewTrust === undefined ? {} : { previewTrust: decoded.value.previewTrust }),
@@ -400,7 +410,19 @@ export interface GithubConfig {
   readonly cards: CardReader;
   readonly app: GitHubAppClient;
   readonly runs: AllowedRuns;
+  /**
+   * Writes the `repo` capability of a card as a recorded change (null removes it), in one transaction with its checks.
+   * Returns the change id.
+   */
+  readonly linkRepo: (cardId: CardId, repo: RepoData | null, memberId: MemberId) => Promise<string>;
 }
+
+const Login = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/));
+const Logins = Schema.Array(Login).check(Schema.isMaxLength(100));
+/** H4: the refs whose runs act as the repo, such as `refs/heads/main` or `refs/heads/release/*`. */
+const TrustedRefs = Schema.Array(
+  Schema.String.check(Schema.isMinLength(6), Schema.isMaxLength(255), Schema.isStartingWith("refs/")),
+).check(Schema.isMaxLength(20));
 
 const RunId = Schema.String.check(Schema.isPattern(/^[1-9][0-9]{0,19}$/));
 
@@ -439,6 +461,70 @@ export function githubPlugin(config: GithubConfig): Plugin {
           config.runs.allow(repo.repo, input.runId);
           await config.app.rerun(repo, input.runId);
           return {};
+        },
+      }),
+      link_repo: callOp({
+        description:
+          "Name the GitHub repo of a card (owners only). kitshn takes the repo id from GitHub, so the OIDC runs of that repo match the card by id and a rename or transfer cannot redirect it. repo null removes the repo capability.",
+        input: Schema.Struct({
+          cardId: CardIdSchema,
+          repo: Schema.NullOr(Schema.String),
+          previewTrust: Schema.optionalKey(Schema.Literals(PREVIEW_TRUST_MODES)),
+          trustedActors: Schema.optionalKey(Logins),
+          blockedActors: Schema.optionalKey(Logins),
+          trustedRefs: Schema.optionalKey(TrustedRefs),
+        }),
+        output: Schema.Struct({ changeId: Schema.String, repoId: Schema.NullOr(Schema.String) }),
+        level: "control",
+        // The trust of OIDC runs is owner business: control on the top Room, and on the card that holds it.
+        requires: (input) => [
+          { ...roomTarget(KITSHN_ROOM_ID), level: "control" },
+          { ...cardTarget(input.cardId), level: "control" },
+        ],
+        async run(context, input) {
+          if (context.caller.preview)
+            throw new PluginError("refused", "A pull request preview names no repo.");
+          if (input.repo === null)
+            return {
+              changeId: await config.linkRepo(input.cardId, null, context.caller.memberId),
+              repoId: null,
+            };
+          const name = input.repo.trim();
+          if (parseRepoName(name) === null)
+            throw new PluginError("invalid", `${JSON.stringify(input.repo)} is not a GitHub owner/name.`);
+          let resolved: ResolvedRepo;
+          try {
+            resolved = await config.app.resolveRepo(name);
+          } catch (error) {
+            if (error instanceof NotInstalled) throw new PluginError("not-found", error.message);
+            throw error;
+          }
+          // A link again of the same repo keeps each setting that the call leaves out; another repo starts fresh.
+          const card = config.cards.get(input.cardId);
+          const current =
+            card === null ? null : decodeRepoPolicy(capabilityConfig(card, "repo") ?? undefined);
+          const kept =
+            current !== null && Option.isSome(current) && current.value.repoId === resolved.repoId
+              ? current.value
+              : {};
+          const setting = <K extends "previewTrust" | "trustedActors" | "blockedActors" | "trustedRefs">(
+            key: K,
+          ) => {
+            const value = input[key] ?? kept[key];
+            return value === undefined ? {} : { [key]: value };
+          };
+          const data: RepoData = {
+            repo: resolved.repo.toLowerCase(),
+            repoId: resolved.repoId,
+            ...setting("previewTrust"),
+            ...setting("trustedActors"),
+            ...setting("blockedActors"),
+            ...setting("trustedRefs"),
+          };
+          return {
+            changeId: await config.linkRepo(input.cardId, data, context.caller.memberId),
+            repoId: resolved.repoId,
+          };
         },
       }),
       resolve_repo: callOp({

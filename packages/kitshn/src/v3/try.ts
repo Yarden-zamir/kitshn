@@ -413,12 +413,10 @@ export async function tryApp(apps: Apps, options: TryOptions, io: TryIo, deps: T
             run,
             field === "site"
               ? siteConfig(insideRepo(options.dir, app.site!.output, "the site folder"))
-              : app["cf-app"]!.main === undefined
-                ? siteConfig(insideRepo(options.dir, app["cf-app"]!.assets!.folder, "the assets folder"))
-                : workerConfig(
-                    insideRepo(options.dir, app["cf-app"]!.main, "the Worker module"),
-                    app["cf-app"]!.compatibilityDate ?? "2026-10-20",
-                  ),
+              : workerConfig(
+                  insideRepo(options.dir, app["cf-app"]!.main, "the Worker module"),
+                  app["cf-app"]!.compatibilityDate,
+                ),
             wranglerPort,
           );
     const address = `http://127.0.0.1:${port}/`;

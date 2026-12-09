@@ -12,7 +12,8 @@ import { createServer as createHttpServer, type Server } from "node:http";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { PluginHost } from "./plugin.ts";
-import { composePlugin, composeSocketFolder } from "./plugins/compose.ts";
+import { composePlugin } from "./plugins/compose.ts";
+import { appSocketFolder } from "./apphost.ts";
 import {
   activeProjectOf,
   freePort,
@@ -174,7 +175,7 @@ describe("compose releases", () => {
     const data = tempFolder();
     const { runner, calls } = docker();
     const host = new PluginHost([composePlugin({ data, runner })]);
-    const sockets = composeSocketFolder(data, C("shop"));
+    const sockets = appSocketFolder(data, C("shop"));
     await host.call("compose.deploy", at("shop", deployInput));
     await waitListening(join(sockets, "default.sock"));
     const input = {
@@ -212,7 +213,7 @@ describe("compose releases", () => {
     const data = tempFolder();
     const { runner, calls } = docker({ healthy: (project) => project !== "shop-g" });
     const host = new PluginHost([composePlugin({ data, runner })]);
-    const sockets = composeSocketFolder(data, C("shop"));
+    const sockets = appSocketFolder(data, C("shop"));
     const input = {
       ...deployInput,
       strategy: "blue-green",
@@ -444,7 +445,7 @@ describe("boot recovery", () => {
   function crashed(data: string, linked: boolean) {
     const folder = join(data, "apps", "shop");
     mkdirSync(folder, { recursive: true });
-    const sockets = composeSocketFolder(data, C("shop"));
+    const sockets = appSocketFolder(data, C("shop"));
     mkdirSync(join(sockets, "g"), { recursive: true });
     writeFileSync(
       join(folder, "kitshn.json"),
@@ -473,7 +474,7 @@ describe("boot recovery", () => {
     await recoverReleases(
       data,
       runner,
-      (cardId) => composeSocketFolder(data, cardId),
+      (cardId) => appSocketFolder(data, cardId),
       () => {},
     );
     expect(readRecord(data, C("shop"))).toMatchObject({
@@ -492,7 +493,7 @@ describe("boot recovery", () => {
     await recoverReleases(
       data,
       runner,
-      (cardId) => composeSocketFolder(data, cardId),
+      (cardId) => appSocketFolder(data, cardId),
       () => {},
     );
     expect(readRecord(data, C("shop"))?.activeSlot).toBe("b");

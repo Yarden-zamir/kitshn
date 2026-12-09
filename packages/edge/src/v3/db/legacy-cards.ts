@@ -22,7 +22,8 @@ const WORKLOAD_KINDS: Readonly<Record<string, WorkloadDriver>> = {
   "compose-app": "compose",
   "cf-app": "cf-worker",
   site: "site",
-  file: "file",
+  // A `file` card is a `site` in single-file mode (`siteFile`): its `name` becomes `file`.
+  file: "site",
   "local-port": "local-port",
   port: "port",
 };
@@ -103,7 +104,10 @@ export function convertLegacyCard(row: LegacyCardRow, plugins: readonly string[]
   const rest = without(body, ["title", "previewOf", "pr", "headRef", "actions", "active"]);
 
   const driver = WORKLOAD_KINDS[row.kind];
-  if (driver !== undefined) add("workload", { ...rest, driver });
+  if (row.kind === "file") {
+    const { name: file, ...site } = rest;
+    add("workload", { ...site, ...(typeof file === "string" ? { file } : {}), driver: "site" });
+  } else if (driver !== undefined) add("workload", { ...rest, driver });
   else if (row.kind === "place") add("place", without(rest, ["name"]));
   else if (row.kind === "zone") add("zone", without(rest, ["name"]));
   else if (row.kind === "repo") add("repo", rest);

@@ -1,27 +1,11 @@
 // The Cloudflare backend of an Active Site: one SQLite Durable Object per `site` card, named by the card id. The Worker
-// (`site/router.ts`) and the `site` plugin reach it only after they checked access, so it trusts every call. It is
+// (`shared/site-router.ts`) and the `site` plugin reach it only after they checked access, so it trusts every call. It is
 // lazy: nothing names it for a plain static site, so such a site has no object and no row.
 import { DurableObject } from "cloudflare:workers";
 import {
-  DEFAULT_MAX_TOTAL_UPLOAD_BYTES,
-  FIELD_PATTERN,
-  MAX_EXPORT_BYTES,
-  MAX_KEYS_PER_SCOPE,
-  MAX_QUERY_ROWS,
-  MAX_ROWS_PER_COLLECTION,
   MAX_CRONS,
-  PatchDepthError,
-  compileQuery,
-  encodeValue,
-  importProblem,
-  meets,
-  mergePatch,
   nextCronTime,
-  receives,
   retryDelayMs,
-  rowData,
-  ruleAllows,
-  viewOf,
   type ActiveSiteBackend,
   type CronFire,
   type CronSchedule,
@@ -30,11 +14,9 @@ import {
   type HookDelivery,
   type HookEnqueue,
   type HookResolution,
-  type Json,
   type KvEntry,
   type KvWrite,
   type KvWriteResult,
-  type LiveMessage,
   type LiveViewer,
   type QueryResult,
   type RowListQuery,
@@ -47,73 +29,15 @@ import {
   type SiteRow,
   type SiteSnapshot,
   type SiteUpload,
-  type SnapshotKv,
   type SqlParam,
   type UploadDeleteResult,
 } from "@kitshn/core/active-site";
 import type { Level } from "@kitshn/core";
-import { DELIVERY_ID_HEADER, deliver, type Fetch } from "./hooks.ts";
+import { DELIVERY_ID_HEADER, deliver, type Fetch } from "../shared/site-hooks.ts";
+import { SiteData, type LiveSocket } from "../shared/site-data.ts";
 
 /** The proven viewer of a live upgrade, as JSON. Only the router sets it: the object is not reachable from outside. */
 export const VIEWER_HEADER = "x-kitshn-site-viewer";
-
-const SCHEMA = `CREATE TABLE IF NOT EXISTS kv (
-  scope      TEXT NOT NULL,
-  key        TEXT NOT NULL,
-  value_json TEXT NOT NULL,
-  version    INTEGER NOT NULL DEFAULT 1,
-  updated_at INTEGER NOT NULL,
-  updated_by TEXT,
-  PRIMARY KEY (scope, key)
-)`;
-
-/**
- * The queued calls of `queue` hooks. The table is capped (`MAX_PENDING`, `KEEP_FINISHED`), so a scan stays small and
- * no index is needed.
- */
-const HOOK_SCHEMA = `CREATE TABLE IF NOT EXISTS hook_deliveries (
-  id            TEXT PRIMARY KEY,
-  site_id       TEXT NOT NULL,
-  hook          TEXT NOT NULL,
-  status        TEXT NOT NULL,
-  attempts      INTEGER NOT NULL DEFAULT 0,
-  max_attempts  INTEGER NOT NULL,
-  next_retry_at INTEGER,
-  hop           INTEGER NOT NULL DEFAULT 0,
-  target_card   TEXT,
-  target_place  TEXT,
-  payload_json  TEXT NOT NULL,
-  last_status   INTEGER,
-  last_error    TEXT,
-  created_by    TEXT,
-  created_at    INTEGER NOT NULL,
-  updated_at    INTEGER NOT NULL
-)`;
-
-/** Collection rows. A row's data is a JSON object; `created_by` is the principal that made it, server-stamped. */
-const ROWS_SCHEMA = `CREATE TABLE IF NOT EXISTS rows (
-  collection TEXT NOT NULL,
-  id         TEXT NOT NULL,
-  data_json  TEXT NOT NULL,
-  version    INTEGER NOT NULL DEFAULT 1,
-  created_by TEXT,
-  created_at INTEGER NOT NULL,
-  updated_at INTEGER NOT NULL,
-  PRIMARY KEY (collection, id)
-)`;
-const ROWS_INDEX =
-  "CREATE INDEX IF NOT EXISTS idx_rows_col_created ON rows (collection, created_at DESC, id)";
-
-/** The uploads of the site; the bytes live in R2. */
-const UPLOADS_SCHEMA = `CREATE TABLE IF NOT EXISTS uploads (
-  id           TEXT PRIMARY KEY,
-  r2_key       TEXT NOT NULL,
-  filename     TEXT NOT NULL,
-  content_type TEXT NOT NULL,
-  size_bytes   INTEGER NOT NULL,
-  created_by   TEXT,
-  created_at   INTEGER NOT NULL
-)`;
 
 /** The crons of the site (K-1302: their next run shares the one alarm with hook retries). */
 const CRON_SCHEMA = `CREATE TABLE IF NOT EXISTS cron_state (
@@ -124,8 +48,6 @@ const CRON_SCHEMA = `CREATE TABLE IF NOT EXISTS cron_state (
   next_run_at INTEGER
 )`;
 
-const SCHEMAS = [SCHEMA, HOOK_SCHEMA, ROWS_SCHEMA, ROWS_INDEX, UPLOADS_SCHEMA, CRON_SCHEMA];
-
 type CronRow = {
   name: string;
   site_id: string;
@@ -133,83 +55,6 @@ type CronRow = {
   last_run_at: number | null;
   next_run_at: number | null;
 };
-
-/** A site holds at most this many uploads. */
-export const MAX_UPLOADS = 10_000;
-/** Per-page / per-query serialized byte budget to stay well below RPC and isolate memory limits. */
-export const MAX_PAGE_BYTES = 4 * 1024 * 1024;
-const UTF8 = new TextEncoder();
-
-type RowRecord = {
-  collection: string;
-  id: string;
-  data_json: string;
-  version: number;
-  created_by: string | null;
-  created_at: number;
-  updated_at: number;
-};
-
-const rowOf = (record: RowRecord): SiteRow => ({
-  collection: record.collection,
-  id: record.id,
-  data: JSON.parse(record.data_json) as SiteRow["data"],
-  version: record.version,
-  createdBy: record.created_by,
-  createdAt: record.created_at,
-  updatedAt: record.updated_at,
-});
-
-type UploadRecord = {
-  id: string;
-  r2_key: string;
-  filename: string;
-  content_type: string;
-  size_bytes: number;
-  created_by: string | null;
-  created_at: number;
-};
-
-const uploadOf = (record: UploadRecord): SiteUpload => ({
-  id: record.id,
-  r2Key: record.r2_key,
-  filename: record.filename,
-  contentType: record.content_type,
-  sizeBytes: record.size_bytes,
-  createdBy: record.created_by,
-  createdAt: record.created_at,
-});
-
-/** The SQL of a JSON field of a row. Only a name that matches `FIELD_PATTERN` reaches it, so it cannot inject. */
-function fieldSql(field: string): string {
-  if (!FIELD_PATTERN.test(field)) throw new Error(`${JSON.stringify(field)} is not a field name.`);
-  return `json_extract(data_json, '$.${field}')`;
-}
-
-const bindable = (value: SqlParam): string | number | null =>
-  typeof value === "boolean" ? (value ? 1 : 0) : value;
-
-/** A list cursor is the offset of the next page. Known limit: a write between pages can shift rows by one. */
-const encodeCursor = (offset: number) => btoa(`o:${offset}`);
-function decodeCursor(cursor: string | null): number | null {
-  if (cursor === null) return 0;
-  let text: string;
-  try {
-    text = atob(cursor);
-  } catch {
-    return null;
-  }
-  const digits = text.startsWith("o:") ? text.slice(2) : "";
-  const offset = Number(digits);
-  return digits !== "" && Number.isSafeInteger(offset) && offset >= 0 && String(offset) === digits
-    ? offset
-    : null;
-}
-
-/** Thrown inside a query transaction so that it always rolls back. */
-const ROLLBACK = Symbol("rollback");
-
-type KvRow = { value_json: string; version: number; updated_at: number; updated_by: string | null };
 
 type DeliveryRow = {
   id: string;
@@ -266,8 +111,6 @@ export function holdMs(code: string): number | null {
       return null;
   }
 }
-/** The in-memory rate windows of one site; past this, expired windows go, then the oldest. */
-const MAX_RATE_WINDOWS = 10_000;
 
 const deliveryOf = (row: Omit<DeliveryRow, "payload_json">): HookDelivery => ({
   id: row.id,
@@ -296,10 +139,6 @@ const ATTACHMENT_MAX_BYTES = 8 * 1024;
 const NAME_MAX_CHARS = 80;
 /** A client message is a small command; anything larger is ignored. */
 const MESSAGE_MAX_CHARS = 1024;
-/** Abuse caps for an Active Site DO: sockets per site, per principal/anonymous, and keys per scope. */
-const MAX_SOCKETS = 200;
-const MAX_SOCKETS_PER_PRINCIPAL = 10;
-const MAX_ANONYMOUS_SOCKETS = 100;
 
 const LEVELS: readonly unknown[] = ["view", "use", "control"] satisfies Level[];
 const levelOf = (value: unknown): Level | null => (LEVELS.includes(value) ? (value as Level) : null);
@@ -338,457 +177,82 @@ function parseViewer(header: string | null): LiveViewer | null {
 }
 
 export class SiteDO extends DurableObject {
-  /** Calls of a rate-limited hook per visitor key; memory only, so a limit costs no write. */
-  private readonly windows = new Map<string, { start: number; ms: number; count: number }>();
   /** Queued calls with an attempt under way, so an alarm and a flush never send one twice at the same time. */
   private readonly inflight = new Set<string>();
-  /** The fields whose expression index this instance made already, so a read costs no `CREATE INDEX`. */
-  private readonly indexed = new Set<string>();
+  /** The KV keys, rows, queries, uploads and live events of the site (`shared/site-data.ts`). */
+  private readonly data: SiteData;
 
   constructor(ctx: DurableObjectState, env: unknown) {
     super(ctx, env as never);
-    for (const schema of SCHEMAS) ctx.storage.sql.exec(schema);
+    ctx.storage.sql.exec(CRON_SCHEMA);
+    this.data = new SiteData(
+      {
+        all: (text, ...params) => ctx.storage.sql.exec(text, ...params).toArray() as never,
+        iterate: (text, ...params) => ctx.storage.sql.exec(text, ...params),
+        transaction: (body) => ctx.storage.transactionSync(body),
+      },
+      () => ctx.getWebSockets().map(liveSocket),
+    );
     // Plain `"ping"` keepalives answer `"pong"` without waking a hibernated DO.
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
   }
 
-  private entry(scope: string, key: string): KvEntry | null {
-    const [row] = this.ctx.storage.sql
-      .exec<KvRow>(
-        "SELECT value_json, version, updated_at, updated_by FROM kv WHERE scope = ? AND key = ?",
-        scope,
-        key,
-      )
-      .toArray();
-    if (row === undefined) return null;
-    return {
-      value: JSON.parse(row.value_json) as Json,
-      version: row.version,
-      updatedAt: row.updated_at,
-      updatedBy: row.updated_by,
-    };
-  }
-
-  /** RPC: one key, or null. */
   async read(scope: string, key: string): Promise<KvEntry | null> {
-    return this.entry(scope, key);
+    return this.data.read(scope, key);
   }
 
-  /** RPC: one change, read and written with no await between, so two writers never interleave. */
   async write(write: KvWrite): Promise<KvWriteResult> {
-    const { scope, key, change, ifMatch, by } = write;
-    const sql = this.ctx.storage.sql;
-    const current = this.entry(scope, key);
-    if (!meets(current, ifMatch)) return { ok: false, reason: "conflict", current: viewOf(current) };
-    const now = Date.now();
-    if (change.kind === "delete") {
-      if (current === null) return { ok: false, reason: "missing" };
-      sql.exec("DELETE FROM kv WHERE scope = ? AND key = ?", scope, key);
-      this.broadcast({ type: "kv", scope, key, value: null, version: 0, updatedAt: now, updatedBy: by });
-      return { ok: true, entry: null };
-    }
-    if (current === null) {
-      const [row] = sql
-        .exec<{ count: number }>("SELECT COUNT(*) AS count FROM kv WHERE scope = ?", scope)
-        .toArray();
-      if ((row?.count ?? 0) >= MAX_KEYS_PER_SCOPE)
-        return {
-          ok: false,
-          reason: "too-large",
-          message: `This scope already holds the maximum of ${MAX_KEYS_PER_SCOPE} keys.`,
-        };
-    }
-    let value: Json;
-    try {
-      value = change.kind === "put" ? change.value : mergePatch(current?.value, change.patch);
-    } catch (error) {
-      if (error instanceof PatchDepthError) return { ok: false, reason: "invalid", message: error.message };
-      throw error;
-    }
-    const encoded = encodeValue(value);
-    if ("problem" in encoded) return { ok: false, reason: "too-large", message: encoded.problem };
-    const entry: KvEntry = { value, version: (current?.version ?? 0) + 1, updatedAt: now, updatedBy: by };
-    sql.exec(
-      `INSERT INTO kv (scope, key, value_json, version, updated_at, updated_by) VALUES (?, ?, ?, ?, ?, ?)
-       ON CONFLICT (scope, key) DO UPDATE SET value_json = excluded.value_json, version = excluded.version,
-         updated_at = excluded.updated_at, updated_by = excluded.updated_by`,
-      scope,
-      key,
-      encoded.json,
-      entry.version,
-      now,
-      by,
-    );
-    this.broadcast({ type: "kv", scope, key, ...entry });
-    return { ok: true, entry };
+    return this.data.write(write);
   }
 
-  // ── Collections ────────────────────────────────────────────────────────────
-
-  /**
-   * One expression index per declared field, shared by every collection (`collection` leads it). Known limit: an index
-   * that a config no longer declares stays until the site is purged; revisit if index storage matters.
-   */
-  private ensureIndexes(fields: readonly string[]): void {
-    for (const field of fields) {
-      if (this.indexed.has(field)) continue;
-      const name = [...field].map((char) => char.charCodeAt(0).toString(16).padStart(2, "0")).join("");
-      this.ctx.storage.sql.exec(
-        `CREATE INDEX IF NOT EXISTS idx_rows_${name} ON rows (collection, ${fieldSql(field)})`,
-      );
-      this.indexed.add(field);
-    }
-  }
-
-  private rowRecord(collection: string, id: string): SiteRow | null {
-    const [record] = this.ctx.storage.sql
-      .exec<RowRecord>("SELECT * FROM rows WHERE collection = ? AND id = ?", collection, id)
-      .toArray();
-    return record === undefined ? null : rowOf(record);
-  }
-
-  /** RPC: one row, or null. */
   async getRow(collection: string, id: string): Promise<SiteRow | null> {
-    return this.rowRecord(collection, id);
+    return this.data.getRow(collection, id);
   }
 
-  /** RPC: one page of a collection, filtered, sorted and limited in SQL. */
   async listRows(query: RowListQuery): Promise<RowPage | { readonly problem: string }> {
-    const offset = decodeCursor(query.cursor);
-    if (offset === null) return { problem: "The cursor is not one that kitshn made." };
-    if (query.scope === "own" && query.principalId === null) return { rows: [], cursor: null };
-    this.ensureIndexes(query.indexes);
-    const where = ["collection = ?"];
-    const bindings: (string | number | null)[] = [query.collection];
-    if (query.scope === "own") {
-      where.push("created_by = ?");
-      bindings.push(query.principalId);
-    }
-    for (const { field, value } of query.where) {
-      if (value === null) where.push(`${fieldSql(field)} IS NULL`);
-      else {
-        where.push(`${fieldSql(field)} = ?`);
-        bindings.push(bindable(value));
-      }
-    }
-    const { by, dir } = query.sort;
-    const column = by === "createdAt" ? "created_at" : by === "updatedAt" ? "updated_at" : fieldSql(by.field);
-    const order = dir === "asc" ? "ASC" : "DESC";
-    const records = this.ctx.storage.sql
-      .exec<RowRecord>(
-        `SELECT * FROM rows WHERE ${where.join(" AND ")} ORDER BY ${column} ${order}, id ${order} LIMIT ? OFFSET ?`,
-        ...bindings,
-        query.limit + 1,
-        offset,
-      )
-      .toArray();
-    const pageRecords = records.slice(0, query.limit);
-    const rows: SiteRow[] = [];
-    let pageBytes = 0;
-    let budgetHit = false;
-    for (const record of pageRecords) {
-      const entryBytes = UTF8.encode(record.data_json).byteLength + 160;
-      if (rows.length > 0 && pageBytes + entryBytes > MAX_PAGE_BYTES) {
-        budgetHit = true;
-        break;
-      }
-      pageBytes += entryBytes;
-      rows.push(rowOf(record));
-    }
-    const more = records.length > query.limit || budgetHit;
-    return {
-      rows,
-      cursor: more ? encodeCursor(offset + rows.length) : null,
-    };
+    return this.data.listRows(query);
   }
 
-  /** RPC: one row write. The guard, the precondition and the write run with no await between them. */
   async writeRow(write: RowWrite): Promise<RowWriteResult> {
-    const { collection, change, ifMatch, guard } = write;
-    const sql = this.ctx.storage.sql;
-    this.ensureIndexes(write.indexes);
-    const now = Date.now();
-    const by = guard.caller.principalId;
-    if (change.kind === "create") {
-      if (!ruleAllows(guard.allow, guard.caller, undefined)) return { ok: false, reason: "refused" };
-      const id = change.id ?? crypto.randomUUID();
-      if (this.rowRecord(collection, id) !== null) return { ok: false, reason: "exists" };
-      const [count] = sql
-        .exec<{ count: number }>("SELECT COUNT(*) AS count FROM rows WHERE collection = ?", collection)
-        .toArray();
-      if ((count?.count ?? 0) >= MAX_ROWS_PER_COLLECTION)
-        return {
-          ok: false,
-          reason: "full",
-          message: `The collection ${collection} already holds the maximum of ${MAX_ROWS_PER_COLLECTION} rows.`,
-        };
-      const data = rowData(change.data);
-      if ("problem" in data) return { ok: false, reason: data.reason, message: data.problem };
-      sql.exec(
-        `INSERT INTO rows (collection, id, data_json, version, created_by, created_at, updated_at)
-         VALUES (?, ?, ?, 1, ?, ?, ?)`,
-        collection,
-        id,
-        data.json,
-        by,
-        now,
-        now,
-      );
-      const row = this.rowRecord(collection, id) as SiteRow;
-      this.broadcastRow({ type: "row", collection, id, action: "create", row }, guard.read, row.createdBy);
-      return { ok: true, row };
-    }
-    const current = this.rowRecord(collection, change.id);
-    if (current === null) return { ok: false, reason: "missing" };
-    if (!ruleAllows(guard.allow, guard.caller, current.createdBy)) return { ok: false, reason: "refused" };
-    if (!meets(current, ifMatch))
-      return {
-        ok: false,
-        reason: "conflict",
-        // Only a caller who may read the row sees its current value.
-        current: ruleAllows(guard.read, guard.caller, current.createdBy) ? current : null,
-      };
-    if (change.kind === "delete") {
-      sql.exec("DELETE FROM rows WHERE collection = ? AND id = ?", collection, change.id);
-      this.broadcastRow(
-        { type: "row", collection, id: change.id, action: "delete", row: null },
-        guard.read,
-        current.createdBy,
-      );
-      return { ok: true, row: null };
-    }
-    let value: Json;
-    try {
-      value = mergePatch(current.data, change.patch);
-    } catch (error) {
-      if (error instanceof PatchDepthError) return { ok: false, reason: "invalid", message: error.message };
-      throw error;
-    }
-    const data = rowData(value);
-    if ("problem" in data) return { ok: false, reason: data.reason, message: data.problem };
-    sql.exec(
-      "UPDATE rows SET data_json = ?, version = ?, updated_at = ? WHERE collection = ? AND id = ?",
-      data.json,
-      current.version + 1,
-      now,
-      collection,
-      change.id,
-    );
-    const row = this.rowRecord(collection, change.id) as SiteRow;
-    this.broadcastRow(
-      { type: "row", collection, id: change.id, action: "update", row },
-      guard.read,
-      row.createdBy,
-    );
-    return { ok: true, row };
+    return this.data.writeRow(write);
   }
 
-  /** A `row` event goes only to the sockets whose viewer the read rule lets see that row. */
-  private broadcastRow(
-    message: Extract<LiveMessage, { type: "row" }>,
-    read: RowRule,
-    createdBy: string | null,
-  ): void {
-    const text = JSON.stringify(message);
-    for (const socket of this.ctx.getWebSockets())
-      if (ruleAllows(read, viewerOf(socket), createdBy)) send(socket, text);
-  }
-
-  // ── Named queries ──────────────────────────────────────────────────────────
-
-  /**
-   * RPC: one read-only query. It runs inside a transaction that always rolls back, so even a statement that slipped
-   * past `sqlProblem` changes nothing. Known limit: a query that loops (a recursive CTE without a bound) runs until the
-   * Durable Object's CPU limit ends it; only `control` declares queries.
-   */
   async runQuery(
     sql: string,
     params: Readonly<Record<string, SqlParam>>,
   ): Promise<QueryResult | { readonly problem: string }> {
-    const compiled = compileQuery(sql);
-    if ("problem" in compiled) return compiled;
-    const bindings = compiled.names.map((name) =>
-      bindable(Object.hasOwn(params, name) ? params[name]! : null),
-    );
-    let result: QueryResult | null = null;
-    try {
-      this.ctx.storage.transactionSync(() => {
-        const rows: Record<string, SqlParam>[] = [];
-        let truncated = false;
-        let queryBytes = 0;
-        for (const record of this.ctx.storage.sql.exec(compiled.text, ...bindings)) {
-          if (rows.length === MAX_QUERY_ROWS) {
-            truncated = true;
-            break;
-          }
-          // A blob has no JSON form; a query over these tables only makes one with a blob function.
-          const row = Object.fromEntries(
-            Object.entries(record).map(([column, value]) => [
-              column,
-              value instanceof ArrayBuffer ? null : value,
-            ]),
-          );
-          const rowBytes = UTF8.encode(JSON.stringify(row)).byteLength;
-          if (rows.length > 0 && queryBytes + rowBytes > MAX_PAGE_BYTES) {
-            truncated = true;
-            break;
-          }
-          queryBytes += rowBytes;
-          rows.push(row);
-        }
-        result = { rows, truncated };
-        throw ROLLBACK;
-      });
-    } catch (error) {
-      if (error !== ROLLBACK) return { problem: error instanceof Error ? error.message : String(error) };
-    }
-    return result ?? { rows: [], truncated: false };
+    return this.data.runQuery(sql, params);
   }
 
-  // ── Uploads ────────────────────────────────────────────────────────────────
-
-  /** RPC: records an upload whose bytes are in R2 already; refuses when count or byte quota is exceeded. */
-  async recordUpload(
-    upload: SiteUpload,
-    maxTotalBytes: number = DEFAULT_MAX_TOTAL_UPLOAD_BYTES,
-  ): Promise<"ok" | "count" | "quota"> {
-    const sql = this.ctx.storage.sql;
-    const [stats] = sql
-      .exec<{ count: number; total: number }>(
-        "SELECT COUNT(*) AS count, COALESCE(SUM(size_bytes), 0) AS total FROM uploads",
-      )
-      .toArray();
-    if ((stats?.count ?? 0) >= MAX_UPLOADS) return "count";
-    if ((stats?.total ?? 0) + upload.sizeBytes > maxTotalBytes) return "quota";
-    sql.exec(
-      `INSERT INTO uploads (id, r2_key, filename, content_type, size_bytes, created_by, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      upload.id,
-      upload.r2Key,
-      upload.filename,
-      upload.contentType,
-      upload.sizeBytes,
-      upload.createdBy,
-      upload.createdAt,
-    );
-    return "ok";
+  async recordUpload(upload: SiteUpload, maxTotalBytes?: number): Promise<"ok" | "count" | "quota"> {
+    return this.data.recordUpload(upload, maxTotalBytes);
   }
 
-  /** RPC: one upload, or null. */
   async getUpload(id: string): Promise<SiteUpload | null> {
-    const [record] = this.ctx.storage.sql
-      .exec<UploadRecord>("SELECT * FROM uploads WHERE id = ?", id)
-      .toArray();
-    return record === undefined ? null : uploadOf(record);
+    return this.data.getUpload(id);
   }
 
-  /** RPC: checks the delete rule against the stored upload and removes its row in one step. */
   async deleteUpload(id: string, rule: RowRule, caller: RuleCaller): Promise<UploadDeleteResult> {
-    const upload = await this.getUpload(id);
-    if (upload === null) return { ok: false, reason: "missing" };
-    if (!ruleAllows(rule, caller, upload.createdBy)) return { ok: false, reason: "refused" };
-    this.ctx.storage.sql.exec("DELETE FROM uploads WHERE id = ?", id);
-    return { ok: true, upload };
+    return this.data.deleteUpload(id, rule, caller);
   }
 
-  /** RPC: how many uploads and their bytes. */
   async uploadStats(): Promise<{ readonly count: number; readonly totalBytes: number }> {
-    const [stats] = this.ctx.storage.sql
-      .exec<{ count: number; total: number }>(
-        "SELECT COUNT(*) AS count, COALESCE(SUM(size_bytes), 0) AS total FROM uploads",
-      )
-      .toArray();
-    return { count: stats?.count ?? 0, totalBytes: stats?.total ?? 0 };
+    return this.data.uploadStats();
   }
 
-  // ── Export, import and purge ───────────────────────────────────────────────
-
-  /** RPC: every KV key, row and upload (without R2 keys), or null when UTF-8 size exceeds `MAX_EXPORT_BYTES`. */
   async exportSite(): Promise<SiteSnapshot | null> {
-    const sql = this.ctx.storage.sql;
-    const [size] = sql
-      .exec<{ total: number }>(
-        `SELECT (SELECT COALESCE(SUM(length(CAST(value_json AS BLOB)) + length(CAST(key AS BLOB)) + 128), 0) FROM kv) +
-                (SELECT COALESCE(SUM(length(CAST(data_json AS BLOB)) + length(CAST(id AS BLOB)) + 160), 0) FROM rows) AS total`,
-      )
-      .toArray();
-    if ((size?.total ?? 0) > MAX_EXPORT_BYTES) return null;
-    const kv = sql
-      .exec<{
-        scope: string;
-        key: string;
-        value_json: string;
-        version: number;
-        updated_at: number;
-        updated_by: string | null;
-      }>("SELECT * FROM kv ORDER BY scope, key")
-      .toArray()
-      .map((row): SnapshotKv => ({
-        scope: row.scope,
-        key: row.key,
-        value: JSON.parse(row.value_json) as Json,
-        version: row.version,
-        updatedAt: row.updated_at,
-        updatedBy: row.updated_by,
-      }));
-    const rows = sql
-      .exec<RowRecord>("SELECT * FROM rows ORDER BY collection, created_at, id")
-      .toArray()
-      .map(rowOf);
-    const uploads = sql
-      .exec<UploadRecord>("SELECT * FROM uploads ORDER BY created_at, id")
-      .toArray()
-      .map((record) => {
-        const { r2Key: _r2Key, ...upload } = uploadOf(record);
-        return upload;
-      });
-    return { version: 1, kv, rows, uploads };
+    return this.data.exportSite();
   }
 
-  /** RPC: replaces the KV keys and the rows that the snapshot holds, all or nothing. Open pages read again. */
   async importSite(snapshot: SiteImport): Promise<{ readonly problem: string } | null> {
-    const problem = importProblem(snapshot);
-    if (problem !== null) return { problem };
-    const sql = this.ctx.storage.sql;
-    this.ctx.storage.transactionSync(() => {
-      if (snapshot.kv !== undefined) {
-        sql.exec("DELETE FROM kv");
-        for (const entry of snapshot.kv)
-          sql.exec(
-            "INSERT INTO kv (scope, key, value_json, version, updated_at, updated_by) VALUES (?, ?, ?, ?, ?, ?)",
-            entry.scope,
-            entry.key,
-            JSON.stringify(entry.value),
-            entry.version,
-            entry.updatedAt,
-            entry.updatedBy,
-          );
-      }
-      if (snapshot.rows !== undefined) {
-        sql.exec("DELETE FROM rows");
-        for (const row of snapshot.rows)
-          sql.exec(
-            `INSERT INTO rows (collection, id, data_json, version, created_by, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?)`,
-            row.collection,
-            row.id,
-            JSON.stringify(row.data),
-            row.version,
-            row.createdBy,
-            row.createdAt,
-            row.updatedAt,
-          );
-      }
-    });
-    // Close open live sockets with Service Restart so pages reconnect and re-read the imported data.
-    for (const socket of this.ctx.getWebSockets()) {
-      try {
-        socket.close(1012, "site imported");
-      } catch {
-        // Already closed.
-      }
-    }
-    return null;
+    return this.data.importSite(snapshot);
+  }
+
+  async rateLimit(
+    buckets: readonly { readonly key: string; readonly max: number }[],
+    windowSec: number,
+  ): Promise<boolean> {
+    return this.data.rateLimit(buckets, windowSec);
   }
 
   /**
@@ -796,19 +260,12 @@ export class SiteDO extends DurableObject {
    * and the alarm. The tables come back empty, so a late call still finds them.
    */
   async purgeAll(): Promise<void> {
-    for (const socket of this.ctx.getWebSockets()) {
-      try {
-        socket.close(1001, "site deleted");
-      } catch {
-        // Already closed.
-      }
-    }
+    this.data.closeAll(1001, "site deleted");
     await this.ctx.storage.deleteAlarm();
     await this.ctx.storage.deleteAll();
-    this.windows.clear();
     this.inflight.clear();
-    this.indexed.clear();
-    for (const schema of SCHEMAS) this.ctx.storage.sql.exec(schema);
+    this.data.reset();
+    this.ctx.storage.sql.exec(CRON_SCHEMA);
   }
 
   // ── Hooks ──────────────────────────────────────────────────────────────────
@@ -823,41 +280,6 @@ export class SiteDO extends DurableObject {
   /** The `fetch` of an attempt, looked up at each call so a test spy applies. */
   protected fetcher(): Fetch {
     return (input, init) => fetch(input, init);
-  }
-
-  /**
-   * RPC: one call against every bucket in its fixed window. False, and nothing counted, when any bucket is full. A new
-   * object starts with no windows.
-   */
-  async rateLimit(
-    buckets: readonly { readonly key: string; readonly max: number }[],
-    windowSec: number,
-  ): Promise<boolean> {
-    const now = Date.now();
-    const current = (key: string) => {
-      const seen = this.windows.get(key);
-      return seen !== undefined && now - seen.start < seen.ms ? seen : undefined;
-    };
-    if (buckets.some(({ key, max }) => (current(key)?.count ?? 0) >= max)) return false;
-    for (const { key } of buckets) {
-      const seen = current(key);
-      if (seen !== undefined) seen.count++;
-      else this.startWindow(key, now, windowSec * 1000);
-    }
-    return true;
-  }
-
-  private startWindow(key: string, now: number, ms: number): void {
-    if (!this.windows.has(key) && this.windows.size >= MAX_RATE_WINDOWS) {
-      for (const [each, window] of this.windows)
-        if (now - window.start >= window.ms) this.windows.delete(each);
-      // Every window is current: the oldest goes, so memory stays bounded and a flood forgets its oldest senders.
-      for (const each of this.windows.keys()) {
-        if (this.windows.size < MAX_RATE_WINDOWS) break;
-        this.windows.delete(each);
-      }
-    }
-    this.windows.set(key, { start: now, ms, count: 1 });
   }
 
   private row(id: string): DeliveryRow | null {
@@ -1218,9 +640,7 @@ export class SiteDO extends DurableObject {
 
   /** A `hook` event goes to every socket, without who sent the call or its error text. */
   private broadcastHook(row: Omit<DeliveryRow, "payload_json">): void {
-    const sockets = this.ctx.getWebSockets();
-    if (sockets.length === 0) return;
-    const message: LiveMessage = {
+    this.data.broadcastAll({
       type: "hook",
       delivery: {
         id: row.id,
@@ -1230,30 +650,12 @@ export class SiteDO extends DurableObject {
         lastStatus: row.last_status,
         updatedAt: row.updated_at,
       },
-    };
-    const text = JSON.stringify(message);
-    for (const socket of sockets) send(socket, text);
+    });
   }
 
   /** RPC: disconnect open live sockets when Lockdown or a grant change revokes access. */
   async closeSockets(onlyAnonymous = false): Promise<void> {
-    const sockets = this.ctx.getWebSockets();
-    const kept: WebSocket[] = [];
-    let closedAny = false;
-    for (const socket of sockets) {
-      const viewer = viewerOf(socket);
-      if (onlyAnonymous && viewer.principalId !== null) {
-        kept.push(socket);
-        continue;
-      }
-      closedAny = true;
-      try {
-        socket.close(1008, "access changed");
-      } catch {
-        // Already closed.
-      }
-    }
-    if (closedAny && kept.length > 0) this.sendPresence(kept);
+    this.data.closeSockets(onlyAnonymous);
   }
 
   /** The live upgrade of a viewer that the router proved. */
@@ -1262,17 +664,12 @@ export class SiteDO extends DurableObject {
       return new Response("Expected a WebSocket.", { status: 426 });
     const viewer = parseViewer(request.headers.get(VIEWER_HEADER));
     if (viewer === null) return new Response("No viewer.", { status: 400 });
-    const open = this.ctx.getWebSockets();
-    if (open.length >= MAX_SOCKETS)
-      return new Response("Too many live connections on this site.", { status: 429 });
-    const sameViewer = open.filter((socket) => viewerOf(socket).principalId === viewer.principalId).length;
-    const cap = viewer.principalId === null ? MAX_ANONYMOUS_SOCKETS : MAX_SOCKETS_PER_PRINCIPAL;
-    if (sameViewer >= cap)
-      return new Response("Too many live connections for this visitor.", { status: 429 });
+    const refused = this.data.admitProblem(viewer);
+    if (refused !== null) return new Response(refused, { status: 429 });
     const [client, server] = Object.values(new WebSocketPair()) as [WebSocket, WebSocket];
     this.ctx.acceptWebSocket(server);
     server.serializeAttachment(boundedViewer(viewer));
-    this.sendPresence(this.ctx.getWebSockets());
+    this.data.sendPresence();
     return new Response(null, { status: 101, webSocket: client });
   }
 
@@ -1285,7 +682,7 @@ export class SiteDO extends DurableObject {
     } catch {
       return;
     }
-    if (type === "ping") this.sendPresence(this.ctx.getWebSockets(), [socket]);
+    if (type === "ping") this.data.sendPresence(undefined, [liveSocket(socket)]);
   }
 
   override async webSocketClose(socket: WebSocket): Promise<void> {
@@ -1296,61 +693,29 @@ export class SiteDO extends DurableObject {
     this.left(socket);
   }
 
+  /** Presence lives in the socket attachments only, so it costs no SQLite write and survives hibernation. */
   private left(socket: WebSocket): void {
-    this.sendPresence(this.ctx.getWebSockets().filter((each) => each !== socket));
+    this.data.sendPresence(
+      this.ctx
+        .getWebSockets()
+        .filter((each) => each !== socket)
+        .map(liveSocket),
+    );
   }
+}
 
-  /**
-   * Presence lives in the socket attachments only, so it costs no SQLite write and survives hibernation. Each open
-   * socket counts; a closing one is left out by the caller.
-   */
-  private presence(sockets: readonly WebSocket[]): LiveMessage {
-    const members = new Map<string, { principalId: string; name: string; sockets: number }>();
-    let anonymous = 0;
-    for (const socket of sockets) {
-      const viewer = viewerOf(socket);
-      if (viewer.principalId === null) {
-        anonymous++;
-        continue;
-      }
-      const seen = members.get(viewer.principalId);
-      if (seen === undefined)
-        members.set(viewer.principalId, {
-          principalId: viewer.principalId,
-          name: viewer.name ?? viewer.principalId,
-          sockets: 1,
-        });
-      else seen.sockets++;
+/** A hibernating socket as the live socket of `SiteData`: its viewer is its attachment. */
+const liveSocket = (socket: WebSocket): LiveSocket => ({
+  viewer: viewerOf(socket),
+  send: (text) => socket.send(text),
+  close: (code, reason) => {
+    try {
+      socket.close(code, reason);
+    } catch {
+      // Already closed.
     }
-    const sorted = [...members.values()].sort((a, b) => (a.principalId < b.principalId ? -1 : 1));
-    return { type: "presence", members: sorted, anonymous };
-  }
-
-  /** Sends the presence of `roster` to `targets`: every socket of the roster, or the one that pinged. */
-  private sendPresence(roster: readonly WebSocket[], targets: readonly WebSocket[] = roster): void {
-    const text = JSON.stringify(this.presence(roster));
-    for (const socket of targets) send(socket, text);
-  }
-
-  /**
-   * A `kv` event goes to every socket that may see its scope: all for `shared`, only the owner's for a personal one.
-   * Known limit: a socket keeps its viewer until it closes, so a revoked Wire stops its events only at the next
-   * connect. Revisit when grant changes reach Active Sites.
-   */
-  private broadcast(message: Extract<LiveMessage, { type: "kv" }>): void {
-    const text = JSON.stringify(message);
-    for (const socket of this.ctx.getWebSockets())
-      if (receives(viewerOf(socket), message.scope)) send(socket, text);
-  }
-}
-
-function send(socket: WebSocket, text: string): void {
-  try {
-    socket.send(text);
-  } catch {
-    // A socket that closed meanwhile misses the event; the client reads fresh values when it connects again.
-  }
-}
+  },
+});
 
 /** The Cloudflare `ActiveSiteBackend` of one card. Naming the object creates nothing until the first call. */
 export function cloudflareSiteBackend(

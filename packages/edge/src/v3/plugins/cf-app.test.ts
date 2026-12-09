@@ -76,7 +76,7 @@ describe("cf-app", () => {
     expect(registry.ops.get("cf-app.deploy")?.op.job).toBe("deploy");
   });
 
-  it("deploys a legacy site.static card with static assets and upgrades it via onDeploy", async () => {
+  it("deploys a legacy site.static card as a Worker with assets and upgrades it via onDeploy", async () => {
     const staticCard = { id: "app-gr52-1-prod", kind: "site.static", body: { title: "gr52" } };
     const deployed: Array<{ cardId: string; script: string; hostnames: readonly string[] }> = [];
     const { api, calls } = fakeApi({
@@ -97,8 +97,13 @@ describe("cf-app", () => {
       manifest: { "/index.html": { hash: "0".repeat(32), size: 12 } },
     });
     expect(session).toMatchObject({ jwt: "asset-jwt", buckets: [["h1"]] });
+    // A cf-app is custom Worker JS: a deploy with assets and no module is refused.
+    await expect(
+      callPlugin(p, "cf-app.deploy", { cardId: "app-gr52-1-prod", assets: { jwt: "asset-jwt" } }),
+    ).rejects.toMatchObject({ code: "invalid" });
     const res = await callPlugin(p, "cf-app.deploy", {
       cardId: "app-gr52-1-prod",
+      module: "export default { fetch: (request, env) => env.ASSETS.fetch(request) };",
       assets: { jwt: "asset-jwt", redirects: "/ /cv.pdf 302" },
       hostnames: ["gr52.example.com", "extra.org"],
     });
