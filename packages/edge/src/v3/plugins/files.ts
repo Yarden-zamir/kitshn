@@ -3,7 +3,7 @@
 // publish replaces the old bytes in place and every address stays the same.
 import { FILE_KIND, SITE_KIND } from "../shared/kinds.ts";
 import { isRelativePath } from "../shared/paths.ts";
-import { RESERVED_UPLOAD_PREFIX } from "../shared/active-site.ts";
+import { RESERVED_UPLOAD_PREFIX, UPLOADS_DIR } from "../shared/active-site.ts";
 import type { CardId } from "@kitshn/core";
 import { Schema } from "effect";
 import {
@@ -53,6 +53,29 @@ function checkPath(path: string): string {
 /** R2 deletes at most this many keys in one call. */
 const DELETE_BATCH = 1000;
 
+/**
+ * Deletes every object below `prefix`, optionally skipping keys under `excludePrefix`. Lists every key first, so a
+ * delete never moves the list under its cursor.
+ */
+export async function deletePrefix(
+  bucket: Pick<Bucket, "list" | "delete">,
+  prefix: string,
+  excludePrefix?: string,
+): Promise<void> {
+  const keys: string[] = [];
+  let cursor: string | undefined;
+  do {
+    const page = await bucket.list({ prefix, ...(cursor === undefined ? {} : { cursor }) });
+    for (const object of page.objects) {
+      if (excludePrefix !== undefined && object.key.startsWith(excludePrefix)) continue;
+      keys.push(object.key);
+    }
+    cursor = page.truncated ? page.cursor : undefined;
+  } while (cursor !== undefined);
+  for (let start = 0; start < keys.length; start += DELETE_BATCH)
+    await bucket.delete(keys.slice(start, start + DELETE_BATCH));
+}
+
 export interface FilesConfig {
   readonly bucket: Bucket;
   readonly cards: CardReader;
@@ -70,26 +93,12 @@ export function filesPlugin(config: FilesConfig): Plugin {
       return `${cardPrefix(cardId)}${checkPath(data.name)}`;
     }
     if (path === null) throw new PluginError("invalid", "A site card needs the path of the object.");
-    // The runtime routes of an Active Site live below `/_kitshn/`, so no upload may shadow them.
-    if (path.startsWith(RESERVED_UPLOAD_PREFIX) || path.startsWith(`/${RESERVED_UPLOAD_PREFIX}`))
-      throw new PluginError(
-        "invalid",
-        `A site path may not start with ${RESERVED_UPLOAD_PREFIX}: kitshn keeps it.`,
-      );
+    // The runtime routes of an Active Site live below `/_kitshn/` and its uploads below `_uploads/`, so no static
+    // file may shadow or overwrite them.
+    for (const reserved of [RESERVED_UPLOAD_PREFIX, UPLOADS_DIR])
+      if (path.startsWith(reserved) || path.startsWith(`/${reserved}`))
+        throw new PluginError("invalid", `A site path may not start with ${reserved}: kitshn keeps it.`);
     return `${cardPrefix(cardId)}${checkPath(path)}`;
-  }
-
-  /** Lists every key first, so a delete never moves the list under its own cursor. */
-  async function deleteAll(prefix: string) {
-    const keys: string[] = [];
-    let cursor: string | undefined;
-    do {
-      const page = await bucket.list({ prefix, ...(cursor === undefined ? {} : { cursor }) });
-      keys.push(...page.objects.map((object) => object.key));
-      cursor = page.truncated ? page.cursor : undefined;
-    } while (cursor !== undefined);
-    for (let start = 0; start < keys.length; start += DELETE_BATCH)
-      await bucket.delete(keys.slice(start, start + DELETE_BATCH));
   }
 
   const card = (kind: string, title: string, icon: string) => ({
@@ -149,8 +158,14 @@ export function filesPlugin(config: FilesConfig): Plugin {
         lowersAccess: true,
         async run(_context, input) {
           if (input.path === null) {
-            readCard(config.cards, input.cardId, FILES_KINDS, FilesData);
-            await deleteAll(cardPrefix(input.cardId));
+            const { card } = readCard(config.cards, input.cardId, FILES_KINDS, FilesData);
+            const prefix = cardPrefix(input.cardId);
+            // Active Site uploads live under `_uploads/` with their own DO metadata and 7-day retention.
+            await deletePrefix(
+              bucket,
+              prefix,
+              card.kind === SITE_KIND ? `${prefix}${UPLOADS_DIR}` : undefined,
+            );
           } else await bucket.delete(objectKey(input.cardId, input.path));
           return {};
         },

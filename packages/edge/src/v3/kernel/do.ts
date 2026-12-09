@@ -36,6 +36,7 @@ import { V3_VERSION_KEY, migrateV3 } from "../db/schema.ts";
 import * as store from "../db/store.ts";
 import { ACCESS_KIND, importV2, upgradeImportedV2 } from "../migrate/import.ts";
 import { FILE_KIND, REPO_KIND, SITE_KIND } from "../shared/kinds.ts";
+import { SITE_RETENTION_MS, deletedSites, forgetDeletedSite, nextSitePurge } from "./site-retention.ts";
 import type { ContentLogin } from "../plugins/cf-access.ts";
 import { PluginError, isPluginOff, type Plugin, type PluginOff } from "../plugins/contract.ts";
 import { FilesData, cardPrefix } from "../plugins/files.ts";
@@ -2216,6 +2217,37 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     );
   }
 
+  /** Subclasses with a `SITE_DO` binding override this to delete the `SiteDO` data and R2 uploads of a card. */
+  protected purgeSite(_cardId: CardId): Promise<void> {
+    return Promise.resolve();
+  }
+
+  /**
+   * Purges the deleted site cards whose Undo window ended at `now`, and forgets the markers of cards that came back.
+   * The alarm calls it; tests call it with a chosen time. A failed purge keeps its marker, so the alarm retries.
+   * Known limit: an Undo that lands while a purge runs brings the card back without its data.
+   */
+  async purgeDeletedSites(now: number): Promise<string[]> {
+    const sql = this.ctx.storage.sql;
+    const purged: string[] = [];
+    for (const { cardId, deletedAt } of deletedSites(sql)) {
+      if (store.getCard(sql, cardId) !== null) {
+        forgetDeletedSite(sql, cardId);
+        continue;
+      }
+      if (now - deletedAt < SITE_RETENTION_MS) continue;
+      try {
+        await this.purgeSite(cardId as CardId);
+      } catch (purgeError) {
+        console.error(`v3 deleted site ${cardId} not purged; it runs again`, purgeError);
+        continue;
+      }
+      forgetDeletedSite(sql, cardId);
+      purged.push(cardId);
+    }
+    return purged;
+  }
+
   /** Subclasses with a `SITE_DO` binding override this to close live sockets on Lockdown or grant changes. */
   protected closeSiteSockets(_cardId: CardId, _onlyAnonymous: boolean): Promise<void> {
     return Promise.resolve();
@@ -2226,16 +2258,18 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * Wire revocations take effect immediately. Only touches cards with `live: true`, keeping plain sites lazy.
    */
   private disconnectActiveSites(): void {
-    const graph = loadGraph(this.ctx.storage.sql);
-    const liveSites = [...graph.cards.values()].filter(
-      (card) => card.kind === SITE_KIND && activeConfigOf(card.body)?.live === true,
-    );
-    if (liveSites.length === 0) return;
+    const sql = this.ctx.storage.sql;
+    const graph = loadGraph(sql);
+    const ids = new Set<CardId>();
+    for (const card of graph.cards.values())
+      if (card.kind === SITE_KIND && activeConfigOf(card.body)?.live === true) ids.add(card.id);
+    for (const deleted of deletedSites(sql)) if (deleted.hadLive) ids.add(deleted.cardId as CardId);
+    if (ids.size === 0) return;
     this.ctx.waitUntil(
       Promise.all(
-        liveSites.map((card) =>
-          this.closeSiteSockets(card.id, false).catch((error: unknown) => {
-            console.error(`v3 site ${card.id} socket close failed`, error);
+        [...ids].map((cardId) =>
+          this.closeSiteSockets(cardId, false).catch((error: unknown) => {
+            console.error(`v3 site ${cardId} socket close failed`, error);
           }),
         ),
       ),
@@ -2276,7 +2310,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const passkeyCli = nextPasskeyCliExpiry(sql);
     // Skip join-orphan wakeups when no Cloudflare account API is configured, so missing credentials never spin alarms.
     const join = this.accountApi() !== null ? nextJoinDue(sql) : null;
+    const purge = nextSitePurge(sql);
     const times = [
+      purge === null || purge > now ? purge : now + ALARM_RETRY_MS,
       due,
       expiry !== null && (due === null || expiry > now) ? expiry : null,
       daily,
@@ -2345,7 +2381,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
 
   /**
    * The single alarm: expires timed Wires, runs the reconciler, starts the daily backups when they are due, pushes
-   * the machines that stayed offline, and sets the next due time. It never throws.
+   * the machines that stayed offline, purges deleted sites past their Undo window, and sets the next due time. It
+   * never throws.
    */
   override async alarm(): Promise<void> {
     try {
@@ -2388,6 +2425,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         await cleanJoins(this.ctx.storage.sql, this.accountApi(), now);
       } catch (joinError) {
         console.error("v3 unused join codes not cleaned", joinError);
+      }
+      try {
+        await this.purgeDeletedSites(now);
+      } catch (purgeError) {
+        console.error("v3 deleted sites not purged", purgeError);
       }
       // A graph change during the run left `reconcileAgain` set, so scheduleAlarm makes the alarm due now.
       await this.scheduleAlarm(due);

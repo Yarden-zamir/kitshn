@@ -1,25 +1,41 @@
-// The `site` edge plugin: the Active Site config of a `site` card, agent access to its KV keys, and the log of its
-// queued hook calls. A write of an agent goes through the same backend as a browser write, so the live sockets of the
-// site see it too.
-import { cardTarget, type CardId, type MemberId } from "@kitshn/core";
+// The `site` edge plugin: the Active Site config of a `site` card, agent access to its KV keys and collection rows,
+// read-only SQL, export and import, and the log of its queued hook calls. A write of an agent goes through the same
+// backend and the same row rules as a browser write, so the live sockets of the site see it too.
+import { atLeast, cardTarget, higherLevel, type CardId, type Level, type MemberId } from "@kitshn/core";
 import { Schema } from "effect";
 import { SECRET_STORE, SITE_KIND } from "../shared/kinds.ts";
 import {
   ActiveConfigSchema,
+  DEFAULT_LIST_LIMIT,
+  FIELD_PATTERN,
   HOOK_NAME_PATTERN,
+  MAX_LIST_LIMIT,
+  MAX_QUERY_PARAM_CHARS,
+  MAX_QUERY_SQL_CHARS,
+  MAX_WHERE_FILTERS,
+  ME_PARAM,
+  ROW_ID_PATTERN,
   SHARED_SCOPE,
+  SLUG_PATTERN,
   STATE_KEY,
   activeConfigOf,
   hasActiveFeatures,
   hookStores,
   hookTargetCards,
   keyProblem,
+  readScope,
+  rulesOf,
+  sortBy,
+  uploadRulesOf,
   viewOf,
   type ActiveConfig,
   type ActiveSiteBackend,
   type IfMatch,
   type KvChange,
   type KvWriteResult,
+  type RowChange,
+  type RuleCaller,
+  type SiteRow,
 } from "../shared/active-site.ts";
 import {
   CardIdSchema,
@@ -37,6 +53,8 @@ export interface SiteConfig {
   readonly backend: (cardId: CardId) => ActiveSiteBackend;
   /** The principal id that a write records for a caller leaf (`principalOf`); null for `everyone`. */
   readonly principalOf: (memberId: MemberId) => string | null;
+  /** The highest full level of a caller leaf on a card (as `/_kitshn/me` shows it), or null with none. */
+  readonly levelOf: (cardId: CardId, memberId: MemberId, passkey: boolean) => Level | null;
   /** Writes `active` into the card body as a recorded change, and runs the reconciler for the split login app. */
   readonly configure: (cardId: CardId, active: ActiveConfig, memberId: MemberId) => Promise<string>;
 }
@@ -68,6 +86,39 @@ const Delivery = Schema.Struct({
   updatedAt: Schema.Number,
 });
 export const MAX_DELIVERIES_LIST = 200;
+
+const Slug = Schema.String.check(Schema.isPattern(SLUG_PATTERN));
+const RowId = Schema.String.check(Schema.isPattern(ROW_ID_PATTERN));
+const Scalar = Schema.Union([Schema.String, Schema.Number, Schema.Boolean, Schema.Null]);
+const Row = Schema.Struct({
+  collection: Schema.String,
+  id: Schema.String,
+  data: Schema.Record(Schema.String, Schema.Json),
+  version: Schema.Int,
+  createdBy: Schema.NullOr(Schema.String),
+  createdAt: Schema.Number,
+  updatedAt: Schema.Number,
+});
+const SnapshotKv = Schema.Struct({
+  scope: Schema.String,
+  key: Schema.String,
+  value: Schema.Json,
+  version: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  updatedAt: Schema.Number,
+  updatedBy: Schema.NullOr(Schema.String),
+});
+const SnapshotRow = Schema.Struct({
+  ...Row.fields,
+  version: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+});
+const Upload = Schema.Struct({
+  id: Schema.String,
+  filename: Schema.String,
+  contentType: Schema.String,
+  sizeBytes: Schema.Number,
+  createdBy: Schema.NullOr(Schema.String),
+  createdAt: Schema.Number,
+});
 
 /**
  * What configuring hooks needs besides `control` on the site: `use` on every card that a hook calls and on every store
@@ -139,6 +190,40 @@ export function sitePlugin(config: SiteConfig): Plugin {
     return config.backend(cardId);
   }
 
+  /** The `active` config of a site card that turns on a runtime feature. */
+  function activeOf(cardId: CardId): ActiveConfig {
+    const { card } = readCard(config.cards, cardId, [SITE_KIND], Schema.Unknown);
+    const active = activeConfigOf(card.body);
+    if (!hasActiveFeatures(active))
+      throw new PluginError("invalid", `The site ${cardId} is no Active Site: run site.configure first.`);
+    return active;
+  }
+
+  function collectionOf(cardId: CardId, name: string) {
+    const collections = activeOf(cardId).collections;
+    if (collections === undefined || !Object.hasOwn(collections, name))
+      throw new PluginError("not-found", `The site ${cardId} has no collection ${name} (site.configure).`);
+    const collection = collections[name]!;
+    return { rules: rulesOf(collection), indexes: collection.indexes ?? [] };
+  }
+
+  /**
+   * The caller of a row or upload rule. The one rule already proved `proven` on the card for this op, so the level is
+   * at least that, even through a Wire with an op list.
+   */
+  function ruleCaller(
+    context: { readonly caller: { readonly memberId: MemberId; readonly passkey?: boolean } },
+    cardId: CardId,
+    proven: Level,
+  ): RuleCaller {
+    const { memberId } = context.caller;
+    const level = config.levelOf(cardId, memberId, context.caller.passkey === true);
+    return {
+      level: level === null ? proven : higherLevel(level, proven),
+      principalId: config.principalOf(memberId),
+    };
+  }
+
   const ifMatchOf = (ifVersion: number | undefined): IfMatch | null =>
     ifVersion === undefined ? null : { kind: "version", version: ifVersion };
 
@@ -177,7 +262,7 @@ export function sitePlugin(config: SiteConfig): Plugin {
     ops: {
       configure: callOp({
         description:
-          "Set the Active Site features of a site card: state (/_kitshn/state), kv (/_kitshn/kv/*), live (/_kitshn/live) and hooks (/_kitshn/hook/<name>). A hook needs use on its target card and stores.",
+          "Set the Active Site features of a site card: state, kv, live, hooks (/_kitshn/hook/<name>), collections (/_kitshn/data/<name>), read-only SQL queries (/_kitshn/query/<name>) and uploads. A hook needs use on its target card and stores.",
         input: Schema.Struct({ cardId: CardIdSchema, active: ActiveConfigSchema }),
         output: Schema.Struct({ changeId: Schema.String }),
         level: "control",
@@ -239,6 +324,222 @@ export function sitePlugin(config: SiteConfig): Plugin {
               `${input.cardId} has no delivered or failed hook call ${input.deliveryId}.`,
             );
           return delivery;
+        },
+      }),
+      rows_list: callOp({
+        description:
+          "List the rows of a collection of an Active Site, newest first by default, under its read rule. where matches JSON fields exactly; sort is createdAt, updatedAt or data.<field>.",
+        input: Schema.Struct({
+          cardId: CardIdSchema,
+          collection: Slug,
+          where: Schema.optionalKey(
+            Schema.Record(Schema.String.check(Schema.isPattern(FIELD_PATTERN)), Scalar).check(
+              Schema.isMaxProperties(MAX_WHERE_FILTERS),
+            ),
+          ),
+          sort: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(80))),
+          dir: Schema.optionalKey(Schema.Literals(["asc", "desc"])),
+          limit: Schema.optionalKey(
+            Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(MAX_LIST_LIMIT)),
+          ),
+          cursor: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(200))),
+        }),
+        output: Schema.Struct({ rows: Schema.Array(Row), cursor: Schema.NullOr(Schema.String) }),
+        ...onCard("view"),
+        read: "rule",
+        async run(context, input) {
+          const { rules, indexes } = collectionOf(input.cardId, input.collection);
+          const caller = ruleCaller(context, input.cardId, "view");
+          const scope = readScope(rules.read, caller);
+          if (scope === "none")
+            throw new PluginError(
+              "refused",
+              `The read rule of ${input.collection} does not let you read it.`,
+            );
+          const by = sortBy(input.sort ?? "createdAt");
+          if (by === null) throw new PluginError("invalid", "sort is createdAt, updatedAt or data.<field>.");
+          const page = await config.backend(input.cardId).listRows({
+            collection: input.collection,
+            where: Object.entries(input.where ?? {}).map(([field, value]) => ({ field, value })),
+            sort: { by, dir: input.dir ?? "desc" },
+            limit: input.limit ?? DEFAULT_LIST_LIMIT,
+            cursor: input.cursor ?? null,
+            scope,
+            principalId: caller.principalId,
+            indexes,
+          });
+          if ("problem" in page) throw new PluginError("invalid", page.problem);
+          return { rows: [...page.rows] as SiteRow[], cursor: page.cursor };
+        },
+      }),
+      rows_mutate: callOp({
+        description:
+          "Create, patch (JSON Merge Patch) or delete a row of a collection of an Active Site, under its rules. Open pages see it live. ifVersion makes it fail if the row moved.",
+        input: Schema.Union([
+          Schema.Struct({
+            cardId: CardIdSchema,
+            collection: Slug,
+            action: Schema.Literal("create"),
+            id: Schema.optionalKey(RowId),
+            data: Schema.Record(Schema.String, Schema.Json),
+          }),
+          Schema.Struct({
+            cardId: CardIdSchema,
+            collection: Slug,
+            action: Schema.Literal("patch"),
+            id: RowId,
+            patch: Schema.Json,
+            ifVersion: Schema.optionalKey(Version),
+          }),
+          Schema.Struct({
+            cardId: CardIdSchema,
+            collection: Slug,
+            action: Schema.Literal("delete"),
+            id: RowId,
+            ifVersion: Schema.optionalKey(Version),
+          }),
+        ]),
+        output: Schema.Struct({ row: Schema.NullOr(Row) }),
+        ...onCard("use"),
+        ask: { text: "{action} a row of the collection {collection} of {card}" },
+        async run(context, input) {
+          const { rules, indexes } = collectionOf(input.cardId, input.collection);
+          const change: RowChange =
+            input.action === "create"
+              ? { kind: "create", id: input.id ?? null, data: input.data }
+              : input.action === "patch"
+                ? { kind: "patch", id: input.id, patch: input.patch }
+                : { kind: "delete", id: input.id };
+          const allow =
+            input.action === "create" ? rules.create : input.action === "patch" ? rules.update : rules.delete;
+          const ifVersion = input.action === "create" ? undefined : input.ifVersion;
+          const result = await config.backend(input.cardId).writeRow({
+            collection: input.collection,
+            change,
+            ifMatch: ifMatchOf(ifVersion),
+            guard: { caller: ruleCaller(context, input.cardId, "use"), allow, read: rules.read },
+            indexes,
+          });
+          if (result.ok) return { row: result.row };
+          switch (result.reason) {
+            case "refused":
+              throw new PluginError(
+                "refused",
+                `The ${input.action} rule of ${input.collection} does not let you ${input.action} this row.`,
+              );
+            case "missing":
+              throw new PluginError("not-found", `No row ${change.id} in ${input.collection}.`);
+            case "exists":
+              throw new PluginError("invalid", `${input.collection} already holds a row ${change.id}.`);
+            case "conflict":
+              throw new PluginError(
+                "invalid",
+                `The row ${change.id} is at version ${result.current?.version ?? "?"}, not ${ifVersion}.`,
+              );
+            case "full":
+            case "too-large":
+            case "invalid":
+              throw new PluginError("invalid", result.message);
+          }
+        },
+      }),
+      sql: callOp({
+        description:
+          "Run one read-only SQL query (SELECT or WITH) on the tables rows, kv and uploads of an Active Site, with :name parameters; :me is you. At most 500 rows.",
+        input: Schema.Struct({
+          cardId: CardIdSchema,
+          sql: Schema.String.check(Schema.isMaxLength(MAX_QUERY_SQL_CHARS)),
+          params: Schema.optionalKey(
+            Schema.Record(
+              Schema.String.check(Schema.isPattern(FIELD_PATTERN)),
+              Schema.Union([
+                Schema.String.check(Schema.isMaxLength(MAX_QUERY_PARAM_CHARS)),
+                Schema.Number,
+                Schema.Boolean,
+                Schema.Null,
+              ]),
+            ),
+          ),
+        }),
+        output: Schema.Struct({
+          rows: Schema.Array(Schema.Record(Schema.String, Scalar)),
+          truncated: Schema.Boolean,
+        }),
+        ...onCard("control"),
+        read: "rule",
+        ask: { text: "run SQL on {card}: {sql}" },
+        async run(context, input) {
+          activeOf(input.cardId);
+          const params = { ...input.params, [ME_PARAM]: config.principalOf(context.caller.memberId) };
+          const result = await config.backend(input.cardId).runQuery(input.sql, params);
+          if ("problem" in result) throw new PluginError("invalid", result.problem);
+          return { rows: [...result.rows], truncated: result.truncated };
+        },
+      }),
+      uploads_stats: callOp({
+        description: "Count the uploads of an Active Site and their bytes in R2.",
+        input: Schema.Struct({ cardId: CardIdSchema }),
+        output: Schema.Struct({ count: Schema.Int, totalBytes: Schema.Number }),
+        ...onCard("view"),
+        read: "rule",
+        async run(context, input) {
+          const active = activeOf(input.cardId);
+          if (active.uploads === undefined) return { count: 0, totalBytes: 0 };
+          const need = uploadRulesOf(active.uploads).read;
+          const { level } = ruleCaller(context, input.cardId, "view");
+          if (level === null || !atLeast(level, need))
+            throw new PluginError("refused", `The uploads of ${input.cardId} need ${need}.`);
+          return config.backend(input.cardId).uploadStats();
+        },
+      }),
+      export: callOp({
+        description:
+          "Export the data of an Active Site as JSON: its KV keys, collection rows and the list of its uploads (not their bytes, not queued hook calls).",
+        input: Schema.Struct({ cardId: CardIdSchema }),
+        output: Schema.Struct({
+          version: Schema.Literal(1),
+          kv: Schema.Array(SnapshotKv),
+          rows: Schema.Array(Row),
+          uploads: Schema.Array(Upload),
+        }),
+        ...onCard("control"),
+        read: "rule",
+        ask: { text: "export the data of {card}" },
+        async run(_context, input) {
+          activeOf(input.cardId);
+          const snapshot = await config.backend(input.cardId).exportSite();
+          if (snapshot === null)
+            throw new PluginError(
+              "invalid",
+              `The data of ${input.cardId} is too large to export in one call.`,
+            );
+          return {
+            version: snapshot.version,
+            kv: [...snapshot.kv],
+            rows: [...snapshot.rows],
+            uploads: [...snapshot.uploads],
+          };
+        },
+      }),
+      import: callOp({
+        description:
+          "Restore an export of site.export into an Active Site: each of kv and rows that the input holds replaces the stored one, all or nothing. Open pages read again.",
+        input: Schema.Struct({
+          cardId: CardIdSchema,
+          snapshot: Schema.Struct({
+            version: Schema.Literal(1),
+            kv: Schema.optionalKey(Schema.Array(SnapshotKv)),
+            rows: Schema.optionalKey(Schema.Array(SnapshotRow)),
+          }),
+        }),
+        output: Schema.Struct({ kv: Schema.Int, rows: Schema.Int }),
+        ...onCard("control"),
+        ask: { text: "replace the data of {card} with an import" },
+        async run(_context, input) {
+          activeOf(input.cardId);
+          const problem = await config.backend(input.cardId).importSite(input.snapshot);
+          if (problem !== null) throw new PluginError("invalid", problem.problem);
+          return { kv: input.snapshot.kv?.length ?? 0, rows: input.snapshot.rows?.length ?? 0 };
         },
       }),
       kv_get: callOp({

@@ -70,6 +70,7 @@ import { cardTitle, loadGraph } from "./graph.ts";
 import type { ConnectBridge } from "./connect.ts";
 import type { Broadcast } from "./events.ts";
 import { deleteCardSiteMeta } from "./site-meta.ts";
+import { trackSiteCard } from "./site-retention.ts";
 import { PAUSED_MESSAGE, canClosedPrTearDown, gateDeployEnsure, pauseModeOf } from "./op.ts";
 import {
   deriveAppCardId,
@@ -904,6 +905,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             store.deleteWire(sql, wire.id);
           store.deleteCard(sql, previewId);
           deleteCardSiteMeta(sql, previewId);
+          trackSiteCard(sql, previewId, existing, null, Date.now());
           publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
           await config.scheduleReconcile();
           return { removed: true, cardId: previewId };

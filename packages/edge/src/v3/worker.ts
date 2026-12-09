@@ -21,7 +21,8 @@ import { Schema } from "effect";
 import type { Deployment } from "./kernel/introspect.ts";
 import { loadGraph } from "./kernel/graph.ts";
 import { ownerEmails, seedOwners } from "./kernel/owners.ts";
-import type { ContentAnswer } from "./kernel/content.ts";
+import { siteLevel, type ContentAnswer } from "./kernel/content.ts";
+import { pauseModeOf } from "./kernel/op.ts";
 import {
   PASSKEY_PREFIX,
   createV3Verifier,
@@ -40,11 +41,11 @@ import {
 } from "./plugins/cf-access.ts";
 import { cfAppPlugin, cloudflareApi } from "./plugins/cf-app.ts";
 import type { Plugin, PluginOff } from "./plugins/contract.ts";
-import { filesPlugin, r2Bucket } from "./plugins/files.ts";
+import { deletePrefix, filesPlugin, r2Bucket } from "./plugins/files.ts";
 import { sitePlugin } from "./plugins/site.ts";
 import { SiteDO, cloudflareSiteBackend } from "./site/do.ts";
 import { routeActiveSite } from "./site/router.ts";
-import { ACTIVE_PREFIX } from "./shared/active-site.ts";
+import { ACTIVE_PREFIX, uploadsPrefix } from "./shared/active-site.ts";
 import { EVERYONE_MEMBER_ID, principalOf, type CardId, type MemberId } from "@kitshn/core";
 import {
   githubAppClient,
@@ -271,6 +272,15 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
               backend: (cardId) => cloudflareSiteBackend(sites, cardId),
               principalOf: (memberId: MemberId) =>
                 memberId === EVERYONE_MEMBER_ID ? null : principalOf(loadGraph(sql), memberId).id,
+              levelOf: (cardId, memberId, passkey) =>
+                siteLevel(
+                  loadGraph(sql),
+                  cardId,
+                  memberId === EVERYONE_MEMBER_ID ? null : memberId,
+                  passkey,
+                  pauseModeOf(sql) === "lockdown",
+                  Date.now(),
+                ),
               configure: (cardId, active, memberId) => this.configureSite(cardId, active, memberId),
             }))(env.SITE_DO),
     ];
@@ -380,6 +390,13 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
     const sites = this.env.SITE_DO;
     if (sites === undefined) return Promise.resolve();
     return sites.getByName(cardId).closeSockets(onlyAnonymous);
+  }
+
+  protected override async purgeSite(cardId: CardId): Promise<void> {
+    const sites = this.env.SITE_DO;
+    if (sites !== undefined) await sites.getByName(cardId).purgeAll();
+    const bucket = this.env.BUCKET;
+    if (bucket !== undefined) await deletePrefix(r2Bucket(bucket), uploadsPrefix(cardId));
   }
 
   protected override async flushSiteHooks(siteId: CardId, placeId: CardId): Promise<void> {
@@ -569,6 +586,7 @@ export async function serveHost(
         backend: () => (sites === undefined ? null : cloudflareSiteBackend(sites, site.cardId)),
         resolveHook: (hook, withTurnstile) => stub.resolveHook(site.cardId, hook, withTurnstile),
         fetch: (input, init) => fetch(input, init),
+        bucket: env.BUCKET ?? null,
       });
     }
   }

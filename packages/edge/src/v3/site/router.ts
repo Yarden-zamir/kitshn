@@ -1,30 +1,50 @@
 // The `/_kitshn/*` routes of an Active Site host. The kernel resolved the site and its caller (`resolveActiveSite`);
-// this module applies the guards (CSRF, Pause, level, and for hooks the hop count, rate limit, body cap and
-// Turnstile) and hands storage, live and queued calls to the backend.
+// this module applies the guards (CSRF, Pause, level or row rule, and for hooks the hop count, rate limit, body cap
+// and Turnstile) and hands storage, live, queued calls, rows and queries to the backend and upload bytes to R2.
 import { atLeast, type Level } from "@kitshn/core/client";
 import type { ActiveSiteAnswer } from "../kernel/content.ts";
 import {
   ACTIVE_PREFIX,
   DEFAULT_HOOK_BODY_BYTES,
   DEFAULT_MAX_ATTEMPTS,
+  DEFAULT_MAX_TOTAL_UPLOAD_BYTES,
   HOOK_ROUTE,
+  DEFAULT_LIST_LIMIT,
+  FIELD_PATTERN,
   HOOK_TOTAL_FACTOR,
   HOP_HEADER,
   LOGIN_PATH,
   MAX_HOPS,
+  MAX_LIST_LIMIT,
+  MAX_QUERY_PARAM_CHARS,
+  MAX_TOTAL_UPLOAD_BYTES,
+  MAX_UPLOAD_BYTES,
   MAX_VALUE_BYTES,
+  MAX_WHERE_FILTERS,
+  ME_PARAM,
+  ROW_ID_PATTERN,
   SHARED_SCOPE,
   STATE_KEY,
   TURNSTILE_HEADER,
+  downloadsOnly,
   etagOf,
   hookBody,
   ipBucket,
+  isJsonObject,
   keyProblem,
   parseHop,
   parseIfMatch,
   personalScope,
   rateLimitOf,
+  readScope,
+  rulesOf,
+  ruleAllows,
+  safeContentType,
+  safeFilename,
+  sortBy,
   takeTurnstile,
+  uploadKey,
+  uploadRulesOf,
   viewOf,
   type ActiveFeature,
   type ActiveSiteBackend,
@@ -32,6 +52,14 @@ import {
   type HookResolution,
   type Json,
   type KvChange,
+  type RowChange,
+  type RowListQuery,
+  type RowRule,
+  type RowWriteResult,
+  type RuleCaller,
+  type SiteRow,
+  type SiteUpload,
+  type SqlParam,
 } from "../shared/active-site.ts";
 import { deliver, verifyTurnstile, type Fetch } from "./hooks.ts";
 
@@ -221,7 +249,19 @@ function live(
     return fail(403, "csrf", "Only a page of this site opens its live socket.");
   if (!can(site.caller.level, "view")) return refuse(site, "view");
   if (backend === null) return noBackend();
-  return backend.live(request, { principalId: site.caller.principalId, name: site.caller.name });
+  const { caller } = site;
+  return backend.live(request, { principalId: caller.principalId, name: caller.name, level: caller.level });
+}
+
+/** The R2 calls of the upload routes. An `R2Bucket` is one; tests may pass a fake. */
+export interface UploadBucket {
+  put(
+    key: string,
+    body: ReadableStream<Uint8Array>,
+    options: { readonly httpMetadata: { readonly contentType: string } },
+  ): Promise<unknown>;
+  get(key: string): Promise<{ readonly body: ReadableStream<Uint8Array>; readonly size: number } | null>;
+  delete(key: string): Promise<void>;
 }
 
 /** What the routes need besides the request and the site. */
@@ -231,6 +271,8 @@ export interface SiteRuntime {
   /** The kernel: where a hook goes now, and its Turnstile secret when asked. */
   readonly resolveHook: (hook: string, withTurnstile: boolean) => Promise<HookResolution>;
   readonly fetch: Fetch;
+  /** The R2 bucket of uploads, or null when none is bound. */
+  readonly bucket: UploadBucket | null;
 }
 
 const noBackend = () => fail(503, "internal", "This kitshn has no SITE_DO binding for Active Sites.");
@@ -246,7 +288,7 @@ async function hook(
   name: string,
   runtime: SiteRuntime,
 ): Promise<Response> {
-  const config = site.config.hooks?.[name];
+  const config = own(site.config.hooks, name);
   if (config === undefined) return fail(404, "not-found", `This site has no hook ${name} (site.configure).`);
   if (request.method !== "POST") return fail(405, "invalid", "Use POST.");
   if (!sameSiteWrite(request, url))
@@ -329,6 +371,387 @@ async function hook(
     : json({ status: "failed", upstreamStatus: outcome.status, error: "Hook delivery failed" }, 502);
 }
 
+/** A named entry of a config record; a name like `constructor` is no entry. */
+const own = <T>(record: Readonly<Record<string, T>> | undefined, name: string): T | undefined =>
+  record !== undefined && Object.hasOwn(record, name) ? record[name] : undefined;
+
+const ruleCaller = (site: Site): RuleCaller => ({
+  level: site.caller.level,
+  principalId: site.caller.principalId,
+});
+
+/** 401 for a visitor who may sign in, 403 for a signed-in caller whom the rule does not let in. */
+const refuseRule = (site: Site, what: string) =>
+  site.caller.signedIn
+    ? fail(403, "refused", `The rules of this site do not let you ${what}.`)
+    : fail(401, "sign-in", `Sign in to ${what}.`, { login: LOGIN_PATH });
+
+/** CSRF, then Pause: the guards of every write. Null when the write may go on. */
+function writeGuard(request: Request, url: URL, site: Site): Response | null {
+  if (!sameSiteWrite(request, url))
+    return fail(403, "csrf", `A write comes from the site itself and sends ${REQUESTED_HEADER}: 1.`);
+  if (site.paused) return fail(503, "paused", "kitshn is paused, so the site takes no writes.");
+  return null;
+}
+
+const rowResponse = (row: SiteRow, status = 200) => json(row, status, { etag: etagOf(row.version) });
+
+const isScalar = (value: Json): value is SqlParam => value === null || typeof value !== "object";
+
+/** The list query of `GET /_kitshn/data/<name>`: `where` (a JSON object), `sort`, `dir`, `limit` and `cursor`. */
+function listQuery(
+  url: URL,
+): Omit<RowListQuery, "collection" | "scope" | "principalId" | "indexes"> | Response {
+  const params = url.searchParams;
+  const where: { field: string; value: SqlParam }[] = [];
+  const whereText = params.get("where");
+  if (whereText !== null) {
+    let parsed: Json;
+    try {
+      parsed = JSON.parse(whereText) as Json;
+    } catch {
+      return fail(400, "invalid", "where is a JSON object of field values.");
+    }
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed))
+      return fail(400, "invalid", "where is a JSON object of field values.");
+    for (const [field, value] of Object.entries(parsed)) {
+      if (!FIELD_PATTERN.test(field)) return fail(400, "invalid", `where: ${field} is not a field name.`);
+      if (!isScalar(value))
+        return fail(400, "invalid", `where: ${field} matches a string, number, boolean or null.`);
+      where.push({ field, value });
+    }
+    if (where.length > MAX_WHERE_FILTERS)
+      return fail(400, "invalid", `where holds at most ${MAX_WHERE_FILTERS} fields.`);
+  }
+  const by = sortBy(params.get("sort") ?? "createdAt");
+  if (by === null) return fail(400, "invalid", "sort is createdAt, updatedAt or data.<field>.");
+  const dir = params.get("dir") ?? "desc";
+  if (dir !== "asc" && dir !== "desc") return fail(400, "invalid", "dir is asc or desc.");
+  const limitText = params.get("limit");
+  const limit = limitText === null ? DEFAULT_LIST_LIMIT : Number(limitText);
+  if (!Number.isInteger(limit) || limit < 1 || limit > MAX_LIST_LIMIT)
+    return fail(400, "invalid", `limit is a whole number from 1 to ${MAX_LIST_LIMIT}.`);
+  return {
+    where,
+    sort: { by, dir },
+    limit,
+    cursor: params.get("cursor"),
+  };
+}
+
+/** `/_kitshn/data/<name>` (list, create) and `/_kitshn/data/<name>/<id>` (read, patch, delete), under the row rules. */
+async function data(
+  request: Request,
+  url: URL,
+  site: Site,
+  rest: string,
+  backend: ActiveSiteBackend | null,
+): Promise<Response> {
+  const slash = rest.indexOf("/");
+  const name = slash === -1 ? rest : rest.slice(0, slash);
+  const id = slash === -1 ? null : rest.slice(slash + 1);
+  const collection = own(site.config.collections, name);
+  if (collection === undefined)
+    return fail(404, "not-found", `This site has no collection ${name} (site.configure).`);
+  if (id !== null && !ROW_ID_PATTERN.test(id))
+    return fail(400, "invalid", "A row id has 1 to 64 letters, digits, _ or -.");
+  const method = request.method;
+  const allowed = id === null ? ["GET", "POST"] : ["GET", "PATCH", "DELETE"];
+  if (!allowed.includes(method)) return fail(405, "invalid", `Use ${allowed.join(", ")}.`);
+  if (MUTATING.has(method)) {
+    const refused = writeGuard(request, url, site);
+    if (refused !== null) return refused;
+  }
+  if (backend === null) return noBackend();
+  const rules = rulesOf(collection);
+  const caller = ruleCaller(site);
+  const indexes = collection.indexes ?? [];
+
+  if (method === "GET" && id === null) {
+    const scope = readScope(rules.read, caller);
+    if (scope === "none") return refuseRule(site, `read ${name}`);
+    const query = listQuery(url);
+    if (query instanceof Response) return query;
+    const page = await backend.listRows({
+      ...query,
+      collection: name,
+      scope,
+      principalId: caller.principalId,
+      indexes,
+    });
+    return "problem" in page ? fail(400, "invalid", page.problem) : json(page);
+  }
+  if (method === "GET") {
+    const row = await backend.getRow(name, id!);
+    if (row === null) return fail(404, "not-found", `No row ${id} in ${name}.`);
+    return ruleAllows(rules.read, caller, row.createdBy)
+      ? rowResponse(row)
+      : refuseRule(site, `read ${name}`);
+  }
+  const ifMatch = parseIfMatch(request.headers.get("if-match"));
+  if (ifMatch === "invalid") return fail(400, "invalid", 'If-Match takes "v<version>" or *.');
+  let change: RowChange;
+  let action: string;
+  let allow: RowRule;
+  if (method === "DELETE") {
+    change = { kind: "delete", id: id! };
+    action = `delete this row of ${name}`;
+    allow = rules.delete;
+  } else {
+    const body = await readBody(request);
+    if (body instanceof Response) return body;
+    if (method === "PATCH") {
+      change = { kind: "patch", id: id!, patch: body.value };
+      action = `change this row of ${name}`;
+      allow = rules.update;
+    } else {
+      const chosen = url.searchParams.get("id");
+      if (chosen !== null && !ROW_ID_PATTERN.test(chosen))
+        return fail(400, "invalid", "A row id has 1 to 64 letters, digits, _ or -.");
+      if (!isJsonObject(body.value)) return fail(400, "invalid", "A row is a JSON object.");
+      change = { kind: "create", id: chosen, data: body.value };
+      action = `add rows to ${name}`;
+      allow = rules.create;
+    }
+  }
+  const result: RowWriteResult = await backend.writeRow({
+    collection: name,
+    change,
+    ifMatch,
+    guard: { caller, allow, read: rules.read },
+    indexes,
+  });
+  if (result.ok)
+    return result.row === null
+      ? new Response(null, { status: 204, headers: HEADERS })
+      : rowResponse(result.row, change.kind === "create" ? 201 : 200);
+  switch (result.reason) {
+    case "refused":
+      return refuseRule(site, action);
+    case "missing":
+      return fail(404, "not-found", `No row ${id} in ${name}.`);
+    case "exists":
+      return fail(409, "exists", `${name} already holds a row with that id.`);
+    case "conflict":
+      return fail(409, "conflict", "The row changed since that version.", { current: result.current });
+    case "full":
+      return fail(409, "full", result.message);
+    case "too-large":
+      return fail(413, "too-large", result.message);
+    case "invalid":
+      return fail(400, "invalid", result.message);
+  }
+}
+
+/**
+ * `/_kitshn/query/<name>`: a declared read-only query, for callers with its level. `GET` takes its parameters from the
+ * URL; `POST` (CSRF-checked, as any POST) takes `{ "params": { ... } }`. `:me` is always the caller.
+ */
+async function query(
+  request: Request,
+  url: URL,
+  site: Site,
+  name: string,
+  backend: ActiveSiteBackend | null,
+): Promise<Response> {
+  const config = own(site.config.queries, name);
+  if (config === undefined) return fail(404, "not-found", `This site has no query ${name} (site.configure).`);
+  if (request.method !== "GET" && request.method !== "POST") return fail(405, "invalid", "Use GET or POST.");
+  if (request.method === "POST" && !sameSiteWrite(request, url))
+    return fail(403, "csrf", `A POST comes from the site itself and sends ${REQUESTED_HEADER}: 1.`);
+  const need: Level = config.level ?? "view";
+  if (!can(site.caller.level, need)) return refuse(site, need);
+  if (backend === null) return noBackend();
+  let given: [string, Json][];
+  if (request.method === "GET") given = [...url.searchParams.entries()];
+  else {
+    const body = await readBody(request);
+    if (body instanceof Response) return body;
+    const params = isJsonObject(body.value) ? (body.value["params"] ?? {}) : null;
+    if (params === null || !isJsonObject(params))
+      return fail(400, "invalid", 'The body is {"params": {...}}.');
+    given = Object.entries(params);
+  }
+  const declared = new Set(config.params ?? []);
+  const params: Record<string, SqlParam> = {};
+  for (const [param, value] of given) {
+    if (!declared.has(param)) return fail(400, "invalid", `The query ${name} takes no parameter ${param}.`);
+    if (!isScalar(value)) return fail(400, "invalid", `${param} is a string, number, boolean or null.`);
+    if (typeof value === "string" && value.length > MAX_QUERY_PARAM_CHARS)
+      return fail(400, "invalid", `${param} has at most ${MAX_QUERY_PARAM_CHARS} characters.`);
+    params[param] = value;
+  }
+  params[ME_PARAM] = site.caller.principalId;
+  const result = await backend.runQuery(config.sql, params);
+  if ("problem" in result) {
+    const detail = can(site.caller.level, "control") ? `: ${result.problem}` : ".";
+    return fail(500, "query", `The query ${name} failed${detail}`);
+  }
+  return json(result);
+}
+
+/** The upload id of a URL: a UUID that kitshn made, or any other id that cannot leave its R2 folder. */
+const UPLOAD_ID_PATTERN = ROW_ID_PATTERN;
+
+const uploadView = (upload: SiteUpload) => ({
+  id: upload.id,
+  url: `${ACTIVE_PREFIX}uploads/${upload.id}`,
+  filename: upload.filename,
+  contentType: upload.contentType,
+  sizeBytes: upload.sizeBytes,
+  createdBy: upload.createdBy,
+  createdAt: upload.createdAt,
+});
+
+/** The file name of an upload: `X-Kitshn-Filename` (URL-encoded when it is not ASCII), else `?filename=`. */
+function uploadName(request: Request, url: URL): string {
+  const header = request.headers.get("x-kitshn-filename");
+  if (header === null) return safeFilename(url.searchParams.get("filename"));
+  try {
+    return safeFilename(decodeURIComponent(header));
+  } catch {
+    return safeFilename(header);
+  }
+}
+
+class UploadTooLarge extends Error {}
+
+/**
+ * `POST /_kitshn/uploads`: streams the body to R2, then records it. The body needs a Content-Length within the cap,
+ * and a `FixedLengthStream` holds it to that length, so a body cannot send more bytes than it declared.
+ */
+async function upload(
+  request: Request,
+  url: URL,
+  site: Site,
+  backend: ActiveSiteBackend,
+  bucket: UploadBucket,
+): Promise<Response> {
+  const uploads = site.config.uploads!;
+  const need = uploadRulesOf(uploads).create;
+  if (!can(site.caller.level, need)) return refuse(site, need);
+  const cap = Math.min(uploads.maxBytes ?? MAX_UPLOAD_BYTES, MAX_UPLOAD_BYTES);
+  const lengthText = request.headers.get("content-length");
+  const length = Number(lengthText);
+  if (lengthText === null || !Number.isSafeInteger(length) || length < 0)
+    return fail(411, "invalid", "An upload sends a Content-Length.");
+  if (length > cap) return fail(413, "too-large", `An upload holds at most ${cap} bytes.`);
+  if (request.body === null || length === 0) return fail(400, "invalid", "An upload has a body.");
+  const filename = uploadName(request, url);
+  const contentType = safeContentType(request.headers.get("content-type"));
+  const id = crypto.randomUUID();
+  const key = uploadKey(site.cardId, id, filename);
+  let seen = 0;
+  const counter = new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, controller) {
+      seen += chunk.byteLength;
+      if (seen > cap) controller.error(new UploadTooLarge());
+      else controller.enqueue(chunk);
+    },
+  });
+  try {
+    await bucket.put(key, request.body.pipeThrough(counter).pipeThrough(new FixedLengthStream(length)), {
+      httpMetadata: { contentType },
+    });
+  } catch (error) {
+    if (seen > cap) return fail(413, "too-large", `An upload holds at most ${cap} bytes.`);
+    if (seen !== length) return fail(400, "invalid", "The body does not match its Content-Length.");
+    console.error(`v3 site upload of ${site.cardId} failed`, error);
+    return fail(502, "storage", "kitshn could not store the file.");
+  }
+  const record: SiteUpload = {
+    id,
+    r2Key: key,
+    filename,
+    contentType,
+    sizeBytes: length,
+    createdBy: site.caller.principalId,
+    createdAt: Date.now(),
+  };
+  // Without its row, an object would be an orphan that no route reaches, so it goes again.
+  const drop = () =>
+    bucket.delete(key).catch((error: unknown) => {
+      console.error(`v3 site upload ${key} not removed`, error);
+    });
+  const maxTotalBytes = Math.min(
+    uploads.maxTotalBytes ?? DEFAULT_MAX_TOTAL_UPLOAD_BYTES,
+    MAX_TOTAL_UPLOAD_BYTES,
+  );
+  let recorded: "ok" | "count" | "quota";
+  try {
+    recorded = await backend.recordUpload(record, maxTotalBytes);
+  } catch (error) {
+    await drop();
+    console.error(`v3 site upload of ${site.cardId} not recorded`, error);
+    return fail(500, "internal", "kitshn could not record the file.");
+  }
+  if (recorded === "quota") {
+    await drop();
+    return fail(413, "too-large", "This site reached its upload storage quota.");
+  }
+  if (recorded === "count") {
+    await drop();
+    return fail(409, "full", "This site holds its maximum number of uploads.");
+  }
+  return json(uploadView(record), 201);
+}
+
+/** `/_kitshn/uploads` (POST) and `/_kitshn/uploads/<id>` (GET, DELETE). */
+async function uploads(
+  request: Request,
+  url: URL,
+  site: Site,
+  rest: string,
+  runtime: SiteRuntime,
+): Promise<Response> {
+  const config = site.config.uploads;
+  if (config?.enabled !== true)
+    return fail(404, "not-found", "This site does not turn on uploads (site.configure).");
+  const method = request.method;
+  const allowed = rest === "" ? ["POST"] : ["GET", "DELETE"];
+  if (!allowed.includes(method)) return fail(405, "invalid", `Use ${allowed.join(", ")}.`);
+  if (rest !== "" && !UPLOAD_ID_PATTERN.test(rest)) return fail(404, "not-found", "No such upload.");
+  if (MUTATING.has(method)) {
+    const refused = writeGuard(request, url, site);
+    if (refused !== null) return refused;
+  }
+  const backend = runtime.backend();
+  const bucket = runtime.bucket;
+  if (backend === null || bucket === null)
+    return fail(503, "internal", "This kitshn has no SITE_DO or BUCKET binding for uploads.");
+  if (method === "POST") return upload(request, url, site, backend, bucket);
+  const rules = uploadRulesOf(config);
+  if (method === "DELETE") {
+    const result = await backend.deleteUpload(rest, rules.delete, ruleCaller(site));
+    if (!result.ok)
+      return result.reason === "missing"
+        ? fail(404, "not-found", "No such upload.")
+        : refuseRule(site, "delete this upload");
+    await bucket.delete(result.upload.r2Key).catch((error: unknown) => {
+      // Known limit: the object stays in R2 until the site is purged; no route reaches it without its row.
+      console.error(`v3 site upload ${result.upload.r2Key} not removed`, error);
+    });
+    return new Response(null, { status: 204, headers: HEADERS });
+  }
+  if (!can(site.caller.level, rules.read)) return refuse(site, rules.read);
+  const record = await backend.getUpload(rest);
+  const object = record === null ? null : await bucket.get(record.r2Key);
+  if (record === null || object === null) return fail(404, "not-found", "No such upload.");
+  // The file is served on the site's own origin, so it may never run there: no scripts, no plugins, no frames.
+  const publicRead = can(site.everyoneLevel, rules.read);
+  const disposition = downloadsOnly(record.contentType) ? "attachment" : "inline";
+  return new Response(object.body, {
+    headers: {
+      "content-type": record.contentType,
+      "content-length": String(object.size),
+      "content-disposition": `${disposition}; filename="${record.filename}"`,
+      "content-security-policy": "default-src 'none'; sandbox",
+      "x-content-type-options": "nosniff",
+      "cache-control": publicRead ? "private, max-age=3600" : "no-store",
+    },
+  });
+}
+
 const featureOff = (feature: ActiveFeature) =>
   fail(404, "not-found", `This site does not turn on ${feature} (site.configure).`);
 
@@ -347,6 +770,10 @@ export async function routeActiveSite(request: Request, site: Site, runtime: Sit
     return new Response(null, { status: 302, headers: { ...HEADERS, location: next } });
   }
   if (path.startsWith(HOOK_ROUTE)) return hook(request, url, site, path.slice(HOOK_ROUTE.length), runtime);
+  if (path.startsWith("data/")) return data(request, url, site, path.slice("data/".length), backend());
+  if (path.startsWith("query/")) return query(request, url, site, path.slice("query/".length), backend());
+  if (path === "uploads" || path.startsWith("uploads/"))
+    return uploads(request, url, site, path.slice("uploads/".length), runtime);
   if (path === "live") return config.live === true ? live(request, url, site, backend()) : featureOff("live");
   if (path === "state")
     return config.state === true

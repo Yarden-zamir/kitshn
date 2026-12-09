@@ -17,7 +17,13 @@ import {
   type MemberId,
   type Verifier,
 } from "@kitshn/core";
-import { activeConfigOf, hasActiveFeatures, type ActiveConfig } from "../shared/active-site.ts";
+import {
+  RESERVED_UPLOAD_PREFIX,
+  UPLOADS_DIR,
+  activeConfigOf,
+  hasActiveFeatures,
+  type ActiveConfig,
+} from "../shared/active-site.ts";
 import { Option, Schema } from "effect";
 import { isLibraryId, objectKey } from "./library.ts";
 import * as store from "../db/store.ts";
@@ -106,6 +112,8 @@ function siteKeys(prefix: string, pathname: string): string[] {
   }
   if (path === "" || path.endsWith("/")) path += "index.html";
   if (!isRelativePath(path)) return [];
+  // Uploads have their own route with its rules and headers (`/_kitshn/uploads/<id>`); no static path reaches them.
+  if (path.startsWith(UPLOADS_DIR) || path.startsWith(RESERVED_UPLOAD_PREFIX)) return [];
   const last = path.slice(path.lastIndexOf("/") + 1);
   return last.includes(".") ? [`${prefix}${path}`] : [`${prefix}${path}`, `${prefix}${path}/index.html`];
 }
@@ -244,6 +252,8 @@ export type ActiveSiteAnswer =
       readonly paused: boolean;
       /** `everyone` holds `use` (not in Lockdown): hooks with no rate limit of their own get the default one. */
       readonly everyoneUses: boolean;
+      /** The level of `everyone` on the site now (null in Lockdown or with no grant), so a public answer may be cached. */
+      readonly everyoneLevel: Level | null;
       readonly caller: SiteCaller;
     };
 
@@ -251,7 +261,7 @@ export type ActiveSiteAnswer =
  * The highest full level (no op list, no Ask) that the leaf, or `everyone`, holds on the card. A passkey Wire counts
  * only for a passkey login. `lockdown` drops the grants of `everyone`, as it drops every Bypass.
  */
-function siteLevel(
+export function siteLevel(
   graph: Graph,
   cardId: CardId,
   leafId: MemberId | null,
@@ -324,5 +334,13 @@ export function resolveActiveSite(
           };
         })();
   const everyoneUses = publicLevel !== null && atLeast(publicLevel, "use");
-  return { kind: "site", cardId, config, paused: pauseMode !== "off", everyoneUses, caller };
+  return {
+    kind: "site",
+    cardId,
+    config,
+    paused: pauseMode !== "off",
+    everyoneUses,
+    everyoneLevel: readClosed ? null : publicLevel,
+    caller,
+  };
 }
