@@ -2021,9 +2021,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     await this.deleteDrops(staleDrops(this.ctx.storage.sql, now));
   }
 
-  /** RPC of the Worker: the AUD tags of the Access apps, for the JWT check of a content request. */
-  contentAudiences(): ContentAudiences {
-    return accessAudiences(this.ctx.storage.sql);
+  /** RPC of the Worker: the AUD tags of the Access apps, for the JWT check of a content request on a card host. */
+  contentAudiences(hostname: string): ContentAudiences {
+    return accessAudiences(this.ctx.storage.sql, hostname);
   }
 
   override async fetch(request: Request): Promise<Response> {

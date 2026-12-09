@@ -620,10 +620,11 @@ describe("Active Site split login", () => {
       ["site.example.com/_kitshn/login", ["site:login-people"]],
       ["site.example.com/_kitshn/login/passkey", ["site:login-passkey-people-passkey"]],
     ]);
+    // The plain app also lets the passkey writer in with a plain login, so `/_kitshn/login` can send them on.
     expect(policyOf(objects, "site:login-people")).toEqual({
       name: "kitshn site login-people",
       decision: "allow",
-      include: [{ email: { email: "alice@example.com" } }],
+      include: [{ email: { email: "alice@example.com" } }, { email: { email: "bob@example.com" } }],
       require: [],
       exclude: [],
     });
@@ -648,6 +649,11 @@ describe("Active Site split login", () => {
     const open = wire("open", { card: "site" }, EVERYONE_MEMBER_ID, { level: "use" });
     const opened = plan(world([owner, open], { publicSite: true, site: activeSite }), [r2]);
     expect(domains(opened.objects)).toEqual(["site.example.com"]);
+  });
+
+  it("refuses an exposure whose hostname holds a path, so it cannot name another card's login app", () => {
+    const forged = { ...r2, hostname: "app.example.com/_kitshn/login/passkey" };
+    expect(() => plan(world([owner], { site: activeSite }), [forged])).toThrow(/no hostname/);
   });
 
   it("keeps one app for a private Active Site, an open one, one with no writer, a plain static site and lockdown", () => {

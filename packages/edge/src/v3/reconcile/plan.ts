@@ -631,6 +631,8 @@ export function planDesired({
 
   for (const { cardId, hostname, zoneId, target } of exposures) {
     if (hostnames.has(hostname)) throw new Error(`Two exposures claim ${hostname}`);
+    // An app key is `<card>:<hostname>[<path>]`, so a hostname with a path could name a path app of another card.
+    if (hostname.includes("/")) throw new Error(`The exposure ${hostname} of ${cardId} is no hostname`);
     hostnames.add(hostname);
     // A session host has no app of its own: the `kitshn sessions` app guards every one of them.
     const session = sessionHosts.has(hostname.toLowerCase());

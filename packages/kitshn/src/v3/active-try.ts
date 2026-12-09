@@ -622,6 +622,11 @@ export class ActiveTrySite {
         },
       });
     }
+    // try has no Access session, so a logout just goes home.
+    if (path === "logout")
+      return request.method === "GET"
+        ? new Response(null, { status: 302, headers: { ...HEADERS, location: "/" } })
+        : fail(405, "invalid", "Use GET.");
     if (path === "login" || path === "login/passkey") {
       if (request.method !== "GET") return fail(405, "invalid", "Use GET.");
       const next = safeNext(url.searchParams.get("next"), url.origin);
@@ -664,7 +669,7 @@ export class ActiveTrySite {
   }
 
   private me(): Response {
-    return json({ ...LOCAL_CALLER, canView: true, canUse: true, canControl: true });
+    return json({ ...LOCAL_CALLER, canView: true, canUse: true, canControl: true, passkey: true });
   }
 
   private writeGuard(request: Request, url: URL): Response | null {

@@ -20,8 +20,10 @@ import {
   FIELD_PATTERN,
   HOOK_TOTAL_FACTOR,
   HOP_HEADER,
+  ACCESS_LOGOUT_PATH,
   LOGIN_PASSKEY_PATH,
   LOGIN_PATH,
+  LOGOUT_PATH,
   MAX_HOPS,
   MAX_LIST_LIMIT,
   MAX_QUERY_PARAM_CHARS,
@@ -71,7 +73,7 @@ import {
   type SiteUpload,
   type SqlParam,
 } from "../shared/active-site.ts";
-import { ACCESS_JWT_HEADER, PASSKEY_STEP_COOKIE } from "../plugins/cf-access.ts";
+import { PASSKEY_STEP_COOKIE, type ContentLogin } from "../plugins/cf-access.ts";
 import { deliver, verifyTurnstile, type Fetch } from "./hooks.ts";
 import { SDK_SOURCE } from "./sdk.ts";
 
@@ -167,6 +169,7 @@ function me(site: Site): Response {
     canView: can(caller.level, "view"),
     canUse: can(caller.level, "use"),
     canControl: can(caller.level, "control"),
+    passkey: caller.passkey,
   });
 }
 
@@ -300,6 +303,8 @@ export interface UploadBucket {
 
 /** What the routes need besides the request and the site. */
 export interface SiteRuntime {
+  /** The Access login that the Worker verified for this request, or null. */
+  readonly login: ContentLogin | null;
   /** The storage of the site, or null when no backend is bound. Calling it creates nothing. */
   readonly backend: () => ActiveSiteBackend | null;
   /** The kernel: where a hook goes now, and its Turnstile secret when asked. */
@@ -1020,17 +1025,18 @@ function sdk(request: Request): Response {
 const featureOff = (feature: ActiveFeature) =>
   fail(404, "not-found", `This site does not turn on ${feature} (site.configure).`);
 
-/** The characters of a compact JWT, so a copied token cannot add a cookie attribute. */
-const JWT_PATTERN = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
+/** The host cookie of a passkey login, with the token and how many seconds it may live. */
+const passkeyCookie = (token: string, maxAge: number) =>
+  `${PASSKEY_STEP_COOKIE}=${token}; Max-Age=${maxAge}; Path=/; Secure; HttpOnly; SameSite=Lax`;
 
 /**
- * `GET /_kitshn/login` and `/_kitshn/login/passkey`: Access guards each path for the Members of its app (`siteLogins`)
- * and lets them through once it has signed them in; the Worker then sends them back to `next`. `/_kitshn/login` sends a
- * caller on to the passkey path when only a passkey login helps them, so `kitshn.login()` works on every site. The
- * passkey app keeps its cookie on its own path, so the passkey path copies its token to a host cookie that every
- * route reads; the Worker checks that token on each request, as any other.
+ * `GET /_kitshn/login` and `/_kitshn/login/passkey` (K-415): Access guards each path for the Members of its app
+ * (`siteLogins`) and lets them through once it has signed them in; the Worker then sends them back to `next`.
+ * `/_kitshn/login` sends a caller on to the passkey path when only a passkey login helps them, so `kitshn.login()` works
+ * on every site. The passkey app keeps its cookie on its own path, so the passkey path copies the passkey token that the
+ * Worker verified to a host cookie that lives no longer than the token; the Worker checks it again on each request.
  */
-function login(request: Request, url: URL, site: Site): Response {
+function login(request: Request, url: URL, site: Site, verified: ContentLogin | null): Response {
   if (request.method !== "GET") return fail(405, "invalid", "Use GET.");
   const next = safeNext(url.searchParams.get("next"), url.origin);
   if (next === null) return fail(400, "invalid", "next is a path of this site.");
@@ -1043,9 +1049,21 @@ function login(request: Request, url: URL, site: Site): Response {
       headers: { ...HEADERS, location: `${LOGIN_PASSKEY_PATH}?next=${encodeURIComponent(next)}` },
     });
   const headers = new Headers({ ...HEADERS, location: next });
-  const token = request.headers.get(ACCESS_JWT_HEADER) ?? "";
-  if (passkeyPath && site.caller.passkey && JWT_PATTERN.test(token))
-    headers.append("set-cookie", `${PASSKEY_STEP_COOKIE}=${token}; Path=/; Secure; HttpOnly; SameSite=Lax`);
+  if (passkeyPath && site.caller.passkey && verified?.passkey === true) {
+    const maxAge = Math.max(0, Math.floor(verified.expiresAt - Date.now() / 1000));
+    headers.append("set-cookie", passkeyCookie(verified.token, maxAge));
+  }
+  return new Response(null, { status: 302, headers });
+}
+
+/**
+ * `GET /_kitshn/logout`: drops the passkey cookie of the site, then the Access logout ends the Access session of the
+ * host. A plain link works, and a forged one only signs the visitor out.
+ */
+function logout(request: Request): Response {
+  if (request.method !== "GET") return fail(405, "invalid", "Use GET.");
+  const headers = new Headers({ ...HEADERS, location: ACCESS_LOGOUT_PATH });
+  headers.append("set-cookie", passkeyCookie("", 0));
   return new Response(null, { status: 302, headers });
 }
 
@@ -1062,7 +1080,9 @@ export async function routeActiveSite(request: Request, site: Site, runtime: Sit
   if (path.startsWith(INBOUND_ROUTE))
     return inbound(request, url, site, path.slice(INBOUND_ROUTE.length), runtime);
   if (path === NOTIFY_PATH) return notify(request, url, site, runtime);
-  if (url.pathname === LOGIN_PATH || url.pathname === LOGIN_PASSKEY_PATH) return login(request, url, site);
+  if (url.pathname === LOGIN_PATH || url.pathname === LOGIN_PASSKEY_PATH)
+    return login(request, url, site, runtime.login);
+  if (url.pathname === LOGOUT_PATH) return logout(request);
   if (path.startsWith(HOOK_ROUTE)) return hook(request, url, site, path.slice(HOOK_ROUTE.length), runtime);
   if (path.startsWith("data/")) return data(request, url, site, path.slice("data/".length), backend());
   if (path.startsWith("query/")) return query(request, url, site, path.slice("query/".length), backend());
