@@ -171,7 +171,7 @@ describe("migrateV3", () => {
         .map((row) => row.name)
         .filter((name) => name !== "sqlite_sequence");
       expect(tables.toSorted()).toEqual(Object.keys(TABLES).toSorted());
-      expect(tables).toHaveLength(22);
+      expect(tables).toHaveLength(24);
       expect(getMeta(sql, "v3_schema_version")).toBe(String(V3_SCHEMA_VERSION));
       expect(sql.exec<{ foreign_keys: number }>("PRAGMA foreign_keys").one().foreign_keys).toBe(1);
       expect(sql.exec("SELECT id FROM rooms ORDER BY id").toArray()).toEqual([
@@ -204,7 +204,7 @@ describe("migrateV3", () => {
       ];
       const before = rows();
 
-      expect(migrateV3(storage)).toBe(V3_SCHEMA_VERSION);
+      expect(migrateV3(storage, 11)).toBe(11);
       expect(getRoom(sql, KITSHN_ROOM_ID)).toEqual({
         id: KITSHN_ROOM_ID,
         parentRoomId: null,
@@ -547,7 +547,7 @@ describe("migrateV3", () => {
       putOldMember(sql, leaf("ana"));
       addMemberEdge(sql, "family", "ana");
       putWire(sql, wire("w"));
-      expect(migrateV3(storage)).toBe(V3_SCHEMA_VERSION);
+      expect(migrateV3(storage, 11)).toBe(11);
       expect(getMember(sql, "family")).toEqual(set("family"));
       expect(sql.exec("SELECT id, identity FROM members ORDER BY id").toArray()).toEqual([
         { id: "ana", identity: 0 },
@@ -638,7 +638,7 @@ describe("migrateV3", () => {
         undoes: null,
       });
 
-      expect(migrateV3(storage)).toBe(V3_SCHEMA_VERSION);
+      expect(migrateV3(storage, 11)).toBe(11);
       // The cards table has no kind and no body any more.
       expect(
         sql
@@ -782,6 +782,133 @@ describe("migrateV3", () => {
         },
       ]);
       expect(() => loadGraph(sql)).not.toThrow();
+    }));
+
+  it("takes a version 11 store to version 12: labels become sets, and the kernel keeps its automated sets", () =>
+    withDbAt(11, (sql, storage) => {
+      putRoom(sql, room("team"));
+      const machine = (id: string, place: Record<string, store.Json>) => {
+        putCard(sql, fixture(id, { roomId: "team", capabilities: { place } }));
+        putMember(sql, {
+          id: `leaf-${id}`,
+          kind: "leaf",
+          verifier: "place",
+          externalId: id,
+          body: { name: id },
+        });
+      };
+      machine("mac", {
+        kind: "machine",
+        machine: { clientId: "mac.access", order: 1, labels: ["deploy", "docker", "arm", "server"] },
+      });
+      machine("pi", { kind: "machine", labels: ["os:linux", "GPU", " Server "] });
+      machine("bare", { kind: "machine", machine: { clientId: "bare.access" } });
+      putMember(sql, {
+        id: "ana",
+        kind: "leaf",
+        verifier: "person",
+        externalId: "ana@example.com",
+        body: {},
+      });
+      putMember(sql, { id: "gh", kind: "leaf", verifier: "repo", externalId: "o/r", body: {} });
+      // An attested sub-identity is a `place` leaf too, but no machine.
+      putMember(sql, {
+        id: "agent",
+        kind: "leaf",
+        verifier: "place",
+        externalId: "mac/t3:thread-1",
+        body: {},
+      });
+      putMember(sql, set("family"));
+      addMemberEdge(sql, "family", "ana");
+      putWire(sql, wire("w-family", { who: "family" }));
+      putWire(sql, wire("w-ana"));
+      const kept = () => [
+        sql.exec("SELECT * FROM wires ORDER BY id").toArray(),
+        sql.exec("SELECT * FROM member_edges WHERE set_id = 'family'").toArray(),
+      ];
+      const before = kept();
+
+      expect(migrateV3(storage)).toBe(12);
+      // `members` took a column in place: its Wires and edges stay, and every foreign key still holds.
+      expect(kept()).toEqual(before);
+      expect(sql.exec("PRAGMA foreign_key_check").toArray()).toEqual([]);
+      const holds = (setId: string) => [...store.membersOf(sql, setId)];
+      expect(holds("all:people")).toEqual(["ana"]);
+      expect(holds("all:machines")).toEqual(["leaf-bare", "leaf-mac", "leaf-pi"]);
+      expect(holds("all:repos")).toEqual(["gh"]);
+      expect(holds("place:docker")).toEqual(["leaf-mac"]);
+      expect(holds("place:arch-arm64")).toEqual(["leaf-mac"]);
+      expect(holds("place:os-linux")).toEqual(["leaf-pi"]);
+      expect(holds("place:gpu")).toEqual(["leaf-pi"]);
+      expect(holds("place:os-macos")).toEqual([]);
+      // Every other label is an ordinary set that the owner edits, `deploy` is the consent set of K-610.
+      expect(holds("label:deploy")).toEqual(["leaf-mac"]);
+      expect(getMember(sql, "label:deploy")).toEqual({
+        id: "label:deploy",
+        kind: "set",
+        body: { name: "Deploy machines" },
+      });
+      expect(holds("label:server")).toEqual(["leaf-mac", "leaf-pi"]);
+      expect(getMember(sql, "label:server")).toEqual({
+        id: "label:server",
+        kind: "set",
+        body: { name: "server" },
+      });
+      expect(getMember(sql, "place:docker")).toEqual({
+        id: "place:docker",
+        kind: "set",
+        body: { name: "Docker" },
+        managedBy: { plugin: "place", key: "docker" },
+      });
+      // The labels leave the config; the rest of it stays.
+      expect(getCard(sql, "mac")?.capabilities["place"]?.config).toEqual({
+        kind: "machine",
+        machine: { clientId: "mac.access", order: 1 },
+      });
+      expect(getCard(sql, "pi")?.capabilities["place"]?.config).toEqual({ kind: "machine" });
+      expect(() => loadGraph(sql)).not.toThrow();
+
+      // The kernel sets follow each leaf, and nobody changes or deletes an automated set.
+      putMember(sql, {
+        id: "bob",
+        kind: "leaf",
+        verifier: "person",
+        externalId: "bob@example.com",
+        body: {},
+      });
+      expect(holds("all:people")).toEqual(["ana", "bob"]);
+      putMember(sql, { id: "bob", kind: "leaf", verifier: "repo", externalId: "o/bob", body: {} });
+      expect(holds("all:people")).toEqual(["ana"]);
+      expect(holds("all:repos")).toEqual(["bob", "gh"]);
+      deleteMember(sql, "bob");
+      expect(holds("all:repos")).toEqual(["gh"]);
+      expect(() => deleteMember(sql, "all:people")).toThrow("an automated set stays");
+      expect(() => sql.exec("UPDATE members SET managed_by = NULL WHERE id = 'place:gpu'")).toThrow(
+        "an automated set keeps its owner",
+      );
+      expect(() => sql.exec("UPDATE members SET managed_by = '{}' WHERE id = 'label:server'")).toThrow(
+        "an automated set keeps its owner",
+      );
+
+      // A subscription goes with its card, and its deliveries with it.
+      sql.exec(
+        `INSERT INTO event_subscriptions (id, owner, event_type, subject_kind, subject_id, spec, created_at, updated_at)
+         VALUES ('s1', 'ana', 'job.ended', 'card', 'bare', '{}', 1, 1)`,
+      );
+      sql.exec(
+        `INSERT INTO deliveries (id, subscription_id, event_source, event_id, event, state, next_at, created_at, updated_at)
+         VALUES ('d1', 's1', 'kitshn', 'e1', '{}', 'pending', 1, 1, 1)`,
+      );
+      expect(() =>
+        sql.exec(
+          `INSERT INTO deliveries (id, subscription_id, event_source, event_id, event, state, next_at, created_at, updated_at)
+           VALUES ('d2', 's1', 'kitshn', 'e1', '{}', 'pending', 1, 1, 1)`,
+        ),
+      ).toThrow("UNIQUE");
+      deleteMember(sql, "leaf-bare");
+      deleteCard(sql, "bare");
+      expect(sql.exec("SELECT count(*) AS n FROM deliveries").one()).toEqual({ n: 0 });
     }));
 
   it("refuses a schema version newer than the code", () =>
@@ -1026,7 +1153,7 @@ describe("pruning", () => {
 });
 
 describe("state export", () => {
-  it("has every table but values, passes, secrets, offline_drops, action_schedules and capability_sync", () =>
+  it("has every table but values, passes, secrets, offline_drops, action_schedules, capability_sync and deliveries", () =>
     withDb((sql) => {
       putRoom(sql, room("team"));
       putCard(sql, card("store", "team"));
@@ -1043,6 +1170,7 @@ describe("state export", () => {
                 "offline_drops",
                 "action_schedules",
                 "capability_sync",
+                "deliveries",
               ].includes(name),
           )
           .toSorted(),

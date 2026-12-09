@@ -8,6 +8,7 @@ import {
   KITSHN_ROOM_ID,
   MissingError,
   PRIVATE_ROOM_ID,
+  DEPLOY_SET_NAME,
   KERNEL_NAMESPACES,
   externalCapability,
   hasCapability,
@@ -53,6 +54,7 @@ import {
   type GrantShape,
   type Member,
   type IdentityMember,
+  type SetMember,
   type MemberId,
   type OpError,
   type OpInput,
@@ -102,6 +104,7 @@ import {
   repoRunOf,
   unusedApproval,
   type AskSpec,
+  type PlaceCriteria,
 } from "./asks.ts";
 import {
   Writer,
@@ -114,7 +117,7 @@ import {
   type RowPatch,
 } from "./changes.ts";
 import { jobAudience, type Broadcast } from "./events.ts";
-import { matchingPlaces, type PlaceRuntimeInfo } from "./placement.ts";
+import { matchingPlaces, runOnText, type PlaceRuntimeInfo } from "./placement.ts";
 import { cardTitle, findLeaf, loadGraph, madeByInvite, nameOf, serviceTokenIdOf } from "./graph.ts";
 import { READ_MAP, holdsTopRoom } from "./state.ts";
 import { claimedHostnames, configHostnames } from "./hosts.ts";
@@ -958,7 +961,7 @@ function createAsk(
     hash: string;
     requirements: readonly Requirement[];
     pending: readonly { readonly requirement: Requirement; readonly approvers: readonly MemberId[] }[];
-    placeCriteria?: { readonly runsOn: readonly string[] };
+    placeCriteria?: PlaceCriteria;
     repoRun?: { readonly repo: string; readonly repoId: string; readonly runId: string };
     run?: ApprovedRun;
     deploy?: AskSpec["deploy"];
@@ -979,7 +982,7 @@ function createAsk(
     intent: caller.ask.intent,
     ...(caller.ask.labels === null ? {} : { labels: caller.ask.labels }),
     requestedDuration: caller.ask.requestedDuration,
-    ...(ask.placeCriteria === undefined ? {} : { placeCriteria: { runsOn: [...ask.placeCriteria.runsOn] } }),
+    ...(ask.placeCriteria === undefined ? {} : { placeCriteria: ask.placeCriteria }),
     ...(ask.repoRun === undefined ? {} : { repoRun: ask.repoRun }),
     ...(ask.run === undefined ? {} : { run: ask.run }),
     ...(ask.deploy === undefined ? {} : { deploy: ask.deploy }),
@@ -1066,7 +1069,7 @@ export async function gateDeployEnsure(
     readonly op: string;
     readonly text: string;
     readonly requirements: readonly Requirement[];
-    readonly placeCriteria?: { readonly runsOn: readonly string[] };
+    readonly placeCriteria?: PlaceCriteria;
     readonly repoRun?: { readonly repo: string; readonly repoId: string; readonly runId: string };
     /** A first deploy: what the Ask shows of its suggestion, so the approver can change each part. */
     readonly deploy?: AskSpec["deploy"];
@@ -1190,23 +1193,15 @@ async function answer(
   if (spec.placeCriteria !== undefined) {
     const statusOf = plugins.machineStatus ?? (() => ({ online: false, version: null, os: null }));
     const matches = matchingPlaces(graph, spec.placeCriteria.runsOn, statusOf);
+    const among = `the machines of ${DEPLOY_SET_NAME} for ${runOnText(spec.placeCriteria.runsOn)}`;
     if (input.choice !== undefined) {
-      if (!matches.some((place) => place.id === input.choice)) {
-        const needed = ["deploy", ...spec.placeCriteria.runsOn].join(", ");
-        throw new OpFailure(
-          "invalid",
-          `Machine ${input.choice} does not currently match required labels (${needed}).`,
-        );
-      }
+      if (!matches.some((place) => place.id === input.choice))
+        throw new OpFailure("invalid", `Machine ${input.choice} is not one of ${among}.`);
       chosenPlaceId = input.choice;
     } else if (matches.length === 1) {
       chosenPlaceId = matches[0]!.id;
     } else if (matches.length === 0) {
-      const needed = ["deploy", ...spec.placeCriteria.runsOn].join(", ");
-      throw new OpFailure(
-        "invalid",
-        `No machine currently matches required labels (${needed}). Add those labels in Machines first.`,
-      );
+      throw new OpFailure("invalid", `No machine is one of ${among}. Add one to those sets first.`);
     } else {
       throw new OpFailure(
         "invalid",
@@ -1874,19 +1869,6 @@ function execute(
       writer.cardRow(cardId, { ...card, tags: [...tags].sort() });
       return { changeId: done(`card.set_tags ${cardId} ${tags.join(",") || "none"}`) };
     }
-    case "place.set_labels": {
-      const { placeId, labels } = call.input;
-      const card = found(store.getCard(sql, placeId), "card", placeId);
-      const place = card.capabilities.place;
-      if (place === undefined) throw invalid(`Card ${placeId} is not a place.`);
-      const machine = isRecord(place.config["machine"]) ? place.config["machine"] : null;
-      const config =
-        machine !== null
-          ? { ...place.config, machine: { ...machine, labels: [...labels] } }
-          : { ...place.config, labels: [...labels] };
-      writer.capability(placeId, "place", { config: config as JsonObject, grantedBy: place.grantedBy });
-      return { changeId: done(`place.set_labels ${placeId} ${labels.join(",")}`) };
-    }
     case "place.set_ingress": {
       const { placeId, ingress } = call.input;
       if (placeId === PLACE_EDGE_ID)
@@ -2020,6 +2002,7 @@ function memberSet(
   const existing = graph.members.get(memberId);
   if (input.memberId !== null && existing === undefined)
     throw new OpFailure("not-found", `No member ${memberId}.`);
+  if (existing?.kind === "set" && existing.managedBy !== undefined) throw managedSetRefusal(existing);
   if (existing !== undefined && existing.kind !== input.kind)
     throw invalid(`Member ${memberId} is a ${existing.kind}; a member keeps its kind.`);
   const next: Member =
@@ -2079,6 +2062,12 @@ function checkIdentityLeaves(graph: Graph, identity: IdentityMember): void {
   }
 }
 
+/** An automated set takes no edit: its keeper (the kernel or a plugin) holds its members, name and life. */
+const managedSetRefusal = (set: SetMember) =>
+  invalid(
+    `${set.name} (${set.id}) is an automated set that ${set.managedBy?.plugin === "kernel" ? "kitshn" : `the ${set.managedBy?.plugin} plugin`} keeps. Wire it, or put it in a set of your own; its members change on their own.`,
+  );
+
 /**
  * Deletes a Member with its Wires and its edges in identities and Member sets, all through the Writer so Undo brings those rows back.
  * A machine's place leaf goes with its place card, a token goes through `device.revoke`, and a Member that approves a
@@ -2094,6 +2083,7 @@ function memberDelete(
 ): OpOutput<"member.delete"> {
   if (memberId === EVERYONE_MEMBER_ID) throw invalid("The built-in everyone Member stays.");
   const member = found(graph.members.get(memberId) ?? null, "member", memberId);
+  if (member.kind === "set" && member.managedBy !== undefined) throw managedSetRefusal(member);
   if (member.kind === "leaf" && member.verifier === "place" && graph.cards.has(member.externalId as CardId))
     throw invalid(
       `${member.name} is the identity of the machine ${member.externalId}. Remove the machine instead.`,
@@ -2111,7 +2101,8 @@ function memberDelete(
   for (const wire of graph.wires.values()) if (wire.who === memberId) writer.wire(wire.id, null);
   for (const holder of graph.members.values()) {
     const children = childrenOf(holder);
-    if (!children.includes(memberId)) continue;
+    // The edges of an automated set go with the row, and its keeper puts them back; History holds none of them.
+    if (!children.includes(memberId) || (holder.kind === "set" && holder.managedBy !== undefined)) continue;
     writer.member(holder.id, {
       member: found(store.getMember(sql, holder.id), "member", holder.id),
       memberIds: children.filter((id) => id !== memberId),

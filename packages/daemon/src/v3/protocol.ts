@@ -732,6 +732,13 @@ export const DaemonV3Message = Schema.Union([
     /** K-638: the OS user that the daemon runs as. `exec.ssh` signs certificates for this user only; without it, none. */
     user: Schema.optionalKey(Text),
     /**
+     * What the machine has besides its `os`, for the `place` sets (`place:docker`, `place:gpu`). A fact that the daemon
+     * leaves out keeps the machine's membership as it is.
+     */
+    facts: Schema.optionalKey(
+      Schema.Struct({ docker: Schema.optionalKey(Schema.Boolean), gpu: Schema.optionalKey(Schema.Boolean) }),
+    ),
+    /**
      * A random id that this daemon process makes when it starts. A new id after a reconnect means the daemon restarted,
      * so the Worker marks the running Jobs of this place that have no job-shim (dial and op Sessions) `lost`.
      */

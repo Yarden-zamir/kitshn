@@ -15,7 +15,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { COMMIT_SHA, NO_ASK_HEADER, type ComposeOpOutput } from "@kitshn/core/client";
+import { COMMIT_SHA, NO_ASK_HEADER, type ComposeOpOutput, type RunOnTarget } from "@kitshn/core/client";
 import { Option, Schema } from "effect";
 import { type Artifact, artifactFolder, artifactsByApp } from "../artifacts.ts";
 import { type AssetSession, uploadAssets } from "../assets.ts";
@@ -554,7 +554,7 @@ async function openBundleSession(
 
 /**
  * The production card of a `compose` or `cf-app` app without `card`. `deploy.ensure_card` finds the card of this repo
- * and key, or asks the Owner to create it (an Ask whose `/ask` page offers the machines that match `runsOn`).
+ * and key, or asks the Owner to create it (an Ask whose `/ask` page offers the machines of `runsOn`).
  */
 async function ensureCard(
   client: OpClient,
@@ -565,22 +565,18 @@ async function ensureCard(
 ): Promise<string> {
   const driver = ensuredDriverOf(field) ?? fail(`unreachable: ${key} has a card of its own.`);
   const inActions = io.env["GITHUB_ACTIONS"] === "true";
-  // Every field with a driver names its address in `hostname`, and a machine field its labels in `runsOn`.
+  // Every field with a driver names its address in `hostname`, and a machine field its machines in `runsOn`.
   const config = (app[field as keyof App] ?? {}) as {
     readonly hostname?: string | readonly string[];
-    readonly runsOn?: readonly string[];
+    readonly runsOn?: RunOnTarget;
   };
   const answer = await client.call("deploy.ensure_card", {
     key,
     driver,
     hostnames: config.hostname === undefined ? [] : [...hostnamesOf(config.hostname)],
     cardId: null,
-    // A Compose app needs a machine (`docker` by default); a site goes to one only when it names labels.
-    ...(driver === "compose"
-      ? { runsOn: [...(config.runsOn ?? ["docker"])] }
-      : config.runsOn === undefined
-        ? {}
-        : { runsOn: [...config.runsOn] }),
+    // A Compose app always runs on a machine of Deploy machines; a site goes to one only when it names `runsOn`.
+    ...(config.runsOn === undefined ? {} : { runsOn: config.runsOn }),
     suggest: app.suggest ?? null,
     envSummary: envSummary(app),
   });

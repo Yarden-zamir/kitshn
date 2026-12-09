@@ -109,6 +109,7 @@ import {
 } from "./hosts.ts";
 import { pluginServesCard } from "./plugin-capabilities.ts";
 import { writeDeployedCapability } from "./capability-hooks.ts";
+import { syncPlaceSets } from "./place-sets.ts";
 import { PROXY_CALL_OP, proxyConfigOf, proxyPath, proxySlug } from "../plugins/proxy.ts";
 
 export { DAEMON_EXPOSURES_KIND, daemonTunnels, type DaemonTunnel };
@@ -771,6 +772,14 @@ export class ConnectBridge {
           socket.serializeAttachment({ ...nextBase, plugins: stripAccepts(plugins) });
         }
         this.booted(attachment.placeId, message.bootId);
+        // The `place` sets follow the report; a change is a change of the map, so every tab reloads its Members.
+        const facts = { os: message.os, ...message.facts };
+        if (
+          this.ctx.storage.transactionSync(() =>
+            syncPlaceSets(this.ctx.storage.sql, attachment.placeId, facts),
+          )
+        )
+          this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
         this.publish([
           {
             event: {

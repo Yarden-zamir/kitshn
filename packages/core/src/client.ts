@@ -70,3 +70,4 @@ export type {
   SubscriptionSpec,
   SubscriptionView,
 } from "./event-ops.ts";
+export * from "./auto-sets.ts";

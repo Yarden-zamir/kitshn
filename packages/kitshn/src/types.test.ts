@@ -79,7 +79,7 @@ describe("recipe constructors (K-801, K-804)", () => {
           room: "Apps",
           wires: [
             { who: "everyone", level: "view" },
-            { who: { machine: { labels: ["gpu"] } }, level: "use" },
+            { who: { machine: "gpu-box" }, level: "use" },
           ],
         },
         env: {
@@ -128,7 +128,7 @@ describe("recipe constructors (K-801, K-804)", () => {
       room: "Apps",
       wires: [
         { who: { kind: "everyone" }, level: "view" },
-        { who: { kind: "machine", labels: ["gpu"] }, level: "use" },
+        { who: { kind: "machine", name: "gpu-box" }, level: "use" },
       ],
     });
     expect(apps["web"]!["backup"]).toEqual({ paths: [], service: "app", dump: ["sqlite3", "/data/app.db"] });

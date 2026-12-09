@@ -15,8 +15,10 @@ import {
 export { ACTIVE_JOB_STATES, ASK_STATES, JOB_KINDS, JOB_STATES, type AskState, type JobKind, type JobState };
 import { ICON_LIMIT, ICON_TYPES } from "kitshn/icon";
 import { ACTION_TRIGGERS } from "../../../../kitshn/src/v3/recipe.ts";
-import { BUILT_IN_CAPABILITIES, CARD_TAGS, EXTERNAL_PREFIX, LINK_RELATIONS } from "@kitshn/core/client";
+import { BUILT_IN_CAPABILITIES, CARD_TAGS, EXTERNAL_PREFIX, KERNEL_SETS, LINK_RELATIONS } from "@kitshn/core/client";
+import { DELIVERY_STATES } from "@kitshn/core";
 import { migrateCardsToCapabilities, migrateHistoryFileToSite } from "./migrate-capabilities.ts";
+import { AUTO_SET_ROWS, migratePlaceLabels } from "./migrate-sets.ts";
 
 /**
  * The relational SQLite schema of the v3 Durable Object (docs/v3/architecture.md section 5).
@@ -260,6 +262,48 @@ export const TABLES = {
   // Scheduled card Actions (kernel/schedules.ts): the run cursor of each Action with a `schedule` in a card body. The
   // kernel rebuilds the rows from the card bodies after every graph change, so no foreign key and no state export.
   action_schedules: actionSchedulesTable("action_schedules"),
+  // Subscriptions to typed events (kernel/pubsub.ts). `owner` is the subscriber: each delivery runs under its Wires,
+  // checked again at every delivery. `spec` is the `SubscriptionSpec` of `@kitshn/core`. WITHOUT ROWID: the text key
+  // is the table itself, so a write touches no extra key index.
+  event_subscriptions: `CREATE TABLE IF NOT EXISTS event_subscriptions (
+    id TEXT PRIMARY KEY,
+    owner TEXT NOT NULL REFERENCES members (id) ON DELETE CASCADE,
+    event_type TEXT NOT NULL,
+    subject_kind TEXT NOT NULL CHECK (subject_kind IN (${sqlList(TARGET_KINDS)})),
+    subject_id TEXT NOT NULL,
+    ${json("spec")} CHECK (json_type(spec) = 'object'),
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  ) STRICT, WITHOUT ROWID`,
+  // One row per event that one subscription takes (kernel/pubsub.ts). `(subscription_id, event_source, event_id)` is
+  // the inbox of the subscriber, so an event reaches it once. `attempt` counts the leases and is the fencing token of
+  // every heartbeat and end; `snoozes` counts the leases that a snooze gave back, so `attempt - snoozes` is what the
+  // retries spent. `place_id` is the machine of the lease, or the one that `wait-for-place` waits for. No foreign key
+  // on it: the card may go, and the claim checks it again. Out of the state export.
+  deliveries: `CREATE TABLE IF NOT EXISTS deliveries (
+    id TEXT PRIMARY KEY,
+    subscription_id TEXT NOT NULL REFERENCES event_subscriptions (id) ON DELETE CASCADE,
+    event_source TEXT NOT NULL,
+    event_id TEXT NOT NULL,
+    ${json("event")} CHECK (json_type(event) = 'object'),
+    state TEXT NOT NULL CHECK (state IN (${sqlList(DELIVERY_STATES)})),
+    attempt INTEGER NOT NULL DEFAULT 0 CHECK (attempt >= 0),
+    snoozes INTEGER NOT NULL DEFAULT 0 CHECK (snoozes >= 0 AND snoozes <= attempt),
+    place_id TEXT,
+    lease_until INTEGER,
+    next_at INTEGER,
+    start_by INTEGER,
+    checkpoint TEXT CHECK (checkpoint IS NULL OR json_valid(checkpoint)),
+    causation_id TEXT,
+    depth INTEGER NOT NULL DEFAULT 0 CHECK (depth >= 0),
+    concurrency_key TEXT,
+    error TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    UNIQUE (subscription_id, event_source, event_id),
+    CHECK ((state = 'leased') = (lease_until IS NOT NULL)),
+    CHECK (state != 'pending' OR next_at IS NOT NULL)
+  ) STRICT, WITHOUT ROWID`,
 } as const satisfies Record<string, string>;
 
 export type TableName = keyof typeof TABLES;
@@ -347,6 +391,8 @@ const LATER_TABLES: ReadonlySet<string> = new Set([
   "card_links",
   "card_tags",
   "capability_sync",
+  "event_subscriptions",
+  "deliveries",
 ] satisfies TableName[]);
 
 /** `rooms` and `cards` as schema 1 made them, with the `public` column that schema 4 drops. */
@@ -412,6 +458,55 @@ const PLACE_EDGE_TRIGGERS = [
   `CREATE TRIGGER card_capabilities_place_edge_kind_insert BEFORE INSERT ON card_capabilities
    WHEN NEW.capability = 'place' AND (NEW.card_id = '${PLACE_EDGE_ID}') != (json_extract(NEW.config, '$.kind') IS 'edge')
    BEGIN ${fail("only place-edge is a place of kind edge")}; END`,
+];
+
+/**
+ * The leaves that each kernel set holds, as an SQL condition on the row `row`. A machine's leaf names its place card;
+ * an attested sub-identity (`<placeId>/<plugin>:<subject>`) is a `place` leaf too, but no machine.
+ */
+const KERNEL_SET_RULES = [
+  [KERNEL_SETS.people.id, (row: string) => `${row}.verifier = 'person'`],
+  [KERNEL_SETS.machines.id, (row: string) => `${row}.verifier = 'place' AND instr(${row}.external_id, '/') = 0`],
+  [KERNEL_SETS.repos.id, (row: string) => `${row}.verifier = 'repo'`],
+] as const;
+const kernelSetIds = sqlList(KERNEL_SET_RULES.map(([id]) => id));
+const addToKernelSets = KERNEL_SET_RULES.map(
+  ([id, holds]) =>
+    `INSERT INTO member_edges (set_id, member_id) SELECT '${id}', NEW.id
+     WHERE ${holds("NEW")} AND EXISTS (SELECT 1 FROM members WHERE id = '${id}');`,
+).join("\n");
+
+/**
+ * Automated sets (`managed_by`): the kernel keeps the members of `all:*` with these triggers, so every path that makes
+ * or deletes a leaf (an op, a join, an import, Undo) keeps them true. An automated set stays and keeps its owner.
+ */
+const AUTO_SET_TRIGGERS = [
+  `CREATE TRIGGER members_managed_update BEFORE UPDATE OF managed_by ON members
+   WHEN NEW.managed_by IS NOT OLD.managed_by
+   BEGIN ${fail("an automated set keeps its owner")}; END`,
+  `CREATE TRIGGER members_managed_delete BEFORE DELETE ON members WHEN OLD.managed_by IS NOT NULL
+   BEGIN ${fail("an automated set stays")}; END`,
+  `CREATE TRIGGER members_kernel_sets_insert AFTER INSERT ON members WHEN NEW.kind = 'leaf'
+   BEGIN ${addToKernelSets} END`,
+  `CREATE TRIGGER members_kernel_sets_update AFTER UPDATE OF verifier, external_id ON members
+   WHEN NEW.kind = 'leaf' AND (NEW.verifier IS NOT OLD.verifier OR NEW.external_id IS NOT OLD.external_id)
+   BEGIN
+     DELETE FROM member_edges WHERE member_id = NEW.id AND set_id IN (${kernelSetIds});
+     ${addToKernelSets}
+   END`,
+  ...KERNEL_SET_RULES.map(
+    ([id, holds]) =>
+      `INSERT INTO member_edges (set_id, member_id) SELECT '${id}', m.id FROM members m
+       WHERE m.kind = 'leaf' AND ${holds("m")}`,
+  ),
+];
+
+/** A subscription goes with the card or Room that it is about, as a Wire does. */
+const SUBSCRIPTION_TRIGGERS = [
+  `CREATE TRIGGER cards_subscriptions_delete AFTER DELETE ON cards
+   BEGIN DELETE FROM event_subscriptions WHERE subject_kind = 'card' AND subject_id = OLD.id; END`,
+  `CREATE TRIGGER rooms_subscriptions_delete AFTER DELETE ON rooms
+   BEGIN DELETE FROM event_subscriptions WHERE subject_kind = 'room' AND subject_id = OLD.id; END`,
 ];
 
 /**
@@ -551,6 +646,22 @@ const MIGRATIONS: ReadonlyArray<ReadonlyArray<string | ((sql: SqlStorage) => voi
     "CREATE INDEX IF NOT EXISTS action_schedules_next ON action_schedules (next_run_at)",
     "CREATE INDEX IF NOT EXISTS action_schedules_trigger ON action_schedules (trigger) WHERE trigger IS NOT NULL",
     "DELETE FROM meta WHERE key = 'backup_last_daily_date'",
+  ],
+  // Automated Member sets, machine labels as sets, and typed events. `members` takes a column with ALTER TABLE, never a
+  // rebuild, which would cascade to every Wire and edge. It rolls forward only: an older Worker reads the labels.
+  [
+    `ALTER TABLE members ADD COLUMN managed_by TEXT
+       CHECK (managed_by IS NULL OR (kind = 'set' AND identity = 0 AND json_valid(managed_by)))`,
+    ...AUTO_SET_ROWS,
+    ...AUTO_SET_TRIGGERS,
+    migratePlaceLabels,
+    TABLES.event_subscriptions,
+    TABLES.deliveries,
+    ...SUBSCRIPTION_TRIGGERS,
+    // The alarm reads the next due delivery and the next lease to end; the ops read a subscription's deliveries.
+    "CREATE INDEX IF NOT EXISTS deliveries_next ON deliveries (next_at) WHERE state = 'pending'",
+    "CREATE INDEX IF NOT EXISTS deliveries_lease ON deliveries (lease_until) WHERE state = 'leased'",
+    "CREATE INDEX IF NOT EXISTS deliveries_subscription ON deliveries (subscription_id, state, concurrency_key)",
   ],
 ];
 

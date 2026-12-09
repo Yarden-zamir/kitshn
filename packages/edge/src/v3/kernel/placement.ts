@@ -1,15 +1,17 @@
-// Machine label placement and deterministic app card ID derivation for v3 deploys.
+// Where deploys and event handlers run (`RunOnTarget`), and deterministic app card ID derivation for v3 deploys.
 import {
+  DEPLOY_SET_ID,
   type Card,
   type CardId,
   type Graph,
-  isPlaceCard,
+  type MemberId,
+  type RunOnTarget,
   capabilityConfig,
+  isMachineCard,
   runtimeConfig,
-  PLACE_EDGE_ID,
 } from "@kitshn/core";
-import { deployLabels, machineFacts } from "./facts.ts";
-import { cardTitle } from "./graph.ts";
+import { PluginError } from "../plugins/contract.ts";
+import { cardTitle, findLeaf } from "./graph.ts";
 
 export interface PlaceRuntimeInfo {
   readonly online: boolean;
@@ -23,40 +25,12 @@ export interface PlaceCandidate {
   readonly online: boolean;
   readonly os: string | null;
   readonly order: number;
-  /** Manual owner-assigned labels stored on the place card (e.g. `deploy`, `docker`, `arm`). */
-  readonly labels: readonly string[];
-  /** Fact labels derived from the connected daemon's reported OS/arch (e.g. `os:linux`, `arch:arm64`). */
-  readonly factLabels: readonly string[];
-  /** Combined lowercase labels used for `runsOn` matching. */
-  readonly allLabels: readonly string[];
+  /** The names of the Member sets that hold the machine, automated sets included, sorted. */
+  readonly sets: readonly string[];
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
-
-/** Normalizes a label list to unique lowercase tokens. */
-export function normalizeLabels(raw: unknown): string[] {
-  if (!Array.isArray(raw)) return [];
-  const out: string[] = [];
-  const seen = new Set<string>();
-  for (const item of raw) {
-    if (typeof item !== "string") continue;
-    const label = item.trim().toLowerCase();
-    if (label === "" || seen.has(label)) continue;
-    seen.add(label);
-    out.push(label);
-  }
-  return out;
-}
-
-/** Reads manual labels stored on a place card (`body.machine.labels` or `body.labels`). */
-export function manualPlaceLabels(body: unknown): string[] {
-  if (!isRecord(body)) return [];
-  const machine = isRecord(body["machine"]) ? body["machine"] : null;
-  if (machine && Array.isArray(machine["labels"])) return normalizeLabels(machine["labels"]);
-  if (Array.isArray(body["labels"])) return normalizeLabels(body["labels"]);
-  return [];
-}
 
 /** Reads the display/placement priority order of a place card (lower comes first). */
 export function placeOrder(body: unknown): number {
@@ -66,52 +40,131 @@ export function placeOrder(body: unknown): number {
   return typeof order === "number" && Number.isFinite(order) ? order : 999;
 }
 
-/** Derives K-635 fact labels from a daemon `os` string (e.g. `"linux arm64"` or `"darwin arm64"`). */
-export function factLabelsFromOs(os: string | null | undefined): string[] {
-  if (!os) return [];
-  const parts = os.trim().split(/\s+/);
-  const platform = parts[0] ?? "";
-  const arch = parts[1] ?? "";
-  if (!platform && !arch) return [];
-  return machineFacts({ os: platform, arch }).map((fact) => fact.label);
+/** The leaf of a machine: the `place` leaf that names its place card. null for `place-edge` and for a non-place. */
+export function machineLeaf(graph: Graph, card: Card): MemberId | null {
+  if (!isMachineCard(card)) return null;
+  return findLeaf(graph, "place", card.id);
 }
 
-/** Summarizes a place card's manual labels, live fact labels, online state, and placement order. */
-export function describePlace(card: Card, runtime: PlaceRuntimeInfo): PlaceCandidate {
-  const labels = manualPlaceLabels(capabilityConfig(card, "place"));
-  const os = runtime.os ?? null;
-  const factLabels = factLabelsFromOs(os);
-  const allLabels = [...new Set([...labels, ...factLabels])];
+/** The names of the sets that hold the leaf, through other sets too. */
+export function setsOf(graph: Graph, leafId: MemberId | null): string[] {
+  if (leafId === null) return [];
+  const names = [...graph.members.values()].flatMap((member) =>
+    member.kind === "set" && graph.leavesOf.get(member.id)?.has(leafId) === true ? [member.name] : [],
+  );
+  return names.toSorted((a, b) => a.localeCompare(b));
+}
+
+/** Summarizes a place card: its sets, online state, and placement order. */
+export function describePlace(graph: Graph, card: Card, runtime: PlaceRuntimeInfo): PlaceCandidate {
   return {
     id: card.id,
     name: cardTitle(card),
     online: runtime.online,
-    os,
+    os: runtime.os ?? null,
     order: placeOrder(capabilityConfig(card, "place")),
-    labels,
-    factLabels,
-    allLabels,
+    sets: setsOf(graph, machineLeaf(graph, card)),
   };
 }
 
 /**
- * Returns every place card in `graph` whose manual + live fact labels satisfy `["deploy", ...runsOn]` (K-610),
- * ordered by `order` ascending then `id`. Evaluates live so labels added after an Ask was created appear immediately.
+ * The Member that one entry of a `RunOnTarget` names: its id, the id of a machine's place card, or else its name in
+ * any case. A name that two Members share names neither, so a typo never picks a machine by accident.
+ */
+export function resolveRunOnRef(
+  graph: Graph,
+  ref: string,
+): { readonly member: MemberId } | { readonly problem: string } {
+  if (graph.members.has(ref as MemberId)) return { member: ref as MemberId };
+  const card = graph.cards.get(ref as CardId);
+  const leaf = card === undefined ? null : machineLeaf(graph, card);
+  if (leaf !== null) return { member: leaf };
+  const wanted = ref.trim().toLowerCase();
+  const named = [...graph.members.values()].filter(
+    (member) => member.kind !== "identity" && member.name.toLowerCase() === wanted,
+  );
+  if (named.length === 1) return { member: named[0]!.id };
+  return {
+    problem:
+      named.length === 0
+        ? `No Member or machine is named "${ref}".`
+        : `${named.length} Members are named "${ref}": name one by its id (${named.map((member) => member.id).join(", ")}).`,
+  };
+}
+
+const byOrder = (graph: Graph) => (a: CardId, b: CardId) =>
+  placeOrder(capabilityConfig(graph.cards.get(a)!, "place")) -
+    placeOrder(capabilityConfig(graph.cards.get(b)!, "place")) || a.localeCompare(b);
+
+/**
+ * The machines that a `RunOnTarget` names, in priority order: one Member's machines by order (K-609), a list group by
+ * group, or the machines in every Member of `allOf`. Only machines of `within` count; with no target, every machine
+ * of `within`. `{ problem }` names an entry that resolves to no Member.
+ */
+export function resolveRunOn(
+  graph: Graph,
+  target: RunOnTarget | undefined,
+  within: MemberId,
+): { readonly places: readonly CardId[] } | { readonly problem: string } {
+  const allowed = graph.leavesOf.get(within) ?? new Set<MemberId>();
+  const machines = [...graph.cards.values()].flatMap((card) => {
+    const leaf = machineLeaf(graph, card);
+    return leaf !== null && allowed.has(leaf) ? [{ id: card.id, leaf }] : [];
+  });
+  const placesOf = (member: MemberId) => {
+    const leaves = graph.leavesOf.get(member) ?? new Set<MemberId>();
+    return machines.filter((machine) => leaves.has(machine.leaf)).map((machine) => machine.id);
+  };
+  const resolveAll = (
+    refs: readonly string[],
+  ): { readonly members: readonly MemberId[] } | { readonly problem: string } => {
+    const members: MemberId[] = [];
+    for (const ref of refs) {
+      const resolved = resolveRunOnRef(graph, ref);
+      if ("problem" in resolved) return resolved;
+      members.push(resolved.member);
+    }
+    return { members };
+  };
+  if (target === undefined) return { places: machines.map((machine) => machine.id).toSorted(byOrder(graph)) };
+  if (typeof target === "string" || Array.isArray(target)) {
+    const refs: readonly string[] = typeof target === "string" ? [target] : target;
+    const resolved = resolveAll(refs);
+    if ("problem" in resolved) return resolved;
+    const places: CardId[] = [];
+    for (const member of resolved.members)
+      for (const place of placesOf(member).toSorted(byOrder(graph))) if (!places.includes(place)) places.push(place);
+    return { places };
+  }
+  const resolved = resolveAll((target as { readonly allOf: readonly string[] }).allOf);
+  if ("problem" in resolved) return resolved;
+  const [first = [], ...rest] = resolved.members.map(placesOf);
+  return { places: first.filter((place) => rest.every((other) => other.includes(place))).toSorted(byOrder(graph)) };
+}
+
+/** A `RunOnTarget` as one line of text for an Ask and an error. */
+export const runOnText = (target: RunOnTarget | undefined): string =>
+  target === undefined
+    ? "any machine"
+    : typeof target === "string"
+      ? target
+      : Array.isArray(target)
+        ? (target as readonly string[]).join(", then ")
+        : (target as { readonly allOf: readonly string[] }).allOf.join(" and ");
+
+/**
+ * K-610: the machines of `Deploy machines` that a deploy's `runsOn` names, in priority order, with their live state.
+ * Evaluated live, so a machine added to a set after an Ask was made shows at once. An entry that names no Member, or
+ * two, fails the call as invalid.
  */
 export function matchingPlaces(
   graph: Graph,
-  runsOn: readonly string[],
+  runsOn: RunOnTarget | undefined,
   statusOf: (placeId: CardId) => PlaceRuntimeInfo,
 ): PlaceCandidate[] {
-  const required = deployLabels(runsOn.map((label) => label.trim().toLowerCase()).filter(Boolean));
-  const matches: PlaceCandidate[] = [];
-  for (const card of graph.cards.values()) {
-    // `runsOn` picks a machine: place-edge runs no machine workload.
-    if (!isPlaceCard(card) || card.id === PLACE_EDGE_ID) continue;
-    const candidate = describePlace(card, statusOf(card.id));
-    if (required.every((need) => candidate.allLabels.includes(need))) matches.push(candidate);
-  }
-  return matches.sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));
+  const resolved = resolveRunOn(graph, runsOn, DEPLOY_SET_ID);
+  if ("problem" in resolved) throw new PluginError("invalid", `runsOn: ${resolved.problem}`);
+  return resolved.places.map((id) => describePlace(graph, graph.cards.get(id)!, statusOf(id)));
 }
 
 // ── Deterministic app card IDs (matches all existing migrated v2 app cards) ──

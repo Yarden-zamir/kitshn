@@ -72,11 +72,6 @@ const memberByName = (graph: Graph, name: string): MemberId | null => {
   return null;
 };
 
-const placeLabels = (body: unknown): string[] => {
-  const labels =
-    typeof body === "object" && body !== null ? (body as Record<string, unknown>)["labels"] : undefined;
-  return Array.isArray(labels) ? labels.filter((label): label is string => typeof label === "string") : [];
-};
 
 export function resolveSuggest(graph: Graph, suggest: Suggest | null | undefined): ResolvedSuggest {
   const roomName = suggest?.room;
@@ -148,13 +143,9 @@ export function resolveSuggest(graph: Graph, suggest: Suggest | null | undefined
       }
       case "machine": {
         const places = [...graph.cards.values()].filter(
-          (card) =>
-            isPlaceCard(card) &&
-            ("name" in who
-              ? cardTitle(card).toLowerCase() === who.name.toLowerCase()
-              : who.labels.every((label) => placeLabels(capabilityConfig(card, "place")).includes(label))),
+          (card) => isPlaceCard(card) && cardTitle(card).toLowerCase() === who.name.toLowerCase(),
         );
-        const what = "name" in who ? who.name : `labels ${who.labels.join(", ")}`;
+        const what = who.name;
         if (places.length === 0)
           push({
             label: what,

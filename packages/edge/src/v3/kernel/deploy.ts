@@ -7,6 +7,8 @@
 //   no size cap of a request applies, and an offline machine fails at once. `deploy.job_status` reads a Job's output.
 import {
   hasFullControl,
+  DEPLOY_SET_NAME,
+  RunOnTargetSchema,
   EVERYONE_MEMBER_ID,
   KITSHN_ROOM_ID,
   PLACE_EDGE_ID,
@@ -81,6 +83,7 @@ import {
   deriveAppCardId,
   findCardByRepoKey,
   matchingPlaces,
+  runOnText,
   type PlaceCandidate,
   type PlaceRuntimeInfo,
 } from "./placement.ts";
@@ -334,7 +337,8 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           driver: Schema.Literals(["compose", "cf-worker", "site"]),
           hostnames: Schema.Array(Hostname).check(Schema.isMaxLength(5)),
           cardId: Schema.optionalKey(Schema.NullOr(CardIdSchema)),
-          runsOn: Schema.optionalKey(Schema.Array(Text).check(Schema.isMaxLength(20))),
+          /** The machines that may run a new card (`RunOnTarget`), always among Deploy machines (K-610). */
+          runsOn: Schema.optionalKey(RunOnTargetSchema),
           /** The Room and Wires that the recipe suggests for a new card; only a first deploy reads it. */
           suggest: Schema.optionalKey(Schema.NullOr(Suggest)),
           /** The env keys of the app, which the Ask of a first deploy lists. */
@@ -426,16 +430,16 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           const bind = { suggest: input.suggest ?? null };
           // The first hostname is the address of the card, so the order stays; the Ask text sorts them.
           const hostnames = [...new Set(input.hostnames.map((host) => host.toLowerCase()))];
-          const runsOn = [
-            ...new Set((input.runsOn ?? ["docker"]).map((label) => label.toLowerCase())),
-          ].sort();
+          const runsOn = input.runsOn;
           // The Ask text is also its argsHash: it names everything that the new card gets, so an approval covers
           // exactly this card and a call with other hostnames or Room makes a new Ask.
-          // A Worker, and a site with no `runsOn`, run on place-edge; the rest on a machine that the labels pick.
+          // A Worker, and a site with no `runsOn`, run on place-edge; the rest on a machine of Deploy machines.
           const onEdge =
             input.driver === "cf-worker" || (input.driver === "site" && input.runsOn === undefined);
           const what = { "cf-worker": "Worker app", site: "site", compose: "Compose app" }[input.driver];
-          const where = onEdge ? "" : ` on a machine with ${["deploy", ...runsOn].join(", ")}`;
+          const where = onEdge
+            ? ""
+            : ` on a machine of ${DEPLOY_SET_NAME}${runsOn === undefined ? "" : ` for runsOn ${JSON.stringify(runsOn)}`}`;
           const suggested =
             suggestion.missingRoom === null && suggestion.wires.length === 0
               ? ""
@@ -477,7 +481,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               if (askedPlace === null)
                 throw new PluginError(
                   "invalid",
-                  `No machine has the labels ${["deploy", ...runsOn].join(", ")}. Add them in Machines first.`,
+                  `No machine of ${DEPLOY_SET_NAME} is in ${runOnText(runsOn)}. Add one to those sets first.`,
                 );
               requirements.push(control(cardTarget(askedPlace.id)));
             }
@@ -488,7 +492,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               text,
               requirements,
               askable: zoneNeeds,
-              placeCriteria: { runsOn },
+              placeCriteria: runsOn === undefined ? {} : { runsOn },
               ...(repoRun === undefined ? {} : { repoRun }),
               deploy,
               bind,
@@ -500,7 +504,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             if (placeId === null)
               throw new PluginError(
                 "refused",
-                `Refused: needs control on a machine with the labels ${["deploy", ...runsOn].join(", ")}.`,
+                `Refused: needs control on a machine of ${DEPLOY_SET_NAME} in ${runOnText(runsOn)}.`,
               );
           }
 

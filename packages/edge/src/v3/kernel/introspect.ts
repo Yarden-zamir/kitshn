@@ -315,6 +315,7 @@ export function readStateSummary(
       verifier: member.kind === "leaf" ? member.verifier : null,
       externalId: member.kind === "leaf" ? member.externalId : null,
       memberIds: [...childrenOf(member)],
+      managedBy: member.kind === "set" ? (member.managedBy ?? null) : null,
     })),
     asksToAnswer: answerableAsks(source.sql, graph, viewer, now).map((ask) => askSummary(ask, graph, now)),
     myAsks: callerAsks(source.sql, viewer, now).map((ask) => askSummary(ask, graph, now)),

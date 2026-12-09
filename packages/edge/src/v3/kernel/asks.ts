@@ -6,6 +6,7 @@ import {
   ASK_DURATIONS,
   EVERYONE_MEMBER_ID,
   LEVELS,
+  RunOnTargetSchema,
   canUsePasskey,
   cardTarget,
   evaluateRule,
@@ -21,7 +22,7 @@ import {
 import { Schema } from "effect";
 import * as store from "../db/store.ts";
 import { cardTitle, nameOf } from "./graph.ts";
-import { matchingPlaces, type PlaceRuntimeInfo } from "./placement.ts";
+import { matchingPlaces, runOnText, type PlaceRuntimeInfo } from "./placement.ts";
 import { SuggestedWireView, cardRooms } from "./suggest.ts";
 
 /** A pending Ask expires after a day. */
@@ -44,6 +45,10 @@ export const RequirementSchema = Schema.Union([
     ...requirementFields,
   }),
 ]);
+
+/** Where an Ask that places a new card looks for machines: the `runsOn` of the deploy, if any. */
+export const PlaceCriteriaSchema = Schema.Struct({ runsOn: Schema.optionalKey(RunOnTargetSchema) });
+export type PlaceCriteria = typeof PlaceCriteriaSchema.Type;
 
 /**
  * What an Ask stores. It never holds a secret: `text` is the exact text that the approver sees, rendered from the
@@ -70,8 +75,11 @@ const AskSpec = Schema.Struct({
   labels: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
   /** The window that the caller asks for. The approver's duration strip starts there. */
   requestedDuration: Schema.Literals(ASK_DURATIONS),
-  /** Live machine-selection criteria for Asks that place a new card (`deploy.ensure_card`). */
-  placeCriteria: Schema.optionalKey(Schema.Struct({ runsOn: Schema.Array(Schema.String) })),
+  /**
+   * Live machine-selection criteria for Asks that place a new card (`deploy.ensure_card`): the `runsOn` of the recipe,
+   * among the machines of Deploy machines (K-610).
+   */
+  placeCriteria: Schema.optionalKey(PlaceCriteriaSchema),
   /**
    * The first deploy of an app (`deploy.ensure_card`): the Room that its card gets unless the approver picks another,
    * a suggested Room that does not exist yet (the approver's default is to create it), its suggested Wires, and the
@@ -213,8 +221,8 @@ export interface AskPlaceChoice {
   readonly id: CardId;
   readonly label: string;
   readonly detail: string;
-  readonly labels: readonly string[];
-  readonly factLabels: readonly string[];
+  /** The names of the Member sets that hold the machine. */
+  readonly sets: readonly string[];
   readonly online: boolean;
   readonly canApprove: boolean;
 }
@@ -222,8 +230,8 @@ export interface AskPlaceChoice {
 /**
  * The Ask as the Approval UI reads it, with the names it shows, so `/ask/<askId>` renders without `/api/state`. Only
  * the caller and the approvers read it. A Member, card or Room that is gone shows its id. When the Ask carries
- * `placeCriteria`, matching machines are resolved LIVE from the current graph and machine status so newly added
- * labels appear immediately on existing pending Asks.
+ * `placeCriteria`, matching machines are resolved LIVE from the current graph and machine status so a machine added to
+ * a set appears immediately on existing pending Asks.
  */
 export function askView(ask: store.Ask, graph: Graph, now: number, options?: AskViewOptions) {
   const spec = decodeSpec(ask.spec);
@@ -254,8 +262,7 @@ export function askView(ask: store.Ask, graph: Graph, now: number, options?: Ask
         id: place.id,
         label: place.name,
         detail: place.os ?? (place.online ? "online" : "offline"),
-        labels: [...place.labels],
-        factLabels: [...place.factLabels],
+        sets: [...place.sets],
         online: place.online,
         canApprove,
       };
@@ -279,7 +286,7 @@ export function askView(ask: store.Ask, graph: Graph, now: number, options?: Ask
     intent: spec.intent,
     labels: spec.labels ?? null,
     requestedDuration: spec.requestedDuration,
-    placeRunsOn: spec.placeCriteria ? [...spec.placeCriteria.runsOn] : null,
+    placeRunsOn: spec.placeCriteria === undefined ? null : runOnText(spec.placeCriteria.runsOn),
     choices,
     chosenPlaceId: spec.answer?.choice ?? null,
     deploy: spec.deploy === undefined ? null : deployView(spec.deploy, ask, graph, now, options?.viewer),
