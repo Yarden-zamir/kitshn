@@ -622,7 +622,7 @@ export class ActiveTrySite {
         },
       });
     }
-    if (path === "login") {
+    if (path === "login" || path === "login/passkey") {
       if (request.method !== "GET") return fail(405, "invalid", "Use GET.");
       const next = safeNext(url.searchParams.get("next"), url.origin);
       if (next === null) return fail(400, "invalid", "next is a path of this site.");

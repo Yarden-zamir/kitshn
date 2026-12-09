@@ -489,7 +489,8 @@ const contentKeys = new Map<string, ReturnType<typeof accessKeys>>();
 
 /**
  * The Access apps whose tokens prove a visitor of a content host. A v2 page or file: the admin app and the login apps
- * of its host (K-1004). A card host: the admin app and every app in `cf_objects`; none of them proves a passkey.
+ * of its host (K-1004). A card host: the admin app and every app in `cf_objects`; only an Active Site passkey login app
+ * proves a passkey (`accessAudiences`).
  */
 async function contentAudiences(
   env: V3Env,
@@ -506,7 +507,8 @@ async function contentAudiences(
       login: audTags(env.ACCESS_ADMIN_AUD, env.FILES_LOGIN_AUD),
       passkey: audTags(env.FILES_PASSKEY_AUD),
     };
-  return { login: [...audTags(env.ACCESS_ADMIN_AUD), ...(await stub.contentAudiences())], passkey: [] };
+  const own = await stub.contentAudiences();
+  return { login: [...audTags(env.ACCESS_ADMIN_AUD), ...own.login], passkey: own.passkey };
 }
 
 /** The person of a content read, from its Access tokens. Null without Access, without a token, or for a bad token. */

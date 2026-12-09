@@ -57,8 +57,12 @@ export const accessKeys = (teamDomain: string): JWTVerifyGetKey =>
 
 // ── content logins (K-1004) ─────────────────────────────────────────────────
 
-/** K-1004: the cookie where the v2 Worker kept the token of one login step of `pages.<zone>` or `files.<zone>`. */
+/**
+ * K-1004: the cookie where the v2 Worker kept the token of one login step of `pages.<zone>` or `files.<zone>`. An
+ * Active Site keeps its passkey login token in the passkey one (`site/router.ts`).
+ */
 const stepCookie = (step: "login" | "passkey") => `__Host-kitshn-${step}-token`;
+export const PASSKEY_STEP_COOKIE = stepCookie("passkey");
 
 /** Every value of a cookie: a browser can send two with the same name (another path or a parent domain). */
 const cookieValues = (header: string | null, name: string) =>

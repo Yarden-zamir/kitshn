@@ -9,7 +9,7 @@ An Active Site is a `site` card with a small backend at `/_kitshn/*` on its own 
 - Cloudflare Access signs people in, as on every kitshn card. The Wires of the card decide the level of each caller: `view`, `use` or `control`.
 - A caller is a principal. When an identity Member (an account) holds your email login and your phone token, both leaves are the same principal. Rows that you add on your phone are yours on your laptop too, and `:me` in a query is the same.
 - The built-in Member `everyone` stands for anonymous visitors:
-  - `everyone` with `view`: anyone reads. Members with a `use` Wire sign in at `/_kitshn/login` to write; `kitshn.login()` sends them there.
+  - `everyone` with `view`: anyone reads. Members with a `use` Wire sign in at `/_kitshn/login` to write; `kitshn.login()` sends them there. A Wire that needs a passkey, such as the owner's Wire on the Room kitshn, signs in at `/_kitshn/login/passkey` instead; `kitshn.login()` goes there when only a passkey helps. On a site that has writers of both kinds, send a person whose Wires all need a passkey to `/_kitshn/login/passkey` yourself.
   - `everyone` with `use`: anyone writes. An anonymous visitor has no principal, so `author` rules and personal keys (`kv/me/*`) never match them.
   - No `everyone` Wire: the whole host is private behind Access.
 - `kitshn deploy` publishes the files, then sends the Active Site fields of the recipe with `site.configure`. A recipe with no Active Site field leaves the config of the card as it is.
@@ -45,7 +45,7 @@ To disable an Active Site from its recipe after removing all other Active Site f
 import kitshn from "/_kitshn/sdk.js";
 
 await kitshn.me(); // { signedIn, principalId, name, level, canView, canUse, canControl, ... }
-kitshn.login(); // to /_kitshn/login, then back to this page
+kitshn.login(); // to /_kitshn/login (or /_kitshn/login/passkey), then back to this page
 
 const doc = kitshn.state({ debounceMs: 200 }); // get, set, patch, subscribe
 const key = kitshn.kv("score"); // get, set, patch, delete, subscribe

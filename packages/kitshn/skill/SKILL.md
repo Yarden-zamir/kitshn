@@ -81,7 +81,7 @@ export default defineApps(({ repo }) => {
 
 ## Active Sites
 
-A `site` card with Active Site fields gets a backend at `/_kitshn/*` on its own host: one SQLite Durable Object (`SiteDO`) per card, no server and no visitor account. Access signs people in; the Wires of the card give each caller `view`, `use` or `control`. An identity Member (an account) makes the email login and the phone token of one person the same principal, so their rows and `kv/me/*` keys follow them across devices. `everyone` with `view` lets anyone read (writers sign in at `/_kitshn/login`); `everyone` with `use` lets anyone write. The full guide with five copy-paste apps: [docs/user/active-sites.md](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/active-sites.md).
+A `site` card with Active Site fields gets a backend at `/_kitshn/*` on its own host: one SQLite Durable Object (`SiteDO`) per card, no server and no visitor account. Access signs people in; the Wires of the card give each caller `view`, `use` or `control`. An identity Member (an account) makes the email login and the phone token of one person the same principal, so their rows and `kv/me/*` keys follow them across devices. `everyone` with `view` lets anyone read (writers sign in at `/_kitshn/login`, or `/_kitshn/login/passkey` for a Wire that needs a passkey; `kitshn.login()` picks the path); `everyone` with `use` lets anyone write. The full guide with five copy-paste apps: [docs/user/active-sites.md](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/active-sites.md).
 
 ```ts
 import { defineApp, site } from "kitshn";

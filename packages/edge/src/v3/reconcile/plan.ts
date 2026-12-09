@@ -4,12 +4,10 @@ import {
   EVERYONE_MEMBER_ID,
   KITSHN_ROOM_ID,
   atLeast,
-  cardTarget,
   compileAccess,
   effectiveAudience,
   getLeaf,
   isActive,
-  isFullGrant,
   leavesOf,
   roomTarget,
   type AccessAllow,
@@ -18,8 +16,7 @@ import {
   type Graph,
   type PauseMode,
 } from "@kitshn/core/client";
-import { LOGIN_PATH, activeConfigOf, hasActiveFeatures, hookTokenCards } from "../shared/active-site.ts";
-import { SITE_KIND } from "../shared/kinds.ts";
+import { LOGIN_PASSKEY_PATH, LOGIN_PATH, hookTokenCards, siteLogins } from "../shared/active-site.ts";
 
 /** Everything kitshn makes in Access has a name with this start, so kitshn never touches other objects (K-408). */
 export const ACCESS_NAME_PREFIX = "kitshn ";
@@ -313,6 +310,8 @@ export const FRESH_PASSKEY_NAME = `${ACCESS_NAME_PREFIX}fresh passkey` as const;
 const MINUTE = 60_000;
 /** K-109 */
 const SESSION_MS = 720 * 60 * MINUTE;
+/** The session of an Active Site passkey login app, as long as its MFA session and the pages passkey login (K-1004). */
+const PASSKEY_LOGIN_MS = 24 * 60 * MINUTE;
 /**
  * The cap of a timed Wire rounds up to this step, so the app body changes at most once per step and not on every
  * run. Known limit: a session may outlast the Wire by less than one step; K-409 revokes it at the end. Revisit if
@@ -375,8 +374,7 @@ const formatDuration = (ms: number) =>
   ms % (60 * MINUTE) === 0 ? `${ms / (60 * MINUTE)}h` : `${ms / MINUTE}m`;
 
 /** K-109, capped to the remaining time of the shortest timed Wire behind the app (section 2.3). */
-export function sessionDuration(access: AccessPolicy, now: number): string {
-  const base = SESSION_MS;
+export function sessionDuration(access: AccessPolicy, now: number, base = SESSION_MS): string {
   const ends = access.allow.flatMap((entry) => (entry.endsAt === null ? [] : [entry.endsAt]));
   if (access.bypass || ends.length === 0) return formatDuration(base);
   const remaining = Math.min(...ends) - now;
@@ -495,31 +493,6 @@ export function opensPublicOps(graph: Graph, now: number, pauseMode: PauseMode):
   );
 }
 
-/**
- * Active Sites, public read with signed-in writes: who the login app on `<host>/_kitshn/login` admits, or null for no
- * such app. It exists only for an Active Site card that everyone views (a Bypass on the host, so not in `lockdown`)
- * but not uses, and only while a Member other than `everyone` holds a full `use` or `control` grant. It admits only
- * those Members, so `/_kitshn/me` tells a writer from a reader. A private site and an open one keep one app.
- */
-export function siteLoginAccess(
-  graph: Graph,
-  cardId: CardId,
-  access: AccessPolicy,
-  now: number,
-): AccessPolicy | null {
-  const card = graph.cards.get(cardId);
-  if (card?.kind !== SITE_KIND || !access.bypass || !hasActiveFeatures(activeConfigOf(card.body)))
-    return null;
-  const writers = effectiveAudience(graph, cardTarget(cardId), now).grants.filter(
-    (grant) => isFullGrant(grant) && !grant.needsPasskey && atLeast(grant.level, "use"),
-  );
-  if (writers.some((grant) => grant.leafId === EVERYONE_MEMBER_ID)) return null;
-  const allow = access.allow.filter((entry) =>
-    writers.some((grant) => grant.leafId === entry.leafId && grant.needsPasskey === entry.needsPasskey),
-  );
-  return allow.length === 0 ? null : { cardId, bypass: false, allow };
-}
-
 /** The key of the `/public/op` application. No card id starts with `:`, so no card key equals one. */
 export const PUBLIC_OP_KEY = ":public-op";
 
@@ -583,7 +556,7 @@ export function planDesired({
   const missingTokens = new Set<string>();
   const hookTargets = new Set<CardId>(hookTokenCards(graph, now, pauseMode));
   const accessOf = new Map<CardId, { access: AccessPolicy; policyKeys: string[] }>();
-  const loginPolicyKeys = new Map<CardId, string[]>();
+  const loginPolicyKeys = new Map<string, string[]>();
   /** The host rule of each tunnel exposure; the path rules come later. */
   const ingress = new Map<string, IngressRule[]>();
   const hostnames = new Set<string>();
@@ -612,16 +585,27 @@ export function planDesired({
         policyKeys: compiled.policyKeys,
       },
     });
-    const login = siteLoginAccess(graph, cardId, compiled.access, now);
-    if (login !== null) {
-      let loginKeys = loginPolicyKeys.get(cardId);
-      if (loginKeys === undefined) {
-        const policies = policiesOf(cardId, login, serviceTokenId, missingTokens, "login-");
+    const logins = siteLogins(graph, cardId, compiled.access, now);
+    /** A second app of the card on a path of its host, with policies of their own role prefix. */
+    const loginApp = (
+      path: string,
+      access: AccessPolicy,
+      scope: string,
+      base: number,
+      pathCookie: boolean,
+    ) => {
+      const cacheKey = `${cardId}:${scope}`;
+      let keys = loginPolicyKeys.get(cacheKey);
+      if (keys === undefined) {
+        const policies = policiesOf(cardId, access, serviceTokenId, missingTokens, scope);
+        // K-1723: the Worker reads the passkey app's AUD as a passkey proof, so the app never gets a plain policy.
+        if (path === LOGIN_PASSKEY_PATH && policies.some((policy) => policy.body.mfa_config === undefined))
+          throw new Error(`The passkey login app of ${cardId} would admit a login without a passkey`);
         objects.push(...policies);
-        loginKeys = policies.map((policy) => policy.key);
-        loginPolicyKeys.set(cardId, loginKeys);
+        keys = policies.map((policy) => policy.key);
+        loginPolicyKeys.set(cacheKey, keys);
       }
-      const domain = `${hostname}${LOGIN_PATH}`;
+      const domain = `${hostname}${path}`;
       objects.push({
         kind: "access_app",
         key: appKey(cardId, domain),
@@ -629,13 +613,19 @@ export function planDesired({
           name: `${ACCESS_NAME_PREFIX}${domain}`,
           type: "self_hosted",
           domain,
-          session_duration: sessionDuration(login, now),
+          session_duration: sessionDuration(access, now, base),
           same_site_cookie_attribute: "lax",
-          path_cookie_attribute: false,
-          policyKeys: loginKeys,
+          path_cookie_attribute: pathCookie,
+          policyKeys: keys,
         },
       });
-    }
+    };
+    // The plain app's cookie covers the host, so the Worker reads it on every `/_kitshn/*` route.
+    if (logins.plain !== null) loginApp(LOGIN_PATH, logins.plain, "login-", SESSION_MS, false);
+    // The passkey app keeps its cookie on its path, so it never replaces the host app's cookie of a private site;
+    // the Worker copies its token to a host cookie of its own (`site/router.ts`).
+    if (logins.passkey !== null)
+      loginApp(LOGIN_PASSKEY_PATH, logins.passkey, "login-passkey-", PASSKEY_LOGIN_MS, true);
     return compiled.access;
   };
 

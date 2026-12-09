@@ -39,7 +39,7 @@ import * as store from "../db/store.ts";
 import { ACCESS_KIND, importV2, upgradeImportedV2 } from "../migrate/import.ts";
 import { FILE_KIND, REPO_KIND, SECRET_STORE, SITE_KIND } from "../shared/kinds.ts";
 import { SITE_RETENTION_MS, deletedSites, forgetDeletedSite, nextSitePurge } from "./site-retention.ts";
-import type { ContentLogin } from "../plugins/cf-access.ts";
+import type { ContentAudiences, ContentLogin } from "../plugins/cf-access.ts";
 import { PluginError, isPluginOff, type Plugin, type PluginOff } from "../plugins/contract.ts";
 import { FilesData, cardPrefix } from "../plugins/files.ts";
 import {
@@ -2022,7 +2022,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   /** RPC of the Worker: the AUD tags of the Access apps, for the JWT check of a content request. */
-  contentAudiences(): string[] {
+  contentAudiences(): ContentAudiences {
     return accessAudiences(this.ctx.storage.sql);
   }
 

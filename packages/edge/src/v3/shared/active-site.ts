@@ -2,11 +2,15 @@
 // primitives that a backend implements, and the pure checks that every backend shares. No Cloudflare type appears
 // here, so a machine backend (`bun:sqlite`, local disk, native WebSocket) can implement the same contract.
 import {
+  EVERYONE_MEMBER_ID,
   atLeast,
   cardTarget,
   compileAccess,
+  effectiveAudience,
   evaluateRule,
+  isFullGrant,
   kernelOps,
+  type AccessPolicy,
   type CardId,
   type Graph,
   type Level,
@@ -20,8 +24,58 @@ import { SITE_KIND } from "./kinds.ts";
 export const ACTIVE_PREFIX = "/_kitshn/";
 /** The same prefix as a relative upload path. */
 export const RESERVED_UPLOAD_PREFIX = "_kitshn/";
-/** The path that the Active Site login app of Access guards (`siteLoginAccess`). */
+/** The path of the plain login app of an Active Site (`siteLogins`). */
 export const LOGIN_PATH = `${ACTIVE_PREFIX}login`;
+/**
+ * The path of the passkey login app of an Active Site (`siteLogins`). That app only ever holds a passkey policy, so the
+ * AUD of its token proves a passkey (K-1723); an Access token carries no MFA claim of its own.
+ */
+export const LOGIN_PASSKEY_PATH = `${LOGIN_PATH}/passkey`;
+
+/** Who the login apps of an Active Site admit; null for no such app. */
+export interface SiteLogins {
+  /** `<host>/_kitshn/login`: the Members of a full grant above what `everyone` holds that needs no passkey. */
+  readonly plain: AccessPolicy | null;
+  /** `<host>/_kitshn/login/passkey`: the people of such a grant that needs a passkey, and no one else. */
+  readonly passkey: AccessPolicy | null;
+}
+
+/**
+ * K-415: the login apps of an Active Site card. A site that everyone views (a Bypass on the host) but does not use gets a plain
+ * app for its writers, so `/_kitshn/me` tells a writer from a reader; an open site and a private one get none, because
+ * the host app already names the caller. Any Active Site, also a private one or one in `lockdown`, gets a passkey app
+ * while a person holds a passkey grant that the host login cannot prove (on a public site only `use` and up count).
+ * The two apps never share a policy: a plain policy on the passkey app would let a plain login count as a passkey one.
+ * Known limit: on a site with both apps, a visitor whose grants all need a passkey must open `/_kitshn/login/passkey`
+ * directly, because Access answers `/_kitshn/login` first. Revisit if Access tokens get an MFA claim.
+ */
+export function siteLogins(graph: Graph, cardId: CardId, access: AccessPolicy, now: number): SiteLogins {
+  const card = graph.cards.get(cardId);
+  if (card?.kind !== SITE_KIND || !hasActiveFeatures(activeConfigOf(card.body)))
+    return { plain: null, passkey: null };
+  const minimum: Level = access.bypass ? "use" : "view";
+  const grants = effectiveAudience(graph, cardTarget(cardId), now).grants.filter(
+    (grant) => isFullGrant(grant) && atLeast(grant.level, minimum),
+  );
+  const everyoneUses = grants.some((grant) => grant.leafId === EVERYONE_MEMBER_ID && !grant.needsPasskey);
+  if (access.bypass && everyoneUses) return { plain: null, passkey: null };
+  const admitted = (passkey: boolean): AccessPolicy | null => {
+    const leaves = new Set(
+      grants
+        .filter((grant) => grant.needsPasskey === passkey && grant.leafId !== EVERYONE_MEMBER_ID)
+        .map((grant) => grant.leafId),
+    );
+    // Only a person proves a passkey (guardrail 1), so the passkey app admits people only.
+    const allow = access.allow.filter(
+      (entry) =>
+        entry.needsPasskey === passkey &&
+        leaves.has(entry.leafId) &&
+        (!passkey || entry.verifier === "person"),
+    );
+    return allow.length === 0 ? null : { cardId, bypass: false, allow };
+  };
+  return { plain: access.bypass ? admitted(false) : null, passkey: admitted(true) };
+}
 
 // ── Outgoing hooks ───────────────────────────────────────────────────────────
 

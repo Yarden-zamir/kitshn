@@ -582,6 +582,74 @@ describe("Active Site split login", () => {
     });
   });
 
+  const owner = wire("owner", { room: "work" }, "bob", { level: "control", needsPasskey: true });
+  const sessionOf = (objects: readonly DesiredCfObject[], key: string) =>
+    ofKind(objects, "access_app").find((app) => app.key === key)?.body.session_duration;
+
+  it("adds only a passkey login app, with only a passkey policy, when every writer of a public site needs a passkey", () => {
+    const passkeyReader = wire("reader", { card: "site" }, "carol", { needsPasskey: true });
+    const { objects } = plan(world([owner, passkeyReader], { publicSite: true, site: activeSite }), [r2]);
+    expect(apps(objects)).toEqual([
+      {
+        key: "site:site.example.com",
+        domain: "site.example.com",
+        pathCookie: undefined,
+        policies: ["site:bypass"],
+      },
+      {
+        key: "site:site.example.com/_kitshn/login/passkey",
+        domain: "site.example.com/_kitshn/login/passkey",
+        pathCookie: true,
+        policies: ["site:login-passkey-people-passkey"],
+      },
+    ]);
+    // Everyone views already, so a passkey view Wire opens no login.
+    expect(policyOf(objects, "site:login-passkey-people-passkey")).toMatchObject({
+      decision: "allow",
+      include: [{ email: { email: "bob@example.com" } }],
+      mfa_config: { allowed_authenticators: ["biometrics", "security_key"] },
+    });
+    expect(sessionOf(objects, "site:site.example.com/_kitshn/login/passkey")).toBe("24h");
+  });
+
+  it("keeps plain and passkey writers of a public site on two apps that share no policy", () => {
+    const writer = wire("writer", { card: "site" }, "alice", { level: "use" });
+    const { objects } = plan(world([writer, owner], { publicSite: true, site: activeSite }), [r2]);
+    expect(apps(objects).map(({ domain, policies }) => [domain, policies])).toEqual([
+      ["site.example.com", ["site:bypass"]],
+      ["site.example.com/_kitshn/login", ["site:login-people"]],
+      ["site.example.com/_kitshn/login/passkey", ["site:login-passkey-people-passkey"]],
+    ]);
+    expect(policyOf(objects, "site:login-people")).toEqual({
+      name: "kitshn site login-people",
+      decision: "allow",
+      include: [{ email: { email: "alice@example.com" } }],
+      require: [],
+      exclude: [],
+    });
+    expect(policyOf(objects, "site:login-passkey-people-passkey")?.include).toEqual([
+      { email: { email: "bob@example.com" } },
+    ]);
+  });
+
+  it("adds a passkey login app to a private Active Site and in lockdown, but none to an open one", () => {
+    const passkeyReader = wire("reader", { card: "site" }, "carol", { needsPasskey: true });
+    const domains = (objects: readonly DesiredCfObject[]) => apps(objects).map((app) => app.domain);
+    const passkeyApp = ["site.example.com", "site.example.com/_kitshn/login/passkey"];
+    const own = plan(world([owner, passkeyReader], { site: activeSite }), [r2]).objects;
+    expect(domains(own)).toEqual(passkeyApp);
+    // On a private site the host login proves no passkey, so a passkey view Wire needs the passkey app too.
+    expect(policyOf(own, "site:login-passkey-people-passkey")?.include).toEqual([
+      { email: { email: "bob@example.com" } },
+      { email: { email: "carol@example.com" } },
+    ]);
+    const locked = plan(world([owner], { publicSite: true, site: activeSite }), [r2], T0, "lockdown");
+    expect(domains(locked.objects)).toEqual(passkeyApp);
+    const open = wire("open", { card: "site" }, EVERYONE_MEMBER_ID, { level: "use" });
+    const opened = plan(world([owner, open], { publicSite: true, site: activeSite }), [r2]);
+    expect(domains(opened.objects)).toEqual(["site.example.com"]);
+  });
+
   it("keeps one app for a private Active Site, an open one, one with no writer, a plain static site and lockdown", () => {
     const writer = wire("writer", { card: "site" }, "alice", { level: "use" });
     const cases = [
