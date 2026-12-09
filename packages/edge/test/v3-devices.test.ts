@@ -207,7 +207,7 @@ describe("device invites (K-1601)", () => {
           name: "Mac",
           origin: "https://t3-a.example.com",
           card: "t3-a",
-          kind: "t3",
+          capabilities: ["external:t3"],
           level: "use",
           online: false,
         },

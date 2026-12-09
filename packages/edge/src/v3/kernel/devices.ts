@@ -8,6 +8,7 @@ import {
   effectiveAudience,
   everyoneViews,
   higherLevel,
+  type CapabilityKey,
   type CardId,
   type ChangeId,
   childrenOf,
@@ -16,8 +17,6 @@ import {
   type Level,
   type MemberId,
   type SetMember,
-  cardLook,
-  externalPluginOf,
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import * as store from "../db/store.ts";
@@ -73,23 +72,18 @@ const ServiceToken = Schema.Struct({
   client_secret: Schema.String,
 });
 
-/** One card that a device reaches: the shape of kitshn 2 `/device/machines` (K-1617). */
+/** One card that a device reaches on `GET /device/machines` (K-1617). */
 export interface DeviceMachine {
   /** The place card of the machine that runs the card. */
   readonly id: string;
   readonly name: string;
   readonly origin: string;
   readonly card: string;
-  /**
-   * What the card is: its `cardLook`, with the plugin name alone for an `external:<plugin>` card. The phone and
-   * desktop apps read this field by its kitshn 2 name, and pick the cards of their own plugin (`t3`) by it.
-   */
-  readonly kind: string;
+  /** Sorted capability keys attached to the card (for example `["external:t3"]`). */
+  readonly capabilities: readonly CapabilityKey[];
   readonly level: Level;
   readonly online: boolean;
 }
-
-const deviceKind = (look: string) => externalPluginOf(look) ?? look;
 
 const refuse = (status: number, message: string) => Response.json({ error: message }, { status });
 const answer = (response: Response, changeId: ChangeId | null = null): JoinAnswer => ({
@@ -485,7 +479,7 @@ export function deviceMachines(
       name: cardTitle(place),
       origin: `https://${address}`,
       card: card.id,
-      kind: deviceKind(cardLook(card)),
+      capabilities: (Object.keys(card.capabilities) as CapabilityKey[]).sort(),
       level,
       online: online(place.id),
     });

@@ -597,6 +597,7 @@ describe("migrateV3", () => {
         },
       });
       old("thread", "t3-thread", { title: "Thread", hostname: "t3.example.com" }, "mac");
+      old("t3dot", "t3.app", { title: "T3 dot", hostname: "t3dot.example.com" }, "mac");
       old("legacy", "site.static", { title: "Old site" });
       old("old-page", "page", { title: "Old page" });
       store.putPluginKv(sql, "plugin-state", "mac/t3", new ArrayBuffer(1));
@@ -678,6 +679,7 @@ describe("migrateV3", () => {
       expect(getCard(sql, "api")!.links).toEqual([{ relation: "uses", toCardId: "vault", config: {} }]);
       // A plugin kind is the capability of its plugin, seen in the plugin state of this map; a kitshn 2 kind stays one.
       expect(config("thread")).toEqual({ "external:t3": { hostname: "t3.example.com", type: "t3-thread" } });
+      expect(config("t3dot")).toEqual({ "external:t3": { hostname: "t3dot.example.com", type: "t3.app" } });
       expect(config("legacy")).toEqual({ "external:kitshn2": { type: "site.static" } });
       expect(config("old-page")).toEqual({ "external:kitshn2": { type: "page" } });
       // What runs now counts as applied; a pure DB capability has no sync row.

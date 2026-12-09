@@ -59,13 +59,18 @@ const text = (value: unknown): string | null =>
   typeof value === "string" && value.trim() !== "" ? value : null;
 const NAME_MAX = 120;
 
-/** The plugin of a card kind: the longest known plugin whose name is the kind or its prefix with a dash. */
+/** The plugin of a card kind: the longest known plugin whose name is the kind or its prefix with `-` or `.`. */
 export function pluginOfKind(kind: string, plugins: readonly string[]): string {
   const owners = [...DEFAULT_PLUGINS, ...plugins].filter(
-    (name) => kind === name || kind.startsWith(`${name}-`),
+    (name) => kind === name || kind.startsWith(`${name}-`) || kind.startsWith(`${name}.`),
   );
   return owners.sort((a, b) => b.length - a.length)[0] ?? kind;
 }
+
+const isKnownPluginKind = (kind: string, plugins: readonly string[]) =>
+  [...DEFAULT_PLUGINS, ...plugins].some(
+    (name) => kind === name || kind.startsWith(`${name}-`) || kind.startsWith(`${name}.`),
+  );
 
 const without = (body: JsonObject, keys: readonly string[]): JsonObject =>
   Object.fromEntries(Object.entries(body).filter(([key]) => !keys.includes(key)));
@@ -115,6 +120,9 @@ export function convertLegacyCard(row: LegacyCardRow, plugins: readonly string[]
     const vault = text(storeId);
     if (vault !== null && vault !== row.id) links.push({ relation: "uses", toCardId: vault, config: {} });
     add("proxy", auth === null ? config : { ...config, auth: ownAuth }, text(grantedBy));
+  } else if (isKnownPluginKind(row.kind, plugins)) {
+    const plugin = pluginOfKind(row.kind, plugins);
+    add(externalCapability(plugin), plugin === row.kind ? rest : { ...rest, type: row.kind });
   } else if (row.kind.includes(".") || row.kind === "admin" || row.kind === "page") {
     // A kind of kitshn 2 that the importer of an earlier v3 kept, such as `site.static`, `page`, or `admin` (`kitshn.admin`).
     add(externalCapability(KITSHN2_PLUGIN), {
