@@ -14,6 +14,7 @@ import {
   type Target,
   cardLook,
   PLACE_EDGE_ID,
+  daemonGrants,
   hasCapability,
   isMachineCard,
   workloadDriver,
@@ -67,7 +68,7 @@ import { logsGate } from "../rooms/logs.ts";
 import { GroupPanel } from "../rooms/GroupPanel.tsx";
 import { MemberEditor } from "../rooms/MemberEditor.tsx";
 import { NewMemberWizard, type NewMemberLaunch } from "../rooms/NewMemberWizard.tsx";
-import { PRIVATE_ROOM_ID, lanDoors, mapRooms, roomColors } from "../rooms/model.ts";
+import { PRIVATE_ROOM_ID, mapRooms, roomColors } from "../rooms/model.ts";
 import { roomLabel } from "../rooms/MoveTo.tsx";
 import { NewCardDialog } from "../rooms/NewCardDialog.tsx";
 import { NewRoomDialog } from "../rooms/NewRoomDialog.tsx";
@@ -1173,7 +1174,7 @@ function CardPanel({
   const site = cardLook(card) === "site";
   const endpoint = hasCapability(card, "proxy");
   const vault = hasCapability(card, "values_meta");
-  const lanPort = lanDoors(graph, now, snapshot.pauseMode).get(card.id);
+  const lanPort = daemonGrants(graph, card.id, now, snapshot.pauseMode).lanPort;
   const [siteTab, setSiteTab] = useState<SiteTab>("overview");
   const siteTabs = useId();
   return (
@@ -1353,13 +1354,12 @@ function CardValues({
   const [shown, setShown] = useState(open);
   if (open || shown) return <div className="card-values">{children}</div>;
   return (
-    <section className="card-values" aria-label={`Secrets and values of ${card.name}`}>
-      <span className="label">Secrets & values</span>
+    <section className="card-values" aria-label={`Secrets & values of ${card.id}`}>
       <div className="card-panel-row">
-        <Button size="sm" onClick={() => setShown(true)}>
-          + Add secret or value
+        <Button size="sm" aria-expanded={false} onClick={() => setShown(true)}>
+          Secrets & values
         </Button>
-        <span className="muted capability-sum">Keys this card holds, sealed or plain.</span>
+        <span className="muted capability-sum">The keys this card holds, sealed or plain.</span>
       </div>
     </section>
   );

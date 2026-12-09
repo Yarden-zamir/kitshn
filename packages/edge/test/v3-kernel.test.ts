@@ -1023,6 +1023,19 @@ describe("card.set_capability", () => {
     );
   });
 
+  it("puts a site or Worker added to a card with no place on place-edge, and refuses a machine driver there", async () => {
+    const object = await seed();
+    const set = (config: JsonObject) =>
+      op(object, "ana", "card.set_capability", { cardId: "vault", capability: "workload", config });
+    const compose = await set({ driver: "compose", project: "vault" });
+    expect([compose.body.error?.code, compose.body.error?.message]).toEqual([
+      "invalid",
+      expect.stringContaining("needs a place"),
+    ]);
+    expect((await set({ driver: "site", file: "vault.txt" })).body.ok).toBe(true);
+    expect(await inDb(object, (sql) => getCard(sql, "vault")?.placeId)).toBe("place-edge");
+  });
+
   it("removes a capability that card.set_capability sets, and never one that has its own op", async () => {
     const object = await seed();
     const remove = (capability: string) =>

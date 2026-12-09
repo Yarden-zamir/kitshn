@@ -1,5 +1,5 @@
 import { buildGraph, type CardId, type Graph } from "@kitshn/core/client";
-import { render, screen, within } from "@testing-library/react";
+import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { DEMO_VIEWER } from "../ask/demo.ts";
@@ -29,49 +29,66 @@ function renderCard(cardId: string) {
 const menuItem = (name: string) => screen.getByRole("menuitem", { name: new RegExp(`^${name}`) });
 
 describe("card capabilities", () => {
-  it("lists one row per capability, and adds only what CAPABILITY_RULES allow", async () => {
-    const { run, section } = renderCard("riffle");
+  it("lists one row per capability, and offers no Add when the card can take nothing more", () => {
+    const { section } = renderCard("riffle");
     expect(
       within(section)
         .getAllByRole("listitem")
         .map((row) => row.getAttribute("aria-label")),
-    ).toEqual(["Actions capability", "Secrets & values capability", "Workload capability"]);
+    ).toEqual(["Actions capability", "Vault preview policy capability", "Workload capability"]);
+    // Its workload, policy and Actions are held, and the rest have their own op or belong to kitshn.
+    expect(within(section).queryByRole("button", { name: "+ Add capability" })).toBeNull();
+  });
+
+  it("offers only what card.set_capability can add: a site or Worker on a card with no place", async () => {
+    const { run, section } = renderCard("secrets");
     await userEvent.click(within(section).getByRole("button", { name: "+ Add capability" }));
-    // It holds a workload already, and a place conflicts with it: neither is on offer.
-    expect(screen.queryByRole("menuitem", { name: /^Workload/ })).toBeNull();
-    expect(menuItem("Place").hasAttribute("disabled")).toBe(true);
-    // A proxy and a repository come from their own ops, never from card.set_capability.
-    expect(menuItem("API proxy").hasAttribute("disabled")).toBe(true);
-    expect(menuItem("Repository").hasAttribute("disabled")).toBe(true);
-    expect(run).not.toHaveBeenCalled();
+    // A machine driver needs a machine, and a place, proxy, repo or Actions never come from this menu.
+    expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual([
+      "Workload · Cloudflare Worker",
+      "Workload · Static site",
+    ]);
+    await userEvent.click(menuItem("Workload · Static site"));
+    expect(run).toHaveBeenCalledWith("card.set_capability", {
+      cardId: "secrets",
+      capability: "workload",
+      config: { driver: "site" },
+    });
   });
 
-  it("offers a workload driver only for a place that runs it", async () => {
-    const { run } = renderCard("secrets");
-    await userEvent.click(screen.getByRole("button", { name: "+ Add capability" }));
-    // A card on no place takes no workload: a workload needs place-edge or a machine.
-    expect(menuItem("Workload · Static site").hasAttribute("disabled")).toBe(true);
-    expect(run).not.toHaveBeenCalled();
-  });
-
-  it("removes an undoable capability at once, and asks first for one that Undo cannot bring back", async () => {
-    const { run, section } = renderCard("riffle");
+  it("removes an open preview policy at once, and asks first for a closed one or what Undo cannot restore", async () => {
+    const riffle = renderCard("riffle");
     await userEvent.click(
-      within(section).getByRole("button", { name: "Remove the Secrets & values capability" }),
+      within(riffle.section).getByRole("button", { name: "Remove the Vault preview policy capability" }),
     );
-    expect(run).toHaveBeenCalledWith("card.remove_capability", {
+    expect(riffle.run).toHaveBeenCalledWith("card.remove_capability", {
       cardId: "riffle",
       capability: "values_meta",
     });
-    await userEvent.click(within(section).getByRole("button", { name: "Remove the Workload capability" }));
-    const dialog = await screen.findByRole("dialog", { name: "Remove Workload?" });
-    await userEvent.click(within(dialog).getByRole("button", { name: "Remove" }));
-    expect(run).toHaveBeenLastCalledWith("card.remove_capability", {
+    await userEvent.click(
+      within(riffle.section).getByRole("button", { name: "Remove the Workload capability" }),
+    );
+    const workload = await screen.findByRole("dialog", { name: "Remove Workload?" });
+    expect(within(workload).getByText("Undo cannot restore this capability.")).toBeTruthy();
+    await userEvent.click(within(workload).getByRole("button", { name: "Remove" }));
+    expect(riffle.run).toHaveBeenLastCalledWith("card.remove_capability", {
       cardId: "riffle",
       capability: "workload",
     });
     // Actions come from their own op, so they have no Remove here.
-    expect(within(section).queryByRole("button", { name: "Remove the Actions capability" })).toBeNull();
+    expect(
+      within(riffle.section).queryByRole("button", { name: "Remove the Actions capability" }),
+    ).toBeNull();
+    cleanup();
+
+    // shared-smtp keeps its keys out of previews: removing the policy would let them in again.
+    const smtp = renderCard("shared-smtp");
+    await userEvent.click(
+      within(smtp.section).getByRole("button", { name: "Remove the Vault preview policy capability" }),
+    );
+    const policy = await screen.findByRole("dialog", { name: "Remove Vault preview policy?" });
+    expect(policy.textContent).toContain("previews read the keys of this card again");
+    expect(smtp.run).not.toHaveBeenCalled();
   });
 
   it("sets the ingress of a machine, and shows place-edge with no ingress and no Remove", async () => {
@@ -89,7 +106,7 @@ describe("card capabilities", () => {
     expect(within(section).queryByRole("button", { name: /^Remove/ })).toBeNull();
   });
 
-  it("moves a site between place-edge and the machines, but never an Active Site", async () => {
+  it("moves a site between place-edge and the machines after a confirm", async () => {
     const { run, section } = renderCard("handbook");
     await userEvent.click(within(section).getByRole("button", { name: "Change place" }));
     expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual([
@@ -98,10 +115,13 @@ describe("card capabilities", () => {
       "Cloudflare edge",
     ]);
     await userEvent.click(menuItem("Cloudflare edge"));
+    const dialog = await screen.findByRole("dialog", { name: "Run handbook on Cloudflare edge?" });
+    expect(run).not.toHaveBeenCalled();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Change place" }));
     expect(run).toHaveBeenCalledWith("card.set_place", { cardId: "handbook", placeId: "place-edge" });
   });
 
-  it("keeps an Active Site on place-edge", () => {
+  it("keeps an Active Site where it runs", () => {
     const { section } = renderCard("trek-site");
     expect(within(section).queryByRole("button", { name: "Change place" })).toBeNull();
   });

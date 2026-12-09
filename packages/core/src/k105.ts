@@ -1,5 +1,5 @@
 // K-105: the lockout guard. The kernel runs it after every Wire and Member edit and rejects an edit that fails it.
-// Only K-105 and Pause override the owner (pillar 3).
+// Only K-105 and Pause override the owner (pillar 6).
 import { effectiveAudience, hasFullControl } from "./audience.ts";
 import { KITSHN_ROOM_ID, roomTarget, type Graph, type MemberId } from "./model.ts";
 

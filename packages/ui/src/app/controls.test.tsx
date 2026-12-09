@@ -218,7 +218,7 @@ describe("Store editor", () => {
     const { call } = renderApp();
     await room("Games");
     fireEvent.keyDown(tile(/^secrets/), { key: "Enter" });
-    const store = await screen.findByRole("region", { name: "Secrets of secrets" });
+    const store = await screen.findByRole("region", { name: "Secrets & values of secrets" });
     const row = await within(store).findByRole("listitem", { name: "DATABASE_URL" });
     expect(within(row).getByText("••••••••")).toBeTruthy();
     expect(within(row).queryByText(/postgres:/)).toBeNull();
@@ -248,7 +248,7 @@ describe("Store editor", () => {
     renderApp();
     await room("Games");
     fireEvent.keyDown(tile(/^config/), { key: "Enter" });
-    const store = await screen.findByRole("region", { name: "Values of config" });
+    const store = await screen.findByRole("region", { name: "Secrets & values of config" });
     const level = await within(store).findByRole("listitem", { name: "LOG_LEVEL" });
     expect(within(level).getByText("info")).toBeTruthy();
     expect(within(level).getByText("Preview value: debug")).toBeTruthy();

@@ -15,7 +15,7 @@
 # KITSHN_SET_GITHUB_APP=1), KITSHN_V3_RECONCILE (0 or 1: the Cloudflare reconciler; a new install turns it on, a second
 # run keeps the value of the Worker), KITSHN_V3_DAEMON_UPGRADE (0 or 1: 0 keeps v2 daemons on their release, K-627; a
 # second run keeps the value of the Worker), KITSHN_V3_BACKUP (0 or 1: backups, which also need KITSHN_BACKUP_KEY, K-1815;
-# off unless set to 1, and a second run keeps the value of the Worker), KITSHN_STORES_KEY (the master key of secret-store cards, at least 32
+# off unless set to 1, and a second run keeps the value of the Worker), KITSHN_STORES_KEY (the master key of the secrets of cards, at least 32
 # characters; without it the script makes one, and a second run keeps the stored key unless KITSHN_SET_STORES_KEY=1).
 set -eu
 
@@ -664,7 +664,7 @@ elif [ "$has_app" = true ]; then
 else
   say "  note:    no GitHub App; agent keys cannot start builds until KITSHN_GITHUB_APP_ID and KITSHN_GITHUB_APP_KEY are set"
 fi
-# The master key of secret-store cards. A new key cannot read what the old key wrote, so a second run keeps the
+# The master key of the secrets of cards. A new key cannot read what the old key wrote, so a second run keeps the
 # stored key. The script never prints the key: Cloudflare keeps it, and nobody needs a copy.
 if printf '%s' "$secrets" | jq -e 'any(.[]; .name == "KITSHN_STORES_KEY")' >/dev/null && [ "${KITSHN_SET_STORES_KEY:-}" != 1 ]; then
   kept "Worker secret KITSHN_STORES_KEY (set KITSHN_SET_STORES_KEY=1 and KITSHN_STORES_KEY to replace it)"
@@ -672,7 +672,7 @@ else
   stores_key=${KITSHN_STORES_KEY:-$(head -c 32 /dev/urandom | base64 | tr -d '\n')}
   api PUT "/accounts/$ACCOUNT/workers/scripts/$SCRIPT/secrets" \
     "$(printf '%s' "$stores_key" | jq -Rc '{name:"KITSHN_STORES_KEY",text:.,type:"secret_text"}')" >/dev/null
-  changed "stored the master key of secret-store cards as the Worker secret KITSHN_STORES_KEY"
+  changed "stored the master key of the secrets of cards as the Worker secret KITSHN_STORES_KEY"
 fi
 # K-1815: the key of the backup passwords, made once. Cloudflare never shows a secret again, so the owner keeps
 # this copy outside Cloudflare; without it nobody can read the backups.

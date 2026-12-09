@@ -108,7 +108,7 @@ export const opWritesCapability = (key: CapabilityKey, op: string) => {
 
 /** The built-in capability whose writing ops hold `op`, other than the generic card ops; null for none. */
 export function capabilityWrittenBy(op: string): BuiltInCapability | null {
-  if (op === "card.create" || op === "card.set_capability") return null;
+  if (op === "card.create" || op === "card.set_capability" || op === "card.remove_capability") return null;
   return BUILT_IN_CAPABILITIES.find((key) => opWritesCapability(key, op)) ?? null;
 }
 

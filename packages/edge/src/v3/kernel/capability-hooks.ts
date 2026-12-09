@@ -7,6 +7,7 @@ import {
   capabilityConfigProblem,
   capabilitySetProblem,
   capabilitySpec,
+  defaultPlaceOf,
   PLACE_EDGE_ID,
   rulesOf,
   workloadDriver,
@@ -90,10 +91,17 @@ export function setCapability(
     throw new CapabilityError(
       `Card ${cardId} runs the ${driver} driver: remove its workload before you give it another driver.`,
     );
+  // A workload on a card with no place takes the place that `card.create` would give it: place-edge for a site or
+  // a Worker. Every other driver still needs a machine, which `card.set_place` or a deploy names.
+  const placeId =
+    key === "workload" && card.placeId === null
+      ? (defaultPlaceOf({ workload: next.config }) as CardId | null)
+      : card.placeId;
   const keys = [...new Set([...(Object.keys(card.capabilities) as CapabilityKey[]), key])];
-  checkSet(keys, card.placeId, rulesFor);
-  if (key === "workload") checkWorkloadPlace(next.config["driver"], card.placeId);
-  if (key === "data") checkDataPlace(next.config, card.placeId);
+  checkSet(keys, placeId, rulesFor);
+  if (key === "workload") checkWorkloadPlace(next.config["driver"], placeId);
+  if (key === "data") checkDataPlace(next.config, placeId);
+  if (placeId !== card.placeId) writer.cardRow(cardId, { ...card, placeId });
   writer.capability(cardId, key, next);
 }
 

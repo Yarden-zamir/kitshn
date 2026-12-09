@@ -252,7 +252,7 @@ export function StoreEditor({ card, stores, run, graph, nav }: StoreEditorProps)
     );
 
   return (
-    <section className="store" aria-label={`${sealedByDefault ? "Secrets" : "Values"} of ${card.id}`}>
+    <section className="store" aria-label={`Secrets & values of ${card.id}`}>
       {usage !== null && (
         <p className="store-readers">
           {readers.length === 0 ? (

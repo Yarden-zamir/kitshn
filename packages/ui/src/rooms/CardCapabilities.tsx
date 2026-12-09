@@ -1,6 +1,6 @@
 // The capabilities of a card in its panel (docs/v3/architecture.md section 6.2): one row per capability with a summary
-// of its config, Remove where `card.remove_capability` may remove it, `+ Add capability` with the capabilities that
-// `CAPABILITY_RULES` allow beside the ones the card holds, the place a workload runs on (`card.set_place`) and the
+// of its config, Remove where `card.remove_capability` may remove it, `+ Add capability` with the capabilities that the
+// panel can add (`card.set_capability`) under `CAPABILITY_RULES`, the place a workload runs on (`card.set_place`) and the
 // ingress of a machine (`place.set_ingress`). The bigger editors of a capability (Actions, Active Site, proxy, values)
 // stay in their own sections of the panel.
 import {
@@ -11,6 +11,7 @@ import {
   capabilityKeys,
   capabilitySetProblem,
   cardTarget,
+  defaultPlaceOf,
   evaluateRule,
   externalPluginOf,
   hasCapability,
@@ -48,7 +49,8 @@ const CAPABILITY_NAMES: Readonly<Record<(typeof BUILT_IN_CAPABILITIES)[number], 
   proxy: "API proxy",
   repo: "Repository",
   zone: "DNS zone",
-  values_meta: "Secrets & values",
+  // The keys of a card live in its Secrets & values section; this capability is only the preview policy of a vault.
+  values_meta: "Vault preview policy",
   actions: "Actions",
   data: "Active Site data",
   hooks: "Hooks",
@@ -136,41 +138,34 @@ function canChange(graph: Graph, viewer: MemberId, card: Card, now: number): boo
 }
 
 /**
- * The capabilities that `+ Add capability` lists: each built-in one the card lacks that an op writes (a workload per
- * driver). One that kitshn alone writes (no `ops`, such as `zone`) is left out.
+ * What `+ Add capability` lists: each built-in capability that the card lacks and that `card.set_capability` can add
+ * to it now, a workload once per driver that its place runs. Capabilities with their own op (Actions, a proxy, a repo,
+ * Active Site data) or that kitshn alone writes (place, zone, hooks, exposure) are left out: the menu offers no dead end.
  */
 function addItems(card: Card, run: (key: CapabilityKey, config: JsonObject) => void): MenuItem[] {
   const held = capabilityKeys(card);
-  const setProblem = (key: CapabilityKey) => capabilitySetProblem([...held, key], card.placeId);
-  const ownOps = (key: CapabilityKey) =>
-    rulesOf(key)
-      .ops.filter((op) => op !== "card.create" && op !== "card.set_capability")
-      .join(", ");
-  const offered = BUILT_IN_CAPABILITIES.filter((key) => !held.includes(key) && rulesOf(key).ops.length > 0);
-  return offered.flatMap((key): MenuItem[] => {
-    const problem = setProblem(key);
-    if (key === "workload")
-      return WORKLOAD_DRIVERS.map((driver: WorkloadDriver) => {
-        const why = problem ?? workloadPlaceProblem(driver, card.placeId);
-        return {
-          id: `workload-${driver}`,
-          label: `Workload · ${lookName(driver)}`,
-          disabled: why !== null,
-          ...(why === null ? {} : { hint: why }),
-          onSelect: () => run("workload", { driver }),
-        };
-      });
-    const settable = opWritesCapability(key, "card.set_capability");
-    const hint = problem ?? (settable ? null : `It has its own op: ${ownOps(key)}.`);
-    return [
-      {
-        id: key,
-        label: capabilityName(key),
-        disabled: hint !== null,
-        ...(hint === null ? {} : { hint }),
-        onSelect: () => run(key, {}),
-      },
-    ];
+  const addable = (key: CapabilityKey, placeId: string | null) =>
+    !held.includes(key) &&
+    opWritesCapability(key, "card.set_capability") &&
+    capabilitySetProblem([...held, key], placeId) === null;
+  return BUILT_IN_CAPABILITIES.flatMap((key): MenuItem[] => {
+    if (key !== "workload")
+      return addable(key, card.placeId)
+        ? [{ id: key, label: capabilityName(key), onSelect: () => run(key, {}) }]
+        : [];
+    return WORKLOAD_DRIVERS.flatMap((driver: WorkloadDriver): MenuItem[] => {
+      // A card with no place takes the place that the Worker gives it: place-edge for a site or a Worker.
+      const placeId = card.placeId ?? defaultPlaceOf({ workload: { driver } });
+      return addable("workload", placeId) && workloadPlaceProblem(driver, placeId) === null
+        ? [
+            {
+              id: `workload-${driver}`,
+              label: `Workload · ${lookName(driver)}`,
+              onSelect: () => run("workload", { driver }),
+            },
+          ]
+        : [];
+    });
   });
 }
 
@@ -178,7 +173,7 @@ function addItems(card: Card, run: (key: CapabilityKey, config: JsonObject) => v
 function moveTargets(card: Card, graph: Graph): Card[] {
   const driver = workloadDriver(card);
   if (driver === null) return [];
-  // An Active Site keeps its data on the edge: `site.export` copies it out first.
+  // An Active Site keeps its data where it runs: the Worker refuses to move it either way until its data is out.
   if (hasCapability(card, "data")) return [];
   return [...graph.cards.values()].filter(
     (place) =>
@@ -196,8 +191,20 @@ export interface CardCapabilitiesProps {
   readonly store: RoomsStore;
 }
 
+/** Why a removal asks first, or null when it runs at once. */
+function removeWarning(card: Card, key: CapabilityKey): string | null {
+  if (key === "values_meta")
+    return capabilityConfig(card, key)?.["allowInPreviews"] === false
+      ? "Trusted pull request previews read the keys of this card again. The keys themselves stay on the card."
+      : null;
+  return rulesOf(key).undoable ? null : "Undo cannot restore this capability.";
+}
+
 export function CardCapabilities({ card, graph, viewer, now, store }: CardCapabilitiesProps) {
-  const [removing, setRemoving] = useState<CapabilityKey | null>(null);
+  const [removing, setRemoving] = useState<{ readonly key: CapabilityKey; readonly warning: string } | null>(
+    null,
+  );
+  const [moving, setMoving] = useState<Card | null>(null);
   const keys = capabilityKeys(card);
   const editable = canChange(graph, viewer, card, now);
   const remove = (key: CapabilityKey) =>
@@ -238,8 +245,7 @@ export function CardCapabilities({ card, graph, viewer, now, store }: CardCapabi
                       items={moves.map((place) => ({
                         id: place.id,
                         label: cardFace(place).title,
-                        onSelect: () =>
-                          void store.run("card.set_place", { cardId: card.id, placeId: place.id }),
+                        onSelect: () => setMoving(place),
                       }))}
                     >
                       Change place
@@ -249,7 +255,11 @@ export function CardCapabilities({ card, graph, viewer, now, store }: CardCapabi
                     <Button
                       size="sm"
                       aria-label={`Remove the ${capabilityName(key)} capability`}
-                      onClick={() => (rulesOf(key).undoable ? remove(key) : setRemoving(key))}
+                      onClick={() => {
+                        const warning = removeWarning(card, key);
+                        if (warning === null) remove(key);
+                        else setRemoving({ key, warning });
+                      }}
                     >
                       Remove
                     </Button>
@@ -295,14 +305,14 @@ export function CardCapabilities({ card, graph, viewer, now, store }: CardCapabi
       <Dialog
         open={removing !== null}
         onClose={() => setRemoving(null)}
-        heading={removing === null ? "" : `Remove ${capabilityName(removing)}?`}
+        heading={removing === null ? "" : `Remove ${capabilityName(removing.key)}?`}
         footer={
           <>
             <Button onClick={() => setRemoving(null)}>Keep it</Button>
             <Button
               variant="danger"
               onClick={() => {
-                if (removing !== null) remove(removing);
+                if (removing !== null) remove(removing.key);
                 setRemoving(null);
               }}
             >
@@ -311,7 +321,32 @@ export function CardCapabilities({ card, graph, viewer, now, store }: CardCapabi
           </>
         }
       >
-        <p>Undo cannot bring this capability back: History keeps no copy of its config.</p>
+        <p>{removing?.warning}</p>
+      </Dialog>
+      <Dialog
+        open={moving !== null}
+        onClose={() => setMoving(null)}
+        heading={moving === null ? "" : `Run ${cardFace(card).title} on ${cardFace(moving).title}?`}
+        footer={
+          <>
+            <Button onClick={() => setMoving(null)}>Keep it here</Button>
+            <Button
+              variant="primary"
+              onClick={() => {
+                if (moving !== null)
+                  void store.run("card.set_place", { cardId: card.id, placeId: moving.id });
+                setMoving(null);
+              }}
+            >
+              Change place
+            </Button>
+          </>
+        }
+      >
+        <p>
+          Its address stops serving now, and {moving === null ? "the new place" : cardFace(moving).title}{" "}
+          serves it after its next deploy there. Undo moves it back.
+        </p>
       </Dialog>
     </section>
   );
