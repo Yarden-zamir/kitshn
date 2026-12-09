@@ -1,6 +1,6 @@
 // The Deployments section and the "Out of date" banner of an app card (#384): the standing of each release, Restart,
 // Rollback with its confirm or its "Why?" step, and the three answers of Redeploy.
-import { kindCard } from "./kind-card.ts";
+import { capabilityCard } from "./capability-card.ts";
 import {
   buildGraph,
   type Card,
@@ -8,6 +8,7 @@ import {
   type CardId,
   type JobId,
   type JobView,
+  type JsonObject,
   type MemberId,
   type RoomId,
 } from "@kitshn/core/client";
@@ -31,12 +32,11 @@ const state: CardDeployState = {
 };
 
 const app = (id: string, roomId: string, body: Record<string, unknown> = {}): Card =>
-  kindCard({
-    id: id as CardId,
-    kind: "compose-app",
-    placeId: "studio" as CardId,
-    roomId: roomId as RoomId,
-    body: { title: id, deploy: state, ...body },
+  capabilityCard({
+    id,
+    roomId,
+    placeId: "studio",
+    capabilities: { workload: { driver: "compose", deploy: state, ...body } as JsonObject },
   });
 /** The demo map: you hold Home lab outright, and Games asks dana. */
 const demo = demoGraph(NOW);
@@ -224,7 +224,11 @@ describe("the deploy model", () => {
   it("reads the release state and the drift of a body, and nothing from a body that does not fit", () => {
     expect(deployStateOf(cardOf("riffle"))).toEqual(state);
     const withWorkload = (config: object) =>
-      kindCard({ id: "riffle", kind: "compose-app", roomId: "r", body: config });
+      capabilityCard({
+        id: "riffle",
+        roomId: "r",
+        capabilities: { workload: { driver: "compose", ...config } as JsonObject },
+      });
     expect(deployStateOf(withWorkload({ deploy: { activeRelease: 3 } }))).toBeNull();
     expect(configDriftOf(withWorkload({ configDrift: { since: 1, stores: [2] } }))).toBeNull();
   });

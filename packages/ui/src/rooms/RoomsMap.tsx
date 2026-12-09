@@ -17,6 +17,7 @@ import {
   type RoomId,
   type Target,
   cardLook,
+  isMachineCard,
 } from "@kitshn/core/client";
 import {
   useCallback,
@@ -913,11 +914,7 @@ export function RoomsMap(props: RoomsMapProps) {
   const hoverable = useMemo<ReadonlySet<EdgeEnd>>(() => {
     if (lens.id === "access") return NO_ENDS;
     if (lens.id === "placement")
-      return new Set(
-        [...graph.cards.values()]
-          .filter((card) => cardLook(card) === "place")
-          .map((card) => cardEnd(card.id)),
-      );
+      return new Set([...graph.cards.values()].filter(isMachineCard).map((card) => cardEnd(card.id)));
     const ends = new Set(prepared.edges.flatMap((edge) => [edge.from, edge.to, ...edge.cards.map(cardEnd)]));
     // A Folder whose card has an edge: the edge ends on its tile, so pointing at the tile focuses it.
     for (const [folder, cards] of prepared.folderCards)

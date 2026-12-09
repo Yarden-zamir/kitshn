@@ -373,7 +373,7 @@ describe("Library", () => {
       within(list)
         .getAllByRole("listitem")
         .map((item) => item.getAttribute("aria-label")),
-    ).toEqual(["trek-site", "notes.html", "trip.mp4"]);
+    ).toEqual(["trek-site", "handbook", "notes.html", "trip.mp4"]);
     const trek = within(list).getByRole("listitem", { name: "trek-site" });
     expect(within(trek).getByText("PUBLIC")).toBeTruthy();
     expect(within(trek).getByRole("link", { name: "https://trek.example.com" })).toBeTruthy();
@@ -502,7 +502,7 @@ describe("Settings", () => {
     expect(
       within(within(runtime).getByRole("listitem", { name: "Daemon auto-upgrade" })).getByText("OFF"),
     ).toBeTruthy();
-    expect(within(runtime).getByText("1 / 2")).toBeTruthy();
+    expect(within(runtime).getByText("2 / 3")).toBeTruthy();
     await userEvent.click(within(runtime).getByRole("button", { name: "Inspect plugins →" }));
     expect(await screen.findByRole("dialog", { name: "Plugins" })).toBeTruthy();
     expect(screen.queryByRole("dialog", { name: "Settings" })).toBeNull();

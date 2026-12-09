@@ -57,9 +57,15 @@ describe("rooms view model", () => {
   });
 
   it("marks only targets whose direct Wire makes them public when their enclosing Room is not", () => {
-    const base = snapshot();
-    // Demo has trek-site wired directly to everyone inside non-public Sites.
-    expect(directPublicTargetKeys(buildGraph(base.graph), NOW)).toEqual(new Set(["card:trek-site"]));
+    expect(directPublicTargetKeys(buildGraph(snapshot().graph), NOW)).toEqual(
+      new Set(["card:trek-site", "card:wiki"]),
+    );
+    // The rest of the test leaves out the LAN wiki, so only trek-site stays wired directly to everyone in Sites.
+    const demo = snapshot();
+    const base = {
+      ...demo,
+      graph: { ...demo.graph, wires: demo.graph.wires.filter((wire) => wire.id !== "w-wiki-everyone") },
+    };
 
     // Once Sites itself is wired to everyone, trek-site's direct Wire no longer makes it public on its own.
     const publicSites = applyCall(

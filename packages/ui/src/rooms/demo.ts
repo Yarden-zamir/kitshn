@@ -1,6 +1,6 @@
 // The `?demo=1` graph and a fake Worker, so the Rooms app runs with no backend. Ops go through the same
 // `applyCall` and K-105 check as the optimistic UI.
-import { kindCard, plainVaults } from "./kind-card.ts";
+import { capabilityCard, type CardSpec } from "./capability-card.ts";
 import {
   GraphError,
   buildGraph,
@@ -18,6 +18,7 @@ import {
   type RoomId,
   type Wire,
   type WireId,
+  PLACE_EDGE_ID,
   cardLook,
   type JsonObject,
 } from "@kitshn/core/client";
@@ -26,14 +27,7 @@ import type { AskView } from "../ask/model.ts";
 import { PluginOpRefused, resultNotice } from "../lib/op.ts";
 import { demoPanelsSource } from "../panels/demo.ts";
 import type { Change } from "../panels/source.ts";
-import {
-  SECRET_STORE,
-  VALUE_STORE,
-  allowsPreview,
-  isStoreCard,
-  storeData,
-  type StoresSource,
-} from "../viewers/stores.ts";
+import { allowsPreview, decodeStoreList, storeData, type StoresSource } from "../viewers/stores.ts";
 import { applyCall, k105Refusal, pauseModeOf } from "./apply.ts";
 import { appKindOf, type AppOpsSource, type CardDiagnostics } from "./app-ops.ts";
 import {
@@ -48,6 +42,7 @@ import {
 import { demoFetchMeta } from "./demo-meta.ts";
 import {
   DEMO_ENV_CARDS,
+  DEMO_PLAIN_CARDS,
   DEMO_ENV_PREVIEW_VALUES,
   DEMO_ENV_ROOMS,
   DEMO_ENV_VALUES,
@@ -62,7 +57,7 @@ import { EMPTY_LAYOUT, decodeLayout, type Layout } from "./grid.ts";
 import { EVERYONE_MEMBER_ID, KITSHN_ROOM_ID, PRIVATE_ROOM_ID } from "./model.ts";
 import { moveInput } from "./pending-moves.ts";
 import { DEMO_ACTIVE, demoSites } from "./demo-site.ts";
-import { DEMO_ENDPOINT, demoEndpoints } from "./demo-endpoint.ts";
+import { DEMO_PROXY, demoEndpoints } from "./demo-endpoint.ts";
 import { createSiteMetaStore } from "./site-meta.ts";
 import { demoHealth } from "../panels/demo-stats.ts";
 import type { Call, LiveEvent, RoomsSnapshot, RoomsSource } from "./source.ts";
@@ -82,13 +77,8 @@ const room = (id: string, name: string, parent: string | null = null): Room => (
   name,
 });
 
-const card = (
-  id: string,
-  kind: string,
-  roomId: string,
-  body: Record<string, unknown>,
-  extra: Partial<Pick<Card, "placeId">> = {},
-): Card => kindCard({ id, kind, roomId, placeId: extra.placeId ?? null, body });
+const card = (id: string, roomId: string, spec: Omit<CardSpec, "id" | "roomId"> = {}): Card =>
+  capabilityCard({ id, roomId, ...spec });
 
 const person = (id: string, name: string): Member => ({
   kind: "leaf",
@@ -151,98 +141,147 @@ export function demoGraph(now: number): GraphInput {
       room("previews", "Previews", "sites"),
       room("games", "Games"),
       room("machines", "Machines"),
+      // An office network: a machine with LAN ingress, the wiki it serves on the LAN, and a site a machine serves.
+      room("office", "Office"),
       ...DEMO_ENV_ROOMS,
     ],
     cards: [
-      card("studio", "place", "machines", {
-        title: "studio",
-        status: "online",
-        address: "studio.example.com",
-        labels: ["deploy", "docker"],
-        actions: STUDIO_ACTIONS,
+      card("studio", "machines", {
+        name: "studio",
+        capabilities: {
+          place: {
+            kind: "machine",
+            status: "online",
+            address: "studio.example.com",
+            labels: ["deploy", "docker"],
+          },
+          actions: STUDIO_ACTIONS,
+        },
       }),
-      card("pi", "place", "machines", { title: "pi", status: "offline" }),
-      card(
-        "riffle",
-        "compose-app",
-        "home-lab",
-        {
-          title: "riffle",
-          status: "online",
-          address: "riffle.example.com",
+      card("pi", "machines", { capabilities: { place: { kind: "machine", status: "offline" } } }),
+      // A machine on a private network: no Cloudflare object, and its cards stay on loopback and the mesh until a
+      // Wire of everyone opens their LAN port.
+      card("attic", "office", {
+        capabilities: { place: { kind: "machine", status: "online", ingress: "lan" } },
+      }),
+      // The built-in place of the Cloudflare edge, which the Worker seeds in Private: always online, with no daemon.
+      card(PLACE_EDGE_ID, PRIVATE_ROOM_ID, {
+        name: "Cloudflare edge",
+        capabilities: { place: { kind: "edge", ingress: "tunnel" } },
+      }),
+      card("riffle", "home-lab", {
+        placeId: "studio",
+        capabilities: {
+          workload: {
+            driver: "compose",
+            status: "online",
+            address: "riffle.example.com",
+            deploy: {
+              activeRelease: RIFFLE_RELEASES[0],
+              retainedReleases: RIFFLE_RELEASES.slice(0, 3),
+              strategy: "blue-green",
+              commit: "9f3c2a1d84e6b0c55f1a2e3d4c5b6a7980f1e2d3",
+              at: now - 2 * HOUR,
+            },
+            // A store value changed after its deploy (#384): the card shows "Out of date".
+            configDrift: { since: now - 20 * MINUTE, stores: ["secrets"] },
+          } as unknown as JsonObject,
           actions: RIFFLE_ACTIONS,
-          deploy: {
-            activeRelease: RIFFLE_RELEASES[0],
-            retainedReleases: RIFFLE_RELEASES.slice(0, 3),
-            strategy: "blue-green",
-            commit: "9f3c2a1d84e6b0c55f1a2e3d4c5b6a7980f1e2d3",
-            at: now - 2 * HOUR,
-          },
-          // A store value changed after its deploy (#384): the card shows "Out of date".
-          configDrift: { since: now - 20 * MINUTE, stores: ["secrets"] },
+          // An app that holds its own secrets and values beside the vault it reads.
+          values_meta: {},
         },
-        { placeId: "studio" as CardId },
-      ),
-      card("secrets", "secret-store", "home-lab", { title: "secrets" }),
-      // An outside API that kitshn calls with the key of `secrets`: callers never see the key (demo-endpoint.ts).
-      card("anthropic-7f3a1b", "endpoint", "home-lab", { name: "Anthropic API", endpoint: DEMO_ENDPOINT }),
-      card(
-        "jellyfin",
-        "compose-app",
-        "media",
-        {
-          title: "jellyfin",
-          status: "online",
-          deploy: {
-            activeRelease: JELLYFIN_RELEASE,
-            retainedReleases: [JELLYFIN_RELEASE],
-            strategy: "recreate",
-            commit: "5d2e8c4a1b0f9e8d7c6b5a49382716f5e4d3c2b1",
-            at: now - 14 * HOUR,
-          },
-        },
-        { placeId: "studio" as CardId },
-      ),
-      card(
-        "photos",
-        "compose-app",
-        "media",
-        { title: "photos", status: "stopped" },
-        { placeId: "pi" as CardId },
-      ),
-      card("trek-site", "site", "sites", {
-        title: "trek-site",
-        status: "online",
-        address: "trek.example.com",
-        // An Active Site, so the Active Site tab shows each of its sections (demo-site.ts).
-        active: DEMO_ACTIVE,
       }),
-      card("docs", "cf-app", "sites", { title: "docs", status: "online", address: "docs.example.com" }),
-      card("config", "value-store", "sites", { title: "config" }),
-      card("riffle-gh", "repo", "sites", { title: "example/riffle", repo: "example/riffle", repoId: "101" }),
-      card("pr-412", "cf-app", "previews", { title: "pr-412", status: "online" }),
+      card("secrets", "home-lab", { capabilities: { values_meta: {} } }),
+      // An outside API that kitshn calls with the key of `secrets`: callers never see the key (demo-endpoint.ts).
+      card("anthropic-7f3a1b", "home-lab", {
+        name: "Anthropic API",
+        capabilities: { proxy: DEMO_PROXY as unknown as JsonObject },
+        links: [{ relation: "uses", toCardId: "secrets", config: {} }],
+        grantedBy: { proxy: "you" },
+      }),
+      card("jellyfin", "media", {
+        placeId: "studio",
+        capabilities: {
+          workload: {
+            driver: "compose",
+            status: "online",
+            deploy: {
+              activeRelease: JELLYFIN_RELEASE,
+              retainedReleases: [JELLYFIN_RELEASE],
+              strategy: "recreate",
+              commit: "5d2e8c4a1b0f9e8d7c6b5a49382716f5e4d3c2b1",
+              at: now - 14 * HOUR,
+            },
+          } as unknown as JsonObject,
+        },
+      }),
+      card("photos", "media", {
+        placeId: "pi",
+        capabilities: { workload: { driver: "compose", status: "stopped" } },
+      }),
+      // A wiki on the LAN machine that everyone views: the daemon opens its lanPort on the LAN (LAN · Everyone).
+      card("wiki", "office", {
+        placeId: "attic",
+        capabilities: { workload: { driver: "compose", status: "online", lanPort: 8080 } },
+      }),
+      card("trek-site", "sites", {
+        placeId: PLACE_EDGE_ID,
+        capabilities: {
+          workload: { driver: "site", status: "online", address: "trek.example.com" },
+          // An Active Site, so the Active Site tab shows each of its sections (demo-site.ts).
+          data: DEMO_ACTIVE as unknown as JsonObject,
+        },
+      }),
+      // A static site that a machine serves instead of the edge.
+      card("handbook", "office", {
+        placeId: "attic",
+        capabilities: { workload: { driver: "site", status: "online", address: "handbook.example.com" } },
+      }),
+      card("docs", "sites", {
+        placeId: PLACE_EDGE_ID,
+        capabilities: { workload: { driver: "cf-worker", status: "online", address: "docs.example.com" } },
+      }),
+      card("config", "sites", { capabilities: { values_meta: {} } }),
+      card("riffle-gh", "sites", {
+        name: "example/riffle",
+        capabilities: { repo: { repo: "example/riffle", repoId: "101" } },
+      }),
+      card("pr-412", "previews", {
+        placeId: PLACE_EDGE_ID,
+        capabilities: { workload: { driver: "cf-worker", status: "online" } },
+      }),
       // A preview of riffle under the shared cap of its previews (K-906); it ran out of memory (demo-stats.ts). It sits
       // in Private, where a preview card lands unless its recipe suggests a Room.
-      card(
-        "pr-88",
-        "compose-app",
-        PRIVATE_ROOM_ID,
-        { title: "pr-88", status: "online", previewOf: "riffle", pr: 88 },
-        { placeId: "studio" as CardId },
-      ),
-      card("pr-415", "cf-app", "previews", { title: "pr-415", status: "unknown" }),
-      card(
-        "minecraft",
-        "port",
-        "games",
-        { title: "minecraft", status: "online", address: "mc.example.com:25565" },
-        { placeId: "studio" as CardId },
-      ),
-      card("notes-page", "file", PRIVATE_ROOM_ID, { title: "notes.html", status: "online" }),
-      card("vite", "local-port", PRIVATE_ROOM_ID, { title: "localhost:5173", status: "offline" }),
-      card("trip-video", "file", PRIVATE_ROOM_ID, { title: "trip.mp4", status: "online" }),
+      card("pr-88", PRIVATE_ROOM_ID, {
+        placeId: "studio",
+        capabilities: { workload: { driver: "compose", status: "online" } },
+        links: [{ relation: "preview_of", toCardId: "riffle", config: { pr: 88 } }],
+      }),
+      card("pr-415", "previews", {
+        placeId: PLACE_EDGE_ID,
+        capabilities: { workload: { driver: "cf-worker", status: "unknown" } },
+      }),
+      card("minecraft", "games", {
+        placeId: "studio",
+        capabilities: { workload: { driver: "port", status: "online", address: "mc.example.com:25565" } },
+      }),
+      card("notes-page", PRIVATE_ROOM_ID, {
+        name: "notes.html",
+        placeId: PLACE_EDGE_ID,
+        capabilities: { workload: { driver: "site", file: "notes.html", status: "online" } },
+      }),
+      card("vite", PRIVATE_ROOM_ID, {
+        name: "localhost:5173",
+        placeId: "studio",
+        capabilities: { workload: { driver: "local-port", status: "offline" } },
+      }),
+      card("trip-video", PRIVATE_ROOM_ID, {
+        name: "trip.mp4",
+        placeId: PLACE_EDGE_ID,
+        capabilities: { workload: { driver: "site", file: "trip.mp4", status: "online" } },
+      }),
       // The card of the DNS zone of this kitshn, as the Worker makes it (zones.ts): in Private, named by its domain.
-      card("zone-example_com", "zone", PRIVATE_ROOM_ID, { name: "example.com" }),
+      card("zone-example_com", PRIVATE_ROOM_ID, { name: "example.com", capabilities: { zone: {} } }),
       ...DEMO_ENV_CARDS,
     ],
     members: [
@@ -288,6 +327,7 @@ export function demoGraph(now: number): GraphInput {
       }),
       wire("w-media-dana", "room:media", "dana", "control"),
       wire("w-sites-you", "room:sites", "you", "control"),
+      wire("w-office-you", "room:office", "you", "control"),
       wire("w-sites-dana", "room:sites", "dana", "view"),
       wire("w-previews-repo", "room:previews", "riffle-repo", "use"),
       wire("w-games-family", "room:games", "family", "use", { endsAt: now + 3 * 60 * MINUTE }),
@@ -301,11 +341,13 @@ export function demoGraph(now: number): GraphInput {
       // The machine studio uses photos on pi: a peer link that the Links lens draws.
       wire("w-photos-studio", "card:photos", "t3-studio", "use"),
       // The agent on studio calls the Anthropic API through its loopback mesh, and can do nothing else with the card.
-      wire("w-anthropic-t3", "card:anthropic-7f3a1b", "t3-studio", "use", { ops: ["endpoint.proxy"] }),
+      wire("w-anthropic-t3", "card:anthropic-7f3a1b", "t3-studio", "use", { ops: ["proxy.call"] }),
       // The machine pi uses the apps of Home lab on studio through one Room Wire: one peer link to the Room.
       wire("w-home-pi", "room:home-lab", "pi-agent", "use"),
       // A public site: anyone, signed in or not, views it.
       wire("w-trek-everyone", "card:trek-site", EVERYONE_MEMBER_ID, "view"),
+      // The wiki on the LAN machine: everyone views it, so its daemon opens port 8080 on the LAN.
+      wire("w-wiki-everyone", "card:wiki", EVERYONE_MEMBER_ID, "view"),
       // The top Room: the ops bot runs every op on every card and opens no site.
       wire("w-top-bot", `room:${KITSHN_ROOM_ID}`, "ops-bot", "control", { ops: ["*"] }),
       ...DEMO_ENV_WIRES,
@@ -578,6 +620,8 @@ function demoJob(emit: (event: LiveEvent) => void): () => void {
 }
 
 const DEMO_VALUES: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+  // An app card holds its own keys beside the vault that it reads.
+  riffle: { ADMIN_TOKEN: "rfl-admin-4c1e9a" },
   secrets: {
     DATABASE_URL: "postgres://riffle:hunter2@db:5432/riffle",
     SESSION_KEY: "s3cr3t-session-key",
@@ -671,7 +715,7 @@ export function demoRoomsSource({
         status: { version: "3.0.0-demo", os: "linux x64", plugins: ["compose", "sites"], sshReady },
       });
     setTimeout(() => {
-      const place = card(placeId, "place", roomId, { title: name, name });
+      const place = card(placeId, roomId, { name, capabilities: { place: { kind: "machine" } } });
       const next = { ...snapshot, graph: { ...snapshot.graph, cards: [...snapshot.graph.cards, place] } };
       record(next, { summary: `machine.join ${name} ${placeId}`, memberName: "you", cards: [placeId] }, null);
     }, DEMO_JOIN_MS.registered);
@@ -685,37 +729,46 @@ export function demoRoomsSource({
   const previews = new Map(
     Object.entries(DEMO_PREVIEW_VALUES).map(([id, rows]) => [id, new Map(Object.entries(rows))]),
   );
-  /** The rows of a store card, as the `stores` plugin checks it: a missing card or a pause refuses. */
+  /** The sealed keys of each card: every demo key of a card outside `DEMO_PLAIN_CARDS` starts as a secret. */
+  const secretKeys = new Map(
+    Object.entries(DEMO_VALUES).map(([id, rows]) => [
+      id,
+      new Set(DEMO_PLAIN_CARDS.has(id) ? [] : Object.keys(rows)),
+    ]),
+  );
+  /** The values of a card, as the `secrets` plugin checks it: every card holds them; a missing card or a pause refuses. */
   const storeRows = (cardId: CardId) => {
-    if (paused()) throw new PluginOpRefused("kitshn is paused. Resume to use a store.");
+    if (paused()) throw new PluginOpRefused("kitshn is paused. Resume to use secrets and values.");
     const found = snapshot.graph.cards.find((each) => each.id === cardId);
-    if (!found || !isStoreCard(found)) throw new PluginOpRefused(`No store card ${cardId}.`);
+    if (!found) throw new PluginOpRefused(`No card ${cardId}.`);
     const rows = values.get(cardId) ?? new Map<string, string>();
     const overrides = previews.get(cardId) ?? new Map<string, string>();
+    const secrets = secretKeys.get(cardId) ?? new Set<string>();
     values.set(cardId, rows);
     previews.set(cardId, overrides);
-    return { card: found, rows, overrides };
+    secretKeys.set(cardId, secrets);
+    return { card: found, rows, overrides, secrets };
   };
   const stores: StoresSource = {
     async list(cardId) {
       await wait();
-      const { card: found, rows, overrides } = storeRows(cardId);
+      const { card: found, rows, overrides, secrets } = storeRows(cardId);
       const data = storeData(found);
-      const secret = !plainVaults.has(found.id);
-      const keys = [...rows.keys()].sort().map((key) => ({
-        key,
-        secret,
-        allowInPreviews: allowsPreview(data, key),
-        previewOverride: overrides.has(key),
-      }));
-      return secret
-        ? { kind: SECRET_STORE, keys }
-        : {
-            kind: VALUE_STORE,
-            keys,
-            values: Object.fromEntries(rows),
-            previewValues: Object.fromEntries(overrides),
-          };
+      // The answer of `secrets.list`: a plain value carries its value, a secret its name only.
+      return decodeStoreList({
+        keys: [...rows.keys()].sort().map((key) => ({
+          key,
+          secret: secrets.has(key),
+          allowInPreviews: allowsPreview(data, key),
+          previewOverride: overrides.has(key),
+          ...(secrets.has(key)
+            ? {}
+            : {
+                value: rows.get(key),
+                ...(overrides.has(key) ? { previewValue: overrides.get(key) } : {}),
+              }),
+        })),
+      });
     },
     async read(cardId, key) {
       await wait();
@@ -723,24 +776,37 @@ export function demoRoomsSource({
       if (value === undefined) throw new PluginOpRefused(`${cardId} has no key ${key}.`);
       return value;
     },
-    async set(cardId, key, value, preview) {
+    async set(cardId, key, value, preview, secret) {
       await wait();
-      const { rows, overrides } = storeRows(cardId);
+      const { rows, overrides, secrets } = storeRows(cardId);
       if (preview && !rows.has(key)) throw new PluginOpRefused(`${cardId} has no key ${key} to override.`);
       (preview ? overrides : rows).set(key, value);
+      if (!preview) {
+        if (secret) secrets.add(key);
+        else secrets.delete(key);
+      }
     },
     async delete(cardId, key, preview) {
       await wait();
-      const { rows, overrides } = storeRows(cardId);
+      const { rows, overrides, secrets } = storeRows(cardId);
       overrides.delete(key);
-      if (!preview) rows.delete(key);
+      if (!preview) {
+        rows.delete(key);
+        secrets.delete(key);
+      }
     },
     ...demoEnvOps({
       wait,
       graph: () => snapshot.graph,
       rows: (storeId) => {
         const rows = values.get(storeId);
-        return rows === undefined ? null : { rows, overrides: previews.get(storeId) ?? new Map() };
+        return rows === undefined
+          ? null
+          : {
+              rows,
+              overrides: previews.get(storeId) ?? new Map(),
+              secrets: secretKeys.get(storeId) ?? new Set(),
+            };
       },
       async run(call) {
         await wait();

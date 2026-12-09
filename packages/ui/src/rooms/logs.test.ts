@@ -1,8 +1,8 @@
 // @vitest-environment node
 // The logs of app cards over the Worker: the op routes and bodies that packages/edge/src/v3 serves
 // (`compose.logs_live` answers a Pass for a Session, `cf-app.logs_live` gives a Cloudflare tail address).
-import { kindCard } from "./kind-card.ts";
-import type { Card } from "@kitshn/core/client";
+import { capabilityCard } from "./capability-card.ts";
+import type { Card, JsonObject } from "@kitshn/core/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SessionHandlers } from "../lib/session.ts";
 import type { SessionTransport, StreamEnd, StreamLine, StreamSource } from "../lib/stream.ts";
@@ -14,7 +14,8 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-const card = (id: string, kind: string): Card => kindCard({ id, kind, roomId: "home", body: {} });
+const card = (id: string, workload: JsonObject): Card =>
+  capabilityCard({ id, roomId: "home", capabilities: { workload } });
 
 /** A fetch that answers each op from `routes` in order of the calls, and records each call. */
 function opFetch(routes: Record<string, () => Response>) {
@@ -54,7 +55,7 @@ function fakeSessions() {
   return { sessions, opened };
 }
 const composeLogs = (sessions: SessionTransport, passkey = false) =>
-  cardLogs(card("riffle", "compose-app"), { ...httpTransport, sessions } satisfies LogsTransport, {
+  cardLogs(card("riffle", { driver: "compose" }), { ...httpTransport, sessions } satisfies LogsTransport, {
     passkey,
   })!;
 
@@ -72,7 +73,7 @@ function collect(source: StreamSource) {
 
 describe("httpRoomsSource.logs", () => {
   it("gives no logs for a card kind that runs no app (K-1802)", () => {
-    expect(httpRoomsSource.logs(card("notes", "file"))).toBeNull();
+    expect(httpRoomsSource.logs(card("notes", { driver: "site", file: "notes.html" }))).toBeNull();
   });
 
   it("opens the Session of compose.logs_live with the page key, and splits stdout and stderr into whole lines", async () => {
@@ -217,7 +218,7 @@ describe("httpRoomsSource.logs", () => {
     });
     const lines: StreamLine[] = [];
     const onEnd = vi.fn();
-    const stop = httpRoomsSource.logs(card("docs", "cf-app"))!({
+    const stop = httpRoomsSource.logs(card("docs", { driver: "cf-worker" }))!({
       onLive: () => {},
       onLine: (line) => lines.push(line),
       onEnd,
@@ -259,7 +260,7 @@ describe("httpRoomsSource.logs", () => {
     const fetch = opFetch({
       "/op/cf-app.logs": () => Response.json({ ok: false, askId: "ask-9" }, { status: 202 }),
     });
-    const run = await collect(httpRoomsSource.logs(card("docs", "cf-app"))!);
+    const run = await collect(httpRoomsSource.logs(card("docs", { driver: "cf-worker" }))!);
     expect(run.end).toMatchObject({ kind: "asked", askId: "ask-9" });
     expect(fetch).toHaveBeenCalledTimes(1);
   });

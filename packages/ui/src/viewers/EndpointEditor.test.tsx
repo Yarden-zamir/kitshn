@@ -1,4 +1,4 @@
-import { kindCard } from "../rooms/kind-card.ts";
+import { capabilityCard } from "../rooms/capability-card.ts";
 import { buildGraph, type CardId, type GraphInput, type MemberId } from "@kitshn/core/client";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -37,12 +37,12 @@ const withNewEndpoint = (input: GraphInput): GraphInput => ({
   ...input,
   cards: [
     ...input.cards,
-    kindCard({
-      id: "ep-new" as CardId,
-      kind: "endpoint",
+    // A proxy card that is not configured yet: it holds the capability with no config.
+    capabilityCard({
+      id: "ep-new",
       roomId: input.cards.find((card) => card.id === "secrets")!.roomId,
-      placeId: null,
-      body: { name: "Weather API" },
+      name: "Weather API",
+      capabilities: { proxy: {} },
     }),
   ],
 });
