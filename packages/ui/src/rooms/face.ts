@@ -34,6 +34,7 @@ const LOOKS: Partial<Record<string, { readonly icon: IconName; readonly label: s
   actions: { icon: "bolt", label: "Actions" },
   plain: { icon: "card", label: "Card" },
   "kitshn.admin": { icon: "admin", label: "Admin" },
+  page: { icon: "file", label: "Page" },
   "site.compose": { icon: "stack", label: "Compose app" },
   "site.worker": { icon: "cloud", label: "Cloudflare Worker" },
   "site.static": { icon: "globe", label: "Static site" },
@@ -41,8 +42,10 @@ const LOOKS: Partial<Record<string, { readonly icon: IconName; readonly label: s
   "repo.group": { icon: "branch", label: "Repository group" },
   "external:t3code": { icon: "bot", label: "T3 Code" },
   "t3.app": { icon: "bot", label: "T3 Code app" },
+  "t3-app": { icon: "bot", label: "T3 Code app" },
   "t3.agents": { icon: "bot", label: "T3 Code agents" },
   "claude-proxy.endpoint": { icon: "plug", label: "Claude proxy" },
+  "claude-proxy-endpoint": { icon: "plug", label: "Claude proxy" },
 };
 
 /** What a card is, for its icon and label: its look, or the kitshn 2 type of an imported card. */

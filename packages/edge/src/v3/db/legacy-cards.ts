@@ -115,8 +115,8 @@ export function convertLegacyCard(row: LegacyCardRow, plugins: readonly string[]
     const vault = text(storeId);
     if (vault !== null && vault !== row.id) links.push({ relation: "uses", toCardId: vault, config: {} });
     add("proxy", auth === null ? config : { ...config, auth: ownAuth }, text(grantedBy));
-  } else if (row.kind.includes(".") || row.kind === "admin") {
-    // A kind of kitshn 2 that the importer of an earlier v3 kept, such as `site.static` or `admin` (`kitshn.admin`).
+  } else if (row.kind.includes(".") || row.kind === "admin" || row.kind === "page") {
+    // A kind of kitshn 2 that the importer of an earlier v3 kept, such as `site.static`, `page`, or `admin` (`kitshn.admin`).
     add(externalCapability(KITSHN2_PLUGIN), {
       ...rest,
       type: row.kind === "admin" ? "kitshn.admin" : row.kind,

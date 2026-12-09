@@ -887,6 +887,29 @@ describe("approving a read of a key", () => {
       { targetKind: "card", level: "control", ops: ["secrets.read.*", "values.read.*"] },
     ]);
   });
+
+  it("grants reads (never full control) when approving secrets.inject for a missing key at the whole level", async () => {
+    const object = await seed();
+    const asked = await op(object, "agent", "secrets.inject", { cardId: "vault", keys: ["MISSING"] });
+    expect(asked.status).toBe(202);
+    expect(
+      (
+        await op(object, "ana", "ask.answer", {
+          askId: asked.body.askId,
+          answer: "approve",
+          duration: "1h",
+          targetScope: "card",
+          opScope: "level",
+        })
+      ).body.ok,
+    ).toBe(true);
+    const granted = await inDb(object, (sql) =>
+      [...loadGraph(sql).wires.values()].filter((each) => each.who === "agent" && each.targetId === "vault"),
+    );
+    expect(granted).toMatchObject([
+      { targetKind: "card", level: "control", ops: ["secrets.read.*", "values.read.*"] },
+    ]);
+  });
 });
 
 describe("card.set_capability", () => {
@@ -3549,7 +3572,7 @@ describe("deploy previews and OIDC isolation", () => {
     await inDb(object, (sql) =>
       putWire(
         sql,
-        wire("w-ci", { targetKind: "card", targetId: "vault", who: "ci", ops: ["secrets.read.*"] }),
+        wire("w-ci-vault", { targetKind: "card", targetId: "vault", who: "ci", ops: ["secrets.read.*"] }),
       ),
     );
     for (const [value, preview] of [
@@ -3564,8 +3587,37 @@ describe("deploy previews and OIDC isolation", () => {
       ok: true,
       data: { values: { TOKEN: "pr-value" } },
     });
-    // The read gives no control: a pull request run still controls only its own preview card.
+    // The read gives no control: a pull request run still controls only its own preview card,
+    // and cannot bind a vault secret via proxy.configure either.
     expect((await op(object, pr42, "card.set_data", { cardId: "vault", notes: "x" })).status).toBe(403);
+    await inDb(object, (sql) =>
+      putCard(
+        sql,
+        withCapability(getCard(sql, "app")!, "workload", {
+          driver: "file",
+          hostname: "app.example.com",
+          name: "app.txt",
+        }),
+      ),
+    );
+    const ensured = await op(object, pr42, "deploy.preview_ensure", {
+      cardId: "app",
+      pr: 42,
+      hostname: "app-pr-42.example.com",
+    });
+    expect(ensured.body.ok).toBe(true);
+    expect(
+      (
+        await op(object, pr42, "proxy.configure", {
+          cardId: "app-pr-42",
+          vaultId: "vault",
+          proxy: {
+            baseUrl: "https://api.example.com",
+            auth: { key: "TOKEN", header: "authorization" },
+          },
+        })
+      ).status,
+    ).toBe(403);
   });
 
   it("starts a new preview card from nothing of its app's config but its driver", async () => {

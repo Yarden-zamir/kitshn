@@ -612,10 +612,14 @@ export function gate(
   // Pull-request OIDC runs (`caller.preview`) may control only their own PR preview card, never prod cards or
   // another PR's preview. `deploy.preview_ensure` / `deploy.preview_remove` enforce their own parent + PR checks.
   if (caller.preview && call.op !== "deploy.preview_ensure" && call.op !== "deploy.preview_remove") {
-    // A value read (`secrets.read.<KEY>`) needs `control` only to name the key: the secrets plugin applies the preview
-    // rules of each key itself (`allowInPreviews`, preview values), so a preview may read where its Wires reach.
+    // Direct value reads (`secrets.read`, `values.read`, `secrets.inject`) need `control` only to name the key: the
+    // secrets plugin applies the preview rules of each key itself (`allowInPreviews`, preview values), so a preview
+    // may read where its Wires reach without letting `site.configure` / `proxy.configure` bind blocked keys.
+    const isDirectValueReadCall =
+      call.op === "secrets.read" || call.op === "values.read" || call.op === "secrets.inject";
     const controlNeeds = call.requirements.filter(
-      (requirement) => requirement.level === "control" && !isValueReadOp(requirement.op),
+      (requirement) =>
+        requirement.level === "control" && !(isDirectValueReadCall && isValueReadOp(requirement.op)),
     );
     if (controlNeeds.length > 0) {
       if (caller.oidcPr === undefined || caller.oidcPr === null) {

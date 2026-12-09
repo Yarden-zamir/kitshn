@@ -348,13 +348,11 @@ export function valuesPlugins(config: StoresConfig): Plugin[] {
       throw new PluginError("refused", "A pull request preview cannot change the values of a card.");
   };
 
-  /** `control` on the card, narrowed to the read op of each key; a key that the card lacks names the op itself. */
+  /** `control` on the card, narrowed to the read op of each key; a missing key names `secrets.read.<key>` so approval never widens to full control. */
   const readNeeds = (cardId: CardId, keys: readonly string[]): readonly Need[] =>
     keys.map((key) => {
       const secret = secretOf(cardId, key);
-      return secret === null
-        ? { ...cardTarget(cardId), level: "control" as const }
-        : { ...cardTarget(cardId), level: "control" as const, op: readOp(secret, key) };
+      return { ...cardTarget(cardId), level: "control" as const, op: readOp(secret ?? true, key) };
     });
 
   const write = (secret: boolean) =>
