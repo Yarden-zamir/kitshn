@@ -240,8 +240,24 @@ describe("planDesired", () => {
     ).toEqual([["b.example.com", "site.example.com"]]);
   });
 
-  it("refuses two exposures of one hostname", () => {
-    expect(() => plan(world([]), [exposure(), exposure({ kind: "r2" })])).toThrow(/site\.example\.com/);
+  it("keeps a hostname with its first claim, and plans every other hostname around a second claim (H6)", () => {
+    const graph = world([wire("a", { room: "work" }, "alice")], { cards: [{ id: "thief", kind: "t3-app" }] });
+    const result = plan(graph, [
+      exposure(),
+      { ...exposure({ kind: "r2" }, "SITE.example.com"), cardId: "thief" as CardId },
+      exposure({ kind: "r2" }, "other.example.com"),
+    ]);
+    expect(result.conflicts).toEqual([
+      { hostname: "SITE.example.com", cardId: "thief", reason: "another exposure claims it first" },
+    ]);
+    expect(ofKind(result.objects, "dns").map((dns) => dns.key)).toEqual([
+      "other.example.com",
+      "site.example.com",
+    ]);
+    expect(ofKind(result.objects, "access_app").map((app) => app.key)).toEqual([
+      "site:other.example.com",
+      "site:site.example.com",
+    ]);
   });
 });
 
@@ -485,19 +501,21 @@ describe("planDesired tunnel ingress (K-603, K-1105, K-1623, #348)", () => {
 });
 
 describe("planDesired kept hostnames", () => {
-  it("refuses two placed cards that claim one hostname", () => {
+  it("keeps a hostname that two placed cards claim with the first one, and records the second (H6)", () => {
     const tunnel = (cardId: string) => ({
       placed: new Map([["x.example.com", cardId as CardId]]),
       applied: [],
     });
-    expect(() =>
-      plan(world([], { cards: [{ id: "a", kind: "t3-app" }] }), [], T0, "off", {
-        tunnels: new Map([
-          ["tun-1", tunnel("a")],
-          ["tun-2", tunnel("site")],
-        ]),
-      }),
-    ).toThrow(/x\.example\.com/);
+    const result = plan(world([], { cards: [{ id: "a", kind: "t3-app" }] }), [], T0, "off", {
+      tunnels: new Map([
+        ["tun-1", tunnel("a")],
+        ["tun-2", tunnel("site")],
+      ]),
+    });
+    expect(result.conflicts).toEqual([
+      { hostname: "x.example.com", cardId: "site", reason: "another placed card claims it first" },
+    ]);
+    expect(ofKind(result.objects, "access_app").map((app) => app.key)).toEqual(["a:x.example.com"]);
   });
 });
 
@@ -653,7 +671,11 @@ describe("Active Site split login", () => {
 
   it("refuses an exposure whose hostname holds a path, so it cannot name another card's login app", () => {
     const forged = { ...r2, hostname: "app.example.com/_kitshn/login/passkey" };
-    expect(() => plan(world([owner], { site: activeSite }), [forged])).toThrow(/no hostname/);
+    const result = plan(world([owner], { site: activeSite }), [forged]);
+    expect(result.conflicts).toEqual([
+      { hostname: forged.hostname, cardId: "site", reason: "it is no hostname" },
+    ]);
+    expect(result.objects.some((object) => object.key.includes("app.example.com"))).toBe(false);
   });
 
   it("keeps one app for a private Active Site, an open one, one with no writer, a plain static site and lockdown", () => {

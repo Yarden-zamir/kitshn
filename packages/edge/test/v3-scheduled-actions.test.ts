@@ -9,12 +9,13 @@ import { opButtonOpProblem } from "@kitshn/core/active-site";
 import { connectText, fingerprintOf, newMachineKey, signText } from "@kitshn/core/machine";
 import { V3_PROTOCOL } from "../../daemon/src/v3/protocol.ts";
 import worker, { type V3Env } from "../src/v3/worker.ts";
-import { accessToken, stubAccessCerts } from "./access.ts";
+import { accessToken, stubAccessCerts, devEnv } from "./access.ts";
 import { legacyCard, legacyOpInput } from "../src/v3/db/testkit.ts";
 
 /** `actions.configure`, `actions.schedules` and the alarm runs of scheduled Actions, through the production Worker. */
 
 const v3Env = env as unknown as V3Env;
+const DEV_ENV = devEnv(v3Env);
 const HOST = "kit.example.com";
 const MINUTE = 60_000;
 
@@ -48,7 +49,10 @@ async function send(path: string, init: RequestInit = {}, email: string | null =
   const headers = new Headers(init.headers);
   if (email !== null) headers.set("cf-access-jwt-assertion", await accessToken("admin-aud", { email }));
   const origin = email === null ? "http://localhost" : `https://${HOST}`;
-  return worker.fetch(new Request(`${origin}${path}`, { ...init, headers }), v3Env);
+  return worker.fetch(
+    new Request(`${origin}${path}`, { ...init, headers }),
+    email === null ? DEV_ENV : v3Env,
+  );
 }
 
 async function op(name: string, input: unknown, email: string | null = null): Promise<OpBody> {
