@@ -501,7 +501,7 @@ export function exitOf(child: ChildProcess, missing: string): Promise<number> {
   });
 }
 
-function listen(server: Server, at: string | { readonly host: string; readonly port: number }) {
+export function listen(server: Server, at: string | { readonly host: string; readonly port: number }) {
   return new Promise<void>((done, reject) => {
     server.once("error", reject);
     server.listen(typeof at === "string" ? at : { host: at.host, port: at.port }, () => {
@@ -993,16 +993,26 @@ export async function asks(remote: Remote, json: boolean) {
  * `--timeout`, it reads until kitshn says the Ask is no longer pending, which kitshn says once the Ask expires.
  */
 export async function waitAsk(remote: Remote, value: string, timeoutMs: number | null, json: boolean) {
-  const askId = askIdOf(value);
+  const { state, data } = await pollAsk(remote, askIdOf(value), timeoutMs);
+  remote.io.out(json ? JSON.stringify(data) : `${state}: ${isRecord(data) ? text(data["next"]) : ""}`);
+  return state === "approved" ? EXIT.ok : state === "pending" ? EXIT.asked : EXIT.failed;
+}
+
+/**
+ * Reads `ask.read` until the Ask is no longer pending, or until `timeoutMs` (null: until kitshn says it expired). The
+ * state is `pending` only at the timeout.
+ */
+export async function pollAsk(
+  remote: Remote,
+  askId: string,
+  timeoutMs: number | null,
+): Promise<{ readonly state: string; readonly data: unknown }> {
   const until = timeoutMs === null ? null : Date.now() + timeoutMs;
   const sleep = remote.io.sleep ?? wait;
   for (;;) {
     const data = await callData(remote.client, "ask.read", { askId });
     const state = isRecord(data) ? text(data["state"]) : "";
-    if (state !== "pending" || (until !== null && Date.now() >= until)) {
-      remote.io.out(json ? JSON.stringify(data) : `${state}: ${isRecord(data) ? text(data["next"]) : ""}`);
-      return state === "approved" ? EXIT.ok : state === "pending" ? EXIT.asked : EXIT.failed;
-    }
+    if (state !== "pending" || (until !== null && Date.now() >= until)) return { state, data };
     await sleep(until === null ? POLL_MS : Math.min(POLL_MS, Math.max(0, until - Date.now())));
   }
 }

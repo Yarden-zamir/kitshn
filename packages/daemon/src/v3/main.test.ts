@@ -175,6 +175,7 @@ describe("the command of a daemon v3 start", () => {
       machineFile: "/h/.config/kitshn/machine.json",
       pluginSocket: "/h/.local/share/kitshn/plugins.sock",
       pluginSocketNamed: false,
+      data: "/h/.local/share/kitshn",
     });
     expect(
       parseCommand(
@@ -889,6 +890,21 @@ describe("the commands that call kitshn on a joined machine", () => {
     ]);
     for (const call of m.calls) expect(call.headers).toMatchObject(token);
     expect(m.err.at(-1)).toBe("kitshn: acting as machine m1 (--as-machine)");
+  });
+
+  it("runs ssh-agent init and list locally in the data folder of the daemon, with no login", async () => {
+    const m = joined();
+    const app = { ...m.app(["ssh-agent", "init", "--comment", "box"]), data: m.folder };
+    expect(await runMachineCommand(app, m.io)).toBe(0);
+    expect(m.out.at(-1)?.startsWith("ssh-ed25519 ")).toBe(true);
+    expect(m.out.at(-1)?.endsWith(" box")).toBe(true);
+    expect(existsSync(join(m.folder, "ssh-agent", "id_ed25519"))).toBe(true);
+    expect(await runMachineCommand({ ...m.app(["ssh-agent", "list"]), data: m.folder }, m.io)).toBe(0);
+    expect(m.out.at(-1)).toContain("box (ssh-ed25519)");
+    // With --target it calls kitshn, so it needs an identity like any other app command.
+    expect(await runMachineCommand(m.app(["ssh-agent", "list", "--target", "home"]), m.io)).toBe(1);
+    expect(m.err.at(-1)).toContain("Run kitshn login");
+    expect(m.calls).toEqual([]);
   });
 
   it("acts as nobody for kitshn logs with no identity: the logs bridge is gone (#389)", async () => {
