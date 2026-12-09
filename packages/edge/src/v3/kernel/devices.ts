@@ -136,9 +136,12 @@ function targetSet(graph: Graph, inviter: MemberId, named: string | undefined): 
     if (member === undefined) throw new PluginError("not-found", `No member ${named}.`);
     if (member.kind !== "set")
       throw new PluginError("invalid", `Member ${named} is a ${member.kind}, not a set.`);
+    if (member.managedBy !== undefined)
+      throw new PluginError("invalid", `${member.name} is an automated set: kitshn keeps its members.`);
     return member;
   }
-  const [only, ...more] = setsHolding(graph, inviter);
+  // An automated set (`all:people`) holds the inviter too, but takes no device.
+  const [only, ...more] = setsHolding(graph, inviter).filter((set) => set.managedBy === undefined);
   if (only === undefined || more.length > 0)
     throw new PluginError(
       "invalid",

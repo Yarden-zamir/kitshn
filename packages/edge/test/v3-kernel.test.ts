@@ -30,6 +30,9 @@ import {
   type Wire,
 } from "../src/v3/db/store.ts";
 import {
+  AUTO_SETS,
+  DEPLOY_SET_ID,
+  DEPLOY_SET_NAME,
   INTENT_HEADER,
   KITSHN_ROOM_ID,
   PRIVATE_ROOM_ID,
@@ -44,6 +47,7 @@ import {
 import { seedDemoV3, DEMO_OWNER_EMAIL } from "../src/v3/demo/seed.ts";
 import { fingerprintOf, newMachineKey, openJoin } from "@kitshn/core/machine";
 import { findLeaf, loadGraph } from "../src/v3/kernel/graph.ts";
+import * as store from "../src/v3/db/store.ts";
 import { readV3GraphInput } from "../src/v3/migrate/graph.ts";
 import { generateVapidJwk, vapidKey } from "../src/v3/kernel/push.ts";
 import type { AskView } from "../src/v3/kernel/asks.ts";
@@ -1901,7 +1905,13 @@ describe("demo seed and /api/state", () => {
     ]);
     expect(state.wires.some((each) => each.endsAt !== null)).toBe(true);
     expect(state.wires.some((each) => each.asks === "owner")).toBe(true);
-    expect(state.memberEdges).toHaveLength(2);
+    // The edges of the sets that the demo made; the automated sets (`all:people`) keep their own.
+    const automated = new Set(
+      state.members.flatMap((member) =>
+        member.kind === "set" && member.managedBy !== undefined ? [member.id] : [],
+      ),
+    );
+    expect(state.memberEdges.filter((edge) => !automated.has(edge.setId as MemberId))).toHaveLength(2);
     expect(state.pendingAsksCount).toBe(2);
     expect(state.paused).toBe(false);
     expect(state.admin).toBe(true);
@@ -2930,8 +2940,7 @@ describe("parity routes", () => {
         online: false,
         version: null,
         os: null,
-        labels: [],
-        factLabels: [],
+        sets: [],
       },
     ]);
     expect((await request(object, "bob", "/api/machines")).status).toBe(403);
@@ -3663,7 +3672,8 @@ describe("introspection ops (plugins.list, state.read, diagnostics.read)", () =>
       scope: "system",
       pauseMode: "pause",
       // The members: the five people of `seed` and the built-in `everyone`.
-      counts: { rooms: 5, cards: 5, members: 6, wires: 5, pendingAsks: 0 },
+      // The automated sets and Deploy machines (schema 12) count as Members.
+      counts: { rooms: 5, cards: 5, members: 6 + AUTO_SETS.length + 1, wires: 5, pendingAsks: 0 },
     });
     expect(data.plugins.runtime.version).toBe("3.0.0-test");
     expect(data.changes.map((change) => change.summary)).toEqual([expect.stringContaining("card.set_data")]);
@@ -3929,15 +3939,15 @@ describe("deploy previews and OIDC isolation", () => {
   });
 });
 
-describe("deploy onboarding (place.set_labels, repo leaves, deploy.ensure_card)", () => {
+describe("deploy onboarding (Deploy machines, repo leaves, deploy.ensure_card)", () => {
   /** A GitHub Actions run of the repo `acme/shop`, which no owner added yet. */
   const shop = { verifier: "repo", externalId: "acme/shop", oidcRepoId: "777", oidcRunId: "9001" };
   const shopCard = "app-shop-777-prod";
   const machineIds = ["m-a", "m-b", "m-c"] as const;
 
   /**
-   * `seed()` plus the Room Deployments and three machines: Alpha and Bravo carry `deploy` and `docker`, Charlie
-   * carries no label. Every repo in the set `github:acme` may control Deployments once a member of `approvers` (ana and
+   * `seed()` plus the Room Deployments and three machines: Alpha and Bravo are in Deploy machines and Docker, Charlie
+   * in no set. Every repo in the set `github:acme` may control Deployments once a member of `approvers` (ana and
    * the agent) approves; an owner put `acme/shop` in it (H4: no repo joins a set by itself). The agent controls
    * Deployments and Alpha, but not Bravo or Charlie.
    */
@@ -3945,8 +3955,7 @@ describe("deploy onboarding (place.set_labels, repo leaves, deploy.ensure_card)"
     const object = await seed();
     await inDb(object, (sql) => {
       putRoom(sql, { id: "deployments", parentRoomId: null, name: "Deployments" });
-      const labels = { "m-a": ["deploy", "docker"], "m-b": ["deploy", "docker"], "m-c": [] };
-      machineIds.forEach((id, order) =>
+      machineIds.forEach((id, order) => {
         putCard(
           sql,
           legacyCard({
@@ -3954,10 +3963,21 @@ describe("deploy onboarding (place.set_labels, repo leaves, deploy.ensure_card)"
             kind: "place",
             placeId: null,
             roomId: "owner",
-            body: { name: `machine ${id}`, machine: { labels: labels[id], order } },
+            body: { name: `machine ${id}`, machine: { order } },
           }),
-        ),
-      );
+        );
+        putMember(sql, {
+          id: `leaf-${id}`,
+          kind: "leaf",
+          verifier: "place",
+          externalId: id,
+          body: { name: id },
+        });
+      });
+      for (const id of ["m-a", "m-b"]) {
+        addMemberEdge(sql, DEPLOY_SET_ID, `leaf-${id}`);
+        addMemberEdge(sql, "place:docker", `leaf-${id}`);
+      }
       putMember(sql, { id: "approvers", kind: "set", body: { name: "approvers" } });
       putMember(sql, { id: "github:acme", kind: "set", body: { name: "GitHub acme" } });
       putMember(sql, {
@@ -3987,28 +4007,56 @@ describe("deploy onboarding (place.set_labels, repo leaves, deploy.ensure_card)"
     opScope: "op",
     ...(choice === undefined ? {} : { choice }),
   });
-  const composeInput = { key: "app", driver: "compose", hostnames: ["shop.example.com"] };
+  const composeInput = { key: "app", driver: "compose", hostnames: ["shop.example.com"], runsOn: "Docker" };
 
-  it("sets machine labels with place.set_labels, and undoes them", async () => {
+  it("keeps automated sets to their keeper, and knows place.set_labels no more", async () => {
     const object = await seedDeploy();
-    const labelsOf = async () =>
-      inDb(object, (sql) => {
-        const config = getCard(sql, "m-c")?.capabilities.place?.config as
-          { machine?: { labels: string[] } } | undefined;
-        return config?.machine?.labels;
-      });
-    const input = { placeId: "m-c", labels: ["deploy", "docker"] };
-    expect((await op(object, "bob", "place.set_labels", input)).body.error?.code).toBe("refused");
-    expect((await op(object, "ana", "place.set_labels", { ...input, placeId: "app" })).body.error?.code).toBe(
+    expect(
+      (await op(object, "ana", "place.set_labels", { placeId: "m-c", labels: ["docker"] })).body.error?.code,
+    ).toBe("not-found");
+    const edit = await op(object, "ana", "member.set", {
+      memberId: "place:docker",
+      kind: "set",
+      name: "Docker",
+      memberIds: ["leaf-m-c"],
+    });
+    expect([edit.body.error?.code, edit.body.error?.message]).toEqual([
+      "invalid",
+      expect.stringContaining("automated set that the place plugin keeps"),
+    ]);
+    expect((await op(object, "ana", "member.delete", { memberId: "all:people" })).body.error?.code).toBe(
       "invalid",
     );
-    const set = await op(object, "ana", "place.set_labels", input);
-    expect(set.body).toEqual({ ok: true, data: { changeId: expect.any(String) } });
-    expect(await labelsOf()).toEqual(["deploy", "docker"]);
-    // The place config also holds the key of the machine, which an Undo must never bring back: set the labels again.
-    const undone = await op(object, "ana", "change.undo", { changeId: set.body.data?.changeId });
-    expect(undone.body.error?.message).toContain("restores the place capability");
-    expect(await labelsOf()).toEqual(["deploy", "docker"]);
+    // An owner edits Deploy machines like any set, and a new person joins People on its own.
+    const deploy = await op(object, "ana", "member.set", {
+      memberId: DEPLOY_SET_ID,
+      kind: "set",
+      name: DEPLOY_SET_NAME,
+      memberIds: ["leaf-m-a"],
+    });
+    expect(deploy.body.ok).toBe(true);
+    const made = await op(object, "ana", "member.set", {
+      memberId: null,
+      kind: "leaf",
+      name: "Zoe",
+      verifier: "person",
+      externalId: "zoe@example.com",
+    });
+    const zoe = made.body.data?.memberId as string;
+    expect(await inDb(object, (sql) => store.membersOf(sql, "all:people"))).toContain(zoe);
+    // Undo and its Undo keep People true, with no row of the automated set in History.
+    const undone = await op(object, "ana", "change.undo", { changeId: made.body.data?.changeId });
+    expect(undone.body.ok).toBe(true);
+    expect(await inDb(object, (sql) => store.membersOf(sql, "all:people"))).not.toContain(zoe);
+    const deleted = await op(object, "ana", "member.delete", { memberId: "bob" });
+    expect(deleted.body.ok).toBe(true);
+    expect(await inDb(object, (sql) => JSON.stringify(store.recentChanges(sql, 1)[0]?.patch))).not.toContain(
+      "all:people",
+    );
+    expect((await op(object, "ana", "change.undo", { changeId: deleted.body.data?.changeId })).body.ok).toBe(
+      true,
+    );
+    expect(await inDb(object, (sql) => store.membersOf(sql, "all:people"))).toContain("bob");
   });
 
   it("sets the ingress of a machine with place.set_ingress, and keeps place-edge on tunnel", async () => {
@@ -4232,20 +4280,30 @@ describe("deploy onboarding (place.set_labels, repo leaves, deploy.ensure_card)"
     expect(await reruns()).toEqual(["777 9001"]);
   });
 
-  it("lists matching machines live in the Ask, so a machine labelled later can be chosen", async () => {
+  it("lists matching machines live in the Ask, so a machine added to the sets later can be chosen", async () => {
     const object = await seedDeploy();
     const asked = await op(object, shop, "deploy.ensure_card", composeInput);
     expect(asked.status).toBe(202);
     const before = await askOf(object, "ana", asked.body.askId);
-    expect(before.placeRunsOn).toEqual(["docker"]);
+    expect(before.placeRunsOn).toEqual("Docker");
+    expect(before.choices?.[0]?.sets).toEqual([DEPLOY_SET_NAME, "Docker", "Machines"]);
     expect(before.choices?.map((choice) => choice.id)).toEqual(["m-a", "m-b"]);
     expect((await op(object, "ana", "ask.answer", approve(asked.body.askId, "m-c"))).body.error?.code).toBe(
       "invalid",
     );
 
+    // The owner offers Charlie to deploys, and its daemon reports Docker.
     expect(
-      (await op(object, "ana", "place.set_labels", { placeId: "m-c", labels: ["deploy", "docker"] })).body.ok,
+      (
+        await op(object, "ana", "member.set", {
+          memberId: DEPLOY_SET_ID,
+          kind: "set",
+          name: DEPLOY_SET_NAME,
+          memberIds: ["leaf-m-a", "leaf-m-b", "leaf-m-c"],
+        })
+      ).body.ok,
     ).toBe(true);
+    await inDb(object, (sql) => addMemberEdge(sql, "place:docker", "leaf-m-c"));
     const after = await askOf(object, "ana", asked.body.askId);
     expect(after.choices?.map((choice) => choice.id)).toEqual(["m-a", "m-b", "m-c"]);
     // A pending read lists the same live choices.

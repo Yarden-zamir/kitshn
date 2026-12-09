@@ -98,18 +98,18 @@ const byOrder = (graph: Graph) => (a: CardId, b: CardId) =>
 
 /**
  * The machines that a `RunOnTarget` names, in priority order: one Member's machines by order (K-609), a list group by
- * group, or the machines in every Member of `allOf`. Only machines of `within` count; with no target, every machine
- * of `within`. `{ problem }` names an entry that resolves to no Member.
+ * group, or the machines in every Member of `allOf`. Only machines of the Member `within` count (null: every
+ * machine); with no target, every machine of `within`. `{ problem }` names an entry that resolves to no Member.
  */
 export function resolveRunOn(
   graph: Graph,
   target: RunOnTarget | undefined,
-  within: MemberId,
+  within: MemberId | null,
 ): { readonly places: readonly CardId[] } | { readonly problem: string } {
-  const allowed = graph.leavesOf.get(within) ?? new Set<MemberId>();
+  const allowed = within === null ? null : (graph.leavesOf.get(within) ?? new Set<MemberId>());
   const machines = [...graph.cards.values()].flatMap((card) => {
     const leaf = machineLeaf(graph, card);
-    return leaf !== null && allowed.has(leaf) ? [{ id: card.id, leaf }] : [];
+    return leaf !== null && (allowed === null || allowed.has(leaf)) ? [{ id: card.id, leaf }] : [];
   });
   const placesOf = (member: MemberId) => {
     const leaves = graph.leavesOf.get(member) ?? new Set<MemberId>();

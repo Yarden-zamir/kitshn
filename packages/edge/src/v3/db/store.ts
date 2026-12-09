@@ -1,5 +1,6 @@
 import {
   CARD_TAGS,
+  DEPLOY_SET_ID,
   EVERYONE_MEMBER_ID,
   LINK_RELATIONS,
   isCapabilityKey,
@@ -499,9 +500,18 @@ export const getMember = (sql: SqlStorage, id: string): Member | null => {
   return row === null ? null : member(row);
 };
 
-/** Whether the store holds a Member besides the built-in `everyone` (schema 4), which every store holds. */
+/**
+ * Whether the store holds a Member that someone made: besides the built-in `everyone` (schema 4), the automated sets
+ * and the set Deploy machines (schema 12), which every store holds.
+ */
 export const holdsMembers = (sql: SqlStorage): boolean =>
-  sql.exec("SELECT id FROM members WHERE id != ? LIMIT 1", EVERYONE_MEMBER_ID).toArray().length > 0;
+  sql
+    .exec(
+      "SELECT id FROM members WHERE id != ? AND id != ? AND managed_by IS NULL LIMIT 1",
+      EVERYONE_MEMBER_ID,
+      DEPLOY_SET_ID,
+    )
+    .toArray().length > 0;
 
 export const deleteMember = (sql: SqlStorage, id: string): void => {
   sql.exec("DELETE FROM members WHERE id = ?", id);

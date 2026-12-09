@@ -1,4 +1,4 @@
-import { kernelOps, opNames, type AskId } from "@kitshn/core";
+import { eventOpNames, kernelOps, opNames, type AskId } from "@kitshn/core";
 import { describe, expect, it } from "vitest";
 import { INTENT_MAX_CHARS } from "@kitshn/core";
 import {
@@ -73,6 +73,7 @@ describe("exec tools", () => {
       ...opNames,
       ...execTools.map((tool) => tool.name),
       ...statsTools.map((tool) => tool.name),
+      ...eventOpNames,
       "compose.restart",
       "compose.rollback",
     ]);

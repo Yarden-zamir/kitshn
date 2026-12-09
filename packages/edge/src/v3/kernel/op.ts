@@ -130,6 +130,7 @@ import {
 } from "./capability-hooks.ts";
 import { isExecOp, runExec, type ApprovedRun, type ExecRuntime } from "./exec.ts";
 import { isStatsOp, runStats, type StatsRuntime } from "./stats.ts";
+import { isEventOp, runEventOp, type EventRuntime } from "./event-ops.ts";
 import { approvedWireProblem, createsMembers, defaultWires, wireGrant } from "./suggest.ts";
 import { newJoinCode, storeJoin } from "./join.ts";
 import { placeMachines } from "./connect.ts";
@@ -377,6 +378,8 @@ export interface PluginRun {
   readonly exec?: ExecRuntime;
   /** The daemons of the stats ops (stats.ts). Without it, those ops are unknown. */
   readonly stats?: StatsRuntime;
+  /** The event engine of the event ops (event-ops.ts). Without it, those ops are unknown. */
+  readonly events?: EventRuntime;
   /** Whether kitshn can make the service token and tunnel of a machine. Missing or false: `machine.join` fails. */
   readonly joinsMachines?: boolean;
   /** The DNS zones of this kitshn (`KITSHN_ZONE`, `KITSHN_ZONES`), whose zone cards stay. */
@@ -453,6 +456,7 @@ export async function runOp(
       );
     if (isExecOp(name)) return await runExec(storage, caller, name, rawInput, now, plugins);
     if (isStatsOp(name)) return await runStats(storage, caller, name, rawInput, now, plugins);
+    if (isEventOp(name)) return await runEventOp(storage, caller, name, rawInput, now, plugins);
     const off = isOpName(name) ? undefined : plugins.off?.find((slot) => name.startsWith(`${slot.kind}.`));
     if (off !== undefined && !plugins.registry.ops.has(name))
       throw new OpFailure("not-found", `No op ${name}: the ${off.kind} plugin is off. ${off.off}`);
