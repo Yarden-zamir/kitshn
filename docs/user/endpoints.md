@@ -68,6 +68,6 @@ Point an SDK at the mesh address as its base URL. If the SDK insists on an API k
 - The key stays in the secret store. No caller, card body or answer holds it, and the map never reads it.
 - kitshn drops the caller's own credentials (cookies, `authorization`, Access headers) before the call goes out.
 - kitshn follows no redirect, so no other host gets the key. A path cannot leave the base URL.
-- The base URL must be a public https host. kitshn refuses its own hosts, the zones that it manages, private addresses and URLs with a user name, a query or a fragment.
-- Only API metadata headers come back (content type, rate limits, request ids). Every answer gets a sandbox CSP and `cache-control: no-store`, so an answer cannot set cookies or act on the admin host.
+- The base URL must be a public https host on the default port. kitshn refuses its own hosts, the zones that it manages, private addresses and URLs with a user name, a query or a fragment.
+- Only API metadata headers come back (content type, rate limits, request ids). Every upstream response gets a sandbox CSP and `cache-control: no-store`, so it cannot set cookies or act on the admin host.
 - kitshn refuses calls from other sites in a browser, WebSockets, and every call while kitshn is paused.

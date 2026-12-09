@@ -93,6 +93,67 @@ describe("Endpoint editor", () => {
       methods: ["GET", "HEAD", "POST"],
     });
     expect(await screen.findByText("Saved.")).toBeTruthy();
+    // After save (before the live snapshot refreshes card.body), the saved values stay in place instead of snapping back.
+    expect(screen.getByText("Configured")).toBeTruthy();
+    expect((within(form).getByLabelText("Base URL") as HTMLInputElement).value).toBe(
+      "https://api.weather.example/v2/",
+    );
+    expect(screen.getByText("http://weather-api-epnew.kitshn.localhost:4783")).toBeTruthy();
+  });
+
+  it("keeps the form editable when the viewer controls the card but lacks use on the chosen store", async () => {
+    const { form } = renderEditor("anthropic-7f3a1b", {
+      viewer: "erin",
+      edit: (input) => ({
+        ...input,
+        members: [
+          ...input.members,
+          {
+            id: "erin" as MemberId,
+            name: "Erin",
+            kind: "leaf",
+            verifier: "person",
+            externalId: "erin@example.com",
+          },
+        ],
+        wires: [
+          ...input.wires,
+          {
+            id: "w-erin-ep" as GraphInput["wires"][number]["id"],
+            targetKind: "card",
+            targetId: "anthropic-7f3a1b" as CardId,
+            who: "erin" as MemberId,
+            level: "control",
+            ops: null,
+            needsPasskey: false,
+            asks: null,
+            endsAt: null,
+          },
+          {
+            id: "w-erin-sec-view" as GraphInput["wires"][number]["id"],
+            targetKind: "card",
+            targetId: "secrets" as CardId,
+            who: "erin" as MemberId,
+            level: "view",
+            ops: null,
+            needsPasskey: false,
+            asks: null,
+            endsAt: null,
+          },
+        ],
+      }),
+    });
+    // Erin controls the endpoint card, so fields stay enabled even though she only has view on `secrets`.
+    expect((within(form).getByLabelText("Base URL") as HTMLInputElement).disabled).toBe(false);
+    expect(within(form).getByText(/pick another store or turn the API key off/)).toBeTruthy();
+    expect((within(form).getByRole("button", { name: "Save endpoint" }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+    // Turning the API key off unblocks Save.
+    await userEvent.click(within(form).getByRole("switch", { name: "Send an API key from a secret store" }));
+    expect((within(form).getByRole("button", { name: "Save endpoint" }) as HTMLButtonElement).disabled).toBe(
+      false,
+    );
   });
 
   it("refuses a fixed header that the key header already sets, and a fixed authorization header", async () => {

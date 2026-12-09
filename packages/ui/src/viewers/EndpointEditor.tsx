@@ -22,6 +22,7 @@ import {
   formProblems,
   inputOf,
   meshUrl,
+  type EndpointConfig,
   type EndpointForm,
   type EndpointsSource,
   type HeaderRow,
@@ -39,44 +40,67 @@ export interface EndpointEditorProps {
   readonly gateOptions: GateOptions;
 }
 
-/** A read-only address with a copy button. */
-function Route({ label, text }: { readonly label: string; readonly text: string }) {
+/** A read-only address with a copy button (`copyText` lets a display placeholder like `/<path>` stay out of the clipboard). */
+function Route({
+  label,
+  text,
+  copyText = text,
+}: {
+  readonly label: string;
+  readonly text: string;
+  readonly copyText?: string;
+}) {
   return (
     <div className="ep-route">
       <span className="label">{label}</span>
       <span className="address">
         <code className="mono clip">{text}</code>
-        <CopyButton text={text} label={`Copy ${text}`} />
+        <CopyButton text={copyText} label={`Copy ${copyText}`} />
       </span>
     </div>
   );
 }
 
 export function EndpointEditor({ card, graph, viewer, now, endpoints, gateOptions }: EndpointEditorProps) {
-  const config = endpointOf(card);
+  const serverConfig = endpointOf(card);
+  const [localConfig, setLocalConfig] = useState<EndpointConfig | null>(null);
+  // Reset optimistic config once the live snapshot delivers a fresh card body.
+  useEffect(() => {
+    setLocalConfig(null);
+  }, [card.body]);
+  const config = localConfig ?? serverConfig;
   const [form, setForm] = useState<EndpointForm>(() => formOf(config));
+  const [rowIds, setRowIds] = useState<readonly number[]>(() => form.headers.map((_, index) => index));
+  const [nextRowId, setNextRowId] = useState(() => form.headers.length);
   const [touched, setTouched] = useState(false);
   const [saving, setSaving] = useState(false);
   const [alert, setAlert] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
-  // A new card body (a save here, an Undo, another person's change) resets an untouched form, so a saved form shows
-  // the config as the Worker stored it.
+  // A new card body or optimistic save resets an untouched form (keyed on stable `card`/`localConfig`, not the freshly
+  // allocated `endpointOf(card)` object).
   useEffect(() => {
-    if (!touched) setForm(formOf(endpointOf(card)));
-  }, [card.body, touched]);
+    if (!touched) {
+      const next = formOf(localConfig ?? endpointOf(card));
+      setForm(next);
+      setRowIds(next.headers.map((_, index) => index));
+      setNextRowId(next.headers.length);
+    }
+  }, [card, localConfig, touched]);
 
+  const cardGate = cardOpGate(graph, viewer, card, "control", ENDPOINT_CONFIGURE_OP, now, gateOptions);
   const store =
     form.useKey && form.storeId !== null ? graph.cards.get(form.storeId as Card["id"]) : undefined;
-  const gate = worstGate([
-    cardOpGate(graph, viewer, card, "control", ENDPOINT_CONFIGURE_OP, now, gateOptions),
-    // `endpoint.configure` also needs `use` on the store whose key the endpoint borrows.
-    ...(store === undefined
-      ? []
-      : [cardOpGate(graph, viewer, store, "use", ENDPOINT_CONFIGURE_OP, now, gateOptions)]),
-  ]);
-  const editable = gate.kind !== "deny" && !saving;
+  const storeGate =
+    store === undefined
+      ? null
+      : cardOpGate(graph, viewer, store, "use", ENDPOINT_CONFIGURE_OP, now, gateOptions);
+  // Card `control` decides whether the form is editable; store `use` gates saving so picking a view-only store never
+  // locks the user out of choosing another store or turning the API key off.
+  const gate = worstGate([cardGate, ...(storeGate === null ? [] : [storeGate])]);
+  const editable = cardGate.kind !== "deny" && !saving;
+  const canSave = gate.kind !== "deny" && !saving;
   const problems = formProblems(form);
-  const ready = editable && touched && Object.keys(problems).length === 0;
+  const ready = canSave && touched && Object.keys(problems).length === 0;
   const shown = (field: keyof typeof problems) => (touched ? (problems[field] ?? null) : null);
 
   const edit = (patch: Partial<EndpointForm>) => {
@@ -91,7 +115,10 @@ export function EndpointEditor({ card, graph, viewer, now, endpoints, gateOption
     setSaving(true);
     setAlert(null);
     try {
-      await endpoints.configure(card.id, inputOf(form));
+      const next = inputOf(form);
+      await endpoints.configure(card.id, next);
+      // Keep the saved config locally so consecutive saves before `graph.changed` never snap back or clobber edits.
+      setLocalConfig({ ...next, grantedBy: viewer });
       setTouched(false);
       setSaved(true);
     } catch (error) {
@@ -102,6 +129,7 @@ export function EndpointEditor({ card, graph, viewer, now, endpoints, gateOption
   };
 
   const origin = typeof window === "undefined" ? "" : window.location.origin;
+  const proxyBase = `${origin}${endpointPath(card.id)}`;
   const granter =
     config?.grantedBy === undefined ? undefined : graph.members.get(config.grantedBy as MemberId);
 
@@ -114,8 +142,12 @@ export function EndpointEditor({ card, graph, viewer, now, endpoints, gateOption
           <span className="grow" />
           {config === null ? <Tag tone="stone">Not configured</Tag> : <Tag tone="green">Configured</Tag>}
         </div>
-        <Route label="Proxy" text={`${origin}${endpointPath(card.id)}/<path>`} />
-        <Route label="On a machine (loopback mesh)" text={meshUrl(card)} />
+        <Route label="Proxy" text={`${proxyBase}/<path>`} copyText={proxyBase} />
+        {config === null ? (
+          <p className="muted">Save a config first to publish a loopback mesh address.</p>
+        ) : (
+          <Route label="On a machine (loopback mesh)" text={meshUrl(card)} />
+        )}
         <p className="muted">
           A caller needs <code>use</code> on this card, or a Wire that names <code>{ENDPOINT_PROXY_OP}</code>,
           with no approval and no passkey. kitshn adds the key, so the caller never sees it. A machine reaches
@@ -136,8 +168,14 @@ export function EndpointEditor({ card, graph, viewer, now, endpoints, gateOption
           <span className="grow" />
           <GateTag gate={gate} />
         </div>
-        {gate.kind === "deny" && (
-          <p className="muted">{gateSentence(gate)} Only control on the card changes it.</p>
+        {cardGate.kind === "deny" && (
+          <p className="muted">{gateSentence(cardGate)} Only control on the card changes it.</p>
+        )}
+        {cardGate.kind !== "deny" && storeGate !== null && storeGate.kind === "deny" && (
+          <p className="muted">
+            {gateSentence(storeGate)} Saving with this store needs <code>use</code> on it; pick another store
+            or turn the API key off.
+          </p>
         )}
         <Field
           label="Base URL"
@@ -232,7 +270,7 @@ export function EndpointEditor({ card, graph, viewer, now, endpoints, gateOption
         <div className="ep-headers">
           <span className="label">Fixed headers (no secrets)</span>
           {form.headers.map((row, index) => (
-            <div className="ep-row" key={index}>
+            <div className="ep-row" key={rowIds[index] ?? index}>
               <Field
                 label={`Header ${index + 1} name`}
                 className="mono"
@@ -256,7 +294,10 @@ export function EndpointEditor({ card, graph, viewer, now, endpoints, gateOption
                 className="ep-row-end"
                 aria-label={`Remove header ${row.name || index + 1}`}
                 disabled={!editable}
-                onClick={() => edit({ headers: form.headers.filter((_, at) => at !== index) })}
+                onClick={() => {
+                  setRowIds((current) => current.filter((_, at) => at !== index));
+                  edit({ headers: form.headers.filter((_, at) => at !== index) });
+                }}
               >
                 <Icon name="x" />
               </Button>
@@ -267,7 +308,11 @@ export function EndpointEditor({ card, graph, viewer, now, endpoints, gateOption
             size="sm"
             className="ep-add"
             disabled={!editable || form.headers.length >= MAX_FIXED_HEADERS}
-            onClick={() => edit({ headers: [...form.headers, { name: "", value: "" }] })}
+            onClick={() => {
+              setRowIds((current) => [...current, nextRowId]);
+              setNextRowId((id) => id + 1);
+              edit({ headers: [...form.headers, { name: "", value: "" }] });
+            }}
           >
             <Icon name="plus" /> Add header
           </Button>
@@ -287,8 +332,12 @@ export function EndpointEditor({ card, graph, viewer, now, endpoints, gateOption
           <Button
             disabled={!touched || saving}
             onClick={() => {
-              setForm(formOf(config));
+              const reset = formOf(config);
+              setForm(reset);
+              setRowIds(reset.headers.map((_, index) => index));
+              setNextRowId(reset.headers.length);
               setTouched(false);
+              setSaved(false);
               setAlert(null);
             }}
           >
