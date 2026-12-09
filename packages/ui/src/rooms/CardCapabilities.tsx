@@ -135,7 +135,10 @@ function canChange(graph: Graph, viewer: MemberId, card: Card, now: number): boo
   return answer.verdict !== "refuse" || (answer.reason === "missing" && answer.passkeyHelps);
 }
 
-/** The capabilities that `+ Add capability` lists: each built-in one the card lacks, a workload per driver. */
+/**
+ * The capabilities that `+ Add capability` lists: each built-in one the card lacks that an op writes (a workload per
+ * driver). One that kitshn alone writes (no `ops`, such as `zone`) is left out.
+ */
 function addItems(card: Card, run: (key: CapabilityKey, config: JsonObject) => void): MenuItem[] {
   const held = capabilityKeys(card);
   const setProblem = (key: CapabilityKey) => capabilitySetProblem([...held, key], card.placeId);
@@ -143,7 +146,8 @@ function addItems(card: Card, run: (key: CapabilityKey, config: JsonObject) => v
     rulesOf(key)
       .ops.filter((op) => op !== "card.create" && op !== "card.set_capability")
       .join(", ");
-  return BUILT_IN_CAPABILITIES.filter((key) => !held.includes(key)).flatMap((key): MenuItem[] => {
+  const offered = BUILT_IN_CAPABILITIES.filter((key) => !held.includes(key) && rulesOf(key).ops.length > 0);
+  return offered.flatMap((key): MenuItem[] => {
     const problem = setProblem(key);
     if (key === "workload")
       return WORKLOAD_DRIVERS.map((driver: WorkloadDriver) => {
@@ -157,7 +161,7 @@ function addItems(card: Card, run: (key: CapabilityKey, config: JsonObject) => v
         };
       });
     const settable = opWritesCapability(key, "card.set_capability");
-    const hint = problem ?? (settable ? null : `Set by ${ownOps(key) || "kitshn itself"}.`);
+    const hint = problem ?? (settable ? null : `It has its own op: ${ownOps(key)}.`);
     return [
       {
         id: key,

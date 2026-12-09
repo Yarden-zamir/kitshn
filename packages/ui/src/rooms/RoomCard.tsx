@@ -259,8 +259,8 @@ const lanPill = (port: number, tips: boolean) =>
   tip(
     tips,
     `Anyone on the LAN of its machine opens it on port ${port}`,
-    <span className="wire-pill public lan-pill" aria-hidden="true">
-      LAN :{port}
+    <span className="wire-pill public" aria-hidden="true">
+      LAN
     </span>,
   );
 
