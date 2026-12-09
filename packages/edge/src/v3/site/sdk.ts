@@ -39,6 +39,7 @@ async function call(method, path, body, opts) {
 // exponential backoff and tells listeners {type: "connected"} on each open, so they read fresh values.
 const listeners = new Set();
 let socket = null;
+let open = false;
 let retry = 0;
 let timer = null;
 
@@ -48,6 +49,8 @@ function connect() {
   socket = ws;
   let ping = null;
   ws.onopen = () => {
+    if (socket !== ws) return;
+    open = true;
     retry = 0;
     ping = setInterval(() => ws.send("ping"), 30000);
     emit({ type: "connected" });
@@ -64,6 +67,7 @@ function connect() {
   ws.onclose = () => {
     clearInterval(ping);
     if (socket !== ws) return;
+    open = false;
     socket = null;
     if (listeners.size > 0) timer = setTimeout(connect, Math.min(30000, 500 * 2 ** retry++));
   };
@@ -81,12 +85,22 @@ function emit(message) {
 
 function listen(fn) {
   listeners.add(fn);
-  connect();
+  if (open)
+    queueMicrotask(() => {
+      if (!listeners.has(fn)) return;
+      try {
+        fn({ type: "connected" });
+      } catch (error) {
+        console.error(error);
+      }
+    });
+  else connect();
   return () => {
     listeners.delete(fn);
     if (listeners.size > 0 || !socket) return;
     clearTimeout(timer);
     const ws = socket;
+    open = false;
     socket = null;
     ws.close();
   };

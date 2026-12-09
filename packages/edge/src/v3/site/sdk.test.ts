@@ -180,6 +180,26 @@ describe("the Active Site client module", () => {
     }
   });
 
+  it("delivers an initial read to a late subscribe on an already-open socket", async () => {
+    FakeSocket.all = [];
+    answer = (url) =>
+      url === "/_kitshn/kv/late"
+        ? Response.json({ value: { ok: true }, version: 2, updatedAt: 1, updatedBy: null })
+        : Response.json({});
+    const stopFirst = (sdk.default["onEvent"] as (cb: (m: unknown) => void) => () => void)(() => {});
+    expect(FakeSocket.all).toHaveLength(1);
+    FakeSocket.all[0]!.onopen?.();
+    const received: unknown[] = [];
+    const kv = sdk.default["kv"] as (
+      key: string,
+    ) => Record<string, (cb: (value: unknown) => void) => () => void>;
+    const stopLate = kv("late").subscribe!((value) => received.push(value));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(received).toEqual([{ value: { ok: true }, version: 2, updatedAt: 1, updatedBy: null }]);
+    stopLate();
+    stopFirst();
+  });
+
   it("debounces state writes into one call", async () => {
     vi.useFakeTimers();
     try {

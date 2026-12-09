@@ -193,8 +193,9 @@ export function beamPlugin(options: BeamOptions): MachinePlugin {
   const idleTimeoutMs = options.idleTimeoutMs ?? BEAM_IDLE_TIMEOUT_MS;
   const closeWaitMs = options.closeWaitMs ?? BEAM_CLOSE_WAIT_MS;
   let active = 0;
-  // Best-effort sweep of orphaned `.part` files left by an earlier daemon crash or update.
-  void sweepStaleParts(options.inbox);
+  // Best-effort sweep of orphaned `.part` files left by an earlier daemon crash or update. Every beam awaits this
+  // before creating its own `.part` file so the startup sweep can never unlink an in-flight transfer.
+  const swept = sweepStaleParts(options.inbox).catch(() => 0);
 
   return {
     name: "beam",
@@ -213,6 +214,7 @@ export function beamPlugin(options: BeamOptions): MachinePlugin {
           active++;
           let result: BeamResult;
           try {
+            await swept;
             const inbox = await inboxFolder(options.inbox);
             // A dot name, so a file browser hides it and a later beam never takes it as a name.
             const part = join(inbox, `${PART_PREFIX}${randomUUID()}${PART_SUFFIX}`);

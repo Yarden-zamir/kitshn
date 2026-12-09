@@ -232,6 +232,17 @@ describe("beam.send", () => {
     await expect(first).rejects.toThrow("did not close the stream");
     expect(readdirSync(inbox)).toEqual([]);
   });
+
+  it("finishes the startup stale-part sweep before writing a new beam", async () => {
+    const inbox = join(tempFolder(), "inbox");
+    mkdirSync(inbox, { recursive: true });
+    writeFileSync(join(inbox, ".kitshn-beam-old.part"), "stale");
+    const { send, files } = beam(inbox);
+    const { result } = await send({ filename: "fresh.txt", size: 5 }, [text("hello")]);
+    expect(result["filename"]).toBe("fresh.txt");
+    expect(files()).toEqual(["fresh.txt"]);
+    expect(readFileSync(join(inbox, "fresh.txt"), "utf8")).toBe("hello");
+  });
 });
 
 describe("notifyCommand", () => {

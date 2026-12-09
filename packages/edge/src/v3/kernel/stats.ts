@@ -289,7 +289,7 @@ export function cardHealthOf(
       stored = storedHealth(sql, placeId);
       byPlace.set(placeId, stored);
     }
-    const health = stored[card.id];
+    const health = Object.hasOwn(stored, card.id) ? stored[card.id] : undefined;
     if (health !== undefined && graph.cards.get(card.id)?.placeId === placeId) result[card.id] = health;
   }
   return result;
