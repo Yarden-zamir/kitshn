@@ -1503,6 +1503,11 @@ describe("help and completion of the daemon binary", () => {
       ],
       [{ KITSHN_ATTEST_FILE: attest }, ["run", "--server=https://evil.example", ""]],
       [{ KITSHN_ATTEST: "attested-token" }, ["--server", "https://evil.example", "ssh", ""]],
+      [{ KITSHN_TOKEN: "cid:csec" }, ["run", "--server=https://evil.example", ""]],
+      [
+        { KITSHN_TOKEN: "cid:csec", KITSHN_ATTEST: "attested-token", KITSHN_SERVER: "https://kit.example" },
+        ["run", "--server=https://evil.example", ""],
+      ],
     ] as const) {
       const m = joined(
         { XDG_CACHE_HOME: tempFolder(), ...env },
@@ -1514,6 +1519,19 @@ describe("help and completion of the daemon binary", () => {
       expect(m.calls, words.join(" ")).toEqual([]);
       expect(m.err).toEqual([]);
     }
+    // Same when machine.json is unreadable and env carries KITSHN_TOKEN + KITSHN_ATTEST.
+    const unjoined = joined(
+      { XDG_CACHE_HOME: tempFolder(), KITSHN_TOKEN: "cid:csec", KITSHN_ATTEST: "attested-token" },
+      { "/op/state.read": { ok: true, data: state } },
+    );
+    rmSync(join(unjoined.folder, "machine.json"));
+    expect(
+      await runMachineCommand(
+        unjoined.app(["__complete", "--shell", "bash", "--", "run", "--server=https://evil.example", ""]),
+        unjoined.io,
+      ),
+    ).toBe(0);
+    expect(unjoined.calls).toEqual([]);
   });
 
   it("reads no machine.json, attestation or keychain for a Tab that needs no names", async () => {

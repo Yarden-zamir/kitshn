@@ -434,6 +434,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                 text: `${ENSURE_OP} ${cardId}`,
                 requirements: [need],
                 ...(repoRun === undefined ? {} : { repoRun }),
+                ...(caller.noAsk ? { noAsk: true } : {}),
                 now,
               });
             }
@@ -503,6 +504,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               ...(repoRun === undefined ? {} : { repoRun }),
               deploy,
               bind,
+              ...(caller.noAsk ? { noAsk: true } : {}),
               now,
             });
             answer = gated.answer;
@@ -536,6 +538,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               ...(repoRun === undefined ? {} : { repoRun }),
               deploy,
               bind,
+              ...(caller.noAsk ? { noAsk: true } : {}),
               now,
             });
             answer = gated.answer;

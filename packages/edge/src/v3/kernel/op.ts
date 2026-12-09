@@ -704,6 +704,7 @@ async function runPlugin(
       memberId: caller.memberId,
       preview: caller.preview,
       passkey: caller.passkey,
+      ...(caller.ask.noAsk ? { noAsk: true } : {}),
       ...(caller.oidcPr === undefined ? {} : { oidcPr: caller.oidcPr }),
       ...(caller.oidcHeadRef === undefined ? {} : { oidcHeadRef: caller.oidcHeadRef }),
       ...(caller.oidcEvent === undefined ? {} : { oidcEvent: caller.oidcEvent }),
@@ -1002,6 +1003,8 @@ export async function gateDeployEnsure(
      * of a first deploy, so one Ask covers the card and its hostnames. The approver must hold them (`evaluateAnswer`).
      */
     readonly askable?: readonly Requirement[];
+    /** `NO_ASK_HEADER` (`x-kitshn-no-ask: 1`): refuse instead of making an Ask or spending a waiting approval. */
+    readonly noAsk?: boolean;
     readonly now: number;
   },
 ): Promise<{ readonly chosenPlaceId: CardId | null; readonly answer: AskSpec["answer"] }> {
@@ -1013,11 +1016,12 @@ export async function gateDeployEnsure(
     memberId,
     passkey: false,
     preview: false,
-    ask: NO_ASK_HINT,
+    ask: options.noAsk ? { ...NO_ASK_HINT, noAsk: true } : NO_ASK_HINT,
     plugin: null,
   };
   const verdict = askableVerdict(graph, memberId, options.requirements, options.askable ?? [], options.now);
   if (verdict.verdict === "refuse") throw refusal(graph, memberId, verdict, options.op, options.now);
+  if (options.noAsk && verdict.verdict === "ask") throw new OpFailure("refused", NO_ASK_MESSAGE);
   const approval = unusedApproval(sql, { caller: memberId, op: options.op, argsHash: hash }, options.now);
   if (approval !== null) {
     const spec = decodeSpec(approval.spec);

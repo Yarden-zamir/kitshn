@@ -107,6 +107,26 @@ describe("kitshn completion <shell>", () => {
     expect(readdirSync(dir)).not.toContain("PWNED2");
   });
 
+  it.skipIf(!has("bash"))(
+    "quotes hostile remote machine names in bash even in the :files branch (cp)",
+    () => {
+      writeFileSync(join(dir, "local.txt"), "ok");
+      const names = ["$(touch PWNED1):", "`touch PWNED2`:", "x$HOME:", "my box:"];
+      const ran = runScript(
+        "bash",
+        `:files nospace\n${names.join("\n")}\n`,
+        ["COMP_WORDS=(kitshn cp ''); COMP_CWORD=2", "_kitshn"],
+        [`for word in "\${COMPREPLY[@]}"; do eval "printf '<%s>\\n' $word"; done`],
+      );
+      expect(ran.stderr).toBe("");
+      const evaluated = ran.stdout.trim().split("\n");
+      for (const name of names) expect(evaluated).toContain(`<${name}>`);
+      expect(evaluated).toContain("<local.txt>");
+      expect(readdirSync(dir)).not.toContain("PWNED1");
+      expect(readdirSync(dir)).not.toContain("PWNED2");
+    },
+  );
+
   it.skipIf(!has("zsh"))(
     "escapes backslashes and colons for _describe in zsh, and reads the header apart",
     () => {

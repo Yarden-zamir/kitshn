@@ -732,13 +732,34 @@ async function complete(argv: readonly string[], files: MachineFiles, io: Machin
   if (plan.dynamic === null) return runCli(argv, noIdentity);
   let routed: MachineIo;
   try {
-    const route = await routeOf(plan.server, files, plan.asMachine ? AS_MACHINE : null, quiet, "live");
+    // On Tab, ambient env credentials (`KITSHN_TOKEN`, `KITSHN_ATTEST*`) go only to the ambient server (`KITSHN_SERVER`
+    // or `machine.json`), never to an arbitrary `--server` typed on the command line.
+    let routeIo = quiet;
+    if (plan.server !== null) {
+      const read = readMachine(files.machineFile);
+      const ambient = quiet.env["KITSHN_SERVER"] || (read.ok ? read.machine.server : "");
+      const sameAmbient =
+        URL.canParse(plan.server) &&
+        URL.canParse(ambient) &&
+        new URL(plan.server).origin === new URL(ambient).origin;
+      if (!sameAmbient) {
+        routeIo = {
+          ...quiet,
+          env: Object.fromEntries(
+            Object.entries(quiet.env).filter(
+              ([key]) => key !== "KITSHN_TOKEN" && key !== "KITSHN_ATTEST" && key !== "KITSHN_ATTEST_FILE",
+            ),
+          ),
+        };
+      }
+    }
+    const route = await routeOf(plan.server, files, plan.asMachine ? AS_MACHINE : null, routeIo, "live");
     const target = plan.server ?? route.env["KITSHN_SERVER"] ?? "";
     if (!URL.canParse(target)) return runCli(argv, noIdentity);
     const origin = new URL(target).origin;
     const send = route.fetch ?? io.fetch ?? fetch;
     routed = {
-      ...quiet,
+      ...routeIo,
       ...route,
       // Defense in depth: whatever the app CLI makes of the words, a credential goes only to the routed server.
       fetch: (url, init) =>

@@ -3744,6 +3744,33 @@ describe("deploy onboarding (place.set_labels, repo leaves, deploy.ensure_card)"
     expect((await op(object, shop, "deploy.ensure_card", input)).body.data).toMatchObject({ created: true });
   });
 
+  it("honours X-Kitshn-No-Ask on deploy.ensure_card without creating an Ask or spending an approval", async () => {
+    const object = await seedDeploy();
+    const input = { key: "app", kind: "cf-app", hostnames: ["shop.example.com"] };
+    const noAskEnsure = async () => {
+      const response = await request(object, shop, "/op/deploy.ensure_card", {
+        method: "POST",
+        body: JSON.stringify(input),
+        headers: { "x-kitshn-no-ask": "1" },
+      });
+      return { status: response.status, body: (await response.json()) as OpAnswer };
+    };
+    const asks = () => inDb(object, (sql) => sql.exec("SELECT count(*) AS n FROM asks").one()["n"]);
+    expect(await noAskEnsure()).toEqual({
+      status: 403,
+      body: { ok: false, error: { code: "refused", message: "Skipped because X-Kitshn-No-Ask is set." } },
+    });
+    expect(await asks()).toBe(0);
+    // An approved first deploy stays unused when a subsequent call carries X-Kitshn-No-Ask: 1.
+    const asked = await op(object, shop, "deploy.ensure_card", input);
+    expect(asked.status).toBe(202);
+    expect((await op(object, "ana", "ask.answer", approve(asked.body.askId))).body.ok).toBe(true);
+    expect((await noAskEnsure()).status).toBe(403);
+    expect(await inDb(object, (sql) => getCard(sql, shopCard))).toBeNull();
+    // The real deploy call then consumes the approval and creates the card.
+    expect((await op(object, shop, "deploy.ensure_card", input)).body.data).toMatchObject({ created: true });
+  });
+
   it("puts the approver's machine in place of the machine that the Ask named, and grants only that one", async () => {
     const object = await seedDeploy();
     await inDb(object, (sql) => {

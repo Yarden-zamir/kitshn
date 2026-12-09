@@ -807,7 +807,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     flags: [],
     examples: [
       'eval "$(kitshn completion zsh)"      # in ~/.zshrc, after compinit',
-      "source <(kitshn completion bash)     # in ~/.bashrc",
+      'eval "$(kitshn completion bash)"     # in ~/.bashrc',
       "kitshn completion fish | source      # in ~/.config/fish/config.fish",
     ],
     notes: [

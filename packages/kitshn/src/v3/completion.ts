@@ -83,10 +83,10 @@ _kitshn() {
 if [[ "\${funcstack[1]}" == _kitshn ]]; then _kitshn "$@"; else compdef _kitshn kitshn; fi
 `;
 
-// Known limit: bash splits words at the characters of COMP_WORDBREAKS (":" and "=" among them), so a
-// <machine>:<path> of cp completes only its machine. Revisit with bash-completion's _get_comp_words_by_ref if it matters.
+// Known limit: bash splits words at the characters of COMP_WORDBREAKS (":" and "=" among them), so lines holding
+// "--server <url>" or "<machine>:<path>" split around those characters. Revisit with _get_comp_words_by_ref if needed.
 const BASH = `# kitshn completion for bash. Load it in ~/.bashrc:
-#   source <(kitshn completion bash)
+#   eval "$(kitshn completion bash)"
 _kitshn() {
   local cur="\${COMP_WORDS[COMP_CWORD]}" line header="" first=1 quoted
   local -a names=()
@@ -95,16 +95,18 @@ _kitshn() {
     if [[ -n "$first" ]]; then header=" \${line#:} "; first=""; continue; fi
     [[ -n "$line" ]] && names+=("$line")
   done < <("\${COMP_WORDS[0]}" ${COMPLETE_COMMAND} --shell bash -- "\${COMP_WORDS[@]:1:COMP_CWORD}" 2>/dev/null)
+  # Every candidate goes in as one %q-quoted shell word (never -o filenames, which leaves $(...) and \`...\` live
+  # inside double quotes on bash 5 and does not exist on macOS bash 3.2), so a name never runs or splits on Enter.
+  for line in "\${names[@]}"; do printf -v quoted '%q' "$line"; COMPREPLY+=("$quoted"); done
   if [[ "$header" == *" files "* || "$header" == *" dirs "* ]]; then
-    # With -o filenames, bash quotes every candidate itself.
-    COMPREPLY=("\${names[@]}")
     local flag=-f
     [[ "$header" == *" dirs "* ]] && flag=-d
-    while IFS= read -r line; do COMPREPLY+=("$line"); done < <(compgen "$flag" -- "$cur")
-    compopt -o filenames 2>/dev/null
-  else
-    # A name goes in as one shell word, so $(...), ; or a space in it never runs or splits on Enter.
-    for line in "\${names[@]}"; do printf -v quoted '%q' "$line"; COMPREPLY+=("$quoted"); done
+    while IFS= read -r line; do
+      [[ -d "$line" ]] && line+="/"
+      printf -v quoted '%q' "$line"
+      COMPREPLY+=("$quoted")
+    done < <(compgen "$flag" -- "$cur")
+    compopt -o nospace 2>/dev/null
   fi
   [[ "$header" == *" nospace "* ]] && compopt -o nospace 2>/dev/null
   return 0

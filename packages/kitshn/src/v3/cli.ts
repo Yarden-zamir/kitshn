@@ -1191,8 +1191,19 @@ async function complete(own: readonly string[], words: readonly string[], io: Cl
   const shell = flag < 0 ? undefined : own[flag + 1];
   if (!isShell(shell)) return EXIT.usage;
   const lines = await completeLines(words, shell, io.scope ?? "app", (parsed) => {
-    const server = parsed.server ?? io.env["KITSHN_SERVER"] ?? "";
+    const ambient = io.env["KITSHN_SERVER"] ?? "";
+    const server = parsed.server ?? ambient;
     if (!URL.canParse(server)) return null;
+    // On Tab, ambient env credentials go only to the ambient server's origin, never to an arbitrary `--server`.
+    const sameAmbient = URL.canParse(ambient) && new URL(ambient).origin === new URL(server).origin;
+    const env =
+      parsed.server === null || sameAmbient
+        ? io.env
+        : Object.fromEntries(
+            Object.entries(io.env).filter(
+              ([key]) => key !== "KITSHN_TOKEN" && key !== "KITSHN_ATTEST" && key !== "KITSHN_ATTEST_FILE",
+            ),
+          );
     const base = io.fetch ?? fetch;
     const signal = AbortSignal.timeout(REMOTE_TIMEOUT_MS);
     // A Tab never makes an Ask or spends one (NO_ASK_HEADER); the intent tells the approver of an older kitshn why.
@@ -1202,12 +1213,12 @@ async function complete(own: readonly string[], words: readonly string[], io: Cl
         headers: { ...Object.fromEntries(new Headers(init.headers)), [NO_ASK_HEADER]: "1" },
         signal,
       });
-    const auth = io.credentials ?? credentials(server, io.env, fetcher, io.login ?? systemStore(io.env));
+    const auth = io.credentials ?? credentials(server, env, fetcher, io.login ?? systemStore(env));
     const client = opClient(server, auth, fetcher, { intent: COMPLETION_INTENT });
     return cachedSource(
       remoteSource(client, { server, credentials: auth, fetch: fetcher }),
       join(cacheDir(io.env), "complete"),
-      identityKey(server, io.env, parsed.asMachine),
+      identityKey(server, env, parsed.asMachine),
     );
   });
   for (const line of lines) io.out(line);
