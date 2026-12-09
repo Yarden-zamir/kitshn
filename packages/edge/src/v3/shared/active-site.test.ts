@@ -249,6 +249,17 @@ describe("sqlProblem", () => {
       "select 1".padEnd(5000, " ") + "x",
     ])
       expect(sqlProblem(sql), sql).not.toBeNull();
+    // Quotes inside double-quoted, backtick, or bracket identifiers cannot hide write keywords after them.
+    for (const bypass of [
+      `WITH t("'") AS (SELECT 1) DELETE FROM rows WHERE id NOT IN (SELECT "'" FROM t) RETURNING id`,
+      "WITH t(`'`) AS (SELECT 1) UPDATE rows SET data_json = '{}'",
+      "WITH t([']) AS (SELECT 1) INSERT INTO kv VALUES ('shared','x','1',1,1,null)",
+    ])
+      expect(sqlProblem(bypass), bypass).not.toBeNull();
+    expect(compileQuery("SELECT [:keep] AS v, :p AS p FROM rows")).toEqual({
+      text: "SELECT [:keep] AS v, ? AS p FROM rows",
+      names: ["p"],
+    });
   });
 
   it("binds only :name parameters that a query declares, outside strings", () => {
@@ -307,10 +318,14 @@ describe("collection, query and upload configs", () => {
     expect(safeContentType("Image/PNG; charset=x")).toBe("image/png");
     expect(safeContentType("text/html\r\nx: y")).toBe("application/octet-stream");
     expect(safeContentType(null)).toBe("application/octet-stream");
-    expect(["text/html", "image/svg+xml", "application/xml", "text/javascript"].every(downloadsOnly)).toBe(
-      true,
-    );
-    expect(downloadsOnly("image/png")).toBe(false);
+    expect(
+      ["text/html", "image/svg+xml", "application/xml", "text/javascript", "text/xsl"].every(downloadsOnly),
+    ).toBe(true);
+    expect(
+      ["image/png", "image/webp", "application/pdf", "text/plain", "audio/mpeg", "video/mp4"].some(
+        downloadsOnly,
+      ),
+    ).toBe(false);
   });
 
   it("checks the bounds of an import", () => {

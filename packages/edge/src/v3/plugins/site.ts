@@ -467,6 +467,7 @@ export function sitePlugin(config: SiteConfig): Plugin {
         }),
         ...onCard("control"),
         read: "rule",
+        ask: { text: "run SQL on {card}: {sql}" },
         async run(context, input) {
           activeOf(input.cardId);
           const params = { ...input.params, [ME_PARAM]: config.principalOf(context.caller.memberId) };
@@ -503,6 +504,7 @@ export function sitePlugin(config: SiteConfig): Plugin {
         }),
         ...onCard("control"),
         read: "rule",
+        ask: { text: "export the data of {card}" },
         async run(_context, input) {
           activeOf(input.cardId);
           const snapshot = await config.backend(input.cardId).exportSite();

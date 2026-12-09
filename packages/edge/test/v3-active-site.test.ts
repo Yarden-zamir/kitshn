@@ -1376,4 +1376,50 @@ describe("Active Site data lifecycle", () => {
     });
     expect(bad.error?.code).toBe("invalid");
   });
+
+  it("hardens SQL quote bypasses, hides SQLite errors from visitors, preserves uploads on static wipe, and enforces upload byte quota", async () => {
+    const { host, cardId, emails } = await board("hardened", {
+      queries: {
+        badjson: { sql: "SELECT json_extract(:p, '$.a') AS x", params: ["p"] },
+        proto: { sql: "SELECT :constructor AS c", params: ["constructor"] },
+      },
+      uploads: { enabled: true, maxBytes: 100, maxTotalBytes: 12 },
+    });
+    // I1: double-quoted single quote cannot hide DELETE.
+    const bypass = await op("site.sql", {
+      cardId,
+      sql: `WITH t("'") AS (SELECT 1) DELETE FROM rows WHERE id NOT IN (SELECT "'" FROM t) RETURNING id`,
+    });
+    expect(bypass.ok).toBe(false);
+    // Minor 5: inherited Object.prototype properties never bind as query params.
+    const protoRes = await json(await visit(host, "/_kitshn/query/proto", null));
+    expect(protoRes).toMatchObject({ status: 200, body: { rows: [{ c: null }] } });
+    // Minor 1: non-control caller does not see SQLite error detail; control does.
+    const anonErr = await json(await visit(host, "/_kitshn/query/badjson?p=%7Bbad", null));
+    expect(anonErr.status).toBe(500);
+    expect(String((anonErr.body["error"] as { message: string }).message)).toBe("The query badjson failed.");
+    const ownerErr = await json(await visit(host, "/_kitshn/query/badjson?p=%7Bbad", OWNER));
+    expect(ownerErr.status).toBe(500);
+    expect(String((ownerErr.body["error"] as { message: string }).message)).toContain("SQLITE_ERROR");
+
+    // I2 & I3: static files.delete (path: null) keeps _uploads/, and maxTotalBytes rejects over-quota uploads.
+    await v3Env.BUCKET!.put(`files/${cardId}/index.html`, "<h1>hi</h1>");
+    const up1 = await json(
+      await send(host, emails.ana, bytesOf("12345678"), {
+        "content-type": "text/plain",
+        "x-kitshn-filename": "a.txt",
+      }),
+    );
+    expect(up1.status).toBe(201);
+    const upOverQuota = await send(host, emails.ana, bytesOf("abcdefgh"), {
+      "content-type": "text/plain",
+      "x-kitshn-filename": "b.txt",
+    });
+    expect(upOverQuota.status).toBe(413);
+    // Wipe static site files: index.html goes, _uploads/ stays intact.
+    expect((await op("files.delete", { cardId, path: null })).ok).toBe(true);
+    expect(await v3Env.BUCKET!.head(`files/${cardId}/index.html`)).toBeNull();
+    expect((await visit(host, String(up1.body["url"]), null)).status).toBe(200);
+    expect((await op("site.uploads_stats", { cardId })).data).toEqual({ count: 1, totalBytes: 8 });
+  });
 });

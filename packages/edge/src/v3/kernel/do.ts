@@ -2258,16 +2258,18 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * Wire revocations take effect immediately. Only touches cards with `live: true`, keeping plain sites lazy.
    */
   private disconnectActiveSites(): void {
-    const graph = loadGraph(this.ctx.storage.sql);
-    const liveSites = [...graph.cards.values()].filter(
-      (card) => card.kind === SITE_KIND && activeConfigOf(card.body)?.live === true,
-    );
-    if (liveSites.length === 0) return;
+    const sql = this.ctx.storage.sql;
+    const graph = loadGraph(sql);
+    const ids = new Set<CardId>();
+    for (const card of graph.cards.values())
+      if (card.kind === SITE_KIND && activeConfigOf(card.body)?.live === true) ids.add(card.id);
+    for (const deleted of deletedSites(sql)) if (deleted.hadLive) ids.add(deleted.cardId as CardId);
+    if (ids.size === 0) return;
     this.ctx.waitUntil(
       Promise.all(
-        liveSites.map((card) =>
-          this.closeSiteSockets(card.id, false).catch((error: unknown) => {
-            console.error(`v3 site ${card.id} socket close failed`, error);
+        [...ids].map((cardId) =>
+          this.closeSiteSockets(cardId, false).catch((error: unknown) => {
+            console.error(`v3 site ${cardId} socket close failed`, error);
           }),
         ),
       ),

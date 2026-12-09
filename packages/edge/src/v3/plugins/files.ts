@@ -53,13 +53,23 @@ function checkPath(path: string): string {
 /** R2 deletes at most this many keys in one call. */
 const DELETE_BATCH = 1000;
 
-/** Deletes every object below `prefix`. It lists every key first, so a delete never moves the list under its cursor. */
-export async function deletePrefix(bucket: Pick<Bucket, "list" | "delete">, prefix: string): Promise<void> {
+/**
+ * Deletes every object below `prefix`, optionally skipping keys under `excludePrefix`. Lists every key first, so a
+ * delete never moves the list under its cursor.
+ */
+export async function deletePrefix(
+  bucket: Pick<Bucket, "list" | "delete">,
+  prefix: string,
+  excludePrefix?: string,
+): Promise<void> {
   const keys: string[] = [];
   let cursor: string | undefined;
   do {
     const page = await bucket.list({ prefix, ...(cursor === undefined ? {} : { cursor }) });
-    keys.push(...page.objects.map((object) => object.key));
+    for (const object of page.objects) {
+      if (excludePrefix !== undefined && object.key.startsWith(excludePrefix)) continue;
+      keys.push(object.key);
+    }
     cursor = page.truncated ? page.cursor : undefined;
   } while (cursor !== undefined);
   for (let start = 0; start < keys.length; start += DELETE_BATCH)
@@ -148,8 +158,14 @@ export function filesPlugin(config: FilesConfig): Plugin {
         lowersAccess: true,
         async run(_context, input) {
           if (input.path === null) {
-            readCard(config.cards, input.cardId, FILES_KINDS, FilesData);
-            await deletePrefix(bucket, cardPrefix(input.cardId));
+            const { card } = readCard(config.cards, input.cardId, FILES_KINDS, FilesData);
+            const prefix = cardPrefix(input.cardId);
+            // Active Site uploads live under `_uploads/` with their own DO metadata and 7-day retention.
+            await deletePrefix(
+              bucket,
+              prefix,
+              card.kind === SITE_KIND ? `${prefix}${UPLOADS_DIR}` : undefined,
+            );
           } else await bucket.delete(objectKey(input.cardId, input.path));
           return {};
         },

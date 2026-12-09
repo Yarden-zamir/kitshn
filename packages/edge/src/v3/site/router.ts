@@ -7,6 +7,7 @@ import {
   ACTIVE_PREFIX,
   DEFAULT_HOOK_BODY_BYTES,
   DEFAULT_MAX_ATTEMPTS,
+  DEFAULT_MAX_TOTAL_UPLOAD_BYTES,
   HOOK_ROUTE,
   DEFAULT_LIST_LIMIT,
   FIELD_PATTERN,
@@ -16,6 +17,7 @@ import {
   MAX_HOPS,
   MAX_LIST_LIMIT,
   MAX_QUERY_PARAM_CHARS,
+  MAX_TOTAL_UPLOAD_BYTES,
   MAX_UPLOAD_BYTES,
   MAX_VALUE_BYTES,
   MAX_WHERE_FILTERS,
@@ -581,9 +583,11 @@ async function query(
   }
   params[ME_PARAM] = site.caller.principalId;
   const result = await backend.runQuery(config.sql, params);
-  return "problem" in result
-    ? fail(500, "query", `The query ${name} failed: ${result.problem}`)
-    : json(result);
+  if ("problem" in result) {
+    const detail = can(site.caller.level, "control") ? `: ${result.problem}` : ".";
+    return fail(500, "query", `The query ${name} failed${detail}`);
+  }
+  return json(result);
 }
 
 /** The upload id of a URL: a UUID that kitshn made, or any other id that cannot leave its R2 folder. */
@@ -669,15 +673,23 @@ async function upload(
     bucket.delete(key).catch((error: unknown) => {
       console.error(`v3 site upload ${key} not removed`, error);
     });
-  let recorded: boolean;
+  const maxTotalBytes = Math.min(
+    uploads.maxTotalBytes ?? DEFAULT_MAX_TOTAL_UPLOAD_BYTES,
+    MAX_TOTAL_UPLOAD_BYTES,
+  );
+  let recorded: "ok" | "count" | "quota";
   try {
-    recorded = await backend.recordUpload(record);
+    recorded = await backend.recordUpload(record, maxTotalBytes);
   } catch (error) {
     await drop();
     console.error(`v3 site upload of ${site.cardId} not recorded`, error);
     return fail(500, "internal", "kitshn could not record the file.");
   }
-  if (!recorded) {
+  if (recorded === "quota") {
+    await drop();
+    return fail(413, "too-large", "This site reached its upload storage quota.");
+  }
+  if (recorded === "count") {
     await drop();
     return fail(409, "full", "This site holds its maximum number of uploads.");
   }

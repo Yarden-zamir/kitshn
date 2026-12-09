@@ -153,6 +153,12 @@ export const MAX_LIST_LIMIT = 200;
 export const DEFAULT_LIST_LIMIT = 50;
 /** Cloudflare refuses a request body past 100 MiB, so no upload can be larger. */
 export const MAX_UPLOAD_BYTES = 100 * 1024 * 1024;
+/** Default total R2 upload bytes per site card when `uploads.maxTotalBytes` is omitted. */
+export const DEFAULT_MAX_TOTAL_UPLOAD_BYTES = 250 * 1024 * 1024;
+/** Hard upper bound on `uploads.maxTotalBytes` per site card (1 GiB). */
+export const MAX_TOTAL_UPLOAD_BYTES = 1024 * 1024 * 1024;
+/** Maximum UTF-8 byte size for `site.export` and `site.import` snapshots. */
+export const MAX_EXPORT_BYTES = 16 * 1024 * 1024;
 /** The R2 folder of the uploads of a site card, below its own prefix `files/<cardId>/`. Static uploads may not use it. */
 export const UPLOADS_DIR = "_uploads/";
 /** The query parameter that names the caller's principal id; a query may not declare it. */
@@ -222,24 +228,40 @@ const FORBIDDEN_WORDS: ReadonlySet<string> = new Set([
  */
 const FORBIDDEN_TEXT = ["hook_deliveries", "sqlite_", "pragma", "_cf_"];
 
-/** The SQL without its single-quoted string literals, so words inside a string never count as keywords. */
+/**
+ * The SQL without its quoted string literals or quoted identifiers (`'...'`, `"..."`, `` `...` ``, `[...]`), so
+ * quotes inside identifiers cannot hide keywords after them and words inside strings never count as keywords.
+ */
 function withoutStrings(sql: string): string | null {
   let out = "";
-  let inString = false;
+  let quote: "'" | '"' | "`" | "[" | null = null;
   for (let i = 0; i < sql.length; i++) {
-    const char = sql[i];
-    if (char !== "'") {
-      if (!inString) out += char;
+    const char = sql[i]!;
+    if (quote !== null) {
+      if (quote === "[") {
+        if (char === "]") {
+          quote = null;
+          out += " ";
+        }
+        continue;
+      }
+      if (char === quote) {
+        if (sql[i + 1] === quote) i++;
+        else {
+          quote = null;
+          out += " ";
+        }
+      }
       continue;
     }
-    // `''` inside a string is a quote, not its end.
-    if (inString && sql[i + 1] === "'") i++;
-    else {
-      inString = !inString;
+    if (char === "'" || char === '"' || char === "`" || char === "[") {
+      quote = char;
       out += " ";
+      continue;
     }
+    out += char;
   }
-  return inString ? null : out;
+  return quote !== null ? null : out;
 }
 
 const WORD = /[A-Za-z0-9_$]+/g;
@@ -282,17 +304,22 @@ export function compileQuery(
   if (source.endsWith(";")) source = source.slice(0, -1).trimEnd();
   let text = "";
   const names: string[] = [];
-  let quote: string | null = null;
+  let quote: "'" | '"' | "`" | "[" | null = null;
   for (let i = 0; i < source.length; i++) {
     const char = source[i]!;
     if (quote !== null) {
       text += char;
-      // A doubled quote stays inside the string or identifier.
-      if (char === quote && source[i + 1] === quote) text += source[++i];
-      else if (char === quote) quote = null;
+      if (quote === "[") {
+        if (char === "]") quote = null;
+      } else if (char === quote && source[i + 1] === quote) {
+        // A doubled quote stays inside the string or identifier.
+        text += source[++i];
+      } else if (char === quote) {
+        quote = null;
+      }
       continue;
     }
-    if (char === "'" || char === '"' || char === "`") {
+    if (char === "'" || char === '"' || char === "`" || char === "[") {
       quote = char;
       text += char;
       continue;
@@ -341,6 +368,8 @@ export const UploadsConfigSchema = Schema.Struct({
   enabled: Schema.Boolean,
   /** No cap of kitshn's own when missing; Cloudflare still caps a request at `MAX_UPLOAD_BYTES`. */
   maxBytes: Schema.optionalKey(Count(MAX_UPLOAD_BYTES)),
+  /** Total R2 bytes across all uploads of this site. Defaults to `DEFAULT_MAX_TOTAL_UPLOAD_BYTES`. */
+  maxTotalBytes: Schema.optionalKey(Count(MAX_TOTAL_UPLOAD_BYTES)),
   read: Schema.optionalKey(Schema.Literals(["view", "use", "control"])),
   create: Schema.optionalKey(Schema.Literals(["use", "control"])),
   delete: Schema.optionalKey(Schema.Literals(["author", "author | control", "control"])),
@@ -929,15 +958,22 @@ export function safeContentType(header: string | null): string {
     : "application/octet-stream";
 }
 
-/** Types that a browser could run or render as a page: they download (`attachment`) instead of opening inline. */
+/** Media types safe to render inline under sandbox CSP; everything else downloads (`attachment`). */
+const SAFE_INLINE_TYPES: ReadonlySet<string> = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/gif",
+  "image/webp",
+  "image/avif",
+  "application/pdf",
+  "text/plain",
+]);
+
+/** Types that are not in the safe inline allow-list download (`attachment`) instead of opening inline. */
 export function downloadsOnly(contentType: string): boolean {
-  return (
-    contentType.includes("html") ||
-    contentType.includes("xml") ||
-    contentType.includes("svg") ||
-    contentType.includes("javascript") ||
-    contentType.includes("ecmascript")
-  );
+  if (SAFE_INLINE_TYPES.has(contentType)) return false;
+  if (contentType.startsWith("audio/") || contentType.startsWith("video/")) return false;
+  return true;
 }
 
 // ── Export and import ────────────────────────────────────────────────────────
@@ -970,6 +1006,8 @@ export interface SiteImport {
 
 /** Why a snapshot part cannot be imported, or null. The backend checks the same bounds as a write. */
 export function importProblem(snapshot: SiteImport): string | null {
+  if (new TextEncoder().encode(JSON.stringify(snapshot)).byteLength > MAX_EXPORT_BYTES)
+    return `The snapshot exceeds the ${MAX_EXPORT_BYTES} byte import limit.`;
   const keys = new Set<string>();
   const scopes = new Map<string, number>();
   for (const entry of snapshot.kv ?? []) {
@@ -1105,8 +1143,8 @@ export interface ActiveSiteBackend {
     sql: string,
     params: Readonly<Record<string, SqlParam>>,
   ): Promise<QueryResult | { readonly problem: string }>;
-  /** False when the site holds its maximum of uploads. */
-  recordUpload(upload: SiteUpload): Promise<boolean>;
+  /** Records an upload; returns `"count"` or `"quota"` when the site hits its count or byte cap. */
+  recordUpload(upload: SiteUpload, maxTotalBytes?: number): Promise<"ok" | "count" | "quota">;
   getUpload(id: string): Promise<SiteUpload | null>;
   /** Checks the rule against the stored upload and removes its row; the caller deletes the R2 object. */
   deleteUpload(id: string, rule: RowRule, caller: RuleCaller): Promise<UploadDeleteResult>;

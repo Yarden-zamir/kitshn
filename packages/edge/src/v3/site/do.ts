@@ -3,7 +3,9 @@
 // lazy: nothing names it for a plain static site, so such a site has no object and no row.
 import { DurableObject } from "cloudflare:workers";
 import {
+  DEFAULT_MAX_TOTAL_UPLOAD_BYTES,
   FIELD_PATTERN,
+  MAX_EXPORT_BYTES,
   MAX_KEYS_PER_SCOPE,
   MAX_QUERY_ROWS,
   MAX_ROWS_PER_COLLECTION,
@@ -113,8 +115,9 @@ const SCHEMAS = [SCHEMA, HOOK_SCHEMA, ROWS_SCHEMA, ROWS_INDEX, UPLOADS_SCHEMA];
 
 /** A site holds at most this many uploads. */
 export const MAX_UPLOADS = 10_000;
-/** `site.export` answers at most this much JSON text; a larger site exports nothing (`null`). */
-export const MAX_EXPORT_CHARS = 16 * 1024 * 1024;
+/** Per-page / per-query serialized byte budget to stay well below RPC and isolate memory limits. */
+export const MAX_PAGE_BYTES = 4 * 1024 * 1024;
+const UTF8 = new TextEncoder();
 
 type RowRecord = {
   collection: string;
@@ -457,10 +460,23 @@ export class SiteDO extends DurableObject {
         offset,
       )
       .toArray();
-    const more = records.length > query.limit;
+    const pageRecords = records.slice(0, query.limit);
+    const rows: SiteRow[] = [];
+    let pageBytes = 0;
+    let budgetHit = false;
+    for (const record of pageRecords) {
+      const entryBytes = UTF8.encode(record.data_json).byteLength + 160;
+      if (rows.length > 0 && pageBytes + entryBytes > MAX_PAGE_BYTES) {
+        budgetHit = true;
+        break;
+      }
+      pageBytes += entryBytes;
+      rows.push(rowOf(record));
+    }
+    const more = records.length > query.limit || budgetHit;
     return {
-      rows: records.slice(0, query.limit).map(rowOf),
-      cursor: more ? encodeCursor(offset + query.limit) : null,
+      rows,
+      cursor: more ? encodeCursor(offset + rows.length) : null,
     };
   }
 
@@ -569,26 +585,34 @@ export class SiteDO extends DurableObject {
   ): Promise<QueryResult | { readonly problem: string }> {
     const compiled = compileQuery(sql);
     if ("problem" in compiled) return compiled;
-    const bindings = compiled.names.map((name) => bindable(params[name] ?? null));
+    const bindings = compiled.names.map((name) =>
+      bindable(Object.hasOwn(params, name) ? params[name]! : null),
+    );
     let result: QueryResult | null = null;
     try {
       this.ctx.storage.transactionSync(() => {
         const rows: Record<string, SqlParam>[] = [];
         let truncated = false;
+        let queryBytes = 0;
         for (const record of this.ctx.storage.sql.exec(compiled.text, ...bindings)) {
           if (rows.length === MAX_QUERY_ROWS) {
             truncated = true;
             break;
           }
           // A blob has no JSON form; a query over these tables only makes one with a blob function.
-          rows.push(
-            Object.fromEntries(
-              Object.entries(record).map(([column, value]) => [
-                column,
-                value instanceof ArrayBuffer ? null : value,
-              ]),
-            ),
+          const row = Object.fromEntries(
+            Object.entries(record).map(([column, value]) => [
+              column,
+              value instanceof ArrayBuffer ? null : value,
+            ]),
           );
+          const rowBytes = UTF8.encode(JSON.stringify(row)).byteLength;
+          if (rows.length > 0 && queryBytes + rowBytes > MAX_PAGE_BYTES) {
+            truncated = true;
+            break;
+          }
+          queryBytes += rowBytes;
+          rows.push(row);
         }
         result = { rows, truncated };
         throw ROLLBACK;
@@ -601,11 +625,19 @@ export class SiteDO extends DurableObject {
 
   // ── Uploads ────────────────────────────────────────────────────────────────
 
-  /** RPC: records an upload whose bytes are in R2 already; false when the site holds `MAX_UPLOADS`. */
-  async recordUpload(upload: SiteUpload): Promise<boolean> {
+  /** RPC: records an upload whose bytes are in R2 already; refuses when count or byte quota is exceeded. */
+  async recordUpload(
+    upload: SiteUpload,
+    maxTotalBytes: number = DEFAULT_MAX_TOTAL_UPLOAD_BYTES,
+  ): Promise<"ok" | "count" | "quota"> {
     const sql = this.ctx.storage.sql;
-    const [count] = sql.exec<{ count: number }>("SELECT COUNT(*) AS count FROM uploads").toArray();
-    if ((count?.count ?? 0) >= MAX_UPLOADS) return false;
+    const [stats] = sql
+      .exec<{ count: number; total: number }>(
+        "SELECT COUNT(*) AS count, COALESCE(SUM(size_bytes), 0) AS total FROM uploads",
+      )
+      .toArray();
+    if ((stats?.count ?? 0) >= MAX_UPLOADS) return "count";
+    if ((stats?.total ?? 0) + upload.sizeBytes > maxTotalBytes) return "quota";
     sql.exec(
       `INSERT INTO uploads (id, r2_key, filename, content_type, size_bytes, created_by, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?)`,
@@ -617,7 +649,7 @@ export class SiteDO extends DurableObject {
       upload.createdBy,
       upload.createdAt,
     );
-    return true;
+    return "ok";
   }
 
   /** RPC: one upload, or null. */
@@ -649,16 +681,16 @@ export class SiteDO extends DurableObject {
 
   // ── Export, import and purge ───────────────────────────────────────────────
 
-  /** RPC: every KV key, row and upload (without R2 keys), or null when that is more than `MAX_EXPORT_CHARS`. */
+  /** RPC: every KV key, row and upload (without R2 keys), or null when UTF-8 size exceeds `MAX_EXPORT_BYTES`. */
   async exportSite(): Promise<SiteSnapshot | null> {
     const sql = this.ctx.storage.sql;
     const [size] = sql
       .exec<{ total: number }>(
-        `SELECT (SELECT COALESCE(SUM(length(value_json) + length(key) + 128), 0) FROM kv) +
-                (SELECT COALESCE(SUM(length(data_json) + length(id) + 160), 0) FROM rows) AS total`,
+        `SELECT (SELECT COALESCE(SUM(length(CAST(value_json AS BLOB)) + length(CAST(key AS BLOB)) + 128), 0) FROM kv) +
+                (SELECT COALESCE(SUM(length(CAST(data_json AS BLOB)) + length(CAST(id AS BLOB)) + 160), 0) FROM rows) AS total`,
       )
       .toArray();
-    if ((size?.total ?? 0) > MAX_EXPORT_CHARS) return null;
+    if ((size?.total ?? 0) > MAX_EXPORT_BYTES) return null;
     const kv = sql
       .exec<{
         scope: string;
@@ -726,6 +758,14 @@ export class SiteDO extends DurableObject {
           );
       }
     });
+    // Close open live sockets with Service Restart so pages reconnect and re-read the imported data.
+    for (const socket of this.ctx.getWebSockets()) {
+      try {
+        socket.close(1012, "site imported");
+      } catch {
+        // Already closed.
+      }
+    }
     return null;
   }
 
@@ -1213,7 +1253,7 @@ export function cloudflareSiteBackend(
     listRows: (query) => stub.listRows(query),
     writeRow: (write) => stub.writeRow(write),
     runQuery: (sql, params) => stub.runQuery(sql, params),
-    recordUpload: (upload) => stub.recordUpload(upload),
+    recordUpload: (upload, maxTotalBytes) => stub.recordUpload(upload, maxTotalBytes),
     getUpload: (id) => stub.getUpload(id),
     deleteUpload: (id, rule, caller) => stub.deleteUpload(id, rule, caller),
     uploadStats: () => stub.uploadStats(),
