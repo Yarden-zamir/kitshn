@@ -14,7 +14,6 @@ export const DELIVERY_TIMEOUT_MS = 10_000;
 export const DELIVERY_ID_HEADER = "x-kitshn-delivery-id";
 /** The answer of a target that a caller or the delivery log sees: its first characters only. */
 export const ANSWER_MAX_CHARS = 2048;
-const ERROR_MAX_CHARS = 300;
 
 /** A retry can help with these answers: a timeout, a rate limit, or a server error. */
 const retryableStatus = (status: number) =>
@@ -59,14 +58,23 @@ export async function deliver(
       signal: AbortSignal.timeout(DELIVERY_TIMEOUT_MS),
     });
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    return { ok: false, retryable: true, status: null, error: message.slice(0, ERROR_MAX_CHARS), body: "" };
+    const timedOut = error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError");
+    return {
+      ok: false,
+      retryable: true,
+      status: null,
+      error: timedOut ? "The target request timed out." : "The target could not be reached.",
+      body: "",
+    };
   }
   const text = await answerText(response);
+  // A card target carrying a hook Access token may hit a 302/403 while Access is still applying the policy
+  // (right after first configure or when Pause lifts); retry those instead of failing permanently.
+  const hasAccessToken = Object.hasOwn(dispatch.headers, "cf-access-client-id");
   if (response.status >= 300 && response.status < 400)
     return {
       ok: false,
-      retryable: false,
+      retryable: hasAccessToken && response.status === 302,
       status: response.status,
       error: "The target answered with a redirect, which kitshn does not follow.",
       body: "",
@@ -74,7 +82,7 @@ export async function deliver(
   if (response.ok) return { ok: true, retryable: false, status: response.status, error: null, body: text };
   return {
     ok: false,
-    retryable: retryableStatus(response.status),
+    retryable: retryableStatus(response.status) || (hasAccessToken && response.status === 403),
     status: response.status,
     error: `The target answered ${response.status}.`,
     body: text,

@@ -40,14 +40,28 @@ describe("deliver", () => {
     for (const status of [408, 425, 429, 500, 503])
       expect(await outcome(status), String(status)).toMatchObject({ ok: false, retryable: true });
     const down: Fetch = async () => {
-      throw new Error("connection refused");
+      throw new Error("connection refused https://secret.example.com");
     };
     expect(await deliver(dispatch, "{}", 0, down)).toMatchObject({
       ok: false,
       retryable: true,
       status: null,
-      error: "connection refused",
+      error: "The target could not be reached.",
     });
+
+    // A private card dispatch carrying a hook Access token retries 302/403 while Access applies the policy.
+    const cardDispatch: HookDispatch = {
+      url: "https://app.example.com/in",
+      method: "POST",
+      headers: { "cf-access-client-id": "cid", "cf-access-client-secret": "sec" },
+    };
+    expect(
+      await deliver(cardDispatch, "{}", 0, answering(() => new Response(null, { status: 302 })).fetcher),
+    ).toMatchObject({ ok: false, retryable: true, status: 302 });
+    expect(
+      await deliver(cardDispatch, "{}", 0, answering(() => new Response(null, { status: 403 })).fetcher),
+    ).toMatchObject({ ok: false, retryable: true, status: 403 });
+    expect(await outcome(403)).toMatchObject({ ok: false, retryable: false, status: 403 });
   });
 });
 

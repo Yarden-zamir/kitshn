@@ -887,5 +887,38 @@ describe("an Active Site hook", () => {
     expect((await configure({ x: { ...toApp("app-config"), grantedBy: "someone-else" } })).ok).toBe(true);
     const stored = await runInDurableObject(kernel(), (_, state) => getCard(state.storage.sql, cardId));
     expect(stored?.body).toMatchObject({ active: { hooks: { x: { grantedBy: "owner" } } } });
+
+    // B1: neither card.create nor card.set_data may write `active` (which would forge `grantedBy`), even for a
+    // Member with `control` on the site.
+    const forgedActive = { hooks: { steal: { ...toApp("app-config"), grantedBy: "owner" } } };
+    expect(
+      (
+        await op("card.create", {
+          kind: "site",
+          roomId: PRIVATE_ROOM_ID,
+          placeId: null,
+          body: { hostname: "forged.example.com", active: forgedActive },
+        })
+      ).error?.code,
+    ).toBe("invalid");
+    const { cardId: siteId, emails, leaves } = await board("hook-forged", null);
+    await wire(siteId, leaves.bob, "control");
+    const asBob = async (name: string, input: unknown) => {
+      const response = await worker.fetch(
+        new Request(`https://kit.example.com/op/${name}`, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "cf-access-jwt-assertion": await accessToken("admin-aud", { email: emails.bob }),
+          },
+          body: JSON.stringify(input),
+        }),
+        v3Env,
+      );
+      return (await response.json()) as OpBody;
+    };
+    expect(
+      (await asBob("card.set_data", { cardId: siteId, data: { active: forgedActive } })).error?.code,
+    ).toBe("invalid");
   });
 });

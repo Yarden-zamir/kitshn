@@ -483,6 +483,8 @@ export class SiteDO extends DurableObject {
         outcome = await deliver(dispatch, row.payload_json, row.hop, this.fetcher());
       } else {
         hold = holdMs(resolution.code);
+        if (resolution.held !== undefined)
+          target = { card: resolution.held.targetCard, place: resolution.held.targetPlace };
         outcome = { ok: false, retryable: !resolution.permanent, status: null, error: resolution.message };
       }
     } catch (error) {
@@ -495,15 +497,36 @@ export class SiteDO extends DurableObject {
       if (current === null || current.attempts !== row.attempts || current.updated_at !== row.updated_at)
         return;
       const now = Date.now();
-      if (hold !== null) {
-        // The status and attempts stay; no live event, since nothing a page shows changed.
+      // Held calls (paused / offline / token-pending) do not spend retry attempts, but expire after 7 days so a
+      // permanently offline target cannot fill the site's pending queue forever.
+      const MAX_HOLD_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+      if (hold !== null && now - row.created_at < MAX_HOLD_AGE_MS) {
+        // The status and attempts stay; update target_card/target_place so a moved card still flushes on reconnect.
         this.ctx.storage.sql.exec(
-          "UPDATE hook_deliveries SET next_retry_at = ?, last_error = ?, updated_at = ? WHERE id = ?",
+          `UPDATE hook_deliveries SET next_retry_at = ?, last_error = ?, target_card = ?, target_place = ?,
+             updated_at = ? WHERE id = ?`,
           now + hold,
           outcome.error,
+          target.card,
+          target.place,
           now,
           row.id,
         );
+        return;
+      }
+      if (hold !== null) {
+        this.ctx.storage.sql.exec(
+          `UPDATE hook_deliveries SET status = 'failed', next_retry_at = NULL, last_error = ?,
+             target_card = ?, target_place = ?, updated_at = ? WHERE id = ?`,
+          "Held delivery expired.",
+          target.card,
+          target.place,
+          now,
+          row.id,
+        );
+        this.ctx.storage.sql.exec(PRUNE_FINISHED, KEEP_FINISHED);
+        const expired = this.row(row.id);
+        if (expired !== null) this.broadcastHook(expired);
         return;
       }
       const attempts = row.attempts + 1;

@@ -165,8 +165,15 @@ export async function resolveHook(
   // The card address passed `urlProblem` as an explicit address may be http; a hook still calls https only.
   const unsafe = hookUrlProblem(url, forbidden);
   if (unsafe !== null)
-    // The host of an external URL comes from a secret, so the message leaves it out.
-    return problem(400, "unsafe", `The hook ${hookName} does not call its target: ${unsafe}`, true);
+    // An external URL comes from a secret store, so avoid echoing protocol/host prefixes from non-https strings.
+    return problem(
+      400,
+      "unsafe",
+      url.protocol !== "https:"
+        ? `The hook ${hookName} does not call its target: only https URLs are allowed.`
+        : `The hook ${hookName} does not call its target: ${unsafe}`,
+      true,
+    );
   return { ok: true, dispatch: { url: url.href, method, headers }, targetCard, targetPlace, turnstileSecret };
 }
 
