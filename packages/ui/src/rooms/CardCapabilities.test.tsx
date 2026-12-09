@@ -125,6 +125,36 @@ describe("card capabilities", () => {
     const { section } = renderCard("trek-site");
     expect(within(section).queryByRole("button", { name: "Change place" })).toBeNull();
   });
+
+  it("warns before removing Vault preview policy when a single key blocks previews", async () => {
+    const base = graph.cards.get("secrets" as CardId)!;
+    const perKey = {
+      ...base,
+      capabilities: {
+        values_meta: {
+          version: 1,
+          config: { allowInPreviews: true, keys: { API_KEY: { allowInPreviews: false } } },
+          grantedBy: null,
+        },
+      },
+    };
+    const nextGraph = { ...graph, cards: new Map([...graph.cards, [perKey.id, perKey]]) };
+    const run = vi.fn().mockResolvedValue({ ok: true });
+    const store = { run } as unknown as RoomsStore;
+    render(<CardCapabilities card={perKey} graph={nextGraph} viewer={DEMO_VIEWER} now={NOW} store={store} />);
+    const section = screen.getByRole("region", { name: "Capabilities" });
+    expect(within(section).getByText("1 key blocked in previews")).toBeTruthy();
+    await userEvent.click(
+      within(section).getByRole("button", { name: "Remove the Vault preview policy capability" }),
+    );
+    const dialog = await screen.findByRole("dialog", { name: "Remove Vault preview policy?" });
+    expect(run).not.toHaveBeenCalled();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Remove" }));
+    expect(run).toHaveBeenCalledWith("card.remove_capability", {
+      cardId: perKey.id,
+      capability: "values_meta",
+    });
+  });
 });
 
 describe("LAN doors", () => {

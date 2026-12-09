@@ -578,4 +578,43 @@ describe("kernelRequirements", () => {
       ["bob", false],
     ]);
   });
+
+  it("attaching a workload via card.set_capability requires Room control when placeless and place control when placed", () => {
+    const g = buildGraph(
+      world([], {
+        cards: [
+          card("plain", "work", { capabilities: {} }),
+          card("placed", "work", { placeId: "box", capabilities: {} }),
+          card("running", "work", {
+            placeId: "box",
+            capabilities: { workload: { version: 1, config: { driver: "compose" }, grantedBy: null } },
+          }),
+        ],
+      }),
+    );
+    expect(
+      targets(
+        kernelRequirements(g, {
+          op: "card.set_capability",
+          input: { cardId: C("plain"), capability: "workload", config: { driver: "site" } },
+        }),
+      ),
+    ).toEqual(["card:plain:control:card.set_capability", "room:work:control:card.set_capability"]);
+    expect(
+      targets(
+        kernelRequirements(g, {
+          op: "card.set_capability",
+          input: { cardId: C("placed"), capability: "workload", config: { driver: "compose" } },
+        }),
+      ),
+    ).toEqual(["card:placed:control:card.set_capability", "card:box:control:card.set_capability"]);
+    expect(
+      targets(
+        kernelRequirements(g, {
+          op: "card.set_capability",
+          input: { cardId: C("running"), capability: "workload", config: { driver: "compose" } },
+        }),
+      ),
+    ).toEqual(["card:running:control:card.set_capability"]);
+  });
 });

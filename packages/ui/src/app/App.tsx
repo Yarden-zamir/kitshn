@@ -1354,7 +1354,7 @@ function CardValues({
   const [shown, setShown] = useState(open);
   if (open || shown) return <div className="card-values">{children}</div>;
   return (
-    <section className="card-values" aria-label={`Secrets & values of ${card.id}`}>
+    <section className="card-values" aria-label={`Secrets & values of ${card.name}`}>
       <div className="card-panel-row">
         <Button size="sm" aria-expanded={false} onClick={() => setShown(true)}>
           Secrets & values

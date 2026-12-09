@@ -229,7 +229,19 @@ export function kernelRequirements(graph: Graph, call: KernelCall): Requirement[
     case "card.set_tags":
     case "card.delete":
       return [control(cardTarget(call.input.cardId))];
-    case "card.set_capability":
+    case "card.set_capability": {
+      const base: Requirement = {
+        ...cardTarget(call.input.cardId),
+        level: rulesOf(call.input.capability).configureLevel,
+        op: call.op,
+      };
+      if (call.input.capability !== "workload") return [base];
+      const card = graph.cards.get(call.input.cardId);
+      if (card === undefined || card.capabilities["workload"] !== undefined) return [base];
+      // Attaching a workload to a card that had none matches card.create: control on its Room when placeless (so
+      // defaulting to place-edge requires Room control), or control on its machine when already placed.
+      return card.placeId === null ? [base, room(card.roomId)] : [base, control(cardTarget(card.placeId))];
+    }
     case "card.remove_capability":
       return [
         {

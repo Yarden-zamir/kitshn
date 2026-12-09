@@ -84,8 +84,11 @@ function summaryOf(card: Card, key: CapabilityKey): string | null {
       return null;
     case "repo":
       return typeof config["repo"] === "string" ? config["repo"] : null;
-    case "values_meta":
-      return config["allowInPreviews"] === false ? "Previews get no keys" : "Previews get the keys";
+    case "values_meta": {
+      if (config["allowInPreviews"] === false) return "Previews get no keys";
+      const blocked = blockedPreviewKeys(config);
+      return blocked > 0 ? `${plural(blocked, "key")} blocked in previews` : "Previews get the keys";
+    }
     case "actions":
       return plural(Object.keys(config).length, "Action");
     case "data":
@@ -191,12 +194,22 @@ export interface CardCapabilitiesProps {
   readonly store: RoomsStore;
 }
 
+/** Count of per-key overrides in `values_meta` that block pull request previews. */
+function blockedPreviewKeys(config: JsonObject): number {
+  const keys = config["keys"];
+  if (!isJsonObject(keys)) return 0;
+  return Object.values(keys).filter((entry) => isJsonObject(entry) && entry["allowInPreviews"] === false)
+    .length;
+}
+
 /** Why a removal asks first, or null when it runs at once. */
 function removeWarning(card: Card, key: CapabilityKey): string | null {
-  if (key === "values_meta")
-    return capabilityConfig(card, key)?.["allowInPreviews"] === false
+  if (key === "values_meta") {
+    const meta = capabilityConfig(card, key);
+    return meta !== null && (meta["allowInPreviews"] === false || blockedPreviewKeys(meta) > 0)
       ? "Trusted pull request previews read the keys of this card again. The keys themselves stay on the card."
       : null;
+  }
   return rulesOf(key).undoable ? null : "Undo cannot restore this capability.";
 }
 
