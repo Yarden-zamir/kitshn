@@ -53,7 +53,7 @@ export const CAPABILITY_RULES: { readonly [K in BuiltInCapability]: CapabilityRu
   }),
   place: rules({
     conflictsWith: ["workload", "zone", "placeId"],
-    ops: ["place.set_labels", "place.set_ingress"],
+    ops: ["place.set_ingress"],
     externalSync: true,
   }),
   proxy: rules({ ops: ["card.create", "proxy.*"], externalSync: false }),

@@ -5,3 +5,6 @@ export * from "./capabilities.ts";
 export * from "./exec-ops.ts";
 export * from "./stats-ops.ts";
 export * from "./compose-ops.ts";
+export * from "./events.ts";
+export * from "./event-ops.ts";
+export * from "./namespaces.ts";

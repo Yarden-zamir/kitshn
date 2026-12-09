@@ -32,16 +32,16 @@ const AskId = Id.pipe(Schema.brand("AskId"));
 const ChangeId = Id.pipe(Schema.brand("ChangeId"));
 
 const Name = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(80));
-const MachineLabel = Schema.String.check(Schema.isPattern(/^[a-z0-9][a-z0-9._:-]{0,39}$/));
 const Level = Schema.Literals(LEVELS);
 const Time = Schema.Int.check(Schema.isGreaterThan(0));
 /**
  * One entry of a Wire `ops` list: a namespaced op name `<plugin>.<op>`, `<plugin>.*` for every op of that plugin, or
  * `*` for every op (`opPatternCovers`). A third segment narrows an op to one key, such as `secrets.read.API_KEY`
- * (an environment variable name) or `secrets.read.*` for every key.
+ * (an environment variable name) or `secrets.read.*` for every key. An event takes `event:<plugin>.<name>`,
+ * `event:<plugin>.*` or `event:*` (events.ts), which no op pattern but `*` covers.
  */
 export const OP_PATTERN =
-  /^(?:\*|[a-z][a-z0-9-]*\.(?:\*|[a-z][a-z0-9_]*(?:\.(?:\*|[A-Za-z_][A-Za-z0-9_]{0,127}))?))$/;
+  /^(?:\*|event:(?:\*|[a-z][a-z0-9-]*\.(?:\*|[a-z][a-z0-9_]*))|[a-z][a-z0-9-]*\.(?:\*|[a-z][a-z0-9_]*(?:\.(?:\*|[A-Za-z_][A-Za-z0-9_]{0,127}))?))$/;
 /** The reads of a card's keys need a key in a Wire (`secrets.read.<KEY>`, `secrets.read.*`): the bare op covers none. */
 const KEYED_OPS: ReadonlySet<string> = new Set(["secrets.read", "values.read"]);
 const OpPattern = Schema.String.check(
@@ -90,6 +90,18 @@ export const ApprovedRoomSchema = Schema.Union([
 export type ApprovedRoom = typeof ApprovedRoomSchema.Type;
 
 const memberFields = { memberId: Schema.NullOr(MemberId), name: Name };
+
+/** A Member of `RunOnTarget` (model.ts): its id, or its name (any case). No control character. */
+const RunOnRef = Schema.String.check(Schema.isPattern(/^[^\p{Cc}]{1,120}$/u));
+const RunOnRefs = Schema.Array(RunOnRef).check(Schema.isMinLength(1), Schema.isMaxLength(20));
+/**
+ * Where a deploy or a delivery runs (`RunOnTarget` of model.ts): one Member, an ordered priority list, or `{ allOf }`.
+ */
+export const RunOnTargetSchema = Schema.Union([
+  RunOnRef,
+  RunOnRefs,
+  Schema.Struct({ allOf: RunOnRefs }),
+]);
 
 /** A capability key: a built-in one, or `external:<plugin>`. */
 export const CapabilityKeySchema = Schema.Union([
@@ -302,24 +314,15 @@ export const kernelOps = {
     ]),
     output: Schema.Struct({ memberId: MemberId, changeId: ChangeId }),
     description:
-      "Create or edit a Member: a leaf (one person, service token, repo or machine identity), an identity (one person or account behind several leaves, such as an email and phone tokens; a leaf sits in at most one) or a set of Members. memberId null creates one.",
+      "Create or edit a Member: a leaf (one person, service token, repo or machine identity), an identity (one person or account behind several leaves, such as an email and phone tokens; a leaf sits in at most one) or a set of Members. memberId null creates one. An automated set (all:people, place:os-linux, ...) keeps its members on its own and takes no edit.",
     ask: { text: "set the {kind} Member {memberId} named {name}" },
   }),
   "member.delete": defineOp({
     input: Schema.Struct({ memberId: MemberId }),
     output: Changed,
     description:
-      "Delete a person, repo, identity or set Member, its Wires and its place in identities and Member sets. Revoke a token with device.revoke. The everyone Member, a machine whose place card exists, and a Member that approves a Wire (asks) stay.",
+      "Delete a person, repo, identity or set Member, its Wires and its place in identities and Member sets. Revoke a token with device.revoke. The everyone Member, an automated set, a machine whose place card exists, and a Member that approves a Wire (asks) stay.",
     ask: { text: "delete the Member {memberId}" },
-  }),
-  "place.set_labels": defineOp({
-    input: Schema.Struct({
-      placeId: CardId,
-      labels: Schema.Array(MachineLabel).check(Schema.isMaxLength(20), Schema.isUnique()),
-    }),
-    output: Changed,
-    description: "Set the labels of a machine, which deploys match against runsOn.",
-    ask: { text: "set the labels of the machine {placeId} to {labels}" },
   }),
   "place.set_ingress": defineOp({
     input: Schema.Struct({ placeId: CardId, ingress: Schema.Literals(PLACE_INGRESSES) }),
@@ -421,10 +424,6 @@ export const routeOpNames = [
 ] as const;
 export type RouteOpName = (typeof routeOpNames)[number];
 
-/** The namespaces of the kernel ops and routes, which no plugin takes as its name. */
-export const KERNEL_NAMESPACES: ReadonlySet<string> = new Set(
-  [...opNames, ...routeOpNames].map((name) => name.split(".")[0]!),
-);
 
 export const isOpName = (name: string): name is OpName => Object.hasOwn(kernelOps, name);
 

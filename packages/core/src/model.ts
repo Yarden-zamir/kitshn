@@ -58,12 +58,23 @@ export const KITSHN_ROOM_ID = "kitshn" as RoomId;
 /** The `ops` entry that covers every op. `<namespace>.*` covers every op of one namespace, such as `card.*`. */
 export const EVERY_OP = "*";
 const NAMESPACE_SUFFIX = ".*";
+/**
+ * The prefix of an event in a Wire `ops` list: `event:<plugin>.<name>` (events.ts). It keeps events apart from ops, so
+ * `github.*` never covers `event:github.pushed`.
+ */
+export const EVENT_PREFIX = "event:";
+/** The `ops` entry that covers every event, and no op. */
+export const EVERY_EVENT = `${EVENT_PREFIX}*`;
 
-/** Whether one entry of a Wire `ops` list covers `op`: the same name, `*`, or the `<namespace>.*` of the op. */
+/**
+ * Whether one entry of a Wire `ops` list covers `op`: the same name, `*`, the `<namespace>.*` of the op, or for an
+ * event `event:*` and `event:<plugin>.*`.
+ */
 export const opPatternCovers = (pattern: string, op: string) =>
   pattern === op ||
   pattern === EVERY_OP ||
-  // `card.*` covers the ops that start with `card.`.
+  (pattern === EVERY_EVENT && op.startsWith(EVENT_PREFIX)) ||
+  // `card.*` covers the ops that start with `card.`, and `event:github.*` the events that start with `event:github.`.
   (pattern.endsWith(NAMESPACE_SUFFIX) && op.startsWith(pattern.slice(0, -"*".length)));
 
 /**
@@ -95,6 +106,13 @@ export const machinePlace = (card: {
   const place = (card.capabilities.place !== undefined ? card.id : card.placeId) as CardId | null;
   return place === PLACE_EDGE_ID ? null : place;
 };
+
+/**
+ * Where a deploy or an event handler runs: one Member (a machine's place leaf or a set of machines), an ordered
+ * priority list (the first that has an online machine wins), or the machines in every Member of `allOf`. Each entry
+ * names a Member by id, or by its name in any case (`resolveRunOn` of the edge).
+ */
+export type RunOnTarget = string | readonly string[] | { readonly allOf: readonly string[] };
 
 /** A permission boundary. A Folder is a Room with a parent; the parent is always a top-level Room. */
 export interface Room {
@@ -165,12 +183,22 @@ export type IdentityMember = {
   /** Leaves only, never `everyone`, and a leaf sits in at most one identity (`buildGraph` checks both). */
   readonly leafIds: readonly MemberId[];
 };
+/**
+ * Who keeps the members of an automated set: the kernel (`plugin: "kernel"`, such as `all:people`) or a plugin (such as
+ * `place` for `place:os-linux`). Nobody else changes, renames or deletes such a set; Wires to it work as to any set.
+ */
+export interface ManagedBy {
+  readonly plugin: string;
+  readonly key: string;
+}
 /** A group of Members: leaves, identities and other sets, with no cycle. */
 export type SetMember = {
   readonly kind: "set";
   readonly id: MemberId;
   readonly name: string;
   readonly memberIds: readonly MemberId[];
+  /** Set only on an automated set, whose members the kernel or a plugin keeps. */
+  readonly managedBy?: ManagedBy;
 };
 export type Member = LeafMember | IdentityMember | SetMember;
 

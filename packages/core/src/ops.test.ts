@@ -40,7 +40,6 @@ const samples = {
   },
   "member.delete": { memberId: "alice" },
   "ask.answer": { askId: "a1", answer: "approve", duration: "1h", targetScope: "card", opScope: "op" },
-  "place.set_labels": { placeId: "m1", labels: ["deploy", "docker", "arch:arm64"] },
   "place.set_ingress": { placeId: "m1", ingress: "lan" },
   "ask.cancel": { askId: "a1" },
   "ask.read": { askId: "a1" },
@@ -136,15 +135,14 @@ describe("OpRegistry", () => {
       ["wire.set", { ...samples["wire.set"], ops: ["secrets.read"] }],
       ["wire.set", { ...samples["wire.set"], ops: ["values.read"] }],
       ["wire.set", { ...samples["wire.set"], ops: ["secrets.*.KEY"] }],
+      ["wire.set", { ...samples["wire.set"], ops: ["event:github"] }],
+      ["wire.set", { ...samples["wire.set"], ops: ["event:github.pushed.more"] }],
+      ["wire.set", { ...samples["wire.set"], ops: ["event:"] }],
+      ["wire.set", { ...samples["wire.set"], ops: ["events:*"] }],
       ["room.rename", { roomId: "r1", name: "" }],
       ["ask.answer", { askId: "a1", answer: "approve" }],
       ["ask.answer", { ...samples["ask.answer"], choice: "has space" }],
-      ["place.set_labels", { placeId: "m1", labels: ["Docker"] }],
-      ["place.set_labels", { placeId: "m1", labels: ["-docker"] }],
-      ["place.set_labels", { placeId: "m1", labels: ["docker", "docker"] }],
-      ["place.set_labels", { placeId: "m1", labels: Array.from({ length: 21 }, (_, i) => `l${i}`) }],
       ["place.set_ingress", { placeId: "m1", ingress: "wan" }],
-      ["place.set_labels", { placeId: "m1", labels: ["x".repeat(41)] }],
     ];
     for (const [name, input] of bad)
       expect(() => decodeOpInput(name, input), JSON.stringify(input)).toThrow();
@@ -156,6 +154,7 @@ describe("OpRegistry", () => {
       ["card.*"],
       ["cf-app.*", "exec.run"],
       ["secrets.read.API_KEY", "secrets.read.*", "values.read.region_1"],
+      ["event:github.pushed", "event:github.*", "event:*"],
     ])
       expect(decodeOpInput("wire.set", { ...samples["wire.set"], ops }).ops).toEqual(ops);
   });
@@ -163,10 +162,6 @@ describe("OpRegistry", () => {
   it("takes an optional machine choice on an approval", () => {
     const withChoice = { ...samples["ask.answer"], choice: "m1" };
     expect(decodeOpInput("ask.answer", withChoice)).toEqual(withChoice);
-    expect(decodeOpInput("place.set_labels", { placeId: "m1", labels: [] })).toEqual({
-      placeId: "m1",
-      labels: [],
-    });
   });
 
   it("renders the Ask template of every op from its input", () => {
