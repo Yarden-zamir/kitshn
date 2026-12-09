@@ -91,12 +91,21 @@ import { deployed, envChanged, removed, type DriftDeps } from "./drift.ts";
 import { EnvBindings, type EnvBindings as EnvBindingsType } from "../../../../kitshn/src/v3/env.ts";
 import {
   reconcileCloudflare,
+  RELAY_TOKEN_NAME,
   relayServiceToken,
   type AccountApi,
   type CloudflareConfig,
 } from "./cloudflare.ts";
 import { Writer } from "./changes.ts";
-import { activeConfigOf, type ActiveConfig } from "../shared/active-site.ts";
+import {
+  activeConfigOf,
+  hookTokenCards,
+  hookTokenName,
+  type ActiveConfig,
+  type HookResolution,
+  type SecretRef,
+} from "../shared/active-site.ts";
+import { queueSitesOnPlace, resolveHook } from "./hooks.ts";
 import {
   ConnectBridge,
   DAEMON_TAG,
@@ -212,6 +221,11 @@ export const TAB_TAG = "kitshn:tab";
 const SSH_CA_SECRET = "ssh-ca";
 /** The name of the sealed Access service token of the session relay in the `secrets` table. */
 const RELAY_TOKEN_SECRET = "session-relay-token";
+/**
+ * K-414: the name of the sealed hook token of one card in the `secrets` table. Sealed like the relay token, never in
+ * `plugin_kv` or the state export.
+ */
+const hookTokenSecret = (cardId: string) => `site-hook-token:${cardId}`;
 
 /** The Access service token of the session relay, as the `secrets` table keeps it. */
 const RelayToken = Schema.Struct({ id: Schema.String, clientId: Schema.String, clientSecret: Schema.String });
@@ -536,33 +550,60 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return values;
   }
 
-  /** The service token of the session relay, or null while kitshn has none. */
-  private async relayToken(): Promise<RelayToken | null> {
+  /** A sealed service token of kitshn (`RELAY_TOKEN_SECRET`, `hookTokenSecret`), or null while it has none. */
+  private async storedToken(secret: string): Promise<RelayToken | null> {
     const key = this.secretsKey();
     if (key === null) return null;
-    const text = await readSecret(this.ctx.storage.sql, await key, RELAY_TOKEN_SECRET);
+    const text = await readSecret(this.ctx.storage.sql, await key, secret);
     return text === null ? null : Schema.decodeUnknownSync(Schema.fromJsonString(RelayToken))(text);
   }
 
+  /** The service token of the session relay, or null while kitshn has none. */
+  private relayToken(): Promise<RelayToken | null> {
+    return this.storedToken(RELAY_TOKEN_SECRET);
+  }
+
   /**
-   * The service token of the session relay (section 3), made once through the API token, so the Worker
-   * reaches session hosts behind the `kitshn sessions` app. It lives sealed in `secrets`, never in the state export.
-   * The reconciler calls it before each run. A failure is logged, and the relay stays off until a later run.
+   * A service token of kitshn, made once through the API token. It lives sealed in `secrets`, never in the state
+   * export. The reconciler calls it before each run. A failure is logged, and what needs the token stays off until a
+   * later run.
    */
-  private async ensureRelayToken(): Promise<RelayToken | null> {
+  private async ensureToken(secret: string, name: string): Promise<RelayToken | null> {
     const key = this.secretsKey();
     const account = this.accountApi();
     if (key === null) return null;
-    const stored = await this.relayToken();
+    const stored = await this.storedToken(secret);
     if (stored !== null || account === null) return stored;
     try {
-      const value: RelayToken = await relayServiceToken(account);
-      await writeSecret(this.ctx.storage.sql, await key, RELAY_TOKEN_SECRET, JSON.stringify(value));
+      const value: RelayToken = await relayServiceToken(account, name);
+      await writeSecret(this.ctx.storage.sql, await key, secret, JSON.stringify(value));
       return value;
     } catch (tokenError) {
-      console.error("v3 made no service token for the session relay; it stays off", tokenError);
+      console.error(`v3 made no service token "${name}"; what needs it stays off`, tokenError);
       return null;
     }
+  }
+
+  /**
+   * The service token of the session relay (section 3), so the Worker reaches session hosts behind the `kitshn
+   * sessions` app.
+   */
+  private ensureRelayToken(): Promise<RelayToken | null> {
+    return this.ensureToken(RELAY_TOKEN_SECRET, RELAY_TOKEN_NAME);
+  }
+
+  /**
+   * K-414: one hook token per private card that a hook may call now (`hookTokenCards`), made once. Returns the token
+   * id of each; a card whose token could not be made yet is missing, so its hooks wait (`token-pending`).
+   * Known limit: a token whose card no longer needs it stays in Access, unused by any app. Revisit if they pile up.
+   */
+  private async ensureHookTokens(graph: Graph, now: number): Promise<Map<string, string>> {
+    const ids = new Map<string, string>();
+    for (const cardId of hookTokenCards(graph, now, pauseModeOf(this.ctx.storage.sql))) {
+      const token = await this.ensureToken(hookTokenSecret(cardId), hookTokenName(cardId));
+      if (token !== null) ids.set(cardId, token.id);
+    }
+    return ids;
   }
 
   /**
@@ -1279,6 +1320,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
               },
               (job) => void this.jobDone(job),
               (cardId, caller) => this.appEnvFor(cardId, caller),
+              (placeId) => this.machineCameOnline(placeId),
             );
       // K-627: the first use after a wake. A socket that hibernated through a deploy sends no new `status`.
       this.connectOnce?.updateDaemons();
@@ -1352,6 +1394,89 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     this.publish([{ event: { type: "graph.changed", changeId }, to: "all" }]);
     await this.reconcileSoon();
     return changeId;
+  }
+
+  /**
+   * RPC of the Worker and of `SiteDO`: where a hook of an Active Site goes now (kernel/hooks.ts). `withTurnstile` also
+   * reads its Turnstile secret.
+   */
+  async resolveHook(siteId: string, hook: string, withTurnstile: boolean): Promise<HookResolution> {
+    const sql = this.ctx.storage.sql;
+    const host = this.deployment()?.host ?? null;
+    return resolveHook(
+      {
+        graph: loadGraph(sql),
+        pauseMode: pauseModeOf(sql),
+        now: Date.now(),
+        reservedHosts: host === null ? [] : [host],
+        hookToken: (cardId) => this.storedToken(hookTokenSecret(cardId)),
+        managedHost: (cardId, host) => this.managedHost(sql, cardId, host),
+        isPlaceOnline: (placeId) => this.machineStatus(placeId).online,
+        readStore: (memberId, ref) => this.readHookStore(memberId, ref),
+      },
+      siteId,
+      hook,
+      withTurnstile,
+    );
+  }
+
+  /** Whether kitshn exposes `host` for the card, in its zone or one of its extra zones (K-1111). */
+  private managedHost(sql: SqlStorage, cardId: CardId, host: string): boolean {
+    const zones = [
+      this.deployment()?.zone ?? "",
+      ...(this.cloudflare()?.extraZones ?? []).map((zone) => zone.name),
+    ]
+      .map((zone) => zone.toLowerCase())
+      .filter((zone) => zone !== "");
+    if (!zones.some((zone) => host === zone || host.endsWith(`.${zone}`))) return false;
+    return claimedHostnames(sql, loadGraph(sql)).get(host) === cardId;
+  }
+
+  /** One store value through `stores.read` as the Member that granted a hook; the hook resolver checked the rule. */
+  private async readHookStore(memberId: MemberId, ref: SecretRef): Promise<string> {
+    const registry = this.registry();
+    if (!registry.ops.has("stores.read"))
+      throw new PluginError(
+        "refused",
+        "The stores plugin is off (KITSHN_STORES_KEY), so hooks read no store.",
+      );
+    const call = registry.prepare("stores.read", { cardId: ref.storeId, key: ref.key });
+    const output = (await registry.run(call, {
+      caller: { memberId, preview: false },
+      now: Date.now(),
+      body: null,
+    })) as { readonly value: string };
+    return output.value;
+  }
+
+  /** Subclasses with a `SITE_DO` binding override this to send the waiting hook calls of a site to a machine now. */
+  protected flushSiteHooks(_siteId: CardId, _placeId: CardId): Promise<void> {
+    return Promise.resolve();
+  }
+
+  /**
+   * A machine connected again: each site with a `queue` hook to one of its cards sends its waiting calls now instead
+   * of at their next retry. No other site wakes.
+   */
+  private machineCameOnline(placeId: CardId): void {
+    let sites: CardId[];
+    try {
+      sites = queueSitesOnPlace(loadGraph(this.ctx.storage.sql), placeId);
+    } catch (error) {
+      // A hook flush never breaks the handshake of a daemon.
+      console.error(`v3 hook flush for ${placeId} not planned`, error);
+      return;
+    }
+    if (sites.length === 0) return;
+    this.ctx.waitUntil(
+      Promise.all(
+        sites.map((siteId) =>
+          this.flushSiteHooks(siteId, placeId).catch((error: unknown) => {
+            console.error(`v3 site ${siteId} hook flush for ${placeId} failed`, error);
+          }),
+        ),
+      ),
+    );
   }
 
   /** RPC of the Worker: the last "Sign out everywhere" in ms (K-110), so a content login skips older tokens. */
@@ -2177,14 +2302,17 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       this.clearWorkerRouteBackoff(pending);
     }
     const relay = await this.ensureRelayToken();
+    const graph = loadGraph(sql);
+    const hookTokenIds = await this.ensureHookTokens(graph, now);
     const result = await reconcileCloudflare({
       sql,
-      graph: loadGraph(sql),
+      graph,
       registry: this.registry(),
       config,
       now,
       expired,
       relayTokenId: relay?.id ?? null,
+      hookTokenIds,
     });
     // The reconciler may have made Access apps, so daemons get their new `access` push.
     this.pushGrants();

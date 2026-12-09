@@ -384,6 +384,8 @@ async function run(
   if (setsActions(call)) throw invalid("The actions of a card come from its deploy.");
   if (setsBodyKey(call, PREVIEW_OF))
     throw invalid("A preview card and its app come from deploy.preview_ensure, not from an op.");
+  if (setsBodyKey(call, "active"))
+    throw invalid("Active Site settings come from site.configure, not from an op.");
   if (call.op === "machine.join" && caller.memberId === EVERYONE_MEMBER_ID)
     throw new OpFailure("refused", "A machine joins only for a signed-in Member.");
   if (call.op === "machine.join" && plugins.joinsMachines !== true)

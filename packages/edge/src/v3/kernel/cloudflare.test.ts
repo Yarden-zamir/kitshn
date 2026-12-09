@@ -1,5 +1,6 @@
 import { buildGraph, type CardId, type MemberId, type RoomId } from "@kitshn/core";
 import { describe, expect, it } from "vitest";
+import { hookTokenName } from "../shared/active-site.ts";
 import { RELAY_TOKEN_NAME, relayServiceToken, sessionsAccess } from "./cloudflare.ts";
 
 const place = (id: string, body: unknown) => ({
@@ -113,5 +114,14 @@ describe("relayServiceToken", () => {
       clientSecret: "made",
     });
     expect(calls.at(-1)).toBe("POST /accounts/acct/access/service_tokens");
+  });
+
+  it("makes one hook token per card, apart from the relay token and from other cards' tokens", async () => {
+    const { calls, api } = account([
+      { id: "st-old", name: RELAY_TOKEN_NAME },
+      { id: "st-other", name: hookTokenName("other") },
+    ]);
+    expect((await relayServiceToken(api, hookTokenName("app"))).id).toBe("st-new");
+    expect(calls[0]).toBe("GET /accounts/acct/access/service_tokens?name=kitshn%20hook%20app");
   });
 });
