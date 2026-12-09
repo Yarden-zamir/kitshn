@@ -134,6 +134,18 @@ import { queueSitesOnPlace, resolveHook } from "./hooks.ts";
 import { resolveEndpoint, type EndpointTarget } from "./endpoint.ts";
 import { ClipboardStore, clipboardPlugin } from "../plugins/clipboard.ts";
 import { ENDPOINT_KEY, endpointPlugin, type EndpointConfig } from "../plugins/endpoint.ts";
+import { dropKey, type DropQueue } from "../plugins/drops.ts";
+import type { Bucket } from "../plugins/files.ts";
+import type { PendingDrop } from "kitshn/beam";
+import {
+  deleteDrop,
+  hasDrop,
+  nextDropDue,
+  readyDrop,
+  readyDrops,
+  sqlDropQueue,
+  staleDrops,
+} from "./drops.ts";
 import {
   ConnectBridge,
   DAEMON_TAG,
@@ -728,6 +740,20 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   /** K-1818: the R2 bucket that the daily run measures for the 8 GB guard. null keeps the last measure (0 at first). */
   protected backupBucket(): BucketLister | null {
     return null;
+  }
+
+  /** The R2 bucket of offline drops (`files.drop_offline`). null: no files plugin, so no drop to delete. */
+  protected dropBucket(): Pick<Bucket, "delete"> | null {
+    return null;
+  }
+
+  /** The queue of `files.drop_offline` for the files plugin of a subclass: SQLite, the sender's name, the wakeup. */
+  protected dropQueue(sql: SqlStorage): DropQueue {
+    return sqlDropQueue(
+      sql,
+      (memberId) => nameOf(loadGraph(sql), memberId),
+      (placeId) => void this.bridge()?.wakeDrops(placeId),
+    );
   }
 
   /**
@@ -1866,6 +1892,56 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return backupAccess(sql, loadGraph(sql), this.backupKey() !== null, clientId, repository, Date.now());
   }
 
+  /** The place of the machine of `clientId`, when it has a key: only that machine reaches its own drops. */
+  private dropPlace(clientId: string): CardId | null {
+    const place = placeOfClient(loadGraph(this.ctx.storage.sql), clientId);
+    return place === null || place.key === null ? null : place.placeId;
+  }
+
+  /** Deletes the drops of `stale` from R2, then their rows. A failed R2 delete keeps the rows, so the alarm retries. */
+  private async deleteDrops(stale: readonly { readonly id: string; readonly key: string }[]): Promise<void> {
+    if (stale.length === 0) return;
+    const bucket = this.dropBucket();
+    if (bucket === null) return;
+    await bucket.delete(stale.map((drop) => drop.key));
+    const sql = this.ctx.storage.sql;
+    for (const drop of stale) deleteDrop(sql, drop.id);
+  }
+
+  /** RPC of the Worker (`GET /connect/drops`): the drops that wait for the machine of `clientId`, or null for none. */
+  async machineDrops(clientId: string): Promise<PendingDrop[] | null> {
+    const placeId = this.dropPlace(clientId);
+    if (placeId === null) return null;
+    const now = Date.now();
+    await this.deleteDrops(staleDrops(this.ctx.storage.sql, now, placeId));
+    return readyDrops(this.ctx.storage.sql, placeId, now);
+  }
+
+  /** RPC of the Worker (`GET /connect/drops/<id>`): the R2 key of one drop of the machine of `clientId`, or null. */
+  machineDrop(clientId: string, dropId: string): (PendingDrop & { readonly key: string }) | null {
+    const placeId = this.dropPlace(clientId);
+    if (placeId === null) return null;
+    const drop = readyDrop(this.ctx.storage.sql, placeId, dropId, Date.now());
+    return drop === null ? null : { ...drop, key: dropKey(placeId, dropId) };
+  }
+
+  /**
+   * RPC of the Worker (`DELETE /connect/drops/<id>`): the daemon has the file in its inbox, so the drop goes from R2
+   * and SQLite. A drop of another machine, or one already gone, changes nothing. False: no machine has `clientId`.
+   */
+  async ackDrop(clientId: string, dropId: string): Promise<boolean> {
+    const placeId = this.dropPlace(clientId);
+    if (placeId === null) return false;
+    if (hasDrop(this.ctx.storage.sql, placeId, dropId))
+      await this.deleteDrops([{ id: dropId, key: dropKey(placeId, dropId) }]);
+    return true;
+  }
+
+  /** The alarm step of offline drops: expired drops, stale uploads and the drops of deleted machines go. */
+  async sweepDrops(now: number): Promise<void> {
+    await this.deleteDrops(staleDrops(this.ctx.storage.sql, now));
+  }
+
   /** RPC of the Worker: the AUD tags of the Access apps, for the JWT check of a content request. */
   contentAudiences(): string[] {
     return accessAudiences(this.ctx.storage.sql);
@@ -2595,7 +2671,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     // Skip join-orphan wakeups when no Cloudflare account API is configured, so missing credentials never spin alarms.
     const join = this.accountApi() !== null ? nextJoinDue(sql) : null;
     const purge = nextSitePurge(sql);
+    const drop = this.dropBucket() === null ? null : nextDropDue(sql, now);
     const times = [
+      drop === null || drop > now ? drop : now + ALARM_RETRY_MS,
       purge === null || purge > now ? purge : now + ALARM_RETRY_MS,
       due,
       expiry !== null && (due === null || expiry > now) ? expiry : null,
@@ -2714,6 +2792,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         await this.purgeDeletedSites(now);
       } catch (purgeError) {
         console.error("v3 deleted sites not purged", purgeError);
+      }
+      try {
+        await this.sweepDrops(now);
+      } catch (dropError) {
+        console.error("v3 stale offline drops not deleted", dropError);
       }
       // A graph change during the run left `reconcileAgain` set, so scheduleAlarm makes the alarm due now.
       await this.scheduleAlarm(due);

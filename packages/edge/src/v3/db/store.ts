@@ -923,7 +923,12 @@ export const putSecretIfAbsent = (sql: SqlStorage, name: string, value: string):
 // ── state export ──────────────────────────────────────────────────────────────
 
 /** Tables that never leave the Durable Object in the R2 state export. */
-export const EXPORT_EXCLUDED = ["values", "passes", "secrets"] as const satisfies ReadonlyArray<TableName>;
+export const EXPORT_EXCLUDED = [
+  "values",
+  "passes",
+  "secrets",
+  "offline_drops",
+] as const satisfies ReadonlyArray<TableName>;
 export type ExportedTable = Exclude<TableName, (typeof EXPORT_EXCLUDED)[number]>;
 export type StateRows = Readonly<Record<ExportedTable, ReadonlyArray<Record<string, SqlStorageValue>>>>;
 

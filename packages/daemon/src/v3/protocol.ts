@@ -36,28 +36,37 @@ import { Schema } from "effect";
  *
  * Minor 4.1 adds metrics and health: the Worker sends `stats` only to a daemon of 4.1 or later, and the daemon sends
  * `card-health` and `card-health-sync` only to a Worker of 4.1 or later (`speaksStats`).
+ *
+ * Minor 4.2 adds offline file drops: the Worker sends `drops.ready` only to a daemon of 4.2 or later, and the daemon
+ * pulls `/connect/drops` only from a Worker of 4.2 or later (`speaksDrops`). A daemon before 4.2 refuses a message it
+ * cannot decode, so the Worker must never send it `drops.ready`.
  */
-export const V3_PROTOCOL = "4.1.0";
+export const V3_PROTOCOL = "4.2.0";
 
 /** A release is the first 12 hex digits of its commit (`scripts/build.ts`). */
 export const isRelease = (version: string) =>
   version.length === 12 && [...version].every((char) => "0123456789abcdef".includes(char));
 
-/** Whether a daemon that named `protocol` in its `answer` reads `exposure-result` (protocol 3.1 or later). */
-export function speaksExposureResult(protocol: string): boolean {
+/** Whether `protocol` (`<major>.<minor>.<patch>`) is `major.minor` or later. */
+function atLeast(protocol: string, major: number, minor: number): boolean {
   const [majorText, minorText] = protocol.split(".");
-  const major = Number(majorText);
-  const minor = Number(minorText);
-  return Number.isInteger(major) && Number.isInteger(minor) && (major > 3 || (major === 3 && minor >= 1));
+  const have = Number(majorText);
+  const haveMinor = Number(minorText);
+  return (
+    Number.isInteger(have) &&
+    Number.isInteger(haveMinor) &&
+    (have > major || (have === major && haveMinor >= minor))
+  );
 }
 
+/** Whether a daemon that named `protocol` in its `answer` reads `exposure-result` (protocol 3.1 or later). */
+export const speaksExposureResult = (protocol: string) => atLeast(protocol, 3, 1);
+
 /** Whether a peer that named `protocol` speaks `stats`, `card-health` and `card-health-sync` (4.1 or later). */
-export function speaksStats(protocol: string): boolean {
-  const [majorText, minorText] = protocol.split(".");
-  const major = Number(majorText);
-  const minor = Number(minorText);
-  return Number.isInteger(major) && Number.isInteger(minor) && (major > 4 || (major === 4 && minor >= 1));
-}
+export const speaksStats = (protocol: string) => atLeast(protocol, 4, 1);
+
+/** Whether a peer that named `protocol` speaks `drops.ready` and serves `/connect/drops` (4.2 or later). */
+export const speaksDrops = (protocol: string) => atLeast(protocol, 4, 2);
 
 const Text = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096));
 /**
@@ -569,6 +578,8 @@ export const WorkerMessage = Schema.Union([
   }),
   /** The answer to `CONNECT_PING`. */
   Schema.Struct({ type: Schema.Literal("pong") }),
+  /** Protocol 4.2: offline drops wait in `/connect/drops` for this machine, so the daemon pulls them now. */
+  Schema.Struct({ type: Schema.Literal("drops.ready") }),
   /** Capability 5: the opaque desired state of one plugin on this machine, or of the plugin on every machine. */
   Schema.Struct({
     type: Schema.Literal("state"),

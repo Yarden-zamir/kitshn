@@ -89,6 +89,7 @@ export default defineConfig({
             "test/v3-active-site.test.ts",
             "test/v3-endpoint.test.ts",
             "test/v3-clipboard.test.ts",
+            "test/v3-drops.test.ts",
           ],
         },
       },

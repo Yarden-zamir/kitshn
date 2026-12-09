@@ -478,6 +478,8 @@ const FORBIDDEN_BUTTON_OPS: ReadonlySet<string> = new Set([
   "site.import",
   "site.export",
   "site.sql",
+  // A page must never write a visitor's file into the R2 queue of a machine.
+  "files.drop_offline",
 ]);
 
 /** Why `op` may not be wired to an Active Site op button, or null. */

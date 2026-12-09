@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, mkdirSync, mkdtempSync, openSync, rmSync, writeFileSync, ftruncateSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -137,7 +137,9 @@ describe("kitshn send", () => {
   it("refuses an offline machine before it calls beam.send", async () => {
     writeFileSync(join(dir, "a.txt"), "hi");
     expect(await cli(["send", "a.txt", "Pi"], () => run(null), null)).toBe(EXIT.failed);
-    expect(lines.join("\n")).toContain("Pi is offline");
+    expect(lines.join("\n")).toContain(
+      "Pi is offline: pass --offline to queue the file until it reconnects.",
+    );
     expect(op("beam.send")).toBeUndefined();
   });
 
@@ -175,5 +177,68 @@ describe("kitshn send", () => {
       server = undefined;
     }
     expect(op("beam.send")).toBeUndefined();
+  });
+});
+
+describe("kitshn send --offline", () => {
+  const queued = (call: Recorded) =>
+    run({
+      ok: true,
+      dropId: "drop-1",
+      filename: (call.input as Record<string, unknown>)["filename"],
+      size: 2,
+    });
+
+  it("uploads the bytes with their SHA-256 to files.drop_offline, even for an offline machine", async () => {
+    const bytes = Buffer.from("hi there");
+    writeFileSync(join(dir, "a.txt"), bytes);
+    const code = await cli(["send", "a.txt", "Pi", "--offline", "--ttl", "2d"], queued, null);
+    expect(code).toBe(EXIT.ok);
+    const call = op("files.drop_offline");
+    expect(call?.input).toEqual({
+      cardId: "place-2",
+      filename: "a.txt",
+      size: bytes.byteLength,
+      sha256: createHash("sha256").update(bytes).digest("hex"),
+      ttlSeconds: 2 * 86_400,
+    });
+    expect(call?.body.equals(bytes)).toBe(true);
+    expect(call?.headers["content-type"]).toBe("application/octet-stream");
+    expect(op("beam.send")).toBeUndefined();
+    expect(lines.at(-1)).toBe("Queued a.txt (8 bytes) for Pi (expires in 2d, drop drop-1)");
+  });
+
+  it("keeps a drop 7 days by default, and exits 3 with the /ask link when it waits for approval", async () => {
+    writeFileSync(join(dir, "a.txt"), "hi");
+    expect(await cli(["send", "a.txt", "box", "--offline"], queued, null)).toBe(EXIT.ok);
+    expect(op("files.drop_offline")?.input).toMatchObject({ ttlSeconds: 7 * 86_400 });
+    expect(lines.at(-1)).toContain("(expires in 7d, drop drop-1)");
+    await server?.close();
+    lines = [];
+    expect(await cli(["send", "a.txt", "box", "--offline"], () => ask("ask-9"), null)).toBe(EXIT.asked);
+    expect(lines.join("\n")).toContain("/ask/ask-9");
+  });
+
+  it("refuses a file over 100 MiB, a --ttl out of 1h to 14d, --ttl without --offline and --offline elsewhere", async () => {
+    writeFileSync(join(dir, "a.txt"), "hi");
+    const big = openSync(join(dir, "big.bin"), "w");
+    ftruncateSync(big, 100 * 1024 * 1024 + 1);
+    closeSync(big);
+    const cases: Array<[readonly string[], string]> = [
+      [["send", "big.bin", "box", "--offline"], "send --offline takes at most 100 MiB"],
+      [["send", "a.txt", "box", "--offline", "--ttl", "30m"], "takes 1h to 14d, not 30m"],
+      [["send", "a.txt", "box", "--offline", "--ttl", "15d"], "takes 1h to 14d, not 15d"],
+      [["send", "a.txt", "box", "--offline", "--ttl", "soon"], "--ttl takes a duration"],
+      [["send", "a.txt", "box", "--ttl", "2d"], "--ttl goes with send --offline"],
+      [["clip", "--offline"], "--offline goes with send, not clip"],
+    ];
+    for (const [argv, text] of cases) {
+      lines = [];
+      expect(await cli(argv, () => run(null), null), argv.join(" ")).toBe(EXIT.usage);
+      expect(lines.join("\n")).toContain(text);
+      await server?.close();
+      server = undefined;
+    }
+    expect(op("files.drop_offline")).toBeUndefined();
   });
 });

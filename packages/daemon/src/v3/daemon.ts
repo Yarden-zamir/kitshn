@@ -58,7 +58,8 @@ import {
 } from "./plugins/compose.ts";
 import { recoverReleases } from "./plugins/compose-release.ts";
 import { METRICS_INTERVAL_MS, Metrics, readHost } from "./metrics.ts";
-import { beamPlugin, desktopNotify, inboxOf } from "./plugins/beam.ts";
+import { beamPlugin, desktopNotify, inboxOf, sweepStaleParts } from "./plugins/beam.ts";
+import { dropDrainer } from "./drops.ts";
 import { localhostPlugin } from "./plugins/localhost.ts";
 import { sshAgentEnv, sshAgentPlugin } from "./plugins/ssh-agent.ts";
 import { type PublicAddresses, portsPlugin } from "./plugins/ports.ts";
@@ -162,9 +163,12 @@ export interface DaemonOptions {
   readonly metricsMs?: number;
   /** The port of the loopback mesh (mesh.ts), 0 for a free one, null for none. Missing: `KITSHN_MESH_PORT`. */
   readonly meshPort?: number | null;
-  /** The inbox of `beam.send`. Missing: `KITSHN_INBOX_DIR`, else `Downloads/kitshn-inbox` in the home folder. */
+  /**
+   * The inbox of `beam.send` and of offline drops. Missing: `KITSHN_INBOX_DIR`, else `Downloads/kitshn-inbox` in the
+   * home folder.
+   */
   readonly inbox?: string;
-  /** How `beam.send` shows a desktop notification. Missing: the one of this platform. */
+  /** How `beam.send` and offline drops show a desktop notification. Missing: the one of this platform. */
   readonly notify?: (title: string, body: string) => void;
   /** The upstream agent socket of `ssh-agent.sign`, or null for none. Missing: `KITSHN_SSH_AGENT_UPSTREAM`. */
   readonly sshAgentUpstream?: string | null;
@@ -546,6 +550,11 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
     host: () => readHost(data),
     log,
   });
+  const inbox = options.inbox ?? inboxOf(process.env, homedir());
+  const notify = options.notify ?? desktopNotify();
+  // One startup sweep of leftover `.part` files: beams and offline drops wait for it before they write their own.
+  const swept = sweepStaleParts(inbox).catch(() => 0);
+  const drops = dropDrainer({ identity, inbox, swept, notify, log });
   const host = new PluginHost([
     composePlugin({
       data,
@@ -558,11 +567,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
     localhost,
     portsPlugin({ data, runner, grants, publicAddresses: options.publicAddresses, log }),
     execPlugin(placeId, machine, () => sessionService),
-    beamPlugin({
-      inbox: options.inbox ?? inboxOf(process.env, homedir()),
-      notify: options.notify ?? desktopNotify(),
-      log,
-    }),
+    beamPlugin({ inbox, swept, notify, log }),
     sshAgentPlugin({
       data,
       upstream: options.sshAgentUpstream === undefined ? sshAgent.upstream : options.sshAgentUpstream,
@@ -815,6 +820,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
       ...(options.keepaliveMs === undefined ? {} : { keepaliveMs: options.keepaliveMs }),
       sessionProblem: () => problems.session,
       sshProblem: () => problems.ssh,
+      drops,
       log,
       onAccepted: (handshake) => {
         accepted = true;
