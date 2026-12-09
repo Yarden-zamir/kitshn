@@ -13,9 +13,8 @@ const HOUR = 60 * MINUTE;
 const STEP_MS = 450;
 
 /**
- * The `actions` body key of `riffle`: no params, an int param, an enum param, and one on the host, which also needs
- * control on `studio`, so it waits for your passkey. The host one also runs nightly, in its folder, with the restic
- * password from the store `secrets`.
+ * The `actions` body key of `riffle`: no params, an int param, an enum param, and one on the host that runs nightly,
+ * in its folder, with the restic password from the store `secrets`.
  */
 export const RIFFLE_ACTIONS = {
   restart: {

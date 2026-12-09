@@ -312,12 +312,13 @@ describe("CardOps", () => {
     });
     const { runAction } = renderOps({ card: riffle, jobs });
     const actions = await screen.findByRole("region", { name: "Actions" });
-    // Snapshot media runs on the host, so it also needs control on studio, which wants your passkey.
+    // All four Actions run under the viewer's Wires on riffle and its stores (a host Action needs no machine control
+    // at manual run time; defining it did).
     expect(
       within(actions)
         .getAllByRole("button")
         .map((button) => button.textContent),
-    ).toEqual(["Restart web", "Run migration", "Flush cache", "Snapshot media🔑"]);
+    ).toEqual(["Restart web", "Run migration", "Flush cache", "Snapshot media"]);
     await userEvent.click(within(actions).getByRole("button", { name: "Restart web" }));
     expect(runAction).toHaveBeenCalledWith(
       "riffle",
@@ -513,6 +514,61 @@ describe("scheduled Actions", () => {
     const actionSchedules = schedulesOf(async () => [row({ lastOutcome: "skipped:offline" })]);
     renderOps({ card: nas, graph: withNas, now: NOW, actionSchedules });
     expect(await screen.findByText(/^Next run .* · last run skipped, the machine was offline$/)).toBeTruthy();
+  });
+
+  it("formats skipped:running cleanly and shows a host Action for a caller with card use only", async () => {
+    const actionSchedules = schedulesOf(async () => [
+      row({ actionName: "backup", lastOutcome: "skipped:running" }),
+    ]);
+    const hostCard = card("leases", "t3-app", {
+      roomId: "home-lab" as RoomId,
+      placeId: "nas" as CardId,
+      body: {
+        title: "leases",
+        actions: {
+          backup: {
+            title: "Back up",
+            level: "use",
+            run: ["restic", "backup"],
+            schedule: "0 3 * * *",
+            notify: "on-fail",
+          },
+        },
+      },
+    });
+    const limited = buildGraph({
+      ...demo,
+      cards: [...demo.cards, nas, hostCard],
+      members: [
+        ...demo.members,
+        {
+          id: "erin" as MemberId,
+          name: "Erin",
+          kind: "leaf",
+          verifier: "person",
+          externalId: "erin@example.com",
+        },
+      ],
+      wires: [
+        ...demo.wires,
+        {
+          id: "w-erin-leases" as WireId,
+          targetKind: "card",
+          targetId: "leases" as CardId,
+          who: "erin" as MemberId,
+          level: "use",
+          ops: null,
+          needsPasskey: false,
+          asks: null,
+          endsAt: null,
+        },
+      ],
+    });
+    renderOps({ card: hostCard, graph: limited, viewer: "erin" as MemberId, now: NOW, actionSchedules });
+    expect(
+      await screen.findByText(/^Next run .* · last run skipped, previous run still active$/),
+    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Back up" })).toBeTruthy();
   });
 
   it("reads no schedules for a card whose Actions have none", async () => {

@@ -83,14 +83,13 @@ export function actionsOf(card: Card): readonly CardAction[] {
 }
 
 /**
- * What the rule needs for `action.<name>`: the level of the Action on the card, for an Action on the host `control` on
- * its machine too, and `use` on each store that the Action injects (`stores.inject`, as the Worker asks it).
+ * What the rule needs for `action.<name>`: the level of the Action on the card, plus `use` on each store that the
+ * Action injects (`stores.inject`, matching `actionPlan` on the Worker). Defining a host Action requires machine
+ * `exec.run` at configure/deploy time, not at manual run time (safe delegation).
  */
 export function actionRequirements(card: Card, action: CardAction): Requirement[] {
   const op = actionOp(action.name);
   const needs: Requirement[] = [{ ...cardTarget(card.id), level: action.level, op }];
-  if (action.service === null && card.placeId !== null)
-    needs.push({ ...cardTarget(card.placeId), level: "control", op });
   for (const storeId of action.secrets)
     needs.push({ ...cardTarget(storeId), level: "use", op: "stores.inject" });
   return needs;
@@ -180,7 +179,7 @@ export const httpRunAction: RunAction = (cardId, action, params, opts) =>
 
 /** What the last scheduled run did: `ScheduleOutcome` of packages/edge/src/v3/kernel/schedules.ts. */
 export type ScheduleOutcome =
-  "started" | "failed" | "skipped:paused" | "skipped:unauthorized" | "skipped:offline";
+  "started" | "failed" | "skipped:paused" | "skipped:unauthorized" | "skipped:offline" | "skipped:running";
 
 /** One row of `actions.schedules`: a scheduled Action of the card, its next run and its last one. */
 export interface ActionSchedule {
@@ -200,7 +199,10 @@ const isSchedule = (value: unknown): value is ActionSchedule =>
   isRecord(value) &&
   typeof value.actionName === "string" &&
   typeof value.schedule === "string" &&
-  typeof value.nextRunAt === "number";
+  typeof value.nextRunAt === "number" &&
+  (value.lastRunAt === null || typeof value.lastRunAt === "number") &&
+  (value.lastJobId === null || typeof value.lastJobId === "string") &&
+  (value.lastOutcome === null || typeof value.lastOutcome === "string");
 
 export const httpActionSchedules: ActionSchedulesSource = async (cardId) => {
   const result = await callPluginOp("actions.schedules", { cardId });
@@ -218,6 +220,7 @@ const OUTCOME_TEXT: Readonly<Record<ScheduleOutcome, string>> = {
   "skipped:paused": "skipped, kitshn was paused",
   "skipped:unauthorized": "skipped, whoever scheduled it lost access",
   "skipped:offline": "skipped, the machine was offline",
+  "skipped:running": "skipped, previous run still active",
 };
 
 /** The last scheduled run of an Action in words, such as `started` or `skipped, the machine was offline`. */

@@ -166,10 +166,10 @@ export default defineApps({
 ```
 
 - `kitshn deploy` sends the whole set with `actions.configure`, so an Action that the recipe drops leaves the card. Without a recipe: `kitshn op actions.configure '{"cardId":"nas","actions":{...}}'`; `null` or `{}` removes all.
-- Defining Actions needs `control` on the card, `exec.run` or full `control` on the machine for a host Action (no `service`), and `use` on each store in `secrets`. Only a signed-in Member defines them; a pull request preview cannot. `card.create` and `card.set_data` refuse the `actions` key, and Undo never restores earlier Actions.
+- Defining Actions needs `control` on the card, `exec.run` or full `control` on the machine for a host Action (no `service`), and `use` on each store in `secrets`. Only a signed-in Member defines them; `actions.configure` refuses pull request runs, and a pull request preview cannot schedule Actions. `card.create` and `card.set_data` refuse the `actions` key, and Undo never restores earlier Actions.
 - `service` is for a `compose-app` only, and an Action with a `service` takes no `cwd`. A scheduled Action takes no `params`.
-- A scheduled run is a detached Job of the Member who defined the Actions (kitshn stamps `grantedBy`; a recipe never sets it). Before each run kitshn checks that Member's Wires again, with no passkey and no Ask. kitshn skips the run when that Member lost access, kitshn is paused, or the machine is offline, and never catches up on missed runs. `notify` pushes that Member.
-- `kitshn op actions.schedules '{"cardId":"nas"}'` (`view`) lists `actionName`, `schedule`, `nextRunAt`, `lastRunAt`, `lastJobId` and `lastOutcome` (`started`, `failed`, `skipped:paused`, `skipped:unauthorized`, `skipped:offline`). The map shows the same in the Actions section of the card.
+- A scheduled run is a detached Job of the Member who defined the Actions (kitshn stamps `grantedBy`; a recipe never sets it). Before each run kitshn checks that Member's Wires again, with no passkey and no Ask. kitshn skips the run when that Member lost access, kitshn is paused, the machine is offline, or the previous scheduled run is still active, and never catches up on missed runs. `notify` pushes that Member.
+- `kitshn op actions.schedules '{"cardId":"nas"}'` (`view`) lists `actionName`, `schedule`, `nextRunAt`, `lastRunAt`, `lastJobId` and `lastOutcome` (`started`, `failed`, `skipped:paused`, `skipped:unauthorized`, `skipped:offline`, `skipped:running`). The map shows the same in the Actions section of the card.
 - Run one by hand with `kitshn do nas backup`. A manual run checks the caller's own Wires, including `use` on each store of the Action.
 
 ## Endpoint cards: call an outside API without its key

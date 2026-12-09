@@ -95,7 +95,7 @@ A manual run checks your own Wires: the level of the Action on the card, and `us
 
 - kitshn runs a scheduled Action as a detached Job of the Member who defined it. kitshn writes that Member into the Action as `grantedBy`; a recipe cannot set it.
 - Before each run, kitshn checks that this Member still has `control` on the card and the machine and store rights above, with no passkey and no Ask. When the Member loses one, the run is skipped.
-- kitshn skips a run when kitshn is paused or the machine is offline. It does not catch up on missed runs: the next run is the next cron time.
+- kitshn skips a run when kitshn is paused, the machine is offline, or the previous scheduled run is still active. It does not catch up on missed runs: the next run is the next cron time.
 
 `actions.schedules` lists the schedules of a card. It needs `view` on the card.
 
@@ -103,6 +103,6 @@ A manual run checks your own Wires: the level of the Action on the card, and `us
 kitshn op actions.schedules '{"cardId":"nas"}'
 ```
 
-Each row has `actionName`, `schedule`, `nextRunAt`, `lastRunAt`, `lastJobId` and `lastOutcome`. The outcome is `started`, `failed` (the Job did not start), `skipped:paused`, `skipped:unauthorized` or `skipped:offline`. A skipped run keeps the `lastRunAt` of the run before it.
+Each row has `actionName`, `schedule`, `nextRunAt`, `lastRunAt`, `lastJobId` and `lastOutcome`. The outcome is `started`, `failed` (the Job did not start), `skipped:paused`, `skipped:unauthorized`, `skipped:offline` or `skipped:running`. A skipped run keeps the `lastRunAt` of the run before it.
 
 On the map, a scheduled Action shows its cron, its next run, its last run, its notify policy, its folder and the names of its stores. The map never shows a store value. The output of each run is under Deploys / Jobs.
