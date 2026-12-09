@@ -13,9 +13,9 @@
     <meta property="og:image:height" content="640" />
     <meta name="twitter:card" content="summary_large_image" />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-    <link rel="stylesheet" href="/style.css?v=20261208" />
-    <link rel="stylesheet" href="/install/install.css?v=20261208" />
-    <script src="/install/install.js?v=20261208" defer></script>
+    <link rel="stylesheet" href="/style.css?v=20261209" />
+    <link rel="stylesheet" href="/install/install.css?v=20261209" />
+    <script src="/install/install.js?v=20261209" defer></script>
   </head>
   <body>
     <header class="wrap top card">
@@ -76,21 +76,21 @@
           <li class="card step" data-card="setup">
             <div class="step-main">
               <h3>Run the setup</h3>
-              <p>Pick the admin address on your domain, such as <code>kit.example.com</code>. Replace the values below, then run the command.</p>
+              <p>Pick the admin address on your domain, such as <code>kitshn.example.com</code>. Replace the values below, then run the command.</p>
               <div class="code"><button type="button" class="copy">Copy</button><pre><code>curl -fsSL https://kitshn.yarden-zamir.com/install | \
   CLOUDFLARE_API_TOKEN=... \
-  KITSHN_HOST=kit.example.com \
+  KITSHN_HOST=kitshn.example.com \
   KITSHN_OWNER_EMAILS=you@example.com \
   KITSHN_DEPLOY_OWNERS=your-github-name sh</code></pre></div>
               <p>It creates the Worker with its SQLite Durable Object, the R2 bucket and the Access applications. Your map starts empty. The owner emails hold a <code>control</code> Wire on the top Room <code>kitshn</code>, which every Room inherits. You can run the setup again at any time: it changes only what is not right, and prints each change.</p>
               <label class="tick done"><input type="checkbox" data-step="setup" /><span>Mark this step done</span></label>
             </div>
-            <figure class="see"><figcaption>What you should see</figcaption><div class="see-box"><div class="see-term"><p><b>✓</b> Worker</p><p><b>✓</b> R2 bucket</p><p><b>✓</b> Access applications</p><p><b>✓</b> Owners wire on kitshn</p><p>Admin: https://kit.example.com</p><p>Passkey: register link</p></div></div></figure>
+            <figure class="see"><figcaption>What you should see</figcaption><div class="see-box"><div class="see-term"><p><b>✓</b> Worker</p><p><b>✓</b> R2 bucket</p><p><b>✓</b> Access applications</p><p><b>✓</b> Owners wire on kitshn</p><p>Admin: https://kitshn.example.com</p><p>Passkey: register link</p></div></div></figure>
           </li>
           <li class="card step" data-card="passkey">
             <div class="step-main">
               <h3>Add your passkey and open the map</h3>
-              <p>At the end, the setup prints the admin address and a link to register your passkey. Register it, then open <code>https://kit.example.com</code>. You log in with an email code and the passkey.</p>
+              <p>At the end, the setup prints the admin address and a link to register your passkey. Register it, then open <code>https://kitshn.example.com</code>. You log in with an email code and the passkey.</p>
               <label class="tick done"><input type="checkbox" data-step="passkey" /><span>Mark this step done</span></label>
             </div>
             <figure class="see"><figcaption>What you should see</figcaption><div class="see-box"><div class="see-map"><span class="see-room"><em>Private</em></span></div></div></figure>
@@ -136,7 +136,7 @@ jobs:
   kitshn:
     uses: Yarden-zamir/kitshn/.github/workflows/kitshn-deploy.yml@main
     with:
-      server: https://kit.example.com
+      server: https://kitshn.example.com
     secrets: inherit</code></pre></div>
               <label class="tick done"><input type="checkbox" data-step="workflow" /><span>Mark this step done</span></label>
             </div>
@@ -145,7 +145,7 @@ jobs:
           <li class="card step" data-card="allow">
             <div class="step-main">
               <h3>Push, then approve the first deploy</h3>
-              <p>The first deploy of a new app waits for you. The workflow log prints an approval link, <code>https://kit.example.com/ask/&lt;id&gt;</code>, and the request also shows in the Inbox of your map. Open it on your computer or your phone. It shows the Room and the Wires that the recipe suggests: keep, change or drop each one, then click <strong>Approve</strong>. kitshn creates the card, gives the repo a <code>control</code> Wire on it, and runs the workflow again. Every later push deploys at once.</p>
+              <p>The first deploy of a new app waits for you. The workflow log prints an approval link, <code>https://kitshn.example.com/ask/&lt;id&gt;</code>, and the request also shows in the Inbox of your map. Open it on your computer or your phone. It shows the Room and the Wires that the recipe suggests: keep, change or drop each one, then click <strong>Approve</strong>. kitshn creates the card, gives the repo a <code>control</code> Wire on it, and runs the workflow again. Every later push deploys at once.</p>
               <div class="code"><button type="button" class="copy">Copy</button><pre><code>git add . &amp;&amp; git commit -m "Deploy with kitshn" &amp;&amp; git push</code></pre></div>
               <label class="tick done"><input type="checkbox" data-step="allow" /><span>Mark this step done</span></label>
             </div>
@@ -154,7 +154,7 @@ jobs:
           <li class="card step" data-card="share">
             <div class="step-main">
               <h3>Share it</h3>
-              <p>The card lands in the Room that you approved, or in <code>Private</code>, at the address in its recipe. If you kept the suggested Everyone Wire, anyone can open it now. Otherwise only you can. To open it to the world later, give <strong>Everyone</strong> a view Wire on the card: open its Access Matrix and add Everyone at <code>VIEW</code>, or drag Everyone from Who onto it. To share it with some people only, drag it into a Room: the Wires of the Room decide who gets in.</p>
+              <p>The card lands in the Room that you approved, or in <code>Private</code>, at the address in its recipe. If you kept the suggested Everyone Wire, anyone can open it now. Otherwise only you can. To open it to the world later, give <strong>Everyone</strong> a view Wire on the card: open its Access Matrix and add Everyone at <code>VIEW</code>, or drag Everyone from Who onto it. You can also drag the card into a Room where Everyone holds a Wire. To share it with some people only, drag it into a Room: the Wires of the Room decide who gets in.</p>
               <label class="tick done"><input type="checkbox" data-step="share" /><span>Mark this step done</span></label>
             </div>
             <figure class="see"><figcaption>What you should see</figcaption><div class="see-box"><div class="see-map"><span class="see-room"><em>Private</em><span class="see-card">your-repo <i class="see-public">⚡ 1</i></span></span></div></div></figure>
@@ -178,9 +178,9 @@ jobs:
               <h3>Run it on the machine</h3>
               <p>Copy the command from the map, or use one of these with your code. It installs the daemon and its tunnel as services of your user, and the kitshn skill for coding agents. The machine needs no Node.js and opens no port.</p>
               <p class="code-label">Linux or macOS</p>
-              <div class="code"><button type="button" class="copy">Copy</button><pre><code>curl -fsSL https://kit.example.com/join | sh -s -- &lt;code&gt; https://kit.example.com</code></pre></div>
+              <div class="code"><button type="button" class="copy">Copy</button><pre><code>curl -fsSL https://kitshn.example.com/join | sh -s -- &lt;code&gt; https://kitshn.example.com</code></pre></div>
               <p class="code-label">Windows, in a normal PowerShell window (not as administrator)</p>
-              <div class="code"><button type="button" class="copy">Copy</button><pre><code>&amp; ([scriptblock]::Create((irm https://kit.example.com/join/windows.ps1))) &lt;code&gt; https://kit.example.com</code></pre></div>
+              <div class="code"><button type="button" class="copy">Copy</button><pre><code>&amp; ([scriptblock]::Create((irm https://kitshn.example.com/join/windows.ps1))) &lt;code&gt; https://kitshn.example.com</code></pre></div>
               <label class="tick done"><input type="checkbox" data-step="join" data-optional /><span>Mark this step done</span></label>
             </div>
             <figure class="see"><figcaption>What you should see</figcaption><div class="see-box"><div class="see-term"><p><b>✓</b> daemon installed</p><p><b>✓</b> tunnel started</p><p><b>✓</b> agent skill installed</p><p><b>✓</b> machine on your map</p></div></div></figure>
@@ -220,7 +220,7 @@ jobs:
             <h3>Use the terminal</h3>
             <p>Get the CLI from the <a href="https://github.com/Yarden-zamir/kitshn/releases/tag/edge">edge release</a>, or use the <code>kitshn</code> binary of a joined machine. Log in once (needs <code>cloudflared</code>, which a joined machine already has), turn on Tab completion with <code>kitshn completion zsh|bash|fish</code>, and set <code>KITSHN_SERVER</code> to the same address for the other commands. Then keep secrets off your disk, run builds on a machine, send a file to a machine with <code>kitshn send</code> (also while it is offline, with <code>--offline</code>), move text between your devices with <code>kitshn clip</code> and <code>kitshn paste</code>, sign with SSH keys that stay on another machine with <code>kitshn ssh-agent</code>, or give your AI tools kitshn. See the <a href="https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/local-cli.md">terminal guide</a>.</p>
             <div class="code"><button type="button" class="copy">Copy</button><pre><code>kitshn login \
-  --server https://kit.example.com</code></pre></div>
+  --server https://kitshn.example.com</code></pre></div>
           </div>
           <div class="card">
             <h3>Active Sites</h3>
@@ -239,11 +239,11 @@ jobs:
           <div class="card">
             <h3>Game ports</h3>
             <p>A <code>ports</code> app opens a TCP or UDP port of a machine at an address of your domain, such as a game server. The <strong>Ports &amp; repos</strong> panel opens and closes each one.</p>
-            <div class="code"><button type="button" class="copy">Copy</button><pre><code>ports: {
-  hostname: "mc.example.com",
+            <div class="code"><button type="button" class="copy">Copy</button><pre><code>game: ports({
+  hostname: "mc",
   port: 25565,
   protocol: "tcp",
-},</code></pre></div>
+}),</code></pre></div>
           </div>
         </div>
       </section>

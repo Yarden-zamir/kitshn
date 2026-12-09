@@ -171,6 +171,25 @@
   border: var(--bw) solid var(--border);
   border-radius: 50%;
 }
+/* Everyone's Wire reads green, as the app marks a public Room: a globe beside the title and a green chip. */
+.try-room-public {
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  margin-right: 2px;
+  color: #19191b;
+  background: var(--green);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-tag);
+  box-shadow: var(--shadow-sm);
+}
+.try-who.everyone {
+  background: var(--green);
+}
+.try-who.everyone::before {
+  display: none;
+}
 .try-tag.view {
   background: var(--info);
 }
@@ -224,9 +243,6 @@
   border-bottom: var(--bw) solid var(--ink);
   transition: background 240ms ease;
 }
-.try-card.public .try-bar {
-  background: color-mix(in srgb, var(--green) 45%, var(--surface));
-}
 .try-bar i {
   width: 5px;
   height: 5px;
@@ -253,48 +269,6 @@
   overflow: hidden;
   text-overflow: ellipsis;
   border-top: var(--bw) solid var(--ink);
-}
-/* Everyone is its own switch on each card, apart from the Room: a view Wire for Everyone, grey when off, green when on. */
-.try-pub {
-  position: absolute;
-  top: 2px;
-  right: 4px;
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  height: 18px;
-  padding: 0 5px;
-  cursor: pointer;
-  font-family: var(--mono);
-  font-size: 0.62rem;
-  font-weight: 600;
-  text-transform: uppercase;
-  color: var(--muted);
-  background: var(--surface);
-  border: var(--bw) solid var(--muted);
-  border-radius: var(--r-tag);
-  transition:
-    background 160ms ease,
-    transform 160ms var(--spring);
-}
-/* A larger hit area than the picture, for a finger. */
-.try-pub::after {
-  content: "";
-  position: absolute;
-  inset: -5px -4px;
-}
-.try-pub:hover {
-  color: var(--ink);
-  border-color: var(--ink);
-  background: var(--accent);
-}
-.try-pub[aria-pressed="true"] {
-  color: #19191b;
-  border-color: var(--ink);
-  background: var(--green);
-}
-.try-pub[aria-pressed="true"]:hover {
-  transform: translate(-1px, -1px);
 }
 .glide .try-card {
   transition:
@@ -414,37 +388,8 @@
   margin: 0;
 }
 
-/* A site that would become public asks first. */
-.try-ask {
-  position: absolute;
-  inset: 0;
-  z-index: 5;
-  display: grid;
-  place-items: center;
-  padding: 1rem;
-  background: #0006;
-}
-.try-ask-box {
-  max-width: 24rem;
-  padding: 1rem 1.1rem;
-  background: var(--surface);
-  border: var(--bw) solid var(--ink);
-  border-radius: var(--radius);
-  box-shadow: var(--shadow-up);
-}
-.try-ask-box p {
-  font-weight: 700;
-}
-.try-ask-box div {
-  display: flex;
-  justify-content: flex-end;
-  flex-wrap: wrap;
-  gap: 0.5rem;
-}
-
 @media (prefers-reduced-motion: reduce) {
   .try-card,
-  .try-pub,
   .try-bar,
   .try-pic,
   .try-room,

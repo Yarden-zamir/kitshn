@@ -1,14 +1,13 @@
 // The try-it map on the home page and on /enterprise/: a small picture of kitshn v3 sharing, in plain script like the
 // rest of the site. It shares no code with the product and talks to nothing. Each card lives in exactly one Room. A
-// Room holds Wires, and each Wire gives a group of people a level. Private is the flush Room with no Wire. The Everyone
-// switch on each card gives it a view Wire for Everyone: anyone with the address, in whichever Room the card lives.
-// The opening shows the whole way: add a site, which starts in Private, then drag it into the first Room.
+// Room holds Wires, and each Wire gives a group of people a level. Private is the flush Room with no Wire. Public is an
+// ordinary Room whose Wire belongs to the built-in Everyone Member: a card dragged in is public, and a card dragged out
+// is not. The opening shows the whole way: add a site, which starts in Private, then drag it into the first Room.
 (() => {
   const root = document.getElementById("try");
   if (!root) return;
 
   const PICTURES = {
-    // The rack stays left of the Everyone switch in the top-right corner of the card.
     server: `<rect width="132" height="38" fill="#ffe6c7"/><rect x="8" y="19" width="116" height="16" rx="3" fill="#19191b"/><circle cx="18" cy="27" r="3.5" fill="#6ee7a0"/><circle cx="29" cy="27" r="3.5" fill="#ffd23f"/><path d="M44 23h70M44 27h70M44 31h70" stroke="#f4f4ef" stroke-width="2"/>`,
     me: `<rect width="132" height="64" fill="#fff7d1"/><circle cx="23" cy="22" r="12" fill="#ffd23f" stroke="#19191b" stroke-width="1.5"/><rect x="44" y="13" width="76" height="6" fill="#19191b"/><rect x="44" y="24" width="52" height="4" fill="#19191b66"/><rect x="11" y="44" width="110" height="12" rx="3" fill="#ff9fb2"/>`,
     trip: `<rect width="132" height="64" fill="#d9f1ff"/><path d="M14 50C42 10 72 60 118 14" fill="none" stroke="#19191b" stroke-width="2" stroke-dasharray="4 4"/><circle cx="14" cy="50" r="5" fill="#ff9fb2" stroke="#19191b" stroke-width="1.5"/><circle cx="118" cy="14" r="5" fill="#ffd23f" stroke="#19191b" stroke-width="1.5"/>`,
@@ -23,7 +22,7 @@
     notes: `<rect width="132" height="64" fill="#ffe3ea"/><rect x="12" y="11" width="70" height="7" fill="#19191b"/><rect x="12" y="25" width="108" height="4" fill="#19191b66"/><rect x="12" y="34" width="108" height="4" fill="#19191b66"/><rect x="12" y="43" width="72" height="4" fill="#19191b66"/>`,
     gallery: `<rect width="132" height="64" fill="#ece7ff"/><rect x="11" y="10" width="34" height="44" rx="3" fill="#ffd23f" stroke="#19191b" stroke-width="1.5"/><rect x="49" y="10" width="34" height="44" rx="3" fill="#5cc8ff" stroke="#19191b" stroke-width="1.5"/><rect x="87" y="10" width="34" height="44" rx="3" fill="#ff9fb2" stroke="#19191b" stroke-width="1.5"/>`,
   };
-  const GLOBE = `<svg viewBox="0 0 16 16" width="9" height="9" aria-hidden="true"><circle cx="8" cy="8" r="6.6" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M1.6 8h12.8M8 1.4c-2.6 2.8-2.6 10.4 0 13.2M8 1.4c2.6 2.8 2.6 10.4 0 13.2" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>`;
+  const GLOBE = `<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><circle cx="8" cy="8" r="6.6" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M1.6 8h12.8M8 1.4c-2.6 2.8-2.6 10.4 0 13.2M8 1.4c2.6 2.8 2.6 10.4 0 13.2" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>`;
 
   /** What a new site is called when its name is left empty, and the pictures that new sites take in turn. */
   const SUGGESTED = ["Habit tracker", "Recipe book", "Photo album", "Family blog"];
@@ -37,6 +36,13 @@
   };
 
   // The first Room is the one that the opening drags the new site into. Private is always the last Room.
+  /** The Room of the built-in Everyone Member, on both maps: a view Wire for anyone with the address. */
+  const PUBLIC = {
+    id: "public",
+    name: "Public",
+    color: "var(--green)",
+    wires: [{ who: "Everyone", people: "anyone with the address", level: "view", everyone: true }],
+  };
   const ROOMS = [
     {
       id: "friends",
@@ -50,10 +56,11 @@
       color: "var(--info)",
       wires: [{ who: "Mom, Dad", people: "Mom and Dad", level: "use" }],
     },
+    PUBLIC,
     { id: "private", name: "Private", wires: [] },
   ];
   const CARDS = [
-    { id: "me", name: "My site", roomId: "private", public: true },
+    { id: "me", name: "My site", roomId: "public" },
     { id: "trip", name: "Trip planner", roomId: "friends" },
     { id: "habits", name: "Habit tracker", roomId: "private" },
     { id: "server", name: "Home server", roomId: "family", machine: true },
@@ -65,22 +72,25 @@
     h: 516,
     friends: [16, 60, 296, 200],
     family: [328, 60, 296, 200],
-    private: [16, 292, 608, 208],
-    me: [110, 400],
+    private: [16, 292, 316, 208],
+    public: [344, 292, 280, 208],
+    me: [484, 400],
     trip: [100, 172],
-    habits: [290, 400],
+    habits: [110, 400],
     server: [476, 172],
   };
+  // On a phone, Public gets a row of its own, so the title line of Private keeps room for Add site.
   const TALL = {
     w: 420,
-    h: 600,
-    friends: [12, 56, 192, 228],
-    family: [216, 56, 192, 228],
-    private: [12, 312, 396, 276],
-    me: [110, 440],
-    trip: [108, 186],
-    habits: [300, 440],
-    server: [312, 186],
+    h: 700,
+    friends: [12, 56, 192, 200],
+    family: [216, 56, 192, 200],
+    public: [12, 284, 396, 170],
+    private: [12, 482, 396, 206],
+    me: [210, 384],
+    trip: [108, 172],
+    habits: [110, 590],
+    server: [312, 172],
   };
   // /enterprise/ asks for a company's map with data-map="company": three team Rooms, and their own sites and machine.
   if (root.dataset.map === "company") {
@@ -107,12 +117,13 @@
           { who: "Contractors", people: "contractors", level: "view", ends: "7d", until: "for 7 more days" },
         ],
       },
+      PUBLIC,
       { id: "private", name: "Private", wires: [] },
     );
     CARDS.splice(
       0,
       CARDS.length,
-      { id: "me", name: "Status page", roomId: "private", public: true },
+      { id: "me", name: "Status page", roomId: "public" },
       { id: "trip", name: "Internal docs", roomId: "contractors" },
       { id: "habits", name: "Sales report", roomId: "private" },
       { id: "server", name: "build-01", roomId: "engineering", machine: true },
@@ -122,22 +133,22 @@
       sales: [16, 60, 180, 200],
       engineering: [208, 60, 200, 200],
       contractors: [420, 60, 204, 200],
-      private: [16, 292, 608, 208],
-      me: [110, 400],
-      habits: [290, 400],
+      me: [484, 400],
+      habits: [110, 400],
       server: [308, 172],
       trip: [522, 172],
     });
     Object.assign(TALL, {
-      h: 660,
+      h: 710,
       sales: [12, 56, 192, 206],
       engineering: [216, 56, 192, 206],
-      contractors: [12, 290, 396, 164],
-      private: [12, 482, 396, 166],
-      me: [110, 580],
-      habits: [300, 580],
+      public: [12, 290, 192, 210],
+      contractors: [216, 290, 192, 210],
+      private: [12, 528, 396, 166],
+      me: [108, 420],
+      habits: [110, 620],
       server: [312, 176],
-      trip: [110, 387],
+      trip: [312, 420],
     });
   }
 
@@ -195,17 +206,15 @@
 
   const roomOf = (card) => rooms.find((room) => room.id === card.roomId) ?? rooms.at(-1);
   const isPrivate = (room) => room.wires.length === 0;
+  const isPublic = (room) => room.wires.some((wire) => wire.everyone);
 
-  /** Who can reach a card: the Wires of its Room, and anyone with the address when it is public. */
+  /** Who can reach a card: the Wires of its Room. */
   function reach(card) {
     const parts = roomOf(card).wires.map(
       (wire) =>
         `${wire.people} can ${LEVELS[wire.level].verb} it${wire.passkey ? " with a passkey" : ""}${wire.until ? ` ${wire.until}` : ""}`,
     );
-    if (!card.public) return parts.length > 0 ? list(parts) : "only you can open it";
-    return ["anyone with the address can view it", ...(parts.length > 0 ? [`and ${list(parts)}`] : [])].join(
-      ", ",
-    );
+    return parts.length > 0 ? list(parts) : "only you can open it";
   }
   const sentence = (text) => text.charAt(0).toUpperCase() + text.slice(1);
 
@@ -219,7 +228,7 @@
     return {
       x0: room.x + PAD + w / 2,
       x1: room.x + room.w - PAD - w / 2,
-      y0: room.y + HEAD + h / 2,
+      y0: room.y + room.head + h / 2,
       y1: room.y + room.h - PAD - h / 2,
     };
   }
@@ -247,13 +256,11 @@
       const room = roomOf(card);
       card.el.style.left = `${card.x}px`;
       card.el.style.top = `${card.y}px`;
-      // Bloom: a card with no Wire and not public stays grey, as on the real map.
-      card.el.classList.toggle("shared", card.public || !isPrivate(room));
-      card.el.classList.toggle("public", card.public);
-      card.pub.setAttribute("aria-pressed", String(card.public));
+      // Bloom: a card that no Wire reaches stays grey, as on the real map.
+      card.el.classList.toggle("shared", !isPrivate(room));
       card.el.setAttribute(
         "aria-label",
-        `${card.name}, in ${room.name}${card.public ? ", public" : ""}: ${reach(card)}. Arrow keys or Enter move it to another Room.`,
+        `${card.name}, in ${room.name}${isPublic(room) ? ", public" : ""}: ${reach(card)}. Arrow keys or Enter move it to another Room.`,
       );
     }
   }
@@ -270,16 +277,16 @@
     toastTimer = setTimeout(() => toast.classList.remove("on"), TOAST_MS);
   }
 
-  /** One line for a card that changed Room. The Wire of Everyone on the card moves with it. */
+  /** One line for a card that changed Room: the Wires of the new Room decide who reaches it. */
   function moved(card, from) {
     if (card.roomId === from) return;
     const room = roomOf(card);
-    if (!isPrivate(room)) return announce([`${card.name} moved to ${room.name}. ${sentence(reach(card))}`]);
-    announce([
-      card.public
-        ? `${card.name} moved to ${room.name} and is still public. Anyone with the address can view it`
-        : `${card.name} is private again`,
-    ]);
+    if (isPrivate(room)) return announce([`${card.name} is private again`]);
+    if (isPublic(room)) return announce([`${card.name} is public. ${sentence(reach(card))}`]);
+    const left = isPublic(rooms.find((each) => each.id === from) ?? room)
+      ? ". It is not public any more"
+      : "";
+    announce([`${card.name} moved to ${room.name}. ${sentence(reach(card))}${left}`]);
   }
 
   /** Moves cards with a short spring when motion is on. */
@@ -287,54 +294,6 @@
     stage.classList.add("glide");
     draw();
     setTimeout(() => stage.classList.remove("glide"), 320);
-  }
-
-  /** The dialog of a card that would become public. It answers true or false; Escape is Cancel. */
-  function ask(card) {
-    const box = document.createElement("div");
-    box.className = "try-ask";
-    box.innerHTML = `<div class="try-ask-box" role="alertdialog" aria-modal="true"><p></p><div><button type="button" class="btn">Cancel</button><button type="button" class="btn primary">Make it public</button></div></div>`;
-    const text = box.querySelector("p");
-    text.id = `try-ask-${card.id}`;
-    text.textContent = `Make ${card.name} public? Everyone gets a view Wire: anyone with the address can view it. It stays in ${roomOf(card).name}, and its other Wires stay as they are.`;
-    box.firstElementChild.setAttribute("aria-labelledby", text.id);
-    const [no, yes] = box.querySelectorAll("button");
-    root.append(box);
-    yes.focus({ preventScroll: true });
-    return new Promise((done) => {
-      const close = (answer) => {
-        box.remove();
-        done(answer);
-      };
-      no.addEventListener("click", () => close(false));
-      yes.addEventListener("click", () => close(true));
-      box.addEventListener("keydown", (event) => {
-        if (event.key === "Escape") close(false);
-        // Focus stays on the two buttons while the dialog is open.
-        if (event.key === "Tab") {
-          event.preventDefault();
-          (document.activeElement === yes ? no : yes).focus({ preventScroll: true });
-        }
-      });
-    });
-  }
-
-  async function togglePublic(card) {
-    touched = true;
-    stopHint();
-    if (!card.public && !(await ask(card))) {
-      card.pub.focus({ preventScroll: true });
-      return;
-    }
-    card.public = !card.public;
-    draw();
-    card.pub.focus({ preventScroll: true });
-    const room = roomOf(card).name;
-    announce([
-      card.public
-        ? `${card.name} is public and stays in ${room}. Everyone can view it: anyone with the address`
-        : `${card.name} is not public any more: its Wire for Everyone is gone. ${sentence(reach(card))}`,
-    ]);
   }
 
   const point = (event) => {
@@ -353,7 +312,7 @@
   function draggable(card) {
     const el = card.el;
     el.addEventListener("pointerdown", (event) => {
-      if (event.button !== 0 || event.target.closest(".try-pub")) return;
+      if (event.button !== 0) return;
       event.preventDefault();
       touched = true;
       stopHint();
@@ -451,7 +410,6 @@
 
   function keys(card) {
     card.el.addEventListener("keydown", (event) => {
-      // Keys on the Everyone switch inside the card belong to the switch.
       if (event.target !== card.el) return;
       const delta = {
         ArrowLeft: [-1, 0],
@@ -489,22 +447,15 @@
       ? `<svg class="try-pic" viewBox="0 0 132 38" aria-hidden="true">${picture}</svg><span class="try-title"></span>`
       : `<span class="try-bar"><i></i><i></i><i></i></span><svg class="try-pic" viewBox="0 0 132 64" aria-hidden="true">${picture}</svg><span class="try-title"></span>`;
     el.querySelector(".try-title").textContent = each.name;
-    const pub = document.createElement("button");
-    pub.type = "button";
-    pub.className = "try-pub";
-    pub.innerHTML = `${GLOBE}<span>Everyone</span>`;
-    pub.setAttribute("aria-label", `View Wire for Everyone: ${each.name}`);
-    el.append(pub);
     stage.append(el);
-    const card = { roomId: "private", public: false, ...each, x, y, el, pub };
+    const card = { roomId: "private", ...each, x, y, el };
     cards.push(card);
-    pub.addEventListener("click", () => void togglePublic(card));
     draggable(card);
     keys(card);
     return card;
   }
 
-  /** A new site: it is online at once, and private until it is dragged into a Room or gets a Wire for Everyone. */
+  /** A new site: it is online at once, and private until it is dragged into a Room with a Wire. */
   function createSite(name) {
     const used = cards.filter((card) => !CARDS.some((each) => each.id === card.id));
     const first = !cards.some((card) => card.id === "habits");
@@ -579,17 +530,25 @@
       const head = document.createElement("div");
       head.className = "try-room-head";
       head.append(tag("try-room-tab", each.name));
+      // The green globe of a Room that Everyone reaches, as the real map marks it.
+      if (isPublic(each)) {
+        const globe = tag("try-room-public", "", "Everyone holds a Wire: public");
+        globe.setAttribute("role", "img");
+        globe.innerHTML = GLOBE;
+        head.append(globe);
+      }
       if (isPrivate(each)) head.append(tag("try-tag", "0 Wires"));
       for (const wire of each.wires) {
         const { tag: level } = LEVELS[wire.level];
         const tier = tag(`try-tag ${wire.level}`, wire.passkey ? `${level} 🔑` : level);
         if (wire.passkey) tier.title = "Needs a passkey";
-        head.append(tag("try-who", wire.who), tier);
+        head.append(tag(wire.everyone ? "try-who everyone" : "try-who", wire.who), tier);
         if (wire.ends) head.append(tag("try-tag", `⏱ ${wire.ends}`, wire.until));
       }
       el.append(head);
       stage.append(el);
-      return { ...each, x, y, w, h, el };
+      // The title line sits 13px above the top edge and wraps in a narrow Room: cards start below its last tag.
+      return { ...each, x, y, w, h, el, head: Math.max(HEAD, head.offsetHeight - 13 + PAD) };
     });
 
     // The opening adds the first new site. Without motion there is no opening, so it is there from the start.

@@ -16,11 +16,11 @@
     <meta property="og:image:height" content="640" />
     <meta name="twitter:card" content="summary_large_image" />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-    <link rel="stylesheet" href="/style.css?v=20261208" />
-    <link rel="stylesheet" href="/try.css?v=20261208" />
-    <link rel="stylesheet" href="/enterprise/ent.css?v=20261208" />
-    <script src="/try.js?v=20261208" defer></script>
-    <script src="/enterprise/ent.js?v=20261208" defer></script>
+    <link rel="stylesheet" href="/style.css?v=20261209" />
+    <link rel="stylesheet" href="/try.css?v=20261209" />
+    <link rel="stylesheet" href="/enterprise/ent.css?v=20261209" />
+    <script src="/try.js?v=20261209" defer></script>
+    <script src="/enterprise/ent.js?v=20261209" defer></script>
   </head>
   <body>
     <header class="wrap top card">
@@ -50,7 +50,7 @@
           </div>
           <div class="picture">
             <span class="sticker wait one">Try it: give a team access</span>
-            <figure class="card try" id="try" data-map="company" aria-label="A small map to try: drag an app into a team's Room to give the team access, or give Everyone a wire"></figure>
+            <figure class="card try" id="try" data-map="company" aria-label="A small map to try: drag an app into a team's Room to give the team access, or into Public to open it to everyone"></figure>
           </div>
         </section>
         <section class="wrap setup">
@@ -61,7 +61,7 @@
               <button
                 class="btn primary big"
                 type="button"
-                data-copy="Install kitshn for me. The steps are at https://kitshn.com/install/.&#10;First, ask me for my Cloudflare API token, the admin address on my domain, my email and my GitHub name.&#10;Then run this command with those values:&#10;curl -fsSL https://kitshn.yarden-zamir.com/install | CLOUDFLARE_API_TOKEN=... KITSHN_HOST=kit.example.com KITSHN_OWNER_EMAILS=you@example.com KITSHN_DEPLOY_OWNERS=your-github-name sh"
+                data-copy="Install kitshn for me. The steps are at https://kitshn.com/install/.&#10;First, ask me for my Cloudflare API token, the admin address on my domain, my email and my GitHub name.&#10;Then run this command with those values:&#10;curl -fsSL https://kitshn.yarden-zamir.com/install | CLOUDFLARE_API_TOKEN=... KITSHN_HOST=kitshn.example.com KITSHN_OWNER_EMAILS=you@example.com KITSHN_DEPLOY_OWNERS=your-github-name sh"
               >
                 Copy install command for AI agent
               </button>
@@ -378,8 +378,8 @@
               <pre><code><b>$</b> kitshn logs billing-api --tail 50</code></pre>
               <p><b>✓</b> The last 50 lines, read on the machine that runs the app</p>
               <pre><code><b>$</b> kitshn deploy</code></pre>
-              <p><b>…</b> compose.deploy waits for approval. Approve it here: https://kit.acme.com/ask/ask_9f2a (exit 3)</p>
-              <pre><code><b>mcp</b> tools/list → https://kit.acme.com/mcp</code></pre>
+              <p><b>…</b> compose.deploy waits for approval. Approve it here: https://kitshn.acme.com/ask/ask_9f2a (exit 3)</p>
+              <pre><code><b>mcp</b> tools/list → https://kitshn.acme.com/mcp</code></pre>
               <p><b>✓</b> Every op is a tool: wire.set, compose.deploy, compose.logs, …</p>
             </figure>
 
