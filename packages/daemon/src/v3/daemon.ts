@@ -26,8 +26,8 @@ import { homedir, userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { publicAddresses } from "../doors.ts";
 import { keyPlan } from "../keys.ts";
-import { bindMetricsPort } from "../pin.ts";
-import { type Platform, capLogFile, macLogFile } from "../service.ts";
+import { bindMetricsPort, isTunnelRemoved } from "../pin.ts";
+import { type Platform, capLogFile, macLogFile, ownUid, pathsFor } from "../service.ts";
 import { refreshGlobalSkill } from "../skill.ts";
 import { oldBinaries } from "../update.ts";
 import { type BackupEnv, backup, finishRestores, restore, resumeQuiesced, startProxy } from "./backup.ts";
@@ -63,6 +63,7 @@ import { localhostPlugin } from "./plugins/localhost.ts";
 import { type PublicAddresses, portsPlugin } from "./plugins/ports.ts";
 import { type Argv, type Runner, bunRunner, errorText } from "./run.ts";
 import { probeEdge, probeTunnel, sessionProblem } from "./session-health.ts";
+import { CALM, type TunnelWatch, serviceTunnelWatch, watchTunnel } from "./tunnel-watchdog.ts";
 import { type SessionListen, SessionServer, execPlugin, execPort } from "./sessions.ts";
 import { keepCaKey, sshProblem } from "./ssh.ts";
 import {
@@ -164,6 +165,12 @@ export interface DaemonOptions {
   readonly inbox?: string;
   /** How `beam.send` shows a desktop notification. Missing: the one of this platform. */
   readonly notify?: (title: string, body: string) => void;
+  /** Restarts a stuck tunnel service (tunnel-watchdog.ts). Missing: no restart, as in a dev `kitshn run`. */
+  readonly tunnelWatch?: TunnelWatch;
+  /** How often the daemon checks direct Sessions and the tunnel. Missing: every minute. */
+  readonly sessionCheckMs?: number;
+  /** Whether TCP to the tunnel edge connects (`probeEdge`); tests inject one. */
+  readonly probeEdge?: () => Promise<boolean>;
 }
 
 /** The machine paths of this platform; kitshn runs on Linux, macOS and Windows only (K-601). */
@@ -595,6 +602,28 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
     ssh: undefined,
   };
   let checking = false;
+  const edgeProbe = options.probeEdge ?? (() => probeEdge());
+  const { tunnelWatch } = options;
+  let watchState = CALM;
+  /** Set while the tunnel service restarts, so the watchdog does not count the restart itself. */
+  let restarting = false;
+  let recheck: ReturnType<typeof setTimeout> | undefined;
+  const restartTunnel = async (watch: TunnelWatch, restarts: number) => {
+    restarting = true;
+    log(
+      `the tunnel has no connection to Cloudflare, but the tunnel edge answers: restart ${restarts} of the tunnel service`,
+    );
+    try {
+      const { ok, output } = await watch.restart();
+      log(ok ? "restarted the tunnel service" : `the restart of the tunnel service failed: ${output}`);
+    } catch (error) {
+      log(`the restart of the tunnel service failed: ${errorText(error)}`);
+    } finally {
+      restarting = false;
+    }
+    clearTimeout(recheck);
+    recheck = setTimeout(() => void checkSessions(), watch.recheckMs);
+  };
   const checkSessions = async () => {
     if (checking) return;
     checking = true;
@@ -602,19 +631,32 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
       // A TCP probe of sshd shows in its log, so only `kitshn status` makes one (`status` below).
       const ssh = await sshProblem(data, PLATFORM, async () => true);
       const tunnel = await probeTunnel(data);
+      const edge = tunnel === "down" || tunnel === "stopped" ? await edgeProbe() : null;
       const { zone } = machine.get();
       const session = sessionProblem({
         placeId,
         hostname: zone === null ? null : sessionHostname(placeId, zone),
         zone,
         tunnel,
-        edge: tunnel === "down" ? await probeEdge() : null,
+        edge,
         exposure: exposures.get(SESSION_EXPOSURE_PLUGIN),
         ssh,
       });
       const changed = session !== problems.session || ssh !== problems.ssh;
       problems = { session, ssh };
       if (changed) current?.refreshStatus();
+      if (tunnelWatch !== undefined && !restarting) {
+        const facts = {
+          tunnel,
+          edge,
+          installed: tunnelWatch.installed(),
+          removed: isTunnelRemoved(data),
+          now: Date.now(),
+        };
+        const step = watchTunnel(watchState, facts, tunnelWatch.policy);
+        watchState = step.state;
+        if (step.restart) void restartTunnel(tunnelWatch, step.state.restarts);
+      }
     } finally {
       checking = false;
     }
@@ -622,7 +664,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
   exposures.onChange((plugin) => {
     if (plugin === SESSION_EXPOSURE_PLUGIN) void checkSessions();
   });
-  const sessionCheck = setInterval(() => void checkSessions(), 60_000);
+  const sessionCheck = setInterval(() => void checkSessions(), options.sessionCheckMs ?? 60_000);
   // The lease: a machine that hears nothing from kitshn for `LEASE_MS` cannot hear a revoke, so it closes its
   // Sessions. A detached Job keeps running.
   const lease = setInterval(() => {
@@ -634,6 +676,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
   const stopSessions = () => {
     metrics.stop();
     clearInterval(sessionCheck);
+    clearTimeout(recheck);
     clearInterval(lease);
     clearInterval(prune);
     sessions.stop();
@@ -942,6 +985,12 @@ export async function startMachine(
     allowedPlugins: allowed,
     onAccepted: () => watch.accepted(),
     onDropped: () => watch.dropped(),
+    tunnelWatch: serviceTunnelWatch(
+      config.os,
+      pathsFor(config.os, process.env).tunnelService,
+      ownUid(),
+      bunRunner,
+    ),
   });
   stopAll = () => {
     watch.stop();

@@ -1,0 +1,97 @@
+import { describe, expect, it } from "vitest";
+import { tunnelCommands } from "../service.ts";
+import { fakeRunner } from "./testkit.ts";
+import {
+  CALM,
+  WATCH_POLICY,
+  type WatchFacts,
+  type WatchState,
+  runRestart,
+  watchTunnel,
+} from "./tunnel-watchdog.ts";
+
+const MINUTE = 60_000;
+const stuck: Omit<WatchFacts, "now"> = { tunnel: "down", edge: true, installed: true, removed: false };
+
+/** Runs one probe per entry, a minute apart, and returns the minutes at which the watchdog restarted. */
+function restartsOf(probes: ReadonlyArray<Partial<WatchFacts>>, start: WatchState = CALM) {
+  let state = start;
+  const restarts: number[] = [];
+  probes.forEach((probe, minute) => {
+    const step = watchTunnel(state, { ...stuck, ...probe, now: minute * MINUTE });
+    state = step.state;
+    if (step.restart) restarts.push(minute);
+  });
+  return { restarts, state };
+}
+
+const times = (count: number, probe: Partial<WatchFacts> = {}) => Array.from({ length: count }, () => probe);
+
+describe("the tunnel watchdog (K-603)", () => {
+  it("never restarts for one probe with no connection that the next ready probe ends", () => {
+    expect(restartsOf([{}, { tunnel: "ready" }, {}, { tunnel: "ready" }]).restarts).toEqual([]);
+  });
+
+  it("never restarts while the tunnel edge does not answer: the network is down, not cloudflared", () => {
+    expect(restartsOf(times(10, { edge: false })).restarts).toEqual([]);
+    expect(restartsOf(times(10, { edge: null })).restarts).toEqual([]);
+  });
+
+  it("restarts after two probes a minute apart, then waits 2, 5, 15, 30 and 60 minutes", () => {
+    const { restarts, state } = restartsOf(times(240));
+    expect(restarts).toEqual([1, 3, 8, 23, 53, 113, 173, 233]);
+    expect(state.restarts).toBe(8);
+  });
+
+  it("needs the run to last the down time, not only two probes", () => {
+    let step = watchTunnel(CALM, { ...stuck, now: 0 });
+    step = watchTunnel(step.state, { ...stuck, now: 1000 });
+    expect(step.restart).toBe(false);
+    step = watchTunnel(step.state, { ...stuck, now: WATCH_POLICY.downMs });
+    expect(step.restart).toBe(true);
+  });
+
+  it("starts the backoff again once the tunnel is ready, and keeps it through an outage", () => {
+    const outage = restartsOf([...times(5), ...times(3, { edge: false }), ...times(3)]);
+    // Restart 3 waits 5 minutes after restart 2 at minute 3, although the outage broke the run.
+    expect(outage.restarts).toEqual([1, 3, 9]);
+    const recovered = restartsOf([...times(5), { tunnel: "ready" }, ...times(3)]);
+    expect(recovered.restarts).toEqual([1, 3, 7]);
+    expect(watchTunnel(recovered.state, { ...stuck, tunnel: "ready", now: 0 }).state).toEqual(CALM);
+  });
+
+  it("restarts a tunnel service that stopped, but not one with no metrics port", () => {
+    expect(restartsOf(times(3, { tunnel: "stopped" })).restarts).toEqual([1]);
+    expect(restartsOf(times(3, { tunnel: "unknown" })).restarts).toEqual([]);
+  });
+
+  it("never restarts a removed tunnel (K-615) or one that kitshn did not install", () => {
+    expect(restartsOf(times(10, { removed: true })).restarts).toEqual([]);
+    expect(restartsOf(times(10, { installed: false })).restarts).toEqual([]);
+  });
+});
+
+describe("the restart of the tunnel service", () => {
+  it("kickstarts the macOS agent, and loads it when it is not loaded", async () => {
+    const { recover } = tunnelCommands("darwin", "/a/com.kitshn.tunnel.plist", 501);
+    const loaded = fakeRunner();
+    expect(await runRestart(loaded.runner, recover)).toEqual({ ok: true, output: "" });
+    expect(loaded.commands()).toEqual(["launchctl kickstart -k gui/501/com.kitshn.tunnel"]);
+    const unloaded = fakeRunner((command) => (command.includes("kickstart") ? { code: 113 } : undefined));
+    expect(await runRestart(unloaded.runner, recover)).toEqual({ ok: true, output: "" });
+    expect(unloaded.commands()).toEqual([
+      "launchctl kickstart -k gui/501/com.kitshn.tunnel",
+      "launchctl bootstrap gui/501 /a/com.kitshn.tunnel.plist",
+    ]);
+  });
+
+  it("reports the step that failed", async () => {
+    const { recover } = tunnelCommands("linux", "/u/kitshn-tunnel.service", 1000);
+    const broken = fakeRunner(() => ({ code: 5, stderr: "Unit kitshn-tunnel.service not found.\n" }));
+    expect(await runRestart(broken.runner, recover)).toEqual({
+      ok: false,
+      output:
+        "systemctl --user restart kitshn-tunnel.service failed (5): Unit kitshn-tunnel.service not found.",
+    });
+  });
+});

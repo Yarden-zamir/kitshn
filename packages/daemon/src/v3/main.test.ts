@@ -14,6 +14,8 @@ import {
 } from "node:fs";
 import { signAttestation } from "@kitshn/edge/attest";
 import { type MachinePrivateKey, newMachineKey } from "@kitshn/edge/machine";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { ExposureOutcomes, MachineInfo, PluginStates } from "./connect.ts";
@@ -43,7 +45,7 @@ import { type DaemonConfig, type Runtime, parseCommand, runDaemon } from "./main
 import { PluginHost } from "./plugin.ts";
 import { V3_PROTOCOL } from "./protocol.ts";
 import { servePlugins } from "./socket.ts";
-import { C, tempFolder } from "./testkit.ts";
+import { C, tempFolder, until } from "./testkit.ts";
 
 describe("the command of a daemon v3 start", () => {
   it("defaults to the paths of kitshn 2, so a machine updated across the cutover keeps its identity", () => {
@@ -619,6 +621,64 @@ describe("the folder of a group plugin socket", () => {
       }),
     ).rejects.toThrow();
     expect(existsSync(join(data, "link.sock"))).toBe(false);
+  });
+
+  it("restarts a tunnel with no connection to Cloudflare, then sees it ready (K-603)", async () => {
+    const data = join(tempFolder(), "data");
+    mkdirSync(data, { recursive: true, mode: 0o700 });
+    // cloudflared's metrics port: /ready answers 503 with no connection to Cloudflare.
+    let ready = false;
+    let probes = 0;
+    const metrics = createServer((_request, response) => {
+      probes++;
+      response.writeHead(ready ? 200 : 503).end();
+    });
+    await new Promise<void>((resolve) => metrics.listen(0, "127.0.0.1", resolve));
+    onTestFinished(() => void metrics.close());
+    writeFileSync(join(data, "tunnel-metrics-port"), String((metrics.address() as AddressInfo).port));
+    const restarts: number[] = [];
+    const lines: string[] = [];
+    const stop = await startDaemon({
+      version: "test",
+      data,
+      pluginSocket: join(data, "plugins.sock"),
+      publicAddresses: async () => ({ v4: null, v6: null }),
+      update: async () => ({ ok: true, output: "" }),
+      // Port 9 refuses, so the daemon never reaches kitshn.
+      identity: {
+        server: "http://127.0.0.1:9",
+        machineId: "m1",
+        clientId: "c",
+        clientSecret: "s",
+        signingKey: async () => null,
+        attestKey: () => null,
+      },
+      allowedPlugins: new Set(),
+      log: (line) => lines.push(line),
+      meshPort: null,
+      metricsMs: 0,
+      sessionCheckMs: 20,
+      probeEdge: async () => true,
+      tunnelWatch: {
+        installed: () => true,
+        restart: async () => {
+          restarts.push(probes);
+          ready = true;
+          return { ok: true, output: "" };
+        },
+        policy: { downMs: 0, backoffMs: [60_000] },
+        recheckMs: 10,
+      },
+    });
+    onTestFinished(stop);
+    await until(() => restarts.length === 1, "a restart of the tunnel");
+    // Two unhealthy probes in a row came first.
+    expect(restarts[0]).toBeGreaterThanOrEqual(2);
+    const after = probes;
+    await until(() => probes > after + 2, "probes of the restarted tunnel");
+    expect(restarts).toHaveLength(1);
+    expect(lines).toContain("restarted the tunnel service");
+    expect(lines.some((line) => line.includes("restart 1 of the tunnel service"))).toBe(true);
   });
 
   it("finds a group id in the group file", () => {
