@@ -152,6 +152,11 @@ interface OpBase<I extends Schema.Top> {
    */
   readonly gate?: "handler";
   /**
+   * This call reaches only the caller's own data, such as the clipboard of its principal, so `requires` names nothing
+   * for it. The kernel still checks Pause and refuses site buttons; the handler refuses `everyone` and previews.
+   */
+  ownSlotOnly?(input: I["Type"]): boolean;
+  /**
    * The op only takes access away, such as a teardown or a delete, so it also runs during a Pause (K-1504). The one
    * rule, the passkey and the Ask checks stay as for any op.
    */

@@ -1,4 +1,4 @@
-// The v3 CLI: `check`, `types`, `deploy`, `logs`, `share`, `try`, `op`, `tool`, `mcp`, `vault`, `git-cred`, `send`, `ssh-agent`, `login` and the remote commands of
+// The v3 CLI: `check`, `types`, `deploy`, `logs`, `share`, `try`, `op`, `tool`, `mcp`, `vault`, `clip`, `paste`, `git-cred`, `send`, `ssh-agent`, `login` and the remote commands of
 // remote.ts. Every command but `check`, `types` and `try` calls `/op/<plugin>.<op>` (or `/deploy/op/<plugin>.<op>` for GitHub Actions OIDC), the
 // same endpoint as the UI and `/mcp`.
 import { execFileSync } from "node:child_process";
@@ -64,6 +64,7 @@ import { mcpStdio } from "./mcp-stdio.ts";
 import { syncRun } from "./sync-run.ts";
 import { toolArguments, toolCall, toolList, type McpTarget } from "./tool.ts";
 import { send } from "./send.ts";
+import { clip, paste, systemClipboard } from "./clip.ts";
 import { isLocalSshAgent, sshAgentCommand } from "./ssh-agent.ts";
 import { vault } from "./vault.ts";
 
@@ -142,6 +143,15 @@ kitshn vault run <store>[,<store>...] -- <command...>
 kitshn vault get <store> <KEY>                 print one value as it is, with no newline
 kitshn vault set <store> <KEY> [--raw]         set a key from stdin only (one trailing newline is cut
                                                unless --raw); vault delete <store> <KEY> deletes one
+kitshn clip [--ttl <dur>] [--once] [--to <machine> | --card <id>] [--json]
+                                               put stdin, or the clipboard of this computer, in kitshn's
+                                               memory for up to --ttl (default 2m, 5s to 15m) so every
+                                               device of yours reads it; --to a machine's clipboard;
+                                               --once: gone after the first paste; clip --clear deletes it
+kitshn paste [--from <machine> | --card <id>] [--clear] [--copy|-c] [--json]
+                                               print that clipboard's exact text with no newline; --clear
+                                               deletes it after; --copy also puts it on this computer's
+                                               clipboard; exits 1 when it is empty or expired
 kitshn git-cred [--write] get                  a git credential helper: a short-lived token of the repo card of
                                                a GitHub repo (read, or write with --write). Set it up with
                                                git config --global credential.https://github.com.helper '!kitshn git-cred'
@@ -1154,6 +1164,12 @@ const OPTIONS = {
   out: { type: "string", multiple: true },
   arg: { type: "string", multiple: true },
   name: { type: "string" },
+  to: { type: "string" },
+  from: { type: "string" },
+  once: { type: "boolean" },
+  clear: { type: "boolean" },
+  copy: { type: "boolean", short: "c" },
+  help: { type: "boolean", short: "h" },
 } as const;
 
 /** The commands that call kitshn, so they need a server and credentials. `check`, `types` and `try` call one only with --server. */
@@ -1179,6 +1195,8 @@ export const SERVER_COMMANDS: ReadonlySet<string> = new Set([
   "stats",
   "asks",
   "vault",
+  "clip",
+  "paste",
   "git-cred",
   "login",
 ]);
@@ -1249,6 +1267,13 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
     const { values, positionals } = parsed;
     const rest = positionals.slice(1);
     command = positionals[0];
+    if (values.help === true) {
+      // Do not let `-h` inside a remote command (e.g. `kitshn run box df -h` without `--`) silently print help and exit 0.
+      if (command !== undefined && REMOTE_EXIT.has(command) && !own.includes("--help"))
+        return usage("Pass -- before remote command flags (for example: kitshn run <machine> -- df -h).");
+      io.out(USAGE);
+      return EXIT.ok;
+    }
     const dir = resolve(io.cwd, values.dir ?? ".");
     // `check`, `types` and `try` stay local unless --server names a kitshn; KITSHN_SERVER alone does not.
     const localClient = () => {
@@ -1312,6 +1337,12 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
       json: values.json ?? false,
       timeoutMs: timeoutOf(values.timeout),
     };
+    // The flags of clip and paste mean nothing elsewhere: `-c` in `kitshn run box sh -c ...` must not vanish silently.
+    const clipFlag = (["to", "from", "once", "clear", "copy"] as const).find(
+      (flag) => values[flag] !== undefined,
+    );
+    if (clipFlag !== undefined && command !== "clip" && command !== "paste")
+      return usage(`--${clipFlag} goes with clip or paste, not ${command}.`);
     if (values.out !== undefined && !(command === "run" && values.sync === true))
       return usage("--out goes with run --sync: it names a path to copy back from the scratch folder.");
     switch (command) {
@@ -1360,6 +1391,27 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
       }
       case "vault":
         return await vault(target, rest, tail, values.raw ?? false);
+      case "clip":
+      case "paste": {
+        if (rest.length > 0)
+          return usage(`${command} takes no argument: pipe the text, or name a machine with --to.`);
+        const misplaced = command === "clip" ? values.from : values.to;
+        if (misplaced !== undefined)
+          return usage(command === "clip" ? "clip takes --to, not --from." : "paste takes --from, not --to.");
+        const local = io.localClipboard ?? systemClipboard(process.platform, io.env);
+        const common = {
+          card: values.card,
+          clear: values.clear ?? false,
+          json: values.json ?? false,
+        };
+        if (command === "paste")
+          return await paste(target, { ...common, machine: values.from, copy: values.copy ?? false }, local);
+        return await clip(
+          target,
+          { ...common, machine: values.to, ttl: values.ttl, once: values.once ?? false },
+          local,
+        );
+      }
       case "git-cred":
         return await gitCred(target, rest[0], values.write ?? false);
       case "tool": {

@@ -9,6 +9,7 @@ import {
   type OpAnswer,
   type OpClient,
 } from "./client.ts";
+import type { LocalClipboard } from "./clip.ts";
 import type { LoginStore } from "./login.ts";
 import type { OpenSocket, Sink } from "./session.ts";
 import type { TryDeps } from "./try.ts";
@@ -89,6 +90,8 @@ export interface CliIo {
   readonly tryDeps?: TryDeps;
   /** The data folder of the daemon of this machine, where `ssh-agent init` writes its key; the daemon binary sets it. */
   readonly daemonData?: string;
+  /** The clipboard of this computer, for `clip` and `paste --copy`; its command-line tools by default. */
+  readonly localClipboard?: LocalClipboard;
   /** How `asks wait` and `jobs logs --follow` wait between two reads; a timer by default. */
   readonly sleep?: (ms: number) => Promise<void>;
 }
