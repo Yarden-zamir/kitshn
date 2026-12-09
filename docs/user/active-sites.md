@@ -226,7 +226,7 @@ export default defineApp(
 - `compose.restart` needs `control` on `web`. The deploy identity (the Member who configures the button) must hold `compose.restart` outright on `web` with no Ask and no passkey. For an approval on each press by teammates, give the team a Wire on `web` with `ops: ["compose.restart"]`, level `control` and `asks` set to the Owner.
 - An Ask answers HTTP 202 with `{ status: "ask", askId, url }`. `url` is the Approval page on the kitshn admin host.
 - The button always targets its own `cardId`. `fixedInput` is input that the browser cannot change, and the browser can send only `allowInputKeys`.
-- An op button can never run `site.configure`, `site.import`, `site.export`, `site.sql`, or an op of `wire.*`, `member.*`, `room.*`, `card.*`, `ask.*`, `pause.*`, `change.*`, `machine.*`, `backup.*`, `device.*`, `store.*` or `secret.*`. The caller must be signed in.
+- An op button can never run an op of `wire.*`, `member.*`, `room.*`, `card.*`, `ask.*`, `pause.*`, `change.*`, `machine.*`, `backup.*`, `device.*`, `stores.*` or `clipboard.*`, `files.drop_offline`, or an op that writes a capability: `secrets.*`, `values.*`, `actions.*`, `proxy.*`, `deploy.*`, `place.set_labels`, `place.set_ingress`, `github.link_repo`, `site.configure`, `site.import`, `site.export` and `site.sql`. The caller must be signed in.
 
 ### 4. Media gallery or drop box
 
@@ -338,7 +338,7 @@ kitshn.kv("status").subscribe(({ value }) => {
 ```
 
 - `auth: "wire"` takes a signed-in kitshn caller with `use` on the site, such as a machine or a token that sends its Access service token.
-- A secret store sends its secret in `Authorization: Bearer <token>` or `X-Kitshn-Secret`. Access still stands in front of the host. On a private site, a caller with no Access login never reaches the webhook, so give `everyone` `view` for a CI job or another outside server.
+- With `secretStore`, the caller sends the secret (a key of a card) in `Authorization: Bearer <token>` or `X-Kitshn-Secret`. Access still stands in front of the host. On a private site, a caller with no Access login never reaches the webhook, so give `everyone` `view` for a CI job or another outside server.
 - A GitHub repository webhook signs its body with HMAC and sends no bearer token, so it cannot call `/_kitshn/in/*` directly. Post from a GitHub Actions step, as above.
 - A row that a secret writes has no author (`createdBy: null`).
 - A cron is a 5-field schedule in UTC. Each run calls its hook with `{ cron, scheduledAt, payload }`.
@@ -388,5 +388,5 @@ kitshn try --port 8787
 - The data lives in a SQLite file with the tables of `SiteDO`, so named queries run as they do on Cloudflare. The data goes when `try` stops.
 - You are one signed-in person, `local-dev` ("Local Dev"), with `control`.
 - A hook, an op button or a notification prints what it would send and answers as the Worker does. A `queue` hook answers `202 { deliveryId, status: "queued" }`, then sends a live `hook` event with `delivered`. Crons run on their schedule.
-- An inbound webhook with a secret store compares the token with the value of its key in `.env.local` or `--env KEY=VALUE`.
+- An inbound webhook with `secretStore` compares the token with the value of its key in `.env.local` or `--env KEY=VALUE`.
 - `try` does not check Access, Wires, rate limits, Turnstile or a Pause. It needs Node 22.13 or later (`node:sqlite`).

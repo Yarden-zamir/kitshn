@@ -8,7 +8,7 @@ Every workload runs on a place. A place is the Cloudflare edge (`place-edge`, bu
 | `cf-worker` | Your Worker JS (`cfApp`, with `main`) | No |
 | `compose`, `service`, `local-port`, `port` | No | Yes |
 
-A new `site` or `cf-worker` card with no place runs on `place-edge`. `place-edge` is always online. It has no daemon, so it has no stats, no Session and no Jobs of its own.
+A new `site` or `cf-worker` card with no place runs on `place-edge`. `place-edge` is always online. It has no daemon, so it has no stats, no Session and no Jobs of its own. On the map, a `site` card moves between `place-edge` and a machine in its panel ([the card panel](cards.md#places-on-the-map)).
 
 ## A site on a machine
 
@@ -45,11 +45,11 @@ By default a machine serves its cards through a Cloudflare Tunnel, behind Access
 kitshn op place.set_ingress '{"placeId":"<machine>","ingress":"lan"}'
 ```
 
-Then kitshn makes no DNS record, Tunnel route or Access application for any card of that machine. A card stays on its loopback port or socket. You reach it:
+On the map, the ingress control of the machine card does the same. With `lan`, kitshn makes no DNS record, Tunnel route or Access application for any card of that machine. A card stays on its loopback port or socket. You reach it:
 
 - on the same machine, through the loopback mesh (`http://<card>.kitshn.localhost:4783`, see [the loopback mesh](local-cli.md#reach-your-cards-from-local-tools-kitshn-mesh)),
 - from another machine, with `kitshn forward` or a Session.
 
-To open a card to the LAN, give `everyone` a `view` Wire on it and set `lanPort` in its workload. The daemon then listens on that port of every address of the machine (`LAN · Everyone`) and passes each connection to the card. Remove the Wire, or enter Lockdown, and the port closes. `kitshn status` on the machine lists the open LAN ports.
+To open a card to the LAN, give `everyone` a `view` Wire on it and set `lanPort` in its workload. The daemon then listens on that port of every address of the machine and passes each connection to the card. The map shows such a card with a `LAN · Everyone` badge and its port. Remove the Wire, or enter Lockdown, and the port closes. `kitshn status` on the machine lists the open LAN ports.
 
 The session host of the machine keeps its Tunnel, so Sessions, `kitshn run` and `kitshn ssh` keep working.

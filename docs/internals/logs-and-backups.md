@@ -5,7 +5,7 @@ This file holds the rules for logs (K-180x), backups (K-181x and K-182x), and th
 ## Logs
 
 - **K-1801** A log search takes a text and a time range, and shows at most the newest 500 matching lines (`LOG_LINES`). The answer also counts every line that matched. "Live" follows new lines.
-- **K-1802** Only a card kind whose plugin has a `logs` op has logs: a Compose app and a `cf-app`. Sites, files and local ports have none, because kitshn runs no code of theirs. A log read needs `use` on the card. A public card gives only `view`, so it never gives logs, because logs can hold data that the page does not show.
+- **K-1802** Only a workload whose plugin has a `logs` op has logs: `compose`, `service` and `cf-worker`. Sites and local ports have none, because kitshn runs no code of theirs. A log read needs `use` on the card. A public card gives only `view`, so it never gives logs, because logs can hold data that the page does not show.
 - **K-1803** A Compose app keeps its logs on its machine, in Docker. No log line goes into the Durable Object or R2.
 - **K-1804** A Compose search goes to the daemon of the card's machine, which reads the Docker logs of that project and sends the newest matches and the count. The daemon stops a search at its time limit and says that it was cut, so the newest lines of the range may be missing. A search writes no row.
 - **K-1805** "Live" on a Compose card opens a Session of `compose.logs_live` (section 3 of the architecture): the op answers a Pass, and the browser goes through the relay of the Worker. It stops when the view or the Session closes, and a dropped Session gets a new Pass.
