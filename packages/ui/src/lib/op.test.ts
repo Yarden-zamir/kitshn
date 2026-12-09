@@ -88,6 +88,20 @@ describe("callOp", () => {
     expect(fetch).toHaveBeenCalledTimes(3);
   });
 
+  it("does not open a plain login popup when no user gesture is active (passive reads)", async () => {
+    const open = vi.fn(() => ({ closed: false, close: vi.fn() }));
+    vi.stubGlobal("window", { location: { origin: "https://kit.example.com" }, open });
+    vi.stubGlobal("navigator", { userActivation: { isActive: false } });
+    const fetch = vi.fn(async () => ({ type: "opaqueredirect", status: 0 }) as Response);
+    vi.stubGlobal("fetch", fetch);
+    await expect(callOp("pause.set", { paused: true })).rejects.toMatchObject({
+      status: 401,
+      message: "Your login session expired. Reload the page to sign in again.",
+    });
+    expect(open).not.toHaveBeenCalled();
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
   it("opens the passkey popup and retries once when a passkey op gets an opaque redirect", async () => {
     const listeners = new Set<(event: MessageEvent) => void>();
     const fakePopup = { closed: false, close: vi.fn() };

@@ -148,6 +148,9 @@ export async function fetchWithAuthRedirect(
   const requestInit: RequestInit = { ...init, credentials: "same-origin", redirect: "manual" };
   const first = await fetch(url, requestInit);
   if (!isRedirectResponse(first)) return first;
+  if (!passkey && typeof navigator !== "undefined" && navigator.userActivation?.isActive === false) {
+    throw new OpTransportError(401, SESSION_EXPIRED);
+  }
   await (passkey ? promptPasskeyLogin() : promptSessionLogin());
   const second = await fetch(url, requestInit);
   if (isRedirectResponse(second)) {

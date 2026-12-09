@@ -253,6 +253,7 @@ function authStart(request: Request, url: URL, popupHtml: string): Response {
         "content-type": "text/html; charset=utf-8",
         "cache-control": "no-store",
         "x-frame-options": "DENY",
+        "content-security-policy": "frame-ancestors 'none'",
       },
     });
   }
