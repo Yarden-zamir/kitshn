@@ -69,13 +69,7 @@ import {
 import { Schema } from "effect";
 import { BARE_PLUGIN_OPS, pluginOwnsKind } from "../shared/attest.ts";
 import * as store from "../db/store.ts";
-import {
-  PluginError,
-  checksCallerItself,
-  type OpContext,
-  type PluginOff,
-  type PluginOp,
-} from "../plugins/contract.ts";
+import { PluginError, type OpContext, type PluginOff, type PluginOp } from "../plugins/contract.ts";
 import type { PreparedCall, Registry } from "../plugins/registry.ts";
 import {
   ASK_TTL_MS,
@@ -675,12 +669,14 @@ async function runPlugin(
   // `lowersAccess` run; the rule below still applies.
   if (paused && call.op.read === undefined && call.op.gate !== "handler" && call.op.lowersAccess !== true)
     throw new OpFailure("paused", PAUSED_MESSAGE);
-  // A `caller` read and a self-gated op name no requirement: the handler checks the caller itself.
-  if (checksCallerItself(call.op)) {
+  // A `caller` read, a self-gated op and a call of the caller's own data name no requirement (the registry checks
+  // that only they do): the handler checks the caller itself.
+  const unchecked = call.requirements.length === 0;
+  if (unchecked) {
     const scoped = siteButtonRefusal(graph, caller, null, now);
     if (scoped !== null) throw scoped;
   }
-  const gated = checksCallerItself(call.op)
+  const gated = unchecked
     ? ({ kind: "run", approval: null } as const)
     : gate(storage, graph, caller, { op: name, text, hash, requirements: call.requirements }, paused, now);
   if (gated.kind === "ask") return gated.outcome;

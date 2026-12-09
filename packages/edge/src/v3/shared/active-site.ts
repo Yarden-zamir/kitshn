@@ -470,6 +470,8 @@ const FORBIDDEN_BUTTON_PREFIXES = [
   "stores.",
   "secret.",
   "endpoint.",
+  // A page must never read or overwrite a visitor's clipboard.
+  "clipboard.",
 ] as const;
 const FORBIDDEN_BUTTON_OPS: ReadonlySet<string> = new Set([
   "site.configure",

@@ -12,6 +12,7 @@ import {
   evaluateRule,
   PLACE_KIND,
   isOpName,
+  principalOf,
   type AskId,
   type CardId,
   type Graph,
@@ -131,6 +132,7 @@ import {
 } from "../shared/active-site.ts";
 import { queueSitesOnPlace, resolveHook } from "./hooks.ts";
 import { resolveEndpoint, type EndpointTarget } from "./endpoint.ts";
+import { ClipboardStore, clipboardPlugin } from "../plugins/clipboard.ts";
 import { ENDPOINT_KEY, endpointPlugin, type EndpointConfig } from "../plugins/endpoint.ts";
 import {
   ConnectBridge,
@@ -144,7 +146,7 @@ import {
   type ConnectConfig,
 } from "./connect.ts";
 import type { Broadcast, LiveEvent } from "./events.ts";
-import { cardTitle, findLeaf, loadGraph } from "./graph.ts";
+import { cardTitle, findLeaf, loadGraph, nameOf } from "./graph.ts";
 import { introspectionPlugins, type Deployment } from "./introspect.ts";
 import type { PlaceRuntimeInfo } from "./placement.ts";
 import { handleMcp, isToolCall, mcpTools } from "./mcp.ts";
@@ -462,6 +464,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private reconcileAgain = false;
   /** Worker route keys whose backoff must clear on the next reconcile after a fresh `cf-app.deploy`. */
   private readonly retryWorkerRoutes = new Set<string>();
+  /** The `clipboard` slots: RAM only, so a restart of the object drops them. */
+  private readonly clipboard = new ClipboardStore();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -1285,8 +1289,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       reservedZones: () => this.managedZones(),
       configure: (cardId, config, memberId) => this.configureEndpoint(cardId, config, memberId),
     });
+    const clipboard = clipboardPlugin({
+      store: this.clipboard,
+      cards: sqlCards(sql),
+      principalOf: (memberId) => principalOf(loadGraph(sql), memberId).id,
+      nameOf: (memberId) => nameOf(loadGraph(sql), memberId),
+    });
     const backupJobs = this.backups();
-    const kernel = [...introspection, deploy, device, endpoint];
+    const kernel = [...introspection, deploy, device, endpoint, clipboard];
     return backupJobs === null ? kernel : [...kernel, backupJobs.plugin];
   }
 

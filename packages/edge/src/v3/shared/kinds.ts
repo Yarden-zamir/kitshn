@@ -63,6 +63,7 @@ export const BUILT_IN_PLUGINS: readonly string[] = [
   "files",
   "site",
   ENDPOINT_KIND,
+  "clipboard",
   CF_APP_KIND,
   "github",
   "cf-access",

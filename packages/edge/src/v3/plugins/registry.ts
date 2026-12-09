@@ -106,10 +106,12 @@ export function createRegistry(list: readonly Plugin[]): Registry {
         throw new PluginError("invalid", error instanceof Error ? error.message : String(error));
       }
       const needs = op.requires(input);
-      // A call with no requirement would run unchecked; only an op that checks the caller itself names none.
-      if ((needs.length === 0) !== checksCallerItself(op))
+      // A call with no requirement would run unchecked; only an op that checks the caller itself, or a call that
+      // reaches only the caller's own data, names none.
+      const unchecked = checksCallerItself(op) || op.ownSlotOnly?.(input) === true;
+      if ((needs.length === 0) !== unchecked)
         throw new Error(
-          checksCallerItself(op)
+          unchecked
             ? `The op ${name} checks the caller itself but names a requirement.`
             : `The op ${name} names no requirement.`,
         );
