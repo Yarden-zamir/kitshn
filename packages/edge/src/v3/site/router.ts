@@ -883,8 +883,17 @@ async function inbound(
   if (!(request.headers.get("content-type") ?? "").toLowerCase().startsWith("application/json"))
     return fail(415, "invalid", "An inbound webhook takes Content-Type: application/json.");
   if (site.paused) return fail(503, "paused", "kitshn is paused, so the site takes no writes.");
+  const backend = runtime.backend();
+  if (backend === null) return noBackend();
+  // Throttle before auth/store lookup so wrong secret guesses cannot hammer the kernel or secret store.
+  const limit = rateLimitOf(config, true);
+  if (limit !== null) {
+    const refused = await limited(backend, `!in:${name}`, visitorOf(request, site), limit);
+    if (refused !== null) return refused;
+  }
   let by: string | null;
   if (config.auth === "wire") {
+    if (!site.caller.signedIn) return fail(401, "sign-in", "This webhook needs a signed-in kitshn caller.");
     if (!can(site.caller.level, "use")) return refuse(site, "use");
     by = site.caller.principalId;
   } else {
@@ -892,12 +901,6 @@ async function inbound(
     if (token === null || !(await runtime.inboundSecretMatches(name, token)))
       return fail(401, "secret", "This webhook needs its secret as a bearer token.");
     by = null;
-  }
-  const backend = runtime.backend();
-  if (backend === null) return noBackend();
-  if (config.rateLimit !== undefined && config.rateLimit !== false) {
-    const refused = await limited(backend, `!in:${name}`, visitorOf(request, site), config.rateLimit);
-    if (refused !== null) return refused;
   }
   const body = await readBody(request, config.maxBodyBytes ?? DEFAULT_HOOK_BODY_BYTES);
   if (body instanceof Response) return body;
@@ -959,7 +962,8 @@ async function notify(request: Request, url: URL, site: Site, runtime: SiteRunti
   if (refused !== null) return refused;
   const need: Level = config.level ?? "use";
   if (!can(site.caller.level, need)) return refuse(site, need);
-  const limit = rateLimitOf(config, site.everyoneUses, DEFAULT_NOTIFY_RATE_LIMIT);
+  // Always apply a default rate limit unless explicitly disabled with `rateLimit: false`.
+  const limit = rateLimitOf(config, true, DEFAULT_NOTIFY_RATE_LIMIT);
   if (limit !== null) {
     const backend = runtime.backend();
     if (backend === null) return noBackend();

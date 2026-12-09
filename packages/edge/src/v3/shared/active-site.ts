@@ -449,15 +449,57 @@ export const OP_TARGET_KEY = "cardId";
 
 const JsonValue = Schema.Json;
 
+const FORBIDDEN_BUTTON_KEYS: ReadonlySet<string> = new Set(["__proto__", "constructor", "prototype"]);
+/**
+ * Ops that an Active Site button (`/_kitshn/op/<name>`) may never call: they grant or rewrite access, edit the map
+ * topology, read secrets, or export/replace site data. Refusing them prevents a site page from abusing a visitor's
+ * broader holdings (`wire.set`, `site.configure` relay, etc.).
+ */
+const FORBIDDEN_BUTTON_PREFIXES = [
+  "wire.",
+  "member.",
+  "room.",
+  "card.",
+  "ask.",
+  "pause.",
+  "change.",
+  "machine.",
+  "backup.",
+  "device.",
+  "store.",
+  "secret.",
+] as const;
+const FORBIDDEN_BUTTON_OPS: ReadonlySet<string> = new Set([
+  "site.configure",
+  "site.import",
+  "site.export",
+  "site.sql",
+]);
+
+/** Why `op` may not be wired to an Active Site op button, or null. */
+export function opButtonOpProblem(op: string): string | null {
+  if (FORBIDDEN_BUTTON_OPS.has(op) || FORBIDDEN_BUTTON_PREFIXES.some((prefix) => op.startsWith(prefix)))
+    return `An op button may not run ${op}.`;
+  return null;
+}
+
 /** Why an op button config is not valid, or null: the browser may never set `cardId` or a fixed key. */
 export function opButtonProblem(button: {
+  readonly op?: string;
   readonly fixedInput?: Readonly<Record<string, unknown>>;
   readonly allowInputKeys?: readonly string[];
 }): string | null {
+  if (button.op !== undefined) {
+    const opProblem = opButtonOpProblem(button.op);
+    if (opProblem !== null) return opProblem;
+  }
   const fixed = Object.keys(button.fixedInput ?? {});
-  if (fixed.includes(OP_TARGET_KEY) || (button.allowInputKeys ?? []).includes(OP_TARGET_KEY))
+  const allowed = button.allowInputKeys ?? [];
+  if (fixed.includes(OP_TARGET_KEY) || allowed.includes(OP_TARGET_KEY))
     return `An op button always targets its cardId; neither fixedInput nor allowInputKeys may name ${OP_TARGET_KEY}.`;
-  const overlap = (button.allowInputKeys ?? []).find((key) => fixed.includes(key));
+  const badKey = [...fixed, ...allowed].find((key) => FORBIDDEN_BUTTON_KEYS.has(key));
+  if (badKey !== undefined) return `An op button key may not be ${badKey}.`;
+  const overlap = allowed.find((key) => fixed.includes(key));
   if (overlap !== undefined) return `The key ${overlap} is fixed, so the browser may not set it.`;
   if (new TextEncoder().encode(JSON.stringify(button.fixedInput ?? {})).byteLength > MAX_FIXED_INPUT_BYTES)
     return `fixedInput holds at most ${MAX_FIXED_INPUT_BYTES} bytes of JSON.`;
@@ -565,8 +607,12 @@ export function notifyMessage(
   const { title, body = "", path = "/" } = value;
   if (typeof title !== "string" || title.trim() === "" || title.length > NOTIFY_TITLE_MAX)
     return { problem: `title is text of 1 to ${NOTIFY_TITLE_MAX} characters.` };
+  if (/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Bidi_Control}]/u.test(title))
+    return { problem: "title has no control or invisible formatting characters." };
   if (typeof body !== "string" || body.length > NOTIFY_BODY_MAX)
     return { problem: `body is text of at most ${NOTIFY_BODY_MAX} characters.` };
+  if (/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Bidi_Control}]/u.test(body.replaceAll("\n", "")))
+    return { problem: "body has no control or invisible formatting characters." };
   if (typeof path !== "string") return { problem: "path is a path of this site." };
   const problem = notifyPathProblem(path);
   return problem === null ? { title, body, path } : { problem };
@@ -665,15 +711,17 @@ export function parseCron(expression: string): CronSpec | { readonly problem: st
     Set<number>,
   ];
   const weekdays = new Set([...rawWeekdays].map((day) => day % 7));
-  // Vixie cron: a day field that starts with `*` matches every day, and two restricted day fields match either.
+  // Vixie cron: a day field with `*` or `*/n` matches every day, and two restricted day fields match either.
+  const isWildcard = (field: string) =>
+    field.split(",").some((part) => part === "*" || part.startsWith("*/"));
   return {
     minutes,
     hours,
     days,
     months,
     weekdays,
-    anyDay: parts[2]!.startsWith("*"),
-    anyWeekday: parts[4]!.startsWith("*"),
+    anyDay: isWildcard(parts[2]!),
+    anyWeekday: isWildcard(parts[4]!),
   };
 }
 
@@ -724,7 +772,15 @@ export const CronConfigSchema = Schema.Struct({
   /** A hook of the same config, which each run calls as `{ cron, scheduledAt, payload }`. */
   hook: Schema.String.check(Schema.isPattern(HOOK_NAME_PATTERN)),
   payload: Schema.optionalKey(JsonValue),
-});
+}).check(
+  Schema.makeFilter(
+    (cron) =>
+      cron.payload === undefined ||
+      new TextEncoder().encode(JSON.stringify(cron.payload)).byteLength <= MAX_FIXED_INPUT_BYTES ||
+      `cron payload holds at most ${MAX_FIXED_INPUT_BYTES} bytes of JSON.`,
+    { expected: "a cron config" },
+  ),
+);
 export type CronConfig = typeof CronConfigSchema.Type;
 
 /** The schedule of one cron as `SiteDO` keeps it. */

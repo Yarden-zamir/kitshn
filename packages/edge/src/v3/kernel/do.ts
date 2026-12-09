@@ -119,6 +119,7 @@ import {
   inboundStore,
   isJsonObject,
   opButtonInput,
+  opButtonOpProblem,
   secretsEqual,
   type ActiveConfig,
   type CronFire,
@@ -1424,6 +1425,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       return fail(404, "not-found", `This site has no op button ${button}.`);
     const config = ops[button]!;
     if (caller.leafId === EVERYONE_MEMBER_ID) return fail(401, "sign-in", "Sign in to use this button.");
+    const forbidden = opButtonOpProblem(config.op);
+    if (forbidden !== null) return fail(403, "refused", forbidden);
     if (config.grantedBy === undefined)
       return fail(403, "refused", `The op button ${button} has no grant; run site.configure again.`);
     if (!isJsonObject(given)) return fail(400, "invalid", "The input of an op button is a JSON object.");

@@ -113,14 +113,16 @@ function entry(path, key, mine, debounceMs) {
   let pending = null;
   const write = (kind, value, opts) => {
     if (!debounceMs) return call(kind === "set" ? "PUT" : "PATCH", path, value, opts);
-    // Writes inside the window become one: a set replaces what waits, a patch applies to a waiting set, and two
-    // object patches merge their keys.
-    if (!pending) pending = { kind, value, waiters: [] };
-    else if (kind === "set" || pending.kind === "set") {
-      pending.value = kind === "set" ? value : patched(pending.value, value);
-      pending.kind = "set";
-    } else pending.value = isObject(pending.value) && isObject(value) ? Object.assign({}, pending.value, value) : value;
-    pending.opts = opts;
+    // Writes inside the window become one: a set replaces what waits, a patch applies to a waiting set recursively
+    // (RFC 7396), and two object patches merge recursively while keeping null deletes.
+    if (!pending) pending = { kind, value, opts, waiters: [] };
+    else {
+      if (kind === "set" || pending.kind === "set") {
+        pending.value = kind === "set" ? value : patched(pending.value, value);
+        pending.kind = "set";
+      } else pending.value = combined(pending.value, value);
+      if (opts && opts.ifVersion !== undefined) pending.opts = opts;
+    }
     clearTimeout(pending.timer);
     const batch = pending;
     batch.timer = setTimeout(() => {
@@ -153,11 +155,22 @@ function entry(path, key, mine, debounceMs) {
 }
 
 const isObject = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
-// A set that waits, then a patch: the patch applies to the value locally (RFC 7396, one level of keys).
+// Recursive RFC 7396 merge patch onto a full waiting value (null removes nested keys).
 function patched(value, patch) {
   if (!isObject(patch)) return patch;
   const out = Object.assign({}, isObject(value) ? value : {});
-  for (const k of Object.keys(patch)) if (patch[k] === null) delete out[k]; else out[k] = patch[k];
+  for (const k of Object.keys(patch)) {
+    if (patch[k] === null) delete out[k];
+    else out[k] = isObject(patch[k]) ? patched(out[k], patch[k]) : patch[k];
+  }
+  return out;
+}
+// Recursive combination of two waiting patches (nulls are preserved so deletes still reach the server).
+function combined(base, next) {
+  if (!isObject(base) || !isObject(next)) return next;
+  const out = Object.assign({}, base);
+  for (const k of Object.keys(next))
+    out[k] = isObject(out[k]) && isObject(next[k]) ? combined(out[k], next[k]) : next[k];
   return out;
 }
 

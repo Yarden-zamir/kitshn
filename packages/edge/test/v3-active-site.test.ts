@@ -1523,34 +1523,32 @@ describe("an Active Site op button", () => {
     ]);
   });
 
-  it("reaches only its own card, so a site page cannot make a visitor act elsewhere", async () => {
+  it("refuses privilege-granting and config ops (wire.set, site.configure, card.delete) on op buttons", async () => {
     const target = await opTarget("op-scope");
-    const victim = await opTarget("op-victim");
-    const { host } = await board("op-scope-board", {
+    const { host, cardId } = await board("op-scope-board", {
       ops: {
-        grant: {
+        status: {
           cardId: target,
-          op: "wire.set",
-          fixedInput: {
-            wireId: null,
-            targetKind: "card",
-            targetId: victim,
-            who: "everyone",
-            level: "control",
-            ops: null,
-            needsPasskey: false,
-            asks: null,
-            endsAt: null,
-          },
+          op: "site.kv_set",
+          fixedInput: { key: "status" },
+          allowInputKeys: ["value"],
         },
-      } as never,
+      },
+    } as never);
+    for (const forbidden of ["wire.set", "site.configure", "card.delete", "member.create"]) {
+      const configured = await op("site.configure", {
+        cardId,
+        active: { ops: { bad: { cardId: target, op: forbidden } } },
+      });
+      expect(configured.ok, forbidden).toBe(false);
+    }
+    // Defense in depth: even tampering the stored card body with a forbidden op cannot run it.
+    await editActive(cardId, (active) => {
+      active["ops"]!["status"]!["op"] = "wire.set";
     });
-    const answer = await press(host, "grant", "owner@example.com");
-    const body = (await answer.json()) as { error: { code: string; message: string } };
-    expect([answer.status, body.error.code]).toEqual([403, "refused"]);
-    expect(body.error.message).toContain(target);
-    const wires = (await (await dev("/api/state")).json()) as { wires: { targetId: string; who: string }[] };
-    expect(wires.wires.some((each) => each.targetId === victim && each.who === "everyone")).toBe(false);
+    const answer = await press(host, "status", "owner@example.com");
+    expect(answer.status).toBeGreaterThanOrEqual(400);
+    expect(answer.ok).toBe(false);
   });
 
   it("answers an Ask with its Approval page, and shows its state only to the caller", async () => {
@@ -2013,5 +2011,58 @@ describe("the Active Site client module", () => {
     ).arrayBuffer();
     expect(gzipped.byteLength).toBeLessThanOrEqual(4500);
     expect((await visit(host, "/_kitshn/sdk.js", null, { method: "POST" })).status).toBe(405);
+  });
+
+  it("refuses anonymous callers on inbound wire webhooks and throttles wrong secrets before compare", async () => {
+    const vaultId = await vault({ K: "real-secret" });
+    const { host, cardId } = await board("in-hardened", {
+      kv: true,
+      collections: { events: { rules: { create: "control" } } },
+      inbound: {
+        ev: { auth: "wire", target: { kind: "collection", collection: "events" } },
+        hook: {
+          auth: { secretStore: { storeId: vaultId, key: "K" } },
+          target: { kind: "kv", key: "last" },
+          rateLimit: { max: 2, windowSec: 60 },
+        },
+      },
+    } as never);
+    // Even if everyone has `use` on the site, anonymous callers are refused on `auth: "wire"`.
+    await made(
+      "wire.set",
+      {
+        wireId: null,
+        targetKind: "card",
+        targetId: cardId,
+        who: "everyone",
+        level: "use",
+        ops: null,
+        needsPasskey: false,
+        asks: null,
+        endsAt: null,
+      },
+      "wireId",
+    );
+    const anonWire = await visit(host, "/_kitshn/in/ev", null, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ x: 1 }),
+    });
+    expect(await errorCode(anonWire)).toEqual([401, "sign-in"]);
+
+    // Wrong secrets are counted by rateLimit before compare, so a 3rd attempt hits 429.
+    const guess = () =>
+      visit(host, "/_kitshn/in/hook", null, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: "Bearer wrong",
+          "cf-connecting-ip": "198.51.100.7",
+        },
+        body: JSON.stringify({ x: 1 }),
+      });
+    expect((await guess()).status).toBe(401);
+    expect((await guess()).status).toBe(401);
+    expect((await guess()).status).toBe(429);
   });
 });

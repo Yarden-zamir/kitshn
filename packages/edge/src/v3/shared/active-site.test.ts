@@ -457,6 +457,12 @@ describe("op buttons, inbound webhooks, notify and crons", () => {
     for (const bad of [
       { ops: { restart: button({ fixedInput: { cardId: "other" } }) } },
       { ops: { restart: button({ allowInputKeys: ["cardId"] }) } },
+      { ops: { restart: button({ allowInputKeys: ["__proto__"] }) } },
+      { ops: { restart: button({ allowInputKeys: ["constructor"] }) } },
+      { ops: { restart: button({ op: "wire.set" }) } },
+      { ops: { restart: button({ op: "site.configure" }) } },
+      { ops: { restart: button({ op: "card.delete" }) } },
+      { ops: { restart: button({ op: "member.create" }) } },
       { ops: { restart: button({ fixedInput: { service: "web" }, allowInputKeys: ["service"] }) } },
       { ops: { restart: button({ op: "" }) } },
       { ops: { restart: button({ op: "restart" }) } },
