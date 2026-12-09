@@ -13,6 +13,25 @@ kitshn login
 
 On a joined machine, the binary takes the server from `machine.json`. In CI, use `KITSHN_TOKEN=<client id>:<secret>` or the GitHub Actions OIDC token instead of `kitshn login`.
 
+`kitshn login` runs `cloudflared` for the browser sign-in. It finds it on `PATH`, in the data folder of a joined machine (the daemon downloads its own copy there), or in `/opt/homebrew/bin`, `/usr/local/bin` and `/usr/bin`. To use another copy, set `KITSHN_CLOUDFLARED=/path/to/cloudflared`.
+
+`kitshn --help` lists the commands by group, and `kitshn <command> --help` (or `kitshn help <command>`) shows one command's flags and examples. Neither needs a login. When a command fails, its error ends with the command to run next.
+
+### Tab completion
+
+Load the completion script of your shell once:
+
+```sh
+# zsh, in ~/.zshrc after compinit
+eval "$(kitshn completion zsh)"
+# bash, in ~/.bashrc
+source <(kitshn completion bash)
+# fish, in ~/.config/fish/config.fish
+kitshn completion fish | source
+```
+
+Tab completes commands and flags with no network. Once you are signed in (or have `KITSHN_TOKEN`, or `--as-machine` on the line on a joined machine), it also completes names from kitshn: machines for `run`, `ssh`, `cp`, `send` and `--to`, cards for `logs` and `stats`, the Actions of a card for `do`, stores and their key names for `vault`, ops for `op` and `tool call`, and Rooms for `--room`. A Tab waits at most 1.5 s, prints no error, and keeps the names for 15 s in your cache folder (names only, never a value).
+
 ## Keep secrets off your disk: `kitshn vault`
 
 Keep each project's keys in a `secret-store` or `value-store` card instead of a `.env` file. A store is its card id, or its title in any case.

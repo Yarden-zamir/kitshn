@@ -7,10 +7,10 @@ import { CliError, errorText, fail } from "../cli-error.ts";
 import { AskedError, EXIT, callData, isRecord, usage, type LocalSignal } from "./common.ts";
 import { readState, type CardRef, type Remote } from "./remote.ts";
 
-const STORE_KINDS: readonly string[] = ["secret-store", "value-store"];
+export const STORE_KINDS: readonly string[] = ["secret-store", "value-store"];
 
 /** A title as a slug: `Personal Tokens` → `personal-tokens`. */
-const slugOf = (text: string) =>
+export const slugOf = (text: string) =>
   text
     .toLowerCase()
     .split(/[^a-z0-9]+/)

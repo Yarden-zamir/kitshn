@@ -1082,7 +1082,9 @@ export async function login(
   passkey: boolean,
 ) {
   const origin = new URL(server).origin;
-  io.err(`kitshn: log in to ${origin} in the browser.`);
+  io.err(
+    `kitshn: signing in to ${origin} in the browser (if no window opens, open the link that cloudflared prints).`,
+  );
   const kitshn = await accessLogin(`${origin}/`);
   const email = jwtClaims(kitshn).email;
   const client = opClient(server, async () => ({ [ACCESS_TOKEN_HEADER]: kitshn }), fetcher);
@@ -1116,9 +1118,9 @@ export async function login(
   const passkeyLeft =
     passkeyExp === null
       ? ""
-      : ` Passkey valid for ~${Math.max(1, Math.round((passkeyExp * 1000 - Date.now()) / 60_000))}m.`;
+      : ` Passkey sign-in valid for about ${Math.max(1, Math.round((passkeyExp * 1000 - Date.now()) / 60_000))} min.`;
   io.out(
-    `kitshn: logged in to ${origin}${email === null ? "" : ` as ${email}`}. The tokens are in ${where}.${passkeyLeft}`,
+    `kitshn: signed in to ${origin}${email === null ? "" : ` as ${email}`}. Tokens saved in ${where}.${passkeyLeft}`,
   );
   if (hosts.length === 0)
     io.err(

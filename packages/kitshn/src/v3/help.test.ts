@@ -1,0 +1,172 @@
+import { describe, expect, it } from "vitest";
+import { COMMANDS, EXIT, OPTIONS, SERVER_COMMANDS, runCli } from "./cli.ts";
+import { COMMAND_SPECS, flagsOf, specsOf, type FlagSpec } from "./commands.ts";
+import type { CliIo } from "./common.ts";
+import { commandHelp, overview, shellLine, shellQuote, suggest, unknownCommand } from "./help.ts";
+import { SSH_AGENT_OPTIONS } from "./ssh-agent.ts";
+
+type Options = Readonly<
+  Record<
+    string,
+    { readonly type: "string" | "boolean"; readonly multiple?: boolean; readonly short?: string }
+  >
+>;
+
+/** Each flag of `specs` is an option of the parser, with the same type, and each option has a flag. */
+function sameFlags(flags: readonly FlagSpec[], options: Options, ignored: readonly string[] = []) {
+  for (const flag of flags) {
+    const option = options[flag.name];
+    expect(option, `--${flag.name}`).toBeDefined();
+    expect(option!.type, `--${flag.name}`).toBe(flag.value === undefined ? "boolean" : "string");
+    expect(option!.multiple === true, `--${flag.name} multiple`).toBe(flag.multiple === true);
+    expect(option!.short, `--${flag.name} short`).toBe(flag.short);
+  }
+  const named = new Set(flags.map((flag) => flag.name));
+  for (const name of Object.keys(options)) if (!ignored.includes(name)) expect(named, name).toContain(name);
+}
+
+describe("the command registry", () => {
+  it("names the flags that the parsers of runCli and ssh-agent take, both ways", () => {
+    const app = COMMAND_SPECS.filter((spec) => spec.scope === "app" && spec.name !== "ssh-agent");
+    sameFlags(
+      app
+        .flatMap(flagsOf)
+        .filter((flag, index, all) => all.findIndex((each) => each.name === flag.name) === index),
+      OPTIONS,
+    );
+    const agent = COMMAND_SPECS.find((spec) => spec.name === "ssh-agent")!;
+    sameFlags(
+      flagsOf(agent).filter((flag) => flag.name !== "help"),
+      SSH_AGENT_OPTIONS,
+    );
+  });
+
+  it("is the command list of runCli, and gives every visible command a synopsis and an example", () => {
+    expect([...COMMANDS].sort()).toEqual(
+      [...new Set(COMMAND_SPECS.filter((spec) => spec.scope === "app").map((spec) => spec.name))].sort(),
+    );
+    for (const name of ["check", "types", "try", "completion", "help", "__complete"])
+      expect(SERVER_COMMANDS.has(name)).toBe(false);
+    for (const spec of COMMAND_SPECS.filter((each) => !each.hidden)) {
+      expect(spec.examples.length, spec.name).toBeGreaterThan(0);
+      for (const usage of spec.usage) expect(usage.startsWith(spec.name), usage).toBe(true);
+    }
+  });
+});
+
+const io = (out: string[], err: string[], extra: Partial<CliIo> = {}): CliIo => ({
+  // No server, no token and no login: help must not need them.
+  env: {},
+  cwd: "/",
+  out: (line) => out.push(line),
+  err: (line) => err.push(line),
+  write: () => {},
+  fetch: () => Promise.reject(new Error("help must not call kitshn")),
+  login: {
+    read: () => Promise.reject(new Error("help must not read the login")),
+    write: () => Promise.reject(new Error("no")),
+  },
+  ...extra,
+});
+
+describe("kitshn --help", () => {
+  it("groups the commands, one line each, and ends with where the flags are", () => {
+    const text = overview("app");
+    for (const group of ["Apps & recipes", "Machines & remote", "Secrets & devices", "Tools & API", "Shell"])
+      expect(text).toContain(`\n${group}\n`);
+    expect(text).toContain("\n  vault       read and set the keys of your stores\n");
+    expect(text).not.toContain("__complete");
+    // The npm CLI shows no daemon command; the daemon binary shows both.
+    expect(text).not.toContain("  status ");
+    expect(overview("daemon")).toContain("\nDaemon & setup\n  status ");
+    expect(text.split("\n").at(-1)).toBe("Run kitshn <command> --help for flags and examples.");
+    expect(text).not.toContain("\u001b[");
+    expect(overview("app", true)).toContain("\u001b[1mApps & recipes\u001b[0m");
+  });
+
+  it("prints the overview and each command's own help with no server, token or login", async () => {
+    for (const argv of [[], ["--help"], ["-h"], ["help"]]) {
+      const out: string[] = [];
+      expect(await runCli(argv, io(out, []))).toBe(EXIT.ok);
+      expect(out.join("\n")).toBe(overview("app"));
+    }
+    for (const spec of specsOf("app").filter((each) => !each.hidden)) {
+      for (const argv of [
+        [spec.name, "--help"],
+        ["help", spec.name],
+        [spec.name, "-h"],
+      ]) {
+        const out: string[] = [];
+        const err: string[] = [];
+        expect(await runCli(argv, io(out, err)), argv.join(" ")).toBe(EXIT.ok);
+        expect(err).toEqual([]);
+        expect(out.join("\n")).toBe(commandHelp(spec.name, "app"));
+      }
+    }
+  });
+
+  it("shows the synopsis, subcommands, flags and examples of one command", () => {
+    const vault = commandHelp("vault", "app")!;
+    expect(vault).toContain("  kitshn vault get <store> <KEY>");
+    expect(vault).toContain("\nSubcommands\n  list ");
+    expect(vault).toContain("--raw");
+    expect(vault).toContain("--server <url>");
+    expect(vault).toContain("  kitshn vault run personal,work -- npm test");
+    // The daemon binary adds --as-machine, and shows both commands of a shared name.
+    expect(commandHelp("vault", "daemon")).toContain("--as-machine");
+    expect(commandHelp("ssh", "daemon")).toContain("kitshn ssh install");
+    expect(commandHelp("ssh", "app")).not.toContain("ssh install");
+    expect(commandHelp("status", "app")).toBeNull();
+  });
+});
+
+describe("errors that name the next command", () => {
+  it("suggests the closest command for an unknown one, with no wall of usage", async () => {
+    expect(suggest("valut", ["vault", "paste"])).toBe("vault");
+    expect(suggest("sen", ["send", "ssh"])).toBe("send");
+    expect(suggest("xyz", ["vault", "paste"])).toBeNull();
+    const err: string[] = [];
+    expect(await runCli(["valut", "list"], io([], err))).toBe(EXIT.usage);
+    expect(err).toEqual([`kitshn: ${unknownCommand("valut", "app")}`]);
+    expect(err[0]).toBe(
+      "kitshn: unknown command valut.\nDid you mean:\n  kitshn vault\nRun kitshn --help to see all commands.",
+    );
+  });
+
+  it("follows a bad argument with the synopsis of that subcommand", async () => {
+    const err: string[] = [];
+    expect(
+      await runCli(
+        ["vault", "get"],
+        io([], err, { env: { KITSHN_SERVER: "https://kit.example", KITSHN_TOKEN: "a:b" } }),
+      ),
+    ).toBe(EXIT.usage);
+    expect(err).toEqual([
+      "kitshn: vault get needs a store.\nUsage:\n  kitshn vault get <store> <KEY>\nRun kitshn vault --help for flags and examples.",
+    ]);
+  });
+
+  it("names the export of the server, with no synopsis, when no server is set", async () => {
+    const err: string[] = [];
+    expect(await runCli(["vault", "list"], io([], err))).toBe(EXIT.usage);
+    expect(err).toEqual([
+      "kitshn: no kitshn server named. Pass --server <url>, or set it once for this shell:\n  export KITSHN_SERVER=https://kitshn.example.com",
+    ]);
+  });
+
+  it("keeps a -h after the machine of a remote command for that command", async () => {
+    const err: string[] = [];
+    expect(await runCli(["run", "box", "df", "-h"], io([], err))).toBe(EXIT.usage);
+    expect(err[0]).toContain("Pass -- before remote command flags");
+  });
+
+  it("quotes a word for a POSIX shell only when it needs it", () => {
+    expect(shellQuote("vault")).toBe("vault");
+    expect(shellQuote("a b")).toBe("'a b'");
+    expect(shellQuote("")).toBe("''");
+    expect(shellQuote("it's")).toBe("'it'\\''s'");
+    expect(shellLine(["op", "card.move", '{"cardId":"a"}', "$HOME"])).toBe(
+      `op card.move '{"cardId":"a"}' '$HOME'`,
+    );
+  });
+});

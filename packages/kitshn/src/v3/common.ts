@@ -10,6 +10,7 @@ import {
   type OpClient,
 } from "./client.ts";
 import type { LocalClipboard } from "./clip.ts";
+import type { Scope } from "./commands.ts";
 import type { LoginStore } from "./login.ts";
 import type { OpenSocket, Sink } from "./session.ts";
 import type { TryDeps } from "./try.ts";
@@ -20,9 +21,20 @@ import type { TryDeps } from "./try.ts";
  */
 export const EXIT = { ok: 0, failed: 1, usage: 2, asked: 3, remote: 255 } as const;
 
-export class UsageError extends CliError {}
+/** Bad arguments, which exit 2. `synopsis`: the CLI prints the synopsis of the command after the message. */
+export class UsageError extends CliError {
+  readonly synopsis: boolean;
+  constructor(message: string, synopsis = true) {
+    super(message);
+    this.synopsis = synopsis;
+  }
+}
 export const usage = (text: string): never => {
   throw new UsageError(text);
+};
+/** A missing setting, such as the server: exit 2 like bad arguments, with no synopsis, which would not help. */
+export const missing = (text: string): never => {
+  throw new UsageError(text, false);
 };
 
 /** An op that waits for an Ask. The approver answers on `/ask/<askId>`; the same command then runs once (K-1714). */
@@ -36,9 +48,13 @@ export function dataOf(client: OpClient, name: string, answer: OpAnswer): unknow
   if (answer.ok) return answer.data;
   if ("askId" in answer)
     throw new AskedError(
-      `${name} waits for approval. Approve it here: ${askLink(client.server, answer.askId)}`,
+      `${name} waits for approval. Approve it here: ${askLink(client.server, answer.askId)}\n` +
+        `Then run the same command again. To wait for the answer first:\n  kitshn asks wait ${answer.askId}`,
     );
-  const hint = answer.error.code === "passkey" ? " Run it again with --passkey from a passkey session." : "";
+  const hint =
+    answer.error.code === "passkey"
+      ? "\nSign in with your passkey, then run the same command again with --passkey:\n  kitshn login --passkey"
+      : "";
   return fail(`${name}: ${answer.error.message} (${answer.error.code}).${hint}`);
 }
 
@@ -51,6 +67,10 @@ export type LocalSignal = Extract<SignalName, "INT" | "TERM" | "HUP">;
 
 export interface CliIo {
   readonly env: Readonly<Record<string, string | undefined>>;
+  /** Whether `out` is a terminal that takes ANSI colors (`wantsColor` of help.ts), for the help text. */
+  readonly color?: boolean;
+  /** The commands of this binary, for help and completion: the daemon binary sets `daemon`; `app` by default. */
+  readonly scope?: Scope;
   readonly cwd: string;
   /** Results: JSON, URLs and log lines. */
   readonly out: (line: string) => void;

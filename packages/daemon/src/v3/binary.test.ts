@@ -39,6 +39,19 @@ describe("the compiled daemon", () => {
     expect(servers.status, servers.stderr).toBe(0);
   });
 
+  it("answers help and a Tab with no login: the help module and the completion of the app CLI", () => {
+    const help = run("--help");
+    expect(help.status, help.stderr).toBe(0);
+    expect(help.stdout).toContain("Daemon & setup");
+    const vault = run("vault", "--help");
+    expect(vault.status, vault.stderr).toBe(0);
+    expect(vault.stdout).toContain("kitshn vault - read and set the keys of your stores");
+    const tab = run("__complete", "--shell", "bash", "--", "sta");
+    expect(tab.status, tab.stderr).toBe(0);
+    expect(tab.stdout).toBe("stats\nstate\nstatus\n");
+    expect(tab.stderr).toBe("");
+  });
+
   it("writes the editor types of a recipe, with no tsc or source beside the binary", () => {
     const app = join(folder, "app");
     mkdirSync(app);

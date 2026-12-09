@@ -5,6 +5,7 @@ import { text } from "node:stream/consumers";
 import { fileURLToPath } from "node:url";
 import { CliError, errorText } from "../cli-error.ts";
 import type { CliIo, LocalSignal } from "./common.ts";
+import { wantsColor } from "./help.ts";
 
 const SIGNALS: readonly LocalSignal[] = ["INT", "TERM", "HUP"];
 
@@ -29,6 +30,7 @@ export function processIo(): CliIo & { readonly close: () => void } {
   const sibling = join(dirname(fileURLToPath(import.meta.url)), "kitshn-ssh.mjs");
   return {
     env: process.env,
+    color: wantsColor(process.stdout, process.env),
     cwd: process.cwd(),
     out: (line) => console.log(line),
     err: (line) => console.error(line),

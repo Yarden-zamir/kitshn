@@ -178,7 +178,10 @@ export function credentials(
         const tokens = await loginTokens(login, new URL(server).origin);
         // The passkey route has its own Access app: without its token, Access sends the call to a login page.
         const token = call?.passkey
-          ? (liveToken(tokens.passkey) ?? fail("run kitshn login --passkey first."))
+          ? (liveToken(tokens.passkey) ??
+            fail(
+              "this call needs a fresh passkey sign-in. Sign in with your passkey, then run the command again:\n  kitshn login --passkey",
+            ))
           : tokens.kitshn;
         return { [ACCESS_TOKEN_HEADER]: token };
       };

@@ -6,7 +6,7 @@ import { posix, win32 } from "node:path";
 import { parseArgs } from "node:util";
 import { exitLog, updateGate } from "../boot.ts";
 import { type Platform, pathsFor, versionJson } from "../service.ts";
-import { USAGE, defaultPluginSocket } from "./cli-shared.ts";
+import { defaultPluginSocket } from "./cli-shared.ts";
 
 declare const KITSHN_VERSION: string;
 const VERSION = typeof KITSHN_VERSION === "string" ? KITSHN_VERSION : "dev";
@@ -85,7 +85,8 @@ export type Command =
   | { readonly kind: "status" | "mesh"; readonly config: DaemonConfig; readonly json: boolean }
   /**
    * `asMachine`: `--as-machine`, the explicit choice to act as the whole machine. `cardId`: the card of `inspect`;
-   * null for the whole kitshn and for the other commands.
+   * null for the whole kitshn and for the other commands. `argv`: the words after `kitshn`, for the message that
+   * names the same command with `--as-machine`.
    */
   | {
       readonly kind: ReadCommand;
@@ -93,6 +94,7 @@ export type Command =
       readonly json: boolean;
       readonly asMachine: boolean;
       readonly cardId: string | null;
+      readonly argv: readonly string[];
     }
   /**
    * A command of the v3 app CLI, with the machine file that gives it the server and the token, and the plugin socket
@@ -108,7 +110,8 @@ export type Command =
       readonly data?: string;
     }
   | { readonly kind: "version"; readonly json: boolean }
-  | { readonly kind: "help"; readonly app: boolean }
+  /** `command`: the command of `kitshn <command> --help` or `kitshn help <command>`; null for the overview. */
+  | { readonly kind: "help"; readonly command: string | null }
   | { readonly kind: "setup"; readonly name: SetupCommand; readonly args: ReadonlyArray<string> }
   /** The job-shim of one Job (job-shim.ts): the daemon starts it, never a person. */
   | { readonly kind: "job-shim"; readonly folder: string }
@@ -126,14 +129,21 @@ export type Command =
       readonly data?: string;
     }
   | { readonly kind: "fail"; readonly error: string }
-  | { readonly kind: "usage"; readonly error: string };
+  /** `command`: the command whose synopsis follows the error; null for none. */
+  | { readonly kind: "usage"; readonly error: string; readonly command: string | null };
 
 const isPlatform = (os: string): os is Platform => os === "linux" || os === "darwin" || os === "win32";
 
 /** The plugin socket of the daemon: `KITSHN_PLUGINS_SOCKET` when it is not empty, else `defaultPluginSocket`. */
 const pluginSocketOf = (os: Platform, env: Record<string, string | undefined>, data: string) =>
   env["KITSHN_PLUGINS_SOCKET"] || defaultPluginSocket(os, data);
-const isHelp = (args: readonly string[]) => args.includes("--help") || args.includes("-h");
+/** `--help` or `-h` among the words before `--`: after it, they belong to a remote command. */
+const isHelp = (args: readonly string[]) => {
+  const split = args.indexOf("--");
+  const own = split < 0 ? args : args.slice(0, split);
+  return own.includes("--help") || own.includes("-h");
+};
+const AS_MACHINE = "--as-machine";
 
 /** The command of this start from its arguments and environment. The defaults are the paths of kitshn 2. */
 export function parseCommand(
@@ -142,18 +152,24 @@ export function parseCommand(
   os: string,
   home?: string,
 ): Command {
-  const [name, ...rest] = argv;
+  // `kitshn --as-machine <command> ...` reads as `kitshn <command> --as-machine ...`, so the flag may go first.
+  const words = argv[0] === AS_MACHINE && argv.length > 1 ? [argv[1]!, AS_MACHINE, ...argv.slice(2)] : argv;
+  const [name, ...rest] = words;
   if (name === "--version" || name === "-v" || name === "version") {
     const json = rest.length === 1 && rest[0] === "--json" && name === "version";
-    if (rest.length > 0 && !json) return { kind: "usage", error: `unexpected argument ${rest.join(" ")}` };
+    if (rest.length > 0 && !json)
+      return { kind: "usage", error: `unexpected argument ${rest.join(" ")}`, command: "version" };
     return { kind: "version", json };
   }
-  if (name === undefined || name === "help" || name === "--help" || name === "-h")
-    return { kind: "help", app: false };
+  if (name === undefined || name === AS_MACHINE || name === "--help" || name === "-h")
+    return { kind: "help", command: null };
+  if (name === "help") return { kind: "help", command: rest[0] ?? null };
   if (name === "job-shim")
     return rest.length === 1 && rest[0] !== ""
       ? { kind: "job-shim", folder: rest[0]! }
-      : { kind: "usage", error: "job-shim takes one folder" };
+      : { kind: "usage", error: "job-shim takes one folder", command: null };
+  const setup = (isSetupCommand(name) && name !== "ssh") || (name === "ssh" && rest[0] === "install");
+  if (setup && isHelp(rest)) return { kind: "help", command: name };
   if (name === "ssh" && rest[0] === "install") return { kind: "setup", name: "ssh", args: rest.slice(1) };
   // K-1705: kitshn 2 rotates the key over its own local socket; daemon v3 has no rotation message yet.
   if (name === "rotate-key")
@@ -170,8 +186,9 @@ export function parseCommand(
   const daemonCommand =
     name === "run" ? !isAppRun(rest) : name === "status" || name === "mesh" || isReadCommand(name);
   if (!daemonCommand) {
-    if (isHelp(rest) && name !== "ssh-shim") return { kind: "help", app: true };
-    if (!isPlatform(os)) return { kind: "usage", error: `kitshn has no machine paths for ${os}` };
+    // The app CLI answers `--help` of its own commands itself, before it asks for an identity (machine-cli.ts).
+    if (!isPlatform(os))
+      return { kind: "usage", error: `kitshn has no machine paths for ${os}`, command: null };
     const paths = home === undefined ? pathsFor(os, env) : pathsFor(os, env, home);
     const files = {
       machineFile: paths.config,
@@ -179,9 +196,12 @@ export function parseCommand(
       pluginSocketNamed: Boolean(env["KITSHN_PLUGINS_SOCKET"]),
       data: paths.data,
     };
-    return name === "ssh-shim" ? { kind: "ssh-shim", argv: rest, ...files } : { kind: "app", argv, ...files };
+    return name === "ssh-shim"
+      ? { kind: "ssh-shim", argv: rest, ...files }
+      : { kind: "app", argv: words, ...files };
   }
-  if (isHelp(rest)) return { kind: "help", app: false };
+  if (isHelp(rest)) return { kind: "help", command: name };
+  const usage = (error: string): Command => ({ kind: "usage", error, command: name });
   let parsed;
   try {
     parsed = parseArgs({
@@ -197,21 +217,21 @@ export function parseCommand(
       },
     });
   } catch (error) {
-    return { kind: "usage", error: error instanceof Error ? error.message : String(error) };
+    return usage(error instanceof Error ? error.message : String(error));
   }
   const positionals = name === "inspect" ? parsed.positionals.slice(1) : parsed.positionals;
-  if (positionals.length > 0) return { kind: "usage", error: `unexpected argument ${positionals.join(" ")}` };
+  if (positionals.length > 0) return usage(`unexpected argument ${positionals.join(" ")}`);
   const { values } = parsed;
-  if (name === "run" && values.json !== undefined) return { kind: "usage", error: "run takes no --json" };
+  if (name === "run" && values.json !== undefined) return usage("run takes no --json");
   if ((name === "run" || name === "status" || name === "mesh") && values["as-machine"] !== undefined)
-    return { kind: "usage", error: `${name} takes no --as-machine` };
-  if (!isPlatform(os)) return { kind: "usage", error: `kitshn has no daemon for ${os}` };
+    return usage(`${name} takes no --as-machine`);
+  if (!isPlatform(os)) return usage(`kitshn has no daemon for ${os}`);
 
   const server = values.server ?? (env["KITSHN_SERVER"] || null);
   if (server !== null) {
     const protocol = URL.canParse(server) ? new URL(server).protocol : null;
     if (protocol !== "https:" && protocol !== "http:")
-      return { kind: "usage", error: `the server ${server} is no http or https address` };
+      return usage(`the server ${server} is no http or https address`);
   }
   const paths = home === undefined ? pathsFor(os, env) : pathsFor(os, env, home);
   const path = os === "win32" ? win32 : posix;
@@ -230,13 +250,14 @@ export function parseCommand(
   if (name === "run") return { kind: "run", config };
   if (name === "status" || name === "mesh") return { kind: name, config, json: values.json ?? false };
   // Only a read command is left here; the check tells the compiler so.
-  if (!isReadCommand(name)) return { kind: "usage", error: `kitshn does not know ${name}` };
+  if (!isReadCommand(name)) return usage(`kitshn does not know ${name}`);
   return {
     kind: name,
     config,
     json: values.json ?? false,
     asMachine: values["as-machine"] ?? false,
     cardId: name === "inspect" ? (parsed.positionals[0] ?? null) : null,
+    argv: words.filter((word) => word !== AS_MACHINE),
   };
 }
 
@@ -280,8 +301,14 @@ async function main() {
       );
       return;
     case "help": {
-      const app = (await import("kitshn/v3")).USAGE;
-      console.log(command.app ? app : `${USAGE}\n${app}`);
+      // The help module imports only the command registry, so help answers fast and with no login.
+      const help = await import("kitshn/help");
+      const color = help.wantsColor(process.stdout, process.env);
+      if (command.command === null) return void console.log(help.overview("daemon", color));
+      const text = help.commandHelp(command.command, "daemon", color);
+      if (text !== null) return void console.log(text);
+      console.error(`kitshn: ${help.unknownCommand(command.command, "daemon")}`);
+      process.exit(2);
       return;
     }
     case "status":
@@ -308,11 +335,15 @@ async function main() {
       console.error(`kitshn: ${command.error}`);
       process.exit(1);
       return;
-    case "usage":
-      // C6 of the UX audit: bad arguments exit 2, with the next step.
-      console.error(`kitshn: ${command.error}\n${USAGE}`);
+    case "usage": {
+      // C6 of the UX audit: bad arguments exit 2, with the synopsis of the command as the next step.
+      const { usageHint } = await import("kitshn/help");
+      console.error(
+        `kitshn: ${command.error}${command.command === null ? "" : `\n${usageHint(command.command, "daemon")}`}`,
+      );
       process.exit(2);
       return;
+    }
     case "run": {
       const { config } = command;
       exitLog(config.os, config.data, VERSION, log);
