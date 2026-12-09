@@ -57,3 +57,8 @@ A `site` card with a backend at `/_kitshn/*` ([architecture.md section 1.5](arch
 ## Endpoint cards
 
 - **Endpoint cards: Shipped.** An `endpoint` card calls an outside https API with a key from a `secret-store`: `endpoint.configure`, the `/endpoint/<cardId>/<path>` proxy and the loopback mesh slug ([#492](https://github.com/Yarden-zamir/kitshn/pull/492) "endpoint cards, an outside API called with a key that stays in a secret store"). The map creates and configures them, and the demo map has one. Guide: [docs/user/endpoints.md](../user/endpoints.md).
+
+## Devices
+
+- **Ephemeral clipboard: Shipped.** `clipboard.write`, `clipboard.read` and `clipboard.clear` keep a text slot in the memory of the Durable Object for at most 15 minutes, and `kitshn clip` and `kitshn paste` use it ([#494](https://github.com/Yarden-zamir/kitshn/pull/494) "ephemeral cross-device clipboard"). Guide: [docs/user/local-cli.md](../user/local-cli.md#copy-text-between-your-devices-kitshn-clip-and-kitshn-paste).
+- **Offline file drops: Shipped.** `files.drop_offline` and `kitshn send --offline` keep a file in R2 until the daemon of the machine connects and takes it into its inbox ([#496](https://github.com/Yarden-zamir/kitshn/pull/496) "offline file drops"). Guide: [docs/user/local-cli.md](../user/local-cli.md#send-to-a-machine-that-is-offline---offline).

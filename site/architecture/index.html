@@ -303,7 +303,9 @@
               <dt>One more Durable Object per Active Site</dt>
               <dd>Its keys, rows, upload list, queued hook calls and crons, in SQLite. A plain static site has none.</dd>
               <dt>R2</dt>
-              <dd>Pages and files, Active Site uploads, backups of Compose apps, and the source of a deploy while it runs</dd>
+              <dd>Pages and files, Active Site uploads, backups of Compose apps, the source of a deploy while it runs, and files of <code>kitshn send --offline</code> until their machine takes them</dd>
+              <dt>The Durable Object's memory</dt>
+              <dd>The text of <code>kitshn clip</code>, for 15 minutes at most. Never in SQLite, R2 or the history.</dd>
               <dt>Access, DNS, routes, tunnels</dt>
               <dd>Compiled from the map by one reconciler. kitshn can rebuild them at any time.</dd>
             </dl>
@@ -357,7 +359,7 @@
           <div class="card fact reveal">
             <span class="fact-icon" aria-hidden="true">🛰️</span>
             <h3>Sessions over the tunnel</h3>
-            <p><code>kitshn run</code>, <code>ssh</code>, <code>cp</code>, <code>send</code>, <code>forward</code> and live logs move their bytes in a Session: one WebSocket to the machine through its tunnel. The op answers a Pass, and the daemon checks it. No bytes pass through the Durable Object.</p>
+            <p><code>kitshn run</code>, <code>ssh</code>, <code>cp</code>, <code>send</code>, <code>forward</code> and live logs move their bytes in a Session: one WebSocket to the machine through its tunnel. The op answers a Pass, and the daemon checks it. No bytes pass through the Durable Object. Only <code>send --offline</code> stores a file, in R2, until the machine connects.</p>
           </div>
           <div class="card fact reveal">
             <span class="fact-icon" aria-hidden="true">🔑</span>
