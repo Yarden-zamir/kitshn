@@ -5,6 +5,7 @@ import { applyTheme, readTheme } from "./app/theme.ts";
 import { httpRoomsSource } from "./rooms/source.ts";
 import "./styles/tokens.css";
 import "./styles/primitives.css";
+import "./styles/controls.css";
 import "./ask/ask.css";
 import "./rooms/rooms.css";
 import "./viewers/viewers.css";
