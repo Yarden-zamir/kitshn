@@ -68,19 +68,26 @@ jobs:
           name: kitshn-edge
           path: packages/edge/dist/kitshn-v3-edge.tar.gz
 
-  release:
+  # H5: the build of a release runs the code of the commit (`pnpm install`, build scripts), so it holds no write token.
+  # `publish` holds `contents: write`, checks nothing out and runs only `gh release` on the files of this job.
+  build-release:
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     needs: [check]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
-      contents: write
+      contents: read
+    outputs:
+      sha: ${{ steps.commit.outputs.sha }}
     steps:
       - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.pr && format('refs/pull/{0}/head', inputs.pr) || '' }}
-      # The commit that this job builds: the PR head of a dispatch, else the pushed or tested commit.
-      - run: echo "KITSHN_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+          persist-credentials: false
+      # The commit that this job builds: the PR head of a dispatch, else the pushed commit. A step output, set before
+      # any code of the commit runs, so no later step can change what `publish` tags.
+      - id: commit
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v7
         with:
@@ -105,16 +112,8 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: kitshn-edge
-      # K-617: one release per commit, edge-<version>, that nothing changes later, with SHA256SUMS. The
-      # Worker names its version; join, update and deploy download from that release only. The rolling
-      # "edge" release stays for the bootstrap of a new account.
-      - name: Publish edge-<version> and the rolling edge release, or pr-<n>-<version>
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          PR: ${{ inputs.pr }}
+      - name: Collect the release files
         run: |
-          version="${KITSHN_SHA:0:12}"
           # Not "assets/": the repo has a folder of that name.
           out="$RUNNER_TEMP/release"
           mkdir "$out"
@@ -127,7 +126,42 @@ jobs:
           for daemon in kitshn-linux-arm64 kitshn-linux-x64 kitshn-darwin-arm64 kitshn-darwin-x64 kitshn-windows-x64.exe; do
             gzip -9 -n -c "packages/daemon/dist/v3/$daemon" > "$out/$daemon.gz"
           done
-          (cd "$out" && sha256sum * > SHA256SUMS)
+          (cd "$out" && sha256sum -- * > SHA256SUMS)
+      - uses: actions/upload-artifact@v7
+        with:
+          name: kitshn-release
+          path: ${{ runner.temp }}/release/
+          if-no-files-found: error
+
+  publish:
+    needs: [build-release]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: kitshn-release
+          path: release
+      # K-617: one release per commit, edge-<version>, that nothing changes later, with SHA256SUMS. The
+      # Worker names its version; join, update and deploy download from that release only. The rolling
+      # "edge" release stays for the bootstrap of a new account.
+      - name: Publish edge-<version> and the rolling edge release, or pr-<n>-<version>
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR: ${{ inputs.pr }}
+          KITSHN_SHA: ${{ needs.build-release.outputs.sha }}
+        run: |
+          case "$KITSHN_SHA" in
+            *[!0-9a-f]* | "") echo "Not a commit: $KITSHN_SHA"; exit 1 ;;
+          esac
+          test "${#KITSHN_SHA}" -eq 40
+          version="${KITSHN_SHA:0:12}"
+          out="$PWD/release"
+          # The files are those that the build listed, and nothing else.
+          (cd "$out" && sha256sum -c --strict SHA256SUMS && test "$(find . -maxdepth 1 -type f | wc -l)" -eq "$(($(wc -l < SHA256SUMS) + 1))")
           # K-723: a PR build gets its own prerelease and never touches edge-<version> or the rolling edge release.
           if [ -n "$PR" ]; then
             tag="pr-$PR-$version"
@@ -156,7 +190,7 @@ jobs:
 
   deploy:
     if: (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && !inputs.pr)) && github.ref == 'refs/heads/main'
-    needs: [release]
+    needs: [publish]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment:
