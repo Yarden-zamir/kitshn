@@ -29,6 +29,7 @@ export const MACHINE_PLUGIN_KINDS: Readonly<Record<string, readonly string[]>> =
   localhost: ["local-port"],
   ports: ["port"],
   beam: [PLACE_KIND],
+  "ssh-agent": [PLACE_KIND],
 };
 
 export const BUILT_IN_CARD_KINDS: ReadonlySet<string> = new Set([

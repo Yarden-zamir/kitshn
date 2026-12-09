@@ -11,6 +11,8 @@
     "./skill": "./src/skill.ts",
     "./cli-error": "./src/cli-error.ts",
     "./beam": "./src/beam.ts",
+    "./ssh-agent": "./src/ssh-agent.ts",
+    "./ssh-key": "./src/ssh-key.ts",
     "./v3": "./src/v3/index.ts"
   },
   "imports": {

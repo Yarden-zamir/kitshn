@@ -104,6 +104,8 @@ export type Command =
       readonly machineFile: string;
       readonly pluginSocket: string;
       readonly pluginSocketNamed: boolean;
+      /** The data folder of the daemon, for `ssh-agent init` (`daemonData` of the app CLI). */
+      readonly data?: string;
     }
   | { readonly kind: "version"; readonly json: boolean }
   | { readonly kind: "help"; readonly app: boolean }
@@ -120,6 +122,8 @@ export type Command =
       readonly machineFile: string;
       readonly pluginSocket: string;
       readonly pluginSocketNamed: boolean;
+      /** The data folder of the daemon, for `ssh-agent init` (`daemonData` of the app CLI). */
+      readonly data?: string;
     }
   | { readonly kind: "fail"; readonly error: string }
   | { readonly kind: "usage"; readonly error: string };
@@ -173,6 +177,7 @@ export function parseCommand(
       machineFile: paths.config,
       pluginSocket: pluginSocketOf(os, env, paths.data),
       pluginSocketNamed: Boolean(env["KITSHN_PLUGINS_SOCKET"]),
+      data: paths.data,
     };
     return name === "ssh-shim" ? { kind: "ssh-shim", argv: rest, ...files } : { kind: "app", argv, ...files };
   }

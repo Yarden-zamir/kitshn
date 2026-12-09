@@ -1,4 +1,4 @@
-// Daemon v3 wiring: the tables, the plugin host with the five built-in plugins, the link proxy, the plugin socket, the
+// Daemon v3 wiring: the tables, the plugin host with the six built-in plugins, the link proxy, the plugin socket, the
 // session endpoint and the Jobs, the backup engine and the `/connect` loop. `main.ts` loads this file after the
 // start gate.
 import type { CardId } from "@kitshn/core/client";
@@ -60,6 +60,7 @@ import { recoverReleases } from "./plugins/compose-release.ts";
 import { METRICS_INTERVAL_MS, Metrics, readHost } from "./metrics.ts";
 import { beamPlugin, desktopNotify, inboxOf } from "./plugins/beam.ts";
 import { localhostPlugin } from "./plugins/localhost.ts";
+import { sshAgentEnv, sshAgentPlugin } from "./plugins/ssh-agent.ts";
 import { type PublicAddresses, portsPlugin } from "./plugins/ports.ts";
 import { type Argv, type Runner, bunRunner, errorText } from "./run.ts";
 import { probeEdge, probeTunnel, sessionProblem } from "./session-health.ts";
@@ -165,6 +166,8 @@ export interface DaemonOptions {
   readonly inbox?: string;
   /** How `beam.send` shows a desktop notification. Missing: the one of this platform. */
   readonly notify?: (title: string, body: string) => void;
+  /** The upstream agent socket of `ssh-agent.sign`, or null for none. Missing: `KITSHN_SSH_AGENT_UPSTREAM`. */
+  readonly sshAgentUpstream?: string | null;
   /** Restarts a stuck tunnel service (tunnel-watchdog.ts). Missing: no restart, as in a dev `kitshn run`. */
   readonly tunnelWatch?: TunnelWatch;
   /** How often the daemon checks direct Sessions and the tunnel. Missing: every minute. */
@@ -533,6 +536,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
   const sessionService: Service =
     "unix" in listen ? { kind: "unix", path: listen.unix } : { kind: "port", port: listen.port };
   const placeId = identity.machineId as CardId;
+  const sshAgent = sshAgentEnv(process.env);
   let current: Connection | null = null;
   const metrics = new Metrics({
     runner,
@@ -557,6 +561,18 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
     beamPlugin({
       inbox: options.inbox ?? inboxOf(process.env, homedir()),
       notify: options.notify ?? desktopNotify(),
+      log,
+    }),
+    sshAgentPlugin({
+      data,
+      upstream: options.sshAgentUpstream === undefined ? sshAgent.upstream : options.sshAgentUpstream,
+      allow: sshAgent.allow,
+      allowRaw: sshAgent.allowRaw,
+      ownSockets: [
+        options.pluginSocket,
+        ...(process.platform === "win32" ? [] : [linkSocketPath(data, options.pluginSocket, pluginAccess)]),
+        ...("unix" in listen ? [listen.unix] : []),
+      ],
       log,
     }),
   ]);

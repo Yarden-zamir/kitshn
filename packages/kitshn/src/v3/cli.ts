@@ -1,4 +1,4 @@
-// The v3 CLI: `check`, `types`, `deploy`, `logs`, `share`, `try`, `op`, `tool`, `mcp`, `vault`, `git-cred`, `send`, `login` and the remote commands of
+// The v3 CLI: `check`, `types`, `deploy`, `logs`, `share`, `try`, `op`, `tool`, `mcp`, `vault`, `git-cred`, `send`, `ssh-agent`, `login` and the remote commands of
 // remote.ts. Every command but `check`, `types` and `try` calls `/op/<plugin>.<op>` (or `/deploy/op/<plugin>.<op>` for GitHub Actions OIDC), the
 // same endpoint as the UI and `/mcp`.
 import { execFileSync } from "node:child_process";
@@ -64,9 +64,10 @@ import { mcpStdio } from "./mcp-stdio.ts";
 import { syncRun } from "./sync-run.ts";
 import { toolArguments, toolCall, toolList, type McpTarget } from "./tool.ts";
 import { send } from "./send.ts";
+import { isLocalSshAgent, sshAgentCommand } from "./ssh-agent.ts";
 import { vault } from "./vault.ts";
 
-export { EXIT, type CliIo };
+export { EXIT, isLocalSshAgent, type CliIo };
 
 export const USAGE = `kitshn check [--dir <app>] [--server <url>]     run and check kitshn.recipe.ts; with --server, also
                                                its plugin configs, env values and the stored recipe
@@ -118,6 +119,14 @@ kitshn cp <from> <to>                          copy a file or folder into the fo
                                                <machine>:<path>
 kitshn send <path> <machine> [--name <file>]   send one file into ~/Downloads/kitshn-inbox of a machine that
                                                is online (op beam.send), with a desktop notification there
+kitshn ssh-agent --target <machine> [--socket <path>] [--ask-timeout <s>] [--env] [-- <command...>]
+                                               an SSH agent whose keys stay on <machine>: each signature is
+                                               op ssh-agent.sign there, after its Ask; with -- <command>, the
+                                               command gets SSH_AUTH_SOCK; --env prints it for a shell
+kitshn ssh-agent init [--data <dir>] [--comment <label>] [--force]
+                                               make the Ed25519 key that this machine's daemon signs with
+kitshn ssh-agent list [--target <machine>] [--json]
+                                               the keys of <machine>, or the key of this machine
 kitshn stats <card> [--window 1h|6h|24h] [--kind place|compose] [--json]
                                                the CPU, memory and disk of a machine, or the CPU, memory,
                                                health and preview cap of a Compose app; default 6h
@@ -1160,6 +1169,7 @@ export const SERVER_COMMANDS: ReadonlySet<string> = new Set([
   "connect",
   "cp",
   "send",
+  "ssh-agent",
   "jobs",
   "stats",
   "asks",
@@ -1192,6 +1202,26 @@ function timeoutOf(value: string | undefined): number | null {
     : usage("--timeout takes seconds.");
 }
 
+/** The client of the kitshn at `--server` or `KITSHN_SERVER`, with the credentials of `io`. */
+function serverOf(serverFlag: string | undefined, io: CliIo, call: CallOptions) {
+  const server = serverFlag ?? io.env["KITSHN_SERVER"] ?? "";
+  if (!URL.canParse(server)) return usage("Name the kitshn server with --server or KITSHN_SERVER.");
+  const fetcher = io.fetch ?? fetch;
+  const store = io.login ?? systemStore(io.env);
+  const auth = io.credentials ?? credentials(server, io.env, fetcher, store);
+  const target: remote.Remote = {
+    client: opClient(server, auth, fetcher, call),
+    io,
+    fetch: fetcher,
+    login: store,
+  };
+  return { server, fetcher, store, auth, target };
+}
+
+/** The command word of `argv`, read loosely: the first positional. */
+const commandOf = (argv: readonly string[]) =>
+  parseArgs({ args: [...argv], options: OPTIONS, allowPositionals: true, strict: false }).positionals[0];
+
 /** Runs one CLI command. Never throws a `CliError`: it prints it and returns the exit code. */
 export async function runCli(argv: readonly string[], io: CliIo): Promise<number> {
   // The words after `--` are the remote command of `run` and `ssh`; kitshn reads none of their flags.
@@ -1200,6 +1230,11 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
   const tail = split < 0 ? [] : argv.slice(split + 1);
   let command: string | undefined;
   try {
+    // `ssh-agent` has flags of its own: its `--env` is a switch.
+    if (commandOf(own) === "ssh-agent") {
+      command = "ssh-agent";
+      return await sshAgentCommand(own, tail, io, (server, call) => serverOf(server, io, call).target);
+    }
     let parsed;
     try {
       parsed = parseArgs({ args: [...own], options: OPTIONS, allowPositionals: true, strict: true });
@@ -1244,10 +1279,13 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
       io.err(USAGE);
       return command === undefined ? EXIT.ok : EXIT.usage;
     }
-    const server = values.server ?? io.env["KITSHN_SERVER"] ?? "";
-    if (!URL.canParse(server)) return usage("Name the kitshn server with --server or KITSHN_SERVER.");
-    const fetcher = io.fetch ?? fetch;
-    const store = io.login ?? systemStore(io.env);
+    // Every op of the command goes with its --passkey and --intent.
+    const call: CallOptions = {
+      passkey: values.passkey ?? false,
+      ...(values.intent === undefined ? {} : { intent: values.intent }),
+    };
+    const { server, fetcher, store, auth, target } = serverOf(values.server, io, call);
+    const client = target.client;
     if (command === "login")
       return await remote.login(
         server,
@@ -1257,15 +1295,7 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
         io.accessLogin ?? cloudflaredLogin,
         values.passkey ?? false,
       );
-    // Every op of the command goes with its --passkey and --intent.
-    const call: CallOptions = {
-      passkey: values.passkey ?? false,
-      ...(values.intent === undefined ? {} : { intent: values.intent }),
-    };
-    const auth = io.credentials ?? credentials(server, io.env, fetcher, store);
-    const client = opClient(server, auth, fetcher, call);
     const mcp: McpTarget = { server, credentials: auth, fetch: fetcher };
-    const target: remote.Remote = { client, io, fetch: fetcher, login: store };
     const required = (name: "card" | "hostname") => values[name] ?? usage(`${command} needs --${name}.`);
     const flags: remote.RunFlags = {
       cwd: values.cwd ?? null,

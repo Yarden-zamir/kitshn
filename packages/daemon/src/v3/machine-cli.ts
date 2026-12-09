@@ -574,7 +574,7 @@ async function ops(config: DaemonConfig, json: boolean, asMachine: boolean, io: 
  */
 async function app(
   argv: readonly string[],
-  files: MachineFiles,
+  files: MachineFiles & { readonly data?: string },
   io: MachineIo,
   shim = false,
 ): Promise<number> {
@@ -584,6 +584,7 @@ async function app(
     COMMANDS,
     SERVER_COMMANDS,
     SSH_PROXY_FLAG,
+    isLocalSshAgent,
     USAGE: APP_USAGE,
   } = await import("kitshn/v3");
   // The ProxyCommand of `kitshn ssh` joins the Session of its parent, so it needs no identity.
@@ -603,8 +604,11 @@ async function app(
     io.err(`kitshn: kitshn does not know ${args[0] ?? ""}\n${USAGE}\n${APP_USAGE}`);
     return 2;
   }
-  const run = (routed: MachineIo) => (shim ? runSshShim(args, routed) : runCli(args, routed));
-  if (!SERVER_COMMANDS.has(command)) return run(io);
+  const run = (routed: MachineIo) =>
+    shim
+      ? runSshShim(args, routed)
+      : runCli(args, files.data === undefined ? routed : { ...routed, daemonData: files.data });
+  if (!SERVER_COMMANDS.has(command) || isLocalSshAgent(args)) return run(io);
   const server = shim || typeof values.server !== "string" ? null : values.server;
   const route = await routeOf(
     server,

@@ -99,6 +99,37 @@ The file goes into `~/Downloads/kitshn-inbox` on the machine, and the machine sh
 
 `kitshn send` calls the op `beam.send` on the machine's place card. It runs no shell and writes only into the inbox. To let a friend send you files and do nothing else, give them a Wire to your machine with `ops: ["beam.send"]`. To use another inbox folder, set `KITSHN_INBOX_DIR` for the daemon of the machine.
 
+## Sign with SSH keys of another machine: `kitshn ssh-agent`
+
+A VPS or a scratch machine can log in with SSH and sign git commits with a key that stays on your home machine. The VPS holds no private key.
+
+On the home machine, make a key that its daemon signs with, or point the daemon at an agent that you trust:
+
+```sh
+kitshn ssh-agent init                 # prints the public key line and its SHA256 fingerprint
+# or, for the daemon service: KITSHN_SSH_AGENT_UPSTREAM=/path/to/agent.sock
+# and, to offer only some keys: KITSHN_SSH_AGENT_ALLOW=SHA256:abc...,SHA256:def...
+```
+
+The daemon never reads the `SSH_AUTH_SOCK` of your desktop on its own. Add the public key line to `authorized_keys` of the servers, or to GitHub as a signing key.
+
+On the VPS, run a command with the agent, or keep one running for a shell:
+
+```sh
+# One-time git setup on the VPS for signed commits:
+git config --global gpg.format ssh
+git config --global user.signingkey "$(kitshn ssh-agent list --target home --json | ...)" # or paste the ssh-ed25519 line
+
+kitshn ssh-agent --target home -- git commit -S -m "fix"
+kitshn ssh-agent --target home -- ssh deploy@server
+kitshn ssh-agent --target home --socket ~/.ssh/kitshn.sock --env   # prints SSH_AUTH_SOCK=...; serves until Ctrl-C
+kitshn ssh-agent list --target home                                # the keys that home offers
+```
+
+Each signature is the op `ssh-agent.sign` on the place card of `home`, at level `control` (so broad `use` Wires never gain SSH signing by surprise). For a VPS that should sign with approval and have no shell access, give it two narrow Wires to `home`: `view` with `ops: ["ssh-agent.identities"]` (silent key listing) and `control` with `ops: ["ssh-agent.sign"]` plus an approver (and optional passkey).
+
+When a signature asks for approval, the agent prints the `/ask` link and a short `#digest` tag and waits (`--ask-timeout`, default 120 seconds); if the client disconnects or times out, the pending Ask is cancelled. The approver reads what the bytes sign—such as `SSH login as deploy on host SHA256:... (#a1b2c3d4)` or `SSHSIG git (#a1b2c3d4)`—and can match the `#digest` tag against the terminal. Approving **Once** binds that exact payload; timed approvals (`10m`, `forever`, etc.) grant `ssh-agent.sign` for any payload during that window. Blind/raw payloads are refused unless the signer daemon sets `KITSHN_SSH_AGENT_ALLOW_RAW=1`. The daemon re-parses the bytes and refuses any mismatch. The agent never adds, removes, or locks keys. The socket is `0600`, in a folder that only you can enter; it requires a Unix socket (Linux and macOS, not Windows).
+
 ## Reach your cards from local tools: `kitshn mesh`
 
 On a joined machine, the loopback mesh lets a browser, `curl` or a script reach the cards that the machine has Wires to, with no login. The daemon adds the machine's token.

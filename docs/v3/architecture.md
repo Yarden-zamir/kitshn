@@ -9,7 +9,7 @@ This is the canonical from-scratch specification for the `v3` rewrite of kitshn.
 kitshn v3 has **one small kernel** and **one plugin contract** across **three runtimes**:
 
 1. **Built-in edge modules (Cloudflare Worker + SQLite DO):** Plain TypeScript modules compiled into the Worker (`cf-access`, `github`, `stores`, `cf-app`, `files`).
-2. **Machine plugins (Bun Daemon):** Built-in daemon modules (`compose`, `localhost`, `ports`, `exec`, `beam`) and external local processes (`t3`, `claude-proxy`, custom deployers like `nix`) speaking over the daemon's local Unix socket / named pipe. Built-in plugins like `ports` may use their own DNS/nftables helpers directly without contorting the common contract.
+2. **Machine plugins (Bun Daemon):** Built-in daemon modules (`compose`, `localhost`, `ports`, `exec`, `beam`, `ssh-agent`) and external local processes (`t3`, `claude-proxy`, custom deployers like `nix`) speaking over the daemon's local Unix socket / named pipe. Built-in plugins like `ports` may use their own DNS/nftables helpers directly without contorting the common contract.
 3. **Remote HTTPS plugins (post-cutover):** Any HTTPS endpoint (e.g. another free-plan Worker) speaking the same contract over signed HTTP `POST`. The contract supports this from day one; the HTTP runner and extra SSO verifiers ship right after the cutover.
 
 A **Place** is a host that runs workloads: either a **machine** (daemon) or the **Cloudflare edge** (Worker).
@@ -54,6 +54,7 @@ All plugin operation names are namespaced by plugin kind: `<plugin>.<op>` (e.g. 
 | `ports` | Machine (built-in) | `port` | `open_door`, `backup` hook (e.g. Minecraft worlds), `remove` | DNS `A`/`AAAA`/`SRV` + nftables doors + relay |
 | `exec` | Machine (built-in) | *(on `place`)* | The session endpoint and the Jobs of the machine. The ops are kernel ops on the `place` card or an app card: `exec.run` (a Pass, or with `wait` the exit code and output), `exec.ssh`, `exec.forward`, `action.<name>`, `ports.connect` and `jobs.*` | `tunnel`: the session host (K-637) |
 | `beam` | Machine (built-in) | *(on `place`)* | `beam.send` (`session` at `use`): streams one file directly into the machine's inbox (`~/Downloads/kitshn-inbox`) with no shell and no R2 | None (uses session host) |
+| `ssh-agent` | Machine (built-in) | *(on `place`)* | `ssh-agent.identities` (`call` at `view`) and `ssh-agent.sign` (`call` at `use`, with an Ask that names what the bytes sign): signs SSH logins and SSHSIG for `kitshn ssh-agent` on another machine, with the managed key of `kitshn ssh-agent init` or an opt-in upstream agent. The daemon parses the bytes again and refuses words that do not match them | None |
 | `t3` / `claude-proxy` | Machine (external) | `t3`, `t3-*` / `claude-proxy`, `claude-proxy-*` | `check`, `link`, `state`, `attest`, `call-op`, optional `logs` | `tunnel` (local port) |
 
 ### 1.4 The local plugin socket
