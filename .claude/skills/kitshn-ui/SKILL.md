@@ -121,6 +121,7 @@ Every view imports shared components from `packages/ui/src/primitives/` — neve
 - **Map on mobile:** Top-aligned room-snap with thumb-reachable controls.
 - **Standalone Approval route (`/ask/<askId>`):** Separate Vite entry point (`ask.html`, <= 15 KB gzip route-own code + shared React 19 chunk) that never imports the map canvas. Must fit one phone screen: header (`ASK 1 OF N`, status pill, `Map ↗`), caller → target + command block, Duration strip (`Once`, `15m`, `1h`, `24h`, `∞`), Scope strip (`This card` / `Whole Room`, `This op` / `Full level`), live 1-line Wire preview, and sticky bottom bar (`Deny` 35% / `Approve · <duration>` 65%).
 - **Shared CSS counts against the `/ask` budget:** put map-only CSS in `app/app.css` or next to its map component, not in `styles/primitives.css` (see `.claude/skills/kitshn-pr-flow/SKILL.md` for the `bundle-guard.ts` rule and local build check).
+- **Do not dynamically import map panels that use shared primitives:** lazy-loading a map component that imports `Tag` or `lib/kernel.ts` forces Vite to split them out of the `/ask` chunk, adding ~0.5 KB gzip and risking the 15.0 KB budget. Keep map panels statically imported with the map.
 
 ## 5. Map Rules
 
