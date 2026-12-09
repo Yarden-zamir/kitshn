@@ -18,7 +18,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../app/App.tsx";
 import { PluginOpRefused } from "../lib/op.ts";
 import type { SessionTransport } from "../lib/stream.ts";
-import type { RunAction } from "./actions.ts";
+import type { ActionSchedule, ActionSchedulesSource, RunAction } from "./actions.ts";
 import type { AppOpsSource, CardDiagnostics } from "./app-ops.ts";
 import { CardOps, type CardOpsProps } from "./AppOps.tsx";
 import { RIFFLE_ACTIONS } from "./demo-exec.ts";
@@ -129,6 +129,7 @@ function renderOps(props: Partial<CardOpsProps> = {}) {
     source: fakeSource(),
     jobs: fakeJobs(),
     runAction: vi.fn<RunAction>(async () => ({ ok: true, data: { kind: "started", jobId: "run-1" } })),
+    actionSchedules: vi.fn<ActionSchedulesSource>(async () => []),
     graph,
     viewer: YOU,
     now: Date.UTC(2026, 11, 1, 12),
@@ -423,6 +424,106 @@ describe("CardOps", () => {
     );
     expect(source.remove).toHaveBeenCalledWith("riffle", false);
     expect(await screen.findByText("No Wire gives you CONTROL on riffle.")).toBeTruthy();
+  });
+});
+
+describe("scheduled Actions", () => {
+  const NOW = Date.UTC(2026, 11, 1, 12);
+  const NIGHTLY = {
+    title: "Back up",
+    level: "control",
+    run: ["restic", "backup", "media"],
+    schedule: "0 3 * * *",
+    notify: "on-fail",
+    cwd: "/srv/media",
+    secrets: ["restic-7c2e"],
+    grantedBy: "you",
+  };
+  const RESTART = { title: "Restart", level: "use", run: ["systemctl", "restart", "nas"] };
+  /** A machine in Home lab, where you hold control with no passkey: its Actions run on its host. */
+  const nas = card("nas", "place", {
+    roomId: "home-lab" as RoomId,
+    body: { title: "nas", actions: { restart: RESTART, nightly: NIGHTLY } },
+  });
+  const withNas = buildGraph({
+    ...demo,
+    cards: [
+      ...demo.cards,
+      nas,
+      card("restic-7c2e", "secret-store", { roomId: "home-lab" as RoomId, body: { name: "Restic keys" } }),
+    ],
+  });
+  const row = (patch: Partial<ActionSchedule> = {}): ActionSchedule => ({
+    actionName: "nightly",
+    schedule: "0 3 * * *",
+    nextRunAt: Date.UTC(2026, 11, 2, 3),
+    lastRunAt: Date.UTC(2026, 11, 1, 3),
+    lastJobId: "job-9",
+    lastOutcome: "started",
+    ...patch,
+  });
+  const schedulesOf = (read: ActionSchedulesSource) => vi.fn<ActionSchedulesSource>(read);
+
+  it("shows the Actions of a machine card, with the cron, notify policy, folder and store names", async () => {
+    const actionSchedules = schedulesOf(async () => [row()]);
+    renderOps({ card: nas, graph: withNas, now: NOW, actionSchedules });
+    const actions = await screen.findByRole("region", { name: "Actions" });
+    const nightly = within(actions).getByRole("listitem", { name: "Back up" });
+    expect(within(nightly).getByText("0 3 * * * UTC")).toBeTruthy();
+    expect(within(nightly).getByText("Notify on fail")).toBeTruthy();
+    expect(within(nightly).getByText("in /srv/media")).toBeTruthy();
+    expect(within(nightly).getByText("Stores: Restic keys")).toBeTruthy();
+    expect(await within(nightly).findByText(/^Next run .* · last run .* started$/)).toBeTruthy();
+    expect(actionSchedules).toHaveBeenCalledWith("nas");
+    // An Action with nothing more to say keeps its plain button.
+    expect(within(actions).getByRole("button", { name: "Restart" })).toBeTruthy();
+  });
+
+  it("runs a scheduled Action by hand like any other", async () => {
+    const { runAction } = renderOps({ card: nas, graph: withNas, now: NOW });
+    await userEvent.click(await screen.findByRole("button", { name: "Back up" }));
+    expect(runAction).toHaveBeenCalledWith(
+      "nas",
+      expect.objectContaining({ name: "nightly", schedule: "0 3 * * *" }),
+      {},
+      { passkey: false, intent: undefined },
+    );
+  });
+
+  it("keeps the cron and the Run button when an older Worker has no actions.schedules", async () => {
+    const actionSchedules = schedulesOf(async () => null);
+    renderOps({ card: nas, graph: withNas, now: NOW, actionSchedules });
+    const nightly = await screen.findByRole("listitem", { name: "Back up" });
+    await waitFor(() => expect(actionSchedules).toHaveBeenCalled());
+    expect(within(nightly).getByText("0 3 * * * UTC")).toBeTruthy();
+    expect(within(nightly).queryByText(/Next run/)).toBeNull();
+    expect(screen.queryByText(/Next runs are hidden/)).toBeNull();
+    expect(within(nightly).getByRole("button", { name: "Back up" })).toBeTruthy();
+  });
+
+  it("says in plain text when the schedules do not load", async () => {
+    const actionSchedules = schedulesOf(async () => {
+      throw new PluginOpRefused("kitshn is busy.");
+    });
+    renderOps({ card: nas, graph: withNas, now: NOW, actionSchedules });
+    expect(await screen.findByText("Next runs are hidden: kitshn is busy.")).toBeTruthy();
+  });
+
+  it("gives no time for a skipped tick, whose last run time belongs to an earlier run", async () => {
+    const actionSchedules = schedulesOf(async () => [row({ lastOutcome: "skipped:offline" })]);
+    renderOps({ card: nas, graph: withNas, now: NOW, actionSchedules });
+    expect(await screen.findByText(/^Next run .* · last run skipped, the machine was offline$/)).toBeTruthy();
+  });
+
+  it("reads no schedules for a card whose Actions have none", async () => {
+    const actionSchedules = schedulesOf(async () => []);
+    const plain = card("nas", "place", {
+      roomId: "home-lab" as RoomId,
+      body: { title: "nas", actions: { restart: RESTART } },
+    });
+    renderOps({ card: plain, graph: withNas, now: NOW, actionSchedules });
+    expect(await screen.findByRole("button", { name: "Restart" })).toBeTruthy();
+    expect(actionSchedules).not.toHaveBeenCalled();
   });
 });
 

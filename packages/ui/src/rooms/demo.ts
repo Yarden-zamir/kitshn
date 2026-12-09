@@ -33,7 +33,15 @@ import {
 } from "../viewers/stores.ts";
 import { applyCall, k105Refusal, pauseModeOf } from "./apply.ts";
 import { appKindOf, type AppOpsSource, type CardDiagnostics } from "./app-ops.ts";
-import { JELLYFIN_RELEASE, RIFFLE_ACTIONS, RIFFLE_RELEASES, demoJobs, demoLogs } from "./demo-exec.ts";
+import {
+  JELLYFIN_RELEASE,
+  RIFFLE_ACTIONS,
+  RIFFLE_RELEASES,
+  STUDIO_ACTIONS,
+  demoActionSchedules,
+  demoJobs,
+  demoLogs,
+} from "./demo-exec.ts";
 import { demoFetchMeta } from "./demo-meta.ts";
 import {
   DEMO_ENV_CARDS,
@@ -154,6 +162,7 @@ export function demoGraph(now: number): GraphInput {
         status: "online",
         address: "studio.example.com",
         labels: ["deploy", "docker"],
+        actions: STUDIO_ACTIONS,
       }),
       card("pi", "place", "machines", { title: "pi", status: "offline" }),
       card(
@@ -937,6 +946,7 @@ export function demoRoomsSource({
     apps: demoAppOps(wait, () => snapshot.graph),
     jobs,
     runAction: jobs.run,
+    actionSchedules: demoActionSchedules(wait),
     stores,
     recipes: demoRecipes(wait),
     devices,

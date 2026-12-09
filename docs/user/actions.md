@@ -1,0 +1,108 @@
+# Card Actions: named commands, by hand or on a schedule
+
+An Action is a named command of a card. People and agents run it with one click on the map or with `kitshn do`, and never see or send the command itself. An Action with a `schedule` also runs on that cron, with no one at the keyboard: a nightly backup, an image cleanup or a cache refresh.
+
+## Which cards take Actions
+
+Any card that runs on a machine takes Actions:
+
+- the machine card itself (`place`): its Actions run on the host;
+- a `compose-app` card: an Action runs in one of its services, or on the host;
+- any other card placed on a machine.
+
+A card on no machine has no Actions. Only an Action of a `compose-app` card names a `service`.
+
+## Define Actions in a recipe
+
+A `compose` app takes `actions`. For a card that the recipe does not deploy, such as a machine, use `cardActions`:
+
+```ts
+import { action, cardActions, defineApps } from "kitshn";
+
+export default defineApps({
+  nightly: cardActions({
+    card: "nas", // the machine card; the default is the app key
+    actions: {
+      backup: action({
+        title: "Back up",
+        level: "control",
+        run: () => ["restic", "backup", "media"],
+        schedule: "0 3 * * *", // every day at 03:00 UTC
+        notify: "on-fail",
+        cwd: "/srv",
+        secrets: ["restic-keys"], // the store card that holds RESTIC_PASSWORD
+      }),
+      prune: action({ title: "Prune", level: "control", run: () => ["restic", "prune"] }),
+    },
+  }),
+});
+```
+
+`kitshn deploy` sends the whole set with `actions.configure`, so an Action that you drop from the recipe leaves the card too.
+
+The fields of `action()`:
+
+| Field | What it does |
+| --- | --- |
+| `title`, `level` | The button text, and what a caller needs on the card: `use` or `control`. |
+| `run` | Returns the argv. Each param becomes `{name}` inside one argument. |
+| `params` | Typed params: `param.int`, `param.oneOf` or `param.string`. A scheduled Action takes no params. |
+| `service` | The Compose service that runs it (compose apps only). Without it, it runs on the host. |
+| `schedule` | A 5-field cron in UTC, such as `0 3 * * *`. |
+| `notify` | When a run pushes its caller: `on-fail`, `always` or `never` (default). A scheduled run pushes the Member who defined it. A failed Job always shows in the bell. |
+| `cwd` | The folder of a host Action. An Action with a `service` takes no `cwd`. |
+| `secrets` | Up to 10 `secret-store` or `value-store` cards. The process gets their keys as variables. |
+
+## Define Actions without a recipe
+
+Call `actions.configure` with the card and the full set of Actions. Send `null` or `{}` to remove them all.
+
+```sh
+kitshn op actions.configure '{
+  "cardId": "nas",
+  "actions": {
+    "backup": {
+      "title": "Back up", "level": "control", "run": ["restic", "backup", "media"],
+      "schedule": "0 3 * * *", "notify": "on-fail", "cwd": "/srv", "secrets": ["restic-keys"]
+    }
+  }
+}'
+```
+
+Who may define Actions:
+
+- The caller needs `control` on the card.
+- A host Action runs a command on the machine, so the caller also needs `exec.run` or full `control` on the machine.
+- Each store in `secrets` needs `use`.
+- Only a signed-in Member defines Actions: not `everyone`, and not a pull request preview.
+
+kitshn records the change in History. Undo does not bring back earlier Actions: run `actions.configure` again. `card.create` and `card.set_data` refuse the `actions` key, and an Active Site button cannot call `actions.*` ops.
+
+## Run an Action
+
+On the map, open the card. The Actions section has one button for each Action that you may run. An Action with params opens a form first.
+
+From a terminal:
+
+```sh
+kitshn do nas backup
+kitshn do riffle migrate step=14 --detach
+```
+
+A manual run checks your own Wires: the level of the Action on the card, and `use` on each of its stores. A Wire can grant one Action only, with `ops: ["action.<name>"]`.
+
+## How a schedule runs
+
+- kitshn runs a scheduled Action as a detached Job of the Member who defined it. kitshn writes that Member into the Action as `grantedBy`; a recipe cannot set it.
+- Before each run, kitshn checks that this Member still has `control` on the card and the machine and store rights above, with no passkey and no Ask. When the Member loses one, the run is skipped.
+- kitshn skips a run when kitshn is paused or the machine is offline. It does not catch up on missed runs: the next run is the next cron time.
+
+`actions.schedules` lists the schedules of a card. It needs `view` on the card.
+
+```sh
+kitshn op actions.schedules '{"cardId":"nas"}'
+```
+
+Each row has `actionName`, `schedule`, `nextRunAt`, `lastRunAt`, `lastJobId` and `lastOutcome`. The outcome is `started`, `failed` (the Job did not start), `skipped:paused`, `skipped:unauthorized` or `skipped:offline`. A skipped run keeps the `lastRunAt` of the run before it.
+
+On the map, a scheduled Action shows its cron, its next run, its last run, its notify policy, its folder and the names of its stores. The map never shows a store value. The output of each run is under Deploys / Jobs.

@@ -24,7 +24,7 @@ import { httpRecipes, type RecipesSource } from "../viewers/recipes.ts";
 import { httpSites, type SitesSource } from "../viewers/active-site.ts";
 import { httpEndpoints, type EndpointsSource } from "../viewers/endpoint.ts";
 import { httpStores, type StoresSource } from "../viewers/stores.ts";
-import { httpRunAction, type RunAction } from "./actions.ts";
+import { httpActionSchedules, httpRunAction, type ActionSchedulesSource, type RunAction } from "./actions.ts";
 import { httpAppOps, type AppOpsSource } from "./app-ops.ts";
 import { httpDevices, type DevicesSource } from "./devices.ts";
 import { cardFace } from "./face.ts";
@@ -118,6 +118,8 @@ export interface RoomsSource {
   readonly jobs: JobsSource;
   /** Runs an Action of a card (`action.<name>`), detached. */
   readonly runAction: RunAction;
+  /** `actions.schedules`: the next and last run of each scheduled Action of a card. */
+  readonly actionSchedules: ActionSchedulesSource;
   /** The `stores` plugin ops of secret and value store cards, and the env ops of app cards. */
   readonly stores: StoresSource;
   /** The compiled recipes that production deploys stored. */
@@ -242,6 +244,7 @@ export const httpRoomsSource: RoomsSource = {
   apps: httpAppOps,
   jobs: httpJobs,
   runAction: httpRunAction,
+  actionSchedules: httpActionSchedules,
   stores: httpStores,
   recipes: httpRecipes,
   siteMeta: httpSiteMeta,

@@ -20,6 +20,7 @@ The source of truth is [docs/v3/architecture.md](https://github.com/Yarden-zamir
 | Small folder or single file in R2 | `site()` or `file()` | A `site` or `file` card (`files.publish`). |
 | Site with shared state, rows, SQL, uploads, live updates, hooks or op buttons, and no server | `site({ output, state, kv, live, collections, ... })` | An Active Site: a `site` card with its own SQLite Durable Object at `/_kitshn/*` (see [Active Sites](#active-sites)). |
 | TCP or UDP game server port | `ports()` | A `ports` card on a machine. |
+| Named commands, by hand or on a UTC cron, for a card that already runs on a machine (the machine itself, or any placed card) | `cardActions({ card, actions })` | The `actions` of that card (`actions.configure`); see [Card Actions](#card-actions-named-commands-by-hand-or-on-a-schedule). |
 | Custom external plugin | `plugin(kind, config, options?)` | `<kind>.deploy`. |
 
 ## The recipe: `kitshn.recipe.ts`
@@ -73,7 +74,7 @@ export default defineApps(({ repo }) => {
 - Each Compose deploy keeps a release on the machine (its images tagged `kitshn-rel/<card>:<release>-<service>`, its settings with `${VAR}` lines and no values), the last 5 by default (`KITSHN_KEEP_RELEASES` on the daemon, 1 to 20). `kitshn rollback <card>` starts the one before the active release with no rebuild; the map shows them under Deployments.
 - When a store value that an app reads changes after its deploy, the card shows "Out of date". `kitshn redeploy <card>` (or Redeploy on the map) starts the active release again with the current values when kitshn's stores give every key, else runs the repo's `kitshn.yml` (it needs `workflow_dispatch`), else prints the `kitshn deploy` command to run.
 - A Worker gets literals and values as plain vars and secrets as secret bindings. TypeScript `main` modules are bundled with esbuild. `KITSHN_ARTIFACT_PATH` / `KITSHN_ARTIFACTS` take a folder from an earlier build job.
-- `actions` (`compose` only): `action({ title, level, service?, params?, run })` with `param.int({ min, max })`, `param.oneOf([...])` or `param.string({ pattern, maxLength? })`. `run` gets a slot per param, which becomes `{name}` in its one argument. Callers run it with `kitshn do <card> <name> param=value`. A Wire grants one Action with `ops: ["action.<name>"]`.
+- `actions` (`compose` and `cardActions`): `action({ title, level, service?, params?, run, schedule?, notify?, cwd?, secrets? })` with `param.int({ min, max })`, `param.oneOf([...])` or `param.string({ pattern, maxLength? })`. `run` gets a slot per param, which becomes `{name}` in its one argument. Callers run it with `kitshn do <card> <name> param=value`. A Wire grants one Action with `ops: ["action.<name>"]`. `schedule`, `notify`, `cwd` and `secrets`: see [Card Actions](#card-actions-named-commands-by-hand-or-on-a-schedule).
 - `backup`: `compose({ backup: { service, dump } })` backs up every named volume after the dump; `ports` takes one path; `plugin` takes 1+ paths. Backups are off until the kitshn admin sets the Worker variable `KITSHN_V3_BACKUP=1` (with `KITSHN_BACKUP_KEY`). Then they run daily at 03:00 UTC (with a measured R2 guard) and on demand via `backup.run`, `backup.list`, and `backup.restore`.
 - `plugin("nix", { flake: ".#app" }, { card?, env?, stores?, backup? })` passes `config` to `nix.deploy`. The app options stay in the third argument, so they never clash with config keys.
 - Editor types: `kitshn types` writes `kitshn-env.d.ts` (the module types and the services of the Compose file); with `--server`, also the Room and Member names, the store keys and the plugin configs of that kitshn, so `from`, `key` and `plugin()` configs are checked. Add `/// <reference path="./kitshn-env.d.ts" />` when no tsconfig includes it. It holds names only; keep it out of a public repo when its names are private.
@@ -137,6 +138,39 @@ The five kinds of Active Site:
 - Agent ops on a site card: `site.configure`, `site.kv_get`, `site.kv_set`, `site.kv_patch`, `site.kv_delete` (key `state` is the state document), `site.rows_list`, `site.rows_mutate`, `site.sql`, `site.deliveries`, `site.replay`, `site.uploads_stats`, `site.export` and `site.import`.
 - Limits: 500 keys per scope, 256 KiB per value or row, 32 collections of 10,000 rows, 500 rows per query, 10,000 uploads, 200 queued calls. A deleted site card keeps its data 7 days for Undo, then kitshn purges it.
 - Cost on the Cloudflare Free plan: SQLite Durable Objects run there, a `SiteDO` uses no compute while nothing wakes it, live sockets hibernate (the SDK `ping` gets its `pong` without waking the object), and R2 includes 10 GB of storage.
+
+## Card Actions: named commands, by hand or on a schedule
+
+Any card that runs on a machine takes Actions: the machine (`place`) card, a `compose-app`, or any card placed on a machine. Use a scheduled Action instead of a crontab on the machine: kitshn checks the Wires before each run, records a Job with its output, and pushes on failure. Guide: [docs/user/actions.md](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/actions.md).
+
+```ts
+import { action, cardActions, defineApps } from "kitshn";
+
+export default defineApps({
+  maintenance: cardActions({
+    card: "nas", // the machine card id; the default is the app key
+    actions: {
+      backup: action({
+        title: "Back up",
+        level: "control",
+        run: () => ["restic", "backup", "media"],
+        schedule: "0 3 * * *", // 5-field cron, UTC
+        notify: "on-fail", // "always" | "never" (default)
+        cwd: "/srv",
+        secrets: ["restic-keys"], // store cards whose keys the process gets, at most 10
+      }),
+      prune: action({ title: "Prune", level: "control", run: () => ["restic", "prune"] }),
+    },
+  }),
+});
+```
+
+- `kitshn deploy` sends the whole set with `actions.configure`, so an Action that the recipe drops leaves the card. Without a recipe: `kitshn op actions.configure '{"cardId":"nas","actions":{...}}'`; `null` or `{}` removes all.
+- Defining Actions needs `control` on the card, `exec.run` or full `control` on the machine for a host Action (no `service`), and `use` on each store in `secrets`. Only a signed-in Member defines them; a pull request preview cannot. `card.create` and `card.set_data` refuse the `actions` key, and Undo never restores earlier Actions.
+- `service` is for a `compose-app` only, and an Action with a `service` takes no `cwd`. A scheduled Action takes no `params`.
+- A scheduled run is a detached Job of the Member who defined the Actions (kitshn stamps `grantedBy`; a recipe never sets it). Before each run kitshn checks that Member's Wires again, with no passkey and no Ask. kitshn skips the run when that Member lost access, kitshn is paused, or the machine is offline, and never catches up on missed runs. `notify` pushes that Member.
+- `kitshn op actions.schedules '{"cardId":"nas"}'` (`view`) lists `actionName`, `schedule`, `nextRunAt`, `lastRunAt`, `lastJobId` and `lastOutcome` (`started`, `failed`, `skipped:paused`, `skipped:unauthorized`, `skipped:offline`). The map shows the same in the Actions section of the card.
+- Run one by hand with `kitshn do nas backup`. A manual run checks the caller's own Wires, including `use` on each store of the Action.
 
 ## Endpoint cards: call an outside API without its key
 
@@ -225,7 +259,7 @@ A machine is a `place` card. Name it by its machine name or its card id. Each co
 | --- | --- |
 | `kitshn run <machine> [-n] [--cwd <dir>] [--env K=V]... [--secrets <store>]... [--detach] [--notify] [--json] [--timeout <s>] -- <command...>` | `exec.run`: runs the command with stdin, stdout and stderr byte for byte, and exits with its exit code (128 + the signal number when a signal ended it). `-n` sends no stdin. `--secrets` puts the keys of a store card in the environment (it needs `use` on the store). `--json` waits on kitshn and prints `{ exitCode, signal, stdout, stderr, truncated }`, with no stdin and output capped at 256 KiB; `--timeout` goes with `--json` only. `--detach` prints the Job id and leaves the Job running. `--notify` pushes you when it ends. |
 | `kitshn run <machine> --sync [--dir <path>] [--out <path>]... [--cwd <subdir>] [--env K=V]... [--secrets <store>]... -- <command...>` | One-shot remote compute on a copy of a local folder (default: the current folder). It sends the files that git shows (tracked and untracked, without the ignored ones), or outside a repo every file but `.git` and `node_modules`, to a new scratch folder on the machine; runs the command in it (or in `--cwd`, a path inside it) with its output streamed; copies each `--out` path back into the folder; and deletes the scratch folder, also after a failure or Ctrl-C. Without `--out` it is one `exec.run` call whose script removes the folder on the machine even if the CLI drops; with `--out` it is two (run, then copy back and delete). The calls of a run are the same each time, so an Ask approved `once` matches when you run the command again. It exits with the command's code. The command gets no stdin. `--out` and `--cwd` take relative paths that stay inside the folder, and a symlink that points outside the folder is neither sent nor copied back. Example: `kitshn run gpu-box --sync --out dist -- make build`. Needs `sh` and `tar` on the machine. |
-| `kitshn do <card> <action> [<param>=<value>]... [--secrets <store>]... [--stdin] [--detach] [--json]` | Runs an Action of the card (`action.<name>`) with typed params. An Action takes no `--env`: its environment comes from its `--secrets` stores only. |
+| `kitshn do <card> <action> [<param>=<value>]... [--secrets <store>]... [--stdin] [--detach] [--notify] [--json]` | Runs an Action of the card (`action.<name>`) with typed params, on a machine card or any card placed on one. An Action takes no `--env`: its environment comes from its own `secrets` and the `--secrets` stores only. `--notify` pushes you when it ends, over the Action's own `notify`. |
 | `kitshn ssh [<user>@]<machine> [--user <name>] [-- <command...>]` | Runs OpenSSH with a short-lived key and certificate (`exec.ssh`), through kitshn: no open port and no key on the machine. It logs in as the user that the machine's daemon runs as, the only user that it may name. The first `kitshn ssh` to a machine keeps its host key in `known_hosts` of the kitshn config folder (`~/.config/kitshn`). |
 | `kitshn forward <machine> <port>[:<local>]` | Forwards a TCP port of the machine's loopback to `localhost` (`exec.forward`). Needs no sshd. Runs until Ctrl-C. |
 | `kitshn connect <port card> [--port <local>]` | Connects to a TCP `port` card on `localhost` (`ports.connect`) and prints `connect to localhost:<port>`. |

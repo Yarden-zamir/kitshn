@@ -2074,6 +2074,20 @@ button.chip:hover .chip-tag {
   flex-wrap: wrap;
   gap: 6px;
 }
+/* An Action with a schedule, notify policy, folder or stores: its details, then its button; they stack when narrow. */
+.card-action-row {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.card-action-row .ops-item-main {
+  min-width: 12rem;
+}
+/* A cron is exact text: show it as typed, not uppercased like other tags. */
+.action-cron .tag {
+  font-family: var(--mono);
+  text-transform: none;
+  letter-spacing: 0;
+}
 /* The output of one Job under its list (CardJobs.tsx). */
 .job-output {
   display: grid;

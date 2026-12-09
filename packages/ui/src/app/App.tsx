@@ -1288,6 +1288,7 @@ function CardPanel({
           source={source.apps}
           jobs={source.jobs}
           runAction={source.runAction}
+          actionSchedules={source.actionSchedules}
           graph={graph}
           viewer={snapshot.viewer}
           now={now}

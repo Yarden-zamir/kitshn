@@ -1,11 +1,11 @@
-// The `?demo=1` fake of remote execution: the Actions of `riffle`, the Jobs of each app card (one of each state, `lost`
-// too), and a Session transport that plays scripted output, so the Session viewer, Attach, Stop and the Action buttons
-// all run with no Worker.
+// The `?demo=1` fake of remote execution: the Actions of `riffle` and of the machine `studio` with their schedules, the
+// Jobs of each app card (one of each state, `lost` too), and a Session transport that plays scripted output, so the
+// Session viewer, Attach, Stop and the Action buttons all run with no Worker.
 import type { CardId, JobId, JobView, MemberId, SessionGrant } from "@kitshn/core/client";
 import type { PluginOpResult } from "../lib/op.ts";
 import type { SessionHandlers } from "../lib/session.ts";
 import type { SessionTransport, StreamLine, StreamSource } from "../lib/stream.ts";
-import type { RunAction } from "./actions.ts";
+import type { ActionSchedulesSource, RunAction } from "./actions.ts";
 import type { JobsSource } from "./jobs.ts";
 
 const MINUTE = 60_000;
@@ -14,7 +14,8 @@ const STEP_MS = 450;
 
 /**
  * The `actions` body key of `riffle`: no params, an int param, an enum param, and one on the host, which also needs
- * control on `studio`, so it waits for your passkey.
+ * control on `studio`, so it waits for your passkey. The host one also runs nightly, in its folder, with the restic
+ * password from the store `secrets`.
  */
 export const RIFFLE_ACTIONS = {
   restart: {
@@ -37,7 +38,28 @@ export const RIFFLE_ACTIONS = {
     service: "web",
     params: { scope: { type: "enum", values: ["feeds", "images", "all"] } },
   },
-  snapshot: { title: "Snapshot media", level: "control", run: ["restic", "backup", "/srv/riffle/media"] },
+  snapshot: {
+    title: "Snapshot media",
+    level: "control",
+    run: ["restic", "backup", "media"],
+    schedule: "30 2 * * *",
+    notify: "on-fail",
+    cwd: "/srv/riffle",
+    secrets: ["secrets"],
+    grantedBy: "you",
+  },
+} as const;
+
+/** The `actions` body key of the machine `studio`, as `cardActions` deploys it: a nightly cleanup of old images. */
+export const STUDIO_ACTIONS = {
+  prune: {
+    title: "Prune images",
+    level: "control",
+    run: ["docker", "image", "prune", "--all", "--force", "--filter", "until=168h"],
+    schedule: "0 3 * * *",
+    notify: "on-fail",
+    grantedBy: "you",
+  },
 } as const;
 
 type Script = readonly (readonly ["stdout" | "stderr", string])[];
@@ -282,6 +304,35 @@ const SPOOL: Readonly<Record<string, { readonly out: string; readonly err: strin
     err: "",
   },
 };
+
+/** The next time at `hour:minute` UTC after `now`, as a daily cron fires. */
+function nextDaily(now: number, hour: number, minute: number): number {
+  const day = new Date(now);
+  const at = Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate(), hour, minute);
+  return at > now ? at : at + 24 * HOUR;
+}
+
+/** `actions.schedules` of the demo: the last nightly run of each scheduled Action started. */
+export function demoActionSchedules(wait: () => Promise<unknown>): ActionSchedulesSource {
+  return async (cardId) => {
+    await wait();
+    const now = Date.now();
+    const row = (actionName: string, schedule: string, hour: number, minute: number) => {
+      const nextRunAt = nextDaily(now, hour, minute);
+      return {
+        actionName,
+        schedule,
+        nextRunAt,
+        lastRunAt: nextRunAt - 24 * HOUR,
+        lastJobId: `${cardId}-${actionName}-nightly`,
+        lastOutcome: "started",
+      };
+    };
+    if (cardId === "studio") return [row("prune", STUDIO_ACTIONS.prune.schedule, 3, 0)];
+    if (cardId === "riffle") return [row("snapshot", RIFFLE_ACTIONS.snapshot.schedule, 2, 30)];
+    return [];
+  };
+}
 
 /** The jobs ops of the demo. A stop ends the Job; an Action run adds a running Job. */
 export function demoJobs(wait: () => Promise<unknown>): JobsSource & { readonly run: RunAction } {
