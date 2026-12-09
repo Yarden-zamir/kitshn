@@ -675,6 +675,12 @@ async function runPlugin(
   if (unchecked) {
     const scoped = siteButtonRefusal(graph, caller, null, now);
     if (scoped !== null) throw scoped;
+    // An `ownSlotOnly` op skips the Wire rule because it touches only the caller's own slot; enforce here by
+    // construction that anonymous (`everyone`) and pull-request preview callers never reach it.
+    if (call.op.ownSlotOnly !== undefined) {
+      if (caller.memberId === EVERYONE_MEMBER_ID) throw new OpFailure("refused", "Sign in first.");
+      if (caller.preview) throw new OpFailure("refused", "A pull request run cannot call this op.");
+    }
   }
   const gated = unchecked
     ? ({ kind: "run", approval: null } as const)

@@ -60,7 +60,7 @@ describe("kitshn clip", () => {
     expect(ops().map((call) => [call.path, call.input])).toEqual([
       ["/op/clipboard.write", { text, ttlSeconds: 120, once: false }],
     ]);
-    expect(err).toEqual(["kitshn: clipped 13 bytes to your clipboard (expires in 2m)."]);
+    expect(err).toEqual(["kitshn: clipped 13 bytes to your clipboard (in memory for up to 2m)."]);
     expect([...out, ...err].join("\n")).not.toContain("s3cret");
   });
 
@@ -68,7 +68,7 @@ describe("kitshn clip", () => {
     local.text = "from the os";
     expect(await cli(["clip", "--ttl", "30s", "--once"], () => run(written))).toBe(EXIT.ok);
     expect(ops()[0]?.input).toEqual({ text: "from the os", ttlSeconds: 30, once: true });
-    expect(err.at(-1)).toContain("expires in 30s, gone after the first paste");
+    expect(err.at(-1)).toContain("in memory for up to 30s, gone after the first paste");
   });
 
   it("refuses empty text, an oversized text and a bad TTL before any op", async () => {
@@ -153,10 +153,22 @@ describe("kitshn paste", () => {
     expect(bytes).toEqual([]);
   });
 
-  it("refuses the flags of the other command, and clip flags on other commands", async () => {
+  it("prints the text before copying so a failing local clipboard tool never loses a --once clip", async () => {
+    const failing: LocalClipboard = {
+      read: async () => "",
+      write: async () => {
+        throw new Error("no clipboard tool");
+      },
+    };
+    expect(await cli(["paste", "-c"], () => run(full), { localClipboard: failing })).toBe(EXIT.failed);
+    expect(Buffer.concat(bytes).toString("utf8")).toBe("line one\nline two");
+  });
+
+  it("refuses the flags of the other command, and clip flags or bare -h on remote commands", async () => {
     expect(await cli(["paste", "--to", "box"], () => run(full))).toBe(EXIT.usage);
     expect(await cli(["clip", "--from", "box"], () => run(written), stdin("x"))).toBe(EXIT.usage);
     expect(await cli(["run", "box", "sh", "-c", "true"], () => run({}))).toBe(EXIT.usage);
+    expect(await cli(["run", "box", "df", "-h"], () => run({}))).toBe(EXIT.usage);
     expect(ops()).toEqual([]);
   });
 });
@@ -166,7 +178,7 @@ describe("ttlSecondsOf", () => {
     expect([ttlSecondsOf("5s"), ttlSecondsOf("90s"), ttlSecondsOf("2m"), ttlSecondsOf("15m")]).toEqual([
       5, 90, 120, 900,
     ]);
-    for (const bad of ["4s", "16m", "1h", "s", "1.5s", "-5s", " 5s", "0x10s", "2"])
+    for (const bad of ["4s", "16m", "1h", "s", "1.5s", "0.09m", "-5s", " 5s", "0x10s", "2"])
       expect(() => ttlSecondsOf(bad), bad).toThrow(UsageError);
   });
 });

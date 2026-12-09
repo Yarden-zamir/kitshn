@@ -144,9 +144,9 @@ kitshn vault get <store> <KEY>                 print one value as it is, with no
 kitshn vault set <store> <KEY> [--raw]         set a key from stdin only (one trailing newline is cut
                                                unless --raw); vault delete <store> <KEY> deletes one
 kitshn clip [--ttl <dur>] [--once] [--to <machine> | --card <id>] [--json]
-                                               put stdin, or the clipboard of this computer, on a short-lived
-                                               clipboard in kitshn's memory (default 2m, 5s to 15m) that
-                                               every device of yours reads; --to a machine's clipboard;
+                                               put stdin, or the clipboard of this computer, in kitshn's
+                                               memory for up to --ttl (default 2m, 5s to 15m) so every
+                                               device of yours reads it; --to a machine's clipboard;
                                                --once: gone after the first paste; clip --clear deletes it
 kitshn paste [--from <machine> | --card <id>] [--clear] [--copy|-c] [--json]
                                                print that clipboard's exact text with no newline; --clear
@@ -1268,6 +1268,9 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
     const rest = positionals.slice(1);
     command = positionals[0];
     if (values.help === true) {
+      // Do not let `-h` inside a remote command (e.g. `kitshn run box df -h` without `--`) silently print help and exit 0.
+      if (command !== undefined && REMOTE_EXIT.has(command) && !own.includes("--help"))
+        return usage("Pass -- before remote command flags (for example: kitshn run <machine> -- df -h).");
       io.out(USAGE);
       return EXIT.ok;
     }

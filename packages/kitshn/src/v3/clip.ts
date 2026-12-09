@@ -3,7 +3,7 @@
 // it, and `paste` writes its exact bytes. Without --to/--from the clipboard is the caller's own on every device of the
 // same identity; with a machine it is that machine's, behind `use` on its card.
 import { spawn } from "node:child_process";
-import { errorText, fail } from "../cli-error.ts";
+import { CliError, errorText, fail } from "../cli-error.ts";
 import { EXIT, callData, isRecord, usage, type CliIo } from "./common.ts";
 import { expiresInMs } from "./recipe.ts";
 import { placeOf, type Remote } from "./remote.ts";
@@ -58,24 +58,33 @@ export function clipboardCommands(
 
 class MissingTool extends Error {}
 
-/** Runs one command with `input` on its stdin, and answers its stdout as UTF-8. */
+/**
+ * Runs one clipboard command. Reads capture stdout/stderr until `close`; writes ignore stdout/stderr and resolve on
+ * `exit` so X11/Wayland clipboard daemons (`xclip`, `wl-copy`) that fork to own the selection never hang on open pipes.
+ */
 function runTool(command: Command, env: NodeJS.ProcessEnv, input: string | null): Promise<string> {
   const [file, ...args] = command;
+  const writing = input !== null;
   return new Promise((done, failed) => {
-    const child = spawn(file, args, { env, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+    const child = spawn(file, args, {
+      env,
+      stdio: writing ? ["pipe", "ignore", "ignore"] : ["pipe", "pipe", "pipe"],
+      windowsHide: true,
+    });
     const out: Buffer[] = [];
     const err: Buffer[] = [];
-    child.stdout.on("data", (chunk: Buffer) => out.push(chunk));
-    child.stderr.on("data", (chunk: Buffer) => err.push(chunk));
+    child.stdout?.on("data", (chunk: Buffer) => out.push(chunk));
+    child.stderr?.on("data", (chunk: Buffer) => err.push(chunk));
+    child.stdin?.on("error", () => {});
     child.once("error", (error: NodeJS.ErrnoException) =>
       failed(error.code === "ENOENT" ? new MissingTool(file) : error),
     );
-    child.once("close", (code) => {
+    child.once(writing ? "exit" : "close", (code) => {
       if (code === 0) return done(Buffer.concat(out).toString("utf8"));
       const said = Buffer.concat(err).toString("utf8").trim();
       failed(new Error(`${file} exited with ${code}${said === "" ? "" : `: ${said}`}`));
     });
-    child.stdin.end(input ?? "");
+    child.stdin?.end(input ?? "");
   });
 }
 
@@ -103,9 +112,12 @@ export function systemClipboard(
   env: Readonly<Record<string, string | undefined>>,
 ): LocalClipboard {
   const commands = clipboardCommands(platform, env);
-  // pbcopy and pbpaste read the text encoding from the locale; without one they would not keep UTF-8.
+  // pbcopy and pbpaste read the text encoding from the locale; without UTF-8 (or under C/POSIX) they mangle non-ASCII.
+  const lang = env["LANG"];
   const toolEnv: NodeJS.ProcessEnv =
-    platform === "darwin" && env["LANG"] === undefined ? { ...env, LANG: "en_US.UTF-8" } : { ...env };
+    platform === "darwin" && (lang === undefined || lang === "" || lang === "C" || lang === "POSIX")
+      ? { ...env, LANG: "en_US.UTF-8" }
+      : { ...env };
   return {
     read: () => firstWorking(commands.read, toolEnv, null),
     write: async (text) => void (await firstWorking(commands.write, toolEnv, text)),
@@ -127,8 +139,10 @@ export function ttlSecondsOf(text: string): number {
       return notDuration();
     }
   }
-  if (seconds < MIN_TTL_SECONDS || seconds > MAX_TTL_SECONDS)
-    return usage(`--ttl takes from ${MIN_TTL_SECONDS}s to ${MAX_TTL_SECONDS / 60}m, not ${text}.`);
+  if (!Number.isInteger(seconds) || seconds < MIN_TTL_SECONDS || seconds > MAX_TTL_SECONDS)
+    return usage(
+      `--ttl takes whole seconds from ${MIN_TTL_SECONDS}s to ${MAX_TTL_SECONDS / 60}m, not ${text}.`,
+    );
   return seconds;
 }
 
@@ -200,7 +214,7 @@ export async function clip(
   if (flags.json) io.out(JSON.stringify(data));
   else
     io.err(
-      `kitshn: clipped ${bytes} bytes to ${where} (expires in ${durationText(ttlSeconds)}${flags.once ? ", gone after the first paste" : ""}).`,
+      `kitshn: clipped ${bytes} bytes to ${where} (in memory for up to ${durationText(ttlSeconds)}${flags.once ? ", gone after the first paste" : ""}).`,
     );
   return EXIT.ok;
 }
@@ -225,11 +239,18 @@ export async function paste(
   }
   const text = data["text"];
   if (typeof text !== "string") return fail("clipboard.read answered no text.");
-  if (flags.copy) await local.write(text);
+  // Write stdout before local clipboard copy so a missing or failing clipboard tool never loses a --once/--clear clip.
   if (flags.json) io.out(JSON.stringify(data));
   // The exact bytes with no newline, so `kitshn paste | tool` passes the text as it is.
   else await io.write(new TextEncoder().encode(text));
-  if (flags.copy)
+  if (flags.copy) {
+    try {
+      await local.write(text);
+    } catch (error) {
+      if (error instanceof CliError) throw error;
+      return fail(errorText(error));
+    }
     io.err(`kitshn: copied ${Buffer.byteLength(text, "utf8")} bytes to the clipboard of this computer.`);
+  }
   return EXIT.ok;
 }
