@@ -20,6 +20,7 @@ import {
   useCallback,
   useDeferredValue,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -78,9 +79,10 @@ import { FileViewer } from "../viewers/FileViewer.tsx";
 import { AskToast, InboxPanel } from "../viewers/Inbox.tsx";
 import { SessionViewer } from "../viewers/SessionViewer.tsx";
 import { StoreEditor } from "../viewers/StoreEditor.tsx";
-import { AppTabs, type AppTab } from "../viewers/AppTabs.tsx";
+import { ActiveSitePanel } from "../viewers/ActiveSitePanel.tsx";
+import { AppTabs, CardTabBar, type AppTab } from "../viewers/AppTabs.tsx";
 import { CardStats } from "../viewers/CardStats.tsx";
-import { COMPOSE_APP_KIND } from "@kitshn/edge/kinds";
+import { COMPOSE_APP_KIND, SITE_KIND } from "@kitshn/edge/kinds";
 import { appKindOf } from "../rooms/app-ops.ts";
 import { isStoreCard } from "../viewers/stores.ts";
 import { BackupsPanel } from "../panels/BackupsPanel.tsx";
@@ -102,6 +104,12 @@ import { applyTheme, readTheme, type Theme } from "./theme.ts";
 const DropDialog = lazy(() =>
   import("../rooms/drop/DropDialog.tsx").then((module) => ({ default: module.DropDialog })),
 );
+
+type SiteTab = "overview" | "active";
+const SITE_TABS: readonly { readonly id: SiteTab; readonly label: string }[] = [
+  { id: "overview", label: "Overview" },
+  { id: "active", label: "Active Site" },
+];
 
 /** The rest of the drop code, loaded on the first drop on the map. */
 const loadDrop = () => import("../rooms/drop/pipeline.ts");
@@ -979,6 +987,12 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
             now={now}
             run={store.run}
             origin={window.location.origin}
+            onOpenMachine={(placeId) => {
+              setJoining(false);
+              const room = ready.cards.get(placeId)?.roomId;
+              if (room !== undefined) map.current?.focusRoom(room);
+              openCardPanel(placeId);
+            }}
             onClose={() => setJoining(false)}
           />
         )}
@@ -1150,8 +1164,30 @@ function CardPanel({
   const [tab, setTab] = useState<AppTab>("overview");
   const app = appKindOf(card.kind) !== null;
   const place = card.kind === PLACE_KIND;
+  const site = card.kind === SITE_KIND;
+  const [siteTab, setSiteTab] = useState<SiteTab>("overview");
+  const siteTabs = useId();
   return (
-    <OverlayPanel heading={face.title} onClose={onClose} wide={app || isStoreCard(card)}>
+    <OverlayPanel
+      heading={face.title}
+      onClose={onClose}
+      wide={app || isStoreCard(card) || (site && siteTab === "active")}
+    >
+      {site && <CardTabBar id={siteTabs} tabs={SITE_TABS} tab={siteTab} onTab={setSiteTab} />}
+      {site && siteTab === "active" && (
+        <div id={`${siteTabs}-panel`} role="tabpanel" aria-labelledby={`${siteTabs}-active`}>
+          <ActiveSitePanel
+            card={card}
+            graph={graph}
+            viewer={snapshot.viewer}
+            now={now}
+            sites={source.sites}
+            gateOptions={gateOpts}
+            nav={nav}
+            onNotice={store.setNotice}
+          />
+        </div>
+      )}
       {app && (
         <AppTabs
           card={card}
@@ -1167,7 +1203,7 @@ function CardPanel({
           gateOptions={gateOpts}
         />
       )}
-      <div className="card-panel" hidden={app && tab !== "overview"}>
+      <div className="card-panel" hidden={(app && tab !== "overview") || (site && siteTab !== "overview")}>
         <div className="card-panel-row">
           <Tag>{card.kind}</Tag>
           {/* A machine shows its live connection in its details below. */}

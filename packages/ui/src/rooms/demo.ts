@@ -50,6 +50,7 @@ import { cardFace } from "./face.ts";
 import { EMPTY_LAYOUT, decodeLayout, type Layout } from "./grid.ts";
 import { EVERYONE_MEMBER_ID, KITSHN_ROOM_ID, PRIVATE_ROOM_ID } from "./model.ts";
 import { moveInput } from "./pending-moves.ts";
+import { DEMO_ACTIVE, demoSites } from "./demo-site.ts";
 import { createSiteMetaStore } from "./site-meta.ts";
 import { demoHealth } from "../panels/demo-stats.ts";
 import type { Call, LiveEvent, RoomsSnapshot, RoomsSource } from "./source.ts";
@@ -204,6 +205,8 @@ export function demoGraph(now: number): GraphInput {
         title: "trek-site",
         status: "online",
         address: "trek.example.com",
+        // An Active Site, so the Active Site tab shows each of its sections (demo-site.ts).
+        active: DEMO_ACTIVE,
       }),
       card("docs", "cf-app", "sites", { title: "docs", status: "online", address: "docs.example.com" }),
       card("config", "value-store", "sites", { title: "config" }),
@@ -928,6 +931,18 @@ export function demoRoomsSource({
     stores,
     recipes: demoRecipes(wait),
     devices,
+    sites: demoSites({
+      wait,
+      graph: () => snapshot.graph,
+      paused,
+      configure(cardId, active) {
+        const cards = snapshot.graph.cards.map((each) =>
+          each.id === cardId ? { ...each, body: { ...(each.body as object), active } } : each,
+        );
+        const next = { ...snapshot, graph: { ...snapshot.graph, cards } };
+        record(next, { summary: `site.configure ${cardId}`, memberName: "you", cards: [cardId] }, null);
+      },
+    }),
     siteMeta: createSiteMetaStore(
       demoFetchMeta((cardId) => {
         const found = snapshot.graph.cards.find((each) => each.id === cardId);

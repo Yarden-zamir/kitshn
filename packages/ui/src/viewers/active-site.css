@@ -1,0 +1,291 @@
+/* The Active Site tab of a site card. Map-only: the /ask bundle never imports it. */
+.as-panel,
+.as-section {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+.as-panel p {
+  margin: 0;
+}
+.as-panel .muted {
+  font-size: 0.84rem;
+}
+
+/* Who can open the site. */
+.as-access {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  background: var(--surface);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-card);
+  box-shadow: var(--shadow-sm);
+}
+.as-access.public {
+  background: color-mix(in srgb, var(--coral) 12%, var(--surface));
+}
+.as-access.mixed {
+  background: color-mix(in srgb, var(--green) 12%, var(--surface));
+}
+.as-access-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.92rem;
+}
+.as-rule {
+  justify-self: start;
+  padding: 1px 6px;
+  background: var(--raised);
+  border: var(--bw) solid var(--hairline);
+  border-radius: var(--r-tag);
+}
+.as-levels {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+}
+.as-level {
+  display: grid;
+  grid-template-columns: 7.5rem minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+}
+.as-level dd {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+  margin: 0;
+}
+
+.as-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.as-sections {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+/* A group: features, a config list, an explorer part. */
+.as-group {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  padding: 10px 12px;
+  background: var(--surface);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-card);
+}
+.as-group-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-height: 1.9rem;
+}
+.as-panel .as-hint {
+  font-size: 0.8rem;
+}
+.as-hero {
+  display: grid;
+  gap: 6px;
+  padding: 12px;
+  background: var(--tint);
+  border: var(--bw) dashed var(--border);
+  border-radius: var(--r-card);
+}
+.as-feature {
+  display: grid;
+  grid-template-columns: minmax(10rem, max-content) minmax(0, 1fr);
+  align-items: center;
+  gap: 4px 12px;
+  font-size: 0.84rem;
+}
+.as-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 6px 8px;
+  min-width: 0;
+}
+.as-row > .field-wrap {
+  flex: 1 1 9rem;
+  min-width: 0;
+}
+.as-row-end {
+  margin-bottom: 2px;
+}
+.as-row-label {
+  align-self: center;
+  font-size: 0.8rem;
+  font-weight: 700;
+}
+.as-stat {
+  align-self: center;
+  font-size: 0.84rem;
+  font-weight: 700;
+}
+.as-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.as-pick {
+  justify-content: space-between;
+  width: 100%;
+  min-width: 0;
+}
+.as-textarea {
+  width: 100%;
+  min-height: 4rem;
+  padding: 6px 10px;
+  font-weight: 400;
+  line-height: 1.45;
+  resize: vertical;
+}
+
+/* Config lists and row lists. */
+.as-list {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.as-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px 10px;
+  padding: 7px 10px;
+  background: var(--raised);
+  border: var(--bw) solid var(--hairline);
+  border-radius: var(--r-ctl);
+}
+/* The editor of an entry takes the place of its row and draws its own frame. */
+.as-item.editing {
+  grid-template-columns: minmax(0, 1fr);
+  padding: 0;
+  background: none;
+  border: 0;
+}
+.as-item-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-width: 0;
+  font-size: 0.82rem;
+}
+.as-item-name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.as-item-summary {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.as-item-route {
+  flex-basis: 100%;
+  font-size: 0.72rem;
+}
+.as-row-item,
+.as-delivery {
+  grid-template-columns: minmax(0, 1fr);
+}
+.as-editor {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  padding: 10px;
+  background: var(--surface);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-ctl);
+}
+.as-group > .as-editor {
+  box-shadow: var(--shadow-sm);
+}
+.as-json {
+  max-height: 12rem;
+  margin: 0;
+  padding: 6px 8px;
+  overflow: auto;
+  font-size: 0.72rem;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--surface);
+  border: var(--bw) solid var(--hairline);
+  border-radius: var(--r-tag);
+}
+.as-error {
+  font-size: 0.74rem;
+  overflow-wrap: anywhere;
+}
+.as-problem {
+  padding: 5px 8px;
+  font-size: 0.8rem;
+  font-weight: 700;
+  background: color-mix(in srgb, var(--coral) 16%, var(--surface));
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-ctl);
+}
+.as-confirm,
+.as-danger {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  font-size: 0.82rem;
+  border: var(--bw) dashed var(--border);
+  border-radius: var(--r-card);
+}
+.as-confirm {
+  background: color-mix(in srgb, var(--coral) 12%, var(--surface));
+}
+
+/* The SQL result. */
+.as-table-wrap {
+  max-height: 16rem;
+  overflow: auto;
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-ctl);
+}
+.as-table-wrap:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px var(--focus);
+}
+.as-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.74rem;
+}
+.as-table th,
+.as-table td {
+  padding: 4px 8px;
+  text-align: left;
+  white-space: nowrap;
+  border-bottom: var(--bw) solid var(--hairline);
+}
+.as-table th {
+  position: sticky;
+  top: 0;
+  background: var(--raised);
+}
+
+@media (max-width: 720px) {
+  .as-feature,
+  .as-level {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .as-item {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
