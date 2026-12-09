@@ -21,6 +21,7 @@ import { connectLive, liveUrl, type LiveStatus } from "../lib/ws.ts";
 import { httpPanelsSource, type PanelsSource } from "../panels/source.ts";
 import type { StreamSource } from "../lib/stream.ts";
 import { httpRecipes, type RecipesSource } from "../viewers/recipes.ts";
+import { httpSites, type SitesSource } from "../viewers/active-site.ts";
 import { httpStores, type StoresSource } from "../viewers/stores.ts";
 import { httpRunAction, type RunAction } from "./actions.ts";
 import { httpAppOps, type AppOpsSource } from "./app-ops.ts";
@@ -126,6 +127,8 @@ export interface RoomsSource {
   readonly siteMeta: SiteMetaStore;
   /** Device invites and revokes (the `device` kernel plugin). */
   readonly devices: DevicesSource;
+  /** The `site` plugin ops of `site` cards: the Active Site config, data and hook deliveries. */
+  readonly sites: SitesSource;
 }
 
 const EVENT_TYPES = [
@@ -240,6 +243,7 @@ export const httpRoomsSource: RoomsSource = {
   recipes: httpRecipes,
   siteMeta: httpSiteMeta,
   devices: httpDevices,
+  sites: httpSites,
   async upload(cardId, file) {
     const input = {
       cardId,

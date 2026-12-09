@@ -281,6 +281,25 @@ describe("App card tabs", () => {
     await userEvent.click(screen.getByRole("tab", { name: "Recipe" }));
     expect(await screen.findByText("example/Notes")).toBeTruthy();
   });
+
+  it("opens the Active Site tab of a site card, and saves its config through the site source", async () => {
+    const source = demoRoomsSource({ latencyMs: 0, live: false });
+    const configure = vi.spyOn(source.sites, "configure");
+    render(<App demo source={source} />);
+    await room("Sites");
+    fireEvent.keyDown(tile(/^trek-site/), { key: "Enter" });
+    await userEvent.click(await screen.findByRole("tab", { name: "Active Site" }));
+    const access = await screen.findByRole("region", { name: "Who can open this site" });
+    expect(access.textContent).toContain(
+      "Anyone can view and submit to open collections. Other changes need sign-in with use.",
+    );
+    await userEvent.click(screen.getByRole("switch", { name: "Shared state" }));
+    expect(configure).toHaveBeenCalledWith("trek-site", expect.not.objectContaining({ state: true }));
+    // The change lands on the map, so the switch reads the new card body.
+    await waitFor(() =>
+      expect((screen.getByRole("switch", { name: "Shared state" }) as HTMLInputElement).checked).toBe(false),
+    );
+  });
 });
 
 describe("deletes", () => {
@@ -426,6 +445,27 @@ describe("topbar + menu", () => {
     await userEvent.click(within(again).getByRole("button", { name: "Make join command" }));
     expect(call).toHaveBeenLastCalledWith("machine.join", { roomId: "machines" });
     expect(await within(again).findByText(/lands in Machines/)).toBeTruthy();
+  });
+
+  it("opens the new machine on the map from the join dialog once it is online", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      renderApp();
+      await room("Games");
+      await openCreate("Add machine");
+      const form = await dialog("Add a machine");
+      await userEvent.type(within(form).getByLabelText("Name (optional)"), "garage{Enter}");
+      await within(form).findByLabelText("Join command");
+      // The demo join: the place card lands, then its daemon reports online.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(15_000);
+      });
+      await userEvent.click(await within(form).findByRole("button", { name: "Open machine" }));
+      expect(screen.queryByRole("dialog", { name: "Add a machine" })).toBeNull();
+      expect(await dialog("garage")).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("shows a refusal in Add machine and closes on an Ask", async () => {

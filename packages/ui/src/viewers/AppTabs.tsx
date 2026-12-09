@@ -1,7 +1,7 @@
 // The tabs of an app card panel: Overview (the panel as it always was: address, access, display, ops, logs), Env &
 // Stores and Recipe. The card panel keeps its own content and hides it when another tab shows.
 import type { Card, CardId, Graph, MemberId } from "@kitshn/core/client";
-import { useEffect, useId, useState, type KeyboardEvent } from "react";
+import { useEffect, useId, useState, type KeyboardEvent, type ReactNode } from "react";
 import { Button } from "../primitives/Button.tsx";
 import { Tag } from "../primitives/Tag.tsx";
 import type { AppOpsSource } from "../rooms/app-ops.ts";
@@ -74,40 +74,27 @@ export function AppTabs(props: AppTabsProps) {
     // Once per card; the Env tab reports every later change through `onSummary`.
   }, []);
 
-  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    const step = { ArrowRight: 1, ArrowLeft: -1 }[event.key];
-    if (step === undefined) return;
-    event.preventDefault();
-    const at = TABS.findIndex((each) => each.id === tab);
-    const next = TABS[(at + step + TABS.length) % TABS.length]!;
-    onTab(next.id);
-    document.getElementById(`${id}-${next.id}`)?.focus();
-  };
-
   return (
     <>
-      <div className="app-tabs" role="tablist" aria-label="Card sections" onKeyDown={onKeyDown}>
-        {TABS.map((each) => (
-          <button
-            key={each.id}
-            id={`${id}-${each.id}`}
-            type="button"
-            role="tab"
-            aria-selected={tab === each.id}
-            aria-controls={tab === each.id && tab !== "overview" ? `${id}-panel` : undefined}
-            tabIndex={tab === each.id ? 0 : -1}
-            onClick={() => onTab(each.id)}
-          >
-            {each.label}
-            {each.id === "env" && summary !== null && summary.blocks > 0 && (
-              <Tag tone="coral">{summary.blocks}</Tag>
-            )}
-            {each.id === "env" && summary !== null && summary.blocks === 0 && summary.previews > 0 && (
-              <Tag tone="warning">{summary.previews}</Tag>
-            )}
-          </button>
-        ))}
-      </div>
+      <CardTabBar
+        id={id}
+        tabs={TABS.map((each) => ({
+          id: each.id,
+          label: (
+            <>
+              {each.label}
+              {each.id === "env" && summary !== null && summary.blocks > 0 && (
+                <Tag tone="coral">{summary.blocks}</Tag>
+              )}
+              {each.id === "env" && summary !== null && summary.blocks === 0 && summary.previews > 0 && (
+                <Tag tone="warning">{summary.previews}</Tag>
+              )}
+            </>
+          ),
+        }))}
+        tab={tab}
+        onTab={onTab}
+      />
       {tab === "overview" && (
         <DriftBanner
           card={card}
@@ -150,5 +137,44 @@ export function AppTabs(props: AppTabsProps) {
         </div>
       )}
     </>
+  );
+}
+
+export interface CardTabBarProps<T extends string> {
+  /** The prefix of the tab ids; the panel of a tab other than `overview` has the id `<id>-panel`. */
+  readonly id: string;
+  readonly tabs: readonly { readonly id: T; readonly label: ReactNode }[];
+  readonly tab: T;
+  readonly onTab: (tab: T) => void;
+}
+
+/** The tab bar of a card panel. Arrow keys move the tab; the Overview tab keeps the panel content as it always was. */
+export function CardTabBar<T extends string>({ id, tabs, tab, onTab }: CardTabBarProps<T>) {
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    const step = { ArrowRight: 1, ArrowLeft: -1 }[event.key];
+    if (step === undefined) return;
+    event.preventDefault();
+    const at = tabs.findIndex((each) => each.id === tab);
+    const next = tabs[(at + step + tabs.length) % tabs.length]!;
+    onTab(next.id);
+    document.getElementById(`${id}-${next.id}`)?.focus();
+  };
+  return (
+    <div className="app-tabs" role="tablist" aria-label="Card sections" onKeyDown={onKeyDown}>
+      {tabs.map((each) => (
+        <button
+          key={each.id}
+          id={`${id}-${each.id}`}
+          type="button"
+          role="tab"
+          aria-selected={tab === each.id}
+          aria-controls={tab === each.id && tab !== "overview" ? `${id}-panel` : undefined}
+          tabIndex={tab === each.id ? 0 : -1}
+          onClick={() => onTab(each.id)}
+        >
+          {each.label}
+        </button>
+      ))}
+    </div>
   );
 }

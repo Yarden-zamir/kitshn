@@ -1,0 +1,268 @@
+// The `site` plugin ops of `?demo=1`: the Active Site config of `trek-site` and its data, held in memory, so the Active
+// Site tab shows rows, state, deliveries and a SQL answer with no Worker.
+import type { CardId, GraphInput } from "@kitshn/core/client";
+import { PluginOpRefused } from "../lib/op.ts";
+import type {
+  ActiveConfig,
+  EntryView,
+  HookDelivery,
+  KvEntry,
+  Json,
+  SiteRow,
+  SitesSource,
+} from "../viewers/active-site.ts";
+
+const MINUTE = 60_000;
+const MB = 1024 * 1024;
+const RIFFLE = "riffle" as CardId;
+const SECRETS = "secrets" as CardId;
+
+/** The Active Site config of the demo site: every feature, so each section of the tab has something to show. */
+export const DEMO_ACTIVE: ActiveConfig = {
+  state: true,
+  kv: true,
+  live: true,
+  collections: {
+    guestbook: {
+      rules: { read: "view", create: "use", update: "author | control", delete: "author | control" },
+    },
+    signups: {
+      rules: { read: "control", create: "view", update: "control", delete: "control" },
+      indexes: ["day"],
+    },
+  },
+  queries: {
+    "signups-per-day": {
+      level: "control",
+      sql: "SELECT json_extract(data, '$.day') AS day, count(*) AS n FROM rows WHERE collection = 'signups' GROUP BY day",
+    },
+  },
+  uploads: { enabled: true, maxBytes: 20 * MB },
+  hooks: {
+    signup: {
+      target: { kind: "card", cardId: RIFFLE, path: "/api/signup" },
+      delivery: "queue",
+      grantedBy: "you",
+    },
+    weather: {
+      target: { kind: "external", urlStore: { storeId: SECRETS, key: "WEATHER_URL" } },
+      envelope: "raw",
+      grantedBy: "you",
+    },
+  },
+  ops: { "restart-riffle": { cardId: RIFFLE, op: "compose.restart", level: "control", grantedBy: "you" } },
+  inbound: {
+    "form-in": {
+      auth: { secretStore: { storeId: SECRETS, key: "FORM_SECRET" } },
+      target: { kind: "collection", collection: "signups" },
+      grantedBy: "you",
+    },
+  },
+  notify: { enabled: true, recipients: ["you", "dana"] },
+  crons: { "nightly-digest": { schedule: "0 6 * * *", hook: "signup" } },
+};
+
+const row = (
+  collection: string,
+  id: string,
+  data: Record<string, Json>,
+  by: string | null,
+  ago: number,
+): SiteRow => ({
+  collection,
+  id,
+  data,
+  version: 1,
+  createdBy: by,
+  createdAt: Date.now() - ago,
+  updatedAt: Date.now() - ago,
+});
+
+const delivery = (
+  id: string,
+  status: HookDelivery["status"],
+  attempts: number,
+  lastStatus: number | null,
+  lastError: string | null,
+  ago: number,
+): HookDelivery => ({
+  id,
+  hook: "signup",
+  status,
+  attempts,
+  maxAttempts: 10,
+  nextRetryAt: status === "retrying" ? Date.now() + 4 * MINUTE : null,
+  targetCard: "riffle",
+  targetPlace: "studio",
+  lastStatus,
+  lastError,
+  createdBy: "dana@example.com",
+  createdAt: Date.now() - ago,
+  updatedAt: Date.now() - ago,
+});
+
+export interface DemoSitesOptions {
+  readonly wait: () => Promise<unknown>;
+  readonly graph: () => GraphInput;
+  readonly paused: () => boolean;
+  /** Writes `active` into the card body as a recorded change, as the Worker does. */
+  readonly configure: (cardId: CardId, active: ActiveConfig) => void;
+}
+
+export function demoSites({ wait, graph, paused, configure }: DemoSitesOptions): SitesSource {
+  const state = new Map<string, KvEntry>([
+    [
+      "trek-site",
+      {
+        value: { trip: "Dolomites 2027", days: 9, packed: ["boots", "map", "stove"] },
+        version: 7,
+        updatedAt: Date.now() - 12 * MINUTE,
+        updatedBy: "dana@example.com",
+      },
+    ],
+  ]);
+  let rows: SiteRow[] = [
+    row("guestbook", "r-01", { name: "Sam", note: "Count me in for day 3!" }, "sam@example.com", 40 * MINUTE),
+    row(
+      "guestbook",
+      "r-02",
+      { name: "Dana", note: "Bringing the stove." },
+      "dana@example.com",
+      3 * 60 * MINUTE,
+    ),
+    row("signups", "s-01", { day: 1, email: "lee@example.org" }, null, 20 * MINUTE),
+    row("signups", "s-02", { day: 1, email: "kim@example.org" }, null, 90 * MINUTE),
+    row("signups", "s-03", { day: 2, email: "ray@example.org" }, null, 5 * 60 * MINUTE),
+  ];
+  let deliveries: HookDelivery[] = [
+    delivery("d-104", "retrying", 3, 503, "riffle answered 503 Service Unavailable", 2 * MINUTE),
+    delivery("d-103", "queued", 0, null, null, MINUTE),
+    delivery("d-102", "delivered", 1, 200, null, 25 * MINUTE),
+    delivery("d-101", "failed", 10, null, "riffle is offline", 26 * 60 * MINUTE),
+  ];
+
+  /** A site card of the demo map, as the plugin reads it: a missing card or a pause refuses. */
+  const site = (cardId: CardId) => {
+    if (paused()) throw new PluginOpRefused("kitshn is paused. Resume to change a site.");
+    const found = graph().cards.find((each) => each.id === cardId);
+    if (found?.kind !== "site") throw new PluginOpRefused(`No site card ${cardId}.`);
+    return found;
+  };
+  const kv = (cardId: CardId): EntryView =>
+    state.get(cardId) ?? { value: null, version: 0, updatedAt: null, updatedBy: null };
+  const stored = (cardId: CardId) => state.get(cardId);
+
+  return {
+    async configure(cardId, active) {
+      await wait();
+      site(cardId);
+      configure(cardId, active);
+    },
+    async kvGet(cardId) {
+      await wait();
+      site(cardId);
+      return kv(cardId);
+    },
+    async kvSet(cardId, _key, value) {
+      await wait();
+      site(cardId);
+      const next = {
+        value,
+        version: kv(cardId).version + 1,
+        updatedAt: Date.now(),
+        updatedBy: "you@example.com",
+      };
+      state.set(cardId, next);
+      return next;
+    },
+    async rows(cardId, query) {
+      await wait();
+      site(cardId);
+      const where = Object.entries(query.where ?? {});
+      return {
+        rows: rows.filter(
+          (each) =>
+            each.collection === query.collection &&
+            where.every(([field, value]) => each.data[field] === value),
+        ),
+        cursor: null,
+      };
+    },
+    async deleteRow(cardId, collection, id) {
+      await wait();
+      site(cardId);
+      rows = rows.filter((each) => !(each.collection === collection && each.id === id));
+    },
+    async sql(cardId) {
+      await wait();
+      site(cardId);
+      // The demo runs no SQLite: every query answers the row count of each collection.
+      const counts = new Map<string, number>();
+      for (const each of rows) counts.set(each.collection, (counts.get(each.collection) ?? 0) + 1);
+      return {
+        rows: [...counts].map(([collection, count]) => ({ collection, rows: count })),
+        truncated: false,
+      };
+    },
+    async uploadStats(cardId) {
+      await wait();
+      site(cardId);
+      return { count: 14, totalBytes: 38 * MB };
+    },
+    async deliveries(cardId) {
+      await wait();
+      site(cardId);
+      return deliveries;
+    },
+    async replay(cardId, deliveryId) {
+      await wait();
+      site(cardId);
+      const found = deliveries.find((each) => each.id === deliveryId);
+      if (found === undefined || (found.status !== "delivered" && found.status !== "failed"))
+        throw new PluginOpRefused(`${cardId} has no delivered or failed hook call ${deliveryId}.`);
+      const next: HookDelivery = {
+        ...found,
+        status: "queued",
+        attempts: 0,
+        lastStatus: null,
+        lastError: null,
+        updatedAt: Date.now(),
+      };
+      deliveries = [next, ...deliveries.filter((each) => each.id !== deliveryId)];
+      return next;
+    },
+    async exportData(cardId) {
+      await wait();
+      site(cardId);
+      const entry = stored(cardId);
+      return {
+        version: 1,
+        kv:
+          entry === undefined
+            ? []
+            : [
+                {
+                  scope: "shared",
+                  key: "state",
+                  value: entry.value,
+                  version: entry.version,
+                  updatedAt: entry.updatedAt,
+                  updatedBy: entry.updatedBy,
+                },
+              ],
+        rows,
+        uploads: [],
+      };
+    },
+    async importData(cardId, snapshot) {
+      await wait();
+      site(cardId);
+      if (snapshot.rows !== undefined) rows = [...snapshot.rows];
+      const imported = snapshot.kv?.find((each) => each.scope === "shared" && each.key === "state");
+      if (snapshot.kv !== undefined)
+        if (imported === undefined) state.delete(cardId);
+        else state.set(cardId, imported);
+      return { kv: snapshot.kv?.length ?? 0, rows: snapshot.rows?.length ?? 0 };
+    },
+  };
+}

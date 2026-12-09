@@ -1,0 +1,258 @@
+import { buildGraph, type CardId, type GraphInput } from "@kitshn/core/client";
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+import { demoGraph, demoRoomsSource } from "../rooms/demo.ts";
+import { EVERYONE_MEMBER_ID } from "../rooms/model.ts";
+import { accessSummary, importOf } from "./active-site.ts";
+import { ActiveSitePanel } from "./ActiveSitePanel.tsx";
+
+const SITE = "trek-site" as CardId;
+
+/** The demo map with the `everyone` Wire of the demo site at `level`, or none. */
+function graphWith(level: "view" | "use" | null, active?: unknown) {
+  const input = demoGraph(Date.now());
+  const wires = input.wires.filter((wire) => wire.id !== "w-trek-everyone");
+  const everyone = input.wires.find((wire) => wire.id === "w-trek-everyone")!;
+  const cards =
+    active === undefined
+      ? input.cards
+      : input.cards.map((card) =>
+          card.id === SITE ? { ...card, body: { ...(card.body as object), active } } : card,
+        );
+  const next: GraphInput = {
+    ...input,
+    cards,
+    wires: level === null ? wires : [...wires, { ...everyone, level }],
+  };
+  return buildGraph(next);
+}
+
+function renderPanel(graph = graphWith("view")) {
+  const source = demoRoomsSource({ latencyMs: 0, live: false });
+  const notice = vi.fn();
+  const configure = vi.spyOn(source.sites, "configure");
+  render(
+    <ActiveSitePanel
+      card={graph.cards.get(SITE)!}
+      graph={graph}
+      viewer={"you" as never}
+      now={Date.now()}
+      sites={source.sites}
+      gateOptions={{ complete: true, pauseMode: "off" }}
+      onNotice={notice}
+    />,
+  );
+  return { sites: source.sites, configure, notice };
+}
+
+const section = (name: string) =>
+  userEvent.click(
+    within(screen.getByRole("group", { name: "Active Site section" })).getByRole("button", { name }),
+  );
+
+describe("accessSummary", () => {
+  it("says who opens the site, from the everyone Wire and the wired Members", () => {
+    const now = Date.now();
+    const pub = accessSummary(graphWith("use"), SITE, now);
+    expect(pub.exposure).toBe("public");
+    expect(pub.rule).toBe("Everyone: use");
+    expect(pub.headline).toContain("Anyone on the internet");
+
+    const mixed = accessSummary(graphWith("view"), SITE, now);
+    expect(mixed.exposure).toBe("mixed");
+    expect(mixed.rule).toBe("Everyone: view");
+    // you control the Room Sites; dana views it. Neither counts the everyone Wire.
+    expect(mixed.levels.find((each) => each.level === "control")?.who).toContain("you");
+    expect(mixed.levels.find((each) => each.level === "view")?.who).toEqual(["dana"]);
+    expect(mixed.levels.flatMap((each) => each.who)).not.toContain(EVERYONE_MEMBER_ID);
+
+    const closed = accessSummary(graphWith(null), SITE, now);
+    expect(closed.exposure).toBe("private");
+    expect(closed.rule).toBeNull();
+    // The ops bot holds only some ops on the top Room.
+    expect(closed.limited).toBeGreaterThan(0);
+  });
+});
+
+describe("importOf", () => {
+  it("keeps the kv and rows of an export and refuses anything else", () => {
+    expect(importOf('{"version":1,"kv":[],"rows":[],"uploads":[]}')).toEqual({
+      version: 1,
+      kv: [],
+      rows: [],
+    });
+    expect(importOf("nope")).toEqual({ problem: "The file is not JSON." });
+    expect(importOf('{"version":2,"rows":[]}')).toHaveProperty("problem");
+    expect(importOf('{"version":1}')).toHaveProperty("problem");
+  });
+});
+
+describe("ActiveSitePanel", () => {
+  it("shows the plain-English access summary at the top", () => {
+    renderPanel(graphWith("use"));
+    const box = screen.getByRole("region", { name: "Who can open this site" });
+    expect(box.textContent).toContain("Anyone on the internet can view and interact");
+    expect(box.textContent).toContain("Everyone: use");
+  });
+
+  it("turns a plain static site into an Active Site with one switch", async () => {
+    const { configure } = renderPanel(graphWith("view", {}));
+    expect(screen.getByText("This is a plain static site.")).toBeTruthy();
+    await userEvent.click(screen.getByRole("switch", { name: "Active Site" }));
+    expect(configure).toHaveBeenCalledWith(SITE, { state: true, kv: true, live: true });
+  });
+
+  it("saves a feature switch as the whole config through site.configure", async () => {
+    const { configure } = renderPanel();
+    const live = screen.getByRole("switch", { name: "Live updates" }) as HTMLInputElement;
+    expect(live.checked).toBe(true);
+    await userEvent.click(live);
+    const [, sent] = configure.mock.calls[0]!;
+    expect(sent.live).toBeUndefined();
+    // The rest of the config goes back as it was.
+    expect(Object.keys(sent.hooks ?? {})).toEqual(["signup", "weather"]);
+    expect(sent.state).toBe(true);
+  });
+
+  it("counts the uploads in R2", async () => {
+    renderPanel();
+    expect(await screen.findByText("14 files · 38 MB of 250 MB")).toBeTruthy();
+  });
+
+  it("adds a collection from the Data editor", async () => {
+    const { configure } = renderPanel();
+    await section("Data");
+    const collections = screen.getByRole("region", { name: "Collections" });
+    await userEvent.click(within(collections).getByRole("button", { name: "Add collection" }));
+    const editor = within(collections).getByRole("group", { name: "New Collections" });
+    await userEvent.type(within(editor).getByLabelText("Name"), "votes");
+    await userEvent.type(within(editor).getByLabelText("Indexed fields (comma-separated)"), "day, user");
+    await userEvent.click(within(editor).getByRole("button", { name: "Save" }));
+    const [, sent] = configure.mock.calls[0]!;
+    expect(sent.collections?.votes).toEqual({
+      rules: { read: "view", create: "use", update: "author | control", delete: "author | control" },
+      indexes: ["day", "user"],
+    });
+    expect(Object.keys(sent.collections ?? {})).toEqual(["guestbook", "signups", "votes"]);
+  });
+
+  it("lists, filters and deletes rows, and exports a snapshot file", async () => {
+    const { sites } = renderPanel();
+    const rows = vi.spyOn(sites, "rows");
+    const deleteRow = vi.spyOn(sites, "deleteRow");
+    await section("Data");
+    const list = await screen.findByRole("list", { name: "Rows of guestbook" });
+    expect(within(list).getAllByRole("listitem")).toHaveLength(2);
+    expect(list.textContent).toContain("Count me in for day 3!");
+
+    await userEvent.click(screen.getByRole("button", { name: "signups" }));
+    await userEvent.type(screen.getByLabelText("Filter"), "day=1");
+    await userEvent.click(screen.getByRole("button", { name: "Apply" }));
+    expect(rows).toHaveBeenLastCalledWith(SITE, { collection: "signups", where: { day: 1 } });
+    await waitFor(() =>
+      expect(
+        within(screen.getByRole("list", { name: "Rows of signups" })).getAllByRole("listitem"),
+      ).toHaveLength(2),
+    );
+
+    await userEvent.click(screen.getByRole("button", { name: "Delete row s-01" }));
+    await userEvent.click(screen.getByRole("button", { name: "Delete" }));
+    expect(deleteRow).toHaveBeenCalledWith(SITE, "signups", "s-01");
+    await waitFor(() =>
+      expect(
+        within(screen.getByRole("list", { name: "Rows of signups" })).getAllByRole("listitem"),
+      ).toHaveLength(1),
+    );
+
+    const exportData = vi.spyOn(sites, "exportData");
+    const createUrl = vi.fn(() => "blob:demo");
+    const revoke = vi.fn();
+    Object.assign(URL, { createObjectURL: createUrl, revokeObjectURL: revoke });
+    const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    await userEvent.click(screen.getByRole("button", { name: "Export .json" }));
+    await waitFor(() => expect(click).toHaveBeenCalled());
+    expect(exportData).toHaveBeenCalledWith(SITE);
+    expect((click.mock.contexts[0] as HTMLAnchorElement).download).toMatch(/^trek-site-.*\.json$/);
+  });
+
+  it("imports a snapshot only after the inline confirm", async () => {
+    const { sites } = renderPanel();
+    const importData = vi.spyOn(sites, "importData");
+    await section("Data");
+    const file = new File(['{"version":1,"rows":[]}'], "backup.json", { type: "application/json" });
+    await userEvent.upload(screen.getByLabelText("Import file"), file);
+    const confirm = await screen.findByRole("alertdialog", { name: "Confirm import" });
+    expect(confirm.textContent).toContain("all rows (0 in the file)");
+    expect(importData).not.toHaveBeenCalled();
+    await userEvent.click(within(confirm).getByRole("button", { name: "Replace data" }));
+    expect(importData).toHaveBeenCalledWith(SITE, { version: 1, rows: [] });
+  });
+
+  it("lists hook deliveries with their status and replays a failed one", async () => {
+    const { sites } = renderPanel();
+    const replay = vi.spyOn(sites, "replay");
+    await section("Deliveries");
+    const list = await screen.findByRole("list", { name: "Hook calls" });
+    const items = within(list).getAllByRole("listitem");
+    expect(items.map((item) => item.querySelector(".tag")?.textContent)).toEqual([
+      "retrying",
+      "queued",
+      "delivered",
+      "failed",
+    ]);
+    expect(list.textContent).toContain("riffle answered 503 Service Unavailable");
+    // Only a delivered or failed call replays.
+    expect(within(items[0]!).queryByRole("button", { name: /Replay/ })).toBeNull();
+    await userEvent.click(within(items[3]!).getByRole("button", { name: "Replay signup call d-101" }));
+    expect(replay).toHaveBeenCalledWith(SITE, "d-101");
+    await waitFor(() => expect(within(list).getAllByRole("listitem")[0]!.textContent).toContain("queued"));
+  });
+
+  it("adds a cron that calls a hook of the config", async () => {
+    const { configure } = renderPanel();
+    await section("Automation");
+    const crons = screen.getByRole("region", { name: "Crons" });
+    await userEvent.click(within(crons).getByRole("button", { name: "Add cron" }));
+    const editor = within(crons).getByRole("group", { name: "New Crons" });
+    await userEvent.type(within(editor).getByLabelText("Name"), "hourly");
+    await userEvent.click(within(editor).getByRole("button", { name: "Save" }));
+    expect(within(editor).getByRole("alert").textContent).toContain("Pick the hook");
+    await userEvent.click(within(editor).getByRole("button", { name: /^Hook:/ }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "weather" }));
+    await userEvent.click(within(editor).getByRole("button", { name: "Save" }));
+    const [, sent] = configure.mock.calls[0]!;
+    expect(sent.crons?.hourly).toEqual({ schedule: "0 * * * *", hook: "weather" });
+  });
+
+  it("keeps consecutive saves before a reload and preserves rules when toggling uploads or notify off", async () => {
+    const { configure } = renderPanel();
+    await userEvent.click(screen.getByRole("switch", { name: "Live updates" }));
+    await userEvent.click(screen.getByRole("switch", { name: "Shared state" }));
+    expect(configure).toHaveBeenCalledTimes(2);
+    expect("live" in configure.mock.calls[1]![1]).toBe(false);
+    expect("state" in configure.mock.calls[1]![1]).toBe(false);
+
+    await userEvent.click(screen.getByRole("switch", { name: "File uploads" }));
+    const uploadsOff = configure.mock.calls[2]![1].uploads;
+    expect(uploadsOff).toMatchObject({ enabled: false });
+    expect(uploadsOff?.maxBytes).toBeGreaterThan(0);
+
+    await userEvent.click(screen.getByRole("switch", { name: "Push notifications" }));
+    const notifyOff = configure.mock.calls[3]![1].notify;
+    expect(notifyOff).toMatchObject({ enabled: false });
+    expect(notifyOff?.recipients.length).toBeGreaterThan(0);
+  });
+
+  it("keeps non-JSON numeric-looking filter values like zip=01234 as strings without throwing", async () => {
+    const { sites } = renderPanel();
+    const rowsSpy = vi.spyOn(sites, "rows");
+    await section("Data");
+    const filter = await screen.findByLabelText("Filter");
+    await userEvent.type(filter, "zip=01234");
+    await userEvent.click(screen.getByRole("button", { name: "Apply" }));
+    await waitFor(() =>
+      expect(rowsSpy).toHaveBeenLastCalledWith(SITE, { collection: "guestbook", where: { zip: "01234" } }),
+    );
+  });
+});
