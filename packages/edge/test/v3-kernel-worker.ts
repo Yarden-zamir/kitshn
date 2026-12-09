@@ -36,6 +36,8 @@ const TestIdentity = Schema.fromJsonString(
     oidcActorId: Schema.optionalKey(Schema.NullOr(Schema.String)),
     oidcEvent: Schema.optionalKey(Schema.NullOr(Schema.String)),
     oidcOwner: Schema.optionalKey(Schema.NullOr(Schema.String)),
+    oidcRef: Schema.optionalKey(Schema.NullOr(Schema.String)),
+    issuedAt: Schema.optionalKey(Schema.Number),
   }),
 );
 
@@ -43,7 +45,14 @@ const verify: Verify = async (request) => {
   const header = request.headers.get(TEST_IDENTITY_HEADER);
   if (header === null) return null;
   const identity = Schema.decodeUnknownSync(TestIdentity)(header);
-  return { ...identity, preview: identity.preview ?? false };
+  // A person's token is fresh unless a test names its `iat` (K-110).
+  return {
+    ...identity,
+    preview: identity.preview ?? false,
+    ...(identity.verifier === "person" && identity.issuedAt === undefined
+      ? { issuedAt: Math.floor(Date.now() / 1000) }
+      : {}),
+  };
 };
 
 /** An R2 bucket in memory. */

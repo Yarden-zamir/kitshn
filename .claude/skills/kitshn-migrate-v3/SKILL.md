@@ -46,7 +46,7 @@ The v3 CLI reads only `kitshn.recipe.ts`: `export default defineApp(...)` or `de
 
 - Workflow: switch `kitshn2-deploy.yml@main` → `kitshn-deploy.yml@main`. `kitshn2-deploy.yml` is gone from `main`, so an app repo that still calls it fails until it switches. Keep `permissions: { contents: read, id-token: write }`, `secrets: inherit`, and `artifact`/`artifact-path`/`artifacts` inputs.
 - Wire each existing `repo:<owner/name>` leaf (`control`) to its `app-*-prod` card(s).
-- For brand-new repos via `/ask/<askId>`, add `asks: circle:owner` Wires for `github:<owner>` (`ops: ["deploy.ensure_card"]`) on `room:Machines` and a target Room.
+- For brand-new repos via `/ask/<askId>`, add `asks: circle:owner` Wires for `github:<owner>` (`ops: ["deploy.ensure_card"]`) on `room:Machines` and a target Room. A repo joins no set by itself: after its first run makes `repo:<owner>/<name>`, put it in `github:<owner>`.
 - For GitHub organization PRs, list both the org ID and trusted actor user IDs in `DEPLOY_OWNER_IDS`.
 
 ## 4. Rollback & post-migration cleanup

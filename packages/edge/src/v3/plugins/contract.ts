@@ -53,6 +53,10 @@ export type VerifiedIdentity = Identity & {
   readonly oidcEvent?: string | null;
   /** Verified GitHub repository owner login from OIDC, when present. */
   readonly oidcOwner?: string | null;
+  /** Verified git ref (`ref`) of a GitHub Actions run, when present. */
+  readonly oidcRef?: string | null;
+  /** K-110: `iat` of a person's Access token, in seconds; 0 when the token has none. */
+  readonly issuedAt?: number;
 };
 
 /** Capability 8 (edge plugins only). Returns null for a request that carries no valid credential of this verifier. */

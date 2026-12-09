@@ -39,6 +39,7 @@ import { machineMember } from "./connect.ts";
 import { findLeaf, loadGraph } from "./graph.ts";
 import { pauseModeOf } from "./op.ts";
 import { appKey } from "../reconcile/plan.ts";
+import { ACCESS_KIND } from "./kinds.ts";
 
 export type ContentRequest =
   /** A hostname that a card can own, with the raw URL path. */
@@ -237,19 +238,38 @@ export function resolveContent(
 }
 
 /**
- * The AUD tags of the Access apps whose tokens prove a visitor of a card host: every app that the reconciler applied or
- * the importer adopted (pages, files and card apps). `readable` then decides by the proven email, and a passkey Wire
- * counts only for a token of a `passkey` app. That is the passkey login app of this very host's Active Site
- * (`siteLogins`, K-415), the one app that never holds a plain policy, and only by its exact key: a passkey login of
- * another site proves nothing here. An AUD that any other row also holds stays plain.
+ * The host of the domain of an Access app row of `cf_objects`, from its key: `<cardId>:<domain>` of the reconciler
+ * (`appKey`), or `app:<cardId>:<domain>` of a v2 app that the importer adopted. A domain is a hostname with an optional
+ * path. Null for a row of no card, such as `:sessions`. A card id holds no `:`.
+ */
+function appHost(kind: string, key: string): string | null {
+  const rest = kind === ACCESS_KIND ? (key.startsWith("app:") ? key.slice("app:".length) : null) : key;
+  if (rest === null) return null;
+  const colon = rest.indexOf(":");
+  if (colon <= 0) return null;
+  const domain = rest.slice(colon + 1);
+  const slash = domain.indexOf("/");
+  return (slash < 0 ? domain : domain.slice(0, slash)).toLowerCase();
+}
+
+/**
+ * H1: the AUD tags of the Access apps whose tokens prove a visitor of a card host: only the apps whose domain is on
+ * this very host, so a token of another host's app (or of the admin app) never replays here. `readable` then decides by
+ * the proven email, and a passkey Wire counts only for a token of a `passkey` app. That is the passkey login app of this
+ * very host's Active Site (`siteLogins`, K-415), the one app that never holds a plain policy, and only by its exact
+ * key. An AUD that any other row also holds stays plain.
  */
 export function accessAudiences(sql: SqlStorage, hostname: string): ContentAudiences {
+  const host = hostname.toLowerCase();
   const rows = sql
     .exec<{ kind: string; key: string; aud: string }>(
       `SELECT kind, key, json_extract(applied, '$.aud') AS aud FROM cf_objects
-       WHERE json_type(applied, '$.aud') = 'text' AND json_extract(applied, '$.aud') != '' ORDER BY aud`,
+       WHERE kind IN ('access_app', ?) AND json_type(applied, '$.aud') = 'text' AND json_extract(applied, '$.aud') != ''
+       ORDER BY aud`,
+      ACCESS_KIND,
     )
-    .toArray();
+    .toArray()
+    .filter((row) => appHost(row.kind, row.key) === host);
   const card = cardOfHost(sql, hostname);
   const site =
     card !== null &&
@@ -258,8 +278,7 @@ export function accessAudiences(sql: SqlStorage, hostname: string): ContentAudie
     hasActiveFeatures(activeConfigOf(card))
       ? card
       : null;
-  const passkeyKey =
-    site === null ? null : appKey(site.id as CardId, `${hostname.toLowerCase()}${LOGIN_PASSKEY_PATH}`);
+  const passkeyKey = site === null ? null : appKey(site.id as CardId, `${host}${LOGIN_PASSKEY_PATH}`);
   const isPasskey = (row: { kind: string; key: string }) =>
     row.kind === "access_app" && row.key === passkeyKey;
   const login = new Set(rows.filter((row) => !isPasskey(row)).map((row) => row.aud));

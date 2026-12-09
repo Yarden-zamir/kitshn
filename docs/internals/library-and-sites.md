@@ -5,7 +5,7 @@ The Worker serves pages and files itself, and machines serve live sites through 
 ## Pages and files
 
 - **K-1003** The Worker serves the pages and files of kitshn 2 at their old addresses, on `pages.<zone>` and `files.<zone>`, so no link breaks. Only the kitshn admin host may frame a page or a file (`frame-ancestors`), for the previews of K-520.
-- **K-1004** The Worker checks each page and file request itself: these hosts have no Access application on the whole host. A public item opens with no login. A private one answers only to a person who holds it. Such a person logs in through an Access application on `pages.<zone>/login`, and a second one on `pages.<zone>/login/passkey` adds the passkey check. Files use the same paths on `files.<zone>`. Traps:
+- **K-1004** The Worker checks each page and file request itself: these hosts have no Access application on the whole host. A public item opens with no login. A private one answers only to a person who holds it. Such a person logs in through an Access application on `pages.<zone>/login`, and a second one on `pages.<zone>/login/passkey` adds the passkey check. Only these two applications prove a visitor there, never the admin application (K-417). Files use the same paths on `files.<zone>`. Traps:
   - Both applications write the one `CF_Authorization` cookie. So each login path checks the token against its own application, and the audience of the token sets the level, never the cookie name. A passkey login wins over a plain one, and the newest token wins in each.
   - A logout at the Access logout URL does not end these logins. "Sign out everywhere" (K-110) does: a token from before it counts as no token.
   - The bootstrap makes the login applications and never changes their policies later (K-1205).

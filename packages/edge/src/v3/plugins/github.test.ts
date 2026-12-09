@@ -8,7 +8,9 @@ import {
   githubVerifier,
   parsePreviewTrustEnv,
   parseTrustedActorsEnv,
+  refTrusted,
   repoPolicyFromBody,
+  runIsPreview,
   type GithubVerifyConfig,
 } from "./github.ts";
 import { callPlugin, cardsOf, jwtSigner } from "./testkit.ts";
@@ -199,6 +201,55 @@ describe("github OIDC verifier", () => {
       ),
     ).toEqual({ previewTrust: "strict", trustedActors: ["alice"], blockedActors: ["x"] });
     expect(repoPolicyFromBody({ repo: "other/site", repoId: "99" }, "ann/site")).toBeNull();
+    // H4: by the repo id when both have one, so a renamed repo keeps its card and a remade one does not.
+    const card = { repo: "Ann/Site", repoId: "42", trustedRefs: ["refs/heads/release/*"] };
+    expect(repoPolicyFromBody(card, "ann/renamed", "42")).toEqual({ trustedRefs: ["refs/heads/release/*"] });
+    expect(repoPolicyFromBody(card, "ann/site", "43")).toBeNull();
+  });
+
+  it("H4: runs a write-trusted event on a trusted ref as the repo, and every other run as a preview", async () => {
+    expect(refTrusted("refs/tags/v1.2.0", ["refs/tags/*"])).toBe(true);
+    expect(refTrusted("refs/heads/main", ["refs/heads/main"])).toBe(true);
+    expect(refTrusted("refs/heads/main-x", ["refs/heads/main"])).toBe(false);
+    expect(refTrusted("", ["*"])).toBe(false);
+    for (const ref of ["refs/heads/main", "refs/heads/master", "refs/tags/v1"])
+      expect(runIsPreview("push", ref), ref).toBe(false);
+    expect(runIsPreview("workflow_dispatch", "refs/heads/main")).toBe(false);
+    expect(runIsPreview("push", "refs/heads/feature")).toBe(true);
+    expect(runIsPreview("workflow_dispatch", "refs/heads/feature")).toBe(true);
+    // Only the explicit production event allowlist acts as production; outsider-startable and unknown events fail closed to preview.
+    for (const event of ["push", "workflow_dispatch", "release", "schedule", "repository_dispatch"])
+      expect(runIsPreview(event, "refs/heads/main"), event).toBe(false);
+    for (const event of [
+      "workflow_run",
+      "issue_comment",
+      "pull_request_review",
+      "pull_request_review_comment",
+      "issues",
+      "discussion",
+      "discussion_comment",
+      "watch",
+      "fork",
+      "status",
+    ])
+      expect(runIsPreview(event, "refs/heads/main"), event).toBe(true);
+    // A repo card's own refs replace the defaults.
+    expect(runIsPreview("push", "refs/heads/release/2", ["refs/heads/release/*"])).toBe(false);
+    expect(runIsPreview("push", "refs/heads/main", ["refs/heads/release/*"])).toBe(true);
+
+    const { run } = await setup({ previewTrust: "same-repo" });
+    // A feature branch push is a preview, with its ref for the kernel; same-repo trusts a push, which needs write access.
+    expect(await run(claims({ ref: "refs/heads/feature" }))).toMatchObject({
+      verdict: "trusted",
+      identity: { preview: true, oidcRef: "refs/heads/feature", oidcPr: null },
+    });
+    // A comment on a pull request runs on main, but anyone can write one: the actor gate decides.
+    expect(await run(claims({ actor: "stranger", event_name: "issue_comment" }))).toMatchObject({
+      verdict: "blocked",
+    });
+    expect(await run(claims({ actor: "stranger", event_name: "workflow_run" }))).toMatchObject({
+      verdict: "blocked",
+    });
   });
 
   it("refuses an untrusted owner, another audience and a missing token", async () => {

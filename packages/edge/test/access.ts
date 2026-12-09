@@ -33,3 +33,12 @@ export function stubAccessCerts() {
     throw new Error(`Unexpected fetch: ${url}`);
   });
 }
+
+/**
+ * The Worker env of a localhost request of the dev identity (owner@example.com): the Worker takes `DEV_IDENTITY` only
+ * while no Access team is set, so the same env with Access on refuses it.
+ */
+export const devEnv = <E extends { readonly ACCESS_TEAM_DOMAIN: string }>(env: E): E => ({
+  ...env,
+  ACCESS_TEAM_DOMAIN: "",
+});

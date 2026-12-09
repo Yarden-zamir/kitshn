@@ -30,13 +30,14 @@ It is a pnpm workspace. Run `pnpm install`, then `pnpm run check` (format, lint,
 
 ## Build, release and deploy
 
-- CI is `.github/workflows/edge.yml`. On a push to `main`, it publishes the release `edge-<sha12>` and the rolling release `edge`. Then it deploys the Worker through `packages/edge/public/install` with the `kitshn-edge` GitHub Environment.
+- CI is `.github/workflows/edge.yml`. On a push to `main`, it publishes the release `edge-<sha12>` and the rolling release `edge`. Then it deploys the Worker through `packages/edge/public/install` with the `kitshn-edge` GitHub Environment. `build-release` runs the code of the commit with a read-only token; only `publish` holds `contents: write`, and it checks nothing out and runs only `gh release`. Keep every build step out of `publish`.
 - `pnpm --filter @kitshn/edge run build` (or `build:v3`, the same script) writes the Worker bundle `packages/edge/dist/kitshn-v3-edge.tar.gz`. Pass it to the bootstrap with `KITSHN_BUNDLE=<path>`. The release publishes it under the name `kitshn-edge.tar.gz`, which the bootstrap downloads.
 - `packages/edge/public/join` is the machine join script (K-602). `packages/edge/public/install` is the bootstrap script (K-1201).
 
 ## Local development
 
-- Put `DEV_IDENTITY=you@example.com` and optionally `DEV_DEMO=1` in `packages/edge/.dev.vars`. The Worker honours them only on localhost.
+- Put `DEV_IDENTITY=you@example.com` and optionally `DEV_DEMO=1` in `packages/edge/.dev.vars`. The Worker honours them only on localhost, and `DEV_IDENTITY` only while `ACCESS_TEAM_DOMAIN` is empty. In the e2e tests, a localhost request uses `devEnv(v3Env)` of `test/access.ts`.
+- A browser write to a kernel route must send `application/json`, or `application/octet-stream` for bytes (K-416). Never send the Blob type of a file as the body type.
 - Run the Worker with `pnpm --filter @kitshn/edge dev:v3`. Run the UI with `pnpm --filter @kitshn/ui dev`. The UI proxies the kernel routes to the Worker on `127.0.0.1:8787` (`KITSHN_DEV_WORKER` changes it).
 - Open the UI with `?demo=1` to use the built-in demo source with no Worker.
 - For UI screenshots, run `pnpm --filter @kitshn/ui capture [--out <dir>]`. It writes PNGs of the `?demo=1` map to `/tmp/kitshn-v3-captures` by default. Do not commit them.

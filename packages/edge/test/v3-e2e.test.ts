@@ -59,7 +59,7 @@ import {
 import { seed } from "../src/v3/migrate/v2/seed.ts";
 import { getMeta, putMeta, stateRows } from "../src/v3/db/store.ts";
 import { SIGNED_OUT_KEY } from "../src/v3/kernel/content.ts";
-import { TAB_TAG } from "../src/v3/kernel/do.ts";
+import { INPUT_HEADER, TAB_TAG } from "../src/v3/kernel/do.ts";
 import { MACHINE_OFFLINE_GRACE_MS, OFFLINE_SINCE_KEY } from "../src/v3/kernel/parity.ts";
 import { findLeaf, loadGraph } from "../src/v3/kernel/graph.ts";
 import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
@@ -67,13 +67,14 @@ import { BACKUP_ACCESS_MS, DAILY_BACKUP_DAY_KEY, backupAccess } from "../src/v3/
 import { IMPORTED_KEY, NATIVE_UPGRADE_KEY } from "../src/v3/migrate/import.ts";
 import { adminHosts, serveHost } from "../src/v3/worker.ts";
 import { migrate } from "../src/v3/migrate/v2/migrations.ts";
-import { accessToken, stubAccessCerts } from "./access.ts";
+import { accessToken, stubAccessCerts, devEnv } from "./access.ts";
 import { legacyCard, legacyOpInput, withCapability } from "../src/v3/db/testkit.ts";
 import type { JsonObject } from "@kitshn/core";
 
 /** WP5.2A: the production v3 Worker end to end, with the demo map, real Access tokens and a fake daemon. */
 
 const v3Env = env as unknown as V3Env;
+const DEV_ENV = devEnv(v3Env);
 const HOST = "kit.example.com";
 const MACHINE_CLIENT_ID = "vps-1.access";
 const MACHINE2_CLIENT_ID = "vps-2.access";
@@ -98,7 +99,7 @@ async function request(who: Who, path: string, init: RequestInit = {}) {
 }
 
 const send = async (who: Who, path: string, init: RequestInit = {}) =>
-  worker.fetch(await request(who, path, init), v3Env);
+  worker.fetch(await request(who, path, init), who === "dev" ? DEV_ENV : v3Env);
 
 const op = async (who: Who, name: string, input: unknown) => {
   const response = await send(who, `/op/${name}`, {
@@ -1384,6 +1385,21 @@ describe("@kitshn/ui assets", () => {
   });
 });
 
+describe("the dev identity", () => {
+  it("acts only on localhost and only while no Access team is set", async () => {
+    const local = () => new Request("http://localhost/api/state");
+    expect(await v3Verifier(DEV_ENV)(local())).toMatchObject({
+      verifier: "person",
+      externalId: "owner@example.com",
+    });
+    expect(await v3Verifier(DEV_ENV)(new Request(`https://${HOST}/api/state`))).toBeNull();
+    // A kitshn behind Access never takes it, even when a request names localhost.
+    expect(await v3Verifier(v3Env)(local())).toBeNull();
+    // And never on the GitHub-only deploy paths.
+    expect(await v3Verifier(DEV_ENV)(new Request("http://localhost/deploy/op/x"), "deploy")).toBeNull();
+  });
+});
+
 describe("host move (K-1209)", () => {
   it("takes every AUD tag of a comma-separated ACCESS_*_AUD, so the apps of both hosts stay valid", async () => {
     const verify = v3Verifier({ ...v3Env, ACCESS_ADMIN_AUD: "old-admin-aud, admin-aud" });
@@ -1404,8 +1420,13 @@ describe("first-owner bootstrap", () => {
     // A store of its own: the other tests share the `kitshn` object, which the demo already seeded.
     const object = v3Env.KITSHN.getByName(crypto.randomUUID());
     const verify = v3Verifier(v3Env);
+    const devVerify = v3Verifier(DEV_ENV);
     const call = async (who: Who, path: string, init: RequestInit = {}) => {
-      const routed = await routeKernel(await request(who, path, init), object, verify);
+      const routed = await routeKernel(
+        await request(who, path, init),
+        object,
+        who === "dev" ? devVerify : verify,
+      );
       if (routed === null) throw new Error(`no kernel route for ${path}`);
       return routed;
     };
@@ -1677,6 +1698,128 @@ describe("WP4.5A: lockdown, Private, layout, rich Asks and parity routes", () =>
   });
 });
 
+describe("the CSRF guard of kernel writes (C1)", () => {
+  /** A write of the owner as a browser sends it: the Access cookie, and the token that Access adds from it. */
+  async function browserWrite(path: string, headers: Record<string, string>, body = "{}") {
+    const token = await accessToken("admin-aud", { email: "owner@example.com" });
+    return worker.fetch(
+      new Request(`https://${HOST}${path}`, {
+        method: "POST",
+        headers: { cookie: `CF_Authorization=${token}`, "cf-access-jwt-assertion": token, ...headers },
+        body,
+      }),
+      v3Env,
+    );
+  }
+  const room = JSON.stringify({ name: "CSRF", parentRoomId: null });
+  const tools = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" });
+
+  it("refuses a logged-in write from a sibling host or another site on /op, /op/passkey, /mcp and the parity routes", async () => {
+    await state("dev");
+    const json = { "content-type": "application/json" };
+    for (const path of ["/op/room.create", "/op/passkey/room.create", "/mcp", "/api/sessions/sign-out-all"])
+      for (const headers of [
+        { ...json, origin: "https://app.example.com", "sec-fetch-site": "same-site" },
+        { ...json, "sec-fetch-site": "same-site" },
+        { ...json, "sec-fetch-site": "cross-site" },
+        { ...json, origin: "https://evil.test" },
+      ]) {
+        const response = await browserWrite(path, headers, path === "/mcp" ? tools : room);
+        expect(response.status, `${path} ${JSON.stringify(headers)}`).toBe(403);
+        expect(await response.text()).toContain("another site");
+      }
+    // The bundle upload of the map takes a login too.
+    const upload = await browserWrite(
+      "/op/bundle",
+      {
+        "content-type": "application/gzip",
+        origin: "https://app.example.com",
+        [INPUT_HEADER]: '{"cardId":"x"}',
+      },
+      "bytes",
+    );
+    expect(upload.status).toBe(403);
+  });
+
+  it("takes a same-origin browser write only as JSON, and any write of a client that is no browser", async () => {
+    const same = { origin: `https://${HOST}`, "sec-fetch-site": "same-origin" };
+    for (const [path, body] of [
+      ["/op/room.create", room],
+      ["/mcp", tools],
+    ] as const) {
+      expect((await browserWrite(path, { ...same, "content-type": "text/plain" }, body)).status, path).toBe(
+        415,
+      );
+      expect(
+        (await browserWrite(path, { ...same, "content-type": "application/json" }, body)).status,
+        path,
+      ).toBe(200);
+      // A CLI, a daemon or an agent sends neither header.
+      const response = await worker.fetch(await request("owner", path, { method: "POST", body }), v3Env);
+      expect(response.status, path).toBe(200);
+    }
+  });
+});
+
+describe("the Access tokens of a person (K-110, H2)", () => {
+  it("refuses on /op and /mcp a person token from before the last sign-out everywhere", async () => {
+    // A store of its own, so the sign-out reaches no other test.
+    const object = v3Env.KITSHN.getByName(crypto.randomUUID());
+    const verify = v3Verifier(v3Env);
+    const now = Math.floor(Date.now() / 1000);
+    const call = async (path: string, body: unknown, issuedAt?: number) =>
+      (await routeKernel(
+        new Request(`https://${HOST}${path}`, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "cf-access-jwt-assertion": await accessToken(
+              "admin-aud",
+              { email: "owner@example.com" },
+              issuedAt === undefined ? {} : { issuedAt },
+            ),
+          },
+          body: JSON.stringify(body),
+        }),
+        object,
+        verify,
+      ))!;
+    const room = { name: "Home", parentRoomId: null };
+    const tools = { jsonrpc: "2.0", id: 1, method: "tools/list" };
+    expect((await call("/op/room.create", room, now - 120)).status).toBe(200);
+    expect((await call("/mcp", tools, now - 120)).status).toBe(200);
+    await runInDurableObject(object, (_, durable) =>
+      putMeta(durable.storage.sql, SIGNED_OUT_KEY, String((now - 60) * 1000)),
+    );
+    for (const [path, body] of [
+      ["/op/room.create", room],
+      ["/mcp", tools],
+    ] as const) {
+      const old = await call(path, body, now - 120);
+      expect(old.status, path).toBe(401);
+      expect(await old.text()).toContain("sign-out");
+      expect((await call(path, body)).status, path).toBe(200);
+    }
+  });
+
+  it("takes no person token on /deploy/op or /deploy/bundle, where Access bypasses", async () => {
+    // With a trusted GitHub owner, so the deploy verifier runs and still finds no GitHub token.
+    const githubEnv = { ...v3Env, DEPLOY_OWNER_IDS: "7" };
+    for (const path of ["/deploy/op/room.create", "/deploy/bundle"]) {
+      const response = await worker.fetch(
+        await request("owner", path, {
+          method: "POST",
+          headers: { "content-type": "application/json", [INPUT_HEADER]: JSON.stringify({ cardId: "x" }) },
+          body: JSON.stringify({ name: "Home", parentRoomId: null }),
+        }),
+        githubEnv,
+      );
+      expect(response.status, path).toBe(401);
+    }
+    expect((await op("owner", "room.create", { name: "Deploy check", parentRoomId: null })).status).toBe(200);
+  });
+});
+
 describe("production cutover", () => {
   const PUBLIC_PAGE = "abcdefghjkmnpqrstuvw";
   const PRIVATE_PAGE = "bcdefghjkmnpqrstuvwx";
@@ -1842,18 +1985,39 @@ describe("production cutover", () => {
       });
     await site("family-notes", "family-notes.example.com", false);
     await site("family-open", "family-open.example.com", true);
+    // H1: each host has its own Access app; a host takes the tokens of its own apps only.
+    await runInDurableObject(object, (_, durable) => {
+      for (const id of ["family-notes", "family-open"])
+        putCfObject(durable.storage.sql, {
+          kind: "access_app",
+          key: `${id}:${id}.example.com`,
+          desired: null,
+          applied: { id: `app-${id}`, aud: `aud-${id}` },
+          error: null,
+          retryAt: null,
+        });
+    });
     const bucket = v3Env.BUCKET!;
     for (const id of ["family-notes", "family-open"])
       await bucket.put(`files/${id}/index.html`, "<h1>hi</h1>", {
         httpMetadata: { contentType: "text/html" },
       });
-    const partner = await accessToken("admin-aud", { email: "partner@example.com" });
-    const get = (host: string) =>
+    const partner = await accessToken("aud-family-notes", { email: "partner@example.com" });
+    const get = (host: string, token = partner) =>
       serveHost(
-        new Request(`https://${host}/`, { headers: { "cf-access-jwt-assertion": partner } }),
+        new Request(`https://${host}/`, { headers: { "cf-access-jwt-assertion": token } }),
         v3Env,
         object,
       );
+    // H1: a valid token of the admin app or of another host's app does not replay on this host.
+    for (const aud of ["admin-aud", "aud-family-open"]) {
+      const replayed = await get(
+        "family-notes.example.com",
+        await accessToken(aud, { email: "partner@example.com" }),
+      );
+      expect(replayed.status, aud).toBe(403);
+      await replayed.body?.cancel();
+    }
     const notes = await get("family-notes.example.com");
     expect(notes.status).toBe(200);
     expect(notes.headers.get("cache-control")).toBe("private, no-store");

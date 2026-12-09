@@ -34,3 +34,12 @@ export interface Broadcast {
   readonly event: LiveEvent;
   readonly to: "all" | readonly MemberId[] | { readonly card: string };
 }
+
+/**
+ * M3: who gets the `job.updated` events of a Job: the tabs that see its card, or the caller alone for a Job on no card,
+ * so a Job never names a card, its kind or its progress to a tab that cannot see the card.
+ */
+export const jobAudience = (job: {
+  readonly cardId: string | null;
+  readonly caller: string;
+}): Broadcast["to"] => (job.cardId === null ? [job.caller as MemberId] : { card: job.cardId });

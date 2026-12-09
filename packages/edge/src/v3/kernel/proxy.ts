@@ -25,6 +25,7 @@ import {
 import { CardIdSchema, PluginError } from "../plugins/contract.ts";
 import { grantRuns, type SecretRef } from "@kitshn/core/active-site";
 import type { VerifiedIdentity } from "../plugins/contract.ts";
+import { fromOtherSite } from "./router.ts";
 
 /** A header that kitshn adds to an endpoint call. An object, not a tuple, so it keeps its type over RPC. */
 export interface InjectedHeader {
@@ -280,17 +281,6 @@ const fail = (status: number, code: string, message: string) =>
     { ok: false, error: { code, message } },
     { status, headers: { "cache-control": "no-store", "x-content-type-options": "nosniff" } },
   );
-
-/**
- * Whether a browser sent this from another site: an `Origin` of another page, or a `Sec-Fetch-Site` of another site.
- * A CLI, an SDK or the loopback mesh of a daemon sends neither, or the admin origin.
- */
-function fromOtherSite(request: Request, origin: string): boolean {
-  const from = request.headers.get("origin");
-  if (from !== null && from !== origin) return true;
-  const site = request.headers.get("sec-fetch-site");
-  return site === "cross-site" || site === "same-site";
-}
 
 /** Serves `/proxy/<cardId>` and `/proxy/<cardId>/<path>` on the admin host. */
 export async function serveProxy(request: Request, deps: ProxyServeDeps): Promise<Response> {

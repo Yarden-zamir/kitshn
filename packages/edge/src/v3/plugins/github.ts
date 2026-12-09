@@ -27,7 +27,42 @@ import {
 
 export const GITHUB_ISSUER = "https://token.actions.githubusercontent.com";
 
-const PREVIEW_EVENTS = new Set(["pull_request", "pull_request_target"]);
+/**
+ * H4: the only GitHub Actions events that require write access to the repo and may act as production on a trusted ref.
+ * Every other event — pull requests, reviews, comments, workflow_run, issues, discussions, watch, fork, etc. — fails
+ * closed to a preview, whatever its ref.
+ */
+const PRODUCTION_EVENTS: ReadonlySet<string> = new Set([
+  "push",
+  "workflow_dispatch",
+  "release",
+  "schedule",
+  "repository_dispatch",
+]);
+
+/** The events that only a person with write access to the repo can start, so `same-repo` trusts their actor. */
+const WRITE_ACCESS_EVENTS: ReadonlySet<string> = new Set(["pull_request", "push", "workflow_dispatch"]);
+
+/**
+ * H4: the refs whose runs act as the repo itself (production) when the `repo` card sets no `trustedRefs`. A run of any
+ * other ref, such as a push to a feature branch, is a preview.
+ */
+export const DEFAULT_TRUSTED_REFS = ["refs/heads/main", "refs/heads/master", "refs/tags/*"] as const;
+
+/** Whether `ref` matches one of `trustedRefs`: an exact ref, or a prefix that ends in `*`. */
+export function refTrusted(ref: string, trustedRefs: readonly string[]): boolean {
+  if (ref === "") return false;
+  return trustedRefs.some((pattern) =>
+    pattern.endsWith("*") ? ref.startsWith(pattern.slice(0, -1)) : ref === pattern,
+  );
+}
+
+/** H4: a run is a preview unless a write-trusted production event ran on a trusted ref. */
+export const runIsPreview = (
+  eventName: string,
+  ref: string,
+  trustedRefs: readonly string[] = DEFAULT_TRUSTED_REFS,
+): boolean => !PRODUCTION_EVENTS.has(eventName) || pullNumber(ref) !== null || !refTrusted(ref, trustedRefs);
 
 /**
  * How PR preview runs pass the actor gate:
@@ -43,6 +78,8 @@ export type PreviewTrustMode = (typeof PREVIEW_TRUST_MODES)[number];
 /** Per-repo preview policy stored optionally in the `repo` capability of a card. */
 export interface RepoPreviewPolicy {
   readonly previewTrust?: PreviewTrustMode;
+  /** H4: the refs whose runs act as the repo itself; default `DEFAULT_TRUSTED_REFS`. Any other ref runs as a preview. */
+  readonly trustedRefs?: readonly string[];
   readonly trustedActors?: readonly string[];
   readonly blockedActors?: readonly string[];
 }
@@ -142,8 +179,9 @@ export function evaluatePreviewTrust(
   if (trusted.includes(actorLower)) return { allowed: true };
   const mode = options.repoPolicy?.previewTrust ?? options.defaultTrust ?? "same-repo";
   // GitHub Actions never grants `id-token: write` to fork PRs on `pull_request`, only to same-repo branches pushed by
-  // collaborators or bots with write access to the repo. `pull_request_target` stays gated by explicit actor trust.
-  if (mode === "same-repo" && run.eventName === "pull_request") return { allowed: true };
+  // collaborators or bots with write access to the repo; a push or a manual dispatch needs write access too. Events
+  // that an outsider can start (`pull_request_target`, a comment, a review, `workflow_run`) stay gated by actor trust.
+  if (mode === "same-repo" && WRITE_ACCESS_EVENTS.has(run.eventName)) return { allowed: true };
   return {
     allowed: false,
     reason: `PR preview for ${run.repo} blocked actor ${run.actor} (${run.eventName}, run ${run.runId}). Allow this run with github.rerun_on_allow, or add ${run.actor} to trustedActors on the repo card.`,
@@ -217,7 +255,8 @@ export function githubVerifier(config: GithubVerifyConfig): IdentityVerifier & {
       pr: pullNumber(text("ref")),
       runId: text("run_id"),
       runAttempt: text("run_attempt"),
-      preview: PREVIEW_EVENTS.has(text("event_name")) || pullNumber(text("ref")) !== null,
+      // The Worker knows no `repo` card, so it uses the default trusted refs; the kernel applies the card's own.
+      preview: runIsPreview(text("event_name"), text("ref")),
     };
     if (!run.repo || !run.repoId || !run.ownerId || !run.actor || !run.eventName || !run.runId)
       return { verdict: "invalid", reason: "The token lacks a repository, owner, actor, event or run." };
@@ -236,6 +275,7 @@ export function githubVerifier(config: GithubVerifyConfig): IdentityVerifier & {
       oidcActorId: run.actorId,
       oidcEvent: run.eventName,
       oidcOwner: run.owner,
+      oidcRef: run.ref || null,
     };
     if (!run.preview) return { verdict: "trusted", run, identity };
     const runAllowed = await (config.isAllowedRun?.(run.repo, run.runId) ?? Promise.resolve(false));
@@ -270,6 +310,7 @@ export function githubVerifier(config: GithubVerifyConfig): IdentityVerifier & {
           oidcActorId: run.actorId,
           oidcEvent: run.eventName,
           oidcOwner: run.owner,
+          oidcRef: run.ref || null,
         };
       }
       return null;
@@ -286,24 +327,40 @@ export const RepoData = Schema.Struct({
   previewTrust: Schema.optionalKey(Schema.Literals(PREVIEW_TRUST_MODES)),
   trustedActors: Schema.optionalKey(Schema.Array(Schema.String)),
   blockedActors: Schema.optionalKey(Schema.Array(Schema.String)),
+  trustedRefs: Schema.optionalKey(Schema.Array(Schema.String)),
 });
 export type RepoData = typeof RepoData.Type;
 
 const RepoPolicySchema = Schema.Struct({
   repo: Schema.optionalKey(Schema.String),
+  repoId: Schema.optionalKey(Schema.String),
   previewTrust: Schema.optionalKey(Schema.Literals(PREVIEW_TRUST_MODES)),
   trustedActors: Schema.optionalKey(Schema.Array(Schema.String)),
   blockedActors: Schema.optionalKey(Schema.Array(Schema.String)),
+  trustedRefs: Schema.optionalKey(Schema.Array(Schema.String)),
 });
 const decodeRepoPolicy = Schema.decodeUnknownOption(RepoPolicySchema);
 
-/** Extracts optional preview trust settings from a `repo` card body if it matches `repo` (case-insensitive). */
-export function repoPolicyFromBody(body: unknown, repo: string): RepoPreviewPolicy | null {
+/**
+ * Extracts optional preview trust settings from a `repo` card body if it names the repo of the run: by its GitHub id
+ * when both have one (a repo that was deleted and made again under the same name gets another id), else by its
+ * `owner/name` (case-insensitive).
+ */
+export function repoPolicyFromBody(
+  body: unknown,
+  repo: string,
+  repoId?: string | null,
+): RepoPreviewPolicy | null {
   const decoded = decodeRepoPolicy(body);
   if (Option.isNone(decoded)) return null;
-  if (decoded.value.repo === undefined || decoded.value.repo.toLowerCase() !== repo.toLowerCase())
-    return null;
+  const card = decoded.value;
+  const matches =
+    card.repoId !== undefined && card.repoId !== "" && repoId != null && repoId !== ""
+      ? card.repoId === repoId
+      : card.repo !== undefined && card.repo.toLowerCase() === repo.toLowerCase();
+  if (!matches) return null;
   return {
+    ...(decoded.value.trustedRefs === undefined ? {} : { trustedRefs: decoded.value.trustedRefs }),
     ...(decoded.value.previewTrust === undefined ? {} : { previewTrust: decoded.value.previewTrust }),
     ...(decoded.value.trustedActors === undefined ? {} : { trustedActors: decoded.value.trustedActors }),
     ...(decoded.value.blockedActors === undefined ? {} : { blockedActors: decoded.value.blockedActors }),

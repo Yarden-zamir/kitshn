@@ -293,6 +293,15 @@ export interface Plan {
    * held tunnel that no exposure claims.
    */
   readonly keptHostnames: readonly string[];
+  /**
+   * H6: the hostnames that the plan left out, with the card and the reason: a second claim of a hostname (the first
+   * claim keeps it), or a hostname that is no DNS name. One bad claim never stops the plan of every other card.
+   */
+  readonly conflicts: ReadonlyArray<{
+    readonly hostname: string;
+    readonly cardId: CardId;
+    readonly reason: string;
+  }>;
 }
 
 const PASSKEY_MFA = {
@@ -556,6 +565,7 @@ export function planDesired({
   /** The host rule of each tunnel exposure; the path rules come later. */
   const ingress = new Map<string, IngressRule[]>();
   const hostnames = new Set<string>();
+  const conflicts: Array<{ hostname: string; cardId: CardId; reason: string }> = [];
 
   /** The Access application of one hostname of one card, and the policies of the card once. */
   const guard = (cardId: CardId, hostname: string): AccessPolicy => {
@@ -626,9 +636,16 @@ export function planDesired({
   };
 
   for (const { cardId, hostname, zoneId, target } of exposures) {
-    if (hostnames.has(hostname)) throw new Error(`Two exposures claim ${hostname}`);
+    // H6: the first claim keeps a hostname; a later one stays out, so it can neither take the hostname nor stop the plan.
+    if ([...hostnames].some((each) => each.toLowerCase() === hostname.toLowerCase())) {
+      conflicts.push({ hostname, cardId, reason: "another exposure claims it first" });
+      continue;
+    }
     // An app key is `<card>:<hostname>[<path>]`, so a hostname with a path could name a path app of another card.
-    if (hostname.includes("/")) throw new Error(`The exposure ${hostname} of ${cardId} is no hostname`);
+    if (hostname.includes("/")) {
+      conflicts.push({ hostname, cardId, reason: "it is no hostname" });
+      continue;
+    }
     hostnames.add(hostname);
     // A session host has no app of its own: the `kitshn sessions` app guards every one of them.
     const session = sessionHosts.has(hostname.toLowerCase());
@@ -695,7 +712,10 @@ export function planDesired({
     // plugin after a daemon restart never finds it gone, and its policies still follow the Wires.
     const keptAccess = new Map<string, AccessPolicy>();
     for (const [hostname, cardId] of missing) {
-      if (placedClaims.has(hostname)) throw new Error(`Two placed cards claim ${hostname}`);
+      if (placedClaims.has(hostname)) {
+        conflicts.push({ hostname, cardId, reason: "another placed card claims it first" });
+        continue;
+      }
       placedClaims.add(hostname);
       keptHostnames.add(hostname);
       keptAccess.set(hostname, guard(cardId, hostname));
@@ -769,5 +789,6 @@ export function planDesired({
     missingTokens: [...missingTokens].sort(byText),
     heldTunnels,
     keptHostnames: unique([...keptHostnames]),
+    conflicts,
   };
 }

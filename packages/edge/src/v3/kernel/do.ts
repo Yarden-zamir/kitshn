@@ -51,8 +51,10 @@ import type { ContentAudiences, ContentLogin } from "../plugins/cf-access.ts";
 import { PluginError, isPluginOff, type Plugin, type PluginOff } from "../plugins/contract.ts";
 import { FilesData, cardPrefix } from "../plugins/files.ts";
 import {
+  DEFAULT_TRUSTED_REFS,
   evaluatePreviewTrust,
   repoPolicyFromBody,
+  runIsPreview,
   type PreviewTrustMode,
   type RepoPreviewPolicy,
 } from "../plugins/github.ts";
@@ -169,7 +171,7 @@ import {
   tunnelHostProblem,
   type ConnectConfig,
 } from "./connect.ts";
-import type { Broadcast, LiveEvent } from "./events.ts";
+import { jobAudience, type Broadcast, type LiveEvent } from "./events.ts";
 import { cardTitle, findLeaf, loadGraph, nameOf } from "./graph.ts";
 import { introspectionPlugins, type Deployment } from "./introspect.ts";
 import type { PlaceRuntimeInfo } from "./placement.ts";
@@ -671,13 +673,16 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * the caller of the Pass gets it. The relay adds its own service token; the Pass and its key proof still decide.
    */
   async sessionRelay(
-    identity: typeof ForwardedCaller.Type,
+    verified: typeof ForwardedCaller.Type,
     passId: string,
   ): Promise<
     | { readonly ok: true; readonly host: string; readonly clientId: string; readonly clientSecret: string }
     | { readonly ok: false; readonly status: number; readonly message: string }
   > {
     const sql = this.ctx.storage.sql;
+    const admission = this.admit(sql, verified);
+    if (!admission.ok) return admission;
+    const identity = admission.caller;
     const graph = loadGraph(sql);
     const memberId = findLeaf(graph, identity.verifier, identity.externalId);
     const pass = store.getPass(sql, await passHash(passId));
@@ -786,13 +791,78 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return null;
   }
 
-  /** Enforces the PR preview actor gate for verified GitHub Actions OIDC preview callers. Returns refusal text or null. */
-  private checkPreviewGate(sql: SqlStorage, caller: typeof ForwardedCaller.Type): string | null {
-    if (caller.verifier !== "repo" || !caller.preview) return null;
-    if (!caller.oidcActor || !caller.oidcEvent || !caller.oidcOwner || !caller.oidcRunId) return null;
-    const gate = this.previewGateConfig();
-    if (gate === null) return null;
-    let repoPolicy: RepoPreviewPolicy | null = null;
+  /**
+   * The caller as the kernel trusts it, for every route and RPC that takes a verified caller. K-110: a person token
+   * from before the last "Sign out everywhere" acts as no one. H4: a GitHub run is a preview unless its event and ref
+   * are trusted, by the `trustedRefs` of its `repo` card (else `DEFAULT_TRUSTED_REFS`). Then the PR preview actor gate.
+   */
+  private admit(
+    sql: SqlStorage,
+    caller: typeof ForwardedCaller.Type,
+  ):
+    | { readonly ok: true; readonly caller: typeof ForwardedCaller.Type }
+    | { readonly ok: false; readonly status: 401 | 403; readonly message: string } {
+    if (caller.verifier === "person" && (caller.issuedAt ?? 0) * 1000 < signedOutAt(sql))
+      return {
+        ok: false,
+        status: 401,
+        message: "This login is older than the last sign-out everywhere. Sign in again.",
+      };
+    if (caller.verifier !== "repo") return { ok: true, caller };
+    const moved = this.repoIdRefusal(sql, caller);
+    if (moved !== null) return { ok: false, status: 403, message: moved };
+    const policy = this.repoPolicy(sql, caller);
+    const admitted =
+      caller.oidcEvent == null
+        ? caller
+        : {
+            ...caller,
+            preview: runIsPreview(
+              caller.oidcEvent,
+              caller.oidcRef ?? "",
+              policy?.trustedRefs ?? DEFAULT_TRUSTED_REFS,
+            ),
+          };
+    const blocked = this.checkPreviewGate(sql, admitted, policy);
+    return blocked === null ? { ok: true, caller: admitted } : { ok: false, status: 403, message: blocked };
+  }
+
+  /**
+   * H4: a repo leaf holds the GitHub id of its repo (`repoId` in its body), so a repo that was deleted and made again
+   * under the same name (another id) gets none of the old leaf's Wires. A leaf from before this rule takes the id of
+   * its first verified run. Returns refusal text or null.
+   */
+  private repoIdRefusal(sql: SqlStorage, caller: typeof ForwardedCaller.Type): string | null {
+    const repoId = caller.oidcRepoId ?? "";
+    if (repoId === "") return null;
+    const leafId = store.leafIdOf(sql, "repo", caller.externalId);
+    const leaf = leafId === null ? null : store.getMember(sql, leafId);
+    if (leaf === null || leaf.kind !== "leaf") return null;
+    const body = isJsonObject(leaf.body) ? leaf.body : {};
+    const bound = body["repoId"];
+    if (typeof bound === "string" && bound !== "")
+      return bound === repoId
+        ? null
+        : `The repo ${caller.externalId} has another GitHub id (${repoId}) than the repo Member ${leaf.id} (${bound}): it was made again. An owner deletes the old Member first.`;
+    if (pauseModeOf(sql) !== "off") return null;
+    const changeId = this.ctx.storage.transactionSync(() => {
+      const writer = new Writer(sql);
+      writer.member(leaf.id, { member: { ...leaf, body: { ...body, repoId } }, memberIds: [] });
+      return commit(
+        sql,
+        writer,
+        leaf.id as MemberId,
+        `member.repo_id ${caller.externalId}`,
+        Date.now(),
+        null,
+      );
+    });
+    this.publish([{ event: { type: "graph.changed", changeId }, to: "all" }]);
+    return null;
+  }
+
+  /** The preview policy of the `repo` card of a GitHub run (`repoPolicyFromBody`), or null with none. */
+  private repoPolicy(sql: SqlStorage, caller: typeof ForwardedCaller.Type): RepoPreviewPolicy | null {
     for (const row of sql.exec<{ config: string }>(
       "SELECT config FROM card_capabilities WHERE capability = 'repo'",
     )) {
@@ -802,12 +872,22 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       } catch {
         continue;
       }
-      const found = repoPolicyFromBody(parsed, caller.externalId);
-      if (found !== null) {
-        repoPolicy = found;
-        break;
-      }
+      const found = repoPolicyFromBody(parsed, caller.externalId, caller.oidcRepoId);
+      if (found !== null) return found;
     }
+    return null;
+  }
+
+  /** Enforces the PR preview actor gate for verified GitHub Actions OIDC preview callers. Returns refusal text or null. */
+  private checkPreviewGate(
+    sql: SqlStorage,
+    caller: typeof ForwardedCaller.Type,
+    repoPolicy: RepoPreviewPolicy | null,
+  ): string | null {
+    if (caller.verifier !== "repo" || !caller.preview) return null;
+    if (!caller.oidcActor || !caller.oidcEvent || !caller.oidcOwner || !caller.oidcRunId) return null;
+    const gate = this.previewGateConfig();
+    if (gate === null) return null;
     const runAllowed = sqlAllowedRuns(sql).has(caller.externalId, caller.oidcRunId);
     const check = evaluatePreviewTrust(
       {
@@ -996,7 +1076,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       store.putJob(sql, job);
       const { id: jobId, state, kind } = job;
       this.publish([
-        { event: { type: "job.updated", jobId, state, cardId, kind, progress: null }, to: "all" },
+        { event: { type: "job.updated", jobId, state, cardId, kind, progress: null }, to: jobAudience(job) },
       ]);
     };
     const job: store.Job = {
@@ -1805,11 +1885,15 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * for a signed-in person, token leaf or machine. The store key leaves the kernel only toward the upstream.
    */
   async endpointProxy(
-    identity: typeof ForwardedCaller.Type,
+    verified: typeof ForwardedCaller.Type,
     cardId: string,
     method: string,
   ): Promise<ProxyTarget> {
     const sql = this.ctx.storage.sql;
+    const admission = this.admit(sql, verified);
+    if (!admission.ok)
+      return { ok: false, status: admission.status, code: "refused", message: admission.message };
+    const identity = admission.caller;
     // A pull request run never spends a key of the map.
     if (identity.preview)
       return { ok: false, status: 403, code: "refused", message: "A pull request run calls no endpoint." };
@@ -1894,7 +1978,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
 
   /** RPC of the Worker: authorizes a Compose source bundle upload (`POST /deploy/bundle`) via the one rule. */
   authorizeBundle(
-    identity: typeof ForwardedCaller.Type,
+    verified: typeof ForwardedCaller.Type,
     cardId: string,
   ):
     | { readonly ok: true; readonly bundleId: string }
@@ -1905,8 +1989,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         readonly message: string;
       } {
     const sql = this.ctx.storage.sql;
-    const previewBlocked = this.checkPreviewGate(sql, identity);
-    if (previewBlocked !== null) return { ok: false, status: 403, code: "refused", message: previewBlocked };
+    const admission = this.admit(sql, verified);
+    if (!admission.ok)
+      return { ok: false, status: admission.status, code: "refused", message: admission.message };
+    const identity = admission.caller;
     if (pauseModeOf(sql) !== "off")
       return { ok: false, status: 423, code: "paused", message: PAUSED_MESSAGE };
     const graph = loadGraph(sql);
@@ -2044,21 +2130,22 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     );
     if (Option.isNone(forwarded)) return error(401, "refused", "The request has no verified caller.");
     const sql = this.ctx.storage.sql;
-    const previewBlocked = this.checkPreviewGate(sql, forwarded.value);
-    if (previewBlocked !== null) return error(403, "refused", previewBlocked);
+    const admission = this.admit(sql, forwarded.value);
+    if (!admission.ok) return error(admission.status, "refused", admission.message);
+    const forwardedCaller = admission.caller;
     const graph = loadGraph(sql);
     const url = new URL(request.url);
     if (url.pathname === CONNECT_PATH) {
       const bridge = this.bridge();
       if (bridge === null) return error(404, "not-found", "This kitshn takes no daemon connections.");
       // K-604: only the Access service token of a machine connects.
-      if (forwarded.value.verifier !== "token")
+      if (forwardedCaller.verifier !== "token")
         return error(403, "refused", "Only a machine's service token can connect.");
-      return bridge.open(request, graph, forwarded.value.externalId);
+      return bridge.open(request, graph, forwardedCaller.externalId);
     }
     // `everyone` calls only on `/public/op`, and nobody else does: the Worker sets the caller of each path so.
     const publicOp = url.pathname.startsWith(PUBLIC_OP_PREFIX);
-    if (publicOp !== (forwarded.value.verifier === "everyone"))
+    if (publicOp !== (forwardedCaller.verifier === "everyone"))
       return publicOp
         ? error(403, "refused", "Only a visitor with no login calls /public/op.")
         : error(401, "refused", "Sign in first.");
@@ -2083,7 +2170,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       path === "/mcp" && request.method === "POST" ? Option.getOrNull(await readJson(request)) : null;
     // Only a call that can run an op makes the leaf of a new attested subject.
     const makesLeaf = (request.method === "POST" && opCall) || (path === "/mcp" && isToolCall(mcpBody));
-    const resolved = await this.callerOf(request, graph, forwarded.value, { opPath, askRead, makesLeaf });
+    const resolved = await this.callerOf(request, graph, forwardedCaller, { opPath, askRead, makesLeaf });
     if (resolved instanceof Response) return resolved;
     const { labels, plugin } = resolved;
     if (resolved.memberId === null) {
@@ -2102,7 +2189,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (isPasskeyCliPath(path)) {
       const response = await passkeyCliRoute(request, {
         storage: this.ctx.storage,
-        caller: forwarded.value,
+        caller: forwardedCaller,
         now: Date.now(),
       });
       if (request.method === "POST" && response.ok && path !== PASSKEY_CLI_POLL_PATH)
@@ -2113,13 +2200,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (typeof hint === "string") return error(400, "invalid", hint);
     const caller: Caller = {
       memberId,
-      passkey: forwarded.value.passkey,
-      preview: forwarded.value.preview,
-      ...(forwarded.value.oidcPr === undefined ? {} : { oidcPr: forwarded.value.oidcPr }),
-      ...(forwarded.value.oidcHeadRef === undefined ? {} : { oidcHeadRef: forwarded.value.oidcHeadRef }),
-      ...(forwarded.value.oidcEvent === undefined ? {} : { oidcEvent: forwarded.value.oidcEvent }),
-      ...(forwarded.value.oidcRepoId === undefined ? {} : { oidcRepoId: forwarded.value.oidcRepoId }),
-      ...(forwarded.value.oidcRunId === undefined ? {} : { oidcRunId: forwarded.value.oidcRunId }),
+      passkey: forwardedCaller.passkey,
+      preview: forwardedCaller.preview,
+      ...(forwardedCaller.oidcPr === undefined ? {} : { oidcPr: forwardedCaller.oidcPr }),
+      ...(forwardedCaller.oidcHeadRef === undefined ? {} : { oidcHeadRef: forwardedCaller.oidcHeadRef }),
+      ...(forwardedCaller.oidcEvent === undefined ? {} : { oidcEvent: forwardedCaller.oidcEvent }),
+      ...(forwardedCaller.oidcRepoId === undefined ? {} : { oidcRepoId: forwardedCaller.oidcRepoId }),
+      ...(forwardedCaller.oidcRunId === undefined ? {} : { oidcRunId: forwardedCaller.oidcRunId }),
       ask: { ...hint, labels },
       plugin,
     };
@@ -2150,7 +2237,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (path === DEVICE_MACHINES_PATH) {
       if (request.method !== "GET") return error(405, "invalid", "Read the machines with GET.");
       // K-1601: as in kitshn 2, only a device token reads this list. A person reads the map.
-      if (forwarded.value.verifier !== "token")
+      if (forwardedCaller.verifier !== "token")
         return error(403, "refused", "The device path takes a service token only.");
       return Response.json({ machines: this.deviceMachines(memberId) });
     }
@@ -2316,7 +2403,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private async callerOf(
     request: Request,
     graph: Graph,
-    identity: { readonly verifier: Verifier; readonly externalId: string },
+    identity: {
+      readonly verifier: Verifier;
+      readonly externalId: string;
+      readonly oidcRepoId?: string | null;
+    },
     path: { readonly opPath: boolean; readonly askRead: boolean; readonly makesLeaf: boolean },
   ): Promise<OpCaller | Response> {
     const { opPath, askRead } = path;
@@ -2375,7 +2466,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       pluginName = check.payload.plugin;
     }
     if (identity.verifier === "repo" && own === null && path.makesLeaf) {
-      const leaf = this.repoLeaf(identity.externalId);
+      const leaf = this.repoLeaf(identity.externalId, identity.oidcRepoId ?? "");
       if (leaf === "paused") return error(423, "paused", "kitshn is paused, so it makes no new repo Member.");
       if (leaf === "invalid")
         return error(403, "refused", `The repo ${identity.externalId} is not owner/name.`);
@@ -2393,10 +2484,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
 
   /**
    * The leaf of a GitHub repo (`owner/name`) that the verifier trusts but that no owner added yet. Its first op call
-   * makes the leaf `repo:<owner/name>` and puts it in the Member set `github:<owner>`, which the first repo of that
-   * owner makes. A Wire on the set reaches every repo of the owner. A pause makes no leaf (K-1504).
+   * makes the leaf `repo:<owner/name>` with the GitHub id of the repo (`repoId`, H4). The leaf holds no Wire and joins
+   * no set: an owner wires it, or puts it in a set such as `github:<owner>`, so a new repo of a trusted owner gets
+   * nothing by itself. A pause makes no leaf (K-1504).
    */
-  private repoLeaf(rawExternalId: string): MemberId | "paused" | "invalid" {
+  private repoLeaf(rawExternalId: string, repoId: string): MemberId | "paused" | "invalid" {
     const sql = this.ctx.storage.sql;
     // GitHub names ignore case, and the verifier and the v2 importer store repo leaves in lower case.
     const externalId = rawExternalId.toLowerCase();
@@ -2404,7 +2496,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const [owner, name] = parts;
     if (parts.length !== 2 || !owner || !name) return "invalid";
     const leafId = `repo:${externalId}` as MemberId;
-    const setId = `github:${owner}` as MemberId;
     const created = this.ctx.storage.transactionSync(() => {
       // Read again: another request may have made the leaf meanwhile.
       const found = findLeaf(loadGraph(sql), "repo", externalId);
@@ -2412,16 +2503,16 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       if (pauseModeOf(sql) !== "off") return { memberId: "paused" as const, changeId: null };
       if (store.getMember(sql, leafId) !== null)
         throw new Error(`member ${leafId} exists with another identity`);
-      const set = store.getMember(sql, setId);
-      if (set !== null && set.kind !== "set") throw new Error(`member ${setId} of a GitHub owner is no set`);
       const writer = new Writer(sql);
       writer.member(leafId, {
-        member: { id: leafId, kind: "leaf", verifier: "repo", externalId, body: { name: externalId } },
+        member: {
+          id: leafId,
+          kind: "leaf",
+          verifier: "repo",
+          externalId,
+          body: repoId === "" ? { name: externalId } : { name: externalId, repoId },
+        },
         memberIds: [],
-      });
-      writer.member(setId, {
-        member: { id: setId, kind: "set", body: set?.body ?? { name: `GitHub ${owner}` } },
-        memberIds: [...store.membersOf(sql, setId), leafId],
       });
       return {
         memberId: leafId,

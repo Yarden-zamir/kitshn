@@ -247,7 +247,11 @@ export async function callOp<K extends OpName>(
   return (await post(name, json(input), opts)) as OpResult<K>;
 }
 
-/** Calls a plugin op. `bytes` sends a raw body, with the input in `INPUT_HEADER` (a `body: "bytes"` op). */
+/**
+ * Calls a plugin op. `bytes` sends a raw body, with the input in `INPUT_HEADER` (a `body: "bytes"` op). The body goes
+ * as `application/octet-stream`, never the type of the Blob: the kernel takes no other type from a browser (C1), and
+ * the input names the file's own type.
+ */
 export function callPluginOp(
   name: PluginOpName,
   input: unknown,
@@ -255,7 +259,12 @@ export function callPluginOp(
   opts: Pick<CallOpOptions, "passkey" | "intent"> = {},
 ): Promise<PluginOpResult> {
   const init: RequestInit =
-    bytes === null ? json(input) : { headers: { [INPUT_HEADER]: headerJson(input) }, body: bytes };
+    bytes === null
+      ? json(input)
+      : {
+          headers: { "content-type": "application/octet-stream", [INPUT_HEADER]: headerJson(input) },
+          body: bytes,
+        };
   return post(name, init, opts);
 }
 

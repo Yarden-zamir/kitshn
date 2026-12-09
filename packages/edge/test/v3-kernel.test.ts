@@ -52,6 +52,7 @@ import { DAEMON_EXPOSURES_KIND } from "../src/v3/kernel/connect.ts";
 import { NO_ASK_HINT, machineZoneRefusal, type Caller } from "../src/v3/kernel/op.ts";
 import { cleanJoins } from "../src/v3/kernel/join.ts";
 import { claimedHostnames } from "../src/v3/kernel/hosts.ts";
+import { seesCard } from "../src/v3/kernel/stats.ts";
 import { syncZoneCards, zoneClaimRefusal } from "../src/v3/kernel/zones.ts";
 import { CF_KINDS } from "../src/v3/reconcile/plan.ts";
 import {
@@ -100,6 +101,8 @@ type Identity = {
   oidcActorId?: string;
   oidcEvent?: string;
   oidcOwner?: string;
+  oidcRef?: string;
+  issuedAt?: number;
 };
 type Who = keyof typeof people | Identity;
 const identityOf = (who: Who): Identity => (typeof who === "string" ? people[who] : who);
@@ -913,6 +916,38 @@ describe("approving a read of a key", () => {
 });
 
 describe("card.set_capability", () => {
+  it("never takes or shares a hostname that another card holds, whatever the caller holds (H6)", async () => {
+    const object = await seed();
+    // Ana owns the top Room, so she holds every zone and controls every card, and still cannot take app.example.com.
+    const taken = await setConfig(object, "ana", "site", {
+      driver: "file",
+      name: "site.txt",
+      hostname: "APP.example.com",
+    });
+    expect([taken.status, taken.body.error?.message]).toEqual([
+      403,
+      "Hostname app.example.com is already claimed by app.",
+    ]);
+    const created = await op(object, "ana", "card.create", {
+      kind: "site",
+      roomId: "team",
+      placeId: null,
+      body: { hostname: "app.example.com" },
+    });
+    expect(created.body.error?.message).toBe("Hostname app.example.com is already claimed by app.");
+    // The card that holds it keeps it, and a free hostname goes through.
+    expect((await setConfig(object, "ana", "app", { hostname: "app.example.com" })).body.ok).toBe(true);
+    expect(
+      (
+        await setConfig(object, "ana", "site", {
+          driver: "file",
+          name: "site.txt",
+          hostname: "site.example.com",
+        })
+      ).body.ok,
+    ).toBe(true);
+  });
+
   it("changes the config of a workload, never its driver", async () => {
     const object = await seed();
     const set = (config: JsonObject) =>
@@ -1543,8 +1578,9 @@ describe("live WebSocket", () => {
     bob.socket.close();
   });
 
-  it("pushes each state of a job with its card and kind", async () => {
+  it("pushes each state of a job with its card and kind, only to the tabs that see the card (M3)", async () => {
     const object = await seed();
+    const ana = await listen(object, "ana");
     const bob = await listen(object, "bob");
     const deployed = await op(object, "ana", "cf-app.deploy", {
       cardId: "worker",
@@ -1552,13 +1588,22 @@ describe("live WebSocket", () => {
       compatibilityDate: "2026-10-20",
     });
     expect(deployed.body.ok).toBe(true);
-    const jobEvents = () => bob.events.filter((event) => (event as { type?: string }).type === "job.updated");
-    await until(() => jobEvents().length === 2);
+    const jobEvents = (tab: typeof ana) =>
+      tab.events.filter((event) => (event as { type?: string }).type === "job.updated");
+    await until(() => jobEvents(ana).length === 2);
     const job = { type: "job.updated", cardId: "worker", kind: "deploy", progress: null };
-    expect(jobEvents()).toEqual([
+    expect(jobEvents(ana)).toEqual([
       { ...job, jobId: expect.any(String), state: "running" },
       { ...job, jobId: expect.any(String), state: "succeeded" },
     ]);
+    // Bob cannot see the card, so no event names it, its job or its progress to him.
+    expect(
+      await inDb(object, (sql) =>
+        seesCard(loadGraph(sql), "bob" as MemberId, "worker" as CardId, Date.now()),
+      ),
+    ).toBe(false);
+    expect(jobEvents(bob)).toEqual([]);
+    ana.socket.close();
     bob.socket.close();
   });
 });
@@ -3806,8 +3851,9 @@ describe("deploy onboarding (place.set_labels, repo leaves, deploy.ensure_card)"
 
   /**
    * `seed()` plus the Room Deployments and three machines: Alpha and Bravo carry `deploy` and `docker`, Charlie
-   * carries no label. Every repo of `acme` may control Deployments once a member of `approvers` (ana and the agent)
-   * approves. The agent controls Deployments and Alpha, but not Bravo or Charlie.
+   * carries no label. Every repo in the set `github:acme` may control Deployments once a member of `approvers` (ana and
+   * the agent) approves; an owner put `acme/shop` in it (H4: no repo joins a set by itself). The agent controls
+   * Deployments and Alpha, but not Bravo or Charlie.
    */
   async function seedDeploy() {
     const object = await seed();
@@ -3828,6 +3874,14 @@ describe("deploy onboarding (place.set_labels, repo leaves, deploy.ensure_card)"
       );
       putMember(sql, { id: "approvers", kind: "set", body: { name: "approvers" } });
       putMember(sql, { id: "github:acme", kind: "set", body: { name: "GitHub acme" } });
+      putMember(sql, {
+        id: "repo:acme/shop",
+        kind: "leaf",
+        verifier: "repo",
+        externalId: "acme/shop",
+        body: { name: "acme/shop", repoId: "777" },
+      });
+      addMemberEdge(sql, "github:acme", "repo:acme/shop");
       addMemberEdge(sql, "approvers", "ana");
       addMemberEdge(sql, "approvers", "agent");
       putWire(sql, wire("w-acme", { targetId: "deployments", who: "github:acme", asks: "approvers" }));
@@ -3871,26 +3925,56 @@ describe("deploy onboarding (place.set_labels, repo leaves, deploy.ensure_card)"
     expect(await labelsOf()).toEqual(["deploy", "docker"]);
   });
 
-  it("makes the leaf repo:<owner/name> in the set github:<owner> on the first op call of a repo", async () => {
+  it("makes the leaf repo:<owner/name> with its repo id on the first op call of a repo, in no set (H4)", async () => {
     const object = await seedDeploy();
-    const newco = { verifier: "repo", externalId: "newco/thing" };
+    const newco = { verifier: "repo", externalId: "newco/thing", oidcRepoId: "4242" };
     // A read makes no leaf.
     expect((await request(object, newco, "/api/asks/pending")).status).toBe(403);
     expect(await inDb(object, (sql) => getMember(sql, "repo:newco/thing"))).toBeNull();
-    // An op call makes the leaf and its set, even when the rule then refuses the op.
+    // An op call makes the leaf with the GitHub id of its repo, even when the rule then refuses the op, and no set.
     expect((await op(object, newco, "card.set_data", { cardId: "app", notes: "x" })).status).toBe(403);
     expect(await inDb(object, (sql) => getMember(sql, "repo:newco/thing"))).toMatchObject({
       kind: "leaf",
       verifier: "repo",
       externalId: "newco/thing",
+      body: { name: "newco/thing", repoId: "4242" },
     });
-    expect(
-      await inDb(object, (sql) => [getMember(sql, "github:newco")?.kind, membersOf(sql, "github:newco")]),
-    ).toEqual(["set", ["repo:newco/thing"]]);
-    // The first repo of an owner that already has a set joins it, and a second call makes nothing new.
-    await op(object, shop, "card.set_data", { cardId: "app", notes: "x" });
-    await op(object, shop, "card.set_data", { cardId: "app", notes: "x" });
+    expect(await inDb(object, (sql) => getMember(sql, "github:newco"))).toBeNull();
+    // A new repo of an owner whose set exists stays out of it: only an owner puts a repo in a set, so it gets nothing.
+    const other = { verifier: "repo", externalId: "acme/other", oidcRepoId: "888" };
+    expect((await op(object, other, "card.set_data", { cardId: "app", notes: "x" })).status).toBe(403);
     expect(await inDb(object, (sql) => membersOf(sql, "github:acme"))).toEqual(["repo:acme/shop"]);
+  });
+
+  it("binds a repo leaf to the GitHub id of its repo, so a repo made again under the same name gets nothing (H4)", async () => {
+    const object = await seedDeploy();
+    // A leaf from before the rule has no id: the first verified run binds it.
+    await inDb(object, (sql) =>
+      putMember(sql, {
+        id: "repo:acme/old",
+        kind: "leaf",
+        verifier: "repo",
+        externalId: "acme/old",
+        body: { name: "acme/old" },
+      }),
+    );
+    const old = { verifier: "repo", externalId: "acme/old", oidcRepoId: "555" };
+    await op(object, old, "card.set_data", { cardId: "app", notes: "x" });
+    expect(await inDb(object, (sql) => getMember(sql, "repo:acme/old")?.body)).toEqual({
+      name: "acme/old",
+      repoId: "555",
+    });
+    // The same name with another id is another repo: refused before any op, and the leaf keeps its id.
+    const remade = await op(object, { ...shop, oidcRepoId: "999" }, "card.set_data", {
+      cardId: "app",
+      notes: "x",
+    });
+    expect(remade.status).toBe(403);
+    expect(remade.body.error?.message).toContain("another GitHub id");
+    expect(await inDb(object, (sql) => getMember(sql, "repo:acme/shop")?.body)).toEqual({
+      name: "acme/shop",
+      repoId: "777",
+    });
   });
 
   it("resolves an existing card without an Ask, also for a preview run, and refuses a new card from a preview", async () => {
@@ -4364,6 +4448,45 @@ describe("deploy onboarding (place.set_labels, repo leaves, deploy.ensure_card)"
     const actorBlocked = await op(object, botPr({ oidcRunId: "55504" }), "deploy.ensure_card", input);
     expect(actorBlocked.status).toBe(403);
     expect(actorBlocked.body.error?.message).toContain("blockedActors");
+  });
+
+  it("runs a push as the repo only on a trusted ref, by the trustedRefs of its repo card (H4)", async () => {
+    const object = await seed();
+    // The Worker marks a run of an untrusted ref (by the default refs) as a preview; the kernel sets it again.
+    const push = (ref: string, preview: boolean, runId: string): Identity => ({
+      ...people.ci,
+      preview,
+      oidcRepoId: "42",
+      oidcRunId: runId,
+      oidcActor: "example",
+      oidcEvent: "push",
+      oidcOwner: "example",
+      oidcRef: ref,
+    });
+    const setData = async (who: Identity) =>
+      (await op(object, who, "card.set_data", { cardId: "worker", notes: who.oidcRef ?? "" })).status;
+    // A feature branch is a preview, so it controls no card; main is the repo itself.
+    expect(await setData(push("refs/heads/feature", true, "1"))).toBe(403);
+    expect(await setData(push("refs/heads/main", false, "2"))).toBe(200);
+    // The repo card trusts its release branches only: such a push acts as the repo, and a push to main is a preview.
+    await inDb(object, (sql) =>
+      putCard(
+        sql,
+        legacyCard({
+          id: "repo-example-app",
+          kind: "repo",
+          placeId: null,
+          roomId: "team",
+          body: { repo: "example/app", repoId: "42", trustedRefs: ["refs/heads/release/*"] },
+        }),
+      ),
+    );
+    expect(await setData(push("refs/heads/release/2", true, "3"))).toBe(200);
+    expect(await setData(push("refs/heads/main", false, "4"))).toBe(403);
+    // A comment event is a preview on any ref.
+    expect(await setData({ ...push("refs/heads/release/2", false, "5"), oidcEvent: "issue_comment" })).toBe(
+      403,
+    );
   });
 });
 

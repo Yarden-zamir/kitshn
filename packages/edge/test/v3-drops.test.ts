@@ -7,12 +7,13 @@ import { putCard, putMember, putMeta } from "../src/v3/db/store.ts";
 import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
 import { connectText, fingerprintOf, newMachineKey, signText } from "@kitshn/core/machine";
 import worker, { type V3Env } from "../src/v3/worker.ts";
-import { accessToken, stubAccessCerts } from "./access.ts";
+import { accessToken, stubAccessCerts, devEnv } from "./access.ts";
 import { legacyCard, legacyOpInput } from "../src/v3/db/testkit.ts";
 
 /** `files.drop_offline` and the `/connect/drops` routes of a machine, through the production Worker. */
 
 const v3Env = env as unknown as V3Env;
+const DEV_ENV = devEnv(v3Env);
 const HOST = "kit.example.com";
 
 beforeEach(() => stubAccessCerts());
@@ -25,7 +26,7 @@ type OpBody = {
 };
 
 const dev = (path: string, init: RequestInit = {}) =>
-  worker.fetch(new Request(`http://localhost${path}`, init), v3Env);
+  worker.fetch(new Request(`http://localhost${path}`, init), DEV_ENV);
 
 async function op(name: string, input: unknown): Promise<OpBody> {
   const response = await dev(`/op/${name}`, {
@@ -121,7 +122,7 @@ async function drop(
   const origin = email === null ? "http://localhost" : `https://${HOST}`;
   const response = await worker.fetch(
     new Request(`${origin}/op/files.drop_offline`, { method: "POST", headers, body: bytes }),
-    v3Env,
+    email === null ? DEV_ENV : v3Env,
   );
   return { status: response.status, body: (await response.json()) as OpBody };
 }

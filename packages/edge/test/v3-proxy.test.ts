@@ -5,11 +5,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { putMeta } from "../src/v3/db/store.ts";
 import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
 import worker, { type V3Env } from "../src/v3/worker.ts";
-import { accessToken, stubAccessCerts } from "./access.ts";
+import { accessToken, stubAccessCerts, devEnv } from "./access.ts";
 
 /** `endpoint` cards: `endpoint.configure` and `/endpoint/<cardId>/<path>` through the production Worker. */
 
 const v3Env = env as unknown as V3Env;
+const DEV_ENV = devEnv(v3Env);
 const SECRET = "sk-ant-real-key";
 
 beforeEach(() => stubAccessCerts());
@@ -18,7 +19,7 @@ type OpBody = { ok: boolean; data?: Record<string, unknown>; error?: { code: str
 
 /** A call of the localhost dev identity (owner@example.com), which seeds the demo map on its first request. */
 const dev = (path: string, init: RequestInit = {}) =>
-  worker.fetch(new Request(`http://localhost${path}`, init), v3Env);
+  worker.fetch(new Request(`http://localhost${path}`, init), DEV_ENV);
 
 async function op(name: string, input: unknown, email: string | null = null): Promise<OpBody> {
   const init = {

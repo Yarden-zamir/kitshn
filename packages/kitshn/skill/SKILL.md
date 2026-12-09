@@ -219,6 +219,8 @@ jobs:
 
 - The workflow signs in with the repo's GitHub Actions OIDC token, through `/deploy/op/*`. A pull request from a fork gets no token, so it does not deploy.
 - The `repo:<owner/name>` Member needs a `control` Wire on each card that it deploys to. The approval of a first deploy adds that Wire. For a card that you name with `card`, add the Wire on the map yourself.
+- A new repo joins no Member set. Its first run makes the `repo:<owner/name>` Member, which holds no Wire, so the run is refused. Then an owner wires that Member, or puts it in a set such as `github:<owner>` on the map, and you run the workflow again.
+- Only a run on `main`, `master` or a tag deploys production. A push to any other branch, and a run that a comment, a review or `workflow_run` starts, runs as a preview. To deploy production from another branch, set `trustedRefs` on the `repo` card, for example `["refs/heads/main", "refs/heads/release/*"]`.
 
 ## The CLI
 
@@ -338,6 +340,8 @@ When you cannot read `machine.json`, a command with `KITSHN_ATTEST` goes through
 | `kitshn.recipe.ts has N issue(s)` or `kitshn.recipe.ts failed` | Run `kitshn check` and fix each named path or the error of the recipe. |
 | `the env of <card> is not ready: <KEY> ...` | Set the key in a store wired to the card (or `<card>-secrets` / `<card>-values`), or as a `KITSHN_<KEY>` secret; `kitshn check --server` names where each key comes from. |
 | `Refused: needs control on ...` | Add a `control` Wire for `repo:<owner/name>` on the card in kitshn. |
+| `A pull request run without a pull request number cannot control cards` | The run is a preview: its branch is not a trusted ref, or a comment, review or `workflow_run` started it. Deploy from `main`, or add the branch to `trustedRefs` on the `repo` card. |
+| `The repo <owner/name> has another GitHub id` | The repo was deleted and made again under the same name. An owner deletes the old `repo:<owner/name>` Member, then the next run makes a new one. |
 | `waits for approval` and exit 3 | Give the `/ask` link to the approver, then run the same command again. |
 | `kitshn finds the card of an app without card only in a GitHub Actions run` | Deploy from GitHub Actions, or set `card` in `kitshn.recipe.ts`. |
 | `skipped (the recipe sets no previews for it)` | Add `previews: true` to preview that app. |
