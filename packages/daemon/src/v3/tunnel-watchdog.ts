@@ -15,6 +15,9 @@ export interface WatchPolicy {
 }
 
 const MINUTE = 60_000;
+/** Max wait per restart step so a hung service manager never wedges the watchdog. */
+export const RESTART_TIMEOUT_MS = MINUTE;
+/** Known limit: backoff state lives in daemon memory only; revisit if daemon crashes repeat while the tunnel stays down. */
 export const WATCH_POLICY: WatchPolicy = {
   downMs: MINUTE,
   backoffMs: [2 * MINUTE, 5 * MINUTE, 15 * MINUTE, 30 * MINUTE, 60 * MINUTE],
@@ -50,7 +53,11 @@ export function watchTunnel(
   facts: WatchFacts,
   policy: WatchPolicy = WATCH_POLICY,
 ): { readonly state: WatchState; readonly restart: boolean } {
-  if (facts.tunnel === "ready") return { state: CALM, restart: false };
+  if (facts.tunnel === "ready") {
+    // Only clear backoff once the tunnel stays healthy past the quiet window, so a flapping tunnel keeps backing off.
+    const next = facts.now >= state.quietUntil ? CALM : { ...state, downSince: null, probes: 0 };
+    return { state: next, restart: false };
+  }
   const unhealthy =
     (facts.tunnel === "down" || facts.tunnel === "stopped") &&
     facts.edge === true &&
@@ -96,21 +103,35 @@ export function serviceTunnelWatch(
 export async function runRestart(
   runner: Runner,
   { steps, fallback }: Restart,
+  timeoutMs = RESTART_TIMEOUT_MS,
 ): Promise<{ readonly ok: boolean; readonly output: string }> {
-  const failed = await firstFailure(runner, steps);
+  const failed = await firstFailure(runner, steps, timeoutMs);
   if (failed === null) return { ok: true, output: "" };
   if (fallback.length === 0) return { ok: false, output: failed };
-  const fallbackFailed = await firstFailure(runner, fallback);
+  const fallbackFailed = await firstFailure(runner, fallback, timeoutMs);
   return fallbackFailed === null
     ? { ok: true, output: "" }
     : { ok: false, output: `${failed}; ${fallbackFailed}` };
 }
 
-async function firstFailure(runner: Runner, steps: ReadonlyArray<Step>): Promise<string | null> {
+async function firstFailure(
+  runner: Runner,
+  steps: ReadonlyArray<Step>,
+  timeoutMs: number,
+): Promise<string | null> {
   for (const { argv, mayFail } of steps) {
     const [program, ...rest] = argv;
     if (program === undefined) throw new Error("a service step has no program");
-    const ran = await runner.run([program, ...rest]);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const ran = await Promise.race([
+      runner.run([program, ...rest], { timeoutMs }),
+      new Promise<{ readonly code: null; readonly stdout: string; readonly stderr: string }>((resolve) => {
+        timer = setTimeout(
+          () => resolve({ code: null, stdout: "", stderr: `timed out after ${timeoutMs}ms` }),
+          timeoutMs,
+        );
+      }),
+    ]).finally(() => clearTimeout(timer));
     if (ran.code !== 0 && !mayFail)
       return `${argv.join(" ")} failed (${String(ran.code)}): ${ran.stderr.trim().slice(-500)}`;
   }

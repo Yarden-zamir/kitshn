@@ -51,13 +51,20 @@ describe("the tunnel watchdog (K-603)", () => {
     expect(step.restart).toBe(true);
   });
 
-  it("starts the backoff again once the tunnel is ready, and keeps it through an outage", () => {
+  it("resets backoff only after ready past quietUntil, keeps backoff on flapping and outages", () => {
     const outage = restartsOf([...times(5), ...times(3, { edge: false }), ...times(3)]);
     // Restart 3 waits 5 minutes after restart 2 at minute 3, although the outage broke the run.
     expect(outage.restarts).toEqual([1, 3, 9]);
-    const recovered = restartsOf([...times(5), { tunnel: "ready" }, ...times(3)]);
-    expect(recovered.restarts).toEqual([1, 3, 7]);
-    expect(watchTunnel(recovered.state, { ...stuck, tunnel: "ready", now: 0 }).state).toEqual(CALM);
+    // A brief ready at minute 5 (before quietUntil at minute 8) does NOT reset backoff on a flapping tunnel.
+    const flapping = restartsOf([...times(5), { tunnel: "ready" }, ...times(4)]);
+    expect(flapping.restarts).toEqual([1, 3, 8]);
+    // Staying ready past quietUntil (minute 8) resets backoff back to CALM.
+    const afterQuiet = watchTunnel(flapping.state, {
+      ...stuck,
+      tunnel: "ready",
+      now: flapping.state.quietUntil,
+    });
+    expect(afterQuiet.state).toEqual(CALM);
   });
 
   it("restarts a tunnel service that stopped, but not one with no metrics port", () => {
@@ -93,5 +100,16 @@ describe("the restart of the tunnel service", () => {
       output:
         "systemctl --user restart kitshn-tunnel.service failed (5): Unit kitshn-tunnel.service not found.",
     });
+  });
+
+  it("times out a hung restart step so the watchdog never stays wedged", async () => {
+    const { recover } = tunnelCommands("linux", "/u/kitshn-tunnel.service", 1000);
+    const hung = {
+      run: () => new Promise<never>(() => {}),
+      stream: () => Promise.resolve(0),
+    };
+    const result = await runRestart(hung, recover, 30);
+    expect(result.ok).toBe(false);
+    expect(result.output).toContain("timed out after 30ms");
   });
 });

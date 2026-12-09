@@ -608,12 +608,14 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
   /** Set while the tunnel service restarts, so the watchdog does not count the restart itself. */
   let restarting = false;
   let recheck: ReturnType<typeof setTimeout> | undefined;
-  const restartTunnel = async (watch: TunnelWatch, restarts: number) => {
+  const restartTunnel = async (watch: TunnelWatch, restarts: number, tunnel: "down" | "stopped") => {
     restarting = true;
-    log(
-      `the tunnel has no connection to Cloudflare, but the tunnel edge answers: restart ${restarts} of the tunnel service`,
-    );
     try {
+      const why =
+        tunnel === "stopped"
+          ? "the tunnel (cloudflared) is stopped"
+          : "the tunnel has no connection to Cloudflare";
+      log(`${why}, while the tunnel edge answers: restart ${restarts} of the tunnel service`);
       const { ok, output } = await watch.restart();
       log(ok ? "restarted the tunnel service" : `the restart of the tunnel service failed: ${output}`);
     } catch (error) {
@@ -621,11 +623,13 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
     } finally {
       restarting = false;
     }
+    if (stopping.signal.aborted) return;
     clearTimeout(recheck);
     recheck = setTimeout(() => void checkSessions(), watch.recheckMs);
+    recheck.unref?.();
   };
   const checkSessions = async () => {
-    if (checking) return;
+    if (checking || stopping.signal.aborted) return;
     checking = true;
     try {
       // A TCP probe of sshd shows in its log, so only `kitshn status` makes one (`status` below).
@@ -655,7 +659,8 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
         };
         const step = watchTunnel(watchState, facts, tunnelWatch.policy);
         watchState = step.state;
-        if (step.restart) void restartTunnel(tunnelWatch, step.state.restarts);
+        if (step.restart && (tunnel === "down" || tunnel === "stopped"))
+          void restartTunnel(tunnelWatch, step.state.restarts, tunnel);
       }
     } finally {
       checking = false;
@@ -985,12 +990,18 @@ export async function startMachine(
     allowedPlugins: allowed,
     onAccepted: () => watch.accepted(),
     onDropped: () => watch.dropped(),
-    tunnelWatch: serviceTunnelWatch(
-      config.os,
-      pathsFor(config.os, process.env).tunnelService,
-      ownUid(),
-      bunRunner,
-    ),
+    // Only watch the installed user tunnel service when running against the machine's default data folder, so a
+    // dev `kitshn run --data <dir>` with a copied folder never restarts the real tunnel service.
+    ...(resolve(config.data) === resolve(pathsFor(config.os, process.env).data)
+      ? {
+          tunnelWatch: serviceTunnelWatch(
+            config.os,
+            pathsFor(config.os, process.env).tunnelService,
+            ownUid(),
+            bunRunner,
+          ),
+        }
+      : {}),
   });
   stopAll = () => {
     watch.stop();
