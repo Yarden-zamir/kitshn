@@ -1030,6 +1030,36 @@ describe("an unknown identity", () => {
   });
 });
 
+describe("/api/auth/start (the plain login popup)", () => {
+  it("answers the popup page, else a redirect to the map, to GET only and only with a login", async () => {
+    const object = await seed();
+    const popup = await request(object, "ana", "/api/auth/start?popup=1");
+    expect(popup.status).toBe(200);
+    expect(popup.headers.get("content-type")).toContain("text/html");
+    expect(popup.headers.get("cache-control")).toBe("no-store");
+    expect(popup.headers.get("x-frame-options")).toBe("DENY");
+    const html = await popup.text();
+    expect(html).toContain("kitshn:auth-ready");
+    expect(html).toContain("kitshn-auth");
+
+    const tab = await request(object, "ana", "/api/auth/start", { redirect: "manual" });
+    expect([tab.status, tab.headers.get("location"), tab.headers.get("cache-control")]).toEqual([
+      302,
+      "https://kit.example.com/",
+      "no-store",
+    ]);
+    expect((await request(object, "ana", "/api/auth/start?popup=1", { method: "POST" })).status).toBe(405);
+
+    const anonymous = await worker.fetch(
+      new Request("https://kit.example.com/api/auth/start?popup=1", {
+        headers: { [TEST_OBJECT_HEADER]: object },
+      }),
+      testEnv,
+    );
+    expect(anonymous.status).toBe(401);
+  });
+});
+
 describe("alarm", () => {
   const setTimed = async (object: string, endsAt: number) =>
     String((await op(object, "ana", "wire.set", timedWire(endsAt))).body.data?.wireId);

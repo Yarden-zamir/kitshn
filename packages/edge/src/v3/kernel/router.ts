@@ -16,6 +16,13 @@ export const PASSKEY_CLI_API_PATH = "/api/passkey/cli";
 export const PASSKEY_CLI_POLL_PATH = `${PASSKEY_CLI_API_PATH}/poll`;
 export const PASSKEY_READY_MESSAGE = "kitshn:passkey-ready";
 export const PASSKEY_CHANNEL = "kitshn-passkey";
+/**
+ * The browser handshake of the plain login, behind the `kitshn admin` Access app: a top-level GET that lets Access
+ * renew an expired session in a popup, so the map can retry a call instead of reloading.
+ */
+export const AUTH_START_PATH = "/api/auth/start";
+export const AUTH_READY_MESSAGE = "kitshn:auth-ready";
+export const AUTH_CHANNEL = "kitshn-auth";
 /** GitHub Actions OIDC bypass path (Access has a public policy on `/deploy`, verified here by `githubVerifier`). */
 export const DEPLOY_OP_PREFIX = "/deploy/op/";
 /**
@@ -164,6 +171,7 @@ export const isKernelPath = (path: string) =>
   path === PLUGINS_PATH ||
   path === PASSKEY_CLI_API_PATH ||
   path === PASSKEY_CLI_POLL_PATH ||
+  path === AUTH_START_PATH ||
   path.startsWith(CARDS_PREFIX) ||
   path.startsWith(ASKS_PREFIX) ||
   path.startsWith(ASKS_ALIAS_PREFIX) ||
@@ -176,16 +184,16 @@ export const error = (status: number, code: OpError["code"], message: string) =>
 const refuse = (status: number, code: "refused" | "passkey", message: string) =>
   Response.json({ ok: false, error: { code, message } }, { status });
 
-/** HTML returned by `GET /op/passkey/start?popup=1` once Cloudflare Access has minted the passkey cookie. */
-const PASSKEY_POPUP_HTML = `<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><title>Passkey confirmed</title></head>
-<body><p>Passkey confirmed. You can close this window.</p><script>
-var msg = { type: ${JSON.stringify(PASSKEY_READY_MESSAGE)} };
+/** The popup page of a login handshake, once Access has minted its cookie: it tells the opener, then closes. */
+const authPopupHtml = (readyMessage: string, channel: string, title: string) => `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>${title}</title></head>
+<body><p>${title}. You can close this window.</p><script>
+var msg = { type: ${JSON.stringify(readyMessage)} };
 if (window.opener && !window.opener.closed) {
   window.opener.postMessage(msg, window.location.origin);
 }
 try {
-  var ch = new BroadcastChannel(${JSON.stringify(PASSKEY_CHANNEL)});
+  var ch = new BroadcastChannel(${JSON.stringify(channel)});
   ch.postMessage(msg);
   ch.close();
 } catch (e) {}
@@ -222,29 +230,36 @@ export async function routeKernel(
   // K-1723: an Access JWT does not tell a passkey login from an OTP one, so only the passkey app's route counts.
   if (passkeyRoute && !identity.passkeyApp)
     return refuse(403, "passkey", "This route needs a session of the passkey Access app.");
-  // Browser handshake for the passkey Access app: a top-level GET lets Cloudflare Access finish MFA and set the
-  // `/op/passkey` cookie, avoiding CORS failures on redirected fetch() calls.
-  if (path === PASSKEY_START_PATH) {
-    if (request.method !== "GET") return error(405, "invalid", "Open /op/passkey/start with GET.");
-    if (url.searchParams.get("popup") === "1") {
-      return new Response(PASSKEY_POPUP_HTML, {
-        status: 200,
-        headers: {
-          "content-type": "text/html; charset=utf-8",
-          "cache-control": "no-store",
-          "x-frame-options": "DENY",
-        },
-      });
-    }
-    return new Response(null, {
-      status: 302,
+  // Browser handshakes: a top-level GET lets Cloudflare Access finish its login (MFA for the passkey app) and set its
+  // cookie, avoiding CORS failures on redirected fetch() calls.
+  if (path === PASSKEY_START_PATH)
+    return authStart(
+      request,
+      url,
+      authPopupHtml(PASSKEY_READY_MESSAGE, PASSKEY_CHANNEL, "Passkey confirmed"),
+    );
+  if (path === AUTH_START_PATH)
+    return authStart(request, url, authPopupHtml(AUTH_READY_MESSAGE, AUTH_CHANNEL, "Signed in"));
+  return forwardCaller(request, stub, toForwardedCaller(identity, passkeyRoute));
+}
+
+/** A verified login handshake: the popup page on `?popup=1`, else a redirect to the map. */
+function authStart(request: Request, url: URL, popupHtml: string): Response {
+  if (request.method !== "GET") return error(405, "invalid", `Open ${url.pathname} with GET.`);
+  if (url.searchParams.get("popup") === "1") {
+    return new Response(popupHtml, {
+      status: 200,
       headers: {
-        location: new URL("/", url.origin).toString(),
+        "content-type": "text/html; charset=utf-8",
         "cache-control": "no-store",
+        "x-frame-options": "DENY",
       },
     });
   }
-  return forwardCaller(request, stub, toForwardedCaller(identity, passkeyRoute));
+  return new Response(null, {
+    status: 302,
+    headers: { location: new URL("/", url.origin).toString(), "cache-control": "no-store" },
+  });
 }
 
 /** Forwards a verified request to `stub` with the caller header, which the Worker alone sets (it replaces any copy). */
