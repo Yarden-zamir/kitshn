@@ -9,6 +9,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "n
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { CliError, errorText, fail } from "../cli-error.ts";
+import { findCloudflared } from "./cloudflared.ts";
 
 /** The Access tokens of one kitshn. `sessions` and `passkey` are null until a login reaches those apps. */
 export interface LoginTokens {
@@ -204,31 +205,50 @@ export function systemStore(
   };
 }
 
+/** How long `kitshn login` waits for the browser sign-in of one Access app. */
+export const ACCESS_LOGIN_TIMEOUT_MS = 5 * 60_000;
+
 /**
  * The browser login of `cloudflared access login` to the Access app of `url`: it prints only the token with
  * `--no-verbose`. After the first login, cloudflared trades its organization token for the next app with no browser.
+ * `binary`: the cloudflared to run (`findCloudflared`).
  */
-export function cloudflaredLogin(url: string): Promise<string> {
+export function cloudflaredLogin(
+  url: string,
+  binary: string = findCloudflared(),
+  timeoutMs = ACCESS_LOGIN_TIMEOUT_MS,
+): Promise<string> {
   return new Promise((resolve, reject) => {
-    const child = spawn("cloudflared", ["access", "login", "--no-verbose", "--auto-close", url], {
+    const child = spawn(binary, ["access", "login", "--no-verbose", "--auto-close", url], {
       stdio: ["ignore", "pipe", "inherit"],
     });
     let token = "";
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill();
+    }, timeoutMs);
     child.stdout.setEncoding("utf8");
     child.stdout.on("data", (chunk: string) => (token += chunk));
-    child.on("error", (error: NodeJS.ErrnoException) =>
+    child.on("error", (error: NodeJS.ErrnoException) => {
+      clearTimeout(timer);
       reject(
         new CliError(
-          error.code === "ENOENT"
-            ? "kitshn login needs cloudflared. Install it: https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/"
-            : `cloudflared failed: ${errorText(error)}`,
+          `cannot run ${binary}: ${errorText(error)}. Point kitshn at a working copy:\n  export KITSHN_CLOUDFLARED=/path/to/cloudflared`,
         ),
-      ),
-    );
+      );
+    });
     child.on("close", (code) => {
+      clearTimeout(timer);
       const value = token.trim();
-      if (code === 0 && JWT.test(value)) resolve(value);
-      else reject(new CliError(`cloudflared access login ${url} gave no token (exit ${code}).`));
+      if (code === 0 && JWT.test(value)) return resolve(value);
+      reject(
+        new CliError(
+          timedOut
+            ? `no browser sign-in to ${url} within ${Math.round(timeoutMs / 1000)} s. Try again:\n  kitshn login`
+            : `cloudflared could not sign you in to ${url} (exit ${code}). Finish the sign-in in the browser window, then try again:\n  kitshn login`,
+        ),
+      );
     });
   });
 }
@@ -266,14 +286,14 @@ export function openBrowser(url: string): void {
   }
 }
 
-/** The tokens of `origin` for a call, or a `CliError` that says to log in. */
+/** The tokens of `origin` for a call, or a `CliError` that says how to sign in. */
 export async function loginTokens(store: LoginStore, origin: string): Promise<LoginTokens> {
   const tokens = await store.read(origin);
   if (tokens === null || liveToken(tokens.kitshn) === null)
     return fail(
       tokens === null
-        ? `set KITSHN_TOKEN=<client id>:<secret>, or run kitshn login to log in to ${origin} as a person.`
-        : `the kitshn login to ${origin} ended. Run kitshn login again.`,
+        ? `not signed in to ${origin}. Sign in as yourself:\n  kitshn login\n(Scripts and CI: set KITSHN_TOKEN=<client id>:<secret> instead.)`
+        : `your kitshn login to ${origin} ended. Sign in again:\n  kitshn login`,
     );
   return tokens;
 }

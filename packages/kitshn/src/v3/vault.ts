@@ -7,10 +7,10 @@ import { CliError, errorText, fail } from "../cli-error.ts";
 import { AskedError, EXIT, callData, isRecord, usage, type LocalSignal } from "./common.ts";
 import { readState, type CardRef, type Remote } from "./remote.ts";
 
-const STORE_KINDS: readonly string[] = ["secret-store", "value-store"];
+export const STORE_KINDS: readonly string[] = ["secret-store", "value-store"];
 
 /** A title as a slug: `Personal Tokens` → `personal-tokens`. */
-const slugOf = (text: string) =>
+export const slugOf = (text: string) =>
   text
     .toLowerCase()
     .split(/[^a-z0-9]+/)
@@ -66,8 +66,12 @@ async function storeId(remote: Remote, name: string): Promise<string> {
 async function list(remote: Remote, name: string | undefined): Promise<number> {
   const { io, client } = remote;
   if (name === undefined) {
-    for (const store of await visibleStores(remote))
-      io.out(`${store.id}\t${store.title}\t${store.kind}\t${store.room}`);
+    const stores = await visibleStores(remote);
+    for (const store of stores) io.out(`${store.id}\t${store.title}\t${store.kind}\t${store.room}`);
+    if (stores.length === 0 && io.stdoutTTY === true)
+      io.err(
+        "kitshn: you see no Secrets or Values card. Add one on the map, then run kitshn vault list again.",
+      );
     return EXIT.ok;
   }
   const data = await callData(client, "stores.list", { cardId: await storeId(remote, name) });

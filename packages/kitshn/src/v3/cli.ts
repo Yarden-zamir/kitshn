@@ -15,7 +15,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { COMMIT_SHA, type ComposeOpOutput } from "@kitshn/core/client";
+import { COMMIT_SHA, NO_ASK_HEADER, type ComposeOpOutput } from "@kitshn/core/client";
 import { Option, Schema } from "effect";
 import { type Artifact, artifactFolder, artifactsByApp } from "../artifacts.ts";
 import { type AssetSession, uploadAssets } from "../assets.ts";
@@ -24,8 +24,25 @@ import { CliError, errorText, fail } from "../cli-error.ts";
 import { contentType } from "../media.ts";
 import { isHiddenName } from "../names.ts";
 import { deployOrder, missingNeeds, type AppResult } from "../recipe.ts";
-import { credentials, opClient, type CallOptions, type OpClient } from "./client.ts";
-import { AskedError, EXIT, UsageError, callData, dataOf, isRecord, usage, type CliIo } from "./common.ts";
+import {
+  credentials,
+  opClient,
+  stripAmbientCredentials,
+  type CallOptions,
+  type Fetch,
+  type OpClient,
+} from "./client.ts";
+import {
+  AskedError,
+  EXIT,
+  UsageError,
+  callData,
+  dataOf,
+  isRecord,
+  missing,
+  usage,
+  type CliIo,
+} from "./common.ts";
 import { localEnvValue } from "./env.ts";
 import { RECIPE_FILE } from "./evaluate.ts";
 import { cloudflaredLogin, systemStore } from "./login.ts";
@@ -67,104 +84,25 @@ import { send } from "./send.ts";
 import { clip, paste, systemClipboard } from "./clip.ts";
 import { isLocalSshAgent, sshAgentCommand } from "./ssh-agent.ts";
 import { vault } from "./vault.ts";
+import { commandHelp, overview, unknownCommand, usageHint } from "./help.ts";
+import { COMMAND_SPECS, specsNamed, type Scope } from "./commands.ts";
+import {
+  COMPLETE_COMMAND,
+  COMPLETION_INTENT,
+  REMOTE_TIMEOUT_MS,
+  cacheDir,
+  cachedSource,
+  completeLines,
+  completionScript,
+  identityKey,
+  isShell,
+  remoteSource,
+} from "./completion.ts";
 
 export { EXIT, isLocalSshAgent, type CliIo };
 
-export const USAGE = `kitshn check [--dir <app>] [--server <url>]     run and check kitshn.recipe.ts; with --server, also
-                                               its plugin configs, env values and the stored recipe
-kitshn types [--dir <app>] [--server <url>]     write kitshn-env.d.ts for the editor; with --server, with
-                                               the Rooms, Members, store keys and plugins of that kitshn
-kitshn deploy [--dir <app>] [--app <key>]      deploy each app with its plugin's deploy op
-kitshn restart <card> [--service <name>]       restart the running containers of a Compose app
-kitshn rollback <card> [--release <tag>] [--dir <app>]
-                                               start a release that the machine keeps (default: the one
-                                               before the active release), with no rebuild
-kitshn redeploy <card> [--rebuild]             deploy an app again with its current store values: on its
-                                               machine, through its GitHub workflow, or print the command
-kitshn logs <card> [--plugin <kind>] [--live] [--tail <n>] [--dir <app>]
-                                               the logs of a card: <plugin>.logs, or <plugin>.logs_live
-kitshn share <file|localhost:<port>> --card <id> --hostname <name>
-                                               publish a file, or share a local port, and print its address
-kitshn share <port> [--ttl <dur>] [--machine <name>] [--room <room>] [--hostname <name>] [--public]
-                                               share a local port until Ctrl-C or --ttl (default 1h) on a
-                                               temporary card, then delete it; --public lets anyone open it
-kitshn try [--dir <app>] [--app <key>] [--port <n>] [--env KEY=VALUE]... [--check] [--server <url>]
-                                               run one compose, cf-app or site app on 127.0.0.1, with env
-                                               values from .env.local and --env; --check stops after the route check
-kitshn op <name> [<json input> | --input <file|->] [--passkey] [--body <file>] [--intent <text>]
-                                               call any kernel or plugin op; --input reads the JSON input
-                                               from a file, or from stdin with -; --intent tells the
-                                               approver why, if the call waits for approval
-kitshn tool list [--json]                      the MCP tools of kitshn (/mcp tools/list), one per line
-kitshn tool call <tool> [<json> | --input <file|->] [--arg key=value]... [--intent <text>] [--json]
-                                               call one MCP tool; each --arg sets one argument (a JSON
-                                               literal, else text) over the JSON input
-kitshn mcp                                     a stdio MCP server for an MCP client: it sends each JSON-RPC
-                                               line of stdin to /mcp and prints each answer on stdout
-kitshn run <machine> [-n] [--cwd <dir>] [--env K=V]... [--secrets <store>]... [--detach] [--notify]
-           [--json [--timeout <s>]] -- <command...>
-                                               run a command with stdin, stdout, stderr and its exit code;
-                                               --json waits on kitshn and prints the result, with no stdin
-kitshn run <machine> --sync [--dir <path>] [--out <path>]... [--cwd <subdir>] -- <command...>
-                                               send the folder (the files that git shows, else all but
-                                               .git and node_modules) to a scratch folder on the machine,
-                                               run the command there, copy each --out path back, and
-                                               delete the scratch folder
-kitshn do <card> <action> [<param>=<value>]... [--secrets <store>]... [--stdin] [--detach] [--notify]
-          [--json [--timeout <s>]]             run an Action of a card
-kitshn ssh [<user>@]<machine> [--user <name>] [-- <command...>]
-                                               OpenSSH with a short-lived certificate, through kitshn
-kitshn forward <machine> <port>[:<local>]      forward a TCP port of a machine to localhost
-kitshn connect <port card> [--port <local>]    connect to a port card on localhost
-kitshn cp <from> <to>                          copy a file or folder into the folder <to>; one side is
-                                               <machine>:<path>
-kitshn send <path> <machine> [--name <file>] [--offline [--ttl <dur>]]
-                                               send one file into ~/Downloads/kitshn-inbox of a machine that
-                                               is online (op beam.send), with a desktop notification there;
-                                               --offline queues it in kitshn (op files.drop_offline, at most
-                                               100 MiB) until the machine connects, for --ttl (default 7d,
-                                               1h to 14d)
-kitshn ssh-agent --target <machine> [--socket <path>] [--ask-timeout <s>] [--env] [-- <command...>]
-                                               an SSH agent whose keys stay on <machine>: each signature is
-                                               op ssh-agent.sign there, after its Ask; with -- <command>, the
-                                               command gets SSH_AUTH_SOCK; --env prints it for a shell
-kitshn ssh-agent init [--data <dir>] [--comment <label>] [--force]
-                                               make the Ed25519 key that this machine's daemon signs with
-kitshn ssh-agent list [--target <machine>] [--json]
-                                               the keys of <machine>, or the key of this machine
-kitshn stats <card> [--window 1h|6h|24h] [--kind place|compose] [--json]
-                                               the CPU, memory and disk of a machine, or the CPU, memory,
-                                               health and preview cap of a Compose app; default 6h
-kitshn jobs <card> [<jobId>] [--json]          the Jobs of a card or machine, or one Job
-kitshn jobs logs|attach|stop <card> <jobId> [--follow] [--stdin]
-                                               read the output of a Job, attach to it, or stop it
-kitshn asks [--json]                           your pending Asks and the Asks that you answer
-kitshn asks wait <askId|link> [--timeout <s>]  wait for an Ask: exit 0 approved, 1 denied, 3 still waiting
-kitshn vault list [<store>]                    the stores that you see, or the key names of one store
-kitshn vault run <store>[,<store>...] -- <command...>
-                                               run a command with the keys of the stores in its env (a later
-                                               store wins a key); writes nothing to disk
-kitshn vault get <store> <KEY>                 print one value as it is, with no newline
-kitshn vault set <store> <KEY> [--raw]         set a key from stdin only (one trailing newline is cut
-                                               unless --raw); vault delete <store> <KEY> deletes one
-kitshn clip [--ttl <dur>] [--once] [--to <machine> | --card <id>] [--json]
-                                               put stdin, or the clipboard of this computer, in kitshn's
-                                               memory for up to --ttl (default 2m, 5s to 15m) so every
-                                               device of yours reads it; --to a machine's clipboard;
-                                               --once: gone after the first paste; clip --clear deletes it
-kitshn paste [--from <machine> | --card <id>] [--clear] [--copy|-c] [--json]
-                                               print that clipboard's exact text with no newline; --clear
-                                               deletes it after; --copy also puts it on this computer's
-                                               clipboard; exits 1 when it is empty or expired
-kitshn git-cred [--write] get                  a git credential helper: a short-lived token of the repo card of
-                                               a GitHub repo (read, or write with --write). Set it up with
-                                               git config --global credential.https://github.com.helper '!kitshn git-cred'
-                                               and git config --global credential.https://github.com.useHttpPath true
-kitshn login [--passkey]                       log in as a person in the browser (needs cloudflared)
-Every command but check, types and try needs --server or KITSHN_SERVER, and KITSHN_TOKEN=<client id>:<secret>, a GitHub
-Actions OIDC token or kitshn login. Each --intent tells the approver why. An op that waits for approval prints its
-/ask link and exits 3: run it again once approved. run, ssh and cp exit with the remote code, and 255 for a failure
-of kitshn itself.`;
+/** The plain overview of `kitshn --help` for this CLI (help.ts renders it from the command registry). */
+export const USAGE = overview("app");
 
 // ── deploy ───────────────────────────────────────────────────────────────────
 
@@ -1134,7 +1072,7 @@ async function op(client: OpClient, io: CliIo, name: string, json: string | unde
 
 // ── main ─────────────────────────────────────────────────────────────────────
 
-const OPTIONS = {
+export const OPTIONS = {
   dir: { type: "string" },
   server: { type: "string" },
   app: { type: "string" },
@@ -1185,35 +1123,13 @@ const OPTIONS = {
 } as const;
 
 /** The commands that call kitshn, so they need a server and credentials. `check`, `types` and `try` call one only with --server. */
-export const SERVER_COMMANDS: ReadonlySet<string> = new Set([
-  "deploy",
-  "restart",
-  "rollback",
-  "redeploy",
-  "logs",
-  "share",
-  "op",
-  "tool",
-  "mcp",
-  "run",
-  "do",
-  "ssh",
-  "forward",
-  "connect",
-  "cp",
-  "send",
-  "ssh-agent",
-  "jobs",
-  "stats",
-  "asks",
-  "vault",
-  "clip",
-  "paste",
-  "git-cred",
-  "login",
-]);
+export const SERVER_COMMANDS: ReadonlySet<string> = new Set(
+  COMMAND_SPECS.filter((spec) => spec.scope === "app" && spec.server).map((spec) => spec.name),
+);
 /** Every command of `runCli`. */
-export const COMMANDS: ReadonlySet<string> = new Set(["check", "types", "try", ...SERVER_COMMANDS]);
+export const COMMANDS: ReadonlySet<string> = new Set(
+  COMMAND_SPECS.filter((spec) => spec.scope === "app").map((spec) => spec.name),
+);
 /** The commands that exit with the code of a remote command, so a failure of kitshn itself exits 255. */
 const REMOTE_EXIT: ReadonlySet<string> = new Set(["run", "ssh", "cp"]);
 
@@ -1240,7 +1156,12 @@ function timeoutOf(value: string | undefined): number | null {
 /** The client of the kitshn at `--server` or `KITSHN_SERVER`, with the credentials of `io`. */
 function serverOf(serverFlag: string | undefined, io: CliIo, call: CallOptions) {
   const server = serverFlag ?? io.env["KITSHN_SERVER"] ?? "";
-  if (!URL.canParse(server)) return usage("Name the kitshn server with --server or KITSHN_SERVER.");
+  if (!URL.canParse(server))
+    return missing(
+      server === ""
+        ? "no kitshn server named. Pass --server <url>, or set it once for this shell:\n  export KITSHN_SERVER=https://kitshn.example.com"
+        : `${server} is no address. Pass the address of your kitshn, such as --server https://kitshn.example.com.`,
+    );
   const fetcher = io.fetch ?? fetch;
   const store = io.login ?? systemStore(io.env);
   const auth = io.credentials ?? credentials(server, io.env, fetcher, store);
@@ -1253,9 +1174,56 @@ function serverOf(serverFlag: string | undefined, io: CliIo, call: CallOptions) 
   return { server, fetcher, store, auth, target };
 }
 
-/** The command word of `argv`, read loosely: the first positional. */
-const commandOf = (argv: readonly string[]) =>
-  parseArgs({ args: [...argv], options: OPTIONS, allowPositionals: true, strict: false }).positionals[0];
+/** `kitshn help [<command>]` and `kitshn <command> --help`: the overview, or the help of one command. */
+function help(name: string | undefined, io: CliIo, scope: Scope): number {
+  if (name === undefined) {
+    io.out(overview(scope, io.color));
+    return EXIT.ok;
+  }
+  const text = commandHelp(name, scope, io.color);
+  if (text === null) {
+    io.err(`kitshn: ${unknownCommand(name, scope)}`);
+    return EXIT.usage;
+  }
+  io.out(text);
+  return EXIT.ok;
+}
+
+/**
+ * `kitshn __complete --shell <shell> -- <words...>`: the answer to one Tab (completion.ts). The names from kitshn use
+ * the credentials of `io` and `--server` of the line, within `REMOTE_TIMEOUT_MS`; it never prints an error.
+ */
+async function complete(own: readonly string[], words: readonly string[], io: CliIo): Promise<number> {
+  const flag = own.indexOf("--shell");
+  const shell = flag < 0 ? undefined : own[flag + 1];
+  if (!isShell(shell)) return EXIT.usage;
+  const lines = await completeLines(words, shell, io.scope ?? "app", (parsed) => {
+    const ambient = io.env["KITSHN_SERVER"] ?? "";
+    const server = parsed.server ?? ambient;
+    if (!URL.canParse(server)) return null;
+    // On Tab, ambient env credentials go only to the ambient server's origin, never to an arbitrary `--server`.
+    const sameAmbient = URL.canParse(ambient) && new URL(ambient).origin === new URL(server).origin;
+    const env = parsed.server === null || sameAmbient ? io.env : stripAmbientCredentials(io.env);
+    const base = io.fetch ?? fetch;
+    const signal = AbortSignal.timeout(REMOTE_TIMEOUT_MS);
+    // A Tab never makes an Ask or spends one (NO_ASK_HEADER); the intent tells the approver of an older kitshn why.
+    const fetcher: Fetch = (url, init) =>
+      base(url, {
+        ...init,
+        headers: { ...Object.fromEntries(new Headers(init.headers)), [NO_ASK_HEADER]: "1" },
+        signal,
+      });
+    const auth = io.credentials ?? credentials(server, env, fetcher, io.login ?? systemStore(env));
+    const client = opClient(server, auth, fetcher, { intent: COMPLETION_INTENT });
+    return cachedSource(
+      remoteSource(client, { server, credentials: auth, fetch: fetcher }),
+      join(cacheDir(io.env), "complete"),
+      identityKey(server, env, parsed.asMachine),
+    );
+  });
+  for (const line of lines) io.out(line);
+  return EXIT.ok;
+}
 
 /** Runs one CLI command. Never throws a `CliError`: it prints it and returns the exit code. */
 export async function runCli(argv: readonly string[], io: CliIo): Promise<number> {
@@ -1263,13 +1231,45 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
   const split = argv.indexOf("--");
   const own = split < 0 ? argv : argv.slice(0, split);
   const tail = split < 0 ? [] : argv.slice(split + 1);
+  if (own[0] === COMPLETE_COMMAND) return complete(own, tail, io);
+  const scope = io.scope ?? "app";
   let command: string | undefined;
+  let sub: string | undefined;
   try {
-    // `ssh-agent` has flags of its own: its `--env` is a switch.
-    if (commandOf(own) === "ssh-agent") {
-      command = "ssh-agent";
-      return await sshAgentCommand(own, tail, io, (server, call) => serverOf(server, io, call).target);
+    const loose = parseArgs({
+      args: [...own],
+      options: OPTIONS,
+      allowPositionals: true,
+      strict: false,
+    }).positionals;
+    command = loose[0];
+    sub = loose[1];
+    // Help needs no server and no login, so it goes before every other check.
+    const helpFlag = own.includes("--help") || own.includes("-h");
+    if (command === undefined && (own.length === 0 || helpFlag)) return help(undefined, io, scope);
+    if (command === "help") return help(loose[1] ?? (helpFlag ? "help" : undefined), io, scope);
+    if (command !== undefined && !COMMANDS.has(command)) {
+      io.err(`kitshn: ${unknownCommand(command, scope)}`);
+      return EXIT.usage;
     }
+    if (command !== undefined && helpFlag) {
+      // `kitshn run box df -h` lacks its `--`: the `-h` belongs to `df`, so it must not print help and exit 0.
+      if (REMOTE_EXIT.has(command) && !own.includes("--help") && loose.length > 1)
+        return usage("Pass -- before remote command flags (for example: kitshn run <machine> -- df -h).");
+      return help(command, io, scope);
+    }
+    if (command === "completion") {
+      const shell = loose[1];
+      if (!isShell(shell) || loose.length > 2)
+        return usage(
+          `completion takes zsh, bash or fish${shell === undefined ? "" : `, not ${loose.slice(1).join(" ")}`}.`,
+        );
+      io.out(completionScript(shell));
+      return EXIT.ok;
+    }
+    // `ssh-agent` has flags of its own: its `--env` is a switch.
+    if (command === "ssh-agent")
+      return await sshAgentCommand(own, tail, io, (server, call) => serverOf(server, io, call).target);
     let parsed;
     try {
       parsed = parseArgs({ args: [...own], options: OPTIONS, allowPositionals: true, strict: true });
@@ -1278,14 +1278,6 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
     }
     const { values, positionals } = parsed;
     const rest = positionals.slice(1);
-    command = positionals[0];
-    if (values.help === true) {
-      // Do not let `-h` inside a remote command (e.g. `kitshn run box df -h` without `--`) silently print help and exit 0.
-      if (command !== undefined && REMOTE_EXIT.has(command) && !own.includes("--help"))
-        return usage("Pass -- before remote command flags (for example: kitshn run <machine> -- df -h).");
-      io.out(USAGE);
-      return EXIT.ok;
-    }
     const dir = resolve(io.cwd, values.dir ?? ".");
     // `check`, `types` and `try` stay local unless --server names a kitshn; KITSHN_SERVER alone does not.
     const localClient = () => {
@@ -1317,10 +1309,8 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
       );
       return ok ? EXIT.ok : EXIT.failed;
     }
-    if (command === undefined || !SERVER_COMMANDS.has(command)) {
-      io.err(USAGE);
-      return command === undefined ? EXIT.ok : EXIT.usage;
-    }
+    if (command === undefined || !SERVER_COMMANDS.has(command))
+      return usage("name a command, such as kitshn vault list. Run kitshn --help to see all commands.");
     // Every op of the command goes with its --passkey and --intent.
     const call: CallOptions = {
       passkey: values.passkey ?? false,
@@ -1540,7 +1530,15 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
     }
   } catch (error) {
     if (!(error instanceof CliError)) throw error;
-    io.err(`kitshn: ${error.message}`);
+    // A bad argument shows the synopsis of its command, not the whole overview.
+    const hint =
+      error instanceof UsageError &&
+      error.synopsis &&
+      command !== undefined &&
+      specsNamed(command, scope).length > 0
+        ? `\n${usageHint(command, scope, sub)}`
+        : "";
+    io.err(`kitshn: ${error.message}${hint}`);
     if (error instanceof UsageError) return EXIT.usage;
     if (error instanceof AskedError) return EXIT.asked;
     return command !== undefined && REMOTE_EXIT.has(command) ? EXIT.remote : EXIT.failed;

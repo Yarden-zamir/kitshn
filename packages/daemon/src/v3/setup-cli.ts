@@ -92,7 +92,10 @@ function writeKey(file: string, key: MachinePrivateKey) {
  * both for the daemon user only.
  */
 async function joinCommand(code: string | undefined, server: string | undefined) {
-  if (!code || !server) fail("usage: kitshn join <code> --server https://kit.example.com");
+  if (!code || !server)
+    usage(
+      "join needs the code of the join panel and the server:\n  kitshn join <code> --server https://kitshn.example.com",
+    );
   // K-623: Windows ignores file modes, so before the key goes in, only the user and SYSTEM get the folder, with no
   // inherited access.
   if (platform === "win32") {
@@ -148,7 +151,7 @@ async function joinCommand(code: string | undefined, server: string | undefined)
  * and the apps keep serving. A stopped daemon signs with the new `machine.key` when it starts.
  */
 async function rekeyCommand(code: string | undefined) {
-  if (!code) fail("usage: kitshn rekey <code>");
+  if (!code) usage("rekey needs the key code of the machine panel:\n  kitshn rekey <code>");
   const config = readConfig();
   // In its own file before kitshn stores its public half, so a failed write cannot lock the machine out, a wrong
   // code cannot replace a valid key, and a rotation or a reconnect never touches it. The next challenge that
@@ -324,7 +327,10 @@ async function serviceCommand(action: string | undefined, args: ReadonlyArray<st
     );
   } else if (action === "restart") restartService(args.includes("--tunnel"));
   else if (action === "logs") showLogs(args, lines);
-  else fail("usage: kitshn service install|uninstall|restart|logs");
+  else
+    usage(
+      `service takes install, uninstall, restart or logs${action === undefined ? "" : `, not ${action}`}:\n  kitshn service install\n  kitshn service logs --follow\nRun kitshn service --help for flags.`,
+    );
 }
 
 /** K-603: the cloudflared of the tunnel service, downloaded once. `fresh` says that this call downloaded it. */
@@ -403,28 +409,11 @@ function skillCommand(action: string | undefined, repo: boolean) {
       const result = checkSkill(homedir(), process.cwd(), VERSION);
       for (const line of result.lines) console.log(line);
       if (!result.ok) process.exit(1);
-    } else usage(`name what to do with the skill.\n${SETUP_HELP.skill}`);
+    } else usage("name what to do with the skill:\n  kitshn skill install [--repo]\n  kitshn skill check");
   } catch (error) {
     fail(error instanceof Error ? error.message : String(error));
   }
 }
-
-/** The help of each setup command, for `kitshn <command> --help`. */
-const SETUP_HELP: Readonly<Record<SetupCommand, string>> = {
-  join: "kitshn join <code> --server <address>   join this machine to kitshn (K-602)",
-  rekey:
-    "kitshn rekey <code>                     make a new machine key with the key code of its panel (K-1706, K-1708)",
-  service: `kitshn service install                  run the daemon as a user service (K-601)
-kitshn service uninstall                stop and remove the user service
-kitshn service restart [--tunnel]       restart the daemon (or the tunnel) service
-kitshn service logs [--tunnel] [--follow] [--lines N]
-                                        show the last N lines (default 100) of the daemon or tunnel log`,
-  skill: `kitshn skill install [--repo]           the skill for coding agents, global or in this repo (K-618)
-kitshn skill check                      exit 1 when a copy of the skill is from another release`,
-  servers: "kitshn servers [--json]                 the servers that listen on this machine (K-619)",
-  ssh: `sudo kitshn ssh install [--data <folder>]  make sshd trust the SSH user CA of kitshn, for exec.ssh (once, as root;
-                                          --data names the daemon's data folder when sudo cannot find it)`,
-};
 
 /** Runs one setup command with its arguments (`process.argv` after the command name). */
 export async function runSetupCommand(command: SetupCommand, args: ReadonlyArray<string>) {
@@ -432,7 +421,6 @@ export async function runSetupCommand(command: SetupCommand, args: ReadonlyArray
     const index = args.indexOf(name);
     return index >= 0 ? args[index + 1] : undefined;
   };
-  if (args.includes("--help") || args.includes("-h")) return void console.log(SETUP_HELP[command]);
   switch (command) {
     case "join":
       return joinCommand(args[0], flag("--server"));

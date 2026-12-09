@@ -6,6 +6,7 @@ import {
   ASK_DURATIONS,
   INTENT_HEADER,
   INTENT_MAX_CHARS,
+  NO_ASK_HEADER,
   callerLeaves,
   cardTarget,
   effectiveAudience,
@@ -298,7 +299,9 @@ function askHint(request: Request): AskHint | string {
   const requestedDuration =
     rawDuration === null ? "once" : ASK_DURATIONS.find((each) => each === rawDuration);
   if (requestedDuration === undefined) return `${ASK_DURATION_HEADER} is one of ${ASK_DURATIONS.join(", ")}.`;
-  return { intent, requestedDuration, labels: null };
+  const noAsk = request.headers.get(NO_ASK_HEADER);
+  if (noAsk !== null && noAsk !== "1") return `${NO_ASK_HEADER} is 1 when it is set.`;
+  return { intent, requestedDuration, labels: null, noAsk: noAsk === "1" };
 }
 
 /**
@@ -1492,6 +1495,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           intent: `The op button ${button} of the site ${siteId}.`,
           requestedDuration: "once",
           labels: null,
+          noAsk: false,
         },
         plugin: null,
         siteButton: { cardId: config.cardId as CardId, grantedBy: config.grantedBy as MemberId },
@@ -2165,7 +2169,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       if (plugin !== null) return error(403, "refused", "A plugin call without a subject goes to /op.");
       const tools = mcpTools(this.registry());
       const reply = await handleMcp(mcpBody, tools, {
-        call: (name, input, hint) => this.op({ ...caller, ask: { ...hint, labels } }, name, input),
+        call: (name, input, hint) =>
+          this.op({ ...caller, ask: { ...hint, labels, noAsk: false } }, name, input),
         askUrl: (askId) => askUrl(this.adminHost(url), askId),
       });
       return reply === null ? new Response(null, { status: 202 }) : Response.json(reply);

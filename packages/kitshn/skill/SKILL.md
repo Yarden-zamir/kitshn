@@ -244,12 +244,15 @@ jobs:
 | `kitshn clip [--ttl <dur>] [--once] [--to <machine> \| --card <id>] [--json]` and `kitshn clip --clear` | Puts stdin, else the clipboard of this computer, on a short-lived kitshn clipboard (`clipboard.write`). The text lives only in the Durable Object's memory (never disk, History, logs or an `/ask` page) for `--ttl` (default `2m`, `5s` to `15m`), at most 256 KiB. Without `--to` it is your own clipboard on every device of your identity and needs no Wire; `--to` uses a machine's clipboard and needs `use` on its place card. `--once`: the first paste deletes it. `clip` never prints the text. Example: `printf %s "$TOKEN" \| kitshn clip --once`. |
 | `kitshn paste [--from <machine> \| --card <id>] [--clear] [--copy\|-c] [--json]` | Prints that clipboard's exact text with no newline (`clipboard.read`), for a pipe: `kitshn paste \| gh auth login --with-token`. `--clear` deletes it after the read, `--copy` also puts it on this computer's clipboard. Exits 1 when it is empty or expired. During a Pause, `clip` and `paste` are refused but `clip --clear` runs. |
 | `kitshn git-cred [--write] get` | A git credential helper: for an `https://github.com/<owner>/<repo>` remote with a `repo` card, it answers a short-lived token (`github.mint_token`, read; `--write` for push, which needs `control`). Any other remote gets no answer. Set it up with `git config --global credential.https://github.com.helper '!kitshn git-cred'` (or `'!kitshn git-cred --write'`) and `git config --global credential.https://github.com.useHttpPath true`. |
-| `kitshn login [--passkey]` | Logs a person in through the browser (needs `cloudflared`) and keeps the Access tokens in the OS keychain, or in a 0600 file. `--passkey` also logs in to the passkey route: it prints a link and a code, and waits until the person opens the link in a browser (desktop or phone), checks the code and approves. |
+| `kitshn login [--passkey]` | Logs a person in through the browser and keeps the Access tokens in the OS keychain, or in a 0600 file. It needs `cloudflared`: `KITSHN_CLOUDFLARED`, else `cloudflared` on `PATH`, else the copy of a joined machine's daemon (its data folder), else `/opt/homebrew/bin`, `/usr/local/bin` or `/usr/bin`. `--passkey` also logs in to the passkey route: it prints a link and a code, and waits until the person opens the link in a browser (desktop or phone), checks the code and approves. |
+| `kitshn completion zsh\|bash\|fish` | Prints a shell completion script: `eval "$(kitshn completion zsh)"`, `eval "$(kitshn completion bash)"`, `kitshn completion fish \| source`. Tab completes commands and flags offline, and names from kitshn (machines, cards, Actions, stores, keys, ops, tools, Rooms) with the current identity within 1.5 s and `x-kitshn-no-ask: 1` (a Tab never makes an Ask), cached 15 s in the user's cache folder (names only). |
+| `kitshn help [<command>]`, `kitshn <command> --help` | The grouped overview, or one command's synopsis, flags and examples. Never needs a login. |
 
 - Every command but `check`, `types` and `try` needs `--server <url>` or `KITSHN_SERVER`; those three call a server only with `--server`.
 - Credentials: `KITSHN_TOKEN=<client id>:<secret>` (an Access service token), the OIDC token of a GitHub Actions run with `id-token: write`, or a person's `kitshn login`.
 - `--intent <text>` on any command that calls an op tells the approver why, if the call waits for approval.
 - Exit codes: `0` ok, `1` refusal or failure, `2` bad arguments, `3` waiting for approval (`/ask/<askId>`).
+- Errors end with the next command to run: `kitshn login`, the same command with `--as-machine` on a joined machine, `kitshn asks wait <askId>` for an Ask, or the synopsis of the command after a bad argument.
 
 ## Machines: run, ssh, copy, forward
 
@@ -296,7 +299,7 @@ Rules for all three:
 - Send the Access service token as the `cf-access-client-id` and `cf-access-client-secret` headers. The CLI reads them from `KITSHN_TOKEN`.
 - The answer is `{ ok: true, data }`, `{ ok: false, error }`, or `{ ok: false, askId }`. With `askId`, give the approver `<server>/ask/<askId>`. Read `ask.read { askId }` until its `state` is `approved`, then make the exact same call again: it runs once. `denied` and `expired` mean that the same call does not run.
 - A `tools/call` result carries the same object. An Ask result also has `state: "pending"`, the full `askUrl` and a `message`, with `isError: false`.
-- Tell the approver why you ask: the `x-kitshn-intent` header (URI-encoded) on `/op`, `--intent` on the CLI, or the `_intent` argument on `/mcp`. Ask for a window with `x-kitshn-ask-duration` or `_duration` (`once`, `15m`, `1h`, `24h`, `forever`).
+- Tell the approver why you ask: the `x-kitshn-intent` header (URI-encoded) on `/op`, `--intent` on the CLI, or the `_intent` argument on `/mcp`. Ask for a window with `x-kitshn-ask-duration` or `_duration` (`once`, `15m`, `1h`, `24h`, `forever`). A background read that must never page an approver sends `x-kitshn-no-ask: 1`: a call that would make an Ask is refused instead (403 `refused`), and a waiting approval stays for the real call.
 - An op with a raw body (`files.publish`) is not an MCP tool: use `/op/<name>` or `kitshn share`.
 - An op that moves bytes (`exec.run`, `exec.ssh`, `exec.forward`, `ports.connect`, `jobs.attach`, `compose.logs_live`) answers a Pass for a Session, which the CLI opens: use the commands of [Machines](#machines-run-ssh-copy-forward). Over `/op` or `/mcp`, `exec.run` with `wait: true` answers the exit code and the output with no Session.
 - From a shell, `kitshn tool list` and `kitshn tool call <tool>` reach the same tools; `kitshn mcp` serves them to an MCP client over stdio.
@@ -323,7 +326,7 @@ Each command that calls kitshn needs one identity:
 - `KITSHN_ATTEST=<token>` or `KITSHN_ATTEST_FILE=<file>`: the attested agent that a plugin (such as T3 Code) gave you. kitshn acts as that agent alone, and the machine token only gets it through Access.
 - `KITSHN_TOKEN=<id>:<secret>`: that service token.
 - A person's `kitshn login`, for the commands of the app CLI above.
-- `--as-machine`: the whole machine. Use it only when the task asks for it.
+- `--as-machine` (before or after the command): the whole machine. Use it only when the task asks for it.
 
 When you cannot read `machine.json`, a command with `KITSHN_ATTEST` goes through the daemon socket (`KITSHN_PLUGINS_SOCKET`, else `/run/kitshn-plugins/plugins.sock`).
 

@@ -953,7 +953,7 @@ describe("kitshn login", () => {
     expect(sleeps).toHaveLength(2);
     expect(store.tokens.get(origin)).toEqual({ kitshn: live, sessions: live, passkey: passkeyToken });
     expect(lines.at(-1)).toContain("as me@example.com");
-    expect(lines.at(-1)).toContain("Passkey valid for ~");
+    expect(lines.at(-1)).toContain("Passkey sign-in valid for about ");
   });
 
   it("fails --passkey when the handoff expires, returns a foreign URL, or returns a bad token, and retries transient poll errors", async () => {
@@ -1125,7 +1125,7 @@ describe("kitshn login", () => {
     expect(await headers()).toEqual({ "cf-access-token": live });
     await expect(headers({ passkey: true })).rejects.toThrow("kitshn login --passkey");
     store.tokens.set(origin, { kitshn: jwt({ exp: 1 }), sessions: null, passkey: null });
-    await expect(headers()).rejects.toThrow("kitshn login again");
+    await expect(headers()).rejects.toThrow("ended. Sign in again:\n  kitshn login");
   });
 });
 

@@ -208,7 +208,7 @@ describe("kitshn --help", () => {
         write: () => {},
       }),
     ).toBe(EXIT.ok);
-    expect(out.join("\n")).toContain("kitshn clip ");
-    expect(out.join("\n")).toContain("kitshn paste ");
+    expect(out.join("\n")).toContain("  clip ");
+    expect(out.join("\n")).toContain("  paste ");
   });
 });

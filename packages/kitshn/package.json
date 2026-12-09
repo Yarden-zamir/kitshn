@@ -13,6 +13,7 @@
     "./beam": "./src/beam.ts",
     "./ssh-agent": "./src/ssh-agent.ts",
     "./ssh-key": "./src/ssh-key.ts",
+    "./help": "./src/v3/help.ts",
     "./v3": "./src/v3/index.ts"
   },
   "imports": {

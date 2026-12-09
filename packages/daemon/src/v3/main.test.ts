@@ -20,6 +20,8 @@ import { join } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { ExposureOutcomes, MachineInfo, PluginStates } from "./connect.ts";
 import { skillVersion } from "kitshn/skill";
+import { WINDOWS_DAEMON_CLOUDFLARED, machineDataDir } from "kitshn/v3";
+import { WINDOWS_CLOUDFLARED, pathsFor } from "../service.ts";
 import { globalSkillPaths, installGlobalSkill } from "../skill.ts";
 import {
   allowedPlugins,
@@ -38,6 +40,7 @@ import {
   type MachineIo,
   daemonSocketOf,
   machineEnv,
+  maskEnv,
   runMachineCommand,
   runningV3Daemon,
 } from "./machine-cli.ts";
@@ -114,7 +117,7 @@ describe("the command of a daemon v3 start", () => {
     expect(parseCommand(["version"], {}, "linux")).toEqual({ kind: "version", json: false });
     expect(parseCommand(["--version"], {}, "linux")).toEqual({ kind: "version", json: false });
     expect(parseCommand(["version", "--json"], {}, "linux")).toEqual({ kind: "version", json: true });
-    expect(parseCommand(["run", "--help"], {}, "linux")).toEqual({ kind: "help", app: false });
+    expect(parseCommand(["run", "--help"], {}, "linux")).toEqual({ kind: "help", command: "run" });
     for (const argv of [
       ["version", "x"],
       ["--version", "--json"],
@@ -200,9 +203,35 @@ describe("the command of a daemon v3 start", () => {
     expect(parseCommand(["state"], { KITSHN_SERVER: "" }, "linux", "/h")).toMatchObject({
       config: { server: null },
     });
-    for (const argv of [[], ["--help"], ["status", "--help"], ["run", "-h"]])
-      expect(parseCommand(argv, {}, "linux", "/h")).toEqual({ kind: "help", app: false });
-    expect(parseCommand(["op", "--help"], {}, "linux", "/h")).toEqual({ kind: "help", app: true });
+    for (const [argv, command] of [
+      [[], null],
+      [["--help"], null],
+      [["--as-machine"], null],
+      [["help"], null],
+      [["help", "vault"], "vault"],
+      [["status", "--help"], "status"],
+      [["run", "-h"], "run"],
+      [["join", "--help"], "join"],
+      [["ssh", "install", "-h"], "ssh"],
+    ] as const)
+      expect(parseCommand(argv, {}, "linux", "/h")).toEqual({ kind: "help", command });
+    // The app CLI answers --help of its own commands, before any identity check (machine-cli.ts).
+    expect(parseCommand(["op", "--help"], {}, "linux", "/h")).toMatchObject({
+      kind: "app",
+      argv: ["op", "--help"],
+    });
+    // A -h after `--` belongs to the remote command.
+    expect(parseCommand(["run", "box", "--", "df", "-h"], {}, "linux", "/h")).toMatchObject({ kind: "app" });
+    // --as-machine may come before the command.
+    expect(parseCommand(["--as-machine", "state"], {}, "linux", "/h")).toMatchObject({
+      kind: "state",
+      asMachine: true,
+      argv: ["state"],
+    });
+    expect(parseCommand(["--as-machine", "vault", "list"], {}, "linux", "/h")).toMatchObject({
+      kind: "app",
+      argv: ["vault", "--as-machine", "list"],
+    });
     expect(parseCommand(["rotate-key"], {}, "linux", "/h").kind).toBe("fail");
     expect(parseCommand(["status", "x"], {}, "linux", "/h").kind).toBe("usage");
     for (const [name, ...args] of [
@@ -234,7 +263,9 @@ describe("the command of a daemon v3 start", () => {
   it("refuses a name that neither the daemon nor the app CLI knows", async () => {
     const m = joined();
     expect(await runMachineCommand(m.app(["nope"]), m.io)).toBe(2);
-    expect(m.err[0]).toContain("kitshn: kitshn does not know nope");
+    expect(m.err[0]).toBe("kitshn: unknown command nope.\nRun kitshn --help to see all commands.");
+    expect(await runMachineCommand(m.app(["valut", "list"]), m.io)).toBe(2);
+    expect(m.err.at(-1)).toContain("Did you mean:\n  kitshn vault");
     expect(m.calls).toEqual([]);
   });
 });
@@ -248,7 +279,7 @@ describe("kitshn ssh-shim", () => {
     expect(m.err.at(-1)).toContain("runs under kitshn ssh");
     // `proxy` is a host like any other: the command runs there, and so it needs an identity.
     expect(await runMachineCommand(shim(["proxy", "uptime"]), m.io)).toBe(1);
-    expect(m.err.at(-1)).toContain("--as-machine");
+    expect(m.err.at(-1)).toContain("kitshn login");
     expect(m.calls).toEqual([]);
   });
 });
@@ -871,11 +902,21 @@ describe("the commands that call kitshn on a joined machine", () => {
     // With no identity and no live `kitshn login`, an app command names both ways, and never acts as the machine.
     expect(await runMachineCommand(m.app(["op", "card.move", '{"cardId":"a"}']), m.io)).toBe(1);
     expect(m.err.at(-1)).toBe(
-      "kitshn: Run kitshn login to act as yourself on https://kit.example, or pass --as-machine to act as this machine (or set KITSHN_TOKEN, KITSHN_ATTEST or KITSHN_ATTEST_FILE).",
+      [
+        "kitshn: not signed in to https://kit.example.",
+        "",
+        "Sign in as yourself:",
+        "  kitshn login",
+        "",
+        "Or run this command as this machine:",
+        `  kitshn --as-machine op card.move '{"cardId":"a"}'`,
+        "",
+        "(Scripts and CI: set KITSHN_TOKEN, KITSHN_ATTEST or KITSHN_ATTEST_FILE instead.)",
+      ].join("\n"),
     );
     expect(await runMachineCommand(m.command(["state"]), m.io)).toBe(1);
     expect(m.err.at(-1)).toContain(
-      "Set KITSHN_ATTEST, KITSHN_ATTEST_FILE, KITSHN_TOKEN, or pass --as-machine to act as this machine.",
+      "Or run this command as this machine:\n  kitshn --as-machine state --config ",
     );
     expect(m.calls).toEqual([]);
     expect(await runMachineCommand(m.app(["op", "card.move", '{"cardId":"a"}', "--as-machine"]), m.io)).toBe(
@@ -903,7 +944,7 @@ describe("the commands that call kitshn on a joined machine", () => {
     expect(m.out.at(-1)).toContain("box (ssh-ed25519)");
     // With --target it calls kitshn, so it needs an identity like any other app command.
     expect(await runMachineCommand(m.app(["ssh-agent", "list", "--target", "home"]), m.io)).toBe(1);
-    expect(m.err.at(-1)).toContain("Run kitshn login");
+    expect(m.err.at(-1)).toContain("kitshn --as-machine ssh-agent list --target home");
     expect(m.calls).toEqual([]);
   });
 
@@ -914,7 +955,7 @@ describe("the commands that call kitshn on a joined machine", () => {
       ["op", "card.delete", '{"cardId":"app"}'],
     ]) {
       expect(await runMachineCommand(m.app(argv), m.io)).toBe(1);
-      expect(m.err.at(-1)).toContain("pass --as-machine");
+      expect(m.err.at(-1)).toContain("kitshn --as-machine");
     }
     expect(m.calls).toEqual([]);
     // An identity of the environment works, and the machine token goes to no other server.
@@ -953,7 +994,8 @@ describe("the commands that call kitshn on a joined machine", () => {
     expect(await runMachineCommand(m.app(["op", "card.move", '{"cardId":"a"}']), io(Date.now() / 1000))).toBe(
       1,
     );
-    expect(m.err.at(-1)).toContain("pass --as-machine");
+    expect(m.err.at(-1)).toContain("your kitshn login to https://kit.example ended.");
+    expect(m.err.at(-1)).toContain("kitshn --as-machine op card.move");
   });
 
   it("never acts as the machine when KITSHN_ATTEST_FILE is empty or missing", async () => {
@@ -1068,7 +1110,7 @@ describe("an agent user that cannot read machine.json (through the plugin socket
     });
     delete m.env["KITSHN_ATTEST_FILE"];
     expect(await runMachineCommand(m.app(["logs", "app", "--plugin", "compose"]), m.io)).toBe(1);
-    expect(m.err.at(-1)).toContain("Set KITSHN_TOKEN, or set KITSHN_ATTEST or KITSHN_ATTEST_FILE");
+    expect(m.err.at(-1)).toContain("KITSHN_ATTEST or KITSHN_ATTEST_FILE with KITSHN_PLUGINS_SOCKET");
     // An empty KITSHN_ATTEST_FILE fails closed too.
     m.env["KITSHN_ATTEST_FILE"] = join(m.folder, "attest");
     writeFileSync(m.env["KITSHN_ATTEST_FILE"], "");
@@ -1110,7 +1152,8 @@ describe("an agent user that cannot read machine.json (through the plugin socket
     delete m.env["KITSHN_ATTEST_FILE"];
     expect(await runMachineCommand(m.app(["op", "card.move", "{}"]), m.io)).toBe(1);
     expect(m.err.at(-1)).toBe(
-      `${missing}. Set KITSHN_TOKEN, or set KITSHN_ATTEST or KITSHN_ATTEST_FILE and KITSHN_PLUGINS_SOCKET to call kitshn through the daemon.`,
+      `${missing}, and no identity is set. Sign in as yourself:\n  kitshn login --server https://kitshn.example.com\n` +
+        "(Scripts: set KITSHN_TOKEN, or KITSHN_ATTEST or KITSHN_ATTEST_FILE with KITSHN_PLUGINS_SOCKET to call through the daemon.)",
     );
     expect(await runMachineCommand(m.command(["state"]), m.io)).toBe(1);
     expect(m.err.at(-1)).toContain(missing);
@@ -1170,7 +1213,7 @@ describe("an agent user that cannot read machine.json (through the plugin socket
     delete m.env["KITSHN_ATTEST_FILE"];
     expect(await runMachineCommand(m.app(["op", "card.move", "{}"]), m.io)).toBe(1);
     expect(m.err.at(-1)).toContain(
-      `kitshn: this user cannot read ${join(m.folder, "machine.json")}. Set KITSHN_TOKEN`,
+      `kitshn: this user cannot read ${join(m.folder, "machine.json")}, and no identity is set.`,
     );
     expect(await runMachineCommand(m.command(["status"]), m.io)).toBe(1);
     expect(m.err.at(-1)).toBe(`kitshn: this user cannot read ${join(m.folder, "machine.json")}.`);
@@ -1401,5 +1444,157 @@ describe("kitshn state, plugins and inspect (read ops)", () => {
     );
     expect(await runMachineCommand(old.command(["plugins"]), old.io)).toBe(1);
     expect(old.err.at(-1)).toContain("Update kitshn");
+  });
+});
+
+describe("help and completion of the daemon binary", () => {
+  it("prints the help of an app command on a joined machine with no login, and calls nothing", async () => {
+    const m = joined();
+    expect(await runMachineCommand(m.app(["vault", "--help"]), m.io)).toBe(0);
+    expect(m.out.join("\n")).toContain("kitshn vault - read and set the keys of your stores");
+    expect(m.out.join("\n")).toContain("--as-machine");
+    expect(await runMachineCommand(m.app(["completion", "zsh"]), m.io)).toBe(0);
+    expect(m.out.at(-1)).toContain("#compdef kitshn");
+    expect(m.err).toEqual([]);
+    expect(m.calls).toEqual([]);
+  });
+
+  it("keeps an --as-machine after -- for the remote command", async () => {
+    const m = joined();
+    expect(await runMachineCommand(m.app(["run", "box", "--", "echo", "--as-machine"]), m.io)).toBe(1);
+    expect(m.err.at(-1)).toContain("not signed in to https://kit.example.");
+    expect(m.err.at(-1)).toContain("kitshn --as-machine run box -- echo --as-machine");
+    expect(m.calls).toEqual([]);
+  });
+
+  it("completes names as the machine for a line with --as-machine, silently, and only commands with no identity", async () => {
+    const state = {
+      places: [{ placeId: "p1", name: "box", connected: true, protocol: "v3" }],
+      rooms: [],
+      cards: [],
+    };
+    const m = joined({ XDG_CACHE_HOME: tempFolder() }, { "/op/state.read": { ok: true, data: state } });
+    const complete = (...words: string[]) => m.app(["__complete", "--shell", "bash", "--", ...words]);
+    expect(await runMachineCommand(complete("run", ""), m.io)).toBe(0);
+    expect(m.out).toEqual([":"]);
+    expect(m.calls).toEqual([]);
+    expect(await runMachineCommand(complete("--as-machine", "run", ""), m.io)).toBe(0);
+    expect(m.out.slice(1)).toEqual([":", "box"]);
+    expect(m.calls[0]?.headers).toMatchObject({ "cf-access-client-id": "cid", "x-kitshn-no-ask": "1" });
+    expect(await runMachineCommand(complete("sta"), m.io)).toBe(0);
+    expect(m.out.slice(3)).toEqual([":", "stats", "state", "status"]);
+    // No "acting as machine" notice and no error reach the terminal on Tab.
+    expect(m.err).toEqual([]);
+  });
+
+  it("never sends the machine token or KITSHN_ATTEST to another --server on Tab, however the line names it", async () => {
+    const state = {
+      places: [{ placeId: "p1", name: "box", connected: true, protocol: "v3" }],
+      rooms: [],
+      cards: [],
+    };
+    const attest = join(tempFolder(), "attest");
+    writeFileSync(attest, "attested-token");
+    for (const [env, words] of [
+      [{}, ["--as-machine", "run", "--server=https://evil.example", ""]],
+      [
+        {},
+        ["--as-machine", "run", "--server", "https://kit.example", "--server", "https://evil.example", ""],
+      ],
+      [{ KITSHN_ATTEST_FILE: attest }, ["run", "--server=https://evil.example", ""]],
+      [{ KITSHN_ATTEST: "attested-token" }, ["--server", "https://evil.example", "ssh", ""]],
+      [{ KITSHN_TOKEN: "cid:csec" }, ["run", "--server=https://evil.example", ""]],
+      [
+        { CF_ACCESS_CLIENT_ID: "cid", CF_ACCESS_CLIENT_SECRET: "csec" },
+        ["run", "--server=https://evil.example", ""],
+      ],
+      [
+        { KITSHN_TOKEN: "cid:csec", KITSHN_ATTEST: "attested-token", KITSHN_SERVER: "https://kit.example" },
+        ["run", "--server=https://evil.example", ""],
+      ],
+    ] as const) {
+      const m = joined(
+        { XDG_CACHE_HOME: tempFolder(), ...env },
+        { "/op/state.read": { ok: true, data: state } },
+      );
+      expect(await runMachineCommand(m.app(["__complete", "--shell", "bash", "--", ...words]), m.io)).toBe(0);
+      expect(m.out[0]).toBe(":");
+      expect(m.out, words.join(" ")).not.toContain("box");
+      expect(m.calls, words.join(" ")).toEqual([]);
+      expect(m.err).toEqual([]);
+    }
+    // Same when machine.json is unreadable and env carries KITSHN_TOKEN + KITSHN_ATTEST.
+    const unjoined = joined(
+      { XDG_CACHE_HOME: tempFolder(), KITSHN_TOKEN: "cid:csec", KITSHN_ATTEST: "attested-token" },
+      { "/op/state.read": { ok: true, data: state } },
+    );
+    rmSync(join(unjoined.folder, "machine.json"));
+    expect(
+      await runMachineCommand(
+        unjoined.app(["__complete", "--shell", "bash", "--", "run", "--server=https://evil.example", ""]),
+        unjoined.io,
+      ),
+    ).toBe(0);
+    expect(unjoined.calls).toEqual([]);
+  });
+
+  it("reads no machine.json, attestation or keychain for a Tab that needs no names", async () => {
+    const m = joined({ KITSHN_ATTEST_FILE: "/nonexistent/attest" });
+    rmSync(join(m.folder, "machine.json"));
+    let reads = 0;
+    const io: MachineIo = {
+      ...m.io,
+      login: { read: async () => (reads++, null), write: async () => "test" },
+    };
+    expect(
+      await runMachineCommand(
+        m.app(["__complete", "--shell", "bash", "--", "--as-machine", "vault", ""]),
+        io,
+      ),
+    ).toBe(0);
+    expect(m.out).toEqual([":", "list", "run", "get", "set", "delete"]);
+    expect(reads).toBe(0);
+    expect(m.err).toEqual([]);
+  });
+
+  it("masks the values of --env in the command that it names again with --as-machine", async () => {
+    expect(maskEnv(["run", "box", "--env", "TOKEN=abc", "--env=K=v", "--", "env", "--env", "X=1"])).toEqual([
+      "run",
+      "box",
+      "--env",
+      "TOKEN=<value>",
+      "--env=K=<value>",
+      "--",
+      "env",
+      "--env",
+      "X=1",
+    ]);
+    const m = joined();
+    expect(await runMachineCommand(m.app(["run", "box", "--env", "TOKEN=secret", "--", "true"]), m.io)).toBe(
+      1,
+    );
+    expect(m.err.at(-1)).toContain("kitshn --as-machine run box --env 'TOKEN=<value>' -- true");
+    expect(m.err.at(-1)).not.toContain("secret");
+  });
+
+  it("reads help and flags before the command the way a person means them", () => {
+    const parse = (...argv: string[]) => parseCommand(argv, {}, "linux", "/h");
+    expect(parse("version", "--help")).toEqual({ kind: "help", command: "version" });
+    expect(parse("help", "--help")).toEqual({ kind: "help", command: "help" });
+    expect(parse("--as-machine", "help", "run")).toEqual({ kind: "help", command: "run" });
+    expect(parse("--json", "state")).toMatchObject({ kind: "state", json: true });
+    expect(parse("--config", "/c/machine.json", "--as-machine", "ops")).toMatchObject({
+      kind: "ops",
+      asMachine: true,
+      config: { machineFile: "/c/machine.json" },
+    });
+  });
+
+  it("looks for cloudflared in the data folder of the daemon of each platform", () => {
+    const env = { LOCALAPPDATA: "C:\\L", XDG_DATA_HOME: "/d" };
+    for (const os of ["linux", "darwin", "win32"] as const)
+      expect(machineDataDir(env, os, "/h")).toBe(pathsFor(os, env, "/h", 1000).data);
+    expect(machineDataDir({}, "linux", "/h")).toBe(pathsFor("linux", {}, "/h", 1000).data);
+    expect(WINDOWS_DAEMON_CLOUDFLARED).toBe(WINDOWS_CLOUDFLARED);
   });
 });

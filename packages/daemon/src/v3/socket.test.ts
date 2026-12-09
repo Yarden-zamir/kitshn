@@ -1042,6 +1042,29 @@ describe("plugin socket: forward of the CLI of a user that cannot read machine.j
     expect(received.at(-1)).toEqual({ type: "forward-end", error: null });
   });
 
+  it("forwards x-kitshn-no-ask, x-kitshn-intent and x-kitshn-ask-duration without letting caller headers override auth", async () => {
+    const s = await setup(null);
+    const { token } = await signAttestation(s.key!, claim, NOW);
+    const received = await forward(s.path, {
+      attest: token,
+      path: "/op/state.read",
+      headers: {
+        "x-kitshn-no-ask": "1",
+        "x-kitshn-intent": "shell%20completion",
+        "x-kitshn-ask-duration": "15m",
+      },
+    });
+    expect(received.at(-1)).toEqual({ type: "forward-end", error: null });
+    expect(Object.fromEntries(s.calls[0]!.headers)).toEqual({
+      "x-kitshn-no-ask": "1",
+      "x-kitshn-intent": "shell%20completion",
+      "x-kitshn-ask-duration": "15m",
+      "cf-access-client-id": "m1-client",
+      "cf-access-client-secret": "m1-secret",
+      "x-kitshn-attest": token,
+    });
+  });
+
   it("refuses a tampered, foreign, expired or unallowed attestation, and calls kitshn for none", async () => {
     const s = await setup(null);
     const key = s.key!;

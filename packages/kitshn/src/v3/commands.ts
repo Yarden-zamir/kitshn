@@ -1,0 +1,866 @@
+// The command registry of the CLI: one entry per command, with its group, synopsis, flags, examples and what each
+// word completes to. `kitshn --help`, `kitshn <command> --help`, the "did you mean" of an unknown command and the shell
+// completion (completion.ts) all read it. It imports nothing, so the daemon binary loads it for `--help` with no app
+// CLI (K-629). The flags of the app commands must match `OPTIONS` of cli.ts and `SSH_AGENT_OPTIONS` of ssh-agent.ts:
+// help.test.ts checks both ways.
+
+/** The commands of a binary: `app` for the `kitshn` npm CLI, `daemon` for the daemon binary, which runs both. */
+export type Scope = "app" | "daemon";
+
+export const GROUPS = [
+  "Apps & recipes",
+  "Machines & remote",
+  "Secrets & devices",
+  "Tools & API",
+  "Daemon & setup",
+  "Shell",
+] as const;
+export type Group = (typeof GROUPS)[number];
+
+/** What a word completes to. The dynamic kinds ask kitshn (completion.ts); `file` and `dir` let the shell complete. */
+export type Completes =
+  | "machine"
+  | "card"
+  | "action-card"
+  | "action"
+  | "store"
+  | "stores"
+  | "store-key"
+  | "op"
+  | "tool"
+  | "room"
+  | "ask"
+  | "command"
+  | "shell"
+  | "file"
+  | "dir"
+  /** `cp`: a local path, or `<machine>:<path>`. */
+  | "cp-end"
+  | { readonly values: readonly string[] };
+
+export interface FlagSpec {
+  /** The long name, without `--`. */
+  readonly name: string;
+  readonly short?: string;
+  /** The placeholder of its value; a flag with none is a switch. */
+  readonly value?: string;
+  readonly multiple?: true;
+  readonly about: string;
+  readonly completes?: Completes;
+}
+
+export interface SubSpec {
+  readonly name: string;
+  readonly about: string;
+  readonly args?: readonly Completes[];
+}
+
+export interface CommandSpec {
+  readonly name: string;
+  readonly scope: Scope;
+  readonly group: Group;
+  /** One line for the overview. */
+  readonly summary: string;
+  /** Calls kitshn, so it takes `--server`, `--passkey` and `--intent` and needs an identity. */
+  readonly server: boolean;
+  /** The synopsis lines, without the leading `kitshn `. */
+  readonly usage: readonly string[];
+  readonly subcommands?: readonly SubSpec[];
+  /** What each positional completes to, when the first word is no subcommand. */
+  readonly args?: readonly Completes[];
+  readonly flags: readonly FlagSpec[];
+  readonly examples: readonly string[];
+  readonly notes?: readonly string[];
+  /** Left out of the overview and of command completion. */
+  readonly hidden?: true;
+}
+
+/** The flags of every command that calls kitshn. */
+export const SERVER_FLAGS: readonly FlagSpec[] = [
+  { name: "server", value: "url", about: "the kitshn server (default: KITSHN_SERVER)" },
+  { name: "passkey", about: "call through the passkey route (after kitshn login --passkey)" },
+  { name: "intent", value: "text", about: "tell the approver why, if the call waits for approval" },
+];
+
+/** `--as-machine` of the daemon binary: act as this whole machine, with the token of machine.json. */
+export const AS_MACHINE_FLAG: FlagSpec = {
+  name: "as-machine",
+  about: "act as this whole machine (joined machines only)",
+};
+
+export const HELP_FLAG: FlagSpec = { name: "help", short: "h", about: "show this help" };
+
+const SHELLS = ["zsh", "bash", "fish"] as const;
+
+const DIR: FlagSpec = { name: "dir", value: "app", about: "the app folder (default: .)", completes: "dir" };
+const JSON_FLAG: FlagSpec = { name: "json", about: "print JSON" };
+const TIMEOUT: FlagSpec = { name: "timeout", value: "s", about: "with --json: how long to wait, in seconds" };
+const SECRETS: FlagSpec = {
+  name: "secrets",
+  value: "store",
+  multiple: true,
+  about: "put the keys of a store in the env (repeat, or a,b)",
+  completes: "stores",
+};
+const DETACH: FlagSpec = { name: "detach", about: "start it as a Job and return its id" };
+const NOTIFY: FlagSpec = { name: "notify", about: "notify you when it ends" };
+const CONFIG: FlagSpec = {
+  name: "config",
+  value: "machine.json",
+  about: "the machine file",
+  completes: "file",
+};
+const DATA: FlagSpec = {
+  name: "data",
+  value: "folder",
+  about: "the data folder of the daemon",
+  completes: "dir",
+};
+const SOCKET: FlagSpec = {
+  name: "socket",
+  value: "path",
+  about: "the plugin socket (default: KITSHN_PLUGINS_SOCKET)",
+  completes: "file",
+};
+/** The identity of a read command of the daemon binary. */
+const IDENTITY_NOTES = [
+  "It acts as you after kitshn login, or as this machine with --as-machine.",
+  "Scripts: KITSHN_TOKEN=<id>:<secret>, or KITSHN_ATTEST / KITSHN_ATTEST_FILE (through the daemon on KITSHN_PLUGINS_SOCKET for a user that cannot read machine.json).",
+];
+const DAEMON_SERVER: FlagSpec = {
+  name: "server",
+  value: "url",
+  about: "the kitshn server (default: machine.json)",
+};
+
+export const COMMAND_SPECS: readonly CommandSpec[] = [
+  // ── Apps & recipes ──
+  {
+    name: "check",
+    scope: "app",
+    group: "Apps & recipes",
+    summary: "run and check kitshn.recipe.ts",
+    server: false,
+    usage: ["check [--dir <app>] [--server <url>]"],
+    flags: [
+      DIR,
+      { name: "server", value: "url", about: "also check plugin configs, env values and the stored recipe" },
+    ],
+    examples: ["kitshn check", "kitshn check --dir apps/web --server https://kitshn.example.com"],
+  },
+  {
+    name: "types",
+    scope: "app",
+    group: "Apps & recipes",
+    summary: "write kitshn-env.d.ts for the editor",
+    server: false,
+    usage: ["types [--dir <app>] [--server <url>]"],
+    flags: [
+      DIR,
+      {
+        name: "server",
+        value: "url",
+        about: "add the Rooms, Members, store keys and plugins of that kitshn",
+      },
+    ],
+    examples: ["kitshn types", "kitshn types --server https://kitshn.example.com"],
+  },
+  {
+    name: "try",
+    scope: "app",
+    group: "Apps & recipes",
+    summary: "run one app on 127.0.0.1 with env from .env.local",
+    server: false,
+    usage: ["try [--dir <app>] [--app <key>] [--port <n>] [--env KEY=VALUE]... [--check] [--server <url>]"],
+    flags: [
+      DIR,
+      { name: "app", value: "key", about: "the app of the recipe to run" },
+      { name: "port", value: "n", about: "the local port" },
+      { name: "env", value: "KEY=VALUE", multiple: true, about: "an env value over .env.local (repeat)" },
+      { name: "check", about: "stop after the route check" },
+      { name: "server", value: "url", about: "warn about values that the stored recipe does not trust" },
+    ],
+    examples: ["kitshn try", "kitshn try --app web --port 3000 --env DEBUG=1", "kitshn try --check"],
+  },
+  {
+    name: "deploy",
+    scope: "app",
+    group: "Apps & recipes",
+    summary: "deploy each app of the recipe",
+    server: true,
+    usage: ["deploy [--dir <app>] [--app <key>]"],
+    flags: [DIR, { name: "app", value: "key", about: "deploy only this app of the recipe" }],
+    examples: ["kitshn deploy", "kitshn deploy --app api"],
+  },
+  {
+    name: "redeploy",
+    scope: "app",
+    group: "Apps & recipes",
+    summary: "deploy an app again with its current store values",
+    server: true,
+    usage: ["redeploy <card> [--rebuild]"],
+    args: ["card"],
+    flags: [{ name: "rebuild", about: "build the images again" }],
+    examples: ["kitshn redeploy my-app-prod", "kitshn redeploy my-app-prod --rebuild"],
+  },
+  {
+    name: "rollback",
+    scope: "app",
+    group: "Apps & recipes",
+    summary: "start a release that the machine keeps, with no rebuild",
+    server: true,
+    usage: ["rollback <card> [--release <tag>] [--dir <app>]"],
+    args: ["card"],
+    flags: [
+      { name: "release", value: "tag", about: "the release (default: the one before the active one)" },
+      DIR,
+    ],
+    examples: ["kitshn rollback my-app-prod", "kitshn rollback my-app-prod --release r-41"],
+  },
+  {
+    name: "restart",
+    scope: "app",
+    group: "Apps & recipes",
+    summary: "restart the running containers of a Compose app",
+    server: true,
+    usage: ["restart <card> [--service <name>]"],
+    args: ["card"],
+    flags: [{ name: "service", value: "name", about: "restart only this Compose service" }],
+    examples: ["kitshn restart my-app-prod", "kitshn restart my-app-prod --service worker"],
+  },
+  {
+    name: "logs",
+    scope: "app",
+    group: "Apps & recipes",
+    summary: "the logs of a card",
+    server: true,
+    usage: ["logs <card> [--plugin <kind>] [--live] [--tail <n>] [--dir <app>]"],
+    args: ["card"],
+    flags: [
+      { name: "plugin", value: "kind", about: "the plugin of the card, such as compose" },
+      { name: "live", about: "follow new lines" },
+      { name: "tail", value: "n", about: "how many lines (1 to 5000, default 200)" },
+      DIR,
+    ],
+    examples: ["kitshn logs my-app-prod", "kitshn logs my-app-prod --live --tail 50"],
+  },
+  {
+    name: "stats",
+    scope: "app",
+    group: "Apps & recipes",
+    summary: "CPU, memory and disk of a machine or a Compose app",
+    server: true,
+    usage: ["stats <card> [--window 1h|6h|24h] [--kind place|compose] [--json]"],
+    args: ["card"],
+    flags: [
+      {
+        name: "window",
+        value: "1h|6h|24h",
+        about: "the time window (default 6h)",
+        completes: { values: ["1h", "6h", "24h"] },
+      },
+      {
+        name: "kind",
+        value: "place|compose",
+        about: "the kind of the card",
+        completes: { values: ["place", "compose"] },
+      },
+      JSON_FLAG,
+    ],
+    examples: ["kitshn stats my-box", "kitshn stats my-app-prod --window 24h"],
+  },
+  {
+    name: "share",
+    scope: "app",
+    group: "Apps & recipes",
+    summary: "publish a file, or share a local port for a while",
+    server: true,
+    usage: [
+      "share <port> [--ttl <dur>] [--machine <name>] [--room <room>] [--hostname <name>] [--public]",
+      "share <file|localhost:<port>> --card <id> --hostname <name>",
+    ],
+    args: ["file"],
+    flags: [
+      { name: "ttl", value: "dur", about: "how long a port share lives (default 1h)" },
+      { name: "machine", value: "name", about: "the machine that runs the port", completes: "machine" },
+      { name: "room", value: "room", about: "the Room of the temporary card", completes: "room" },
+      { name: "hostname", value: "name", about: "the hostname of the share" },
+      { name: "public", about: "let anyone open it" },
+      { name: "card", value: "id", about: "publish to this card for good", completes: "card" },
+    ],
+    examples: [
+      "kitshn share 3000",
+      "kitshn share 3000 --ttl 30m --public",
+      "kitshn share report.html --card files --hostname report",
+    ],
+  },
+  // ── Machines & remote ──
+  {
+    name: "run",
+    scope: "app",
+    group: "Machines & remote",
+    summary: "run a command on a machine",
+    server: true,
+    usage: [
+      "run <machine> [-n] [--cwd <dir>] [--env K=V]... [--secrets <store>]... [--detach] [--notify] [--json [--timeout <s>]] -- <command...>",
+      "run <machine> --sync [--dir <path>] [--out <path>]... [--cwd <subdir>] -- <command...>",
+    ],
+    args: ["machine"],
+    flags: [
+      { name: "no-stdin", short: "n", about: "send no stdin" },
+      { name: "cwd", value: "dir", about: "the folder on the machine" },
+      { name: "env", value: "K=V", multiple: true, about: "an env value (repeat)" },
+      SECRETS,
+      DETACH,
+      NOTIFY,
+      { name: "json", about: "wait on kitshn and print the result, with no stdin" },
+      TIMEOUT,
+      { name: "sync", about: "send this folder to a scratch folder and run there" },
+      { name: "dir", value: "path", about: "with --sync: the folder to send (default: .)", completes: "dir" },
+      { name: "out", value: "path", multiple: true, about: "with --sync: a path to copy back (repeat)" },
+    ],
+    examples: [
+      "kitshn run my-box -- df -h",
+      "kitshn run my-box --secrets personal -- ./deploy.sh",
+      "kitshn run my-box --sync --out dist -- npm run build",
+    ],
+    notes: ["It exits with the remote exit code, and 255 when kitshn itself fails."],
+  },
+  {
+    name: "do",
+    scope: "app",
+    group: "Machines & remote",
+    summary: "run an Action of a card",
+    server: true,
+    usage: [
+      "do <card> <action> [<param>=<value>]... [--secrets <store>]... [--stdin] [--detach] [--notify] [--json [--timeout <s>]]",
+    ],
+    args: ["action-card", "action"],
+    flags: [
+      SECRETS,
+      { name: "stdin", about: "send stdin to the Action" },
+      DETACH,
+      NOTIFY,
+      JSON_FLAG,
+      TIMEOUT,
+    ],
+    examples: ["kitshn do my-app-prod migrate", "kitshn do my-app-prod backup target=s3 --detach"],
+  },
+  {
+    name: "ssh",
+    scope: "app",
+    group: "Machines & remote",
+    summary: "OpenSSH with a short-lived certificate",
+    server: true,
+    usage: ["ssh [<user>@]<machine> [--user <name>] [-- <command...>]"],
+    args: ["machine"],
+    flags: [{ name: "user", value: "name", about: "the user on the machine" }],
+    examples: ["kitshn ssh my-box", "kitshn ssh deploy@my-box -- uptime"],
+  },
+  {
+    name: "forward",
+    scope: "app",
+    group: "Machines & remote",
+    summary: "forward a TCP port of a machine to localhost",
+    server: true,
+    usage: ["forward <machine> <port>[:<local>]"],
+    args: ["machine"],
+    flags: [],
+    examples: ["kitshn forward my-box 5432", "kitshn forward my-box 8080:9090"],
+  },
+  {
+    name: "connect",
+    scope: "app",
+    group: "Machines & remote",
+    summary: "connect to a port card on localhost",
+    server: true,
+    usage: ["connect <port card> [--port <local>]"],
+    args: ["card"],
+    flags: [{ name: "port", value: "local", about: "the local port" }],
+    examples: ["kitshn connect postgres", "kitshn connect postgres --port 15432"],
+  },
+  {
+    name: "cp",
+    scope: "app",
+    group: "Machines & remote",
+    summary: "copy a file or folder to or from a machine",
+    server: true,
+    usage: ["cp <from> <to>"],
+    args: ["cp-end", "cp-end"],
+    flags: [],
+    examples: ["kitshn cp ./dist my-box:/srv/app", "kitshn cp my-box:/var/log/app.log ."],
+    notes: ["One side is <machine>:<path>; <to> is a folder."],
+  },
+  {
+    name: "send",
+    scope: "app",
+    group: "Machines & remote",
+    summary: "send a file to a machine's kitshn inbox",
+    server: true,
+    usage: ["send <path> <machine> [--name <file>] [--offline [--ttl <dur>]]"],
+    args: ["file", "machine"],
+    flags: [
+      { name: "name", value: "file", about: "the file name there" },
+      { name: "offline", about: "queue it in kitshn until the machine connects (at most 100 MiB)" },
+      { name: "ttl", value: "dur", about: "with --offline: how long it waits (default 7d, 1h to 14d)" },
+    ],
+    examples: ["kitshn send report.pdf laptop", "kitshn send build.zip my-box --offline --ttl 2d"],
+  },
+  {
+    name: "jobs",
+    scope: "app",
+    group: "Machines & remote",
+    summary: "the Jobs of a card or machine",
+    server: true,
+    usage: ["jobs <card> [<jobId>] [--json]", "jobs logs|attach|stop <card> <jobId> [--follow] [--stdin]"],
+    subcommands: [
+      { name: "logs", about: "read the output of a Job", args: ["card"] },
+      { name: "attach", about: "attach to a running Job", args: ["card"] },
+      { name: "stop", about: "stop a Job", args: ["card"] },
+    ],
+    args: ["card"],
+    flags: [
+      JSON_FLAG,
+      { name: "follow", about: "with logs: follow new output" },
+      { name: "stdin", about: "with attach: send stdin" },
+    ],
+    examples: ["kitshn jobs my-box", "kitshn jobs logs my-box j-123 --follow"],
+  },
+  // ── Secrets & devices ──
+  {
+    name: "vault",
+    scope: "app",
+    group: "Secrets & devices",
+    summary: "read and set the keys of your stores",
+    server: true,
+    usage: [
+      "vault list [<store>]",
+      "vault run <store>[,<store>...] -- <command...>",
+      "vault get <store> <KEY>",
+      "vault set <store> <KEY> [--raw]   (the value comes from stdin)",
+      "vault delete <store> <KEY>",
+    ],
+    subcommands: [
+      { name: "list", about: "the stores that you see, or the key names of one store", args: ["store"] },
+      { name: "run", about: "run a command with the keys of stores in its env", args: ["stores"] },
+      { name: "get", about: "print one value, with no newline", args: ["store", "store-key"] },
+      { name: "set", about: "set a key from stdin", args: ["store", "store-key"] },
+      { name: "delete", about: "delete a key", args: ["store", "store-key"] },
+    ],
+    flags: [{ name: "raw", about: "with set: keep the trailing newline" }],
+    examples: [
+      "kitshn vault list personal",
+      "kitshn vault run personal,work -- npm test",
+      'printf %s "$TOKEN" | kitshn vault set personal GITHUB_TOKEN',
+    ],
+    notes: ["vault run writes nothing to disk; a later store wins a key that two give."],
+  },
+  {
+    name: "clip",
+    scope: "app",
+    group: "Secrets & devices",
+    summary: "put text on the clipboard of all your devices",
+    server: true,
+    usage: ["clip [--ttl <dur>] [--once] [--to <machine> | --card <id>] [--json]", "clip --clear"],
+    flags: [
+      { name: "ttl", value: "dur", about: "how long it stays (default 2m, 5s to 15m)" },
+      { name: "once", about: "gone after the first paste" },
+      { name: "to", value: "machine", about: "put it on that machine's clipboard", completes: "machine" },
+      { name: "card", value: "id", about: "use this clipboard card", completes: "card" },
+      { name: "clear", about: "delete it now" },
+      JSON_FLAG,
+    ],
+    examples: ["echo hello | kitshn clip", "kitshn clip --to laptop --once", "kitshn clip --clear"],
+  },
+  {
+    name: "paste",
+    scope: "app",
+    group: "Secrets & devices",
+    summary: "print the shared clipboard",
+    server: true,
+    usage: ["paste [--from <machine> | --card <id>] [--clear] [--copy|-c] [--json]"],
+    flags: [
+      { name: "from", value: "machine", about: "read that machine's clipboard", completes: "machine" },
+      { name: "card", value: "id", about: "read this clipboard card", completes: "card" },
+      { name: "clear", about: "delete it after the read" },
+      { name: "copy", short: "c", about: "also put it on this computer's clipboard" },
+      JSON_FLAG,
+    ],
+    examples: ["kitshn paste", "kitshn paste | gh auth login --with-token", "kitshn paste --from laptop -c"],
+    notes: ["It exits 1 when the clipboard is empty or expired."],
+  },
+  {
+    name: "ssh-agent",
+    scope: "app",
+    group: "Secrets & devices",
+    summary: "an SSH agent whose keys stay on another machine",
+    server: true,
+    usage: [
+      "ssh-agent --target <machine> [--socket <path>] [--ask-timeout <s>] [--env] [-- <command...>]",
+      "ssh-agent init [--data <dir>] [--comment <label>] [--force]",
+      "ssh-agent list [--target <machine>] [--json]",
+    ],
+    subcommands: [
+      { name: "init", about: "make the key that this machine's daemon signs with" },
+      { name: "list", about: "the keys of a machine, or of this machine" },
+    ],
+    flags: [
+      { name: "target", value: "machine", about: "the machine that holds the keys", completes: "machine" },
+      { name: "socket", value: "path", about: "the agent socket", completes: "file" },
+      { name: "ask-timeout", value: "s", about: "how long a signature waits for its Ask (default 120)" },
+      { name: "env", about: "print SSH_AUTH_SOCK for a shell" },
+      { name: "data", value: "dir", about: "with init: the data folder of the daemon", completes: "dir" },
+      { name: "comment", value: "label", about: "with init: the key comment" },
+      { name: "force", about: "with init: replace the key" },
+      JSON_FLAG,
+    ],
+    examples: [
+      "kitshn ssh-agent --target my-box -- git push",
+      'eval "$(kitshn ssh-agent --target my-box --env)"',
+      "kitshn ssh-agent init",
+    ],
+  },
+  {
+    name: "git-cred",
+    scope: "app",
+    group: "Secrets & devices",
+    summary: "a git credential helper with short-lived GitHub tokens",
+    server: true,
+    usage: ["git-cred [--write] get"],
+    subcommands: [{ name: "get", about: "answer git's credential request on stdin" }],
+    flags: [{ name: "write", about: "a token that can push" }],
+    examples: [
+      "git config --global credential.https://github.com.helper '!kitshn git-cred'",
+      "git config --global credential.https://github.com.useHttpPath true",
+    ],
+  },
+  {
+    name: "login",
+    scope: "app",
+    group: "Secrets & devices",
+    summary: "sign in as yourself in the browser",
+    server: true,
+    usage: ["login [--passkey] [--server <url>]"],
+    flags: [],
+    examples: ["kitshn login", "kitshn login --passkey", "kitshn login --server https://kitshn.example.com"],
+    notes: [
+      "It needs cloudflared: on PATH, in the kitshn data folder of a joined machine, or named by KITSHN_CLOUDFLARED.",
+      "--passkey also signs in to the passkey route: approve the code in a browser.",
+    ],
+  },
+  // ── Tools & API ──
+  {
+    name: "op",
+    scope: "app",
+    group: "Tools & API",
+    summary: "call any kernel or plugin op",
+    server: true,
+    usage: ["op <name> [<json input> | --input <file|->] [--body <file>]"],
+    args: ["op"],
+    flags: [
+      {
+        name: "input",
+        value: "file|-",
+        about: "read the JSON input from a file, or stdin with -",
+        completes: "file",
+      },
+      { name: "body", value: "file", about: "the raw body of a bytes op", completes: "file" },
+    ],
+    examples: [
+      "kitshn op state.read",
+      'kitshn op card.move \'{"cardId":"a","roomId":"r"}\'',
+      "kitshn op files.publish --input in.json --body site.zip",
+    ],
+  },
+  {
+    name: "tool",
+    scope: "app",
+    group: "Tools & API",
+    summary: "list or call the MCP tools of kitshn",
+    server: true,
+    usage: [
+      "tool list [--json]",
+      "tool call <tool> [<json> | --input <file|->] [--arg key=value]... [--json]",
+    ],
+    subcommands: [
+      { name: "list", about: "the MCP tools, one per line" },
+      { name: "call", about: "call one MCP tool", args: ["tool"] },
+    ],
+    flags: [
+      JSON_FLAG,
+      {
+        name: "input",
+        value: "file|-",
+        about: "read the JSON input from a file, or stdin with -",
+        completes: "file",
+      },
+      {
+        name: "arg",
+        value: "key=value",
+        multiple: true,
+        about: "set one argument (a JSON literal, else text)",
+      },
+    ],
+    examples: [
+      "kitshn tool list",
+      "kitshn tool call state.read",
+      "kitshn tool call card.move --arg cardId=a --arg roomId=r",
+    ],
+  },
+  {
+    name: "mcp",
+    scope: "app",
+    group: "Tools & API",
+    summary: "a stdio MCP server for an MCP client",
+    server: true,
+    usage: ["mcp"],
+    flags: [],
+    examples: ['{"mcpServers":{"kitshn":{"command":"kitshn","args":["mcp"]}}}'],
+  },
+  {
+    name: "asks",
+    scope: "app",
+    group: "Tools & API",
+    summary: "your pending Asks, or wait for one",
+    server: true,
+    usage: ["asks [--json]", "asks wait <askId|link> [--timeout <s>]"],
+    subcommands: [{ name: "wait", about: "wait: exit 0 approved, 1 denied, 3 still waiting", args: ["ask"] }],
+    flags: [JSON_FLAG, { name: "timeout", value: "s", about: "with wait: how long to wait, in seconds" }],
+    examples: ["kitshn asks", "kitshn asks wait ask-123 --timeout 300"],
+  },
+  {
+    name: "state",
+    scope: "daemon",
+    group: "Tools & API",
+    summary: "the Rooms, cards, places, Wires and Asks you reach",
+    server: true,
+    usage: ["state [--json] [--as-machine] [--config <machine.json>] [--server <url>]"],
+    flags: [JSON_FLAG, AS_MACHINE_FLAG, CONFIG, DAEMON_SERVER],
+    examples: ["kitshn state", "kitshn state --as-machine --json"],
+    notes: IDENTITY_NOTES,
+  },
+  {
+    name: "inspect",
+    scope: "daemon",
+    group: "Tools & API",
+    summary: "the diagnostics of a card, or of the whole kitshn",
+    server: true,
+    usage: ["inspect [<card>] [--json] [--as-machine] [--config <machine.json>] [--server <url>]"],
+    args: ["card"],
+    flags: [JSON_FLAG, AS_MACHINE_FLAG, CONFIG, DAEMON_SERVER],
+    examples: ["kitshn inspect", "kitshn inspect my-app-prod --json"],
+    notes: IDENTITY_NOTES,
+  },
+  {
+    name: "plugins",
+    scope: "daemon",
+    group: "Tools & API",
+    summary: "the edge and machine plugins and their ops",
+    server: true,
+    usage: ["plugins [--json] [--as-machine] [--config <machine.json>] [--server <url>]"],
+    flags: [JSON_FLAG, AS_MACHINE_FLAG, CONFIG, DAEMON_SERVER],
+    examples: ["kitshn plugins"],
+    notes: IDENTITY_NOTES,
+  },
+  {
+    name: "ops",
+    scope: "daemon",
+    group: "Tools & API",
+    summary: "the ops that you can call",
+    server: true,
+    usage: ["ops [--json] [--as-machine] [--config <machine.json>] [--server <url>]"],
+    flags: [JSON_FLAG, AS_MACHINE_FLAG, CONFIG, DAEMON_SERVER],
+    examples: ["kitshn ops", "kitshn ops --json"],
+    notes: IDENTITY_NOTES,
+  },
+  // ── Daemon & setup ──
+  {
+    name: "status",
+    scope: "daemon",
+    group: "Daemon & setup",
+    summary: "this machine, its key and its daemon",
+    server: false,
+    usage: ["status [--json] [--data <folder>] [--config <machine.json>] [--socket <path>]"],
+    flags: [JSON_FLAG, DATA, CONFIG, SOCKET],
+    examples: ["kitshn status", "kitshn status --json"],
+  },
+  {
+    name: "mesh",
+    scope: "daemon",
+    group: "Daemon & setup",
+    summary: "the http://<card>.kitshn.localhost URLs this machine reaches",
+    server: false,
+    usage: ["mesh [--json] [--data <folder>] [--config <machine.json>] [--socket <path>]"],
+    flags: [JSON_FLAG, DATA, CONFIG, SOCKET],
+    examples: ["kitshn mesh"],
+    notes: ["Turn the mesh on with KITSHN_MESH_PORT=on on the daemon service."],
+  },
+  {
+    name: "join",
+    scope: "daemon",
+    group: "Daemon & setup",
+    summary: "join this machine to kitshn",
+    server: false,
+    usage: ["join <code> --server <address>"],
+    flags: [{ name: "server", value: "address", about: "the kitshn server" }],
+    examples: ["kitshn join k3-abc123 --server https://kitshn.example.com"],
+  },
+  {
+    name: "rekey",
+    scope: "daemon",
+    group: "Daemon & setup",
+    summary: "make a new machine key with the key code of its panel",
+    server: false,
+    usage: ["rekey <code>"],
+    flags: [],
+    examples: ["kitshn rekey k3-key-abc123"],
+  },
+  {
+    name: "service",
+    scope: "daemon",
+    group: "Daemon & setup",
+    summary: "install, restart or read the daemon service",
+    server: false,
+    usage: [
+      "service install",
+      "service uninstall",
+      "service restart [--tunnel]",
+      "service logs [--tunnel] [--follow] [--lines <n>]",
+    ],
+    subcommands: [
+      { name: "install", about: "run the daemon as a user service" },
+      { name: "uninstall", about: "stop and remove the user service" },
+      { name: "restart", about: "restart the daemon (or the tunnel) service" },
+      { name: "logs", about: "show the daemon or tunnel log" },
+    ],
+    flags: [
+      { name: "tunnel", about: "the tunnel service instead of the daemon" },
+      { name: "follow", short: "f", about: "with logs: follow new lines" },
+      { name: "lines", value: "n", about: "with logs: how many lines (default 100)" },
+    ],
+    examples: ["kitshn service install", "kitshn service logs --follow", "kitshn service restart --tunnel"],
+  },
+  {
+    name: "skill",
+    scope: "daemon",
+    group: "Daemon & setup",
+    summary: "the kitshn skill for coding agents",
+    server: false,
+    usage: ["skill install [--repo]", "skill check"],
+    subcommands: [
+      { name: "install", about: "install it globally, or in this repo with --repo" },
+      { name: "check", about: "exit 1 when a copy is from another release" },
+    ],
+    flags: [{ name: "repo", about: "with install: into this repo" }],
+    examples: ["kitshn skill install", "kitshn skill install --repo"],
+  },
+  {
+    name: "servers",
+    scope: "daemon",
+    group: "Daemon & setup",
+    summary: "the servers that listen on this machine",
+    server: false,
+    usage: ["servers [--json]"],
+    flags: [JSON_FLAG],
+    examples: ["kitshn servers"],
+  },
+  {
+    name: "ssh",
+    scope: "daemon",
+    group: "Daemon & setup",
+    summary: "make sshd trust the SSH user CA of kitshn (once, as root)",
+    server: false,
+    usage: ["ssh install [--data <folder>]   (run with sudo)"],
+    subcommands: [{ name: "install", about: "make sshd trust the SSH user CA of kitshn" }],
+    flags: [DATA],
+    examples: ["sudo kitshn ssh install"],
+  },
+  {
+    name: "run",
+    scope: "daemon",
+    group: "Daemon & setup",
+    summary: "run the daemon in the foreground (the service does this)",
+    server: false,
+    usage: ["run [--data <folder>] [--config <machine.json>] [--server <url>] [--socket <path>]"],
+    flags: [DATA, CONFIG, DAEMON_SERVER, SOCKET],
+    examples: ["kitshn run --data /tmp/kitshn-test"],
+  },
+  {
+    name: "version",
+    scope: "daemon",
+    group: "Daemon & setup",
+    summary: "the version of this binary",
+    server: false,
+    usage: ["version [--json]"],
+    flags: [JSON_FLAG],
+    examples: ["kitshn version", "kitshn --version"],
+  },
+  // ── Shell ──
+  {
+    name: "completion",
+    scope: "app",
+    group: "Shell",
+    summary: "print the shell completion script",
+    server: false,
+    usage: ["completion zsh|bash|fish"],
+    args: ["shell"],
+    flags: [],
+    examples: [
+      'eval "$(kitshn completion zsh)"      # in ~/.zshrc, after compinit',
+      'eval "$(kitshn completion bash)"     # in ~/.bashrc',
+      "kitshn completion fish | source      # in ~/.config/fish/config.fish",
+    ],
+    notes: [
+      "Tab completes commands, flags, and, once you are signed in, names from kitshn: machines, cards, Actions, stores, keys, ops, tools and Rooms.",
+      "Names come from kitshn within 1.5 s and stay in a 15 s cache in your cache folder (names only, never values).",
+    ],
+  },
+  {
+    name: "help",
+    scope: "app",
+    group: "Shell",
+    summary: "show help for kitshn or one command",
+    server: false,
+    usage: ["help [<command>]"],
+    args: ["command"],
+    flags: [],
+    examples: ["kitshn help", "kitshn help vault"],
+  },
+  {
+    name: "__complete",
+    scope: "app",
+    group: "Shell",
+    summary: "answer one Tab press (the completion scripts call it)",
+    server: false,
+    usage: ["__complete --shell zsh|bash|fish -- <words...>"],
+    flags: [],
+    examples: [],
+    hidden: true,
+  },
+];
+
+/** The shells of `kitshn completion`. */
+export const COMPLETION_SHELLS: readonly string[] = SHELLS;
+
+/** Whether a binary of `scope` runs the commands of `spec`. */
+export const inScope = (spec: CommandSpec, scope: Scope) => scope === "daemon" || spec.scope === "app";
+
+/** The commands of a binary, in registry order. */
+export const specsOf = (scope: Scope) => COMMAND_SPECS.filter((spec) => inScope(spec, scope));
+
+/** Every command named `name` that a binary runs: two for `run` and `ssh` in the daemon binary. */
+export const specsNamed = (name: string, scope: Scope) => specsOf(scope).filter((spec) => spec.name === name);
+
+/** The command names of a binary, each once, in registry order. */
+export const commandNames = (scope: Scope, withHidden = false): readonly string[] => [
+  ...new Set(specsOf(scope).flatMap((spec) => (spec.hidden && !withHidden ? [] : [spec.name]))),
+];
+
+/** Every flag of a command, with `--server`, `--passkey` and `--intent` for one that calls kitshn, and `--help`. */
+export const flagsOf = (spec: CommandSpec): readonly FlagSpec[] => [
+  ...spec.flags,
+  ...(spec.server && spec.scope === "app"
+    ? SERVER_FLAGS.filter((flag) => !spec.flags.some((own) => own.name === flag.name))
+    : []),
+  HELP_FLAG,
+];

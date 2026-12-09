@@ -1,8 +1,8 @@
-import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { fileStore, systemStore, type Keychain, type LoginTokens } from "./login.ts";
+import { cloudflaredLogin, fileStore, systemStore, type Keychain, type LoginTokens } from "./login.ts";
 
 const jwt = (exp: number) =>
   `h.${Buffer.from(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + exp })).toString("base64url")}.s`;
@@ -50,5 +50,33 @@ describe("systemStore", () => {
     const store = systemStore({ XDG_CONFIG_HOME: dir }, keychain(newer, true));
     expect(await store.read(origin)).toEqual(newer);
     expect(await store.write(origin, newer)).toBe("the test keychain");
+  });
+});
+
+describe.skipIf(process.platform === "win32")("cloudflaredLogin", () => {
+  /** A fake cloudflared that runs `body` as a shell script. */
+  const fake = (body: string) => {
+    const file = join(dir, "cloudflared");
+    writeFileSync(file, `#!/bin/sh\n${body}\n`);
+    chmodSync(file, 0o755);
+    return file;
+  };
+
+  it("runs the cloudflared that it is given and answers its token", async () => {
+    const token = jwt(3600);
+    const binary = fake(`[ "$1 $2 $3 $4" = "access login --no-verbose --auto-close" ] && echo ${token}`);
+    expect(await cloudflaredLogin("https://kit.example.com/", binary)).toBe(token);
+  });
+
+  it("names the next command when cloudflared fails, cannot run, or the sign-in takes too long", async () => {
+    await expect(cloudflaredLogin("https://kit.example.com/", fake("exit 4"))).rejects.toThrow(
+      "cloudflared could not sign you in to https://kit.example.com/ (exit 4). Finish the sign-in in the browser window, then try again:\n  kitshn login",
+    );
+    await expect(cloudflaredLogin("https://kit.example.com/", join(dir, "missing"))).rejects.toThrow(
+      "export KITSHN_CLOUDFLARED=/path/to/cloudflared",
+    );
+    await expect(cloudflaredLogin("https://kit.example.com/", fake("exec sleep 5"), 50)).rejects.toThrow(
+      "no browser sign-in to https://kit.example.com/ within 0 s. Try again:\n  kitshn login",
+    );
   });
 });
