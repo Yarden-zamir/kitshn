@@ -214,6 +214,12 @@ const toView = (row: DeliveryRow): DeliveryView => ({
   updatedAt: row.updated_at,
 });
 
+/** One write of the engine: the rows that it returned and the rows that it wrote, indexes included. */
+type Exec = (
+  query: string,
+  ...bindings: unknown[]
+) => { readonly rows: readonly Record<string, SqlStorageValue>[]; readonly rowsWritten: number };
+
 export type PublishResult = { readonly deliveries: number; readonly skipped: number };
 
 /**
@@ -295,19 +301,14 @@ export class EventEngine {
   }
 
   /** Runs `write` and counts what it wrote. Every write of the engine goes through it. */
-  #write(
-    now: number,
-    write: (
-      exec: (query: string, ...bindings: unknown[]) => SqlStorageCursor<Record<string, SqlStorageValue>>,
-    ) => void,
-  ): void {
+  #write(now: number, write: (exec: Exec) => void): void {
     let rows = 0;
     write((query, ...bindings) => {
       const cursor = this.#sql.exec(query, ...bindings);
       // A cursor runs as it is read: read it to the end before its count.
-      cursor.toArray();
+      const read = cursor.toArray();
       rows += cursor.rowsWritten;
-      return cursor;
+      return { rows: read, rowsWritten: cursor.rowsWritten };
     });
     this.#spend(now, rows);
   }
@@ -385,7 +386,7 @@ export class EventEngine {
 
   /** One subscription takes one event: the policies decide whether a row is written. Returns whether one was. */
   #deliver(
-    exec: (query: string, ...bindings: unknown[]) => SqlStorageCursor<Record<string, SqlStorageValue>>,
+    exec: Exec,
     graph: Graph,
     sub: Subscription,
     event: EventEnvelope,
@@ -506,7 +507,7 @@ export class EventEngine {
       .exec<DeliveryRow>(
         `SELECT * FROM deliveries WHERE state = 'pending' AND next_at <= ? AND (start_by IS NULL OR start_by > ?)
            AND (place_id IS NULL OR place_id = ?)
-         ORDER BY next_at, created_at LIMIT 50`,
+         ORDER BY next_at, created_at, subscription_id LIMIT 50`,
         now,
         now,
         placeId,
@@ -557,7 +558,7 @@ export class EventEngine {
           now,
           row.id,
           row.attempt,
-        ).toArray()[0] as DeliveryRow | undefined;
+        ).rows[0] as DeliveryRow | undefined;
       });
       if (leased !== undefined) return { row: leased, sub, leaseUntil };
     }
@@ -597,7 +598,7 @@ export class EventEngine {
               row.id,
               lease.attempt,
               placeId,
-            ).toArray().length > 0
+            ).rows.length > 0
           : exec(
               `UPDATE deliveries SET state = 'dead', lease_until = NULL, error = ?, updated_at = ?
                WHERE id = ? AND state = 'leased' AND attempt = ? AND place_id = ? RETURNING id`,
@@ -606,7 +607,7 @@ export class EventEngine {
               row.id,
               lease.attempt,
               placeId,
-            ).toArray().length > 0;
+            ).rows.length > 0;
     });
     if (!changed) return "fenced";
     return problem === null ? "ok" : "canceled";
@@ -657,7 +658,7 @@ export class EventEngine {
           row.id,
           lease.attempt,
           placeId,
-        ).toArray().length > 0;
+        ).rows.length > 0;
     });
     return changed ? "ok" : "fenced";
   }
@@ -732,7 +733,7 @@ export class EventEngine {
              SELECT id FROM deliveries WHERE state NOT IN ('pending', 'leased') AND updated_at < ? LIMIT ${PRUNE_BATCH})
            RETURNING id`,
           now - DELIVERIES_KEPT_MS,
-        ).toArray().length;
+        ).rows.length;
       }),
     );
     return { lost: lost.length, dropped: stale.length, pruned };
@@ -803,7 +804,7 @@ export class EventEngine {
           id,
           row.state,
           row.attempt,
-        ).toArray().length > 0;
+        ).rows.length > 0;
     });
     return changed;
   }
@@ -823,7 +824,7 @@ export class EventEngine {
           id,
           row.state,
           row.attempt,
-        ).toArray().length > 0;
+        ).rows.length > 0;
     });
     return changed;
   }

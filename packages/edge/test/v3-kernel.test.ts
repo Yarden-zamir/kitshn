@@ -53,7 +53,9 @@ import { generateVapidJwk, vapidKey } from "../src/v3/kernel/push.ts";
 import type { AskView } from "../src/v3/kernel/asks.ts";
 import { ASK_DURATION_HEADER, INPUT_HEADER } from "../src/v3/kernel/do.ts";
 import { DAEMON_EXPOSURES_KIND } from "../src/v3/kernel/connect.ts";
-import { NO_ASK_HINT, machineZoneRefusal, type Caller } from "../src/v3/kernel/op.ts";
+import { NO_ASK_HINT, machineZoneRefusal, runOp, type Caller } from "../src/v3/kernel/op.ts";
+import { EventEngine } from "../src/v3/kernel/pubsub.ts";
+import { createRegistry } from "../src/v3/plugins/registry.ts";
 import { cleanJoins } from "../src/v3/kernel/join.ts";
 import { claimedHostnames } from "../src/v3/kernel/hosts.ts";
 import { seesCard } from "../src/v3/kernel/stats.ts";
@@ -5574,5 +5576,150 @@ describe("clipboard", () => {
     expect([read.status, read.body.error?.code]).toEqual([403, "refused"]);
     // The same repo outside a pull request has a clipboard of its own.
     expect((await op(object, "ci", "clipboard.write", { text: "main" })).body.ok).toBe(true);
+  });
+});
+
+describe("events, subscriptions and deliveries (event ops)", () => {
+  const mac = { verifier: "place", externalId: "mac" };
+  /** `seed()` plus the machine mac in team, with its place leaf, and a Compose card svc on it. */
+  async function seedEvents() {
+    const object = await seed();
+    await inDb(object, (sql) => {
+      putCard(
+        sql,
+        legacyCard({ id: "mac", kind: "place", placeId: null, roomId: "team", body: { name: "mac" } }),
+      );
+      putMember(sql, {
+        id: "leaf-mac",
+        kind: "leaf",
+        verifier: "place",
+        externalId: "mac",
+        body: { name: "mac" },
+      });
+      putCard(sql, legacyCard({ id: "svc", kind: "compose-app", placeId: "mac", roomId: "team", body: {} }));
+    });
+    return object;
+  }
+  const crashed = {
+    on: "service.crashed",
+    where: { subject: "svc" },
+    runOn: "mac",
+    handler: { kind: "command", run: "restart-and-tell" },
+    catchUp: true,
+  };
+
+  it("subscribes under event:<type> and exec.run, fans out on a machine's publish, and runs a fenced lease", async () => {
+    const object = await seedEvents();
+    // bob holds nothing on team; an op namespace never grants an event.
+    expect((await op(object, "bob", "subscriptions.create", crashed)).body.error?.code).toBe("refused");
+    await inDb(object, (sql) =>
+      putWire(sql, wire("w-bob-ops", { who: "bob", level: "view", ops: ["service.*", "exec.run"] })),
+    );
+    expect((await op(object, "bob", "subscriptions.create", crashed)).body.error?.code).toBe("refused");
+    expect(
+      (await op(object, "ana", "subscriptions.create", { ...crashed, runOn: undefined })).body.error?.code,
+    ).toBe("invalid");
+    const created = await op(object, "ana", "subscriptions.create", crashed);
+    expect(created.body.ok).toBe(true);
+
+    const publish = {
+      type: "service.crashed",
+      subject: "svc",
+      id: "boot-1-7",
+      data: { exitCode: 137, restarts: 2 },
+    };
+    // Only the machine that runs the card publishes its machine events; kitshn publishes the rest itself.
+    expect((await op(object, "ana", "events.publish", publish)).body.error?.code).toBe("refused");
+    expect(
+      (await op(object, mac, "events.publish", { ...publish, type: "job.ended", data: {} })).body.error?.code,
+    ).toBe("refused");
+    expect(
+      (await op(object, mac, "events.publish", { ...publish, data: { exitCode: "x" } })).body.error?.code,
+    ).toBe("invalid");
+    expect((await op(object, mac, "events.publish", publish)).body.data).toEqual({
+      id: "boot-1-7",
+      deliveries: 1,
+      skipped: 0,
+    });
+    expect((await op(object, mac, "events.publish", publish)).body.data).toMatchObject({ deliveries: 0 });
+
+    // A Pause halts dispatch and keeps the delivery.
+    await inDb(object, (sql) => putMeta(sql, "pause_mode", "pause"));
+    expect((await op(object, mac, "deliveries.claim", {})).body.data).toEqual({ delivery: null });
+    expect((await op(object, "ana", "subscriptions.create", crashed)).body.error?.code).toBe("paused");
+    await inDb(object, (sql) => putMeta(sql, "pause_mode", "off"));
+
+    expect((await op(object, "ana", "deliveries.claim", {})).body.error?.code).toBe("refused");
+    const claimed = (await op(object, mac, "deliveries.claim", {})).body.data?.["delivery"] as {
+      deliveryId: string;
+      attempt: number;
+      event: { source: string; depth: number };
+      handler: unknown;
+    };
+    expect(claimed).toMatchObject({
+      attempt: 1,
+      event: { source: "place:mac", depth: 0 },
+      handler: { kind: "command", run: "restart-and-tell" },
+    });
+    const lease = { deliveryId: claimed.deliveryId, attempt: 1 };
+    expect((await op(object, mac, "deliveries.heartbeat", lease)).body.data).toEqual({ status: "ok" });
+    expect(
+      (await op(object, mac, "deliveries.complete", { ...lease, attempt: 2, outcome: { _tag: "ack" } })).body
+        .data,
+    ).toEqual({ status: "fenced" });
+    expect(
+      (await op(object, mac, "deliveries.complete", { ...lease, outcome: { _tag: "ack" } })).body.data,
+    ).toEqual({
+      status: "ok",
+    });
+    const listed = await op(object, "ana", "deliveries.list", {});
+    expect((listed.body.data?.["deliveries"] as { state: string }[]).map((each) => each.state)).toEqual([
+      "succeeded",
+    ]);
+    expect((await op(object, "bob", "deliveries.list", {})).body.data).toEqual({ deliveries: [] });
+    // The subscriber replays it; bob cannot even see it.
+    expect(
+      (await op(object, "bob", "deliveries.replay", { deliveryId: claimed.deliveryId })).body.error?.code,
+    ).toBe("not-found");
+    expect((await op(object, "ana", "deliveries.replay", { deliveryId: claimed.deliveryId })).body.ok).toBe(
+      true,
+    );
+  });
+
+  it("lets the owner of a subject delete a subscription about it, also during a Pause", async () => {
+    const object = await seedEvents();
+    const created = await op(object, "ana", "subscriptions.create", crashed);
+    const subscriptionId = created.body.data?.["subscriptionId"];
+    expect((await op(object, "bob", "subscriptions.delete", { subscriptionId })).body.error?.code).toBe(
+      "not-found",
+    );
+    await inDb(object, (sql) => putMeta(sql, "pause_mode", "pause"));
+    expect((await op(object, "ana", "subscriptions.list", {})).body.data?.["subscriptions"]).toHaveLength(1);
+    expect((await op(object, "ana", "subscriptions.delete", { subscriptionId })).body.ok).toBe(true);
+    expect((await op(object, "ana", "subscriptions.list", {})).body.data).toEqual({ subscriptions: [] });
+  });
+
+  it("refuses everyone and a pull request run, and is no op for an Active Site button", async () => {
+    const object = await seedEvents();
+    const preview = { ...people.ci, preview: true, oidcPr: 4 };
+    expect((await op(object, preview, "subscriptions.list", {})).body.error?.code).toBe("refused");
+    const caller: Caller = {
+      memberId: "ana" as MemberId,
+      passkey: false,
+      preview: false,
+      ask: NO_ASK_HINT,
+      plugin: null,
+      siteButton: { cardId: "app" as CardId, grantedBy: "ana" as MemberId },
+    };
+    const refused = await runInDurableObject(stub(object), (_, state) =>
+      runOp(state.storage, caller, "subscriptions.list", {}, Date.now(), {
+        askKey: new Uint8Array(32),
+        registry: createRegistry([]),
+        body: null,
+        publish: () => {},
+        events: { engine: new EventEngine(state.storage), isOnline: () => false },
+      }),
+    );
+    expect(refused.result).toMatchObject({ ok: false, error: { code: "refused" } });
   });
 });
