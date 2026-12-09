@@ -140,6 +140,27 @@ export function machineEnv(
   );
 }
 
+/**
+ * The words of a command with the value of each `--env K=V` of kitshn itself as `<value>`, so a secret passed that way
+ * never lands in a terminal log or CI output. The words after `--` belong to the remote command and stay.
+ */
+export function maskEnv(words: readonly string[]): string[] {
+  const split = words.indexOf("--");
+  const own = split < 0 ? words : words.slice(0, split);
+  const masked = own.map((word, index) => {
+    const pair = word.startsWith("--env=")
+      ? word.slice("--env=".length)
+      : own[index - 1] === "--env"
+        ? word
+        : null;
+    if (pair === null) return word;
+    const equals = pair.indexOf("=");
+    const hidden = equals < 0 ? pair : `${pair.slice(0, equals)}=<value>`;
+    return word.startsWith("--env=") ? `--env=${hidden}` : hidden;
+  });
+  return split < 0 ? masked : [...masked, ...words.slice(split)];
+}
+
 /** Whether a `kitshn login` of a person to a server lives, ended, or never happened. */
 export type LoginState = "live" | "ended" | "none";
 
@@ -162,7 +183,11 @@ export function signInMessage(
     `  kitshn ${shellLine(login)}`,
     ...(rerun === null
       ? []
-      : ["", "Or run this command as this machine:", `  kitshn ${shellLine([AS_MACHINE, ...rerun])}`]),
+      : [
+          "",
+          "Or run this command as this machine:",
+          `  kitshn ${shellLine([AS_MACHINE, ...maskEnv(rerun)])}`,
+        ]),
     "",
     "(Scripts and CI: set KITSHN_TOKEN, KITSHN_ATTEST or KITSHN_ATTEST_FILE instead.)",
   ].join("\n");
@@ -189,6 +214,8 @@ export const processIo = (version: string): MachineIo => ({
   version,
   env: process.env,
   color: wantsColor(process.stdout, process.env),
+  stdoutTTY: process.stdout.isTTY === true,
+  stdinTTY: process.stdin.isTTY === true,
   scope: "daemon",
   cwd: process.cwd(),
   out: (line) => console.log(line),
@@ -685,29 +712,42 @@ const wordsBeforeDash = (argv: readonly string[]) => {
 };
 
 /**
- * `kitshn __complete --shell <shell> -- <words...>` on a joined machine: the names come with the identity that the
- * completed line would use (`--as-machine` and `--server` of its words, else a live `kitshn login`). It never prints:
- * with no identity it completes commands and flags only, and the notice of `--as-machine` goes nowhere.
+ * `kitshn __complete --shell <shell> -- <words...>` on a joined machine. The words are parsed once, by
+ * `planCompletion`, and that parse decides both the server and `--as-machine`. A Tab that needs no names from kitshn
+ * reads no machine.json, no attestation and no keychain. One that does takes the identity that the completed line
+ * would use (`routeOf`, which sends the machine token and `KITSHN_ATTEST` only to the server of machine.json), and every
+ * request goes to that one server. It never prints: with no identity it completes commands and flags only.
  */
 async function complete(argv: readonly string[], files: MachineFiles, io: MachineIo): Promise<number> {
-  const { runCli } = await import("kitshn/v3");
+  const { runCli, planCompletion } = await import("kitshn/v3");
   const words = argv.slice(wordsBeforeDash(argv).length + 1);
   const quiet: MachineIo = { ...io, err: () => {} };
-  const at = words.indexOf("--server");
-  const server = at >= 0 && at + 1 < words.length - 1 ? words[at + 1]! : null;
+  const noIdentity: MachineIo = {
+    ...quiet,
+    credentials: async () => {
+      throw new CliError("no identity");
+    },
+  };
+  const plan = planCompletion(words, "daemon");
+  if (plan.dynamic === null) return runCli(argv, noIdentity);
   let routed: MachineIo;
   try {
+    const route = await routeOf(plan.server, files, plan.asMachine ? AS_MACHINE : null, quiet, "live");
+    const target = plan.server ?? route.env["KITSHN_SERVER"] ?? "";
+    if (!URL.canParse(target)) return runCli(argv, noIdentity);
+    const origin = new URL(target).origin;
+    const send = route.fetch ?? io.fetch ?? fetch;
     routed = {
       ...quiet,
-      ...(await routeOf(server, files, words.includes(AS_MACHINE) ? AS_MACHINE : null, quiet, "live")),
+      ...route,
+      // Defense in depth: whatever the app CLI makes of the words, a credential goes only to the routed server.
+      fetch: (url, init) =>
+        url.origin === origin
+          ? send(url, init)
+          : Promise.reject(new CliError(`completion goes only to ${origin}`)),
     };
   } catch {
-    routed = {
-      ...quiet,
-      credentials: async () => {
-        throw new CliError("no identity");
-      },
-    };
+    routed = noIdentity;
   }
   return runCli(argv, routed);
 }

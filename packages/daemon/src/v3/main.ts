@@ -144,6 +144,28 @@ const isHelp = (args: readonly string[]) => {
   return own.includes("--help") || own.includes("-h");
 };
 const AS_MACHINE = "--as-machine";
+const HELP_OR_VERSION: ReadonlySet<string> = new Set(["--help", "-h", "--version", "-v"]);
+/** The flags of the daemon commands that take a value, so a value never reads as the command. */
+const VALUE_FLAGS: ReadonlySet<string> = new Set(["--server", "--config", "--data", "--socket"]);
+
+/**
+ * The words with the command first: `kitshn --as-machine state` and `kitshn --json --config f state` read as
+ * `kitshn state --as-machine ...`, so the flags of a command may come before it. Known limit: only the value flags of
+ * the daemon commands (`VALUE_FLAGS`) take their value here, so `kitshn --dir x deploy` still needs the command first.
+ */
+function commandFirst(argv: readonly string[]): readonly string[] {
+  let index = 0;
+  while (
+    index < argv.length &&
+    argv[index]!.startsWith("-") &&
+    argv[index] !== "--" &&
+    !HELP_OR_VERSION.has(argv[index]!)
+  )
+    index += VALUE_FLAGS.has(argv[index]!) ? 2 : 1;
+  const word = argv[index];
+  if (index === 0 || word === undefined || word.startsWith("-")) return argv;
+  return [word, ...argv.slice(0, index), ...argv.slice(index + 1)];
+}
 
 /** The command of this start from its arguments and environment. The defaults are the paths of kitshn 2. */
 export function parseCommand(
@@ -152,10 +174,10 @@ export function parseCommand(
   os: string,
   home?: string,
 ): Command {
-  // `kitshn --as-machine <command> ...` reads as `kitshn <command> --as-machine ...`, so the flag may go first.
-  const words = argv[0] === AS_MACHINE && argv.length > 1 ? [argv[1]!, AS_MACHINE, ...argv.slice(2)] : argv;
+  const words = commandFirst(argv);
   const [name, ...rest] = words;
   if (name === "--version" || name === "-v" || name === "version") {
+    if (name === "version" && isHelp(rest)) return { kind: "help", command: "version" };
     const json = rest.length === 1 && rest[0] === "--json" && name === "version";
     if (rest.length > 0 && !json)
       return { kind: "usage", error: `unexpected argument ${rest.join(" ")}`, command: "version" };
@@ -163,7 +185,11 @@ export function parseCommand(
   }
   if (name === undefined || name === AS_MACHINE || name === "--help" || name === "-h")
     return { kind: "help", command: null };
-  if (name === "help") return { kind: "help", command: rest[0] ?? null };
+  if (name === "help") {
+    // `kitshn help --help` is the help of help; `kitshn help --as-machine run` the help of run.
+    const target = rest.find((word) => !word.startsWith("-"));
+    return { kind: "help", command: target ?? (isHelp(rest) ? "help" : null) };
+  }
   if (name === "job-shim")
     return rest.length === 1 && rest[0] !== ""
       ? { kind: "job-shim", folder: rest[0]! }

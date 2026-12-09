@@ -13,6 +13,11 @@ export interface AskTemplate {
 export const INTENT_HEADER = "x-kitshn-intent";
 export const INTENT_ARG = "_intent";
 export const INTENT_FLAG = "--intent";
+/**
+ * An `/op` call that must never make an Ask: one that would is refused (`refused`) instead, and it never spends an
+ * approval that waits for the real call. Tab completion sends it, so a background read never pages an approver.
+ */
+export const NO_ASK_HEADER = "x-kitshn-no-ask";
 /** The longest intent, on every route. */
 export const INTENT_MAX_CHARS = 500;
 

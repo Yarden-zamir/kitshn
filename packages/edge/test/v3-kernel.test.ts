@@ -483,6 +483,41 @@ describe("Asks", () => {
     expect((await op(object, "agent", "room.create", input)).body.askId).not.toBe(next.body.askId);
   });
 
+  it("never makes an Ask or spends a waiting approval for a call with X-Kitshn-No-Ask", async () => {
+    const object = await seed();
+    const input = { name: "lab-folder", parentRoomId: "team" };
+    const noAsk = async (who: Who, value = "1") => {
+      const response = await request(object, who, "/op/room.create", {
+        method: "POST",
+        body: JSON.stringify(input),
+        headers: { "x-kitshn-no-ask": value },
+      });
+      return { status: response.status, body: (await response.json()) as OpAnswer };
+    };
+    const asks = () => inDb(object, (sql) => sql.exec("SELECT count(*) AS n FROM asks").one()["n"]);
+    expect(await noAsk("agent")).toEqual({
+      status: 403,
+      body: { ok: false, error: { code: "refused", message: "Skipped because X-Kitshn-No-Ask is set." } },
+    });
+    expect(await asks()).toBe(0);
+    // A one-shot approval waits for the real call: the call with the header neither runs nor spends it.
+    const asked = await op(object, "agent", "room.create", input);
+    const once = {
+      askId: asked.body.askId,
+      answer: "approve",
+      duration: "once",
+      targetScope: "card",
+      opScope: "op",
+    };
+    expect((await op(object, "ana", "ask.answer", once)).body.ok).toBe(true);
+    expect((await noAsk("agent")).status).toBe(403);
+    expect((await op(object, "agent", "room.create", input)).body.ok).toBe(true);
+    expect(await asks()).toBe(1);
+    // A call that a Wire allows runs as usual, and the header takes only 1.
+    expect((await noAsk("ana")).body.ok).toBe(true);
+    expect((await noAsk("ana", "yes")).status).toBe(400);
+  });
+
   it("serves the Approval UI only the Asks that the viewer made or answers", async () => {
     const object = await seed();
     const { body } = await op(object, "agent", "card.set_data", { cardId: "app", data: { note: "x" } });

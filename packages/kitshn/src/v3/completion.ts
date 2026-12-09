@@ -3,10 +3,22 @@
 // (commands.ts). Names from kitshn (machines, cards, Actions, stores, keys, ops, tools, Rooms, Asks) come with the
 // identity the command line would use, within `REMOTE_TIMEOUT_MS`, and stay in a short cache, so rapid Tabs answer at
 // once. A Tab never prints an error, never waits on an Ask and never asks to log in: any failure completes nothing.
-import { createHash } from "node:crypto";
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
+import {
+  chmodSync,
+  closeSync,
+  constants,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  unlinkSync,
+  writeSync,
+} from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import {
   AS_MACHINE_FLAG,
   COMPLETION_SHELLS,
@@ -32,38 +44,40 @@ export const isShell = (value: string | undefined): value is Shell =>
 export const COMPLETE_COMMAND = "__complete";
 /** How long one Tab waits for kitshn. */
 export const REMOTE_TIMEOUT_MS = 1500;
+/** The intent of every call of a Tab, for the approver of an older kitshn that does not know `NO_ASK_HEADER`. */
+export const COMPLETION_INTENT = "shell completion (Tab)";
 /** How long names from kitshn stay in the cache. */
 export const CACHE_TTL_MS = 15_000;
 
+// The protocol of `__complete`: the first line is a header, `:` and the directives (`files`, `dirs`, `nospace`) split
+// by spaces; every other line is one candidate, `value<TAB>about` for zsh and fish and the value alone for bash. A
+// candidate never holds a control character (`printable`), so it can neither break a line nor reach the terminal as
+// an escape sequence, and the header keeps a card named `:files` a candidate like any other.
 const ZSH = `#compdef kitshn
 # kitshn completion for zsh. Load it in ~/.zshrc, after compinit:
 #   eval "$(kitshn completion zsh)"
 _kitshn() {
   local -a lines items
-  local line value desc files="" nospace=""
+  local line value desc header
   lines=("\${(@f)$("\${words[1]}" ${COMPLETE_COMMAND} --shell zsh -- "\${(@)words[2,CURRENT]}" 2>/dev/null)}")
-  for line in "\${lines[@]}"; do
-    case "$line" in
-      "") ;;
-      :files) files=files ;;
-      :dirs) files=dirs ;;
-      :nospace) nospace=1 ;;
-      *)
-        value="\${line%%$'\\t'*}"
-        desc=""
-        [[ "$line" == *$'\\t'* ]] && desc="\${line#*$'\\t'}"
-        value="\${value//:/\\\\:}"
-        if [[ -n "$desc" ]]; then items+=("$value:$desc"); else items+=("$value"); fi
-        ;;
-    esac
+  header=" \${lines[1]#:} "
+  for line in "\${(@)lines[2,-1]}"; do
+    [[ -z "$line" ]] && continue
+    value="\${line%%$'\\t'*}"
+    desc=""
+    [[ "$line" == *$'\\t'* ]] && desc="\${line#*$'\\t'}"
+    # _describe reads a backslash as an escape and a colon as the end of the value.
+    value="\${value//\\\\/\\\\\\\\}"
+    value="\${value//:/\\\\:}"
+    if [[ -n "$desc" ]]; then items+=("$value:$desc"); else items+=("$value"); fi
   done
   local ret=1
   if (( \${#items} )); then
-    if [[ -n "$nospace" ]]; then _describe -t kitshn kitshn items -S '' && ret=0
+    if [[ "$header" == *" nospace "* ]]; then _describe -t kitshn kitshn items -S '' && ret=0
     else _describe -t kitshn kitshn items && ret=0; fi
   fi
-  if [[ "$files" == dirs ]]; then _files -/ && ret=0
-  elif [[ "$files" == files ]]; then _files && ret=0; fi
+  if [[ "$header" == *" dirs "* ]]; then _files -/ && ret=0
+  elif [[ "$header" == *" files "* ]]; then _files && ret=0; fi
   return ret
 }
 if [[ "\${funcstack[1]}" == _kitshn ]]; then _kitshn "$@"; else compdef _kitshn kitshn; fi
@@ -74,24 +88,25 @@ if [[ "\${funcstack[1]}" == _kitshn ]]; then _kitshn "$@"; else compdef _kitshn 
 const BASH = `# kitshn completion for bash. Load it in ~/.bashrc:
 #   source <(kitshn completion bash)
 _kitshn() {
-  local cur="\${COMP_WORDS[COMP_CWORD]}" line files="" nospace=""
+  local cur="\${COMP_WORDS[COMP_CWORD]}" line header="" first=1 quoted
+  local -a names=()
   COMPREPLY=()
   while IFS= read -r line; do
-    case "$line" in
-      "") ;;
-      :files) files=files ;;
-      :dirs) files=dirs ;;
-      :nospace) nospace=1 ;;
-      *) COMPREPLY+=("$line") ;;
-    esac
+    if [[ -n "$first" ]]; then header=" \${line#:} "; first=""; continue; fi
+    [[ -n "$line" ]] && names+=("$line")
   done < <("\${COMP_WORDS[0]}" ${COMPLETE_COMMAND} --shell bash -- "\${COMP_WORDS[@]:1:COMP_CWORD}" 2>/dev/null)
-  if [[ -n "$files" ]]; then
+  if [[ "$header" == *" files "* || "$header" == *" dirs "* ]]; then
+    # With -o filenames, bash quotes every candidate itself.
+    COMPREPLY=("\${names[@]}")
     local flag=-f
-    [[ "$files" == dirs ]] && flag=-d
+    [[ "$header" == *" dirs "* ]] && flag=-d
     while IFS= read -r line; do COMPREPLY+=("$line"); done < <(compgen "$flag" -- "$cur")
     compopt -o filenames 2>/dev/null
+  else
+    # A name goes in as one shell word, so $(...), ; or a space in it never runs or splits on Enter.
+    for line in "\${names[@]}"; do printf -v quoted '%q' "$line"; COMPREPLY+=("$quoted"); done
   fi
-  [[ -n "$nospace" ]] && compopt -o nospace 2>/dev/null
+  [[ "$header" == *" nospace "* ]] && compopt -o nospace 2>/dev/null
   return 0
 }
 complete -F _kitshn kitshn
@@ -104,16 +119,17 @@ function __kitshn_complete
     set -l current (commandline -ct)
     set -l program $words[1]
     set -e words[1]
-    for line in ($program ${COMPLETE_COMMAND} --shell fish -- $words "$current" 2>/dev/null)
-        switch $line
-            case ':files'
-                __fish_complete_path "$current"
-            case ':dirs'
-                __fish_complete_directories "$current"
-            case ':nospace'
-            case '*'
-                printf '%s\\n' $line
-        end
+    set -l lines ($program ${COMPLETE_COMMAND} --shell fish -- $words "$current" 2>/dev/null)
+    set -q lines[1]; or return
+    set -l header (string split ' ' -- (string sub -s 2 -- $lines[1]))
+    set -e lines[1]
+    for line in $lines
+        printf '%s\\n' $line
+    end
+    if contains -- dirs $header
+        __fish_complete_directories "$current"
+    else if contains -- files $header
+        __fish_complete_path "$current"
     end
 end
 complete -c kitshn -f -a '(__kitshn_complete)'
@@ -137,6 +153,39 @@ export type Dynamic =
   | { readonly kind: "machine-path" }
   | { readonly kind: "action"; readonly card: string }
   | { readonly kind: "store-key"; readonly store: string };
+
+/** The text of a name with every C0 and C1 control character (ESC, BEL, tab, newline, DEL...) left out. */
+export const printable = (text: string): string =>
+  [...text]
+    .filter((char) => {
+      const code = char.codePointAt(0)!;
+      return code >= 0x20 && (code < 0x7f || code > 0x9f);
+    })
+    .join("");
+
+/**
+ * A word as the shell will pass it: zsh and bash hand the completion the words as typed, so `'my store'`,
+ * `"my store"` and `my\ store` all name `my store`. An unclosed quote of the word under the cursor runs to its end.
+ */
+export function shellUnquote(word: string): string {
+  let out = "";
+  let quote: "'" | '"' | null = null;
+  for (let index = 0; index < word.length; index++) {
+    const char = word[index]!;
+    if (quote === "'") {
+      if (char === "'") quote = null;
+      else out += char;
+    } else if (quote === '"') {
+      if (char === '"') quote = null;
+      else if (char === "\\" && index + 1 < word.length && '"\\$`'.includes(word[index + 1]!))
+        out += word[++index];
+      else out += char;
+    } else if (char === "'" || char === '"') quote = char;
+    else if (char === "\\" && index + 1 < word.length) out += word[++index];
+    else out += char;
+  }
+  return out;
+}
 
 export interface Plan {
   readonly candidates: readonly Candidate[];
@@ -212,7 +261,8 @@ export interface Parsed {
  * What the last word of `words` (the words after the program, the last one being the word under the cursor, maybe
  * empty) completes to, and what the line names for the remote names: its command, `--server` and `--as-machine`.
  */
-export function planCompletion(words: readonly string[], scope: Scope): Plan & Parsed {
+export function planCompletion(typed: readonly string[], scope: Scope): Plan & Parsed {
+  const words = typed.map(shellUnquote);
   const current = words.at(-1) ?? "";
   const before = words.slice(0, -1);
   let command: string | null = null;
@@ -288,7 +338,12 @@ export interface StateNames {
     readonly actions: readonly { readonly name: string; readonly title: string }[];
   }[];
   readonly rooms: readonly { readonly id: string; readonly name: string }[];
-  readonly asks: readonly { readonly id: string; readonly text: string }[];
+}
+
+/** A pending Ask: its id, and its op as the description. Its text can hold a whole command line, so it is never cached. */
+export interface AskName {
+  readonly id: string;
+  readonly op: string;
 }
 
 /** Where the names come from: kitshn, through a cache. */
@@ -298,6 +353,8 @@ export interface NameSource {
   readonly keys: (cardId: string) => Promise<readonly string[]>;
   /** The MCP tools, which are the ops that a call reaches. */
   readonly tools: () => Promise<readonly Candidate[]>;
+  /** The pending Asks of the caller, for `asks wait`; never cached. */
+  readonly asks: () => Promise<readonly AskName[]>;
 }
 
 const actionsOf = (body: unknown) => {
@@ -325,7 +382,6 @@ export async function stateNames(client: OpClient): Promise<StateNames> {
       actions: actionsOf(card.body),
     })),
     rooms: state.rooms,
-    asks: [...state.myAsks, ...state.asksToAnswer].map((ask) => ({ id: ask.id, text: ask.text || ask.op })),
   };
 }
 
@@ -333,6 +389,10 @@ export async function stateNames(client: OpClient): Promise<StateNames> {
 export function remoteSource(client: OpClient, mcp: McpTarget): NameSource {
   return {
     state: () => stateNames(client),
+    asks: async () => {
+      const state = await readState(client);
+      return [...state.myAsks, ...state.asksToAnswer].map((ask) => ({ id: ask.id, op: ask.op }));
+    },
     keys: async (cardId) => {
       // Key names only: `stores.list` also answers the values of a value store, which never reach the cache.
       const data = await callData(client, "stores.list", { cardId });
@@ -390,6 +450,8 @@ export async function dynamicCandidates(dynamic: Dynamic, source: NameSource): P
       const state = await source.state();
       return (await source.keys(storeIdOf(state, dynamic.store))).map((value) => ({ value }));
     }
+    case "ask":
+      return (await source.asks()).map((ask) => ({ value: ask.id, about: ask.op }));
     default:
       break;
   }
@@ -429,8 +491,6 @@ export async function dynamicCandidates(dynamic: Dynamic, source: NameSource): P
         ),
         about: room.id,
       }));
-    case "ask":
-      return state.asks.map((ask) => ({ value: ask.id, about: ask.text }));
   }
 }
 
@@ -445,7 +505,9 @@ export function cacheDir(
   platform: NodeJS.Platform = process.platform,
   home = homedir(),
 ): string {
-  if (env["XDG_CACHE_HOME"]) return join(env["XDG_CACHE_HOME"], "kitshn");
+  // The XDG spec ignores a relative path, which would put the cache in whatever folder the shell is in.
+  const xdg = env["XDG_CACHE_HOME"];
+  if (xdg && isAbsolute(xdg)) return join(xdg, "kitshn");
   if (platform === "darwin") return join(home, "Library", "Caches", "kitshn");
   if (platform === "win32")
     return join(env["LOCALAPPDATA"] || join(home, "AppData", "Local"), "kitshn", "Cache");
@@ -474,13 +536,79 @@ export function identityKey(
 }
 
 /**
- * How long a lookup that kitshn answered with an Ask stays off. Known limit: kitshn has no way to refuse a read rather
- * than ask, so under a Wire that asks before a read, the first Tab of that lookup makes one Ask; this keeps it to one an
- * hour. Revisit with a "refuse, never ask" header on `/op`.
+ * How long a lookup that kitshn answered with an Ask stays off. A kitshn that knows `NO_ASK_HEADER` refuses instead
+ * of asking; an older one makes one Ask, and this keeps it to one an hour.
  */
 export const ASKED_TTL_MS = 60 * 60_000;
 
-/** A source whose answers stay `CACHE_TTL_MS` in `<dir>/<key>-<entry>.json` (mode 0600 in a 0700 folder). */
+/** The flag that opens a file only when it is no symlink; 0 on Windows, which has none. */
+const NOFOLLOW = constants.O_NOFOLLOW ?? 0;
+
+/**
+ * Whether `dir` is a cache folder of this user only: made 0700 when missing, a real folder (no symlink) of this user,
+ * and narrowed to 0700 when it is wider. A folder of another user is no cache.
+ */
+function ownFolder(dir: string): boolean {
+  try {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const info = lstatSync(dir);
+    if (!info.isDirectory()) return false;
+    if (process.platform === "win32") return true;
+    if (info.uid !== process.getuid?.()) return false;
+    if ((info.mode & 0o077) !== 0) chmodSync(dir, 0o700);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Deletes the cache files that no Tab reads any more: older than `ASKED_TTL_MS`, the longest that any entry lives. */
+function sweep(dir: string, now: number) {
+  for (const name of readdirSync(dir)) {
+    if (!name.endsWith(".json") && !name.endsWith(".tmp")) continue;
+    const file = join(dir, name);
+    try {
+      const info = lstatSync(file);
+      if (info.isFile() && now - info.mtimeMs > ASKED_TTL_MS) unlinkSync(file);
+    } catch {
+      // Another Tab deleted it first.
+    }
+  }
+}
+
+/** Writes `text` to `file` through a new random 0600 file and a rename, so a symlink there is replaced, never followed. */
+function writeAtomic(file: string, text: string) {
+  const temporary = `${file}.${randomBytes(6).toString("hex")}.tmp`;
+  const fd = openSync(temporary, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | NOFOLLOW, 0o600);
+  try {
+    writeSync(fd, text);
+  } finally {
+    closeSync(fd);
+  }
+  renameSync(temporary, file);
+}
+
+/** The JSON of `file`, or null when it is missing, a symlink, or broken. */
+function readEntry(file: string): unknown {
+  let fd: number;
+  try {
+    fd = openSync(file, constants.O_RDONLY | NOFOLLOW);
+  } catch {
+    return null;
+  }
+  try {
+    return JSON.parse(readFileSync(fd, "utf8"));
+  } catch {
+    return null;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/**
+ * A source whose answers stay `CACHE_TTL_MS` in `<dir>/<key>-<entry>.json`, mode 0600 in a 0700 folder of this user.
+ * The Asks of `asks wait` pass through uncached.
+ */
 export function cachedSource(
   source: NameSource,
   dir: string,
@@ -489,26 +617,25 @@ export function cachedSource(
 ): NameSource {
   const cached = async <T>(entry: string, load: () => Promise<T>): Promise<T> => {
     const file = join(dir, `${key}-${createHash("sha256").update(entry).digest("hex").slice(0, 16)}.json`);
+    const usable = ownFolder(dir);
     const save = (value: object) => {
+      if (!usable) return;
       try {
-        mkdirSync(dir, { recursive: true, mode: 0o700 });
-        writeFileSync(file, JSON.stringify({ at: now(), ...value }), { mode: 0o600 });
-        chmodSync(file, 0o600);
+        sweep(dir, now());
+        writeAtomic(file, JSON.stringify({ at: now(), ...value }));
       } catch {
         // A cache that cannot be written only makes the next Tab slower.
       }
     };
-    try {
-      const saved: unknown = JSON.parse(readFileSync(file, "utf8"));
-      if (isRecord(saved) && typeof saved["at"] === "number") {
-        const age = now() - saved["at"];
+    const saved = usable ? readEntry(file) : null;
+    if (isRecord(saved) && typeof saved["at"] === "number") {
+      const age = now() - saved["at"];
+      // An entry from the future (a clock change, or a forged file) would live forever: it counts as none.
+      if (age >= 0) {
         if (saved["asked"] === true && age < ASKED_TTL_MS)
           throw new AskedError("this lookup waits for an Ask");
         if (age < CACHE_TTL_MS && "data" in saved) return saved["data"] as T;
       }
-    } catch (error) {
-      if (error instanceof AskedError) throw error;
-      // No cache yet, or a broken one: load it again.
     }
     try {
       const data = await load();
@@ -523,6 +650,7 @@ export function cachedSource(
     state: () => cached("state", source.state),
     keys: (cardId) => cached(`keys\n${cardId}`, () => source.keys(cardId)),
     tools: () => cached("tools", source.tools),
+    asks: source.asks,
   };
 }
 
@@ -537,9 +665,9 @@ const within = <T>(promise: Promise<T>, ms: number): Promise<T> =>
   });
 
 /**
- * The lines that answer one Tab: `value<TAB>about` for zsh and fish, values that start with the current word for bash,
- * then `:files`, `:dirs` or `:nospace` for the script. `source`: the names from kitshn, or null with no server; any
- * failure of it completes the static part only.
+ * The lines that answer one Tab (the protocol above the scripts): the header, then `value<TAB>about` for zsh and fish,
+ * or the values that start with the current word for bash. `source`: the names from kitshn, or null with no server;
+ * any failure of it completes the static part only.
  */
 export async function completeLines(
   words: readonly string[],
@@ -549,7 +677,7 @@ export async function completeLines(
   timeoutMs = REMOTE_TIMEOUT_MS,
 ): Promise<string[]> {
   const plan = planCompletion(words, scope);
-  let candidates = [...plan.candidates];
+  const candidates = [...plan.candidates];
   if (plan.dynamic !== null && source !== null) {
     try {
       const names = source(plan);
@@ -559,18 +687,23 @@ export async function completeLines(
       // Offline, signed out or slow: complete what the CLI knows by itself.
     }
   }
-  candidates = candidates.map((candidate) => ({ ...candidate, value: plan.prefix + candidate.value }));
-  const current = words.at(-1) ?? "";
-  const unique = [...new Map(candidates.map((candidate) => [candidate.value, candidate])).values()];
+  const clean = candidates
+    .map((candidate) => ({
+      value: printable(plan.prefix + candidate.value),
+      about: printable(candidate.about ?? ""),
+    }))
+    .filter((candidate) => candidate.value !== "");
+  const current = shellUnquote(words.at(-1) ?? "");
+  const unique = [...new Map(clean.map((candidate) => [candidate.value, candidate])).values()];
   const lines =
     shell === "bash"
       ? unique.filter((candidate) => candidate.value.startsWith(current)).map((candidate) => candidate.value)
       : unique.map((candidate) =>
-          candidate.about === undefined || candidate.about === ""
-            ? candidate.value
-            : `${candidate.value}\t${candidate.about.replaceAll("\t", " ").replaceAll("\n", " ")}`,
+          candidate.about === "" ? candidate.value : `${candidate.value}\t${candidate.about}`,
         );
-  if (plan.files !== null) lines.push(`:${plan.files}`);
-  if (plan.prefix !== "" || plan.dynamic?.kind === "machine-path") lines.push(":nospace");
-  return lines;
+  const directives = [
+    ...(plan.files === null ? [] : [plan.files]),
+    ...(plan.prefix !== "" || plan.dynamic?.kind === "machine-path" ? ["nospace"] : []),
+  ];
+  return [`:${directives.join(" ")}`, ...lines];
 }

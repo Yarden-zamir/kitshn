@@ -1,5 +1,16 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -9,6 +20,7 @@ import { AskedError, type CliIo } from "./common.ts";
 import {
   ASKED_TTL_MS,
   CACHE_TTL_MS,
+  cacheDir,
   cachedSource,
   completeLines,
   completionScript,
@@ -53,20 +65,76 @@ describe("kitshn completion <shell>", () => {
     }
   });
 
-  it.skipIf(!has("bash"))("fills COMPREPLY in bash from the lines of __complete", () => {
-    const file = join(dir, "kitshn.bash");
-    writeFileSync(file, completionScript("bash"));
+  /** The script of `shell` run with a stand-in program that prints `output`, then `then`. */
+  const runScript = (shell: "bash" | "zsh", output: string, setup: string[], then: string[]) => {
+    const file = join(dir, `kitshn.${shell}`);
+    writeFileSync(file, completionScript(shell));
+    writeFileSync(join(dir, "output"), output);
     const script = [
+      ...(shell === "zsh" ? ["compdef() { :; }"] : []),
       `source ${JSON.stringify(file)}`,
-      // A stand-in for the program, as COMP_WORDS[0] names it.
-      `kitshn() { [ "$1 $2 $3 $4 $5 $6" = "__complete --shell bash -- vault l" ] && printf 'list\\n:nospace\\n'; }`,
-      "COMP_WORDS=(kitshn vault l); COMP_CWORD=2",
-      "_kitshn",
-      `printf '%s\\n' "\${COMPREPLY[@]}"`,
+      // A stand-in for the program, as the first word names it.
+      `kitshn() { cat ${JSON.stringify(join(dir, "output"))}; }`,
+      ...setup,
+      ...then,
     ].join("\n");
-    const ran = spawnSync("bash", ["-c", script], { encoding: "utf8" });
-    expect(ran.stdout).toBe("list\n");
+    return spawnSync(shell, ["-c", script], { encoding: "utf8", cwd: dir });
+  };
+
+  it.skipIf(!has("bash"))("quotes each name in bash, so a name never runs as code or splits on Enter", () => {
+    const names = ["list", "my room", "$(touch PWNED)", "a;touch PWNED2", ":files"];
+    const ran = runScript(
+      "bash",
+      `:nospace\n${names.join("\n")}\n`,
+      ["COMP_WORDS=(kitshn vault ''); COMP_CWORD=2", "_kitshn"],
+      [
+        `printf '%s\\n' "\${COMPREPLY[@]}"`,
+        // What Enter runs: each completed word, as the shell reads it back.
+        `for word in "\${COMPREPLY[@]}"; do eval "printf '<%s>\\n' $word"; done`,
+      ],
+    );
+    expect(ran.stderr).toBe("");
+    const lines = ran.stdout.trim().split("\n");
+    expect(lines.slice(0, 5)).toEqual([
+      "list",
+      "my\\ room",
+      "\\$\\(touch\\ PWNED\\)",
+      "a\\;touch\\ PWNED2",
+      ":files",
+    ]);
+    expect(lines.slice(5)).toEqual(names.map((name) => `<${name}>`));
+    expect(readdirSync(dir)).not.toContain("PWNED");
+    expect(readdirSync(dir)).not.toContain("PWNED2");
   });
+
+  it.skipIf(!has("zsh"))(
+    "escapes backslashes and colons for _describe in zsh, and reads the header apart",
+    () => {
+      const ran = runScript(
+        "zsh",
+        `:nospace\na\\b\tback slash\nbox:\tonline\n:files\n`,
+        [
+          "words=(kitshn cp ''); CURRENT=3",
+          `_describe() { print -rl -- "$@" "\${(@P)4}"; }`,
+          "_files() { print files; }",
+        ],
+        ["_kitshn"],
+      );
+      expect(ran.stderr).toBe("");
+      expect(ran.stdout.split("\n")).toEqual([
+        "-t",
+        "kitshn",
+        "kitshn",
+        "items",
+        "-S",
+        "",
+        "a\\\\b:back slash",
+        "box\\::online",
+        "\\:files",
+        "",
+      ]);
+    },
+  );
 });
 
 const plan = (...words: string[]) => planCompletion(words, "app");
@@ -162,6 +230,7 @@ const STATE = {
       body: { hidden: "body-secret" },
     },
     { id: "v-flags", kind: "value-store", title: "Flags", roomId: "r-home", body: {} },
+    { id: "s-my", kind: "secret-store", title: "my store", roomId: "r-home", body: {} },
     {
       id: "web",
       kind: "compose-app",
@@ -172,7 +241,7 @@ const STATE = {
       },
     },
   ],
-  myAsks: [{ id: "ask-1", op: "card.move", text: "move web" }],
+  myAsks: [{ id: "ask-1", op: "exec.run", text: 'run curl -H "Authorization: Bearer abc" on box' }],
   asksToAnswer: [],
 };
 
@@ -189,13 +258,19 @@ const source = (calls: string[] = []): NameSource => ({
   ),
   keys: async (cardId) => (
     calls.push(`keys ${cardId}`),
-    cardId === "s-personal" ? ["GITHUB_TOKEN", "NPM_TOKEN"] : []
+    cardId === "s-personal" ? ["GITHUB_TOKEN", "NPM_TOKEN"] : cardId === "s-my" ? ["MINE"] : []
   ),
   tools: async () => (calls.push("tools"), [{ value: "state.read", about: "Read the map" }]),
+  asks: async () => (calls.push("asks"), [{ id: "ask-1", op: "exec.run" }]),
 });
 
-const lines = (shell: Shell, words: readonly string[], names: NameSource | null = source()) =>
-  completeLines(words, shell, "app", names === null ? null : () => names);
+/** The candidate lines of one Tab, and its header apart. */
+const tab = async (shell: Shell, words: readonly string[], names: NameSource | null = source()) => {
+  const [header, ...lines] = await completeLines(words, shell, "app", names === null ? null : () => names);
+  return { header, lines };
+};
+const lines = async (shell: Shell, words: readonly string[], names: NameSource | null = source()) =>
+  (await tab(shell, words, names)).lines;
 
 describe("names from kitshn", () => {
   it("completes machines, cards with Actions, Actions, stores, keys, ops, Rooms and Asks", async () => {
@@ -206,16 +281,42 @@ describe("names from kitshn", () => {
     expect(await lines("zsh", ["vault", "get", ""])).toEqual([
       "personal-tokens\tPersonal Tokens",
       "flags\tFlags",
+      "my-store\tmy store",
     ]);
     expect(await lines("bash", ["vault", "get", "personal-tokens", "G"])).toEqual(["GITHUB_TOKEN"]);
+    // A quoted word names the same store as the shell will pass it.
+    for (const word of ["'my store'", '"my store"', "my\\ store"])
+      expect(await lines("bash", ["vault", "get", word, ""])).toEqual(["MINE"]);
     expect(await lines("bash", ["op", ""])).toEqual(["state.read"]);
     expect(await lines("zsh", ["share", "3000", "--room", ""])).toEqual(["Home\tr-home"]);
-    expect(await lines("zsh", ["asks", "wait", ""])).toEqual(["ask-1\tmove web"]);
-    expect(await lines("bash", ["run", "box", "--secrets", "flags,p"])).toEqual([
-      "flags,personal-tokens",
-      ":nospace",
-    ]);
-    expect(await lines("bash", ["cp", "b"])).toEqual(["box:", ":files", ":nospace"]);
+    // An Ask shows its op, never its text, which can hold a whole command line.
+    expect(await lines("zsh", ["asks", "wait", ""])).toEqual(["ask-1\texec.run"]);
+    expect(await tab("bash", ["run", "box", "--secrets", "flags,p"])).toEqual({
+      header: ":nospace",
+      lines: ["flags,personal-tokens"],
+    });
+    expect(await tab("bash", ["cp", "b"])).toEqual({ header: ":files nospace", lines: ["box:"] });
+    expect(await tab("bash", ["vault", ""])).toEqual({
+      header: ":",
+      lines: ["list", "run", "get", "set", "delete"],
+    });
+  });
+
+  it("leaves every control character out of names and descriptions", async () => {
+    const hostile: NameSource = {
+      ...source(),
+      state: async () => ({
+        machines: [{ id: "p1", name: "box\u001b]0;pwned\u0007\nsecond\tline\u009b", connected: true }],
+        cards: [],
+        rooms: [{ id: "r\u001b[31m", name: ":files" }],
+      }),
+    };
+    expect(await lines("zsh", ["run", ""], hostile)).toEqual(["box]0;pwnedsecondline\tonline"]);
+    // A Room named like a directive stays a candidate: directives live only in the header.
+    expect(await tab("zsh", ["share", "3000", "--room", ""], hostile)).toEqual({
+      header: ":",
+      lines: [":files\tr[31m"],
+    });
   });
 
   it("completes what it knows by itself when kitshn fails, is slow, or no server is named", async () => {
@@ -223,18 +324,21 @@ describe("names from kitshn", () => {
       state: () => Promise.reject(new Error("offline")),
       keys: () => Promise.reject(new Error("offline")),
       tools: () => Promise.reject(new Error("offline")),
+      asks: () => Promise.reject(new Error("offline")),
     };
     expect(await lines("bash", ["ssh", ""], broken)).toEqual([]);
     expect(await lines("bash", ["jobs", ""], broken)).toEqual(["logs", "attach", "stop"]);
-    expect(await lines("bash", ["send", ""], null)).toEqual([":files"]);
+    expect(await tab("bash", ["send", ""], null)).toEqual({ header: ":files", lines: [] });
     const slow: NameSource = { ...broken, state: () => new Promise(() => {}) };
     const started = Date.now();
-    expect(await completeLines(["run", ""], "bash", "app", () => slow, 50)).toEqual([]);
+    expect(await completeLines(["run", ""], "bash", "app", () => slow, 50)).toEqual([":"]);
     expect(Date.now() - started).toBeLessThan(1000);
   });
 
-  it("keeps the body of each card out of the names", async () => {
-    expect(JSON.stringify(await source().state())).not.toContain("body-secret");
+  it("keeps the body of each card and every Ask out of the state names", async () => {
+    const names = JSON.stringify(await source().state());
+    expect(names).not.toContain("body-secret");
+    expect(names).not.toContain("Bearer");
   });
 });
 
@@ -247,13 +351,16 @@ describe("the completion cache", () => {
     await cached.state();
     await cached.keys("s-personal");
     await cached.keys("s-personal");
-    expect(calls).toEqual(["state", "keys s-personal"]);
+    await cached.asks();
+    await cached.asks();
+    expect(calls).toEqual(["state", "keys s-personal", "asks", "asks"]);
     now += CACHE_TTL_MS;
     await cached.state();
-    expect(calls).toEqual(["state", "keys s-personal", "state"]);
+    expect(calls.at(-1)).toBe("state");
     expect(statSync(join(dir, "cache")).mode & 0o777).toBe(0o700);
-    for (const file of readdirSync(join(dir, "cache")))
-      expect(statSync(join(dir, "cache", file)).mode & 0o777).toBe(0o600);
+    const files = readdirSync(join(dir, "cache"));
+    expect(files).toHaveLength(2);
+    for (const file of files) expect(statSync(join(dir, "cache", file)).mode & 0o777).toBe(0o600);
   });
 
   it("stops a lookup that kitshn answered with an Ask for an hour, so Tabs make no more Asks", async () => {
@@ -275,6 +382,52 @@ describe("the completion cache", () => {
     await expect(cached.state()).rejects.toThrow(AskedError);
     expect(loads).toBe(2);
   });
+
+  it.skipIf(process.platform === "win32")(
+    "narrows a wide folder, never follows a symlink, ignores a future entry and sweeps old files",
+    async () => {
+      const folder = join(dir, "cache");
+      mkdirSync(folder, { mode: 0o755 });
+      chmodSync(folder, 0o755);
+      let now = Date.now();
+      const calls: string[] = [];
+      const cached = cachedSource(source(calls), folder, "key", () => now);
+      await cached.state();
+      expect(statSync(folder).mode & 0o777).toBe(0o700);
+      const [entry] = readdirSync(folder);
+      const file = join(folder, entry!);
+      // A future `at` would live forever.
+      writeFileSync(
+        file,
+        JSON.stringify({ at: now + 10 * ASKED_TTL_MS, data: { machines: [], cards: [], rooms: [] } }),
+      );
+      await cached.state();
+      expect(calls).toEqual(["state", "state"]);
+      // A symlink in place of the entry is neither read nor written through.
+      const target = join(dir, "target");
+      writeFileSync(target, "keep");
+      rmSync(file);
+      symlinkSync(target, file);
+      now += CACHE_TTL_MS;
+      await cached.state();
+      expect(readFileSync(target, "utf8")).toBe("keep");
+      expect(statSync(file).isFile()).toBe(true);
+      // A file that no Tab reads any more goes on the next write.
+      const stale = join(folder, "old-entry.json");
+      writeFileSync(stale, "{}");
+      const old = (now - 2 * ASKED_TTL_MS) / 1000;
+      utimesSync(stale, old, old);
+      now += CACHE_TTL_MS;
+      await cached.state();
+      expect(readdirSync(folder)).not.toContain("old-entry.json");
+    },
+  );
+
+  it("takes XDG_CACHE_HOME only as an absolute path", () => {
+    expect(cacheDir({ XDG_CACHE_HOME: "/x" }, "linux", "/h")).toBe(join("/x", "kitshn"));
+    expect(cacheDir({ XDG_CACHE_HOME: "relative" }, "linux", "/h")).toBe(join("/h", ".cache", "kitshn"));
+    expect(cacheDir({}, "darwin", "/h")).toBe(join("/h", "Library", "Caches", "kitshn"));
+  });
 });
 
 describe("kitshn __complete", () => {
@@ -287,7 +440,7 @@ describe("kitshn __complete", () => {
     login: { read: async () => null, write: async () => "none" },
   });
 
-  it("completes names with the credentials of the CLI, and caches names only, never values", async () => {
+  it("completes names with no Ask allowed, and caches names only, never values", async () => {
     server = await fakeKitshn((call) => {
       if (call.path === "/op/state.read") return run(STATE);
       if (call.path === "/op/stores.list")
@@ -311,13 +464,17 @@ describe("kitshn __complete", () => {
     expect(
       await runCli(["__complete", "--shell", "zsh", "--", "vault", "get", "flags", ""], io(out, err, env)),
     ).toBe(EXIT.ok);
-    expect(out).toEqual(["MODE"]);
+    expect(out).toEqual([":", "MODE"]);
     expect(await runCli(["__complete", "--shell", "fish", "--", "tool", "call", ""], io(out, err, env))).toBe(
       EXIT.ok,
     );
     expect(out.at(-1)).toBe("state.read\tRead");
     expect(err).toEqual([]);
-    expect(server.calls[0]?.headers["cf-access-client-id"]).toBe("id");
+    for (const call of server.calls.filter((each) => each.path.startsWith("/op/"))) {
+      expect(call.headers["cf-access-client-id"]).toBe("id");
+      expect(call.headers["x-kitshn-no-ask"]).toBe("1");
+      expect(call.headers["x-kitshn-intent"]).toBe(encodeURIComponent("shell completion (Tab)"));
+    }
     const cache = join(dir, "cache", "kitshn", "complete");
     const saved = readdirSync(cache)
       .map((file) => readFileSync(join(cache, file), "utf8"))
@@ -346,7 +503,7 @@ describe("kitshn __complete", () => {
       expect(await runCli(["__complete", "--shell", "bash", "--", "jobs", ""], io(out, err, env))).toBe(
         EXIT.ok,
       );
-      expect(out).toEqual(["logs", "attach", "stop"]);
+      expect(out).toEqual([":", "logs", "attach", "stop"]);
       expect(err).toEqual([]);
     }
   });

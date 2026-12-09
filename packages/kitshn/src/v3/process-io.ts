@@ -31,6 +31,7 @@ export function processIo(): CliIo & { readonly close: () => void } {
   return {
     env: process.env,
     color: wantsColor(process.stdout, process.env),
+    stdoutTTY: process.stdout.isTTY === true,
     cwd: process.cwd(),
     out: (line) => console.log(line),
     err: (line) => console.error(line),

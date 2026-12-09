@@ -82,6 +82,8 @@ export interface CliIo {
   readonly writeErr?: Sink;
   /** All of stdin as UTF-8 text, for `op --input -`. */
   readonly stdin?: () => Promise<string>;
+  /** Whether stdout is a terminal: a hint for a person then goes to stderr, and a pipe still gets only the result. */
+  readonly stdoutTTY?: boolean;
   /** Whether stdin is a terminal, so `vault set` refuses to wait for a value that nobody pipes. */
   readonly stdinTTY?: boolean;
   /** The bytes of stdin, for the stdin of a remote command. */

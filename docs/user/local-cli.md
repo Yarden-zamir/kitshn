@@ -30,7 +30,7 @@ source <(kitshn completion bash)
 kitshn completion fish | source
 ```
 
-Tab completes commands and flags with no network. Once you are signed in (or have `KITSHN_TOKEN`, or `--as-machine` on the line on a joined machine), it also completes names from kitshn: machines for `run`, `ssh`, `cp`, `send` and `--to`, cards for `logs` and `stats`, the Actions of a card for `do`, stores and their key names for `vault`, ops for `op` and `tool call`, and Rooms for `--room`. A Tab waits at most 1.5 s, prints no error, and keeps the names for 15 s in your cache folder (names only, never a value).
+Tab completes commands and flags with no network. Once you are signed in (or have `KITSHN_TOKEN`, or `--as-machine` on the line on a joined machine), it also completes names from kitshn: machines for `run`, `ssh`, `cp`, `send` and `--to`, cards for `logs` and `stats`, the Actions of a card for `do`, stores and their key names for `vault`, ops for `op` and `tool call`, and Rooms for `--room`. A Tab waits at most 1.5 s, prints no error, never makes an Ask or uses one that waits for your real command, and keeps the names for 15 s in your cache folder (names only, never a value or an Ask).
 
 ## Keep secrets off your disk: `kitshn vault`
 

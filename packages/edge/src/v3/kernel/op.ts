@@ -265,9 +265,17 @@ export interface AskHint {
   readonly requestedDuration: AskDuration;
   /** The labels of an attested plugin subject; null for any other caller. */
   readonly labels: Readonly<Record<string, string>> | null;
+  /**
+   * `NO_ASK_HEADER` of the core: a call that would make an Ask is refused instead, and it never uses an approval that waits for
+   * the real call, so a background read (Tab completion) can neither page an approver nor spend an approval.
+   */
+  readonly noAsk: boolean;
 }
 
-export const NO_ASK_HINT: AskHint = { intent: null, requestedDuration: "once", labels: null };
+/** The refusal of a call with `NO_ASK_HEADER` that would make an Ask. */
+export const NO_ASK_MESSAGE = "Skipped because X-Kitshn-No-Ask is set.";
+
+export const NO_ASK_HINT: AskHint = { intent: null, requestedDuration: "once", labels: null, noAsk: false };
 
 /** The answer of any op: `OpResult`, with the output of a plugin op, which the kernel has no type for. */
 export type AnyOpResult =
@@ -608,6 +616,8 @@ export function gate(
   );
   if (verdict.verdict === "refuse") throw refusal(graph, caller.memberId, verdict, call.op, now);
   if (verdict.verdict === "run") return { kind: "run", approval: null };
+  // Before the approval lookup: a call with no Ask allowed must not spend the approval of the real call.
+  if (caller.ask.noAsk) throw new OpFailure("refused", NO_ASK_MESSAGE);
   // K-1714: the re-send of an approved call runs once. The rule above checked it again: still an Ask, not a Refuse.
   // Known limit: when `caller` is `everyone`, a "once" approval matches the next anonymous visitor sending that exact
   // call hash (shared identity). Revisit if anonymous callers get per-request approval tokens.

@@ -15,7 +15,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { COMMIT_SHA, type ComposeOpOutput } from "@kitshn/core/client";
+import { COMMIT_SHA, NO_ASK_HEADER, type ComposeOpOutput } from "@kitshn/core/client";
 import { Option, Schema } from "effect";
 import { type Artifact, artifactFolder, artifactsByApp } from "../artifacts.ts";
 import { type AssetSession, uploadAssets } from "../assets.ts";
@@ -81,6 +81,7 @@ import { commandHelp, overview, unknownCommand, usageHint } from "./help.ts";
 import { COMMAND_SPECS, specsNamed, type Scope } from "./commands.ts";
 import {
   COMPLETE_COMMAND,
+  COMPLETION_INTENT,
   REMOTE_TIMEOUT_MS,
   cacheDir,
   cachedSource,
@@ -1194,10 +1195,17 @@ async function complete(own: readonly string[], words: readonly string[], io: Cl
     if (!URL.canParse(server)) return null;
     const base = io.fetch ?? fetch;
     const signal = AbortSignal.timeout(REMOTE_TIMEOUT_MS);
-    const fetcher: Fetch = (url, init) => base(url, { ...init, signal });
+    // A Tab never makes an Ask or spends one (NO_ASK_HEADER); the intent tells the approver of an older kitshn why.
+    const fetcher: Fetch = (url, init) =>
+      base(url, {
+        ...init,
+        headers: { ...Object.fromEntries(new Headers(init.headers)), [NO_ASK_HEADER]: "1" },
+        signal,
+      });
     const auth = io.credentials ?? credentials(server, io.env, fetcher, io.login ?? systemStore(io.env));
+    const client = opClient(server, auth, fetcher, { intent: COMPLETION_INTENT });
     return cachedSource(
-      remoteSource(opClient(server, auth, fetcher), { server, credentials: auth, fetch: fetcher }),
+      remoteSource(client, { server, credentials: auth, fetch: fetcher }),
       join(cacheDir(io.env), "complete"),
       identityKey(server, io.env, parsed.asMachine),
     );

@@ -2,7 +2,7 @@
 // word completes to. `kitshn --help`, `kitshn <command> --help`, the "did you mean" of an unknown command and the shell
 // completion (completion.ts) all read it. It imports nothing, so the daemon binary loads it for `--help` with no app
 // CLI (K-629). The flags of the app commands must match `OPTIONS` of cli.ts and `SSH_AGENT_OPTIONS` of ssh-agent.ts:
-// commands.test.ts checks both ways.
+// help.test.ts checks both ways.
 
 /** The commands of a binary: `app` for the `kitshn` npm CLI, `daemon` for the daemon binary, which runs both. */
 export type Scope = "app" | "daemon";

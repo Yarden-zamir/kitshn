@@ -40,6 +40,7 @@ import {
   type MachineIo,
   daemonSocketOf,
   machineEnv,
+  maskEnv,
   runMachineCommand,
   runningV3Daemon,
 } from "./machine-cli.ts";
@@ -1475,15 +1476,96 @@ describe("help and completion of the daemon binary", () => {
     const m = joined({ XDG_CACHE_HOME: tempFolder() }, { "/op/state.read": { ok: true, data: state } });
     const complete = (...words: string[]) => m.app(["__complete", "--shell", "bash", "--", ...words]);
     expect(await runMachineCommand(complete("run", ""), m.io)).toBe(0);
-    expect(m.out).toEqual([]);
+    expect(m.out).toEqual([":"]);
     expect(m.calls).toEqual([]);
     expect(await runMachineCommand(complete("--as-machine", "run", ""), m.io)).toBe(0);
-    expect(m.out).toEqual(["box"]);
-    expect(m.calls[0]?.headers).toMatchObject({ "cf-access-client-id": "cid" });
+    expect(m.out.slice(1)).toEqual([":", "box"]);
+    expect(m.calls[0]?.headers).toMatchObject({ "cf-access-client-id": "cid", "x-kitshn-no-ask": "1" });
     expect(await runMachineCommand(complete("sta"), m.io)).toBe(0);
-    expect(m.out.slice(1)).toEqual(["stats", "state", "status"]);
+    expect(m.out.slice(3)).toEqual([":", "stats", "state", "status"]);
     // No "acting as machine" notice and no error reach the terminal on Tab.
     expect(m.err).toEqual([]);
+  });
+
+  it("never sends the machine token or KITSHN_ATTEST to another --server on Tab, however the line names it", async () => {
+    const state = {
+      places: [{ placeId: "p1", name: "box", connected: true, protocol: "v3" }],
+      rooms: [],
+      cards: [],
+    };
+    const attest = join(tempFolder(), "attest");
+    writeFileSync(attest, "attested-token");
+    for (const [env, words] of [
+      [{}, ["--as-machine", "run", "--server=https://evil.example", ""]],
+      [
+        {},
+        ["--as-machine", "run", "--server", "https://kit.example", "--server", "https://evil.example", ""],
+      ],
+      [{ KITSHN_ATTEST_FILE: attest }, ["run", "--server=https://evil.example", ""]],
+      [{ KITSHN_ATTEST: "attested-token" }, ["--server", "https://evil.example", "ssh", ""]],
+    ] as const) {
+      const m = joined(
+        { XDG_CACHE_HOME: tempFolder(), ...env },
+        { "/op/state.read": { ok: true, data: state } },
+      );
+      expect(await runMachineCommand(m.app(["__complete", "--shell", "bash", "--", ...words]), m.io)).toBe(0);
+      expect(m.out[0]).toBe(":");
+      expect(m.out, words.join(" ")).not.toContain("box");
+      expect(m.calls, words.join(" ")).toEqual([]);
+      expect(m.err).toEqual([]);
+    }
+  });
+
+  it("reads no machine.json, attestation or keychain for a Tab that needs no names", async () => {
+    const m = joined({ KITSHN_ATTEST_FILE: "/nonexistent/attest" });
+    rmSync(join(m.folder, "machine.json"));
+    let reads = 0;
+    const io: MachineIo = {
+      ...m.io,
+      login: { read: async () => (reads++, null), write: async () => "test" },
+    };
+    expect(
+      await runMachineCommand(
+        m.app(["__complete", "--shell", "bash", "--", "--as-machine", "vault", ""]),
+        io,
+      ),
+    ).toBe(0);
+    expect(m.out).toEqual([":", "list", "run", "get", "set", "delete"]);
+    expect(reads).toBe(0);
+    expect(m.err).toEqual([]);
+  });
+
+  it("masks the values of --env in the command that it names again with --as-machine", async () => {
+    expect(maskEnv(["run", "box", "--env", "TOKEN=abc", "--env=K=v", "--", "env", "--env", "X=1"])).toEqual([
+      "run",
+      "box",
+      "--env",
+      "TOKEN=<value>",
+      "--env=K=<value>",
+      "--",
+      "env",
+      "--env",
+      "X=1",
+    ]);
+    const m = joined();
+    expect(await runMachineCommand(m.app(["run", "box", "--env", "TOKEN=secret", "--", "true"]), m.io)).toBe(
+      1,
+    );
+    expect(m.err.at(-1)).toContain("kitshn --as-machine run box --env 'TOKEN=<value>' -- true");
+    expect(m.err.at(-1)).not.toContain("secret");
+  });
+
+  it("reads help and flags before the command the way a person means them", () => {
+    const parse = (...argv: string[]) => parseCommand(argv, {}, "linux", "/h");
+    expect(parse("version", "--help")).toEqual({ kind: "help", command: "version" });
+    expect(parse("help", "--help")).toEqual({ kind: "help", command: "help" });
+    expect(parse("--as-machine", "help", "run")).toEqual({ kind: "help", command: "run" });
+    expect(parse("--json", "state")).toMatchObject({ kind: "state", json: true });
+    expect(parse("--config", "/c/machine.json", "--as-machine", "ops")).toMatchObject({
+      kind: "ops",
+      asMachine: true,
+      config: { machineFile: "/c/machine.json" },
+    });
   });
 
   it("looks for cloudflared in the data folder of the daemon of each platform", () => {

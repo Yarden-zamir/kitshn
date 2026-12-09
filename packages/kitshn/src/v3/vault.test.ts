@@ -72,6 +72,19 @@ describe("kitshn vault list", () => {
     ]);
   });
 
+  it("says how to make a store when there is none, on stderr and only for a terminal", async () => {
+    state = run({ ...STATE, cards: [] });
+    expect(await cli(["vault", "list"], () => run(null), { stdoutTTY: true })).toBe(EXIT.ok);
+    expect(out).toEqual([]);
+    expect(err).toEqual([
+      "kitshn: you see no Secrets or Values card. Add one on the map, then run kitshn vault list again.",
+    ]);
+    await server?.close();
+    err = [];
+    expect(await cli(["vault", "list"], () => run(null))).toBe(EXIT.ok);
+    expect(err).toEqual([]);
+  });
+
   it("prints the key names of one store, found by title or slug in any case, and never a value", async () => {
     const answer = run({
       kind: "value-store",

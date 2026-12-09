@@ -14,7 +14,7 @@
 // - `status` needs no `register`: `kitshn status` asks it and closes.
 // - `forward` needs no `register` either: the CLI of a user that cannot read machine.json sends one request to kitshn
 //   with an attestation of this machine, and the daemon adds the machine's Access service token (`kitshn logs`, `op`).
-import { INTENT_HEADER, type CardId, type DaemonGrants } from "@kitshn/core/client";
+import { INTENT_HEADER, NO_ASK_HEADER, type CardId, type DaemonGrants } from "@kitshn/core/client";
 import {
   ATTEST_HEADER,
   acceptProblem,
@@ -67,9 +67,17 @@ export const DEFAULT_ALLOWED_PLUGINS: readonly string[] = ["t3", "claude-proxy"]
 /** The attestation of one `call-op` lives this long: it proves one call, not a session. */
 export const CALL_ATTEST_TTL_MS = 5 * 60 * 1000;
 
-/** The headers of the CLI that a `forward` passes on: the type and the `INPUT_HEADER` of the Worker (kernel/do.ts). */
-
-const FORWARD_HEADERS: ReadonlySet<string> = new Set(["content-type", "x-kitshn-input"]);
+/**
+ * The headers of the CLI that a `forward` passes on: the type, the `INPUT_HEADER` of the Worker (kernel/do.ts), and the
+ * Ask headers of an `/op` call (why it asks, its window, and `NO_ASK_HEADER` of Tab completion).
+ */
+const FORWARD_HEADERS: ReadonlySet<string> = new Set([
+  "content-type",
+  "x-kitshn-input",
+  INTENT_HEADER,
+  "x-kitshn-ask-duration",
+  NO_ASK_HEADER,
+]);
 
 /** The largest body of a `forward`: the request body limit of Cloudflare on the Free and Pro plans. */
 export const MAX_FORWARD_BYTES = 100 * 1024 * 1024;
