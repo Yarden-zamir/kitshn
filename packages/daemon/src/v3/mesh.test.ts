@@ -103,6 +103,22 @@ describe("meshRoutes and resolveMeshHost", () => {
       kind: "endpoint",
     });
     expect(resolveMeshHost(reach, "anthropic-api.kitshn.localhost", 1)).toEqual({ peer: llm });
+    // An exposed hostname label always wins over an endpoint's free-text slug, so a slug cannot shadow or 409 a real peer.
+    const spoof: Peer = {
+      cardId: C("spoof"),
+      machineId: "edge",
+      address: "kit.example.com/endpoint/spoof",
+      kind: "endpoint",
+      slug: "groceries",
+    };
+    const withSpoof = reachOf(spoof, peer("grocer", "groceries.example.com"));
+    expect(resolveMeshHost(withSpoof, "groceries.kitshn.localhost", 1)).toEqual({
+      peer: withSpoof.get(C("grocer")),
+    });
+    expect(meshRoutes(withSpoof.list(), 1).find((route) => route.cardId === "spoof")).toMatchObject({
+      url: "http://spoof.kitshn.localhost:1",
+      ambiguous: true,
+    });
     const target = (path: string) => {
       const found = peerTarget(llm, path, "https");
       return "error" in found ? found.status : found.target.href;

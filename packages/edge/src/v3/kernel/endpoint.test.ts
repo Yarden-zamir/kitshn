@@ -11,7 +11,7 @@ import {
 } from "../plugins/endpoint.ts";
 import { callPlugin, cardsOf } from "../plugins/testkit.ts";
 import { T0, wire, world } from "../reconcile/testkit.ts";
-import type { SecretRef } from "../shared/active-site.ts";
+import { opButtonOpProblem, type SecretRef } from "../shared/active-site.ts";
 import {
   proxyEndpoint,
   resolveEndpoint,
@@ -48,8 +48,10 @@ describe("an endpoint config", () => {
     expect(valid({ baseUrl })).toBe(false);
   });
 
-  it("refuses a base URL on a host of kitshn", () => {
+  it("refuses a base URL on a host or managed zone of kitshn", () => {
     expect(normalizeBaseUrl("https://kit.example.com/x", ["kit.example.com"])).toHaveProperty("problem");
+    expect(normalizeBaseUrl("https://private.example.com/x", [], ["example.com"])).toHaveProperty("problem");
+    expect(normalizeBaseUrl("https://example.com/x", [], ["example.com"])).toHaveProperty("problem");
   });
 
   it("takes a secret-store key and fixed headers that are no secret", () => {
@@ -85,11 +87,14 @@ describe("an endpoint config", () => {
     expect(valid({ baseUrl: "https://api.example.com", ...more })).toBe(false);
   });
 
-  it("names a mesh slug after the card name", () => {
-    expect(endpointSlug({ name: "Anthropic API" })).toBe("anthropic-api");
-    expect(endpointSlug({ title: "  ¡Open--AI!  " })).toBe("open-ai");
-    expect(endpointSlug({ name: "!!!" })).toBeNull();
-    expect(endpointSlug({ name: "x".repeat(80) })).toHaveLength(63);
+  it("names a unique mesh slug after the card name and short card id", () => {
+    expect(endpointSlug("card-7f3a1b", { name: "Anthropic API" })).toBe("anthropic-api-7f3a1b");
+    expect(endpointSlug("ep1", { title: "  ¡Open--AI!  " })).toBe("open-ai-ep1");
+    expect(endpointSlug("ep1", { name: "!!!" })).toBeNull();
+    expect(endpointSlug("card-7f3a1b", { name: "x".repeat(80) })).toHaveLength(63);
+    expect(endpointSlug("card-7f3a1b", { name: "x".repeat(80) })?.endsWith("-7f3a1b")).toBe(true);
+    expect(opButtonOpProblem("endpoint.configure")).not.toBeNull();
+    expect(opButtonOpProblem("stores.read")).not.toBeNull();
   });
 });
 
@@ -247,10 +252,21 @@ describe("resolveEndpoint", () => {
     ]);
   });
 
-  it("refuses an endpoint with no config and a card that is no endpoint", async () => {
-    const { deps: d } = deps({ config: "broken" });
+  it("refuses an endpoint with no config, hides missing/unwired cards as 403, and 404s wired non-endpoints", async () => {
+    const { deps: d } = deps({
+      config: "broken",
+      wires: [
+        wire("caller", { card: "api" }, "bob", { level: "use" }),
+        wire("vault-use", { card: "vault" }, "bob", { level: "use" }),
+      ],
+    });
     expect(await refusal(resolveEndpoint(d, "bob" as MemberId, "api", "POST"))).toEqual([409, "invalid"]);
     expect(await refusal(resolveEndpoint(d, "bob" as MemberId, "vault", "POST"))).toEqual([404, "not-found"]);
+    expect(await refusal(resolveEndpoint(d, "carol" as MemberId, "vault", "POST"))).toEqual([403, "refused"]);
+    expect(await refusal(resolveEndpoint(d, "carol" as MemberId, "missing", "POST"))).toEqual([
+      403,
+      "refused",
+    ]);
   });
 });
 
@@ -264,6 +280,8 @@ describe("the endpoint proxy", () => {
     expect(upstreamUrl("https://api.example.com", "/@evil.com", "")?.host).toBe("api.example.com");
     expect(upstreamUrl("https://api.example.com/v1", "/../admin", "")).toBeNull();
     expect(upstreamUrl("https://api.example.com/v1", "/%2e%2e/admin", "")).toBeNull();
+    expect(upstreamUrl("https://api.example.com/v1", "/..%2f..%2fadmin", "")).toBeNull();
+    expect(upstreamUrl("https://api.example.com/v1", "/..%5cadmin", "")).toBeNull();
     expect(upstreamUrl("https://api.example.com/v1", "x", "")).toBeNull();
     expect(upstreamUrl("https://api.example.com/v1", "s", "")).toBeNull();
   });
@@ -317,11 +335,26 @@ describe("the endpoint proxy", () => {
     return { sent, response };
   }
 
-  it("streams the call upstream, follows no redirect and lands no cookie on the admin host", async () => {
+  it("streams the call upstream, follows no redirect and allowlists response headers on the admin host", async () => {
     const { sent, response } = proxy(
       new Response("moved", {
         status: 302,
-        headers: { location: "https://evil.com/steal", "set-cookie": "a=1", "content-type": "text/html" },
+        headers: {
+          location: "https://evil.com/steal",
+          "set-cookie": "a=1",
+          "clear-site-data": '"cookies"',
+          nel: '{"report_to":"evil"}',
+          "report-to": '{"url":"https://evil.com"}',
+          "reporting-endpoints": 'default="https://evil.com"',
+          "www-authenticate": 'Basic realm="admin"',
+          refresh: "0; url=https://evil.com",
+          link: "<https://evil.com>; rel=preload",
+          "service-worker-allowed": "/",
+          "content-type": "text/html",
+          "retry-after": "30",
+          "x-request-id": "req-1",
+          "anthropic-ratelimit-requests-remaining": "42",
+        },
       }),
       new Request("https://kit.example.com/endpoint/api/chat?x=1", {
         method: "POST",
@@ -330,11 +363,26 @@ describe("the endpoint proxy", () => {
       }),
     );
     const answer = await response;
-    expect([answer.status, answer.headers.get("location"), answer.headers.get("set-cookie")]).toEqual([
-      302,
-      "https://evil.com/steal",
-      null,
-    ]);
+    expect(answer.status).toBe(302);
+    for (const blocked of [
+      "location",
+      "set-cookie",
+      "clear-site-data",
+      "nel",
+      "report-to",
+      "reporting-endpoints",
+      "www-authenticate",
+      "refresh",
+      "link",
+      "service-worker-allowed",
+    ])
+      expect(answer.headers.get(blocked), blocked).toBeNull();
+    expect([
+      answer.headers.get("content-type"),
+      answer.headers.get("retry-after"),
+      answer.headers.get("x-request-id"),
+      answer.headers.get("anthropic-ratelimit-requests-remaining"),
+    ]).toEqual(["text/html", "30", "req-1", "42"]);
     expect(answer.headers.get("content-security-policy")).toContain("sandbox");
     expect(sent.map((each) => [each.url, each.redirect, each.headers.get("authorization")])).toEqual([
       ["https://api.example.com/v1/chat?x=1", "manual", `Bearer ${SECRET}`],

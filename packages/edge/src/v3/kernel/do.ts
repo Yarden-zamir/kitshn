@@ -1282,6 +1282,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const endpoint = endpointPlugin({
       cards: sqlCards(sql),
       reservedHosts: () => this.reservedEndpointHosts(),
+      reservedZones: () => this.managedZones(),
       configure: (cardId, config, memberId) => this.configureEndpoint(cardId, config, memberId),
     });
     const backupJobs = this.backups();
@@ -1633,6 +1634,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     );
   }
 
+  /** The DNS zones that kitshn manages: its primary zone and any extra zones (K-1111). */
+  private managedZones(): readonly string[] {
+    return [this.deployment()?.zone ?? "", ...(this.cloudflare()?.extraZones ?? []).map((zone) => zone.name)]
+      .map((zone) => zone.toLowerCase())
+      .filter((zone) => zone !== "");
+  }
+
   /** The hosts that no endpoint calls: the admin host of kitshn, and the old one during a host move (K-1209). */
   private reservedEndpointHosts(): readonly string[] {
     const host = this.deployment()?.host ?? null;
@@ -1684,6 +1692,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         pauseMode: pauseModeOf(sql),
         now: Date.now(),
         reservedHosts: this.reservedEndpointHosts(),
+        reservedZones: this.managedZones(),
         readStore: (grantor, ref) => this.readHookStore(grantor, ref),
       },
       memberId,
@@ -1694,13 +1703,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
 
   /** Whether kitshn exposes `host` for the card, in its zone or one of its extra zones (K-1111). */
   private managedHost(sql: SqlStorage, cardId: CardId, host: string): boolean {
-    const zones = [
-      this.deployment()?.zone ?? "",
-      ...(this.cloudflare()?.extraZones ?? []).map((zone) => zone.name),
-    ]
-      .map((zone) => zone.toLowerCase())
-      .filter((zone) => zone !== "");
-    if (!zones.some((zone) => host === zone || host.endsWith(`.${zone}`))) return false;
+    if (!this.managedZones().some((zone) => host === zone || host.endsWith(`.${zone}`))) return false;
     return claimedHostnames(sql, loadGraph(sql)).get(host) === cardId;
   }
 

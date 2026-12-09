@@ -45,6 +45,8 @@ export interface EndpointResolveDeps {
   readonly now: number;
   /** The hosts of kitshn itself: no endpoint calls them, even with a config from before a host move. */
   readonly reservedHosts: readonly string[];
+  /** The DNS zones managed by kitshn (primary + extra zones): no endpoint calls hosts inside them. */
+  readonly reservedZones?: readonly string[];
   /** One value of a store as `memberId` reads it (`stores.read`). Throws a `PluginError` when it cannot. */
   readonly readStore: (memberId: MemberId, ref: SecretRef) => Promise<string>;
 }
@@ -73,8 +75,9 @@ export async function resolveEndpoint(
   const { graph, now } = deps;
   if (deps.pauseMode !== "off") return refuse(503, "paused", "kitshn is paused, so no endpoint answers.");
   const card = graph.cards.get(cardId as CardId);
-  if (card === undefined || card.kind !== ENDPOINT_KIND)
-    return refuse(404, "not-found", `No endpoint ${cardId}.`);
+  // Check the caller's rule before distinguishing missing vs non-endpoint cards so callers without `use` cannot probe
+  // which card ids exist on the map.
+  if (card === undefined) return refuse(403, "refused", `Refused: needs use on card:${cardId}.`);
   const decision = evaluateRule(
     graph,
     {
@@ -94,13 +97,14 @@ export async function resolveEndpoint(
     return decision.reason === "missing" && decision.passkeyHelps
       ? refuse(403, "passkey", `Your Wire on ${cardId} needs a passkey, which an endpoint call cannot prove.`)
       : refuse(403, "refused", `Refused: needs use on card:${cardId}.`);
+  if (card.kind !== ENDPOINT_KIND) return refuse(404, "not-found", `No endpoint ${cardId}.`);
   const config = endpointConfigOf(card.body);
   if (config === null)
     return refuse(409, "invalid", `The endpoint ${cardId} has no config: run endpoint.configure first.`);
   const methods: readonly string[] = config.methods ?? ENDPOINT_METHODS;
   if (!isMethod(method) || !methods.includes(method))
     return refuse(405, "invalid", `The endpoint ${cardId} takes ${methods.join(", ")}, not ${method}.`);
-  const base = normalizeBaseUrl(config.baseUrl, deps.reservedHosts);
+  const base = normalizeBaseUrl(config.baseUrl, deps.reservedHosts, deps.reservedZones ?? []);
   if ("problem" in base) return refuse(502, "unsafe", base.problem);
   const headers: InjectedHeader[] = Object.entries(config.headers ?? {}).map(([name, value]) => ({
     name,
@@ -109,23 +113,23 @@ export async function resolveEndpoint(
   const { auth } = config;
   if (auth !== undefined) {
     if (graph.cards.get(auth.storeId as CardId)?.kind !== SECRET_STORE)
-      return refuse(502, "store", `The endpoint ${cardId} reads ${auth.storeId}, which is no secret-store.`);
+      return refuse(502, "store", `The endpoint ${cardId} is misconfigured.`);
     if (!grantUses(graph, config.grantedBy, auth.storeId, HOOK_STORE_OP, now))
       return refuse(
         403,
         "refused",
-        `The Member who configured ${cardId} no longer uses ${auth.storeId}; run endpoint.configure again.`,
+        `The Member who configured ${cardId} no longer uses its secret store; run endpoint.configure again.`,
       );
     let secret: string;
     try {
       secret = await deps.readStore(config.grantedBy as MemberId, { storeId: auth.storeId, key: auth.key });
     } catch (error) {
       if (!(error instanceof PluginError)) throw error;
-      return refuse(502, "store", `The endpoint ${cardId} cannot read ${auth.key} of ${auth.storeId}.`);
+      return refuse(502, "store", `The endpoint ${cardId} could not read its secret.`);
     }
     // A key with a line break would split the header, so it never goes out.
     if (/\p{Cc}/u.test(secret))
-      return refuse(502, "store", `The key ${auth.key} of ${auth.storeId} holds control characters.`);
+      return refuse(502, "store", `The secret of endpoint ${cardId} holds control characters.`);
     headers.push({ name: auth.header, value: `${auth.prefix ?? ""}${secret}` });
   }
   return { ok: true, baseUrl: base.url, headers };
@@ -176,19 +180,59 @@ export function upstreamHeaders(incoming: Headers, inject: readonly InjectedHead
 }
 
 /**
- * The answer headers that go back. No cookie of the upstream lands on the admin host, and the answer is a sandboxed
- * document that runs no script there, whatever it holds.
+ * Safe upstream response headers allowed onto the admin origin. Using an allowlist blocks `set-cookie`,
+ * `clear-site-data`, `nel`, `report-to`, `reporting-endpoints`, `www-authenticate`, `location`, `refresh`, `link`,
+ * `service-worker-allowed`, and CORS/CSP/HSTS headers from affecting the admin host.
+ */
+const ALLOWED_RESPONSE_HEADERS: ReadonlySet<string> = new Set([
+  "content-type",
+  "content-encoding",
+  "content-language",
+  "content-disposition",
+  "content-range",
+  "accept-ranges",
+  "vary",
+  "date",
+  "etag",
+  "last-modified",
+  "retry-after",
+  "age",
+  "expires",
+  "request-id",
+  "x-request-id",
+  "x-correlation-id",
+  "traceparent",
+  "tracestate",
+  "cf-ray",
+  "x-amzn-requestid",
+  "x-amz-request-id",
+  "x-total-count",
+  "x-page",
+  "x-per-page",
+  "x-next-page",
+]);
+const ALLOWED_RESPONSE_PREFIXES = [
+  "x-ratelimit-",
+  "ratelimit-",
+  "anthropic-",
+  "openai-",
+  "x-openai-",
+  "stripe-",
+  "x-github-",
+];
+
+/**
+ * The answer headers that go back: only allowlisted API metadata headers, plus strict sandbox/no-store headers so no
+ * upstream response can act on the admin origin.
  */
 export function downstreamHeaders(upstream: Headers): Headers {
   const headers = new Headers();
   for (const [name, value] of upstream) {
-    if (HOP_HEADERS.has(name) || name === "set-cookie" || name === "set-cookie2") continue;
-    if (name === "strict-transport-security" || name === "alt-svc" || name.startsWith("access-control-"))
-      continue;
-    // The body may be decoded on the way, so its length can change; the runtime sets it again.
-    if (name === "content-security-policy" || name === "x-frame-options" || name === "content-length")
-      continue;
-    headers.append(name, value);
+    if (
+      ALLOWED_RESPONSE_HEADERS.has(name) ||
+      ALLOWED_RESPONSE_PREFIXES.some((prefix) => name.startsWith(prefix))
+    )
+      headers.append(name, value);
   }
   headers.set("content-security-policy", "sandbox; default-src 'none'; frame-ancestors 'none'");
   headers.set("x-content-type-options", "nosniff");
@@ -204,10 +248,13 @@ export function downstreamHeaders(upstream: Headers): Headers {
 export function upstreamUrl(baseUrl: string, rest: string, search: string): URL | null {
   if (rest !== "" && !rest.startsWith("/")) return null;
   const base = new URL(baseUrl);
+  const basePath = base.pathname === "/" ? "" : base.pathname;
+  // When the base URL pins a path prefix (such as `/v1`), refuse encoded path separators so an upstream that decodes
+  // `%2f` or `%5c` before routing cannot be walked out of the prefix.
+  if (basePath !== "" && /%2f|%5c/i.test(rest)) return null;
   const text = `${baseUrl}${rest}${search}`;
   if (!URL.canParse(text)) return null;
   const target = new URL(text);
-  const basePath = base.pathname === "/" ? "" : base.pathname;
   const inside =
     target.pathname === basePath || target.pathname.startsWith(`${basePath}/`) || basePath === "";
   return target.origin === base.origin && inside && target.username === "" && target.password === ""
@@ -268,6 +315,8 @@ export async function proxyEndpoint(request: Request, deps: EndpointProxyDeps): 
         headers: upstreamHeaders(request.headers, target.headers),
         // Never follow a redirect: the next host would get the key.
         redirect: "manual",
+        // Never share Cloudflare's subrequest cache across authenticated callers/keys.
+        cache: "no-store",
         // `duplex` lets Node stream a request body; workerd streams it anyway.
         ...(hasBody ? { body: request.body, duplex: "half" } : {}),
       }),

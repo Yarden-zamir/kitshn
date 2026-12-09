@@ -467,7 +467,9 @@ const FORBIDDEN_BUTTON_PREFIXES = [
   "backup.",
   "device.",
   "store.",
+  "stores.",
   "secret.",
+  "endpoint.",
 ] as const;
 const FORBIDDEN_BUTTON_OPS: ReadonlySet<string> = new Set([
   "site.configure",

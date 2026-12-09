@@ -2563,7 +2563,7 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
         address: "kit.example.com/endpoint/llm",
         kind: "endpoint",
         level: "control",
-        slug: "anthropic-api",
+        slug: "anthropic-api-llm",
       },
       {
         cardId: "peer-app",

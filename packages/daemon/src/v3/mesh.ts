@@ -49,10 +49,13 @@ const peerLabel = (peer: Peer): string | null => peer.slug ?? firstLabel(peer.ad
 const cardLabel = (peer: Peer) => peer.cardId.toLowerCase();
 const meshUrl = (label: string, port: number) => `http://${label}.${MESH_DOMAIN}:${port}`;
 
-/** The peers that `label` names: by card id first, which always wins, then by first label. */
+/** The peers that `label` names: by card id first, then by exposed hostname label, then by card slug. */
 function peersOf(peers: readonly Peer[], label: string): readonly Peer[] {
   const byCard = peers.filter((peer) => cardLabel(peer) === label);
-  return byCard.length > 0 ? byCard : peers.filter((peer) => peerLabel(peer) === label);
+  if (byCard.length > 0) return byCard;
+  const byHost = peers.filter((peer) => firstLabel(peer.address) === label);
+  if (byHost.length > 0) return byHost;
+  return peers.filter((peer) => peer.slug === label);
 }
 
 const routablePeer = (peer: Peer, scheme: "https" | "http"): boolean => peerAddress(peer, scheme) !== null;

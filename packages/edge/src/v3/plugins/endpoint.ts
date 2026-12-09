@@ -75,6 +75,7 @@ export function headerValueProblem(value: string): string | null {
 export function normalizeBaseUrl(
   text: string,
   reservedHosts: readonly string[] = [],
+  reservedZones: readonly string[] = [],
 ): { readonly url: string } | { readonly problem: string } {
   if (text.length > MAX_BASE_URL_CHARS)
     return { problem: `A base URL has at most ${MAX_BASE_URL_CHARS} characters.` };
@@ -82,6 +83,10 @@ export function normalizeBaseUrl(
   const url = new URL(text);
   if (url.search !== "" || url.hash !== "" || text.includes("?") || text.includes("#"))
     return { problem: "The base URL has no query and no fragment." };
+  const host = url.hostname.toLowerCase();
+  const zones = reservedZones.map((zone) => zone.toLowerCase()).filter((zone) => zone !== "");
+  if (zones.some((zone) => host === zone || host.endsWith(`.${zone}`)))
+    return { problem: `kitshn does not call ${url.origin}: hosts in kitshn's own zones are reserved.` };
   const problem = hookUrlProblem(
     url,
     reservedHosts.map((host) => host.toLowerCase()),
@@ -163,10 +168,11 @@ export function endpointConfigOf(body: unknown): EndpointConfig | null {
 }
 
 /**
- * The loopback mesh name of an endpoint card: its `name` or `title` as a DNS label (`Anthropic API` gives
- * `anthropic-api`), or null when nothing of it is left. The daemon falls back to the card id.
+ * The loopback mesh name of an endpoint card: its `name` or `title` as a DNS label suffixed with a short tag from its
+ * card id (`Anthropic API` on `card-7f3a1b` gives `anthropic-api-7f3a1b`), or null when nothing of the name is left.
+ * Suffixing keeps endpoint slugs unique and prevents free card text from taking over another card's bare hostname.
  */
-export function endpointSlug(body: unknown): string | null {
+export function endpointSlug(cardId: string, body: unknown): string | null {
   if (typeof body !== "object" || body === null || Array.isArray(body)) return null;
   const record = body as Record<string, unknown>;
   const raw = [record["name"], record["title"]].find(
@@ -177,14 +183,26 @@ export function endpointSlug(body: unknown): string | null {
     .toLowerCase()
     .split(/[^a-z0-9]+/)
     .filter((word) => word !== "");
-  const slug = words.join("-").slice(0, 63).replace(/-+$/, "");
-  return slug === "" ? null : slug;
+  const base = words.join("-");
+  if (base === "") return null;
+  const tag = cardId
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, "")
+    .slice(-6);
+  if (tag === "" || base === tag || base.endsWith(`-${tag}`)) {
+    const slug = base.slice(0, 63).replace(/-+$/, "");
+    return slug === "" ? null : slug;
+  }
+  const trimmed = base.slice(0, 63 - 1 - tag.length).replace(/-+$/, "");
+  return trimmed === "" ? tag : `${trimmed}-${tag}`;
 }
 
 export interface EndpointPluginConfig {
   readonly cards: CardReader;
   /** The hosts of kitshn itself: no endpoint calls them. */
   readonly reservedHosts: () => readonly string[];
+  /** The DNS zones that kitshn manages (primary + extra zones): no endpoint calls hosts inside them. */
+  readonly reservedZones?: () => readonly string[];
   /** Writes `endpoint` into the card body as a recorded change (History, Undo). */
   readonly configure: (cardId: CardId, endpoint: EndpointConfig, memberId: MemberId) => Promise<string>;
 }
@@ -231,7 +249,11 @@ export function endpointPlugin(config: EndpointPluginConfig): Plugin {
         ask: { text: "configure the endpoint {card}" },
         async run(context, input) {
           readCard(config.cards, input.cardId, [ENDPOINT_KIND], Schema.Unknown);
-          const normalized = normalizeBaseUrl(input.endpoint.baseUrl, config.reservedHosts());
+          const normalized = normalizeBaseUrl(
+            input.endpoint.baseUrl,
+            config.reservedHosts(),
+            config.reservedZones?.() ?? [],
+          );
           if ("problem" in normalized) throw new PluginError("invalid", normalized.problem);
           const { auth } = input.endpoint;
           if (auth !== undefined && config.cards.get(auth.storeId as CardId)?.kind !== SECRET_STORE)

@@ -1751,7 +1751,7 @@ function endpointPeer(graph: Graph, card: Card, leaf: MemberId, adminHost: strin
     now,
   );
   if (decision.verdict !== "run") return null;
-  const slug = endpointSlug(card.body);
+  const slug = endpointSlug(card.id, card.body);
   const held = daemonGrants(graph, card.id, now).rows.filter((row) => row.leafId === leaf);
   return {
     cardId: card.id,

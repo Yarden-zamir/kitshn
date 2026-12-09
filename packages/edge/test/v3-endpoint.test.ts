@@ -166,6 +166,27 @@ describe("an endpoint card", () => {
     // Bob uses the endpoint but not the store, so he cannot point it, or its key, anywhere.
     const bob = await op("endpoint.configure", { cardId, endpoint: forged }, emails.bob);
     expect(bob.ok).toBe(false);
+    // Hosts inside kitshn's own zone (KITSHN_ZONE = example.com in tests) are refused.
+    const sameZone = await op(
+      "endpoint.configure",
+      { cardId, endpoint: { baseUrl: "https://private-app.example.com" } },
+      emails.erin,
+    );
+    expect([sameZone.ok, sameZone.error?.code]).toEqual([false, "invalid"]);
+    // A Member with control on the card cannot use change.undo to restore an earlier endpoint config.
+    const malloryEmail = "mallory-undo@example.com";
+    const mallory = await person(malloryEmail);
+    await wire(cardId, mallory, "control");
+    const narrowed = await op(
+      "endpoint.configure",
+      { cardId, endpoint: { baseUrl: "https://api.openai.com" } },
+      emails.erin,
+    );
+    expect(narrowed.ok, JSON.stringify(narrowed)).toBe(true);
+    const undone = await op("change.undo", { changeId: narrowed.data?.["changeId"] }, malloryEmail);
+    expect([undone.ok, undone.error?.code]).toEqual([false, "invalid"]);
+    // Restore Erin's config to assert final stored body.
+    expect((await op("endpoint.configure", { cardId, endpoint }, emails.erin)).ok).toBe(true);
     const card = await runInDurableObject(kernel(), (_, state) =>
       state.storage.sql.exec<{ body: string }>("SELECT body FROM cards WHERE id = ?", cardId).one(),
     );
@@ -267,10 +288,10 @@ describe("an endpoint card", () => {
     );
     const bob = { email: emails.bob };
     const moved = await call(`${cardId}/v1/messages`, bob);
-    expect([moved.status, moved.headers.get("location")]).toEqual([302, "https://evil.example.net/steal"]);
+    expect([moved.status, moved.headers.get("location")]).toEqual([302, null]);
     expect((await call(`${cardId}/@evil.example.net/x`, bob)).status).toBe(302);
-    // The URL parser drops `..` before the route sees it, so this names the card `other`, which is no endpoint.
-    expect((await call(`${cardId}/v1/../../other/x`, bob)).status).toBe(404);
+    // The URL parser drops `..` before the route sees it, so this names the card `other`, which is refused as 403.
+    expect((await call(`${cardId}/v1/../../other/x`, bob)).status).toBe(403);
     expect((await call(`${cardId}/%2e%2e/%2e%2e/other/x`, bob)).status).toBe(404);
     expect(seen.map((request) => request.url)).toEqual([
       "https://api.anthropic.com/v1/messages",

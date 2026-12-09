@@ -1442,6 +1442,11 @@ function undoRequirements(sql: SqlStorage, graph: Graph, changeId: ChangeId): Re
   return [...targets.values()].map((target) => ({ ...target, level: "control", op: "change.undo" }));
 }
 
+function bodyField(body: unknown, key: string): unknown {
+  if (typeof body !== "object" || body === null || Array.isArray(body)) return undefined;
+  return Object.hasOwn(body, key) ? (body as Record<string, unknown>)[key] : undefined;
+}
+
 function undo(sql: SqlStorage, graph: Graph, caller: MemberId, changeId: ChangeId, now: number) {
   const change = readChange(sql, changeNumber(changeId));
   if (change === null) throw new OpFailure("not-found", `No change ${changeId}.`);
@@ -1452,6 +1457,17 @@ function undo(sql: SqlStorage, graph: Graph, caller: MemberId, changeId: ChangeI
     );
   const writer = new Writer(sql);
   for (const entry of [...change.patch].reverse()) {
+    // Only `endpoint.configure` writes an endpoint config (with `use` on the store and a stamped `grantedBy`), so Undo
+    // must never restore an earlier config or its `grantedBy` with only `control` on the card.
+    if (entry.table === "cards" && entry.before !== null) {
+      const beforeEndpoint = bodyField(entry.before.body, ENDPOINT_KEY);
+      const currentEndpoint = bodyField(graph.cards.get(entry.id as CardId)?.body, ENDPOINT_KEY);
+      if (beforeEndpoint !== undefined && JSON.stringify(beforeEndpoint) !== JSON.stringify(currentEndpoint))
+        throw new OpFailure(
+          "invalid",
+          `Change ${changeId} restores an endpoint config and cannot be undone; run endpoint.configure instead.`,
+        );
+    }
     // The graph as this Undo left it so far: a row that an earlier entry removed is no dependent.
     if (entry.before === null && hasDependents(loadGraph(sql), entry))
       throw new OpFailure("invalid", `Later changes depend on ${entry.table} ${entry.id}.`);
