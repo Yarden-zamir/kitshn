@@ -16,10 +16,10 @@
     <meta property="og:image:height" content="640" />
     <meta name="twitter:card" content="summary_large_image" />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-    <link rel="stylesheet" href="/style.css?v=20261208" />
-    <link rel="stylesheet" href="/try.css?v=20261208" />
-    <script src="/try.js?v=20261208" defer></script>
-    <script src="/projects.js?v=20261208" defer></script>
+    <link rel="stylesheet" href="/style.css?v=20261209" />
+    <link rel="stylesheet" href="/try.css?v=20261209" />
+    <script src="/try.js?v=20261209" defer></script>
+    <script src="/projects.js?v=20261209" defer></script>
   </head>
   <body>
     <header class="wrap top card">
@@ -38,9 +38,9 @@
           <h1>Manage online access to your projects with <span class="mark">a drag and drop.</span></h1>
           <p class="lede">
             See all your websites, apps, files and home servers on one map. Each project is a card in a room, and
-            wires on a room say who gets in. Drag a card into a room to share it with a friend or your family, give
-            Everyone a wire to open it to the whole internet, or drag it back to Private to stop. It runs on the free plan of
-            your own Cloudflare account.
+            wires on a room say who gets in. Drag a card into a room to share it with a friend or your family, or into
+            Public, where Everyone holds a wire, to open it to the whole internet. Drag it back to Private to stop. It runs
+            on the free plan of your own Cloudflare account.
           </p>
           <div class="actions">
             <a class="btn primary big" href="/install/">Get started free</a>
@@ -49,7 +49,7 @@
         </div>
         <div class="picture">
           <span class="sticker wait one">Try it: share a project</span>
-          <figure class="card try" id="try" aria-label="A small map to try: drag a site into a room to share it, or give Everyone a wire"></figure>
+          <figure class="card try" id="try" aria-label="A small map to try: drag a site into a room to share it, or into Public to open it to everyone"></figure>
         </div>
       </section>
 
@@ -60,7 +60,7 @@
           </div>
           <div class="actions">
             <a class="btn primary big" href="/install/">See all install steps</a>
-            <button class="btn primary big" type="button" data-copy="Install kitshn for me. The steps are at https://kitshn.com/install/.&#10;First, ask me for my Cloudflare API token, the admin address on my domain, my email and my GitHub name.&#10;Then run this command with those values:&#10;curl -fsSL https://kitshn.yarden-zamir.com/install | CLOUDFLARE_API_TOKEN=... KITSHN_HOST=kit.example.com KITSHN_OWNER_EMAILS=you@example.com KITSHN_DEPLOY_OWNERS=your-github-name sh">Copy install command for AI agent</button>
+            <button class="btn primary big" type="button" data-copy="Install kitshn for me. The steps are at https://kitshn.com/install/.&#10;First, ask me for my Cloudflare API token, the admin address on my domain, my email and my GitHub name.&#10;Then run this command with those values:&#10;curl -fsSL https://kitshn.yarden-zamir.com/install | CLOUDFLARE_API_TOKEN=... KITSHN_HOST=kitshn.example.com KITSHN_OWNER_EMAILS=you@example.com KITSHN_DEPLOY_OWNERS=your-github-name sh">Copy install command for AI agent</button>
           </div>
         </div>
       </section>
@@ -91,14 +91,14 @@
           </li>
           <li class="flow-step">
             <div class="flow-pic map" aria-hidden="true">
-              <div class="map-room"><div class="map-room-head"><b>Sites</b><span class="map-public"><svg viewBox="0 0 16 16" width="10" height="10" aria-hidden="true"><circle cx="8" cy="8" r="6.6" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M1.6 8h12.8M8 1.4c-2.6 2.8-2.6 10.4 0 13.2M8 1.4c2.6 2.8 2.6 10.4 0 13.2" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>Everyone</span></div></div>
+              <div class="map-room"><div class="map-room-head"><b>Public</b><span class="map-public"><svg viewBox="0 0 16 16" width="10" height="10" aria-hidden="true"><circle cx="8" cy="8" r="6.6" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M1.6 8h12.8M8 1.4c-2.6 2.8-2.6 10.4 0 13.2M8 1.4c2.6 2.8 2.6 10.4 0 13.2" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>Everyone</span></div></div>
               <div class="map-paste">index.html dropped</div>
               <div class="map-card"><svg viewBox="0 0 132 64"><rect width="132" height="64" fill="#fff7d1"/><circle cx="23" cy="22" r="12" fill="#ffd23f" stroke="#19191b" stroke-width="1.5"/><rect x="44" y="13" width="76" height="6" fill="#19191b"/><rect x="44" y="24" width="52" height="4" fill="#19191b66"/><rect x="11" y="44" width="110" height="12" rx="3" fill="#ff9fb2"/></svg><b>Portfolio</b></div>
               <div class="map-toast">Portfolio is now public</div>
             </div>
             <span class="flow-n">2</span>
             <h3>Drop it on the map</h3>
-            <p>Drop the file on your map, and it becomes a card. Then drag it into a public room.</p>
+            <p>Drop the file on your map, and it becomes a card. Then drag it into a room where Everyone holds a wire.</p>
           </li>
           <li class="flow-step">
             <div class="flow-pic stage" aria-hidden="true">
@@ -305,7 +305,7 @@
         <div class="hs-geek">
           <figure class="term hs-term">
             <div class="term-bar"><i></i><i></i><i></i><span>your machine</span></div>
-            <pre><code><b>$</b> curl -fsSL https://kit.you.dev/join | sh -s -- &lt;code&gt; https://kit.you.dev</code></pre>
+            <pre><code><b>$</b> curl -fsSL https://kitshn.you.dev/join | sh -s -- &lt;code&gt; https://kitshn.you.dev</code></pre>
             <p><b>✓</b> kitshn and its tunnel run as services of your user</p>
             <p><b>✓</b> your machine shows up on the map, private</p>
           </figure>
@@ -340,10 +340,12 @@
             <pre><code><b>$</b> kitshn send report.pdf laptop --offline</code></pre>
             <pre><code><b>$</b> kitshn clip --once</code></pre>
             <pre><code><b>$</b> kitshn ssh-agent --target home -- git push</code></pre>
+            <pre><code><b>$</b> eval "$(kitshn completion zsh)"</code></pre>
             <p><b>✓</b> no .env file, no saved token, no open port</p>
           </figure>
           <div>
             <ul class="ticks hs-facts">
+              <li>Tab completes commands, flags, cards and machines in zsh, bash and fish</li>
               <li>Secrets go straight into a command, never into a file</li>
               <li>git gets a short-lived GitHub token for each pull and push</li>
               <li>A shared dev server deletes itself when time is up</li>

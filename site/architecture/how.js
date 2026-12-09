@@ -10,7 +10,7 @@ const PARTS = {
   you: {
     name: "You, on the map",
     where: "Your browser",
-    does: "You open the map at kit.your-domain, behind Access with an email code, and a passkey for the Wires that ask for one. Each open tab keeps one Hibernatable WebSocket to the Durable Object and gets every change, Ask and job update live.",
+    does: "You open the map at kitshn.your-domain, behind Access with an email code, and a passkey for the Wires that ask for one. Each open tab keeps one Hibernatable WebSocket to the Durable Object and gets every change, Ask and job update live.",
   },
   visitor: {
     name: "Visitors",
@@ -45,7 +45,7 @@ const PARTS = {
   r2: {
     name: "R2",
     where: "Cloudflare",
-    does: "Pages and files, encrypted backups of Compose apps, and the source of a deploy while it runs.",
+    does: "Pages and files, Active Site uploads, encrypted backups of Compose apps, the source of a deploy while it runs, and the files of kitshn send --offline until their machine takes them.",
   },
   daemon: {
     name: "kitshn daemon",

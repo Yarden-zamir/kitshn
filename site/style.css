@@ -1668,6 +1668,7 @@ figcaption {
 .hs-term p {
   margin: 0;
   color: var(--code-muted);
+  overflow-wrap: anywhere;
 }
 .hs-term p b {
   color: var(--green);
