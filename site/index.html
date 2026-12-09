@@ -337,7 +337,8 @@
             <pre><code><b>$</b> kitshn vault run personal -- npm run dev</code></pre>
             <pre><code><b>$</b> kitshn share 5173 --ttl 1h</code></pre>
             <pre><code><b>$</b> kitshn run gpu-box --sync --out dist -- make build</code></pre>
-            <pre><code><b>$</b> kitshn send report.pdf laptop</code></pre>
+            <pre><code><b>$</b> kitshn send report.pdf laptop --offline</code></pre>
+            <pre><code><b>$</b> kitshn clip --once</code></pre>
             <pre><code><b>$</b> kitshn ssh-agent --target home -- git push</code></pre>
             <p><b>✓</b> no .env file, no saved token, no open port</p>
           </figure>
@@ -347,7 +348,8 @@
               <li>git gets a short-lived GitHub token for each pull and push</li>
               <li>A shared dev server deletes itself when time is up</li>
               <li>Builds run on a copy of your folder, and the results come back</li>
-              <li><code>kitshn send</code> drops a file into the inbox of another machine</li>
+              <li><code>kitshn send</code> drops a file into the inbox of another machine, and with <code>--offline</code> the file waits until the machine is back</li>
+              <li><code>kitshn clip</code> and <code>kitshn paste</code> move text between your devices. It stays in memory only, for 2 minutes by default</li>
               <li><code>kitshn ssh-agent</code> signs with SSH keys that stay on another machine, with optional approval per signature</li>
               <li>Your AI tools call kitshn through <code>kitshn mcp</code> or <code>kitshn tool</code></li>
               <li>Local tools open your cards at <code>&lt;card&gt;.kitshn.localhost</code></li>

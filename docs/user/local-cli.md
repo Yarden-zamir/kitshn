@@ -1,6 +1,6 @@
 # Use kitshn from your terminal
 
-The `kitshn` CLI does more than deploy. It keeps secrets off your disk, gives git a GitHub token, shares a dev server, calls kitshn tools, runs a build on another machine and lets local tools reach your cards. Each command calls an op under the same rule as the map: a Wire allows it, or an Ask waits for your approval (exit code `3` and an `/ask` link).
+The `kitshn` CLI does more than deploy. It keeps secrets off your disk, gives git a GitHub token, shares a dev server, calls kitshn tools, runs a build on another machine, moves files and text between your devices and lets local tools reach your cards. Each command calls an op under the same rule as the map: a Wire allows it, or an Ask waits for your approval (exit code `3` and an `/ask` link).
 
 ## Before you start
 
@@ -95,9 +95,41 @@ kitshn send ./photo.jpg laptop
 kitshn send ./report.pdf laptop --name q3-report.pdf
 ```
 
-The file goes into `~/Downloads/kitshn-inbox` on the machine, and the machine shows a desktop notification. The machine must be online: the bytes go straight to it over a Session and are never stored on the way. A file with a taken name gets `-1`, `-2`, and so on, so no file is overwritten. The machine checks the size and the SHA-256 of the file and drops a file that does not match.
+The file goes into `~/Downloads/kitshn-inbox` on the machine, and the machine shows a desktop notification. Without `--offline`, the machine must be online: the bytes go straight to it over a Session and are never stored on the way. A file with a taken name gets `-1`, `-2`, and so on, so no file is overwritten. The machine checks the size and the SHA-256 of the file and drops a file that does not match.
 
 `kitshn send` calls the op `beam.send` on the machine's place card. It runs no shell and writes only into the inbox. To let a friend send you files and do nothing else, give them a Wire to your machine with `ops: ["beam.send"]`. To use another inbox folder, set `KITSHN_INBOX_DIR` for the daemon of the machine.
+
+### Send to a machine that is offline: `--offline`
+
+```sh
+kitshn send ./slides.pdf laptop --offline            # waits in kitshn for 7 days
+kitshn send ./build.zip laptop --offline --ttl 1d    # 1h to 14d
+```
+
+kitshn keeps the file in its R2 bucket until the daemon of the machine connects. If the machine is online, it takes the file at once. The daemon checks the size and the SHA-256, puts the file into the same inbox with the same notification, and only then tells kitshn to delete its copy. A file that the machine does not take before `--ttl` ends is deleted.
+
+A file is at most 100 MiB. A machine holds at most 32 waiting files and 500 MiB in total.
+
+`--offline` calls another op, `files.drop_offline`, also at `use` on the place card. So a Wire with `ops: ["beam.send"]` sends only to a machine that is online, and never stores a file in R2. To let a friend also send while you are offline, use `ops: ["beam.send", "files.drop_offline"]`.
+
+## Copy text between your devices: `kitshn clip` and `kitshn paste`
+
+```sh
+printf %s "$TOKEN" | kitshn clip --once   # on the laptop: stdin, gone after the first paste
+kitshn paste | gh auth login --with-token # on the VPS
+
+kitshn clip                               # no stdin: the clipboard of this computer
+kitshn paste --copy                       # print the text and put it on this computer's clipboard too
+```
+
+The text stays only in the memory of kitshn, never on a disk, in History, in a log or on an `/ask` page. It is gone after `--ttl` (default `2m`, from `5s` to `15m`), when kitshn restarts, or after the first paste with `--once`. `clip` never prints the text. `paste` prints its exact bytes with no newline, and exits `1` when the clipboard is empty or expired. The text is at most 256 KiB.
+
+- Without a machine, the clipboard is your own: every device that you log in on reads it, and nobody else does. It needs no Wire.
+- `kitshn clip --to <machine>` and `kitshn paste --from <machine>` use the clipboard of that machine (`--card <id>` names its place card). It needs `use` on the place card, so a Wire with `ops`, an Ask or a passkey gates it like any op.
+- `kitshn clip --clear` deletes the text now. `kitshn paste --clear` deletes it after the read.
+- `--json` prints the op answer instead.
+
+During a Pause, `clip` and `paste` are refused, but `clip --clear` still runs. A local clipboard needs `pbcopy`/`pbpaste` on macOS, PowerShell on Windows, and `wl-copy`/`wl-paste`, `xclip` or `xsel` on Linux. A pipe needs none of them.
 
 ## Sign with SSH keys of another machine: `kitshn ssh-agent`
 
