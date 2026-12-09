@@ -67,8 +67,14 @@ export function dropDrainer(options: DropDrainOptions): DropDrainer {
       identity.server,
     );
 
+  const CONTROL_TIMEOUT_MS = 30_000;
+
   async function list(): Promise<unknown[]> {
-    const response = await fetcher(url(), { headers });
+    const response = await fetcher(url(), {
+      headers,
+      redirect: "manual",
+      signal: AbortSignal.timeout(CONTROL_TIMEOUT_MS),
+    });
     if (!response.ok) throw new Error(`kitshn answered HTTP ${response.status} to the list of drops`);
     return [...decodeList(await response.json()).drops];
   }
@@ -82,7 +88,13 @@ export function dropDrainer(options: DropDrainOptions): DropDrainer {
     const abort = new AbortController();
     let placed: { readonly filename: string };
     try {
-      const response = await fetcher(url(drop.id), { headers, signal: abort.signal });
+      const headerTimer = setTimeout(() => abort.abort(), CONTROL_TIMEOUT_MS);
+      let response: Response;
+      try {
+        response = await fetcher(url(drop.id), { headers, redirect: "manual", signal: abort.signal });
+      } finally {
+        clearTimeout(headerTimer);
+      }
       if (!response.ok || response.body === null)
         throw new Error(`kitshn answered HTTP ${response.status} to the download`);
       await receive(part, response.body, drop.size, idleTimeoutMs, BEAM_CLOSE_WAIT_MS, drop.sha256);
@@ -92,7 +104,12 @@ export function dropDrainer(options: DropDrainOptions): DropDrainer {
       rmSync(part, { force: true });
     }
     // Known limit: a lost ack leaves the drop in kitshn, so the next pull places a second copy (`<name>-1`).
-    const acked = await fetcher(url(drop.id), { method: "DELETE", headers });
+    const acked = await fetcher(url(drop.id), {
+      method: "DELETE",
+      headers,
+      redirect: "manual",
+      signal: AbortSignal.timeout(CONTROL_TIMEOUT_MS),
+    });
     if (!acked.ok)
       log(
         `offline drop ${placed.filename} is in the inbox, but kitshn answered HTTP ${acked.status} to its ack`,

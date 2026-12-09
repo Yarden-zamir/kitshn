@@ -78,14 +78,13 @@ async function putVerified(
     },
   });
   const fixed = new FixedLengthStream(size);
-  try {
-    await Promise.all([
-      bucket.put(key, fixed.readable, { httpMetadata: { contentType: "application/octet-stream" } }),
-      body.pipeThrough(check).pipeTo(fixed.writable),
-    ]);
-  } catch (error) {
+  const [putResult, pipeResult] = await Promise.allSettled([
+    bucket.put(key, fixed.readable, { httpMetadata: { contentType: "application/octet-stream" } }),
+    body.pipeThrough(check).pipeTo(fixed.writable),
+  ]);
+  if (putResult.status === "rejected" || pipeResult.status === "rejected") {
     if (problem !== null) throw new PluginError("invalid", problem);
-    throw error;
+    throw pipeResult.status === "rejected" ? pipeResult.reason : (putResult as PromiseRejectedResult).reason;
   }
   const actual = hex(await digest.digest);
   if (actual !== sha256)
