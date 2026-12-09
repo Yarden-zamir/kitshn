@@ -1048,6 +1048,16 @@ function login(request: Request, url: URL, site: Site, verified: ContentLogin | 
       status: 302,
       headers: { ...HEADERS, location: `${LOGIN_PASSKEY_PATH}?next=${encodeURIComponent(next)}` },
     });
+  if (
+    passkeyPath &&
+    !site.caller.passkey &&
+    (passkeyRaises(site) || (!site.caller.signedIn && site.logins.passkey))
+  )
+    return fail(
+      403,
+      "passkey",
+      "Passkey sign-in is not ready on this address yet, or belongs to a different account. Sign out at /_kitshn/logout and try again.",
+    );
   const headers = new Headers({ ...HEADERS, location: next });
   if (passkeyPath && site.caller.passkey && verified?.passkey === true) {
     const maxAge = Math.max(0, Math.floor(verified.expiresAt - Date.now() / 1000));
@@ -1057,13 +1067,18 @@ function login(request: Request, url: URL, site: Site, verified: ContentLogin | 
 }
 
 /**
- * `GET /_kitshn/logout`: drops the passkey cookie of the site, then the Access logout ends the Access session of the
- * host. A plain link works, and a forged one only signs the visitor out.
+ * `GET /_kitshn/logout`: drops the passkey host cookie and the path-scoped `CF_Authorization` cookie of the passkey
+ * login app, then the Access logout ends the Access session of the host. A plain link works, and a forged one only
+ * signs the visitor out.
  */
 function logout(request: Request): Response {
   if (request.method !== "GET") return fail(405, "invalid", "Use GET.");
   const headers = new Headers({ ...HEADERS, location: ACCESS_LOGOUT_PATH });
   headers.append("set-cookie", passkeyCookie("", 0));
+  headers.append(
+    "set-cookie",
+    `CF_Authorization=; Max-Age=0; Path=${LOGIN_PASSKEY_PATH}; Secure; HttpOnly; SameSite=Lax`,
+  );
   return new Response(null, { status: 302, headers });
 }
 

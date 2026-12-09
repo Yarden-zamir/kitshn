@@ -48,7 +48,7 @@ import { deletePrefix, filesPlugin, r2Bucket, type Bucket } from "./plugins/file
 import { DROPS_PATH } from "kitshn/beam";
 import { sitePlugin } from "./plugins/site.ts";
 import { SiteDO, cloudflareSiteBackend } from "./site/do.ts";
-import { routeActiveSite } from "./site/router.ts";
+import { routeActiveSite, safeNext } from "./site/router.ts";
 import {
   ACTIVE_PREFIX,
   INBOUND_ROUTE,
@@ -490,13 +490,6 @@ async function offlinePage(hostname: string, env: V3Env): Promise<Response> {
 
 const hasBody = (object: R2Object): object is R2ObjectBody => "body" in object;
 
-/** K-1723: how old a passkey login may be when an op runs under a passkey Wire, as on `/op/passkey/*`. */
-export const FRESH_PASSKEY_MS = 10 * 60_000;
-
-/** Whether a content login proves a passkey that is fresh enough for an op (K-1723). */
-export const freshPasskey = (login: ContentLogin | null, now: number) =>
-  login !== null && login.passkey && now - login.issuedAt * 1000 <= FRESH_PASSKEY_MS;
-
 /** One Access key set per team in this isolate, so its key cache lives as long as the isolate. */
 const contentKeys = new Map<string, ReturnType<typeof accessKeys>>();
 
@@ -646,8 +639,8 @@ export async function serveHost(
           (stub as unknown as Pick<ProductionKitshnV3, "siteOp">).siteOp(
             site.cardId,
             button,
-            // K-1723: an op takes only a fresh passkey login; the 24h one opens the site's own routes (K-415).
-            { leafId: site.caller.leafId, passkey: site.caller.passkey && freshPasskey(viewer, Date.now()) },
+            // K-1723: kernel ops under a passkey Wire need a fresh 10-minute `/op/passkey/*` login, never the 24h site cookie (K-415).
+            { leafId: site.caller.leafId, passkey: false },
             given,
           ),
         askState: (askId) => stub.siteAskState(askId, site.caller.leafId),
@@ -665,14 +658,16 @@ export async function serveHost(
   if (answer.kind === "objects") return fromBucket(request, env, answer, library !== null);
   if (answer.kind === "private") {
     // K-415: a signed-in person whom only a passkey lets in goes to the site's passkey login, not to a dead end.
-    if (answer.passkeyLogin === true && (request.method === "GET" || request.method === "HEAD"))
+    if (answer.passkeyLogin === true && (request.method === "GET" || request.method === "HEAD")) {
+      const next = safeNext(`${url.pathname}${url.search}`, url.origin) ?? "/";
       return new Response(null, {
         status: 302,
         headers: {
-          location: `${LOGIN_PASSKEY_PATH}?next=${encodeURIComponent(`${url.pathname}${url.search}`)}`,
+          location: `${LOGIN_PASSKEY_PATH}?next=${encodeURIComponent(next)}`,
           "cache-control": "no-store",
         },
       });
+    }
     return text("This address is private. Sign in with an account that holds it.", 403);
   }
   if (answer.kind === "broken") {

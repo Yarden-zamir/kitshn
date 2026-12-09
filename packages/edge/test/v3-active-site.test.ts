@@ -2166,7 +2166,7 @@ describe("the passkey login of an Active Site (K-415)", () => {
   const STEP = "__Host-kitshn-passkey-token";
 
   it("sends /_kitshn/login on to the passkey path when only a passkey login helps, and keeps next on the site", async () => {
-    const { host, dana } = await passkeySite("pk-redirect");
+    const { host, dana, aud } = await passkeySite("pk-redirect");
     for (const bad of ["//evil.com", "https://evil.com", "/\\evil.com"]) {
       expect((await call(host, `/_kitshn/login?next=${encodeURIComponent(bad)}`)).status, bad).toBe(400);
       expect((await call(host, `/_kitshn/login/passkey?next=${encodeURIComponent(bad)}`)).status, bad).toBe(
@@ -2181,12 +2181,15 @@ describe("the passkey login of an Active Site (K-415)", () => {
     // A plain login of Dana gets the same answer: only her passkey Wire lets her write.
     const plain = await call(host, "/_kitshn/login?next=/room", await cookie("admin-aud", dana));
     expect(plain.headers.get("location")).toBe("/_kitshn/login/passkey?next=%2Froom");
-    const back = await call(host, "/_kitshn/login/passkey?next=/room");
-    expect([back.status, back.headers.get("location"), back.headers.get("set-cookie")]).toEqual([
-      302,
-      "/room",
-      null,
-    ]);
+    // Without a passkey token, `/_kitshn/login/passkey` answers 403 instead of looping back to `next`.
+    expect((await call(host, "/_kitshn/login/passkey?next=/room")).status).toBe(403);
+    expect(
+      (await call(host, "/_kitshn/login/passkey?next=/room", await cookie("admin-aud", dana))).status,
+    ).toBe(403);
+    // With a verified passkey token, it copies the token to the host cookie and returns to `next`.
+    const back = await call(host, "/_kitshn/login/passkey?next=/room", await cookie(aud.passkey, dana));
+    expect([back.status, back.headers.get("location")]).toEqual([302, "/room"]);
+    expect(back.headers.get("set-cookie")).toContain(`${STEP}=`);
   });
 
   it("lets a passkey writer of a site with plain writers too start at /_kitshn/login", async () => {
@@ -2299,11 +2302,22 @@ describe("the passkey login of an Active Site (K-415)", () => {
     expect((await meOf(host, { cookie: `${older}; ${newer}` }))["principalId"]).not.toBeNull();
     expect((await meOf(host, { cookie: older }))["passkey"]).toBe(true);
 
+    const danaFreshPlain = (await cookie("admin-aud", dana, "CF_Authorization", now)).cookie;
+    const erinMid = (await cookie("admin-aud", erin, "CF_Authorization", now - 30)).cookie;
+    // Order-independent: Dana's freshest token is newer than Erin's, so Dana keeps her passkey login regardless of order.
+    for (const joined of [
+      `${older}; ${erinMid}; ${danaFreshPlain}`,
+      `${danaFreshPlain}; ${older}; ${erinMid}`,
+      `${erinMid}; ${older}; ${danaFreshPlain}`,
+    ]) {
+      expect(await meOf(host, { cookie: joined })).toMatchObject({ passkey: true, level: "use" });
+    }
+
     const out = await call(host, "/_kitshn/logout", { cookie: older });
-    expect([out.status, out.headers.get("location"), out.headers.get("set-cookie")]).toEqual([
-      302,
-      "/cdn-cgi/access/logout",
+    expect([out.status, out.headers.get("location")]).toEqual([302, "/cdn-cgi/access/logout"]);
+    expect(out.headers.getSetCookie()).toEqual([
       `${STEP}=; Max-Age=0; Path=/; Secure; HttpOnly; SameSite=Lax`,
+      "CF_Authorization=; Max-Age=0; Path=/_kitshn/login/passkey; Secure; HttpOnly; SameSite=Lax",
     ]);
     expect((await call(host, "/_kitshn/logout", {}, { method: "POST" })).status).toBe(405);
   });
@@ -2318,12 +2332,16 @@ describe("the passkey login of an Active Site (K-415)", () => {
     expect((await call(host, "/", await cookie("admin-aud", dana))).headers.get("location")).toBe(
       "/_kitshn/login/passkey?next=%2F",
     );
+    // A path starting with `//` falls back to `/` instead of redirecting into a 400 on `safeNext`.
+    expect((await call(host, "//evil.com/x", await cookie("admin-aud", dana))).headers.get("location")).toBe(
+      "/_kitshn/login/passkey?next=%2F",
+    );
     // A passkey does not help Erin, and a passkey login of Dana reads the site.
     expect((await call(host, "/", await cookie("admin-aud", erin))).status).toBe(403);
     expect([302, 403]).not.toContain((await call(host, "/", await cookie(aud.passkey, dana))).status);
   });
 
-  it("runs an op button under a passkey Wire only for a passkey login of the last 10 minutes (K-1723)", async () => {
+  it("keeps op buttons at passkey: false even with a site passkey cookie (K-1723, K-415)", async () => {
     await dev("/api/state");
     const target = await opTarget("pk-op-target");
     const { host, danaId, dana, aud } = await passkeySite("pk-op", {
@@ -2341,13 +2359,12 @@ describe("the passkey login of an Active Site (K-415)", () => {
     });
     await passkeyWire(target, danaId);
     const now = Math.floor(Date.now() / 1000);
-    const pressed = async (issuedAt: number, value: string) =>
-      json(
-        await post(host, "/_kitshn/op/status", await cookie(aud.passkey, dana, STEP, issuedAt), { value }),
-      );
-    expect(await pressed(now - 11 * 60, "stale")).toMatchObject({ status: 403 });
+    const pressed = await json(
+      await post(host, "/_kitshn/op/status", await cookie(aud.passkey, dana, STEP, now - 60), {
+        value: "fresh",
+      }),
+    );
+    expect(pressed).toMatchObject({ status: 403 });
     expect(await targetKey(target, "status")).toBeNull();
-    expect(await pressed(now - 60, "fresh")).toMatchObject({ status: 200, body: { status: "ok" } });
-    expect(await targetKey(target, "status")).toBe("fresh");
   });
 });

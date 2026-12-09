@@ -30,9 +30,9 @@ kitshn has no login code. Cloudflare Access logs people in, and the reconciler c
 - **K-415** An Active Site gets up to two login apps on its host (`siteLogins`): `/_kitshn/login` for its writers with a plain login, and `/_kitshn/login/passkey` for the people whose grant needs a passkey. The plain app also admits the passkey writers, so `/_kitshn/login` works for every writer and the Worker sends a passkey writer on. The passkey app only ever holds the passkey policy, because the Worker counts its AUD alone as a passkey proof (K-1723), and only on its own host, by its exact key (`accessAudiences`). A hostname is a DNS name, never a path, so no card can make a key that ends in another card's passkey path. Traps:
   - The passkey app keeps its cookie on its own path, so it never replaces the cookie of a private site's host app. The Worker copies the passkey token that it verified to the host cookie `__Host-kitshn-passkey-token`, which lives no longer than the token, and checks that token again on each request.
   - Between the tokens of two people, the newest wins, so an old passkey cookie never outranks a new login of someone else. A passkey token wins only over a plain token of the same person.
-  - `/_kitshn/logout` drops that cookie, then the Access logout ends the host's Access session. The Access logout alone does not drop it; "Sign out everywhere" (K-110) refuses its token.
-  - A page of a private site answers a plain login whom only a passkey lets in with a 302 to the passkey path, not a 403.
-  - The passkey login lasts 24 hours for the site's own routes. An op button under a passkey Wire takes only a passkey login of the last 10 minutes, as `/op/passkey/*` does.
+  - `/_kitshn/logout` drops both `__Host-kitshn-passkey-token` and the path-scoped `CF_Authorization` cookie of `/_kitshn/login/passkey`, then the Access logout ends the host's Access session. The Access logout alone does not drop them; "Sign out everywhere" (K-110) refuses their tokens.
+  - A page of a private site answers a plain login whom only a passkey lets in with a 302 to the passkey path, not a 403. On `/_kitshn/login/passkey` itself, a caller without a verified passkey token gets 403 instead of a redirect loop.
+  - The passkey login lasts 24 hours for the site's own `/_kitshn/*` routes. Op buttons (`siteOp`) stay `passkey: false`: kernel ops under a passkey Wire require a fresh 10-minute login on `/op/passkey/*` (K-1723).
 
 ## kitshn 2 rules that v3 still cites
 
