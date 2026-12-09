@@ -19,12 +19,19 @@ import {
 } from "./card.ts";
 import { CAPABILITY_RULES, externalRules, type CapabilityRules } from "./capability-rules.ts";
 
+/** A port that a LAN door opens on every address of the machine (section 2.6). */
+const isLanPort = (port: unknown) =>
+  typeof port === "number" && Number.isInteger(port) && port >= 1 && port <= 65_535;
+
 const WorkloadConfig = CapabilityConfig.check(
   Schema.makeFilter(
     (config: Schema.JsonObject) =>
       typeof config["driver"] === "string" &&
-      (WORKLOAD_DRIVERS as readonly string[]).includes(config["driver"]),
-    { expected: `a workload with a driver of ${WORKLOAD_DRIVERS.join(", ")}` },
+      (WORKLOAD_DRIVERS as readonly string[]).includes(config["driver"]) &&
+      (config["lanPort"] === undefined || isLanPort(config["lanPort"])),
+    {
+      expected: `a workload with a driver of ${WORKLOAD_DRIVERS.join(", ")}, and a lanPort (if any) from 1 to 65535`,
+    },
   ),
 );
 

@@ -26,6 +26,25 @@ describe("the service driver", () => {
     expect([backoffMs(0), backoffMs(1), backoffMs(5), backoffMs(20)]).toEqual([1000, 2000, 32_000, 60_000]);
   });
 
+  it("never starts a service without the env of its apply after a daemon restart, and waits for the next apply", async () => {
+    const first = serviceHost();
+    await call(first.host, "service.apply", "bot", { command: ["sleep", "30"], env: { TOKEN: "secret" } });
+    await call(first.host, "service.apply", "plain", { command: ["sleep", "30"] });
+    first.plugin.stopAll();
+    // The daemon starts again on the same data: the env of `bot` was in memory only.
+    const { host } = serviceHost(first.data);
+    expect(await statusOf(host, "bot")).toMatchObject({ state: "needs-env", pid: null });
+    expect((await statusOf(host, "plain")).state).toBe("running");
+    await expect(call(host, "service.start", "bot")).rejects.toThrow("run service.apply");
+    await call(host, "service.apply", "bot", { command: ["sleep", "30"], env: { TOKEN: "secret" } });
+    expect((await statusOf(host, "bot")).state).toBe("running");
+    // A stop and a start in the same daemon keep the env.
+    await call(host, "service.stop", "bot");
+    expect((await call(host, "service.start", "bot")) as { status: ServiceStatus }).toMatchObject({
+      status: { state: "running" },
+    });
+  });
+
   it("restarts a failing process, writes its output to the spool, gives it the kitshn variables, and stops", async () => {
     const { host } = serviceHost();
     await call(host, "service.apply", "bot", {

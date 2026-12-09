@@ -890,7 +890,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       } catch {
         continue;
       }
-      const found = repoPolicyFromBody(parsed, caller.oidcRepoId ?? "");
+      const found = repoPolicyFromBody(parsed, { repoId: caller.oidcRepoId ?? "", repo: caller.externalId });
       if (found !== null) return found;
     }
     return null;
@@ -1441,7 +1441,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       graph: () => loadGraph(sql),
       configure: (cardId, configured, memberId) => this.configureActions(cardId, configured, memberId),
       schedules: (cardId) => scheduleViews(sql, cardId),
-      webhookToken: (cardId, actionName, grantedBy) => this.webhookToken(cardId, actionName, grantedBy),
+      webhookToken: (cardId, actionName, grantedBy, nonce) =>
+        this.webhookToken(cardId, actionName, grantedBy, nonce),
     });
     const backupJobs = this.backups();
     const kernel = [...introspection, deploy, device, endpoint, clipboard, actions];
@@ -1912,10 +1913,16 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   /**
-   * The token of the webhook of one Action: an HMAC of the card, the Action and the Member who defined it, under the
-   * ask binding key, so kitshn stores no token and a new `grantedBy` ends the old one.
+   * The token of the webhook of one Action: an HMAC of the card, the Action, the Member who defined it and its
+   * `webhookNonce`, under the ask binding key. kitshn stores no token; a new `grantedBy` or a new nonce
+   * (`actions.webhook_token` with `rotate`) ends the old one.
    */
-  async webhookToken(cardId: CardId, actionName: string, grantedBy: MemberId): Promise<string> {
+  async webhookToken(
+    cardId: CardId,
+    actionName: string,
+    grantedBy: MemberId,
+    nonce: string,
+  ): Promise<string> {
     const key = await crypto.subtle.importKey(
       "raw",
       await this.askKey(),
@@ -1926,7 +1933,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const mac = await crypto.subtle.sign(
       "HMAC",
       key,
-      new TextEncoder().encode(`kitshn action webhook\n${cardId}\n${actionName}\n${grantedBy}`),
+      new TextEncoder().encode(`kitshn action webhook\n${cardId}\n${actionName}\n${grantedBy}\n${nonce}`),
     );
     return `kwh_${base64url(new Uint8Array(mac))}`;
   }
@@ -1942,8 +1949,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     };
     const card = loadGraph(this.ctx.storage.sql).cards.get(cardId as CardId);
     const action = card === undefined ? undefined : actionsOf(card)[actionName];
-    if (action?.trigger !== "webhook" || action.grantedBy === undefined) return refused;
-    const expected = await this.webhookToken(cardId as CardId, actionName, action.grantedBy as MemberId);
+    if (action?.trigger !== "webhook" || action.grantedBy === undefined || action.webhookNonce === undefined)
+      return refused;
+    const expected = await this.webhookToken(
+      cardId as CardId,
+      actionName,
+      action.grantedBy as MemberId,
+      action.webhookNonce,
+    );
     const left = new TextEncoder().encode(expected);
     const right = new TextEncoder().encode(token);
     if (left.byteLength !== right.byteLength || !crypto.subtle.timingSafeEqual(left, right)) return refused;

@@ -119,6 +119,8 @@ export function createRegistry(list: readonly Plugin[]): Registry {
       const prefixes = [name, ...(op.requirementOps ?? [])].map((each) => `${each}.`);
       const requirementOp = (need: Need) => {
         if (need.op === undefined) return name;
+        // A requirement op as is, such as `exec.run` on the machine of a host command (A1).
+        if (op.requirementOps?.includes(need.op) === true) return need.op;
         const prefix = prefixes.find((each) => need.op!.startsWith(each));
         if (prefix === undefined || need.op.slice(prefix.length).includes("."))
           throw new Error(`The op ${name} names the requirement op ${need.op}, which it may not.`);

@@ -6,6 +6,7 @@
 import {
   ActiveConfigSchema,
   hasActiveFeatures,
+  machineDataProblem,
   uploadsPrefix,
   type ActiveConfig,
   type ActiveSiteBackend,
@@ -195,7 +196,8 @@ function accessToken(request: Request): string | null {
 /** The config of a card's Active Site, or null when it turns on nothing or does not decode. */
 export function activeConfigOfGrants(grants: GrantTable, cardId: CardId): ActiveConfig | null {
   const active = grants.get(cardId)?.activeSite;
-  if (active === undefined) return null;
+  // The kernel refuses such a config; a site that holds one anyway serves no Active Site route.
+  if (active === undefined || machineDataProblem(active.config) !== null) return null;
   const decoded = Schema.decodeUnknownOption(ActiveConfigSchema)(active.config);
   return decoded._tag === "Some" && hasActiveFeatures(decoded.value) ? decoded.value : null;
 }

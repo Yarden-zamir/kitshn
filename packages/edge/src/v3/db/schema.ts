@@ -528,8 +528,11 @@ const MIGRATIONS: ReadonlyArray<ReadonlyArray<string | ((sql: SqlStorage) => voi
     `UPDATE card_capabilities SET config = json_set(config, '$.kind', 'machine'), version = version + 1
      WHERE capability = 'place' AND card_id != '${PLACE_EDGE_ID}'`,
     ...PLACE_EDGE_TRIGGERS,
+    // A `file` card with no text `name` keeps no `file` key, as `fileAsSite` does for History; never `"file": null`.
     `UPDATE card_capabilities
-     SET config = json_set(json_remove(config, '$.name'), '$.driver', 'site', '$.file', json_extract(config, '$.name')),
+     SET config = CASE WHEN json_type(config, '$.name') = 'text'
+         THEN json_set(json_remove(config, '$.name'), '$.driver', 'site', '$.file', json_extract(config, '$.name'))
+         ELSE json_set(json_remove(config, '$.name'), '$.driver', 'site') END,
        version = version + 1
      WHERE capability = 'workload' AND json_extract(config, '$.driver') = 'file'`,
     migrateHistoryFileToSite,

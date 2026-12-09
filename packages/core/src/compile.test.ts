@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { compileAccess, daemonGrants, doorProjection, placeGrantTable } from "./compile.ts";
 import { buildGraph } from "./build.ts";
+import { capabilityConfigProblem, capabilitySpec } from "./capabilities.ts";
 import { KITSHN_ROOM_ID, type Wire } from "./model.ts";
 import { C, card, leaf, onCard, onRoom, room, wire, world, type WireOptions } from "./testkit.ts";
 
@@ -151,6 +152,14 @@ describe("daemon grant tables", () => {
       });
     const everyone = [wire("open", onCard("web"), "everyone")];
     expect(daemonGrants(lanWorld("lan", 8080, everyone), C("web"), 0).lanPort).toBe(8080);
+    // Lockdown closes the door, as it drops every Bypass (K-1504); a plain pause keeps it.
+    expect(daemonGrants(lanWorld("lan", 8080, everyone), C("web"), 0, "lockdown").lanPort).toBeUndefined();
+    expect(daemonGrants(lanWorld("lan", 8080, everyone), C("web"), 0, "pause").lanPort).toBe(8080);
+    // The kernel takes only a real port.
+    const workload = capabilitySpec("workload");
+    expect(capabilityConfigProblem(workload, { driver: "compose", lanPort: 8080 })).toBeNull();
+    for (const lanPort of [0, 65_536, 80.5, "8080"])
+      expect(capabilityConfigProblem(workload, { driver: "compose", lanPort })).not.toBeNull();
     // No everyone Wire: the card stays on loopback and the mesh.
     expect(daemonGrants(lanWorld("lan", 8080, []), C("web"), 0).lanPort).toBeUndefined();
     // A tunnel machine serves it through Cloudflare, and a card with no lanPort has no door.

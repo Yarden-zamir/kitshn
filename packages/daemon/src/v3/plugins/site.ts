@@ -99,6 +99,9 @@ const currentOf = (data: string, cardId: CardId) => join(siteFolderOf(data, card
 const recordOf = (data: string, cardId: CardId) => join(siteFolderOf(data, cardId), "site.json");
 export const siteSocketOf = (data: string, cardId: CardId) => join(siteFolderOf(data, cardId), "site.sock");
 
+/** Whether `path` is `base` or below it; both are real paths. */
+const within = (base: string, path: string) => path === base || path.startsWith(base + sep);
+
 /** The release that `current` points at, or null. */
 export function currentRelease(data: string, cardId: CardId): string | null {
   try {
@@ -187,7 +190,9 @@ export function serveSite(record: SiteRecord, current: string, request: Request)
   if (url.pathname.startsWith(ACTIVE_PREFIX))
     return new Response("This site turns on no Active Site features.", { status: 404, headers });
   const root = join(current, record.root);
-  const found = existsSync(root) ? resolveSitePath(root, url.pathname, record) : null;
+  // The root of a release resolves inside the release, whatever links the disk holds.
+  const inside = existsSync(root) && within(realpathSync(current), realpathSync(root));
+  const found = inside ? resolveSitePath(root, url.pathname, record) : null;
   if (found === null) return new Response("Not found.", { status: 404, headers });
   if ("listing" in found) {
     headers.set("content-type", "text/html; charset=utf-8");
@@ -337,7 +342,8 @@ export function sitePlugin({
       try {
         const { bytes } = await receiveBundle(io.stdin, archive);
         await say(`kitshn: received the site of ${cardId} (${Math.round(bytes / 1024)} KB).\n`);
-        validateTarGz(readFileSync(archive));
+        // A site is files only: no symlink, so no link in a release can point at another folder of the machine.
+        validateTarGz(readFileSync(archive), { symlinks: false });
         await must(
           runner,
           "tar extract",
@@ -354,6 +360,8 @@ export function sitePlugin({
         throw new Error(`${root} leaves the bundle.`);
       if (!existsSync(rootPath) || !lstatSync(rootPath).isDirectory())
         throw new Error(`the bundle has no folder ${root || "."}.`);
+      if (!within(realpathSync(folder), realpathSync(rootPath)))
+        throw new Error(`${root} leaves the bundle.`);
       const previous = currentRelease(data, cardId);
       writeJson(recordOf(data, cardId), {
         cardId,

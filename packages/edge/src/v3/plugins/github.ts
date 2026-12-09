@@ -1,7 +1,14 @@
 // The `github` edge plugin: capability 8 for `repo` leaves from GitHub Actions OIDC tokens with the preview `actor`
 // gate (docs/v3/architecture.md section 2.4), the `repo` capability, and the ops `github.mint_token`,
 // `github.rerun_on_allow`, `github.resolve_repo` and `github.link_repo` (the only writer of `repo`).
-import { KITSHN_ROOM_ID, cardTarget, roomTarget, type CardId, type MemberId } from "@kitshn/core";
+import {
+  KITSHN_ROOM_ID,
+  capabilityConfig,
+  cardTarget,
+  roomTarget,
+  type CardId,
+  type MemberId,
+} from "@kitshn/core";
 import { createRemoteJWKSet, jwtVerify, type JWTVerifyGetKey } from "jose";
 import { Option, Schema } from "effect";
 import {
@@ -332,6 +339,7 @@ export const RepoData = Schema.Struct({
 export type RepoData = typeof RepoData.Type;
 
 const RepoPolicySchema = Schema.Struct({
+  repo: Schema.optionalKey(Schema.String),
   repoId: Schema.optionalKey(Schema.String),
   previewTrust: Schema.optionalKey(Schema.Literals(PREVIEW_TRUST_MODES)),
   trustedActors: Schema.optionalKey(Schema.Array(Schema.String)),
@@ -343,12 +351,23 @@ const decodeRepoPolicy = Schema.decodeUnknownOption(RepoPolicySchema);
 /**
  * The preview trust settings of a `repo` capability whose `repoId` is the `repository_id` of the OIDC token. Never by
  * the `owner/name`: a name moves on a rename or transfer, and only the id that `github.link_repo` took from GitHub
- * proves which repo the card means.
+ * proves which repo the card means. A card that names the run's repo with no id was never linked by id: it fails
+ * closed to `strict` until an owner links it again, so its looser settings never apply and the default never does.
  */
-export function repoPolicyFromBody(body: unknown, oidcRepoId: string): RepoPreviewPolicy | null {
+export function repoPolicyFromBody(
+  body: unknown,
+  run: { readonly repoId: string; readonly repo: string },
+): RepoPreviewPolicy | null {
   const decoded = decodeRepoPolicy(body);
   if (Option.isNone(decoded)) return null;
-  if (oidcRepoId === "" || decoded.value.repoId === undefined || decoded.value.repoId !== oidcRepoId)
+  if (
+    decoded.value.repoId === undefined &&
+    decoded.value.repo !== undefined &&
+    run.repo !== "" &&
+    decoded.value.repo.toLowerCase() === run.repo.toLowerCase()
+  )
+    return { previewTrust: "strict" };
+  if (run.repoId === "" || decoded.value.repoId === undefined || decoded.value.repoId !== run.repoId)
     return null;
   return {
     ...(decoded.value.trustedRefs === undefined ? {} : { trustedRefs: decoded.value.trustedRefs }),
@@ -400,6 +419,10 @@ export interface GithubConfig {
 
 const Login = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/));
 const Logins = Schema.Array(Login).check(Schema.isMaxLength(100));
+/** H4: the refs whose runs act as the repo, such as `refs/heads/main` or `refs/heads/release/*`. */
+const TrustedRefs = Schema.Array(
+  Schema.String.check(Schema.isMinLength(6), Schema.isMaxLength(255), Schema.isStartingWith("refs/")),
+).check(Schema.isMaxLength(20));
 
 const RunId = Schema.String.check(Schema.isPattern(/^[1-9][0-9]{0,19}$/));
 
@@ -449,6 +472,7 @@ export function githubPlugin(config: GithubConfig): Plugin {
           previewTrust: Schema.optionalKey(Schema.Literals(PREVIEW_TRUST_MODES)),
           trustedActors: Schema.optionalKey(Logins),
           blockedActors: Schema.optionalKey(Logins),
+          trustedRefs: Schema.optionalKey(TrustedRefs),
         }),
         output: Schema.Struct({ changeId: Schema.String, repoId: Schema.NullOr(Schema.String) }),
         level: "control",
@@ -475,12 +499,27 @@ export function githubPlugin(config: GithubConfig): Plugin {
             if (error instanceof NotInstalled) throw new PluginError("not-found", error.message);
             throw error;
           }
+          // A link again of the same repo keeps each setting that the call leaves out; another repo starts fresh.
+          const card = config.cards.get(input.cardId);
+          const current =
+            card === null ? null : decodeRepoPolicy(capabilityConfig(card, "repo") ?? undefined);
+          const kept =
+            current !== null && Option.isSome(current) && current.value.repoId === resolved.repoId
+              ? current.value
+              : {};
+          const setting = <K extends "previewTrust" | "trustedActors" | "blockedActors" | "trustedRefs">(
+            key: K,
+          ) => {
+            const value = input[key] ?? kept[key];
+            return value === undefined ? {} : { [key]: value };
+          };
           const data: RepoData = {
             repo: resolved.repo.toLowerCase(),
             repoId: resolved.repoId,
-            ...(input.previewTrust === undefined ? {} : { previewTrust: input.previewTrust }),
-            ...(input.trustedActors === undefined ? {} : { trustedActors: input.trustedActors }),
-            ...(input.blockedActors === undefined ? {} : { blockedActors: input.blockedActors }),
+            ...setting("previewTrust"),
+            ...setting("trustedActors"),
+            ...setting("blockedActors"),
+            ...setting("trustedRefs"),
           };
           return {
             changeId: await config.linkRepo(input.cardId, data, context.caller.memberId),

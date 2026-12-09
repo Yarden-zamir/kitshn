@@ -4,7 +4,8 @@
 // and (re)starts it; the restart policy decides what an exit does (`always`, `on-failure`, `never`), with a backoff
 // that doubles from 1 s to 1 min and starts over after a run of a minute. Its output goes to a spool file in the log
 // folder (`service.log`, cut to its last 1 MiB on each start), which `service.logs` reads.
-// Known limit: the daemon supervises the process itself, so a daemon restart restarts each service that should run.
+// Known limit: the daemon supervises the process itself, so a daemon restart restarts each service that should run and
+// has no env; one with an env waits in `needs-env` for the next `service.apply`.
 // Revisit with a KeepAlive job-shim if a service must outlive its daemon.
 import type { CardId } from "@kitshn/core/client";
 import { Schema } from "effect";
@@ -69,10 +70,16 @@ export interface ServiceRecord {
   readonly environment: string | null;
   /** False after `service.stop`: a daemon restart leaves it stopped. */
   readonly running: boolean;
+  /**
+   * `service.apply` sent an env (secrets and values). The daemon keeps it in memory only, so after a daemon restart the
+   * service waits in `needs-env` for the next `service.apply` instead of starting without it.
+   */
+  readonly hasEnv: boolean;
 }
 
 export interface ServiceStatus {
-  readonly state: "running" | "waiting" | "stopped" | "failed";
+  /** `needs-env`: it should run, but its env went with the old daemon process; the next `service.apply` starts it. */
+  readonly state: "running" | "waiting" | "stopped" | "failed" | "needs-env";
   readonly pid: number | null;
   readonly restarts: number;
   readonly lastExit: { readonly code: number | null; readonly at: number } | null;
@@ -124,6 +131,8 @@ export function servicePlugin(options: ServicePluginOptions): MachinePlugin & { 
   const now = options.now ?? Date.now;
   const wait = options.backoff ?? backoffMs;
   const running = new Map<CardId, Supervised>();
+  /** The env of each service as `service.apply` sent it, for `service.start` after a stop. Memory only. */
+  const envs = new Map<CardId, Readonly<Record<string, string>>>();
   const record = (cardId: CardId) => readJson<ServiceRecord | null>(recordFileOf(data, cardId), null);
   const records = (): ServiceRecord[] => {
     const folder = join(data, "apps");
@@ -236,13 +245,13 @@ export function servicePlugin(options: ServicePluginOptions): MachinePlugin & { 
     start(entry);
   }
 
-  // A service that should run starts again with the daemon. Its env of secrets is gone with the old process: it runs
-  // with the kitshn variables until the next `service.apply`.
-  for (const service of records()) if (service.running) launch(service, {});
+  // A service that should run starts again with the daemon, unless it had an env: that went with the old process, and
+  // a service never starts without its secrets. It waits for the next `service.apply`.
+  for (const service of records()) if (service.running && service.hasEnv !== true) launch(service, {});
 
   const statusOf = (cardId: CardId): ServiceStatus =>
     running.get(cardId)?.status ?? {
-      state: "stopped",
+      state: record(cardId)?.running === true ? "needs-env" : "stopped",
       pid: null,
       restarts: 0,
       lastExit: null,
@@ -294,10 +303,12 @@ export function servicePlugin(options: ServicePluginOptions): MachinePlugin & { 
             recipeKey: input.recipeKey ?? null,
             environment: input.environment ?? null,
             running: true,
+            hasEnv: Object.keys(input.env ?? {}).length > 0,
           };
           prepareAppFolders(data, cardId);
           writeJson(recordFileOf(data, cardId), service);
           await stop(cardId);
+          envs.set(cardId, input.env ?? {});
           launch(service, input.env ?? {});
           return { status: statusOf(cardId) };
         },
@@ -310,8 +321,13 @@ export function servicePlugin(options: ServicePluginOptions): MachinePlugin & { 
           const service = record(cardId);
           if (service === null)
             throw new Error(`${cardId} is no service on this machine: run service.apply.`);
+          const env = envs.get(cardId);
+          if (service.hasEnv === true && env === undefined)
+            throw new Error(
+              `${cardId} needs its env, which the daemon lost when it restarted: run service.apply.`,
+            );
           writeJson(recordFileOf(data, cardId), { ...service, running: true });
-          if (!running.has(cardId)) launch({ ...service, running: true }, {});
+          if (!running.has(cardId)) launch({ ...service, running: true }, env ?? {});
           return { status: statusOf(cardId) };
         },
       },
@@ -334,6 +350,7 @@ export function servicePlugin(options: ServicePluginOptions): MachinePlugin & { 
         async run(context) {
           const cardId = cardOf(context, "service.remove");
           await stop(cardId);
+          envs.delete(cardId);
           rmSync(recordFileOf(data, cardId), { force: true });
           return {};
         },

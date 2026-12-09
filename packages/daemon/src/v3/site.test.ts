@@ -1,5 +1,5 @@
 import { describe, expect, it, onTestFinished } from "vitest";
-import { existsSync, mkdirSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { SignJWT, createLocalJWKSet, exportJWK, generateKeyPair } from "jose";
 import { AccessTable, GrantTable } from "./grants.ts";
@@ -264,6 +264,23 @@ describe("the site plugin (a site on a machine)", () => {
     expect(readdirSync(join(siteFolderOf(data, C("board")), "data", "uploads"))).toEqual([id]);
     // The backup takes the data folder beside the release.
     expect((await host.backupHook(C("board"))).paths.map((path) => path.name)).toEqual(["site", "data"]);
+  });
+
+  it("refuses a bundle with a symlink chain that would reach a folder outside the release", async () => {
+    const data = tempFolder();
+    const host = new PluginHost([staticSite(data)]);
+    onTestFinished(() => void host.call("site.remove", { cardId: C("chain"), caller: owner, input: {} }));
+    const folder = tempFolder();
+    writeFileSync(join(folder, "index.html"), "ok");
+    mkdirSync(join(folder, "d/d/d/d/d"), { recursive: true });
+    symlinkSync("../../../../..", join(folder, "d/d/d/d/d/x"));
+    symlinkSync("d/d/d/d/d/x/../../../..", join(folder, "up"));
+    const tar = Bun.spawn(["tar", "-czf", "-", "-C", folder, "."], { stdout: "pipe" });
+    const bytes = new Uint8Array(await new Response(tar.stdout).arrayBuffer());
+    const refused = await deploy(host, "chain", { hostnames: ["chain.example.com"] }, bytes);
+    expect(refused.status.code).toBe(1);
+    expect(refused.out).toContain("symlink");
+    expect(currentRelease(data, C("chain"))).toBeNull();
   });
 
   it("resolves a path only inside its root", () => {

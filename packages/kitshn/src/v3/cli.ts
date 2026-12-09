@@ -421,10 +421,22 @@ async function apply(
       io.err(`kitshn: ${key} is a ${field} app: kitshn deploy puts it on its card.`);
       continue;
     }
-    let cardId =
-      app.card ??
-      state.cards.find((card) => card.placeId === place.placeId && card.title === key)?.id ??
-      null;
+    let cardId = app.card ?? null;
+    if (cardId === null) {
+      // Without `card`, the app's card is the one of this machine named by its key that apply made: a service card, or
+      // a card that holds only Actions. A card of anything else with that name is never taken over.
+      const named = state.cards.filter((card) => card.placeId === place.placeId && card.title === key);
+      const own = named.filter((card) =>
+        field === "service"
+          ? card.look === "service"
+          : Object.keys(card.configs).every((capability) => capability === "actions"),
+      );
+      if (named.length > own.length || own.length > 1)
+        return fail(
+          `${place.name} has ${named.length === 1 ? "a card" : "cards"} named ${key} that this app does not own: give the app its card id with card.`,
+        );
+      cardId = own[0]?.id ?? null;
+    }
     if (cardId === null) {
       const made = (await callData(client, "card.create", {
         name: key,

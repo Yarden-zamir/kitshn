@@ -853,10 +853,16 @@ async function actionWebhook(
       { ok: false, error: { code: "invalid", message: "Start a webhook with POST." } },
       { status: 405 },
     );
-  const [cardId, action, ...rest] = url.pathname
-    .slice(ACTION_WEBHOOK_PREFIX.length)
-    .split("/")
-    .map(decodeURIComponent);
+  let parts: string[];
+  try {
+    parts = url.pathname.slice(ACTION_WEBHOOK_PREFIX.length).split("/").map(decodeURIComponent);
+  } catch {
+    return Response.json(
+      { ok: false, error: { code: "invalid", message: "The path is not valid URL encoding." } },
+      { status: 400 },
+    );
+  }
+  const [cardId, action, ...rest] = parts;
   const header = request.headers.get("authorization") ?? "";
   if (cardId === undefined || action === undefined || rest.length > 0 || !header.startsWith("Bearer "))
     return Response.json(

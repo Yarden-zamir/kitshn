@@ -74,6 +74,7 @@ import type { ConnectBridge } from "./connect.ts";
 import type { Broadcast } from "./events.ts";
 import { deleteCardSiteMeta } from "./site-meta.ts";
 import { trackSiteCard } from "./site-retention.ts";
+import { actionsOf } from "./exec.ts";
 import { checkActions, stampActions } from "./schedules.ts";
 import { PAUSED_MESSAGE, canClosedPrTearDown, gateDeployEnsure, pauseModeOf } from "./op.ts";
 import {
@@ -937,6 +938,8 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               context.now,
             );
           const op = `${driver}.deploy_bundle`;
+          // The preview fields come from the card alone (`previewDeployOf`), never from the caller's bundle.
+          const { previewGroup: _group, previewLimits: _limits, ...bundle } = input.bundle;
           // Opens the Session first, so an offline machine fails before anything changes on the card.
           const grant = await bridge.sessionOp(
             placeId,
@@ -954,7 +957,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                 cardId: input.cardId,
                 caller: callerOf(loadGraph(sql), caller.memberId),
                 input: {
-                  ...input.bundle,
+                  ...bundle,
                   hostnames: [...input.hostnames],
                   ...previewDeployOf(card, input.previewLimits),
                 },
@@ -980,7 +983,10 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               sql,
               input.cardId,
               "actions",
-              { config: stampActions(input.actions, caller.memberId) as JsonObject, grantedBy: null },
+              {
+                config: stampActions(input.actions, caller.memberId, actionsOf(card)) as JsonObject,
+                grantedBy: null,
+              },
               true,
             );
           if (workloadChanged || actionsChanged) {

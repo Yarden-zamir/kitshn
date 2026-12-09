@@ -212,7 +212,7 @@ interface OpBase<I extends Schema.Top> {
    * (`key`) of an op that answers a Pass. The Pass binds that key instead.
    */
   readonly unbound?: readonly string[];
-  /** Op names that `requires` may name with one more segment instead of this op, such as `values.read`. */
+  /** Op names that `requires` may name, as is or with one more segment, instead of this op, such as `values.read`. */
   readonly requirementOps?: readonly string[];
 }
 

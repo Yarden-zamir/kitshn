@@ -108,7 +108,7 @@ kitshn op actions.webhook_token '{"cardId":"nas","action":"sync"}'
 curl -X POST -H "Authorization: Bearer <token>" https://kitshn.example.com/join/hooks/actions/nas/sync
 ```
 
-The route sits below the public Access path `/join`: the token, not an Access login, proves the caller. kitshn keeps no token. Defining the Actions again makes a new token and ends the old one.
+The route sits below the public Access path `/join`: the token, not an Access login, proves the caller. kitshn keeps no token. A deploy or a new `actions.configure` keeps it. To end a token that leaked, make a new one with `kitshn op actions.webhook_token '{"cardId":"nas","action":"sync","rotate":true}'`; turning the trigger off and on again, or defining the Actions as another Member, also ends it.
 
 `actions.schedules` lists the schedules and triggers of a card. It needs `view` on the card.
 

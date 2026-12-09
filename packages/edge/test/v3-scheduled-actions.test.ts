@@ -504,20 +504,32 @@ describe("scheduled Actions", () => {
         v3Env,
       );
     expect((await hook("kwh_wrong")).status).toBe(404);
+    expect((await hook("kwh_wrong", `/join/hooks/actions/${box.app}/%E0%A4%A`)).status).toBe(400);
     expect((await hook(String(issued.data?.["token"]), `/join/hooks/actions/${box.app}/other`)).status).toBe(
       404,
     );
     const started = await hook(String(issued.data?.["token"]));
     expect(started.status).toBe(202);
     expect(jobStarts(box.messages)).toMatchObject([{ spec: { argv: ["deploy.sh"] } }]);
-    // A manual Action gets no webhook token.
-    const manual = { other: { title: "Other", level: "control", run: ["other.sh"] } };
+    // Defining the same Actions again, as each deploy does, keeps the token; a nonce that the caller sends is dropped.
+    const forged = { deploy: { ...actions.deploy, webhookNonce: "mine" } };
+    expect((await op("actions.configure", { cardId: box.app, actions: forged })).ok).toBe(true);
+    const again = await op("actions.webhook_token", { cardId: box.app, action: "deploy" });
+    expect(again.data?.["token"]).toBe(issued.data?.["token"]);
+    // A rotation ends the old token, and the new one starts the Action.
+    const rotated = await op("actions.webhook_token", { cardId: box.app, action: "deploy", rotate: true });
+    expect(rotated.data?.["token"]).not.toBe(issued.data?.["token"]);
+    expect((await hook(String(issued.data?.["token"]))).status).toBe(404);
+    expect((await hook(String(rotated.data?.["token"]))).status).not.toBe(404);
+    // A manual Action gets no webhook token, and a webhook again gets a new one.
+    const manual = { deploy: { title: "Other", level: "control", run: ["other.sh"] } };
     expect((await op("actions.configure", { cardId: box.app, actions: manual })).ok).toBe(true);
-    expect((await op("actions.webhook_token", { cardId: box.app, action: "other" })).error?.code).toBe(
+    expect((await op("actions.webhook_token", { cardId: box.app, action: "deploy" })).error?.code).toBe(
       "invalid",
     );
-    // The Actions defined again end the old token.
     expect((await op("actions.configure", { cardId: box.app, actions })).ok).toBe(true);
+    const fresh = await op("actions.webhook_token", { cardId: box.app, action: "deploy" });
+    expect(fresh.data?.["token"]).not.toBe(rotated.data?.["token"]);
     box.socket?.close(1000);
   });
 
@@ -541,6 +553,13 @@ describe("scheduled Actions", () => {
     expect([onPreview.error?.code, onPreview.error?.message]).toEqual([
       "refused",
       expect.stringContaining("pull request preview cannot schedule"),
+    ]);
+    // A triggered Action runs as production too, so it is refused there as well.
+    const hook = { title: "Hook", level: "control", run: ["hook.sh"], trigger: "webhook" };
+    const triggered = await op("actions.configure", { cardId: "pr-preview-card", actions: { hook } });
+    expect([triggered.error?.code, triggered.error?.message]).toEqual([
+      "refused",
+      expect.stringContaining("schedule or trigger"),
     ]);
     // Even if a preview card already holds a scheduled Action in storage, the scheduler never runs it.
     await inDb((sql) => {

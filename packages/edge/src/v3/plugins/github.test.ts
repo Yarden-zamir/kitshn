@@ -197,20 +197,28 @@ describe("github OIDC verifier", () => {
           trustedActors: ["alice"],
           blockedActors: ["x"],
         },
-        "42",
+        run("42"),
       ),
     ).toEqual({ previewTrust: "strict", trustedActors: ["alice"], blockedActors: ["x"] });
     // C2 + H3: only the GitHub repo id matches. A card that names the repo by name with another id gives a run of that
-    // repo no trust, and neither does a card with no id.
+    // repo no trust, and a card with no id that names the run's repo makes it strict until an owner links it by id.
     expect(
-      repoPolicyFromBody({ repo: "ann/site", repoId: "99", trustedActors: ["mallory"] }, "42"),
+      repoPolicyFromBody({ repo: "ann/site", repoId: "99", trustedActors: ["mallory"] }, run("42")),
     ).toBeNull();
-    expect(repoPolicyFromBody({ repo: "ann/site", trustedActors: ["mallory"] }, "42")).toBeNull();
-    expect(repoPolicyFromBody({ repo: "ann/site", repoId: "42" }, "")).toBeNull();
+    expect(
+      repoPolicyFromBody(
+        { repo: "ann/site", previewTrust: "same-repo", trustedActors: ["mallory"] },
+        run("42"),
+      ),
+    ).toEqual({
+      previewTrust: "strict",
+    });
+    expect(repoPolicyFromBody({ repo: "ann/other", trustedActors: ["mallory"] }, run("42"))).toBeNull();
+    expect(repoPolicyFromBody({ repo: "ann/site", repoId: "42" }, run(""))).toBeNull();
     // H4: a renamed repo keeps its card (same id), and a repo made again under the name does not (another id).
     const card = { repo: "Ann/Site", repoId: "42", trustedRefs: ["refs/heads/release/*"] };
-    expect(repoPolicyFromBody(card, "42")).toEqual({ trustedRefs: ["refs/heads/release/*"] });
-    expect(repoPolicyFromBody(card, "43")).toBeNull();
+    expect(repoPolicyFromBody(card, run("42"))).toEqual({ trustedRefs: ["refs/heads/release/*"] });
+    expect(repoPolicyFromBody(card, run("43"))).toBeNull();
   });
 
   it("H4: runs a write-trusted event on a trusted ref as the repo, and every other run as a preview", async () => {
@@ -274,8 +282,15 @@ describe("github OIDC verifier", () => {
   });
 });
 
+/** The repo of a test run: `ann/site`, with the GitHub id `repoId`. */
+const run = (repoId: string) => ({ repoId, repo: "ann/site" });
+
 describe("github ops", () => {
-  const repoCard = { id: "repo1", kind: "repo", body: { repo: "ann/site", repoId: "42" } };
+  const repoCard = {
+    id: "repo1",
+    kind: "repo",
+    body: { repo: "ann/site", repoId: "42", previewTrust: "strict", trustedRefs: ["refs/heads/main"] },
+  };
 
   async function plugin() {
     const links: { cardId: string; repo: unknown }[] = [];
@@ -350,9 +365,28 @@ describe("github ops", () => {
       }),
     ).toEqual({ changeId: "change-1", repoId: "42" });
     expect(calls).toEqual(["resolve ann/site"]);
+    // A link again of the same repo keeps the settings that the call leaves out.
     expect(links).toEqual([
-      { cardId: "repo1", repo: { repo: "ann/site", repoId: "42", trustedActors: ["bob"] } },
+      {
+        cardId: "repo1",
+        repo: {
+          repo: "ann/site",
+          repoId: "42",
+          previewTrust: "strict",
+          trustedActors: ["bob"],
+          trustedRefs: ["refs/heads/main"],
+        },
+      },
     ]);
+    await callPlugin(github, "github.link_repo", {
+      cardId: "repo1",
+      repo: "ann/site",
+      trustedRefs: ["refs/heads/main", "refs/heads/release/*"],
+    });
+    expect(links.at(-1)?.repo).toMatchObject({ trustedRefs: ["refs/heads/main", "refs/heads/release/*"] });
+    await expect(
+      callPlugin(github, "github.link_repo", { cardId: "repo1", repo: "ann/site", trustedRefs: ["main"] }),
+    ).rejects.toThrow();
     expect(github.ops?.["link_repo"]?.requires({ cardId: "repo1", repo: "ann/site" })).toEqual([
       { ...roomTarget(KITSHN_ROOM_ID), level: "control" },
       { targetKind: "card", targetId: "repo1", level: "control" },

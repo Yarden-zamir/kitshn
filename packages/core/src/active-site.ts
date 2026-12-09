@@ -954,13 +954,25 @@ export const EDGE_ONLY_FEATURES = [
   "crons",
 ] as const satisfies readonly (keyof ActiveConfig)[];
 
-/** Why a site on a machine cannot hold this `data` config, or null. */
+/**
+ * Why a site on a machine cannot hold this `data` config, or null. A named query there runs on the event loop of the
+ * daemon with no deadline, so `WITH RECURSIVE`, which can loop for ever, is refused. Known limit: revisit when
+ * `site.db` moves to a Bun Worker that a deadline can stop.
+ */
 export function machineDataProblem(config: Readonly<Record<string, unknown>>): string | null {
   const used = EDGE_ONLY_FEATURES.filter((feature) => config[feature] !== undefined);
-  return used.length === 0
-    ? null
-    : `A site on a machine has no ${used.join(", ")}: they run on place-edge only.`;
+  if (used.length > 0) return `A site on a machine has no ${used.join(", ")}: they run on place-edge only.`;
+  const queries = config["queries"];
+  const named = typeof queries === "object" && queries !== null ? Object.entries(queries) : [];
+  for (const [name, query] of named) {
+    const sql = (query as { sql?: unknown } | null)?.sql;
+    const words = typeof sql === "string" ? (withoutStrings(sql)?.match(WORD) ?? []) : [];
+    if (words.some((word) => word.toUpperCase() === "RECURSIVE"))
+      return `The query ${name} uses WITH RECURSIVE, which a site on a machine does not run: it could stop the daemon.`;
+  }
+  return null;
 }
+
 export type ActiveFeature = (typeof ACTIVE_FEATURES)[number];
 
 /** Whether a config turns on any runtime feature. Only then does the site get a backend and the split login app. */

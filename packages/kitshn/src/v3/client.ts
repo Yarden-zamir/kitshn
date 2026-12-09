@@ -34,7 +34,6 @@ export interface OpClient {
   readonly server: string;
   call<K extends OpName>(name: K, input: unknown, options?: CallOptions): Promise<OpAnswer<OpOutput<K>>>;
   call(name: string, input: unknown, options?: CallOptions): Promise<OpAnswer>;
-  /** Uploads a Compose source archive to R2 for `cardId` and returns `{ bundleId }`. */
 }
 
 /** The header of the JSON input of an op with a raw body. The same name as `INPUT_HEADER` of the Worker. */

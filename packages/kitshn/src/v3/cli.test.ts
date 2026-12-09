@@ -347,6 +347,36 @@ export default defineApps({
     expect(server.calls.filter((call) => call.path === "/op/card.create")).toHaveLength(1);
     expect(err.join("\n")).toContain("docs is a site app: kitshn deploy");
   });
+
+  it("never takes over a card of another kind that shares the name of an app without card", async () => {
+    files({
+      "kitshn.recipe.ts": `import { defineApps, service } from "kitshn";
+export default defineApps({ sync: service({ command: ["rclone", "sync", "a", "b"] }) });
+`,
+    });
+    const answer = (call: Recorded): Reply =>
+      call.path === "/op/state.read"
+        ? run({
+            places: [{ placeId: "box", name: "box", connected: true, protocol: "4.2.0" }],
+            rooms: [],
+            cards: [
+              {
+                id: "photos",
+                name: "sync",
+                look: "compose",
+                placeId: "box",
+                capabilities: { workload: { config: { driver: "compose" } } },
+              },
+            ],
+            myAsks: [],
+            asksToAnswer: [],
+          })
+        : run({});
+    expect(await cli(["apply", "--machine", "box"], answer, { GITHUB_REPOSITORY: "" })).toBe(EXIT.failed);
+    expect(err.join("\n")).toContain("give the app its card id with card");
+    expect(op("service.apply")).toBeUndefined();
+    expect(op("card.create")).toBeUndefined();
+  });
 });
 
 describe("kitshn deploy", () => {

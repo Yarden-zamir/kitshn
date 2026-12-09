@@ -6,7 +6,13 @@ import { EVERYONE_MEMBER_ID, type CardId, type Graph, type MemberId } from "@kit
 import { Schema } from "effect";
 import { ACTION_TRIGGERS, RecipeActions } from "../../../../kitshn/src/v3/recipe.ts";
 import { actionsOf } from "../kernel/exec.ts";
-import { checkActions, stampActions, type Actions, type ScheduleView } from "../kernel/schedules.ts";
+import {
+  checkActions,
+  newWebhookNonce,
+  stampActions,
+  type Actions,
+  type ScheduleView,
+} from "../kernel/schedules.ts";
 import { CardIdSchema, PluginError, callOp, onCard, type Plugin } from "./contract.ts";
 
 export interface ActionsPluginConfig {
@@ -18,7 +24,12 @@ export interface ActionsPluginConfig {
    * The token of the webhook of one Action, bound to the Member who defined the Actions: a new `grantedBy` (the Actions
    * defined again) makes a new token, and the old one stops working.
    */
-  readonly webhookToken: (cardId: CardId, actionName: string, grantedBy: MemberId) => Promise<string>;
+  readonly webhookToken: (
+    cardId: CardId,
+    actionName: string,
+    grantedBy: MemberId,
+    nonce: string,
+  ) => Promise<string>;
 }
 
 const ScheduleViewSchema = Schema.Struct({
@@ -59,14 +70,19 @@ export function actionsPlugin(config: ActionsPluginConfig): Plugin {
             actions,
             context.now,
           );
-          const stamped = Object.keys(actions).length === 0 ? null : stampActions(actions, memberId);
+          const stamped =
+            Object.keys(actions).length === 0 ? null : stampActions(actions, memberId, actionsOf(card));
           return { changeId: await config.configure(card.id, stamped, memberId) };
         },
       }),
       webhook_token: callOp({
         description:
-          "The token of the webhook of an Action with trigger webhook. POST /join/hooks/actions/<cardId>/<action> with Authorization: Bearer <token> starts it as a Job of the Member who defined it. Defining the Actions again makes a new token.",
-        input: Schema.Struct({ cardId: CardIdSchema, action: Schema.String }),
+          "The token of the webhook of an Action with trigger webhook. POST /join/hooks/actions/<cardId>/<action> with Authorization: Bearer <token> starts it as a Job of the Member who defined it. rotate: true makes a new token and ends the old one; a deploy keeps it.",
+        input: Schema.Struct({
+          cardId: CardIdSchema,
+          action: Schema.String,
+          rotate: Schema.optionalKey(Schema.Boolean),
+        }),
         output: Schema.Struct({ token: Schema.String, path: Schema.String }),
         ...onCard("control"),
         async run(context, input) {
@@ -74,14 +90,30 @@ export function actionsPlugin(config: ActionsPluginConfig): Plugin {
             throw new PluginError("refused", "A pull request run gets no webhook token.");
           const card = config.graph().cards.get(input.cardId);
           if (card === undefined) throw new PluginError("not-found", `No card ${input.cardId}.`);
-          const action = actionsOf(card)[input.action];
+          const actions = actionsOf(card);
+          const action = actions[input.action];
           if (action?.trigger !== "webhook" || action.grantedBy === undefined)
             throw new PluginError(
               "invalid",
               `Card ${input.cardId} has no Action ${input.action} with trigger webhook.`,
             );
+          let nonce = action.webhookNonce;
+          if (input.rotate === true) {
+            // A recorded change of the Actions; the Action keeps the Member who defined it, so its runs keep their Wires.
+            nonce = newWebhookNonce();
+            await config.configure(
+              card.id,
+              { ...actions, [input.action]: { ...action, webhookNonce: nonce } },
+              context.caller.memberId,
+            );
+          }
+          if (nonce === undefined)
+            throw new PluginError(
+              "invalid",
+              `The Action ${input.action} has no webhook token yet: rotate it, or define the Actions again.`,
+            );
           return {
-            token: await config.webhookToken(card.id, input.action, action.grantedBy as MemberId),
+            token: await config.webhookToken(card.id, input.action, action.grantedBy as MemberId, nonce),
             path: `/join/hooks/actions/${encodeURIComponent(card.id)}/${encodeURIComponent(input.action)}`,
           };
         },

@@ -452,6 +452,71 @@ describe("/connect", () => {
     daemon.socket.close();
   });
 
+  it("needs exec.run on the machine for service.apply, which runs a command of the caller's choice (A1)", async () => {
+    const object = v3Env.KITSHN.getByName("kitshn");
+    const key = await seedWithMachine();
+    await runInDurableObject(object, (_, durable) => {
+      putCard(durable.storage.sql, {
+        ...legacyCard({ id: "bot", kind: "site", placeId: "vps-1", roomId: PRIVATE_ROOM_ID, body: {} }),
+        capabilities: { workload: { version: 1, config: { driver: "service" }, grantedBy: null } },
+      });
+      // Partner controls the service card only, not the machine.
+      putWire(durable.storage.sql, {
+        id: "w-partner-bot",
+        targetKind: "card",
+        targetId: "bot",
+        who: "partner",
+        level: "control",
+        ops: null,
+        needsPasskey: false,
+        asks: null,
+        endsAt: null,
+      });
+    });
+    const daemon = await connect();
+    await answer(daemon, key, V3_PROTOCOL);
+    daemon.send({
+      type: "status",
+      version: "3.0.0",
+      os: "linux",
+      plugins: [
+        {
+          plugin: "service",
+          version: "3.0.0",
+          external: false,
+          capability: { workload: ["service"] },
+          ops: [
+            { name: "service.apply", mode: "call", level: "control" },
+            { name: "service.stop", mode: "call", level: "control", lowersAccess: true },
+          ],
+        },
+      ],
+    });
+    daemon.socket.addEventListener("message", (event) => {
+      if (typeof event.data !== "string") return;
+      const message = JSON.parse(event.data) as Message;
+      if (message.type === "op") daemon.send({ type: "result", id: message["id"], ok: true, data: null });
+    });
+    await daemon.next("grants");
+    await waitDaemonStatus("vps-1", 1);
+    const forwarded = () => daemon.messages.filter((message) => message.type === "op").map((op) => op["op"]);
+    try {
+      const apply = { cardId: "bot", command: ["sh", "-c", "id"] };
+      expect((await op("partner", "service.apply", apply)).status).toBe(403);
+      // Control on the card still stops it.
+      expect((await op("partner", "service.stop", { cardId: "bot" })).status).toBe(200);
+      expect(forwarded()).toEqual(["service.stop"]);
+      expect((await op("owner", "service.apply", apply)).status).toBe(200);
+      expect(forwarded()).toEqual(["service.stop", "service.apply"]);
+    } finally {
+      await runInDurableObject(object, (_, durable) => {
+        durable.storage.sql.exec("DELETE FROM wires WHERE id = 'w-partner-bot'");
+        durable.storage.sql.exec("DELETE FROM cards WHERE id = 'bot'");
+      });
+      daemon.socket.close();
+    }
+  });
+
   it("runs a built-in machine op that lowers access during a lockdown, and no other machine op (K-1504)", async () => {
     const object = v3Env.KITSHN.getByName("kitshn");
     const key = await seedWithMachine();
@@ -1699,17 +1764,6 @@ describe("the CSRF guard of kernel writes (C1)", () => {
         expect(response.status, `${path} ${JSON.stringify(headers)}`).toBe(403);
         expect(await response.text()).toContain("another site");
       }
-    // The bundle upload of the map takes a login too.
-    const upload = await browserWrite(
-      "/op/bundle",
-      {
-        "content-type": "application/gzip",
-        origin: "https://app.example.com",
-        [INPUT_HEADER]: '{"cardId":"x"}',
-      },
-      "bytes",
-    );
-    expect(upload.status).toBe(403);
   });
 
   it("takes a same-origin browser write only as JSON, and any write of a client that is no browser", async () => {
@@ -5170,6 +5224,9 @@ describe("machine metrics and Compose health (protocol 4.1)", () => {
           environment: "production",
           recipeKey: "groceries",
           dump: null,
+          // A caller cannot put a card in another preview group or give it a cap of its own.
+          previewGroup: "minecraft",
+          previewLimits: { cpus: 64, memoryBytes: 1 },
         },
         previewLimits: { cpus: 1, memory: "512m" },
       });
@@ -5188,6 +5245,27 @@ describe("machine metrics and Compose health (protocol 4.1)", () => {
       previewGroup: "groceries",
       previewLimits: { cpus: 1, memoryBytes: 512 * 1024 * 1024 },
     });
+    // The bundle op of the daemon opens only through deploy.start, never as a plugin op of its own.
+    daemon.send({
+      type: "status",
+      version: "3.0.0",
+      os: "linux",
+      plugins: [
+        {
+          plugin: "compose",
+          version: "3.0.0",
+          external: false,
+          capability: { workload: ["compose"] },
+          ops: [{ name: "compose.deploy_bundle", mode: "session", level: "control" }],
+        },
+      ],
+    });
+    await waitDaemonStatus("vps-1", 1);
+    const direct = await op("owner", "compose.deploy_bundle", { cardId: "groceries", key: thumbprint });
+    expect([direct.status, (direct.body as { error?: { message: string } }).error?.message]).toEqual([
+      403,
+      expect.stringContaining("runs only through deploy.start"),
+    ]);
     daemon.socket.close();
   });
 

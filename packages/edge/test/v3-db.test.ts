@@ -587,6 +587,7 @@ describe("migrateV3", () => {
       old("loop", "compose-app", { title: "Loop", previewOf: "loop", pr: 2 }, "mac");
       old("docs", "site", { name: "Docs", hostname: "docs.example.com", active: { state: true } });
       old("share", "file", { name: "report.pdf", hostname: null });
+      old("blank", "file", { hostname: null });
       old("vault", "secret-store", { allowInPreviews: false, name: "Vault" });
       old("flags", "value-store", { name: "Flags" });
       old("api", "endpoint", {
@@ -658,6 +659,8 @@ describe("migrateV3", () => {
       expect(getCard(sql, "docs")!.placeId).toBe("place-edge");
       expect(getCard(sql, "share")!.placeId).toBe("place-edge");
       expect(config("share")).toEqual({ workload: { driver: "site", file: "report.pdf", hostname: null } });
+      // A file card with no name gets no `file` key, never `"file": null`.
+      expect(config("blank")).toEqual({ workload: { driver: "site", hostname: null } });
       expect(() => sql.exec("DELETE FROM cards WHERE id = 'place-edge'")).toThrow(/place-edge card stays/);
       expect(() =>
         sql.exec(

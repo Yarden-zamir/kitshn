@@ -177,6 +177,8 @@ export const ACTION_TIMEOUT_MAX_MS = 24 * 60 * 60 * 1000;
  * - `notify`: when a run pushes its caller; a scheduled run pushes `grantedBy`.
  * - `cwd`: the folder of a host Action. `secrets`: stores whose keys the process gets; each needs `use`.
  * - `grantedBy`: the Member who defined the Actions. Only kitshn writes it; a scheduled run checks that Member's Wires.
+ * - `webhookNonce`: a random part of the token of a webhook Action. Only kitshn writes it; `actions.webhook_token` with
+ *   `rotate` makes a new one, which ends the old token.
  */
 export const RecipeAction = Schema.Struct({
   title: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(80)),
@@ -209,6 +211,7 @@ export const RecipeAction = Schema.Struct({
   ),
   secrets: Schema.optionalKey(ExecStores),
   grantedBy: Schema.optionalKey(Schema.String),
+  webhookNonce: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(64))),
 });
 export type RecipeAction = typeof RecipeAction.Type;
 /** The Actions of an app, by name. A deploy writes them to the `actions` key of the card body. */
@@ -319,6 +322,7 @@ function actionIssues(
     for (const problem of actionProblems(action, field === "compose"))
       issue(`actions.${name}.${problem.field}`, problem.message);
     if (action.grantedBy !== undefined) issue(`actions.${name}.grantedBy`, "kitshn sets grantedBy.");
+    if (action.webhookNonce !== undefined) issue(`actions.${name}.webhookNonce`, "kitshn sets webhookNonce.");
     const used = new Set(action.run.flatMap(placeholdersOf));
     const declared = action.params ?? {};
     for (const placeholder of used)

@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { AccessTable, GrantTable } from "./grants.ts";
 import { PluginHost } from "./plugin.ts";
 import { gzipSync } from "node:zlib";
-import { composePlugin, deployComposeSession, validateTarGz } from "./plugins/compose.ts";
+import { composePlugin, deployComposeSession, receiveBundle, validateTarGz } from "./plugins/compose.ts";
 import { localhostPlugin } from "./plugins/localhost.ts";
 import { DOOR_SECONDS, portsPlugin } from "./plugins/ports.ts";
 import type { Caller } from "./protocol.ts";
@@ -605,6 +605,37 @@ describe("validateTarGz", () => {
     expect(() => validateTarGz(makeTarGz([{ name: "hard", type: "1", link: "compose.yml" }]))).toThrow(
       "disallowed tar entry type",
     );
+  });
+
+  it("refuses a chain of symlinks that leaves the root, and every symlink of a site", () => {
+    // Each link alone stays inside the root as text; followed one after the other, `up` reaches the parent folder.
+    const chain = makeTarGz([
+      { name: "d/d/d/d/d/x", type: "2", link: "../../../../.." },
+      { name: "up", type: "2", link: "d/d/d/d/d/x/../../../.." },
+    ]);
+    expect(() => validateTarGz(chain)).toThrow("climbs after a name");
+    expect(() =>
+      validateTarGz(
+        makeTarGz([
+          { name: "a/x", type: "2", link: ".." },
+          { name: "up", type: "2", link: "a/x" },
+        ]),
+      ),
+    ).toThrow("passes through symlink 'a/x'");
+    const inside = makeTarGz([{ name: "sub/link", type: "2", link: "../compose.yml" }]);
+    expect(() => validateTarGz(inside, { symlinks: false })).toThrow("contains a symlink");
+  });
+
+  it("caps the bundle before and after gunzip, so a gzip bomb fails", async () => {
+    // A small archive that unpacks to far more than the cap.
+    const bomb = new Uint8Array(gzipSync(new Uint8Array(4 * 1024 * 1024)));
+    expect(() => validateTarGz(bomb, { maxTarBytes: 1024 * 1024 })).toThrow("unpacks to more than");
+    const archive = join(tempFolder(), "b.tar.gz");
+    const stdin = (async function* () {
+      yield new TextEncoder().encode('{"env":{}}\n');
+      for (let i = 0; i < 4; i++) yield new Uint8Array(1024);
+    })();
+    await expect(receiveBundle(stdin, archive, 3000)).rejects.toThrow("larger than 3000 bytes");
   });
 });
 

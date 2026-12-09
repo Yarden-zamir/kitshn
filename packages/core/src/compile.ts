@@ -195,7 +195,9 @@ export function daemonGrants(
     });
   }
   const card = graph.cards.get(cardId);
-  const lanPort = card === undefined || !publicView ? null : lanDoorPort(graph, card);
+  // K-1504: Lockdown drops every Bypass, and a LAN door is one, so it closes too.
+  const lanPort =
+    card === undefined || !publicView || pauseMode === "lockdown" ? null : lanDoorPort(graph, card);
   const data = card === undefined || workloadDriver(card) !== "site" ? null : capabilityConfig(card, "data");
   return {
     cardId,

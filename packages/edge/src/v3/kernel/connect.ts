@@ -71,7 +71,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 import * as store from "../db/store.ts";
 import { ACCESS_KIND } from "../migrate/import.ts";
 import { appKey } from "../reconcile/plan.ts";
-import { CardIdSchema, PluginError, callOp, type Plugin } from "../plugins/contract.ts";
+import { CardIdSchema, PluginError, callOp, type Need, type Plugin } from "../plugins/contract.ts";
 import { appendJobOutput, readJobOutputState } from "./deploy.ts";
 import { sha256Hex } from "./asks.ts";
 import { previewDeployOf } from "./deploy.ts";
@@ -86,7 +86,7 @@ const ComposeDeployFields = Schema.Struct({
   actions: Schema.optionalKey(RecipeActions),
   previewLimits: Schema.optionalKey(RecipePreviewLimits),
 });
-import { endJob, jobEvent, startedJob } from "./exec.ts";
+import { actionsOf, endJob, jobEvent, startedJob } from "./exec.ts";
 import { STATS_TIMEOUT_MS, applyCardHealth, applyCardHealthSync, type StatsRuntime } from "./stats.ts";
 import { machineZoneRefusal, pauseModeOf } from "./op.ts";
 import {
@@ -478,6 +478,13 @@ export interface SessionHooks {
 
 /** The Compose deploy of a machine, which also writes the Actions of its recipe to the card. */
 const COMPOSE_DEPLOY_OP = "compose.deploy";
+/**
+ * A1: machine ops that run a command of the caller's choice on the host, so they need what `exec.run` needs on the
+ * machine (`exec.run` or full control), as a host Action does (`actionGrants`); `control` on the card is not enough.
+ */
+const HOST_COMMAND_OPS: ReadonlySet<string> = new Set(["service.apply"]);
+/** The short name of the bundle deploy of a machine driver, which only `deploy.start` opens. */
+const DEPLOY_BUNDLE_OP = "deploy_bundle";
 /** The rollback of a Compose app, which gets its env from the stores when the caller sends none (#384). */
 const COMPOSE_ROLLBACK_OP = "compose.rollback";
 
@@ -1338,7 +1345,13 @@ export class ConnectBridge {
     const base = {
       input: MachineTarget,
       level: spec.level,
-      requires: () => [{ ...cardTarget(cardId), level: spec.level }],
+      requires: (): Need[] => [
+        { ...cardTarget(cardId), level: spec.level },
+        ...(HOST_COMMAND_OPS.has(name)
+          ? [{ ...cardTarget(placeId), level: "control" as const, op: "exec.run" }]
+          : []),
+      ],
+      ...(HOST_COMMAND_OPS.has(name) ? { requirementOps: ["exec.run"] } : {}),
       description: `The op ${short} of the ${kind} plugin on the machine ${placeId}.`,
       ...(job === undefined ? {} : { job }),
       // K-1504: only a built-in plugin may run during a Pause, so an external plugin cannot opt out of it.
@@ -1414,13 +1427,20 @@ export class ConnectBridge {
             unbound: ["key"],
             output: Schema.Unknown,
             run: (context) =>
-              this.sessionOp(placeId, cardId, name, rawInput, {
-                memberId: context.caller.memberId,
-                preview: context.caller.preview,
-                passkey: context.caller.passkey ?? false,
-                requirements: [{ ...cardTarget(cardId), level: spec.level, op: name }],
-                spec: { kind: "op", ...message(context.caller.memberId) },
-              }),
+              short === DEPLOY_BUNDLE_OP
+                ? Promise.reject(
+                    new PluginError(
+                      "refused",
+                      `${name} runs only through deploy.start, which checks the hostnames, the preview and the Actions.`,
+                    ),
+                  )
+                : this.sessionOp(placeId, cardId, name, rawInput, {
+                    memberId: context.caller.memberId,
+                    preview: context.caller.preview,
+                    passkey: context.caller.passkey ?? false,
+                    requirements: [{ ...cardTarget(cardId), level: spec.level, op: name }],
+                    spec: { kind: "op", ...message(context.caller.memberId) },
+                  }),
           });
     return { kind, ops: { [short]: op } };
   }
@@ -1540,7 +1560,14 @@ export class ConnectBridge {
         sql,
         cardId,
         "actions",
-        { config: stampActions(actions, caller.memberId) as JsonObject, grantedBy: null },
+        {
+          config: stampActions(
+            actions,
+            caller.memberId,
+            actionsOf(store.getCard(sql, cardId) ?? { capabilities: {} }),
+          ) as JsonObject,
+          grantedBy: null,
+        },
         true,
       )
     )

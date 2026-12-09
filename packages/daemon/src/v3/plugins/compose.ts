@@ -274,12 +274,29 @@ function planOf(
 
 const KEEP = () => keepReleases(process.env["KITSHN_KEEP_RELEASES"]);
 
+/** The most bytes of a bundle as it comes over the Session (compressed). */
+export const MAX_BUNDLE_BYTES = 256 * 1024 * 1024;
+/** The most bytes of a bundle after gunzip, so a gzip bomb fails before it fills memory or the disk. */
+export const MAX_BUNDLE_TAR_BYTES = 1024 * 1024 * 1024;
+
 /**
  * Validates every entry in a gzipped tar archive before extraction so crafted archives cannot escape the staging
- * directory via absolute paths, `..` traversal, unsafe symlinks, symlinked ancestors, hardlinks, or device nodes.
+ * directory via absolute paths, `..` traversal, unsafe symlinks, symlinked ancestors, hardlinks, or device nodes. A
+ * symlink target may climb only before its first name (`../../a`, never `a/../..`) and never through another symlink
+ * of the archive, so no chain of links leaves the root. `symlinks: false` refuses every symlink.
  */
-export function validateTarGz(bytes: Uint8Array): void {
-  const tar = gunzipSync(bytes);
+export function validateTarGz(
+  bytes: Uint8Array,
+  { symlinks: allowSymlinks = true, maxTarBytes = MAX_BUNDLE_TAR_BYTES } = {},
+): void {
+  let tar: Uint8Array;
+  try {
+    tar = gunzipSync(bytes, { maxOutputLength: maxTarBytes });
+  } catch (error) {
+    if ((error as { code?: unknown }).code === "ERR_BUFFER_TOO_LARGE")
+      throw new Error(`source bundle unpacks to more than ${maxTarBytes} bytes.`);
+    throw error;
+  }
   const decoder = new TextDecoder();
   const readStr = (start: number, len: number): string => {
     let end = start;
@@ -385,12 +402,24 @@ export function validateTarGz(bytes: Uint8Array): void {
         }
       }
       if (typeFlag === "2") {
+        if (!allowSymlinks) throw new Error(`source bundle contains a symlink '${entryPath}'.`);
         if (linkTarget === "" || linkTarget.includes("\0") || linkTarget.startsWith("/")) {
           throw new Error(`source bundle contains unsafe symlink '${entryPath}' -> '${linkTarget}'.`);
+        }
+        const targetSegments = linkTarget.split("/").filter((seg) => seg !== "" && seg !== ".");
+        const firstName = targetSegments.findIndex((seg) => seg !== "..");
+        if (firstName >= 0 && targetSegments.slice(firstName).includes("..")) {
+          throw new Error(`source bundle symlink '${entryPath}' -> '${linkTarget}' climbs after a name.`);
         }
         const resolved = posix.normalize(posix.join(posix.dirname(normalized), linkTarget));
         if (resolved === ".." || resolved.startsWith("../") || resolved.startsWith("/")) {
           throw new Error(`source bundle symlink '${entryPath}' escapes archive root.`);
+        }
+        const through = resolved.split("/");
+        for (let i = 1; i <= through.length; i++) {
+          const passed = through.slice(0, i).join("/");
+          if (symlinks.has(passed))
+            throw new Error(`source bundle symlink '${entryPath}' passes through symlink '${passed}'.`);
         }
         symlinks.add(normalized);
       }
@@ -409,16 +438,21 @@ const BUNDLE_HEADER_MAX_BYTES = 1024 * 1024;
 export async function receiveBundle(
   stdin: AsyncIterable<Uint8Array>,
   archiveFile: string,
+  maxBytes = MAX_BUNDLE_BYTES,
 ): Promise<{ readonly env: Readonly<Record<string, string>>; readonly bytes: number }> {
   let head = new Uint8Array(0);
   let header: typeof BundleHeader.Type | null = null;
   let bytes = 0;
   const file = openSync(archiveFile, "w", 0o600);
   try {
+    const take = (chunk: Uint8Array) => {
+      bytes += chunk.byteLength;
+      if (bytes > maxBytes) throw new Error(`the bundle is larger than ${maxBytes} bytes.`);
+      writeSync(file, chunk);
+    };
     for await (const chunk of stdin) {
       if (header !== null) {
-        writeSync(file, chunk);
-        bytes += chunk.byteLength;
+        take(chunk);
         continue;
       }
       const joined = new Uint8Array(head.byteLength + chunk.byteLength);
@@ -431,9 +465,7 @@ export async function receiveBundle(
         continue;
       }
       header = decode(BundleHeader, JSON.parse(new TextDecoder().decode(joined.subarray(0, newline))));
-      const rest = joined.subarray(newline + 1);
-      writeSync(file, rest);
-      bytes += rest.byteLength;
+      take(joined.subarray(newline + 1));
     }
   } finally {
     closeSync(file);
@@ -476,7 +508,8 @@ export async function deployComposeSession(
       try {
         const { env, bytes } = await receiveBundle(io.stdin, archiveFile);
         emit(`kitshn: received the source bundle of ${cardId} (${Math.round(bytes / 1024)} KB).\n`);
-        // Known limit: the check reads the whole archive into memory. Revisit if bundles grow past a few hundred MB.
+        // Known limit: the check reads the whole archive (at most MAX_BUNDLE_BYTES) and its tar (at most
+        // MAX_BUNDLE_TAR_BYTES) into memory. Revisit if bundles grow past a few hundred MB.
         validateTarGz(readFileSync(archiveFile));
         const extractArgs: [string, ...string[]] =
           process.platform === "linux"

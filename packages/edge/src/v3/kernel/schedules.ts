@@ -84,7 +84,7 @@ export const placeOf = (
 /**
  * What defining these Actions needs from a Member besides `control` on the card. A1: a host Action runs a command on
  * the machine, so it needs what `exec.run` needs there: `exec.run` or full control; a Wire for deploys only, such as
- * `deploy.compose_start`, is not enough. A Compose Action runs inside the project's containers, which the card's
+ * `deploy.start`, is not enough. A Compose Action runs inside the project's containers, which the card's
  * controller controls already. A2: each card whose values an Action injects needs `secrets.read.*` (`readAllNeed`), as
  * `exec.run --secrets` does.
  */
@@ -119,13 +119,13 @@ export function checkActions(
   if (entries.length === 0) return;
   if (caller.memberId === EVERYONE_MEMBER_ID)
     throw new PluginError("refused", "Only a signed-in Member defines Actions.");
-  // Scheduled runs execute with `preview: false` and can inject production stores, so pull-request callers and
-  // pull-request preview cards may never schedule Actions.
+  // Scheduled and triggered runs execute with `preview: false` and can inject production stores, so pull-request
+  // callers and pull-request preview cards may never schedule or trigger Actions.
   if (
-    entries.some(([, action]) => action.schedule !== undefined) &&
+    entries.some(([, action]) => action.schedule !== undefined || action.trigger !== undefined) &&
     (caller.preview === true || previewOf(card) !== null)
   )
-    throw new PluginError("refused", "A pull request preview cannot schedule Actions.");
+    throw new PluginError("refused", "A pull request preview cannot schedule or trigger Actions.");
   const placeId = placeOf(card);
   if (placeId === null)
     throw new PluginError("invalid", `Card ${card.id} runs on no machine, so it has no Actions.`);
@@ -146,11 +146,30 @@ export function checkActions(
   }
 }
 
-/** The Actions with `grantedBy` set to the Member who defines them; any value that the caller sent is dropped. */
-export const stampActions = (actions: Actions, memberId: MemberId): Actions =>
-  Object.fromEntries(
-    Object.entries(actions).map(([name, action]) => [name, { ...action, grantedBy: memberId }]),
+/**
+ * The Actions with `grantedBy` set to the Member who defines them, and a `webhookNonce` on each webhook Action: the one
+ * that `previous` (the Actions on the card now) holds for it, so a deploy keeps its token, else a new one. Any value
+ * that the caller sent is dropped.
+ */
+export function stampActions(actions: Actions, memberId: MemberId, previous: Actions): Actions {
+  return Object.fromEntries(
+    Object.entries(actions).map(([name, action]) => {
+      const { webhookNonce: _sent, ...rest } = action;
+      const kept = previous[name]?.trigger === "webhook" ? previous[name]?.webhookNonce : undefined;
+      return [
+        name,
+        {
+          ...rest,
+          grantedBy: memberId,
+          ...(action.trigger === "webhook" ? { webhookNonce: kept ?? newWebhookNonce() } : {}),
+        },
+      ];
+    }),
   );
+}
+
+/** 128 random bits for the token of a webhook Action. */
+export const newWebhookNonce = () => crypto.randomUUID().replaceAll("-", "");
 
 const keyOf = (cardId: string, actionName: string) => JSON.stringify([cardId, actionName]);
 
