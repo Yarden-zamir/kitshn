@@ -1020,6 +1020,8 @@
 }
 .ent-code figcaption {
   display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem 0.8rem;
   justify-content: space-between;
   align-items: center;
   font-family: var(--mono);

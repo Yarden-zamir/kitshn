@@ -54,6 +54,8 @@
         );
       } else {
         const fromY = (from.y + from.b) / 2;
+        // A wire starts at the edge of the box, even if a long line of the row runs on under its scroll.
+        from.r = Math.min(from.r, box(fileBox).r);
         const bend = (h.x - from.r) / 2;
         wires[id].in.setAttribute(
           "d",

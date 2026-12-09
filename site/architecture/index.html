@@ -16,12 +16,12 @@
     <meta property="og:image:height" content="640" />
     <meta name="twitter:card" content="summary_large_image" />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-    <link rel="stylesheet" href="/style.css?v=20261205" />
-    <link rel="stylesheet" href="/architecture/how.css?v=20261205" />
+    <link rel="stylesheet" href="/style.css?v=20261208" />
+    <link rel="stylesheet" href="/architecture/how.css?v=20261208" />
     <script>
       document.documentElement.classList.add("js");
     </script>
-    <script src="/architecture/how.js?v=20261205" defer></script>
+    <script src="/architecture/how.js?v=20261208" defer></script>
   </head>
   <body>
     <header class="wrap top card">
@@ -58,10 +58,44 @@
           </li>
         </ul>
         <nav class="jump" aria-label="On this page">
+          <a href="#nouns">The four nouns</a>
           <a href="#follow">Request paths</a>
           <a href="#access">Rooms, Wires and Access</a>
+          <a href="#ops">Ops, agents and machines</a>
           <a href="#state">Data storage</a>
         </nav>
+      </section>
+
+      <section class="wrap" id="nouns">
+        <div class="head">
+          <h2>Four nouns, one rule</h2>
+          <p class="lede">
+            Everything on the map is one of four things. One function, <code>effectiveAudience</code>, reads them for every
+            check: the map, Access, the daemons and the admin lockout guard all get the same answer.
+          </p>
+        </div>
+        <div class="facts nouns">
+          <div class="card fact reveal">
+            <span class="fact-icon" aria-hidden="true">🃏</span>
+            <h3>Card</h3>
+            <p>A site, app, machine, repo, store, file or port. Each card lives in one Room.</p>
+          </div>
+          <div class="card fact reveal">
+            <span class="fact-icon" aria-hidden="true">🏠</span>
+            <h3>Room and Folder</h3>
+            <p>A Room holds Wires. A Folder is a Room inside a Room and keeps the Room's Wires. The top Room <code>kitshn</code> reaches every card, so its <code>control</code> Wire makes an owner.</p>
+          </div>
+          <div class="card fact reveal">
+            <span class="fact-icon" aria-hidden="true">🧵</span>
+            <h3>Wire</h3>
+            <p>Gives a Member <code>view</code>, <code>use</code> or <code>control</code> on a Room or card. It can name some ops only, end at a time, need a passkey, or ask an approver first.</p>
+          </div>
+          <div class="card fact reveal">
+            <span class="fact-icon" aria-hidden="true">👥</span>
+            <h3>Member</h3>
+            <p>A person, token, repo or machine; an account that joins several sign-ins of one person; or a group. <code>Everyone</code> is a built-in Member, so public access is an ordinary Wire.</p>
+          </div>
+        </div>
       </section>
 
       <!-- The explorer: the parts in three zones, and journeys that light up the path a request takes. how.js draws the
@@ -267,7 +301,7 @@
               <dd><code>values</code>: app values, and secrets, encrypted</dd>
               <dd><code>cf_objects</code>: what the reconciler wants and what Cloudflare holds</dd>
               <dt>R2</dt>
-              <dd>Pages and files, backups of Compose apps, a daily copy of kitshn's state without the values</dd>
+              <dd>Pages and files, backups of Compose apps, and the source of a deploy while it runs</dd>
               <dt>Access, DNS, routes, tunnels</dt>
               <dd>Compiled from the map by one reconciler. kitshn can rebuild them at any time.</dd>
             </dl>
@@ -278,8 +312,9 @@
               <dt>A file only the daemon user reads</dt>
               <dd>The machine token and the tunnel token</dd>
               <dt>The disk</dt>
-              <dd>Compose data and logs</dd>
-              <dd>30 days of CPU, memory and disk samples</dd>
+              <dd>Compose data and logs, the last 5 releases of each Compose app, and the output of each Job</dd>
+              <dt>The daemon's memory</dt>
+              <dd>24 hours of CPU, memory and disk samples</dd>
               <dt>Never on the disk</dt>
               <dd>The keys of <code>kitshn vault run</code> and the GitHub tokens of <code>kitshn git-cred</code>. kitshn hands them to the command and writes them to no file</dd>
             </dl>
@@ -299,6 +334,47 @@
         </div>
       </section>
 
+      <section class="wrap" id="ops">
+        <div class="head">
+          <h2>Ops, agents and machines</h2>
+          <p class="lede">
+            Every action is an op. The map, the <code>kitshn</code> command and agents call the same ops under the same rule.
+          </p>
+        </div>
+        <div class="facts">
+          <div class="card fact reveal">
+            <span class="fact-icon" aria-hidden="true">🧰</span>
+            <h3>One endpoint, three doors</h3>
+            <p>The map and the CLI call <code>/op/&lt;plugin&gt;.&lt;op&gt;</code>. Agents call the MCP server at <code>/mcp</code>, or <code>kitshn mcp</code> on their own computer. A Wire that asks first gives the caller an <code>/ask</code> link.</p>
+          </div>
+          <div class="card fact reveal">
+            <span class="fact-icon" aria-hidden="true">🪪</span>
+            <h3>Attested agents</h3>
+            <p>An agent on a machine gets a short attestation, sent as <code>X-Kitshn-Attest</code>. kitshn acts as that agent, never as the machine, and the agent gets only the Wires on it or on its group.</p>
+          </div>
+          <div class="card fact reveal">
+            <span class="fact-icon" aria-hidden="true">🛰️</span>
+            <h3>Sessions over the tunnel</h3>
+            <p><code>kitshn run</code>, <code>ssh</code>, <code>cp</code>, <code>forward</code> and live logs move their bytes in a Session: one WebSocket to the machine through its tunnel. The op answers a Pass, and the daemon checks it. No bytes pass through the Durable Object.</p>
+          </div>
+          <div class="card fact reveal">
+            <span class="fact-icon" aria-hidden="true">🛡️</span>
+            <h3>Admin lockout guard</h3>
+            <p>kitshn refuses any change or undo that leaves no person with permanent, full control of the Room <code>kitshn</code>.</p>
+          </div>
+          <div class="card fact reveal">
+            <span class="fact-icon" aria-hidden="true">🧯</span>
+            <h3>Pause and Lockdown</h3>
+            <p>Pause stops every change and new Ask, while ops that only take access away still run. Lockdown also puts public cards behind an Access login.</p>
+          </div>
+          <div class="card fact reveal">
+            <span class="fact-icon" aria-hidden="true">↩️</span>
+            <h3>History and Undo</h3>
+            <p>Each change is a row in <code>changes</code> with its actor and time, kept 90 days, and the map can undo it.</p>
+          </div>
+        </div>
+      </section>
+
       <section class="wrap card pad">
         <h2>Further reading</h2>
         <p>
@@ -314,7 +390,7 @@
       <a href="https://github.com/Yarden-zamir/kitshn">Source on GitHub</a>
       <a href="https://github.com/Yarden-zamir/kitshn/blob/main/docs/README.md">Docs</a>
       <a href="https://github.com/Yarden-zamir/kitshn/blob/main/LICENSE">MIT license</a>
-      <a href="https://kitshn-legacy.yarden-zamir.com">KitSHn 1</a>
+      <a href="https://github.com/Yarden-zamir/kitshn-1">KitSHn 1</a>
     </footer>
   </body>
 </html>

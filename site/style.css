@@ -50,6 +50,10 @@ html {
   scroll-behavior: smooth;
   overflow-x: clip;
 }
+/* A jump to a section stops below the sticky header, not under it. */
+section[id] {
+  scroll-margin-top: 5rem;
+}
 body {
   margin: 0;
   font: 1rem/1.55 var(--sans);
@@ -1040,7 +1044,7 @@ section {
 .grid {
   display: grid;
   gap: 1.2rem;
-  grid-template-columns: repeat(auto-fill, minmax(min(17rem, 100%), 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(22rem, 100%), 1fr));
 }
 .grid > .card {
   min-width: 0;
@@ -1237,6 +1241,7 @@ figcaption {
   list-style: none;
 }
 .fm-file li {
+  min-width: 0;
   padding: 0.1rem 0.8rem;
   border-left: 3px solid var(--info);
   transition: background 240ms ease;
@@ -1244,8 +1249,12 @@ figcaption {
 .fm-file li.home {
   border-left-color: var(--warning);
 }
+/* A live line lights up in the colour of where it runs, dark enough that the code on it stays readable. */
 .fm-file li.live {
-  background: var(--raised);
+  background: color-mix(in srgb, var(--info) 22%, var(--code-bg));
+}
+.fm-file li.home.live {
+  background: color-mix(in srgb, var(--warning) 22%, var(--code-bg));
 }
 .c-kw {
   color: var(--accent);

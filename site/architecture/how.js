@@ -45,17 +45,17 @@ const PARTS = {
   r2: {
     name: "R2",
     where: "Cloudflare",
-    does: "Pages and files, encrypted backups of Compose apps, a daily copy of kitshn's state without the values, and the source of a deploy while it runs.",
+    does: "Pages and files, encrypted backups of Compose apps, and the source of a deploy while it runs.",
   },
   daemon: {
     name: "kitshn daemon",
     where: "Your machine",
-    does: "One binary per machine. It runs cloudflared and the machine plugins: compose for Docker apps, localhost for dev servers, ports for game servers, and exec. External plugins such as T3 Code talk to it over a local socket. It keeps one WebSocket to the Durable Object.",
+    does: "One binary per machine. It runs cloudflared and the machine plugins: compose for Docker apps, localhost for dev servers, ports for game servers, and exec for kitshn run, ssh, cp and forward. Their bytes flow in Sessions through the tunnel. External plugins such as T3 Code talk to it over a local socket. It keeps one WebSocket to the Durable Object.",
   },
   compose: {
     name: "Compose app",
     where: "Your machine",
-    does: "Built at low CPU priority and started on a Unix socket that cloudflared reaches directly. Its data and logs stay on the machine's disk; backups of its volumes go to R2.",
+    does: "Built on the machine and started on a Unix socket that cloudflared reaches directly. Its data and logs stay on the machine's disk; backups of its volumes go to R2.",
   },
   live: {
     name: "Local port",
@@ -199,7 +199,7 @@ const JOURNEYS = {
       },
       {
         t: "kitshn creates the card",
-        d: "kitshn creates the card in the Room of the recipe (read only on this first deploy) and gives the repo a control Wire on it. The GitHub App reruns the waiting run, and later pushes deploy with no Ask.",
+        d: "kitshn creates the card in the Room that you approved (the recipe's suggest is read only on this first deploy) and gives the repo a control Wire on it. The GitHub App reruns the waiting run, and later pushes deploy with no Ask.",
         go: [["do", "worker", "github"]],
         say: { do: ["+ card  + Wire", "ok"], github: "rerun" },
       },
@@ -220,7 +220,7 @@ const JOURNEYS = {
       },
       {
         t: "The daemon builds it",
-        d: "The daemon checks the Compose file, builds at low CPU priority and starts the app on a Unix socket. Logs stream back to the Actions step.",
+        d: "The daemon checks the Compose file, builds it and starts the app on a Unix socket. Logs stream back to the Actions step.",
         go: [["daemon", "compose"]],
         say: { compose: ["running", "ok"] },
       },
