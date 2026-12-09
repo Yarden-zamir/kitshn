@@ -35,7 +35,7 @@ import { Option, Schema } from "effect";
 import { V3_VERSION_KEY, migrateV3 } from "../db/schema.ts";
 import * as store from "../db/store.ts";
 import { ACCESS_KIND, importV2, upgradeImportedV2 } from "../migrate/import.ts";
-import { FILE_KIND, REPO_KIND, SITE_KIND } from "../shared/kinds.ts";
+import { FILE_KIND, REPO_KIND, SECRET_STORE, SITE_KIND } from "../shared/kinds.ts";
 import { SITE_RETENTION_MS, deletedSites, forgetDeletedSite, nextSitePurge } from "./site-retention.ts";
 import type { ContentLogin } from "../plugins/cf-access.ts";
 import { PluginError, isPluginOff, type Plugin, type PluginOff } from "../plugins/contract.ts";
@@ -48,7 +48,16 @@ import {
 } from "../plugins/github.ts";
 import { RegistryError, createRegistry, type Registry } from "../plugins/registry.ts";
 import { sqlAllowedRuns, sqlCards, sqlValues } from "../plugins/sql.ts";
-import { answerableAsks, answersAsk, askUrl, askView, callerAsks, sha256Hex, type AskSpec } from "./asks.ts";
+import {
+  answerableAsks,
+  answersAsk,
+  askState,
+  askUrl,
+  askView,
+  callerAsks,
+  sha256Hex,
+  type AskSpec,
+} from "./asks.ts";
 import { askBindingKey, readSecret, secretOnce, secretsKey, writeSecret } from "./secrets.ts";
 import { CONNECT_PING, CONNECT_PONG } from "../../../../daemon/src/v3/protocol.ts";
 import { ACTIVE_JOB_STATES } from "../db/schema.ts";
@@ -99,12 +108,25 @@ import {
 } from "./cloudflare.ts";
 import { Writer } from "./changes.ts";
 import {
+  DEFAULT_MAX_ATTEMPTS,
+  HOOK_STORE_OP,
   activeConfigOf,
+  cronPayload,
+  grantUses,
+  hookBody,
   hookTokenCards,
   hookTokenName,
+  inboundStore,
+  isJsonObject,
+  opButtonInput,
+  secretsEqual,
   type ActiveConfig,
+  type CronFire,
+  type CronSchedule,
   type HookResolution,
+  type Json,
   type SecretRef,
+  type SiteOpAnswer,
 } from "../shared/active-site.ts";
 import { queueSitesOnPlace, resolveHook } from "./hooks.ts";
 import {
@@ -155,6 +177,7 @@ import {
   VAPID_META_KEY,
   askPushMessage,
   askPushTargets,
+  devicesOf,
   jobEndPush,
   jobPushes,
   machinePush,
@@ -982,16 +1005,16 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     targets: readonly PushDeviceTarget[],
     message: object,
     { urgency, event }: { readonly urgency: PushOptions["urgency"]; readonly event: string },
-  ): Promise<void> {
-    if (targets.length === 0) return;
+  ): Promise<number> {
+    if (targets.length === 0) return 0;
     const sql = this.ctx.storage.sql;
     const jwk = store.getMeta(sql, VAPID_META_KEY);
     const host = this.deployment()?.host;
-    if (jwk === null || host === undefined) return;
+    if (jwk === null || host === undefined) return 0;
     const key = await vapidKey(jwk);
-    if (key === null) return;
+    if (key === null) return 0;
     const options: PushOptions = { urgency, topic: await pushTopic(event) };
-    await Promise.all(
+    const delivered = await Promise.all(
       targets.map(async ({ viewer, device }) => {
         const target = { endpoint: device.endpoint, p256dh: device.keys.p256dh, auth: device.keys.auth };
         try {
@@ -999,11 +1022,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           if (result === "gone") removePushDevice(sql, viewer, device.id);
           else if (result === "refused")
             console.warn(`The push service refused the VAPID key for device ${device.id} (401 or 403).`);
+          return result === "delivered";
         } catch (pushError) {
           console.warn(`v3 push to device ${device.id} failed`, pushError);
+          return false;
         }
       }),
     );
+    return delivered.filter(Boolean).length;
   }
 
   /** Runs a push in `waitUntil`, after the caller answered. A push that fails is logged and breaks nothing else. */
@@ -1362,9 +1388,172 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return resolveContent(this.ctx.storage.sql, request, { login, now: Date.now() });
   }
 
-  /** RPC of the Worker: the Active Site of a host and who calls it, for its `/_kitshn/*` routes. */
-  activeSite(hostname: string, login: ContentLogin | null): ActiveSiteAnswer {
-    return resolveActiveSite(this.ctx.storage.sql, hostname, { login, now: Date.now() });
+  /**
+   * RPC of the Worker: the Active Site of a host and who calls it, for its `/_kitshn/*` routes. `service` is the client
+   * id of an Access service token, which only an inbound webhook route sends.
+   */
+  activeSite(hostname: string, login: ContentLogin | null, service: string | null = null): ActiveSiteAnswer {
+    return resolveActiveSite(this.ctx.storage.sql, hostname, { login, now: Date.now() }, service);
+  }
+
+  /** The `active` config of a site card now, or null. */
+  private siteConfig(siteId: string): ActiveConfig | null {
+    const card = store.getCard(this.ctx.storage.sql, siteId as CardId);
+    return card?.kind === SITE_KIND ? activeConfigOf(card.body) : null;
+  }
+
+  /**
+   * RPC of the Worker: one op button call (`/_kitshn/op/<name>`). The op runs as the caller's own leaf, under their own
+   * Wires, Asks and passkey, and may reach only the card of the button while its configurer still holds the call
+   * (`siteButtonRefusal`). The router checked CSRF, Pause and the level on the site.
+   */
+  async siteOp(
+    siteId: string,
+    button: string,
+    caller: { readonly leafId: MemberId; readonly passkey: boolean },
+    given: Json,
+  ): Promise<SiteOpAnswer> {
+    const fail = (httpStatus: number, code: string, message: string): SiteOpAnswer => ({
+      status: "error",
+      httpStatus,
+      code,
+      message,
+    });
+    const ops = this.siteConfig(siteId)?.ops;
+    if (ops === undefined || !Object.hasOwn(ops, button))
+      return fail(404, "not-found", `This site has no op button ${button}.`);
+    const config = ops[button]!;
+    if (caller.leafId === EVERYONE_MEMBER_ID) return fail(401, "sign-in", "Sign in to use this button.");
+    if (config.grantedBy === undefined)
+      return fail(403, "refused", `The op button ${button} has no grant; run site.configure again.`);
+    if (!isJsonObject(given)) return fail(400, "invalid", "The input of an op button is a JSON object.");
+    const outcome = await this.op(
+      {
+        memberId: caller.leafId,
+        passkey: caller.passkey,
+        preview: false,
+        ask: {
+          intent: `The op button ${button} of the site ${siteId}.`,
+          requestedDuration: "once",
+          labels: null,
+        },
+        plugin: null,
+        siteButton: { cardId: config.cardId as CardId, grantedBy: config.grantedBy as MemberId },
+      },
+      config.op,
+      opButtonInput(config, given),
+    );
+    const { result } = outcome;
+    if (result.ok) return { status: "ok", data: result.data };
+    if ("askId" in result)
+      return {
+        status: "ask",
+        askId: result.askId,
+        url: askUrl(this.deployment()?.host ?? null, result.askId),
+      };
+    return fail(STATUS[result.error.code], result.error.code, result.error.message);
+  }
+
+  /** RPC of the Worker: the state of an Ask, only for the leaf that made it (`/_kitshn/ask/<askId>`); else null. */
+  siteAskState(askId: string, leafId: MemberId): store.Ask["state"] | null {
+    if (leafId === EVERYONE_MEMBER_ID) return null;
+    const ask = store.getAsk(this.ctx.storage.sql, askId as AskId);
+    return ask === null || ask.caller !== leafId ? null : askState(ask, Date.now());
+  }
+
+  /**
+   * RPC of the Worker: whether `token` is the secret of the inbound webhook `name`, read from its store as the Member
+   * who configured it, while that Member still uses the store. Pause and any failure count as no. The secret never
+   * leaves the kernel.
+   */
+  async inboundSecretMatches(siteId: string, name: string, token: string): Promise<boolean> {
+    const sql = this.ctx.storage.sql;
+    const inbound = this.siteConfig(siteId)?.inbound;
+    if (inbound === undefined || !Object.hasOwn(inbound, name) || pauseModeOf(sql) !== "off") return false;
+    const config = inbound[name]!;
+    const ref = inboundStore(config);
+    const graph = loadGraph(sql);
+    if (ref === null || graph.cards.get(ref.storeId as CardId)?.kind !== SECRET_STORE) return false;
+    if (!grantUses(graph, config.grantedBy, ref.storeId, HOOK_STORE_OP, Date.now())) return false;
+    let secret: string;
+    try {
+      secret = await this.readHookStore(config.grantedBy as MemberId, ref);
+    } catch (readError) {
+      if (readError instanceof PluginError) return false;
+      throw readError;
+    }
+    return secretsEqual(token, secret);
+  }
+
+  /**
+   * RPC of the Worker: a Web Push from an Active Site (`/_kitshn/notify`) to the devices of its configured recipients
+   * only. The title names the site, so a site cannot pass for kitshn itself. Returns how many devices took it.
+   */
+  async siteNotify(
+    siteId: string,
+    message: { readonly title: string; readonly body: string; readonly path: string },
+  ): Promise<number> {
+    const sql = this.ctx.storage.sql;
+    const graph = loadGraph(sql);
+    const card = graph.cards.get(siteId as CardId);
+    const notify = card?.kind === SITE_KIND ? activeConfigOf(card.body)?.notify : undefined;
+    if (card === undefined || notify?.enabled !== true) return 0;
+    const address = cardAddress(card);
+    if (typeof address === "string") return 0;
+    const leaves = notify.recipients.flatMap((id) => {
+      const member = graph.members.get(id as MemberId);
+      if (member === undefined) return [];
+      return member.kind === "leaf" ? [member.id] : [...(graph.leavesOf.get(member.id) ?? [])];
+    });
+    const host = address.url.hostname;
+    const tag = `site:${siteId}`;
+    return this.deliverPush(
+      devicesOf(sql, leaves),
+      {
+        id: `${tag}:${crypto.randomUUID()}`,
+        tag,
+        title: `${host}: ${message.title}`,
+        body: message.body,
+        // The service worker opens only paths of the kitshn host; `url` is the page of the site.
+        path: "/",
+        url: `${address.url.origin}${message.path}`,
+      },
+      { urgency: "normal", event: tag },
+    );
+  }
+
+  /**
+   * RPC of `SiteDO`: what the cron `name` of a site sends now, read fresh from the map. `paused` while kitshn is paused
+   * (the run is skipped, never queued), null when the cron or its hook went.
+   */
+  resolveCron(siteId: string, name: string, scheduledAt: number): CronFire | "paused" | null {
+    const config = this.siteConfig(siteId);
+    const crons = config?.crons;
+    const hooks = config?.hooks;
+    if (crons === undefined || hooks === undefined || !Object.hasOwn(crons, name)) return null;
+    const cron = crons[name]!;
+    if (!Object.hasOwn(hooks, cron.hook)) return null;
+    if (pauseModeOf(this.ctx.storage.sql) !== "off") return "paused";
+    const hook = hooks[cron.hook]!;
+    const body = hookBody(hook.envelope, {
+      actor: { principalId: null, name: null, kind: "cron", sets: [] },
+      cardId: siteId,
+      hook: cron.hook,
+      at: Date.now(),
+      payload: cronPayload(name, scheduledAt, cron.payload as Json | undefined),
+    });
+    return {
+      schedule: cron.schedule,
+      hook: cron.hook,
+      delivery: hook.delivery ?? "sync",
+      body: JSON.stringify(body),
+      maxAttempts: hook.maxAttempts ?? DEFAULT_MAX_ATTEMPTS,
+    };
+  }
+
+  /** Subclasses with a `SITE_DO` binding override this to hand the crons of a site to its `SiteDO`. */
+  protected syncSiteCrons(_cardId: CardId, _crons: readonly CronSchedule[]): Promise<void> {
+    return Promise.resolve();
   }
 
   /**
@@ -1375,10 +1564,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const sql = this.ctx.storage.sql;
     const now = Date.now();
     let hadLive = false;
+    let hadCrons = false;
     const changeId = this.ctx.storage.transactionSync(() => {
       const card = store.getCard(sql, cardId);
       if (card === null) throw new PluginError("not-found", `No card ${cardId}.`);
-      hadLive = activeConfigOf(card.body)?.live === true;
+      const before = activeConfigOf(card.body);
+      hadLive = before?.live === true;
+      hadCrons = Object.keys(before?.crons ?? {}).length > 0;
       const body =
         typeof card.body === "object" && card.body !== null && !Array.isArray(card.body) ? card.body : {};
       const writer = new Writer(sql);
@@ -1392,6 +1584,16 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         }),
       );
     }
+    // Known limit: a change.undo of site.configure does not reach SiteDO; each cron run reads the map again
+    // (`resolveCron`), so a removed cron stops, but a cron that an Undo brings back waits for the next configure.
+    const crons = Object.entries(active.crons ?? {}).map(([name, cron]) => ({
+      name,
+      schedule: cron.schedule,
+    }));
+    if (hadCrons || crons.length > 0)
+      await this.syncSiteCrons(cardId, crons).catch((error: unknown) => {
+        console.error(`v3 site ${cardId} crons not synced`, error);
+      });
     this.publish([{ event: { type: "graph.changed", changeId }, to: "all" }]);
     await this.reconcileSoon();
     return changeId;

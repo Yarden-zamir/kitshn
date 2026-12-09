@@ -36,6 +36,13 @@ import {
   takeTurnstile,
   type HookConfig,
   type Json,
+  cronProblem,
+  nextCronTime,
+  notifyMessage,
+  opButtonInput,
+  secretsEqual,
+  DEFAULT_NOTIFY_RATE_LIMIT,
+  type OpButtonConfig,
 } from "./active-site.ts";
 
 describe("Active Site helpers", () => {
@@ -347,5 +354,197 @@ describe("collection, query and upload configs", () => {
     expect(importProblem({ version: 1, kv: [{ ...kv, key: "me" }] })).toMatch(/reserved/);
     const many = Array.from({ length: MAX_ROWS_PER_COLLECTION + 1 }, (_, i) => ({ ...row, id: `r${i}` }));
     expect(importProblem({ version: 1, rows: many })).toMatch(/more than/);
+  });
+});
+
+describe("crons", () => {
+  const at = (text: string) => Date.parse(`${text}Z`);
+  const next = (schedule: string, after: string) => {
+    const time = nextCronTime(schedule, at(after));
+    return time === null ? null : new Date(time).toISOString().slice(0, 16);
+  };
+
+  it("finds the next minute strictly after a time, in UTC", () => {
+    expect(next("* * * * *", "2026-03-01T10:00:00")).toBe("2026-03-01T10:01");
+    expect(next("* * * * *", "2026-03-01T10:00:59")).toBe("2026-03-01T10:01");
+    expect(next("*/15 * * * *", "2026-03-01T10:14:00")).toBe("2026-03-01T10:15");
+    expect(next("*/15 * * * *", "2026-03-01T10:45:00")).toBe("2026-03-01T11:00");
+    expect(next("0 9 * * *", "2026-03-01T09:00:00")).toBe("2026-03-02T09:00");
+    expect(next("30 2,14 * * *", "2026-03-01T03:00:00")).toBe("2026-03-01T14:30");
+    expect(next("0 8-17/3 * * *", "2026-03-01T12:00:00")).toBe("2026-03-01T14:00");
+    expect(next("59 23 31 12 *", "2026-12-31T23:59:00")).toBe("2027-12-31T23:59");
+  });
+
+  it("follows months, the 31st, leap years and days of the week", () => {
+    expect(next("0 0 31 * *", "2026-04-01T00:00:00")).toBe("2026-05-31T00:00");
+    expect(next("0 0 29 2 *", "2026-01-01T00:00:00")).toBe("2028-02-29T00:00");
+    expect(next("0 0 1 */6 *", "2026-02-01T00:00:00")).toBe("2026-07-01T00:00");
+    // 2026-03-01 is a Sunday; 0 and 7 both mean Sunday.
+    expect(next("0 12 * * 0", "2026-03-01T13:00:00")).toBe("2026-03-08T12:00");
+    expect(next("0 12 * * 7", "2026-03-01T11:00:00")).toBe("2026-03-01T12:00");
+    expect(next("0 9 * * 1-5", "2026-03-06T10:00:00")).toBe("2026-03-09T09:00");
+    // Both day fields restricted: either matches (the 15th, or a Monday).
+    expect(next("0 0 15 * 1", "2026-03-10T00:00:00")).toBe("2026-03-15T00:00");
+    expect(next("0 0 15 * 1", "2026-03-15T00:00:00")).toBe("2026-03-16T00:00");
+    // A day field that starts with * matches every day, so only the other one counts.
+    expect(next("0 0 */10 * 1", "2026-03-02T00:00:00")).toBe("2026-03-09T00:00");
+  });
+
+  it("refuses bad fields, ranges and schedules that never run", () => {
+    expect(cronProblem("0 0 * * *")).toBeNull();
+    expect(cronProblem(" 5,10 1-3/2 1 1-12 0-7 ")).toBeNull();
+    for (const bad of [
+      "",
+      "* * * *",
+      "* * * * * *",
+      "60 * * * *",
+      "* 24 * * *",
+      "* * 0 * *",
+      "* * 32 * *",
+      "* * * 13 *",
+      "* * * * 8",
+      "5-1 * * * *",
+      "*/0 * * * *",
+      "1/5 * * * *",
+      "1-2-3 * * * *",
+      "a * * * *",
+      "-1 * * * *",
+      "1,,2 * * * *",
+      "0 0 * JAN *",
+      "0 0 30 2 *",
+      "0 0 31 4,6,9,11 *",
+    ])
+      expect(cronProblem(bad), bad).not.toBeNull();
+    expect(nextCronTime("0 0 30 2 *", 0)).toBeNull();
+  });
+});
+
+describe("op buttons, inbound webhooks, notify and crons", () => {
+  const decode = (active: unknown) => Schema.decodeUnknownOption(ActiveConfigSchema)(active)._tag;
+  const button = (more: Record<string, unknown> = {}) => ({ cardId: "app", op: "compose.restart", ...more });
+
+  it("turns the site active for each of them", () => {
+    expect(hasActiveFeatures({ ops: { restart: button() as OpButtonConfig } })).toBe(true);
+    expect(
+      hasActiveFeatures({ inbound: { gh: { auth: "wire", target: { kind: "kv", key: "last" } } } }),
+    ).toBe(true);
+    expect(hasActiveFeatures({ notify: { enabled: true, recipients: [] } })).toBe(true);
+    expect(hasActiveFeatures({ notify: { enabled: false, recipients: [] } })).toBe(false);
+    expect(hasActiveFeatures({ crons: { daily: { schedule: "0 0 * * *", hook: "h" } } })).toBe(true);
+  });
+
+  it("accepts valid configs and refuses a browser override of the card or a fixed key", () => {
+    expect(
+      decode({
+        ops: {
+          restart: button({ fixedInput: { service: "web" }, allowInputKeys: ["reason"], level: "control" }),
+        },
+        inbound: {
+          gh: {
+            auth: { secretStore: { storeId: "vault", key: "GH_SECRET" } },
+            target: { kind: "collection", collection: "events" },
+          },
+          last: {
+            auth: "wire",
+            target: { kind: "kv", key: "last", mode: "patch" },
+            rateLimit: { max: 5, windowSec: 60 },
+          },
+        },
+        notify: { enabled: true, recipients: ["owner"], level: "control", rateLimit: false },
+        crons: { nightly: { schedule: "0 3 * * *", hook: "backup", payload: { full: true } } },
+      }),
+    ).toBe("Some");
+    for (const bad of [
+      { ops: { restart: button({ fixedInput: { cardId: "other" } }) } },
+      { ops: { restart: button({ allowInputKeys: ["cardId"] }) } },
+      { ops: { restart: button({ fixedInput: { service: "web" }, allowInputKeys: ["service"] }) } },
+      { ops: { restart: button({ op: "" }) } },
+      { ops: { restart: button({ op: "restart" }) } },
+      { ops: { restart: button({ op: "Compose.Restart" }) } },
+      { ops: { restart: button({ allowInputKeys: ["a.b"] }) } },
+      { ops: { restart: button({ level: "view" }) } },
+      { ops: { Restart: button() } },
+      { ops: Object.fromEntries(Array.from({ length: 33 }, (_, i) => [`b${i}`, button()])) },
+      { inbound: { gh: { auth: "token", target: { kind: "kv", key: "x" } } } },
+      { inbound: { gh: { auth: "wire", target: { kind: "kv", key: "state" } } } },
+      { inbound: { gh: { auth: "wire", target: { kind: "kv", key: "a/b" } } } },
+      { inbound: { gh: { auth: "wire", target: { kind: "collection", collection: "Bad" } } } },
+      {
+        inbound: {
+          gh: {
+            auth: { secretStore: { storeId: "vault", key: "bad-key" } },
+            target: { kind: "kv", key: "x" },
+          },
+        },
+      },
+      {
+        inbound: Object.fromEntries(
+          Array.from({ length: 17 }, (_, i) => [`i${i}`, { auth: "wire", target: { kind: "kv", key: "x" } }]),
+        ),
+      },
+      { notify: { enabled: true, recipients: Array.from({ length: 21 }, (_, i) => `m${i}`) } },
+      { crons: { nightly: { schedule: "0 3 * *", hook: "backup" } } },
+      { crons: { nightly: { schedule: "0 0 30 2 *", hook: "backup" } } },
+      { crons: { nightly: { schedule: "0 3 * * *", hook: "Bad Hook" } } },
+      {
+        crons: Object.fromEntries(
+          Array.from({ length: 17 }, (_, i) => [`c${i}`, { schedule: "* * * * *", hook: "h" }]),
+        ),
+      },
+    ])
+      expect(decode(bad), JSON.stringify(bad).slice(0, 100)).toBe("None");
+  });
+
+  it("builds op input from allowed keys only, and never lets the browser change fixed keys or the card", () => {
+    const config = button({ fixedInput: { service: "web" }, allowInputKeys: ["reason"] }) as OpButtonConfig;
+    const input = opButtonInput(
+      config,
+      JSON.parse('{"reason":"slow","service":"db","cardId":"other","extra":1,"__proto__":{"x":1}}') as Record<
+        string,
+        Json
+      >,
+    );
+    expect(input).toEqual({ reason: "slow", service: "web", cardId: "app" });
+    expect(Object.getPrototypeOf(input)).toBe(Object.prototype);
+  });
+
+  it("reads a notification: a title, an optional body and a path of the site only", () => {
+    expect(notifyMessage({ title: "Build done" })).toEqual({ title: "Build done", body: "", path: "/" });
+    expect(notifyMessage({ title: "Hi", body: "b", path: "/runs/4?x=1#top" })).toEqual({
+      title: "Hi",
+      body: "b",
+      path: "/runs/4?x=1#top",
+    });
+    for (const bad of [
+      null,
+      "text",
+      {},
+      { title: "" },
+      { title: " " },
+      { title: "x".repeat(121) },
+      { title: "x", body: "x".repeat(301) },
+      { title: "x", path: "https://evil.example/" },
+      { title: "x", path: "//evil.example/" },
+      { title: "x", path: "/\\evil.example" },
+      { title: "x", path: "relative" },
+      { title: "x", path: "/a b" },
+      { title: "x", path: 5 },
+      { title: "x", recipients: ["someone"] },
+    ] as Json[])
+      expect("problem" in notifyMessage(bad), JSON.stringify(bad)).toBe(true);
+  });
+
+  it("defaults the notify rate limit only where everyone uses the site", () => {
+    expect(rateLimitOf({}, true, DEFAULT_NOTIFY_RATE_LIMIT)).toEqual(DEFAULT_NOTIFY_RATE_LIMIT);
+    expect(rateLimitOf({}, false, DEFAULT_NOTIFY_RATE_LIMIT)).toBeNull();
+    expect(rateLimitOf({ rateLimit: false }, true, DEFAULT_NOTIFY_RATE_LIMIT)).toBeNull();
+    expect(rateLimitOf({ rateLimit: { max: 2, windowSec: 9 } }, false)).toEqual({ max: 2, windowSec: 9 });
+  });
+
+  it("compares secrets by value and never accepts an empty one", async () => {
+    expect(await secretsEqual("s3cret", "s3cret")).toBe(true);
+    expect(await secretsEqual("s3cret", "s3creT")).toBe(false);
+    expect(await secretsEqual("s3cre", "s3cret")).toBe(false);
+    expect(await secretsEqual("", "")).toBe(false);
   });
 });

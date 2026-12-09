@@ -138,6 +138,38 @@ export interface Caller {
   readonly ask: AskHint;
   /** A bare plugin call (`PLUGIN_HEADER`): the plugin and its machine. null for every other caller. */
   readonly plugin: PluginCaller | null;
+  /** An op button of an Active Site (`/_kitshn/op/<name>`): the call may reach only this card (`siteButtonRefusal`). */
+  readonly siteButton?: SiteButtonScope;
+}
+
+/**
+ * The scope of an Active Site op button. The call runs as the visitor, under the visitor's own Wires, and every
+ * requirement must target `cardId`, which `grantedBy` (the Member who configured the button) still holds outright.
+ * So a page of the site can never make a visitor do more than its configurer could do itself.
+ */
+export interface SiteButtonScope {
+  readonly cardId: CardId;
+  readonly grantedBy: MemberId;
+}
+
+/** Why a site button call may not run under these requirements, or null. No requirement at all is refused too. */
+export function siteButtonRefusal(
+  graph: Graph,
+  caller: Caller,
+  requirements: readonly Requirement[] | null,
+  now: number,
+): OpFailure | null {
+  const scope = caller.siteButton;
+  if (scope === undefined) return null;
+  const refuse = new OpFailure("refused", `A site button reaches only the card ${scope.cardId}.`);
+  if (requirements === null || requirements.length === 0) return refuse;
+  if (requirements.some((need) => need.targetKind !== "card" || need.targetId !== scope.cardId))
+    return refuse;
+  // No passkey and no Ask for the configurer: no session of theirs proves one now (as `grantUses` for hooks).
+  const grantor = evaluateRule(graph, { caller: scope.grantedBy, passkey: false, requirements }, now);
+  return grantor.verdict === "run"
+    ? null
+    : new OpFailure("refused", "The Member who configured this site button no longer holds this call.");
 }
 
 /** The plugin of a bare plugin call, and the place whose service token sent it. `memberId` is that place's leaf. */
@@ -411,6 +443,11 @@ async function run(
     const refused = pluginCardRefusal(graph, caller.plugin, call, rawInput, claimed, now);
     if (refused !== null) throw refused;
   }
+  if (call.op === "ask.answer" || call.op === "ask.cancel" || call.op === "ask.read") {
+    // These check the caller themselves and name no requirement, so a site button never reaches them.
+    const scoped = siteButtonRefusal(graph, caller, null, now);
+    if (scoped !== null) throw scoped;
+  }
   if (call.op === "ask.answer") return await answer(storage, graph, caller, call.input, now, plugins);
   if (call.op === "ask.cancel") return cancel(storage, graph, caller, call.input.askId, now);
   if (call.op === "ask.read") return readAsk(sql, graph, caller, call.input.askId, now, plugins.host ?? null);
@@ -518,6 +555,8 @@ export function gate(
   paused: boolean,
   now: number,
 ): { kind: "ask"; outcome: OpOutcome } | { kind: "run"; approval: store.Ask | null } {
+  const scoped = siteButtonRefusal(graph, caller, call.requirements, now);
+  if (scoped !== null) throw scoped;
   // Pull-request OIDC runs (`caller.preview`) may control only their own PR preview card, never prod cards or
   // another PR's preview. `deploy.preview_ensure` / `deploy.preview_remove` enforce their own parent + PR checks.
   if (caller.preview && call.op !== "deploy.preview_ensure" && call.op !== "deploy.preview_remove") {
@@ -633,6 +672,10 @@ async function runPlugin(
   if (paused && call.op.read === undefined && call.op.gate !== "handler" && call.op.lowersAccess !== true)
     throw new OpFailure("paused", PAUSED_MESSAGE);
   // A `caller` read and a self-gated op name no requirement: the handler checks the caller itself.
+  if (checksCallerItself(call.op)) {
+    const scoped = siteButtonRefusal(graph, caller, null, now);
+    if (scoped !== null) throw scoped;
+  }
   const gated = checksCallerItself(call.op)
     ? ({ kind: "run", approval: null } as const)
     : gate(storage, graph, caller, { op: name, text, hash, requirements: call.requirements }, paused, now);

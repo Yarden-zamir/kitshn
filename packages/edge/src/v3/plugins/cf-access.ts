@@ -146,6 +146,36 @@ export async function verifyContentLogin(
   return best;
 }
 
+/**
+ * The client id of an Access service token in a request (`common_name`), for the content apps of `audiences`, or null.
+ * Only an inbound webhook of an Active Site takes it; every other content route opens to people only.
+ */
+export async function verifyServiceLogin(
+  tokens: readonly string[],
+  config: {
+    readonly teamDomain: string;
+    readonly keys: JWTVerifyGetKey;
+    readonly audiences: readonly string[];
+  },
+): Promise<string | null> {
+  if (config.audiences.length === 0) return null;
+  for (const token of tokens) {
+    try {
+      const { payload } = await jwtVerify(token, config.keys, {
+        issuer: `https://${config.teamDomain}`,
+        audience: [...config.audiences],
+        clockTolerance: 60,
+      });
+      const email = typeof payload["email"] === "string" ? payload["email"] : "";
+      const clientId = typeof payload["common_name"] === "string" ? payload["common_name"] : "";
+      if (email === "" && clientId !== "") return clientId;
+    } catch {
+      continue;
+    }
+  }
+  return null;
+}
+
 export function cfAccessPlugin(config: CfAccessConfig): Plugin {
   if (config.audiences.length === 0) throw new Error("cf-access needs at least one AUD tag.");
   if (config.passkeyAudiences.some((tag) => config.audiences.includes(tag)))

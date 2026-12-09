@@ -48,6 +48,7 @@ import {
   gate,
   pauseModeOf,
   renderText,
+  siteButtonRefusal,
   type Caller,
   type OpOutcome,
   type PluginRun,
@@ -329,6 +330,11 @@ export async function runExec(
   const paused = pauseModeOf(sql) !== "off";
   if (paused && !plan.read && !plan.lowersAccess) throw new OpFailure("paused", PAUSED_MESSAGE);
   let approval: store.Ask | null = null;
+  // A call with no requirement skips `gate`, so a site button checks its scope here.
+  if (plan.requirements.length === 0) {
+    const scoped = siteButtonRefusal(graph, caller, null, now);
+    if (scoped !== null) throw scoped;
+  }
   if (approved !== null) {
     // The text or the input changed since the Ask: a card title, the body of an Action, or the stored call itself.
     if (hash !== approved.argsHash)

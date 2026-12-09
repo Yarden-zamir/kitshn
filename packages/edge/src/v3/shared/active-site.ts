@@ -79,6 +79,12 @@ const HookPath = Schema.String.check(
 const Count = (max: number) =>
   Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(max));
 
+const RateLimitSchema = Schema.Union([
+  Schema.Literal(false),
+  Schema.Struct({ max: Count(10_000), windowSec: Count(86_400) }),
+]);
+export type RateLimit = Exclude<typeof RateLimitSchema.Type, false>;
+
 /**
  * Where a hook delivers. `card`: a kitshn card, whose address kitshn reads from the map at each delivery and which it
  * calls with its own Access service token. `external`: an https URL kept in a `secret-store` key.
@@ -106,9 +112,7 @@ export const HookConfigSchema = Schema.Struct({
   delivery: Schema.optionalKey(Schema.Literals(["sync", "queue"])),
   maxAttempts: Schema.optionalKey(Count(MAX_MAX_ATTEMPTS)),
   /** Calls per visitor in a window. Missing: `DEFAULT_PUBLIC_RATE_LIMIT` when `everyone` holds `use`, else none. */
-  rateLimit: Schema.optionalKey(
-    Schema.Union([Schema.Literal(false), Schema.Struct({ max: Count(10_000), windowSec: Count(86_400) })]),
-  ),
+  rateLimit: Schema.optionalKey(RateLimitSchema),
   maxBodyBytes: Schema.optionalKey(Count(MAX_HOOK_BODY_BYTES)),
   /** Cloudflare Turnstile: the secret key lives in a `secret-store` key. */
   turnstile: Schema.optionalKey(
@@ -224,9 +228,9 @@ const FORBIDDEN_WORDS: ReadonlySet<string> = new Set([
 ]);
 /**
  * Text that no query may hold anywhere, even in a string (SQLite reads `FROM 'name'` as a table): the delivery
- * queue, the SQLite schema tables (`sqlite_`), the `pragma_*` table functions and the Cloudflare tables (`_cf_`).
+ * queue, the cron state, the SQLite schema tables (`sqlite_`), the `pragma_*` table functions and the Cloudflare tables (`_cf_`).
  */
-const FORBIDDEN_TEXT = ["hook_deliveries", "sqlite_", "pragma", "_cf_"];
+const FORBIDDEN_TEXT = ["hook_deliveries", "cron_state", "sqlite_", "pragma", "_cf_"];
 
 /**
  * The SQL without its quoted string literals or quoted identifiers (`'...'`, `"..."`, `` `...` ``, `[...]`), so
@@ -418,6 +422,334 @@ export function readScope(rule: RowRule, caller: RuleCaller): "all" | "own" | "n
   return rule === "author | control" || atLeast(caller.level, rule) ? "all" : "none";
 }
 
+// ── Op buttons, inbound webhooks, notifications and crons ──────────────────
+
+/** `/_kitshn/op/<name>`, `/_kitshn/in/<name>`, `/_kitshn/ask/<askId>` and `/_kitshn/notify`. */
+export const OP_ROUTE = "op/";
+export const INBOUND_ROUTE = "in/";
+export const ASK_ROUTE = "ask/";
+export const NOTIFY_PATH = "notify";
+export const SDK_PATH = "sdk.js";
+export const MAX_OP_BUTTONS = 32;
+export const MAX_INBOUND = 16;
+export const MAX_CRONS = 16;
+export const MAX_NOTIFY_RECIPIENTS = 20;
+export const MAX_FIXED_INPUT_BYTES = 16 * 1024;
+export const MAX_OP_INPUT_KEYS = 32;
+export const NOTIFY_TITLE_MAX = 120;
+export const NOTIFY_BODY_MAX = 300;
+/** The rate limit of `/_kitshn/notify` with no `rateLimit` of its own, on a site where `everyone` holds `use`. */
+export const DEFAULT_NOTIFY_RATE_LIMIT = { max: 10, windowSec: 60 } as const;
+/** An inbound webhook sends its secret in `Authorization: Bearer <token>` or in this header. */
+export const INBOUND_SECRET_HEADER = "x-kitshn-secret";
+/** An op name: a namespace and a name, such as `site.kv_set` or `compose.restart`. */
+export const OP_NAME_PATTERN = /^[a-z][a-z0-9_-]{0,63}(\.[a-z0-9_-]{1,64}){1,3}$/;
+/** The input key of every op button: the button always targets its own card, so neither side may set it. */
+export const OP_TARGET_KEY = "cardId";
+
+const JsonValue = Schema.Json;
+
+/** Why an op button config is not valid, or null: the browser may never set `cardId` or a fixed key. */
+export function opButtonProblem(button: {
+  readonly fixedInput?: Readonly<Record<string, unknown>>;
+  readonly allowInputKeys?: readonly string[];
+}): string | null {
+  const fixed = Object.keys(button.fixedInput ?? {});
+  if (fixed.includes(OP_TARGET_KEY) || (button.allowInputKeys ?? []).includes(OP_TARGET_KEY))
+    return `An op button always targets its cardId; neither fixedInput nor allowInputKeys may name ${OP_TARGET_KEY}.`;
+  const overlap = (button.allowInputKeys ?? []).find((key) => fixed.includes(key));
+  if (overlap !== undefined) return `The key ${overlap} is fixed, so the browser may not set it.`;
+  if (new TextEncoder().encode(JSON.stringify(button.fixedInput ?? {})).byteLength > MAX_FIXED_INPUT_BYTES)
+    return `fixedInput holds at most ${MAX_FIXED_INPUT_BYTES} bytes of JSON.`;
+  return null;
+}
+
+export const OpButtonConfigSchema = Schema.Struct({
+  /** The card that the op acts on. Every requirement of the call must target it (`siteButtonRefusal`). */
+  cardId: CardIdSchema,
+  op: Schema.String.check(Schema.isPattern(OP_NAME_PATTERN)),
+  /** Input that the browser can never change. */
+  fixedInput: Schema.optionalKey(
+    Schema.Record(Schema.String.check(Schema.isPattern(FIELD_PATTERN)), JsonValue),
+  ),
+  /** The only input keys that the browser may send; any other key it sends is dropped. */
+  allowInputKeys: Schema.optionalKey(
+    Schema.Array(Schema.String.check(Schema.isPattern(FIELD_PATTERN))).check(
+      Schema.isMaxLength(MAX_OP_INPUT_KEYS),
+    ),
+  ),
+  /** The level on the site that a caller needs before the op runs under their own Wires. Default `use`. */
+  level: Schema.optionalKey(Schema.Literals(["use", "control"])),
+  /** The Member who configured the button: `site.configure` writes the caller here and ignores any input value. */
+  grantedBy: Schema.optionalKey(Schema.String),
+}).check(Schema.makeFilter((button) => opButtonProblem(button) ?? undefined, { expected: "an op button" }));
+export type OpButtonConfig = typeof OpButtonConfigSchema.Type;
+
+/**
+ * The input of an op button call: the caller's allowed keys, then the fixed input, then the target card, so neither
+ * the fixed input nor the card can be changed by the browser.
+ */
+export function opButtonInput(button: OpButtonConfig, given: JsonObject): JsonObject {
+  const allowed = new Set(button.allowInputKeys ?? []);
+  // A Map, then `fromEntries`, so a key `__proto__` stays a plain key.
+  const input = new Map<string, Json>();
+  for (const [key, value] of Object.entries(given)) if (allowed.has(key)) input.set(key, value);
+  for (const [key, value] of Object.entries(button.fixedInput ?? {})) input.set(key, value);
+  input.set(OP_TARGET_KEY, button.cardId);
+  return Object.fromEntries(input);
+}
+
+export const InboundAuthSchema = Schema.Union([
+  /** A kitshn login (a person, a token leaf or a machine) that holds `use` on the site. */
+  Schema.Literal("wire"),
+  /** A shared secret in a `secret-store` key, which the caller sends as a bearer token. */
+  Schema.Struct({ secretStore: SecretRef }),
+]);
+
+export const InboundTargetSchema = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("collection"),
+    collection: Schema.String.check(Schema.isPattern(SLUG_PATTERN)),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("kv"),
+    key: Schema.String.check(Schema.makeFilter((key: string) => keyProblem(key, "shared") ?? undefined)),
+    /** `put` (default) stores the body; `patch` merges it (RFC 7396). */
+    mode: Schema.optionalKey(Schema.Literals(["put", "patch"])),
+  }),
+]);
+
+export const InboundConfigSchema = Schema.Struct({
+  auth: InboundAuthSchema,
+  target: InboundTargetSchema,
+  maxBodyBytes: Schema.optionalKey(Count(MAX_HOOK_BODY_BYTES)),
+  /** Calls per sender in a window; none when missing. */
+  rateLimit: Schema.optionalKey(RateLimitSchema),
+  /** The Member whose access to the secret store the webhook borrows (`site.configure` writes it). */
+  grantedBy: Schema.optionalKey(Schema.String),
+});
+export type InboundConfig = typeof InboundConfigSchema.Type;
+
+/** The secret store of an inbound webhook, or null for `wire` auth. */
+export const inboundStore = (inbound: InboundConfig): SecretRef | null =>
+  inbound.auth === "wire" ? null : inbound.auth.secretStore;
+
+export const NotifyConfigSchema = Schema.Struct({
+  enabled: Schema.Boolean,
+  /** The only Members that a notification reaches; a caller never names them. */
+  recipients: Schema.Array(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128))).check(
+    Schema.isMaxLength(MAX_NOTIFY_RECIPIENTS),
+  ),
+  level: Schema.optionalKey(Schema.Literals(["use", "control"])),
+  /** Missing: `DEFAULT_NOTIFY_RATE_LIMIT` when `everyone` holds `use`, else none. */
+  rateLimit: Schema.optionalKey(RateLimitSchema),
+});
+export type NotifyConfig = typeof NotifyConfigSchema.Type;
+
+/** Why a notify `path` is not valid, or null: a path of the site itself. */
+export function notifyPathProblem(path: string): string | null {
+  if (!path.startsWith("/") || path.startsWith("//")) return "path starts with one '/'.";
+  if (path.length > MAX_HOOK_PATH_CHARS) return `path has at most ${MAX_HOOK_PATH_CHARS} characters.`;
+  if (path.includes("\\") || /[\p{Cc}\s]/u.test(path))
+    return "path has no '\\', spaces or control characters.";
+  return null;
+}
+
+/** Why a notify body is not valid, or the message. Any key besides title, body and path is refused. */
+export function notifyMessage(
+  value: Json,
+): { readonly title: string; readonly body: string; readonly path: string } | { readonly problem: string } {
+  if (!isJsonObject(value)) return { problem: 'The body is {"title", "body"?, "path"?}.' };
+  const extra = Object.keys(value).find((key) => key !== "title" && key !== "body" && key !== "path");
+  if (extra !== undefined) return { problem: `A notification takes no ${extra}.` };
+  const { title, body = "", path = "/" } = value;
+  if (typeof title !== "string" || title.trim() === "" || title.length > NOTIFY_TITLE_MAX)
+    return { problem: `title is text of 1 to ${NOTIFY_TITLE_MAX} characters.` };
+  if (typeof body !== "string" || body.length > NOTIFY_BODY_MAX)
+    return { problem: `body is text of at most ${NOTIFY_BODY_MAX} characters.` };
+  if (typeof path !== "string") return { problem: "path is a path of this site." };
+  const problem = notifyPathProblem(path);
+  return problem === null ? { title, body, path } : { problem };
+}
+
+/** What the kernel answers for an op button call. A refusal keeps the code and message of the op. */
+export type SiteOpAnswer =
+  | { readonly status: "ok"; readonly data: unknown }
+  /** `url` is the Approval page on the kitshn admin host. */
+  | { readonly status: "ask"; readonly askId: string; readonly url: string }
+  | {
+      readonly status: "error";
+      readonly httpStatus: number;
+      readonly code: string;
+      readonly message: string;
+    };
+
+/** Whether two secrets are equal, in time that does not depend on where they differ: it compares their SHA-256. */
+export async function secretsEqual(given: string, expected: string): Promise<boolean> {
+  const digest = async (text: string) =>
+    new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)));
+  const [a, b] = await Promise.all([digest(given), digest(expected)]);
+  let diff = 0;
+  for (let index = 0; index < a.length; index++) diff |= a[index]! ^ b[index]!;
+  return diff === 0 && expected !== "";
+}
+
+// ── Crons ────────────────────────────────────────────────────────────────────
+
+/** One parsed 5-field UTC cron: the allowed values of each field, and whether the day fields were `*`. */
+export interface CronSpec {
+  readonly minutes: ReadonlySet<number>;
+  readonly hours: ReadonlySet<number>;
+  readonly days: ReadonlySet<number>;
+  readonly months: ReadonlySet<number>;
+  /** 0 is Sunday; a 7 in the expression reads as 0. */
+  readonly weekdays: ReadonlySet<number>;
+  readonly anyDay: boolean;
+  readonly anyWeekday: boolean;
+}
+
+const CRON_FIELDS = [
+  { name: "minute", min: 0, max: 59 },
+  { name: "hour", min: 0, max: 23 },
+  { name: "day of month", min: 1, max: 31 },
+  { name: "month", min: 1, max: 12 },
+  { name: "day of week", min: 0, max: 7 },
+] as const;
+
+const cronNumber = (text: string): number | null => (/^\d{1,2}$/.test(text) ? Number(text) : null);
+
+/** The values of one field: `*`, a step of `*`, `a`, `a-b`, `a-b` with a step, and comma lists of them. */
+function cronField(text: string, field: (typeof CRON_FIELDS)[number]): Set<number> | string {
+  const values = new Set<number>();
+  for (const part of text.split(",")) {
+    const [range = "", stepText, ...more] = part.split("/");
+    if (more.length > 0) return `The ${field.name} field "${part}" has more than one '/'.`;
+    const step = stepText === undefined ? 1 : cronNumber(stepText);
+    if (step === null || step < 1) return `The ${field.name} field "${part}" has no valid step.`;
+    let from: number | null;
+    let to: number | null;
+    if (range === "*") [from, to] = [field.min, field.max];
+    else if (range.includes("-")) {
+      const [a = "", b = "", ...rest] = range.split("-");
+      if (rest.length > 0) return `The ${field.name} field "${part}" is not a range a-b.`;
+      [from, to] = [cronNumber(a), cronNumber(b)];
+    } else {
+      // `a/n` reads differently across cron versions, so a step needs `*` or a range.
+      if (stepText !== undefined) return `The ${field.name} field "${part}" steps from * or a range only.`;
+      from = to = cronNumber(range);
+    }
+    if (from === null || to === null) return `The ${field.name} field "${part}" is not a number.`;
+    if (from < field.min || to > field.max || from > to)
+      return `The ${field.name} field "${part}" is outside ${field.min}-${field.max}.`;
+    for (let value = from; value <= to; value += step) values.add(value);
+  }
+  return values;
+}
+
+/** A parsed cron, or why the expression is not a standard 5-field cron. */
+export function parseCron(expression: string): CronSpec | { readonly problem: string } {
+  const parts = expression.trim().split(/\s+/);
+  if (parts.length !== 5 || expression.length > 128)
+    return { problem: "A schedule has 5 fields: minute hour day-of-month month day-of-week (UTC)." };
+  const sets: Set<number>[] = [];
+  for (const [index, field] of CRON_FIELDS.entries()) {
+    const values = cronField(parts[index]!, field);
+    if (typeof values === "string") return { problem: values };
+    sets.push(values);
+  }
+  const [minutes, hours, days, months, rawWeekdays] = sets as [
+    Set<number>,
+    Set<number>,
+    Set<number>,
+    Set<number>,
+    Set<number>,
+  ];
+  const weekdays = new Set([...rawWeekdays].map((day) => day % 7));
+  // Vixie cron: a day field that starts with `*` matches every day, and two restricted day fields match either.
+  return {
+    minutes,
+    hours,
+    days,
+    months,
+    weekdays,
+    anyDay: parts[2]!.startsWith("*"),
+    anyWeekday: parts[4]!.startsWith("*"),
+  };
+}
+
+const DAY_MS = 86_400_000;
+/** A schedule that matches nothing within this many days (`0 0 30 2 *`) never runs. Covers leap years. */
+const CRON_HORIZON_DAYS = 366 * 8;
+
+function dayMatches(spec: CronSpec, date: Date): boolean {
+  const day = spec.days.has(date.getUTCDate());
+  const weekday = spec.weekdays.has(date.getUTCDay());
+  if (spec.anyDay && spec.anyWeekday) return true;
+  if (spec.anyDay) return weekday;
+  if (spec.anyWeekday) return day;
+  return day || weekday;
+}
+
+/** The first minute strictly after `afterMs` that the schedule matches, in ms UTC, or null when none comes. */
+export function nextCronTime(schedule: string | CronSpec, afterMs: number): number | null {
+  const spec = typeof schedule === "string" ? parseCron(schedule) : schedule;
+  if ("problem" in spec) return null;
+  const start = Math.floor(afterMs / 60_000) * 60_000 + 60_000;
+  const firstDay = Math.floor(start / DAY_MS) * DAY_MS;
+  const hours = [...spec.hours].sort((a, b) => a - b);
+  const minutes = [...spec.minutes].sort((a, b) => a - b);
+  for (let index = 0; index <= CRON_HORIZON_DAYS; index++) {
+    const dayStart = firstDay + index * DAY_MS;
+    const date = new Date(dayStart);
+    if (!spec.months.has(date.getUTCMonth() + 1) || !dayMatches(spec, date)) continue;
+    for (const hour of hours)
+      for (const minute of minutes) {
+        const at = dayStart + hour * 3_600_000 + minute * 60_000;
+        if (at >= start) return at;
+      }
+  }
+  return null;
+}
+
+/** Why a schedule is not valid, or null: it parses and runs at least once. */
+export function cronProblem(schedule: string): string | null {
+  const spec = parseCron(schedule);
+  if ("problem" in spec) return spec.problem;
+  return nextCronTime(spec, Date.UTC(2024, 0, 1)) === null ? "The schedule never runs." : null;
+}
+
+export const CronConfigSchema = Schema.Struct({
+  /** A standard 5-field cron in UTC: minute hour day-of-month month day-of-week. */
+  schedule: Schema.String.check(Schema.makeFilter((schedule: string) => cronProblem(schedule) ?? undefined)),
+  /** A hook of the same config, which each run calls as `{ cron, scheduledAt, payload }`. */
+  hook: Schema.String.check(Schema.isPattern(HOOK_NAME_PATTERN)),
+  payload: Schema.optionalKey(JsonValue),
+});
+export type CronConfig = typeof CronConfigSchema.Type;
+
+/** The schedule of one cron as `SiteDO` keeps it. */
+export interface CronSchedule {
+  readonly name: string;
+  readonly schedule: string;
+}
+
+/** What one cron run sends, resolved fresh by the kernel at fire time. */
+export interface CronFire {
+  /** The schedule in the config now, so a store that missed a change (an Undo) follows it. */
+  readonly schedule: string;
+  readonly hook: string;
+  readonly delivery: "sync" | "queue";
+  readonly body: string;
+  readonly maxAttempts: number;
+}
+
+/** The payload of a cron run, inside the envelope of its hook. */
+export const cronPayload = (cron: string, scheduledAt: number, payload: Json | undefined): Json => ({
+  cron,
+  scheduledAt: new Date(scheduledAt).toISOString(),
+  payload: payload ?? null,
+});
+
 /** The optional `active` key of a `site` card body. A missing key, or every feature off, is a plain static site. */
 export const ActiveConfigSchema = Schema.Struct({
   /** One shared JSON document at `/_kitshn/state`. */
@@ -446,6 +778,29 @@ export const ActiveConfigSchema = Schema.Struct({
   ),
   /** Files in R2 at `/_kitshn/uploads`. */
   uploads: Schema.optionalKey(UploadsConfigSchema),
+  /** Op buttons at `/_kitshn/op/<name>`: one op on one card, run under the caller's own Wires. */
+  ops: Schema.optionalKey(
+    Schema.Record(Schema.String, OpButtonConfigSchema).check(
+      SlugNames("op button"),
+      Schema.isMaxProperties(MAX_OP_BUTTONS),
+    ),
+  ),
+  /** Inbound webhooks at `/_kitshn/in/<name>`, which write a row or a KV key. */
+  inbound: Schema.optionalKey(
+    Schema.Record(Schema.String, InboundConfigSchema).check(
+      SlugNames("inbound webhook"),
+      Schema.isMaxProperties(MAX_INBOUND),
+    ),
+  ),
+  /** Web Push to fixed Members at `/_kitshn/notify`. */
+  notify: Schema.optionalKey(NotifyConfigSchema),
+  /** Scheduled calls of hooks, on one `SiteDO` alarm (K-1302). */
+  crons: Schema.optionalKey(
+    Schema.Record(Schema.String, CronConfigSchema).check(
+      SlugNames("cron"),
+      Schema.isMaxProperties(MAX_CRONS),
+    ),
+  ),
 });
 export type ActiveConfig = typeof ActiveConfigSchema.Type;
 
@@ -459,7 +814,11 @@ export const hasActiveFeatures = (config: ActiveConfig | null | undefined): conf
     Object.keys(config.hooks ?? {}).length > 0 ||
     Object.keys(config.collections ?? {}).length > 0 ||
     Object.keys(config.queries ?? {}).length > 0 ||
-    config.uploads?.enabled === true);
+    config.uploads?.enabled === true ||
+    Object.keys(config.ops ?? {}).length > 0 ||
+    Object.keys(config.inbound ?? {}).length > 0 ||
+    config.notify?.enabled === true ||
+    Object.keys(config.crons ?? {}).length > 0);
 
 /** The cards that the hooks of a config call. */
 export const hookTargetCards = (config: ActiveConfig | null | undefined): CardId[] =>
@@ -542,13 +901,14 @@ export function ipBucket(ip: string | null): string {
   return `${groups.map((group) => group.toString(16)).join(":")}::/64`;
 }
 
-/** The rate limit that a hook enforces, or null for none. */
+/** The rate limit that a hook, inbound webhook or notify config enforces, or null for none. */
 export function rateLimitOf(
-  hook: HookConfig,
+  config: { readonly rateLimit?: RateLimit | false },
   everyoneUses: boolean,
-): { readonly max: number; readonly windowSec: number } | null {
-  if (hook.rateLimit === false) return null;
-  return hook.rateLimit ?? (everyoneUses ? DEFAULT_PUBLIC_RATE_LIMIT : null);
+  fallback: RateLimit = DEFAULT_PUBLIC_RATE_LIMIT,
+): RateLimit | null {
+  if (config.rateLimit === false) return null;
+  return config.rateLimit ?? (everyoneUses ? fallback : null);
 }
 
 /** The hop count of an incoming call: 0 with no header, or `invalid`. */

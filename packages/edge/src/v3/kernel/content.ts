@@ -31,6 +31,7 @@ import type { ContentLogin } from "../plugins/cf-access.ts";
 import { FILE_KIND, SITE_KIND } from "../shared/kinds.ts";
 import { FilesData, cardPrefix } from "../plugins/files.ts";
 import { isRelativePath } from "../shared/paths.ts";
+import { machineMember } from "./connect.ts";
 import { findLeaf, loadGraph } from "./graph.ts";
 import { pauseModeOf } from "./op.ts";
 
@@ -238,6 +239,8 @@ export interface SiteCaller {
   readonly sets: readonly MemberId[];
   /** The highest full level on the site card, or null with none. */
   readonly level: Level | null;
+  /** The login proved a passkey (K-1723), so an op button runs under passkey Wires too. */
+  readonly passkey: boolean;
 }
 
 export type ActiveSiteAnswer =
@@ -287,6 +290,8 @@ export function resolveActiveSite(
   sql: SqlStorage,
   hostname: string,
   viewer: ContentViewer,
+  /** The client id of an Access service token, which only an inbound webhook route takes (a token leaf or a machine). */
+  service: string | null = null,
 ): ActiveSiteAnswer {
   const card = cardOfHost(sql, hostname);
   if (card !== null && "broken" in card) return { kind: "broken", reason: card.broken };
@@ -302,7 +307,12 @@ export function resolveActiveSite(
   // Mirror `readable`: a Pause closes private sites (and Lockdown drops public Bypass too).
   const readClosed = pauseMode !== "off" && publicLevel === null;
   const { login } = viewer;
-  const leafId = login === null ? null : findLeaf(graph, "person", login.email.toLowerCase());
+  const leafId =
+    login !== null
+      ? findLeaf(graph, "person", login.email.toLowerCase())
+      : service !== null
+        ? (findLeaf(graph, "token", service) ?? machineMember(graph, service))
+        : null;
   const caller: SiteCaller =
     leafId === null
       ? {
@@ -313,6 +323,7 @@ export function resolveActiveSite(
           kind: "everyone",
           sets: [],
           level: readClosed ? null : publicLevel,
+          passkey: false,
         }
       : (() => {
           const principal = principalOf(graph, leafId);
@@ -331,6 +342,7 @@ export function resolveActiveSite(
             level: readClosed
               ? null
               : siteLevel(graph, cardId, leafId, login?.passkey === true, lockdown, viewer.now),
+            passkey: login?.passkey === true,
           };
         })();
   const everyoneUses = publicLevel !== null && atLeast(publicLevel, "use");

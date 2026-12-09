@@ -5,7 +5,14 @@ import { atLeast, type Level } from "@kitshn/core/client";
 import type { ActiveSiteAnswer } from "../kernel/content.ts";
 import {
   ACTIVE_PREFIX,
+  ASK_ROUTE,
   DEFAULT_HOOK_BODY_BYTES,
+  DEFAULT_NOTIFY_RATE_LIMIT,
+  INBOUND_ROUTE,
+  INBOUND_SECRET_HEADER,
+  NOTIFY_PATH,
+  OP_ROUTE,
+  SDK_PATH,
   DEFAULT_MAX_ATTEMPTS,
   DEFAULT_MAX_TOTAL_UPLOAD_BYTES,
   HOOK_ROUTE,
@@ -32,6 +39,7 @@ import {
   ipBucket,
   isJsonObject,
   keyProblem,
+  notifyMessage,
   parseHop,
   parseIfMatch,
   personalScope,
@@ -57,11 +65,13 @@ import {
   type RowRule,
   type RowWriteResult,
   type RuleCaller,
+  type SiteOpAnswer,
   type SiteRow,
   type SiteUpload,
   type SqlParam,
 } from "../shared/active-site.ts";
 import { deliver, verifyTurnstile, type Fetch } from "./hooks.ts";
+import { SDK_SOURCE } from "./sdk.ts";
 
 type Site = Extract<ActiveSiteAnswer, { kind: "site" }>;
 
@@ -273,6 +283,18 @@ export interface SiteRuntime {
   readonly fetch: Fetch;
   /** The R2 bucket of uploads, or null when none is bound. */
   readonly bucket: UploadBucket | null;
+  /** The kernel: one op button call, as the caller of the request. */
+  readonly runOp: (button: string, given: Json) => Promise<SiteOpAnswer>;
+  /** The kernel: the state of an Ask that the caller of the request made, else null. */
+  readonly askState: (askId: string) => Promise<string | null>;
+  /** The kernel: whether `token` is the secret of an inbound webhook (compared in constant time). */
+  readonly inboundSecretMatches: (name: string, token: string) => Promise<boolean>;
+  /** The kernel: one Web Push to the configured recipients; how many devices took it. */
+  readonly notify: (message: {
+    readonly title: string;
+    readonly body: string;
+    readonly path: string;
+  }) => Promise<number>;
 }
 
 const noBackend = () => fail(503, "internal", "This kitshn has no SITE_DO binding for Active Sites.");
@@ -306,18 +328,8 @@ async function hook(
   if ((limit !== null || queued) && backend === null) return noBackend();
   const ip = request.headers.get("cf-connecting-ip");
   if (limit !== null) {
-    const visitor = site.caller.principalId ?? `ip:${ipBucket(ip)}`;
-    const buckets = [
-      { key: `${name}\n${visitor}`, max: limit.max },
-      // All visitors together: rotating addresses cannot flood one hook past this ceiling.
-      { key: `${name}\n*`, max: limit.max * HOOK_TOTAL_FACTOR },
-    ];
-    if (!(await backend!.rateLimit(buckets, limit.windowSec)))
-      return json(
-        { error: { code: "rate-limited", message: `At most ${limit.max} calls in ${limit.windowSec} s.` } },
-        429,
-        { "retry-after": String(limit.windowSec) },
-      );
+    const refused = await limited(backend!, name, visitorOf(request, site), limit);
+    if (refused !== null) return refused;
   }
   const body = await readBody(request, config.maxBodyBytes ?? DEFAULT_HOOK_BODY_BYTES);
   if (body instanceof Response) return body;
@@ -752,6 +764,227 @@ async function uploads(
   });
 }
 
+/**
+ * Counts one call against a per-visitor bucket and a bucket of all visitors together, so rotating addresses cannot
+ * flood one route past `HOOK_TOTAL_FACTOR` times its limit. A 429 when either is full, else null. Hook keys are slugs;
+ * other routes start with `!`, which no slug holds.
+ */
+async function limited(
+  backend: ActiveSiteBackend,
+  key: string,
+  visitor: string,
+  limit: { readonly max: number; readonly windowSec: number },
+): Promise<Response | null> {
+  const buckets = [
+    { key: `${key}\n${visitor}`, max: limit.max },
+    { key: `${key}\n*`, max: limit.max * HOOK_TOTAL_FACTOR },
+  ];
+  if (await backend.rateLimit(buckets, limit.windowSec)) return null;
+  return json(
+    { error: { code: "rate-limited", message: `At most ${limit.max} calls in ${limit.windowSec} s.` } },
+    429,
+    { "retry-after": String(limit.windowSec) },
+  );
+}
+
+/** The rate-limit visitor of a request: its principal, else its address (an IPv6 /64 counts as one). */
+const visitorOf = (request: Request, site: Site) =>
+  site.caller.principalId ?? `ip:${ipBucket(request.headers.get("cf-connecting-ip"))}`;
+
+/**
+ * `POST /_kitshn/op/<name>`: CSRF, Pause, a signed-in caller with the button's level on the site, then the kernel runs
+ * the op as that caller. 202 with the Approval page when the op asks.
+ */
+async function opButton(
+  request: Request,
+  url: URL,
+  site: Site,
+  name: string,
+  runtime: SiteRuntime,
+): Promise<Response> {
+  const config = own(site.config.ops, name);
+  if (config === undefined)
+    return fail(404, "not-found", `This site has no op button ${name} (site.configure).`);
+  if (request.method !== "POST") return fail(405, "invalid", "Use POST.");
+  const refused = writeGuard(request, url, site);
+  if (refused !== null) return refused;
+  if (!site.caller.signedIn)
+    return fail(401, "sign-in", "Sign in to use this button.", { login: LOGIN_PATH });
+  const need: Level = config.level ?? "use";
+  if (!can(site.caller.level, need)) return refuse(site, need);
+  const body = await readBody(request);
+  if (body instanceof Response) return body;
+  if (!isJsonObject(body.value)) return fail(400, "invalid", "The input of an op button is a JSON object.");
+  const answer = await runtime.runOp(name, body.value);
+  switch (answer.status) {
+    case "ok":
+      return json({ status: "ok", data: answer.data ?? null });
+    case "ask":
+      return json({ status: "ask", askId: answer.askId, url: answer.url }, 202);
+    case "error":
+      return fail(answer.httpStatus, answer.code, answer.message);
+  }
+}
+
+const ASK_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
+
+/** `GET /_kitshn/ask/<askId>`: the state of an Ask, only for the signed-in caller who made it. */
+async function askStatus(
+  request: Request,
+  site: Site,
+  askId: string,
+  runtime: SiteRuntime,
+): Promise<Response> {
+  if (request.method !== "GET") return fail(405, "invalid", "Use GET.");
+  if (!site.caller.signedIn) return fail(401, "sign-in", "Sign in to read your Asks.", { login: LOGIN_PATH });
+  const state = ASK_ID_PATTERN.test(askId) ? await runtime.askState(askId) : null;
+  return state === null ? fail(404, "not-found", "No such Ask of yours.") : json({ status: state });
+}
+
+/** The secret of an inbound call: `Authorization: Bearer <token>` or `X-Kitshn-Secret`. */
+function inboundToken(request: Request): string | null {
+  const header = request.headers.get("authorization");
+  if (header !== null && header.toLowerCase().startsWith("bearer ")) {
+    const token = header.slice("bearer ".length).trim();
+    return token === "" ? null : token;
+  }
+  const secret = request.headers.get(INBOUND_SECRET_HEADER)?.trim() ?? "";
+  return secret === "" ? null : secret;
+}
+
+/**
+ * A browser call from another site: an `Origin` of another host or a cross-site `Sec-Fetch-Site`. A server sends
+ * neither, so an inbound webhook refuses such calls; with a JSON content type a cross-site form cannot reach it either.
+ */
+function crossSiteBrowser(request: Request, url: URL): boolean {
+  const origin = request.headers.get("origin");
+  if (origin !== null && origin !== url.origin) return true;
+  const fetchSite = request.headers.get("sec-fetch-site");
+  return fetchSite !== null && fetchSite !== "same-origin" && fetchSite !== "none";
+}
+
+/**
+ * `POST /_kitshn/in/<name>`: a server writes one row or one KV key. `wire` takes a kitshn login with `use` on the site;
+ * a secret store takes its secret as a bearer token. Rows that a secret makes have no author.
+ */
+async function inbound(
+  request: Request,
+  url: URL,
+  site: Site,
+  name: string,
+  runtime: SiteRuntime,
+): Promise<Response> {
+  const config = own(site.config.inbound, name);
+  if (config === undefined)
+    return fail(404, "not-found", `This site has no inbound webhook ${name} (site.configure).`);
+  if (request.method !== "POST") return fail(405, "invalid", "Use POST.");
+  if (crossSiteBrowser(request, url))
+    return fail(403, "csrf", "An inbound webhook takes calls from servers, not from other sites.");
+  if (!(request.headers.get("content-type") ?? "").toLowerCase().startsWith("application/json"))
+    return fail(415, "invalid", "An inbound webhook takes Content-Type: application/json.");
+  if (site.paused) return fail(503, "paused", "kitshn is paused, so the site takes no writes.");
+  let by: string | null;
+  if (config.auth === "wire") {
+    if (!can(site.caller.level, "use")) return refuse(site, "use");
+    by = site.caller.principalId;
+  } else {
+    const token = inboundToken(request);
+    if (token === null || !(await runtime.inboundSecretMatches(name, token)))
+      return fail(401, "secret", "This webhook needs its secret as a bearer token.");
+    by = null;
+  }
+  const backend = runtime.backend();
+  if (backend === null) return noBackend();
+  if (config.rateLimit !== undefined && config.rateLimit !== false) {
+    const refused = await limited(backend, `!in:${name}`, visitorOf(request, site), config.rateLimit);
+    if (refused !== null) return refused;
+  }
+  const body = await readBody(request, config.maxBodyBytes ?? DEFAULT_HOOK_BODY_BYTES);
+  if (body instanceof Response) return body;
+  const { target } = config;
+  if (target.kind === "kv") {
+    if (site.config.kv !== true) return featureOff("kv");
+    const change: KvChange =
+      target.mode === "patch" ? { kind: "patch", patch: body.value } : { kind: "put", value: body.value };
+    const result = await backend.write({ scope: SHARED_SCOPE, key: target.key, change, ifMatch: null, by });
+    if (result.ok)
+      return result.entry === null ? fail(500, "internal", "No entry.") : entryResponse(result.entry);
+    return result.reason === "too-large"
+      ? fail(413, "too-large", result.message)
+      : fail(400, "invalid", "message" in result ? result.message : "The write did not apply.");
+  }
+  const collection = own(site.config.collections, target.collection);
+  if (collection === undefined)
+    return fail(
+      500,
+      "config",
+      `The collection ${target.collection} of this webhook is gone (site.configure).`,
+    );
+  if (!isJsonObject(body.value)) return fail(400, "invalid", "A row is a JSON object.");
+  // The config allows this write, so the guard passes any create rule; the read rule still decides who sees it live.
+  const result = await backend.writeRow({
+    collection: target.collection,
+    change: { kind: "create", id: null, data: body.value },
+    ifMatch: null,
+    guard: {
+      caller: { level: "control", principalId: by },
+      allow: "control",
+      read: rulesOf(collection).read,
+    },
+    indexes: collection.indexes ?? [],
+  });
+  if (result.ok && result.row !== null) return rowResponse(result.row, 201);
+  if (
+    !result.ok &&
+    (result.reason === "full" || result.reason === "too-large" || result.reason === "invalid")
+  )
+    return fail(
+      result.reason === "too-large" ? 413 : result.reason === "full" ? 409 : 400,
+      result.reason,
+      result.message,
+    );
+  return fail(500, "internal", "The row was not written.");
+}
+
+/**
+ * `POST /_kitshn/notify`: CSRF, Pause, the level and a rate limit, then a Web Push to the configured recipients. The
+ * caller names only the text and a path of the site.
+ */
+async function notify(request: Request, url: URL, site: Site, runtime: SiteRuntime): Promise<Response> {
+  const config = site.config.notify;
+  if (config?.enabled !== true)
+    return fail(404, "not-found", "This site does not turn on notify (site.configure).");
+  if (request.method !== "POST") return fail(405, "invalid", "Use POST.");
+  const refused = writeGuard(request, url, site);
+  if (refused !== null) return refused;
+  const need: Level = config.level ?? "use";
+  if (!can(site.caller.level, need)) return refuse(site, need);
+  const limit = rateLimitOf(config, site.everyoneUses, DEFAULT_NOTIFY_RATE_LIMIT);
+  if (limit !== null) {
+    const backend = runtime.backend();
+    if (backend === null) return noBackend();
+    const refused = await limited(backend, "!notify", visitorOf(request, site), limit);
+    if (refused !== null) return refused;
+  }
+  const body = await readBody(request, 4096);
+  if (body instanceof Response) return body;
+  const message = notifyMessage(body.value);
+  if ("problem" in message) return fail(400, "invalid", message.problem);
+  return json({ sent: await runtime.notify(message) });
+}
+
+/** `GET /_kitshn/sdk.js`: the client module. It holds no data of the site, so any visitor and any cache may keep it. */
+function sdk(request: Request): Response {
+  if (request.method !== "GET" && request.method !== "HEAD") return fail(405, "invalid", "Use GET.");
+  return new Response(request.method === "HEAD" ? null : SDK_SOURCE, {
+    headers: {
+      "content-type": "application/javascript; charset=utf-8",
+      "cache-control": "public, max-age=300",
+      "x-content-type-options": "nosniff",
+    },
+  });
+}
+
 const featureOff = (feature: ActiveFeature) =>
   fail(404, "not-found", `This site does not turn on ${feature} (site.configure).`);
 
@@ -762,6 +995,12 @@ export async function routeActiveSite(request: Request, site: Site, runtime: Sit
   const path = url.pathname.slice(ACTIVE_PREFIX.length);
   const { config } = site;
   if (path === "me") return request.method === "GET" ? me(site) : fail(405, "invalid", "Use GET.");
+  if (path === SDK_PATH) return sdk(request);
+  if (path.startsWith(OP_ROUTE)) return opButton(request, url, site, path.slice(OP_ROUTE.length), runtime);
+  if (path.startsWith(ASK_ROUTE)) return askStatus(request, site, path.slice(ASK_ROUTE.length), runtime);
+  if (path.startsWith(INBOUND_ROUTE))
+    return inbound(request, url, site, path.slice(INBOUND_ROUTE.length), runtime);
+  if (path === NOTIFY_PATH) return notify(request, url, site, runtime);
   if (path === "login") {
     // Access guards this path for use Members; once it sets the host cookie, the visitor goes back to the page.
     if (request.method !== "GET") return fail(405, "invalid", "Use GET.");
