@@ -2,7 +2,7 @@
 // `_drops/<placeId>/<dropId>`, never under `files/`, so a files card's publish or delete never reaches it. Only the
 // daemon of that machine pulls it (`/connect/drops` of worker.ts) and acks it after the file is in its inbox. It is its
 // own op beside the daemon's `beam.send`, so a Wire of `ops: ["beam.send"]` beams to a live machine and never writes R2.
-import { EVERYONE_MEMBER_ID, PLACE_KIND, type CardId, type MemberId } from "@kitshn/core";
+import { EVERYONE_MEMBER_ID, isPlaceCard, type CardId, type MemberId } from "@kitshn/core";
 import { Schema } from "effect";
 import {
   DROP_DEFAULT_TTL_SECONDS,
@@ -131,11 +131,8 @@ export function dropOfflineOp(
         throw new PluginError("invalid", "An offline drop needs the file as its body.");
       const card = cards.get(input.cardId);
       if (card === null) throw new PluginError("not-found", `No card ${input.cardId}.`);
-      if (card.kind !== PLACE_KIND)
-        throw new PluginError(
-          "invalid",
-          `Card ${input.cardId} is a ${card.kind}: only a machine takes files.`,
-        );
+      if (!isPlaceCard(card))
+        throw new PluginError("invalid", `Card ${input.cardId} is no machine: only a machine takes files.`);
       const problem = beamNameProblem(input.filename);
       if (problem !== null) throw new PluginError("invalid", `${problem}.`);
       const drop: QueuedDrop = {

@@ -5,7 +5,6 @@
 import type { CardId, Graph } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import type { JobCommand } from "../../../../daemon/src/v3/protocol.ts";
-import { COMPOSE_APP_KIND } from "../shared/kinds.ts";
 import { JOB_STATES } from "../db/schema.ts";
 import * as store from "../db/store.ts";
 import { CardIdSchema, PluginError, callOp, onCard, type Plugin } from "../plugins/contract.ts";
@@ -185,14 +184,15 @@ const utcDay = (time: number) => new Date(time).toISOString().slice(0, 10);
 /**
  * K-1817: the cards of the daily run: Compose apps on a machine, without PR previews. Known limit: other plugins with
  * a backup hook (such as `ports` with a world folder) back up only on "Back up now"; revisit when `PluginReport`
- * names which card kinds have a backup hook.
+ * names which workload drivers have a backup hook.
  */
 export const dailyBackupCards = (sql: SqlStorage): CardId[] =>
   sql
     .exec<{ id: string }>(
-      `SELECT id FROM cards WHERE kind = ? AND place_id IS NOT NULL
-         AND json_type(body, '$.previewOf') IS NULL ORDER BY id`,
-      COMPOSE_APP_KIND,
+      `SELECT c.id FROM cards c JOIN card_capabilities w ON w.card_id = c.id AND w.capability = 'workload'
+       WHERE json_extract(w.config, '$.driver') = 'compose' AND c.place_id IS NOT NULL
+         AND NOT EXISTS (SELECT 1 FROM card_links l WHERE l.from_card_id = c.id AND l.relation = 'preview_of')
+       ORDER BY c.id`,
     )
     .toArray()
     .map((row) => row.id as CardId);

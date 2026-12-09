@@ -9,7 +9,7 @@ import { childEnv, insideRepo } from "../build.ts";
 import { CliError, errorText, fail } from "../cli-error.ts";
 import { SOCAT_IMAGE, WRANGLER, freePort, pickApp } from "../try.ts";
 import { Schema } from "effect";
-import { ActiveConfigSchema, hasActiveFeatures } from "../../../edge/src/v3/shared/active-site.ts";
+import { ActiveConfigSchema, hasActiveFeatures } from "@kitshn/core/active-site";
 import { LOCAL_CALLER, startActiveTry } from "./active-try.ts";
 import { localEnvValue } from "./env.ts";
 import { pluginFieldOf, type App, type Apps } from "./recipe.ts";

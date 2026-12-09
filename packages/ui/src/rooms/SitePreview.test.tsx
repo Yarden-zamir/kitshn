@@ -1,7 +1,8 @@
+import { kindCard } from "./kind-card.ts";
 import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
-import type { Card, CardId, RoomId } from "@kitshn/core/client";
+import type { Card } from "@kitshn/core/client";
 import { CardSitePreview } from "./CardSite.tsx";
 import { SiteFrame, SiteSummary } from "./SitePreview.tsx";
 import { createSiteMetaStore, type SiteMeta } from "./site-meta.ts";
@@ -100,13 +101,8 @@ describe("social preview", () => {
   });
 });
 
-const card = (id: string, address: string, kind = "site"): Card => ({
-  id: id as CardId,
-  kind,
-  roomId: "sites" as RoomId,
-  placeId: null,
-  body: { title: id, address },
-});
+const card = (id: string, address: string, kind = "site"): Card =>
+  kindCard({ id, kind, roomId: "sites", body: { title: id, address } });
 
 describe("card panel site preview", () => {
   it("shows the social preview, not a frame, when the site refuses frames", async () => {

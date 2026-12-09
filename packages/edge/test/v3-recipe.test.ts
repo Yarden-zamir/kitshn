@@ -3,7 +3,7 @@
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { KERNEL_NAMESPACES, KITSHN_ROOM_ID } from "@kitshn/core";
-import { BUILT_IN_PLUGINS, RECIPE_RESERVED_NAMES, pluginNameProblem } from "../src/v3/shared/kinds.ts";
+import { BUILT_IN_PLUGINS, RECIPE_RESERVED_NAMES, pluginNameProblem } from "@kitshn/core/plugin-names";
 import { describe, expect, it } from "vitest";
 import {
   addMemberEdge,
@@ -19,6 +19,7 @@ import {
 import { findLeaf, loadGraph } from "../src/v3/kernel/graph.ts";
 import { syncZoneCards } from "../src/v3/kernel/zones.ts";
 import worker, { TEST_IDENTITY_HEADER, TEST_OBJECT_HEADER, type TestEnv } from "./v3-kernel-worker.ts";
+import { legacyCard } from "../src/v3/db/testkit.ts";
 
 const testEnv = env as unknown as TestEnv;
 
@@ -137,8 +138,19 @@ async function seed() {
       sql,
       wire("w-shop-deploy", { targetId: "deployments", who: "repo:acme/shop", asks: "approvers" }),
     );
-    putWire(sql, wire("w-shop-stores", { who: "repo:acme/shop", level: "use" }));
-    putCard(sql, { id: "web", kind: "compose-app", placeId: null, roomId: "team", body: { name: "web" } });
+    // Reading the keys of a card takes control with the read ops: a deploy injects them.
+    putWire(
+      sql,
+      wire("w-shop-stores", {
+        who: "repo:acme/shop",
+        level: "control",
+        ops: ["secrets.read.*", "values.read.*"],
+      }),
+    );
+    putCard(
+      sql,
+      legacyCard({ id: "web", kind: "compose-app", placeId: null, roomId: "team", body: { name: "web" } }),
+    );
     putWire(sql, wire("w-shop-web", { targetKind: "card", targetId: "web", who: "repo:acme/shop" }));
     putWire(sql, wire("w-bob-web", { targetKind: "card", targetId: "web", who: "bob", level: "view" }));
     for (const [id, kind] of [
@@ -147,7 +159,7 @@ async function seed() {
       ["shared2", "secret-store"],
       ["vals", "value-store"],
     ] as const)
-      putCard(sql, { id, kind, placeId: null, roomId: "team", body: {} });
+      putCard(sql, legacyCard({ id, kind, placeId: null, roomId: "team", body: {} }));
   });
   for (const [cardId, key, value] of [
     ["web-secrets", "DB", "short"],
@@ -157,7 +169,12 @@ async function seed() {
     ["shared2", "AMB", "amb-two-secret"],
     ["vals", "MAX", "42"],
   ])
-    await data(object, ana, "stores.set", { cardId, key, value, preview: false });
+    await data(object, ana, cardId === "vals" ? "values.set" : "secrets.set", {
+      cardId,
+      key,
+      value,
+      preview: false,
+    });
   return object;
 }
 
@@ -356,11 +373,34 @@ describe("typed env: stores.check, stores.env and the bindings of the map (K-808
     expect(redos.body.error?.code).toBe("invalid");
   });
 
-  it("refuses bindings to a card that is no store, and to a caller without control", async () => {
+  it("tells a caller with a Wire for one key nothing about the other keys of the card", async () => {
+    const object = await seed();
+    await inDb(object, (sql) => {
+      putWire(sql, wire("w-eve-web", { targetKind: "card", targetId: "web", who: "eve", level: "view" }));
+      putWire(
+        sql,
+        wire("w-eve-amb", { targetKind: "card", targetId: "shared", who: "eve", ops: ["secrets.read.AMB"] }),
+      );
+    });
+    const env = {
+      AMB: { kind: "secret", from: "shared", key: "AMB" },
+      MAIL: { kind: "secret", from: "shared", key: "SMTP_PASS" },
+      NOPE: { kind: "secret", from: "shared", key: "NOPE" },
+    };
+    const check = await data(object, eve, "stores.check", { cardId: "web", env });
+    const keys = Object.fromEntries(
+      (check["keys"] as { key: string; status: string }[]).map((each) => [each.key, each.status]),
+    );
+    // A sibling that exists and one that does not answer alike, so the check probes no key name.
+    expect(keys).toEqual({ AMB: "valid", MAIL: "hidden", NOPE: "hidden" });
+    for (const secret of SECRETS) expect(JSON.stringify(check)).not.toContain(secret);
+  });
+
+  it("refuses bindings to a card that does not exist, and to a caller without control", async () => {
     const object = await seed();
     const notStore = await op(object, ana, "stores.set_bindings", {
       cardId: "web",
-      bindings: { stores: ["web"] },
+      bindings: { stores: ["no-such-card"] },
     });
     expect(notStore.body.error?.code).toBe("invalid");
     expect(
@@ -435,11 +475,11 @@ describe("typed env: stores.check, stores.env and the bindings of the map (K-808
       // shared2 gives AMB too, so the store side can pin it.
       expect.objectContaining({ cardId: "web", envKey: "AMB", status: "ambiguous", via: "wired" }),
     ]);
-    expect(consumers["wanted"]).toEqual([]);
+    // Any card holds keys of both kinds, so each wired card may give the key that no card gives yet.
+    const region = { cardId: "web", appKey: "app", envKey: "REGION", kind: "value", constraint: "string" };
+    expect(consumers["wanted"]).toEqual([region]);
     const values = await data(object, ana, "stores.consumers", { cardId: "vals" });
-    expect(values["wanted"]).toEqual([
-      { cardId: "web", appKey: "app", envKey: "REGION", kind: "value", constraint: "string" },
-    ]);
+    expect(values["wanted"]).toEqual([region]);
     const deleting = await data(object, ana, "stores.consumers", {
       cardId: "shared",
       candidate: { key: "SMTP_PASS", value: null },
@@ -513,7 +553,7 @@ describe("stored compiled recipes (K-803)", () => {
     expect(await data(object, eve, "deploy.recipe_list", {})).toEqual({ recipes: [] });
     // A deploy of one app keeps the cards of the other apps of the recipe.
     await inDb(object, (sql) =>
-      putCard(sql, { id: "docs", kind: "file", placeId: null, roomId: "team", body: {} }),
+      putCard(sql, legacyCard({ id: "docs", kind: "file", placeId: null, roomId: "team", body: {} })),
     );
     await inDb(object, (sql) =>
       putWire(sql, wire("w-shop-docs", { targetKind: "card", targetId: "docs", who: "repo:acme/shop" })),
@@ -562,7 +602,7 @@ describe("stored compiled recipes (K-803)", () => {
     const object = await seed();
     await inDb(object, (sql) => {
       for (const id of ["docs", "api"]) {
-        putCard(sql, { id, kind: "compose-app", placeId: null, roomId: "team", body: {} });
+        putCard(sql, legacyCard({ id, kind: "compose-app", placeId: null, roomId: "team", body: {} }));
         putWire(sql, wire(`w-shop-${id}`, { targetKind: "card", targetId: id, who: "repo:acme/shop" }));
       }
     });
@@ -585,7 +625,10 @@ describe("stored compiled recipes (K-803)", () => {
   it("reads card ids that name Object.prototype keys as plain ids in the needs of /api/state", async () => {
     const object = await seed();
     await inDb(object, (sql) => {
-      putCard(sql, { id: "constructor", kind: "compose-app", placeId: null, roomId: "team", body: {} });
+      putCard(
+        sql,
+        legacyCard({ id: "constructor", kind: "compose-app", placeId: null, roomId: "team", body: {} }),
+      );
       putWire(
         sql,
         wire("w-shop-ctor", { targetKind: "card", targetId: "constructor", who: "repo:acme/shop" }),
@@ -631,7 +674,9 @@ describe("deploy.context", () => {
         { id: "family", name: "Family" },
       ]),
     );
-    expect(owner["stores"]).toMatchObject({ shared: { kind: "secret-store", keys: ["AMB", "SMTP_PASS"] } });
+    expect(owner["stores"]).toMatchObject({
+      shared: { title: "shared", secrets: ["AMB", "SMTP_PASS"], values: [] },
+    });
     for (const secret of SECRETS) expect(JSON.stringify(owner)).not.toContain(secret);
     const viewer = await data(object, bob, "deploy.context", {});
     expect(viewer["stores"]).toEqual({});
@@ -644,7 +689,7 @@ describe("deploy.context", () => {
 describe("the suggest of a first deploy (K-819)", () => {
   const input = {
     key: "app",
-    kind: "cf-app",
+    driver: "cf-worker",
     hostnames: ["shop.example.com"],
     suggest: {
       room: "Apps",
@@ -1037,7 +1082,7 @@ describe("the suggest of a first deploy (K-819)", () => {
 
 describe("zone cards on deploys", () => {
   const ZONE = "zone-example_com";
-  const input = { key: "app", kind: "cf-app", hostnames: ["shop.example.com"] };
+  const input = { key: "app", driver: "cf-worker", hostnames: ["shop.example.com"] };
   const shopCard = "app-shop-777-prod";
   const approveOnce = (askId: string) => ({
     askId,

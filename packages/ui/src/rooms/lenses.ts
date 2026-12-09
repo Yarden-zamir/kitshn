@@ -2,6 +2,7 @@
 // overlays (pending moves, env alerts) that draw over any base lens. A lens is inspection state of this tab only: no
 // security check reads it, no op writes it, and the Durable Object never sees it. Precedence of what a tile shows:
 // a spotlight wins over the search, and the search wins over the base lens.
+import { maybeLook } from "./face.ts";
 import {
   EVERYONE_MEMBER_ID,
   KITSHN_ROOM_ID,
@@ -24,6 +25,7 @@ import {
   type MemberId,
   type RoomId,
   type Target,
+  cardLook,
 } from "@kitshn/core/client";
 import { conventionStore, type AppEnvCheck } from "@kitshn/edge/store-env";
 import { bindingsOf, isStoreCard } from "../viewers/stores.ts";
@@ -150,7 +152,7 @@ export function liveLens(lens: BaseLens, graph: Graph): BaseLens {
     lens.id === "placement" &&
     lens.placeFilter !== "all" &&
     lens.placeFilter !== "edge" &&
-    graph.cards.get(lens.placeFilter)?.kind !== "place"
+    maybeLook(graph.cards.get(lens.placeFilter)) !== "place"
   )
     return { ...lens, placeFilter: "all" };
   return lens;
@@ -190,7 +192,7 @@ export function storeLinks(graph: Graph): StoreLink[] {
     return found !== undefined && isStoreCard(found);
   };
   for (const app of graph.cards.values()) {
-    if (appKindOf(app.kind) === null) continue;
+    if (appKindOf(cardLook(app)) === null) continue;
     const bindings = bindingsOf(app);
     for (const storeId of bindings.stores ?? [])
       if (isStore(storeId)) links.push({ storeId: storeId as CardId, appId: app.id, byName: false });
@@ -250,7 +252,7 @@ export function peerLinks(graph: Graph, now: number): PeerLink[] {
     if (
       member.kind === "leaf" &&
       member.verifier === "place" &&
-      graph.cards.get(member.externalId as CardId)?.kind === "place"
+      maybeLook(graph.cards.get(member.externalId as CardId)) === "place"
     )
       placeOfLeaf.set(member.id, member.externalId as CardId);
   if (placeOfLeaf.size === 0) return [];
@@ -557,7 +559,8 @@ export function prepareLens(input: LensInput): PreparedLens {
         const health = healthOf(cardHealth, card.id);
         const status = effectiveStatus(cardFace(card).status, health);
         // Stores, repos and zones report no status, so their `unknown` is no warning.
-        const reportsStatus = health !== undefined || appKindOf(card.kind) !== null || card.kind === "place";
+        const reportsStatus =
+          health !== undefined || appKindOf(cardLook(card)) !== null || cardLook(card) === "place";
         const failed = activity.get(card.id)?.state === "failed";
         const env = checks.get(card.id)?.blocksDeploy.length ?? 0;
         const outline =
@@ -1081,4 +1084,4 @@ export const needsEnvChecks = (lens: BaseLens, overlays: LensOverlays, focus: Ca
   overlays.envAlerts ||
   lens.id === "links" ||
   lens.id === "placement" ||
-  (focus !== undefined && (appKindOf(focus.kind) !== null || isStoreCard(focus)));
+  (focus !== undefined && (appKindOf(cardLook(focus)) !== null || isStoreCard(focus)));

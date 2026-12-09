@@ -16,8 +16,8 @@ import { appKey } from "./reconcile/plan.ts";
 import { INPUT_HEADER, KitshnV3 } from "./kernel/do.ts";
 import type { BucketLister } from "./kernel/backup.ts";
 import { serveRestic } from "./kernel/restic.ts";
-import { proxyEndpoint } from "./kernel/endpoint.ts";
-import { ENDPOINT_ROUTE } from "./plugins/endpoint.ts";
+import { serveProxy } from "./kernel/proxy.ts";
+import { PROXY_ROUTE } from "./plugins/proxy.ts";
 import { CardIdSchema } from "./plugins/contract.ts";
 import { Schema } from "effect";
 import type { Deployment } from "./kernel/introspect.ts";
@@ -55,7 +55,7 @@ import {
   LOGIN_PASSKEY_PATH,
   uploadsPrefix,
   type CronSchedule,
-} from "./shared/active-site.ts";
+} from "@kitshn/core/active-site";
 import { EVERYONE_MEMBER_ID, principalOf, type CardId, type MemberId } from "@kitshn/core";
 import {
   githubAppClient,
@@ -66,7 +66,7 @@ import {
 } from "./plugins/github.ts";
 import { dispatchWorkflow, rerunWorkflowRun } from "./plugins/github-app.ts";
 import { sqlAllowedRuns, sqlCards, sqlCfKv } from "./plugins/sql.ts";
-import { storesPlugin } from "./plugins/stores.ts";
+import { valuesPlugins } from "./plugins/stores.ts";
 import { cloudflareClient, tokenApi } from "./reconcile/client.ts";
 import { PASS_PARAM, SESSION_PATH } from "@kitshn/core";
 
@@ -110,7 +110,7 @@ export interface V3Env {
   readonly KITSHN_V3_BACKUP?: string;
   /** K-1815: the key of the backup passwords. Keep it while backups are off: it is the only way to read them. */
   readonly KITSHN_BACKUP_KEY?: string;
-  /** The master key of `secret-store` cards (at least 32 characters). Without it, the `stores` plugin is off. */
+  /** The master key of the secrets of cards (at least 32 characters). Without it, the `secrets`, `values` and `stores` plugins are off. */
   readonly KITSHN_STORES_KEY?: string;
   readonly BUCKET?: R2Bucket;
   /** Active Sites: one SQLite object per `site` card that turns on a runtime feature. Optional: without it those
@@ -238,9 +238,10 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
               app: githubAppClient({ id: env.GITHUB_APP_ID, key: env.GITHUB_APP_KEY }),
               runs,
             }),
-      ((stores) => (stores === null ? off("stores", "KITSHN_STORES_KEY") : storesPlugin(stores)))(
-        this.storesConfig(sql),
-      ),
+      ...((stores) =>
+        stores === null
+          ? (["secrets", "values", "stores"] as const).map((kind) => off(kind, "KITSHN_STORES_KEY"))
+          : valuesPlugins(stores))(this.storesConfig(sql)),
       env.CLOUDFLARE_API_TOKEN && env.CLOUDFLARE_ACCOUNT_ID
         ? cfAppPlugin({
             accountId: env.CLOUDFLARE_ACCOUNT_ID,
@@ -973,8 +974,8 @@ export default {
     if (url.pathname === DROPS_PATH || url.pathname.startsWith(`${DROPS_PATH}/`))
       return handleMachineDrops(request, env, stub, verify, url.pathname.slice(DROPS_PATH.length + 1));
     if (url.pathname === SESSION_PATH) return relaySession(request, stub, verify);
-    if (url.pathname.startsWith(ENDPOINT_ROUTE)) {
-      return proxyEndpoint(request, {
+    if (url.pathname.startsWith(PROXY_ROUTE)) {
+      return serveProxy(request, {
         verify,
         resolve: (identity, cardId, method) =>
           stub.endpointProxy(toForwardedCaller(identity, false), cardId, method),

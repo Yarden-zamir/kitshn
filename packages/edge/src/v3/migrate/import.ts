@@ -6,7 +6,6 @@ import {
   EVERYONE_MEMBER_ID,
   EVERY_OP,
   KITSHN_ROOM_ID,
-  PLACE_KIND,
   PRIVATE_ROOM_ID,
   type Level,
   type PauseMode,
@@ -14,7 +13,7 @@ import {
   buildGraph,
   checkK105,
 } from "@kitshn/core/client";
-import type { Machine } from "../shared/machine.ts";
+import type { Machine } from "@kitshn/core/machine";
 import {
   type Actor,
   type Circle,
@@ -40,11 +39,10 @@ import { TABLES, migrateV3 } from "../db/schema.ts";
 import { rowKey } from "../kernel/changes.ts";
 import { PAUSE_MODE_KEY } from "../kernel/op.ts";
 import { PUSH_DEVICES_MAX, PushDevice, writeDevices } from "../kernel/parity.ts";
-import { CF_APP_KIND, COMPOSE_APP_KIND } from "../shared/kinds.ts";
+import { legacyStoreCard, type LegacyCardRow } from "../db/legacy-cards.ts";
 import { CfAppData } from "../plugins/cf-app.ts";
 import { ACCESS_KIND } from "../kernel/kinds.ts";
 import {
-  type Card,
   type CfObject,
   type Json,
   type Member,
@@ -63,6 +61,7 @@ import {
   putWire,
 } from "../db/store.ts";
 import { readV3GraphInput } from "./graph.ts";
+import { KITSHN2_PLUGIN } from "@kitshn/core/plugin-names";
 
 /**
  * The v2 secrets that stay in place, as the v2 state export leaves them out (K-1831). The list is the one of the
@@ -261,8 +260,6 @@ export function shareEnd(state: State, resource: Resource, share: Share): number
   return ends.length === 0 ? null : Math.min(...ends);
 }
 
-export { COMPOSE_APP_KIND };
-
 /**
  * v2 kinds whose shares v2 clamped to `view` (`RESOURCE_KINDS`), because v2 had no `use` or `control` actions on them.
  * Their v3 kinds (`compose-app`, `cf-app`) have such ops, so a share keeps the level of its circle or share setting.
@@ -306,19 +303,21 @@ function nativeCard(
     case "kitshn.admin":
       // v3 has no admin card: the top Room holds what this card gave (`planImport`). The card stays as a plain card
       // that keeps the v2 record, and an owner can delete it.
-      return { kind: "admin", body: { ...face, v2 } };
+      return { kind: KITSHN2_PLUGIN, body: { ...face, type: resource.kind, v2 } };
     case "site.compose":
       // The v2 Compose project of an app is its card id, as the v3 `compose` plugin names it (`projectOf`).
-      return { kind: COMPOSE_APP_KIND, body: { ...face, project: resource.id, v2 } };
+      return { kind: "compose-app", body: { ...face, project: resource.id, v2 } };
     case "site.worker": {
       // Known limit: `hostnames` stays empty, so the reconciler makes no route, DNS record or Access app, and the v2
       // objects of the Worker stay as they are. Revisit when v3 adopts the v2 `route_objects` and `dns_objects`.
       const app = { ...face, script, hostnames: [], v2 };
       // A Worker with no deploy has no script to name, so it stays a v2 card until its first v3 deploy.
-      return isCfApp(app) ? { kind: CF_APP_KIND, body: app } : { kind: resource.kind, body: { ...face, v2 } };
+      return isCfApp(app)
+        ? { kind: "cf-app", body: app }
+        : { kind: KITSHN2_PLUGIN, body: { ...face, type: resource.kind, v2 } };
     }
     default:
-      return { kind: resource.kind, body: { ...face, v2 } };
+      return { kind: KITSHN2_PLUGIN, body: { ...face, type: resource.kind, v2 } };
   }
 }
 
@@ -496,7 +495,7 @@ export function upgradeImportedV2(
     const keptCards = new Set<string>();
     for (const card of plan.cards)
       if (isFree("cards", card.id)) {
-        putCard(sql, card);
+        putCard(sql, legacyStoreCard(card));
         written++;
       } else keptCards.add(card.id);
     const planned = new Set(plan.wires.map((each) => each.id));
@@ -592,7 +591,7 @@ interface Plan {
   readonly edges: Array<readonly [setId: string, memberId: string]>;
   readonly rooms: Room[];
   /** Place cards first, so the `place_id` foreign keys of the others hold. */
-  readonly cards: Card[];
+  readonly cards: LegacyCardRow[];
   readonly wires: Wire[];
   layout: Json;
   readonly cfObjects: CfObject[];
@@ -769,7 +768,7 @@ export function planImport(
 
   // Cards: place cards first, then the others, each in the Room of one circle that holds it exactly.
   const resources = [...state.resources.values()].sort(byId);
-  const places = new Map<string, Card>();
+  const places = new Map<string, LegacyCardRow>();
   const placeIds = new Set([
     ...machines.map((machine) => machine.id),
     ...resources.filter((resource) => resource.kind === "machine").map((resource) => resource.id),
@@ -782,7 +781,7 @@ export function planImport(
     const name = resource?.name ?? machine?.name ?? id;
     places.set(id, {
       id,
-      kind: PLACE_KIND,
+      kind: "place",
       placeId: null,
       roomId: PRIVATE_ROOM_ID,
       body: {
@@ -794,7 +793,7 @@ export function planImport(
     });
   }
 
-  const others: Card[] = [];
+  const others: LegacyCardRow[] = [];
   for (const resource of resources) {
     const shares = sharesOf(state, resource).map((share) => ({
       ...share,
@@ -1001,7 +1000,7 @@ function write(sql: SqlStorage, plan: Plan) {
   for (const member of plan.members) putMember(sql, member);
   for (const [setId, memberId] of plan.edges) addMemberEdge(sql, setId, memberId);
   for (const room of plan.rooms) putRoom(sql, room);
-  for (const card of plan.cards) putCard(sql, card);
+  for (const card of plan.cards) putCard(sql, legacyStoreCard(card));
   for (const each of plan.wires) putWire(sql, each);
   putLayout(sql, LAYOUT_SCOPE, plan.layout);
   for (const object of plan.cfObjects) putCfObject(sql, object);

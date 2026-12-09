@@ -1,5 +1,8 @@
 // The browser entry: the pure core and the op types, with no runtime import of `effect` (client.test.ts checks it).
 export * from "./model.ts";
+export * from "./card.ts";
+export * from "./card-look.ts";
+export * from "./capability-rules.ts";
 export * from "./build.ts";
 export * from "./audience.ts";
 export * from "./rule.ts";

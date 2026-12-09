@@ -269,7 +269,7 @@ export const wrong = plugin("nix", { flake: 1 });
               ...CONTEXT,
               rooms: [{ id: "r1", name: "Apps" }],
               stores: {
-                "shared-smtp": { kind: "secret-store", title: "SMTP", keys: ["SMTP_PASS", "SMTP_USER"] },
+                "shared-smtp": { title: "SMTP", secrets: ["SMTP_PASS", "SMTP_USER"], values: [] },
               },
               plugins: {
                 nix: {
@@ -323,7 +323,7 @@ describe("kitshn deploy", () => {
   };
 
   const answer = (call: Recorded): Reply => {
-    if (call.path === "/op/stores.inject") return run({ values: { BETA: "1" } });
+    if (call.path === "/op/secrets.inject") return run({ values: { BETA: "1" } });
     if (call.path === "/op/stores.env")
       return run({ values: { DB: "pw", BUILT: "now" }, missing: ["LOG"], problems: [] });
     if (call.path === "/op/files.publish") return run({ key: "files/docs/x" });
@@ -337,7 +337,7 @@ describe("kitshn deploy", () => {
     expect(await cli(["deploy"], answer, { GITHUB_SHA: "abc" })).toBe(EXIT.ok);
     expect(op("deploy.ensure_card")?.input).toEqual({
       key: "web",
-      kind: "compose-app",
+      driver: "compose",
       hostnames: ["web.example.com"],
       cardId: null,
       runsOn: ["docker"],
@@ -556,7 +556,7 @@ export default defineApp(compose({ card: "app-web-1-prod", file: "compose.yml", 
     const code = await cli(
       ["deploy"],
       (call) =>
-        call.path === "/op/stores.inject"
+        call.path === "/op/secrets.inject"
           ? run({ values: { OVERRIDE: "from-store" } })
           : call.path === "/op/stores.env"
             ? run({ values: {}, missing: ["MAX"], problems: [] })

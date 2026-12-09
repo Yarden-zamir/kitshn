@@ -9,6 +9,8 @@ import {
   type MemberId,
   type OpName,
   type OpResult,
+  cardLook,
+  lookConfig,
 } from "@kitshn/core/client";
 import {
   categoriesOf,
@@ -21,7 +23,7 @@ import {
   type HistoryAskItem,
   type HistoryItem,
   type HistoryJob,
-} from "@kitshn/edge/history";
+} from "@kitshn/core/history";
 import { isRecord } from "../lib/kernel.ts";
 import type { Call } from "../rooms/source.ts";
 import { PluginOpRefused } from "../lib/op.ts";
@@ -164,8 +166,8 @@ const demoHistoryAsks = (now: number): HistoryAskItem[] => [
     actorName: "example/riffle",
     cardId: "config",
     roomId: "sites",
-    op: "stores.set",
-    text: "stores.set config FEED_LIMIT=200",
+    op: "values.set",
+    text: "values.set config FEED_LIMIT=200",
     intent: "CI sets the feed limit of the release.",
     state: "expired",
     requestedDuration: "24h",
@@ -400,7 +402,7 @@ export function demoPanelsSource({
     async machines() {
       await wait();
       return cards()
-        .filter((card) => card.kind === PLACE_KIND)
+        .filter((card) => cardLook(card) === PLACE_KIND)
         .map((card) => {
           const online = cardFace(card).status === "online";
           return {
@@ -410,7 +412,7 @@ export function demoPanelsSource({
             online,
             version: online ? "3.0.0" : null,
             os: online ? "linux/arm64" : null,
-            labels: labelsOf(card.body),
+            labels: labelsOf(lookConfig(card)),
             factLabels: online ? ["os:linux", "arch:arm64"] : [],
           };
         });
@@ -425,7 +427,7 @@ export function demoPanelsSource({
     },
     async resetKey(placeId) {
       await wait();
-      if (!cards().some((card) => card.id === placeId && card.kind === PLACE_KIND))
+      if (!cards().some((card) => card.id === placeId && cardLook(card) === PLACE_KIND))
         throw new Error(`No machine ${placeId}.`);
       rekeys += 1;
       const code = `kjr_demo${String(rekeys).padStart(4, "0")}`;
@@ -434,7 +436,7 @@ export function demoPanelsSource({
     async plugins() {
       await wait();
       const machines = cards()
-        .filter((card) => card.kind === PLACE_KIND)
+        .filter((card) => cardLook(card) === PLACE_KIND)
         .map((card): PluginsList["machines"][number] => {
           const connected = cardFace(card).status === "online";
           return {
@@ -452,7 +454,7 @@ export function demoPanelsSource({
             name: "kernel",
             scope: "edge",
             enabled: true,
-            cardKinds: ["place"],
+            looks: ["place"],
             ops: [
               ...ops("card", "control", ["create", "move", "delete", "set_data"]),
               ...ops("wire", "control", ["set", "end"]),
@@ -463,28 +465,28 @@ export function demoPanelsSource({
             name: "cf-access",
             scope: "edge",
             enabled: true,
-            cardKinds: ["site", "port"],
+            looks: ["site", "port"],
             ops: ops("cf-access", "control", ["sync"]),
           },
           {
             name: "stores",
             scope: "edge",
             enabled: true,
-            cardKinds: ["secrets", "values"],
+            looks: ["secrets", "values"],
             ops: [...ops("stores", "use", ["get", "list"]), ...ops("stores", "control", ["set", "delete"])],
           },
           {
             name: "files",
             scope: "edge",
             enabled: true,
-            cardKinds: ["file", "site"],
+            looks: ["file", "site"],
             ops: [...ops("files", "view", ["list"]), ...ops("files", "control", ["publish", "delete"])],
           },
           {
             name: "plugins",
             scope: "edge",
             enabled: true,
-            cardKinds: [],
+            looks: [],
             ops: ops("plugins", "view", ["list"]),
           },
           {
@@ -492,7 +494,7 @@ export function demoPanelsSource({
             scope: "edge",
             enabled: false,
             reason: "DEPLOY_OWNER_IDS is not set.",
-            cardKinds: [],
+            looks: [],
             ops: [],
           },
           {
@@ -500,7 +502,7 @@ export function demoPanelsSource({
             scope: "edge",
             enabled: false,
             reason: "CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID is not set.",
-            cardKinds: [],
+            looks: [],
             ops: [],
           },
         ],
@@ -523,12 +525,12 @@ export function demoPanelsSource({
     async library() {
       await wait();
       return cards()
-        .filter((card) => LIBRARY_KINDS.has(card.kind))
+        .filter((card) => LIBRARY_KINDS.has(cardLook(card)))
         .map((card) => {
           const face = cardFace(card);
           return {
             id: card.id,
-            kind: card.kind,
+            kind: cardLook(card),
             name: face.title,
             // A full-level `view` Wire of `everyone` on the card makes a library item public.
             public: graph().wires.some(

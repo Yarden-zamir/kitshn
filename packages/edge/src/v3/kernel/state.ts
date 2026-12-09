@@ -7,7 +7,12 @@ import {
   cardTarget,
   covers,
   effectiveAudience,
+  hasFullControl,
+  isJsonObject,
   leavesOf,
+  opPatternCovers,
+  secretReadOp,
+  valueReadOp,
   roomTarget,
   targetKey,
   type Card,
@@ -105,8 +110,7 @@ export function visibleGraph(graph: Graph, viewer: MemberId, now: number) {
   const reach = (target: Target) => {
     const audience = effectiveAudience(graph, target, now);
     const mine = audience.grants.filter((grant) => leaves.has(grant.leafId));
-    if (mine.some((grant) => grant.level === "control" && grant.ops === null && grant.asks === null))
-      controlled.add(targetKey(target));
+    if (mine.some((grant) => hasFullControl(grant) && grant.asks === null)) controlled.add(targetKey(target));
     return mine.length > 0;
   };
   const cards = [...graph.cards.values()].filter((card) => reach(cardTarget(card.id)));
@@ -140,6 +144,31 @@ export function visibleGraph(graph: Graph, viewer: MemberId, now: number) {
   };
 }
 
+/**
+ * A card as a viewer who does not read the whole map sees it: the key names of its `values_meta` only when the viewer
+ * may list them (`secrets.list`), else only the keys that it may read one by one, as `secrets.list` answers. So a
+ * Wire for one key never shows the names of its siblings.
+ */
+export function shownCard(graph: Graph, viewer: MemberId, card: Card, now: number): Card {
+  const meta = card.capabilities.values_meta;
+  const keys = meta?.config["keys"];
+  if (meta === undefined || !isJsonObject(keys)) return card;
+  const leaves = callerLeaves(viewer);
+  const grants = effectiveAudience(graph, cardTarget(card.id), now).grants.filter(
+    (grant) => leaves.has(grant.leafId) && grant.level === "control" && grant.asks === null,
+  );
+  const runs = (op: string) =>
+    grants.some((grant) => grant.ops === null || grant.ops.some((pattern) => opPatternCovers(pattern, op)));
+  if (runs("secrets.list")) return card;
+  const shown = Object.fromEntries(
+    Object.entries(keys).filter(([key]) => runs(secretReadOp(key)) || runs(valueReadOp(key))),
+  );
+  return {
+    ...card,
+    capabilities: { ...card.capabilities, values_meta: { ...meta, config: { ...meta.config, keys: shown } } },
+  };
+}
+
 export function readState(sql: SqlStorage, graph: Graph, viewer: MemberId, now: number): V3State {
   const admin = holdsTopRoom(graph, viewer, READ_MAP, now);
   const { rooms, cards, wires, members } = admin
@@ -162,7 +191,7 @@ export function readState(sql: SqlStorage, graph: Graph, viewer: MemberId, now: 
     }
   return {
     rooms,
-    cards,
+    cards: admin ? cards : cards.map((card) => shownCard(graph, viewer, card, now)),
     members,
     // The edges of identities and sets alike: `setId` names the identity or set.
     memberEdges: members.flatMap((member) =>

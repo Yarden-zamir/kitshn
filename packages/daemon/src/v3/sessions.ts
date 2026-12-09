@@ -762,6 +762,7 @@ export class SessionServer {
 export function execPlugin(placeId: CardId, machine: MachineInfo, service: () => Service): MachinePlugin {
   return {
     name: SESSION_EXPOSURE_PLUGIN,
+    capability: { targets: ["place"] },
     version: "4.0.0",
     ops: {},
     exposures() {

@@ -12,6 +12,7 @@ import {
   type Graph,
   type Level,
   type MemberId,
+  capabilityConfig,
 } from "@kitshn/core/client";
 import type {
   ActiveConfig,
@@ -23,7 +24,7 @@ import type {
   SiteImport,
   SiteRow,
   SiteSnapshot,
-} from "../../../edge/src/v3/shared/active-site.ts";
+} from "@kitshn/core/active-site";
 import { isRecord } from "../lib/kernel.ts";
 import { pluginData } from "../lib/op.ts";
 import { callPluginOpWithPasskey } from "../lib/op-passkey.ts";
@@ -199,13 +200,10 @@ export const httpSites: SitesSource = {
 };
 
 /**
- * The `active` config of a `site` card body. The Worker decodes it on `site.configure`, so the map checks the outer
- * shape only; a missing key is a plain static site.
+ * The Active Site config of a card (its `data` capability). The Worker decodes it on `site.configure`, so the map
+ * checks the outer shape only; no capability is a plain static site.
  */
-export const activeOf = (card: Card): ActiveConfig => {
-  const body = isRecord(card.body) ? card.body : {};
-  return isRecord(body.active) ? (body.active as ActiveConfig) : {};
-};
+export const activeOf = (card: Card): ActiveConfig => (capabilityConfig(card, "data") ?? {}) as ActiveConfig;
 
 const count = (record: Readonly<Record<string, unknown>> | undefined) => Object.keys(record ?? {}).length;
 

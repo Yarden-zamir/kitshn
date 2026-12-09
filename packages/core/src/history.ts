@@ -4,13 +4,14 @@ import type {
   AskDuration,
   AskState,
   Card,
+  CardCapability,
   JobKind,
   JobState,
   JobView,
   Member,
   Room,
   Wire,
-} from "@kitshn/core/client";
+} from "./client.ts";
 
 export const HISTORY_CATEGORIES = ["all", "executions", "access", "map", "deploys", "failures"] as const;
 export type HistoryCategory = (typeof HISTORY_CATEGORIES)[number];
@@ -244,8 +245,17 @@ export type ChangePatchDiff =
   | {
       readonly table: "cards";
       readonly id: string;
-      readonly before: Card | null;
-      readonly after: Card | null;
+      /** The card row, links and tags; each capability is a `card_capabilities` entry of its own. */
+      readonly before: Omit<Card, "capabilities"> | null;
+      readonly after: Omit<Card, "capabilities"> | null;
+    }
+  | {
+      readonly table: "card_capabilities";
+      readonly id: string;
+      readonly cardId: string;
+      readonly capability: string;
+      readonly before: CardCapability | null;
+      readonly after: CardCapability | null;
     }
   | {
       readonly table: "wires";

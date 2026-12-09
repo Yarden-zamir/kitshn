@@ -3,27 +3,22 @@ import { Schema } from "effect";
 import { describe, expect, it } from "vitest";
 import { PluginError, type VerifiedIdentity } from "../plugins/contract.ts";
 import {
-  EndpointConfigSchema,
-  endpointPlugin,
-  endpointSlug,
+  ProxyConfigSchema,
+  proxyPlugin,
+  proxySlug,
   normalizeBaseUrl,
-  type EndpointConfig,
-} from "../plugins/endpoint.ts";
+  type ProxyConfig,
+} from "../plugins/proxy.ts";
 import { callPlugin, cardsOf } from "../plugins/testkit.ts";
+import { createRegistry } from "../plugins/registry.ts";
 import { T0, wire, world } from "../reconcile/testkit.ts";
-import { opButtonOpProblem, type SecretRef } from "../shared/active-site.ts";
-import {
-  proxyEndpoint,
-  resolveEndpoint,
-  upstreamHeaders,
-  upstreamUrl,
-  type EndpointTarget,
-} from "./endpoint.ts";
+import { opButtonOpProblem, type SecretRef } from "@kitshn/core/active-site";
+import { serveProxy, resolveProxy, upstreamHeaders, upstreamUrl, type ProxyTarget } from "./proxy.ts";
 
-const decode = Schema.decodeUnknownExit(EndpointConfigSchema);
+const decode = Schema.decodeUnknownExit(ProxyConfigSchema);
 const valid = (config: unknown) => decode(config)._tag === "Success";
 
-describe("an endpoint config", () => {
+describe("a proxy config", () => {
   it("keeps an https base URL without its trailing slash", () => {
     expect(normalizeBaseUrl("https://API.anthropic.com/")).toEqual({ url: "https://api.anthropic.com" });
     expect(normalizeBaseUrl("https://api.example.com/v1//")).toEqual({ url: "https://api.example.com/v1" });
@@ -58,7 +53,7 @@ describe("an endpoint config", () => {
     expect(
       valid({
         baseUrl: "https://api.anthropic.com",
-        auth: { storeId: "vault", key: "ANTHROPIC_API_KEY", header: "x-api-key" },
+        auth: { key: "ANTHROPIC_API_KEY", header: "x-api-key" },
         headers: { "anthropic-version": "2023-06-01" },
         methods: ["POST"],
       }),
@@ -76,11 +71,8 @@ describe("an endpoint config", () => {
     ["a header name with a space", { headers: { "x a": "1" } }],
     ["two headers of one name", { headers: { "X-A": "1", "x-a": "2" } }],
     ["too many headers", { headers: Object.fromEntries([...Array(17).keys()].map((i) => [`x-h${i}`, "1"])) }],
-    ["a forbidden key header", { auth: { storeId: "vault", key: "K", header: "transfer-encoding" } }],
-    [
-      "a prefix with a line break",
-      { auth: { storeId: "vault", key: "K", header: "x-api-key", prefix: "a\n" } },
-    ],
+    ["a forbidden key header", { auth: { key: "K", header: "transfer-encoding" } }],
+    ["a prefix with a line break", { auth: { key: "K", header: "x-api-key", prefix: "a\n" } }],
     ["an unknown method", { methods: ["TRACE"] }],
     ["no method", { methods: [] }],
   ])("refuses %s", (_, more) => {
@@ -88,57 +80,74 @@ describe("an endpoint config", () => {
   });
 
   it("names a unique mesh slug after the card name and short card id", () => {
-    expect(endpointSlug("card-7f3a1b", { name: "Anthropic API" })).toBe("anthropic-api-7f3a1b");
-    expect(endpointSlug("ep1", { title: "  ¡Open--AI!  " })).toBe("open-ai-ep1");
-    expect(endpointSlug("ep1", { name: "!!!" })).toBeNull();
-    expect(endpointSlug("card-7f3a1b", { name: "x".repeat(80) })).toHaveLength(63);
-    expect(endpointSlug("card-7f3a1b", { name: "x".repeat(80) })?.endsWith("-7f3a1b")).toBe(true);
-    expect(opButtonOpProblem("endpoint.configure")).not.toBeNull();
-    expect(opButtonOpProblem("stores.read")).not.toBeNull();
+    expect(proxySlug("card-7f3a1b", "Anthropic API")).toBe("anthropic-api-7f3a1b");
+    expect(proxySlug("ep1", "  ¡Open--AI!  ")).toBe("open-ai-ep1");
+    expect(proxySlug("ep1", "!!!")).toBeNull();
+    expect(proxySlug("card-7f3a1b", "x".repeat(80))).toHaveLength(63);
+    expect(proxySlug("card-7f3a1b", "x".repeat(80))?.endsWith("-7f3a1b")).toBe(true);
+    // An op button never configures a proxy or reads a secret: their capabilities refuse site buttons.
+    expect(opButtonOpProblem("proxy.configure")).not.toBeNull();
+    expect(opButtonOpProblem("secrets.read")).not.toBeNull();
   });
 });
 
-describe("endpoint.configure", () => {
-  const written: { cardId: string; endpoint: EndpointConfig; memberId: string }[] = [];
-  const plugin = endpointPlugin({
+describe("proxy.configure", () => {
+  const written: { cardId: string; proxy: ProxyConfig; memberId: string; vaultId: string | null }[] = [];
+  const plugin = proxyPlugin({
     cards: cardsOf(
       { id: "api", kind: "endpoint", body: {} },
       { id: "vault", kind: "secret-store", body: {} },
-      { id: "values", kind: "value-store", body: {} },
     ),
     reservedHosts: () => ["kit.example.com"],
-    configure: async (cardId, endpoint, memberId) => {
-      written.push({ cardId, endpoint, memberId });
+    configure: async (cardId, proxy, memberId, vaultId) => {
+      written.push({ cardId, proxy, memberId, vaultId });
       return "change-1";
     },
   });
-  const configure = (cardId: string, endpoint: unknown) =>
-    callPlugin(plugin, "endpoint.configure", { cardId, endpoint });
+  const configure = (cardId: string, proxy: unknown, vaultId?: string) =>
+    callPlugin(plugin, "proxy.configure", { cardId, proxy, ...(vaultId === undefined ? {} : { vaultId }) });
 
-  it("stamps the caller as the grant, whatever the input says, and stores the normal base URL", async () => {
+  it("stores the normal base URL with the caller as the grant, and a uses link to a shared vault", async () => {
     await expect(
-      configure("api", {
-        baseUrl: "https://api.anthropic.com/",
-        auth: { storeId: "vault", key: "KEY", header: "x-api-key" },
-        grantedBy: "mallory",
-      }),
+      configure(
+        "api",
+        { baseUrl: "https://api.anthropic.com/", auth: { key: "KEY", header: "x-api-key" } },
+        "vault",
+      ),
     ).resolves.toEqual({ changeId: "change-1" });
     expect(written.at(-1)).toEqual({
       cardId: "api",
       memberId: "caller",
-      endpoint: {
-        baseUrl: "https://api.anthropic.com",
-        auth: { storeId: "vault", key: "KEY", header: "x-api-key" },
-        grantedBy: "caller",
-      },
+      vaultId: "vault",
+      proxy: { baseUrl: "https://api.anthropic.com", auth: { key: "KEY", header: "x-api-key" } },
     });
+    // With no vault, or itself as the vault, the proxy reads its own secret: no link.
+    await configure(
+      "api",
+      { baseUrl: "https://api.anthropic.com", auth: { key: "KEY", header: "x-api-key" } },
+      "api",
+    );
+    expect(written.at(-1)?.vaultId).toBeNull();
   });
 
-  it("refuses a store that is no secret-store, a card that is no endpoint, and a host of kitshn", async () => {
-    const auth = { storeId: "values", key: "KEY", header: "x-api-key" };
-    await expect(configure("api", { baseUrl: "https://api.example.com", auth })).rejects.toThrow(PluginError);
-    await expect(configure("vault", { baseUrl: "https://api.example.com" })).rejects.toThrow(
-      "not a endpoint",
+  it("needs the read of the key on the vault, and refuses a missing vault and a host of kitshn", async () => {
+    const registry = createRegistry([plugin]);
+    const call = {
+      cardId: "api",
+      proxy: { baseUrl: "https://a.example.com", auth: { key: "KEY", header: "x-api-key" } },
+    };
+    expect(registry.prepare("proxy.configure", { ...call, vaultId: "vault" }).requirements).toEqual([
+      { targetKind: "card", targetId: "api", level: "control", op: "proxy.configure" },
+      { targetKind: "card", targetId: "vault", level: "control", op: "secrets.read.KEY" },
+    ]);
+    expect(registry.prepare("proxy.configure", call).requirements.at(-1)).toEqual({
+      targetKind: "card",
+      targetId: "api",
+      level: "control",
+      op: "secrets.read.KEY",
+    });
+    await expect(configure("api", { baseUrl: "https://api.example.com" }, "nope")).rejects.toThrow(
+      PluginError,
     );
     await expect(configure("api", { baseUrl: "https://kit.example.com" })).rejects.toThrow(PluginError);
   });
@@ -162,10 +171,11 @@ function deps(
     methods: ["POST"],
     grantedBy: "alice",
   };
+  // An endpoint card of schema 8: the migration makes it a proxy with a uses link to the vault and alice as the grant.
   const graph = world(
     more.wires ?? [
       wire("caller", { card: "api" }, "bob", { level: "use" }),
-      wire("grant", { card: "vault" }, "alice", { level: "use" }),
+      wire("grant", { card: "vault" }, "alice", { level: "control", ops: ["secrets.read.KEY"] }),
     ],
     {
       cards: [
@@ -181,7 +191,7 @@ function deps(
       pauseMode: more.pauseMode ?? ("off" as PauseMode),
       now: T0,
       reservedHosts: ["kit.example.com"],
-      readStore: async (memberId: MemberId, ref: SecretRef) => {
+      readSecret: async (memberId: MemberId, ref: SecretRef) => {
         reads.push({ memberId, ref });
         if (more.failRead === true) throw new PluginError("not-found", "no key");
         return SECRET;
@@ -191,12 +201,12 @@ function deps(
 }
 
 const resolve = (more: Parameters<typeof deps>[0] = {}, caller = "bob", method = "POST") =>
-  resolveEndpoint(deps(more).deps, caller as MemberId, "api", method);
+  resolveProxy(deps(more).deps, caller as MemberId, "api", method);
 
-describe("resolveEndpoint", () => {
+describe("resolveProxy", () => {
   it("reads the key as the Member who configured it and adds it after the fixed headers", async () => {
     const { deps: d, reads } = deps();
-    expect(await resolveEndpoint(d, "bob" as MemberId, "api", "POST")).toEqual({
+    expect(await resolveProxy(d, "bob" as MemberId, "api", "POST")).toEqual({
       ok: true,
       baseUrl: "https://api.anthropic.com",
       headers: [
@@ -207,15 +217,15 @@ describe("resolveEndpoint", () => {
     expect(reads).toEqual([{ memberId: "alice", ref: { storeId: "vault", key: "KEY" } }]);
   });
 
-  it("takes a Wire that names endpoint.proxy", async () => {
+  it("takes a Wire that names proxy.call", async () => {
     const wires = [
-      wire("caller", { card: "api" }, "bob", { level: "use", ops: ["endpoint.proxy"] }),
-      wire("grant", { card: "vault" }, "alice", { level: "use" }),
+      wire("caller", { card: "api" }, "bob", { level: "use", ops: ["proxy.call"] }),
+      wire("grant", { card: "vault" }, "alice", { level: "control", ops: ["secrets.read.KEY"] }),
     ];
     expect((await resolve({ wires })).ok).toBe(true);
   });
 
-  const refusal = async (target: Promise<EndpointTarget>) => {
+  const refusal = async (target: Promise<ProxyTarget>) => {
     const answer = await target;
     return answer.ok ? null : [answer.status, answer.code];
   };
@@ -224,7 +234,7 @@ describe("resolveEndpoint", () => {
     expect(await refusal(resolve({}, "carol"))).toEqual([403, "refused"]);
     const only = (more: Parameters<typeof wire>[3]) => [
       wire("caller", { card: "api" }, "bob", more),
-      wire("grant", { card: "vault" }, "alice", { level: "use" }),
+      wire("grant", { card: "vault" }, "alice", { level: "control", ops: ["secrets.read.KEY"] }),
     ];
     expect(await refusal(resolve({ wires: only({ level: "view" }) }))).toEqual([403, "refused"]);
     expect(await refusal(resolve({ wires: only({ level: "use", asks: "alice" }) }))).toEqual([
@@ -237,10 +247,14 @@ describe("resolveEndpoint", () => {
     ]);
   });
 
-  it("stops when the configurer no longer uses the store, while paused, and for another method", async () => {
-    const revoked = [wire("caller", { card: "api" }, "bob", { level: "use" })];
+  it("stops when the configurer no longer reads the key, while paused, and for another method", async () => {
+    // A uses link never reaches past the Wires of the vault: `use` on the vault reads no secret.
+    const revoked = [
+      wire("caller", { card: "api" }, "bob", { level: "use" }),
+      wire("grant", { card: "vault" }, "alice", { level: "use" }),
+    ];
     const { deps: d, reads } = deps({ wires: revoked });
-    expect(await refusal(resolveEndpoint(d, "bob" as MemberId, "api", "POST"))).toEqual([403, "refused"]);
+    expect(await refusal(resolveProxy(d, "bob" as MemberId, "api", "POST"))).toEqual([403, "refused"]);
     expect(reads).toEqual([]);
     expect(await refusal(resolve({ pauseMode: "pause" }))).toEqual([503, "paused"]);
     expect(await refusal(resolve({}, "bob", "GET"))).toEqual([405, "invalid"]);
@@ -252,7 +266,7 @@ describe("resolveEndpoint", () => {
     ]);
   });
 
-  it("refuses an endpoint with no config, hides missing/unwired cards as 403, and 404s wired non-endpoints", async () => {
+  it("refuses a proxy with no config, hides missing/unwired cards as 403, and 404s wired non-proxies", async () => {
     const { deps: d } = deps({
       config: "broken",
       wires: [
@@ -260,17 +274,14 @@ describe("resolveEndpoint", () => {
         wire("vault-use", { card: "vault" }, "bob", { level: "use" }),
       ],
     });
-    expect(await refusal(resolveEndpoint(d, "bob" as MemberId, "api", "POST"))).toEqual([409, "invalid"]);
-    expect(await refusal(resolveEndpoint(d, "bob" as MemberId, "vault", "POST"))).toEqual([404, "not-found"]);
-    expect(await refusal(resolveEndpoint(d, "carol" as MemberId, "vault", "POST"))).toEqual([403, "refused"]);
-    expect(await refusal(resolveEndpoint(d, "carol" as MemberId, "missing", "POST"))).toEqual([
-      403,
-      "refused",
-    ]);
+    expect(await refusal(resolveProxy(d, "bob" as MemberId, "api", "POST"))).toEqual([409, "invalid"]);
+    expect(await refusal(resolveProxy(d, "bob" as MemberId, "vault", "POST"))).toEqual([404, "not-found"]);
+    expect(await refusal(resolveProxy(d, "carol" as MemberId, "vault", "POST"))).toEqual([403, "refused"]);
+    expect(await refusal(resolveProxy(d, "carol" as MemberId, "missing", "POST"))).toEqual([403, "refused"]);
   });
 });
 
-describe("the endpoint proxy", () => {
+describe("the proxy route", () => {
   it("keeps every upstream URL below the base URL", () => {
     expect(upstreamUrl("https://api.example.com/v1", "/messages", "?beta=1")?.href).toBe(
       "https://api.example.com/v1/messages?beta=1",
@@ -316,7 +327,7 @@ describe("the endpoint proxy", () => {
     passkeyApp: false,
     preview: false,
   };
-  const target: EndpointTarget = {
+  const target: ProxyTarget = {
     ok: true,
     baseUrl: "https://api.example.com/v1",
     headers: [{ name: "authorization", value: `Bearer ${SECRET}` }],
@@ -324,7 +335,7 @@ describe("the endpoint proxy", () => {
 
   function proxy(answer: Response, request: Request, signedIn = true) {
     const sent: Request[] = [];
-    const response = proxyEndpoint(request, {
+    const response = serveProxy(request, {
       verify: async () => (signedIn ? identity : null),
       resolve: async () => target,
       fetch: async (upstream) => {
@@ -356,7 +367,7 @@ describe("the endpoint proxy", () => {
           "anthropic-ratelimit-requests-remaining": "42",
         },
       }),
-      new Request("https://kit.example.com/endpoint/api/chat?x=1", {
+      new Request("https://kit.example.com/proxy/api/chat?x=1", {
         method: "POST",
         headers: { authorization: "Bearer dummy" },
         body: "{}",
@@ -393,11 +404,11 @@ describe("the endpoint proxy", () => {
   it("refuses a request from another site, with no login, or for no card", async () => {
     const statusOf = async (request: Request, signedIn = true) =>
       (await proxy(new Response("ok"), request, signedIn).response).status;
-    const url = "https://kit.example.com/endpoint/api/x";
+    const url = "https://kit.example.com/proxy/api/x";
     expect(await statusOf(new Request(url, { headers: { origin: "https://evil.com" } }))).toBe(403);
     expect(await statusOf(new Request(url, { headers: { "sec-fetch-site": "cross-site" } }))).toBe(403);
     expect(await statusOf(new Request(url), false)).toBe(401);
-    expect(await statusOf(new Request("https://kit.example.com/endpoint/a.b/x"))).toBe(404);
+    expect(await statusOf(new Request("https://kit.example.com/proxy/a.b/x"))).toBe(404);
     expect(await statusOf(new Request(url, { headers: { origin: "https://kit.example.com" } }))).toBe(200);
   });
 });

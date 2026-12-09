@@ -6,7 +6,7 @@ import {
   openJoin,
   type JoinSecrets,
   type MachinePrivateKey,
-} from "@kitshn/edge/machine";
+} from "@kitshn/core/machine";
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { arch, homedir, platform as osPlatform } from "node:os";

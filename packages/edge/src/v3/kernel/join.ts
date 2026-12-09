@@ -3,7 +3,6 @@
 // (packages/daemon/src/v3/setup-cli.ts) send these requests and read `{ error }` on a refusal.
 import {
   KITSHN_ROOM_ID,
-  PLACE_KIND,
   PRIVATE_ROOM_ID,
   evaluateRule,
   roomTarget,
@@ -14,7 +13,7 @@ import {
   type RoomId,
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
-import { fingerprintOf, openWithCode, parsePublicKey, sealJoin, sealWithCode } from "../shared/machine.ts";
+import { fingerprintOf, openWithCode, parsePublicKey, sealJoin, sealWithCode } from "@kitshn/core/machine";
 import * as store from "../db/store.ts";
 import { Writer } from "./changes.ts";
 import type { AccountApi } from "./cloudflare.ts";
@@ -449,19 +448,28 @@ export async function exchangeJoin(request: Request, context: JoinContext): Prom
       const writer = new Writer(sql);
       writer.card(placeId, {
         id: placeId,
-        kind: PLACE_KIND,
         placeId: null,
         roomId: (record.roomId ?? PRIVATE_ROOM_ID) as RoomId,
-        body: {
-          name,
-          machine: {
-            // The Member that made the code and whether it proved a passkey: a new hostname of this machine's plugins needs its grant (hosts.ts).
-            joinedBy: record.createdBy,
-            joinedPasskey: record.createdPasskey ?? true,
-            clientId: token.client_id,
-            serviceTokenId: token.id,
-            tunnelId: tunnel.id,
-            key: { kind: "public", publicKey, fingerprint, since: now },
+        name,
+        icon: null,
+        notes: "",
+        links: [],
+        tags: [],
+        capabilities: {
+          place: {
+            version: 1,
+            grantedBy: null,
+            config: {
+              machine: {
+                // The Member that made the code and whether it proved a passkey: a new hostname of this machine's plugins needs its grant (hosts.ts).
+                joinedBy: record.createdBy,
+                joinedPasskey: record.createdPasskey ?? true,
+                clientId: token.client_id,
+                serviceTokenId: token.id,
+                tunnelId: tunnel.id,
+                key: { kind: "public", publicKey, fingerprint, since: now },
+              },
+            },
           },
         },
       });
@@ -482,12 +490,15 @@ export async function exchangeJoin(request: Request, context: JoinContext): Prom
 const isObject = (value: unknown): value is Record<string, store.Json> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
-/** Writes a new `machine.key` into a place card, keeping every other field of the body. */
+/** Writes a new `machine.key` into the `place` capability of a card, keeping every other field of its config. */
 function writeKey(sql: SqlStorage, writer: Writer, placeId: CardId, key: store.Json) {
-  const card = store.getCard(sql, placeId);
-  if (card === null || !isObject(card.body) || !isObject(card.body["machine"]))
-    throw new Error(`the place ${placeId} has no machine`);
-  writer.card(placeId, { ...card, body: { ...card.body, machine: { ...card.body["machine"], key } } });
+  const place = store.getCapability(sql, placeId, "place");
+  const machine = place?.config["machine"];
+  if (place === null || !isObject(machine)) throw new Error(`the place ${placeId} has no machine`);
+  writer.capability(placeId, "place", {
+    config: { ...place.config, machine: { ...machine, key } },
+    grantedBy: null,
+  });
 }
 
 /**

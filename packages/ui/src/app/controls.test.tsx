@@ -226,9 +226,10 @@ describe("Store editor", () => {
     expect(await within(row).findByText(/postgres:\/\/riffle/)).toBeTruthy();
 
     await userEvent.click(within(store).getByRole("switch", { name: "Allow in previews" }));
-    expect(call).toHaveBeenCalledWith("card.set_data", {
+    expect(call).toHaveBeenCalledWith("card.set_capability", {
       cardId: "secrets",
-      data: { allowInPreviews: false },
+      capability: "values_meta",
+      config: { allowInPreviews: false, keys: {} },
     });
     await waitFor(() =>
       expect((within(row).getByRole("checkbox", { name: "Previews" }) as HTMLInputElement).checked).toBe(
@@ -236,9 +237,10 @@ describe("Store editor", () => {
       ),
     );
     await userEvent.click(within(row).getByRole("checkbox", { name: "Previews" }));
-    expect(call).toHaveBeenCalledWith("card.set_data", {
+    expect(call).toHaveBeenCalledWith("card.set_capability", {
       cardId: "secrets",
-      data: { keys: { DATABASE_URL: { allowInPreviews: true } } },
+      capability: "values_meta",
+      config: { allowInPreviews: false, keys: { DATABASE_URL: { allowInPreviews: true } } },
     });
   });
 
@@ -272,7 +274,7 @@ describe("App card tabs", () => {
   it("keeps the panel under Overview and opens Env & Stores and Recipe from tabs", async () => {
     renderApp();
     await room("Web apps");
-    fireEvent.keyDown(tile(/^notes, compose-app/), { key: "Enter" });
+    fireEvent.keyDown(tile(/^notes, compose/), { key: "Enter" });
     const env = await screen.findByRole("tab", { name: "Env & Stores 3" });
     expect(screen.getByRole("tab", { name: "Overview" }).getAttribute("aria-selected")).toBe("true");
     expect(screen.getByText("3 env keys block the next deploy.", { exact: false })).toBeTruthy();
@@ -493,7 +495,7 @@ describe("topbar + menu", () => {
         .getAttribute("aria-pressed"),
     ).toBe("true");
     await userEvent.click(
-      within(within(form).getByRole("group", { name: "Kind" })).getByRole("button", { name: "Value store" }),
+      within(within(form).getByRole("group", { name: "Preset" })).getByRole("button", { name: "Vault" }),
     );
     await userEvent.type(within(form).getByLabelText("Name"), "flags");
     await userEvent.click(
@@ -501,56 +503,43 @@ describe("topbar + menu", () => {
     );
     await userEvent.click(within(form).getByRole("button", { name: "Create card" }));
     expect(call).toHaveBeenCalledWith("card.create", {
-      kind: "value-store",
+      name: "flags",
       roomId: "games",
       placeId: null,
-      body: { title: "flags" },
+      capabilities: { values_meta: {} },
     });
     expect(await dialog("flags")).toBeTruthy();
     expect(screen.queryByRole("dialog", { name: "New Card" })).toBeNull();
   });
 
-  it("creates an Endpoint card with its name, and its panel offers the endpoint config", async () => {
+  it("creates an API proxy card with its name, and its panel offers the proxy config", async () => {
     const { call } = renderApp();
     await room("Games");
     await openCreate("New Card");
     const form = await dialog("New Card");
     await userEvent.click(
-      within(within(form).getByRole("group", { name: "Kind" })).getByRole("button", { name: "Endpoint" }),
+      within(within(form).getByRole("group", { name: "Preset" })).getByRole("button", { name: "API proxy" }),
     );
     await userEvent.type(within(form).getByLabelText("Name"), "OpenAI API");
     await userEvent.click(within(form).getByRole("button", { name: "Create card" }));
     expect(call).toHaveBeenCalledWith("card.create", {
-      kind: "endpoint",
+      name: "OpenAI API",
       roomId: "private",
       placeId: null,
-      body: { name: "OpenAI API" },
+      capabilities: { proxy: {} },
     });
     const panel = await dialog("OpenAI API");
     expect(within(panel).getByText("Not configured")).toBeTruthy();
     expect(within(panel).getByRole("form", { name: "Endpoint config" })).toBeTruthy();
   });
 
-  it("checks the kind name of Other kind and File paths before it sends", async () => {
+  it("checks File paths before it sends", async () => {
     const { call } = renderApp();
     await room("Games");
     await openCreate("New Card");
     const form = await dialog("New Card");
-    await userEvent.click(within(form).getByRole("button", { name: "Other kind" }));
-    const kindField = within(form).getByLabelText("Kind name");
     const nameField = within(form).getByLabelText("Name");
     const submit = within(form).getByRole("button", { name: "Create card" }) as HTMLButtonElement;
-
-    await userEvent.type(kindField, "Bad Kind");
-    await userEvent.type(nameField, "x");
-    expect(submit.disabled).toBe(true);
-
-    // Built-in kitshn kinds (including zone and cf-app) are refused under Other kind.
-    await userEvent.clear(kindField);
-    await userEvent.type(kindField, "cf-app");
-    expect(submit.disabled).toBe(true);
-    await userEvent.clear(kindField);
-    await userEvent.type(kindField, "zone");
     expect(submit.disabled).toBe(true);
 
     // Invalid relative paths are refused for File cards.

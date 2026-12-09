@@ -5,8 +5,8 @@
 // - `deploy.compose_start` / `deploy.job_status`: asynchronous Compose source-bundle deploys on the target machine
 //   daemon over `/connect`, avoiding Cloudflare's 100s proxy timeout on long Docker/Rust builds.
 import {
+  hasFullControl,
   EVERYONE_MEMBER_ID,
-  PLACE_KIND,
   KITSHN_ROOM_ID,
   PRIVATE_ROOM_ID,
   jsonSchemaProblem,
@@ -32,15 +32,17 @@ import {
   HealthcheckSchema,
   composeOps,
   redeployCommand,
+  isPlaceCard,
+  workloadDriver,
+  capabilityConfig,
+  previewOf,
+  externalCapability,
+  runtimeCapability,
+  type CapabilityKey,
+  type JsonObject,
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
-import {
-  CF_APP_KIND,
-  COMPOSE_APP_KIND,
-  SECRET_STORE,
-  VALUE_STORE,
-  pluginNameProblem,
-} from "../shared/kinds.ts";
+import { KITSHN2_PLUGIN, pluginNameProblem } from "@kitshn/core/plugin-names";
 import type { JobCommand, PluginReport } from "../../../../daemon/src/v3/protocol.ts";
 import {
   RecipeActions,
@@ -54,6 +56,7 @@ import { RecipeList } from "../shared/reads.ts";
 import { KERNEL_NAMESPACES } from "@kitshn/core";
 import { sqlValues } from "../plugins/sql.ts";
 import { Writer } from "./changes.ts";
+import { writeDeployedCapability } from "./capability-hooks.ts";
 import { commit } from "./op.ts";
 import { recipeByCard, recipeByRepo, recipeByRepoId, saveRecipe, RECIPE_KIND } from "./recipes.ts";
 import { cardRooms, defaultWires, resolveSuggest, wireGrant, writeRoom, writeWires } from "./suggest.ts";
@@ -61,7 +64,7 @@ import type { AskSpec } from "./asks.ts";
 import { JOB_STATES } from "../db/schema.ts";
 import * as store from "../db/store.ts";
 import { holdsTopRoom } from "./state.ts";
-import { previewParent, type HostClaim, type HostClaimant } from "./zones.ts";
+import type { HostClaim, HostClaimant } from "./zones.ts";
 import { CardIdSchema, PluginError, callOp, onCard, type Plugin } from "../plugins/contract.ts";
 import { defaultScriptName } from "../plugins/cf-app.ts";
 import { callerRepo, repoRunOf } from "./asks.ts";
@@ -227,10 +230,10 @@ export const DeployActions = Schema.Struct({ actions: Schema.optionalKey(RecipeA
  * field, whatever the caller sent. A preview gets its app card as the group, and the cap normalized to bytes.
  */
 export function previewDeployOf(
-  body: unknown,
+  card: Pick<store.Card, "links"> | null,
   limits: RecipePreviewLimits | undefined,
 ): { readonly previewGroup?: CardId; readonly previewLimits?: ReturnType<typeof normalizePreviewLimits> } {
-  const group = previewParent(body);
+  const group = card === null ? null : (previewOf(card) as CardId | null);
   if (group === null || limits === undefined) return {};
   return { previewGroup: group, previewLimits: normalizePreviewLimits(limits) };
 }
@@ -380,7 +383,8 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           "Find or create the app card of a deploy, by app key and hostnames. Creating a card can need approval to place it on a machine.",
         input: Schema.Struct({
           key: AppKey,
-          kind: Schema.Literals([COMPOSE_APP_KIND, CF_APP_KIND]),
+          /** The workload driver of the app: a Compose project on a machine, or a Worker on the edge. */
+          driver: Schema.Literals(["compose", "cf-worker"]),
           hostnames: Schema.Array(Hostname).check(Schema.isMaxLength(5)),
           cardId: Schema.optionalKey(Schema.NullOr(CardIdSchema)),
           runsOn: Schema.optionalKey(Schema.Array(Text).check(Schema.isMaxLength(20))),
@@ -480,9 +484,9 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           ].sort();
           // The Ask text is also its argsHash: it names everything that the new card gets, so an approval covers
           // exactly this card and a call with other hostnames or Room makes a new Ask.
-          const what = input.kind === CF_APP_KIND ? "Worker app" : "Compose app";
+          const what = input.driver === "cf-worker" ? "Worker app" : "Compose app";
           const where =
-            input.kind === CF_APP_KIND ? "" : ` on a machine with ${["deploy", ...runsOn].join(", ")}`;
+            input.driver === "cf-worker" ? "" : ` on a machine with ${["deploy", ...runsOn].join(", ")}`;
           const suggested =
             suggestion.missingRoom === null && suggestion.wires.length === 0
               ? ""
@@ -494,7 +498,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           let answer: AskSpec["answer"] = null;
           // A new hostname needs `use` on its zone card: in the same gate, so one Ask covers the whole first deploy.
           const zoneNeeds = config.zoneRequirements?.({ cardId, hostnames }, ENSURE_OP) ?? [];
-          if (input.kind === CF_APP_KIND) {
+          if (input.driver === "cf-worker") {
             const gated = await gateDeployEnsure(storage, caller.memberId, {
               askKey: await config.askKey(),
               op: ENSURE_OP,
@@ -630,27 +634,37 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               "invalid",
               `The approved Room ${room.roomId} was deleted meanwhile. Run the deploy again.`,
             );
-          if (placeId !== null && current.cards.get(placeId)?.kind !== PLACE_KIND)
+          const chosen = placeId === null ? undefined : current.cards.get(placeId);
+          if (placeId !== null && (chosen === undefined || !isPlaceCard(chosen)))
             throw new PluginError("invalid", `The chosen machine ${placeId} is not a machine.`);
           config.validateHostnames?.(cardId, hostnames);
           const repoName = repo === null ? null : (repo.split("/")[1] ?? repo);
           const title =
             repoName === null ? input.key : input.key === "app" ? repoName : `${repoName} ${input.key}`;
-          const body: store.Json = {
-            name: title,
-            title,
+          const workload: JsonObject = {
+            driver: input.driver,
             status: "online",
             appKey: input.key,
             hostnames,
             ...(hostnames[0] === undefined ? {} : { address: hostnames[0] }),
             ...(caller.oidcRepoId ? { repoId: caller.oidcRepoId } : {}),
-            ...(input.kind === CF_APP_KIND ? { script: defaultScriptName(cardId) } : { project: cardId }),
-          } as store.Json;
+            ...(input.driver === "cf-worker" ? { script: defaultScriptName(cardId) } : { project: cardId }),
+          };
           // One transaction: the new Room, the new Members, the card and its Wires land together, or none does.
           const finalRoomId = storage.transactionSync(() => {
             const writer = new Writer(sql);
             const placed = writeRoom(writer, current, room, roomId);
-            writer.card(cardId, { id: cardId, kind: input.kind, placeId, roomId: placed, body });
+            writer.card(cardId, {
+              id: cardId,
+              placeId,
+              roomId: placed,
+              name: title.slice(0, 120),
+              icon: null,
+              notes: "",
+              links: [],
+              tags: [],
+              capabilities: { workload: { version: 1, config: workload, grantedBy: null } },
+            });
             // The deployer controls its new card, so later deploys pass the one rule with no Ask.
             const deployerWire = previewWireId(cardId, caller.memberId);
             writer.wire(deployerWire, {
@@ -689,10 +703,16 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           const parent = store.getCard(sql, input.cardId);
           if (parent === null) throw new PluginError("not-found", `No card ${input.cardId}.`);
           const previewId = previewCardId(input.cardId, input.pr);
-          const kind = parent.kind === "site.static" ? CF_APP_KIND : parent.kind;
+          // A preview runs what its app runs: the workload of the app, or an imported kitshn 2 static site as a Worker.
+          const legacyStatic =
+            capabilityConfig(parent, externalCapability(KITSHN2_PLUGIN))?.["type"] === "site.static";
+          const runtime: CapabilityKey | null = legacyStatic ? "workload" : runtimeCapability(parent);
+          if (runtime === null)
+            throw new PluginError("invalid", `Card ${input.cardId} runs nothing to preview.`);
+          const driver = legacyStatic ? "cf-worker" : workloadDriver(parent);
           const existing = store.getCard(sql, previewId);
           if (existing !== null) {
-            const existingParent = isRecord(existing.body) ? existing.body["previewOf"] : undefined;
+            const existingParent = previewOf(existing);
             if (existingParent !== input.cardId)
               throw new PluginError("refused", `${previewId} is not a preview of ${input.cardId}.`);
           }
@@ -748,8 +768,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                 effectiveAudience(graph, roomTarget(requested), context.now).grants.some(
                   (grant) =>
                     callerLeaves(context.caller.memberId).has(grant.leafId) &&
-                    grant.level === "control" &&
-                    grant.ops === null &&
+                    hasFullControl(grant) &&
                     grant.asks === null,
                 );
               if (!allowedRoom)
@@ -764,26 +783,46 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             const parentCard = graph.cards.get(input.cardId);
             const parentName = parentCard ? cardTitle(parentCard) : input.cardId;
             const title = `${parentName} pr-${input.pr}`;
-            const prevBody = existing !== null && isRecord(existing.body) ? existing.body : {};
-            const body: store.Json = {
-              ...prevBody,
-              name: title,
-              title,
+            const previous = existing === null ? null : capabilityConfig(existing, runtime);
+            // A new preview takes nothing of its app's config but the `type` of an external runtime: never its
+            // hostnames, env bindings or addresses.
+            const type = legacyStatic ? undefined : capabilityConfig(parent, runtime)?.["type"];
+            const config: JsonObject = {
+              ...(previous ?? (typeof type === "string" ? { type } : {})),
+              ...(driver === null ? {} : { driver }),
               status: "online",
               address: input.hostname,
               hostnames: [input.hostname],
-              previewOf: input.cardId,
-              pr: input.pr,
-              ...(context.caller.oidcHeadRef ? { headRef: context.caller.oidcHeadRef } : {}),
-              ...(kind === CF_APP_KIND ? { script: defaultScriptName(previewId) } : {}),
-              ...(kind === COMPOSE_APP_KIND ? { project: previewId } : {}),
-            } as store.Json;
+              ...(driver === "cf-worker" ? { script: defaultScriptName(previewId) } : {}),
+              ...(driver === "compose" ? { project: previewId } : {}),
+            };
+            // The app config of the preview stays apart from its app: release state and drift are its own.
+            const { deploy: _deploy, configDrift: _drift, ...fresh } = config;
             store.putCard(sql, {
               id: previewId,
-              kind,
               placeId: parent.placeId,
               roomId: targetRoomId,
-              body,
+              name: title.slice(0, 120),
+              icon: null,
+              notes: "",
+              tags: [],
+              links: [
+                {
+                  relation: "preview_of",
+                  toCardId: input.cardId,
+                  config: {
+                    pr: input.pr,
+                    ...(context.caller.oidcHeadRef ? { headRef: context.caller.oidcHeadRef } : {}),
+                  },
+                },
+              ],
+              capabilities: {
+                [runtime]: {
+                  version: (existing?.capabilities[runtime]?.version ?? 0) + 1,
+                  config: fresh,
+                  grantedBy: null,
+                },
+              },
             });
             // The caller controls the preview card, so later deploy and teardown ops pass the one rule.
             const after = loadGraph(sql);
@@ -791,8 +830,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             const alreadyControls = audience.grants.some(
               (grant) =>
                 callerLeaves(context.caller.memberId).has(grant.leafId) &&
-                grant.level === "control" &&
-                grant.ops === null &&
+                hasFullControl(grant) &&
                 grant.asks === null,
             );
             if (!alreadyControls) {
@@ -865,7 +903,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                   "refused",
                   `This pull request run has no pull request number and cannot touch preview pr-${input.pr}.`,
                 );
-              if (existing !== null && !canClosedPrTearDown(context.caller, existing.body))
+              if (existing !== null && !canClosedPrTearDown(context.caller, existing))
                 throw new PluginError(
                   "refused",
                   `This closed pull request run (${context.caller.oidcHeadRef}) cannot remove preview pr-${input.pr}.`,
@@ -873,8 +911,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             }
           }
           if (existing === null) return { removed: false, cardId: previewId };
-          const previewOf = isRecord(existing.body) ? existing.body["previewOf"] : undefined;
-          if (previewId === input.cardId || previewOf !== input.cardId)
+          if (previewId === input.cardId || previewOf(existing) !== input.cardId)
             throw new PluginError("refused", `${previewId} is not a preview of ${input.cardId}.`);
           // Delete every Wire targeting the preview card before deleting the card so loadGraph never sees a dangling Wire.
           const graph = loadGraph(sql);
@@ -928,7 +965,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             passkey: context.caller.passkey ?? false,
             op: `${DEPLOY_PLUGIN}.compose_start`,
             now: context.now,
-            previewOf: previewParent(card.body),
+            previewOf: previewOf(card) as CardId | null,
           });
           // Plan #401, section 5: a deploy defines the Actions of its card, with the checks of actions.configure.
           if (input.actions !== undefined)
@@ -950,20 +987,29 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             throw new PluginError("invalid", `Bundle ${input.bundleId} was already used.`);
           putBundleRecord(sql, input.bundleId, { ...bundle, consumed: true });
 
-          // Update card hostnames/address so reconciler & claimedHostnames cover every hostname (including extra zones).
-          const prevBody = isRecord(card.body) ? card.body : {};
-          const nextBody: store.Json = {
-            ...prevBody,
-            address: input.hostnames[0]!,
-            hostnames: [...input.hostnames],
-            project: input.cardId,
-            status: "online",
-            ...(input.actions === undefined
-              ? {}
-              : { actions: stampActions(input.actions, context.caller.memberId) }),
-          } as store.Json;
-          if (JSON.stringify(prevBody) !== JSON.stringify(nextBody)) {
-            store.putCard(sql, { ...card, body: nextBody });
+          // Update the hostnames and address of the workload so the reconciler and claimedHostnames cover every hostname
+          // (including extra zones). The Actions of the recipe go to the `actions` capability.
+          const workloadChanged = writeDeployedCapability(sql, input.cardId, "workload", {
+            config: {
+              ...capabilityConfig(card, "workload"),
+              driver: "compose",
+              address: input.hostnames[0]!,
+              hostnames: [...input.hostnames],
+              project: input.cardId,
+              status: "online",
+            },
+            grantedBy: card.capabilities.workload?.grantedBy ?? null,
+          });
+          const actionsChanged =
+            input.actions !== undefined &&
+            writeDeployedCapability(
+              sql,
+              input.cardId,
+              "actions",
+              { config: stampActions(input.actions, context.caller.memberId) as JsonObject, grantedBy: null },
+              true,
+            );
+          if (workloadChanged || actionsChanged) {
             publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
             // New hostnames need their DNS records and Access apps; the op returns no `graph.changed` event.
             await config.scheduleReconcile();
@@ -981,7 +1027,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             recipeKey: input.recipeKey,
             env: input.env,
             dump: input.dump,
-            ...previewDeployOf(card.body, input.previewLimits),
+            ...previewDeployOf(card, input.previewLimits),
             ...(input.strategy === undefined ? {} : { strategy: input.strategy }),
             ...(input.healthcheck === undefined ? {} : { healthcheck: input.healthcheck }),
             ...(input.commit === undefined ? {} : { commit: input.commit }),
@@ -1039,9 +1085,9 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             throw new PluginError("refused", "A pull request preview cannot redeploy an app.");
           const card = store.getCard(sql, input.cardId);
           if (card === null) throw new PluginError("not-found", `No card ${input.cardId}.`);
-          if (card.kind !== COMPOSE_APP_KIND && card.kind !== CF_APP_KIND)
-            throw new PluginError("invalid", `${input.cardId} is no compose-app or cf-app card.`);
-          const body = isRecord(card.body) ? card.body : {};
+          if (workloadDriver(card) !== "compose" && workloadDriver(card) !== "cf-worker")
+            throw new PluginError("invalid", `${input.cardId} is no compose or cf-worker workload.`);
+          const body = capabilityConfig(card, "workload") ?? {};
           const stored = recipeByCard(sql, input.cardId);
           const appKey =
             typeof body["appKey"] === "string"
@@ -1053,7 +1099,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           const redeploy = config.redeploy;
           if (
             redeploy !== undefined &&
-            card.kind === COMPOSE_APP_KIND &&
+            workloadDriver(card) === "compose" &&
             card.placeId !== null &&
             input.rebuild !== true &&
             Option.isSome(active)
@@ -1136,20 +1182,18 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               : []),
           ];
           const values = sqlValues(sql);
-          const stores: Record<
-            string,
-            { kind: "secret-store" | "value-store"; title: string; keys: string[] }
-          > = {};
+          const stores: Record<string, { title: string; secrets: string[]; values: string[] }> = {};
           const plugins: Record<string, { schema: unknown; env: boolean; backup: boolean }> = {};
           for (const card of graph.cards.values()) {
             if (!sees(graph, memberId, cardTarget(card.id), context.now)) continue;
-            if (card.kind === SECRET_STORE || card.kind === VALUE_STORE)
+            const keys = values.keys(card.id).filter((key) => !key.startsWith("preview:"));
+            if (keys.length > 0)
               stores[card.id] = {
-                kind: card.kind,
                 title: cardTitle(card),
-                keys: values.keys(card.id).filter((key) => !key.startsWith("preview:")),
+                secrets: keys.filter((key) => values.get(card.id, key)?.encrypted === true),
+                values: keys.filter((key) => values.get(card.id, key)?.encrypted === false),
               };
-            if (card.kind !== PLACE_KIND) continue;
+            if (!isPlaceCard(card)) continue;
             for (const report of config.machinePlugins?.(card.id) ?? []) {
               if (!report.external || report.recipe === undefined) continue;
               if (pluginNameProblem(report.plugin, KERNEL_NAMESPACES) !== null) continue;

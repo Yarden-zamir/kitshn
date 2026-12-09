@@ -1,3 +1,4 @@
+import type { JsonObject } from "./card.ts";
 import { Schema } from "effect";
 import { describe, expect, it } from "vitest";
 import {
@@ -89,7 +90,10 @@ describe("Active Site helpers", () => {
 
 describe("Active Site hooks", () => {
   const card = { kind: "card", cardId: "t3", path: "/api/hooks/x" };
-  const decode = (hooks: unknown) => activeConfigOf({ active: { hooks } });
+  const decode = (hooks: unknown) =>
+    activeConfigOf({
+      capabilities: { data: { version: 1, config: { hooks } as JsonObject, grantedBy: null } },
+    });
 
   it("decodes hook configs, and turns any invalid one into a plain static site", () => {
     const config = decode({

@@ -152,6 +152,7 @@ export function portsPlugin(options: PortsOptions): MachinePlugin {
 
   return {
     name: "ports",
+    capability: { workload: ["port"] },
     version: "3.0.0",
     exposures: (): Exposure[] =>
       cards().map((card) => ({ kind: "dns", cardId: card.cardId, records: dnsRecords(card) })),

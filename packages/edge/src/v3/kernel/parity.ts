@@ -3,7 +3,6 @@
 // codes (join.ts) change the graph outside `/op`, because a machine is no Member before it joins.
 import {
   KITSHN_ROOM_ID,
-  PLACE_KIND,
   cardTarget,
   effectiveAudience,
   everyoneViews,
@@ -12,10 +11,13 @@ import {
   type Graph,
   type MemberId,
   type RouteOpName,
+  isPlaceCard,
+  workloadDriver,
+  capabilityConfig,
+  cardLook,
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import * as store from "../db/store.ts";
-import { FILE_KIND, SITE_KIND } from "../shared/kinds.ts";
 import { CALLS_PER_RUN, type CfApiClient } from "../reconcile/engine.ts";
 import { answerableAsks, askAudience, decodeSpec } from "./asks.ts";
 import { SIGNED_OUT_KEY } from "./content.ts";
@@ -297,7 +299,7 @@ function notifications(context: ParityContext): Response {
     .flatMap(({ id }) => store.getJob(sql, id) ?? []);
   const events: NotificationEvent[] = [
     ...reach
-      .filter((card) => card.kind === PLACE_KIND && !context.machineStatus(card.id).online)
+      .filter((card) => isPlaceCard(card) && !context.machineStatus(card.id).online)
       .map((card): NotificationEvent => ({
         kind: "machine",
         id: `machine:${card.id}`,
@@ -756,7 +758,7 @@ async function signOutAll(context: ParityContext): Promise<Response> {
 // ── Machines ────────────────────────────────────────────────────────────────
 
 function machines(context: ParityContext): Response {
-  const places = [...context.graph.cards.values()].filter((card) => card.kind === PLACE_KIND);
+  const places = [...context.graph.cards.values()].filter((card) => isPlaceCard(card));
   return Response.json({
     machines: places.map((card) => {
       const status = context.machineStatus(card.id);
@@ -788,13 +790,16 @@ const LibraryBody = Schema.Struct({
  */
 function library(context: ParityContext): Response {
   const items = reachableCards(context)
-    .filter((card) => card.kind === FILE_KIND || card.kind === SITE_KIND)
+    .filter((card) => workloadDriver(card) === "file" || workloadDriver(card) === "site")
     .map((card) => {
-      const body = Option.getOrElse(Schema.decodeUnknownOption(LibraryBody)(card.body), () => ({}));
+      const body = Option.getOrElse(
+        Schema.decodeUnknownOption(LibraryBody)(capabilityConfig(card, "workload")),
+        () => ({}),
+      );
       const hostname = "hostname" in body ? (body.hostname ?? null) : null;
       return {
         id: card.id,
-        kind: card.kind,
+        look: cardLook(card),
         name: cardTitle(card),
         roomId: card.roomId,
         public: everyoneViews(effectiveAudience(context.graph, cardTarget(card.id), context.now)),

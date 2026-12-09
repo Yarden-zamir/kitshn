@@ -30,10 +30,9 @@ export type RedeployOutput = ComposeOpOutput<"deploy.redeploy">;
 
 export type AppKind = "compose" | "worker";
 /**
- * The app card kinds: `COMPOSE_APP_KIND` and `CF_APP_KIND` of packages/edge/src/v3/shared/kinds.ts. That file imports the
- * machine code, so the map keeps its own copy, as face.ts does.
+ * The looks of the app cards (`cardLook`): a `compose` or a `cf-worker` workload.
  */
-const APP_KINDS: Readonly<Record<string, AppKind>> = { "compose-app": "compose", "cf-app": "worker" };
+const APP_KINDS: Readonly<Record<string, AppKind>> = { compose: "compose", "cf-worker": "worker" };
 
 /** The app of a card kind, or null for a kind that runs no app. */
 export const appKindOf = (kind: string): AppKind | null =>

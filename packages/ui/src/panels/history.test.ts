@@ -7,7 +7,7 @@ import {
   hasStatus,
   type ChangeDetail,
   type HistoryItem,
-} from "@kitshn/edge/history";
+} from "@kitshn/core/history";
 import { describe, expect, it } from "vitest";
 import { demoGraph } from "../rooms/demo.ts";
 import { formatChangeText } from "../rooms/EntityText.tsx";

@@ -12,6 +12,7 @@ import {
   askBinding,
   kernelOps,
 } from "@kitshn/core";
+import type { JsonObject } from "@kitshn/core";
 import * as store from "../db/store.ts";
 import { ASK_TTL_MS, encodeSpec, type AskSpec } from "../kernel/asks.ts";
 import { renderText } from "../kernel/op.ts";
@@ -32,11 +33,26 @@ const room = (id: string, name: string, parentRoomId: string | null = null): sto
 
 const card = (
   id: string,
-  kind: string,
+  name: string,
   roomId: string,
-  body: store.Json,
+  capabilities: Readonly<Record<string, store.Json>>,
   placeId: string | null = null,
-): store.Card => ({ id, kind, placeId, roomId, body });
+): store.Card => ({
+  id,
+  placeId,
+  roomId,
+  name,
+  icon: null,
+  notes: "",
+  links: [],
+  tags: [],
+  capabilities: Object.fromEntries(
+    Object.entries(capabilities).map(([key, config]) => [
+      key,
+      { version: 1, config: config as JsonObject, grantedBy: null },
+    ]),
+  ),
+});
 
 const leaf = (
   id: string,
@@ -72,11 +88,25 @@ const ROOMS = [
 ];
 
 const CARDS = [
-  card("vps-1", "place", "prod", { name: "vps-1" }),
-  card("minecraft", "port", "prod", { port: 25565, protocol: "tcp" }, "vps-1"),
-  card("my-secrets", "secret-store", "databases", { allowInPreviews: false }),
-  card("groceries", "compose-app", "family", { hostname: "groceries.example.com" }, "vps-1"),
-  card("photos", "file", "family", { hostname: "photos.example.com", name: "album.zip" }),
+  card("vps-1", "vps-1", "prod", { place: {} }),
+  card(
+    "minecraft",
+    "minecraft",
+    "prod",
+    { workload: { driver: "port", port: 25565, protocol: "tcp" } },
+    "vps-1",
+  ),
+  card("my-secrets", "my-secrets", "databases", { values_meta: { allowInPreviews: false } }),
+  card(
+    "groceries",
+    "groceries",
+    "family",
+    { workload: { driver: "compose", hostname: "groceries.example.com" } },
+    "vps-1",
+  ),
+  card("photos", "album.zip", "family", {
+    workload: { driver: "file", hostname: "photos.example.com", name: "album.zip" },
+  }),
 ];
 
 const LEAVES = [
@@ -98,7 +128,7 @@ const wires = (now: number) => [
   wire("w-owner-dev", { room: "dev" }, "owner", "control"),
   wire("w-household-family", { room: "family" }, HOUSEHOLD.id, "use"),
   wire("w-agent-family", { room: "family" }, "groceries-agent", "control", { asks: "owner" }),
-  wire("w-ci-databases", { room: "databases" }, "ci-repo", "use", { ops: ["stores.inject"] }),
+  wire("w-ci-databases", { room: "databases" }, "ci-repo", "control", { ops: ["secrets.read.*"] }),
   wire("w-partner-minecraft", { card: "minecraft" }, "partner", "use", { endsAt: now + HOUR }),
 ];
 
@@ -107,7 +137,7 @@ const ASKS = [
   {
     id: "ask-groceries-public",
     op: "card.set_data",
-    input: { cardId: "groceries", data: { sharedWith: "family" } },
+    input: { cardId: "groceries", notes: "Shared with the family for the weekend." },
     intent: "Share the shopping list with the family for the weekend.",
     requestedDuration: "1h",
   },

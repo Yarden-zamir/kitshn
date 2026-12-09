@@ -1,4 +1,4 @@
-import type { AppAccess } from "@kitshn/edge/machine";
+import type { AppAccess } from "@kitshn/core/machine";
 
 export type Notify = { readonly url: string; readonly token: string };
 

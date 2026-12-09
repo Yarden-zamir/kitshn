@@ -54,7 +54,7 @@ export function ActiveSitePanel(props: ActiveSitePanelProps) {
   // Reset optimistic config once the live snapshot delivers a fresh card body.
   useEffect(() => {
     setLocalConfig(null);
-  }, [card.body]);
+  }, [card.capabilities.data?.version]);
   const config = localConfig ?? serverConfig;
   const active = isActive(config);
   const hooks = Object.keys(config.hooks ?? {}).length;

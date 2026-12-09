@@ -179,6 +179,7 @@ export function sshAgentPlugin(options: SshAgentOptions): MachinePlugin {
 
   return {
     name: "ssh-agent",
+    capability: { targets: ["place"] },
     version: "1.0.0",
     ops: {
       [SSH_IDENTITIES_OP]: {

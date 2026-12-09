@@ -13,13 +13,13 @@ export const DeployContext = Schema.Struct({
   rooms: Schema.Array(Schema.Struct({ id: Schema.String, name: Schema.String })),
   /** The named Member sets and `everyone`, which `suggest.wires` may name. */
   members: Schema.Array(Schema.Struct({ id: Schema.String, name: Schema.String })),
-  /** The store cards that the caller may view, with their key names. */
+  /** The cards that hold values and that the caller may view, with the names of their secrets and plain values. */
   stores: Schema.Record(
     Schema.String,
     Schema.Struct({
-      kind: Schema.Literals(["secret-store", "value-store"]),
       title: Schema.String,
-      keys: Schema.Array(Schema.String),
+      secrets: Schema.Array(Schema.String),
+      values: Schema.Array(Schema.String),
     }),
   ),
   /** The external plugins of the connected machines that declare a recipe config. */

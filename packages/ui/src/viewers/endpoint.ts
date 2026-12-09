@@ -1,78 +1,87 @@
-// The `endpoint` plugin of an `endpoint` card (packages/edge/src/v3/plugins/endpoint.ts): an outside https API that
-// kitshn calls with a key from a `secret-store`, so no caller ever holds the key. The edge module imports `effect`, so
-// the map keeps its own copy of the config shape, the method list and the slug rule; `endpoint.contract.test.ts` checks
-// each against the plugin.
-import type { Card, CardId } from "@kitshn/core/client";
-import { ENDPOINT_KIND } from "@kitshn/edge/kinds";
+// The `proxy` capability of a card (packages/edge/src/v3/plugins/proxy.ts): an outside https API that kitshn calls with
+// a secret of the card itself or of the vault of its `uses` link, so no caller ever holds the key. The edge module
+// imports `effect`, so the map keeps its own copy of the config shape, the method list and the slug rule;
+// `endpoint.contract.test.ts` checks each against the plugin.
+import { capabilityConfig, cardLook, linksOf, type Card, type CardId } from "@kitshn/core/client";
 import { isRecord } from "../lib/kernel.ts";
 import { pluginData } from "../lib/op.ts";
 import { callPluginOpWithPasskey } from "../lib/op-passkey.ts";
 
-/** `ENDPOINT_PROXY_OP`: the op that a Wire with an op list names to let a caller through the proxy. */
-export const ENDPOINT_PROXY_OP = "endpoint.proxy";
-export const ENDPOINT_CONFIGURE_OP = "endpoint.configure";
-/** `ENDPOINT_METHODS`: the methods that an endpoint may allow. No list in the config allows all of them. */
-export const ENDPOINT_METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"] as const;
-export type EndpointMethod = (typeof ENDPOINT_METHODS)[number];
+/** `PROXY_CALL_OP`: the op that a Wire with an op list names to let a caller through the proxy. */
+export const PROXY_CALL_OP = "proxy.call";
+export const ENDPOINT_CONFIGURE_OP = "proxy.configure";
+/** `PROXY_METHODS`: the methods that an endpoint may allow. No list in the config allows all of them. */
+export const PROXY_METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"] as const;
+export type ProxyMethod = (typeof PROXY_METHODS)[number];
 /** `MAX_FIXED_HEADERS`. */
 export const MAX_FIXED_HEADERS = 16;
 /** `MESH_PORT` of packages/daemon/src/v3/mesh.ts: the port of the loopback mesh with `KITSHN_MESH_PORT=on`. */
 export const MESH_PORT = 4783;
 
 export interface EndpointAuth {
+  /** The card that holds the secret: the proxy card itself, or the vault of its `uses` link. */
   readonly storeId: string;
   readonly key: string;
   readonly header: string;
   readonly prefix?: string;
 }
 
-/** `EndpointConfig`. `grantedBy` is written by `endpoint.configure` from the caller; the map never sends it. */
-export interface EndpointConfig {
+/** `ProxyConfig`. `grantedBy` is the column that `proxy.configure` writes from the caller; the map never sends it. */
+export interface ProxyConfig {
   readonly baseUrl: string;
   readonly auth?: EndpointAuth;
   readonly headers?: Readonly<Record<string, string>>;
-  readonly methods?: readonly EndpointMethod[];
+  readonly methods?: readonly ProxyMethod[];
   readonly grantedBy?: string;
 }
 
-/** The input of `endpoint.configure`. */
-export type EndpointInput = Omit<EndpointConfig, "grantedBy">;
+/** What the editor sends: the config, with the card of the secret in `auth.storeId`. */
+export type EndpointInput = Omit<ProxyConfig, "grantedBy">;
 
-/** `endpoint.configure`. A refusal or an Ask throws `PluginOpRefused` with its text. */
+/** `proxy.configure`. A refusal or an Ask throws `PluginOpRefused` with its text. */
 export interface EndpointsSource {
   readonly configure: (cardId: CardId, endpoint: EndpointInput) => Promise<void>;
 }
 
+/** The input of `proxy.configure`: the card of the secret goes as `vaultId`, which the Worker keeps as a `uses` link. */
+export function configureInput(cardId: CardId, endpoint: EndpointInput) {
+  const { auth, ...rest } = endpoint;
+  if (auth === undefined) return { cardId, proxy: rest };
+  const { storeId, ...key } = auth;
+  return { cardId, proxy: { ...rest, auth: key }, ...(storeId === cardId ? {} : { vaultId: storeId }) };
+}
+
 export const httpEndpoints: EndpointsSource = {
   async configure(cardId, endpoint) {
-    pluginData(await callPluginOpWithPasskey(ENDPOINT_CONFIGURE_OP, { cardId, endpoint }));
+    pluginData(await callPluginOpWithPasskey(ENDPOINT_CONFIGURE_OP, configureInput(cardId, endpoint)));
   },
 };
 
-/** `/endpoint/<cardId>` on the admin host: the proxy route (`endpointPath`). */
-export const endpointPath = (cardId: string) => `/endpoint/${cardId}`;
+/** `/proxy/<cardId>` on the admin host: the proxy route (`proxyPath`). */
+export const proxyPath = (cardId: string) => `/proxy/${cardId}`;
 
-const isMethod = (value: unknown): value is EndpointMethod =>
-  (ENDPOINT_METHODS as readonly unknown[]).includes(value);
+const isMethod = (value: unknown): value is ProxyMethod =>
+  (PROXY_METHODS as readonly unknown[]).includes(value);
 const isText = (value: unknown): value is string => typeof value === "string";
 
 /**
- * The config of an `endpoint` card body, or null while it has none. The Worker decodes it on `endpoint.configure`, so
- * this checks the outer shape only and drops a field it cannot read.
+ * The config of the `proxy` capability of a card, or null while it has none. The Worker decodes it on
+ * `proxy.configure`, so this checks the outer shape only and drops a field it cannot read.
  */
-export function endpointOf(card: Card): EndpointConfig | null {
-  const body = isRecord(card.body) ? card.body : null;
-  const raw = body?.endpoint;
+export function endpointOf(card: Card): ProxyConfig | null {
+  const raw = capabilityConfig(card, "proxy");
+  const grantedBy = card.capabilities.proxy?.grantedBy ?? null;
+  const storeId = linksOf(card, "uses")[0]?.toCardId ?? card.id;
   if (!isRecord(raw) || !isText(raw.baseUrl) || !URL.canParse(raw.baseUrl)) return null;
   const auth = raw.auth;
   const headers = raw.headers;
   const methods = raw.methods;
   return {
     baseUrl: raw.baseUrl,
-    ...(isRecord(auth) && isText(auth.storeId) && isText(auth.key) && isText(auth.header)
+    ...(isRecord(auth) && isText(auth.key) && isText(auth.header)
       ? {
           auth: {
-            storeId: auth.storeId,
+            storeId,
             key: auth.key,
             header: auth.header,
             ...(isText(auth.prefix) ? { prefix: auth.prefix } : {}),
@@ -87,13 +96,13 @@ export function endpointOf(card: Card): EndpointConfig | null {
         }
       : {}),
     ...(Array.isArray(methods) && methods.length > 0 && methods.every(isMethod) ? { methods } : {}),
-    ...(isText(raw.grantedBy) ? { grantedBy: raw.grantedBy } : {}),
+    ...(grantedBy === null ? {} : { grantedBy }),
   };
 }
 
 /** The line of an endpoint tile in place of an address: its upstream host and key header, or "Not configured". */
 export function endpointLine(card: Card): string | null {
-  if (card.kind !== ENDPOINT_KIND) return null;
+  if (cardLook(card) !== "proxy") return null;
   const config = endpointOf(card);
   if (config === null) return "Not configured";
   const host = new URL(config.baseUrl).host;
@@ -101,15 +110,12 @@ export function endpointLine(card: Card): string | null {
 }
 
 /**
- * `endpointSlug`: the loopback mesh name of an endpoint card, its `name` or `title` as a DNS label with the last 6
- * letters and digits of its card id (`Anthropic API` on `card-7f3a1b` gives `anthropic-api-7f3a1b`), or null when
- * nothing of the name is left.
+ * `proxySlug`: the loopback mesh name of a proxy card, its name as a DNS label with the last 6 letters and digits of
+ * its card id (`Anthropic API` on `card-7f3a1b` gives `anthropic-api-7f3a1b`), or null when nothing of the name is left.
  */
-export function endpointSlug(cardId: string, body: unknown): string | null {
-  if (!isRecord(body)) return null;
-  const raw = [body.name, body.title].find((value) => isText(value) && value.trim() !== "");
-  if (!isText(raw)) return null;
-  const base = raw
+export function proxySlug(cardId: string, name: string): string | null {
+  if (name.trim() === "") return null;
+  const base = name
     .toLowerCase()
     .split(/[^a-z0-9]+/)
     .filter((word) => word !== "")
@@ -132,7 +138,7 @@ export function endpointSlug(cardId: string, body: unknown): string | null {
  * two peers share a slug (mesh.ts `meshRoutes`), so the card id always works too.
  */
 export const meshUrl = (card: Card, port = MESH_PORT) =>
-  `http://${endpointSlug(card.id, card.body) ?? card.id.toLowerCase()}.kitshn.localhost:${port}`;
+  `http://${proxySlug(card.id, card.name) ?? card.id.toLowerCase()}.kitshn.localhost:${port}`;
 
 // ── The form ────────────────────────────────────────────────────────────────
 
@@ -149,18 +155,18 @@ export interface EndpointForm {
   readonly key: string;
   readonly header: string;
   readonly prefix: string;
-  readonly methods: readonly EndpointMethod[];
+  readonly methods: readonly ProxyMethod[];
   readonly headers: readonly HeaderRow[];
 }
 
-export const formOf = (config: EndpointConfig | null): EndpointForm => ({
+export const formOf = (config: ProxyConfig | null): EndpointForm => ({
   baseUrl: config?.baseUrl ?? "",
   useKey: config === null || config.auth !== undefined,
   storeId: config?.auth?.storeId ?? null,
   key: config?.auth?.key ?? "",
   header: config?.auth?.header ?? "x-api-key",
   prefix: config?.auth?.prefix ?? "",
-  methods: config?.methods ?? ENDPOINT_METHODS,
+  methods: config?.methods ?? PROXY_METHODS,
   headers: Object.entries(config?.headers ?? {}).map(([name, value]) => ({ name, value })),
 });
 
@@ -225,7 +231,7 @@ export function formProblems(form: EndpointForm): FormProblems {
 
 /** The input of `endpoint.configure` for a form with no problems. Methods in their fixed order; all of them as none. */
 export function inputOf(form: EndpointForm): EndpointInput {
-  const methods = ENDPOINT_METHODS.filter((method) => form.methods.includes(method));
+  const methods = PROXY_METHODS.filter((method) => form.methods.includes(method));
   const headers = form.headers.map((row) => [row.name.trim(), row.value] as const);
   return {
     baseUrl: form.baseUrl.trim(),
@@ -240,6 +246,6 @@ export function inputOf(form: EndpointForm): EndpointInput {
         }
       : {}),
     ...(headers.length === 0 ? {} : { headers: Object.fromEntries(headers) }),
-    ...(methods.length === ENDPOINT_METHODS.length ? {} : { methods }),
+    ...(methods.length === PROXY_METHODS.length ? {} : { methods }),
   };
 }

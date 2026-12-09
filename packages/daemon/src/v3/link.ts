@@ -106,8 +106,8 @@ export function linkTarget(
   return peerTarget(peer, `/${rest.join("/")}${url.search}`, scheme);
 }
 
-/** The kitshn route of an `endpoint` card on the admin host (packages/edge/src/v3/plugins/endpoint.ts). */
-export const endpointBase = (cardId: string) => `/endpoint/${cardId}`;
+/** The kitshn route of an `endpoint` card on the admin host (packages/edge/src/v3/plugins/proxy.ts). */
+export const proxyBase = (cardId: string) => `/proxy/${cardId}`;
 
 /**
  * The host and the base path of a peer address, or null. A card's own exposure is a bare `host`; only an `endpoint`
@@ -123,7 +123,7 @@ export function peerAddress(
   const base = slash < 0 ? "" : peer.address.slice(slash);
   const testPeer = scheme === "http" && host.startsWith("127.0.0.1:");
   if (!HOSTNAME.test(host) && !testPeer) return null;
-  return base === "" || (peer.kind === "endpoint" && base === endpointBase(peer.cardId))
+  return base === "" || ((peer.capabilities ?? []).includes("proxy") && base === proxyBase(peer.cardId))
     ? { host, base }
     : null;
 }

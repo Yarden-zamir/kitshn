@@ -1,7 +1,15 @@
-// The `stores` plugin ops of `secret-store` and `value-store` cards (packages/edge/src/v3/plugins/stores.ts), and the
-// decoder of their output. A secret store lists key names only; `stores.read` reveals one value. The env ops
-// (`stores.check`, `stores.set_bindings`, `stores.consumers`) never answer a secret value.
-import { type Card, type CardId, type Graph, type MemberId } from "@kitshn/core/client";
+// The `secrets` and `values` ops of the values of a card (packages/edge/src/v3/plugins/stores.ts), and the decoder of
+// their output. `secrets.list` names the keys and answers the plain values only; `secrets.read` reveals one secret. The
+// env ops (`stores.check`, `stores.set_bindings`, `stores.consumers`) never answer a secret value.
+import {
+  capabilityConfig,
+  cardLook,
+  runtimeConfig,
+  type Card,
+  type CardId,
+  type Graph,
+  type MemberId,
+} from "@kitshn/core/client";
 import type { StoreConsumers } from "@kitshn/edge/reads";
 import type { AppEnvCheck, EnvBindings, EnvSchema } from "@kitshn/edge/store-env";
 import { isRecord } from "../lib/kernel.ts";
@@ -9,9 +17,14 @@ import { callPluginOp, pluginData } from "../lib/op.ts";
 import { callPluginOpWithPasskey } from "../lib/op-passkey.ts";
 import { canRunPassive } from "../lib/passive.ts";
 
-export const SECRET_STORE = "secret-store";
-export const VALUE_STORE = "value-store";
-export const isStoreCard = (card: Card) => card.kind === SECRET_STORE || card.kind === VALUE_STORE;
+/**
+ * How the editor shows the keys of a vault: as secrets (names only), or as plain values when every key is one. Known
+ * limit: a vault that mixes both shows as secrets; revisit with the capability-driven map, which shows each key by kind.
+ */
+export const SECRET_STORE = "secrets";
+export const VALUE_STORE = "values";
+/** A vault: a card with `values_meta`, which the map gives the editor of its values. */
+export const isStoreCard = (card: Card) => cardLook(card) === "vault";
 
 /**
  * Whether a passive `stores.check` runs with no approval or passkey prompt. Passive callers (map badges, tab badge)
@@ -20,11 +33,13 @@ export const isStoreCard = (card: Card) => card.kind === SECRET_STORE || card.ki
 export const canCheckEnv = (graph: Graph, viewer: MemberId, cardId: CardId, now: number): boolean =>
   canRunPassive(graph, viewer, cardId, "stores.check", now);
 
-/** A store key is an environment variable name, because `stores.inject` hands keys to workloads as variables. */
+/** A store key is an environment variable name, because `secrets.inject` hands keys to workloads as variables. */
 export const STORE_KEY = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 
 export interface StoreKey {
   readonly key: string;
+  /** A sealed secret; else a plain value. */
+  readonly secret: boolean;
   readonly allowInPreviews: boolean;
   /** The key has a preview override value. */
   readonly previewOverride: boolean;
@@ -57,10 +72,16 @@ export interface EnvCheckInput {
 export interface StoresSource {
   readonly list: (cardId: CardId) => Promise<StoreList>;
   readonly read: (cardId: CardId, key: string) => Promise<string>;
-  /** `preview: true` sets the preview override value of an existing key. */
-  readonly set: (cardId: CardId, key: string, value: string, preview: boolean) => Promise<void>;
+  /** `preview: true` sets the preview override value of an existing key; `secret` seals it. */
+  readonly set: (
+    cardId: CardId,
+    key: string,
+    value: string,
+    preview: boolean,
+    secret: boolean,
+  ) => Promise<void>;
   /** `preview: true` deletes only the preview override value. */
-  readonly delete: (cardId: CardId, key: string, preview: boolean) => Promise<void>;
+  readonly delete: (cardId: CardId, key: string, preview: boolean, secret: boolean) => Promise<void>;
   /** `stores.check`: every env key of an app card in production and in previews. */
   readonly check: (input: EnvCheckInput) => Promise<AppEnvCheck>;
   /** `stores.set_bindings`: the stores wired to an app card, its pins, aliases and convention opt-out. */
@@ -92,39 +113,56 @@ export function decodeConsumers(value: unknown): StoreConsumers {
   return value as unknown as StoreConsumers;
 }
 
-const isStoreKey = (value: unknown): value is StoreKey =>
+const isStoreKey = (
+  value: unknown,
+): value is StoreKey & { readonly value?: string; readonly previewValue?: string } =>
   isRecord(value) &&
   typeof value.key === "string" &&
+  typeof value.secret === "boolean" &&
   typeof value.allowInPreviews === "boolean" &&
-  typeof value.previewOverride === "boolean";
+  typeof value.previewOverride === "boolean" &&
+  (value.value === undefined || typeof value.value === "string") &&
+  (value.previewValue === undefined || typeof value.previewValue === "string");
 
-const isTextRecord = (value: unknown): value is Record<string, string> =>
-  isRecord(value) && Object.values(value).every((each) => typeof each === "string");
-
-/** Checks the output of `stores.list`. */
+/** Checks the output of `secrets.list`: plain values only when every key is one (`SECRET_STORE`). */
 export function decodeStoreList(value: unknown): StoreList {
   if (!isRecord(value) || !Array.isArray(value.keys) || !value.keys.every(isStoreKey))
-    throw new Error("stores.list: the answer has no list of keys");
-  if (value.kind === SECRET_STORE) return { kind: SECRET_STORE, keys: value.keys };
-  if (value.kind === VALUE_STORE && isTextRecord(value.values) && isTextRecord(value.previewValues))
-    return { kind: VALUE_STORE, keys: value.keys, values: value.values, previewValues: value.previewValues };
-  throw new Error("stores.list: the answer is not a secret or value store");
+    throw new Error("secrets.list: the answer has no list of keys");
+  const keys = value.keys.map(({ key, secret, allowInPreviews, previewOverride }) => ({
+    key,
+    secret,
+    allowInPreviews,
+    previewOverride,
+  }));
+  if (value.keys.length === 0 || value.keys.some((each) => each.secret)) return { kind: SECRET_STORE, keys };
+  const values: Record<string, string> = {};
+  const previewValues: Record<string, string> = {};
+  for (const each of value.keys) {
+    values[each.key] = each.value ?? "";
+    if (each.previewValue !== undefined) previewValues[each.key] = each.previewValue;
+  }
+  return { kind: VALUE_STORE, keys, values, previewValues };
 }
 
 export const httpStores: StoresSource = {
   list: async (cardId) =>
-    decodeStoreList(pluginData(await callPluginOpWithPasskey("stores.list", { cardId }))),
+    decodeStoreList(pluginData(await callPluginOpWithPasskey("secrets.list", { cardId }))),
   async read(cardId, key) {
-    const data = pluginData(await callPluginOpWithPasskey("stores.read", { cardId, key }));
-    if (!isRecord(data) || typeof data.value !== "string")
-      throw new Error("stores.read: the answer has no value");
-    return data.value;
+    // One key of either kind: `secrets.inject` reads it under the read op of that key.
+    const data = pluginData(await callPluginOpWithPasskey("secrets.inject", { cardId, keys: [key] }));
+    const value = isRecord(data) && isRecord(data.values) ? data.values[key] : undefined;
+    if (typeof value !== "string") throw new Error("secrets.inject: the answer has no value");
+    return value;
   },
-  async set(cardId, key, value, preview) {
-    pluginData(await callPluginOpWithPasskey("stores.set", { cardId, key, value, preview }));
+  async set(cardId, key, value, preview, secret) {
+    pluginData(
+      await callPluginOpWithPasskey(secret ? "secrets.set" : "values.set", { cardId, key, value, preview }),
+    );
   },
-  async delete(cardId, key, preview) {
-    pluginData(await callPluginOpWithPasskey("stores.delete", { cardId, key, preview }));
+  async delete(cardId, key, preview, secret) {
+    pluginData(
+      await callPluginOpWithPasskey(secret ? "secrets.delete" : "values.delete", { cardId, key, preview }),
+    );
   },
   // Passive background check on map load/hover: never prompt for a passkey.
   check: async (input) => decodeEnvCheck(pluginData(await callPluginOp("stores.check", input))),
@@ -142,21 +180,21 @@ export const httpStores: StoresSource = {
     ),
 };
 
-/** The `envBindings` of an app card body, as `stores.set_bindings` writes it. The Worker decoded it on write. */
+/** The `envBindings` of the runtime config of an app card, as `stores.set_bindings` writes it. */
 export function bindingsOf(card: Card): EnvBindings {
-  const body = isRecord(card.body) ? card.body : {};
+  const body = runtimeConfig(card) ?? {};
   return isRecord(body.envBindings) ? (body.envBindings as EnvBindings) : {};
 }
 
-/** The `allowInPreviews` data of a store card body, as `card.set_data` writes it. */
+/** The preview policy of the values of a card (`values_meta`), as `card.set_capability` writes it. */
 export interface StoreData {
   readonly allowInPreviews: boolean;
   readonly keys: Readonly<Record<string, { readonly allowInPreviews: boolean }>>;
 }
 
-/** Reads the store data of a card body. A missing `allowInPreviews` means true, as the plugin reads it. */
+/** Reads the `values_meta` of a card. A missing `allowInPreviews` means true, as the plugin reads it. */
 export function storeData(card: Card): StoreData {
-  const body = isRecord(card.body) ? card.body : {};
+  const body = capabilityConfig(card, "values_meta") ?? {};
   const keys: Record<string, { readonly allowInPreviews: boolean }> = {};
   if (isRecord(body.keys))
     for (const [key, entry] of Object.entries(body.keys))

@@ -1,6 +1,6 @@
 import { EVERYONE_MEMBER_ID, type MemberId } from "@kitshn/core";
 import { describe, expect, it } from "vitest";
-import { opButtonOpProblem } from "../shared/active-site.ts";
+import { opButtonOpProblem } from "@kitshn/core/active-site";
 import {
   CLIPBOARD_MAX_BYTES,
   CLIPBOARD_MAX_SLOTS,

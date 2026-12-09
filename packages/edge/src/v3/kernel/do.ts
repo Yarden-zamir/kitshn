@@ -1,6 +1,5 @@
 // The v3 Durable Object: one SQLite graph, one alarm, and one Hibernatable WebSocket per open tab.
 import {
-  CARD_BODY_MAX_CHARS,
   EVERYONE_MEMBER_ID,
   KITSHN_ROOM_ID,
   ASK_DURATIONS,
@@ -12,7 +11,6 @@ import {
   effectiveAudience,
   everyoneViews,
   evaluateRule,
-  PLACE_KIND,
   isOpName,
   principalOf,
   type AskId,
@@ -23,6 +21,16 @@ import {
   type OpError,
   type RouteOpName,
   type Verifier,
+  isPlaceCard,
+  workloadDriver,
+  isJsonObject,
+  capabilityConfig,
+  externalCapability,
+  runtimeConfig,
+  runtimeCapability,
+  previewLink,
+  hasFullControl,
+  type JsonObject,
 } from "@kitshn/core";
 import { DurableObject } from "cloudflare:workers";
 import {
@@ -33,12 +41,11 @@ import {
   verifyAttestation,
   verifyPluginCall,
   type AttestPayload,
-} from "../shared/attest.ts";
+} from "@kitshn/core/attest";
 import { Option, Schema } from "effect";
 import { V3_VERSION_KEY, migrateV3 } from "../db/schema.ts";
 import * as store from "../db/store.ts";
 import { ACCESS_KIND, importV2, upgradeImportedV2 } from "../migrate/import.ts";
-import { FILE_KIND, REPO_KIND, SECRET_STORE, SITE_KIND } from "../shared/kinds.ts";
 import { SITE_RETENTION_MS, deletedSites, forgetDeletedSite, nextSitePurge } from "./site-retention.ts";
 import type { ContentAudiences, ContentLogin } from "../plugins/cf-access.ts";
 import { PluginError, isPluginOff, type Plugin, type PluginOff } from "../plugins/contract.ts";
@@ -112,15 +119,13 @@ import {
 import { Writer } from "./changes.ts";
 import {
   DEFAULT_MAX_ATTEMPTS,
-  HOOK_STORE_OP,
   activeConfigOf,
   cronPayload,
-  grantUses,
+  grantReadsSecret,
   hookBody,
   hookTokenCards,
   hookTokenName,
   inboundStore,
-  isJsonObject,
   opButtonInput,
   opButtonOpProblem,
   secretsEqual,
@@ -131,11 +136,14 @@ import {
   type Json,
   type SecretRef,
   type SiteOpAnswer,
-} from "../shared/active-site.ts";
+} from "@kitshn/core/active-site";
 import { queueSitesOnPlace, resolveHook } from "./hooks.ts";
-import { resolveEndpoint, type EndpointTarget } from "./endpoint.ts";
+import { resolveProxy, type ProxyTarget } from "./proxy.ts";
 import { ClipboardStore, clipboardPlugin } from "../plugins/clipboard.ts";
-import { ENDPOINT_KEY, endpointPlugin, type EndpointConfig } from "../plugins/endpoint.ts";
+import { proxyPlugin, type ProxyConfig } from "../plugins/proxy.ts";
+import { setCapability, writeDeployedCapability } from "./capability-hooks.ts";
+import { capabilityRulesFrom } from "./plugin-capabilities.ts";
+import { failCapabilitySync, settleCapabilitySync } from "./capability-sync.ts";
 import { actionsPlugin } from "../plugins/actions.ts";
 import { nextScheduleAt, runDueSchedules, scheduleViews, syncSchedules, type Actions } from "./schedules.ts";
 import { dropKey, type DropQueue } from "../plugins/drops.ts";
@@ -193,7 +201,8 @@ import {
   type JoinAnswer,
   type JoinContext,
 } from "./join.ts";
-import { CF_APP_KIND, isReservedPluginName } from "../shared/kinds.ts";
+import { KERNEL_NAMESPACES as KERNEL_OP_NAMESPACES } from "@kitshn/core";
+import { KITSHN2_PLUGIN, pluginNameProblem } from "@kitshn/core/plugin-names";
 import {
   VAPID_META_KEY,
   askPushMessage,
@@ -520,6 +529,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       masterKey,
       cards: sqlCards(sql),
       rows: sqlValues(sql),
+      graph: () => loadGraph(sql),
       apps: this.storeApps(sql),
       onEnvChange: (change) => envChanged(this.driftDeps(), change),
     };
@@ -575,7 +585,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   /**
-   * The values of the stores that a process gets (`--secrets`), through `stores.inject` as the caller, so the preview
+   * The values of the stores that a process gets (`--secrets`), through `secrets.inject` as the caller, so the preview
    * rules of the stores apply. The one rule ran on the call already.
    */
   private async injectStores(
@@ -583,14 +593,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     stores: readonly CardId[],
   ): Promise<Readonly<Record<string, string>>> {
     const registry = this.registry();
-    if (!registry.ops.has("stores.inject"))
+    if (!registry.ops.has("secrets.inject"))
       throw new PluginError(
         "refused",
         "The stores plugin is off (KITSHN_STORES_KEY), so no process gets store keys.",
       );
     const values: Record<string, string> = {};
     for (const cardId of stores) {
-      const call = registry.prepare("stores.inject", { cardId, keys: null });
+      const call = registry.prepare("secrets.inject", { cardId, keys: null });
       const output = (await registry.run(call, { caller, now: Date.now(), body: null })) as {
         readonly values: Readonly<Record<string, string>>;
       };
@@ -783,10 +793,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const gate = this.previewGateConfig();
     if (gate === null) return null;
     let repoPolicy: RepoPreviewPolicy | null = null;
-    for (const row of sql.exec<{ body: string }>("SELECT body FROM cards WHERE kind = ?", REPO_KIND)) {
+    for (const row of sql.exec<{ config: string }>(
+      "SELECT config FROM card_capabilities WHERE capability = 'repo'",
+    )) {
       let parsed: unknown;
       try {
-        parsed = JSON.parse(row.body);
+        parsed = JSON.parse(row.config);
       } catch {
         continue;
       }
@@ -1147,7 +1159,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     await Promise.all(
       due.map(async (placeId) => {
         const place = graph.cards.get(placeId);
-        if (place === undefined || place.kind !== PLACE_KIND) return;
+        if (place === undefined || !isPlaceCard(place)) return;
         const { targets, message } = machinePush(sql, graph, place, now);
         await this.deliverPush(targets, message, { urgency: "normal", event: `machine:${placeId}` });
       }),
@@ -1193,34 +1205,26 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   /**
-   * What the env ops of the `stores` plugin read and write of app cards (K-808): the `envBindings` of a card body and
-   * the env of its stored recipe. A write publishes the change, so the map redraws its store links.
+   * What the env ops of the `stores` plugin read and write of app cards (K-808): the `envBindings` of the runtime
+   * config of a card (its workload, or its external capability) and the env of its stored recipe. A write publishes
+   * the change, so the map redraws its store links.
    */
   protected storeApps(sql: SqlStorage): StoreApps {
-    const bodyOf = (cardId: CardId) => {
-      const card = store.getCard(sql, cardId);
-      if (card === null) return null;
-      const body =
-        typeof card.body === "object" && card.body !== null && !Array.isArray(card.body)
-          ? (card.body as Record<string, store.Json>)
-          : {};
-      return { card, body };
-    };
     return {
-      graph: () => loadGraph(sql),
       bindings: (cardId) => {
-        const found = bodyOf(cardId);
-        if (found === null) return null;
-        const decoded = Schema.decodeUnknownOption(EnvBindings)(found.body["envBindings"] ?? {});
+        const card = store.getCard(sql, cardId);
+        if (card === null) return null;
+        const decoded = Schema.decodeUnknownOption(EnvBindings)(runtimeConfig(card)?.["envBindings"] ?? {});
         return decoded._tag === "Some" ? decoded.value : {};
       },
       setBindings: (cardId, bindings: EnvBindingsType) => {
-        const found = bodyOf(cardId);
-        if (found === null) return;
-        store.putCard(sql, {
-          ...found.card,
-          body: { ...found.body, envBindings: Schema.encodeSync(EnvBindings)(bindings) as store.Json },
-        });
+        const card = store.getCard(sql, cardId);
+        const key = card === null ? null : runtimeCapability(card);
+        if (key === null) throw new PluginError("invalid", `Card ${cardId} runs nothing that reads an env.`);
+        store.patchCapabilityConfig(sql, cardId, key, (config) => ({
+          ...config,
+          envBindings: Schema.encodeSync(EnvBindings)(bindings) as JsonObject,
+        }));
         this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
       },
       envOf: (cardId) => envOfCard(sql, cardId),
@@ -1228,7 +1232,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     };
   }
 
-  /** Updates a `cf-app` or legacy `site.static` card after a deploy and schedules Cloudflare reconciliation. */
+  /**
+   * Updates the `cf-worker` workload of a card after a deploy, and schedules Cloudflare reconciliation. An imported
+   * kitshn 2 static site (`external:kitshn2`) becomes a `cf-worker` workload here.
+   */
   protected deployCardUpdated(
     cardId: CardId,
     deployed: { readonly script: string; readonly hostnames: readonly string[] },
@@ -1236,18 +1243,23 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const sql = this.ctx.storage.sql;
     const card = store.getCard(sql, cardId);
     if (card === null) return;
-    const prev =
-      typeof card.body === "object" && card.body !== null && !Array.isArray(card.body)
-        ? (card.body as Record<string, store.Json>)
-        : {};
-    const nextBody: store.Json = {
-      ...prev,
-      script: deployed.script,
-      hostnames: [...deployed.hostnames],
-      ...(deployed.hostnames[0] === undefined ? {} : { address: deployed.hostnames[0] }),
-      status: "online",
-    };
-    store.putCard(sql, { ...card, kind: CF_APP_KIND, body: nextBody });
+    const legacy = externalCapability(KITSHN2_PLUGIN);
+    const previous = capabilityConfig(card, "workload") ?? capabilityConfig(card, legacy) ?? {};
+    const { type: _type, ...rest } = previous;
+    this.ctx.storage.transactionSync(() => {
+      if (card.capabilities[legacy] !== undefined) writeDeployedCapability(sql, cardId, legacy, null);
+      writeDeployedCapability(sql, cardId, "workload", {
+        config: {
+          ...rest,
+          driver: "cf-worker",
+          script: deployed.script,
+          hostnames: [...deployed.hostnames],
+          ...(deployed.hostnames[0] === undefined ? {} : { address: deployed.hostnames[0] }),
+          status: "online",
+        },
+        grantedBy: card.capabilities.workload?.grantedBy ?? null,
+      });
+    });
     this.clearWorkerRouteBackoff(deployed.hostnames);
     for (const hostname of deployed.hostnames) this.retryWorkerRoutes.add(hostname.toLowerCase());
     this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
@@ -1316,11 +1328,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       publish,
       scheduleReconcile: () => this.reconcileSoon(),
     });
-    const endpoint = endpointPlugin({
+    const endpoint = proxyPlugin({
       cards: sqlCards(sql),
       reservedHosts: () => this.reservedEndpointHosts(),
       reservedZones: () => this.managedZones(),
-      configure: (cardId, config, memberId) => this.configureEndpoint(cardId, config, memberId),
+      configure: (cardId, config, memberId, vaultId) =>
+        this.configureProxy(cardId, config, memberId, vaultId),
     });
     const clipboard = clipboardPlugin({
       store: this.clipboard,
@@ -1456,7 +1469,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   /** The `active` config of a site card now, or null. */
   private siteConfig(siteId: string): ActiveConfig | null {
     const card = store.getCard(this.ctx.storage.sql, siteId as CardId);
-    return card?.kind === SITE_KIND ? activeConfigOf(card.body) : null;
+    return card !== null && workloadDriver(card) === "site" ? activeConfigOf(card) : null;
   }
 
   /**
@@ -1533,11 +1546,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const config = inbound[name]!;
     const ref = inboundStore(config);
     const graph = loadGraph(sql);
-    if (ref === null || graph.cards.get(ref.storeId as CardId)?.kind !== SECRET_STORE) return false;
-    if (!grantUses(graph, config.grantedBy, ref.storeId, HOOK_STORE_OP, Date.now())) return false;
+    if (ref === null || !graph.cards.has(ref.storeId as CardId)) return false;
+    if (!grantReadsSecret(graph, config.grantedBy, ref, Date.now())) return false;
     let secret: string;
     try {
-      secret = await this.readHookStore(config.grantedBy as MemberId, ref);
+      secret = await this.readSecret(config.grantedBy as MemberId, ref);
     } catch (readError) {
       if (readError instanceof PluginError) return false;
       throw readError;
@@ -1556,7 +1569,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const sql = this.ctx.storage.sql;
     const graph = loadGraph(sql);
     const card = graph.cards.get(siteId as CardId);
-    const notify = card?.kind === SITE_KIND ? activeConfigOf(card.body)?.notify : undefined;
+    const notify =
+      card !== undefined && workloadDriver(card) === "site" ? activeConfigOf(card)?.notify : undefined;
     if (card === undefined || notify?.enabled !== true) return 0;
     const address = cardAddress(card);
     if (typeof address === "string") return 0;
@@ -1628,13 +1642,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const changeId = this.ctx.storage.transactionSync(() => {
       const card = store.getCard(sql, cardId);
       if (card === null) throw new PluginError("not-found", `No card ${cardId}.`);
-      const before = activeConfigOf(card.body);
+      const before = activeConfigOf(card);
       hadLive = before?.live === true;
       hadCrons = Object.keys(before?.crons ?? {}).length > 0;
-      const body =
-        typeof card.body === "object" && card.body !== null && !Array.isArray(card.body) ? card.body : {};
       const writer = new Writer(sql);
-      writer.card(cardId, { ...card, body: { ...body, active } });
+      // Each hook and button of the config names the Member whose grant it spends, checked at each delivery.
+      setCapability(sql, writer, cardId, "data", { config: active as JsonObject, grantedBy: null });
       return commit(sql, writer, memberId, `site.configure ${cardId}`, now, null);
     });
     if (hadLive && active.live !== true) {
@@ -1675,7 +1688,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         hookToken: (cardId) => this.storedToken(hookTokenSecret(cardId)),
         managedHost: (cardId, host) => this.managedHost(sql, cardId, host),
         isPlaceOnline: (placeId) => this.machineStatus(placeId).online,
-        readStore: (memberId, ref) => this.readHookStore(memberId, ref),
+        readSecret: (memberId, ref) => this.readSecret(memberId, ref),
       },
       siteId,
       hook,
@@ -1696,21 +1709,28 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return [...(host === null ? [] : [host]), ...(this.createConnect()?.hosts ?? [])];
   }
 
-  /** `endpoint.configure`: the `endpoint` key of the card body, written as a recorded change (History, Undo). */
-  private async configureEndpoint(
+  /**
+   * `proxy.configure`: the `proxy` capability of the card with the caller as `grantedBy`, and its `uses` link to the
+   * vault (none: the card reads its own secret), written as a recorded change (History, Undo).
+   */
+  private async configureProxy(
     cardId: CardId,
-    endpoint: EndpointConfig,
+    proxy: ProxyConfig,
     memberId: MemberId,
+    vaultId: CardId | null,
   ): Promise<string> {
     const sql = this.ctx.storage.sql;
     const changeId = this.ctx.storage.transactionSync(() => {
       const card = store.getCard(sql, cardId);
       if (card === null) throw new PluginError("not-found", `No card ${cardId}.`);
-      const body =
-        typeof card.body === "object" && card.body !== null && !Array.isArray(card.body) ? card.body : {};
       const writer = new Writer(sql);
-      writer.card(cardId, { ...card, body: { ...body, [ENDPOINT_KEY]: endpoint } as store.Json });
-      return commit(sql, writer, memberId, `endpoint.configure ${cardId}`, Date.now(), null);
+      const others = card.links.filter((link) => link.relation !== "uses");
+      writer.cardRow(cardId, {
+        ...card,
+        links: vaultId === null ? others : [...others, { relation: "uses", toCardId: vaultId, config: {} }],
+      });
+      setCapability(sql, writer, cardId, "proxy", { config: proxy as JsonObject, grantedBy: memberId });
+      return commit(sql, writer, memberId, `proxy.configure ${cardId}`, Date.now(), null);
     });
     this.publish([{ event: { type: "graph.changed", changeId }, to: "all" }]);
     return changeId;
@@ -1729,20 +1749,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const changeId = this.ctx.storage.transactionSync(() => {
       const card = store.getCard(sql, cardId);
       if (card === null) throw new PluginError("not-found", `No card ${cardId}.`);
-      const body: Readonly<Record<string, store.Json>> =
-        typeof card.body === "object" && card.body !== null && !Array.isArray(card.body)
-          ? (card.body as Readonly<Record<string, store.Json>>)
-          : {};
-      const { actions: _old, ...rest } = body;
-      const next = actions === null ? rest : { ...rest, actions };
-      // The same cap as `card.set_data`: Actions are free text, so they could outgrow a card.
-      if (JSON.stringify(next).length > CARD_BODY_MAX_CHARS)
-        throw new PluginError(
-          "invalid",
-          `A card body holds at most ${CARD_BODY_MAX_CHARS} characters of JSON.`,
-        );
       const writer = new Writer(sql);
-      writer.card(cardId, { ...card, body: next as store.Json });
+      // The capability config holds at most CAPABILITY_CONFIG_MAX_CHARS of JSON, so free-text Actions stay bounded.
+      if (actions === null) {
+        if (card.capabilities.actions !== undefined) writer.capability(cardId, "actions", null);
+      } else
+        setCapability(sql, writer, cardId, "actions", { config: actions as JsonObject, grantedBy: null });
       const now = Date.now();
       const id = commit(sql, writer, memberId, `actions.configure ${cardId}`, now, null);
       syncSchedules(sql, loadGraph(sql), now);
@@ -1776,7 +1788,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private syncActionSchedules(): void {
     try {
       const sql = this.ctx.storage.sql;
-      if (!syncSchedules(sql, loadGraph(sql), Date.now())) return;
+      const changed = syncSchedules(sql, loadGraph(sql), Date.now());
+      settleCapabilitySync(sql, "schedules");
+      if (!changed) return;
     } catch (syncError) {
       console.error("v3 Action schedules not synced", syncError);
       return;
@@ -1787,14 +1801,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   /**
-   * RPC of the Worker: where a call of the endpoint `cardId` goes now and the headers that it adds (kernel/endpoint.ts),
+   * RPC of the Worker: where a call of the endpoint `cardId` goes now and the headers that it adds (kernel/proxy.ts),
    * for a signed-in person, token leaf or machine. The store key leaves the kernel only toward the upstream.
    */
   async endpointProxy(
     identity: typeof ForwardedCaller.Type,
     cardId: string,
     method: string,
-  ): Promise<EndpointTarget> {
+  ): Promise<ProxyTarget> {
     const sql = this.ctx.storage.sql;
     // A pull request run never spends a key of the map.
     if (identity.preview)
@@ -1805,14 +1819,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       (identity.verifier === "token" ? machineMember(graph, identity.externalId) : null);
     if (memberId === null || memberId === EVERYONE_MEMBER_ID)
       return { ok: false, status: 403, code: "refused", message: noMemberMessage(identity) };
-    return resolveEndpoint(
+    return resolveProxy(
       {
         graph,
         pauseMode: pauseModeOf(sql),
         now: Date.now(),
         reservedHosts: this.reservedEndpointHosts(),
         reservedZones: this.managedZones(),
-        readStore: (grantor, ref) => this.readHookStore(grantor, ref),
+        readSecret: (grantor, ref) => this.readSecret(grantor, ref),
       },
       memberId,
       cardId,
@@ -1826,15 +1840,15 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return claimedHostnames(sql, loadGraph(sql)).get(host) === cardId;
   }
 
-  /** One store value through `stores.read` as the Member that granted a hook; the hook resolver checked the rule. */
-  private async readHookStore(memberId: MemberId, ref: SecretRef): Promise<string> {
+  /** One secret through `secrets.read` as the Member that granted a hook or a proxy; the caller checked the rule. */
+  private async readSecret(memberId: MemberId, ref: SecretRef): Promise<string> {
     const registry = this.registry();
-    if (!registry.ops.has("stores.read"))
+    if (!registry.ops.has("secrets.read"))
       throw new PluginError(
         "refused",
-        "The stores plugin is off (KITSHN_STORES_KEY), so hooks read no store.",
+        "The secrets plugin is off (KITSHN_STORES_KEY), so nothing reads a secret.",
       );
-    const call = registry.prepare("stores.read", { cardId: ref.storeId, key: ref.key });
+    const call = registry.prepare("secrets.read", { cardId: ref.storeId, key: ref.key });
     const output = (await registry.run(call, {
       caller: { memberId, preview: false },
       now: Date.now(),
@@ -1911,13 +1925,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           code: "refused",
           message: "A pull request run without a pull request number cannot upload deploy bundles.",
         };
-      const body = card.body;
-      const isOwnPreview =
-        typeof body === "object" &&
-        body !== null &&
-        !Array.isArray(body) &&
-        typeof (body as Record<string, unknown>)["previewOf"] === "string" &&
-        (body as Record<string, unknown>)["pr"] === identity.oidcPr;
+      const isOwnPreview = previewLink(card)?.config["pr"] === identity.oidcPr;
       if (!isOwnPreview)
         return {
           ok: false,
@@ -2362,7 +2370,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       if (!check.ok) return error(403, "refused", `The plugin call is not valid: ${check.reason}.`);
       if (check.payload.placeId !== machine.placeId)
         return error(403, "refused", "The plugin call names another machine than its service token.");
-      if (isReservedPluginName(check.payload.plugin))
+      if (pluginNameProblem(check.payload.plugin, KERNEL_OP_NAMESPACES) !== null)
         return error(403, "refused", `The plugin name ${check.payload.plugin} belongs to kitshn itself.`);
       pluginName = check.payload.plugin;
     }
@@ -2504,14 +2512,16 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const address = cardAddress(card);
     if (typeof address === "string") return error(404, "not-found", address);
     const refresh = route.what === "meta" && new URL(request.url).searchParams.get("refresh") === "1";
-    const controls = admin || mine.some((grant) => grant.level === "control" && grant.asks === null);
+    // Full control only: a `control` Wire narrowed by `ops` (such as `secrets.read.<KEY>`) refreshes nothing.
+    const controls = admin || mine.some((grant) => hasFullControl(grant) && grant.asks === null);
     if (refresh && !controls)
       return error(403, "refused", "Only a member who controls the card refreshes its metadata.");
     const sql = this.ctx.storage.sql;
     // A `file` card serves one R2 object at every path of its address (`hostContent`).
     const fileName =
-      card.kind === FILE_KIND
-        ? Option.getOrUndefined(Schema.decodeUnknownOption(FilesData)(card.body))?.name
+      workloadDriver(card) === "file"
+        ? Option.getOrUndefined(Schema.decodeUnknownOption(FilesData)(capabilityConfig(card, "workload")))
+            ?.name
         : undefined;
     const meta =
       (refresh ? null : cachedMeta(sql, card.id, address.url.href, now)) ??
@@ -2586,6 +2596,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         : { stats: { speaksStats: (placeId) => bridge.speaksStats(placeId), stats: bridge.stats } }),
       joinsMachines: this.accountApi() !== null,
       zones: this.zones(),
+      capabilityRules: capabilityRulesFrom(bridge?.allReports() ?? []),
     });
     if (name === "machine.join" && outcome.result.ok) {
       // The Access service token propagates while the user copies and runs the join command.
@@ -2655,10 +2666,20 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private pushGrants(): void {
     const bridge = this.bridge();
     if (bridge === null) return;
+    const sql = this.ctx.storage.sql;
     this.ctx.waitUntil(
-      bridge.pushGrants(loadGraph(this.ctx.storage.sql), Date.now()).catch((pushError: unknown) => {
-        console.error("v3 grant push failed", pushError);
-      }),
+      bridge
+        .pushGrants(loadGraph(sql), Date.now())
+        // A connected daemon got the cards of its place, so their capabilities are applied there.
+        .then(() =>
+          settleCapabilitySync(sql, "daemon", (card) => {
+            const placeId = isPlaceCard(card) ? card.id : card.placeId;
+            return placeId !== null && bridge.report(placeId).protocol === "v3";
+          }),
+        )
+        .catch((pushError: unknown) => {
+          console.error("v3 grant push failed", pushError);
+        }),
     );
   }
 
@@ -2707,7 +2728,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const graph = loadGraph(sql);
     const ids = new Set<CardId>();
     for (const card of graph.cards.values())
-      if (card.kind === SITE_KIND && activeConfigOf(card.body)?.live === true) ids.add(card.id);
+      if (workloadDriver(card) === "site" && activeConfigOf(card)?.live === true) ids.add(card.id);
     for (const deleted of deletedSites(sql)) if (deleted.hadLive) ids.add(deleted.cardId as CardId);
     if (ids.size === 0) return;
     this.ctx.waitUntil(
@@ -2790,16 +2811,24 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const relay = await this.ensureRelayToken();
     const graph = loadGraph(sql);
     const hookTokenIds = await this.ensureHookTokens(graph, now);
-    const result = await reconcileCloudflare({
-      sql,
-      graph,
-      registry: this.registry(),
-      config,
-      now,
-      expired,
-      relayTokenId: relay?.id ?? null,
-      hookTokenIds,
-    });
+    let result: Awaited<ReturnType<typeof reconcileCloudflare>>;
+    try {
+      result = await reconcileCloudflare({
+        sql,
+        graph,
+        registry: this.registry(),
+        config,
+        now,
+        expired,
+        relayTokenId: relay?.id ?? null,
+        hookTokenIds,
+      });
+    } catch (reconcileError) {
+      failCapabilitySync(sql, "cloudflare", String(reconcileError), now + 60_000);
+      throw reconcileError;
+    }
+    if (result.nextRetryAt === null) settleCapabilitySync(sql, "cloudflare");
+    else failCapabilitySync(sql, "cloudflare", "Cloudflare objects wait for a retry.", result.nextRetryAt);
     // The reconciler may have made Access apps, so daemons get their new `access` push.
     this.pushGrants();
     return result.nextRetryAt;

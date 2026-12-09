@@ -70,6 +70,13 @@ export function effectiveAudience(graph: Graph, target: Target, now: number): Au
 export const isFullGrant = (grant: Grant) =>
   grant.ops === null && grant.asks === null && atLeast(grant.level, "view");
 
+/**
+ * A grant of full `control`: no `ops` list. A `control` grant narrowed by `ops` (such as `secrets.read.<KEY>`) runs only
+ * those ops, so it never counts as control of the card or of the admin Room.
+ */
+export const hasFullControl = (grant: Pick<Grant, "level" | "ops">) =>
+  grant.level === "control" && grant.ops === null;
+
 /** Anyone, signed in or not, views the target: `everyone` holds a full-level grant. Compiles to an Access Bypass. */
 export const everyoneViews = (audience: Audience) =>
   audience.grants.some((grant) => grant.leafId === EVERYONE_MEMBER_ID && isFullGrant(grant));

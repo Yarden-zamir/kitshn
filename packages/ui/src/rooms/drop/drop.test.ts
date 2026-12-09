@@ -138,7 +138,12 @@ describe("files", () => {
       await now!.run(input(now!), ops);
       expect(calls[0]).toEqual({
         name: "card.create",
-        input: { kind: "file", roomId: ROOM, placeId: null, body: { hostname: null, title: name, name } },
+        input: {
+          name,
+          roomId: ROOM,
+          placeId: null,
+          capabilities: { workload: { driver: "file", hostname: null, name } },
+        },
       });
       expect(calls[1]).toMatchObject({
         name: "files.publish",
@@ -156,7 +161,7 @@ describe("files", () => {
     const { ops, calls } = fakeOps();
     await site.run(input(site), ops);
     expect(calls.map((each) => each.name)).toEqual(["card.create", "files.publish"]);
-    expect(calls[0]?.input).toMatchObject({ kind: "site" });
+    expect(calls[0]?.input).toMatchObject({ capabilities: { workload: { driver: "site" } } });
     expect(calls[1]?.input).toMatchObject({ path: "index.html", contentType: "text/html; charset=utf-8" });
   });
 
@@ -194,8 +199,15 @@ describe("files", () => {
     const { ops, calls } = fakeOps();
     expect(await cards.run(input(cards), ops)).toEqual({ cardIds: ["card2", "card3"], folderId: "folder1" });
     expect(calls[0]).toEqual({ name: "room.create", input: { name: "photos", parentRoomId: ROOM } });
-    expect(calls[1]?.input).toMatchObject({ roomId: "folder1", body: { title: "a.jpg", name: "a.jpg" } });
-    expect(calls[3]?.input).toMatchObject({ body: { title: "trip/b.jpg", name: "b.jpg" } });
+    expect(calls[1]?.input).toMatchObject({
+      roomId: "folder1",
+      name: "a.jpg",
+      capabilities: { workload: { name: "a.jpg" } },
+    });
+    expect(calls[3]?.input).toMatchObject({
+      name: "trip/b.jpg",
+      capabilities: { workload: { name: "b.jpg" } },
+    });
   });
 
   it("skips VCS data, dependencies and OS litter of a folder", () => {
@@ -300,16 +312,16 @@ describe("stores", () => {
 
   it("says which lines a store leaves out", async () => {
     const payload = loose(file(".env", 'A=1\nKEY="multi\nline"\n'));
-    expect((await pick(payload, "stores:secret-store")).note).toContain("1 line is not KEY=VALUE");
+    expect((await pick(payload, "stores:secrets")).note).toContain("1 line is not KEY=VALUE");
   });
 
   it("an .env file is a secret store, a value store and a file", async () => {
     const payload = loose(file(".env.production", env));
-    expect(await ids(payload)).toEqual(["stores:secret-store", "stores:value-store", "files:file"]);
-    const secret = await pick(payload, "stores:secret-store");
+    expect(await ids(payload)).toEqual(["stores:secrets", "stores:values", "files:file"]);
+    const secret = await pick(payload, "stores:secrets");
     const { ops, calls } = fakeOps();
     await secret.run(input(secret), ops);
-    expect(calls[0]?.input).toMatchObject({ kind: "secret-store", body: { title: ".env.production" } });
+    expect(calls[0]?.input).toMatchObject({ name: ".env.production", capabilities: { values_meta: {} } });
     expect(calls.slice(1).map((each) => each.input)).toEqual([
       { cardId: "card1", key: "API_KEY", value: "a b", preview: false },
       { cardId: "card1", key: "TOKEN", value: "xyz", preview: false },
@@ -320,8 +332,8 @@ describe("stores", () => {
 
   it("dragged text with two or more KEY=VALUE lines is a store; other text is not", async () => {
     expect(await ids(payloadOf(splitText("A=1\nB=http://localhost:3000")))).toEqual([
-      "stores:secret-store",
-      "stores:value-store",
+      "stores:secrets",
+      "stores:values",
     ]);
     expect(await ids(payloadOf(splitText("A=1")))).toEqual([]);
     expect(await ids(payloadOf(splitText("hello there\nA=1")))).toEqual([]);
@@ -348,10 +360,10 @@ describe("compose", () => {
     await compose.run(input(compose), ops);
     expect(calls.map((each) => each.name)).toEqual(["card.create", "bundle", "deploy.compose_start"]);
     expect(calls[0]?.input).toEqual({
-      kind: "compose-app",
+      name: "shop",
       roomId: ROOM,
       placeId: "m1",
-      body: { title: "shop" },
+      capabilities: { workload: { driver: "compose" } },
     });
     expect(calls[2]?.input).toEqual({
       cardId: "card1",
@@ -491,7 +503,7 @@ describe("cf-app", () => {
     expect((calls[2]!.input as { contentType: string }).contentType).toMatch(
       /^multipart\/form-data; boundary=/,
     );
-    expect(calls[0]?.input).toMatchObject({ body: { title: "blog" } });
+    expect(calls[0]?.input).toMatchObject({ name: "blog" });
     expect(calls[0]?.input).not.toHaveProperty("body.hostnames");
     expect(calls[3]?.input).toEqual({ cardId: "card1", assets: { jwt: "done", headers: "/*\n  X-A: b" } });
   });
@@ -557,8 +569,8 @@ describe("cf-app", () => {
     const { ops, calls } = fakeOps();
     await choice.run(input(choice, { hostname: "w.example.com" }), ops);
     expect(calls[0]?.input).toMatchObject({
-      kind: "cf-app",
-      body: { title: "worker", hostnames: ["w.example.com"] },
+      name: "worker",
+      capabilities: { workload: { driver: "cf-worker", hostnames: ["w.example.com"] } },
     });
     expect(calls[1]?.input).toMatchObject({ cardId: "card1", hostnames: ["w.example.com"] });
     expect((calls[1]!.input as { module: string }).module).toContain("async fetch");
@@ -618,10 +630,10 @@ describe("urls", () => {
       {
         name: "card.create",
         input: {
-          kind: "local-port",
+          name: "localhost:3000",
           roomId: ROOM,
           placeId: "m1",
-          body: { title: "localhost:3000", hostname: "app-3000.example.com" },
+          capabilities: { workload: { driver: "local-port", hostname: "app-3000.example.com" } },
         },
       },
       {
@@ -639,10 +651,12 @@ describe("urls", () => {
     const choice = await pick(payload, "ports:set");
     const { ops, calls } = fakeOps();
     await choice.run(input(choice), ops);
-    // `kitshn connect` reads the port and the protocol of the card body.
+    // `kitshn connect` reads the port and the protocol of the workload of the card.
     expect(calls[0]?.input).toMatchObject({
-      kind: "port",
-      body: { title: "tcp 25565", hostname: "port-25565.example.com", port: 25565, protocol: "tcp" },
+      name: "tcp 25565",
+      capabilities: {
+        workload: { driver: "port", hostname: "port-25565.example.com", port: 25565, protocol: "tcp" },
+      },
     });
     expect(calls[1]?.input).toEqual({
       cardId: "card1",
@@ -683,10 +697,10 @@ describe("urls", () => {
       {
         name: "card.create",
         input: {
-          kind: "repo",
+          name: "site",
           roomId: ROOM,
           placeId: null,
-          body: { title: "site", repo: "Ann/Site", repoId: "42" },
+          capabilities: { repo: { repo: "Ann/Site", repoId: "42" } },
         },
       },
     ]);
@@ -716,10 +730,9 @@ describe("external plugins", () => {
               scope: "external" as const,
               ops: [{ name: "blender.render", level: "use" as const, mode: "call" as const }],
               accepts: [
-                { label: "Render", extensions: [".blend"], op: "blender.render", cardKind: "blender-render" },
-                // Forged: an op and a card kind of other plugins never become choices.
+                { label: "Render", extensions: [".blend"], op: "blender.render", cardType: "blender-render" },
+                // Forged: an op of another plugin never becomes a choice.
                 { label: "Down", extensions: [".blend"], op: "compose.down" },
-                { label: "App", extensions: [".blend"], op: "blender.render", cardKind: "compose-app" },
               ],
             },
           ],
@@ -737,9 +750,9 @@ describe("external plugins", () => {
     const { ops, calls } = fakeOps();
     await choice.run(input(choice), ops);
     expect(calls[0]?.input).toMatchObject({
-      kind: "blender-render",
+      name: "scene",
       placeId: "m1",
-      body: { title: "scene" },
+      capabilities: { "external:blender": { type: "blender-render" } },
     });
     expect(calls[1]).toMatchObject({
       name: "blender.render",
@@ -806,7 +819,7 @@ describe("external plugins", () => {
               {
                 plugin: "demo",
                 id: "demo:note",
-                cardKind: "note",
+                cardLook: "note",
                 label: "Note",
                 description: "A note.",
                 priority: 10,
@@ -858,7 +871,7 @@ describe("canRunImmediately", () => {
   const choice = (extra: Partial<DropCandidate> = {}): DropCandidate => ({
     plugin: "files",
     id: "x",
-    cardKind: "file",
+    cardLook: "file",
     label: "File",
     description: "",
     priority: 1,

@@ -1,7 +1,8 @@
 // @vitest-environment node
 // The logs of app cards over the Worker: the op routes and bodies that packages/edge/src/v3 serves
 // (`compose.logs_live` answers a Pass for a Session, `cf-app.logs_live` gives a Cloudflare tail address).
-import type { Card, CardId, RoomId } from "@kitshn/core/client";
+import { kindCard } from "./kind-card.ts";
+import type { Card } from "@kitshn/core/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SessionHandlers } from "../lib/session.ts";
 import type { SessionTransport, StreamEnd, StreamLine, StreamSource } from "../lib/stream.ts";
@@ -13,13 +14,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-const card = (id: string, kind: string): Card => ({
-  id: id as CardId,
-  kind,
-  placeId: null,
-  roomId: "home" as RoomId,
-  body: {},
-});
+const card = (id: string, kind: string): Card => kindCard({ id, kind, roomId: "home", body: {} });
 
 /** A fetch that answers each op from `routes` in order of the calls, and records each call. */
 function opFetch(routes: Record<string, () => Response>) {

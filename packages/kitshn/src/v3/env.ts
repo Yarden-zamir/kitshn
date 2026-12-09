@@ -11,7 +11,6 @@ export {
   envConstraint,
   envValueProblem,
   patternProblem,
-  storeKindOf,
 } from "./env-rules.ts";
 
 const EnvKey = Schema.String.check(Schema.isPattern(ENV_KEY));

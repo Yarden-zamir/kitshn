@@ -5,7 +5,7 @@
 //   the `resume` command, so a daemon that stops in the middle resumes the workload at its next start (K-1816).
 // - Else: one pass while the workload runs.
 // restic runs in a pinned, network-less container and reaches R2 through a per-job Unix-socket proxy (K-1813).
-import { BACKUP_LIMIT_BYTES, BACKUP_POLICY, PACK_MIB } from "@kitshn/edge/backups";
+import { BACKUP_LIMIT_BYTES, BACKUP_POLICY, PACK_MIB } from "@kitshn/core/backups";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";

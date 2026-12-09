@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import {
   ATTEST_MAX_TTL_MS,
   attestTtl,
-  pluginOwnsKind,
   signAttestation,
   signPluginCall,
   subjectProblem,
@@ -57,13 +56,6 @@ describe("plugin attestations", () => {
     const plain = await signAttestation(key, { placeId: "p1", plugin: "t3", subject: "s" }, 1000);
     const checked = await verifyAttestation(plain.token, () => key.x, 2000);
     expect(checked.ok && "group" in checked.payload).toBe(false);
-  });
-
-  it("gives a plugin the card kinds of its name and its name with a dash", () => {
-    expect(pluginOwnsKind("t3", "t3")).toBe(true);
-    expect(pluginOwnsKind("t3", "t3-thread")).toBe(true);
-    expect(pluginOwnsKind("t3", "t30")).toBe(false);
-    expect(pluginOwnsKind("t3", "compose-app")).toBe(false);
   });
 
   it("keeps a plugin-call token and an attestation apart, though one machine key signs both", async () => {

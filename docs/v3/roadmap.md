@@ -56,7 +56,7 @@ A `site` card with a backend at `/_kitshn/*` ([architecture.md section 1.5](arch
 
 ## Endpoint cards
 
-- **Endpoint cards: Shipped.** An `endpoint` card calls an outside https API with a key from a `secret-store`: `endpoint.configure`, the `/endpoint/<cardId>/<path>` proxy and the loopback mesh slug ([#492](https://github.com/Yarden-zamir/kitshn/pull/492) "endpoint cards, an outside API called with a key that stays in a secret store"). The map creates and configures them, and the demo map has one. Guide: [docs/user/endpoints.md](../user/endpoints.md).
+- **Endpoint cards: Shipped.** An `endpoint` card calls an outside https API with a key from a `secret-store`: `endpoint.configure`, the `/endpoint/<cardId>/<path>` proxy and the loopback mesh slug ([#492](https://github.com/Yarden-zamir/kitshn/pull/492) "endpoint cards, an outside API called with a key that stays in a secret store"). The map creates and configures them, and the demo map has one. Card capabilities renamed it the `proxy` capability (`proxy.configure`, `/proxy/<cardId>/<path>`). Guide: [docs/user/proxies.md](../user/proxies.md).
 
 ## Card Actions
 

@@ -1,6 +1,6 @@
 // The machine wire that the Worker and the daemon share: the machine key and its signatures, the join secrets, and
 // the handshake, status and update messages that both protocols use (`LegacyWorkerMessage` of the daemon).
-import { base64, base64url, unbase64, unbase64url } from "@kitshn/core/client";
+import { base64, base64url, unbase64, unbase64url } from "./client.ts";
 import type { BackupReport } from "./backups.ts";
 /** A joined machine (K-602). Its resource card has the same id and the kind `machine`. */
 export interface Machine {

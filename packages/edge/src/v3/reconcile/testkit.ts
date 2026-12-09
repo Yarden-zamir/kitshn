@@ -13,6 +13,8 @@ import {
   type Wire,
   type WireId,
 } from "@kitshn/core/client";
+import { legacyCard } from "../db/testkit.ts";
+import { toCard } from "../kernel/graph.ts";
 import type { CfObject, Json } from "../db/store.ts";
 import { CfApiError, type CfApiClient, type CfObjectStore, type CfRequest } from "./engine.ts";
 import type { AccessPolicyListing } from "./plan.ts";
@@ -66,8 +68,8 @@ export function world(
   wires: readonly Wire[],
   options: {
     publicSite?: boolean;
-    /** The kind and body of the card `site`; a `compose-app` with no body by default. */
-    site?: Partial<Pick<Card, "kind" | "body">>;
+    /** The kind and body of schema 8 of the card `site` (legacy-cards.ts); a `compose-app` with no body by default. */
+    site?: { readonly kind?: string; readonly body?: unknown };
     /** More cards in room `work`, placed on `mac`. */
     cards?: ReadonlyArray<{
       readonly id: string;
@@ -77,22 +79,13 @@ export function world(
     }>;
   } = {},
 ): Graph {
-  const site: Card = {
-    id: "site" as CardId,
-    kind: "compose-app",
-    placeId: null,
-    roomId: "work" as RoomId,
-    body: null,
-    ...options.site,
-  };
-  const mac: Card = { ...site, id: "mac" as CardId, kind: "place" };
-  const more = (options.cards ?? []).map((card): Card => ({
-    ...site,
-    id: card.id as CardId,
-    kind: card.kind,
-    placeId: "mac" as CardId,
-    ...(card.body === undefined ? {} : { body: card.body }),
-  }));
+  const of = (id: string, kind: string, placeId: string | null, body: unknown): Card =>
+    toCard(legacyCard({ id, kind, placeId, roomId: "work", body }));
+  const site = of("site", options.site?.kind ?? "compose-app", null, options.site?.body ?? null);
+  const mac = of("mac", "place", null, options.site?.body ?? null);
+  const more = (options.cards ?? []).map((card) =>
+    of(card.id, card.kind, "mac", card.body === undefined ? (options.site?.body ?? null) : card.body),
+  );
   const publicIds = [
     ...(options.publicSite === true ? ["site"] : []),
     ...(options.cards ?? []).flatMap((card) => (card.public === true ? [card.id] : [])),

@@ -93,7 +93,7 @@ import {
   type SiteRow,
   type SiteUpload,
   type SqlParam,
-} from "../../../edge/src/v3/shared/active-site.ts";
+} from "@kitshn/core/active-site";
 import { SDK_SOURCE } from "../../../edge/src/v3/site/sdk.ts";
 
 /** The one caller of `kitshn try`: what `/_kitshn/me` answers. */

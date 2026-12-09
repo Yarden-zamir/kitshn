@@ -27,7 +27,11 @@ export function RequiresRow({ graph, gate }: { readonly graph: Graph; readonly g
         ? graph.rooms.get(gate.wire.targetId)
         : graph.cards.get(gate.wire.targetId);
   const on =
-    target === undefined ? null : "kind" in target ? <CardChip card={target} /> : <RoomChip room={target} />;
+    target === undefined ? null : "capabilities" in target ? (
+      <CardChip card={target} />
+    ) : (
+      <RoomChip room={target} />
+    );
   return (
     <div className={cx("impact-row requires", `gate-${gate.kind}`)}>
       <Tooltip content={gate.reason}>

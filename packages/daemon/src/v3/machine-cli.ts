@@ -286,7 +286,7 @@ export function askStatus(socket: string, timeoutMs: number): Promise<LocalStatu
 /** K-1702: the fingerprint of `machine.key`, or null when it is missing. */
 async function keyFingerprint(keyFile: string): Promise<string | null> {
   if (!existsSync(keyFile)) return null;
-  const { fingerprintOf, parsePrivateKey } = await import("@kitshn/edge/machine");
+  const { fingerprintOf, parsePrivateKey } = await import("@kitshn/core/machine");
   const key = parsePrivateKey(JSON.parse(readFileSync(keyFile, "utf8")));
   if (key === null)
     throw new CliError(

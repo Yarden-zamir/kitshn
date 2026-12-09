@@ -1,7 +1,7 @@
 // The ports of the edge plugins, backed by the v3 Durable Object tables. The kernel builds the plugins with these.
-import type { CardId } from "@kitshn/core";
 import { Schema } from "effect";
 import * as store from "../db/store.ts";
+import { toCard } from "../kernel/graph.ts";
 import type { CfKvStore } from "./cf-app.ts";
 import type { CardReader } from "./contract.ts";
 import type { AllowedRuns } from "./github.ts";
@@ -10,7 +10,7 @@ import type { ValueRows } from "./stores.ts";
 export const sqlCards = (sql: SqlStorage): CardReader => ({
   get(id) {
     const card = store.getCard(sql, id);
-    return card === null ? null : { id: card.id as CardId, kind: card.kind, body: card.body };
+    return card === null ? null : toCard(card);
   },
 });
 

@@ -165,10 +165,10 @@ describe("drops from outside the page", () => {
     expect(framed()).toEqual([]);
     expect(await screen.findByText("Made File: 1 card on the map.")).toBeTruthy();
     expect(call).toHaveBeenCalledWith("card.create", {
-      kind: "file",
+      name: "photo.png",
       roomId: "games",
       placeId: null,
-      body: { hostname: null, title: "photo.png", name: "photo.png" },
+      capabilities: { workload: { driver: "file", hostname: null, name: "photo.png" } },
     });
     expect(fetch).toHaveBeenCalledWith(expect.stringContaining("files.publish"), expect.anything());
     expect(screen.queryByRole("dialog", { name: "Drop on the map" })).toBeNull();
@@ -203,7 +203,10 @@ describe("drops from outside the page", () => {
     expect(screen.queryByRole("dialog", { name: "Drop on the map" })).toBeNull();
     expect(call).toHaveBeenCalledWith(
       "card.create",
-      expect.objectContaining({ kind: "file", roomId: "games" }),
+      expect.objectContaining({
+        capabilities: { workload: expect.objectContaining({ driver: "file" }) },
+        roomId: "games",
+      }),
     );
   });
 

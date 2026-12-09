@@ -55,13 +55,21 @@ export interface Place {
 }
 export interface CardRef {
   readonly id: string;
-  readonly kind: string;
-  /** The title that the map shows: the `title` or `name` of the body, else the id. */
+  /** What the card is (`cardLook`): a workload driver such as `compose` or `port`, `place`, `vault`, ... */
+  readonly look: string;
+  /** The name that the map shows, else the id. */
   readonly title: string;
   readonly roomId: string;
   readonly placeId: string | null;
-  readonly body: unknown;
+  /** The config of each capability of the card. */
+  readonly configs: Readonly<Record<string, unknown>>;
 }
+
+/** The config of one capability of a card, or an empty object when it has none. */
+export const configOf = (card: CardRef, capability: string): Record<string, unknown> => {
+  const config = card.configs[capability];
+  return isRecord(config) ? config : {};
+};
 export interface RoomRef {
   readonly id: string;
   readonly name: string;
@@ -99,11 +107,16 @@ export async function readState(client: OpClient) {
     rooms: list(state["rooms"]).map((room): RoomRef => ({ id: text(room["id"]), name: text(room["name"]) })),
     cards: list(state["cards"]).map((card): CardRef => ({
       id: text(card["id"]),
-      kind: text(card["kind"]),
-      title: text(card["title"]) || text(card["id"]),
+      look: text(card["look"]),
+      title: text(card["name"]) || text(card["id"]),
       roomId: text(card["roomId"]),
       placeId: typeof card["placeId"] === "string" ? card["placeId"] : null,
-      body: card["body"],
+      configs: Object.fromEntries(
+        Object.entries(isRecord(card["capabilities"]) ? card["capabilities"] : {}).map(([key, each]) => [
+          key,
+          isRecord(each) ? each["config"] : undefined,
+        ]),
+      ),
     })),
     myAsks: asks(state["myAsks"]),
     asksToAnswer: asks(state["asksToAnswer"]),
@@ -144,7 +157,7 @@ export async function machineOf(client: OpClient, target: string): Promise<Place
   if (card !== undefined) {
     const host = places.find((entry) => entry.placeId === card.placeId);
     return usage(
-      `${target} is a ${card.kind} card, not a machine.${host === undefined ? "" : ` It runs on ${host.name}.`}`,
+      `${target} is a ${card.look} card, not a machine.${host === undefined ? "" : ` It runs on ${host.name}.`}`,
     );
   }
   const known = places.map((entry) => `${entry.name} (${entry.placeId})`).join(", ");
@@ -160,9 +173,9 @@ export async function statsTarget(
   const place = findPlace(places, target);
   if (place !== null) return { cardId: place.placeId, kind: "place" };
   const card = cards.find((entry) => entry.id === target);
-  if (card?.kind === "compose-app") return { cardId: card.id, kind: "compose" };
+  if (card?.look === "compose") return { cardId: card.id, kind: "compose" };
   if (card !== undefined)
-    return usage(`${target} is a ${card.kind} card: stats reads a machine or a Compose app.`);
+    return usage(`${target} is a ${card.look} card: stats reads a machine or a Compose app.`);
   return usage(`No machine or card is named ${target}.`);
 }
 
@@ -671,8 +684,8 @@ export async function forward(remote: Remote, target: string, ports: string) {
 /** `kitshn connect <port card> [--port <local>]`: one Session of `ports.connect`, each local connection a stream. */
 export async function connect(remote: Remote, cardId: string, local: number | null) {
   const card = (await readState(remote.client)).cards.find((entry) => entry.id === cardId);
-  if (card === undefined || card.kind !== "port") return usage(`${cardId} is no port card that you reach.`);
-  const body = isRecord(card.body) ? card.body : {};
+  if (card === undefined || card.look !== "port") return usage(`${cardId} is no port card that you reach.`);
+  const body = configOf(card, "workload");
   if (body["protocol"] === "udp") return usage(`${cardId} is a UDP port; kitshn connect carries TCP only.`);
   const port =
     typeof body["port"] === "number" ? body["port"] : fail(`the port card ${cardId} names no port.`);

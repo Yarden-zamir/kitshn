@@ -17,6 +17,8 @@ import {
   type Level,
   type MemberId,
   type Verifier,
+  workloadDriver,
+  capabilityConfig,
 } from "@kitshn/core";
 import {
   LOGIN_PASSKEY_PATH,
@@ -26,14 +28,13 @@ import {
   hasActiveFeatures,
   siteLogins,
   type ActiveConfig,
-} from "../shared/active-site.ts";
+} from "@kitshn/core/active-site";
 import { Option, Schema } from "effect";
 import { isLibraryId, objectKey } from "./library.ts";
 import * as store from "../db/store.ts";
 import type { ContentAudiences, ContentLogin } from "../plugins/cf-access.ts";
-import { FILE_KIND, SITE_KIND } from "../shared/kinds.ts";
 import { FilesData, cardPrefix } from "../plugins/files.ts";
-import { isRelativePath } from "../shared/paths.ts";
+import { isRelativePath } from "@kitshn/core/paths";
 import { machineMember } from "./connect.ts";
 import { findLeaf, loadGraph } from "./graph.ts";
 import { pauseModeOf } from "./op.ts";
@@ -116,7 +117,7 @@ function readable(sql: SqlStorage, cardId: string, viewer: ContentViewer): "publ
  */
 function passkeyLoginOpens(sql: SqlStorage, card: store.Card, viewer: ContentViewer): boolean {
   const { login } = viewer;
-  if (login === null || login.passkey || card.kind !== SITE_KIND) return false;
+  if (login === null || login.passkey || workloadDriver(card) !== "site") return false;
   if (readable(sql, card.id, { ...viewer, login: { ...login, passkey: true } }) === false) return false;
   const graph = loadGraph(sql);
   const cardId = card.id as CardId;
@@ -146,9 +147,8 @@ function siteKeys(prefix: string, pathname: string): string[] {
 function cardOfHost(sql: SqlStorage, hostname: string): store.Card | null | { readonly broken: string } {
   const rows = sql
     .exec<{ id: string }>(
-      "SELECT id FROM cards WHERE kind IN (?, ?) AND lower(json_extract(body, '$.hostname')) = ?",
-      FILE_KIND,
-      SITE_KIND,
+      `SELECT card_id AS id FROM card_capabilities WHERE capability = 'workload'
+       AND json_extract(config, '$.driver') IN ('file', 'site') AND lower(json_extract(config, '$.hostname')) = ?`,
       hostname.toLowerCase(),
     )
     .toArray();
@@ -168,11 +168,12 @@ function hostContent(
   if ("broken" in card) return { kind: "broken", reason: card.broken };
   const access = readable(sql, card.id, viewer);
   if (access === false) return { kind: "private", passkeyLogin: passkeyLoginOpens(sql, card, viewer) };
-  const data = Option.getOrNull(Schema.decodeUnknownOption(FilesData)(card.body));
-  if (data === null) return { kind: "broken", reason: `the card ${card.id} has a body that is no file data` };
+  const data = Option.getOrNull(Schema.decodeUnknownOption(FilesData)(capabilityConfig(card, "workload")));
+  if (data === null)
+    return { kind: "broken", reason: `the card ${card.id} has a workload that is no file data` };
   const prefix = cardPrefix(card.id as CardId);
   const objects = { contentType: null, public: access === "public" } as const;
-  if (card.kind === SITE_KIND)
+  if (workloadDriver(card) === "site")
     return { kind: "objects", keys: siteKeys(prefix, pathname), fileName: null, ...objects };
   // A file card with no upload yet has nothing to serve.
   if (data.name === undefined) return { kind: "objects", keys: [], fileName: null, ...objects };
@@ -253,8 +254,8 @@ export function accessAudiences(sql: SqlStorage, hostname: string): ContentAudie
   const site =
     card !== null &&
     !("broken" in card) &&
-    card.kind === SITE_KIND &&
-    hasActiveFeatures(activeConfigOf(card.body))
+    workloadDriver(card) === "site" &&
+    hasActiveFeatures(activeConfigOf(card))
       ? card
       : null;
   const passkeyKey =
@@ -339,8 +340,8 @@ export function resolveActiveSite(
 ): ActiveSiteAnswer {
   const card = cardOfHost(sql, hostname);
   if (card !== null && "broken" in card) return { kind: "broken", reason: card.broken };
-  if (card === null || card.kind !== SITE_KIND) return { kind: "none" };
-  const config = activeConfigOf(card.body);
+  if (card === null || workloadDriver(card) !== "site") return { kind: "none" };
+  const config = activeConfigOf(card);
   if (!hasActiveFeatures(config)) return { kind: "none" };
   const graph = loadGraph(sql);
   const cardId = card.id as CardId;

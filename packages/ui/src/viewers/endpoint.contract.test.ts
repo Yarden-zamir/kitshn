@@ -1,73 +1,81 @@
 // @vitest-environment node
-// The map's copy of the `endpoint` plugin (endpoint.ts) against the plugin itself: the method list, the mesh slug rule,
-// and that what the editor sends decodes as an `endpoint.configure` config.
-import type { CardId, RoomId } from "@kitshn/core/client";
+// The map's copy of the `proxy` plugin (endpoint.ts) against the plugin itself: the method list, the mesh slug rule,
+// and that what the editor sends decodes as a `proxy.configure` input.
 import { describe, expect, it } from "vitest";
 import {
-  ENDPOINT_METHODS as EDGE_METHODS,
-  ENDPOINT_PROXY_OP as EDGE_PROXY_OP,
+  PROXY_METHODS as EDGE_METHODS,
+  PROXY_CALL_OP as EDGE_PROXY_OP,
   MAX_FIXED_HEADERS as EDGE_MAX_HEADERS,
-  endpointConfigOf,
-  endpointPath as edgeEndpointPath,
-  endpointSlug as edgeSlug,
-} from "../../../edge/src/v3/plugins/endpoint.ts";
+  proxyConfigOf,
+  proxyPath as edgeEndpointPath,
+  proxySlug as edgeSlug,
+} from "../../../edge/src/v3/plugins/proxy.ts";
 import { MESH_PORT as DAEMON_MESH_PORT } from "../../../daemon/src/v3/mesh.ts";
 import { DEMO_ENDPOINT } from "../rooms/demo-endpoint.ts";
 import {
-  ENDPOINT_METHODS,
-  ENDPOINT_PROXY_OP,
+  PROXY_METHODS,
+  PROXY_CALL_OP,
   MAX_FIXED_HEADERS,
   MESH_PORT,
   endpointOf,
-  endpointPath,
-  endpointSlug,
+  proxyPath,
+  proxySlug,
+  configureInput,
   formOf,
   inputOf,
 } from "./endpoint.ts";
+import { kindCard } from "../rooms/kind-card.ts";
 
-/** The config as the plugin decodes it from a card body, or null when it refuses it. */
-const decode = (config: unknown) => endpointConfigOf({ endpoint: config });
+/** The config as the plugin decodes it from the `proxy` capability of a card, or null when it refuses it. */
+const decode = (config: object) =>
+  proxyConfigOf({
+    ...kindCard({ id: "p", kind: "endpoint", roomId: "r", body: {} }),
+    capabilities: { proxy: { version: 1, config: config as never, grantedBy: null } },
+  });
 
 describe("the map's copy of the endpoint plugin", () => {
   it("has the plugin's methods, header cap, proxy op, route and the daemon's mesh port", () => {
-    expect(ENDPOINT_METHODS).toEqual(EDGE_METHODS);
+    expect(PROXY_METHODS).toEqual(EDGE_METHODS);
     expect(MAX_FIXED_HEADERS).toBe(EDGE_MAX_HEADERS);
-    expect(ENDPOINT_PROXY_OP).toBe(EDGE_PROXY_OP);
-    expect(endpointPath("card-1")).toBe(edgeEndpointPath("card-1"));
+    expect(PROXY_CALL_OP).toBe(EDGE_PROXY_OP);
+    expect(proxyPath("card-1")).toBe(edgeEndpointPath("card-1"));
     expect(MESH_PORT).toBe(DAEMON_MESH_PORT);
   });
 
   it("gives every mesh slug that the plugin gives", () => {
-    const cases: readonly [string, unknown][] = [
-      ["card-7f3a1b", { name: "Anthropic API" }],
-      ["ep1", { title: "  ¡Open--AI!  " }],
-      ["ep1", { name: "!!!" }],
-      ["card-7f3a1b", { name: "x".repeat(80) }],
-      ["card-7f3a1b", { name: "Thing 7f3a1b" }],
-      ["7f3a1b", { name: "7F3A1B" }],
-      ["---", { name: "Plain" }],
-      ["card-1", { name: "", title: "From title" }],
-      ["card-1", { name: 3 }],
-      ["card-1", null],
-      ["card-1", ["Anthropic"]],
+    const cases: readonly [string, string][] = [
+      ["card-7f3a1b", "Anthropic API"],
+      ["ep1", "  ¡Open--AI!  "],
+      ["ep1", "!!!"],
+      ["card-7f3a1b", "x".repeat(80)],
+      ["card-7f3a1b", "Thing 7f3a1b"],
+      ["7f3a1b", "7F3A1B"],
+      ["---", "Plain"],
+      ["card-1", ""],
     ];
-    for (const [cardId, body] of cases) expect(endpointSlug(cardId, body)).toBe(edgeSlug(cardId, body));
+    for (const [cardId, name] of cases) expect(proxySlug(cardId, name)).toBe(edgeSlug(cardId, name));
   });
 
   it("sends a config that the plugin decodes, and reads back the config that it stores", () => {
-    const card = {
-      id: "anthropic" as CardId,
+    // An endpoint card of schema 8, as the migration makes it: a proxy with a uses link to the vault.
+    const card = kindCard({
+      id: "anthropic",
       kind: "endpoint",
-      roomId: "r" as RoomId,
-      placeId: null,
-      body: { name: "Anthropic API", endpoint: decode(DEMO_ENDPOINT) },
-    };
+      roomId: "r",
+      body: { name: "Anthropic API", endpoint: DEMO_ENDPOINT },
+    });
     const config = endpointOf(card);
     expect(config).toEqual(DEMO_ENDPOINT);
-    const { grantedBy: _granted, ...input } = DEMO_ENDPOINT;
-    expect(decode(inputOf(formOf(config)))).toEqual(input);
+    const sent = configureInput(card.id, inputOf(formOf(config)));
+    const { grantedBy: _granted, auth, ...rest } = DEMO_ENDPOINT;
+    expect(sent).toEqual({
+      cardId: "anthropic",
+      proxy: { ...rest, auth: { key: auth!.key, header: auth!.header } },
+      vaultId: auth!.storeId,
+    });
+    expect(decode(sent.proxy)).toEqual(sent.proxy);
 
     const plain = inputOf({ ...formOf(null), baseUrl: "https://api.example.com/v1", useKey: false });
-    expect(decode(plain)).toEqual({ baseUrl: "https://api.example.com/v1" });
+    expect(decode(configureInput(card.id, plain).proxy)).toEqual({ baseUrl: "https://api.example.com/v1" });
   });
 });

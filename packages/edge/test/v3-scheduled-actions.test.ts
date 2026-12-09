@@ -5,11 +5,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { getCard, getJob, putCard, putMember, putMeta } from "../src/v3/db/store.ts";
 import { findLeaf, loadGraph } from "../src/v3/kernel/graph.ts";
 import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
-import { opButtonOpProblem } from "../src/v3/shared/active-site.ts";
-import { connectText, fingerprintOf, newMachineKey, signText } from "../src/v3/shared/machine.ts";
+import { opButtonOpProblem } from "@kitshn/core/active-site";
+import { connectText, fingerprintOf, newMachineKey, signText } from "@kitshn/core/machine";
 import { V3_PROTOCOL } from "../../daemon/src/v3/protocol.ts";
 import worker, { type V3Env } from "../src/v3/worker.ts";
 import { accessToken, stubAccessCerts } from "./access.ts";
+import { legacyCard, legacyOpInput } from "../src/v3/db/testkit.ts";
 
 /** `actions.configure`, `actions.schedules` and the alarm runs of scheduled Actions, through the production Worker. */
 
@@ -53,7 +54,11 @@ async function send(path: string, init: RequestInit = {}, email: string | null =
 async function op(name: string, input: unknown, email: string | null = null): Promise<OpBody> {
   const response = await send(
     `/op/${name}`,
-    { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(input) },
+    {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(legacyOpInput(name, input)),
+    },
     email,
   );
   return (await response.json()) as OpBody;
@@ -108,18 +113,24 @@ async function machine(id: string, connect = true) {
   const key = await newMachineKey();
   const fingerprint = await fingerprintOf(key.x);
   await inDb((sql) => {
-    putCard(sql, {
-      id,
-      kind: "place",
-      placeId: null,
-      roomId: PRIVATE_ROOM_ID,
-      body: {
-        name: id,
-        machine: { clientId: `${id}.access`, key: { kind: "public", publicKey: key.x, fingerprint } },
-      },
-    });
+    putCard(
+      sql,
+      legacyCard({
+        id,
+        kind: "place",
+        placeId: null,
+        roomId: PRIVATE_ROOM_ID,
+        body: {
+          name: id,
+          machine: { clientId: `${id}.access`, key: { kind: "public", publicKey: key.x, fingerprint } },
+        },
+      }),
+    );
     putMember(sql, { id, kind: "leaf", verifier: "place", externalId: id, body: { name: id } });
-    putCard(sql, { id: `${id}-app`, kind: "t3-app", placeId: id, roomId: PRIVATE_ROOM_ID, body: {} });
+    putCard(
+      sql,
+      legacyCard({ id: `${id}-app`, kind: "t3-app", placeId: id, roomId: PRIVATE_ROOM_ID, body: {} }),
+    );
   });
   const messages: Message[] = [];
   if (!connect) return { id, app: `${id}-app`, messages, socket: null };
@@ -156,7 +167,7 @@ async function secretStore(name: string) {
     { kind: "secret-store", roomId: PRIVATE_ROOM_ID, placeId: null, body: { name } },
     "cardId",
   );
-  expect((await op("stores.set", { cardId: storeId, key: "TOKEN", value: "t", preview: false })).ok).toBe(
+  expect((await op("secrets.set", { cardId: storeId, key: "TOKEN", value: "t", preview: false })).ok).toBe(
     true,
   );
   return storeId;
@@ -175,14 +186,20 @@ describe("actions.configure", () => {
   it("sets Actions on a placed card, a machine and a Compose app, stamps grantedBy, and refuses an unplaced card", async () => {
     const box = await machine("act-cards", false);
     await inDb((sql) => {
-      putCard(sql, { id: "act-loose", kind: "t3-app", placeId: null, roomId: PRIVATE_ROOM_ID, body: {} });
-      putCard(sql, {
-        id: "act-shop",
-        kind: "compose-app",
-        placeId: box.id,
-        roomId: PRIVATE_ROOM_ID,
-        body: { project: "act-shop" },
-      });
+      putCard(
+        sql,
+        legacyCard({ id: "act-loose", kind: "t3-app", placeId: null, roomId: PRIVATE_ROOM_ID, body: {} }),
+      );
+      putCard(
+        sql,
+        legacyCard({
+          id: "act-shop",
+          kind: "compose-app",
+          placeId: box.id,
+          roomId: PRIVATE_ROOM_ID,
+          body: { project: "act-shop" },
+        }),
+      );
     });
     const forged = { ...backup, grantedBy: "someone-else" };
     for (const cardId of [box.app, box.id])
@@ -190,11 +207,13 @@ describe("actions.configure", () => {
     const compose = { title: "Restart", level: "use", run: ["restart"], service: "web" } as const;
     expect((await op("actions.configure", { cardId: "act-shop", actions: { compose } })).ok).toBe(true);
     const owner = await ownerId();
-    const bodies = await inDb((sql) => [box.app, box.id, "act-shop"].map((id) => getCard(sql, id)?.body));
-    expect(bodies).toMatchObject([
-      { actions: { backup: { ...backup, grantedBy: owner } } },
-      { name: box.id, actions: { backup: { grantedBy: owner } } },
-      { project: "act-shop", actions: { compose: { ...compose, grantedBy: owner } } },
+    const actions = await inDb((sql) =>
+      [box.app, box.id, "act-shop"].map((id) => getCard(sql, id)?.capabilities.actions?.config),
+    );
+    expect(actions).toMatchObject([
+      { backup: { ...backup, grantedBy: owner } },
+      { backup: { grantedBy: owner } },
+      { compose: { ...compose, grantedBy: owner } },
     ]);
 
     const loose = await op("actions.configure", { cardId: "act-loose", actions: { backup } });
@@ -220,14 +239,13 @@ describe("actions.configure", () => {
 
     // null clears the Actions and their schedule.
     expect((await op("actions.configure", { cardId: box.id, actions: null })).ok).toBe(true);
-    expect(await inDb((sql) => getCard(sql, box.id)?.body)).toEqual({
-      name: box.id,
-      machine: expect.anything(),
+    expect(await inDb((sql) => getCard(sql, box.id)?.capabilities)).toEqual({
+      place: expect.objectContaining({ config: { machine: expect.anything() } }),
     });
     expect((await op("actions.schedules", { cardId: box.id })).data).toEqual({ schedules: [] });
   });
 
-  it("needs exec.run on the machine for a host Action and use on each store, and Undo never restores Actions", async () => {
+  it("needs exec.run on the machine for a host Action and secrets.read.* on each store, and Undo never restores Actions", async () => {
     const box = await machine("act-grants", false);
     const vault = await secretStore("act-grants-vault");
     const email = "act-grants@example.com";
@@ -246,19 +264,19 @@ describe("actions.configure", () => {
     const noStore = await op("actions.configure", { cardId: box.app, actions: withStore }, email);
     expect([noStore.error?.code, noStore.error?.message]).toEqual([
       "refused",
-      expect.stringContaining(`needs use on that store`),
+      expect.stringContaining("so it needs secrets.read.* there"),
     ]);
-    await wire(vault, partner, "use");
+    await wire(vault, partner, "control", ["secrets.read.*"]);
     const configured = await op("actions.configure", { cardId: box.app, actions: withStore }, email);
     expect(configured.ok).toBe(true);
     // Undo would restore the Actions of the change before, and their grantedBy, with only control on the card.
     const undo = await op("change.undo", { changeId: configured.data?.["changeId"] }, email);
     expect([undo.error?.code, undo.error?.message]).toEqual([
       "invalid",
-      expect.stringContaining("run actions.configure instead"),
+      expect.stringContaining("which only actions.* changes"),
     ]);
-    expect(await inDb((sql) => getCard(sql, box.app)?.body)).toMatchObject({
-      actions: { host: { secrets: [vault], grantedBy: partner } },
+    expect(await inDb((sql) => getCard(sql, box.app)?.capabilities.actions?.config)).toMatchObject({
+      host: { secrets: [vault], grantedBy: partner },
     });
   });
 });
@@ -324,7 +342,7 @@ describe("scheduled Actions", () => {
     const partner = await person(email);
     const cardWire = await wire(box.app, partner, "control");
     await wire(box.id, partner, "control", ["exec.run"]);
-    const storeWire = await wire(vault, partner, "use");
+    const storeWire = await wire(vault, partner, "control", ["secrets.read.*"]);
     const actions = { backup: { ...backup, secrets: [vault] } };
     expect((await op("actions.configure", { cardId: box.app, actions }, email)).ok).toBe(true);
     const skipped = async (at: number, outcome: string) => {
@@ -341,7 +359,7 @@ describe("scheduled Actions", () => {
 
     expect((await op("wire.delete", { wireId: storeWire })).ok).toBe(true);
     await skipped((at += 2 * MINUTE), "skipped:unauthorized");
-    await wire(vault, partner, "use");
+    await wire(vault, partner, "control", ["secrets.read.*"]);
     expect((await op("wire.delete", { wireId: cardWire })).ok).toBe(true);
     await skipped((at += 2 * MINUTE), "skipped:unauthorized");
     await wire(box.app, partner, "control");
@@ -413,13 +431,16 @@ describe("scheduled Actions", () => {
     const box = await machine("sched-guard");
     const owner = await ownerId();
     await inDb((sql) => {
-      putCard(sql, {
-        id: "pr-preview-card",
-        kind: "compose-app",
-        placeId: box.id,
-        roomId: PRIVATE_ROOM_ID,
-        body: { previewOf: box.app, project: "pr-preview-card" },
-      });
+      putCard(
+        sql,
+        legacyCard({
+          id: "pr-preview-card",
+          kind: "compose-app",
+          placeId: box.id,
+          roomId: PRIVATE_ROOM_ID,
+          body: { previewOf: box.app, project: "pr-preview-card" },
+        }),
+      );
     });
     // Configuring a scheduled Action on a preview card is refused.
     const onPreview = await op("actions.configure", { cardId: "pr-preview-card", actions: { backup } });
@@ -429,17 +450,20 @@ describe("scheduled Actions", () => {
     ]);
     // Even if a preview card already holds a scheduled Action in storage, the scheduler never runs it.
     await inDb((sql) => {
-      putCard(sql, {
-        id: "pr-preview-card",
-        kind: "compose-app",
-        placeId: box.id,
-        roomId: PRIVATE_ROOM_ID,
-        body: {
-          previewOf: box.app,
-          project: "pr-preview-card",
-          actions: { backup: { ...backup, grantedBy: owner } },
-        },
-      });
+      putCard(
+        sql,
+        legacyCard({
+          id: "pr-preview-card",
+          kind: "compose-app",
+          placeId: box.id,
+          roomId: PRIVATE_ROOM_ID,
+          body: {
+            previewOf: box.app,
+            project: "pr-preview-card",
+            actions: { backup: { ...backup, grantedBy: owner } },
+          },
+        }),
+      );
     });
     const now = Date.now();
     await runSchedules(now + 2 * MINUTE);

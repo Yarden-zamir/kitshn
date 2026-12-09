@@ -8,12 +8,14 @@ import { INPUT_HEADER } from "../src/v3/kernel/do.ts";
 import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
 import { writeDevices } from "../src/v3/kernel/parity.ts";
 import { secretsKey, writeSecret } from "../src/v3/kernel/secrets.ts";
-import { personalScope, type ActiveConfig } from "../src/v3/shared/active-site.ts";
-import { connectText, fingerprintOf, newMachineKey, signText } from "../src/v3/shared/machine.ts";
+import { personalScope, type ActiveConfig } from "@kitshn/core/active-site";
+import { connectText, fingerprintOf, newMachineKey, signText } from "@kitshn/core/machine";
 import worker, { type V3Env } from "../src/v3/worker.ts";
 import type { SiteDO } from "../src/v3/site/do.ts";
 import { SDK_SOURCE } from "../src/v3/site/sdk.ts";
 import { accessToken, stubAccessCerts } from "./access.ts";
+import { legacyCard, legacyOpInput } from "../src/v3/db/testkit.ts";
+import type { JsonObject } from "@kitshn/core";
 
 /** Active Sites slice 2: `/_kitshn/*` on a site host through the production Worker, with real Access tokens. */
 
@@ -31,7 +33,7 @@ async function op(name: string, input: unknown): Promise<OpBody> {
   const response = await dev(`/op/${name}`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify(input),
+    body: JSON.stringify(legacyOpInput(name, input)),
   });
   return (await response.json()) as OpBody;
 }
@@ -468,13 +470,16 @@ function targets(answer: (request: Request) => Response | Promise<Response>) {
 /** A private Compose app at `<id>.example.com`, on no machine unless `placeId` names one. */
 const appCard = (id: string, more: { hostname?: string; placeId?: string } = {}) =>
   runInDurableObject(kernel(), (_, state) =>
-    putCard(state.storage.sql, {
-      id,
-      kind: "compose-app",
-      placeId: more.placeId ?? null,
-      roomId: PRIVATE_ROOM_ID,
-      body: { hostname: more.hostname ?? `${id}.example.com` },
-    }),
+    putCard(
+      state.storage.sql,
+      legacyCard({
+        id,
+        kind: "compose-app",
+        placeId: more.placeId ?? null,
+        roomId: PRIVATE_ROOM_ID,
+        body: { hostname: more.hostname ?? `${id}.example.com` },
+      }),
+    ),
   );
 
 async function vault(values: Record<string, string>) {
@@ -488,7 +493,7 @@ async function vault(values: Record<string, string>) {
 }
 
 const setSecret = async (cardId: string, key: string, value: string) =>
-  expect((await op("stores.set", { cardId, key, value, preview: false })).ok).toBe(true);
+  expect((await op("secrets.set", { cardId, key, value, preview: false })).ok).toBe(true);
 
 const call = (host: string, hook: string, who: Who, body: unknown = {}, extra: Record<string, string> = {}) =>
   write(host, `/_kitshn/hook/${hook}`, who, "POST", body, extra);
@@ -695,11 +700,16 @@ describe("an Active Site hook", () => {
       const place = getCard(state.storage.sql, "vps-1")!;
       putCard(state.storage.sql, {
         ...place,
-        body: {
-          name: "vps-1",
-          machine: {
-            clientId: MACHINE_CLIENT_ID,
-            key: { kind: "public", publicKey: key.x, fingerprint: await fingerprintOf(key.x) },
+        capabilities: {
+          place: {
+            version: 2,
+            grantedBy: null,
+            config: {
+              machine: {
+                clientId: MACHINE_CLIENT_ID,
+                key: { kind: "public", publicKey: key.x, fingerprint: await fingerprintOf(key.x) },
+              },
+            },
           },
         },
       });
@@ -875,6 +885,33 @@ describe("an Active Site hook", () => {
     expect((await call(host, "submit", emails.ana, { _turnstile: "tok" })).status).toBe(403);
   });
 
+  it("brings a deleted site back with Undo only when none of its hooks spends a Member's grant", async () => {
+    await appCard("app-undo");
+    const undoDelete = async (cardId: string) => {
+      const deleted = await op("card.delete", { cardId });
+      expect(deleted.ok, JSON.stringify(deleted)).toBe(true);
+      return op("change.undo", { changeId: deleted.data?.["changeId"] });
+    };
+    // Plain site data names no Member, so the whole card comes back.
+    const { cardId: plain } = await board("undo-plain", null);
+    expect((await op("site.configure", { cardId: plain, active: { state: true } })).ok).toBe(true);
+    expect((await undoDelete(plain)).ok).toBe(true);
+    // A hook runs as the Member who configured it: only site.configure may arm it again, after its own checks.
+    const { cardId: hooked } = await board("undo-hooked", null);
+    expect(
+      (await op("site.configure", { cardId: hooked, active: { hooks: { x: toApp("app-undo") } } })).ok,
+    ).toBe(true);
+    const undone = await undoDelete(hooked);
+    expect([undone.error?.code, undone.error?.message]).toEqual([
+      "invalid",
+      expect.stringContaining("restores the data capability, which spends the grant of a Member"),
+    ]);
+    // The hooked site stays deleted: purge it now, so no later purge in this shared object meets it.
+    expect(
+      await runInDurableObject(kernel(), (instance) => instance.purgeDeletedSites(Date.now() + 8 * DAY_MS)),
+    ).toEqual([hooked]);
+  });
+
   it("checks hook configs: targets and stores exist, no self loop, and the grant of the configurer", async () => {
     await appCard("app-config");
     const { cardId } = await board("hook-config", null);
@@ -885,16 +922,16 @@ describe("an Active Site hook", () => {
     expect(
       (
         await configure({
-          x: { target: { kind: "external", urlStore: { storeId: "groceries", key: "URL" } } },
+          x: { target: { kind: "external", urlStore: { storeId: "no-such-card", key: "URL" } } },
         })
       ).error?.code,
-    ).toBe("invalid");
+    ).toBe("not-found");
     expect((await configure({ x: { ...toApp("app-config"), grantedBy: "someone-else" } })).ok).toBe(true);
     const stored = await runInDurableObject(kernel(), (_, state) => getCard(state.storage.sql, cardId));
-    expect(stored?.body).toMatchObject({ active: { hooks: { x: { grantedBy: "owner" } } } });
+    expect(stored?.capabilities.data?.config).toMatchObject({ hooks: { x: { grantedBy: "owner" } } });
 
-    // B1: neither card.create nor card.set_data may write `active` (which would forge `grantedBy`), even for a
-    // Member with `control` on the site.
+    // B1: neither card.create nor card.set_capability may write the `data` capability (which would forge
+    // `grantedBy`), even for a Member with `control` on the site: only site.configure owns it.
     const forgedActive = { hooks: { steal: { ...toApp("app-config"), grantedBy: "owner" } } };
     expect(
       (
@@ -923,7 +960,8 @@ describe("an Active Site hook", () => {
       return (await response.json()) as OpBody;
     };
     expect(
-      (await asBob("card.set_data", { cardId: siteId, data: { active: forgedActive } })).error?.code,
+      (await asBob("card.set_capability", { cardId: siteId, capability: "data", config: forgedActive })).error
+        ?.code,
     ).toBe("invalid");
   });
 });
@@ -1459,11 +1497,18 @@ const editActive = (
 ) =>
   runInDurableObject(kernel(), (_, state) => {
     const card = getCard(state.storage.sql, cardId)!;
-    const body = structuredClone(card.body) as {
-      active: Record<string, Record<string, Record<string, unknown>>>;
-    };
-    change(body.active);
-    putCard(state.storage.sql, { ...card, body: body as unknown as typeof card.body });
+    const active = structuredClone(card.capabilities.data!.config) as Record<
+      string,
+      Record<string, Record<string, unknown>>
+    >;
+    change(active);
+    putCard(state.storage.sql, {
+      ...card,
+      capabilities: {
+        ...card.capabilities,
+        data: { ...card.capabilities.data!, config: active as JsonObject },
+      },
+    });
   });
 
 describe("an Active Site op button", () => {
@@ -1621,10 +1666,11 @@ describe("an Active Site op button", () => {
     ).toBe("invalid");
     const target = await opTarget("op-config-target");
     expect((await configure({ x: { cardId: target, op: "site.kv_set", grantedBy: "carol" } })).ok).toBe(true);
-    const stored = await runInDurableObject(kernel(), (_, state) => getCard(state.storage.sql, cardId)!.body);
-    expect((stored as { active: { ops: { x: { grantedBy: string } } } }).active.ops.x.grantedBy).toBe(
-      "owner",
+    const stored = await runInDurableObject(
+      kernel(),
+      (_, state) => getCard(state.storage.sql, cardId)!.capabilities.data!.config,
     );
+    expect((stored as { ops: { x: { grantedBy: string } } }).ops.x.grantedBy).toBe("owner");
   });
 });
 
@@ -1787,12 +1833,15 @@ describe("an Active Site inbound webhook", () => {
       (
         await configure({
           inbound: {
-            a: { auth: { secretStore: { storeId: cardId, key: "K" } }, target: { kind: "kv", key: "k" } },
+            a: {
+              auth: { secretStore: { storeId: "no-such-card", key: "K" } },
+              target: { kind: "kv", key: "k" },
+            },
           },
           kv: true,
         })
       ).error?.code,
-    ).toBe("invalid");
+    ).toBe("not-found");
     expect(
       (
         await configure({

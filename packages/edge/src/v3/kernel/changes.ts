@@ -12,6 +12,14 @@ import {
 } from "@kitshn/core";
 import { Schema } from "effect";
 import { LEVELS, TARGET_KINDS } from "../db/schema.ts";
+import {
+  CARD_TAGS,
+  LINK_RELATIONS,
+  rulesOf,
+  type CapabilityKey,
+  type CardCapability,
+  type JsonObject,
+} from "@kitshn/core/client";
 import * as store from "../db/store.ts";
 import { deleteCardSiteMeta } from "./site-meta.ts";
 import { trackSiteCard } from "./site-retention.ts";
@@ -22,12 +30,24 @@ const RoomRow = Schema.Struct({
   parentRoomId: Schema.NullOr(Id),
   name: Schema.String,
 });
+const JsonObject = Schema.Record(Schema.String, Schema.Json);
+/** A card without its capabilities: each capability is its own patch row, so Undo works on one component. */
 const CardRow = Schema.Struct({
   id: Id,
-  kind: Schema.String,
   placeId: Schema.NullOr(Id),
   roomId: Id,
-  body: Schema.Json,
+  name: Schema.String,
+  icon: Schema.NullOr(Id),
+  notes: Schema.String,
+  links: Schema.Array(
+    Schema.Struct({ relation: Schema.Literals(LINK_RELATIONS), toCardId: Id, config: JsonObject }),
+  ),
+  tags: Schema.Array(Schema.Literals(CARD_TAGS)),
+});
+const CapabilityState = Schema.Struct({
+  version: Schema.Number,
+  config: JsonObject,
+  grantedBy: Schema.NullOr(Id),
 });
 const WireRow = Schema.Struct({
   id: Id,
@@ -58,6 +78,18 @@ const MemberState = Schema.Struct({ member: MemberRow, memberIds: Schema.Array(I
 const RowPatch = Schema.Union([
   Schema.Struct({ table: Schema.Literal("rooms"), id: Id, before: Schema.NullOr(RoomRow) }),
   Schema.Struct({ table: Schema.Literal("cards"), id: Id, before: Schema.NullOr(CardRow) }),
+  /**
+   * One capability of a card: `{ cardId, capability, before, after }`. `after` is what the change left (null: removed);
+   * History shows the diff. A value of the card (`values`) never enters a patch, so no secret reaches History.
+   */
+  Schema.Struct({
+    table: Schema.Literal("card_capabilities"),
+    id: Id,
+    cardId: Id,
+    capability: Schema.String,
+    before: Schema.NullOr(CapabilityState),
+    after: Schema.NullOr(CapabilityState),
+  }),
   Schema.Struct({ table: Schema.Literal("wires"), id: Id, before: Schema.NullOr(WireRow) }),
   Schema.Struct({ table: Schema.Literal("members"), id: Id, before: Schema.NullOr(MemberState) }),
 ]);
@@ -65,6 +97,18 @@ const Patch = Schema.Array(RowPatch);
 
 export type RowPatch = typeof RowPatch.Type;
 export type MemberState = typeof MemberState.Type;
+export type CapabilityPatch = Extract<RowPatch, { readonly table: "card_capabilities" }>;
+
+/** The patch id of one capability of a card. A card id holds no `/`. */
+export const capabilityRowId = (cardId: string, capability: string) => `${cardId}/${capability}`;
+
+const sameConfig = (a: Omit<CardCapability, "version">, b: Omit<CardCapability, "version">) =>
+  JSON.stringify(a.config) === JSON.stringify(b.config) && a.grantedBy === b.grantedBy;
+
+const rowState = (card: store.Card): store.CardRowState => {
+  const { capabilities: _, ...row } = card;
+  return row;
+};
 
 export const rowKey = (entry: Pick<RowPatch, "table" | "id">) => `${entry.table}:${entry.id}`;
 
@@ -72,6 +116,7 @@ export const rowKey = (entry: Pick<RowPatch, "table" | "id">) => `${entry.table}
 export class Writer {
   readonly patch: RowPatch[] = [];
   readonly #seen = new Set<string>();
+  readonly #capabilities = new Map<string, { -readonly [K in keyof CapabilityPatch]: CapabilityPatch[K] }>();
   readonly #sql: SqlStorage;
 
   constructor(sql: SqlStorage) {
@@ -91,14 +136,83 @@ export class Writer {
     else store.putRoom(this.#sql, next);
   }
 
+  /**
+   * Writes the whole state of a card (null deletes it), recording the card row and each capability that changes. Each
+   * capability whose config changes takes the next version; the version that `next` names is ignored.
+   */
   card(id: string, next: store.Card | null) {
     const before = store.getCard(this.#sql, id);
-    this.#record({ table: "cards", id, before });
+    this.#record({ table: "cards", id, before: before === null ? null : rowState(before) });
+    const keys = new Set([
+      ...Object.keys(before?.capabilities ?? {}),
+      ...Object.keys(next?.capabilities ?? {}),
+    ]);
     if (next === null) {
+      for (const key of keys) this.#recordCapability(id, key as CapabilityKey, null);
       store.deleteCard(this.#sql, id);
       deleteCardSiteMeta(this.#sql, id);
-    } else store.putCard(this.#sql, next);
+    } else {
+      store.putCardRow(this.#sql, rowState(next));
+      for (const key of keys) {
+        const old = before?.capabilities[key as CapabilityKey] ?? null;
+        const given = next.capabilities[key as CapabilityKey] ?? null;
+        if (given === null && old === null) continue;
+        if (given !== null && old !== null && sameConfig(old, given)) continue;
+        const value = given === null ? null : { ...given, version: (old?.version ?? 0) + 1 };
+        this.#recordCapability(id, key as CapabilityKey, value);
+        store.putCapability(this.#sql, id, key as CapabilityKey, value);
+      }
+    }
     trackSiteCard(this.#sql, id, before, next, Date.now());
+  }
+
+  /** Writes the card row, links and tags of an existing card; its capabilities stay. */
+  cardRow(id: string, next: store.CardRowState) {
+    const before = store.getCard(this.#sql, id);
+    if (before === null) throw new Error(`No card ${id} to change.`);
+    this.#record({ table: "cards", id, before: rowState(before) });
+    store.putCardRow(this.#sql, next);
+  }
+
+  /**
+   * Sets one capability of a card (null removes it) at the next version, and marks what its reconciler must apply
+   * (`capability_sync`). The config check and the rules of the set are in capability-hooks.ts.
+   */
+  capability(
+    cardId: string,
+    key: CapabilityKey,
+    next: { readonly config: JsonObject; readonly grantedBy: string | null } | null,
+  ) {
+    const before = store.getCapability(this.#sql, cardId, key);
+    const value: CardCapability | null =
+      next === null
+        ? null
+        : { version: (before?.version ?? 0) + 1, config: next.config, grantedBy: next.grantedBy };
+    if (value !== null && before !== null && sameConfig(before, value)) return;
+    if (value === null && before === null) return;
+    this.#recordCapability(cardId, key, value);
+    store.putCapability(this.#sql, cardId, key, value);
+  }
+
+  #recordCapability(cardId: string, key: CapabilityKey, after: CardCapability | null) {
+    const id = capabilityRowId(cardId, key);
+    const seen = this.#capabilities.get(id);
+    if (seen !== undefined) seen.after = after;
+    else {
+      const entry = {
+        table: "card_capabilities" as const,
+        id,
+        cardId,
+        capability: key,
+        before: store.getCapability(this.#sql, cardId, key),
+        after,
+      };
+      this.#capabilities.set(id, entry);
+      this.#seen.add(rowKey(entry));
+      this.patch.push(entry);
+    }
+    if (rulesOf(key).externalSync)
+      store.markCapabilityDesired(this.#sql, cardId, key, after?.version ?? null);
   }
 
   wire(id: string, next: store.Wire | null) {
@@ -126,8 +240,17 @@ export class Writer {
     switch (entry.table) {
       case "rooms":
         return this.room(entry.id, entry.before);
-      case "cards":
-        return this.card(entry.id, entry.before);
+      case "cards": {
+        if (entry.before === null) return this.card(entry.id, null);
+        // A card that a later step of this Undo brings back gets its capabilities from their own patch rows.
+        if (store.getCard(this.#sql, entry.id) === null)
+          return this.card(entry.id, { ...entry.before, capabilities: {} });
+        return this.cardRow(entry.id, entry.before);
+      }
+      case "card_capabilities":
+        // Back to the old config at a new version, so the reconcilers see a change.
+        if (store.getCard(this.#sql, entry.cardId) === null) return;
+        return this.capability(entry.cardId, entry.capability as CapabilityKey, entry.before);
       case "wires":
         return this.wire(entry.id, entry.before);
       case "members":
@@ -171,8 +294,14 @@ export function restoreConflict(sql: SqlStorage, entry: RowPatch): string | null
       if (asks !== null && !member(asks)) return `The approver ${asks} of Wire ${entry.id} is gone.`;
       return null;
     }
+    case "cards": {
+      const gone = entry.before.links.filter((link) => store.getCard(sql, link.toCardId) === null);
+      return gone.length > 0
+        ? `The cards ${gone.map((link) => link.toCardId).join(", ")} that card ${entry.id} links to are gone.`
+        : null;
+    }
     case "rooms":
-    case "cards":
+    case "card_capabilities":
       return null;
   }
 }
@@ -220,9 +349,12 @@ export function hasDependents(graph: Graph, entry: RowPatch): boolean {
       );
     case "cards":
       return (
-        [...graph.cards.values()].some((card) => card.placeId === entry.id) ||
-        (graph.wiresOn.get(targetKey(cardTarget(entry.id as CardId)))?.length ?? 0) > 0
+        [...graph.cards.values()].some(
+          (card) => card.placeId === entry.id || card.links.some((link) => link.toCardId === entry.id),
+        ) || (graph.wiresOn.get(targetKey(cardTarget(entry.id as CardId)))?.length ?? 0) > 0
       );
+    case "card_capabilities":
+      return false;
     case "members":
       // Known limit: the Asks of a member go with it (ON DELETE CASCADE). Revisit if Asks must outlive their caller.
       return (

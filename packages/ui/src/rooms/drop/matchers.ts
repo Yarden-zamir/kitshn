@@ -2,8 +2,8 @@
 // the highest-priority one first. `registerDropHandler` adds or replaces a handler, and the drop accepts of external
 // plugins (`PluginReport.accepts`) become choices too.
 import type { CardId, RoomId } from "@kitshn/core/client";
-import { acceptProblem } from "@kitshn/edge/attest";
-import { SECRET_STORE, VALUE_STORE } from "@kitshn/edge/kinds";
+import { acceptProblem } from "@kitshn/core/attest";
+import { SECRET_STORE, VALUE_STORE } from "../../viewers/stores.ts";
 import type { PluginsList } from "@kitshn/edge/reads";
 import {
   deployAssets,
@@ -125,7 +125,7 @@ const filesHandler: DropHandler = {
       out.push({
         plugin: "files",
         id: "files:file",
-        cardKind: "file",
+        cardLook: "file",
         label: "File",
         description: "Keep the file as a file card. Give it an address later to share it.",
         priority: 60,
@@ -138,7 +138,7 @@ const filesHandler: DropHandler = {
         out.push({
           plugin: "files",
           id: "files:site",
-          cardKind: "site",
+          cardLook: "site",
           label: "Site",
           description: "Publish the page as the front page (index.html) of a site.",
           priority: 80,
@@ -156,7 +156,7 @@ const filesHandler: DropHandler = {
         out.push({
           plugin: "files",
           id: "files:site",
-          cardKind: "site",
+          cardLook: "site",
           label: "Site from markdown",
           description: "Turn the markdown into a styled page and publish it as a site.",
           priority: 80,
@@ -179,7 +179,7 @@ const filesHandler: DropHandler = {
       out.push({
         plugin: "files",
         id: "files:files",
-        cardKind: "file",
+        cardLook: "file",
         label: `${payload.files.length} file cards`,
         description: "Make one file card per file in this Room.",
         priority: 60,
@@ -203,7 +203,7 @@ const filesHandler: DropHandler = {
     out.push({
       plugin: "files",
       id: "files:site",
-      cardKind: "site",
+      cardLook: "site",
       label: index === null ? "Shared folder site" : "Static site",
       description:
         index === null
@@ -219,7 +219,7 @@ const filesHandler: DropHandler = {
     out.push({
       plugin: "files",
       id: "files:folder",
-      cardKind: "file",
+      cardLook: "file",
       label: "Folder of file cards",
       description: "Make a Folder in this Room with one file card per file.",
       priority: 30,
@@ -257,7 +257,7 @@ const storesHandler: DropHandler = {
     const store = (kind: typeof SECRET_STORE | typeof VALUE_STORE): DropCandidate => ({
       plugin: "stores",
       id: `stores:${kind}`,
-      cardKind: kind,
+      cardLook: "vault",
       label: kind === SECRET_STORE ? "Secret store" : "Value store",
       description:
         kind === SECRET_STORE
@@ -296,7 +296,7 @@ function composeChoice(
   return {
     plugin: "compose",
     id: base.id,
-    cardKind: "compose-app",
+    cardLook: "compose",
     label: base.label,
     description: base.description,
     priority: base.priority,
@@ -452,7 +452,7 @@ function cfChoice(
     readonly unavailable?: string;
   },
 ): DropCandidate {
-  return { plugin: "cf-app", cardKind: "cf-app", needsInput: [], optionalInput: ["hostname"], ...base };
+  return { plugin: "cf-app", cardLook: "cf-worker", needsInput: [], optionalInput: ["hostname"], ...base };
 }
 
 const cfAppHandler: DropHandler = {
@@ -570,7 +570,7 @@ const localhostHandler: DropHandler = {
       {
         plugin: "localhost",
         id: "localhost:share",
-        cardKind: "local-port",
+        cardLook: "local-port",
         label: "Share local server",
         description: `Share the web server on port ${local.port} of a machine at an address, behind kitshn's sign-in.`,
         priority: 100,
@@ -597,7 +597,7 @@ const portsHandler: DropHandler = {
       {
         plugin: "ports",
         id: "ports:set",
-        cardKind: "port",
+        cardLook: "port",
         label: `Open ${protocol.toUpperCase()} port`,
         description: `Open ${protocol.toUpperCase()} port ${local.port} of a machine at an address, for game servers and other non-web apps.`,
         priority: raw ? 100 : 80,
@@ -655,7 +655,7 @@ const githubHandler: DropHandler = {
       {
         plugin: "github",
         id: "github:repo",
-        cardKind: "repo",
+        cardLook: "repo",
         label: "GitHub repo",
         description: `Add ${repo} as a repo card, so its workflows can deploy and get tokens. The kitshn GitHub App must be installed on it.`,
         priority: 100,
@@ -718,7 +718,7 @@ function externalChoices(payload: DroppedPayload, ctx: MatchContext): DropCandid
     return {
       plugin,
       id: count === 1 ? base : `${base}:${count}`,
-      cardKind: spec.cardKind ?? plugin,
+      cardLook: `external:${plugin}`,
       label: spec.label,
       description: spec.description ?? `Hand the drop to the ${plugin} plugin (${spec.op}).`,
       priority: 70,
@@ -727,7 +727,7 @@ function externalChoices(payload: DroppedPayload, ctx: MatchContext): DropCandid
       machines,
       defaultTitle: title.slice(0, 80),
       run: (input, ops) =>
-        deployExternal(spec.cardKind ?? plugin, spec.op as `${string}.${string}`, payload, input, ops),
+        deployExternal(plugin, spec.cardType, spec.op as `${string}.${string}`, payload, input, ops),
     };
   });
 }

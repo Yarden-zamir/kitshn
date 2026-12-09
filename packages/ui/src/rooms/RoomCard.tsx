@@ -1,3 +1,4 @@
+import { cardLook } from "@kitshn/core/client";
 import type { Card, CardHealth, CardId, Level, Room, RoomId } from "@kitshn/core/client";
 import {
   memo,
@@ -304,7 +305,7 @@ export function TileFace(props: TileFaceProps) {
   const { card, face: givenFace, w, h, activity, marks, tips } = props;
   const site = props.site ?? PLAIN_SITE;
   const face = givenFace ?? cardFace(card);
-  const kind = kindLabel(card.kind);
+  const kind = kindLabel(cardLook(card));
   const { look, meta } = site;
   const icon = tip(
     tips,
@@ -315,7 +316,7 @@ export function TileFace(props: TileFaceProps) {
   );
   const dot = effectiveStatus(face.status, props.health);
   const status = tip(tips, DOT_TEXT[dot], <Dot state={dot} label={`${face.title} is ${dot}`} />);
-  const kindTag = <span className="kind-tag">{card.kind}</span>;
+  const kindTag = <span className="kind-tag">{cardLook(card)}</span>;
   // A card with no web address shows a line of its own there: an endpoint shows its upstream host.
   const line = face.address ?? endpointLine(card);
   if (w === 1)
@@ -335,7 +336,7 @@ export function TileFace(props: TileFaceProps) {
   if (h === 1)
     return (
       <>
-        {card.kind !== MACHINE_KIND && look.showAddress && chromeBar(line ?? card.kind)}
+        {cardLook(card) !== MACHINE_KIND && look.showAddress && chromeBar(line ?? cardLook(card))}
         <span className="tile-body">
           {icon}
           <span className="tile-text">
@@ -373,7 +374,7 @@ export function TileFace(props: TileFaceProps) {
   const description = meta?.description ?? null;
   return (
     <>
-      {look.showAddress && chromeBar(line ?? card.kind)}
+      {look.showAddress && chromeBar(line ?? cardLook(card))}
       {look.body === "live" && site.src !== null ? (
         <div className="tile-live">
           <SiteFrame src={site.src} title={face.title} variant="tile" />
@@ -527,7 +528,7 @@ export const RoomCard = memo(function RoomCard(props: RoomCardProps) {
         tabIndex={0}
         aria-label={[
           face.title,
-          card.kind,
+          cardLook(card),
           dot,
           ...(props.health && HEALTH_BADGES[props.health.state] ? [healthText(props.health)] : []),
           ...(props.lit ? [] : ["private"]),
@@ -541,7 +542,7 @@ export const RoomCard = memo(function RoomCard(props: RoomCardProps) {
         className={cx(
           "tile",
           `s${rect.w}x${rect.h}`,
-          card.kind === MACHINE_KIND && "machine",
+          cardLook(card) === MACHINE_KIND && "machine",
           props.lit ? "lit" : "muted",
           (dot === "offline" || dot === "stopped") && "down",
           props.selected && "selected",

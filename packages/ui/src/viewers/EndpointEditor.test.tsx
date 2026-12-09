@@ -1,3 +1,4 @@
+import { kindCard } from "../rooms/kind-card.ts";
 import { buildGraph, type CardId, type GraphInput, type MemberId } from "@kitshn/core/client";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -36,13 +37,13 @@ const withNewEndpoint = (input: GraphInput): GraphInput => ({
   ...input,
   cards: [
     ...input.cards,
-    {
+    kindCard({
       id: "ep-new" as CardId,
       kind: "endpoint",
       roomId: input.cards.find((card) => card.id === "secrets")!.roomId,
       placeId: null,
       body: { name: "Weather API" },
-    },
+    }),
   ],
 });
 
@@ -50,7 +51,7 @@ describe("Endpoint editor", () => {
   it("shows where callers reach a configured endpoint and the config, without any secret value", () => {
     const { form } = renderEditor("anthropic-7f3a1b");
     expect(screen.getByText("Configured")).toBeTruthy();
-    expect(screen.getByText(`${window.location.origin}/endpoint/anthropic-7f3a1b/<path>`)).toBeTruthy();
+    expect(screen.getByText(`${window.location.origin}/proxy/anthropic-7f3a1b/<path>`)).toBeTruthy();
     expect(screen.getByText("http://anthropic-api-7f3a1b.kitshn.localhost:4783")).toBeTruthy();
     expect((within(form).getByLabelText("Base URL") as HTMLInputElement).value).toBe(
       "https://api.anthropic.com",

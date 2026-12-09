@@ -1,6 +1,7 @@
 // The compiled recipes that production deploys store (docs/internals/deploys.md K-803): `{ current, previous }` per
 // GitHub repo id in `plugin_kv`, with an index from each app card to its repo. The map, MCP, agents and
 // `kitshn check --server` read them, so nobody runs repo code to see what an app declares.
+import { previewOf } from "@kitshn/core";
 import type { Card, CardId } from "@kitshn/core";
 import { Schema } from "effect";
 import {
@@ -31,9 +32,7 @@ export function recipeByRepoId(sql: SqlStorage, repoId: string): StoredRecipeTyp
 /** The stored recipe of a card: its own, or the one of the card that it previews. */
 export function recipeByCard(sql: SqlStorage, cardId: CardId): StoredRecipeType | null {
   const card = store.getCard(sql, cardId);
-  const body = card !== null && typeof card.body === "object" && card.body !== null ? card.body : {};
-  const previewOf = (body as Record<string, unknown>)["previewOf"];
-  const key = typeof previewOf === "string" ? previewOf : cardId;
+  const key = (card === null ? null : previewOf(card)) ?? cardId;
   const blob = store.getPluginKv(sql, RECIPE_CARD_KIND, key);
   return blob === null ? null : recipeByRepoId(sql, new TextDecoder().decode(blob));
 }
@@ -96,11 +95,7 @@ export function envOfCard(sql: SqlStorage, cardId: CardId): CardEnv | null {
   const stored = recipeByCard(sql, cardId);
   if (stored === null) return null;
   const card = store.getCard(sql, cardId);
-  const previewOf =
-    card !== null && typeof card.body === "object" && card.body !== null
-      ? (card.body as Record<string, unknown>)["previewOf"]
-      : undefined;
-  const prodId = typeof previewOf === "string" ? previewOf : cardId;
+  const prodId = (card === null ? null : previewOf(card)) ?? cardId;
   const entry = Object.entries(stored.current.cards).find(([, each]) => each === prodId);
   if (entry === undefined) return null;
   const app = stored.current.apps[entry[0]];

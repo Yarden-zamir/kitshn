@@ -9,6 +9,7 @@ import {
   type CardDeployState,
   type JobKind,
   type JobView,
+  runtimeConfig,
 } from "@kitshn/core/client";
 import { isRecord } from "../lib/kernel.ts";
 
@@ -23,7 +24,7 @@ export const deployJobs = (jobs: readonly JobView[]) => jobs.filter((job) => isD
 
 /** `card.body.deploy`, or null for a card that no deploy from #384 on reached. */
 export function deployStateOf(card: Card): CardDeployState | null {
-  const value = isRecord(card.body) ? card.body["deploy"] : undefined;
+  const value = runtimeConfig(card)?.["deploy"];
   if (!isRecord(value)) return null;
   const { activeRelease, retainedReleases, strategy, commit, at } = value;
   if (typeof activeRelease !== "string" || !strings(retainedReleases) || typeof at !== "number") return null;
@@ -39,7 +40,7 @@ export function deployStateOf(card: Card): CardDeployState | null {
 
 /** `card.body.configDrift`: a store that the app reads changed after its last deploy. */
 export function configDriftOf(card: Card): CardConfigDrift | null {
-  const value = isRecord(card.body) ? card.body["configDrift"] : undefined;
+  const value = runtimeConfig(card)?.["configDrift"];
   if (!isRecord(value) || typeof value["since"] !== "number" || !strings(value["stores"])) return null;
   return { since: value["since"], stores: value["stores"] as CardConfigDrift["stores"] };
 }

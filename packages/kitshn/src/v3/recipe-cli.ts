@@ -284,12 +284,12 @@ export function typesText(
     facts.push(`readonly rooms: ${union(context.rooms.map((room) => room.name))};`);
     facts.push(`readonly members: ${union(context.members.map((member) => member.name))};`);
     for (const [field, kind] of [
-      ["secretStores", "secret-store"],
-      ["valueStores", "value-store"],
+      ["secretStores", "secrets"],
+      ["valueStores", "values"],
     ] as const) {
-      const stores = Object.entries(context.stores).filter(([, store]) => store.kind === kind);
+      const stores = Object.entries(context.stores).filter(([, store]) => store[kind].length > 0);
       facts.push(
-        `readonly ${field}: {${stores.map(([id, store]) => `\n      readonly ${JSON.stringify(id)}: ${union(store.keys)};`).join("")}\n    };`,
+        `readonly ${field}: {${stores.map(([id, store]) => `\n      readonly ${JSON.stringify(id)}: ${union(store[kind])};`).join("")}\n    };`,
       );
     }
     const plugins = Object.entries(context.plugins).filter(

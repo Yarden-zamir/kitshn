@@ -14,6 +14,7 @@ import {
   type MemberId,
   type RoomId,
   type WireId,
+  type Card,
 } from "@kitshn/core/client";
 import { useEffect, useState } from "react";
 import type { ViewerMap } from "../lib/map.ts";
@@ -171,7 +172,17 @@ export function deployDiff(
   const cardId = ask.card.id;
   const alone = "__deploy-before" as RoomId;
   const fresh = "__deploy-room" as RoomId;
-  const card = { id: cardId, kind: "compose-app", placeId: null, body: { title: ask.card.name } };
+  const card: Card = {
+    id: cardId,
+    placeId: null,
+    roomId: alone,
+    name: ask.card.name,
+    icon: null,
+    notes: "",
+    links: [],
+    tags: [],
+    capabilities: { workload: { version: 1, config: { driver: "compose" }, grantedBy: null } },
+  };
   const others = map.cards.filter((each) => each.id !== cardId);
   try {
     const before = buildGraph({

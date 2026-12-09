@@ -25,6 +25,7 @@ import {
   type RoomId,
   type Target,
   type Wire,
+  cardLook,
 } from "@kitshn/core/client";
 import { cardFace } from "./face.ts";
 import {
@@ -72,7 +73,7 @@ export const opsLabel = (ops: readonly string[]) => {
 const COMPACT_KINDS = new Set(["file", "page", "folder"]);
 
 const defaultSpan = (card: Card): Span =>
-  card.kind === "place" || (!COMPACT_KINDS.has(card.kind) && cardFace(card).address !== null)
+  cardLook(card) === "place" || (!COMPACT_KINDS.has(cardLook(card)) && cardFace(card).address !== null)
     ? { w: 2, h: 1 }
     : { w: 1, h: 1 };
 
@@ -413,7 +414,7 @@ export function searchReach(graph: Graph, query: string): Highlight {
   const cards = new Map<CardId, null>();
   for (const card of graph.cards.values()) {
     const face = cardFace(card);
-    if ([face.title, card.kind, face.address ?? ""].some((part) => part.toLowerCase().includes(needle)))
+    if ([face.title, cardLook(card), face.address ?? ""].some((part) => part.toLowerCase().includes(needle)))
       cards.set(card.id, null);
   }
   return { label: query, cards, rooms: new Set() };

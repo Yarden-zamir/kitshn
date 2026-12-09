@@ -3,7 +3,6 @@ import {
   EVERYONE_MEMBER_ID,
   KITSHN_ROOM_ID,
   LEVELS,
-  PLACE_KIND,
   PRIVATE_ROOM_ID,
   VERIFIERS,
   cardTarget,
@@ -23,6 +22,7 @@ import {
   type Wire,
   type WireId,
 } from "./model.ts";
+import type { CardCapabilities } from "./card.ts";
 
 export const R = (id: string) => id as RoomId;
 export const C = (id: string) => id as CardId;
@@ -37,12 +37,25 @@ export const room = (id: string, parent: string | null = null): Room => ({
   name: id,
 });
 
-export const card = (id: string, roomId: string, more: { kind?: string; placeId?: string } = {}): Card => ({
+/** A card with `capabilities` (default: a `file` workload). `place: true` makes a machine. */
+export const card = (
+  id: string,
+  roomId: string,
+  more: { place?: boolean; capabilities?: CardCapabilities; placeId?: string } = {},
+): Card => ({
   id: C(id),
-  kind: more.kind ?? "file",
   placeId: more.placeId === undefined ? null : C(more.placeId),
   roomId: R(roomId),
-  body: null,
+  name: id,
+  icon: null,
+  notes: "",
+  capabilities:
+    more.capabilities ??
+    (more.place === true
+      ? { place: { version: 1, config: {}, grantedBy: null } }
+      : { workload: { version: 1, config: { driver: "file" }, grantedBy: null } }),
+  links: [],
+  tags: [],
 });
 
 export const leaf = (id: string, verifier: Verifier, externalId = `${verifier}:${id}`): LeafMember => ({
@@ -102,7 +115,7 @@ export function world(wires: readonly Wire[] = [], more: Partial<GraphInput> = {
       ...(more.rooms ?? []),
     ],
     cards: [
-      card("box", "home", { kind: PLACE_KIND }),
+      card("box", "home", { place: true }),
       card("app", "proj", { placeId: "box" }),
       card("doc", "work"),
       ...(more.cards ?? []),
@@ -186,7 +199,7 @@ export function randomGraph(seed: number): GraphInput {
   const roomIds = rooms.map((r) => r.id);
   rooms.push(room(KITSHN_ROOM_ID));
   const cards: Card[] = [];
-  for (let i = 0; i < placeCount; i++) cards.push(card(`p${i}`, rng.pick(roomIds), { kind: PLACE_KIND }));
+  for (let i = 0; i < placeCount; i++) cards.push(card(`p${i}`, rng.pick(roomIds), { place: true }));
   const cardCount = rng.int(1, 5);
   for (let i = 0; i < cardCount; i++)
     cards.push(

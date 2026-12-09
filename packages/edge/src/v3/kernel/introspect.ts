@@ -3,8 +3,6 @@
 // op, and an agent never needs a screenshot to learn non-visual state.
 import {
   KITSHN_ROOM_ID,
-  PLACE_KIND,
-  ZONE_KIND,
   callerLeaves,
   cardTarget,
   childrenOf,
@@ -21,9 +19,14 @@ import {
   type Room,
   type Target,
   type Wire,
+  isPlaceCard,
+  cardLook,
+  runtimeConfig,
+  hasFullControl,
+  capabilityRecord,
 } from "@kitshn/core";
 import { Schema } from "effect";
-import { acceptProblem } from "../shared/attest.ts";
+import { acceptProblem } from "@kitshn/core/attest";
 import {
   AskSummary,
   CardStatusView,
@@ -48,7 +51,7 @@ import { daemonTunnels } from "./hosts.ts";
 import { ACCESS_KIND } from "./kinds.ts";
 import { pauseModeOf } from "./op.ts";
 import { changeRows } from "./parity.ts";
-import { READ_MAP, holdsTopRoom, visibleGraph } from "./state.ts";
+import { READ_MAP, holdsTopRoom, shownCard, visibleGraph } from "./state.ts";
 
 /** What kitshn knows of its own deployment that no plugin or hook tells. */
 export interface Deployment {
@@ -115,14 +118,14 @@ export function listPlugins(source: IntrospectSource, graph: Graph): PluginsList
     name: "kernel",
     scope: "edge",
     enabled: true,
-    cardKinds: [PLACE_KIND, ZONE_KIND],
+    looks: ["place", "zone"],
     ops: opNames.map((name) => ({ name, level: kernelOpLevel(name), mode: "call" })),
   };
   const edgePlugins = [...registry.plugins.values()].map((plugin): typeof EdgePlugin.Type => ({
     name: plugin.kind,
     scope: "edge",
     enabled: true,
-    cardKinds: (plugin.cards ?? []).map((card) => card.kind),
+    looks: (plugin.cards ?? []).map((card) => card.look),
     ops: Object.entries(plugin.ops ?? {}).map(([short, op]) => ({
       name: `${plugin.kind}.${short}`,
       level: op.level,
@@ -134,11 +137,11 @@ export function listPlugins(source: IntrospectSource, graph: Graph): PluginsList
     scope: "edge",
     enabled: false,
     reason: slot.off,
-    cardKinds: [],
+    looks: [],
     ops: [],
   }));
   const machines = [...graph.cards.values()]
-    .filter((card) => card.kind === PLACE_KIND)
+    .filter((card) => isPlaceCard(card))
     .map((card) => machineInfo(card, source.machine(card.id)));
   const deployment = source.deployment();
   return {
@@ -172,14 +175,14 @@ const wireView = (graph: Graph, wire: Wire): typeof WireView.Type => ({
   endsAt: wire.endsAt,
 });
 
-/** The card status from its plugin's `summarize`, else the `status` of its body (imported v2 cards). */
+/** The card status from the `summarize` of the plugin of its look, else the `status` of its runtime config (imported v2 cards). */
 function cardStatus(registry: Registry, card: Card): typeof CardStatusView.Type | null {
-  const summarize = registry.cardKinds.get(card.kind)?.card.summarize;
+  const summarize = registry.looks.get(cardLook(card))?.card.summarize;
   if (summarize !== undefined) {
     try {
-      return summarize(card.body);
+      return summarize(card);
     } catch (error) {
-      // One broken body must not hide the rest of the map from a diagnosis, so it is reported, not thrown.
+      // One broken config must not hide the rest of the map from a diagnosis, so it is reported, not thrown.
       return {
         status: "unknown",
         facts: [],
@@ -187,8 +190,7 @@ function cardStatus(registry: Registry, card: Card): typeof CardStatusView.Type 
       };
     }
   }
-  const body = card.body;
-  const status = typeof body === "object" && body !== null ? Reflect.get(body, "status") : undefined;
+  const status = runtimeConfig(card)?.["status"];
   return typeof status === "string" ? { status, facts: [] } : null;
 }
 
@@ -221,11 +223,7 @@ function scopeOf(graph: Graph, viewer: MemberId, op: string, now: number) {
 const controls = (scope: Scope, target: Target) =>
   scope.admin ||
   effectiveAudience(scope.graph, target, scope.now).grants.some(
-    (grant) =>
-      callerLeaves(scope.viewer).has(grant.leafId) &&
-      grant.level === "control" &&
-      grant.ops === null &&
-      grant.asks === null,
+    (grant) => callerLeaves(scope.viewer).has(grant.leafId) && hasFullControl(grant) && grant.asks === null,
   );
 
 function cardView(registry: Registry, scope: Scope, card: Card): typeof CardView.Type {
@@ -234,12 +232,18 @@ function cardView(registry: Registry, scope: Scope, card: Card): typeof CardView
   const all = controls(scope, target);
   return {
     id: card.id,
-    kind: card.kind,
-    title: cardTitle(card),
+    name: cardTitle(card),
+    icon: card.icon,
+    notes: card.notes,
+    look: cardLook(card),
     roomId: card.roomId,
     placeId: card.placeId,
     publicView: everyoneViews(audience),
-    body: card.body,
+    capabilities: capabilityRecord(
+      scope.admin ? card : shownCard(scope.graph, scope.viewer, card, scope.now),
+    ),
+    links: card.links,
+    tags: card.tags,
     status: cardStatus(registry, card),
     wires: (scope.wires.get(targetKey(target)) ?? []).map((wire) => wireView(scope.graph, wire)),
     grants: audience.grants
@@ -301,7 +305,7 @@ export function readStateSummary(
     rooms: visible.rooms.map((room) => roomView(scope, room)),
     cards: visible.cards.map((card) => cardView(registry, scope, card)),
     places: visible.cards
-      .filter((card) => card.kind === PLACE_KIND)
+      .filter((card) => isPlaceCard(card))
       .map((card) => machineInfo(card, source.machine(card.id))),
     members: visible.members.map((member) => ({
       id: member.id,
@@ -393,7 +397,7 @@ function diagnoseCard(source: IntrospectSource, graph: Graph, viewer: MemberId, 
     .flatMap(({ kind, key }) => store.getCfObject(source.sql, kind, key) ?? [])
     .map(cfView);
   const full = controls(scope, cardTarget(card.id));
-  const placeId = card.kind === PLACE_KIND ? card.id : card.placeId;
+  const placeId = isPlaceCard(card) ? card.id : card.placeId;
   const place = placeId === null ? undefined : graph.cards.get(placeId);
   return {
     scope: "card" as const,

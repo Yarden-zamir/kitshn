@@ -73,7 +73,7 @@ describe("Store editor consumers", () => {
     const dialog = await screen.findByRole("dialog", { name: "Delete DB_PASSWORD?" });
     expect(dialog.textContent).toContain("notes · DB_PASSWORD");
     await userEvent.click(within(dialog).getByRole("button", { name: "Delete anyway" }));
-    await waitFor(() => expect(del).toHaveBeenCalledWith("notes-secrets", "DB_PASSWORD", false));
+    await waitFor(() => expect(del).toHaveBeenCalledWith("notes-secrets", "DB_PASSWORD", false, true));
     expect(read).not.toHaveBeenCalled();
     expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
   });
@@ -86,9 +86,9 @@ describe("Store editor consumers", () => {
     await userEvent.click(within(maxUpload).getByRole("button", { name: "Delete key" }));
     const dialog = await screen.findByRole("dialog", { name: "Delete MAX_UPLOAD?" });
     await userEvent.click(within(dialog).getByRole("button", { name: "Delete" }));
-    await waitFor(() => expect(del).toHaveBeenCalledWith("flags", "MAX_UPLOAD", false));
+    await waitFor(() => expect(del).toHaveBeenCalledWith("flags", "MAX_UPLOAD", false, false));
     expect(read).not.toHaveBeenCalled();
     await userEvent.click(await screen.findByRole("button", { name: "Undo" }));
-    await waitFor(() => expect(set).toHaveBeenCalledWith("flags", "MAX_UPLOAD", "25", false));
+    await waitFor(() => expect(set).toHaveBeenCalledWith("flags", "MAX_UPLOAD", "25", false, false));
   });
 });

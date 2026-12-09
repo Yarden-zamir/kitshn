@@ -3,7 +3,7 @@
 // backend and the same row rules as a browser write, so the live sockets of the site see it too.
 import { atLeast, cardTarget, higherLevel, type CardId, type Level, type MemberId } from "@kitshn/core";
 import { Schema } from "effect";
-import { SECRET_STORE, SITE_KIND } from "../shared/kinds.ts";
+import { secretReadOp } from "@kitshn/core";
 import {
   ActiveConfigSchema,
   DEFAULT_LIST_LIMIT,
@@ -37,13 +37,13 @@ import {
   type RowChange,
   type RuleCaller,
   type SiteRow,
-} from "../shared/active-site.ts";
+} from "@kitshn/core/active-site";
 import {
   CardIdSchema,
   PluginError,
   callOp,
   onCard,
-  readCard,
+  readWorkload,
   type CardReader,
   type Need,
   type Plugin,
@@ -124,21 +124,29 @@ const Upload = Schema.Struct({
 });
 
 /**
- * What configuring needs besides `control` on the site: `use` on every card that a hook calls and on every store that
- * a hook or an inbound webhook reads, because they borrow that access, and `use` on the card of every op button.
+ * What configuring needs besides `control` on the site: `use` on every card that a hook calls and on the card of every
+ * op button, and the read of every secret that a hook or an inbound webhook reads (`secrets.read.<KEY>`), because they
+ * borrow that access.
  */
 function configureNeeds(input: { readonly cardId: CardId; readonly active: ActiveConfig }): Need[] {
   const needs: Need[] = [{ ...cardTarget(input.cardId), level: "control" }];
   const seen = new Set<string>([input.cardId]);
-  const stores = [
-    ...Object.values(input.active.hooks ?? {}).flatMap((hook) => hookStores(hook).map((ref) => ref.storeId)),
-    ...Object.values(input.active.inbound ?? {}).flatMap((inbound) => inboundStore(inbound)?.storeId ?? []),
-  ];
   const buttons = Object.values(input.active.ops ?? {}).map((button) => button.cardId);
-  for (const cardId of [...hookTargetCards(input.active), ...stores, ...buttons]) {
+  for (const cardId of [...hookTargetCards(input.active), ...buttons]) {
     if (seen.has(cardId)) continue;
     seen.add(cardId);
     needs.push({ ...cardTarget(cardId as CardId), level: "use" });
+  }
+  const secrets = [
+    ...Object.values(input.active.hooks ?? {}).flatMap(hookStores),
+    ...Object.values(input.active.inbound ?? {}).flatMap((inbound) => inboundStore(inbound) ?? []),
+  ];
+  const read = new Set<string>();
+  for (const ref of secrets) {
+    const op = secretReadOp(ref.key);
+    if (read.has(`${ref.storeId} ${op}`)) continue;
+    read.add(`${ref.storeId} ${op}`);
+    needs.push({ ...cardTarget(ref.storeId as CardId), level: "control", op });
   }
   return needs;
 }
@@ -149,7 +157,7 @@ export function sitePlugin(config: SiteConfig): Plugin {
    * every hook records the caller as its grant.
    */
   function withGrants(cardId: CardId, active: ActiveConfig, memberId: MemberId): ActiveConfig {
-    const isStore = (storeId: string) => config.cards.get(storeId as CardId)?.kind === SECRET_STORE;
+    const isStore = (storeId: string) => config.cards.get(storeId as CardId) !== null;
     const ops: Record<string, NonNullable<ActiveConfig["ops"]>[string]> = {};
     for (const [name, button] of Object.entries(active.ops ?? {})) {
       if (config.cards.get(button.cardId as CardId) === null)
@@ -165,7 +173,7 @@ export function sitePlugin(config: SiteConfig): Plugin {
       if (store !== null && !isStore(store.storeId))
         throw new PluginError(
           "invalid",
-          `The inbound webhook ${name} reads ${store.storeId}, which is no secret-store card.`,
+          `The inbound webhook ${name} reads ${store.storeId}, which is no card.`,
         );
       const { target } = each;
       if (target.kind === "collection" && !Object.hasOwn(active.collections ?? {}, target.collection))
@@ -215,11 +223,8 @@ export function sitePlugin(config: SiteConfig): Plugin {
           );
       }
       for (const ref of hookStores(hook))
-        if (config.cards.get(ref.storeId as CardId)?.kind !== SECRET_STORE)
-          throw new PluginError(
-            "invalid",
-            `The hook ${name} reads ${ref.storeId}, which is no secret-store card.`,
-          );
+        if (config.cards.get(ref.storeId as CardId) === null)
+          throw new PluginError("invalid", `The hook ${name} reads ${ref.storeId}, which is no card.`);
       hooks[name] = { ...hook, grantedBy: memberId };
     }
     return hooks;
@@ -227,14 +232,14 @@ export function sitePlugin(config: SiteConfig): Plugin {
 
   /** The backend of a site card, or null for a plain static site, which then gets no object. */
   function activeBackend(cardId: CardId): ActiveSiteBackend | null {
-    const { card } = readCard(config.cards, cardId, [SITE_KIND], Schema.Unknown);
-    return hasActiveFeatures(activeConfigOf(card.body)) ? config.backend(cardId) : null;
+    const { card } = readWorkload(config.cards, cardId, ["site"], Schema.Unknown);
+    return hasActiveFeatures(activeConfigOf(card)) ? config.backend(cardId) : null;
   }
 
   /** The backend of a key of an Active Site card whose matching feature is on. */
   function target(cardId: CardId, key: string): ActiveSiteBackend {
-    const { card } = readCard(config.cards, cardId, [SITE_KIND], Schema.Unknown);
-    const active = activeConfigOf(card.body);
+    const { card } = readWorkload(config.cards, cardId, ["site"], Schema.Unknown);
+    const active = activeConfigOf(card);
     const feature = key === STATE_KEY ? "state" : "kv";
     if (active?.[feature] !== true)
       throw new PluginError(
@@ -250,8 +255,8 @@ export function sitePlugin(config: SiteConfig): Plugin {
 
   /** The `active` config of a site card that turns on a runtime feature. */
   function activeOf(cardId: CardId): ActiveConfig {
-    const { card } = readCard(config.cards, cardId, [SITE_KIND], Schema.Unknown);
-    const active = activeConfigOf(card.body);
+    const { card } = readWorkload(config.cards, cardId, ["site"], Schema.Unknown);
+    const active = activeConfigOf(card);
     if (!hasActiveFeatures(active))
       throw new PluginError("invalid", `The site ${cardId} is no Active Site: run site.configure first.`);
     return active;
@@ -320,14 +325,15 @@ export function sitePlugin(config: SiteConfig): Plugin {
     ops: {
       configure: callOp({
         description:
-          "Set the Active Site features of a site card: state, kv, live, hooks (/_kitshn/hook/<name>), collections (/_kitshn/data/<name>), read-only SQL queries (/_kitshn/query/<name>), uploads, op buttons (/_kitshn/op/<name>), inbound webhooks (/_kitshn/in/<name>), notify (/_kitshn/notify) and crons that call hooks. A hook needs use on its target card and stores; an op button needs use on its card.",
+          "Set the Active Site features of a site card: state, kv, live, hooks (/_kitshn/hook/<name>), collections (/_kitshn/data/<name>), read-only SQL queries (/_kitshn/query/<name>), uploads, op buttons (/_kitshn/op/<name>), inbound webhooks (/_kitshn/in/<name>), notify (/_kitshn/notify) and crons that call hooks. A hook needs use on its target card and secrets.read of each secret that it reads; an op button needs use on its card.",
         input: Schema.Struct({ cardId: CardIdSchema, active: ActiveConfigSchema }),
         output: Schema.Struct({ changeId: Schema.String }),
         level: "control",
         requires: configureNeeds,
+        requirementOps: ["secrets.read"],
         ask: { text: "set the Active Site features of {card} to {active}" },
         async run(context, input) {
-          readCard(config.cards, input.cardId, [SITE_KIND], Schema.Unknown);
+          readWorkload(config.cards, input.cardId, ["site"], Schema.Unknown);
           const active = withGrants(input.cardId, input.active, context.caller.memberId);
           return { changeId: await config.configure(input.cardId, active, context.caller.memberId) };
         },

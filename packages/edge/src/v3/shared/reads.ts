@@ -1,7 +1,7 @@
 // The answers of the read ops and routes that agents, the CLI and the UI read: `plugins.list` (`GET /api/plugins`),
 // `state.read`, `diagnostics.read` and `GET /api/cards/<cardId>/meta`. Pure, so the daemon CLI and the UI import the
 // types without the Worker.
-import { LEVELS, PAUSE_MODES, VERIFIERS } from "@kitshn/core/client";
+import { CARD_TAGS, LEVELS, LINK_RELATIONS, PAUSE_MODES, VERIFIERS } from "@kitshn/core/client";
 import { Schema } from "effect";
 import { KEY_STATUSES, KEY_VIA } from "../../../../kitshn/src/v3/env-rules.ts";
 import { DropAccept } from "../../../../daemon/src/v3/protocol.ts";
@@ -19,7 +19,8 @@ export const EdgePlugin = Schema.Struct({
   scope: Schema.Literal("edge"),
   enabled: Schema.Boolean,
   reason: Schema.optionalKey(Schema.String),
-  cardKinds: Schema.Array(Schema.String),
+  /** The card looks (`cardLook`) whose cards the plugin serves. */
+  looks: Schema.Array(Schema.String),
   ops: Schema.Array(OpListing),
 });
 const Protocol = Schema.Literals(["v3", "legacy", "offline"]);
@@ -88,18 +89,35 @@ const GrantView = Schema.Struct({
 export const CardStatusView = Schema.Struct({
   status: Schema.String,
   facts: Schema.Array(Schema.Struct({ label: Schema.String, value: Schema.String })),
-  /** The card body does not decode for its plugin. */
+  /** The config of the card does not decode for its plugin. */
   problem: Schema.optionalKey(Schema.String),
+});
+const JsonObject = Schema.Record(Schema.String, Schema.Json);
+export const CapabilityView = Schema.Struct({
+  version: Schema.Number,
+  config: JsonObject,
+  grantedBy: Schema.NullOr(Schema.String),
 });
 export const CardView = Schema.Struct({
   id: Schema.String,
-  kind: Schema.String,
-  title: Schema.String,
+  name: Schema.String,
+  icon: Schema.NullOr(Schema.String),
+  notes: Schema.String,
+  /** What the map shows for the card (`cardLook`): a workload driver, `place`, `vault`, `external:<plugin>`, ... */
+  look: Schema.String,
   roomId: Schema.String,
   placeId: Schema.NullOr(Schema.String),
   /** Anyone gets `view`: a full-level `everyone` Wire on the card or a Room above it. */
   publicView: Schema.Boolean,
-  body: Schema.Unknown,
+  capabilities: Schema.Record(Schema.String, CapabilityView),
+  links: Schema.Array(
+    Schema.Struct({
+      relation: Schema.Literals(LINK_RELATIONS),
+      toCardId: Schema.String,
+      config: JsonObject,
+    }),
+  ),
+  tags: Schema.Array(Schema.Literals(CARD_TAGS)),
   status: Schema.NullOr(CardStatusView),
   wires: Schema.Array(WireView),
   /** Every grant for a caller who controls the card in full, else only the caller's own. */

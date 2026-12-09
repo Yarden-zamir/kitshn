@@ -1,3 +1,4 @@
+import { kindCard } from "../rooms/kind-card.ts";
 import {
   buildGraph,
   type CardId,
@@ -53,7 +54,13 @@ function setup(props: Partial<JoinDialogProps> = {}) {
     ...input,
     cards: [
       ...input.cards,
-      { id: PLACE, kind: "place", placeId: null, roomId: "private" as RoomId, body: { name: "garage" } },
+      kindCard({
+        id: PLACE,
+        kind: "place",
+        placeId: null,
+        roomId: "private" as RoomId,
+        body: { name: "garage" },
+      }),
     ],
   };
   return {

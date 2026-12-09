@@ -28,6 +28,7 @@ const J = (id: string) => id as JobId;
 const demo: MachinePlugin = {
   name: "demo",
   version: "1.0.0",
+  capability: { targets: ["place"] },
   ops: {
     "demo.tail": {
       mode: "session",
@@ -568,6 +569,7 @@ describe("the session endpoint", () => {
       {
         name: "probe",
         version: "1.0.0",
+        capability: { targets: ["place"] },
         ops: {
           "probe.stdin": {
             mode: "session",

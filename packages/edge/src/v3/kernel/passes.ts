@@ -160,7 +160,7 @@ export function storePass(
   return { grant, ended };
 }
 
-/** What the redeem needs besides the store: the store values of a caller, through `stores.inject`. */
+/** What the redeem needs besides the store: the store values of a caller, through `secrets.inject`. */
 export interface RedeemDeps {
   readonly inject: (
     caller: { readonly memberId: MemberId; readonly preview: boolean },

@@ -1,3 +1,4 @@
+import { cardLook } from "@kitshn/core/client";
 // The Deployments section of an app card panel (#384): one row per deploy, rollback and restart Job, newest first, with
 // its release, commit and standing on the machine. The active row of a Compose app restarts it; a release that the
 // machine keeps rolls back in one click, after a confirm (or the "Why?" step of an Ask).
@@ -74,7 +75,7 @@ export function CardDeployments(props: CardDeploymentsProps) {
   /** The release that the viewer picked to roll back to, before the confirm. */
   const [picked, setPicked] = useState<{ readonly tag: string; readonly passkey: boolean } | null>(null);
   if (rows.length === 0) return null;
-  const compose = appKindOf(card.kind) === "compose";
+  const compose = appKindOf(cardLook(card)) === "compose";
   const restartGate = cardOpGate(graph, viewer, card, "control", "compose.restart", now, gateOptions);
   const rollbackGate = cardOpGate(graph, viewer, card, "control", "compose.rollback", now, gateOptions);
   const title = cardFace(card).title;

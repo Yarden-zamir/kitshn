@@ -68,7 +68,7 @@ const entry = (spec: Record<string, unknown>): EnvEntry => ({
 
 type StoreKey<Stores, S> = S extends keyof Stores ? Stores[S] & string : string;
 
-/** Encrypted secrets of a `secret-store`. A secret has no default and no preview value, so none lands in a recipe. */
+/** Encrypted secrets of a card. A secret has no default and no preview value, so none lands in a recipe. */
 export const secret = {
   string: <S extends keyof SecretStores & string = never>(
     options: EnvCommon<S, StoreKey<SecretStores, S>> & {
@@ -108,7 +108,7 @@ const valueEntry = (type: string, options: object, extra: Record<string, unknown
   });
 };
 
-/** Typed config values of a `value-store`, with a default and a preview value. */
+/** Typed plain values of a card, with a default and a preview value. */
 export const value = {
   string: <S extends keyof ValueStores & string = never>(
     options: ValueOptions<string, S> & {
@@ -376,7 +376,7 @@ export const cfApp = (options: CfWorker | CfStatic): AppSpec => app("cf-app", op
 export type RowRule = "view" | "use" | "control" | "author" | "author | control" | "none";
 /** Calls per visitor in a window, or `false` for no limit. */
 export type RateLimit = false | { readonly max: number; readonly windowSec: number };
-/** A key of a `secret-store` card. kitshn reads its value when it needs it, so the recipe never holds it. */
+/** A secret of a card. kitshn reads its value when it needs it, so the recipe never holds it. */
 export interface SecretRef {
   readonly storeId: string;
   readonly key: string;

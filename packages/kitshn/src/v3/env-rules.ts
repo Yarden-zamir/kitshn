@@ -3,15 +3,12 @@
 // imports this file directly, so the CLI, the Worker and the UI never disagree on a value.
 import type { SecretSpec, ValueSpec, EnvSpec } from "./env.ts";
 
-/** An environment variable name, as `stores.inject` hands keys to workloads. */
+/** An environment variable name, as `secrets.inject` hands keys to workloads. */
 export const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 
 /** The convention store of an app card for a kind of key. */
 export const conventionStore = (cardId: string, kind: "secret" | "value") =>
   `${cardId}-${kind === "secret" ? "secrets" : "values"}`;
-
-/** The store card kind that gives a kind of key. */
-export const storeKindOf = (kind: "secret" | "value") => (kind === "secret" ? "secret-store" : "value-store");
 
 /** The longest value that kitshn runs a `pattern` on; a longer value fails its check unrun. */
 export const PATTERN_MAX_INPUT = 256;

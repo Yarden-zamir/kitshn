@@ -1,10 +1,10 @@
 // Builds and checks the graph. A module of its own, apart from model.ts: a browser page that only reads the nouns
 // (the `/ask` page) then loads no graph builder in its entry chunk (packages/ui/bundle-guard.ts).
+import { isPlaceCard } from "./card.ts";
 import {
   EVERYONE_MEMBER_ID,
   GraphError,
   KITSHN_ROOM_ID,
-  PLACE_KIND,
   childrenOf,
   targetKey,
   type Graph,
@@ -72,7 +72,7 @@ function build(input: GraphInput): { graph: Graph; issues: GraphIssue[] } {
     if (card.placeId === null) continue;
     const place = cards.get(card.placeId);
     if (!place) missing("card", card.id, "placeId", card.placeId);
-    else if (place.kind !== PLACE_KIND)
+    else if (!isPlaceCard(place))
       issues.push({ issue: "place-not-a-place", cardId: card.id, placeId: place.id });
   }
 

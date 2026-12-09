@@ -1,6 +1,6 @@
 // The SQLite side of offline drops (`offline_drops`, plugins/drops.ts): the quota of a machine, the list and the ack
 // of its daemon, and the alarm sweep of expired drops and of drops whose machine is gone.
-import { PLACE_KIND, type CardId } from "@kitshn/core";
+import type { CardId } from "@kitshn/core";
 import { MAX_PENDING_DROP_BYTES, MAX_PENDING_DROPS, type PendingDrop } from "kitshn/beam";
 import { PluginError } from "../plugins/contract.ts";
 import { dropKey, type DropQueue, type QueuedDrop } from "../plugins/drops.ts";
@@ -80,7 +80,7 @@ export function staleDrops(
        WHERE (?3 IS NULL OR d.place_id = ?3) AND (
          d.expires_at <= ?1
          OR (d.state = 'uploading' AND d.created_at <= ?1 - ?2)
-         OR NOT EXISTS (SELECT 1 FROM cards c WHERE c.id = d.place_id AND c.kind = '${PLACE_KIND}'))`,
+         OR NOT EXISTS (SELECT 1 FROM card_capabilities p WHERE p.card_id = d.place_id AND p.capability = 'place'))`,
       now,
       DROP_UPLOAD_STALE_MS,
       placeId ?? null,
@@ -94,7 +94,7 @@ export function nextDropDue(sql: SqlStorage, now: number): number | null {
   const orphan = sql
     .exec(
       `SELECT 1 FROM offline_drops d
-       WHERE NOT EXISTS (SELECT 1 FROM cards c WHERE c.id = d.place_id AND c.kind = '${PLACE_KIND}') LIMIT 1`,
+       WHERE NOT EXISTS (SELECT 1 FROM card_capabilities p WHERE p.card_id = d.place_id AND p.capability = 'place') LIMIT 1`,
     )
     .toArray();
   if (orphan.length > 0) return now;

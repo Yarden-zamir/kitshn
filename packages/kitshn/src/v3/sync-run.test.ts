@@ -30,7 +30,7 @@ import {
 
 const STATE = {
   places: [{ placeId: "place-1", name: "box" }],
-  cards: [{ id: "place-1", kind: "place", placeId: null, body: {} }],
+  cards: [{ id: "place-1", look: "place", placeId: null, capabilities: { place: { config: {} } } }],
   myAsks: [],
   asksToAnswer: [],
   zone: "example.com",

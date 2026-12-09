@@ -383,16 +383,19 @@ describe("kernelRequirements", () => {
       targets(
         kernelRequirements(graph, {
           op: "card.create",
-          input: { kind: "file", roomId: R(roomId), placeId: placeId === null ? null : C(placeId), body: {} },
+          input: {
+            name: "doc",
+            roomId: R(roomId),
+            placeId: placeId === null ? null : C(placeId),
+            capabilities: {},
+          },
         }),
       );
     expect(create("work", null)).toEqual(["room:work:control:card.create"]);
     expect(create("private", null)).toEqual(["room:private:control:card.create"]);
     expect(create("work", "box")).toEqual(["room:work:control:card.create", "card:box:control:card.create"]);
     expect(
-      targets(
-        kernelRequirements(graph, { op: "card.set_data", input: { cardId: C("doc"), data: { a: 1 } } }),
-      ),
+      targets(kernelRequirements(graph, { op: "card.set_data", input: { cardId: C("doc"), name: "Doc" } })),
     ).toEqual(["card:doc:control:card.set_data"]);
     expect(
       targets(kernelRequirements(graph, { op: "room.rename", input: { roomId: R("proj"), name: "x" } })),
@@ -528,9 +531,7 @@ describe("kernelRequirements", () => {
     const out: KernelCall = { op: "card.move", input: { cardId: C("secret"), toRoomId: R("work") } };
     // Even with no Wire for alice on `work`, every Room inherits the Wire on the top Room.
     expect(run("alice", out)).toBe("run");
-    expect(run("alice", { op: "card.set_data", input: { cardId: C("secret"), data: { title: "x" } } })).toBe(
-      "run",
-    );
+    expect(run("alice", { op: "card.set_data", input: { cardId: C("secret"), name: "x" } })).toBe("run");
     expect(run("alice", { op: "room.rename", input: { roomId: R("work"), name: "Agents" } })).toBe("run");
     // A full Wire on the top Room also opens every site. `ops: ["*"]` runs every op and opens none.
     expect(compileAccess(owned, C("app"), 0).allow.map((entry) => entry.leafId)).toEqual(["alice", "bob"]);

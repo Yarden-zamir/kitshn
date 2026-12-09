@@ -1,6 +1,7 @@
 // The four nouns of kitshn v3 (docs/v3/architecture.md section 2.1) and the graph that holds them.
 // Pure: no I/O. The `effect` import is type-only, so the UI bundle stays free of `effect`.
 import type { Brand } from "effect";
+import type { CardParts } from "./card.ts";
 
 export type RoomId = string & Brand.Brand<"RoomId">;
 export type CardId = string & Brand.Brand<"CardId">;
@@ -20,13 +21,6 @@ export type AskState = (typeof ASK_STATES)[number];
 export const atLeast = (have: Level, need: Level) => LEVELS.indexOf(have) >= LEVELS.indexOf(need);
 export const higherLevel = (a: Level, b: Level): Level => (atLeast(a, b) ? a : b);
 
-/** The card kind of a machine. A place is also a leaf Member. */
-export const PLACE_KIND = "place";
-/**
- * The card kind of a DNS zone of this kitshn (`KITSHN_ZONE`, `KITSHN_ZONES`). The kernel makes one per zone, and a new
- * hostname in a zone needs `use` on its card (docs/v3/architecture.md section 2.2).
- */
-export const ZONE_KIND = "zone";
 /** The longest zone name whose card id fits a `CardId` (64 characters). */
 const ZONE_NAME_MAX = 64 - "zone-".length;
 const ZONE_NAME_CHARS = new Set("abcdefghijklmnopqrstuvwxyz0123456789.-");
@@ -73,12 +67,13 @@ export const opPatternCovers = (pattern: string, op: string) =>
   (pattern.endsWith(NAMESPACE_SUFFIX) && op.startsWith(pattern.slice(0, -"*".length)));
 
 /**
- * The place that runs a card: the card itself for a `place` card (whose `placeId` is null), else its `placeId`. Null
+ * The place that runs a card: the card itself for a card with the `place` capability (whose `placeId` is null), else its `placeId`. Null
  * for the edge and for cards with no place. Every check of "this card runs on that machine" reads it, so a machine
  * also owns its own place card, which carries its Session endpoint (docs/v3/architecture.md section 3).
  */
-export const ownerPlace = (card: Pick<Card, "id" | "kind" | "placeId">): CardId | null =>
-  card.kind === PLACE_KIND ? card.id : card.placeId;
+export const ownerPlace = (card: Pick<Card, "id" | "capabilities" | "placeId">): CardId | null =>
+  // `isPlaceCard` of card.ts, inline: the `/ask` bundle reads this module and must not carry card.ts.
+  card.capabilities.place !== undefined ? card.id : card.placeId;
 
 /** A permission boundary. A Folder is a Room with a parent; the parent is always a top-level Room. */
 export interface Room {
@@ -87,14 +82,12 @@ export interface Room {
   readonly name: string;
 }
 
-export interface Card {
+/** A resource on the map: its Room, its place, and its capabilities, links and tags (card.ts). It has no kind. */
+export interface Card extends CardParts {
   readonly id: CardId;
-  readonly kind: string;
   /** The place card of the machine that runs this card, or null for the edge and for cards with no place. */
   readonly placeId: CardId | null;
   readonly roomId: RoomId;
-  /** Plugin data and exposures. The core never reads it. */
-  readonly body: unknown;
 }
 
 export type Target =

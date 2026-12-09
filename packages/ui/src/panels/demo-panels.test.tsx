@@ -65,7 +65,7 @@ describe("History", () => {
     await waitFor(() =>
       expect(rows(panel).sort()).toEqual([
         "Asked to run exec.run on riffle",
-        "Asked to run stores.set on config",
+        "Asked to run values.set on config",
         "Backed up photos",
         "Deployed riffle",
         "Ran a command on riffle",

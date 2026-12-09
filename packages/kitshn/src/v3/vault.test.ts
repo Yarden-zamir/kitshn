@@ -12,17 +12,38 @@ const STATE = {
     { id: "r-work", name: "Work" },
   ],
   cards: [
-    { id: "s-personal", kind: "secret-store", title: "Personal", roomId: "r-home", placeId: null, body: {} },
+    {
+      id: "s-personal",
+      look: "vault",
+      name: "Personal",
+      roomId: "r-home",
+      placeId: null,
+      capabilities: { values_meta: { config: {} } },
+    },
     {
       id: "s-shared",
-      kind: "secret-store",
-      title: "Shared Tokens",
+      look: "vault",
+      name: "Shared Tokens",
       roomId: "r-work",
       placeId: null,
-      body: {},
+      capabilities: { values_meta: { config: {} } },
     },
-    { id: "v-flags", kind: "value-store", title: "Flags", roomId: "r-work", placeId: null, body: {} },
-    { id: "web", kind: "compose-app", title: "Personal", roomId: "r-home", placeId: null, body: {} },
+    {
+      id: "v-flags",
+      look: "vault",
+      name: "Flags",
+      roomId: "r-work",
+      placeId: null,
+      capabilities: { values_meta: { config: {} } },
+    },
+    {
+      id: "web",
+      look: "compose",
+      name: "Personal",
+      roomId: "r-home",
+      placeId: null,
+      capabilities: { workload: { config: { driver: "compose" } } },
+    },
   ],
   places: [],
 };
@@ -63,12 +84,12 @@ const ops = () => (server?.calls ?? []).filter((call) => call.path !== "/op/stat
 const stdin = (text: string): Partial<CliIo> => ({ stdin: async () => text, stdinTTY: false });
 
 describe("kitshn vault list", () => {
-  it("lists the store cards that the caller sees, with their kind and Room", async () => {
+  it("lists the vault cards that the caller sees, with their Room", async () => {
     expect(await cli(["vault", "list"], () => run(null))).toBe(EXIT.ok);
     expect(out).toEqual([
-      "s-personal\tPersonal\tsecret-store\tHome",
-      "s-shared\tShared Tokens\tsecret-store\tWork",
-      "v-flags\tFlags\tvalue-store\tWork",
+      "s-personal\tPersonal\tHome",
+      "s-shared\tShared Tokens\tWork",
+      "v-flags\tFlags\tWork",
     ]);
   });
 
@@ -77,7 +98,7 @@ describe("kitshn vault list", () => {
     expect(await cli(["vault", "list"], () => run(null), { stdoutTTY: true })).toBe(EXIT.ok);
     expect(out).toEqual([]);
     expect(err).toEqual([
-      "kitshn: you see no Secrets or Values card. Add one on the map, then run kitshn vault list again.",
+      "kitshn: you see no vault card. Add one on the map, then run kitshn vault list again.",
     ]);
     await server?.close();
     err = [];
@@ -87,10 +108,9 @@ describe("kitshn vault list", () => {
 
   it("prints the key names of one store, found by title or slug in any case, and never a value", async () => {
     const answer = run({
-      kind: "value-store",
-      keys: [{ key: "BETA", allowInPreviews: true, previewOverride: false }],
-      values: { BETA: "on-and-secret" },
-      previewValues: {},
+      keys: [
+        { key: "BETA", secret: false, allowInPreviews: true, previewOverride: false, value: "on-and-secret" },
+      ],
     });
     for (const name of ["flags", "FLAGS", "v-flags"]) {
       out = [];
@@ -99,9 +119,7 @@ describe("kitshn vault list", () => {
       expect(out).toEqual(["BETA"]);
       await server?.close();
     }
-    expect(await cli(["vault", "list", "shared-tokens"], () => run({ kind: "secret-store", keys: [] }))).toBe(
-      EXIT.ok,
-    );
+    expect(await cli(["vault", "list", "shared-tokens"], () => run({ keys: [] }))).toBe(EXIT.ok);
     expect(ops()[0]?.input).toEqual({ cardId: "s-shared" });
   });
 
@@ -112,23 +130,25 @@ describe("kitshn vault list", () => {
         ...STATE.cards,
         {
           id: "s-personal-2",
-          kind: "value-store",
-          title: "personal",
+          look: "vault",
+          name: "personal",
           roomId: "r-work",
           placeId: null,
-          body: {},
+          capabilities: { values_meta: { config: {} } },
         },
       ],
     });
-    expect(await cli(["vault", "get", "Personal", "TOKEN"], () => run({ value: "x" }))).toBe(EXIT.usage);
+    expect(await cli(["vault", "get", "Personal", "TOKEN"], () => run({ values: { TOKEN: "x" } }))).toBe(
+      EXIT.usage,
+    );
     expect(err.at(-1)).toContain("s-personal in Home, s-personal-2 in Work");
     expect(ops()).toEqual([]);
   });
 
   it("uses the name as the card id when the caller cannot read the map, such as a service token", async () => {
     state = refuse("The map is for people.", "forbidden");
-    expect(await cli(["vault", "get", "s-ci", "TOKEN"], () => run({ value: "x" }))).toBe(EXIT.ok);
-    expect(ops()[0]?.input).toEqual({ cardId: "s-ci", key: "TOKEN" });
+    expect(await cli(["vault", "get", "s-ci", "TOKEN"], () => run({ values: { TOKEN: "x" } }))).toBe(EXIT.ok);
+    expect(ops()[0]?.input).toEqual({ cardId: "s-ci", keys: ["TOKEN"] });
   });
 });
 
@@ -191,8 +211,10 @@ describe("kitshn vault run", () => {
 
 describe("kitshn vault get, set and delete", () => {
   it("get writes the exact value with no newline", async () => {
-    expect(await cli(["vault", "get", "personal", "TOKEN"], () => run({ value: "abc\n  " }))).toBe(EXIT.ok);
-    expect(ops()[0]?.input).toEqual({ cardId: "s-personal", key: "TOKEN" });
+    expect(
+      await cli(["vault", "get", "personal", "TOKEN"], () => run({ values: { TOKEN: "abc\n  " } })),
+    ).toBe(EXIT.ok);
+    expect(ops()[0]?.input).toEqual({ cardId: "s-personal", keys: ["TOKEN"] });
     expect(Buffer.concat(bytes).toString()).toBe("abc\n  ");
     expect(out).toEqual([]);
   });
@@ -229,7 +251,7 @@ describe("kitshn vault get, set and delete", () => {
 
   it("delete deletes the key with its preview value", async () => {
     expect(await cli(["vault", "delete", "personal", "TOKEN"], () => run({}))).toBe(EXIT.ok);
-    expect(ops()[0]?.path).toBe("/op/stores.delete");
+    expect(ops()[0]?.path).toBe("/op/secrets.delete");
     expect(ops()[0]?.input).toEqual({ cardId: "s-personal", key: "TOKEN", preview: false });
   });
 

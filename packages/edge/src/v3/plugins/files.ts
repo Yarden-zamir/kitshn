@@ -2,24 +2,26 @@
 // `drop_offline` (drops.ts), which queues a file for a machine.
 // `publish` streams the request body straight into R2 under a name that only the card and path decide, so a new
 // publish replaces the old bytes in place and every address stays the same.
-import { FILE_KIND, SITE_KIND } from "../shared/kinds.ts";
-import { isRelativePath } from "../shared/paths.ts";
-import { RESERVED_UPLOAD_PREFIX, UPLOADS_DIR } from "../shared/active-site.ts";
+import { isRelativePath } from "@kitshn/core/paths";
+import { RESERVED_UPLOAD_PREFIX, UPLOADS_DIR } from "@kitshn/core/active-site";
 import type { CardId } from "@kitshn/core";
 import { HOSTNAME } from "../../../../daemon/src/v3/protocol.ts";
 import { Schema } from "effect";
+import { capabilityConfig, workloadDriver } from "@kitshn/core";
 import {
   CardIdSchema,
   PluginError,
   callOp,
   onCard,
-  readCard,
+  readWorkload,
+  type PluginCard,
   type CardReader,
   type Plugin,
 } from "./contract.ts";
 import { dropOfflineOp, type DropQueue } from "./drops.ts";
 
-const FILES_KINDS = [FILE_KIND, SITE_KIND];
+/** The workload drivers whose bytes live in R2 below `files/<cardId>/`. */
+const FILES_DRIVERS = ["file", "site"] as const;
 
 /** The R2 calls of the plugin. An `R2Bucket` is one (`r2Bucket` checks it); tests pass a fake. */
 export interface Bucket {
@@ -92,8 +94,8 @@ export function filesPlugin(config: FilesConfig): Plugin {
 
   /** The object key of a path on a card: a `file` has one object and takes no path, a `site` needs one. */
   function objectKey(cardId: CardId, path: string | null): string {
-    const { card, data } = readCard(config.cards, cardId, FILES_KINDS, FilesData);
-    if (card.kind === FILE_KIND) {
+    const { card, data } = readWorkload(config.cards, cardId, FILES_DRIVERS, FilesData);
+    if (workloadDriver(card) === "file") {
       if (path !== null) throw new PluginError("invalid", "A file card has one object; send no path.");
       if (data.name === undefined) throw new Error(`The file card ${cardId} has no name.`);
       return `${cardPrefix(cardId)}${checkPath(data.name)}`;
@@ -107,12 +109,12 @@ export function filesPlugin(config: FilesConfig): Plugin {
     return `${cardPrefix(cardId)}${checkPath(path)}`;
   }
 
-  const card = (kind: string, title: string, icon: string) => ({
-    kind,
+  const card = (look: (typeof FILES_DRIVERS)[number], title: string, icon: string) => ({
+    look,
     title,
     icon,
-    summarize(body: unknown) {
-      const { hostname } = Schema.decodeUnknownSync(FilesData)(body);
+    summarize(card: PluginCard) {
+      const { hostname } = Schema.decodeUnknownSync(FilesData)(capabilityConfig(card, "workload"));
       return {
         status: "unknown" as const,
         facts: hostname === null ? [] : [{ label: "Address", value: hostname }],
@@ -122,11 +124,11 @@ export function filesPlugin(config: FilesConfig): Plugin {
 
   return {
     kind: "files",
-    cards: [card(FILE_KIND, "File", "file"), card(SITE_KIND, "Site", "globe")],
+    cards: [card("file", "File", "file"), card("site", "Site", "globe")],
     exposures: {
       kinds: ["r2"],
       desired(card) {
-        const { hostname } = Schema.decodeUnknownSync(FilesData)(card.body);
+        const { hostname } = Schema.decodeUnknownSync(FilesData)(capabilityConfig(card, "workload"));
         return hostname === null
           ? []
           : [{ hostname, target: { kind: "r2", prefix: cardPrefix(card.id) }, offlineFallback: false }];
@@ -164,13 +166,13 @@ export function filesPlugin(config: FilesConfig): Plugin {
         lowersAccess: true,
         async run(_context, input) {
           if (input.path === null) {
-            const { card } = readCard(config.cards, input.cardId, FILES_KINDS, FilesData);
+            const { card } = readWorkload(config.cards, input.cardId, FILES_DRIVERS, FilesData);
             const prefix = cardPrefix(input.cardId);
             // Active Site uploads live under `_uploads/` with their own DO metadata and 7-day retention.
             await deletePrefix(
               bucket,
               prefix,
-              card.kind === SITE_KIND ? `${prefix}${UPLOADS_DIR}` : undefined,
+              workloadDriver(card) === "site" ? `${prefix}${UPLOADS_DIR}` : undefined,
             );
           } else await bucket.delete(objectKey(input.cardId, input.path));
           return {};

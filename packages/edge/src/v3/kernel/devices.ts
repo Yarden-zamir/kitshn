@@ -8,6 +8,7 @@ import {
   effectiveAudience,
   everyoneViews,
   higherLevel,
+  type CapabilityKey,
   type CardId,
   type ChangeId,
   childrenOf,
@@ -71,14 +72,15 @@ const ServiceToken = Schema.Struct({
   client_secret: Schema.String,
 });
 
-/** One card that a device reaches: the shape of kitshn 2 `/device/machines` (K-1617). */
+/** One card that a device reaches on `GET /device/machines` (K-1617). */
 export interface DeviceMachine {
   /** The place card of the machine that runs the card. */
   readonly id: string;
   readonly name: string;
   readonly origin: string;
   readonly card: string;
-  readonly kind: string;
+  /** Sorted capability keys attached to the card (for example `["external:t3"]`). */
+  readonly capabilities: readonly CapabilityKey[];
   readonly level: Level;
   readonly online: boolean;
 }
@@ -462,7 +464,7 @@ export function deviceMachines(
     if (card.placeId === null) continue;
     const place = graph.cards.get(card.placeId);
     const address =
-      tunnels.get(card.id) ?? cardHostnames(card.body).find((hostname) => claimed.get(hostname) === card.id);
+      tunnels.get(card.id) ?? cardHostnames(card).find((hostname) => claimed.get(hostname) === card.id);
     if (place === undefined || address === undefined) continue;
     const audience = effectiveAudience(graph, cardTarget(card.id), now);
     const level = audience.grants
@@ -477,7 +479,7 @@ export function deviceMachines(
       name: cardTitle(place),
       origin: `https://${address}`,
       card: card.id,
-      kind: card.kind,
+      capabilities: (Object.keys(card.capabilities) as CapabilityKey[]).sort(),
       level,
       online: online(place.id),
     });

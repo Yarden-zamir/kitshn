@@ -8,7 +8,7 @@ import { Field } from "../primitives/Field.tsx";
 import { EVERYONE_MEMBER_ID } from "../rooms/model.ts";
 import { cardFace } from "../rooms/face.ts";
 import { MenuButton } from "./MenuButton.tsx";
-import { SECRET_STORE } from "./stores.ts";
+import { isStoreCard } from "./stores.ts";
 import { SLUG, type ActiveConfig } from "./active-site.ts";
 
 /** Saves the whole `active` config: the error text, or null when it saved. */
@@ -110,10 +110,10 @@ export const cardOptions = (graph: Graph, except?: CardId) =>
     .map(cardOption)
     .sort((a, b) => a.label.localeCompare(b.label));
 
-/** The `secret-store` cards, whose keys hold a hook URL or a shared secret. */
+/** The vaults (cards with `values_meta`), whose secrets hold a hook URL or a shared secret. */
 export const storeOptions = (graph: Graph) =>
   [...graph.cards.values()]
-    .filter((card) => card.kind === SECRET_STORE)
+    .filter(isStoreCard)
     .map(cardOption)
     .sort((a, b) => a.label.localeCompare(b.label));
 

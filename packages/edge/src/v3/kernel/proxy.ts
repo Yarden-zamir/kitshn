@@ -1,10 +1,12 @@
-// The proxy of `endpoint` cards (plugins/endpoint.ts): `/endpoint/<cardId>/<path>` on the admin host goes to
-// `<baseUrl>/<path>` with the API key that the kernel reads from the card's secret store. The kernel decides who may
-// call and hands the Worker the headers to add (`resolveEndpoint`); the Worker streams both bodies (`proxyEndpoint`).
+// The proxy of `proxy` cards (plugins/proxy.ts): `/proxy/<cardId>/<path>` on the admin host goes to
+// `<baseUrl>/<path>` with the API key that the kernel reads from the vault of the card (itself, or its `uses` link).
+// The kernel decides who may call and hands the Worker the headers to add (`resolveProxy`); the Worker streams both
+// bodies (`serveProxy`).
 // The key never reaches the caller: no redirect is followed, and the caller's own credentials never go upstream.
 import {
   evaluateRule,
   cardTarget,
+  secretReadOp,
   type CardId,
   type Graph,
   type MemberId,
@@ -12,16 +14,16 @@ import {
 } from "@kitshn/core";
 import { Schema } from "effect";
 import {
-  ENDPOINT_METHODS,
-  ENDPOINT_PROXY_OP,
-  ENDPOINT_ROUTE,
-  endpointConfigOf,
+  PROXY_METHODS,
+  PROXY_CALL_OP,
+  PROXY_ROUTE,
+  proxyConfigOf,
+  proxyVaultOf,
   normalizeBaseUrl,
-  type EndpointMethod,
-} from "../plugins/endpoint.ts";
+  type ProxyMethod,
+} from "../plugins/proxy.ts";
 import { CardIdSchema, PluginError } from "../plugins/contract.ts";
-import { HOOK_STORE_OP, grantUses, type SecretRef } from "../shared/active-site.ts";
-import { ENDPOINT_KIND, SECRET_STORE } from "../shared/kinds.ts";
+import { grantRuns, type SecretRef } from "@kitshn/core/active-site";
 import type { VerifiedIdentity } from "../plugins/contract.ts";
 
 /** A header that kitshn adds to an endpoint call. An object, not a tuple, so it keeps its type over RPC. */
@@ -31,7 +33,7 @@ export interface InjectedHeader {
 }
 
 /** Where a call goes, or why it does not. `headers` go on last, so no caller header overrides them. */
-export type EndpointTarget =
+export type ProxyTarget =
   | {
       readonly ok: true;
       readonly baseUrl: string;
@@ -39,7 +41,7 @@ export type EndpointTarget =
     }
   | { readonly ok: false; readonly status: number; readonly code: string; readonly message: string };
 
-export interface EndpointResolveDeps {
+export interface ProxyResolveDeps {
   readonly graph: Graph;
   readonly pauseMode: PauseMode;
   readonly now: number;
@@ -47,33 +49,34 @@ export interface EndpointResolveDeps {
   readonly reservedHosts: readonly string[];
   /** The DNS zones managed by kitshn (primary + extra zones): no endpoint calls hosts inside them. */
   readonly reservedZones?: readonly string[];
-  /** One value of a store as `memberId` reads it (`stores.read`). Throws a `PluginError` when it cannot. */
-  readonly readStore: (memberId: MemberId, ref: SecretRef) => Promise<string>;
+  /** One secret of a card as `memberId` reads it (`secrets.read`). Throws a `PluginError` when it cannot. */
+  readonly readSecret: (memberId: MemberId, ref: SecretRef) => Promise<string>;
 }
 
-const refuse = (status: number, code: string, message: string): EndpointTarget => ({
+const refuse = (status: number, code: string, message: string): ProxyTarget => ({
   ok: false,
   status,
   code,
   message,
 });
 
-const isMethod = (method: string): method is EndpointMethod =>
-  (ENDPOINT_METHODS as readonly string[]).includes(method);
+const isMethod = (method: string): method is ProxyMethod =>
+  (PROXY_METHODS as readonly string[]).includes(method);
 
 /**
- * Whether `caller` may send `method` to the endpoint `cardId` now, and with which headers. The caller needs full `use`
- * (or a Wire that names `endpoint.proxy`) with no passkey and no Ask, because a streamed call cannot wait for either.
- * The Member who configured the card must still use its store, as for hooks (`grantUses`).
+ * Whether `caller` may send `method` to the proxy `cardId` now, and with which headers. The caller needs full `use`
+ * (or a Wire that names `proxy.call`) with no passkey and no Ask, because a streamed call cannot wait for either.
+ * The Member who configured the proxy must still read its key on the vault (`secrets.read.<KEY>`), so a `uses` link
+ * never reaches past the Wires of the vault.
  */
-export async function resolveEndpoint(
-  deps: EndpointResolveDeps,
+export async function resolveProxy(
+  deps: ProxyResolveDeps,
   caller: MemberId,
   cardId: string,
   method: string,
-): Promise<EndpointTarget> {
+): Promise<ProxyTarget> {
   const { graph, now } = deps;
-  if (deps.pauseMode !== "off") return refuse(503, "paused", "kitshn is paused, so no endpoint answers.");
+  if (deps.pauseMode !== "off") return refuse(503, "paused", "kitshn is paused, so no proxy answers.");
   const card = graph.cards.get(cardId as CardId);
   // Check the caller's rule before distinguishing missing vs non-endpoint cards so callers without `use` cannot probe
   // which card ids exist on the map.
@@ -83,7 +86,7 @@ export async function resolveEndpoint(
     {
       caller,
       passkey: false,
-      requirements: [{ ...cardTarget(card.id), level: "use", op: ENDPOINT_PROXY_OP }],
+      requirements: [{ ...cardTarget(card.id), level: "use", op: PROXY_CALL_OP }],
     },
     now,
   );
@@ -91,19 +94,20 @@ export async function resolveEndpoint(
     return refuse(
       403,
       "refused",
-      `Your Wire on ${cardId} asks for an approval, which a streamed endpoint call cannot wait for. Ask for a Wire with no approval.`,
+      `Your Wire on ${cardId} asks for an approval, which a streamed proxy call cannot wait for. Ask for a Wire with no approval.`,
     );
   if (decision.verdict !== "run")
     return decision.reason === "missing" && decision.passkeyHelps
-      ? refuse(403, "passkey", `Your Wire on ${cardId} needs a passkey, which an endpoint call cannot prove.`)
+      ? refuse(403, "passkey", `Your Wire on ${cardId} needs a passkey, which a proxy call cannot prove.`)
       : refuse(403, "refused", `Refused: needs use on card:${cardId}.`);
-  if (card.kind !== ENDPOINT_KIND) return refuse(404, "not-found", `No endpoint ${cardId}.`);
-  const config = endpointConfigOf(card.body);
+  const proxy = card.capabilities.proxy;
+  if (proxy === undefined) return refuse(404, "not-found", `No proxy ${cardId}.`);
+  const config = proxyConfigOf(card);
   if (config === null)
-    return refuse(409, "invalid", `The endpoint ${cardId} has no config: run endpoint.configure first.`);
-  const methods: readonly string[] = config.methods ?? ENDPOINT_METHODS;
+    return refuse(409, "invalid", `The proxy ${cardId} has no config: run proxy.configure first.`);
+  const methods: readonly string[] = config.methods ?? PROXY_METHODS;
   if (!isMethod(method) || !methods.includes(method))
-    return refuse(405, "invalid", `The endpoint ${cardId} takes ${methods.join(", ")}, not ${method}.`);
+    return refuse(405, "invalid", `The proxy ${cardId} takes ${methods.join(", ")}, not ${method}.`);
   const base = normalizeBaseUrl(config.baseUrl, deps.reservedHosts, deps.reservedZones ?? []);
   if ("problem" in base) return refuse(502, "unsafe", base.problem);
   const headers: InjectedHeader[] = Object.entries(config.headers ?? {}).map(([name, value]) => ({
@@ -112,24 +116,25 @@ export async function resolveEndpoint(
   }));
   const { auth } = config;
   if (auth !== undefined) {
-    if (graph.cards.get(auth.storeId as CardId)?.kind !== SECRET_STORE)
-      return refuse(502, "store", `The endpoint ${cardId} is misconfigured.`);
-    if (!grantUses(graph, config.grantedBy, auth.storeId, HOOK_STORE_OP, now))
+    const vaultId = proxyVaultOf(card);
+    if (!graph.cards.has(vaultId) || proxy.grantedBy === null)
+      return refuse(502, "store", `The proxy ${cardId} is misconfigured.`);
+    if (!grantRuns(graph, proxy.grantedBy, vaultId, "control", secretReadOp(auth.key), now))
       return refuse(
         403,
         "refused",
-        `The Member who configured ${cardId} no longer uses its secret store; run endpoint.configure again.`,
+        `The Member who configured ${cardId} no longer reads its secret ${auth.key}; run proxy.configure again.`,
       );
     let secret: string;
     try {
-      secret = await deps.readStore(config.grantedBy as MemberId, { storeId: auth.storeId, key: auth.key });
+      secret = await deps.readSecret(proxy.grantedBy as MemberId, { storeId: vaultId, key: auth.key });
     } catch (error) {
       if (!(error instanceof PluginError)) throw error;
-      return refuse(502, "store", `The endpoint ${cardId} could not read its secret.`);
+      return refuse(502, "store", `The proxy ${cardId} could not read its secret.`);
     }
     // A key with a line break would split the header, so it never goes out.
     if (/\p{Cc}/u.test(secret))
-      return refuse(502, "store", `The secret of endpoint ${cardId} holds control characters.`);
+      return refuse(502, "store", `The secret of proxy ${cardId} holds control characters.`);
     headers.push({ name: auth.header, value: `${auth.prefix ?? ""}${secret}` });
   }
   return { ok: true, baseUrl: base.url, headers };
@@ -262,9 +267,9 @@ export function upstreamUrl(baseUrl: string, rest: string, search: string): URL 
     : null;
 }
 
-export interface EndpointProxyDeps {
+export interface ProxyServeDeps {
   readonly verify: (request: Request) => Promise<VerifiedIdentity | null>;
-  readonly resolve: (identity: VerifiedIdentity, cardId: string, method: string) => Promise<EndpointTarget>;
+  readonly resolve: (identity: VerifiedIdentity, cardId: string, method: string) => Promise<ProxyTarget>;
   readonly fetch: (request: Request) => Promise<Response>;
 }
 
@@ -287,25 +292,25 @@ function fromOtherSite(request: Request, origin: string): boolean {
   return site === "cross-site" || site === "same-site";
 }
 
-/** Serves `/endpoint/<cardId>` and `/endpoint/<cardId>/<path>` on the admin host. */
-export async function proxyEndpoint(request: Request, deps: EndpointProxyDeps): Promise<Response> {
+/** Serves `/proxy/<cardId>` and `/proxy/<cardId>/<path>` on the admin host. */
+export async function serveProxy(request: Request, deps: ProxyServeDeps): Promise<Response> {
   const url = new URL(request.url);
-  const tail = url.pathname.slice(ENDPOINT_ROUTE.length);
+  const tail = url.pathname.slice(PROXY_ROUTE.length);
   const slash = tail.indexOf("/");
   const cardId = slash < 0 ? tail : tail.slice(0, slash);
   const rest = slash < 0 ? "" : tail.slice(slash);
-  if (!isCardId(cardId)) return fail(404, "not-found", "Call /endpoint/<cardId>/<path>.");
+  if (!isCardId(cardId)) return fail(404, "not-found", "Call /proxy/<cardId>/<path>.");
   // The admin login is a cookie of the whole host, so another site must not spend the key with it.
   if (fromOtherSite(request, url.origin))
-    return fail(403, "refused", "An endpoint answers no request from another site.");
+    return fail(403, "refused", "A proxy answers no request from another site.");
   if (request.headers.get("upgrade") !== null)
-    return fail(400, "invalid", "An endpoint does not take WebSockets.");
+    return fail(400, "invalid", "A proxy does not take WebSockets.");
   const identity = await deps.verify(request);
   if (identity === null) return fail(401, "refused", "Sign in first.");
   const target = await deps.resolve(identity, cardId, request.method);
   if (!target.ok) return fail(target.status, target.code, target.message);
   const upstream = upstreamUrl(target.baseUrl, rest, url.search);
-  if (upstream === null) return fail(400, "invalid", `The path ${rest} leaves the endpoint ${cardId}.`);
+  if (upstream === null) return fail(400, "invalid", `The path ${rest} leaves the proxy ${cardId}.`);
   const hasBody = request.method !== "GET" && request.method !== "HEAD";
   let answer: Response;
   try {
@@ -323,7 +328,7 @@ export async function proxyEndpoint(request: Request, deps: EndpointProxyDeps): 
     );
   } catch {
     // The error text could name the request, so the caller gets none of it.
-    return fail(502, "upstream", `The upstream of the endpoint ${cardId} did not answer.`);
+    return fail(502, "upstream", `The upstream of the proxy ${cardId} did not answer.`);
   }
   return new Response(answer.body, {
     status: answer.status,

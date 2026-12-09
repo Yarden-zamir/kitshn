@@ -35,7 +35,7 @@ describe("meshRoutes and resolveMeshHost", () => {
         cardId: "grocer",
         url: "http://groceries.kitshn.localhost:4783",
         address: "groceries.example.com",
-        kind: "unknown",
+        capabilities: [],
       },
     ]);
     for (const host of [
@@ -86,12 +86,12 @@ describe("meshRoutes and resolveMeshHost", () => {
     expect(resolveMeshHost(reach, "kitshn.localhost:4783", 4783)).toEqual({ index: true });
   });
 
-  it("names an endpoint card by its slug and keeps every path below its base path", () => {
+  it("names a proxy card by its slug and keeps every path below its base path", () => {
     const llm: Peer = {
       cardId: C("llm"),
       machineId: "edge",
-      address: "kit.example.com/endpoint/llm",
-      kind: "endpoint",
+      address: "kit.example.com/proxy/llm",
+      capabilities: ["proxy"],
       slug: "anthropic-api",
     };
     const reach = reachOf(llm, peer("grocer", "groceries.example.com"));
@@ -99,16 +99,16 @@ describe("meshRoutes and resolveMeshHost", () => {
       slug: "anthropic-api",
       cardId: "llm",
       url: "http://anthropic-api.kitshn.localhost:1",
-      address: "kit.example.com/endpoint/llm",
-      kind: "endpoint",
+      address: "kit.example.com/proxy/llm",
+      capabilities: ["proxy"],
     });
     expect(resolveMeshHost(reach, "anthropic-api.kitshn.localhost", 1)).toEqual({ peer: llm });
-    // An exposed hostname label always wins over an endpoint's free-text slug, so a slug cannot shadow or 409 a real peer.
+    // An exposed hostname label always wins over a proxy free-text slug, so a slug cannot shadow or 409 a real peer.
     const spoof: Peer = {
       cardId: C("spoof"),
       machineId: "edge",
-      address: "kit.example.com/endpoint/spoof",
-      kind: "endpoint",
+      address: "kit.example.com/proxy/spoof",
+      capabilities: ["proxy"],
       slug: "groceries",
     };
     const withSpoof = reachOf(spoof, peer("grocer", "groceries.example.com"));
@@ -123,21 +123,21 @@ describe("meshRoutes and resolveMeshHost", () => {
       const found = peerTarget(llm, path, "https");
       return "error" in found ? found.status : found.target.href;
     };
-    expect(target("/v1/messages?beta=1")).toBe("https://kit.example.com/endpoint/llm/v1/messages?beta=1");
-    expect(target("")).toBe("https://kit.example.com/endpoint/llm");
+    expect(target("/v1/messages?beta=1")).toBe("https://kit.example.com/proxy/llm/v1/messages?beta=1");
+    expect(target("")).toBe("https://kit.example.com/proxy/llm");
     expect(target("/../../op/state.export")).toBe(400);
     expect(target("/%2e%2e/other")).toBe(400);
     expect(target("@evil.com/x")).toBe(400);
     // Only a plain base path counts: anything else is no address, so the machine token goes nowhere.
     for (const address of [
-      "kit.example.com/endpoint/other",
-      "kit.example.com/endpoint/llm/",
+      "kit.example.com/proxy/other",
+      "kit.example.com/proxy/llm/",
       "kit.example.com/../op",
       "kit.example.com/a?b",
-      "evil/endpoint/llm",
+      "evil/proxy/llm",
     ])
       expect(peerTarget({ ...llm, address }, "/x", "https"), address).toMatchObject({ status: 502 });
-    expect(peerTarget({ ...llm, kind: "compose-app" }, "/x", "https")).toMatchObject({ status: 502 });
+    expect(peerTarget({ ...llm, capabilities: ["workload"] }, "/x", "https")).toMatchObject({ status: 502 });
   });
 
   it("follows the reach list live", () => {
@@ -322,8 +322,8 @@ describe("serveMesh on loopback", () => {
     const reach = reachOf({
       cardId: C("llm"),
       machineId: "edge",
-      address: `127.0.0.1:${upstream.port}/endpoint/llm`,
-      kind: "endpoint",
+      address: `127.0.0.1:${upstream.port}/proxy/llm`,
+      capabilities: ["proxy"],
       slug: "anthropic-api",
     });
     const mesh = await serveMesh(0, {
@@ -341,12 +341,12 @@ describe("serveMesh on loopback", () => {
     });
     expect(answer).toMatchObject({ status: 200, body: "event: a\ndata: 1\n\nevent: b\ndata: 2\n\n" });
     expect(answer.headers["content-type"]).toBe("text/event-stream");
-    expect(seen[0]).toMatchObject({ path: "/endpoint/llm/v1/messages?beta=true", body: '{"stream":true}' });
+    expect(seen[0]).toMatchObject({ path: "/proxy/llm/v1/messages?beta=true", body: '{"stream":true}' });
     expect(seen[0]!.headers.get("cf-access-client-id")).toBe("machine-id");
     expect(seen[0]!.headers.get("cf-access-client-secret")).toBe("machine-secret");
     // A dotted path stays below the endpoint route of kitshn.
     await send(port, `anthropic-api.kitshn.localhost:${port}`, "/../../op/state.export");
-    expect(seen[1]?.path).toBe("/endpoint/llm/op/state.export");
+    expect(seen[1]?.path).toBe("/proxy/llm/op/state.export");
   });
 
   it("keeps running with the mesh off when the port is in use", async () => {

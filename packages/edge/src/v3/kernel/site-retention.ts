@@ -1,8 +1,8 @@
 // Undo-safe deletion of Active Site data. Deleting a `site` card keeps its `SiteDO` and its R2 uploads for
 // `SITE_RETENTION_MS`, so `change.undo` brings the card back with all its rows, keys and files. A marker in
 // `plugin_kv` (kind `deleted-sites`, one row per card) holds when the card went; the kernel alarm purges after that.
-import { activeConfigOf } from "../shared/active-site.ts";
-import { SITE_KIND } from "../shared/kinds.ts";
+import { activeConfigOf } from "@kitshn/core/active-site";
+import { workloadDriver } from "@kitshn/core/client";
 import * as store from "../db/store.ts";
 
 export const DELETED_SITES_KIND = "deleted-sites";
@@ -26,16 +26,16 @@ export function trackSiteCard(
   next: store.Card | null,
   now: number,
 ): void {
-  if (before !== null && next === null && before.kind === SITE_KIND)
+  if (before !== null && next === null && workloadDriver(before) === "site")
     store.putPluginKv(
       sql,
       DELETED_SITES_KIND,
       cardId,
       new TextEncoder().encode(
-        JSON.stringify({ deletedAt: now, hadLive: activeConfigOf(before.body)?.live === true }),
+        JSON.stringify({ deletedAt: now, hadLive: activeConfigOf(before)?.live === true }),
       ).buffer as ArrayBuffer,
     );
-  else if (before === null && next !== null && next.kind === SITE_KIND)
+  else if (before === null && next !== null && workloadDriver(next) === "site")
     store.deletePluginKv(sql, DELETED_SITES_KIND, cardId);
 }
 

@@ -48,6 +48,8 @@ import {
   wiresOn,
 } from "../src/v3/db/store.ts";
 import type { V3Db } from "./v3-db-worker.ts";
+import { card as fixture } from "../src/v3/db/testkit.ts";
+import * as store from "../src/v3/db/store.ts";
 
 /** WP1.3: the v3 relational schema and its store, in a real SQLite Durable Object. */
 
@@ -61,6 +63,27 @@ const withDb = <R>(body: (sql: SqlStorage, storage: DurableObjectStorage) => R) 
     migrateV3(state.storage);
     return body(state.storage.sql, state.storage);
   });
+
+/** Runs `body` on a fresh database at the schema `version`, the shape that an older Worker left. */
+const withDbAt = <R>(version: number, body: (sql: SqlStorage, storage: DurableObjectStorage) => R) =>
+  runInDurableObject(namespace.getByName(crypto.randomUUID()), (_, state) => {
+    migrateV3(state.storage, version);
+    return body(state.storage.sql, state.storage);
+  });
+
+/** A card row of a store from before Schema 9: a `kind` and a `body`. */
+const putOldCard = (
+  sql: SqlStorage,
+  row: { id: string; kind: string; placeId: string | null; roomId: string; body: unknown },
+) =>
+  sql.exec(
+    "INSERT INTO cards (id, kind, place_id, room_id, body) VALUES (?, ?, ?, ?, ?)",
+    row.id,
+    row.kind,
+    row.placeId,
+    row.roomId,
+    JSON.stringify(row.body),
+  );
 
 /** A member row of a store from before schema 6, which has no `identity` column. */
 const putOldMember = (sql: SqlStorage, member: Member) =>
@@ -111,13 +134,15 @@ const room = (id: string, parentRoomId: string | null = null) => ({
   parentRoomId,
   name: id,
 });
-const card = (id: string, roomId: string) => ({
+const oldCard = (id: string, roomId: string) => ({
   id,
   kind: "compose-app",
   placeId: null,
   roomId,
   body: {},
 });
+const card = (id: string, roomId: string) =>
+  fixture(id, { roomId, capabilities: { workload: { driver: "compose" } } });
 const wire = (id: string, overrides: Partial<Wire> = {}): Wire => ({
   id,
   targetKind: "room",
@@ -146,7 +171,7 @@ describe("migrateV3", () => {
         .map((row) => row.name)
         .filter((name) => name !== "sqlite_sequence");
       expect(tables.toSorted()).toEqual(Object.keys(TABLES).toSorted());
-      expect(tables).toHaveLength(18);
+      expect(tables).toHaveLength(22);
       expect(getMeta(sql, "v3_schema_version")).toBe(String(V3_SCHEMA_VERSION));
       expect(sql.exec<{ foreign_keys: number }>("PRAGMA foreign_keys").one().foreign_keys).toBe(1);
       expect(sql.exec("SELECT id FROM rooms ORDER BY id").toArray()).toEqual([
@@ -157,7 +182,7 @@ describe("migrateV3", () => {
     }));
 
   it("adds the top Room to an object from before it and leaves its rows as they are", () =>
-    withDb((sql, storage) => {
+    withDbAt(8, (sql, storage) => {
       // The store as schema version 1 left it.
       asSchema3(sql);
       sql.exec("DROP TABLE passes");
@@ -167,11 +192,11 @@ describe("migrateV3", () => {
       sql.exec("UPDATE meta SET value = '1' WHERE key = 'v3_schema_version'");
       putOldMember(sql, leaf("ana"));
       putRoom(sql, room("team"));
-      putCard(sql, card("app", "team"));
+      putOldCard(sql, oldCard("app", "team"));
       putWire(sql, wire("w-ana"));
       // Schema 4 drops `public` and adds the `everyone` Member, so the rows compare without them.
       const rows = () => [
-        sql.exec("SELECT id, kind, place_id, room_id, body FROM cards").toArray(),
+        sql.exec("SELECT id, place_id, room_id FROM cards").toArray(),
         sql.exec("SELECT * FROM wires").toArray(),
         sql
           .exec("SELECT id, kind, verifier, external_id, body FROM members WHERE id != ?", EVERYONE_MEMBER_ID)
@@ -196,7 +221,7 @@ describe("migrateV3", () => {
     }));
 
   it("takes a version 2 store with rows in the live shape to version 3, once", () =>
-    withDb((sql, storage) => {
+    withDbAt(8, (sql, storage) => {
       // The store as schema version 2 left it: the jobs table of migration 1, no passes or secrets, and Asks that hold
       // `reason`.
       asSchema3(sql);
@@ -220,7 +245,7 @@ describe("migrateV3", () => {
       putOldMember(sql, leaf("ana"));
       putOldMember(sql, leaf("bo"));
       putRoom(sql, room("team"));
-      putCard(sql, card("app", "team"));
+      putOldCard(sql, oldCard("app", "team"));
       sql.exec(
         `INSERT INTO jobs (id, place_id, card_id, kind, caller, state, progress, summary, created_at)
          VALUES ('j1', NULL, 'app', 'exec.run', 'ana', 'succeeded', '{"bundleId":"b"}', 'done', ?)`,
@@ -300,7 +325,7 @@ describe("migrateV3", () => {
     }));
 
   it("takes a version 3 store to version 4: each public Room and card keeps its Bypass as an everyone Wire", () =>
-    withDb((sql, storage) => {
+    withDbAt(8, (sql, storage) => {
       asSchema3(sql);
       putOldMember(sql, {
         id: "ana",
@@ -329,7 +354,7 @@ describe("migrateV3", () => {
         // A card whose id equals the id of the Private room is a card like any other.
         [PRIVATE_ROOM_ID, "closed"],
       ] as const)
-        putCard(sql, card(id, roomId));
+        putOldCard(sql, oldCard(id, roomId));
       sql.exec("UPDATE rooms SET public = 1 WHERE id IN ('open', 'closedFolder')");
       sql.exec("UPDATE cards SET public = 1 WHERE id IN ('publicCard', 'publicInPrivate', 'private')");
       // A plain Wire stays as it is.
@@ -463,7 +488,7 @@ describe("migrateV3", () => {
     }));
 
   it("takes a version 4 store to version 5: jobs take rollback and restart and keep every row", () =>
-    withDb((sql, storage) => {
+    withDbAt(8, (sql, storage) => {
       asSchema5(sql);
       sql.exec("DROP TABLE jobs");
       sql.exec(`CREATE TABLE jobs (
@@ -483,7 +508,7 @@ describe("migrateV3", () => {
       ) STRICT`);
       sql.exec("UPDATE meta SET value = '4' WHERE key = 'v3_schema_version'");
       putRoom(sql, room("team"));
-      putCard(sql, card("app", "team"));
+      putOldCard(sql, oldCard("app", "team"));
       sql.exec(
         `INSERT INTO jobs (id, place_id, card_id, kind, caller, state, progress, summary, created_at, exit_code, signal,
            ended_at, notify)
@@ -515,7 +540,7 @@ describe("migrateV3", () => {
     }));
 
   it("takes a version 5 store to version 6: members keep every row and take the identity flag", () =>
-    withDb((sql, storage) => {
+    withDbAt(8, (sql, storage) => {
       asSchema5(sql);
       putRoom(sql, room("team"));
       putOldMember(sql, set("family"));
@@ -531,6 +556,215 @@ describe("migrateV3", () => {
       ]);
       expect(getWire(sql, "w")).toEqual(wire("w"));
       expect(() => sql.exec("UPDATE members SET identity = 1 WHERE id = 'ana'")).toThrow("SQLITE_CONSTRAINT");
+    }));
+
+  it("takes a version 8 store to version 9: every card of a kind becomes capabilities, links and tags", () =>
+    withDbAt(8, (sql, storage) => {
+      putRoom(sql, room("team"));
+      for (const id of ["ana", "bob", "carol", "ci", "dan", "eve"])
+        putOldMember(sql, {
+          id,
+          kind: "leaf",
+          verifier: "person",
+          externalId: `${id}@example.com`,
+          body: {},
+        });
+      const old = (id: string, kind: string, body: unknown, placeId: string | null = null) =>
+        putOldCard(sql, { id, kind, placeId, roomId: "team", body });
+      old("mac", "place", { name: "mac", machine: { clientId: "mac.access", labels: ["deploy"] } });
+      old(
+        "app",
+        "compose-app",
+        {
+          title: "App",
+          hostnames: ["app.example.com"],
+          project: "app",
+          actions: { backup: { run: ["backup"], grantedBy: "ana" } },
+        },
+        "mac",
+      );
+      old("app-pr-1", "compose-app", { title: "App pr-1", previewOf: "app", pr: 1, headRef: "feat" }, "mac");
+      old("loop", "compose-app", { title: "Loop", previewOf: "loop", pr: 2 }, "mac");
+      old("docs", "site", { name: "Docs", hostname: "docs.example.com", active: { state: true } });
+      old("vault", "secret-store", { allowInPreviews: false, name: "Vault" });
+      old("flags", "value-store", { name: "Flags" });
+      old("api", "endpoint", {
+        title: "API",
+        endpoint: {
+          baseUrl: "https://api.example.com",
+          auth: { storeId: "vault", key: "KEY", header: "x-api-key" },
+          grantedBy: "ana",
+        },
+      });
+      old("thread", "t3-thread", { title: "Thread", hostname: "t3.example.com" }, "mac");
+      old("t3dot", "t3.app", { title: "T3 dot", hostname: "t3dot.example.com" }, "mac");
+      old("legacy", "site.static", { title: "Old site" });
+      old("old-page", "page", { title: "Old page" });
+      store.putPluginKv(sql, "plugin-state", "mac/t3", new ArrayBuffer(1));
+      putValue(sql, { cardId: "vault", key: "KEY", value: "v1.sealed", encrypted: true });
+      putWire(sql, wire("w-ci", { level: "use", ops: ["stores.inject"], who: "ci" }));
+      putWire(sql, wire("w-dan", { level: "use", ops: ["deploy.*", "stores.inject"], who: "dan" }));
+      putWire(sql, wire("w-eve", { level: "view", who: "eve" }));
+      putWire(sql, wire("w-bob", { targetKind: "card", targetId: "vault", level: "use", who: "bob" }));
+      putWire(
+        sql,
+        wire("w-carol", {
+          targetKind: "card",
+          targetId: "api",
+          level: "use",
+          ops: ["endpoint.proxy"],
+          who: "carol",
+        }),
+      );
+      addChange(sql, {
+        at: NOW,
+        member: "ana",
+        summary: "card.set_data app",
+        patch: [
+          {
+            table: "cards",
+            id: "app",
+            before: {
+              id: "app",
+              kind: "compose-app",
+              placeId: "mac",
+              roomId: "team",
+              body: { title: "Before" },
+            },
+          },
+        ],
+        undoes: null,
+      });
+
+      expect(migrateV3(storage)).toBe(V3_SCHEMA_VERSION);
+      // The cards table has no kind and no body any more.
+      expect(
+        sql
+          .exec<{ name: string }>("PRAGMA table_info(cards)")
+          .toArray()
+          .map((column) => column.name),
+      ).toEqual(["id", "place_id", "room_id", "name", "icon", "notes"]);
+      const config = (id: string) =>
+        Object.fromEntries(
+          Object.entries(getCard(sql, id)!.capabilities).map(([key, each]) => [key, each!.config]),
+        );
+      expect(getCard(sql, "mac")).toMatchObject({ name: "mac", placeId: null, links: [], tags: [] });
+      expect(config("mac")).toEqual({ place: { machine: { clientId: "mac.access", labels: ["deploy"] } } });
+      expect(getCard(sql, "app")!.name).toBe("App");
+      expect(config("app")).toEqual({
+        workload: { driver: "compose", hostnames: ["app.example.com"], project: "app" },
+        actions: { backup: { run: ["backup"], grantedBy: "ana" } },
+      });
+      expect(getCard(sql, "app-pr-1")!.links).toEqual([
+        { relation: "preview_of", toCardId: "app", config: { pr: 1, headRef: "feat" } },
+      ]);
+      // A card that named itself as its own app has no link.
+      expect(getCard(sql, "loop")!.links).toEqual([]);
+      expect(config("docs")).toEqual({
+        workload: { driver: "site", name: "Docs", hostname: "docs.example.com" },
+        data: { state: true },
+      });
+      expect(config("vault")).toEqual({ values_meta: { allowInPreviews: false } });
+      expect(getValue(sql, "vault", "KEY")).toEqual({
+        cardId: "vault",
+        key: "KEY",
+        value: "v1.sealed",
+        encrypted: true,
+      });
+      // The endpoint is a proxy: its store a uses link, its grant a column.
+      expect(config("api")).toEqual({
+        proxy: { baseUrl: "https://api.example.com", auth: { key: "KEY", header: "x-api-key" } },
+      });
+      expect(getCard(sql, "api")!.capabilities.proxy?.grantedBy).toBe("ana");
+      expect(getCard(sql, "api")!.links).toEqual([{ relation: "uses", toCardId: "vault", config: {} }]);
+      // A plugin kind is the capability of its plugin, seen in the plugin state of this map; a kitshn 2 kind stays one.
+      expect(config("thread")).toEqual({ "external:t3": { hostname: "t3.example.com", type: "t3-thread" } });
+      expect(config("t3dot")).toEqual({ "external:t3": { hostname: "t3dot.example.com", type: "t3.app" } });
+      expect(config("legacy")).toEqual({ "external:kitshn2": { type: "site.static" } });
+      expect(config("old-page")).toEqual({ "external:kitshn2": { type: "page" } });
+      // What runs now counts as applied; a pure DB capability has no sync row.
+      expect(
+        sql
+          .exec(
+            "SELECT capability, desired_version, applied_version FROM capability_sync WHERE card_id = 'app' ORDER BY capability",
+          )
+          .toArray(),
+      ).toEqual([
+        { capability: "actions", desired_version: 1, applied_version: 1 },
+        { capability: "workload", desired_version: 1, applied_version: 1 },
+      ]);
+      expect(sql.exec("SELECT count(*) AS n FROM capability_sync WHERE card_id = 'vault'").one()).toEqual({
+        n: 0,
+      });
+      // What a Wire let its holder do with the keys of a store moves to a narrow control Wire on that store card
+      // alone, never on the Room: the proxy `api` in the same Room keeps its key to itself.
+      const control = (id: string, targetId: string, who: string, ops: string[]) => ({
+        id,
+        targetKind: "card",
+        targetId,
+        who,
+        level: "control",
+        ops,
+      });
+      // A Wire of key ops only goes; a mixed one keeps the rest.
+      expect(getWire(sql, "w-ci")).toBeNull();
+      expect(getWire(sql, "w-ci:vault")).toMatchObject(
+        control("w-ci:vault", "vault", "ci", ["secrets.read.*"]),
+      );
+      expect(getWire(sql, "w-ci:flags")).toMatchObject(
+        control("w-ci:flags", "flags", "ci", ["values.read.*"]),
+      );
+      expect(getWire(sql, "w-dan")).toMatchObject({ targetKind: "room", level: "use", ops: ["deploy.*"] });
+      expect(getWire(sql, "w-dan:vault")).toMatchObject(
+        control("w-dan:vault", "vault", "dan", ["secrets.read.*"]),
+      );
+      // A full view Wire listed the key names of a secret store and read the values of a value store.
+      expect(getWire(sql, "w-eve")).toMatchObject({ level: "view", ops: null });
+      expect(getWire(sql, "w-eve:vault")).toMatchObject(
+        control("w-eve:vault", "vault", "eve", ["secrets.list"]),
+      );
+      expect(getWire(sql, "w-eve:flags")).toMatchObject(
+        control("w-eve:flags", "flags", "eve", ["values.read.*"]),
+      );
+      expect(getWire(sql, "w-bob")).toMatchObject({ level: "use", ops: null });
+      expect(getWire(sql, "w-bob:vault")).toMatchObject(
+        control("w-bob:vault", "vault", "bob", ["secrets.read.*", "secrets.list"]),
+      );
+      expect(
+        sql
+          .exec(
+            "SELECT id FROM wires WHERE level = 'control' AND (target_kind = 'room' OR target_id = 'api')",
+          )
+          .toArray(),
+      ).toEqual([]);
+      expect(getWire(sql, "w-carol")).toMatchObject({ level: "use", ops: ["proxy.call"] });
+      // History keeps its card rows in the new shape, each capability a row of its own.
+      const [change] = recentChanges(sql, 1);
+      expect(change!.patch).toEqual([
+        {
+          table: "cards",
+          id: "app",
+          before: {
+            id: "app",
+            roomId: "team",
+            placeId: "mac",
+            name: "Before",
+            icon: null,
+            notes: "",
+            links: [],
+            tags: [],
+          },
+        },
+        {
+          table: "card_capabilities",
+          id: "app/workload",
+          cardId: "app",
+          capability: "workload",
+          before: { version: 1, config: { driver: "compose" }, grantedBy: null },
+          after: null,
+        },
+      ]);
+      expect(() => loadGraph(sql)).not.toThrow();
     }));
 
   it("refuses a schema version newer than the code", () =>
@@ -775,7 +1009,7 @@ describe("pruning", () => {
 });
 
 describe("state export", () => {
-  it("has every table but values, passes, secrets, offline_drops and action_schedules", () =>
+  it("has every table but values, passes, secrets, offline_drops, action_schedules and capability_sync", () =>
     withDb((sql) => {
       putRoom(sql, room("team"));
       putCard(sql, card("store", "team"));
@@ -784,7 +1018,15 @@ describe("state export", () => {
       expect(Object.keys(rows).toSorted()).toEqual(
         Object.keys(TABLES)
           .filter(
-            (name) => !["values", "passes", "secrets", "offline_drops", "action_schedules"].includes(name),
+            (name) =>
+              ![
+                "values",
+                "passes",
+                "secrets",
+                "offline_drops",
+                "action_schedules",
+                "capability_sync",
+              ].includes(name),
           )
           .toSorted(),
       );

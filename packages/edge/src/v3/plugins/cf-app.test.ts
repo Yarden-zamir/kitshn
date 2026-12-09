@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { CloudflareError } from "./cloudflare.ts";
 import { cfAppPlugin, type CloudflareApi } from "./cf-app.ts";
 import { createRegistry } from "./registry.ts";
-import { callPlugin, cardId, cardsOf } from "./testkit.ts";
+import { callPlugin, cardId, cardsOf, pluginCard } from "./testkit.ts";
 
 const app = { id: "app1", kind: "cf-app", body: { script: "my-app", hostnames: ["app.example.com"] } };
 
@@ -70,7 +70,7 @@ describe("cf-app", () => {
 
   it("exposes each hostname as a worker exposure and records deploys as jobs", () => {
     const registry = createRegistry([plugin(fakeApi().api)]);
-    expect(registry.exposuresOf({ ...app, id: cardId("app1") })).toEqual([
+    expect(registry.exposuresOf(pluginCard({ ...app, id: cardId("app1") }))).toEqual([
       { hostname: "app.example.com", target: { kind: "worker", script: "my-app" }, offlineFallback: false },
     ]);
     expect(registry.ops.get("cf-app.deploy")?.op.job).toBe("deploy");

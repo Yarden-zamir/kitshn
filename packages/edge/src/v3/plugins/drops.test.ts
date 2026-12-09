@@ -1,6 +1,6 @@
 import { EVERYONE_MEMBER_ID, type MemberId } from "@kitshn/core";
 import { describe, expect, it } from "vitest";
-import { opButtonOpProblem } from "../shared/active-site.ts";
+import { opButtonOpProblem } from "@kitshn/core/active-site";
 import { PluginError } from "./contract.ts";
 import { dropOfflineOp, type DropQueue } from "./drops.ts";
 import { filesPlugin, type Bucket } from "./files.ts";

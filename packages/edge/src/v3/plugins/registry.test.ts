@@ -7,7 +7,7 @@ import { callOp, type Plugin } from "./contract.ts";
 import { filesPlugin } from "./files.ts";
 import { githubPlugin } from "./github.ts";
 import { RegistryError, createRegistry } from "./registry.ts";
-import { storesPlugin } from "./stores.ts";
+import { valuesPlugins } from "./stores.ts";
 import { cardsOf, jwtSigner } from "./testkit.ts";
 
 const noop = callOp({
@@ -33,12 +33,12 @@ describe("createRegistry", () => {
     ["a namespace that a kernel route checks", [plugin("machine")]],
     ["a bad plugin kind", [plugin("Demo")]],
     ["a bad op name", [{ kind: "demo", ops: { "Go.now": noop } }]],
-    ["a kernel card kind", [plugin("demo", { cards: [{ kind: "place", title: "A", icon: "a" }] })]],
+    ["a kernel card look", [plugin("demo", { cards: [{ look: "place", title: "A", icon: "a" }] })]],
     [
-      "a card kind of two plugins",
+      "a card look of two plugins",
       [
-        plugin("one", { cards: [{ kind: "box", title: "Box", icon: "box" }] }),
-        plugin("two", { cards: [{ kind: "box", title: "Box", icon: "box" }] }),
+        plugin("one", { cards: [{ look: "external:box", title: "Box", icon: "box" }] }),
+        plugin("two", { cards: [{ look: "external:box", title: "Box", icon: "box" }] }),
       ],
     ],
   ])("rejects %s", (_name, plugins) => {
@@ -86,10 +86,13 @@ describe("createRegistry", () => {
         },
         runs: { allow: () => {} },
       }),
-      storesPlugin({
+      ...valuesPlugins({
         masterKey: "k".repeat(32),
         cards,
         rows: { get: () => null, put() {}, delete() {}, keys: () => [] },
+        graph: () => {
+          throw new Error("no graph in this test");
+        },
       }),
       cfAppPlugin({
         accountId: "acct",
@@ -107,8 +110,12 @@ describe("createRegistry", () => {
     ]);
     const names = [...registry.ops.keys()];
     expect(names).toContain("cf-app.logs_live");
-    expect(names).toContain("stores.inject");
-    // The kernel decodes Wire ops with its own op name schema; every plugin op must pass it.
+    expect(names).toContain("secrets.inject");
+    // The kernel decodes Wire ops with its own op name schema; every plugin op must pass it. A read of a card's keys
+    // names a key in a Wire (`secrets.read.<KEY>`), never the bare op.
+    const wireOps = names.map((name) =>
+      name === "secrets.read" || name === "values.read" ? `${name}.*` : name,
+    );
     expect(() =>
       decodeOpInput("wire.set", {
         wireId: null,
@@ -116,7 +123,7 @@ describe("createRegistry", () => {
         targetId: "r",
         who: "m",
         level: "use",
-        ops: names,
+        ops: wireOps,
         needsPasskey: false,
         asks: null,
         endsAt: null,

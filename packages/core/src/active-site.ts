@@ -16,9 +16,10 @@ import {
   type Level,
   type MemberId,
   type PauseMode,
-} from "@kitshn/core";
+} from "./index.ts";
 import { Schema } from "effect";
-import { SITE_KIND } from "./kinds.ts";
+import { capabilityConfig, secretReadOp, workloadDriver, type CardCapabilities } from "./card.ts";
+import { capabilityWrittenBy, rulesOf as capabilityRules } from "./capability-rules.ts";
 
 /** Every runtime route lives below this prefix. Static uploads may not start with it (`files.publish`). */
 export const ACTIVE_PREFIX = "/_kitshn/";
@@ -61,7 +62,7 @@ export interface SiteLogins {
  */
 export function siteLogins(graph: Graph, cardId: CardId, access: AccessPolicy, now: number): SiteLogins {
   const card = graph.cards.get(cardId);
-  if (card?.kind !== SITE_KIND || !hasActiveFeatures(activeConfigOf(card.body)))
+  if (card === undefined || workloadDriver(card) !== "site" || !hasActiveFeatures(activeConfigOf(card)))
     return { plain: null, passkey: null };
   const minimum: Level = access.bypass ? "use" : "view";
   const grants = effectiveAudience(graph, cardTarget(cardId), now).grants.filter(
@@ -115,7 +116,6 @@ export const DEFAULT_PUBLIC_RATE_LIMIT = { max: 30, windowSec: 60 } as const;
 export const HOOK_TOTAL_FACTOR = 10;
 /** The op names that the rule checks for the grant of a hook, so a Wire with an op list can leave hooks out. */
 export const HOOK_TARGET_OP = "site.hook";
-export const HOOK_STORE_OP = "stores.read";
 /** K-414: the Access service token of one hook target card; every name kitshn makes in Access starts with `kitshn `. */
 export const hookTokenName = (cardId: string) => `kitshn hook ${cardId}`;
 /** The Turnstile token: this header, or this field of a JSON object body (kitshn removes it before delivery). */
@@ -128,7 +128,7 @@ const CardIdSchema = kernelOps["card.move"].input.fields.cardId;
 const HookMethod = Schema.Literals(["POST", "PUT", "PATCH"]);
 export type HookMethod = typeof HookMethod.Type;
 
-/** A key of a `secret-store` card. kitshn reads the value at delivery time, so the config never holds it. */
+/** A secret of a card. kitshn reads the value at delivery time, so the config never holds it. */
 const SecretRef = Schema.Struct({
   storeId: CardIdSchema,
   key: Schema.String.check(Schema.isPattern(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/)),
@@ -160,7 +160,7 @@ export type RateLimit = Exclude<typeof RateLimitSchema.Type, false>;
 
 /**
  * Where a hook delivers. `card`: a kitshn card, whose address kitshn reads from the map at each delivery and which it
- * calls with its own Access service token. `external`: an https URL kept in a `secret-store` key.
+ * calls with its own Access service token. `external`: an https URL kept in a secret of a card.
  */
 export const HookTargetSchema = Schema.Union([
   Schema.Struct({
@@ -187,7 +187,7 @@ export const HookConfigSchema = Schema.Struct({
   /** Calls per visitor in a window. Missing: `DEFAULT_PUBLIC_RATE_LIMIT` when `everyone` holds `use`, else none. */
   rateLimit: Schema.optionalKey(RateLimitSchema),
   maxBodyBytes: Schema.optionalKey(Count(MAX_HOOK_BODY_BYTES)),
-  /** Cloudflare Turnstile: the secret key lives in a `secret-store` key. */
+  /** Cloudflare Turnstile: the secret key lives in a secret of a card. */
   turnstile: Schema.optionalKey(
     Schema.Union([Schema.Literal(false), Schema.Struct({ secretStore: SecretRef })]),
   ),
@@ -526,7 +526,8 @@ const FORBIDDEN_BUTTON_KEYS: ReadonlySet<string> = new Set(["__proto__", "constr
 /**
  * Ops that an Active Site button (`/_kitshn/op/<name>`) may never call: they grant or rewrite access, edit the map
  * topology, read secrets, or export/replace site data. Refusing them prevents a site page from abusing a visitor's
- * broader holdings (`wire.set`, `site.configure` relay, etc.).
+ * broader holdings (`wire.set`, `site.configure` relay, etc.). The ops that write a capability whose rules refuse site
+ * buttons (`allowInSiteButton`: the values of a card, its Actions, its proxy) are refused too.
  */
 const FORBIDDEN_BUTTON_PREFIXES = [
   "wire.",
@@ -539,27 +540,24 @@ const FORBIDDEN_BUTTON_PREFIXES = [
   "machine.",
   "backup.",
   "device.",
-  "store.",
+  // The env of an app names the cards that hold its secrets.
   "stores.",
-  "secret.",
-  "endpoint.",
-  // A page must never define the Actions of a card, which run commands on its machine as the visitor.
-  "actions.",
   // A page must never read or overwrite a visitor's clipboard.
   "clipboard.",
 ] as const;
 const FORBIDDEN_BUTTON_OPS: ReadonlySet<string> = new Set([
-  "site.configure",
-  "site.import",
-  "site.export",
-  "site.sql",
   // A page must never write a visitor's file into the R2 queue of a machine.
   "files.drop_offline",
 ]);
 
 /** Why `op` may not be wired to an Active Site op button, or null. */
 export function opButtonOpProblem(op: string): string | null {
-  if (FORBIDDEN_BUTTON_OPS.has(op) || FORBIDDEN_BUTTON_PREFIXES.some((prefix) => op.startsWith(prefix)))
+  const capability = capabilityWrittenBy(op);
+  if (
+    FORBIDDEN_BUTTON_OPS.has(op) ||
+    FORBIDDEN_BUTTON_PREFIXES.some((prefix) => op.startsWith(prefix)) ||
+    (capability !== null && !capabilityRules(capability).allowInSiteButton)
+  )
     return `An op button may not run ${op}.`;
   return null;
 }
@@ -625,7 +623,7 @@ export function opButtonInput(button: OpButtonConfig, given: JsonObject): JsonOb
 export const InboundAuthSchema = Schema.Union([
   /** A kitshn login (a person, a token leaf or a machine) that holds `use` on the site. */
   Schema.Literal("wire"),
-  /** A shared secret in a `secret-store` key, which the caller sends as a bearer token. */
+  /** A shared secret of a card, which the caller sends as a bearer token. */
   Schema.Struct({ secretStore: SecretRef }),
 ]);
 
@@ -973,26 +971,50 @@ export const hookStores = (hook: HookConfig): SecretRef[] => [
  * Whether the Member that configured a hook still holds full `use` on a card, for `op`. No passkey (no session proves
  * one at delivery time), and an Ask counts as no.
  */
-export function grantUses(
+export const grantUses = (
   graph: Graph,
   grantedBy: string | undefined,
   cardId: string,
   op: string,
   now: number,
+) => grantRuns(graph, grantedBy, cardId, "use", op, now);
+
+/** Whether the Member that configured something still holds `level` on a card for `op`, outright (no passkey, no Ask). */
+export function grantRuns(
+  graph: Graph,
+  grantedBy: string | null | undefined,
+  cardId: string,
+  level: Level,
+  op: string,
+  now: number,
 ): boolean {
-  if (grantedBy === undefined || graph.members.get(grantedBy as MemberId)?.kind !== "leaf") return false;
+  if (
+    grantedBy === undefined ||
+    grantedBy === null ||
+    graph.members.get(grantedBy as MemberId)?.kind !== "leaf"
+  )
+    return false;
+  if (!graph.cards.has(cardId as CardId)) return false;
   return (
     evaluateRule(
       graph,
       {
         caller: grantedBy as MemberId,
         passkey: false,
-        requirements: [{ ...cardTarget(cardId as CardId), level: "use", op }],
+        requirements: [{ ...cardTarget(cardId as CardId), level, op }],
       },
       now,
     ).verdict === "run"
   );
 }
+
+/** Whether the Member that configured a hook or a proxy still reads a secret: `control` narrowed to `secrets.read.<KEY>`. */
+export const grantReadsSecret = (
+  graph: Graph,
+  grantedBy: string | null | undefined,
+  ref: SecretRef,
+  now: number,
+) => grantRuns(graph, grantedBy, ref.storeId, "control", secretReadOp(ref.key), now);
 
 /** Whether Access lets anyone in to a card (an `everyone` Bypass), so a hook sends it no token. */
 export const isPublicCard = (graph: Graph, cardId: CardId, now: number) =>
@@ -1006,8 +1028,7 @@ export function hookTokenCards(graph: Graph, now: number, pauseMode: PauseMode):
   if (pauseMode !== "off") return [];
   const cards = new Set<CardId>();
   for (const site of graph.cards.values()) {
-    if (site.kind !== SITE_KIND) continue;
-    for (const hook of Object.values(activeConfigOf(site.body)?.hooks ?? {})) {
+    for (const hook of Object.values(activeConfigOf(site)?.hooks ?? {})) {
       if (hook.target.kind !== "card") continue;
       const cardId = hook.target.cardId as CardId;
       if (cardId === site.id || !graph.cards.has(cardId) || isPublicCard(graph, cardId, now)) continue;
@@ -1174,10 +1195,16 @@ export interface DeliveryOutcome {
   readonly body: string;
 }
 
-/** The `active` config of a card body, or null when it has none or it does not decode (a plain static site). */
-export function activeConfigOf(body: unknown): ActiveConfig | null {
-  if (typeof body !== "object" || body === null || !("active" in body)) return null;
-  const decoded = Schema.decodeUnknownOption(ActiveConfigSchema)(body.active);
+/**
+ * The Active Site config of a card (its `data` capability), or null when it has none or it does not decode (a plain
+ * static site).
+ */
+export function activeConfigOf(
+  card: { readonly capabilities: CardCapabilities } | null | undefined,
+): ActiveConfig | null {
+  const config = card === null || card === undefined ? null : capabilityConfig(card, "data");
+  if (config === null) return null;
+  const decoded = Schema.decodeUnknownOption(ActiveConfigSchema)(config);
   return decoded._tag === "Some" ? decoded.value : null;
 }
 

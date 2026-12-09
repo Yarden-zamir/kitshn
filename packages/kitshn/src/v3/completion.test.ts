@@ -244,20 +244,37 @@ const STATE = {
   cards: [
     {
       id: "s-personal",
-      kind: "secret-store",
-      title: "Personal Tokens",
+      look: "vault",
+      name: "Personal Tokens",
       roomId: "r-home",
-      body: { hidden: "body-secret" },
+      capabilities: { values_meta: { version: 1, config: { hidden: "config-secret" }, grantedBy: null } },
     },
-    { id: "v-flags", kind: "value-store", title: "Flags", roomId: "r-home", body: {} },
-    { id: "s-my", kind: "secret-store", title: "my store", roomId: "r-home", body: {} },
+    {
+      id: "v-flags",
+      look: "vault",
+      name: "Flags",
+      roomId: "r-home",
+      capabilities: { values_meta: { version: 1, config: {}, grantedBy: null } },
+    },
+    {
+      id: "s-my",
+      look: "vault",
+      name: "my store",
+      roomId: "r-home",
+      capabilities: { values_meta: { version: 1, config: {}, grantedBy: null } },
+    },
     {
       id: "web",
-      kind: "compose-app",
-      title: "Web",
+      look: "compose",
+      name: "Web",
       roomId: "r-home",
-      body: {
-        actions: { migrate: { title: "Run migrations", run: ["npm", "run", "migrate"], level: "use" } },
+      capabilities: {
+        workload: { version: 1, config: { driver: "compose" }, grantedBy: null },
+        actions: {
+          version: 1,
+          config: { migrate: { title: "Run migrations", run: ["npm", "run", "migrate"], level: "use" } },
+          grantedBy: null,
+        },
       },
     },
   ],
@@ -355,9 +372,9 @@ describe("names from kitshn", () => {
     expect(Date.now() - started).toBeLessThan(1000);
   });
 
-  it("keeps the body of each card and every Ask out of the state names", async () => {
+  it("keeps the configs of each card and every Ask out of the state names", async () => {
     const names = JSON.stringify(await source().state());
-    expect(names).not.toContain("body-secret");
+    expect(names).not.toContain("config-secret");
     expect(names).not.toContain("Bearer");
   });
 });
@@ -463,13 +480,8 @@ describe("kitshn __complete", () => {
   it("completes names with no Ask allowed, and caches names only, never values", async () => {
     server = await fakeKitshn((call) => {
       if (call.path === "/op/state.read") return run(STATE);
-      if (call.path === "/op/stores.list")
-        return run({
-          kind: "value-store",
-          keys: [{ key: "MODE" }],
-          values: { MODE: "value-secret" },
-          previewValues: {},
-        });
+      if (call.path === "/op/secrets.list")
+        return run({ keys: [{ key: "MODE", secret: false, value: "value-secret" }] });
       return {
         json: {
           jsonrpc: "2.0",

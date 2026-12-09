@@ -9,7 +9,8 @@ import {
   type Verifier,
   type WireId,
 } from "@kitshn/core/client";
-import { listRooms } from "../db/store.ts";
+import { listCards, listRooms } from "../db/store.ts";
+import { toCard } from "../kernel/graph.ts";
 
 const asVerifier = (value: string): Verifier => {
   const verifier = VERIFIERS.find((each) => each === value);
@@ -41,22 +42,7 @@ export function readV3GraphInput(sql: SqlStorage): GraphInput {
       id: room.id as RoomId,
       parentRoomId: room.parentRoomId as RoomId | null,
     })),
-    cards: sql
-      .exec<{
-        id: string;
-        kind: string;
-        place_id: string | null;
-        room_id: string;
-        body: string;
-      }>("SELECT * FROM cards ORDER BY id")
-      .toArray()
-      .map((row) => ({
-        id: row.id as CardId,
-        kind: row.kind,
-        placeId: row.place_id as CardId | null,
-        roomId: row.room_id as RoomId,
-        body: JSON.parse(row.body) as unknown,
-      })),
+    cards: listCards(sql).map(toCard),
     members: sql
       .exec<MemberRow>("SELECT * FROM members ORDER BY id")
       .toArray()

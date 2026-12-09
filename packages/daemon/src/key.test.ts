@@ -1,4 +1,4 @@
-import { parsePrivateKey, signText, verifyText } from "@kitshn/edge/machine";
+import { parsePrivateKey, signText, verifyText } from "@kitshn/core/machine";
 import { describe, expect, it } from "vitest";
 
 const base64url = (hex: string) => Buffer.from(hex, "hex").toString("base64url");

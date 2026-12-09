@@ -19,6 +19,8 @@ import {
   type Target,
   type Wire,
   type WireId,
+  type Card,
+  type JsonObject,
 } from "@kitshn/core/client";
 import { isRecord } from "../lib/kernel.ts";
 import { PRIVATE_ROOM_ID } from "./model.ts";
@@ -86,10 +88,21 @@ export function applyCall(snapshot: RoomsSnapshot, call: Call, newId: string): R
       });
     }
     case "card.create": {
-      const { kind, roomId, placeId, body } = call.input;
-      return withGraph({
-        cards: [...graph.cards, { id: newId as CardId, kind, roomId, placeId, body }],
-      });
+      const { name, roomId, placeId, notes, capabilities } = call.input;
+      const card: Card = {
+        id: newId as CardId,
+        roomId,
+        placeId,
+        name,
+        icon: null,
+        notes: notes ?? "",
+        links: [],
+        tags: [],
+        capabilities: Object.fromEntries(
+          Object.entries(capabilities).map(([key, config]) => [key, { version: 1, config, grantedBy: null }]),
+        ),
+      };
+      return withGraph({ cards: [...graph.cards, card] });
     }
     case "card.delete": {
       const { cardId } = call.input;
@@ -106,14 +119,37 @@ export function applyCall(snapshot: RoomsSnapshot, call: Call, newId: string): R
       });
     }
     case "card.set_data": {
-      const { cardId, data } = call.input;
+      const { cardId, ...fields } = call.input;
       return withGraph({
-        cards: graph.cards.map((card) =>
-          card.id === cardId
-            ? { ...card, body: { ...(isRecord(card.body) ? card.body : {}), ...data } }
-            : card,
-        ),
+        cards: graph.cards.map((card) => (card.id === cardId ? { ...card, ...fields } : card)),
       });
+    }
+    case "card.set_capability": {
+      const { cardId, capability, config } = call.input;
+      return withGraph({
+        cards: graph.cards.map((card) => {
+          if (card.id !== cardId) return card;
+          const version = (card.capabilities[capability]?.version ?? 0) + 1;
+          return {
+            ...card,
+            capabilities: { ...card.capabilities, [capability]: { version, config, grantedBy: null } },
+          };
+        }),
+      });
+    }
+    case "card.remove_capability": {
+      const { cardId, capability } = call.input;
+      return withGraph({
+        cards: graph.cards.map((card) => {
+          if (card.id !== cardId) return card;
+          const { [capability]: _, ...rest } = card.capabilities;
+          return { ...card, capabilities: rest };
+        }),
+      });
+    }
+    case "card.set_tags": {
+      const { cardId, tags } = call.input;
+      return withGraph({ cards: graph.cards.map((card) => (card.id === cardId ? { ...card, tags } : card)) });
     }
     case "member.set": {
       const { memberId, ...fields } = call.input;
@@ -149,19 +185,20 @@ export function applyCall(snapshot: RoomsSnapshot, call: Call, newId: string): R
       });
     }
     case "place.set_labels": {
-      // Same body shape as the kernel: labels live in `body.machine` when the place has a machine, else in `body`.
+      // The same config shape as the kernel: labels live in `machine` of the place when it has one, else at its top.
       const { placeId, labels } = call.input;
       return withGraph({
         cards: graph.cards.map((card) => {
-          if (card.id !== placeId) return card;
-          const body = isRecord(card.body) ? card.body : {};
-          const machine = isRecord(body["machine"]) ? body["machine"] : null;
+          const place = card.capabilities.place;
+          if (card.id !== placeId || place === undefined) return card;
+          const machine = isRecord(place.config["machine"]) ? place.config["machine"] : null;
+          const config: JsonObject =
+            machine !== null
+              ? { ...place.config, machine: { ...(machine as JsonObject), labels: [...labels] } }
+              : { ...place.config, labels: [...labels] };
           return {
             ...card,
-            body:
-              machine !== null
-                ? { ...body, machine: { ...machine, labels: [...labels] } }
-                : { ...body, labels: [...labels] },
+            capabilities: { ...card.capabilities, place: { ...place, version: place.version + 1, config } },
           };
         }),
       });

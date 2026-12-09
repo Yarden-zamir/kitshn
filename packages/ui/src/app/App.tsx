@@ -2,7 +2,6 @@
 // the dialogs, the `⌘K` palette and the toasts. main.tsx gives it the built-in demo source for `?demo=1`, or the Worker source (`callOp` and `/ws`).
 import {
   GraphError,
-  PLACE_KIND,
   buildGraph,
   cardTarget,
   type Card,
@@ -13,6 +12,7 @@ import {
   type MemberId,
   type RoomId,
   type Target,
+  cardLook,
 } from "@kitshn/core/client";
 import {
   Suspense,
@@ -83,7 +83,6 @@ import { EndpointEditor } from "../viewers/EndpointEditor.tsx";
 import { ActiveSitePanel } from "../viewers/ActiveSitePanel.tsx";
 import { AppTabs, CardTabBar, type AppTab } from "../viewers/AppTabs.tsx";
 import { CardStats } from "../viewers/CardStats.tsx";
-import { COMPOSE_APP_KIND, ENDPOINT_KIND, SITE_KIND } from "@kitshn/edge/kinds";
 import { appKindOf } from "../rooms/app-ops.ts";
 import { isStoreCard } from "../viewers/stores.ts";
 import { BackupsPanel } from "../panels/BackupsPanel.tsx";
@@ -621,8 +620,8 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
         group: "Card",
         label: face.title,
         icon: glyph(face.icon),
-        hint: kindLabel(each.kind),
-        keywords: `${each.kind} ${face.address ?? ""}`,
+        hint: kindLabel(cardLook(each)),
+        keywords: `${cardLook(each)} ${face.address ?? ""}`,
         run: () => {
           map.current?.focusRoom(each.roomId);
           openCardPanel(each.id);
@@ -1150,12 +1149,12 @@ function CardPanel({
   const logsOf = () => ({
     source,
     id: card.id,
-    kind: card.kind,
+    kind: cardLook(card),
     stream: source.logs(card),
     passkeyStream: source.logs(card, { passkey: true }),
   });
   const [logsEntry, setLogsEntry] = useState(logsOf);
-  if (logsEntry.source !== source || logsEntry.id !== card.id || logsEntry.kind !== card.kind) {
+  if (logsEntry.source !== source || logsEntry.id !== card.id || logsEntry.kind !== cardLook(card)) {
     setLogsEntry(logsOf());
   }
   const logs = logsEntry.stream;
@@ -1163,10 +1162,10 @@ function CardPanel({
   const logsGated = logs === null ? null : logsGate(graph, snapshot.viewer, card, now, gateOpts);
   const host = card.placeId === null ? undefined : graph.cards.get(card.placeId);
   const [tab, setTab] = useState<AppTab>("overview");
-  const app = appKindOf(card.kind) !== null;
-  const place = card.kind === PLACE_KIND;
-  const site = card.kind === SITE_KIND;
-  const endpoint = card.kind === ENDPOINT_KIND;
+  const app = appKindOf(cardLook(card)) !== null;
+  const place = cardLook(card) === "place";
+  const site = cardLook(card) === "site";
+  const endpoint = cardLook(card) === "proxy";
   const [siteTab, setSiteTab] = useState<SiteTab>("overview");
   const siteTabs = useId();
   return (
@@ -1207,7 +1206,7 @@ function CardPanel({
       )}
       <div className="card-panel" hidden={(app && tab !== "overview") || (site && siteTab !== "overview")}>
         <div className="card-panel-row">
-          <Tag>{card.kind}</Tag>
+          <Tag>{cardLook(card)}</Tag>
           {/* A machine shows its live connection in its details below. */}
           {!place && (
             <>
@@ -1253,7 +1252,7 @@ function CardPanel({
             {activity.text !== null && <span className="mono">{activity.text}</span>}
           </p>
         )}
-        {card.kind === COMPOSE_APP_KIND && card.placeId !== null && (
+        {cardLook(card) === "compose" && card.placeId !== null && (
           <CardStats
             cardId={card.id}
             title={face.title}
@@ -1319,7 +1318,7 @@ function CardPanel({
             startLabel="Open live logs"
           />
         )}
-        {FILE_KINDS.has(card.kind) && <FileViewer onUpload={(file) => source.upload(card.id, file)} />}
+        {FILE_KINDS.has(cardLook(card)) && <FileViewer onUpload={(file) => source.upload(card.id, file)} />}
       </div>
     </OverlayPanel>
   );

@@ -7,7 +7,7 @@
 //    one means a dead link, such as the half-open socket that a Worker deploy can leave: the daemon drops the socket
 //    and connects again.
 // The daemon reads no other message before `accepted`. A message that does not decode closes the connection.
-import { connectText, fingerprintOf, signText, type MachinePrivateKey } from "@kitshn/edge/machine";
+import { connectText, fingerprintOf, signText, type MachinePrivateKey } from "@kitshn/core/machine";
 import type { CardHealth, CardId, DaemonGrants, JobId } from "@kitshn/core/client";
 import { KEEPALIVE_MS, type SignalName } from "@kitshn/core/client";
 import type {

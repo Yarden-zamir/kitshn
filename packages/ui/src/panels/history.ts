@@ -13,7 +13,7 @@ import {
   type Wire,
   type WireId,
 } from "@kitshn/core/client";
-import { categoriesOf, matchesWords, type ChangeDetail, type HistoryItem } from "@kitshn/edge/history";
+import { categoriesOf, matchesWords, type ChangeDetail, type HistoryItem } from "@kitshn/core/history";
 import type { IconName } from "../primitives/Icons.tsx";
 import type { TagTone } from "../primitives/Tag.tsx";
 import { formatChangeText } from "../rooms/EntityText.tsx";
@@ -177,9 +177,30 @@ function graphWith(graph: Graph, detail: ChangeDetail, side: "before" | "after")
       case "rooms":
         put(rooms, entry.id as RoomId, entry[side]);
         break;
-      case "cards":
-        put(cards, entry.id as CardId, entry[side]);
+      case "cards": {
+        // The card row comes back with the capabilities that the graph holds; each capability is an entry of its own.
+        const row = entry[side];
+        const current = cards.get(entry.id as CardId);
+        put(
+          cards,
+          entry.id as CardId,
+          row === null ? null : ({ ...row, capabilities: current?.capabilities ?? {} } as Card),
+        );
         break;
+      }
+      case "card_capabilities": {
+        const current = cards.get(entry.cardId as CardId);
+        if (current === undefined) break;
+        const { [entry.capability]: _, ...rest } = current.capabilities as Record<string, unknown>;
+        const value = entry[side];
+        cards.set(current.id, {
+          ...current,
+          capabilities: (value === null
+            ? rest
+            : { ...rest, [entry.capability]: value }) as Card["capabilities"],
+        });
+        break;
+      }
       case "wires":
         put(wires, entry.id as WireId, entry[side]);
         break;
@@ -271,6 +292,7 @@ const text = (value: unknown): string | null =>
 const ROW_NOUN: Record<ChangeDetail["entries"][number]["table"], string> = {
   rooms: "Room",
   cards: "Card",
+  card_capabilities: "Capability",
   wires: "Wire",
   members: "Member",
 };

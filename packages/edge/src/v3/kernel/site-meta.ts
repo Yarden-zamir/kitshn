@@ -1,7 +1,7 @@
 // The metadata of a card's own web address (`GET /api/cards/<cardId>/meta`) and its favicon (`.../favicon`): title,
 // description, preview image, favicon and whether the admin host may show it in a frame. kitshn fetches only the
 // address that the card holds, never a URL of the request, and each hop must pass `urlProblem` (no SSRF).
-import type { Card, CardId } from "@kitshn/core";
+import { addressConfigs, type Card, type CardId } from "@kitshn/core";
 import { ICON_LIMIT, iconType } from "kitshn/icon";
 import { Option, Schema } from "effect";
 import { SiteMeta } from "../shared/reads.ts";
@@ -76,15 +76,20 @@ const firstText = (value: unknown): string | null => {
  * `hostnames[0]`, then the v2 copy `v2.addresses[0]`. A bare hostname means https.
  */
 export function cardAddress(card: Card): { readonly url: URL; readonly allowHttp: boolean } | string {
-  const body = Option.getOrNull(Schema.decodeUnknownOption(AddressBody)(card.body));
-  const raw =
-    body === null
+  const addressOf = (config: unknown) => {
+    const body = Option.getOrNull(Schema.decodeUnknownOption(AddressBody)(config));
+    return body === null
       ? null
       : (firstText(body.address) ??
-        firstText(body.url) ??
-        firstText(body.hostname) ??
-        firstText(body.hostnames) ??
-        firstText(body.v2?.addresses));
+          firstText(body.url) ??
+          firstText(body.hostname) ??
+          firstText(body.hostnames) ??
+          firstText(body.v2?.addresses));
+  };
+  const raw =
+    addressConfigs(card)
+      .map(addressOf)
+      .find((address) => address !== null) ?? null;
   if (raw === null) return `Card ${card.id} has no web address.`;
   const explicit = raw.includes("://");
   const text = explicit ? raw : `https://${raw}`;

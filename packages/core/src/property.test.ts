@@ -7,7 +7,6 @@ import { buildGraph } from "./build.ts";
 import {
   EVERYONE_MEMBER_ID,
   LEVELS,
-  PLACE_KIND,
   KITSHN_ROOM_ID,
   PRIVATE_ROOM_ID,
   atLeast,
@@ -19,6 +18,7 @@ import {
   type Target,
   type Wire,
 } from "./model.ts";
+import { isPlaceCard } from "./card.ts";
 import { evaluateRule, type Requirement } from "./rule.ts";
 import { RANDOM_NOW, RANDOM_OPS, randomGraph } from "./testkit.ts";
 
@@ -93,7 +93,7 @@ function oracle(input: GraphInput) {
       const member = memberOf(leaf);
       if (member?.kind !== "leaf") return false;
       if (member.verifier === "place")
-        return input.cards.some((card) => card.id === member.externalId && card.kind === PLACE_KIND);
+        return input.cards.some((card) => card.id === member.externalId && isPlaceCard(card));
       return member.verifier === "person" || member.verifier === "token";
     },
     /** The daemon grant tables also hold places (the direct path). */

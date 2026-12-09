@@ -1,3 +1,4 @@
+import { kindCard } from "./kind-card.ts";
 import type { Card, CardId, RoomId } from "@kitshn/core/client";
 import { describe, expect, it } from "vitest";
 import { endpointLine } from "../viewers/endpoint.ts";
@@ -5,26 +6,27 @@ import { cardFace, kindLabel } from "./face.ts";
 
 describe("card kind labels", () => {
   it("names a known kind, and reads an unknown plugin kind as its own words", () => {
-    expect(kindLabel("cf-app")).toBe("Cloudflare Worker");
+    expect(kindLabel("cf-worker")).toBe("Cloudflare Worker");
     expect(kindLabel("site.static")).toBe("Static site");
     expect(kindLabel("my-plugin.thing_kind")).toBe("My plugin thing kind");
   });
 });
 
 describe("endpoint cards", () => {
-  const endpoint = (body: unknown): Card => ({
-    id: "ep" as CardId,
-    kind: "endpoint",
-    roomId: "r" as RoomId,
-    placeId: null,
-    body,
-  });
+  const endpoint = (body: unknown): Card =>
+    kindCard({
+      id: "ep" as CardId,
+      kind: "endpoint",
+      roomId: "r" as RoomId,
+      placeId: null,
+      body,
+    });
 
   it("draw a plug, take their name as title, and have no web address to preview", () => {
     const face = cardFace(
       endpoint({ name: "Anthropic API", endpoint: { baseUrl: "https://api.anthropic.com" } }),
     );
-    expect(kindLabel("endpoint")).toBe("Endpoint");
+    expect(kindLabel("proxy")).toBe("API proxy");
     expect(face.icon).toEqual({ kind: "glyph", name: "plug" });
     expect(face.title).toBe("Anthropic API");
     expect(face.address).toBeNull();
@@ -40,18 +42,19 @@ describe("endpoint cards", () => {
     );
     expect(endpointLine(endpoint({ name: "new" }))).toBe("Not configured");
     expect(endpointLine(endpoint({ endpoint: { baseUrl: "not a url" } }))).toBe("Not configured");
-    expect(endpointLine({ ...endpoint({}), kind: "site" })).toBeNull();
+    expect(endpointLine(kindCard({ id: "ep", kind: "site", roomId: "r", body: {} }))).toBeNull();
   });
 });
 
 describe("card address", () => {
-  const card = (body: unknown): Card => ({
-    id: "c" as CardId,
-    kind: "site",
-    roomId: "r" as RoomId,
-    placeId: null,
-    body,
-  });
+  const card = (body: unknown): Card =>
+    kindCard({
+      id: "c" as CardId,
+      kind: "site",
+      roomId: "r" as RoomId,
+      placeId: null,
+      body,
+    });
   const address = (body: unknown) => cardFace(card(body)).address;
 
   it("reads the fields of native v3 cards in the order of the Worker's site meta", () => {

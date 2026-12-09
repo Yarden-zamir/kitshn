@@ -33,13 +33,13 @@ export const keysMatch = (name: RegExp, what: string) =>
     (record: Readonly<Record<string, unknown>>) =>
       Object.keys(record).every((key) => name.test(key)) || `${what} names of the form ${name.source}`,
   );
-/** An environment variable name, as `stores.inject` hands store keys to a process. */
+/** An environment variable name, as `secrets.inject` hands store keys to a process. */
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 const Env = Schema.Record(Schema.String, Schema.String.check(Schema.isMaxLength(32_768))).check(
   Schema.isMaxProperties(100),
   keysMatch(ENV_NAME, "variable"),
 );
-/** The `secret-store` and `value-store` cards whose keys the process gets as variables. Each needs `use`. */
+/** The cards whose keys the process gets as variables. Each needs `control` with `secrets.read.*`. */
 export const ExecStores = Schema.Array(CardId).check(Schema.isMaxLength(10), Schema.isUnique());
 /** A POSIX account name, as `useradd` takes it. */
 const PosixUser = Schema.String.check(Schema.isPattern(/^[a-z_][a-z0-9_-]{0,31}\$?$/));

@@ -22,7 +22,14 @@ const STATE = {
     { placeId: "place-1", name: "box", connected: true },
     { placeId: "place-2", name: "Pi", connected: false },
   ],
-  cards: [{ id: "web", kind: "compose-app", placeId: "place-1", body: {} }],
+  cards: [
+    {
+      id: "web",
+      look: "compose",
+      placeId: "place-1",
+      capabilities: { workload: { config: { driver: "compose" } } },
+    },
+  ],
   myAsks: [],
   asksToAnswer: [],
   zone: "example.com",
@@ -165,7 +172,7 @@ describe("kitshn send", () => {
       [["send", "nope.txt", "box"], "No file at nope.txt"],
       [["send", "folder", "box"], "is a folder"],
       [["send", "a.txt", "box", "--name", "../x"], "name a file, not a path"],
-      [["send", "a.txt", "web"], "web is a compose-app card, not a machine"],
+      [["send", "a.txt", "web"], "web is a compose card, not a machine"],
       [["send", "a.txt", "ghost"], "No machine is named ghost"],
       [["send", "a.txt"], "send needs a file and a machine"],
     ];

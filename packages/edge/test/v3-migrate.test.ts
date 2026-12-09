@@ -2,7 +2,7 @@ import { KITSHN_ROOM_ID, buildGraph, checkK105, validateGraph } from "@kitshn/co
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
-import type { Machine } from "../src/v3/shared/machine.ts";
+import type { Machine } from "@kitshn/core/machine";
 import {
   ADMIN_RESOURCE_ID,
   type Actor,
@@ -42,6 +42,7 @@ import {
 } from "../src/v3/migrate/import.ts";
 import { migrate } from "../src/v3/migrate/v2/migrations.ts";
 import type { V3Migrate } from "./v3-migrate-worker.ts";
+import { legacyCard } from "../src/v3/db/testkit.ts";
 
 /** WP1.4: the in-place import of a v2 Durable Object, in a real SQLite Durable Object. */
 
@@ -403,12 +404,13 @@ describe("importV2", () => {
       // Kind levels below the circle level, a share end and a card end each keep the card out of a Room.
       expect(roomOf("wiki")).toBe("private");
       expect(roomOf("demo")).toBe("private");
+      // A kind of kitshn 2 that v3 serves with no plugin keeps its kind as the type of `external:kitshn2`.
       expect(getCard(sql, "t3")).toMatchObject({
-        kind: "t3.app",
+        capabilities: { "external:kitshn2": { config: { type: "t3.app" } } },
         placeId: machine.id,
         roomId: roomIdOf("friends"),
       });
-      expect(getCard(sql, machine.id)?.kind).toBe("place");
+      expect(getCard(sql, machine.id)?.capabilities.place).toBeDefined();
       expect(wiresOn(sql, "card", "wiki")).toMatchObject([{ level: "view", endsAt: NOW + 30 * MINUTE }]);
     });
   });
@@ -421,36 +423,46 @@ describe("importV2", () => {
       const face = { status: "online", address: "app.example.com" };
       // v2 clamped both shares to `view`; v3 keeps `control` of ops (its Room) and `use` of friends (a card Wire).
       expect(getCard(sql, "app")).toMatchObject({
-        kind: "compose-app",
+        name: "app",
         placeId: machine.id,
         roomId: roomIdOf("ops"),
-        body: { name: "app", title: "app", ...face, project: "app", v2: { kind: "site.compose" } },
+        capabilities: {
+          workload: {
+            config: { driver: "compose", name: "app", ...face, project: "app", v2: { kind: "site.compose" } },
+          },
+        },
       });
       expect(wiresOn(sql, "room", roomIdOf("ops"))).toMatchObject([
         { who: roomIdOf("ops"), level: "control" },
       ]);
       expect(wiresOn(sql, "card", "app")).toMatchObject([{ who: roomIdOf("friends"), level: "use" }]);
       expect(getCard(sql, "api")).toMatchObject({
-        kind: "cf-app",
+        name: "api",
         roomId: roomIdOf("friends"),
-        body: {
-          title: "api",
-          status: "online",
-          address: "api.example.com",
-          script: "kitshn-api",
-          hostnames: [],
+        capabilities: {
+          workload: {
+            config: {
+              driver: "cf-worker",
+              status: "online",
+              address: "api.example.com",
+              script: "kitshn-api",
+              hostnames: [],
+            },
+          },
         },
       });
       // A Worker with no deploy has no script, so it stays a v2 card with its face.
       expect(getCard(sql, "draft")).toMatchObject({
-        kind: "site.worker",
+        name: "draft",
         roomId: roomIdOf("friends"),
-        body: { title: "draft", status: "online" },
+        capabilities: { "external:kitshn2": { config: { type: "site.worker", status: "online" } } },
       });
       // An origin-served static site keeps its kind, so R2 never answers its address.
       expect(getCard(sql, "blog")).toMatchObject({
-        kind: "site.static",
-        body: { title: "blog", address: "blog.example.com" },
+        name: "blog",
+        capabilities: {
+          "external:kitshn2": { config: { type: "site.static", address: "blog.example.com" } },
+        },
       });
       expect(getMeta(sql, NATIVE_UPGRADE_KEY)).toBe(String(NOW));
       expect(upgradeImportedV2(storage, NOW)).toEqual({ status: "already-upgraded" });
@@ -469,7 +481,7 @@ describe("importV2", () => {
         ["api", "site.worker"],
       ] as const) {
         const card = getCard(sql, id)!;
-        putCard(sql, { ...card, kind, roomId: "private", body: { name: id, v2: { kind } } });
+        putCard(sql, legacyCard({ ...card, kind, roomId: "private", body: { name: id, v2: { kind } } }));
         for (const circleId of id === "app" ? ["ops", "friends"] : ["friends"])
           putWire(sql, {
             id: `w:${id}:${circleId}`,
@@ -485,7 +497,7 @@ describe("importV2", () => {
       }
       // v3 edits since the import: `both` got a new title, and the friends Wire of `app` was deleted.
       const both = getCard(sql, "both")!;
-      putCard(sql, { ...both, body: { title: "edited" } });
+      putCard(sql, { ...both, name: "edited" });
       deleteWire(sql, "w:app:friends");
       addChange(sql, {
         at: NOW,
@@ -517,10 +529,15 @@ describe("importV2", () => {
         removedWires: ["w:api:friends", "w:app:ops"],
         kept: ["cards/both", "wires/w:app:friends"],
       });
-      expect(getCard(sql, "app")).toMatchObject({ kind: "compose-app", roomId: roomIdOf("ops") });
-      expect(getCard(sql, "api")).toMatchObject({ kind: "cf-app", body: { script: "kitshn-api" } });
+      expect(getCard(sql, "app")).toMatchObject({
+        capabilities: { workload: { config: { driver: "compose" } } },
+        roomId: roomIdOf("ops"),
+      });
+      expect(getCard(sql, "api")).toMatchObject({
+        capabilities: { workload: { config: { driver: "cf-worker", script: "kitshn-api" } } },
+      });
       expect(getCard(sql, "draft")?.roomId).toBe(roomIdOf("ops"));
-      expect(getCard(sql, "both")?.body).toEqual({ title: "edited" });
+      expect(getCard(sql, "both")?.name).toBe("edited");
       // A Wire that v3 deleted stays deleted.
       expect(wiresOn(sql, "card", "app")).toEqual([]);
       expect(wiresOn(sql, "card", "api")).toEqual([]);

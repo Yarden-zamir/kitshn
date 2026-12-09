@@ -1,6 +1,7 @@
 // The operations section of the card panel: Problems from `diagnostics.read`, the Action buttons, the Jobs of
 // `jobs.list` with their output, Attach and Stop, Remove and Tear down with their confirm, and the warning of
 // `card.delete` on an app card whose app may still run.
+import { kindCard } from "./kind-card.ts";
 import {
   buildGraph,
   type AskId,
@@ -27,14 +28,10 @@ import type { JobsSource } from "./jobs.ts";
 
 beforeEach(() => localStorage.clear());
 
-const card = (id: string, kind: string, extra: Partial<Card> = {}): Card => ({
-  id: id as CardId,
-  kind,
-  placeId: null,
-  roomId: "home" as RoomId,
-  body: { title: id },
-  ...extra,
-});
+const card = (id: string, kind: string, extra: Partial<Card> & { readonly body?: object } = {}): Card => {
+  const { body, ...rest } = extra;
+  return { ...kindCard({ id, kind, roomId: "home", body: body ?? { title: id } }), ...rest };
+};
 
 const diagnostics = (patch: Partial<CardDiagnostics> = {}) =>
   ({

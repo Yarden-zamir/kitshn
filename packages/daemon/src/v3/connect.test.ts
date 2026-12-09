@@ -4,7 +4,7 @@ import {
   newMachineKey,
   verifyText,
   type MachinePrivateKey,
-} from "@kitshn/edge/machine";
+} from "@kitshn/core/machine";
 import type { ServerWebSocket } from "bun";
 import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -103,6 +103,7 @@ const waits = { started: [] as Array<string | null>, aborted: [] as Array<string
 const demo: MachinePlugin = {
   name: "demo",
   version: "1.0.0",
+  capability: { targets: ["place"] },
   exposures: () => [
     { kind: "tunnel", cardId: C("app"), hostname: "app.example.com", service: { kind: "port", port: 3000 } },
   ],
@@ -208,6 +209,7 @@ describe("/connect handshake (K-1704)", () => {
         plugin: "demo",
         version: "1.0.0",
         external: false,
+        capability: { targets: ["place"] },
         ops: [
           { name: "demo.echo", mode: "call", level: "use" },
           { name: "demo.wait", mode: "call", level: "use" },

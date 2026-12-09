@@ -1,5 +1,5 @@
 // The face of a card (plugin capability 1). Its own module, so the ask route reads card titles without the map code.
-import { ZONE_KIND, type Card } from "@kitshn/core/client";
+import { cardLook, externalPluginOf, lookConfig, type Card } from "@kitshn/core/client";
 import { DOT_STATES, type DotState } from "../primitives/Dot.tsx";
 import type { IconName } from "../primitives/Icons.tsx";
 
@@ -15,50 +15,59 @@ export interface CardFace {
 }
 
 /**
- * The icon and spoken label of the built-in and imported v2 card kinds. A plugin card names its own icon in its body.
- * Limit: no plugin or registry gives kind labels to the browser, so this table holds them. Revisit when `/api/state`
- * lists the card kinds of the installed plugins.
+ * The icon and spoken label of each card look (`cardLook`), and of the kitshn 2 types that an imported card keeps in
+ * its `external:kitshn2` capability. A plugin card names its own icon in its config. Limit: no plugin or registry gives
+ * labels to the browser, so this table holds them. Revisit with the capability-driven map.
  */
-const KINDS: Partial<Record<string, { readonly icon: IconName; readonly label: string }>> = {
-  admin: { icon: "admin", label: "Admin" },
-  "kitshn.admin": { icon: "admin", label: "Admin" },
+const LOOKS: Partial<Record<string, { readonly icon: IconName; readonly label: string }>> = {
   place: { icon: "machine", label: "Machine" },
-  machine: { icon: "machine", label: "Machine" },
-  "compose-app": { icon: "stack", label: "Compose app" },
-  "site.compose": { icon: "stack", label: "Compose app" },
-  "cf-app": { icon: "cloud", label: "Cloudflare Worker" },
-  "site.worker": { icon: "cloud", label: "Cloudflare Worker" },
+  compose: { icon: "stack", label: "Compose app" },
+  "cf-worker": { icon: "cloud", label: "Cloudflare Worker" },
   file: { icon: "file", label: "File" },
-  page: { icon: "file", label: "Page" },
-  folder: { icon: "folder", label: "Folder" },
   site: { icon: "globe", label: "Static site" },
-  [ZONE_KIND]: { icon: "globe", label: "DNS zone" },
-  "site.static": { icon: "globe", label: "Static site" },
-  "site.live": { icon: "plug", label: "Live site" },
-  "secret-store": { icon: "lock", label: "Secret store" },
-  endpoint: { icon: "plug", label: "Endpoint" },
-  "value-store": { icon: "database", label: "Value store" },
+  zone: { icon: "globe", label: "DNS zone" },
+  vault: { icon: "lock", label: "Vault" },
+  proxy: { icon: "plug", label: "API proxy" },
   "local-port": { icon: "plug", label: "Local port" },
   port: { icon: "game", label: "Port" },
   repo: { icon: "branch", label: "Repository" },
+  actions: { icon: "bolt", label: "Actions" },
+  plain: { icon: "card", label: "Card" },
+  "kitshn.admin": { icon: "admin", label: "Admin" },
+  page: { icon: "file", label: "Page" },
+  "site.compose": { icon: "stack", label: "Compose app" },
+  "site.worker": { icon: "cloud", label: "Cloudflare Worker" },
+  "site.static": { icon: "globe", label: "Static site" },
+  "site.live": { icon: "plug", label: "Live site" },
   "repo.group": { icon: "branch", label: "Repository group" },
-  t3code: { icon: "bot", label: "T3 Code" },
+  "external:t3code": { icon: "bot", label: "T3 Code" },
   "t3.app": { icon: "bot", label: "T3 Code app" },
+  "t3-app": { icon: "bot", label: "T3 Code app" },
   "t3.agents": { icon: "bot", label: "T3 Code agents" },
   "claude-proxy.endpoint": { icon: "plug", label: "Claude proxy" },
+  "claude-proxy-endpoint": { icon: "plug", label: "Claude proxy" },
 };
 
-/** The spoken name of a card kind: `Compose app` for `compose-app`; an unknown kind reads as its own words. */
-export function kindLabel(kind: string): string {
-  const known = KINDS[kind]?.label;
+/** What a card is, for its icon and label: its look, or the kitshn 2 type of an imported card. */
+export function lookOf(card: Card): string {
+  const look = cardLook(card);
+  const type = lookConfig(card)["type"];
+  return externalPluginOf(look) !== null && typeof type === "string" && LOOKS[type] !== undefined
+    ? type
+    : look;
+}
+
+/** The spoken name of a card look: `Compose app` for `compose`; an unknown one reads as its own words. */
+export function kindLabel(look: string): string {
+  const known = LOOKS[look]?.label;
   if (known !== undefined) return known;
-  const words = [...kind]
+  const words = [...(externalPluginOf(look) ?? look)]
     .map((char) => ("-._".includes(char) ? " " : char))
     .join("")
     .split(" ")
     .filter(Boolean)
     .join(" ");
-  return words === "" ? kind : words.charAt(0).toUpperCase() + words.slice(1);
+  return words === "" ? look : words.charAt(0).toUpperCase() + words.slice(1);
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -81,22 +90,26 @@ const addressOf = (body: Record<string, unknown>, v2: Record<string, unknown> | 
   firstText(body.hostnames) ??
   firstText(v2?.addresses);
 
-const iconOf = (own: string | null, kind: string): CardIcon =>
-  own !== null ? { kind: "text", text: own } : { kind: "glyph", name: KINDS[kind]?.icon ?? "card" };
+const iconOf = (own: string | null, look: string): CardIcon =>
+  own !== null ? { kind: "text", text: own } : { kind: "glyph", name: LOOKS[look]?.icon ?? "card" };
 
 const statusOf = (raw: string | null): DotState => {
   if (raw === "running") return "online";
   return DOT_STATES.find((state) => state === raw) ?? "unknown";
 };
 
-/** Plugin capability 1 (title, icon, status) read from the opaque card body, with safe fallbacks for imported v2 bodies. */
+/** The face of a card (title, icon, status, address): its name, and the config of its look, with fallbacks for v2 cards. */
 export function cardFace(card: Card): CardFace {
-  const body = isRecord(card.body) ? card.body : {};
+  const body: Record<string, unknown> = lookConfig(card);
   const v2 = isRecord(body.v2) ? body.v2 : null;
   return {
-    title: text(body.title) ?? text(body.name) ?? text(v2?.name) ?? card.id,
-    icon: iconOf(text(body.icon), card.kind),
+    title: text(card.name) ?? text(v2?.name) ?? card.id,
+    icon: iconOf(text(body.icon), lookOf(card)),
     status: statusOf(text(body.status) ?? text(v2?.status)),
     address: addressOf(body, v2),
   };
 }
+
+/** The look of a card that may be missing, as `cardLook` names it. */
+export const maybeLook = (card: Card | undefined | null) =>
+  card === undefined || card === null ? undefined : cardLook(card);

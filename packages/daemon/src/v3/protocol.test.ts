@@ -39,22 +39,15 @@ describe("the ids of the /connect wire", () => {
       expect(() => decodeWorkerMessage(grantsFor(cardId, "ann"))).toThrow();
   });
 
-  it("takes dotted card kinds from imported v2 cards in reach peers", () => {
-    for (const kind of ["t3-app", "claude-proxy-endpoint", "site.static", "claude-proxy.proxy"])
+  it("takes the capability keys of a card in reach peers", () => {
+    for (const capabilities of [["workload"], ["external:t3", "actions"], ["external:kitshn2"], []])
       expect(() =>
         decodeWorkerMessage({
           type: "reach",
           hash: "h",
-          peers: [{ cardId: "c1", machineId: "m1", address: "a.example.com", kind, level: "use" }],
+          peers: [{ cardId: "c1", machineId: "m1", address: "a.example.com", capabilities, level: "use" }],
         }),
       ).not.toThrow();
-    expect(() =>
-      decodeWorkerMessage({
-        type: "reach",
-        hash: "h",
-        peers: [{ cardId: "c1", machineId: "m1", address: "a.example.com", kind: "Bad Kind!", level: "use" }],
-      }),
-    ).toThrow();
   });
 });
 

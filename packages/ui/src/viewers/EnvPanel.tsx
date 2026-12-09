@@ -1,3 +1,4 @@
+import { cardLook } from "@kitshn/core/client";
 // The Env & Stores tab of an app card: every key of its stored recipe with the state that `stores.check` gives it in
 // production and in previews, the stores wired to it, and the fixes in place (attach, detach, pin, alias, set a
 // value). Secret values never come back from the Worker: a secret row shows pass or fail only.
@@ -49,7 +50,7 @@ import {
 } from "./env-model.ts";
 import { MenuButton } from "./MenuButton.tsx";
 import { appOfCard, type RecipesSource } from "./recipes.ts";
-import { SECRET_STORE, VALUE_STORE, type StoreList, type StoresSource } from "./stores.ts";
+import { SECRET_STORE, VALUE_STORE, isStoreCard, type StoreList, type StoresSource } from "./stores.ts";
 import "./env.css";
 
 const MASK = "••••••••";
@@ -87,9 +88,8 @@ export interface EnvPanelProps {
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
 const storeIcon = (kind: string) => (kind === SECRET_STORE ? "key" : "sliders");
 
-/** The store cards of the map, by id. */
-const storeCards = (graph: Graph) =>
-  [...graph.cards.values()].filter((each) => each.kind === SECRET_STORE || each.kind === VALUE_STORE);
+/** The vaults of the map (cards with `values_meta`), by id. Any card holds secrets and values both. */
+const storeCards = (graph: Graph) => [...graph.cards.values()].filter(isStoreCard);
 
 /** The stores that reach the app: the wired ones, then the convention stores that exist and are not turned off. */
 function reachingStores(graph: Graph, cardId: CardId, bindings: EnvBindings) {
@@ -226,7 +226,7 @@ export function EnvPanel({ card, graph, stores, recipes, nav, focusKey = null, o
       ? [{ id: "none", label: "Every store is wired", onSelect: () => {}, disabled: true }]
       : attachable.map((each) => ({
           id: each.id,
-          label: `${each.id} · ${each.kind}`,
+          label: `${each.id} · ${cardLook(each)}`,
           hint: attachHints.get(each.id) ?? "checking…",
           onSelect: () => void setBindings(attach(bindings, each.id), `Attached ${each.id}.`),
         }));
@@ -337,7 +337,6 @@ export function EnvPanel({ card, graph, stores, recipes, nav, focusKey = null, o
           </span>
         )}
         {reaching.map(({ id, byName }) => {
-          const found = cardOf(id);
           const used = check.keys.filter((each) => each.source?.storeId === id).length;
           return (
             <span
@@ -345,11 +344,11 @@ export function EnvPanel({ card, graph, stores, recipes, nav, focusKey = null, o
               className={cx(
                 "env-store",
                 byName && "by-name",
-                found?.kind === VALUE_STORE ? "value" : "secret",
+                lists.get(id)?.kind === VALUE_STORE ? "value" : "secret",
               )}
               data-store={id}
             >
-              <Icon name={storeIcon(found?.kind ?? SECRET_STORE)} />
+              <Icon name={storeIcon(lists.get(id)?.kind ?? SECRET_STORE)} />
               <button
                 type="button"
                 className="env-store-name"
@@ -866,8 +865,8 @@ function AmbiguousPick(props: EnvRowProps) {
 
 /** Where a new value goes: the source of the key, its alias store, its convention store, else the first wired store. */
 function writeTargets(props: EnvRowProps, spec: SecretSpec | ValueSpec) {
-  const kind = storeKindFor(spec.kind);
-  const fit = props.reaching.filter((id) => props.graph.cards.get(id as CardId)?.kind === kind);
+  // Any card holds a key of either kind, so every reaching card fits.
+  const fit = props.reaching.filter((id) => props.graph.cards.has(id as CardId));
   const aliased = props.bindings.aliases?.[props.entry.key];
   const first =
     props.entry.source?.storeId ??
@@ -940,8 +939,10 @@ function SetEditor(props: EnvRowProps & { readonly spec: SecretSpec | ValueSpec 
   const generated = spec.kind === "secret" ? generateSecret(spec) : null;
   const save = () =>
     onChange(async () => {
-      if (typed) await stores.set(target as CardId, storeKey, value, false);
-      if (previewValue !== "") await stores.set(target as CardId, storeKey, previewValue, true);
+      // The kind of the env key decides whether the value is sealed.
+      const secret = spec.kind === "secret";
+      if (typed) await stores.set(target as CardId, storeKey, value, false, secret);
+      if (previewValue !== "") await stores.set(target as CardId, storeKey, previewValue, true, secret);
     });
   const control = (() => {
     if (spec.kind === "secret")
@@ -1117,7 +1118,10 @@ function SetEditor(props: EnvRowProps & { readonly spec: SecretSpec | ValueSpec 
           Save to {target}
         </Button>
         {spec.kind === "value" && spec.default !== undefined && current !== null && (
-          <Button size="sm" onClick={() => onChange(() => stores.delete(target as CardId, storeKey, false))}>
+          <Button
+            size="sm"
+            onClick={() => onChange(() => stores.delete(target as CardId, storeKey, false, false))}
+          >
             Use default ({spec.default})
           </Button>
         )}
@@ -1174,23 +1178,11 @@ function AliasPicker(props: EnvRowProps & { readonly spec: SecretSpec | ValueSpe
       </p>
       <div className="env-alias-list">
         {storeCards(graph).map((store) => {
-          if (store.kind !== kind)
-            return (
-              <div key={store.id} className="env-alias-store off">
-                <div className="env-alias-head">
-                  <Icon name={storeIcon(store.kind)} />
-                  {store.id} <Tag tone="plain">{store.kind}</Tag>
-                  <span className="muted">
-                    A {spec.kind} never reads from a {store.kind}.
-                  </span>
-                </div>
-              </div>
-            );
           const keys = lists.get(store.id)?.keys.map((each) => each.key) ?? [];
           return (
             <div key={store.id} className="env-alias-store">
               <div className="env-alias-head">
-                <Icon name={storeIcon(store.kind)} />
+                <Icon name={storeIcon(lists.get(store.id)?.kind ?? kind)} />
                 {store.id}
                 {props.reaching.includes(store.id) ? (
                   <Tag tone="green">wired</Tag>

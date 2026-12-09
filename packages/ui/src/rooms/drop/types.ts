@@ -89,7 +89,8 @@ export interface DropCandidate {
   readonly plugin: string;
   /** Unique in one match, such as `files:site`. */
   readonly id: string;
-  readonly cardKind: string;
+  /** The look of the card that the drop makes (`cardLook`), for its icon. */
+  readonly cardLook: string;
   readonly label: string;
   readonly description: string;
   /** Higher first. */

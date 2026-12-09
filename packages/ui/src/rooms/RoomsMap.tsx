@@ -16,6 +16,7 @@ import {
   type Room,
   type RoomId,
   type Target,
+  cardLook,
 } from "@kitshn/core/client";
 import {
   useCallback,
@@ -852,7 +853,9 @@ export function RoomsMap(props: RoomsMapProps) {
     if (lens.id === "access") return NO_ENDS;
     if (lens.id === "placement")
       return new Set(
-        [...graph.cards.values()].filter((card) => card.kind === "place").map((card) => cardEnd(card.id)),
+        [...graph.cards.values()]
+          .filter((card) => cardLook(card) === "place")
+          .map((card) => cardEnd(card.id)),
       );
     const ends = new Set(prepared.edges.flatMap((edge) => [edge.from, edge.to, ...edge.cards.map(cardEnd)]));
     // A Folder whose card has an edge: the edge ends on its tile, so pointing at the tile focuses it.
@@ -886,7 +889,9 @@ export function RoomsMap(props: RoomsMapProps) {
   const checkable = useMemo(
     () =>
       [...graph.cards.values()]
-        .filter((card) => appKindOf(card.kind) !== null && canCheckEnv(graph, snapshot.viewer, card.id, now))
+        .filter(
+          (card) => appKindOf(cardLook(card)) !== null && canCheckEnv(graph, snapshot.viewer, card.id, now),
+        )
         .map((card) => card.id)
         .join("\0"),
     [graph, snapshot.viewer, now],
@@ -926,7 +931,7 @@ export function RoomsMap(props: RoomsMapProps) {
   const envCount =
     checks.size === 0 ? null : [...checks.values()].filter((each) => each.blocksDeploy.length > 0).length;
   const hasApps = useMemo(
-    () => [...graph.cards.values()].some((card) => appKindOf(card.kind) !== null),
+    () => [...graph.cards.values()].some((card) => appKindOf(cardLook(card)) !== null),
     [graph],
   );
   /** The highlighted Member, which the highlight pill names with the top-level Rooms it reaches. */
@@ -2588,7 +2593,7 @@ export function RoomsMap(props: RoomsMapProps) {
     kernelGate(
       graph,
       snapshot.viewer,
-      { op: "card.create", input: { kind: "file", roomId, placeId: null, body: {} } },
+      { op: "card.create", input: { name: "New card", roomId, placeId: null, capabilities: {} } },
       now,
       gateOpts,
     );
@@ -2639,7 +2644,7 @@ export function RoomsMap(props: RoomsMapProps) {
         ...cardDeleteBlock(graph, card),
         onSelect: () => {
           // `card.delete` alone leaves an app running, so an app card asks first.
-          if (appKindOf(card.kind) !== null && !removedApps.has(card.id)) setDeleting(card.id);
+          if (appKindOf(cardLook(card)) !== null && !removedApps.has(card.id)) setDeleting(card.id);
           else void deleteCard(card);
         },
       },
@@ -2779,7 +2784,7 @@ export function RoomsMap(props: RoomsMapProps) {
   })();
   const movingCard = moving === null ? undefined : graph.cards.get(moving);
   const deletingCard = deleting === null ? undefined : graph.cards.get(deleting);
-  const deletingApp = deletingCard === undefined ? null : appKindOf(deletingCard.kind);
+  const deletingApp = deletingCard === undefined ? null : appKindOf(cardLook(deletingCard));
 
   /** What a drop of several cards does, in words, for the pill under the drag ghost. */
   const groupGhostText = (cards: readonly Card[], intent: DropIntent | null) => {

@@ -50,7 +50,7 @@ import {
   type SnapshotKv,
   type SqlParam,
   type UploadDeleteResult,
-} from "../shared/active-site.ts";
+} from "@kitshn/core/active-site";
 import type { Level } from "@kitshn/core";
 import { DELIVERY_ID_HEADER, deliver, type Fetch } from "./hooks.ts";
 

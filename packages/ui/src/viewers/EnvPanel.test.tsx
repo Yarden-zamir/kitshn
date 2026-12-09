@@ -114,6 +114,7 @@ describe("Env & Stores panel", () => {
       "SESSION_KEY",
       expect.stringMatching(/^[0-9a-f]{64}$/),
       false,
+      true,
     );
     expect(await screen.findByRole("listitem", { name: "SESSION_KEY: Valid" })).toBeTruthy();
   });

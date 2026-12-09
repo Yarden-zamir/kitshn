@@ -6,7 +6,6 @@
 //   no Undo and no reconcile. A write happens only when the stored map changes.
 import {
   CardHealthSchema,
-  PLACE_KIND,
   STATS_WINDOWS,
   cardTarget,
   decodeStatsOpInput,
@@ -24,10 +23,11 @@ import {
   type Graph,
   type MemberId,
   type StatsOpName,
+  isPlaceCard,
+  workloadDriver,
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import * as store from "../db/store.ts";
-import { COMPOSE_APP_KIND } from "../shared/kinds.ts";
 import { markUsed, requirementsText } from "./asks.ts";
 import { askBinding } from "@kitshn/core";
 import { loadGraph } from "./graph.ts";
@@ -66,11 +66,10 @@ function statsCard(graph: Graph, cardId: CardId): Card {
 function statsPlace(name: StatsOpName, card: Card): CardId {
   const cardId = card.id;
   const target = statsOps[name].target;
-  if (target === "place" && card.kind !== PLACE_KIND)
-    throw invalid(`Card ${cardId} is a ${card.kind}, not a machine.`);
-  if (target === "compose" && card.kind !== COMPOSE_APP_KIND)
-    throw invalid(`Card ${cardId} is a ${card.kind}, not a Compose app.`);
-  const placeId = card.kind === PLACE_KIND ? card.id : card.placeId;
+  if (target === "place" && !isPlaceCard(card)) throw invalid(`Card ${cardId} is no machine.`);
+  if (target === "compose" && workloadDriver(card) !== "compose")
+    throw invalid(`Card ${cardId} is no Compose app.`);
+  const placeId = isPlaceCard(card) ? card.id : card.placeId;
   if (placeId === null) throw invalid(`Card ${cardId} runs on no machine.`);
   return placeId as CardId;
 }
@@ -220,7 +219,7 @@ function writeHealth(
 /** A daemon may report only the Compose cards of its own place. */
 const ownsCard = (graph: Graph, placeId: CardId, cardId: string) => {
   const card = graph.cards.get(cardId as CardId);
-  return card !== undefined && card.kind === COMPOSE_APP_KIND && card.placeId === placeId;
+  return card !== undefined && workloadDriver(card) === "compose" && card.placeId === placeId;
 };
 
 /**
@@ -282,7 +281,7 @@ export function cardHealthOf(
   const result: Record<string, CardHealth> = {};
   const byPlace = new Map<CardId, Record<string, CardHealth>>();
   for (const card of cards) {
-    if (card.kind !== COMPOSE_APP_KIND || card.placeId === null) continue;
+    if (workloadDriver(card) !== "compose" || card.placeId === null) continue;
     const placeId = card.placeId as CardId;
     let stored = byPlace.get(placeId);
     if (stored === undefined) {

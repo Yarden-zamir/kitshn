@@ -23,7 +23,7 @@ const ops: DropOps = {
 const choice = (extra: Partial<DropCandidate>): DropCandidate => ({
   plugin: "files",
   id: "files:file",
-  cardKind: "file",
+  cardLook: "file",
   label: "File",
   description: "Keep the file as a file card.",
   priority: 60,

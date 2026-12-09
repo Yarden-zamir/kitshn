@@ -207,6 +207,7 @@ export function beamPlugin(options: BeamOptions): MachinePlugin {
 
   return {
     name: "beam",
+    capability: { targets: ["place"] },
     version: "1.0.0",
     ops: {
       [BEAM_OP]: {

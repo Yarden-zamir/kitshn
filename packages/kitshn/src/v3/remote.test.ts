@@ -32,9 +32,19 @@ const STATE = {
     { placeId: "place-2", name: "Pi" },
   ],
   cards: [
-    { id: "place-1", kind: "place", placeId: null, body: {} },
-    { id: "web", kind: "compose-app", placeId: "place-1", body: {} },
-    { id: "db", kind: "port", placeId: "place-1", body: { port: 5432, protocol: "tcp" } },
+    { id: "place-1", look: "place", placeId: null, capabilities: { place: { config: {} } } },
+    {
+      id: "web",
+      look: "compose",
+      placeId: "place-1",
+      capabilities: { workload: { config: { driver: "compose" } } },
+    },
+    {
+      id: "db",
+      look: "port",
+      placeId: "place-1",
+      capabilities: { workload: { config: { driver: "port", port: 5432, protocol: "tcp" } } },
+    },
   ],
   myAsks: [],
   asksToAnswer: [],
@@ -214,7 +224,7 @@ describe("kitshn run", () => {
     expect(await cli(["run", "nas", "--", "ls"], () => run(null), null)).toBe(EXIT.usage);
     expect(lines.at(-1)).toContain("box (place-1), Pi (place-2)");
     expect(await cli(["run", "web", "--", "ls"], () => run(null), null)).toBe(EXIT.usage);
-    expect(lines.at(-1)).toContain("web is a compose-app card, not a machine. It runs on box.");
+    expect(lines.at(-1)).toContain("web is a compose card, not a machine. It runs on box.");
     expect(server?.calls.some((call) => call.path === "/op/exec.run")).toBe(false);
   });
 
@@ -1105,7 +1115,14 @@ describe("kitshn login", () => {
   it("finds the sessions app for a guest that sees only a card on a machine, and needs no plugins.list", async () => {
     const guest = {
       places: [],
-      cards: [{ id: "db", kind: "port", placeId: "place-2" }],
+      cards: [
+        {
+          id: "db",
+          look: "port",
+          placeId: "place-2",
+          capabilities: { workload: { config: { driver: "port" } } },
+        },
+      ],
       zone: "example.com",
     };
     const { code, urls } = await login([], guest, memory());

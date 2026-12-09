@@ -72,7 +72,7 @@ import {
   type SiteRow,
   type SiteUpload,
   type SqlParam,
-} from "../shared/active-site.ts";
+} from "@kitshn/core/active-site";
 import { PASSKEY_STEP_COOKIE, type ContentLogin } from "../plugins/cf-access.ts";
 import { deliver, verifyTurnstile, type Fetch } from "./hooks.ts";
 import { SDK_SOURCE } from "./sdk.ts";

@@ -1,5 +1,6 @@
 // The Deployments section and the "Out of date" banner of an app card (#384): the standing of each release, Restart,
 // Rollback with its confirm or its "Why?" step, and the three answers of Redeploy.
+import { kindCard } from "./kind-card.ts";
 import {
   buildGraph,
   type Card,
@@ -29,13 +30,14 @@ const state: CardDeployState = {
   at: NOW,
 };
 
-const app = (id: string, roomId: string, body: Record<string, unknown> = {}): Card => ({
-  id: id as CardId,
-  kind: "compose-app",
-  placeId: "studio" as CardId,
-  roomId: roomId as RoomId,
-  body: { title: id, deploy: state, ...body },
-});
+const app = (id: string, roomId: string, body: Record<string, unknown> = {}): Card =>
+  kindCard({
+    id: id as CardId,
+    kind: "compose-app",
+    placeId: "studio" as CardId,
+    roomId: roomId as RoomId,
+    body: { title: id, deploy: state, ...body },
+  });
 /** The demo map: you hold Home lab outright, and Games asks dana. */
 const demo = demoGraph(NOW);
 const graph = buildGraph({
@@ -160,10 +162,17 @@ describe("Deployments", () => {
 });
 
 describe("Out of date", () => {
-  const drifted = {
-    ...cardOf("riffle"),
-    body: { ...(cardOf("riffle").body as object), configDrift: { since: NOW, stores: ["secrets"] } },
-  } as Card;
+  const riffle = cardOf("riffle");
+  const drifted: Card = {
+    ...riffle,
+    capabilities: {
+      ...riffle.capabilities,
+      workload: {
+        ...riffle.capabilities.workload!,
+        config: { ...riffle.capabilities.workload!.config, configDrift: { since: NOW, stores: ["secrets"] } },
+      },
+    },
+  };
   const banner = (ops: AppOpsSource, card: Card = drifted) =>
     render(
       <DriftBanner
@@ -214,10 +223,10 @@ describe("Out of date", () => {
 describe("the deploy model", () => {
   it("reads the release state and the drift of a body, and nothing from a body that does not fit", () => {
     expect(deployStateOf(cardOf("riffle"))).toEqual(state);
-    expect(deployStateOf({ ...cardOf("riffle"), body: { deploy: { activeRelease: 3 } } })).toBeNull();
-    expect(
-      configDriftOf({ ...cardOf("riffle"), body: { configDrift: { since: 1, stores: [2] } } }),
-    ).toBeNull();
+    const withWorkload = (config: object) =>
+      kindCard({ id: "riffle", kind: "compose-app", roomId: "r", body: config });
+    expect(deployStateOf(withWorkload({ deploy: { activeRelease: 3 } }))).toBeNull();
+    expect(configDriftOf(withWorkload({ configDrift: { since: 1, stores: [2] } }))).toBeNull();
   });
 
   it("marks only the newest Job of a release as active, and no release for a restart", () => {

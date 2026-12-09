@@ -1,5 +1,5 @@
 // K-1806, K-1807: the Worker logs of the `cf-app` plugin.
-import { LOG_LINES, type LogAnswer, type LogSearch, telemetryLine } from "../shared/logs.ts";
+import { LOG_LINES, type LogAnswer, type LogSearch, telemetryLine } from "@kitshn/core/logs";
 import { CloudflareError } from "./cloudflare.ts";
 
 type Api = <T>(method: "GET" | "POST" | "PUT" | "DELETE", path: string, body?: unknown) => Promise<T>;

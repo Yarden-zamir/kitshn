@@ -1,11 +1,11 @@
 // The `cf-app` edge plugin: a Cloudflare Worker (or Workers Static Assets site) as a card, with a `worker` exposure
 // for its hostnames and the ops `storage`, `assets_session`, `deploy`, `teardown`, `logs` and `logs_live`.
 // `logs_live` returns the URL of a Cloudflare tail, so the browser streams from Cloudflare directly (section 4).
-import { CF_APP_KIND } from "../shared/kinds.ts";
+import { workloadDriver, capabilityConfig, previewOf, externalCapability } from "@kitshn/core";
 import type { CardId } from "@kitshn/core";
 import { Schema } from "effect";
 import { STATIC_SITE } from "kitshn/recipe";
-import type { LogAnswer } from "../shared/logs.ts";
+import type { LogAnswer } from "@kitshn/core/logs";
 import {
   STATIC_WORKER,
   parseConfigFile,
@@ -15,21 +15,26 @@ import {
 } from "./cf-worker.ts";
 import { CloudflareError, cloudflare } from "./cloudflare.ts";
 import { cardHostnames } from "../kernel/hosts.ts";
-import { previewParent, type HostClaimant } from "../kernel/zones.ts";
+import type { HostClaimant } from "../kernel/zones.ts";
 import { searchWorker, startWorkerTail } from "./worker-logs.ts";
 import {
   CardIdSchema,
   PluginError,
   callOp,
   onCard,
-  readCard,
+  readWorkload,
+  type PluginCard,
   type CardReader,
   type Plugin,
 } from "./contract.ts";
+import { KITSHN2_PLUGIN } from "@kitshn/core/plugin-names";
 
-/** Legacy static site card kind upgraded in place to `cf-app` on its first v3 deploy. */
-const LEGACY_STATIC_KIND = "site.static";
-const CF_APP_KINDS = [CF_APP_KIND, LEGACY_STATIC_KIND] as const;
+/**
+ * An imported kitshn 2 static site (`external:kitshn2` with the type `site.static`), which its first v3 deploy turns
+ * into a `cf-worker` workload in place.
+ */
+const isLegacyStatic = (card: PluginCard) =>
+  capabilityConfig(card, externalCapability(KITSHN2_PLUGIN))?.["type"] === "site.static";
 
 /** A script name that Cloudflare accepts. */
 const Script = Schema.String.check(Schema.isPattern(/^[a-z0-9][a-z0-9-]{0,62}$/));
@@ -38,7 +43,7 @@ const Identifier = Schema.String.check(Schema.isPattern(/^[A-Za-z_][A-Za-z0-9_]{
 
 export const CfAppData = Schema.Struct({ script: Script, hostnames: Schema.Array(Hostname) });
 /**
- * A `cf-app` card body as `card.create` may hold it before its first deploy, such as a drop on the map: no `script`
+ * A `cf-worker` workload config as `card.create` may hold it before its first deploy, such as a drop on the map: no `script`
  * yet (it defaults to `defaultScriptName`, and `onDeploy` writes it back) and maybe no `hostnames`.
  */
 const CfAppBody = Schema.Struct({
@@ -198,8 +203,8 @@ export function defaultScriptName(cardId: CardId): string {
   return name;
 }
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
+const previewOfCard = (card: PluginCard | null) =>
+  card === null ? null : (previewOf(card) as CardId | null);
 
 export function cfAppPlugin(config: CfAppConfig): Plugin {
   const account = `/accounts/${config.accountId}`;
@@ -208,39 +213,35 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
   function scriptOf(cardId: CardId): { readonly script: string; readonly hostnames: readonly string[] } {
     const card = config.cards.get(cardId);
     if (card === null) throw new PluginError("not-found", `No card ${cardId}.`);
-    if (!(CF_APP_KINDS as readonly string[]).includes(card.kind))
-      throw new PluginError("invalid", `Card ${cardId} is a ${card.kind}, not cf-app.`);
-    if (
-      isRecord(card.body) &&
-      typeof card.body["script"] === "string" &&
-      Schema.is(Script)(card.body["script"])
-    ) {
-      const explicit = Array.isArray(card.body["hostnames"])
-        ? card.body["hostnames"].filter((each): each is string => typeof each === "string")
+    if (isLegacyStatic(card)) return { script: defaultScriptName(cardId), hostnames: cardHostnames(card) };
+    const workload = capabilityConfig(card, "workload");
+    if (workloadDriver(card) !== "cf-worker" || workload === null)
+      throw new PluginError("invalid", `Card ${cardId} is no cf-worker workload.`);
+    if (typeof workload["script"] === "string" && Schema.is(Script)(workload["script"])) {
+      const listed = workload["hostnames"];
+      const explicit = Array.isArray(listed)
+        ? listed.filter((each): each is string => typeof each === "string")
         : [];
-      const hostnames = explicit.length > 0 ? explicit : cardHostnames(card.body);
-      return { script: card.body["script"], hostnames };
+      return { script: workload["script"], hostnames: explicit.length > 0 ? explicit : cardHostnames(card) };
     }
-    if (card.kind === LEGACY_STATIC_KIND)
-      return { script: defaultScriptName(cardId), hostnames: cardHostnames(card.body) };
-    // Let readCard surface the exact schema error for a malformed cf-app card.
-    const { data } = readCard(config.cards, cardId, [CF_APP_KIND], CfAppBody);
+    // Let readWorkload surface the exact schema error for a malformed cf-worker workload.
+    const { data } = readWorkload(config.cards, cardId, ["cf-worker"], CfAppBody);
     const hostnames = data.hostnames ?? [];
     return {
       script: data.script ?? defaultScriptName(cardId),
-      hostnames: hostnames.length > 0 ? hostnames : cardHostnames(card.body),
+      hostnames: hostnames.length > 0 ? hostnames : cardHostnames(card),
     };
   }
 
   return {
-    kind: CF_APP_KIND,
+    kind: "cf-app",
     cards: [
       {
-        kind: CF_APP_KIND,
+        look: "cf-worker",
         title: "Worker",
         icon: "cloud",
-        summarize(body) {
-          const data = Schema.decodeUnknownSync(CfAppBody)(body);
+        summarize(card) {
+          const data = Schema.decodeUnknownSync(CfAppBody)(capabilityConfig(card, "workload"));
           return {
             status: "unknown",
             facts: [
@@ -254,8 +255,8 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
     exposures: {
       kinds: ["worker"],
       desired(card) {
-        if (card.kind !== CF_APP_KIND) return [];
-        const data = Schema.decodeUnknownSync(CfAppBody)(card.body);
+        if (workloadDriver(card) !== "cf-worker") return [];
+        const data = Schema.decodeUnknownSync(CfAppBody)(capabilityConfig(card, "workload"));
         const script = data.script ?? defaultScriptName(card.id);
         return (data.hostnames ?? []).map((hostname) => ({
           hostname,
@@ -376,7 +377,7 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
               passkey: context.caller.passkey ?? false,
               op: "cf-app.deploy",
               now: context.now,
-              previewOf: previewParent(config.cards.get(input.cardId)?.body),
+              previewOf: previewOfCard(config.cards.get(input.cardId)),
             });
           if (input.module === undefined && input.assets === undefined)
             throw new PluginError("invalid", "cf-app.deploy needs either a module or assets.");
