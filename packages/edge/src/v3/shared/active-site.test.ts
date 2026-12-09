@@ -1,3 +1,4 @@
+import { Schema } from "effect";
 import { describe, expect, it } from "vitest";
 import {
   DEFAULT_PUBLIC_RATE_LIMIT,
@@ -6,8 +7,21 @@ import {
   PatchDepthError,
   RETRY_MAX_MS,
   SHARED_SCOPE,
+  ActiveConfigSchema,
+  MAX_ROWS_PER_COLLECTION,
   activeConfigOf,
+  compileQuery,
+  downloadsOnly,
   hasActiveFeatures,
+  importProblem,
+  queryProblem,
+  readScope,
+  ruleAllows,
+  rulesOf,
+  safeContentType,
+  safeFilename,
+  sortBy,
+  sqlProblem,
   hookBody,
   hookPathProblem,
   ipBucket,
@@ -152,5 +166,171 @@ describe("ipBucket", () => {
     expect(ipBucket("2001:db8::1")).toBe("2001:db8:0:0::/64");
     expect(ipBucket("2001:db8:1:3::1")).not.toBe(bucket);
     expect([ipBucket(null), ipBucket("")]).toEqual(["unknown", "unknown"]);
+  });
+});
+
+describe("row rules", () => {
+  const ana = { level: "use", principalId: "id-ana" } as const;
+  const bob = { level: "use", principalId: "id-bob" } as const;
+  const owner = { level: "control", principalId: "id-owner" } as const;
+  const visitor = { level: "view", principalId: null } as const;
+  const outsider = { level: null, principalId: "id-ana" } as const;
+
+  it("lets a level rule in by level, an author rule only the signed-in author, and none nobody", () => {
+    const matrix = [
+      ["view", [true, true, true, true, false]],
+      ["use", [true, true, true, false, false]],
+      ["control", [false, false, true, false, false]],
+      ["author", [true, false, false, false, false]],
+      ["author | control", [true, false, true, false, false]],
+      ["none", [false, false, false, false, false]],
+    ] as const;
+    for (const [rule, expected] of matrix)
+      expect(
+        [ana, bob, owner, visitor, outsider].map((caller) => ruleAllows(rule, caller, "id-ana")),
+        rule,
+      ).toEqual(expected);
+    // An anonymous visitor never matches an anonymous row, and a row not made yet has no author.
+    expect(ruleAllows("author", visitor, null)).toBe(false);
+    expect(ruleAllows("author", ana, undefined)).toBe(false);
+  });
+
+  it("lists all, own or no rows under a read rule", () => {
+    expect(readScope("view", visitor)).toBe("all");
+    expect(readScope("control", ana)).toBe("none");
+    expect(readScope("author", ana)).toBe("own");
+    expect(readScope("author", visitor)).toBe("none");
+    expect(readScope("author | control", bob)).toBe("own");
+    expect(readScope("author | control", owner)).toBe("all");
+    expect(readScope("view", outsider)).toBe("none");
+    expect(rulesOf({})).toEqual({
+      read: "view",
+      create: "use",
+      update: "author | control",
+      delete: "author | control",
+    });
+  });
+});
+
+describe("sqlProblem", () => {
+  it("takes one read-only statement over the site tables", () => {
+    for (const sql of [
+      "SELECT id, data_json FROM rows WHERE collection = 'notes'",
+      "  select count(*) from rows;  ",
+      "WITH mine AS (SELECT * FROM rows WHERE created_by = :me) SELECT id FROM mine",
+      "SELECT key FROM kv WHERE json_extract(value_json, '$.status') = 'delete it'",
+      "SELECT * FROM rows WHERE json_extract(data_json, '$.state') = 'update'",
+    ])
+      expect(sqlProblem(sql), sql).toBeNull();
+  });
+
+  it("refuses writes, schema changes, admin words, several statements, comments and hidden tables", () => {
+    for (const sql of [
+      "",
+      "DELETE FROM rows",
+      "INSERT INTO rows VALUES (1)",
+      "SELECT 1; DELETE FROM rows",
+      "SELECT 1;;",
+      "SELECT * FROM rows -- tail",
+      "SELECT /* x */ 1",
+      "PRAGMA table_info(rows)",
+      "SELECT * FROM pragma_table_info('rows')",
+      "SELECT * FROM hook_deliveries",
+      "SELECT * FROM HOOK_DELIVERIES",
+      "SELECT * FROM sqlite_master",
+      "SELECT * FROM 'sqlite_schema'",
+      "SELECT * FROM sqlite_temp_master",
+      "SELECT * FROM _cf_KV",
+      "WITH x AS (SELECT 1) UPDATE rows SET id = 1",
+      "VALUES (1)",
+      "SELECT 'unclosed",
+      "ATTACH DATABASE 'x' AS y",
+      "SELECT 1 FROM rows WHERE id IN (SELECT id FROM rows) AND 1 = 1 UNION SELECT 2 FROM kv WHERE drop = 1",
+      "select 1".padEnd(5000, " ") + "x",
+    ])
+      expect(sqlProblem(sql), sql).not.toBeNull();
+  });
+
+  it("binds only :name parameters that a query declares, outside strings", () => {
+    expect(compileQuery("SELECT * FROM rows WHERE created_by = :me AND id = :id AND x = ':no';")).toEqual({
+      text: "SELECT * FROM rows WHERE created_by = ? AND id = ? AND x = ':no'",
+      names: ["me", "id"],
+    });
+    for (const sql of ["SELECT ?", "SELECT ?1", "SELECT @x", "SELECT $x", "SELECT :"])
+      expect("problem" in compileQuery(sql), sql).toBe(true);
+    expect(queryProblem({ sql: "SELECT :tag", params: ["tag"] })).toBeNull();
+    expect(queryProblem({ sql: "SELECT :tag" })).toMatch(/does not declare/);
+    expect(queryProblem({ sql: "SELECT :me" })).toBeNull();
+  });
+});
+
+describe("collection, query and upload configs", () => {
+  const decode = (active: unknown) => Schema.decodeUnknownOption(ActiveConfigSchema)(active)._tag;
+
+  it("turns the site active for collections, queries or enabled uploads only", () => {
+    expect(hasActiveFeatures({ collections: { notes: {} } })).toBe(true);
+    expect(hasActiveFeatures({ queries: { open: { sql: "SELECT 1" } } })).toBe(true);
+    expect(hasActiveFeatures({ uploads: { enabled: true } })).toBe(true);
+    expect(hasActiveFeatures({ uploads: { enabled: false }, collections: {} })).toBe(false);
+  });
+
+  it("refuses bad names, unsafe SQL, undeclared or reserved parameters, author creates and caps", () => {
+    expect(decode({ collections: { notes: { indexes: ["itemId"], rules: { read: "author" } } } })).toBe(
+      "Some",
+    );
+    expect(decode({ queries: { mine: { sql: "SELECT id FROM rows WHERE created_by = :me" } } })).toBe("Some");
+    expect(decode({ uploads: { enabled: true, maxBytes: 10, delete: "control" } })).toBe("Some");
+    for (const bad of [
+      { collections: { Notes: {} } },
+      { collections: { notes: { indexes: ["a.b"] } } },
+      { collections: { notes: { indexes: Array.from({ length: 9 }, (_, i) => `f${i}`) } } },
+      { collections: { notes: { rules: { create: "author" } } } },
+      { collections: Object.fromEntries(Array.from({ length: 33 }, (_, i) => [`c${i}`, {}])) },
+      { queries: { bad: { sql: "DELETE FROM rows" } } },
+      { queries: { bad: { sql: "SELECT * FROM hook_deliveries" } } },
+      { queries: { bad: { sql: "SELECT :x" } } },
+      { queries: { bad: { sql: "SELECT :me", params: ["me"] } } },
+      { uploads: { enabled: true, maxBytes: 100 * 1024 * 1024 + 1 } },
+      { uploads: { enabled: true, delete: "use" } },
+    ])
+      expect(decode(bad), JSON.stringify(bad).slice(0, 80)).toBe("None");
+  });
+
+  it("reads sort keys, file names and media types safely", () => {
+    expect(sortBy("createdAt")).toBe("createdAt");
+    expect(sortBy("data.priority")).toEqual({ field: "priority" });
+    for (const bad of ["data.", "data.a-b", "priority", "data.x'--"]) expect(sortBy(bad), bad).toBeNull();
+    expect(safeFilename("../../etc/passwd")).toBe("passwd");
+    expect(safeFilename("C:\\photos\\my cat.jpg")).toBe("my_cat.jpg");
+    expect(safeFilename("..")).toBe("file");
+    expect(safeFilename(null)).toBe("file");
+    expect(safeContentType("Image/PNG; charset=x")).toBe("image/png");
+    expect(safeContentType("text/html\r\nx: y")).toBe("application/octet-stream");
+    expect(safeContentType(null)).toBe("application/octet-stream");
+    expect(["text/html", "image/svg+xml", "application/xml", "text/javascript"].every(downloadsOnly)).toBe(
+      true,
+    );
+    expect(downloadsOnly("image/png")).toBe(false);
+  });
+
+  it("checks the bounds of an import", () => {
+    const row = {
+      collection: "notes",
+      id: "a",
+      data: {},
+      version: 1,
+      createdBy: null,
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    const kv = { scope: "shared", key: "state", value: 1, version: 1, updatedAt: 1, updatedBy: null };
+    expect(importProblem({ version: 1, kv: [kv], rows: [row] })).toBeNull();
+    expect(importProblem({ version: 1, rows: [row, row] })).toMatch(/twice/);
+    expect(importProblem({ version: 1, rows: [{ ...row, id: "a/b" }] })).toMatch(/row id/);
+    expect(importProblem({ version: 1, rows: [{ ...row, data: [] as never }] })).toMatch(/JSON object/);
+    expect(importProblem({ version: 1, kv: [{ ...kv, scope: "other" }] })).toMatch(/scope/);
+    expect(importProblem({ version: 1, kv: [{ ...kv, key: "me" }] })).toMatch(/reserved/);
+    const many = Array.from({ length: MAX_ROWS_PER_COLLECTION + 1 }, (_, i) => ({ ...row, id: `r${i}` }));
+    expect(importProblem({ version: 1, rows: many })).toMatch(/more than/);
   });
 });

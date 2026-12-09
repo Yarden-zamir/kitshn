@@ -10,6 +10,7 @@ import { secretsKey, writeSecret } from "../src/v3/kernel/secrets.ts";
 import { personalScope, type ActiveConfig } from "../src/v3/shared/active-site.ts";
 import { connectText, fingerprintOf, newMachineKey, signText } from "../src/v3/shared/machine.ts";
 import worker, { type V3Env } from "../src/v3/worker.ts";
+import type { SiteDO } from "../src/v3/site/do.ts";
 import { accessToken, stubAccessCerts } from "./access.ts";
 
 /** Active Sites slice 2: `/_kitshn/*` on a site host through the production Worker, with real Access tokens. */
@@ -920,5 +921,459 @@ describe("an Active Site hook", () => {
     expect(
       (await asBob("card.set_data", { cardId: siteId, data: { active: forgedActive } })).error?.code,
     ).toBe("invalid");
+  });
+});
+
+// ── Slice 4: collections, named queries, uploads, retention, export and import ──
+
+const OWNER = "owner@example.com";
+
+/** The RPC stub types recurse through `Json`, which TypeScript cannot follow; the methods of `SiteDO` are the contract. */
+const siteObject = (cardId: string) =>
+  v3Env.SITE_DO!.getByName(cardId) as unknown as Pick<SiteDO, "runQuery" | "exportSite">;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+const rows = (body: Record<string, unknown>) => body["rows"] as Array<Record<string, unknown>>;
+
+describe("an Active Site collection", () => {
+  it("creates, lists, patches and deletes rows under its rules, with ETag and If-Match", async () => {
+    const { host, emails, identity, leaves } = await board("rows", {
+      collections: { notes: { indexes: ["tag", "priority"] } },
+    });
+    const created = await write(host, "/_kitshn/data/notes", emails.ana, "POST", { text: "hi", tag: "a" });
+    expect(created.status).toBe(201);
+    expect(created.headers.get("etag")).toBe('"v1"');
+    const note = (await created.json()) as Record<string, unknown>;
+    expect(note).toMatchObject({ collection: "notes", data: { text: "hi", tag: "a" }, version: 1 });
+    expect(note["createdBy"]).toBe(identity);
+    const path = `/_kitshn/data/notes/${String(note["id"])}`;
+
+    // Anyone views the site, so anyone reads; only use writes, and a write needs CSRF and no Pause.
+    expect((await json(await visit(host, path, null))).body).toMatchObject({ id: note["id"] });
+    expect(await errorCode(await write(host, "/_kitshn/data/notes", null, "POST", { x: 1 }))).toEqual([
+      401,
+      "sign-in",
+    ]);
+    const noCsrf = await visit(host, "/_kitshn/data/notes", emails.ana, { method: "POST", body: "{}" });
+    expect(noCsrf.status).toBe(403);
+    expect((await visit(host, "/_kitshn/data/nope", null)).status).toBe(404);
+    expect((await visit(host, "/_kitshn/data/constructor", null)).status).toBe(404);
+    expect(await errorCode(await write(host, "/_kitshn/data/notes", emails.ana, "POST", [1]))).toEqual([
+      400,
+      "invalid",
+    ]);
+
+    // author | control: Bob may not touch Ana's row, her other login may, and so may control.
+    expect(await errorCode(await write(host, path, emails.bob, "PATCH", { text: "bob" }))).toEqual([
+      403,
+      "refused",
+    ]);
+    expect(await errorCode(await write(host, path, null, "DELETE"))).toEqual([401, "sign-in"]);
+    const patched = await write(
+      host,
+      path,
+      emails.anaPhone,
+      "PATCH",
+      { text: null, done: true },
+      { "if-match": '"v1"' },
+    );
+    expect((await json(patched)).body).toMatchObject({ version: 2, data: { tag: "a", done: true } });
+    const stale = await json(
+      await write(host, path, emails.ana, "PATCH", { done: false }, { "if-match": '"v1"' }),
+    );
+    expect(stale).toMatchObject({
+      status: 409,
+      body: { error: { code: "conflict" }, current: { version: 2 } },
+    });
+    await setPause("pause");
+    try {
+      expect((await write(host, path, emails.ana, "DELETE")).status).toBe(503);
+      expect((await visit(host, path, null)).status).toBe(200);
+    } finally {
+      await setPause("off");
+    }
+    expect((await write(host, path, OWNER, "DELETE")).status).toBe(204);
+    expect((await visit(host, path, null)).status).toBe(404);
+    expect((await write(host, `${path}`, emails.ana, "DELETE")).status).toBe(404);
+
+    // A chosen id is taken once.
+    expect((await write(host, "/_kitshn/data/notes?id=fixed", emails.bob, "POST", { n: 1 })).status).toBe(
+      201,
+    );
+    expect(
+      await errorCode(await write(host, "/_kitshn/data/notes?id=fixed", emails.bob, "POST", { n: 2 })),
+    ).toEqual([409, "exists"]);
+    expect((await json(await visit(host, "/_kitshn/data/notes/fixed", null))).body["createdBy"]).toBe(
+      leaves.bob,
+    );
+  });
+
+  it("filters, sorts and pages in SQL", async () => {
+    const { host, emails } = await board("rows-list", { collections: { items: { indexes: ["tag"] } } });
+    for (const [tag, priority] of [
+      ["a", 3],
+      ["b", 1],
+      ["a", 1],
+      ["a", 2],
+    ] as const)
+      expect((await write(host, "/_kitshn/data/items", emails.ana, "POST", { tag, priority })).status).toBe(
+        201,
+      );
+    const list = async (query: string) =>
+      (await json(await visit(host, `/_kitshn/data/items?${query}`, null))).body;
+    const where = encodeURIComponent(JSON.stringify({ tag: "a" }));
+    const first = await list(`where=${where}&sort=data.priority&dir=asc&limit=2`);
+    expect(rows(first).map((row) => (row["data"] as { priority: number }).priority)).toEqual([1, 2]);
+    expect(first["cursor"]).toEqual(expect.any(String));
+    const second = await list(
+      `where=${where}&sort=data.priority&dir=asc&limit=2&cursor=${String(first["cursor"])}`,
+    );
+    expect(rows(second).map((row) => (row["data"] as { priority: number }).priority)).toEqual([3]);
+    expect(second["cursor"]).toBeNull();
+    expect(rows(await list("")).length).toBe(4);
+    for (const bad of ["sort=data.a-b", "limit=0", "limit=201", "dir=up", "where=[1]", "cursor=nope"])
+      expect((await visit(host, `/_kitshn/data/items?${bad}`, null)).status, bad).toBe(400);
+  });
+
+  it("keeps author rows to their author, in lists, reads and live events", async () => {
+    const { host, emails } = await board("rows-author", {
+      live: true,
+      collections: {
+        diary: { rules: { read: "author", update: "author" } },
+        board: {},
+        staff: { rules: { read: "control" } },
+      },
+    });
+    const ana = await openLive(host, emails.ana);
+    const bob = await openLive(host, emails.bob);
+    const anonymous = await openLive(host, null);
+    const entry = (await json(await write(host, "/_kitshn/data/diary", emails.ana, "POST", { mood: "ok" })))
+      .body;
+    await write(host, "/_kitshn/data/staff", OWNER, "POST", { secret: true });
+    await write(host, "/_kitshn/data/board", emails.bob, "POST", { hello: 1 });
+    const rowEvents = (messages: Array<Record<string, unknown>>) => messages.filter((m) => m.type === "row");
+    for (const socket of [ana, bob, anonymous])
+      await until(() => rowEvents(socket.messages).some((m) => m.collection === "board"), "the board event");
+    expect(rowEvents(ana.messages).map((m) => m.collection)).toEqual(["diary", "board"]);
+    for (const other of [bob, anonymous])
+      expect(rowEvents(other.messages).map((m) => m.collection)).toEqual(["board"]);
+    expect(rowEvents(ana.messages)[0]).toMatchObject({
+      action: "create",
+      id: entry["id"],
+      row: { data: { mood: "ok" } },
+    });
+
+    expect(rows((await json(await visit(host, "/_kitshn/data/diary", emails.anaPhone))).body).length).toBe(1);
+    expect(rows((await json(await visit(host, "/_kitshn/data/diary", emails.bob))).body)).toEqual([]);
+    expect((await visit(host, "/_kitshn/data/diary", null)).status).toBe(401);
+    expect((await visit(host, `/_kitshn/data/diary/${String(entry["id"])}`, emails.bob)).status).toBe(403);
+    expect((await visit(host, "/_kitshn/data/staff", emails.ana)).status).toBe(403);
+    expect(rows((await json(await visit(host, "/_kitshn/data/staff", OWNER))).body).length).toBe(1);
+    for (const socket of [ana, bob, anonymous]) socket.socket.close(1000, "done");
+  });
+});
+
+describe("an Active Site query", () => {
+  const queries = {
+    mine: {
+      sql: "SELECT id, json_extract(data_json, '$.text') AS text FROM rows WHERE collection = 'notes' AND created_by = :me ORDER BY id",
+    },
+    bytag: {
+      sql: "SELECT COUNT(*) AS n FROM rows WHERE json_extract(data_json, '$.tag') = :tag",
+      params: ["tag"],
+    },
+    staff: { level: "control", sql: "SELECT 1 AS one" },
+  } as const;
+
+  it("runs declared read-only SQL with :me and declared parameters only", async () => {
+    const { host, cardId, emails } = await board("query", { collections: { notes: {} }, queries });
+    for (const [who, id, text] of [
+      [emails.ana, "a1", "one"],
+      [emails.anaPhone, "a2", "two"],
+      [emails.bob, "b1", "three"],
+    ] as const)
+      await write(host, `/_kitshn/data/notes?id=${id}`, who, "POST", {
+        text,
+        tag: who === emails.bob ? "x" : "y",
+      });
+    expect((await json(await visit(host, "/_kitshn/query/mine", emails.ana))).body).toEqual({
+      rows: [
+        { id: "a1", text: "one" },
+        { id: "a2", text: "two" },
+      ],
+      truncated: false,
+    });
+    expect(rows((await json(await visit(host, "/_kitshn/query/mine", null))).body)).toEqual([]);
+    expect(rows((await json(await visit(host, "/_kitshn/query/bytag?tag=y", null))).body)).toEqual([
+      { n: 2 },
+    ]);
+    expect((await visit(host, "/_kitshn/query/bytag?me=x", null)).status).toBe(400);
+    expect((await visit(host, "/_kitshn/query/bytag?other=1", null)).status).toBe(400);
+    const posted = await write(host, "/_kitshn/query/bytag", null, "POST", { params: { tag: "x" } });
+    expect(rows((await json(posted)).body)).toEqual([{ n: 1 }]);
+    expect((await visit(host, "/_kitshn/query/bytag", null, { method: "POST", body: "{}" })).status).toBe(
+      403,
+    );
+    expect(await errorCode(await visit(host, "/_kitshn/query/staff", emails.ana))).toEqual([403, "refused"]);
+    expect((await visit(host, "/_kitshn/query/staff", OWNER)).status).toBe(200);
+
+    // Unsafe SQL never gets into a config, and the object checks it again at run time.
+    for (const sql of ["DELETE FROM rows", "SELECT * FROM hook_deliveries", "SELECT 1; DROP TABLE rows"])
+      expect((await op("site.configure", { cardId, active: { queries: { bad: { sql } } } })).ok, sql).toBe(
+        false,
+      );
+    const site = siteObject(cardId);
+    expect(await site.runQuery("DELETE FROM rows", {})).toMatchObject({ problem: expect.any(String) });
+    expect(await site.runQuery("SELECT * FROM sqlite_master", {})).toMatchObject({
+      problem: expect.any(String),
+    });
+    expect(rows((await json(await visit(host, "/_kitshn/data/notes", null))).body).length).toBe(3);
+  });
+
+  it("gives control site.sql with a row cap, and refuses it to others", async () => {
+    const { cardId } = await board("query-agent", { collections: { notes: {} } });
+    await op("site.rows_mutate", { cardId, collection: "notes", action: "create", data: { n: 1 } });
+    expect(
+      await op("site.sql", { cardId, sql: "SELECT COUNT(*) AS n FROM rows WHERE created_by = :me" }),
+    ).toMatchObject({ ok: true, data: { rows: [{ n: 1 }], truncated: false } });
+    const many = await op("site.sql", {
+      cardId,
+      sql: "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c LIMIT 600) SELECT x FROM c",
+    });
+    expect(many.ok).toBe(true);
+    expect(many.data!["rows"] as unknown[]).toHaveLength(500);
+    expect(many.data?.["truncated"]).toBe(true);
+    expect((await op("site.sql", { cardId, sql: "SELECT * FROM hook_deliveries" })).error?.code).toBe(
+      "invalid",
+    );
+    expect((await op("site.sql", { cardId, sql: "UPDATE rows SET version = 9" })).error?.code).toBe(
+      "invalid",
+    );
+  });
+});
+
+/** An upload from a page of the site. */
+const send = (host: string, who: Who, bytes: Uint8Array, headers: Record<string, string> = {}) =>
+  visit(host, "/_kitshn/uploads", who, {
+    method: "POST",
+    headers: {
+      origin: `https://${host}`,
+      "x-kitshn-requested": "1",
+      "content-length": String(bytes.byteLength),
+      ...headers,
+    },
+    body: bytes,
+  });
+
+const bytesOf = (text: string) => new TextEncoder().encode(text);
+
+describe("Active Site uploads", () => {
+  it("streams files to R2 and serves them sandboxed, under the upload rules", async () => {
+    const { host, cardId, emails, identity } = await board("uploads", {
+      uploads: { enabled: true, maxBytes: 64 },
+    });
+    const sent = await send(host, emails.ana, bytesOf("PNGDATA"), {
+      "content-type": "image/png",
+      "x-kitshn-filename": encodeURIComponent("../my cat.png"),
+    });
+    expect(sent.status).toBe(201);
+    const upload = (await sent.json()) as Record<string, unknown>;
+    expect(upload).toMatchObject({
+      filename: "my_cat.png",
+      contentType: "image/png",
+      sizeBytes: 7,
+      createdBy: identity,
+      url: `/_kitshn/uploads/${String(upload["id"])}`,
+    });
+    const key = `files/${cardId}/_uploads/${String(upload["id"])}/my_cat.png`;
+    expect(await v3Env.BUCKET!.head(key)).not.toBeNull();
+
+    const served = await visit(host, String(upload["url"]), null);
+    expect(served.status).toBe(200);
+    expect(new TextDecoder().decode(await served.arrayBuffer())).toBe("PNGDATA");
+    expect(served.headers.get("content-security-policy")).toBe("default-src 'none'; sandbox");
+    expect(served.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(served.headers.get("content-type")).toBe("image/png");
+    expect(served.headers.get("cache-control")).toBe("private, max-age=3600");
+    // No static path reaches an upload, so its rules and headers always apply.
+    expect((await visit(host, `/_uploads/${String(upload["id"])}/my_cat.png`, null)).status).toBe(404);
+
+    const page = (await (
+      await send(host, emails.bob, bytesOf("<script>1</script>"), { "content-type": "text/html" })
+    ).json()) as Record<string, unknown>;
+    const html = await visit(host, String(page["url"]), null);
+    expect(html.headers.get("content-disposition")).toMatch(/^attachment;/);
+    await html.body?.cancel();
+
+    // Guards: sign-in, CSRF, the cap with and without a declared length, and Pause.
+    expect(await errorCode(await send(host, null, bytesOf("x")))).toEqual([401, "sign-in"]);
+    expect((await send(host, emails.ana, bytesOf("x"), { "x-kitshn-requested": "0" })).status).toBe(403);
+    expect(await errorCode(await send(host, emails.ana, new Uint8Array(65)))).toEqual([413, "too-large"]);
+    const chunked = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array(100));
+        controller.close();
+      },
+    });
+    const noLength = await visit(host, "/_kitshn/uploads", emails.ana, {
+      method: "POST",
+      headers: { origin: `https://${host}`, "x-kitshn-requested": "1" },
+      body: chunked,
+    });
+    expect(noLength.status).toBe(411);
+    await setPause("pause");
+    try {
+      expect((await send(host, emails.ana, bytesOf("x"))).status).toBe(503);
+      expect((await visit(host, String(upload["url"]), null)).status).toBe(200);
+    } finally {
+      await setPause("off");
+    }
+
+    expect(await op("site.uploads_stats", { cardId })).toMatchObject({
+      ok: true,
+      data: { count: 2, totalBytes: 7 + "<script>1</script>".length },
+    });
+
+    // author | control: Bob may not delete Ana's file; Ana may.
+    const del = (who: Who) =>
+      visit(host, String(upload["url"]), who, {
+        method: "DELETE",
+        headers: { origin: `https://${host}`, "x-kitshn-requested": "1" },
+      });
+    expect((await del(emails.bob)).status).toBe(403);
+    expect((await del(emails.anaPhone)).status).toBe(204);
+    expect(await v3Env.BUCKET!.head(key)).toBeNull();
+    expect((await visit(host, String(upload["url"]), null)).status).toBe(404);
+    expect((await visit(host, "/_kitshn/uploads/nope", null)).status).toBe(404);
+  });
+
+  it("serves the files of a private upload rule to its level only, never from a shared cache", async () => {
+    const { host, emails } = await board("uploads-private", { uploads: { enabled: true, read: "use" } });
+    const upload = (await (await send(host, emails.bob, bytesOf("x"))).json()) as Record<string, unknown>;
+    expect((await visit(host, String(upload["url"]), null)).status).toBe(401);
+    const served = await visit(host, String(upload["url"]), emails.ana);
+    expect(served.headers.get("cache-control")).toBe("no-store");
+    await served.body?.cancel();
+  });
+});
+
+describe("Active Site data lifecycle", () => {
+  it("keeps all data through card.delete and change.undo, and purges it only after 7 days", async () => {
+    const { host, cardId, emails } = await board("keep", {
+      state: true,
+      collections: { notes: {} },
+      uploads: { enabled: true },
+    });
+    await write(host, "/_kitshn/state", emails.ana, "PUT", { phase: 2 });
+    await write(host, "/_kitshn/data/notes?id=n1", emails.ana, "POST", { text: "keep me" });
+    const upload = (await (await send(host, emails.ana, bytesOf("file"))).json()) as Record<string, unknown>;
+    const key = `files/${cardId}/_uploads/${String(upload["id"])}/file`;
+    const purge = (now: number) =>
+      runInDurableObject(kernel(), (instance) => instance.purgeDeletedSites(now));
+
+    const deleted = await made("card.delete", { cardId }, "changeId");
+    expect((await visit(host, "/_kitshn/state", null)).status).not.toBe(200);
+    expect(await purge(Date.now() + DAY_MS)).toEqual([]);
+    await made("change.undo", { changeId: deleted }, "changeId");
+    expect((await json(await visit(host, "/_kitshn/state", null))).body).toMatchObject({
+      value: { phase: 2 },
+    });
+    expect((await json(await visit(host, "/_kitshn/data/notes/n1", null))).body).toMatchObject({
+      data: { text: "keep me" },
+    });
+    const kept = await visit(host, String(upload["url"]), null);
+    expect(new TextDecoder().decode(await kept.arrayBuffer())).toBe("file");
+    // The Undo took the marker away, so no purge ever comes for this card.
+    expect(await purge(Date.now() + 30 * DAY_MS)).toEqual([]);
+    expect((await visit(host, "/_kitshn/data/notes/n1", null)).status).toBe(200);
+
+    await made("card.delete", { cardId }, "changeId");
+    expect(await purge(Date.now() + 6 * DAY_MS)).toEqual([]);
+    expect(await v3Env.BUCKET!.head(key)).not.toBeNull();
+    expect(await purge(Date.now() + 7 * DAY_MS + 60_000)).toEqual([cardId]);
+    expect(await v3Env.BUCKET!.head(key)).toBeNull();
+    expect(await siteObject(cardId).exportSite()).toEqual({
+      version: 1,
+      kv: [],
+      rows: [],
+      uploads: [],
+    });
+    expect(await purge(Date.now() + 30 * DAY_MS)).toEqual([]);
+  });
+
+  it("exports and imports kv and rows, and lets agents list and change rows under the rules", async () => {
+    const { host, cardId, emails } = await board("export", {
+      state: true,
+      kv: true,
+      collections: { notes: { rules: { read: "author | control" } }, open: {} },
+    });
+    await write(host, "/_kitshn/state", emails.ana, "PUT", { a: 1 });
+    await write(host, "/_kitshn/data/notes?id=ana", emails.ana, "POST", { by: "ana" });
+    const created = await op("site.rows_mutate", {
+      cardId,
+      collection: "notes",
+      action: "create",
+      id: "agent",
+      data: { by: "agent" },
+    });
+    expect(created).toMatchObject({ ok: true, data: { row: { id: "agent", version: 1 } } });
+    const patched = await op("site.rows_mutate", {
+      cardId,
+      collection: "notes",
+      action: "patch",
+      id: "agent",
+      patch: { more: true },
+      ifVersion: 1,
+    });
+    expect(patched).toMatchObject({
+      ok: true,
+      data: { row: { version: 2, data: { by: "agent", more: true } } },
+    });
+    const stale = await op("site.rows_mutate", {
+      cardId,
+      collection: "notes",
+      action: "delete",
+      id: "agent",
+      ifVersion: 1,
+    });
+    expect(stale.error?.code).toBe("invalid");
+    const listed = await op("site.rows_list", { cardId, collection: "notes", sort: "createdAt", dir: "asc" });
+    expect((listed.data!["rows"] as Array<{ id: string }>).map((row) => row.id)).toEqual(["ana", "agent"]);
+    // A visitor with no login lists an open collection, but not one whose read rule needs an author.
+    const publicList = (collection: string) =>
+      worker.fetch(
+        new Request("https://kit.example.com/public/op/site.rows_list", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ cardId, collection }),
+        }),
+        v3Env,
+      );
+    expect(((await (await publicList("open")).json()) as OpBody).ok).toBe(true);
+    expect(((await (await publicList("notes")).json()) as OpBody).ok).toBe(false);
+
+    const exported = await op("site.export", { cardId });
+    expect(exported.ok).toBe(true);
+    const snapshot = exported.data as { kv: unknown[]; rows: Array<{ id: string }>; uploads: unknown[] };
+    expect(snapshot).toMatchObject({ version: 1, uploads: [] });
+    expect(snapshot.kv).toEqual([
+      expect.objectContaining({ scope: "shared", key: "state", value: { a: 1 } }),
+    ]);
+    expect(snapshot.rows.map((row) => row.id).sort()).toEqual(["agent", "ana"]);
+
+    await op("site.rows_mutate", { cardId, collection: "notes", action: "delete", id: "agent" });
+    await op("site.kv_set", { cardId, key: "state", value: { a: 2 } });
+    const imported = await op("site.import", {
+      cardId,
+      snapshot: { version: 1, kv: snapshot.kv, rows: snapshot.rows },
+    });
+    expect(imported).toMatchObject({ ok: true, data: { kv: 1, rows: 2 } });
+    expect((await op("site.export", { cardId })).data).toEqual(exported.data);
+    expect((await json(await visit(host, "/_kitshn/state", null))).body).toMatchObject({ value: { a: 1 } });
+    const bad = await op("site.import", {
+      cardId,
+      snapshot: { version: 1, rows: [{ ...snapshot.rows[0], id: "a/b" }] },
+    });
+    expect(bad.error?.code).toBe("invalid");
   });
 });

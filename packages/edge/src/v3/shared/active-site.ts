@@ -2,12 +2,14 @@
 // primitives that a backend implements, and the pure checks that every backend shares. No Cloudflare type appears
 // here, so a machine backend (`bun:sqlite`, local disk, native WebSocket) can implement the same contract.
 import {
+  atLeast,
   cardTarget,
   compileAccess,
   evaluateRule,
   kernelOps,
   type CardId,
   type Graph,
+  type Level,
   type MemberId,
   type PauseMode,
 } from "@kitshn/core";
@@ -129,6 +131,264 @@ const HookNames = Schema.makeFilter(
     "A hook name is a lowercase slug (a-z, 0-9, _ and -, at most 64 characters).",
 );
 
+// ── Collections, named queries and uploads ───────────────────────────────────
+
+/** A collection or query name: a lowercase slug, like a hook name. */
+export const SLUG_PATTERN = HOOK_NAME_PATTERN;
+/** A JSON property name that an index, a filter or a sort names, and a query parameter name. */
+export const FIELD_PATTERN = /^[a-zA-Z_][a-zA-Z0-9_]{0,63}$/;
+/** A row id: a client may pick one, else kitshn makes a UUID. */
+export const ROW_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+export const MAX_COLLECTIONS = 32;
+export const MAX_INDEXES = 8;
+export const MAX_QUERIES = 32;
+export const MAX_QUERY_SQL_CHARS = 4096;
+export const MAX_QUERY_PARAMS = 32;
+export const MAX_QUERY_PARAM_CHARS = 4096;
+/** A named query answers at most this many rows, with `truncated: true` past it. */
+export const MAX_QUERY_ROWS = 500;
+export const MAX_ROWS_PER_COLLECTION = 10_000;
+export const MAX_WHERE_FILTERS = 8;
+export const MAX_LIST_LIMIT = 200;
+export const DEFAULT_LIST_LIMIT = 50;
+/** Cloudflare refuses a request body past 100 MiB, so no upload can be larger. */
+export const MAX_UPLOAD_BYTES = 100 * 1024 * 1024;
+/** The R2 folder of the uploads of a site card, below its own prefix `files/<cardId>/`. Static uploads may not use it. */
+export const UPLOADS_DIR = "_uploads/";
+/** The query parameter that names the caller's principal id; a query may not declare it. */
+export const ME_PARAM = "me";
+
+/**
+ * Who may act on a row. `view`, `use` and `control` are levels on the site; `author` matches only the signed-in
+ * principal that created the row, so an anonymous visitor never matches it.
+ */
+export const ROW_RULES = ["view", "use", "control", "author", "author | control", "none"] as const;
+const RowRule = Schema.Literals(ROW_RULES);
+export type RowRule = typeof RowRule.Type;
+/** A row that does not exist yet has no author, so `create` takes a level or `none` only. */
+const CreateRule = Schema.Literals(["view", "use", "control", "none"]);
+
+export const DEFAULT_ROW_RULES = {
+  read: "view",
+  create: "use",
+  update: "author | control",
+  delete: "author | control",
+} as const satisfies Record<string, RowRule>;
+
+const Field = Schema.String.check(Schema.isPattern(FIELD_PATTERN));
+
+export const CollectionConfigSchema = Schema.Struct({
+  rules: Schema.optionalKey(
+    Schema.Struct({
+      read: Schema.optionalKey(RowRule),
+      create: Schema.optionalKey(CreateRule),
+      update: Schema.optionalKey(RowRule),
+      delete: Schema.optionalKey(RowRule),
+    }),
+  ),
+  /** JSON fields that get a SQLite expression index, for `where` filters and `data.<field>` sorts. */
+  indexes: Schema.optionalKey(Schema.Array(Field).check(Schema.isMaxLength(MAX_INDEXES))),
+});
+export type CollectionConfig = typeof CollectionConfigSchema.Type;
+
+/** The rules of a collection with their defaults filled in. */
+export const rulesOf = (collection: CollectionConfig) => ({ ...DEFAULT_ROW_RULES, ...collection.rules });
+
+/** The words that would let a query write, change the schema or leave the site's own tables. */
+const FORBIDDEN_WORDS: ReadonlySet<string> = new Set([
+  "INSERT",
+  "UPDATE",
+  "DELETE",
+  "REPLACE",
+  "DROP",
+  "ALTER",
+  "CREATE",
+  "PRAGMA",
+  "ATTACH",
+  "DETACH",
+  "VACUUM",
+  "REINDEX",
+  "TRIGGER",
+  "SAVEPOINT",
+  "BEGIN",
+  "COMMIT",
+  "ROLLBACK",
+  "RELEASE",
+  "ANALYZE",
+]);
+/**
+ * Text that no query may hold anywhere, even in a string (SQLite reads `FROM 'name'` as a table): the delivery
+ * queue, the SQLite schema tables (`sqlite_`), the `pragma_*` table functions and the Cloudflare tables (`_cf_`).
+ */
+const FORBIDDEN_TEXT = ["hook_deliveries", "sqlite_", "pragma", "_cf_"];
+
+/** The SQL without its single-quoted string literals, so words inside a string never count as keywords. */
+function withoutStrings(sql: string): string | null {
+  let out = "";
+  let inString = false;
+  for (let i = 0; i < sql.length; i++) {
+    const char = sql[i];
+    if (char !== "'") {
+      if (!inString) out += char;
+      continue;
+    }
+    // `''` inside a string is a quote, not its end.
+    if (inString && sql[i + 1] === "'") i++;
+    else {
+      inString = !inString;
+      out += " ";
+    }
+  }
+  return inString ? null : out;
+}
+
+const WORD = /[A-Za-z0-9_$]+/g;
+
+/**
+ * Why `sql` is not one read-only statement over `rows`, `kv` and `uploads`, or null. Deliberately strict: no `;` but
+ * one at the end, no comments, and no write or admin word outside a string. `SiteDO` runs a query in a transaction
+ * that it always rolls back too, so this check is not the only guard.
+ */
+export function sqlProblem(sql: string): string | null {
+  if (sql.length > MAX_QUERY_SQL_CHARS) return `A query has at most ${MAX_QUERY_SQL_CHARS} characters.`;
+  let text = sql.trim();
+  if (text.endsWith(";")) text = text.slice(0, -1).trimEnd();
+  if (text === "") return "A query is not empty.";
+  if (text.includes(";")) return "A query is one statement: no ';'.";
+  if (text.includes("--") || text.includes("/*")) return "A query has no comments.";
+  const lower = text.toLowerCase();
+  const table = FORBIDDEN_TEXT.find((each) => lower.includes(each));
+  if (table !== undefined) return `A query reads only rows, kv and uploads: it may not name ${table}.`;
+  const code = withoutStrings(text);
+  if (code === null) return "A query has an unclosed string.";
+  const words = code.match(WORD) ?? [];
+  const first = words[0]?.toUpperCase();
+  if (first !== "SELECT" && first !== "WITH") return "A query starts with SELECT or WITH.";
+  const word = words.find((each) => FORBIDDEN_WORDS.has(each.toUpperCase()));
+  if (word !== undefined) return `A query only reads: it may not use ${word.toUpperCase()}.`;
+  return null;
+}
+
+/**
+ * A checked query with each `:name` turned into `?`, and the names in binding order. Null names: a problem. Other
+ * parameter forms (`?`, `?1`, `@name`, `$name`) are refused, so every value binds by a name kitshn checked.
+ */
+export function compileQuery(
+  sql: string,
+): { readonly text: string; readonly names: readonly string[] } | { readonly problem: string } {
+  const problem = sqlProblem(sql);
+  if (problem !== null) return { problem };
+  let source = sql.trim();
+  if (source.endsWith(";")) source = source.slice(0, -1).trimEnd();
+  let text = "";
+  const names: string[] = [];
+  let quote: string | null = null;
+  for (let i = 0; i < source.length; i++) {
+    const char = source[i]!;
+    if (quote !== null) {
+      text += char;
+      // A doubled quote stays inside the string or identifier.
+      if (char === quote && source[i + 1] === quote) text += source[++i];
+      else if (char === quote) quote = null;
+      continue;
+    }
+    if (char === "'" || char === '"' || char === "`") {
+      quote = char;
+      text += char;
+      continue;
+    }
+    if (char === "?" || char === "@" || char === "$")
+      return { problem: `A query names its parameters as :name, not with ${char}.` };
+    if (char === ":") {
+      const name = /^[a-zA-Z_][a-zA-Z0-9_]{0,63}/.exec(source.slice(i + 1))?.[0];
+      if (name === undefined) return { problem: "A ':' starts a parameter name." };
+      names.push(name);
+      text += "?";
+      i += name.length;
+      continue;
+    }
+    text += char;
+  }
+  return { text, names };
+}
+
+/** Why a query config is not valid, or null: its SQL, and every `:name` it uses is `:me` or a declared parameter. */
+export function queryProblem(query: {
+  readonly sql: string;
+  readonly params?: readonly string[];
+}): string | null {
+  const compiled = compileQuery(query.sql);
+  if ("problem" in compiled) return compiled.problem;
+  const declared = new Set([...(query.params ?? []), ME_PARAM]);
+  const unknown = compiled.names.find((name) => !declared.has(name));
+  return unknown === undefined ? null : `The query uses :${unknown}, which it does not declare in params.`;
+}
+
+const ParamName = Schema.String.check(
+  Schema.isPattern(FIELD_PATTERN),
+  Schema.makeFilter((name: string) => name !== ME_PARAM || `:${ME_PARAM} is the caller; do not declare it.`),
+);
+
+export const QueryConfigSchema = Schema.Struct({
+  /** The level on the site that a caller needs. Default `view`. */
+  level: Schema.optionalKey(Schema.Literals(["view", "use", "control"])),
+  sql: Schema.String,
+  params: Schema.optionalKey(Schema.Array(ParamName).check(Schema.isMaxLength(MAX_QUERY_PARAMS))),
+}).check(Schema.makeFilter((query) => queryProblem(query) ?? undefined, { expected: "a read-only query" }));
+export type QueryConfig = typeof QueryConfigSchema.Type;
+
+export const UploadsConfigSchema = Schema.Struct({
+  enabled: Schema.Boolean,
+  /** No cap of kitshn's own when missing; Cloudflare still caps a request at `MAX_UPLOAD_BYTES`. */
+  maxBytes: Schema.optionalKey(Count(MAX_UPLOAD_BYTES)),
+  read: Schema.optionalKey(Schema.Literals(["view", "use", "control"])),
+  create: Schema.optionalKey(Schema.Literals(["use", "control"])),
+  delete: Schema.optionalKey(Schema.Literals(["author", "author | control", "control"])),
+});
+export type UploadsConfig = typeof UploadsConfigSchema.Type;
+
+/** The upload rules of a config with their defaults filled in. */
+export const uploadRulesOf = (uploads: UploadsConfig) => ({
+  read: uploads.read ?? "view",
+  create: uploads.create ?? "use",
+  delete: uploads.delete ?? "author | control",
+});
+
+const SlugNames = (noun: string) =>
+  Schema.makeFilter(
+    (record: Readonly<Record<string, unknown>>) =>
+      Object.keys(record).every((name) => SLUG_PATTERN.test(name)) ||
+      `A ${noun} name is a lowercase slug (a-z, 0-9, _ and -, at most 64 characters).`,
+  );
+
+/** Who acts on a row or an upload: their level on the site (null: none) and their principal (null: anonymous). */
+export interface RuleCaller {
+  readonly level: Level | null;
+  readonly principalId: string | null;
+}
+
+/** Whether `rule` lets the caller act on a row that `createdBy` made (`undefined`: a row not made yet). */
+export function ruleAllows(rule: RowRule, caller: RuleCaller, createdBy: string | null | undefined): boolean {
+  if (caller.level === null || rule === "none") return false;
+  const author = caller.principalId !== null && createdBy != null && createdBy === caller.principalId;
+  switch (rule) {
+    case "author":
+      return author;
+    case "author | control":
+      return author || atLeast(caller.level, "control");
+    default:
+      return atLeast(caller.level, rule);
+  }
+}
+
+/** Which rows a list may show under a read rule: all of them, only the caller's own, or none. */
+export function readScope(rule: RowRule, caller: RuleCaller): "all" | "own" | "none" {
+  if (caller.level === null || rule === "none") return "none";
+  if (rule === "author" || (rule === "author | control" && !atLeast(caller.level, "control")))
+    return caller.principalId === null ? "none" : "own";
+  return rule === "author | control" || atLeast(caller.level, rule) ? "all" : "none";
+}
+
 /** The optional `active` key of a `site` card body. A missing key, or every feature off, is a plain static site. */
 export const ActiveConfigSchema = Schema.Struct({
   /** One shared JSON document at `/_kitshn/state`. */
@@ -141,6 +401,22 @@ export const ActiveConfigSchema = Schema.Struct({
   hooks: Schema.optionalKey(
     Schema.Record(Schema.String, HookConfigSchema).check(HookNames, Schema.isMaxProperties(MAX_HOOKS)),
   ),
+  /** Row collections at `/_kitshn/data/<name>`. */
+  collections: Schema.optionalKey(
+    Schema.Record(Schema.String, CollectionConfigSchema).check(
+      SlugNames("collection"),
+      Schema.isMaxProperties(MAX_COLLECTIONS),
+    ),
+  ),
+  /** Named read-only SQL at `/_kitshn/query/<name>`. */
+  queries: Schema.optionalKey(
+    Schema.Record(Schema.String, QueryConfigSchema).check(
+      SlugNames("query"),
+      Schema.isMaxProperties(MAX_QUERIES),
+    ),
+  ),
+  /** Files in R2 at `/_kitshn/uploads`. */
+  uploads: Schema.optionalKey(UploadsConfigSchema),
 });
 export type ActiveConfig = typeof ActiveConfigSchema.Type;
 
@@ -150,7 +426,11 @@ export type ActiveFeature = (typeof ACTIVE_FEATURES)[number];
 /** Whether a config turns on any runtime feature. Only then does the site get a backend and the split login app. */
 export const hasActiveFeatures = (config: ActiveConfig | null | undefined): config is ActiveConfig =>
   config != null &&
-  (ACTIVE_FEATURES.some((feature) => config[feature] === true) || Object.keys(config.hooks ?? {}).length > 0);
+  (ACTIVE_FEATURES.some((feature) => config[feature] === true) ||
+    Object.keys(config.hooks ?? {}).length > 0 ||
+    Object.keys(config.collections ?? {}).length > 0 ||
+    Object.keys(config.queries ?? {}).length > 0 ||
+    config.uploads?.enabled === true);
 
 /** The cards that the hooks of a config call. */
 export const hookTargetCards = (config: ActiveConfig | null | undefined): CardId[] =>
@@ -288,7 +568,7 @@ export function hookBody(
 
 /** The Turnstile token of a call, and the payload without its `_turnstile` field. */
 export function takeTurnstile(header: string | null, payload: Json): { token: string | null; payload: Json } {
-  if (!isObject(payload)) return { token: header, payload };
+  if (!isJsonObject(payload)) return { token: header, payload };
   const { [TURNSTILE_FIELD]: field, ...rest } = payload;
   return { token: header ?? (typeof field === "string" ? field : null), payload: rest };
 }
@@ -391,6 +671,8 @@ export const STATE_KEY = "state";
 const RESERVED_SHARED_KEYS: ReadonlySet<string> = new Set(["me", STATE_KEY]);
 
 export const MAX_KEY_LENGTH = 128;
+/** Keys per scope: the shared one and each personal one. */
+export const MAX_KEYS_PER_SCOPE = 500;
 /** The largest stored value, in UTF-8 bytes of its JSON. */
 export const MAX_VALUE_BYTES = 256 * 1024;
 /** Maximum object nesting depth of an RFC 7396 JSON Merge Patch, preventing stack overflow on pathological input. */
@@ -420,7 +702,7 @@ export function encodeValue(value: Json): { readonly json: string } | { readonly
   return { json };
 }
 
-const isObject = (value: Json | undefined): value is { readonly [key: string]: Json } =>
+export const isJsonObject = (value: Json | undefined): value is { readonly [key: string]: Json } =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
 /**
@@ -429,9 +711,9 @@ const isObject = (value: Json | undefined): value is { readonly [key: string]: J
  */
 export function mergePatch(target: Json | undefined, patch: Json, depth = 0): Json {
   if (depth > MAX_PATCH_DEPTH) throw new PatchDepthError();
-  if (!isObject(patch)) return patch;
+  if (!isJsonObject(patch)) return patch;
   // A Map, then `fromEntries`: an assignment of the key `__proto__` would change the prototype instead.
-  const result = new Map<string, Json>(isObject(target) ? Object.entries(target) : []);
+  const result = new Map<string, Json>(isJsonObject(target) ? Object.entries(target) : []);
   for (const [key, value] of Object.entries(patch)) {
     if (value === null) result.delete(key);
     else result.set(key, mergePatch(result.get(key), value, depth + 1));
@@ -482,8 +764,8 @@ export function parseIfMatch(header: string | null): IfMatch | null | "invalid" 
 
 export const etagOf = (version: number) => `"v${version}"`;
 
-/** Whether a stored entry meets the precondition. */
-export function meets(entry: KvEntry | null, ifMatch: IfMatch | null): boolean {
+/** Whether a stored entry or row meets the precondition. */
+export function meets(entry: { readonly version: number } | null, ifMatch: IfMatch | null): boolean {
   if (ifMatch === null) return true;
   if (ifMatch.kind === "exists") return entry !== null;
   return (entry?.version ?? 0) === ifMatch.version;
@@ -506,6 +788,226 @@ export interface KvWrite {
   readonly by: string | null;
 }
 
+// ── Rows, queries and uploads ────────────────────────────────────────────────
+
+export type JsonObject = { readonly [key: string]: Json };
+
+/** One row of a collection. `createdBy`: the principal that made it, server-stamped; null for an anonymous visitor. */
+export interface SiteRow {
+  readonly collection: string;
+  readonly id: string;
+  readonly data: JsonObject;
+  readonly version: number;
+  readonly createdBy: string | null;
+  readonly createdAt: number;
+  readonly updatedAt: number;
+}
+
+/** A value that a `where` filter or a query parameter binds. JSON `true` and `false` read as 1 and 0 in SQLite. */
+export type SqlParam = string | number | boolean | null;
+
+export interface RowListQuery {
+  readonly collection: string;
+  /** Exact matches on JSON fields of `data`; at most `MAX_WHERE_FILTERS`. */
+  readonly where: readonly { readonly field: string; readonly value: SqlParam }[];
+  readonly sort: {
+    readonly by: "createdAt" | "updatedAt" | { readonly field: string };
+    readonly dir: "asc" | "desc";
+  };
+  readonly limit: number;
+  readonly cursor: string | null;
+  /** `readScope`: `own` lists only the rows of `caller.principalId`. */
+  readonly scope: "all" | "own";
+  readonly principalId: string | null;
+  /** The fields with a declared index, which the backend makes before it reads. */
+  readonly indexes: readonly string[];
+}
+
+/** The sort key of a list: `createdAt`, `updatedAt` or `data.<field>`; null for anything else. */
+export function sortBy(text: string): RowListQuery["sort"]["by"] | null {
+  if (text === "createdAt" || text === "updatedAt") return text;
+  const field = text.startsWith("data.") ? text.slice("data.".length) : "";
+  return FIELD_PATTERN.test(field) ? { field } : null;
+}
+
+export interface RowPage {
+  readonly rows: readonly SiteRow[];
+  /** Opaque: pass it back for the next page; null on the last page. */
+  readonly cursor: string | null;
+}
+
+/**
+ * What a row write may do: `allow` is the rule of the action (create, update or delete), which the backend checks
+ * against the stored row in the same step as the write; `read` is the read rule of the collection, which decides the
+ * live sockets that see the change.
+ */
+export interface RowGuard {
+  readonly caller: RuleCaller;
+  readonly allow: RowRule;
+  readonly read: RowRule;
+}
+
+export type RowChange =
+  | { readonly kind: "create"; readonly id: string | null; readonly data: JsonObject }
+  | { readonly kind: "patch"; readonly id: string; readonly patch: Json }
+  | { readonly kind: "delete"; readonly id: string };
+
+export interface RowWrite {
+  readonly collection: string;
+  readonly change: RowChange;
+  readonly ifMatch: IfMatch | null;
+  readonly guard: RowGuard;
+  readonly indexes: readonly string[];
+}
+
+export type RowWriteResult =
+  | { readonly ok: true; readonly row: SiteRow | null }
+  | { readonly ok: false; readonly reason: "conflict"; readonly current: SiteRow | null }
+  | { readonly ok: false; readonly reason: "refused" | "missing" | "exists" }
+  | { readonly ok: false; readonly reason: "too-large" | "invalid" | "full"; readonly message: string };
+
+/** The JSON object of a row, or a problem: a row is a JSON object of at most `MAX_VALUE_BYTES`. */
+export function rowData(
+  value: Json,
+):
+  | { readonly data: JsonObject; readonly json: string }
+  | { readonly problem: string; readonly reason: "invalid" | "too-large" } {
+  if (!isJsonObject(value)) return { problem: "A row is a JSON object.", reason: "invalid" };
+  const encoded = encodeValue(value);
+  return "problem" in encoded
+    ? { problem: encoded.problem, reason: "too-large" }
+    : { data: value, json: encoded.json };
+}
+
+export interface QueryResult {
+  readonly rows: readonly Readonly<Record<string, SqlParam>>[];
+  readonly truncated: boolean;
+}
+
+/** One uploaded file. Its bytes live in R2 at `r2Key`; `site.export` lists uploads without it. */
+export interface SiteUpload {
+  readonly id: string;
+  readonly r2Key: string;
+  readonly filename: string;
+  readonly contentType: string;
+  readonly sizeBytes: number;
+  readonly createdBy: string | null;
+  readonly createdAt: number;
+}
+
+export type UploadDeleteResult =
+  | { readonly ok: true; readonly upload: SiteUpload }
+  | { readonly ok: false; readonly reason: "refused" | "missing" };
+
+/** The R2 key of an upload: `files/<cardId>/_uploads/<id>/<name>`. */
+export const uploadKey = (cardId: string, id: string, filename: string) =>
+  `files/${cardId}/${UPLOADS_DIR}${id}/${filename}`;
+
+/** The prefix of every upload of a card, which the retention purge deletes. */
+export const uploadsPrefix = (cardId: string) => `files/${cardId}/${UPLOADS_DIR}`;
+
+const MAX_FILENAME_CHARS = 128;
+
+/**
+ * A safe file name: the last path segment, with anything but letters, digits, `.`, `_` and `-` turned into `_`, no
+ * leading dot, at most `MAX_FILENAME_CHARS`. Empty becomes `file`.
+ */
+export function safeFilename(name: string | null): string {
+  const base = (name ?? "").split(/[/\\]/).at(-1) ?? "";
+  const safe = base
+    .replace(/[^A-Za-z0-9._-]/g, "_")
+    .replace(/^\.+/, "")
+    .slice(0, MAX_FILENAME_CHARS);
+  return safe === "" ? "file" : safe;
+}
+
+/** The media type of an upload, lowercased and without parameters, or `application/octet-stream` for anything odd. */
+export function safeContentType(header: string | null): string {
+  const essence = (header ?? "").split(";")[0]!.trim().toLowerCase();
+  return /^[a-z0-9][a-z0-9!#$&^_.+-]{0,63}\/[a-z0-9][a-z0-9!#$&^_.+-]{0,126}$/.test(essence)
+    ? essence
+    : "application/octet-stream";
+}
+
+/** Types that a browser could run or render as a page: they download (`attachment`) instead of opening inline. */
+export function downloadsOnly(contentType: string): boolean {
+  return (
+    contentType.includes("html") ||
+    contentType.includes("xml") ||
+    contentType.includes("svg") ||
+    contentType.includes("javascript") ||
+    contentType.includes("ecmascript")
+  );
+}
+
+// ── Export and import ────────────────────────────────────────────────────────
+
+export const SNAPSHOT_VERSION = 1;
+
+export interface SnapshotKv {
+  readonly scope: string;
+  readonly key: string;
+  readonly value: Json;
+  readonly version: number;
+  readonly updatedAt: number;
+  readonly updatedBy: string | null;
+}
+
+/** All data of a site: no queued hook calls (they hold payloads for other cards) and no R2 keys. */
+export interface SiteSnapshot {
+  readonly version: typeof SNAPSHOT_VERSION;
+  readonly kv: readonly SnapshotKv[];
+  readonly rows: readonly SiteRow[];
+  readonly uploads: readonly Omit<SiteUpload, "r2Key">[];
+}
+
+/** What `site.import` restores; each part that is present replaces the stored one. */
+export interface SiteImport {
+  readonly version: typeof SNAPSHOT_VERSION;
+  readonly kv?: readonly SnapshotKv[];
+  readonly rows?: readonly SiteRow[];
+}
+
+/** Why a snapshot part cannot be imported, or null. The backend checks the same bounds as a write. */
+export function importProblem(snapshot: SiteImport): string | null {
+  const keys = new Set<string>();
+  const scopes = new Map<string, number>();
+  for (const entry of snapshot.kv ?? []) {
+    const shared = entry.scope === SHARED_SCOPE;
+    if (!shared && !entry.scope.startsWith(personalScope("")))
+      return `The kv scope ${entry.scope} is not valid.`;
+    // The state document is a shared key that `keyProblem` reserves for writes through `/_kitshn/kv`.
+    const problem =
+      shared && entry.key === STATE_KEY ? null : keyProblem(entry.key, shared ? "shared" : "me");
+    if (problem !== null) return `kv ${entry.key}: ${problem}`;
+    const encoded = encodeValue(entry.value);
+    if ("problem" in encoded) return `kv ${entry.key}: ${encoded.problem}`;
+    const id = `${entry.scope}\n${entry.key}`;
+    if (keys.has(id)) return `kv ${entry.key} appears twice in ${entry.scope}.`;
+    keys.add(id);
+    const count = (scopes.get(entry.scope) ?? 0) + 1;
+    if (count > MAX_KEYS_PER_SCOPE)
+      return `The kv scope ${entry.scope} holds more than ${MAX_KEYS_PER_SCOPE} keys.`;
+    scopes.set(entry.scope, count);
+  }
+  const rows = new Set<string>();
+  const counts = new Map<string, number>();
+  for (const row of snapshot.rows ?? []) {
+    if (!SLUG_PATTERN.test(row.collection)) return `The collection ${row.collection} is not a slug.`;
+    if (!ROW_ID_PATTERN.test(row.id)) return `The row id ${row.id} is not valid.`;
+    const data = rowData(row.data);
+    if ("problem" in data) return `row ${row.collection}/${row.id}: ${data.problem}`;
+    const id = `${row.collection}\n${row.id}`;
+    if (rows.has(id)) return `The row ${row.collection}/${row.id} appears twice.`;
+    rows.add(id);
+    const count = (counts.get(row.collection) ?? 0) + 1;
+    if (count > MAX_ROWS_PER_COLLECTION)
+      return `The collection ${row.collection} holds more than ${MAX_ROWS_PER_COLLECTION} rows.`;
+    counts.set(row.collection, count);
+  }
+  return null;
+}
+
 // ── Live ─────────────────────────────────────────────────────────────────────
 
 /** Who holds a live socket. The router proves it before the backend sees the socket. */
@@ -513,6 +1015,8 @@ export interface LiveViewer {
   /** null: an anonymous visitor, who gets shared events only. */
   readonly principalId: string | null;
   readonly name: string | null;
+  /** The level on the site when the socket opened, for the read rules of collections. */
+  readonly level: Level | null;
 }
 
 /** The events of `/_kitshn/live`. A `kv` event of a personal scope goes only to the sockets of that principal. */
@@ -544,10 +1048,19 @@ export type LiveMessage =
         HookDelivery,
         "id" | "hook" | "status" | "attempts" | "lastStatus" | "updatedAt"
       >;
+    }
+  | {
+      /** A row changed. Only the sockets that the read rule of the collection lets see the row get it. */
+      readonly type: "row";
+      readonly collection: string;
+      readonly id: string;
+      readonly action: "create" | "update" | "delete";
+      /** null after a delete. */
+      readonly row: SiteRow | null;
     };
 
 /** Who receives a `kv` event of `scope`: everyone for the shared scope, else only that principal. */
-export const receives = (viewer: LiveViewer, scope: string) =>
+export const receives = (viewer: Omit<LiveViewer, "level">, scope: string) =>
   scope === SHARED_SCOPE || (viewer.principalId !== null && personalScope(viewer.principalId) === scope);
 
 // ── The backend ──────────────────────────────────────────────────────────────
@@ -583,4 +1096,22 @@ export interface ActiveSiteBackend {
    * `full` when the queue holds its maximum.
    */
   replay(id: string): Promise<HookDelivery | null | "full">;
+  getRow(collection: string, id: string): Promise<SiteRow | null>;
+  listRows(query: RowListQuery): Promise<RowPage | { readonly problem: string }>;
+  /** Checks the guard against the stored row, writes, and sends the `row` event, in one step. */
+  writeRow(write: RowWrite): Promise<RowWriteResult>;
+  /** Runs one read-only query (`compileQuery`) with its named parameters; `:me` is one of them. */
+  runQuery(
+    sql: string,
+    params: Readonly<Record<string, SqlParam>>,
+  ): Promise<QueryResult | { readonly problem: string }>;
+  /** False when the site holds its maximum of uploads. */
+  recordUpload(upload: SiteUpload): Promise<boolean>;
+  getUpload(id: string): Promise<SiteUpload | null>;
+  /** Checks the rule against the stored upload and removes its row; the caller deletes the R2 object. */
+  deleteUpload(id: string, rule: RowRule, caller: RuleCaller): Promise<UploadDeleteResult>;
+  uploadStats(): Promise<{ readonly count: number; readonly totalBytes: number }>;
+  /** Null when the data is too large for one answer. */
+  exportSite(): Promise<SiteSnapshot | null>;
+  importSite(snapshot: SiteImport): Promise<{ readonly problem: string } | null>;
 }
