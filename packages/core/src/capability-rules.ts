@@ -97,9 +97,14 @@ export const rulesOf = (key: CapabilityKey): CapabilityRules =>
 const opMatches = (pattern: string, op: string) =>
   pattern === op || (pattern.endsWith(".*") && op.startsWith(pattern.slice(0, -1)));
 
-/** Whether `op` may write the capability (`CapabilityRules.ops`). */
-export const opWritesCapability = (key: CapabilityKey, op: string) =>
-  rulesOf(key).ops.some((pattern) => opMatches(pattern, op));
+/**
+ * Whether `op` may write the capability (`CapabilityRules.ops`). `card.remove_capability` removes what
+ * `card.set_capability` may set, so it reads as that op.
+ */
+export const opWritesCapability = (key: CapabilityKey, op: string) => {
+  const asOp = op === "card.remove_capability" ? "card.set_capability" : op;
+  return rulesOf(key).ops.some((pattern) => opMatches(pattern, asOp));
+};
 
 /** The built-in capability whose writing ops hold `op`, other than the generic card ops; null for none. */
 export function capabilityWrittenBy(op: string): BuiltInCapability | null {

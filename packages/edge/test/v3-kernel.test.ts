@@ -1022,6 +1022,19 @@ describe("card.set_capability", () => {
       "site",
     );
   });
+
+  it("removes a capability that card.set_capability sets, and never one that has its own op", async () => {
+    const object = await seed();
+    const remove = (capability: string) =>
+      op(object, "ana", "card.remove_capability", { cardId: "vault", capability });
+    expect((await remove("values_meta")).body.ok).toBe(true);
+    expect(await inDb(object, (sql) => getCard(sql, "vault")?.capabilities.values_meta)).toBeUndefined();
+    const owned = await remove("actions");
+    expect([owned.body.error?.code, owned.body.error?.message]).toEqual([
+      "invalid",
+      expect.stringContaining("comes from actions.*"),
+    ]);
+  });
 });
 
 describe("key names of a card", () => {
