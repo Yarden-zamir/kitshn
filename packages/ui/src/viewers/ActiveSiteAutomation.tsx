@@ -87,7 +87,7 @@ export function ActiveSiteAutomation({ card, graph, config, editable, save }: Ac
         summary={(button) => `${button.op} on ${title(button.cardId)} · needs ${button.level ?? "use"}`}
         toForm={opForm}
         fromForm={opOf}
-        editor={(form, set) => <OpEditor form={form} set={set} graph={graph} site={card.id} />}
+        editor={(form, set) => <OpEditor form={form} set={set} graph={graph} />}
         onSave={saveEntry("ops")}
         addLabel="Add button"
       />
@@ -380,12 +380,10 @@ function OpEditor({
   form,
   set,
   graph,
-  site,
 }: {
   readonly form: OpForm;
   readonly set: (form: OpForm) => void;
   readonly graph: Graph;
-  readonly site: CardId;
 }) {
   return (
     <>
@@ -393,7 +391,7 @@ function OpEditor({
         <Pick
           label="Card"
           value={form.cardId}
-          options={cardOptions(graph, site)}
+          options={cardOptions(graph)}
           onChange={(cardId) => set({ ...form, cardId })}
         />
         <Field

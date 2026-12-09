@@ -224,4 +224,35 @@ describe("ActiveSitePanel", () => {
     const [, sent] = configure.mock.calls[0]!;
     expect(sent.crons?.hourly).toEqual({ schedule: "0 * * * *", hook: "weather" });
   });
+
+  it("keeps consecutive saves before a reload and preserves rules when toggling uploads or notify off", async () => {
+    const { configure } = renderPanel();
+    await userEvent.click(screen.getByRole("switch", { name: "Live updates" }));
+    await userEvent.click(screen.getByRole("switch", { name: "Shared state" }));
+    expect(configure).toHaveBeenCalledTimes(2);
+    expect("live" in configure.mock.calls[1]![1]).toBe(false);
+    expect("state" in configure.mock.calls[1]![1]).toBe(false);
+
+    await userEvent.click(screen.getByRole("switch", { name: "File uploads" }));
+    const uploadsOff = configure.mock.calls[2]![1].uploads;
+    expect(uploadsOff).toMatchObject({ enabled: false });
+    expect(uploadsOff?.maxBytes).toBeGreaterThan(0);
+
+    await userEvent.click(screen.getByRole("switch", { name: "Push notifications" }));
+    const notifyOff = configure.mock.calls[3]![1].notify;
+    expect(notifyOff).toMatchObject({ enabled: false });
+    expect(notifyOff?.recipients.length).toBeGreaterThan(0);
+  });
+
+  it("keeps non-JSON numeric-looking filter values like zip=01234 as strings without throwing", async () => {
+    const { sites } = renderPanel();
+    const rowsSpy = vi.spyOn(sites, "rows");
+    await section("Data");
+    const filter = await screen.findByLabelText("Filter");
+    await userEvent.type(filter, "zip=01234");
+    await userEvent.click(screen.getByRole("button", { name: "Apply" }));
+    await waitFor(() =>
+      expect(rowsSpy).toHaveBeenLastCalledWith(SITE, { collection: "guestbook", where: { zip: "01234" } }),
+    );
+  });
 });

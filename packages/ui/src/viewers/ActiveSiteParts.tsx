@@ -103,10 +103,10 @@ export function Pick<T extends string>(props: {
 
 const cardOption = (card: Card) => ({ value: card.id, label: cardFace(card).title });
 
-/** Every card but `except`, by title. */
-export const cardOptions = (graph: Graph, except: CardId) =>
+/** Every card (or every card except `except`), by title. */
+export const cardOptions = (graph: Graph, except?: CardId) =>
   [...graph.cards.values()]
-    .filter((card) => card.id !== except)
+    .filter((card) => except === undefined || card.id !== except)
     .map(cardOption)
     .sort((a, b) => a.label.localeCompare(b.label));
 

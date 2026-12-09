@@ -55,6 +55,7 @@ export function ActiveSiteData({
 }: ActiveSiteDataProps) {
   const collections = Object.keys(config.collections ?? {}).sort();
   const hasData = config.state === true || config.kv === true || collections.length > 0;
+  const [dataGen, setDataGen] = useState(0);
   return (
     <div className="as-section">
       <ConfigSection<CollectionConfig, CollectionForm>
@@ -90,12 +91,29 @@ export function ActiveSiteData({
         }
         addLabel="Add query"
       />
-      {config.state === true && <StateEditor card={card} sites={sites} gates={gates} />}
+      {config.state === true && (
+        <StateEditor key={`state-${dataGen}`} card={card} sites={sites} gates={gates} />
+      )}
       {collections.length > 0 && (
-        <RowsBrowser card={card} collections={collections} sites={sites} gates={gates} onNotice={onNotice} />
+        <RowsBrowser
+          key={`rows-${dataGen}`}
+          card={card}
+          collections={collections}
+          sites={sites}
+          gates={gates}
+          onNotice={onNotice}
+        />
       )}
       {hasData && <SqlConsole card={card} sites={sites} gates={gates} />}
-      {hasData && <Transfer card={card} sites={sites} gates={gates} onNotice={onNotice} />}
+      {hasData && (
+        <Transfer
+          card={card}
+          sites={sites}
+          gates={gates}
+          onNotice={onNotice}
+          onImported={() => setDataGen((n) => n + 1)}
+        />
+      )}
     </div>
   );
 }
@@ -255,7 +273,7 @@ function StateEditor({ card, sites, gates }: Pick<ActiveSiteDataProps, "card" | 
     setBusy(true);
     setProblem(null);
     sites
-      .kvSet(card.id, STATE_KEY, value)
+      .kvSet(card.id, STATE_KEY, value, entry?.version)
       .then(
         (next) => {
           setEntry(next);
@@ -309,8 +327,13 @@ function whereOf(text: string): { readonly where: Where } | { readonly problem: 
     const field = part.slice(0, at).trim();
     const raw = part.slice(at + 1).trim();
     let value: string | number | boolean | null = raw;
-    if (raw === "true" || raw === "false" || raw === "null" || (raw !== "" && Number.isFinite(Number(raw))))
-      value = JSON.parse(raw) as number | boolean | null;
+    if (raw === "true" || raw === "false" || raw === "null" || (raw !== "" && Number.isFinite(Number(raw)))) {
+      try {
+        value = JSON.parse(raw) as number | boolean | null;
+      } catch {
+        value = raw;
+      }
+    }
     where[field] = value;
   }
   return { where };
@@ -331,12 +354,14 @@ function RowsBrowser({
   const [problem, setProblem] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
   const current = collections.includes(collection) ? collection : collections[0]!;
+  const reqId = useRef(0);
 
   const load = (name: string, more: boolean) => {
     const filters = whereOf(filter);
     if ("problem" in filters) return setProblem(filters.problem);
     const { where } = filters;
     setProblem(null);
+    const seq = ++reqId.current;
     const cursor = more && page?.cursor != null ? page.cursor : undefined;
     sites
       .rows(card.id, {
@@ -345,9 +370,13 @@ function RowsBrowser({
         ...(cursor === undefined ? {} : { cursor }),
       })
       .then(
-        (next) =>
-          setPage(more && page !== null ? { rows: [...page.rows, ...next.rows], cursor: next.cursor } : next),
-        (error: unknown) => setProblem(message(error)),
+        (next) => {
+          if (reqId.current !== seq) return;
+          setPage(more && page !== null ? { rows: [...page.rows, ...next.rows], cursor: next.cursor } : next);
+        },
+        (error: unknown) => {
+          if (reqId.current === seq) setProblem(message(error));
+        },
       );
   };
   useEffect(() => {
@@ -420,23 +449,24 @@ function RowsBrowser({
                 </span>
               </div>
               <pre className="as-json mono">{pretty(row.data)}</pre>
-              {deleting === row.id ? (
-                <div className="as-row">
-                  <span>Delete {row.id}?</span>
-                  <Button size="sm" variant="danger" onClick={() => void remove(row.id)}>
-                    Delete
-                  </Button>
-                  <Button size="sm" onClick={() => setDeleting(null)}>
-                    Cancel
-                  </Button>
-                </div>
-              ) : (
-                <div className="as-row">
-                  <Button size="sm" aria-label={`Delete row ${row.id}`} onClick={() => setDeleting(row.id)}>
-                    Delete
-                  </Button>
-                </div>
-              )}
+              {gates.use.kind !== "deny" &&
+                (deleting === row.id ? (
+                  <div className="as-row">
+                    <span>Delete {row.id}?</span>
+                    <Button size="sm" variant="danger" onClick={() => void remove(row.id)}>
+                      Delete
+                    </Button>
+                    <Button size="sm" onClick={() => setDeleting(null)}>
+                      Cancel
+                    </Button>
+                  </div>
+                ) : (
+                  <div className="as-row">
+                    <Button size="sm" aria-label={`Delete row ${row.id}`} onClick={() => setDeleting(row.id)}>
+                      Delete
+                    </Button>
+                  </div>
+                ))}
             </li>
           ))}
         </ul>
@@ -524,15 +554,20 @@ function download(filename: string, value: unknown) {
   link.href = url;
   link.download = filename;
   link.click();
-  URL.revokeObjectURL(url);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
+
+const MAX_IMPORT_BYTES = 16 * 1024 * 1024;
 
 function Transfer({
   card,
   sites,
   gates,
   onNotice,
-}: Pick<ActiveSiteDataProps, "card" | "sites" | "gates" | "onNotice">) {
+  onImported,
+}: Pick<ActiveSiteDataProps, "card" | "sites" | "gates" | "onNotice"> & {
+  readonly onImported: () => void;
+}) {
   const input = useRef<HTMLInputElement>(null);
   const [pending, setPending] = useState<{ readonly file: string; readonly snapshot: SiteImport } | null>(
     null,
@@ -556,7 +591,18 @@ function Transfer({
   };
   const pick = async (file: File | undefined) => {
     if (file === undefined) return;
-    const parsed = importOf(await file.text());
+    if (file.size > MAX_IMPORT_BYTES) {
+      setPending(null);
+      return setProblem("The file is larger than the 16 MB import limit.");
+    }
+    let text: string;
+    try {
+      text = await file.text();
+    } catch (error) {
+      setPending(null);
+      return setProblem(message(error));
+    }
+    const parsed = importOf(text);
     if ("problem" in parsed) {
       setPending(null);
       return setProblem(parsed.problem);
@@ -571,6 +617,7 @@ function Transfer({
       .then(
         (counts) => {
           setPending(null);
+          onImported();
           onNotice(`Imported ${counts.kv} keys and ${counts.rows} rows into ${title}.`);
         },
         (error: unknown) => setProblem(message(error)),

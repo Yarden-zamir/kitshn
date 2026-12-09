@@ -87,7 +87,7 @@ export interface SitesSource {
   /** `site.configure`: the whole `active` config replaces the stored one. */
   readonly configure: (cardId: CardId, active: ActiveConfig) => Promise<void>;
   readonly kvGet: (cardId: CardId, key: string) => Promise<EntryView>;
-  readonly kvSet: (cardId: CardId, key: string, value: Json) => Promise<EntryView>;
+  readonly kvSet: (cardId: CardId, key: string, value: Json, ifVersion?: number) => Promise<EntryView>;
   readonly rows: (cardId: CardId, query: RowsQuery) => Promise<RowsPage>;
   readonly deleteRow: (cardId: CardId, collection: string, id: string) => Promise<void>;
   readonly sql: (cardId: CardId, sql: string) => Promise<QueryResult>;
@@ -162,8 +162,16 @@ export const httpSites: SitesSource = {
     await call("site.configure", { cardId, active });
   },
   kvGet: async (cardId, key) => decodeEntry(await call("site.kv_get", { cardId, key })),
-  kvSet: async (cardId, key, value) =>
-    decodeEntry(await call("site.kv_set", { cardId, key, value }), "site.kv_set"),
+  kvSet: async (cardId, key, value, ifVersion) =>
+    decodeEntry(
+      await call("site.kv_set", {
+        cardId,
+        key,
+        value,
+        ...(ifVersion === undefined ? {} : { ifVersion }),
+      }),
+      "site.kv_set",
+    ),
   rows: async (cardId, query) => decodeRows(await call("site.rows_list", { cardId, ...query })),
   async deleteRow(cardId, collection, id) {
     await call("site.rows_mutate", { cardId, collection, action: "delete", id });
@@ -294,14 +302,21 @@ export function accessSummary(graph: Graph, cardId: CardId, now: number): Access
       levels,
       limited,
     };
-  if (everyone === "view")
+  if (everyone === "view") {
+    const card = graph.cards.get(cardId);
+    const openCreate =
+      card !== undefined &&
+      Object.values(activeOf(card).collections ?? {}).some((col) => col.rules?.create === "view");
     return {
       exposure: "mixed",
-      headline: "Anyone can view. Only signed-in Members with use can interact.",
+      headline: openCreate
+        ? "Anyone can view and submit to open collections. Other changes need sign-in with use."
+        : "Anyone can view. Only signed-in Members with use can interact.",
       rule: "Everyone: view",
       levels,
       limited,
     };
+  }
   return {
     exposure: "private",
     headline: "Private: only wired Members can open it.",

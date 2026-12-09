@@ -49,7 +49,13 @@ export interface SiteGates {
 
 export function ActiveSitePanel(props: ActiveSitePanelProps) {
   const { card, graph, viewer, now, sites, gateOptions, nav, onNotice } = props;
-  const config = activeOf(card);
+  const serverConfig = activeOf(card);
+  const [localConfig, setLocalConfig] = useState<ActiveConfig | null>(null);
+  // Reset optimistic config once the live snapshot delivers a fresh card body.
+  useEffect(() => {
+    setLocalConfig(null);
+  }, [card.body]);
+  const config = localConfig ?? serverConfig;
   const active = isActive(config);
   const hooks = Object.keys(config.hooks ?? {}).length;
   const [section, setSection] = useState<Section>("overview");
@@ -62,11 +68,12 @@ export function ActiveSitePanel(props: ActiveSitePanelProps) {
     view: gate("view", "site.kv_get"),
   };
 
-  /** Saves the whole config; the error text, or null when it saved. */
+  /** Saves the whole config; updates local base immediately so consecutive saves never clobber each other. */
   const save: Save = async (next) => {
     setSaving(true);
     try {
       await sites.configure(card.id, next);
+      setLocalConfig(next);
       return null;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -80,7 +87,9 @@ export function ActiveSitePanel(props: ActiveSitePanelProps) {
   const sections: readonly { readonly value: Section; readonly label: string }[] = [
     { value: "overview", label: "Overview" },
     { value: "data", label: "Data" },
-    ...(hooks > 0 ? [{ value: "deliveries" as const, label: "Deliveries" }] : []),
+    ...(hooks > 0 && gates.control.kind !== "deny"
+      ? [{ value: "deliveries" as const, label: "Deliveries" }]
+      : []),
     { value: "automation", label: "Automation" },
   ];
   // A section can go away (the last hook removed): fall back to Overview.
@@ -191,8 +200,9 @@ export function AccessBox({
       )}
       {summary.limited > 0 && (
         <p className="muted">
-          {summary.limited === 1 ? "1 more grant holds" : `${summary.limited} more grants hold`} only some ops
-          or waits for an approval.
+          {summary.limited === 1
+            ? "1 more grant holds only some ops or waits for an approval."
+            : `${summary.limited} more grants hold only some ops or wait for an approval.`}
         </p>
       )}
     </section>
@@ -273,8 +283,9 @@ function Overview({ card, graph, config, active, editable, save, sites, gates, n
           {confirmOff ? (
             <>
               <span>
-                Turn off every feature? The site goes back to static files. Its stored data stays, and comes
-                back when you turn the features on again.
+                Turn off every feature and clear all collections, queries, hooks, op buttons, inbound
+                webhooks, crons and notification rules? Stored data stays intact until re-configured or
+                deleted; Undo restores the config.
               </span>
               <Button
                 size="sm"
@@ -299,7 +310,10 @@ function Overview({ card, graph, config, active, editable, save, sites, gates, n
   );
 }
 
-const mbOf = (bytes: number | undefined) => (bytes === undefined ? "" : String(Math.round(bytes / MB)));
+const MAX_FILE_MB = 100;
+const MAX_TOTAL_MB = 1024;
+const mbOf = (bytes: number | undefined) =>
+  bytes === undefined ? "" : String(Number((bytes / MB).toFixed(3)));
 
 function Uploads({
   card,
@@ -313,6 +327,10 @@ function Uploads({
   const enabled = uploads?.enabled === true;
   const [maxFile, setMaxFile] = useState(mbOf(uploads?.maxBytes));
   const [maxTotal, setMaxTotal] = useState(mbOf(uploads?.maxTotalBytes));
+  useEffect(() => {
+    setMaxFile(mbOf(uploads?.maxBytes));
+    setMaxTotal(mbOf(uploads?.maxTotalBytes));
+  }, [uploads?.maxBytes, uploads?.maxTotalBytes]);
   const [stats, setStats] = useState<UploadStats | { readonly problem: string } | null>(null);
   const passive = gates.view.kind === "allow";
   const load = () =>
@@ -326,7 +344,15 @@ function Uploads({
   }, [enabled, passive]);
 
   const parse = (text: string) => (text.trim() === "" ? undefined : Math.round(Number(text) * MB));
-  const bad = (text: string) => text.trim() !== "" && !(Number(text) > 0);
+  const limitProblem = (text: string, maxMb: number): string | null => {
+    if (text.trim() === "") return null;
+    const value = Number(text);
+    if (!Number.isFinite(value) || value <= 0 || Math.round(value * MB) < 1) return "A positive number.";
+    if (value > maxMb) return `At most ${maxMb} MB.`;
+    return null;
+  };
+  const fileErr = limitProblem(maxFile, MAX_FILE_MB);
+  const totalErr = limitProblem(maxTotal, MAX_TOTAL_MB);
   const limit = uploads?.maxTotalBytes ?? DEFAULT_MAX_TOTAL_UPLOAD_BYTES;
 
   const saveLimits = () => {
@@ -357,7 +383,11 @@ function Uploads({
               withKey(
                 config,
                 "uploads",
-                event.currentTarget.checked ? { ...uploads, enabled: true } : undefined,
+                event.currentTarget.checked
+                  ? { ...uploads, enabled: true }
+                  : uploads === undefined
+                    ? undefined
+                    : { ...uploads, enabled: false },
               ),
             )
           }
@@ -385,19 +415,19 @@ function Uploads({
               label="Max file size (MB)"
               value={maxFile}
               placeholder="No cap"
-              error={bad(maxFile) ? "A positive number." : null}
+              error={fileErr}
               onChange={setMaxFile}
             />
             <NumberField
               label="Total storage (MB)"
               value={maxTotal}
               placeholder={String(DEFAULT_MAX_TOTAL_UPLOAD_BYTES / MB)}
-              error={bad(maxTotal) ? "A positive number." : null}
+              error={totalErr}
               onChange={setMaxTotal}
             />
             <Button
               size="sm"
-              disabled={!editable || bad(maxFile) || bad(maxTotal)}
+              disabled={!editable || fileErr !== null || totalErr !== null}
               onClick={saveLimits}
               className="as-row-end"
             >
@@ -435,7 +465,11 @@ function Notify({
               withKey(
                 config,
                 "notify",
-                event.currentTarget.checked ? { recipients, ...notify, enabled: true } : undefined,
+                event.currentTarget.checked
+                  ? { recipients, ...notify, enabled: true }
+                  : notify === undefined
+                    ? undefined
+                    : { ...notify, enabled: false },
               ),
             )
           }

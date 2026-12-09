@@ -290,7 +290,9 @@ describe("App card tabs", () => {
     fireEvent.keyDown(tile(/^trek-site/), { key: "Enter" });
     await userEvent.click(await screen.findByRole("tab", { name: "Active Site" }));
     const access = await screen.findByRole("region", { name: "Who can open this site" });
-    expect(access.textContent).toContain("Anyone can view. Only signed-in Members with use can interact.");
+    expect(access.textContent).toContain(
+      "Anyone can view and submit to open collections. Other changes need sign-in with use.",
+    );
     await userEvent.click(screen.getByRole("switch", { name: "Shared state" }));
     expect(configure).toHaveBeenCalledWith("trek-site", expect.not.objectContaining({ state: true }));
     // The change lands on the map, so the switch reads the new card body.
