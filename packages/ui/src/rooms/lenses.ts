@@ -29,7 +29,7 @@ import {
   isMachineCard,
 } from "@kitshn/core/client";
 import { conventionStore, type AppEnvCheck } from "@kitshn/edge/store-env";
-import { bindingsOf, isStoreCard } from "../viewers/stores.ts";
+import { bindingsOf, isVault } from "../viewers/stores.ts";
 import type { Activity } from "./activity.ts";
 import { appKindOf } from "./app-ops.ts";
 import { configDriftOf } from "./deployments.ts";
@@ -192,7 +192,7 @@ export function storeLinks(graph: Graph): StoreLink[] {
   const links: StoreLink[] = [];
   const isStore = (id: string) => {
     const found = graph.cards.get(id as CardId);
-    return found !== undefined && isStoreCard(found);
+    return found !== undefined && isVault(found);
   };
   for (const app of graph.cards.values()) {
     if (appKindOf(cardLook(app)) === null) continue;
@@ -1088,4 +1088,4 @@ export const needsEnvChecks = (lens: BaseLens, overlays: LensOverlays, focus: Ca
   overlays.envAlerts ||
   lens.id === "links" ||
   lens.id === "placement" ||
-  (focus !== undefined && (appKindOf(cardLook(focus)) !== null || isStoreCard(focus)));
+  (focus !== undefined && (appKindOf(cardLook(focus)) !== null || isVault(focus)));

@@ -92,3 +92,24 @@ describe("Store editor consumers", () => {
     await waitFor(() => expect(set).toHaveBeenCalledWith("flags", "MAX_UPLOAD", "25", false, false));
   });
 });
+
+describe("Secrets and values of any card", () => {
+  it("adds a plain value to a card of secrets, then shows each key as what it is", async () => {
+    const { set } = renderStore("riffle");
+    const token = await key("ADMIN_TOKEN");
+    expect(within(token).getByRole("button", { name: "Reveal" })).toBeTruthy();
+    const add = screen.getByRole("form", { name: "Add a key" });
+    // A card of secrets seals a new key unless the form says otherwise.
+    const secret = within(add).getByRole("switch", { name: "Secret" }) as HTMLInputElement;
+    expect(secret.checked).toBe(true);
+    await userEvent.click(secret);
+    await userEvent.type(within(add).getByLabelText("Key"), "FEED_REGION");
+    await userEvent.type(within(add).getByLabelText("Value"), "eu");
+    await userEvent.click(within(add).getByRole("button", { name: "Add key" }));
+    expect(set).toHaveBeenCalledWith("riffle", "FEED_REGION", "eu", false, false);
+    const region = await key("FEED_REGION");
+    expect(within(region).getByText("eu")).toBeTruthy();
+    expect(within(region).queryByRole("button", { name: "Reveal" })).toBeNull();
+    expect(within(await key("ADMIN_TOKEN")).getByRole("button", { name: "Reveal" })).toBeTruthy();
+  });
+});

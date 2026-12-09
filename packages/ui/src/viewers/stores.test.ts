@@ -9,14 +9,21 @@ const key = (name: string, secret: boolean) => ({
 });
 
 describe("decodeStoreList", () => {
-  it("shows a vault with any secret as secrets, and one with plain values only as values", () => {
+  it("keeps the plain values of a card that mixes both, and names a card of plain values only as values", () => {
     expect(
       decodeStoreList({ keys: [key("API_TOKEN", true), { ...key("REGION", false), value: "eu" }] }),
     ).toEqual({
       kind: "secrets",
       keys: [key("API_TOKEN", true), key("REGION", false)],
+      values: { REGION: "eu" },
+      previewValues: {},
     });
-    expect(decodeStoreList({ keys: [] })).toEqual({ kind: "secrets", keys: [] });
+    expect(decodeStoreList({ keys: [] })).toEqual({
+      kind: "secrets",
+      keys: [],
+      values: {},
+      previewValues: {},
+    });
     expect(decodeStoreList({ keys: [{ ...key("REGION", false), value: "eu", previewValue: "us" }] })).toEqual(
       {
         kind: "values",

@@ -2,13 +2,13 @@ import type { Card, JsonObject } from "@kitshn/core/client";
 import { capabilityCard } from "./capability-card.ts";
 import { describe, expect, it } from "vitest";
 import { endpointLine } from "../viewers/endpoint.ts";
-import { cardFace, kindLabel } from "./face.ts";
+import { cardFace, lookName } from "./face.ts";
 
 describe("card look names", () => {
   it("names a known look, and reads an unknown plugin type as its own words", () => {
-    expect(kindLabel("cf-worker")).toBe("Cloudflare Worker");
-    expect(kindLabel("site.static")).toBe("Static site");
-    expect(kindLabel("my-plugin.thing_kind")).toBe("My plugin thing kind");
+    expect(lookName("cf-worker")).toBe("Cloudflare Worker");
+    expect(lookName("site.static")).toBe("Static site");
+    expect(lookName("my-plugin.thing_kind")).toBe("My plugin thing kind");
   });
 });
 
@@ -18,7 +18,7 @@ describe("proxy cards", () => {
 
   it("draw a plug, take their name as title, and have no web address to preview", () => {
     const face = cardFace(endpoint({ baseUrl: "https://api.anthropic.com" }, "Anthropic API"));
-    expect(kindLabel("proxy")).toBe("API proxy");
+    expect(lookName("proxy")).toBe("API proxy");
     expect(face.icon).toEqual({ kind: "glyph", name: "plug" });
     expect(face.title).toBe("Anthropic API");
     expect(face.address).toBeNull();

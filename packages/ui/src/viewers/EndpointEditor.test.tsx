@@ -29,7 +29,7 @@ function renderEditor(
       gateOptions={{ complete: true, pauseMode: "off" }}
     />,
   );
-  return { configure, form: screen.getByRole("form", { name: "Endpoint config" }) };
+  return { configure, form: screen.getByRole("form", { name: "Proxy config" }) };
 }
 
 /** The demo map with a new, unconfigured endpoint card `ep-new` in Home lab. */
@@ -47,7 +47,7 @@ const withNewEndpoint = (input: GraphInput): GraphInput => ({
   ],
 });
 
-describe("Endpoint editor", () => {
+describe("Proxy editor", () => {
   it("shows where callers reach a configured endpoint and the config, without any secret value", () => {
     const { form } = renderEditor("anthropic-7f3a1b");
     expect(screen.getByText("Configured")).toBeTruthy();
@@ -56,7 +56,7 @@ describe("Endpoint editor", () => {
     expect((within(form).getByLabelText("Base URL") as HTMLInputElement).value).toBe(
       "https://api.anthropic.com",
     );
-    expect(within(form).getByRole("button", { name: "Secret store: secrets" })).toBeTruthy();
+    expect(within(form).getByRole("button", { name: "Card with the key: secrets" })).toBeTruthy();
     expect((within(form).getByLabelText("Key name") as HTMLInputElement).value).toBe("ANTHROPIC_API_KEY");
     expect((within(form).getByLabelText("Header 1 value") as HTMLInputElement).value).toBe("2023-06-01");
     expect((within(form).getByRole("checkbox", { name: "POST" }) as HTMLInputElement).checked).toBe(true);
@@ -64,17 +64,17 @@ describe("Endpoint editor", () => {
     expect(document.body.textContent).not.toContain("sk-ant-demo-key");
   });
 
-  it("configures a new endpoint through endpoint.configure with the key from a secret store", async () => {
+  it("configures a new proxy through proxy.configure with the key from the secrets of a card", async () => {
     const { configure, form } = renderEditor("ep-new", { edit: withNewEndpoint });
     expect(screen.getByText("Not configured")).toBeTruthy();
-    const save = within(form).getByRole("button", { name: "Save endpoint" }) as HTMLButtonElement;
+    const save = within(form).getByRole("button", { name: "Save proxy" }) as HTMLButtonElement;
     await userEvent.type(within(form).getByLabelText("Base URL"), "http://api.weather.example/v2/");
     expect(within(form).getByText("kitshn calls https APIs only.")).toBeTruthy();
     expect(save.disabled).toBe(true);
 
     await userEvent.clear(within(form).getByLabelText("Base URL"));
     await userEvent.type(within(form).getByLabelText("Base URL"), "https://api.weather.example/v2/");
-    await userEvent.click(within(form).getByRole("button", { name: /^Secret store/ }));
+    await userEvent.click(within(form).getByRole("button", { name: /^Card with the key/ }));
     await userEvent.click(screen.getByRole("menuitem", { name: "secrets" }));
     await userEvent.type(within(form).getByLabelText("Key name"), "WEATHER_KEY");
     await userEvent.clear(within(form).getByLabelText("Header"));
@@ -147,12 +147,14 @@ describe("Endpoint editor", () => {
     // Erin controls the endpoint card, so fields stay enabled even though she only has view on `secrets`.
     expect((within(form).getByLabelText("Base URL") as HTMLInputElement).disabled).toBe(false);
     expect(within(form).getByText(/pick another store or turn the API key off/)).toBeTruthy();
-    expect((within(form).getByRole("button", { name: "Save endpoint" }) as HTMLButtonElement).disabled).toBe(
+    expect((within(form).getByRole("button", { name: "Save proxy" }) as HTMLButtonElement).disabled).toBe(
       true,
     );
     // Turning the API key off unblocks Save.
-    await userEvent.click(within(form).getByRole("switch", { name: "Send an API key from a secret store" }));
-    expect((within(form).getByRole("button", { name: "Save endpoint" }) as HTMLButtonElement).disabled).toBe(
+    await userEvent.click(
+      within(form).getByRole("switch", { name: "Send an API key from the secrets of a card" }),
+    );
+    expect((within(form).getByRole("button", { name: "Save proxy" }) as HTMLButtonElement).disabled).toBe(
       false,
     );
   });
@@ -165,7 +167,7 @@ describe("Endpoint editor", () => {
     await userEvent.clear(within(form).getByLabelText("Header 2 name"));
     await userEvent.type(within(form).getByLabelText("Header 2 name"), "Authorization");
     expect(within(form).getByText(/A fixed header is no secret/)).toBeTruthy();
-    expect((within(form).getByRole("button", { name: "Save endpoint" }) as HTMLButtonElement).disabled).toBe(
+    expect((within(form).getByRole("button", { name: "Save proxy" }) as HTMLButtonElement).disabled).toBe(
       true,
     );
   });
@@ -176,7 +178,7 @@ describe("Endpoint editor", () => {
     });
     const { form } = renderEditor("anthropic-7f3a1b", { configure });
     await userEvent.click(within(form).getByRole("checkbox", { name: "PUT" }));
-    await userEvent.click(within(form).getByRole("button", { name: "Save endpoint" }));
+    await userEvent.click(within(form).getByRole("button", { name: "Save proxy" }));
     expect((await screen.findByRole("alert")).textContent).toBe("Refused: needs use on card:secrets.");
   });
 
@@ -188,7 +190,7 @@ describe("Endpoint editor", () => {
     expect((within(form).getByRole("button", { name: "Add header" }) as HTMLButtonElement).disabled).toBe(
       true,
     );
-    expect((within(form).getByRole("button", { name: "Save endpoint" }) as HTMLButtonElement).disabled).toBe(
+    expect((within(form).getByRole("button", { name: "Save proxy" }) as HTMLButtonElement).disabled).toBe(
       true,
     );
     expect(configure).not.toHaveBeenCalled();

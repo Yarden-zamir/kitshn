@@ -3,7 +3,7 @@
 // env ops (`stores.check`, `stores.set_bindings`, `stores.consumers`) never answer a secret value.
 import {
   capabilityConfig,
-  cardLook,
+  hasCapability,
   runtimeConfig,
   type Card,
   type CardId,
@@ -18,13 +18,14 @@ import { callPluginOpWithPasskey } from "../lib/op-passkey.ts";
 import { canRunPassive } from "../lib/passive.ts";
 
 /**
- * How the editor shows the keys of a vault: as secrets (names only), or as plain values when every key is one. Known
- * limit: a vault that mixes both shows as secrets; revisit with the capability-driven map, which shows each key by kind.
+ * What a card holds, for the Env panel: `values` when every key is a plain value, else `secrets`. The editor shows each
+ * key as what it is (`StoreKey.secret`). Known limit: the Env panel still picks one icon and one kind per card; revisit
+ * when it lists the keys of a card by kind.
  */
 export const SECRET_STORE = "secrets";
 export const VALUE_STORE = "values";
-/** A vault: a card with `values_meta`, which the map gives the editor of its values. */
-export const isStoreCard = (card: Card) => cardLook(card) === "vault";
+/** A vault: a card with `values_meta`, which the Env panel offers as a store. Every card holds secrets and values. */
+export const isVault = (card: Card) => hasCapability(card, "values_meta");
 
 /**
  * Whether a passive `stores.check` runs with no approval or passkey prompt. Passive callers (map badges, tab badge)
@@ -45,14 +46,13 @@ export interface StoreKey {
   readonly previewOverride: boolean;
 }
 
-export type StoreList =
-  | { readonly kind: typeof SECRET_STORE; readonly keys: readonly StoreKey[] }
-  | {
-      readonly kind: typeof VALUE_STORE;
-      readonly keys: readonly StoreKey[];
-      readonly values: Readonly<Record<string, string>>;
-      readonly previewValues: Readonly<Record<string, string>>;
-    };
+/** The keys of a card. `values` and `previewValues` hold the plain values only; a secret is never listed. */
+export interface StoreList {
+  readonly kind: typeof SECRET_STORE | typeof VALUE_STORE;
+  readonly keys: readonly StoreKey[];
+  readonly values: Readonly<Record<string, string>>;
+  readonly previewValues: Readonly<Record<string, string>>;
+}
 
 /** A value to check before it is saved. `value: null` checks the delete of the key. */
 export interface EnvCandidate {
@@ -124,7 +124,7 @@ const isStoreKey = (
   (value.value === undefined || typeof value.value === "string") &&
   (value.previewValue === undefined || typeof value.previewValue === "string");
 
-/** Checks the output of `secrets.list`: plain values only when every key is one (`SECRET_STORE`). */
+/** Checks the output of `secrets.list`, whose plain keys carry their values. */
 export function decodeStoreList(value: unknown): StoreList {
   if (!isRecord(value) || !Array.isArray(value.keys) || !value.keys.every(isStoreKey))
     throw new Error("secrets.list: the answer has no list of keys");
@@ -134,14 +134,15 @@ export function decodeStoreList(value: unknown): StoreList {
     allowInPreviews,
     previewOverride,
   }));
-  if (value.keys.length === 0 || value.keys.some((each) => each.secret)) return { kind: SECRET_STORE, keys };
   const values: Record<string, string> = {};
   const previewValues: Record<string, string> = {};
   for (const each of value.keys) {
+    if (each.secret) continue;
     values[each.key] = each.value ?? "";
     if (each.previewValue !== undefined) previewValues[each.key] = each.previewValue;
   }
-  return { kind: VALUE_STORE, keys, values, previewValues };
+  const kind = value.keys.length === 0 || value.keys.some((each) => each.secret) ? SECRET_STORE : VALUE_STORE;
+  return { kind, keys, values, previewValues };
 }
 
 export const httpStores: StoresSource = {

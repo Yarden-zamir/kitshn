@@ -530,7 +530,7 @@ describe("topbar + menu", () => {
     });
     const panel = await dialog("OpenAI API");
     expect(within(panel).getByText("Not configured")).toBeTruthy();
-    expect(within(panel).getByRole("form", { name: "Endpoint config" })).toBeTruthy();
+    expect(within(panel).getByRole("form", { name: "Proxy config" })).toBeTruthy();
   });
 
   it("checks File paths before it sends", async () => {

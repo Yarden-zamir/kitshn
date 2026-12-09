@@ -11,7 +11,7 @@ import { Icon } from "../primitives/Icons.tsx";
 import { GateTag } from "./ActionGate.tsx";
 import { kernelCall } from "./apply.ts";
 import { RoomSwatch } from "./EntityText.tsx";
-import { cardFace, kindLabel } from "./face.ts";
+import { cardFace, lookName } from "./face.ts";
 import { kernelGate } from "./impact.ts";
 import { PRIVATE_ROOM_ID, mapRooms } from "./model.ts";
 import { roomLabel } from "./MoveTo.tsx";
@@ -171,7 +171,7 @@ export function NewCardDialog({ graph, snapshot, now, run, onCreated, onClose }:
                 <span className="new-card-kind-icon" aria-hidden="true">
                   {each === "plain" ? <Icon name="plus" /> : presetGlyph(each)}
                 </span>
-                <span className="clip">{kindLabel(each)}</span>
+                <span className="clip">{lookName(each)}</span>
               </button>
             ))}
           </div>

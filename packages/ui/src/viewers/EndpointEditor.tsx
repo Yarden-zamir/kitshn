@@ -1,5 +1,5 @@
-// The panel of an `endpoint` card: where callers reach it (the proxy route and the loopback mesh name), then its config,
-// which `endpoint.configure` saves as a whole. The panel names the secret store and key only: it never reads a value.
+// The panel of a card with a `proxy` capability: where callers reach it (the proxy route and the loopback mesh name), then its config,
+// which `proxy.configure` saves as a whole. The panel names the card and key of the secret only: it never reads a value.
 import type { Card, Graph, MemberId } from "@kitshn/core/client";
 import { useEffect, useState } from "react";
 import { Button } from "../primitives/Button.tsx";
@@ -134,7 +134,7 @@ export function EndpointEditor({ card, graph, viewer, now, endpoints, gateOption
     config?.grantedBy === undefined ? undefined : graph.members.get(config.grantedBy as MemberId);
 
   return (
-    <section className="ep" aria-label={`Endpoint ${card.id}`}>
+    <section className="ep" aria-label={`Proxy ${card.id}`}>
       <div className="ep-group">
         <div className="ep-head">
           <Icon name="plug" />
@@ -157,7 +157,7 @@ export function EndpointEditor({ card, graph, viewer, now, endpoints, gateOption
 
       <form
         className="ep-group"
-        aria-label="Endpoint config"
+        aria-label="Proxy config"
         onSubmit={(event) => {
           event.preventDefault();
           if (ready) void save();
@@ -189,7 +189,7 @@ export function EndpointEditor({ card, graph, viewer, now, endpoints, gateOption
         />
 
         <Switch
-          label="Send an API key from a secret store"
+          label="Send an API key from the secrets of a card"
           checked={form.useKey}
           disabled={!editable}
           onChange={(event) => edit({ useKey: event.currentTarget.checked })}
@@ -197,10 +197,10 @@ export function EndpointEditor({ card, graph, viewer, now, endpoints, gateOption
         {form.useKey && (
           <div className="ep-auth">
             <Pick
-              label="Secret store"
+              label="Card with the key"
               value={form.storeId}
               options={storeOptions(graph)}
-              placeholder="Pick a secret store…"
+              placeholder="Pick the card that holds the key…"
               disabled={!editable}
               onChange={(storeId) => edit({ storeId })}
             />
@@ -344,7 +344,7 @@ export function EndpointEditor({ card, graph, viewer, now, endpoints, gateOption
             Reset
           </Button>
           <Button type="submit" variant="primary" disabled={!ready}>
-            {saving ? "Saving…" : "Save endpoint"}
+            {saving ? "Saving…" : "Save proxy"}
           </Button>
         </div>
       </form>

@@ -13,6 +13,10 @@ import {
   type RoomId,
   type Target,
   cardLook,
+  PLACE_EDGE_ID,
+  hasCapability,
+  isMachineCard,
+  workloadDriver,
 } from "@kitshn/core/client";
 import {
   Suspense,
@@ -25,6 +29,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ReactNode,
 } from "react";
 import { useNow } from "../ask/AskApp.tsx";
 import type { AskView } from "../ask/model.ts";
@@ -49,19 +54,20 @@ import {
   type Activity,
 } from "../rooms/activity.ts";
 import { AccessMatrix } from "../rooms/AccessMatrix.tsx";
+import { CardCapabilities } from "../rooms/CardCapabilities.tsx";
 import { CardOps } from "../rooms/AppOps.tsx";
 import { CardDisplaySettings, CardSitePreview } from "../rooms/CardSite.tsx";
 import { displayOf } from "../rooms/display.ts";
 import type { Layout } from "../rooms/grid.ts";
 import { useSyncedLayout } from "../rooms/layout.ts";
 import { CardChip, EntityText, RoomColors, RoomSwatch, type EntityNav } from "../rooms/EntityText.tsx";
-import { cardFace, kindLabel } from "../rooms/face.ts";
+import { cardFace, lookName, lookOf } from "../rooms/face.ts";
 import { effectiveStatus, healthOf } from "../rooms/health.ts";
 import { logsGate } from "../rooms/logs.ts";
 import { GroupPanel } from "../rooms/GroupPanel.tsx";
 import { MemberEditor } from "../rooms/MemberEditor.tsx";
 import { NewMemberWizard, type NewMemberLaunch } from "../rooms/NewMemberWizard.tsx";
-import { PRIVATE_ROOM_ID, mapRooms, roomColors } from "../rooms/model.ts";
+import { PRIVATE_ROOM_ID, lanDoors, mapRooms, roomColors } from "../rooms/model.ts";
 import { roomLabel } from "../rooms/MoveTo.tsx";
 import { NewCardDialog } from "../rooms/NewCardDialog.tsx";
 import { NewRoomDialog } from "../rooms/NewRoomDialog.tsx";
@@ -84,7 +90,6 @@ import { ActiveSitePanel } from "../viewers/ActiveSitePanel.tsx";
 import { AppTabs, CardTabBar, type AppTab } from "../viewers/AppTabs.tsx";
 import { CardStats } from "../viewers/CardStats.tsx";
 import { appKindOf } from "../rooms/app-ops.ts";
-import { isStoreCard } from "../viewers/stores.ts";
 import { BackupsPanel } from "../panels/BackupsPanel.tsx";
 import { HistoryPanel, type HistoryFilterInit } from "../panels/HistoryPanel.tsx";
 import { LibraryPanel } from "../panels/LibraryPanel.tsx";
@@ -132,8 +137,6 @@ const LIVE: Record<LiveStatus, { readonly dot: DotState; readonly text: string }
 /** The icon of each theme, for the `Toggle theme` entry of the palette. Settings holds the theme control. */
 const THEME_ICON: Record<Theme, IconName> = { system: "auto", light: "sun", dark: "moon" };
 
-/** Card kinds that hold a file, so their panel shows the upload viewer. */
-const FILE_KINDS = new Set(["file", "site"]);
 const CLOCK_MS = 30_000;
 const NO_COLORS: ReadonlyMap<RoomId, string> = new Map();
 const NO_CARDS: ReadonlySet<CardId> = new Set();
@@ -620,7 +623,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
         group: "Card",
         label: face.title,
         icon: glyph(face.icon),
-        hint: kindLabel(cardLook(each)),
+        hint: lookName(lookOf(each)),
         keywords: `${cardLook(each)} ${face.address ?? ""}`,
         run: () => {
           map.current?.focusRoom(each.roomId);
@@ -1123,8 +1126,9 @@ interface CardPanelProps {
 }
 
 /**
- * One card: its address and site preview, its job, its Room line and Access Matrix, its Display settings, its Problems
- * and jobs, the Remove of its app, its live logs and, by kind, the store editor or the upload viewer.
+ * One card: its address and site preview, its job, its capabilities, its Room line and Access Matrix, its Display
+ * settings, its Problems and jobs, the Remove of its app, its secrets and values, its live logs and, by capability, the
+ * machine, proxy and upload sections.
  */
 function CardPanel({
   card,
@@ -1163,16 +1167,20 @@ function CardPanel({
   const host = card.placeId === null ? undefined : graph.cards.get(card.placeId);
   const [tab, setTab] = useState<AppTab>("overview");
   const app = appKindOf(cardLook(card)) !== null;
-  const place = cardLook(card) === "place";
+  const machine = isMachineCard(card);
+  const driver = workloadDriver(card);
+  // A site of many files has the Active Site tab; a site in single-file mode (`kitshn share`) has none.
   const site = cardLook(card) === "site";
-  const endpoint = cardLook(card) === "proxy";
+  const endpoint = hasCapability(card, "proxy");
+  const vault = hasCapability(card, "values_meta");
+  const lanPort = lanDoors(graph, now, snapshot.pauseMode).get(card.id);
   const [siteTab, setSiteTab] = useState<SiteTab>("overview");
   const siteTabs = useId();
   return (
     <OverlayPanel
       heading={face.title}
       onClose={onClose}
-      wide={app || isStoreCard(card) || endpoint || (site && siteTab === "active")}
+      wide={app || vault || endpoint || (site && siteTab === "active")}
     >
       {site && <CardTabBar id={siteTabs} tabs={SITE_TABS} tab={siteTab} onTab={setSiteTab} />}
       {site && siteTab === "active" && (
@@ -1206,22 +1214,23 @@ function CardPanel({
       )}
       <div className="card-panel" hidden={(app && tab !== "overview") || (site && siteTab !== "overview")}>
         <div className="card-panel-row">
-          <Tag>{cardLook(card)}</Tag>
+          <Tag>{lookName(lookOf(card))}</Tag>
           {/* A machine shows its live connection in its details below. */}
-          {!place && (
+          {!machine && (
             <>
               <Dot state={status} />
               <span className="muted">{DOT_TEXT[status]}</span>
             </>
           )}
           {card.roomId === PRIVATE_ROOM_ID && <Tag tone="stone">PRIVATE</Tag>}
+          {lanPort !== undefined && <Tag tone="green">{`LAN · Everyone :${lanPort}`}</Tag>}
           {host && <CardChip card={host} nav={nav} />}
           <span className="grow" />
           <Button size="sm" onClick={onHistory}>
             History
           </Button>
         </div>
-        {place && (
+        {machine && (
           <PlaceDetail
             source={source.panels}
             place={card}
@@ -1252,7 +1261,7 @@ function CardPanel({
             {activity.text !== null && <span className="mono">{activity.text}</span>}
           </p>
         )}
-        {cardLook(card) === "compose" && card.placeId !== null && (
+        {driver === "compose" && card.placeId !== null && (
           <CardStats
             cardId={card.id}
             title={face.title}
@@ -1261,6 +1270,14 @@ function CardPanel({
             read={statsRead(graph, snapshot.viewer, card.id, "compose.stats", now)}
           />
         )}
+        <CardCapabilities
+          card={card}
+          graph={graph}
+          viewer={snapshot.viewer}
+          now={now}
+          store={store}
+          nav={nav}
+        />
         <AccessMatrix
           graph={graph}
           snapshot={snapshot}
@@ -1295,9 +1312,9 @@ function CardPanel({
           refreshKey={activity === undefined ? "" : `${activity.id} ${activity.state}`}
           onRemoved={onAppRemoved}
         />
-        {isStoreCard(card) && (
+        <CardValues key={card.id} card={card} open={vault}>
           <StoreEditor card={card} stores={source.stores} run={store.run} graph={graph} nav={nav} />
-        )}
+        </CardValues>
         {endpoint && (
           <EndpointEditor
             card={card}
@@ -1318,8 +1335,39 @@ function CardPanel({
             startLabel="Open live logs"
           />
         )}
-        {FILE_KINDS.has(cardLook(card)) && <FileViewer onUpload={(file) => source.upload(card.id, file)} />}
+        {driver === "site" && card.placeId === PLACE_EDGE_ID && (
+          <FileViewer onUpload={(file) => source.upload(card.id, file)} />
+        )}
       </div>
     </OverlayPanel>
+  );
+}
+
+/**
+ * The secrets and values of a card: every card holds its own (section 2.4). A vault (`values_meta`) shows them at once;
+ * any other card keeps the section closed until it is opened, so a plain card stays short and opening its panel never
+ * lists keys (a `secrets.list` that may ask for a passkey).
+ */
+function CardValues({
+  card,
+  open,
+  children,
+}: {
+  readonly card: Card;
+  readonly open: boolean;
+  readonly children: ReactNode;
+}) {
+  const [shown, setShown] = useState(open);
+  if (open || shown) return <div className="card-values">{children}</div>;
+  return (
+    <section className="card-values" aria-label={`Secrets and values of ${card.name}`}>
+      <span className="label">Secrets & values</span>
+      <div className="card-panel-row">
+        <Button size="sm" onClick={() => setShown(true)}>
+          + Add secret or value
+        </Button>
+        <span className="muted capability-sum">Keys this card holds, sealed or plain.</span>
+      </div>
+    </section>
   );
 }

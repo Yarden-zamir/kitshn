@@ -141,6 +141,7 @@ import {
   cardDeleteBlock,
   foldersOf,
   directPublicTargetKeys,
+  lanDoors,
   directWires,
   layoutRoomsFrom,
   litCardIds,
@@ -891,6 +892,10 @@ export function RoomsMap(props: RoomsMapProps) {
   const directPublic = useMemo(
     () => directPublicTargetKeys(graph, now, publicRooms),
     [graph, now, publicRooms],
+  );
+  const lanPorts = useMemo(
+    () => lanDoors(graph, now, props.snapshot.pauseMode),
+    [graph, now, props.snapshot.pauseMode],
   );
   const bloomed = useArrivals(litIds, BLOOM_MS);
   /** A spotlight wins over the search, and both win over the lens. */
@@ -2523,6 +2528,7 @@ export function RoomsMap(props: RoomsMapProps) {
         }
         directWires={directWires(graph, cardTarget(card.id)).length}
         directPublic={directPublic.has(targetKey(cardTarget(card.id)))}
+        lanPort={lanPorts.get(card.id)}
         lit={litCards.has(card.id)}
         bloomed={bloomed.has(card.id)}
         pendingMove={pendingFrom.get(item.rect.id)}

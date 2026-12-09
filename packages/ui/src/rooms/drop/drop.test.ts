@@ -314,7 +314,7 @@ describe("stores", () => {
     expect((await pick(payload, "stores:secrets")).note).toContain("1 line is not KEY=VALUE");
   });
 
-  it("an .env file is a secret store, a value store and a file", async () => {
+  it("an .env file is secrets, values or a file", async () => {
     const payload = loose(file(".env.production", env));
     expect(await ids(payload)).toEqual(["stores:secrets", "stores:values", "files:file"]);
     const secret = await pick(payload, "stores:secrets");

@@ -32,7 +32,7 @@ export const DEMO_ENV_ROOMS: readonly Room[] = [
 
 /** `envBindings` of an app workload, as `stores.set_bindings` writes it. */
 const NOTES_BINDINGS: EnvBindings = { stores: ["notes-secrets", "shared-smtp", "flags"] };
-// notes-api names no secret store: `notes-api-values` reaches it by name (the convention store).
+// notes-api names no vault: `notes-api-values` reaches it by name (the convention store).
 const API_BINDINGS: EnvBindings = { stores: ["flags"] };
 
 const vault = (id: string, roomId: string, config: JsonObject = {}): Card =>

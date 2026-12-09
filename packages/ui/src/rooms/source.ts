@@ -132,7 +132,7 @@ export interface RoomsSource {
   readonly devices: DevicesSource;
   /** The `site` plugin ops of `site` cards: the Active Site config, data and hook deliveries. */
   readonly sites: SitesSource;
-  /** `endpoint.configure` of `endpoint` cards. */
+  /** `proxy.configure` of the cards with a `proxy` capability. */
   readonly endpoints: EndpointsSource;
 }
 
