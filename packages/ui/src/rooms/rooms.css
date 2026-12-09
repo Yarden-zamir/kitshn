@@ -81,11 +81,12 @@
   inset: -34px -22px -22px;
   z-index: -1;
 }
-/* A moving room tilts by its speed, like a dragged card, and springs back level on release. */
+/* A moving room tilts by its speed, like a dragged card (its spring in RoomsMap.tsx sets `--tilt` every frame), and
+   springs back level on release. */
 .room.moving {
   z-index: 6;
   rotate: var(--tilt, 0deg);
-  transition: rotate 120ms var(--spring);
+  transition: none;
   box-shadow:
     inset 0 0 0 3px var(--rc, var(--info)),
     7px 8px 0 0 var(--shadow-ink);
@@ -1087,6 +1088,11 @@
   pointer-events: none;
   transform: translate(14px, -10px);
 }
+/* A lifted card or Folder: its spring in RoomsMap.tsx sets the transform of the ghost and of its stack every frame. */
+.ghost.lift,
+.ghost.lift .ghost-stack {
+  will-change: transform;
+}
 .ghost * {
   pointer-events: none;
 }
@@ -1096,9 +1102,6 @@
   z-index: 0;
   flex: none;
   transform-origin: 0 0;
-  transform: rotate(var(--tilt, -2deg)) scale(calc(var(--fit, 1) * 1.05));
-  transition: transform 120ms var(--spring);
-  animation: lift-pop 200ms var(--spring);
 }
 .tile.ghost-card {
   position: relative;
@@ -1585,14 +1588,6 @@ button.chip:hover .chip-tag {
   to {
     opacity: 1;
     transform: scale(1);
-  }
-}
-@keyframes lift-pop {
-  from {
-    transform: rotate(0deg) scale(calc(var(--fit, 1) * 0.95));
-  }
-  to {
-    transform: rotate(var(--tilt, -2deg)) scale(calc(var(--fit, 1) * 1.05));
   }
 }
 @keyframes stack-gather {
