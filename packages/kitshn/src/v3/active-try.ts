@@ -1,5 +1,5 @@
 // The Active Site runtime of `kitshn try` (K-815): a local front server that answers `/_kitshn/*` like the Worker
-// (`packages/edge/src/v3/site/router.ts`) and passes every other path to `wrangler dev`. It calls no kitshn server and
+// (`packages/edge/src/v3/shared/site-router.ts`) and passes every other path to `wrangler dev`. It calls no kitshn server and
 // no Cloudflare API. Its storage is one SQLite file with the tables of `SiteDO`, so named queries run as they do there.
 // The caller is always one signed-in person with control ("local-dev"): try has no Access, Wires or Members.
 // Known limits, to revisit when a test of them matters: no rate limits, Turnstile, Pause or other callers; a hook, op
@@ -94,7 +94,7 @@ import {
   type SiteUpload,
   type SqlParam,
 } from "@kitshn/core/active-site";
-import { SDK_SOURCE } from "../../../edge/src/v3/site/sdk.ts";
+import { SDK_SOURCE } from "../../../edge/src/v3/shared/site-sdk.ts";
 
 /** The one caller of `kitshn try`: what `/_kitshn/me` answers. */
 export const LOCAL_CALLER = {

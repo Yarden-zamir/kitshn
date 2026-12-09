@@ -4,7 +4,7 @@ Every workload runs on a place. A place is the Cloudflare edge (`place-edge`, bu
 
 | Workload | place-edge | A machine |
 | --- | --- | --- |
-| `site` | Files in R2, served by the kitshn Worker; an Active Site keeps its data in a `SiteDO` | Releases on the disk of the machine, served by its daemon |
+| `site` | Files in R2, served by the kitshn Worker; an Active Site keeps its data in a `SiteDO` | Releases on the disk of the machine, served by its daemon; an Active Site keeps its data in `site.db` beside them |
 | `cf-worker` | Your Worker JS (`cfApp`, with `main`) | No |
 | `compose`, `service`, `local-port`, `port` | No | Yes |
 
@@ -28,7 +28,14 @@ kitshn deploy --app docs
 - `spa: true` answers `index.html` for a path with no file. `autoindex: true` lists a folder with no `index.html`. `headers` adds headers to each answer, but never `Set-Cookie` or transport headers.
 - The machine keeps the last 3 releases. Go back with `kitshn op site.rollback '{"cardId":"docs-card"}'`.
 
-Known limit: an Active Site (`kv`, rows, uploads, live) runs on `place-edge` only. `card.set_place` refuses to move a site that holds data. Copy the data out with `site.export` first.
+An Active Site works on a machine too: give the `site()` its Active Site fields and deploy, and the daemon serves `/_kitshn/*` from `site.db` on the machine, with uploads in a folder beside it. Each backup of the site takes that data.
+
+Known limits:
+
+- A site on a machine has state, KV, live, collections, queries and uploads. Hooks, op buttons, inbound webhooks, notify and crons run on `place-edge` only, and `kitshn check` refuses them for a `site()` with `runsOn`.
+- The data stays where the site runs: `card.set_place` refuses to move a site that holds data. Copy it out first (`site.export` on `place-edge`, a backup on a machine).
+- The `site.*` data ops (`kv_get`, `rows_list`, `export`, ...) work on `place-edge` only; a site on a machine is reached through its own `/_kitshn/*` routes.
+- On a machine every login is its own person: an identity does not join a person's logins, and a passkey Wire does not count.
 
 ## A machine on the LAN only: `ingress: "lan"`
 

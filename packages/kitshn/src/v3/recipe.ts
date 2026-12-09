@@ -13,7 +13,7 @@ import {
   keysMatch,
   placeholdersOf,
 } from "@kitshn/core";
-import { ActiveConfigSchema, cronProblem } from "@kitshn/core/active-site";
+import { ActiveConfigSchema, cronProblem, machineDataProblem } from "@kitshn/core/active-site";
 import { pluginNameProblem } from "@kitshn/core/plugin-names";
 import { Schema } from "effect";
 import { AppKey, deployOrder } from "../recipe.ts";
@@ -722,7 +722,11 @@ function appIssues(key: string, app: App): RecipeIssue[] {
 
   if (app.actions !== undefined) actionIssues(field, app.actions, issue);
   else if (field === "card-actions") issue("actions", "A cardActions app sets actions.");
-  if (app.site?.active !== undefined) activeIssues(app.site.active, issue);
+  if (app.site?.active !== undefined) {
+    activeIssues(app.site.active, issue);
+    const problem = app.site.runsOn === undefined ? null : machineDataProblem(app.site.active);
+    if (problem !== null) issue("site.active", problem);
+  }
   if (app.backup === undefined) return issues;
   if (!target.backup) issue("backup", `A ${field} app has no backup: only machine apps do.`);
   else backupIssues(field, app.backup, issue);

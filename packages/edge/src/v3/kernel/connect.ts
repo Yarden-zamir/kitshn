@@ -1169,7 +1169,10 @@ export class ConnectBridge {
     if (attachment?.phase !== "v3" || socket.readyState !== WebSocket.OPEN) return;
     const { placeId } = attachment;
     // A place card that went away leaves an empty table, so the daemon closes every card of it.
-    const tables = graph.cards.has(placeId) ? [...placeGrantTable(graph, placeId, now).values()] : [];
+    const pauseMode = pauseModeOf(this.ctx.storage.sql);
+    const tables = graph.cards.has(placeId)
+      ? [...placeGrantTable(graph, placeId, now, pauseMode).values()]
+      : [];
     const places = placeClients(graph, tables);
     await this.pushOnce(socket, "grantsHash", { tables, places }, (hash) => ({
       type: "grants",

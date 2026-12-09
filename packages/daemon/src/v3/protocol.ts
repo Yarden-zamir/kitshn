@@ -157,6 +157,14 @@ export const CardGrants = Schema.Struct({
       needsPasskey: Schema.Boolean,
     }),
   ),
+  /** A `site` card with `data`: the daemon serves its Active Site (`plugins/site.ts`). */
+  activeSite: Schema.optionalKey(
+    Schema.Struct({
+      config: Schema.JsonObject,
+      everyoneLevel: Schema.NullOr(Level),
+      paused: Schema.Boolean,
+    }),
+  ),
 });
 // The decoded table is the core type, so `placeGrantTable` output and this schema cannot drift apart.
 const _grantsMatchCore: DaemonGrants = {} as typeof CardGrants.Type;

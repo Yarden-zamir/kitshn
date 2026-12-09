@@ -648,7 +648,7 @@ export function planDesired({
     // The plain app's cookie covers the host, so the Worker reads it on every `/_kitshn/*` route.
     if (logins.plain !== null) loginApp(LOGIN_PATH, logins.plain, "login-", SESSION_MS, false);
     // The passkey app keeps its cookie on its path, so it never replaces the host app's cookie of a private site;
-    // the Worker copies its token to a host cookie of its own (`site/router.ts`).
+    // the Worker copies its token to a host cookie of its own (`shared/site-router.ts`).
     if (logins.passkey !== null)
       loginApp(LOGIN_PASSKEY_PATH, logins.passkey, "login-passkey-", PASSKEY_LOGIN_MS, true);
     return compiled.access;

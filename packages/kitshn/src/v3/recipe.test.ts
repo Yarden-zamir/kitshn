@@ -91,6 +91,14 @@ describe("validateRecipe", () => {
     expect(validateRecipe({})).toHaveLength(1);
   });
 
+  it("gives a site on a machine data, but none of the features that run on place-edge only", () => {
+    const site = (active: unknown) => withApp({ site: { output: "dist", runsOn: ["home"], active } });
+    expect(issuesOf(site({ kv: true, live: true, uploads: { enabled: true } }))).toEqual([]);
+    expect(issuesOf(site({ kv: true, notify: { enabled: true, recipients: ["family"] } }))).toEqual([
+      "app.site.active",
+    ]);
+  });
+
   it("needs exactly one plugin field", () => {
     expect(issuesOf(withApp({}))).toEqual(["app"]);
     expect(issuesOf(withApp({ ...valid.docs, ...valid.report }))).toEqual(["app"]);

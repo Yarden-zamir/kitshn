@@ -1,0 +1,749 @@
+// The data of one Active Site: KV keys, collection rows, named queries, upload records and the live events, over one
+// SQLite database. The Cloudflare backend (`site/do.ts`, a `SiteDO` per card) and the machine backend (the daemon's
+// `site` plugin, `bun:sqlite`) run this same code on their own SQLite, so both answer every call the same way. The
+// caller has checked access already: this module trusts every call it gets. It needs no Worker runtime.
+import {
+  DEFAULT_MAX_TOTAL_UPLOAD_BYTES,
+  FIELD_PATTERN,
+  MAX_EXPORT_BYTES,
+  MAX_KEYS_PER_SCOPE,
+  MAX_QUERY_ROWS,
+  MAX_ROWS_PER_COLLECTION,
+  PatchDepthError,
+  compileQuery,
+  encodeValue,
+  importProblem,
+  meets,
+  mergePatch,
+  receives,
+  rowData,
+  ruleAllows,
+  viewOf,
+  type Json,
+  type KvEntry,
+  type KvWrite,
+  type KvWriteResult,
+  type LiveMessage,
+  type LiveViewer,
+  type QueryResult,
+  type RowListQuery,
+  type RowPage,
+  type RowRule,
+  type RowWrite,
+  type RowWriteResult,
+  type RuleCaller,
+  type SiteImport,
+  type SiteRow,
+  type SiteSnapshot,
+  type SiteUpload,
+  type SnapshotKv,
+  type SqlParam,
+  type UploadDeleteResult,
+} from "@kitshn/core/active-site";
+
+export const KV_SCHEMA = `CREATE TABLE IF NOT EXISTS kv (
+  scope      TEXT NOT NULL,
+  key        TEXT NOT NULL,
+  value_json TEXT NOT NULL,
+  version    INTEGER NOT NULL DEFAULT 1,
+  updated_at INTEGER NOT NULL,
+  updated_by TEXT,
+  PRIMARY KEY (scope, key)
+)`;
+
+/**
+ * The queued calls of `queue` hooks. The table is capped (`MAX_PENDING`, `KEEP_FINISHED` in `site/do.ts`), so a scan
+ * stays small and no index is needed.
+ */
+export const HOOK_SCHEMA = `CREATE TABLE IF NOT EXISTS hook_deliveries (
+  id            TEXT PRIMARY KEY,
+  site_id       TEXT NOT NULL,
+  hook          TEXT NOT NULL,
+  status        TEXT NOT NULL,
+  attempts      INTEGER NOT NULL DEFAULT 0,
+  max_attempts  INTEGER NOT NULL,
+  next_retry_at INTEGER,
+  hop           INTEGER NOT NULL DEFAULT 0,
+  target_card   TEXT,
+  target_place  TEXT,
+  payload_json  TEXT NOT NULL,
+  last_status   INTEGER,
+  last_error    TEXT,
+  created_by    TEXT,
+  created_at    INTEGER NOT NULL,
+  updated_at    INTEGER NOT NULL
+)`;
+
+/** Collection rows. A row's data is a JSON object; `created_by` is the principal that made it, server-stamped. */
+export const ROWS_SCHEMA = `CREATE TABLE IF NOT EXISTS rows (
+  collection TEXT NOT NULL,
+  id         TEXT NOT NULL,
+  data_json  TEXT NOT NULL,
+  version    INTEGER NOT NULL DEFAULT 1,
+  created_by TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (collection, id)
+)`;
+const ROWS_INDEX =
+  "CREATE INDEX IF NOT EXISTS idx_rows_col_created ON rows (collection, created_at DESC, id)";
+
+/** The uploads of the site; the bytes live in the upload bucket (R2, or a folder on a machine). */
+export const UPLOADS_SCHEMA = `CREATE TABLE IF NOT EXISTS uploads (
+  id           TEXT PRIMARY KEY,
+  r2_key       TEXT NOT NULL,
+  filename     TEXT NOT NULL,
+  content_type TEXT NOT NULL,
+  size_bytes   INTEGER NOT NULL,
+  created_by   TEXT,
+  created_at   INTEGER NOT NULL
+)`;
+
+/** The tables of every Active Site database, in order. */
+export const DATA_SCHEMAS = [KV_SCHEMA, HOOK_SCHEMA, ROWS_SCHEMA, ROWS_INDEX, UPLOADS_SCHEMA] as const;
+
+/** A site holds at most this many uploads. */
+export const MAX_UPLOADS = 10_000;
+/** Per-page / per-query serialized byte budget to stay well below RPC and isolate memory limits. */
+export const MAX_PAGE_BYTES = 4 * 1024 * 1024;
+/** The in-memory rate windows of one site; past this, expired windows go, then the oldest. */
+const MAX_RATE_WINDOWS = 10_000;
+/** Abuse caps of the live sockets of one site: in all, per principal, and anonymous. */
+const MAX_SOCKETS = 200;
+const MAX_SOCKETS_PER_PRINCIPAL = 10;
+const MAX_ANONYMOUS_SOCKETS = 100;
+const UTF8 = new TextEncoder();
+
+/** A value that SQLite hands back. A blob is an `ArrayBuffer` in a Durable Object and a `Uint8Array` in Bun. */
+export type SqlValue = string | number | null | ArrayBuffer | Uint8Array;
+type Row = Record<string, SqlValue>;
+
+/** The SQLite of one site. Each backend adapts its own: Durable Object storage, or `bun:sqlite`. */
+export interface SiteSql {
+  /** Runs one statement now and returns its rows. */
+  all<T extends Row>(text: string, ...params: (string | number | null)[]): T[];
+  /** Runs one read and yields its rows one at a time, so a large answer can stop early. */
+  iterate(text: string, ...params: (string | number | null)[]): Iterable<Row>;
+  /** Runs `body` in one transaction; a throw rolls it back and goes on to the caller. */
+  transaction(body: () => void): void;
+}
+
+/** One open live socket of the site and the viewer that the router proved when it opened. */
+export interface LiveSocket {
+  readonly viewer: LiveViewer;
+  send(text: string): void;
+  close(code: number, reason: string): void;
+}
+
+type RowRecord = {
+  collection: string;
+  id: string;
+  data_json: string;
+  version: number;
+  created_by: string | null;
+  created_at: number;
+  updated_at: number;
+};
+
+const rowOf = (record: RowRecord): SiteRow => ({
+  collection: record.collection,
+  id: record.id,
+  data: JSON.parse(record.data_json) as SiteRow["data"],
+  version: record.version,
+  createdBy: record.created_by,
+  createdAt: record.created_at,
+  updatedAt: record.updated_at,
+});
+
+type UploadRecord = {
+  id: string;
+  r2_key: string;
+  filename: string;
+  content_type: string;
+  size_bytes: number;
+  created_by: string | null;
+  created_at: number;
+};
+
+const uploadOf = (record: UploadRecord): SiteUpload => ({
+  id: record.id,
+  r2Key: record.r2_key,
+  filename: record.filename,
+  contentType: record.content_type,
+  sizeBytes: record.size_bytes,
+  createdBy: record.created_by,
+  createdAt: record.created_at,
+});
+
+type KvRow = { value_json: string; version: number; updated_at: number; updated_by: string | null };
+
+/** The SQL of a JSON field of a row. Only a name that matches `FIELD_PATTERN` reaches it, so it cannot inject. */
+function fieldSql(field: string): string {
+  if (!FIELD_PATTERN.test(field)) throw new Error(`${JSON.stringify(field)} is not a field name.`);
+  return `json_extract(data_json, '$.${field}')`;
+}
+
+const bindable = (value: SqlParam): string | number | null =>
+  typeof value === "boolean" ? (value ? 1 : 0) : value;
+
+/** A list cursor is the offset of the next page. Known limit: a write between pages can shift rows by one. */
+const encodeCursor = (offset: number) => btoa(`o:${offset}`);
+function decodeCursor(cursor: string | null): number | null {
+  if (cursor === null) return 0;
+  let text: string;
+  try {
+    text = atob(cursor);
+  } catch {
+    return null;
+  }
+  const digits = text.startsWith("o:") ? text.slice(2) : "";
+  const offset = Number(digits);
+  return digits !== "" && Number.isSafeInteger(offset) && offset >= 0 && String(offset) === digits
+    ? offset
+    : null;
+}
+
+/** Thrown inside a query transaction so that it always rolls back. */
+const ROLLBACK = Symbol("rollback");
+
+/** Sends one event; a socket that closed meanwhile misses it, and its client reads fresh values when it connects. */
+function send(socket: LiveSocket, text: string): void {
+  try {
+    socket.send(text);
+  } catch {
+    // Already closed.
+  }
+}
+
+export class SiteData {
+  /** Calls of a rate-limited route per visitor key; memory only, so a limit costs no write. */
+  readonly #windows = new Map<string, { start: number; ms: number; count: number }>();
+  /** The fields whose expression index this instance made already, so a read costs no `CREATE INDEX`. */
+  readonly #indexed = new Set<string>();
+
+  /** `sockets` lists the open live sockets of the site each time an event goes out. */
+  constructor(
+    readonly sql: SiteSql,
+    private readonly sockets: () => readonly LiveSocket[],
+  ) {
+    for (const schema of DATA_SCHEMAS) sql.all(schema);
+  }
+
+  /** Forgets the memory of the instance, after its tables were dropped. */
+  reset(): void {
+    this.#windows.clear();
+    this.#indexed.clear();
+    for (const schema of DATA_SCHEMAS) this.sql.all(schema);
+  }
+
+  // ── KV ────────────────────────────────────────────────────────────────────
+
+  read(scope: string, key: string): KvEntry | null {
+    const [row] = this.sql.all<KvRow>(
+      "SELECT value_json, version, updated_at, updated_by FROM kv WHERE scope = ? AND key = ?",
+      scope,
+      key,
+    );
+    if (row === undefined) return null;
+    return {
+      value: JSON.parse(row.value_json) as Json,
+      version: row.version,
+      updatedAt: row.updated_at,
+      updatedBy: row.updated_by,
+    };
+  }
+
+  /** One change, read and written with no await between, so two writers never interleave. */
+  write(write: KvWrite): KvWriteResult {
+    const { scope, key, change, ifMatch, by } = write;
+    const current = this.read(scope, key);
+    if (!meets(current, ifMatch)) return { ok: false, reason: "conflict", current: viewOf(current) };
+    const now = Date.now();
+    if (change.kind === "delete") {
+      if (current === null) return { ok: false, reason: "missing" };
+      this.sql.all("DELETE FROM kv WHERE scope = ? AND key = ?", scope, key);
+      this.broadcast({ type: "kv", scope, key, value: null, version: 0, updatedAt: now, updatedBy: by });
+      return { ok: true, entry: null };
+    }
+    if (current === null) {
+      const [row] = this.sql.all<{ count: number }>(
+        "SELECT COUNT(*) AS count FROM kv WHERE scope = ?",
+        scope,
+      );
+      if ((row?.count ?? 0) >= MAX_KEYS_PER_SCOPE)
+        return {
+          ok: false,
+          reason: "too-large",
+          message: `This scope already holds the maximum of ${MAX_KEYS_PER_SCOPE} keys.`,
+        };
+    }
+    let value: Json;
+    try {
+      value = change.kind === "put" ? change.value : mergePatch(current?.value, change.patch);
+    } catch (error) {
+      if (error instanceof PatchDepthError) return { ok: false, reason: "invalid", message: error.message };
+      throw error;
+    }
+    const encoded = encodeValue(value);
+    if ("problem" in encoded) return { ok: false, reason: "too-large", message: encoded.problem };
+    const entry: KvEntry = { value, version: (current?.version ?? 0) + 1, updatedAt: now, updatedBy: by };
+    this.sql.all(
+      `INSERT INTO kv (scope, key, value_json, version, updated_at, updated_by) VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT (scope, key) DO UPDATE SET value_json = excluded.value_json, version = excluded.version,
+         updated_at = excluded.updated_at, updated_by = excluded.updated_by`,
+      scope,
+      key,
+      encoded.json,
+      entry.version,
+      now,
+      by,
+    );
+    this.broadcast({ type: "kv", scope, key, ...entry });
+    return { ok: true, entry };
+  }
+
+  // ── Collections ────────────────────────────────────────────────────────────
+
+  /**
+   * One expression index per declared field, shared by every collection (`collection` leads it). Known limit: an index
+   * that a config no longer declares stays until the site is purged; revisit if index storage matters.
+   */
+  #ensureIndexes(fields: readonly string[]): void {
+    for (const field of fields) {
+      if (this.#indexed.has(field)) continue;
+      const name = [...field].map((char) => char.charCodeAt(0).toString(16).padStart(2, "0")).join("");
+      this.sql.all(`CREATE INDEX IF NOT EXISTS idx_rows_${name} ON rows (collection, ${fieldSql(field)})`);
+      this.#indexed.add(field);
+    }
+  }
+
+  getRow(collection: string, id: string): SiteRow | null {
+    const [record] = this.sql.all<RowRecord>(
+      "SELECT * FROM rows WHERE collection = ? AND id = ?",
+      collection,
+      id,
+    );
+    return record === undefined ? null : rowOf(record);
+  }
+
+  /** One page of a collection, filtered, sorted and limited in SQL. */
+  listRows(query: RowListQuery): RowPage | { readonly problem: string } {
+    const offset = decodeCursor(query.cursor);
+    if (offset === null) return { problem: "The cursor is not one that kitshn made." };
+    if (query.scope === "own" && query.principalId === null) return { rows: [], cursor: null };
+    this.#ensureIndexes(query.indexes);
+    const where = ["collection = ?"];
+    const bindings: (string | number | null)[] = [query.collection];
+    if (query.scope === "own") {
+      where.push("created_by = ?");
+      bindings.push(query.principalId);
+    }
+    for (const { field, value } of query.where) {
+      if (value === null) where.push(`${fieldSql(field)} IS NULL`);
+      else {
+        where.push(`${fieldSql(field)} = ?`);
+        bindings.push(bindable(value));
+      }
+    }
+    const { by, dir } = query.sort;
+    const column = by === "createdAt" ? "created_at" : by === "updatedAt" ? "updated_at" : fieldSql(by.field);
+    const order = dir === "asc" ? "ASC" : "DESC";
+    const records = this.sql.all<RowRecord>(
+      `SELECT * FROM rows WHERE ${where.join(" AND ")} ORDER BY ${column} ${order}, id ${order} LIMIT ? OFFSET ?`,
+      ...bindings,
+      query.limit + 1,
+      offset,
+    );
+    const pageRecords = records.slice(0, query.limit);
+    const rows: SiteRow[] = [];
+    let pageBytes = 0;
+    let budgetHit = false;
+    for (const record of pageRecords) {
+      const entryBytes = UTF8.encode(record.data_json).byteLength + 160;
+      if (rows.length > 0 && pageBytes + entryBytes > MAX_PAGE_BYTES) {
+        budgetHit = true;
+        break;
+      }
+      pageBytes += entryBytes;
+      rows.push(rowOf(record));
+    }
+    const more = records.length > query.limit || budgetHit;
+    return { rows, cursor: more ? encodeCursor(offset + rows.length) : null };
+  }
+
+  /** One row write. The guard, the precondition and the write run with no await between them. */
+  writeRow(write: RowWrite): RowWriteResult {
+    const { collection, change, ifMatch, guard } = write;
+    this.#ensureIndexes(write.indexes);
+    const now = Date.now();
+    const by = guard.caller.principalId;
+    if (change.kind === "create") {
+      if (!ruleAllows(guard.allow, guard.caller, undefined)) return { ok: false, reason: "refused" };
+      const id = change.id ?? crypto.randomUUID();
+      if (this.getRow(collection, id) !== null) return { ok: false, reason: "exists" };
+      const [count] = this.sql.all<{ count: number }>(
+        "SELECT COUNT(*) AS count FROM rows WHERE collection = ?",
+        collection,
+      );
+      if ((count?.count ?? 0) >= MAX_ROWS_PER_COLLECTION)
+        return {
+          ok: false,
+          reason: "full",
+          message: `The collection ${collection} already holds the maximum of ${MAX_ROWS_PER_COLLECTION} rows.`,
+        };
+      const data = rowData(change.data);
+      if ("problem" in data) return { ok: false, reason: data.reason, message: data.problem };
+      this.sql.all(
+        `INSERT INTO rows (collection, id, data_json, version, created_by, created_at, updated_at)
+         VALUES (?, ?, ?, 1, ?, ?, ?)`,
+        collection,
+        id,
+        data.json,
+        by,
+        now,
+        now,
+      );
+      const row = this.getRow(collection, id) as SiteRow;
+      this.#broadcastRow({ type: "row", collection, id, action: "create", row }, guard.read, row.createdBy);
+      return { ok: true, row };
+    }
+    const current = this.getRow(collection, change.id);
+    if (current === null) return { ok: false, reason: "missing" };
+    if (!ruleAllows(guard.allow, guard.caller, current.createdBy)) return { ok: false, reason: "refused" };
+    if (!meets(current, ifMatch))
+      return {
+        ok: false,
+        reason: "conflict",
+        // Only a caller who may read the row sees its current value.
+        current: ruleAllows(guard.read, guard.caller, current.createdBy) ? current : null,
+      };
+    if (change.kind === "delete") {
+      this.sql.all("DELETE FROM rows WHERE collection = ? AND id = ?", collection, change.id);
+      this.#broadcastRow(
+        { type: "row", collection, id: change.id, action: "delete", row: null },
+        guard.read,
+        current.createdBy,
+      );
+      return { ok: true, row: null };
+    }
+    let value: Json;
+    try {
+      value = mergePatch(current.data, change.patch);
+    } catch (error) {
+      if (error instanceof PatchDepthError) return { ok: false, reason: "invalid", message: error.message };
+      throw error;
+    }
+    const data = rowData(value);
+    if ("problem" in data) return { ok: false, reason: data.reason, message: data.problem };
+    this.sql.all(
+      "UPDATE rows SET data_json = ?, version = ?, updated_at = ? WHERE collection = ? AND id = ?",
+      data.json,
+      current.version + 1,
+      now,
+      collection,
+      change.id,
+    );
+    const row = this.getRow(collection, change.id) as SiteRow;
+    this.#broadcastRow(
+      { type: "row", collection, id: change.id, action: "update", row },
+      guard.read,
+      row.createdBy,
+    );
+    return { ok: true, row };
+  }
+
+  /** A `row` event goes only to the sockets whose viewer the read rule lets see that row. */
+  #broadcastRow(
+    message: Extract<LiveMessage, { type: "row" }>,
+    read: RowRule,
+    createdBy: string | null,
+  ): void {
+    const text = JSON.stringify(message);
+    for (const socket of this.sockets()) if (ruleAllows(read, socket.viewer, createdBy)) send(socket, text);
+  }
+
+  // ── Named queries ──────────────────────────────────────────────────────────
+
+  /**
+   * One read-only query. It runs inside a transaction that always rolls back, so even a statement that slipped past
+   * `sqlProblem` changes nothing. Known limit: a query that loops (a recursive CTE without a bound) runs until the
+   * runtime ends it; only `control` declares queries.
+   */
+  runQuery(
+    sql: string,
+    params: Readonly<Record<string, SqlParam>>,
+  ): QueryResult | { readonly problem: string } {
+    const compiled = compileQuery(sql);
+    if ("problem" in compiled) return compiled;
+    const bindings = compiled.names.map((name) =>
+      bindable(Object.hasOwn(params, name) ? params[name]! : null),
+    );
+    let result: QueryResult | null = null;
+    try {
+      this.sql.transaction(() => {
+        const rows: Record<string, SqlParam>[] = [];
+        let truncated = false;
+        let queryBytes = 0;
+        for (const record of this.sql.iterate(compiled.text, ...bindings)) {
+          if (rows.length === MAX_QUERY_ROWS) {
+            truncated = true;
+            break;
+          }
+          // A blob has no JSON form; a query over these tables only makes one with a blob function.
+          const row = Object.fromEntries(
+            Object.entries(record).map(([column, value]) => [
+              column,
+              value instanceof ArrayBuffer || value instanceof Uint8Array ? null : value,
+            ]),
+          );
+          const rowBytes = UTF8.encode(JSON.stringify(row)).byteLength;
+          if (rows.length > 0 && queryBytes + rowBytes > MAX_PAGE_BYTES) {
+            truncated = true;
+            break;
+          }
+          queryBytes += rowBytes;
+          rows.push(row);
+        }
+        result = { rows, truncated };
+        throw ROLLBACK;
+      });
+    } catch (error) {
+      if (error !== ROLLBACK) return { problem: error instanceof Error ? error.message : String(error) };
+    }
+    return result ?? { rows: [], truncated: false };
+  }
+
+  // ── Uploads ────────────────────────────────────────────────────────────────
+
+  /** Records an upload whose bytes are in the bucket already; refuses when count or byte quota is exceeded. */
+  recordUpload(
+    upload: SiteUpload,
+    maxTotalBytes: number = DEFAULT_MAX_TOTAL_UPLOAD_BYTES,
+  ): "ok" | "count" | "quota" {
+    const { count, totalBytes } = this.uploadStats();
+    if (count >= MAX_UPLOADS) return "count";
+    if (totalBytes + upload.sizeBytes > maxTotalBytes) return "quota";
+    this.sql.all(
+      `INSERT INTO uploads (id, r2_key, filename, content_type, size_bytes, created_by, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      upload.id,
+      upload.r2Key,
+      upload.filename,
+      upload.contentType,
+      upload.sizeBytes,
+      upload.createdBy,
+      upload.createdAt,
+    );
+    return "ok";
+  }
+
+  getUpload(id: string): SiteUpload | null {
+    const [record] = this.sql.all<UploadRecord>("SELECT * FROM uploads WHERE id = ?", id);
+    return record === undefined ? null : uploadOf(record);
+  }
+
+  /** Checks the delete rule against the stored upload and removes its row in one step. */
+  deleteUpload(id: string, rule: RowRule, caller: RuleCaller): UploadDeleteResult {
+    const upload = this.getUpload(id);
+    if (upload === null) return { ok: false, reason: "missing" };
+    if (!ruleAllows(rule, caller, upload.createdBy)) return { ok: false, reason: "refused" };
+    this.sql.all("DELETE FROM uploads WHERE id = ?", id);
+    return { ok: true, upload };
+  }
+
+  uploadStats(): { readonly count: number; readonly totalBytes: number } {
+    const [stats] = this.sql.all<{ count: number; total: number }>(
+      "SELECT COUNT(*) AS count, COALESCE(SUM(size_bytes), 0) AS total FROM uploads",
+    );
+    return { count: stats?.count ?? 0, totalBytes: stats?.total ?? 0 };
+  }
+
+  // ── Export and import ──────────────────────────────────────────────────────
+
+  /** Every KV key, row and upload (without bucket keys), or null when UTF-8 size exceeds `MAX_EXPORT_BYTES`. */
+  exportSite(): SiteSnapshot | null {
+    const [size] = this.sql.all<{ total: number }>(
+      `SELECT (SELECT COALESCE(SUM(length(CAST(value_json AS BLOB)) + length(CAST(key AS BLOB)) + 128), 0) FROM kv) +
+              (SELECT COALESCE(SUM(length(CAST(data_json AS BLOB)) + length(CAST(id AS BLOB)) + 160), 0) FROM rows) AS total`,
+    );
+    if ((size?.total ?? 0) > MAX_EXPORT_BYTES) return null;
+    const kv = this.sql
+      .all<{
+        scope: string;
+        key: string;
+        value_json: string;
+        version: number;
+        updated_at: number;
+        updated_by: string | null;
+      }>("SELECT * FROM kv ORDER BY scope, key")
+      .map((row): SnapshotKv => ({
+        scope: row.scope,
+        key: row.key,
+        value: JSON.parse(row.value_json) as Json,
+        version: row.version,
+        updatedAt: row.updated_at,
+        updatedBy: row.updated_by,
+      }));
+    const rows = this.sql.all<RowRecord>("SELECT * FROM rows ORDER BY collection, created_at, id").map(rowOf);
+    const uploads = this.sql
+      .all<UploadRecord>("SELECT * FROM uploads ORDER BY created_at, id")
+      .map((record) => {
+        const { r2Key: _r2Key, ...upload } = uploadOf(record);
+        return upload;
+      });
+    return { version: 1, kv, rows, uploads };
+  }
+
+  /** Replaces the KV keys and the rows that the snapshot holds, all or nothing. Open pages read again. */
+  importSite(snapshot: SiteImport): { readonly problem: string } | null {
+    const problem = importProblem(snapshot);
+    if (problem !== null) return { problem };
+    this.sql.transaction(() => {
+      if (snapshot.kv !== undefined) {
+        this.sql.all("DELETE FROM kv");
+        for (const entry of snapshot.kv)
+          this.sql.all(
+            "INSERT INTO kv (scope, key, value_json, version, updated_at, updated_by) VALUES (?, ?, ?, ?, ?, ?)",
+            entry.scope,
+            entry.key,
+            JSON.stringify(entry.value),
+            entry.version,
+            entry.updatedAt,
+            entry.updatedBy,
+          );
+      }
+      if (snapshot.rows !== undefined) {
+        this.sql.all("DELETE FROM rows");
+        for (const row of snapshot.rows)
+          this.sql.all(
+            `INSERT INTO rows (collection, id, data_json, version, created_by, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?)`,
+            row.collection,
+            row.id,
+            JSON.stringify(row.data),
+            row.version,
+            row.createdBy,
+            row.createdAt,
+            row.updatedAt,
+          );
+      }
+    });
+    // Close open live sockets with Service Restart so pages reconnect and re-read the imported data.
+    this.closeAll(1012, "site imported");
+    return null;
+  }
+
+  // ── Rate limits ────────────────────────────────────────────────────────────
+
+  /** One call against every bucket in its fixed window. False, and nothing counted, when any bucket is full. */
+  rateLimit(buckets: readonly { readonly key: string; readonly max: number }[], windowSec: number): boolean {
+    const now = Date.now();
+    const current = (key: string) => {
+      const seen = this.#windows.get(key);
+      return seen !== undefined && now - seen.start < seen.ms ? seen : undefined;
+    };
+    if (buckets.some(({ key, max }) => (current(key)?.count ?? 0) >= max)) return false;
+    for (const { key } of buckets) {
+      const seen = current(key);
+      if (seen !== undefined) seen.count++;
+      else this.#startWindow(key, now, windowSec * 1000);
+    }
+    return true;
+  }
+
+  #startWindow(key: string, now: number, ms: number): void {
+    if (!this.#windows.has(key) && this.#windows.size >= MAX_RATE_WINDOWS) {
+      for (const [each, window] of this.#windows)
+        if (now - window.start >= window.ms) this.#windows.delete(each);
+      // Every window is current: the oldest goes, so memory stays bounded and a flood forgets its oldest senders.
+      for (const each of this.#windows.keys()) {
+        if (this.#windows.size < MAX_RATE_WINDOWS) break;
+        this.#windows.delete(each);
+      }
+    }
+    this.#windows.set(key, { start: now, ms, count: 1 });
+  }
+
+  // ── Live ───────────────────────────────────────────────────────────────────
+
+  /** Why a new socket of `viewer` may not open now (a 429 text), or null. */
+  admitProblem(viewer: LiveViewer): string | null {
+    const open = this.sockets();
+    if (open.length >= MAX_SOCKETS) return "Too many live connections on this site.";
+    const same = open.filter((socket) => socket.viewer.principalId === viewer.principalId).length;
+    const cap = viewer.principalId === null ? MAX_ANONYMOUS_SOCKETS : MAX_SOCKETS_PER_PRINCIPAL;
+    return same >= cap ? "Too many live connections for this visitor." : null;
+  }
+
+  /**
+   * The presence of `roster`: one row per signed-in principal with its number of sockets, and the anonymous count.
+   * Each open socket counts; a closing one is left out by the caller.
+   */
+  presence(roster: readonly LiveSocket[]): Extract<LiveMessage, { type: "presence" }> {
+    const members = new Map<string, { principalId: string; name: string; sockets: number }>();
+    let anonymous = 0;
+    for (const { viewer } of roster) {
+      if (viewer.principalId === null) {
+        anonymous++;
+        continue;
+      }
+      const seen = members.get(viewer.principalId);
+      if (seen === undefined)
+        members.set(viewer.principalId, {
+          principalId: viewer.principalId,
+          name: viewer.name ?? viewer.principalId,
+          sockets: 1,
+        });
+      else seen.sockets++;
+    }
+    const sorted = [...members.values()].sort((a, b) => (a.principalId < b.principalId ? -1 : 1));
+    return { type: "presence", members: sorted, anonymous };
+  }
+
+  /** Sends the presence of `roster` to `targets`: every socket of the roster, or the one that pinged. */
+  sendPresence(
+    roster: readonly LiveSocket[] = this.sockets(),
+    targets: readonly LiveSocket[] = roster,
+  ): void {
+    const text = JSON.stringify(this.presence(roster));
+    for (const socket of targets) send(socket, text);
+  }
+
+  /** Sends one event to every socket, such as a `hook` event that holds nothing private. */
+  broadcastAll(message: LiveMessage): void {
+    const sockets = this.sockets();
+    if (sockets.length === 0) return;
+    const text = JSON.stringify(message);
+    for (const socket of sockets) send(socket, text);
+  }
+
+  /** Closes every socket, or only the anonymous ones; the sockets that stay get the new presence. */
+  closeSockets(onlyAnonymous = false): void {
+    const kept: LiveSocket[] = [];
+    let closedAny = false;
+    for (const socket of this.sockets()) {
+      if (onlyAnonymous && socket.viewer.principalId !== null) {
+        kept.push(socket);
+        continue;
+      }
+      closedAny = true;
+      socket.close(1008, "access changed");
+    }
+    if (closedAny && kept.length > 0) this.sendPresence(kept);
+  }
+
+  /** Closes every socket with `code`. */
+  closeAll(code: number, reason: string): void {
+    for (const socket of this.sockets()) socket.close(code, reason);
+  }
+
+  /**
+   * A `kv` event goes to every socket that may see its scope: all for `shared`, only the owner's for a personal one.
+   * Known limit: a socket keeps its viewer until it closes, so a revoked Wire stops its events only at the next
+   * connect. Revisit when grant changes reach Active Sites.
+   */
+  broadcast(message: Extract<LiveMessage, { type: "kv" }>): void {
+    const text = JSON.stringify(message);
+    for (const socket of this.sockets()) if (receives(socket.viewer, message.scope)) send(socket, text);
+  }
+}

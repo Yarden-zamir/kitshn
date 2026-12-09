@@ -2,6 +2,9 @@
 // Access puts on every request it lets through.
 import { createRemoteJWKSet, jwtVerify, type JWTVerifyGetKey } from "jose";
 import type { Plugin, VerifiedIdentity } from "./contract.ts";
+import { stepCookie, type ContentLogin } from "../shared/content-login.ts";
+
+export type { ContentLogin };
 
 export const ACCESS_JWT_HEADER = "cf-access-jwt-assertion";
 
@@ -64,13 +67,6 @@ export const accessKeys = (teamDomain: string): JWTVerifyGetKey =>
 
 // ── content logins (K-1004) ─────────────────────────────────────────────────
 
-/**
- * K-1004: the cookie where the v2 Worker kept the token of one login step of `pages.<zone>` or `files.<zone>`. An
- * Active Site keeps its passkey login token in the passkey one (`site/router.ts`).
- */
-const stepCookie = (step: "login" | "passkey") => `__Host-kitshn-${step}-token`;
-export const PASSKEY_STEP_COOKIE = stepCookie("passkey");
-
 /** Every value of a cookie: a browser can send two with the same name (another path or a parent domain). */
 const cookieValues = (header: string | null, name: string) =>
   (header ?? "")
@@ -81,7 +77,7 @@ const cookieValues = (header: string | null, name: string) =>
 
 /**
  * The Access tokens of a site/content request: the header, the step cookies, then the session cookie. Content reads
- * (GET/HEAD) and CSRF-guarded Active Site writes (`site/router.ts`) use these cookies.
+ * (GET/HEAD) and CSRF-guarded Active Site writes (`shared/site-router.ts`) use these cookies.
  */
 export function contentTokens(request: Request): string[] {
   const header = request.headers.get(ACCESS_JWT_HEADER);
@@ -99,18 +95,6 @@ export interface ContentAudiences {
   readonly login: readonly string[];
   /** The apps that add the passkey check; empty where no such app exists. */
   readonly passkey: readonly string[];
-}
-
-/** A person that a content token proves. */
-export interface ContentLogin {
-  readonly email: string;
-  readonly passkey: boolean;
-  /** Seconds, from `iat`; 0 when the token has none, so a K-110 sign-out refuses it. */
-  readonly issuedAt: number;
-  /** Seconds, from `exp`; 0 when the token has none. */
-  readonly expiresAt: number;
-  /** The verified token itself, so a route can keep it in a cookie (`site/router.ts`). */
-  readonly token: string;
 }
 
 /**

@@ -41,7 +41,7 @@ import { deletePrefix, filesPlugin, r2Bucket, type Bucket } from "./plugins/file
 import { DROPS_PATH } from "kitshn/beam";
 import { sitePlugin } from "./plugins/site.ts";
 import { SiteDO, cloudflareSiteBackend } from "./site/do.ts";
-import { routeActiveSite, safeNext } from "./site/router.ts";
+import { routeActiveSite, safeNext, type UploadBucket } from "./shared/site-router.ts";
 import {
   ACTIVE_PREFIX,
   INBOUND_ROUTE,
@@ -590,6 +590,14 @@ const LIBRARIES = ["page", "file"] as const;
 const libraryHost = (library: (typeof LIBRARIES)[number], zone: string) => `${library}s.${zone}`;
 const libraryHosts = (zone: string) => LIBRARIES.map((library) => libraryHost(library, zone));
 
+/** The uploads of an Active Site in R2, which takes a stream only with a known length (`FixedLengthStream`). */
+const r2UploadBucket = (bucket: R2Bucket): UploadBucket => ({
+  put: (key, body, { contentType, length }) =>
+    bucket.put(key, body.pipeThrough(new FixedLengthStream(length)), { httpMetadata: { contentType } }),
+  get: (key) => bucket.get(key),
+  delete: (key) => bucket.delete(key),
+});
+
 /**
  * A request on a host that is not the admin host: a page, file or site in R2, else the origin of a live site, with the
  * offline page while that origin is down.
@@ -625,7 +633,7 @@ export async function serveHost(
         backend: () => (sites === undefined ? null : cloudflareSiteBackend(sites, site.cardId)),
         resolveHook: (hook, withTurnstile) => stub.resolveHook(site.cardId, hook, withTurnstile),
         fetch: (input, init) => fetch(input, init),
-        bucket: env.BUCKET ?? null,
+        bucket: env.BUCKET === undefined ? null : r2UploadBucket(env.BUCKET),
         // The RPC stub types recurse through `Json`, which TypeScript cannot follow; the kernel methods are the contract.
         runOp: (button, given) =>
           (stub as unknown as Pick<ProductionKitshnV3, "siteOp">).siteOp(

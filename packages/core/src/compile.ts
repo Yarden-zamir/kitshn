@@ -1,9 +1,17 @@
 // The projections of the audience that leave the kernel: Cloudflare Access, the daemon grant tables (K-706) and
 // the game-port doors (K-2005). Only full-level, no-ask grants cross this boundary: of persons, tokens and machines,
 // and of attested place sub-identities in the grant tables only. The `/op` middleware alone enforces `ops` and `asks`.
-import { capabilityConfig, capabilityKeys, isPlaceCard, placeIngress } from "./card.ts";
+import {
+  capabilityConfig,
+  capabilityKeys,
+  isPlaceCard,
+  placeIngress,
+  workloadDriver,
+  type JsonObject,
+} from "./card.ts";
 import { effectiveAudience, everyoneViews, isFullGrant, type Grant } from "./audience.ts";
 import {
+  EVERYONE_MEMBER_ID,
   cardTarget,
   higherLevel,
   machinePlace,
@@ -148,9 +156,29 @@ export interface DaemonGrants {
   readonly lanPort?: number;
   /** One row per leaf and passkey need, with the highest level. */
   readonly rows: readonly GrantRow[];
+  /**
+   * The Active Site of a `site` card that holds `data`, which its daemon serves at `/_kitshn/*` (`MachineSiteBackend`).
+   * Missing: the site serves static files only and opens no database.
+   */
+  readonly activeSite?: ActiveSiteGrant;
 }
 
-export function daemonGrants(graph: Graph, cardId: CardId, now: number): DaemonGrants {
+/** What a daemon needs to serve an Active Site as the Worker would. */
+export interface ActiveSiteGrant {
+  /** The `data` capability config; the daemon decodes it with `ActiveConfigSchema`. */
+  readonly config: JsonObject;
+  /** The highest full level of `everyone` (null in Lockdown or with none), above the `view` of `public`. */
+  readonly everyoneLevel: Level | null;
+  /** K-1504: kitshn is paused, so the site takes no runtime writes. */
+  readonly paused: boolean;
+}
+
+export function daemonGrants(
+  graph: Graph,
+  cardId: CardId,
+  now: number,
+  pauseMode: PauseMode = "off",
+): DaemonGrants {
   const audience = effectiveAudience(graph, cardTarget(cardId), now);
   const publicView = everyoneViews(audience);
   const grants = audience.grants.filter(isDaemonGrant);
@@ -168,13 +196,32 @@ export function daemonGrants(graph: Graph, cardId: CardId, now: number): DaemonG
   }
   const card = graph.cards.get(cardId);
   const lanPort = card === undefined || !publicView ? null : lanDoorPort(graph, card);
+  const data = card === undefined || workloadDriver(card) !== "site" ? null : capabilityConfig(card, "data");
   return {
     cardId,
     ...(card === undefined ? {} : { capabilities: capabilityKeys(card) }),
     public: publicView,
     ...(lanPort === null ? {} : { lanPort }),
     rows: [...rows.values()].sort(byLeafThenPasskey),
+    ...(data === null
+      ? {}
+      : {
+          activeSite: {
+            config: data,
+            everyoneLevel: pauseMode === "lockdown" ? null : everyoneLevel(audience.grants),
+            paused: pauseMode !== "off",
+          },
+        }),
   };
+}
+
+/** The highest full level that `everyone` holds with no passkey need, as `siteLevel` of the Worker reads it. */
+function everyoneLevel(grants: readonly Grant[]): Level | null {
+  let best: Level | null = null;
+  for (const grant of grants)
+    if (grant.leafId === EVERYONE_MEMBER_ID && isFullGrant(grant) && !grant.needsPasskey)
+      best = best === null ? grant.level : higherLevel(best, grant.level);
+  return best;
 }
 
 /** The `lanPort` of a card's workload when its machine has `ingress: "lan"`; null otherwise. */
@@ -191,10 +238,11 @@ export function placeGrantTable(
   graph: Graph,
   placeId: CardId,
   now: number,
+  pauseMode: PauseMode = "off",
 ): ReadonlyMap<CardId, DaemonGrants> {
   const table = new Map<CardId, DaemonGrants>();
   for (const card of graph.cards.values())
-    if (ownerPlace(card) === placeId) table.set(card.id, daemonGrants(graph, card.id, now));
+    if (ownerPlace(card) === placeId) table.set(card.id, daemonGrants(graph, card.id, now, pauseMode));
   return table;
 }
 

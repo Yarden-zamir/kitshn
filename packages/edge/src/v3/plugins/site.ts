@@ -1,7 +1,15 @@
 // The `site` edge plugin: the Active Site config of a `site` card, agent access to its KV keys and collection rows,
 // read-only SQL, export and import, and the log of its queued hook calls. A write of an agent goes through the same
 // backend and the same row rules as a browser write, so the live sockets of the site see it too.
-import { atLeast, cardTarget, higherLevel, type CardId, type Level, type MemberId } from "@kitshn/core";
+import {
+  PLACE_EDGE_ID,
+  atLeast,
+  cardTarget,
+  higherLevel,
+  type CardId,
+  type Level,
+  type MemberId,
+} from "@kitshn/core";
 import { Schema } from "effect";
 import { secretReadOp } from "@kitshn/core";
 import {
@@ -230,10 +238,24 @@ export function sitePlugin(config: SiteConfig): Plugin {
     return hooks;
   }
 
+  /**
+   * The `SiteDO` of a site on place-edge. Known limit: the data of a site on a machine lives in its `site.db`, which
+   * only its `/_kitshn/*` routes and its backups reach, so these ops refuse it. Revisit when an owner needs them there.
+   */
+  function backendOf(cardId: CardId): ActiveSiteBackend {
+    const { card } = readWorkload(config.cards, cardId, ["site"], Schema.Unknown);
+    if (card.placeId !== PLACE_EDGE_ID)
+      throw new PluginError(
+        "invalid",
+        `The site ${cardId} runs on a machine: its data is reached through /_kitshn/* of the site.`,
+      );
+    return config.backend(cardId);
+  }
+
   /** The backend of a site card, or null for a plain static site, which then gets no object. */
   function activeBackend(cardId: CardId): ActiveSiteBackend | null {
     const { card } = readWorkload(config.cards, cardId, ["site"], Schema.Unknown);
-    return hasActiveFeatures(activeConfigOf(card)) ? config.backend(cardId) : null;
+    return hasActiveFeatures(activeConfigOf(card)) ? backendOf(cardId) : null;
   }
 
   /** The backend of a key of an Active Site card whose matching feature is on. */
@@ -250,7 +272,7 @@ export function sitePlugin(config: SiteConfig): Plugin {
       const problem = keyProblem(key, "shared");
       if (problem !== null) throw new PluginError("invalid", problem);
     }
-    return config.backend(cardId);
+    return backendOf(cardId);
   }
 
   /** The `active` config of a site card that turns on a runtime feature. */
@@ -422,7 +444,7 @@ export function sitePlugin(config: SiteConfig): Plugin {
             );
           const by = sortBy(input.sort ?? "createdAt");
           if (by === null) throw new PluginError("invalid", "sort is createdAt, updatedAt or data.<field>.");
-          const page = await config.backend(input.cardId).listRows({
+          const page = await backendOf(input.cardId).listRows({
             collection: input.collection,
             where: Object.entries(input.where ?? {}).map(([field, value]) => ({ field, value })),
             sort: { by, dir: input.dir ?? "desc" },
@@ -477,7 +499,7 @@ export function sitePlugin(config: SiteConfig): Plugin {
           const allow =
             input.action === "create" ? rules.create : input.action === "patch" ? rules.update : rules.delete;
           const ifVersion = input.action === "create" ? undefined : input.ifVersion;
-          const result = await config.backend(input.cardId).writeRow({
+          const result = await backendOf(input.cardId).writeRow({
             collection: input.collection,
             change,
             ifMatch: ifMatchOf(ifVersion),
@@ -535,7 +557,7 @@ export function sitePlugin(config: SiteConfig): Plugin {
         async run(context, input) {
           activeOf(input.cardId);
           const params = { ...input.params, [ME_PARAM]: config.principalOf(context.caller.memberId) };
-          const result = await config.backend(input.cardId).runQuery(input.sql, params);
+          const result = await backendOf(input.cardId).runQuery(input.sql, params);
           if ("problem" in result) throw new PluginError("invalid", result.problem);
           return { rows: [...result.rows], truncated: result.truncated };
         },
@@ -553,7 +575,7 @@ export function sitePlugin(config: SiteConfig): Plugin {
           const { level } = ruleCaller(context, input.cardId, "view");
           if (level === null || !atLeast(level, need))
             throw new PluginError("refused", `The uploads of ${input.cardId} need ${need}.`);
-          return config.backend(input.cardId).uploadStats();
+          return backendOf(input.cardId).uploadStats();
         },
       }),
       export: callOp({
@@ -571,7 +593,7 @@ export function sitePlugin(config: SiteConfig): Plugin {
         ask: { text: "export the data of {card}" },
         async run(_context, input) {
           activeOf(input.cardId);
-          const snapshot = await config.backend(input.cardId).exportSite();
+          const snapshot = await backendOf(input.cardId).exportSite();
           if (snapshot === null)
             throw new PluginError(
               "invalid",
@@ -601,7 +623,7 @@ export function sitePlugin(config: SiteConfig): Plugin {
         ask: { text: "replace the data of {card} with an import" },
         async run(_context, input) {
           activeOf(input.cardId);
-          const problem = await config.backend(input.cardId).importSite(input.snapshot);
+          const problem = await backendOf(input.cardId).importSite(input.snapshot);
           if (problem !== null) throw new PluginError("invalid", problem.problem);
           return { kv: input.snapshot.kv?.length ?? 0, rows: input.snapshot.rows?.length ?? 0 };
         },

@@ -158,6 +158,43 @@ describe("daemon grant tables", () => {
     expect(daemonGrants(lanWorld("lan", undefined, everyone), C("web"), 0).lanPort).toBeUndefined();
   });
 
+  it("gives a site with data its Active Site: the config, the level of everyone, and the Pause", () => {
+    const siteWorld = (capabilities: Record<string, unknown>) =>
+      buildGraph({
+        ...world([wire("open", onCard("board"), "everyone", { level: "use" })]),
+        cards: [
+          card("box", "home", {
+            capabilities: { place: { version: 1, config: { kind: "machine" }, grantedBy: null } },
+          }),
+          card("board", "proj", {
+            placeId: "box",
+            capabilities: Object.fromEntries(
+              Object.entries(capabilities).map(([key, config]) => [
+                key,
+                { version: 1, config, grantedBy: null },
+              ]),
+            ) as never,
+          }),
+        ],
+      });
+    const active = siteWorld({ workload: { driver: "site" }, data: { kv: true } });
+    expect(daemonGrants(active, C("board"), 0).activeSite).toEqual({
+      config: { kv: true },
+      everyoneLevel: "use",
+      paused: false,
+    });
+    expect(daemonGrants(active, C("board"), 0, "pause").activeSite).toMatchObject({ paused: true });
+    // Lockdown drops everyone, as it drops every Bypass.
+    expect(daemonGrants(active, C("board"), 0, "lockdown").activeSite).toMatchObject({
+      everyoneLevel: null,
+      paused: true,
+    });
+    // A static site opens no database.
+    expect(
+      daemonGrants(siteWorld({ workload: { driver: "site" } }), C("board"), 0).activeSite,
+    ).toBeUndefined();
+  });
+
   it("holds every card of the place, and the place card itself", () => {
     const table = placeGrantTable(graphOf([]), C("box"), 0);
     expect([...table.keys()].sort()).toEqual(["app", "box"]);

@@ -1,8 +1,9 @@
-// The `/_kitshn/*` routes of an Active Site host. The kernel resolved the site and its caller (`resolveActiveSite`);
-// this module applies the guards (CSRF, Pause, level or row rule, and for hooks the hop count, rate limit, body cap
-// and Turnstile) and hands storage, live, queued calls, rows and queries to the backend and upload bytes to R2.
-import { atLeast, type Level } from "@kitshn/core/client";
-import type { ActiveSiteAnswer } from "../kernel/content.ts";
+// The `/_kitshn/*` routes of an Active Site host. The kernel resolved the site and its caller (`resolveActiveSite`), or
+// the daemon did for a site on its machine (`plugins/site.ts` of the daemon); this module applies the guards (CSRF,
+// Pause, level or row rule, and for hooks the hop count, rate limit, body cap and Turnstile) and hands storage, live,
+// queued calls, rows and queries to the backend and upload bytes to the bucket. It needs no Worker runtime, so the
+// daemon serves the same routes.
+import { atLeast, type CardId, type Level, type MemberId, type Verifier } from "@kitshn/core/client";
 import {
   ACTIVE_PREFIX,
   ASK_ROUTE,
@@ -57,6 +58,7 @@ import {
   uploadKey,
   uploadRulesOf,
   viewOf,
+  type ActiveConfig,
   type ActiveFeature,
   type ActiveSiteBackend,
   type EntryView,
@@ -73,11 +75,46 @@ import {
   type SiteUpload,
   type SqlParam,
 } from "@kitshn/core/active-site";
-import { PASSKEY_STEP_COOKIE, type ContentLogin } from "../plugins/cf-access.ts";
-import { deliver, verifyTurnstile, type Fetch } from "./hooks.ts";
-import { SDK_SOURCE } from "./sdk.ts";
+import { PASSKEY_STEP_COOKIE, type ContentLogin } from "./content-login.ts";
+import { deliver, verifyTurnstile, type Fetch } from "./site-hooks.ts";
+import { SDK_SOURCE } from "./site-sdk.ts";
 
-type Site = Extract<ActiveSiteAnswer, { kind: "site" }>;
+/** Who calls an Active Site route, as `/_kitshn/me` shows it. An anonymous visitor is the `everyone` leaf. */
+export interface SiteCaller {
+  readonly signedIn: boolean;
+  /** The identity of the leaf, else the leaf itself; null for an anonymous visitor. */
+  readonly principalId: MemberId | null;
+  readonly leafId: MemberId;
+  readonly name: string | null;
+  /** `identity` for a leaf inside an identity, else the verifier of the leaf (`everyone` when anonymous). */
+  readonly kind: "identity" | Verifier;
+  /** The set Members that hold the leaf. */
+  readonly sets: readonly MemberId[];
+  /** The highest full level on the site card, or null with none. */
+  readonly level: Level | null;
+  /** The login proved a passkey (K-1723), so an op button runs under passkey Wires too. */
+  readonly passkey: boolean;
+  /** The level that a passkey login would give this caller; `level` for an anonymous visitor or a passkey login. */
+  readonly passkeyLevel: Level | null;
+}
+
+/** One request of an Active Site: the site, its config and the proven caller. */
+export interface ActiveSiteVisit {
+  readonly kind: "site";
+  readonly cardId: CardId;
+  readonly config: ActiveConfig;
+  /** K-1504: any Pause refuses every runtime write; reads keep working. */
+  readonly paused: boolean;
+  /** `everyone` holds `use` (not in Lockdown): hooks with no rate limit of their own get the default one. */
+  readonly everyoneUses: boolean;
+  /** The level of `everyone` on the site now (null in Lockdown or with no grant), so a public answer may be cached. */
+  readonly everyoneLevel: Level | null;
+  /** Which login apps the site has (`siteLogins`), so a refusal names the one to open. */
+  readonly logins: { readonly plain: boolean; readonly passkey: boolean };
+  readonly caller: SiteCaller;
+}
+
+type Site = ActiveSiteVisit;
 
 /** Every mutating runtime call sends this header, which a plain cross-site form or link cannot send. */
 export const REQUESTED_HEADER = "x-kitshn-requested";
@@ -290,12 +327,15 @@ function live(
   return backend.live(request, { principalId: caller.principalId, name: caller.name, level: caller.level });
 }
 
-/** The R2 calls of the upload routes. An `R2Bucket` is one; tests may pass a fake. */
+/**
+ * Where upload bytes live: R2 on place-edge (`r2UploadBucket`), a folder on a machine. `put` gets a body of exactly
+ * `length` bytes, or a stream that errors.
+ */
 export interface UploadBucket {
   put(
     key: string,
     body: ReadableStream<Uint8Array>,
-    options: { readonly httpMetadata: { readonly contentType: string } },
+    options: { readonly contentType: string; readonly length: number },
   ): Promise<unknown>;
   get(key: string): Promise<{ readonly body: ReadableStream<Uint8Array>; readonly size: number } | null>;
   delete(key: string): Promise<void>;
@@ -663,8 +703,8 @@ function uploadName(request: Request, url: URL): string {
 class UploadTooLarge extends Error {}
 
 /**
- * `POST /_kitshn/uploads`: streams the body to R2, then records it. The body needs a Content-Length within the cap,
- * and a `FixedLengthStream` holds it to that length, so a body cannot send more bytes than it declared.
+ * `POST /_kitshn/uploads`: streams the body to the bucket, then records it. The body needs a Content-Length within the
+ * cap, and the stream errors past the cap or short of that length, so a body cannot send other bytes than it declared.
  */
 async function upload(
   request: Request,
@@ -691,14 +731,15 @@ async function upload(
   const counter = new TransformStream<Uint8Array, Uint8Array>({
     transform(chunk, controller) {
       seen += chunk.byteLength;
-      if (seen > cap) controller.error(new UploadTooLarge());
+      if (seen > Math.min(cap, length)) controller.error(new UploadTooLarge());
       else controller.enqueue(chunk);
+    },
+    flush(controller) {
+      if (seen !== length) controller.error(new Error("The body is shorter than its Content-Length."));
     },
   });
   try {
-    await bucket.put(key, request.body.pipeThrough(counter).pipeThrough(new FixedLengthStream(length)), {
-      httpMetadata: { contentType },
-    });
+    await bucket.put(key, request.body.pipeThrough(counter), { contentType, length });
   } catch (error) {
     if (seen > cap) return fail(413, "too-large", `An upload holds at most ${cap} bytes.`);
     if (seen !== length) return fail(400, "invalid", "The body does not match its Content-Length.");

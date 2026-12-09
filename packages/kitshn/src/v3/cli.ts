@@ -831,9 +831,8 @@ async function deployApp(
       const paths = siteFiles(folder);
       if (paths.length === 0) return fail(`The site folder ${site.output} has no files.`);
       // A site on a machine takes its folder as one release over a Session; a site on place-edge takes each file.
+      const active = site.active;
       if (await onMachine(client, targetCardId)) {
-        if (site.active !== undefined)
-          return fail(`${key} has an Active Site config: a site with data runs on place-edge only for now.`);
         const hostnames =
           previewHostname !== null
             ? [previewHostname]
@@ -849,7 +848,11 @@ async function deployApp(
             ...(commitOf(dir, io.env) === undefined ? {} : { commit: commitOf(dir, io.env) }),
           },
         });
-        return done([`${paths.length} file(s) as one release`, ...hostnames.map((h) => `https://${h}`)]);
+        const urls = hostnames.map((h) => `https://${h}`);
+        // After the release, as on place-edge: the daemon serves `/_kitshn/*` from its site.db once the config lands.
+        if (active === undefined) return done([`${paths.length} file(s) as one release`, ...urls]);
+        await callData(client, "site.configure", { cardId: targetCardId, active });
+        return done([`${paths.length} file(s) as one release`, "and its Active Site config", ...urls]);
       }
       for (const path of paths)
         await callData(
@@ -860,7 +863,6 @@ async function deployApp(
         );
       // After the files, so the pages that use the runtime are there when it turns on. A recipe without Active Site
       // fields leaves the config of the card alone. An Ask exits 3 like any deploy op: the files stay published.
-      const active = app.site!.active;
       if (active === undefined) return done([`${paths.length} file(s)`]);
       await callData(client, "site.configure", { cardId: targetCardId, active });
       return done([`${paths.length} file(s)`, "and its Active Site config"]);

@@ -29,6 +29,7 @@ It is a pnpm workspace. Run `pnpm install`, then `pnpm run check` (format, lint,
 - `packages/daemon`: the Bun machine daemon. Its entry is `src/v3/main.ts`; the top-level files of `src/` are helpers that it imports (service files, update, skill). `src/v3/setup-cli.ts` runs `join`, `rekey`, `service`, `skill` and `servers`, which `packages/edge/public/join` calls. `node packages/daemon/scripts/build.ts [<platform>]` writes the binaries to `packages/daemon/dist/v3/`. `src/v3/apphost.ts` holds what every app driver shares (folders, socket folder, K-822 variables); a new driver builds on it.
 - `place-edge` is a real place card: an edge workload has `placeId = "place-edge"`. Read `machinePlace(card)` (null for the edge) wherever code means "runs on a machine", never `placeId !== null`. A pure graph test that builds cards of the edge needs `placeEdgeCard()` of `edge/src/v3/db/testkit.ts`.
 - A daemon test run binds the loopback mesh on port 4783 unless it passes `meshPort`; the mesh is on by default.
+- `edge/src/v3/shared/site-router.ts` and `site-data.ts` serve Active Sites in the Worker and in the daemon (`@kitshn/edge/site-router`, `@kitshn/edge/site-data`): keep them free of Worker-only globals such as `FixedLengthStream` and `cloudflare:*` imports.
 
 ## Build, release and deploy
 

@@ -940,6 +940,27 @@ export const ActiveConfigSchema = Schema.Struct({
 export type ActiveConfig = typeof ActiveConfigSchema.Type;
 
 export const ACTIVE_FEATURES = ["state", "kv", "live"] as const satisfies readonly (keyof ActiveConfig)[];
+
+/**
+ * The features that run in the kernel or on the `SiteDO` alarm, so only a site on place-edge has them. Known limit: a
+ * site on a machine has state, KV, live, collections, queries and uploads only. Revisit when the daemon can call the
+ * kernel for a hook, an op button, an inbound webhook, a notification or a cron of its sites.
+ */
+export const EDGE_ONLY_FEATURES = [
+  "hooks",
+  "ops",
+  "inbound",
+  "notify",
+  "crons",
+] as const satisfies readonly (keyof ActiveConfig)[];
+
+/** Why a site on a machine cannot hold this `data` config, or null. */
+export function machineDataProblem(config: Readonly<Record<string, unknown>>): string | null {
+  const used = EDGE_ONLY_FEATURES.filter((feature) => config[feature] !== undefined);
+  return used.length === 0
+    ? null
+    : `A site on a machine has no ${used.join(", ")}: they run on place-edge only.`;
+}
 export type ActiveFeature = (typeof ACTIVE_FEATURES)[number];
 
 /** Whether a config turns on any runtime feature. Only then does the site get a backend and the split login app. */

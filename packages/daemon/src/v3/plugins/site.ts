@@ -3,9 +3,8 @@
 // (`$DATA/sites/<cardId>/releases/<tag>`), and the `current` symlink swaps to it in one rename, so a reader never sees
 // half a release. The site serves `current` on a Unix socket with Bun: an index page for a folder (`index.html`, else
 // a listing with `autoindex`), `spa` answers `index.html` for an unknown path, and every answer carries safe headers.
-// Kept releases make `site.rollback` a swap of the link. A site with no `data` capability opens no SQLite file.
-// Known limit: the `data` capability (KV, collections, uploads, live) runs on place-edge only (`SiteDO`); on a machine
-// `/_kitshn/` answers 404. Revisit with a machine `ActiveSiteBackend` over `bun:sqlite`.
+// Kept releases make `site.rollback` a swap of the link. A site with the `data` capability also answers `/_kitshn/*`
+// from its `site.db` (`site-active.ts`); a site without it opens no SQLite file.
 import type { CardId } from "@kitshn/core/client";
 import { Schema } from "effect";
 import {
@@ -21,7 +20,7 @@ import {
   symlinkSync,
 } from "node:fs";
 import { join, resolve, sep } from "node:path";
-import { RESERVED_UPLOAD_PREFIX } from "@kitshn/core/active-site";
+import { ACTIVE_PREFIX } from "@kitshn/core/active-site";
 import type { BackupHook } from "../backup.ts";
 import type { ExitStatus, MachinePlugin, SessionIo } from "../plugin.ts";
 import type { DeployReport, Exposure } from "../protocol.ts";
@@ -30,6 +29,19 @@ import { Hostname, cardOf, decode, readJson, writeJson } from "./common.ts";
 import { newReleaseTag } from "./compose-release.ts";
 import { receiveBundle, validateTarGz } from "./compose.ts";
 import { readFileSync } from "node:fs";
+import type { JWTVerifyGetKey } from "jose";
+import type { AccessTable, GrantTable } from "../grants.ts";
+import {
+  MachineSiteBackend,
+  activeConfigOfGrants,
+  hasDatabase,
+  serveActive,
+  siteDataOf,
+  upgradeOf,
+  visitOf,
+  visitorRequest,
+  type SiteSocket,
+} from "./site-active.ts";
 
 /** How many releases a site keeps, the current one included, for `site.rollback`. */
 export const SITE_KEEP_RELEASES = 3;
@@ -172,8 +184,8 @@ export function serveSite(record: SiteRecord, current: string, request: Request)
   if (request.method !== "GET" && request.method !== "HEAD")
     return new Response("A site answers GET and HEAD.", { status: 405, headers });
   const url = new URL(request.url);
-  if (url.pathname.startsWith(`/${RESERVED_UPLOAD_PREFIX}`) || url.pathname.startsWith("/_kitshn/"))
-    return new Response("This site has no data on this machine.", { status: 404, headers });
+  if (url.pathname.startsWith(ACTIVE_PREFIX))
+    return new Response("This site turns on no Active Site features.", { status: 404, headers });
   const root = join(current, record.root);
   const found = existsSync(root) ? resolveSitePath(root, url.pathname, record) : null;
   if (found === null) return new Response("Not found.", { status: 404, headers });
@@ -191,6 +203,11 @@ export function serveSite(record: SiteRecord, current: string, request: Request)
 export interface SitePluginOptions {
   readonly data: string;
   readonly runner: Runner;
+  /** The grant table: who reaches each site, and the Active Site of a site with `data`. */
+  readonly grants: GrantTable;
+  readonly access: AccessTable;
+  /** The signing keys of Access; tests pass their own. */
+  readonly keys?: (teamDomain: string) => JWTVerifyGetKey;
   readonly log?: (text: string) => void;
   /** A deploy or a rollback changed what a site serves, so the host reads its exposures again. */
   readonly onChanged?: () => void;
@@ -205,10 +222,60 @@ function checkHeaders(headers: Readonly<Record<string, string>>): void {
 export function sitePlugin({
   data,
   runner,
+  grants,
+  access,
+  keys,
   log = () => {},
   onChanged = () => {},
 }: SitePluginOptions): MachinePlugin {
-  const servers = new Map<CardId, ReturnType<typeof Bun.serve>>();
+  const servers = new Map<
+    CardId,
+    ReturnType<typeof Bun.serve<{ readonly viewer: SiteSocket["data"]["viewer"] }>>
+  >();
+  /** The open `site.db` of each site with `data`, opened at its first `/_kitshn/*` request. */
+  const backends = new Map<CardId, MachineSiteBackend>();
+  const backendOf = (cardId: CardId) => {
+    let backend = backends.get(cardId);
+    if (backend === undefined) {
+      backend = new MachineSiteBackend(siteDataOf(siteFolderOf(data, cardId)), cardId);
+      backends.set(cardId, backend);
+    }
+    return backend;
+  };
+  const closeBackend = (cardId: CardId) => {
+    backends.get(cardId)?.close();
+    backends.delete(cardId);
+  };
+  // A grant change can revoke a viewer of a live socket, so its sockets close and the pages connect again, as the
+  // Worker does on every change of the map. A site that lost its data closes its database; the file stays.
+  grants.onChange((changed) => {
+    for (const cardId of changed) {
+      const backend = backends.get(cardId);
+      if (backend === undefined) continue;
+      if (activeConfigOfGrants(grants, cardId) === null) closeBackend(cardId);
+      else backend.closeSockets();
+    }
+  });
+
+  /** `/_kitshn/*` of a site with `data`, or null when the site has none. */
+  async function active(
+    cardId: CardId,
+    request: Request,
+    server: { upgrade(request: Request, options: { data: SiteSocket["data"] }): boolean },
+  ): Promise<Response | undefined | null> {
+    const config = activeConfigOfGrants(grants, cardId);
+    if (config === null) return null;
+    const visible = visitorRequest(request);
+    const visit = await visitOf(grants, access, cardId, config, visible, keys);
+    if (visit === null) return null;
+    const backend = backendOf(cardId);
+    const response = await serveActive(visible, visit, backend);
+    const viewer = upgradeOf(response);
+    if (viewer === undefined) return response;
+    return server.upgrade(request, { data: { viewer } })
+      ? undefined
+      : new Response("Expected a WebSocket.", { status: 426 });
+  }
   const record = (cardId: CardId) => readJson<SiteRecord | null>(recordOf(data, cardId), null);
   const records = (): SiteRecord[] => {
     const folder = join(data, "sites");
@@ -223,13 +290,22 @@ export function sitePlugin({
     rmSync(socket, { force: true });
     servers.set(
       cardId,
-      Bun.serve({
+      Bun.serve<{ readonly viewer: SiteSocket["data"]["viewer"] }>({
         unix: socket,
-        fetch(request) {
+        async fetch(request, server) {
+          if (new URL(request.url).pathname.startsWith(ACTIVE_PREFIX)) {
+            const answer = await active(cardId, request, server);
+            if (answer !== null) return answer;
+          }
           const current = record(cardId);
           if (current === null || currentRelease(data, cardId) === null)
             return new Response("This site has no release yet.", { status: 503 });
           return serveSite(current, currentOf(data, cardId), request);
+        },
+        websocket: {
+          open: (ws) => backends.get(cardId)?.opened(ws),
+          message: (ws, message) => backends.get(cardId)?.message(ws, message),
+          close: (ws) => backends.get(cardId)?.closed(ws),
         },
       }),
     );
@@ -335,10 +411,23 @@ export function sitePlugin({
             }))
           : [],
       ),
+    /**
+     * The current release, and the `data` folder (`site.db` and `uploads/`) of a site that has one. Known limit: the
+     * pass copies `site.db` after a WAL checkpoint while the site runs, so a write during the pass can be missing from
+     * it, and a restore of the data takes effect when the daemon starts again (the open database keeps the old file).
+     * Revisit when a restore must apply at once or a backup must hold the last write.
+     */
     async backup(cardId): Promise<BackupHook | null> {
       const current = currentRelease(data, cardId);
       if (record(cardId) === null || current === null) return null;
-      return { paths: [{ name: "site", folder: join(releasesOf(data, cardId), current) }] };
+      const dataFolder = siteDataOf(siteFolderOf(data, cardId));
+      backends.get(cardId)?.checkpoint();
+      return {
+        paths: [
+          { name: "site", folder: join(releasesOf(data, cardId), current) },
+          ...(hasDatabase(dataFolder) ? [{ name: "data", folder: dataFolder }] : []),
+        ],
+      };
     },
     ops: {
       "site.deploy_bundle": {
@@ -389,6 +478,7 @@ export function sitePlugin({
           const cardId = cardOf(context, "site.remove");
           servers.get(cardId)?.stop(true);
           servers.delete(cardId);
+          closeBackend(cardId);
           rmSync(siteFolderOf(data, cardId), { recursive: true, force: true });
           onChanged();
           return {};

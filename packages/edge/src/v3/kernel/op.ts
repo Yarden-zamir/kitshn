@@ -1791,10 +1791,11 @@ function execute(
       if (!isPlaceCard(getCard(graph, placeId))) throw invalid(`Card ${placeId} is not a place.`);
       const driver = card.capabilities.workload?.config["driver"];
       if (driver === undefined) throw invalid(`Card ${cardId} has no workload to move.`);
-      // The data of an Active Site lives in the SiteDO of place-edge, so it never moves with the card.
-      if (card.capabilities.data !== undefined && placeId !== PLACE_EDGE_ID)
+      // The data of an Active Site lives where the site runs (the SiteDO of place-edge, or site.db on its machine), so
+      // it never moves with the card.
+      if (card.capabilities.data !== undefined && placeId !== card.placeId)
         throw invalid(
-          `Card ${cardId} holds data (an Active Site): copy it out with site.export and remove its data before it moves.`,
+          `Card ${cardId} holds data (an Active Site) that stays where it runs: copy it out (site.export on place-edge, a backup on a machine) and remove its data before it moves.`,
         );
       checkWorkloadPlace(driver, placeId);
       writer.cardRow(cardId, { ...card, placeId });
