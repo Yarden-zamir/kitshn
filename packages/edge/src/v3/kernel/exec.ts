@@ -33,7 +33,12 @@ import {
   type Requirement,
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
-import { RecipeActions, buildActionArgv, type RecipeAction } from "../../../../kitshn/src/v3/recipe.ts";
+import {
+  RecipeActions,
+  buildActionArgv,
+  type ActionNotify,
+  type RecipeAction,
+} from "../../../../kitshn/src/v3/recipe.ts";
 import type { JobOutput, JobSpec, WaitResult } from "../../../../daemon/src/v3/protocol.ts";
 import { ACTIVE_JOB_STATES, type JobKind } from "../db/schema.ts";
 import * as store from "../db/store.ts";
@@ -88,6 +93,7 @@ export interface ExecRuntime extends SessionHosts, RedeemDeps {
     jobId: JobId,
     spec: JobSpec,
     wait: { readonly timeoutMs: number; readonly maxBytes: number } | null,
+    startTimeoutMs?: number,
   ) => Promise<unknown>;
   readonly stopJob: (placeId: CardId, jobId: JobId) => Promise<unknown>;
   readonly jobOutput: (
@@ -129,14 +135,12 @@ const decodeOr = <T>(decode: () => T): T => {
 const isRecord = (value: unknown): value is Record<string, store.Json> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
-/** The card of an exec op: it exists, and it is of the kind that the op targets. Only a Compose app has Actions. */
-function targetCard(graph: Graph, cardId: CardId, target: "place" | "app" | "port" | "any"): Card {
+/** The card of an exec op: it exists, and it is of the kind that the op targets. */
+function targetCard(graph: Graph, cardId: CardId, target: "place" | "port" | "any"): Card {
   const card = graph.cards.get(cardId);
   if (card === undefined) throw new OpFailure("not-found", `No card ${cardId}.`);
   if (target === "place" && card.kind !== PLACE_KIND)
     throw invalid(`Card ${cardId} is a ${card.kind}, not a machine.`);
-  if (target === "app" && card.kind !== COMPOSE_APP_KIND)
-    throw invalid(`Card ${cardId} is a ${card.kind}, not a Compose app, so it has no Actions.`);
   if (target === "port" && card.kind !== PORT_KIND)
     throw invalid(`Card ${cardId} is a ${card.kind}, not a port.`);
   return card;
@@ -151,16 +155,25 @@ function machineOf(card: Card): CardId {
 
 const decodeActions = Schema.decodeUnknownOption(Schema.Struct({ actions: RecipeActions }));
 
-/** The Action `name` of a card, as its deploy wrote it to the card body. */
+/** The Actions of a card body, as a deploy or `actions.configure` wrote them; none for a body without valid ones. */
+export const actionsOf = (body: unknown): Readonly<Record<string, RecipeAction>> =>
+  Option.match(decodeActions(body), { onNone: () => ({}), onSome: (decoded) => decoded.actions });
+
+/**
+ * The Action `name` of a card, as its deploy wrote it to the card body. Only a Compose app runs an Action in a
+ * service: `actions.configure` refuses one elsewhere, so this only catches an older or imported body.
+ */
 function actionOf(card: Card, name: string): RecipeAction {
-  const actions = Option.match(decodeActions(card.body), {
-    onNone: (): Readonly<Record<string, RecipeAction>> => ({}),
-    onSome: (body) => body.actions,
-  });
-  const action = actions[name];
+  const action = actionsOf(card.body)[name];
   if (action === undefined) throw new OpFailure("not-found", `Card ${card.id} has no Action ${name}.`);
+  if (action.service !== undefined && card.kind !== COMPOSE_APP_KIND)
+    throw invalid(`Card ${card.id} is a ${card.kind}, not a Compose app, so no Action runs in a service.`);
   return action;
 }
+
+/** The notify policy of a run: the caller's `notify` when it sends one, else the Action's own, else none. */
+const notifyOf = (requested: boolean | undefined, own: ActionNotify | undefined): ActionNotify =>
+  requested === undefined ? (own ?? "never") : requested ? "always" : "never";
 
 /** `use` on each store whose keys the process gets (`stores.inject`), so the rule, Asks and passkeys apply. */
 function storeRequirements(graph: Graph, stores: readonly CardId[]): Requirement[] {
@@ -650,12 +663,18 @@ function actionPlan(
       : { ...Schema.decodeUnknownSync(actionOpInput)(rawInput), action: name.slice("action.".length) },
   );
   // `action.run` and `action.<name>` are one call: the rule, the Ask and the binding see `action.<name>`.
-  const { action: actionName, ...input } = decoded;
-  const card = targetCard(graph, input.cardId, "app");
+  const { action: actionName, ...requested } = decoded;
+  const card = targetCard(graph, requested.cardId, "any");
   const action = actionOf(card, actionName);
-  const built = buildActionArgv(action, input.params);
+  const built = buildActionArgv(action, requested.params);
   if (!built.ok) throw invalid(built.error);
   const op = actionOp(actionName);
+  // The caller needs `use` on the Action's own stores too: an interactive run never borrows `grantedBy`.
+  const input = {
+    ...requested,
+    cwd: action.cwd ?? requested.cwd,
+    secrets: [...new Set([...(action.secrets ?? []), ...requested.secrets])],
+  };
   const requirements = [need(card.id, action.level, op), ...storeRequirements(graph, input.secrets)];
   const text = renderText(actionAsk, input, {
     card: cardLabel(graph, card.id),
@@ -680,9 +699,10 @@ function actionPlan(
       stdin: input.stdin,
     },
     options: input,
+    notify: notifyOf(requested.notify, action.notify),
     requirements,
     text,
-    bound: input,
+    bound: requested,
     summary: op,
     now,
     runtime,
@@ -690,7 +710,67 @@ function actionPlan(
   });
 }
 
-/** The row of a new Job, queued until its daemon reports it running. */
+/**
+ * Starts one scheduled run of an Action (kernel/schedules.ts) as a detached Job of `grantedBy`, who the scheduler
+ * checked already: no rule, no Ask and no Pause check here. Resolves with the Job id once the daemon started it.
+ */
+export async function startScheduledAction(input: {
+  readonly sql: SqlStorage;
+  readonly card: Card;
+  readonly name: string;
+  readonly action: RecipeAction;
+  readonly grantedBy: MemberId;
+  /** What `grantedBy` holds for the run; `jobs.attach` of its Job needs them again. */
+  readonly requirements: readonly Requirement[];
+  readonly now: number;
+  readonly runtime: ExecRuntime;
+  readonly publish: (events: readonly Broadcast[]) => void;
+  readonly startTimeoutMs?: number;
+}): Promise<JobId> {
+  const { sql, card, action } = input;
+  if (action.service !== undefined && card.kind !== COMPOSE_APP_KIND)
+    throw invalid(`Only an Action of a compose app runs in a service (card ${card.id} is a ${card.kind}).`);
+  const built = buildActionArgv(action, {});
+  if (!built.ok) throw invalid(built.error);
+  const secrets = action.secrets ?? [];
+  const plan = launchPlan({
+    sql,
+    caller: { memberId: input.grantedBy, passkey: false, preview: false },
+    kind: "action",
+    op: actionOp(input.name),
+    card,
+    placeId: machineOf(card),
+    spec: {
+      kind: "action",
+      cardId: card.id,
+      service: action.service ?? null,
+      argv: [...built.argv],
+      cwd: action.cwd ?? null,
+      env: {},
+      tty: false,
+      stdin: false,
+    },
+    options: { secrets, stdin: false, detach: true },
+    notify: action.notify ?? "never",
+    requirements: input.requirements,
+    text: "",
+    bound: null,
+    summary: `scheduled: ${action.title}`,
+    now: input.now,
+    runtime: input.runtime,
+    publish: input.publish,
+    ...(input.startTimeoutMs === undefined ? {} : { startTimeoutMs: input.startTimeoutMs }),
+  });
+  plan.check();
+  plan.write(null);
+  const started = (await plan.finish()) as { readonly jobId: JobId };
+  return started.jobId;
+}
+
+/**
+ * The row of a new Job, queued until its daemon reports it running. `always` pushes the caller at its end (`notify`);
+ * `on-fail` keeps the policy in `progress`, so a lost Job pushes too (a failed one pushes through `jobPushes`).
+ */
 const newJob = (input: {
   readonly kind: JobKind;
   readonly card: Card;
@@ -698,7 +778,7 @@ const newJob = (input: {
   readonly caller: MemberId;
   readonly requirements: readonly Requirement[];
   readonly summary: string;
-  readonly notify: boolean;
+  readonly notify: ActionNotify;
   readonly now: number;
 }): store.Job => ({
   id: crypto.randomUUID(),
@@ -707,15 +787,21 @@ const newJob = (input: {
   kind: input.kind,
   caller: input.caller,
   state: "queued",
-  progress: { requirements: input.requirements as unknown as store.Json },
+  progress: {
+    requirements: input.requirements as unknown as store.Json,
+    ...(input.notify === "on-fail" ? { notify: "on-fail" } : {}),
+  },
   summary: input.summary,
   createdAt: input.now,
-  notify: input.notify,
+  notify: input.notify === "always",
 });
+
+/** Who a Job runs as. A scheduled run has no request, so it has no Ask hint or plugin. */
+type JobCaller = Pick<Caller, "memberId" | "passkey" | "preview">;
 
 interface LaunchInput {
   readonly sql: SqlStorage;
-  readonly caller: Caller;
+  readonly caller: JobCaller;
   readonly kind: Extract<JobKind, "exec.run" | "action">;
   readonly op: string;
   readonly card: Card;
@@ -734,6 +820,8 @@ interface LaunchInput {
     readonly notify?: boolean;
     readonly key?: string;
   };
+  /** The notify policy of an Action, which wins over `options.notify`. */
+  readonly notify?: ActionNotify;
   readonly requirements: readonly Requirement[];
   readonly text: string;
   readonly bound: unknown;
@@ -741,6 +829,7 @@ interface LaunchInput {
   readonly now: number;
   readonly runtime: ExecRuntime;
   readonly publish: (events: readonly Broadcast[]) => void;
+  readonly startTimeoutMs?: number;
 }
 
 /** A process: with `wait` the Worker waits for its end, with `detach` it starts with no Session, else it is a Pass. */
@@ -751,6 +840,7 @@ function launchPlan(input: LaunchInput): Plan {
     throw invalid("A call with wait sends no stdin: open a Session instead.");
   if (options.timeoutMs !== undefined && options.wait !== true) throw invalid("timeoutMs goes with wait.");
   const spec = input.spec as JobSpec;
+  const notify = input.notify ?? notifyOf(options.notify, undefined);
   if (options.wait !== true && options.detach !== true) {
     if (options.key === undefined) throw invalid("A Session needs key: the thumbprint of the Session key.");
     return sessionPlan({
@@ -767,7 +857,7 @@ function launchPlan(input: LaunchInput): Plan {
       summary: input.summary,
       keyThumbprint: options.key,
       stores: options.secrets,
-      notify: options.notify ?? false,
+      notify,
       job: null,
       check: () => {},
       extra: async () => ({}),
@@ -783,7 +873,7 @@ function launchPlan(input: LaunchInput): Plan {
     caller: caller.memberId,
     requirements: input.requirements,
     summary: input.summary,
-    notify: options.notify ?? false,
+    notify,
     now,
   });
   const jobId = job.id as JobId;
@@ -823,7 +913,7 @@ function launchPlan(input: LaunchInput): Plan {
         // The caller's own variables win over store keys of the same name. An Action has only store keys.
         const env = input.spec.kind === "action" ? actionEnv(values) : { ...values, ...input.spec.env };
         const data = await fromDaemon(() =>
-          runtime.startJob(placeId, jobId, { ...spec, env } as JobSpec, wait),
+          runtime.startJob(placeId, jobId, { ...spec, env } as JobSpec, wait, input.startTimeoutMs),
         );
         if (wait === null) {
           const started = startedJob(sql, job.id);
@@ -852,7 +942,7 @@ function launchPlan(input: LaunchInput): Plan {
 
 interface SessionInput {
   readonly sql: SqlStorage;
-  readonly caller: Caller;
+  readonly caller: JobCaller;
   readonly op: string;
   readonly kind: JobKind;
   readonly card: Card;
@@ -864,7 +954,7 @@ interface SessionInput {
   readonly summary: string;
   readonly keyThumbprint: string;
   readonly stores?: readonly CardId[];
-  readonly notify?: boolean;
+  readonly notify?: ActionNotify;
   /** `jobs.attach`: the Job of the Session exists already. */
   readonly job: store.Job | null;
   readonly check: () => void;
@@ -873,6 +963,7 @@ interface SessionInput {
   readonly now: number;
   readonly runtime: ExecRuntime;
   readonly publish: (events: readonly Broadcast[]) => void;
+  readonly startTimeoutMs?: number;
 }
 
 /** A call that answers a Pass: a new Job (or the attached one) and the Pass of its one Session. */
@@ -894,7 +985,7 @@ function sessionPlan(input: SessionInput): Plan {
       caller: caller.memberId,
       requirements: input.requirements,
       summary: input.summary,
-      notify: input.notify ?? false,
+      notify: input.notify ?? "never",
       now,
     });
   let grant: Record<string, unknown> | null = null;

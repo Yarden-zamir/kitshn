@@ -430,6 +430,48 @@ describe("kitshn deploy", () => {
     expect(paths.indexOf("/op/site.configure")).toBeGreaterThan(paths.indexOf("/op/files.publish"));
   });
 
+  it("checks and deploys the scheduled Actions of a machine card with actions.configure", async () => {
+    files({
+      "kitshn.recipe.ts": `import { defineApps, cardActions, action } from "kitshn";
+export default defineApps({
+  nightly: cardActions({
+    card: "laptop",
+    actions: {
+      backup: action({
+        title: "Back up",
+        level: "control",
+        run: () => ["restic", "backup", "/home"],
+        schedule: "0 3 * * *",
+        notify: "on-fail",
+        cwd: "/home",
+        secrets: ["restic-keys"],
+      }),
+      prune: action({ title: "Prune", level: "control", run: () => ["restic", "prune"] }),
+    },
+  }),
+});
+`,
+    });
+    expect(await cli(["check"], () => run(null))).toBe(EXIT.ok);
+    expect(out).toEqual(["nightly: actions → laptop"]);
+    expect(await cli(["deploy"], () => run({ changeId: "c1" }))).toBe(EXIT.ok);
+    expect(op("actions.configure")?.input).toEqual({
+      cardId: "laptop",
+      actions: {
+        backup: {
+          title: "Back up",
+          level: "control",
+          run: ["restic", "backup", "/home"],
+          schedule: "0 3 * * *",
+          notify: "on-fail",
+          cwd: "/home",
+          secrets: ["restic-keys"],
+        },
+        prune: { title: "Prune", level: "control", run: ["restic", "prune"] },
+      },
+    });
+  });
+
   it("exits 3 when site.configure waits for approval, with the files published", async () => {
     files({
       "kitshn.recipe.ts": recipe(`{ board: site({ output: "dist", kv: true }) }`),

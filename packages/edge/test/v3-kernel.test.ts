@@ -3049,6 +3049,7 @@ describe("introspection ops (plugins.list, state.read, diagnostics.read)", () =>
       "device",
       "endpoint",
       "clipboard",
+      "actions",
       "backup",
     ]);
     expect(byName.get("endpoint")).toMatchObject({

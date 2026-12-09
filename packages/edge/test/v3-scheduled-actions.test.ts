@@ -1,0 +1,458 @@
+import { runInDurableObject } from "cloudflare:test";
+import { env } from "cloudflare:workers";
+import { PRIVATE_ROOM_ID } from "@kitshn/core/client";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { getCard, getJob, putCard, putMember, putMeta } from "../src/v3/db/store.ts";
+import { findLeaf, loadGraph } from "../src/v3/kernel/graph.ts";
+import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
+import { opButtonOpProblem } from "../src/v3/shared/active-site.ts";
+import { connectText, fingerprintOf, newMachineKey, signText } from "../src/v3/shared/machine.ts";
+import { V3_PROTOCOL } from "../../daemon/src/v3/protocol.ts";
+import worker, { type V3Env } from "../src/v3/worker.ts";
+import { accessToken, stubAccessCerts } from "./access.ts";
+
+/** `actions.configure`, `actions.schedules` and the alarm runs of scheduled Actions, through the production Worker. */
+
+const v3Env = env as unknown as V3Env;
+const HOST = "kit.example.com";
+const MINUTE = 60_000;
+
+/** Every push that the Worker sent: the endpoint of the device. */
+let pushed: string[] = [];
+
+beforeEach(() => {
+  stubAccessCerts();
+  pushed = [];
+  const certs = vi.mocked(globalThis.fetch).getMockImplementation()!;
+  // Push services answer 201; every other request goes to the Access stub, which fails what it does not know.
+  vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
+    const url = input instanceof Request ? input.url : String(input);
+    if (url.startsWith("https://push.example.com/")) {
+      pushed.push(url);
+      return new Response(null, { status: 201 });
+    }
+    return certs(input, init);
+  });
+});
+
+type OpBody = {
+  ok: boolean;
+  data?: Record<string, unknown>;
+  askId?: string;
+  error?: { code: string; message: string };
+};
+
+/** A request as the localhost dev identity (owner@example.com), or as a person with an Access token. */
+async function send(path: string, init: RequestInit = {}, email: string | null = null) {
+  const headers = new Headers(init.headers);
+  if (email !== null) headers.set("cf-access-jwt-assertion", await accessToken("admin-aud", { email }));
+  const origin = email === null ? "http://localhost" : `https://${HOST}`;
+  return worker.fetch(new Request(`${origin}${path}`, { ...init, headers }), v3Env);
+}
+
+async function op(name: string, input: unknown, email: string | null = null): Promise<OpBody> {
+  const response = await send(
+    `/op/${name}`,
+    { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(input) },
+    email,
+  );
+  return (await response.json()) as OpBody;
+}
+
+async function made(name: string, input: unknown, field: string): Promise<string> {
+  const answer = await op(name, input);
+  expect(answer.ok, JSON.stringify(answer)).toBe(true);
+  return String(answer.data?.[field]);
+}
+
+const person = (email: string) =>
+  made(
+    "member.set",
+    { memberId: null, name: email.split("@")[0], kind: "leaf", verifier: "person", externalId: email },
+    "memberId",
+  );
+
+const wire = (cardId: string, who: string, level: "use" | "control", ops: string[] | null = null) =>
+  made(
+    "wire.set",
+    {
+      wireId: null,
+      targetKind: "card",
+      targetId: cardId,
+      who,
+      level,
+      ops,
+      needsPasskey: false,
+      asks: null,
+      endsAt: null,
+    },
+    "wireId",
+  );
+
+const kernel = () => v3Env.KITSHN.getByName("kitshn");
+const inDb = <R>(body: (sql: SqlStorage) => R) =>
+  runInDurableObject(kernel(), (_, state) => body(state.storage.sql));
+/** The alarm step of scheduled Actions at `now`, as the alarm runs it. */
+const runSchedules = (now: number) =>
+  runInDurableObject(kernel(), (object) =>
+    (object as unknown as { runActionSchedules(now: number): Promise<void> }).runActionSchedules(now),
+  );
+
+const ownerId = () => inDb((sql) => findLeaf(loadGraph(sql), "person", "owner@example.com") ?? "no owner");
+
+type Message = Record<string, unknown> & { type: string };
+
+/** The machine `id` with a connected daemon of protocol 4 that starts every Job, and a card placed on it. */
+async function machine(id: string, connect = true) {
+  await send("/api/state");
+  const key = await newMachineKey();
+  const fingerprint = await fingerprintOf(key.x);
+  await inDb((sql) => {
+    putCard(sql, {
+      id,
+      kind: "place",
+      placeId: null,
+      roomId: PRIVATE_ROOM_ID,
+      body: {
+        name: id,
+        machine: { clientId: `${id}.access`, key: { kind: "public", publicKey: key.x, fingerprint } },
+      },
+    });
+    putMember(sql, { id, kind: "leaf", verifier: "place", externalId: id, body: { name: id } });
+    putCard(sql, { id: `${id}-app`, kind: "t3-app", placeId: id, roomId: PRIVATE_ROOM_ID, body: {} });
+  });
+  const messages: Message[] = [];
+  if (!connect) return { id, app: `${id}-app`, messages, socket: null };
+  const headers = new Headers({ upgrade: "websocket" });
+  headers.set("cf-access-jwt-assertion", await accessToken("connect-aud", { common_name: `${id}.access` }));
+  const response = await worker.fetch(new Request(`https://${HOST}/connect`, { headers }), v3Env);
+  const socket = response.webSocket!;
+  socket.accept();
+  socket.addEventListener("message", (event) => {
+    if (typeof event.data !== "string") return;
+    const message = JSON.parse(event.data) as Message;
+    messages.push(message);
+    if (message.type === "job-start")
+      socket.send(JSON.stringify({ type: "result", id: message["id"], ok: true, data: {} }));
+  });
+  const next = async (type: string) => {
+    for (let i = 0; i < 300 && !messages.some((message) => message.type === type); i++)
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    return messages.find((message) => message.type === type);
+  };
+  const challenge = await next("challenge");
+  const signature = await signText(key, connectText(HOST, id, String(challenge?.["challenge"])));
+  socket.send(JSON.stringify({ type: "answer", signature, protocol: V3_PROTOCOL }));
+  expect(await next("accepted")).toBeDefined();
+  socket.send(JSON.stringify({ type: "status", version: "3.0.0", os: "linux", plugins: [], user: "kitshn" }));
+  expect(await next("grants")).toBeDefined();
+  return { id, app: `${id}-app`, messages, socket };
+}
+
+/** A `secret-store` card with one key. */
+async function secretStore(name: string) {
+  const storeId = await made(
+    "card.create",
+    { kind: "secret-store", roomId: PRIVATE_ROOM_ID, placeId: null, body: { name } },
+    "cardId",
+  );
+  expect((await op("stores.set", { cardId: storeId, key: "TOKEN", value: "t", preview: false })).ok).toBe(
+    true,
+  );
+  return storeId;
+}
+
+const backup = { title: "Back up", level: "control", run: ["backup.sh"], schedule: "* * * * *" } as const;
+
+const scheduleRow = async (cardId: string) => {
+  const schedules = (await op("actions.schedules", { cardId })).data?.["schedules"];
+  return (schedules as Record<string, unknown>[] | undefined)?.[0];
+};
+
+const jobStarts = (messages: Message[]) => messages.filter((message) => message.type === "job-start");
+
+describe("actions.configure", () => {
+  it("sets Actions on a placed card, a machine and a Compose app, stamps grantedBy, and refuses an unplaced card", async () => {
+    const box = await machine("act-cards", false);
+    await inDb((sql) => {
+      putCard(sql, { id: "act-loose", kind: "t3-app", placeId: null, roomId: PRIVATE_ROOM_ID, body: {} });
+      putCard(sql, {
+        id: "act-shop",
+        kind: "compose-app",
+        placeId: box.id,
+        roomId: PRIVATE_ROOM_ID,
+        body: { project: "act-shop" },
+      });
+    });
+    const forged = { ...backup, grantedBy: "someone-else" };
+    for (const cardId of [box.app, box.id])
+      expect((await op("actions.configure", { cardId, actions: { backup: forged } })).ok).toBe(true);
+    const compose = { title: "Restart", level: "use", run: ["restart"], service: "web" } as const;
+    expect((await op("actions.configure", { cardId: "act-shop", actions: { compose } })).ok).toBe(true);
+    const owner = await ownerId();
+    const bodies = await inDb((sql) => [box.app, box.id, "act-shop"].map((id) => getCard(sql, id)?.body));
+    expect(bodies).toMatchObject([
+      { actions: { backup: { ...backup, grantedBy: owner } } },
+      { name: box.id, actions: { backup: { grantedBy: owner } } },
+      { project: "act-shop", actions: { compose: { ...compose, grantedBy: owner } } },
+    ]);
+
+    const loose = await op("actions.configure", { cardId: "act-loose", actions: { backup } });
+    expect([loose.error?.code, loose.error?.message]).toEqual([
+      "invalid",
+      expect.stringContaining("no machine"),
+    ]);
+    const service = await op("actions.configure", { cardId: box.app, actions: { compose } });
+    expect([service.error?.code, service.error?.message]).toEqual([
+      "invalid",
+      expect.stringContaining("Only an Action of a compose app runs in a service"),
+    ]);
+    const params = await op("actions.configure", {
+      cardId: box.app,
+      actions: { backup: { ...backup, run: ["x", "{n}"], params: { n: { type: "int", min: 1, max: 2 } } } },
+    });
+    expect(params.error?.code).toBe("invalid");
+    // A kernel op never writes Actions, and an Active Site button never calls actions.configure.
+    expect((await op("card.set_data", { cardId: box.app, data: { actions: {} } })).error?.code).toBe(
+      "invalid",
+    );
+    expect(opButtonOpProblem("actions.configure")).not.toBeNull();
+
+    // null clears the Actions and their schedule.
+    expect((await op("actions.configure", { cardId: box.id, actions: null })).ok).toBe(true);
+    expect(await inDb((sql) => getCard(sql, box.id)?.body)).toEqual({
+      name: box.id,
+      machine: expect.anything(),
+    });
+    expect((await op("actions.schedules", { cardId: box.id })).data).toEqual({ schedules: [] });
+  });
+
+  it("needs exec.run on the machine for a host Action and use on each store, and Undo never restores Actions", async () => {
+    const box = await machine("act-grants", false);
+    const vault = await secretStore("act-grants-vault");
+    const email = "act-grants@example.com";
+    const partner = await person(email);
+    await wire(box.app, partner, "control");
+    const host = { title: "Host", level: "use", run: ["uptime"] } as const;
+    const refused = await op("actions.configure", { cardId: box.app, actions: { host } }, email);
+    expect([refused.error?.code, refused.error?.message]).toEqual([
+      "refused",
+      expect.stringContaining("need exec.run on the machine act-grants"),
+    ]);
+    // A Wire for exec.run on the machine is enough; full control is not needed.
+    await wire(box.id, partner, "control", ["exec.run"]);
+    expect((await op("actions.configure", { cardId: box.app, actions: { host } }, email)).ok).toBe(true);
+    const withStore = { host: { ...host, secrets: [vault] } };
+    const noStore = await op("actions.configure", { cardId: box.app, actions: withStore }, email);
+    expect([noStore.error?.code, noStore.error?.message]).toEqual([
+      "refused",
+      expect.stringContaining(`needs use on that store`),
+    ]);
+    await wire(vault, partner, "use");
+    const configured = await op("actions.configure", { cardId: box.app, actions: withStore }, email);
+    expect(configured.ok).toBe(true);
+    // Undo would restore the Actions of the change before, and their grantedBy, with only control on the card.
+    const undo = await op("change.undo", { changeId: configured.data?.["changeId"] }, email);
+    expect([undo.error?.code, undo.error?.message]).toEqual([
+      "invalid",
+      expect.stringContaining("run actions.configure instead"),
+    ]);
+    expect(await inDb((sql) => getCard(sql, box.app)?.body)).toMatchObject({
+      actions: { host: { secrets: [vault], grantedBy: partner } },
+    });
+  });
+});
+
+describe("scheduled Actions", () => {
+  it("runs a due Action as a detached Job of grantedBy with its store keys, and moves to the next time", async () => {
+    const box = await machine("sched-run");
+    const vault = await secretStore("sched-run-vault");
+    const now = Date.now();
+    const actions = { backup: { ...backup, cwd: "/srv", secrets: [vault] } };
+    expect((await op("actions.configure", { cardId: box.app, actions })).ok).toBe(true);
+    const planned = await scheduleRow(box.app);
+    expect(planned).toMatchObject({ actionName: "backup", schedule: "* * * * *", lastOutcome: null });
+    expect(Number(planned?.["nextRunAt"])).toBeGreaterThan(now);
+
+    const at = now + 3 * MINUTE;
+    await runSchedules(at);
+    expect(jobStarts(box.messages)).toMatchObject([
+      {
+        spec: {
+          kind: "action",
+          cardId: box.app,
+          service: null,
+          argv: ["backup.sh"],
+          cwd: "/srv",
+          env: { TOKEN: "t" },
+          stdin: false,
+        },
+      },
+    ]);
+    const row = await scheduleRow(box.app);
+    expect(row).toMatchObject({ lastRunAt: at, lastOutcome: "started" });
+    expect(Number(row?.["nextRunAt"])).toBeGreaterThan(at);
+    const jobs = (await op("jobs.list", { cardId: box.app })).data?.["jobs"] as Record<string, unknown>[];
+    expect(jobs).toMatchObject([
+      {
+        jobId: row?.["lastJobId"],
+        kind: "action",
+        state: "running",
+        caller: await ownerId(),
+        summary: "scheduled: Back up",
+      },
+    ]);
+    // Not due again until the next minute.
+    await runSchedules(at + 1);
+    expect(jobStarts(box.messages)).toHaveLength(1);
+
+    // A manual run takes the folder and stores of the Action too, and its caller needs use on those stores itself.
+    expect((await op("action.backup", { cardId: box.app, detach: true })).ok).toBe(true);
+    expect(jobStarts(box.messages).at(-1)).toMatchObject({ spec: { cwd: "/srv", env: { TOKEN: "t" } } });
+    const email = "sched-run@example.com";
+    await wire(box.app, await person(email), "control");
+    const borrowed = await op("action.backup", { cardId: box.app, detach: true }, email);
+    expect(borrowed.ok).toBe(false);
+    expect(jobStarts(box.messages)).toHaveLength(2);
+    box.socket?.close(1000);
+  });
+
+  it("skips a run while paused, while the machine is offline, or when grantedBy lost a Wire, and still moves on", async () => {
+    const box = await machine("sched-skip");
+    const vault = await secretStore("sched-skip-vault");
+    const email = "sched-skip@example.com";
+    const partner = await person(email);
+    const cardWire = await wire(box.app, partner, "control");
+    await wire(box.id, partner, "control", ["exec.run"]);
+    const storeWire = await wire(vault, partner, "use");
+    const actions = { backup: { ...backup, secrets: [vault] } };
+    expect((await op("actions.configure", { cardId: box.app, actions }, email)).ok).toBe(true);
+    const skipped = async (at: number, outcome: string) => {
+      await runSchedules(at);
+      const row = await scheduleRow(box.app);
+      expect(row).toMatchObject({ lastOutcome: outcome });
+      expect(Number(row?.["nextRunAt"])).toBeGreaterThan(at);
+    };
+    let at = Date.now() + 2 * MINUTE;
+
+    await inDb((sql) => putMeta(sql, PAUSE_MODE_KEY, "pause"));
+    await skipped(at, "skipped:paused");
+    await inDb((sql) => putMeta(sql, PAUSE_MODE_KEY, "off"));
+
+    expect((await op("wire.delete", { wireId: storeWire })).ok).toBe(true);
+    await skipped((at += 2 * MINUTE), "skipped:unauthorized");
+    await wire(vault, partner, "use");
+    expect((await op("wire.delete", { wireId: cardWire })).ok).toBe(true);
+    await skipped((at += 2 * MINUTE), "skipped:unauthorized");
+    await wire(box.app, partner, "control");
+
+    box.socket?.close(1000);
+    for (let i = 0; i < 100; i++) {
+      const listed = (await (await send("/api/plugins")).json()) as {
+        machines: { placeId: string; connected: boolean }[];
+      };
+      if (listed.machines.find((each) => each.placeId === box.id)?.connected !== true) break;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    await skipped((at += 2 * MINUTE), "skipped:offline");
+    expect(jobStarts(box.messages)).toEqual([]);
+  });
+
+  it("pushes the end of a scheduled run by its notify policy", async () => {
+    const box = await machine("sched-push");
+    // A device of the owner, with real browser keys so the push encrypts.
+    const pair = (await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, [
+      "deriveBits",
+    ])) as CryptoKeyPair;
+    const raw = new Uint8Array((await crypto.subtle.exportKey("raw", pair.publicKey)) as ArrayBuffer);
+    const base64url = (bytes: Uint8Array) =>
+      btoa(String.fromCharCode(...bytes))
+        .replaceAll("+", "-")
+        .replaceAll("/", "_")
+        .replaceAll("=", "");
+    await send("/api/push");
+    const subscribed = await send("/api/push/subscribe", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        endpoint: "https://push.example.com/sched-push",
+        keys: { p256dh: base64url(raw), auth: base64url(crypto.getRandomValues(new Uint8Array(16))) },
+      }),
+    });
+    expect(subscribed.status).toBe(201);
+
+    let at = Date.now();
+    /** One scheduled run of an Action with `notify` that exits with `code`; the pushes it sent. */
+    const runWith = async (notify: string, code: number) => {
+      expect(
+        (await op("actions.configure", { cardId: box.app, actions: { backup: { ...backup, notify } } })).ok,
+      ).toBe(true);
+      pushed = [];
+      await runSchedules((at += 2 * MINUTE));
+      const jobId = String((await scheduleRow(box.app))?.["lastJobId"]);
+      box.socket?.send(
+        JSON.stringify({ type: "job-report", jobId, event: { kind: "exit", code, signal: null } }),
+      );
+      for (let i = 0; i < 100; i++) {
+        const job = await inDb((sql) => getJob(sql, jobId));
+        if (job !== null && job.state !== "running" && job.state !== "queued") break;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      // Pushes run after the answer, in waitUntil.
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      return [...pushed];
+    };
+    expect(await runWith("on-fail", 0)).toEqual([]);
+    expect(await runWith("on-fail", 1)).toEqual(["https://push.example.com/sched-push"]);
+    expect(await runWith("always", 0)).toEqual(["https://push.example.com/sched-push"]);
+    expect(await runWith("never", 0)).toEqual([]);
+    box.socket?.close(1000);
+  });
+
+  it("refuses scheduled Actions on pull-request preview cards and skips overlapping runs", async () => {
+    const box = await machine("sched-guard");
+    const owner = await ownerId();
+    await inDb((sql) => {
+      putCard(sql, {
+        id: "pr-preview-card",
+        kind: "compose-app",
+        placeId: box.id,
+        roomId: PRIVATE_ROOM_ID,
+        body: { previewOf: box.app, project: "pr-preview-card" },
+      });
+    });
+    // Configuring a scheduled Action on a preview card is refused.
+    const onPreview = await op("actions.configure", { cardId: "pr-preview-card", actions: { backup } });
+    expect([onPreview.error?.code, onPreview.error?.message]).toEqual([
+      "refused",
+      expect.stringContaining("pull request preview cannot schedule"),
+    ]);
+    // Even if a preview card already holds a scheduled Action in storage, the scheduler never runs it.
+    await inDb((sql) => {
+      putCard(sql, {
+        id: "pr-preview-card",
+        kind: "compose-app",
+        placeId: box.id,
+        roomId: PRIVATE_ROOM_ID,
+        body: {
+          previewOf: box.app,
+          project: "pr-preview-card",
+          actions: { backup: { ...backup, grantedBy: owner } },
+        },
+      });
+    });
+    const now = Date.now();
+    await runSchedules(now + 2 * MINUTE);
+    expect(await scheduleRow("pr-preview-card")).toBeUndefined();
+    expect(jobStarts(box.messages)).toEqual([]);
+
+    // Overlap guard: while a scheduled Job is still running, the next tick skips instead of piling up Jobs.
+    expect((await op("actions.configure", { cardId: box.app, actions: { backup } })).ok).toBe(true);
+    await runSchedules(now + 4 * MINUTE);
+    expect(jobStarts(box.messages)).toHaveLength(1);
+    await runSchedules(now + 6 * MINUTE);
+    expect(await scheduleRow(box.app)).toMatchObject({ lastOutcome: "skipped:running" });
+    expect(jobStarts(box.messages)).toHaveLength(1);
+    box.socket?.close(1000);
+  });
+});

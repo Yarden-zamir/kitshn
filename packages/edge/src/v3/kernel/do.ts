@@ -1,5 +1,6 @@
 // The v3 Durable Object: one SQLite graph, one alarm, and one Hibernatable WebSocket per open tab.
 import {
+  CARD_BODY_MAX_CHARS,
   EVERYONE_MEMBER_ID,
   KITSHN_ROOM_ID,
   ASK_DURATIONS,
@@ -134,6 +135,8 @@ import { queueSitesOnPlace, resolveHook } from "./hooks.ts";
 import { resolveEndpoint, type EndpointTarget } from "./endpoint.ts";
 import { ClipboardStore, clipboardPlugin } from "../plugins/clipboard.ts";
 import { ENDPOINT_KEY, endpointPlugin, type EndpointConfig } from "../plugins/endpoint.ts";
+import { actionsPlugin } from "../plugins/actions.ts";
+import { nextScheduleAt, runDueSchedules, scheduleViews, syncSchedules, type Actions } from "./schedules.ts";
 import { dropKey, type DropQueue } from "../plugins/drops.ts";
 import type { Bucket } from "../plugins/files.ts";
 import type { PendingDrop } from "kitshn/beam";
@@ -691,7 +694,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       zone: deployment?.zone ?? null,
       host: deployment?.host ?? null,
       connected: (placeId) => bridge.connected(placeId),
-      startJob: (placeId, jobId, spec, wait) => bridge.startJob(placeId, jobId, spec, wait),
+      startJob: (placeId, jobId, spec, wait, startTimeoutMs) =>
+        bridge.startJob(placeId, jobId, spec, wait, startTimeoutMs),
       stopJob: (placeId, jobId) => bridge.stopJob(placeId, jobId),
       jobOutput: (placeId, jobId, from, maxBytes) => bridge.jobOutput(placeId, jobId, from, maxBytes),
       osUser: (placeId) => bridge.osUser(placeId),
@@ -1321,8 +1325,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       principalOf: (memberId) => principalOf(loadGraph(sql), memberId).id,
       nameOf: (memberId) => nameOf(loadGraph(sql), memberId),
     });
+    const actions = actionsPlugin({
+      graph: () => loadGraph(sql),
+      configure: (cardId, configured, memberId) => this.configureActions(cardId, configured, memberId),
+      schedules: (cardId) => scheduleViews(sql, cardId),
+    });
     const backupJobs = this.backups();
-    const kernel = [...introspection, deploy, device, endpoint, clipboard];
+    const kernel = [...introspection, deploy, device, endpoint, clipboard, actions];
     return backupJobs === null ? kernel : [...kernel, backupJobs.plugin];
   }
 
@@ -1701,6 +1710,76 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     });
     this.publish([{ event: { type: "graph.changed", changeId }, to: "all" }]);
     return changeId;
+  }
+
+  /**
+   * `actions.configure`: the `actions` key of the card body (removed for null), written as a recorded change (History,
+   * Undo), with the schedules of the card in the same transaction.
+   */
+  private async configureActions(
+    cardId: CardId,
+    actions: Actions | null,
+    memberId: MemberId,
+  ): Promise<string> {
+    const sql = this.ctx.storage.sql;
+    const changeId = this.ctx.storage.transactionSync(() => {
+      const card = store.getCard(sql, cardId);
+      if (card === null) throw new PluginError("not-found", `No card ${cardId}.`);
+      const body: Readonly<Record<string, store.Json>> =
+        typeof card.body === "object" && card.body !== null && !Array.isArray(card.body)
+          ? (card.body as Readonly<Record<string, store.Json>>)
+          : {};
+      const { actions: _old, ...rest } = body;
+      const next = actions === null ? rest : { ...rest, actions };
+      // The same cap as `card.set_data`: Actions are free text, so they could outgrow a card.
+      if (JSON.stringify(next).length > CARD_BODY_MAX_CHARS)
+        throw new PluginError(
+          "invalid",
+          `A card body holds at most ${CARD_BODY_MAX_CHARS} characters of JSON.`,
+        );
+      const writer = new Writer(sql);
+      writer.card(cardId, { ...card, body: next as store.Json });
+      const now = Date.now();
+      const id = commit(sql, writer, memberId, `actions.configure ${cardId}`, now, null);
+      syncSchedules(sql, loadGraph(sql), now);
+      return id;
+    });
+    this.publish([{ event: { type: "graph.changed", changeId }, to: "all" }]);
+    return changeId;
+  }
+
+  /**
+   * The alarm step of scheduled Actions (kernel/schedules.ts) at `now`. The alarm calls it; tests call it with a chosen
+   * time.
+   */
+  async runActionSchedules(now: number): Promise<void> {
+    const sql = this.ctx.storage.sql;
+    await runDueSchedules(
+      {
+        sql,
+        isPaused: () => pauseModeOf(sql) !== "off",
+        runtime: this.execRuntime(),
+        publish: (events) => this.publish(events),
+      },
+      now,
+    );
+  }
+
+  /**
+   * Brings the schedule rows to the card bodies after a graph change, and moves the alarm when one changed. It never
+   * throws, because every publish calls it.
+   */
+  private syncActionSchedules(): void {
+    try {
+      const sql = this.ctx.storage.sql;
+      if (!syncSchedules(sql, loadGraph(sql), Date.now())) return;
+    } catch (syncError) {
+      console.error("v3 Action schedules not synced", syncError);
+      return;
+    }
+    void this.scheduleAlarm(null).catch((scheduleError: unknown) => {
+      console.error("v3 alarm for Action schedules not scheduled", scheduleError);
+    });
   }
 
   /**
@@ -2530,6 +2609,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (broadcasts.some(({ event }) => event.type === "graph.changed")) {
       this.pushGrants();
       this.disconnectActiveSites();
+      this.syncActionSchedules();
     }
     for (const { event } of broadcasts) {
       if (event.type !== "job.updated") continue;
@@ -2642,8 +2722,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
 
   /**
    * Sets the one alarm to the next due time: `due` (a retry or a reconciler run), now while a reconciler run is
-   * owed (`reconcileAgain`), the next timed Wire, the next daily backup run, or the end of the grace time of an
-   * offline machine. It only ever moves the alarm earlier: a due alarm may already be dispatching to `alarm()`, and
+   * owed (`reconcileAgain`), the next timed Wire, the next daily backup run, the next scheduled Action, or the end of
+   * the grace time of an offline machine. It only ever moves the alarm earlier: a due alarm may already be dispatching to `alarm()`, and
    * moving it later cancels that dispatch. Inside `alarm()`, `getAlarm` reads null unless something set it during
    * the run, so the run still sets its next time. A Wire expiry that is already past waits for `due`, so an expiry
    * that keeps failing cannot spin the alarm. The daily run counts only with backups on and a card to back up, so
@@ -2672,7 +2752,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const join = this.accountApi() !== null ? nextJoinDue(sql) : null;
     const purge = nextSitePurge(sql);
     const drop = this.dropBucket() === null ? null : nextDropDue(sql, now);
+    // A past-due run that the last step left (more than one batch) waits a retry time, so it cannot spin the alarm.
+    const action = nextScheduleAt(sql);
     const times = [
+      action === null || action > now ? action : now + ALARM_RETRY_MS,
       drop === null || drop > now ? drop : now + ALARM_RETRY_MS,
       purge === null || purge > now ? purge : now + ALARM_RETRY_MS,
       due,
@@ -2743,8 +2826,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
 
   /**
    * The single alarm: expires timed Wires, runs the reconciler, starts the daily backups when they are due, pushes
-   * the machines that stayed offline, purges deleted sites past their Undo window, and sets the next due time. It
-   * never throws.
+   * the machines that stayed offline, purges deleted sites past their Undo window, starts the due scheduled Actions,
+   * and sets the next due time. It never throws.
    */
   override async alarm(): Promise<void> {
     try {
@@ -2797,6 +2880,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         await this.sweepDrops(now);
       } catch (dropError) {
         console.error("v3 stale offline drops not deleted", dropError);
+      }
+      try {
+        await this.runActionSchedules(now);
+      } catch (scheduleError) {
+        console.error("v3 scheduled Actions not run", scheduleError);
       }
       // A graph change during the run left `reconcileAgain` set, so scheduleAlarm makes the alarm due now.
       await this.scheduleAlarm(due);

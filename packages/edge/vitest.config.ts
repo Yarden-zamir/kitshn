@@ -90,6 +90,7 @@ export default defineConfig({
             "test/v3-endpoint.test.ts",
             "test/v3-clipboard.test.ts",
             "test/v3-drops.test.ts",
+            "test/v3-scheduled-actions.test.ts",
           ],
         },
       },

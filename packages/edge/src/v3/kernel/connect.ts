@@ -68,7 +68,8 @@ import { appKey } from "../reconcile/plan.ts";
 import { CardIdSchema, PluginError, callOp, type Plugin } from "../plugins/contract.ts";
 import { appendJobOutput, deleteBundleRecord, readJobOutputState } from "./deploy.ts";
 import { sha256Hex } from "./asks.ts";
-import { checkHostActions, previewDeployOf } from "./deploy.ts";
+import { previewDeployOf } from "./deploy.ts";
+import { checkActions, stampActions } from "./schedules.ts";
 import { RecipeActions, RecipePreviewLimits } from "../../../../kitshn/src/v3/recipe.ts";
 
 /**
@@ -512,7 +513,7 @@ export class ConnectBridge {
     /** The production env of an app as a caller may read it from the stores, for a rollback with no env (#384). */
     private readonly appEnv: (
       cardId: CardId,
-      caller: { readonly memberId: MemberId; readonly passkey: boolean },
+      caller: { readonly memberId: MemberId; readonly passkey: boolean; readonly preview?: boolean },
     ) => Promise<Record<string, string>> = async () => ({}),
     /** A daemon of the place passed its challenge (or connected keyless): the machine is online again. */
     private readonly cameOnline: (placeId: CardId) => void = () => {},
@@ -1372,7 +1373,11 @@ export class ConnectBridge {
                     placeId,
                     cardId,
                     rawInput,
-                    { memberId: context.caller.memberId, passkey: context.caller.passkey ?? false },
+                    {
+                      memberId: context.caller.memberId,
+                      passkey: context.caller.passkey ?? false,
+                      preview: context.caller.preview,
+                    },
                     (input) => this.call(placeId, { ...message(context.caller.memberId), input }),
                   )
                 : this.call(placeId, message(context.caller.memberId));
@@ -1475,7 +1480,7 @@ export class ConnectBridge {
     placeId: CardId,
     cardId: CardId,
     rawInput: unknown,
-    caller: { readonly memberId: MemberId; readonly passkey: boolean },
+    caller: { readonly memberId: MemberId; readonly passkey: boolean; readonly preview?: boolean },
     deploy: (input: unknown) => Promise<unknown>,
   ): Promise<unknown> {
     const decoded = Schema.decodeUnknownOption(ComposeDeployFields)(rawInput);
@@ -1486,7 +1491,12 @@ export class ConnectBridge {
       );
     const { actions, previewLimits } = decoded.value;
     const sql = this.ctx.storage.sql;
-    checkHostActions(loadGraph(sql), caller, placeId, actions, Date.now());
+    if (actions !== undefined) {
+      const graph = loadGraph(sql);
+      const target = graph.cards.get(cardId);
+      if (target === undefined) throw new PluginError("not-found", `No card ${cardId}.`);
+      checkActions(graph, caller, target, actions, Date.now());
+    }
     // K-906: the caller never names the group; the Worker sets it only for a preview card.
     const {
       previewGroup: _group,
@@ -1501,7 +1511,10 @@ export class ConnectBridge {
     if (actions !== undefined && card !== null) {
       const body =
         typeof card.body === "object" && card.body !== null && !Array.isArray(card.body) ? card.body : {};
-      store.putCard(sql, { ...card, body: { ...body, actions: actions as store.Json } });
+      store.putCard(sql, {
+        ...card,
+        body: { ...body, actions: stampActions(actions, caller.memberId) as store.Json },
+      });
       this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
     }
     return result;
@@ -1513,9 +1526,10 @@ export class ConnectBridge {
     jobId: JobId,
     spec: JobSpec,
     wait: { readonly timeoutMs: number; readonly maxBytes: number } | null,
+    startTimeoutMs?: number,
   ): Promise<unknown> {
     // `wait` ends before the Worker stops waiting: the daemon answers by `timeoutMs`, and a minute more covers the trip.
-    const timeout = wait === null ? MACHINE_CALL_TIMEOUT_MS : wait.timeoutMs + 60_000;
+    const timeout = wait === null ? (startTimeoutMs ?? MACHINE_CALL_TIMEOUT_MS) : wait.timeoutMs + 60_000;
     return this.request(
       placeId,
       (id) => ({ type: "job-start", id, jobId, spec, wait }),

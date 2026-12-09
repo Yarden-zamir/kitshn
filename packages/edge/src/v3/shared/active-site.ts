@@ -470,6 +470,8 @@ const FORBIDDEN_BUTTON_PREFIXES = [
   "stores.",
   "secret.",
   "endpoint.",
+  // A page must never define the Actions of a card, which run commands on its machine as the visitor.
+  "actions.",
   // A page must never read or overwrite a visitor's clipboard.
   "clipboard.",
 ] as const;

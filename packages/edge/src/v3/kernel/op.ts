@@ -408,7 +408,7 @@ async function run(
   // Before the gate, so no one is asked to approve an op that can only fail.
   if (changesTopRoom(call))
     throw invalid("The kitshn Room stays as it is and holds no cards or folders: it only holds Wires.");
-  if (setsActions(call)) throw invalid("The actions of a card come from its deploy.");
+  if (setsActions(call)) throw invalid("The actions of a card come from its deploy or actions.configure.");
   if (setsBodyKey(call, PREVIEW_OF))
     throw invalid("A preview card and its app come from deploy.preview_ensure, not from an op.");
   if (setsBodyKey(call, "active"))
@@ -1459,17 +1459,24 @@ function undo(sql: SqlStorage, graph: Graph, caller: MemberId, changeId: ChangeI
     );
   const writer = new Writer(sql);
   for (const entry of [...change.patch].reverse()) {
-    // Only `endpoint.configure` writes an endpoint config (with `use` on the store and a stamped `grantedBy`), so Undo
-    // must never restore an earlier config or its `grantedBy` with only `control` on the card.
-    if (entry.table === "cards" && entry.before !== null) {
-      const beforeEndpoint = bodyField(entry.before.body, ENDPOINT_KEY);
-      const currentEndpoint = bodyField(graph.cards.get(entry.id as CardId)?.body, ENDPOINT_KEY);
-      if (beforeEndpoint !== undefined && JSON.stringify(beforeEndpoint) !== JSON.stringify(currentEndpoint))
-        throw new OpFailure(
-          "invalid",
-          `Change ${changeId} restores an endpoint config and cannot be undone; run endpoint.configure instead.`,
-        );
-    }
+    // Only `endpoint.configure` writes an endpoint config (with `use` on the store and a stamped `grantedBy`), and
+    // only `actions.configure` or a deploy writes Actions (with the machine and store checks and a stamped
+    // `grantedBy`), so Undo must never restore an earlier one with only `control` on the card.
+    if (entry.table === "cards" && entry.before !== null)
+      for (const [key, writer] of [
+        [ENDPOINT_KEY, "endpoint.configure"],
+        ["actions", "actions.configure"],
+      ] as const) {
+        const before = bodyField(entry.before.body, key);
+        const current = bodyField(graph.cards.get(entry.id as CardId)?.body, key);
+        // No Actions (`{}`, which every Compose deploy writes) grant nothing, so a deleted Compose card comes back.
+        const grantsNothing = key === "actions" && JSON.stringify(before) === "{}";
+        if (before !== undefined && !grantsNothing && JSON.stringify(before) !== JSON.stringify(current))
+          throw new OpFailure(
+            "invalid",
+            `Change ${changeId} restores ${key === ENDPOINT_KEY ? "an endpoint config" : "the Actions of a card"} and cannot be undone; run ${writer} instead.`,
+          );
+      }
     // The graph as this Undo left it so far: a row that an earlier entry removed is no dependent.
     if (entry.before === null && hasDependents(loadGraph(sql), entry))
       throw new OpFailure("invalid", `Later changes depend on ${entry.table} ${entry.id}.`);
@@ -1521,8 +1528,8 @@ function topLevelRoom(graph: Graph, id: RoomId) {
 
 /** Whether a call would change the top Room itself or put something in it. It only holds Wires. */
 /**
- * A1: the Actions of a card come only from a recipe deploy, which checks who may define them (`checkHostActions`), so
- * no kernel op writes `actions` into a card body.
+ * A1: the Actions of a card come only from `actions.configure` or a recipe deploy, which check who may define them
+ * (`checkActions`) and stamp `grantedBy`, so no kernel op writes `actions` into a card body.
  */
 const setsActions = (call: AnyCall): boolean => setsBodyKey(call, "actions");
 

@@ -146,7 +146,7 @@ describe("migrateV3", () => {
         .map((row) => row.name)
         .filter((name) => name !== "sqlite_sequence");
       expect(tables.toSorted()).toEqual(Object.keys(TABLES).toSorted());
-      expect(tables).toHaveLength(17);
+      expect(tables).toHaveLength(18);
       expect(getMeta(sql, "v3_schema_version")).toBe(String(V3_SCHEMA_VERSION));
       expect(sql.exec<{ foreign_keys: number }>("PRAGMA foreign_keys").one().foreign_keys).toBe(1);
       expect(sql.exec("SELECT id FROM rooms ORDER BY id").toArray()).toEqual([
@@ -775,7 +775,7 @@ describe("pruning", () => {
 });
 
 describe("state export", () => {
-  it("has every table but values, passes, secrets and offline_drops", () =>
+  it("has every table but values, passes, secrets, offline_drops and action_schedules", () =>
     withDb((sql) => {
       putRoom(sql, room("team"));
       putCard(sql, card("store", "team"));
@@ -783,7 +783,9 @@ describe("state export", () => {
       const rows = stateRows(sql);
       expect(Object.keys(rows).toSorted()).toEqual(
         Object.keys(TABLES)
-          .filter((name) => !["values", "passes", "secrets", "offline_drops"].includes(name))
+          .filter(
+            (name) => !["values", "passes", "secrets", "offline_drops", "action_schedules"].includes(name),
+          )
           .toSorted(),
       );
       expect(JSON.stringify(rows)).not.toContain("secret");

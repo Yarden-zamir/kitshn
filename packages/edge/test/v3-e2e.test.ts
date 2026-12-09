@@ -4206,8 +4206,9 @@ describe("exec ops, Passes and Sessions (#401)", () => {
         body: { ok: true, data: { deployed: true } },
       });
       expect(ops()).toBe(1);
+      // The deploy stamps its caller as grantedBy, whom a scheduled run of the Action checks.
       expect(await inObject((sql) => getCard(sql, "groceries")?.body)).toMatchObject({
-        actions: { restart },
+        actions: { restart: { ...restart, grantedBy: expect.any(String) } },
       });
       expect((await deploy("partner", {})).status).toBe(200);
       expect(await inObject((sql) => getCard(sql, "groceries")?.body)).toMatchObject({ actions: {} });
@@ -4641,7 +4642,7 @@ describe("exec ops, Passes and Sessions (#401)", () => {
     }
   });
 
-  it("defines Actions only by a deploy, only on Compose apps, and gives them only store keys that leave the host alone (A1, A2)", async () => {
+  it("defines Actions only by a deploy or actions.configure, runs a service only on Compose apps, and gives them only store keys that leave the host alone (A1, A2)", async () => {
     const daemon = await execDaemon();
     daemon.onRequest((message) =>
       message.type === "job-start" ? { code: 0, signal: null, stdout: "", stderr: "", truncated: false } : {},
@@ -4677,10 +4678,10 @@ describe("exec ops, Passes and Sessions (#401)", () => {
         const refused = await op("owner", name, input);
         expect([refused.status, JSON.stringify(refused.body)]).toEqual([
           400,
-          expect.stringContaining("The actions of a card come from its deploy."),
+          expect.stringContaining("The actions of a card come from its deploy or actions.configure."),
         ]);
       }
-      // Only a Compose app has Actions.
+      // Only a Compose app runs an Action in a service.
       const notApp = await op("owner", "action.restart", { cardId: "t3-box", wait: true });
       expect([notApp.status, JSON.stringify(notApp.body)]).toEqual([
         400,
