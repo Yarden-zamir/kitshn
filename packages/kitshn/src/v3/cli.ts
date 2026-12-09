@@ -19,7 +19,7 @@ import { COMMIT_SHA, NO_ASK_HEADER, type ComposeOpOutput } from "@kitshn/core/cl
 import { Option, Schema } from "effect";
 import { type Artifact, artifactFolder, artifactsByApp } from "../artifacts.ts";
 import { type AssetSession, uploadAssets } from "../assets.ts";
-import { bundleWorker, insideRepo } from "../build.ts";
+import { bundleWorker, insideRepo, runBuild } from "../build.ts";
 import { CliError, errorText, fail } from "../cli-error.ts";
 import { contentType } from "../media.ts";
 import { isHiddenName } from "../names.ts";
@@ -478,6 +478,12 @@ function serviceInput(
   };
 }
 
+/** Whether a card runs on a machine (`diagnostics.read` names its machine), not on place-edge. */
+async function onMachine(client: OpClient, cardId: string): Promise<boolean> {
+  const where = (await callData(client, "diagnostics.read", { cardId })) as { machine?: unknown };
+  return where.machine !== null && where.machine !== undefined;
+}
+
 /** `deploy.start` of a site on a machine: the whole folder as one release over the Session of its Pass. */
 async function streamBundle(
   target: remote.Remote,
@@ -557,7 +563,12 @@ async function ensureCard(
     driver,
     hostnames: config.hostname === undefined ? [] : [...hostnamesOf(config.hostname)],
     cardId: null,
-    ...(driver === "compose" ? { runsOn: [...(config.runsOn ?? ["docker"])] } : {}),
+    // A Compose app needs a machine (`docker` by default); a site goes to one only when it names labels.
+    ...(driver === "compose"
+      ? { runsOn: [...(config.runsOn ?? ["docker"])] }
+      : config.runsOn === undefined
+        ? {}
+        : { runsOn: [...config.runsOn] }),
     suggest: app.suggest ?? null,
     envSummary: envSummary(app),
   });
@@ -641,6 +652,14 @@ async function deployApp(
         const td = await client.call("cf-app.teardown", { cardId: previewId });
         if (!td.ok && !("error" in td && td.error.code === "not-found"))
           dataOf(client, "cf-app.teardown", td);
+      } else if (field === "site") {
+        // The files of a preview site: its R2 objects on place-edge, or its releases on its machine.
+        const name = (await onMachine(client, previewId)) ? "site.remove" : "files.delete";
+        const rm = await client.call(name, {
+          cardId: previewId,
+          ...(name === "files.delete" ? { path: null } : {}),
+        });
+        if (!rm.ok && !("error" in rm && rm.error.code === "not-found")) dataOf(client, name, rm);
       }
       await callData(client, "deploy.preview_remove", { cardId: prodCardId, pr });
       return done([`removed preview pr-${pr} (${previewId})`]);
@@ -806,18 +825,21 @@ async function deployApp(
     }
     case "site": {
       const site = app.site!;
+      prepareArtifact(dir, key, label, site.output, site.build !== undefined, artifact, io.env, io);
+      if (site.build !== undefined && artifact === null) runBuild(dir, site.build);
       const folder = join(dir, site.output);
       const paths = siteFiles(folder);
       if (paths.length === 0) return fail(`The site folder ${site.output} has no files.`);
       // A site on a machine takes its folder as one release over a Session; a site on place-edge takes each file.
-      const where = (await callData(client, "diagnostics.read", { cardId: targetCardId })) as {
-        machine?: unknown;
-      };
-      if (where.machine !== null && where.machine !== undefined) {
+      if (await onMachine(client, targetCardId)) {
         if (site.active !== undefined)
           return fail(`${key} has an Active Site config: a site with data runs on place-edge only for now.`);
-        if (site.hostname === undefined) return fail(`${key} runs on a machine: give it a hostname.`);
-        const hostnames = [...hostnamesOf(site.hostname)];
+        const hostnames =
+          previewHostname !== null
+            ? [previewHostname]
+            : site.hostname === undefined
+              ? fail(`${key} runs on a machine: give it a hostname.`)
+              : [...hostnamesOf(site.hostname)];
         await streamBundle(target, targetCardId, folder, {
           hostnames,
           bundle: {

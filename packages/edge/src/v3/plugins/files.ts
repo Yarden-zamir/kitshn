@@ -45,7 +45,16 @@ const Hostname = Schema.String.check(Schema.isPattern(new RegExp(HOSTNAME.source
 const Name = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200));
 
 /** `file`: the one object name of a `site` in single-file mode (`siteFile`). */
-export const FilesData = Schema.Struct({ hostname: Schema.NullOr(Hostname), file: Schema.optionalKey(Name) });
+export const FilesData = Schema.Struct({
+  hostname: Schema.optionalKey(Schema.NullOr(Hostname)),
+  /** Every address of the site; a first deploy (`deploy.ensure_card`) and a preview write this list. */
+  hostnames: Schema.optionalKey(Schema.Array(Hostname).check(Schema.isMaxLength(5))),
+  file: Schema.optionalKey(Name),
+});
+
+/** The addresses of a site: `hostnames`, else its one `hostname`. */
+const siteHostnames = (data: typeof FilesData.Type): readonly string[] =>
+  data.hostnames ?? (data.hostname === null || data.hostname === undefined ? [] : [data.hostname]);
 
 /** All objects of a card live under one prefix, which is also the target of its exposure. */
 export const cardPrefix = (cardId: CardId) => `files/${cardId}/`;
@@ -122,10 +131,12 @@ export function filesPlugin(config: FilesConfig): Plugin {
     title,
     icon,
     summarize(card: PluginCard) {
-      const { hostname } = Schema.decodeUnknownSync(FilesData)(capabilityConfig(card, "workload"));
+      const [hostname] = siteHostnames(
+        Schema.decodeUnknownSync(FilesData)(capabilityConfig(card, "workload")),
+      );
       return {
         status: "unknown" as const,
-        facts: hostname === null ? [] : [{ label: "Address", value: hostname }],
+        facts: hostname === undefined ? [] : [{ label: "Address", value: hostname }],
       };
     },
   });
@@ -139,10 +150,13 @@ export function filesPlugin(config: FilesConfig): Plugin {
       desired(card) {
         // A site on a machine serves from its daemon: its exposure is the machine's tunnel, not R2.
         if (card.placeId !== PLACE_EDGE_ID) return [];
-        const { hostname } = Schema.decodeUnknownSync(FilesData)(capabilityConfig(card, "workload"));
-        return hostname === null
-          ? []
-          : [{ hostname, target: { kind: "r2", prefix: cardPrefix(card.id) }, offlineFallback: false }];
+        return siteHostnames(Schema.decodeUnknownSync(FilesData)(capabilityConfig(card, "workload"))).map(
+          (hostname) => ({
+            hostname,
+            target: { kind: "r2", prefix: cardPrefix(card.id) },
+            offlineFallback: false,
+          }),
+        );
       },
     },
     ops: {

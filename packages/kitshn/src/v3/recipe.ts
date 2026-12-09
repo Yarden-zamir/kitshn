@@ -387,7 +387,11 @@ const pluginFields = {
   site: Schema.Struct({
     output: RepoPath,
     active: Schema.optionalKey(ActiveConfigSchema),
+    /** A shell command that writes `output` before the deploy publishes it. */
+    build: Schema.optionalKey(Text),
     hostname: Schema.optionalKey(Hostnames),
+    /** The labels of the machine that a first deploy puts the site on; without them, `place-edge`. */
+    runsOn: Schema.optionalKey(MachineLabels),
     spa: Schema.optionalKey(Schema.Boolean),
     autoindex: Schema.optionalKey(Schema.Boolean),
     headers: Schema.optionalKey(
@@ -441,12 +445,12 @@ export const FIELD_TARGETS: Record<
     readonly deploy: string;
     readonly env: boolean;
     readonly backup: boolean;
-    readonly driver: "compose" | "cf-worker" | null;
+    readonly driver: "compose" | "cf-worker" | "site" | null;
   }
 > = {
   compose: { kind: "compose", deploy: "compose.deploy", env: true, backup: true, driver: "compose" },
   "cf-app": { kind: "cf-app", deploy: "cf-app.deploy", env: true, backup: false, driver: "cf-worker" },
-  site: { kind: "files", deploy: "files.publish", env: false, backup: false, driver: null },
+  site: { kind: "files", deploy: "files.publish", env: false, backup: false, driver: "site" },
   file: { kind: "files", deploy: "files.publish", env: false, backup: false, driver: null },
   ports: { kind: "ports", deploy: "ports.set", env: false, backup: true, driver: null },
   service: { kind: "service", deploy: "service.apply", env: true, backup: true, driver: null },
@@ -573,7 +577,7 @@ export function pluginFieldOf(app: App): PluginField {
 }
 
 /** The workload driver of the card that `deploy.ensure_card` resolves for an app of `field`, or null (`FIELD_TARGETS`). */
-export const ensuredDriverOf = (field: PluginField): "compose" | "cf-worker" | null =>
+export const ensuredDriverOf = (field: PluginField): "compose" | "cf-worker" | "site" | null =>
   field === "plugin" ? null : FIELD_TARGETS[field].driver;
 /** Whether kitshn resolves the card of an app of `field` on deploy (`deploy.ensure_card`) when it names none. */
 export const isEnsuredField = (field: PluginField): boolean => ensuredDriverOf(field) !== null;
@@ -678,7 +682,7 @@ function appIssues(key: string, app: App): RecipeIssue[] {
   if (app.suggest !== undefined && cardOf(key, app) !== null)
     issue(
       "suggest",
-      "Set suggest only on a compose or cf-app app without card: it sets up the card that a first deploy creates.",
+      "Set suggest only on a compose, cf-app or site app without card: it sets up the card that a first deploy creates.",
     );
   if (field === "cf-app") {
     const cf = app["cf-app"]!;
@@ -693,9 +697,9 @@ function appIssues(key: string, app: App): RecipeIssue[] {
   }
   for (const { key: name, message } of envSchemaIssues(app.env ?? {})) issue(`env.${name}`, message);
   if (app.previews !== undefined && !isEnsuredField(field))
-    issue("previews", "Only a compose or cf-app app has previews.");
+    issue("previews", "Only a compose, cf-app or site app has previews.");
   else if (app.previews?.limits !== undefined && field !== "compose")
-    issue("previews.limits", "Only a compose app caps its previews: a cf-app runs on the Cloudflare edge.");
+    issue("previews.limits", "Only a compose app caps its previews.");
   // The same names that the daemon refuses for an external plugin.
   const kindProblem = app.plugin === undefined ? null : pluginNameProblem(app.plugin.kind, KERNEL_NAMESPACES);
   if (kindProblem !== null) issue("plugin.kind", `"${app.plugin!.kind}" is taken: ${kindProblem}.`);

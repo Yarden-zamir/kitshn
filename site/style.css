@@ -1280,6 +1280,10 @@ figcaption {
   background: var(--warning);
   color: #000000;
 }
+.k-site {
+  background: var(--green);
+  color: #000000;
+}
 .fm-hub {
   display: grid;
   justify-items: center;

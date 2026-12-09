@@ -904,6 +904,41 @@ describe("the suggest of a first deploy (K-819)", () => {
     });
   });
 
+  it("places a site() card on place-edge with its hostnames, and its preview with it", async () => {
+    const object = await seed();
+    await inDb(object, (sql) =>
+      putWire(sql, wire("w-shop-deploy", { targetId: "deployments", who: "repo:acme/shop" })),
+    );
+    const site = { key: "app", driver: "site", hostnames: ["shop.example.com", "www.shop.example.com"] };
+    expect(await data(object, shop, "deploy.ensure_card", site)).toMatchObject({
+      cardId: "app-shop-777-prod",
+      created: true,
+      placeId: "place-edge",
+    });
+    await data(object, shopPreview, "deploy.preview_ensure", {
+      cardId: shopCard,
+      pr: 5,
+      hostname: "shop-pr-5.example.com",
+      suggest: null,
+    });
+    await inDb(object, (sql) => {
+      const prod = getCard(sql, shopCard)!;
+      expect(prod.placeId).toBe("place-edge");
+      expect(prod.capabilities.workload?.config).toMatchObject({
+        driver: "site",
+        address: "shop.example.com",
+        hostnames: ["shop.example.com", "www.shop.example.com"],
+      });
+      expect(prod.capabilities.workload?.config).not.toHaveProperty("script");
+      const preview = getCard(sql, "app-shop-777-pr-5")!;
+      expect(preview.placeId).toBe("place-edge");
+      expect(preview.capabilities.workload?.config).toMatchObject({
+        driver: "site",
+        hostnames: ["shop-pr-5.example.com"],
+      });
+    });
+  });
+
   it("keeps a preview of an app that does not open to everyone closed, whatever it suggests", async () => {
     const object = await seed();
     await inDb(object, (sql) =>

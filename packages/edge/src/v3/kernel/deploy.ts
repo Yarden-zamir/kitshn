@@ -326,8 +326,11 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           "Find or create the app card of a deploy, by app key and hostnames. Creating a card can need approval to place it on a machine.",
         input: Schema.Struct({
           key: AppKey,
-          /** The workload driver of the app: a Compose project on a machine, or a Worker on the edge. */
-          driver: Schema.Literals(["compose", "cf-worker"]),
+          /**
+           * The workload driver of the app: a Compose project on a machine, a Worker on the edge, or a site, on the
+           * edge or, with `runsOn`, on a machine.
+           */
+          driver: Schema.Literals(["compose", "cf-worker", "site"]),
           hostnames: Schema.Array(Hostname).check(Schema.isMaxLength(5)),
           cardId: Schema.optionalKey(Schema.NullOr(CardIdSchema)),
           runsOn: Schema.optionalKey(Schema.Array(Text).check(Schema.isMaxLength(20))),
@@ -427,9 +430,11 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           ].sort();
           // The Ask text is also its argsHash: it names everything that the new card gets, so an approval covers
           // exactly this card and a call with other hostnames or Room makes a new Ask.
-          const what = input.driver === "cf-worker" ? "Worker app" : "Compose app";
-          const where =
-            input.driver === "cf-worker" ? "" : ` on a machine with ${["deploy", ...runsOn].join(", ")}`;
+          // A Worker, and a site with no `runsOn`, run on place-edge; the rest on a machine that the labels pick.
+          const onEdge =
+            input.driver === "cf-worker" || (input.driver === "site" && input.runsOn === undefined);
+          const what = { "cf-worker": "Worker app", site: "site", compose: "Compose app" }[input.driver];
+          const where = onEdge ? "" : ` on a machine with ${["deploy", ...runsOn].join(", ")}`;
           const suggested =
             suggestion.missingRoom === null && suggestion.wires.length === 0
               ? ""
@@ -441,7 +446,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           let answer: AskSpec["answer"] = null;
           // A new hostname needs `use` on its zone card: in the same gate, so one Ask covers the whole first deploy.
           const zoneNeeds = config.zoneRequirements?.({ cardId, hostnames }, ENSURE_OP) ?? [];
-          if (input.driver === "cf-worker") {
+          if (onEdge) {
             const gated = await gateDeployEnsure(storage, caller.memberId, {
               askKey: await config.askKey(),
               op: ENSURE_OP,
@@ -592,7 +597,8 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             hostnames,
             ...(hostnames[0] === undefined ? {} : { address: hostnames[0] }),
             ...(caller.oidcRepoId ? { repoId: caller.oidcRepoId } : {}),
-            ...(input.driver === "cf-worker" ? { script: defaultScriptName(cardId) } : { project: cardId }),
+            ...(input.driver === "cf-worker" ? { script: defaultScriptName(cardId) } : {}),
+            ...(input.driver === "compose" ? { project: cardId } : {}),
           };
           // One transaction: the new Room, the new Members, the card and its Wires land together, or none does.
           const finalRoomId = storage.transactionSync(() => {

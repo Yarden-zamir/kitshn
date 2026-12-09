@@ -85,7 +85,8 @@ describe("kitshn check", () => {
   it("runs the recipe and prints each app's plugin and card, with no server", async () => {
     files({ "kitshn.recipe.ts": recipe(`{ web: site({ output: "dist" }) }`) });
     expect(await cli(["check"], () => run(null))).toBe(EXIT.ok);
-    expect(out).toEqual(["web: files → web"]);
+    // A site with no card is found or made by its first deploy, as a compose or cf-app app.
+    expect(out).toEqual(["web: files → (found or created on deploy)"]);
     expect(server.calls).toHaveLength(0);
   });
 
@@ -359,14 +360,17 @@ describe("kitshn deploy", () => {
       suggest: { room: "Apps", wires: [{ who: "everyone", level: "view" }] },
       backup: { service: "app", dump: ["sqlite3", "/data/app.db", ".backup /data/dump.db"] },
     }),
-    docs: site({ output: "dist", needs: [] }),
+    docs: site({ card: "docs", output: "dist", needs: [] }),
     mc: ports({ hostname: "mc", port: 25565, protocol: "tcp", backup: { paths: ["world"] } }),
     nix: plugin("nix", { flake: ".#app" }),
   }`;
   const repo = {
     "kitshn.recipe.ts": recipe(apps)
       .replace("defineApps({", "defineApps({")
-      .replace('docs: site({ output: "dist", needs: [] })', 'docs: site({ output: "dist" })'),
+      .replace(
+        'docs: site({ card: "docs", output: "dist", needs: [] })',
+        'docs: site({ card: "docs", output: "dist" })',
+      ),
     "compose.yaml": "services: {}\n",
     "dist/index.html": "<h1>hi</h1>",
     "dist/css/site.css": "h1{}",
@@ -466,7 +470,7 @@ describe("kitshn deploy", () => {
     const active = `state: true, live: true, collections: { todos: {} }`;
     files({
       "kitshn.recipe.ts": recipe(
-        `{ board: site({ output: "dist", ${active} }), docs: site({ output: "dist" }) }`,
+        `{ board: site({ card: "board", output: "dist", ${active} }), docs: site({ card: "docs", output: "dist" }) }`,
       ),
       "dist/index.html": "<h1>hi</h1>",
     });
@@ -525,7 +529,7 @@ export default defineApps({
 
   it("exits 3 when site.configure waits for approval, with the files published", async () => {
     files({
-      "kitshn.recipe.ts": recipe(`{ board: site({ output: "dist", kv: true }) }`),
+      "kitshn.recipe.ts": recipe(`{ board: site({ card: "board", output: "dist", kv: true }) }`),
       "dist/index.html": "<h1>hi</h1>",
     });
     const code = await cli(["deploy"], (call) =>
@@ -694,6 +698,69 @@ export default defineApp(compose({ card: "app-web-1-prod", file: "compose.yml", 
       await cli(["deploy"], prod, { GITHUB_EVENT_NAME: "pull_request", GITHUB_EVENT_PATH: eventFile }),
     ).toBe(EXIT.ok);
     expect(calls()).toHaveLength(0);
+  });
+
+  it("ensures the card of a site() without card, builds it, and publishes its previews to the preview card", async () => {
+    files({
+      "kitshn.recipe.ts": recipe(
+        `{ web: site({ output: "dist", build: "mkdir -p dist && echo built > dist/index.html", hostname: ["web", "example.com"], previews: true, suggest: { room: "Sites" } }) }`,
+      ),
+    });
+    const eventFile = join(dir, "event.json");
+    const prod = (call: Recorded, other: Reply = run({})) =>
+      call.path === "/op/deploy.ensure_card"
+        ? run({ cardId: "app-web-1-prod", created: true, placeId: "place-edge", roomId: null, skipped: [] })
+        : other;
+
+    // 1. A push to the default branch ensures the card on place-edge (no runsOn) and publishes the built file.
+    writeFileSync(eventFile, JSON.stringify({ repository: { default_branch: "main" } }));
+    expect(
+      await cli(["deploy"], prod, {
+        GITHUB_EVENT_NAME: "push",
+        GITHUB_REF: "refs/heads/main",
+        GITHUB_EVENT_PATH: eventFile,
+      }),
+    ).toBe(EXIT.ok);
+    expect(op("deploy.ensure_card")?.input).toMatchObject({
+      key: "web",
+      driver: "site",
+      hostnames: ["web.example.com", "example.com"],
+      cardId: null,
+      suggest: { room: "Sites" },
+    });
+    expect(op("deploy.ensure_card")?.input).not.toHaveProperty("runsOn");
+    const published = server.calls.filter((call) => call.path === "/op/files.publish");
+    expect(published.map((call) => call.input)).toEqual([
+      { cardId: "app-web-1-prod", path: "index.html", contentType: "text/html; charset=utf-8" },
+    ]);
+    expect(published[0]?.body.toString()).toBe("built\n");
+
+    // 2. A PR opens its preview card at the default preview address and publishes the files to it.
+    writeFileSync(eventFile, JSON.stringify({ action: "opened", pull_request: { number: 7 } }));
+    expect(
+      await cli(
+        ["deploy"],
+        (call) =>
+          call.path === "/op/deploy.preview_ensure"
+            ? run({ cardId: "app-web-1-pr-7", skipped: [] })
+            : prod(call),
+        { GITHUB_EVENT_NAME: "pull_request", GITHUB_EVENT_PATH: eventFile },
+      ),
+    ).toBe(EXIT.ok);
+    expect(op("deploy.preview_ensure")?.input).toMatchObject({
+      cardId: "app-web-1-prod",
+      pr: 7,
+      hostname: "kitshn-v3-web-pr-7.example.com",
+    });
+    expect(op("files.publish")?.input).toMatchObject({ cardId: "app-web-1-pr-7", path: "index.html" });
+
+    // 3. A closed PR deletes the files of the preview card on place-edge, then removes the card.
+    writeFileSync(eventFile, JSON.stringify({ action: "closed", pull_request: { number: 7 } }));
+    expect(
+      await cli(["deploy"], prod, { GITHUB_EVENT_NAME: "pull_request", GITHUB_EVENT_PATH: eventFile }),
+    ).toBe(EXIT.ok);
+    expect(op("files.delete")?.input).toEqual({ cardId: "app-web-1-pr-7", path: null });
+    expect(op("deploy.preview_remove")?.input).toEqual({ cardId: "app-web-1-prod", pr: 7 });
   });
 
   it("strips production KITSHN_<KEY> params from previews for preview:false and optional preview:override keys", async () => {

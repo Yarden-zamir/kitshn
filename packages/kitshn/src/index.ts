@@ -504,9 +504,27 @@ const ACTIVE_KEYS = [
 /**
  * Every file under `output`, except dot files, to a `site` card. Any Active Site field turns on its runtime at
  * `/_kitshn/*`; `kitshn deploy` sends them all with `site.configure`, so a field that the recipe drops goes off.
+ * Without `card`, kitshn finds or makes the card of this repo and key: on `place-edge`, or with `runsOn` on a machine.
  */
-export const site = (options: AppCommon & ActiveSite & { readonly output: string }): AppSpec =>
-  app("site", options);
+export const site = (
+  options: AppCommon &
+    Placed &
+    ActiveSite & {
+      readonly output: string;
+      /** A shell command that writes `output` before the deploy publishes it, such as `npm ci && npm run build`. */
+      readonly build?: string;
+      /** Omitted: no address of its own. `true`: `<repo slug>[-<key>]`. */
+      readonly hostname?: true | Hostname | readonly Hostname[];
+      /** The labels of the machine that serves it; without them, it runs on `place-edge`. */
+      readonly runsOn?: readonly string[];
+      /** A site on a machine: answer `index.html` for a path with no file. */
+      readonly spa?: boolean;
+      /** A site on a machine: list a folder with no `index.html`. */
+      readonly autoindex?: boolean;
+      /** A site on a machine: headers of every answer (never `Set-Cookie` or transport headers). */
+      readonly headers?: { readonly [name: string]: string };
+    },
+): AppSpec => app("site", options);
 /** One file to a `file` card. */
 export const file = (options: AppCommon & { readonly path: string }): AppSpec => app("file", options);
 /** A game port: DNS records, doors and a relay. */
@@ -677,7 +695,12 @@ function compileApps(
         const rest = Object.fromEntries(
           Object.entries(config).filter(([name]) => !(ACTIVE_KEYS as readonly string[]).includes(name)),
         );
-        out["site"] = Object.keys(active).length === 0 ? rest : { ...rest, active };
+        const { hostname, ...site } = rest;
+        out["site"] = {
+          ...site,
+          ...(hostname === undefined ? {} : { hostname: hostname === true ? hosts(label) : hosts(hostname) }),
+          ...(Object.keys(active).length === 0 ? {} : { active }),
+        };
         break;
       }
       case "plugin": {
