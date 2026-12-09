@@ -1,0 +1,391 @@
+# Active Sites
+
+An Active Site is a `site` card with a small backend at `/_kitshn/*` on its own host. A page gets shared state, rows, read-only SQL, file uploads, live updates, hooks to your machines and op buttons. You write HTML and JavaScript. You run no server, and your visitors make no account.
+
+## How it works
+
+- Each `site` card with Active Site features gets one SQLite Durable Object (`SiteDO`), named by the card id. A plain static site gets none.
+- The page imports the client from its own host: `import kitshn from "/_kitshn/sdk.js"`. It is one ES module with no build step.
+- Cloudflare Access signs people in, as on every kitshn card. The Wires of the card decide the level of each caller: `view`, `use` or `control`.
+- A caller is a principal. When an identity Member (an account) holds your email login and your phone token, both leaves are the same principal. Rows that you add on your phone are yours on your laptop too, and `:me` in a query is the same.
+- The built-in Member `everyone` stands for anonymous visitors:
+  - `everyone` with `view`: anyone reads. Members with a `use` Wire sign in at `/_kitshn/login` to write; `kitshn.login()` sends them there.
+  - `everyone` with `use`: anyone writes. An anonymous visitor has no principal, so `author` rules and personal keys (`kv/me/*`) never match them.
+  - No `everyone` Wire: the whole host is private behind Access.
+- `kitshn deploy` publishes the files, then sends the Active Site fields of the recipe with `site.configure`. A recipe with no Active Site field leaves the config of the card as it is.
+- `kitshn try` runs the same routes on your computer with local data. See [Try it locally](#try-it-locally).
+
+## The recipe
+
+Put the features on `site()` next to `output`. Every field is optional.
+
+| Field | Route | What it gives |
+| --- | --- | --- |
+| `state: true` | `/_kitshn/state` | One shared JSON document. |
+| `kv: true` | `/_kitshn/kv/<key>`, `/_kitshn/kv/me/<key>` | Shared keys, and keys of the signed-in person. |
+| `live: true` | `/_kitshn/live` | A WebSocket with `kv`, `row`, `hook` and `presence` events. |
+| `collections` | `/_kitshn/data/<name>` | JSON rows with row rules, filters, sorts and pages. |
+| `queries` | `/_kitshn/query/<name>` | Named read-only SQL over the tables `rows`, `kv` and `uploads`. |
+| `uploads` | `/_kitshn/uploads` | Files in R2, served with a sandbox CSP. |
+| `hooks` | `/_kitshn/hook/<name>` | Calls to a card or an external URL, now (`sync`) or through a retry queue (`queue`). |
+| `ops` | `/_kitshn/op/<name>` | Buttons that run one op on one card as the caller. |
+| `inbound` | `/_kitshn/in/<name>` | Webhooks from servers that write a row or a shared key. |
+| `notify` | `/_kitshn/notify` | Web Push to fixed Members. |
+| `crons` | none | Scheduled calls of a hook (UTC). |
+
+`kitshn check` checks the fields with the same schema as the Worker, plus the rules that need no map: a cron names a hook of the site, an inbound webhook writes a collection of the site, and a kv target needs `kv: true`. The Worker checks the rest when `site.configure` runs: each card, store and Member exists.
+
+`site.configure` needs `control` on the site. A hook or an inbound webhook also needs `use` on each card and store that it reads. For an op button, `site.configure` checks `use` on the target card, and at each press the Member who configured the button must hold the button's op outright (with no Ask and no passkey). kitshn records who configured them; a delivery or button stops when that Member loses the access. If the deploy identity lacks a required grant, `site.configure` fails (exit 1); if its Wire carries `asks`, `site.configure` waits for approval and `kitshn deploy` exits 3 with the files already published. You can also turn on or edit every Active Site feature directly from the **Active Site** tab of a `site` card on the map.
+
+To disable an Active Site from its recipe after removing all other Active Site fields, keep `state: false` (a plain `site({ output })` with no Active Site fields skips `site.configure`) or use **Turn off Active Site** on the map.
+
+## The client: `/_kitshn/sdk.js`
+
+```js
+import kitshn from "/_kitshn/sdk.js";
+
+await kitshn.me(); // { signedIn, principalId, name, level, canView, canUse, canControl, ... }
+kitshn.login(); // to /_kitshn/login, then back to this page
+
+const doc = kitshn.state({ debounceMs: 200 }); // get, set, patch, subscribe
+const key = kitshn.kv("score"); // get, set, patch, delete, subscribe
+const mine = kitshn.kv("draft", { scope: "me" });
+const todos = kitshn.collection("todos"); // list, get, add, patch, delete, subscribe
+await kitshn.query("recent", { since: 0 }); // { rows, truncated }
+await kitshn.upload(file); // { id, url, filename, contentType, sizeBytes, ... }
+await kitshn.deleteUpload(id);
+await kitshn.hook("agent", { text: "hi" }); // sync answer, or { deliveryId, status, onStatus }
+await kitshn.op("restart", { service: "app" }); // { status: "ok", data } or { status: "ask", url, wait }
+await kitshn.notify({ title: "Done", body: "The build passed", path: "/" });
+kitshn.onPresence(({ members, anonymous }) => {});
+kitshn.onEvent((message) => {});
+```
+
+- A key that does not exist reads as `{ value: null, version: 0 }`. `patch` is a JSON Merge Patch (RFC 7396): `null` removes a field.
+- `{ ifVersion: n }` on a write sends `If-Match: "v<n>"`. A key or row that moved answers 409 with the current value. `ifVersion: 0` creates a key only once.
+- `subscribe` requires `live: true`. It reads the value once the live socket connects, then calls back on each change and again after a reconnect (if subscribing after the socket is already open, call `get()` or `list()` for an immediate read).
+- A failed call throws `KitshnError` with `status`, `code` and `body`.
+
+## Five kinds of Active Site
+
+The examples use `card` so that the card id is clear. Give access with Wires on the map.
+
+### 1. Public board or party quiz
+
+Anyone votes without an account, and everyone sees the count and who is here. Wires: `everyone` with `view` and `use` on `quiz`.
+
+```ts
+import { defineApp, site } from "kitshn";
+
+export default defineApp(site({ output: "public", card: "quiz", state: true, kv: true, live: true }));
+```
+
+```html
+<!doctype html>
+<h1 id="question">Waiting for the host</h1>
+<button data-answer="yes">Yes</button> <button data-answer="no">No</button>
+<p id="count"></p>
+<p id="here"></p>
+<script type="module">
+  import kitshn from "/_kitshn/sdk.js";
+
+  kitshn.state().subscribe(({ value }) => {
+    if (value?.question) document.querySelector("#question").textContent = value.question;
+  });
+  const votes = { yes: 0, no: 0 };
+  for (const answer of ["yes", "no"])
+    kitshn.kv(`votes-${answer}`).subscribe(({ value }) => {
+      votes[answer] = value ?? 0;
+      document.querySelector("#count").textContent = `Yes ${votes.yes}, No ${votes.no}`;
+    });
+
+  // Two visitors can vote at the same moment: retry on 409 so that no vote gets lost.
+  async function vote(answer) {
+    const key = kitshn.kv(`votes-${answer}`);
+    for (;;) {
+      const { value, version } = await key.get();
+      try {
+        return await key.set((value ?? 0) + 1, { ifVersion: version });
+      } catch (error) {
+        if (error.status !== 409) throw error;
+      }
+    }
+  }
+  for (const button of document.querySelectorAll("button")) button.onclick = () => vote(button.dataset.answer);
+
+  kitshn.onPresence(({ members, anonymous }) => {
+    document.querySelector("#here").textContent = `${members.length + anonymous} here`;
+  });
+</script>
+```
+
+The host sets the question with `site.kv_set` (key `state`), or from a page that only `control` opens.
+
+### 2. Personal checklist with an agent hook
+
+Your list follows you from phone to laptop. "Ask the agent" queues a call to a card on your laptop. When the laptop is offline, the call waits and goes when the laptop connects again. Wires: your account with `use` on `todo`.
+
+```ts
+import { defineApp, site } from "kitshn";
+
+export default defineApp(
+  site({
+    output: "public",
+    card: "todo",
+    live: true,
+    collections: {
+      todos: { rules: { read: "author | control", update: "author", delete: "author | control" }, indexes: ["done"] },
+    },
+    hooks: {
+      agent: { target: { kind: "card", cardId: "laptop-agent", path: "/todo" }, delivery: "queue", maxAttempts: 20 },
+    },
+  }),
+);
+```
+
+```html
+<!doctype html>
+<form><input name="title" placeholder="New item" /><button>Add</button></form>
+<ul id="list"></ul>
+<script type="module">
+  import kitshn from "/_kitshn/sdk.js";
+
+  const todos = kitshn.collection("todos");
+  const list = document.querySelector("#list");
+
+  async function render() {
+    const { rows } = await todos.list({ where: { done: false }, sort: "createdAt", dir: "asc" });
+    list.replaceChildren(
+      ...rows.map((row) => {
+        const item = document.createElement("li");
+        item.textContent = row.data.title + " ";
+        const done = Object.assign(document.createElement("button"), { textContent: "Done" });
+        done.onclick = () => todos.patch(row.id, { done: true }, { ifVersion: row.version });
+        const ask = Object.assign(document.createElement("button"), { textContent: "Ask the agent" });
+        ask.onclick = async () => {
+          const call = await kitshn.hook("agent", { id: row.id, title: row.data.title });
+          call.onStatus((delivery) => (ask.textContent = delivery.status)); // queued, retrying, delivered, failed
+        };
+        item.append(done, ask);
+        return item;
+      }),
+    );
+  }
+  todos.subscribe(render); // each row change, and each reconnect
+
+  document.querySelector("form").onsubmit = async (event) => {
+    event.preventDefault();
+    await todos.add({ title: event.target.title.value, done: false });
+    event.target.reset();
+  };
+</script>
+```
+
+- `laptop-agent` is a card on your laptop, such as a `local-port` card or a Compose app, that takes `POST /todo`. kitshn calls it with its own Access service token, `kitshn hook laptop-agent`.
+- The target gets the `kitshn` envelope: `{ actor, cardId, hook, at, payload }`. Set `envelope: "raw"` to send the payload alone.
+- A `queue` hook retries after 10 s, 20 s, 40 s and so on, at most every hour, up to `maxAttempts` (default 10). While the machine is offline, a call waits without spending attempts, for at most 7 days.
+- Each attempt sends `X-Kitshn-Delivery-Id`, so the target can drop a second copy. `site.deliveries` lists the queue, and `site.replay` sends a delivered or failed call again.
+
+### 3. Private ops dashboard with op buttons
+
+A button restarts a Compose app. kitshn runs the op as the person who pressed it, under their own Wires, so an Ask or a passkey applies as anywhere else. Wires: your team with `use` on `ops`.
+
+```ts
+import { defineApp, site } from "kitshn";
+
+export default defineApp(
+  site({
+    output: "public",
+    card: "ops",
+    ops: { restart: { cardId: "web", op: "compose.restart", allowInputKeys: ["service"] } },
+  }),
+);
+```
+
+```html
+<!doctype html>
+<button id="restart">Restart the app service</button>
+<a id="approve" hidden>Approve the restart</a>
+<script type="module">
+  import kitshn from "/_kitshn/sdk.js";
+
+  document.querySelector("#restart").onclick = async () => {
+    const input = { service: "app" };
+    const result = await kitshn.op("restart", input);
+    if (result.status === "ask") {
+      const link = document.querySelector("#approve");
+      Object.assign(link, { href: result.url, hidden: false });
+      // After an approval, send the same op with the same input again: it runs once.
+      if ((await result.wait()) === "approved") await kitshn.op("restart", input);
+    }
+  };
+</script>
+```
+
+- `compose.restart` needs `control` on `web`. The deploy identity (the Member who configures the button) must hold `compose.restart` outright on `web` with no Ask and no passkey. For an approval on each press by teammates, give the team a Wire on `web` with `ops: ["compose.restart"]`, level `control` and `asks` set to the Owner.
+- An Ask answers HTTP 202 with `{ status: "ask", askId, url }`. `url` is the Approval page on the kitshn admin host.
+- The button always targets its own `cardId`. `fixedInput` is input that the browser cannot change, and the browser can send only `allowInputKeys`.
+- An op button can never run `site.configure`, `site.import`, `site.export`, `site.sql`, or an op of `wire.*`, `member.*`, `room.*`, `card.*`, `ask.*`, `pause.*`, `change.*`, `machine.*`, `backup.*`, `device.*`, `store.*` or `secret.*`. The caller must be signed in.
+
+### 4. Media gallery or drop box
+
+Signed-in Members upload photos. Each person deletes their own; `control` deletes any. Wires: `everyone` with `view`, your family with `use`.
+
+```ts
+import { defineApp, site } from "kitshn";
+
+export default defineApp(
+  site({
+    output: "public",
+    card: "photos",
+    live: true,
+    collections: { photos: { rules: { delete: "author | control" } } },
+    uploads: { enabled: true, maxBytes: 20_000_000, maxTotalBytes: 1_000_000_000, delete: "author | control" },
+  }),
+);
+```
+
+```html
+<!doctype html>
+<input type="file" accept="image/*" />
+<div id="grid"></div>
+<script type="module">
+  import kitshn from "/_kitshn/sdk.js";
+
+  const photos = kitshn.collection("photos");
+  const me = await kitshn.me();
+
+  document.querySelector("input").onchange = async (event) => {
+    if (!me.canUse) return kitshn.login(); // a reader signs in first, then comes back
+    for (const file of event.target.files) {
+      const upload = await kitshn.upload(file);
+      await photos.add({ uploadId: upload.id, url: upload.url, name: upload.filename });
+    }
+  };
+
+  async function render() {
+    const { rows } = await photos.list({ limit: 200 });
+    document.querySelector("#grid").replaceChildren(
+      ...rows.map((row) => Object.assign(document.createElement("img"), { src: row.data.url, alt: row.data.name })),
+    );
+  }
+  photos.subscribe(render);
+</script>
+```
+
+- A file holds at most `maxBytes` (and at most 100 MiB, the limit of a Cloudflare request). All files together hold at most `maxTotalBytes`: 250 MiB when you set none, 1 GiB at most.
+- kitshn serves a file with `Content-Security-Policy: default-src 'none'; sandbox` and `X-Content-Type-Options: nosniff`, so a file never runs code on the site. Only raster images (PNG, JPEG, GIF, WebP, AVIF), PDF, plain text, audio and video open inline in the browser; every other type (including HTML, XML, SVG and JS) downloads.
+- `deleteUpload` removes the file. Remove its row too: a row and a file are separate.
+
+### 5. Live tracker with inbound webhooks, crons and notifications
+
+Machines and CI jobs post events. A named query sums them. Each morning a cron sends a digest to an external URL, and the page notifies you when something fails. Wires: `everyone` with `view`, so that a CI job reaches `/_kitshn/in/*` through Access.
+
+```ts
+import { defineApp, site } from "kitshn";
+
+export default defineApp(
+  site({
+    output: "public",
+    card: "tracker",
+    kv: true,
+    live: true,
+    collections: { events: { rules: { create: "none" }, indexes: ["repo"] } },
+    queries: {
+      pushes: {
+        sql: "SELECT json_extract(data_json, '$.repo') AS repo, COUNT(*) AS pushes FROM rows WHERE collection = 'events' AND created_at > :since GROUP BY repo ORDER BY pushes DESC",
+        params: ["since"],
+      },
+    },
+    inbound: {
+      ci: {
+        auth: { secretStore: { storeId: "tracker-secrets", key: "CI_TOKEN" } },
+        target: { kind: "collection", collection: "events" },
+      },
+      machine: { auth: "wire", target: { kind: "kv", key: "status", mode: "patch" } },
+    },
+    hooks: {
+      digest: {
+        target: { kind: "external", urlStore: { storeId: "tracker-secrets", key: "DIGEST_URL" } },
+        delivery: "queue",
+      },
+    },
+    crons: { morning: { schedule: "0 6 * * *", hook: "digest", payload: { kind: "daily" } } },
+    notify: { enabled: true, recipients: ["<your Member id>"], level: "use" },
+  }),
+);
+```
+
+A GitHub Actions step posts an event with the secret as a bearer token:
+
+```yaml
+- run: >
+    curl -fsS -X POST https://tracker.example.com/_kitshn/in/ci
+    -H "Authorization: Bearer $CI_TOKEN" -H "Content-Type: application/json"
+    -d "{\"repo\":\"$GITHUB_REPOSITORY\",\"sha\":\"$GITHUB_SHA\"}"
+  env:
+    CI_TOKEN: ${{ secrets.TRACKER_CI_TOKEN }}
+```
+
+```js
+import kitshn from "/_kitshn/sdk.js";
+
+const { rows } = await kitshn.query("pushes", { since: Date.now() - 86_400_000 });
+kitshn.kv("status").subscribe(({ value }) => {
+  if (value?.failed) kitshn.notify({ title: "A machine failed", body: String(value.failed), path: "/" });
+});
+```
+
+- `auth: "wire"` takes a signed-in kitshn caller with `use` on the site, such as a machine or a token that sends its Access service token.
+- A secret store sends its secret in `Authorization: Bearer <token>` or `X-Kitshn-Secret`. Access still stands in front of the host. On a private site, a caller with no Access login never reaches the webhook, so give `everyone` `view` for a CI job or another outside server.
+- A GitHub repository webhook signs its body with HMAC and sends no bearer token, so it cannot call `/_kitshn/in/*` directly. Post from a GitHub Actions step, as above.
+- A row that a secret writes has no author (`createdBy: null`).
+- A cron is a 5-field schedule in UTC. Each run calls its hook with `{ cron, scheduledAt, payload }`.
+- `notify` reaches only the Members in `recipients`, by Member id. A page names only the title, the body and a path of the site.
+
+## Security and access notes
+
+- Every write sends `X-Kitshn-Requested: 1` from a page of the same origin. The SDK does it. No route sends CORS headers, so no other site reads an answer.
+- A Pause refuses every write and hook call. Reads and open live sockets keep working.
+- On a public site where `everyone` holds `use`, each hook allows each visitor 30 calls in 60 s by default. Notify allows 10 calls in 60 s on every site. Set `rateLimit` to change a limit, or `false` to turn it off. A hook can also ask for Cloudflare Turnstile with `turnstile: { secretStore }`.
+- A hook call that goes through other hooks stops after 3 hops (`X-Kitshn-Hop`), so hooks cannot loop.
+- A named query only reads: one `SELECT` or `WITH` statement over `rows`, `kv` and `uploads`, with `:name` parameters, in a transaction that always rolls back. It answers at most 500 rows.
+- `site.export` returns the keys, the rows and the list of uploads as JSON. `site.import` replaces the keys or rows that its input holds, all or nothing.
+- When you delete a site card, kitshn keeps its data and uploads for 7 days, so an Undo brings them back. Then it purges them.
+
+## Limits
+
+| What | Limit |
+| --- | --- |
+| Keys | 500 per scope (shared, and each person); a key name has at most 128 characters and no `/` |
+| Value or row | 256 KiB of JSON |
+| Collections | 32 per site, 10,000 rows each, 8 indexes each |
+| List | 50 rows by default, 200 at most; `where` matches at most 8 fields exactly |
+| Queries | 32 per site, 500 rows per answer |
+| Uploads | 10,000 files; `maxBytes` and `maxTotalBytes` above |
+| Hooks | 32 per site; 256 KiB body by default, 1 MiB at most |
+| Op buttons, inbound webhooks, crons | 32, 16 and 16 per site |
+| Queue | 200 waiting calls per site |
+
+## Cost on the Cloudflare Free plan
+
+- Durable Objects with SQLite storage run on the Workers Free plan. A `SiteDO` uses no compute while no visitor, cron or queued call wakes it, and a plain static site has none.
+- The live sockets are hibernatable WebSockets. An idle socket keeps no Durable Object awake, and the SDK keepalive `ping` gets its `pong` without waking it.
+- kitshn writes a row only on a change. Presence lives in the socket and writes nothing.
+- Uploads live in R2, which includes 10 GB of storage on the free tier.
+- Check the current numbers on [Durable Objects pricing](https://developers.cloudflare.com/durable-objects/platform/pricing/) and [R2 pricing](https://developers.cloudflare.com/r2/pricing/).
+
+## Try it locally
+
+`kitshn try` runs an Active Site on `127.0.0.1` with no kitshn server and no Cloudflare call:
+
+```sh
+kitshn try --port 8787
+```
+
+- kitshn answers `/_kitshn/*` itself, with the same routes, checks and answers as the Worker. `wrangler dev` serves the files behind it.
+- The data lives in a SQLite file with the tables of `SiteDO`, so named queries run as they do on Cloudflare. The data goes when `try` stops.
+- You are one signed-in person, `local-dev` ("Local Dev"), with `control`.
+- A hook, an op button or a notification prints what it would send and answers as the Worker does. A `queue` hook answers `202 { deliveryId, status: "queued" }`, then sends a live `hook` event with `delivered`. Crons run on their schedule.
+- An inbound webhook with a secret store compares the token with the value of its key in `.env.local` or `--env KEY=VALUE`.
+- `try` does not check Access, Wires, rate limits, Turnstile or a Pause. It needs Node 22.13 or later (`node:sqlite`).

@@ -153,6 +153,43 @@
         </div>
       </section>
 
+      <section class="wrap" id="active-sites">
+        <div class="head center">
+          <h2>Sites that remember, with no server</h2>
+          <p class="lede">
+            Turn on Active Site features in <code>site()</code>, and your pages get a small backend at <code>/_kitshn/</code>.
+            Import <code>/_kitshn/sdk.js</code>, with no build step. Visitors make no account: your Wires decide who reads and who writes.
+          </p>
+          <p><code>kitshn try</code> runs the same backend on your laptop. <a href="https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/active-sites.md">Read the Active Sites guide</a></p>
+        </div>
+        <div class="grid">
+          <div class="card">
+            <h3>Shared state, live</h3>
+            <p>A shared document, keys for everyone and keys for each person. Open pages see each change at once, and see who is here.</p>
+          </div>
+          <div class="card">
+            <h3>Rows and SQL</h3>
+            <p>Collections of JSON rows with rules such as "only the author edits", plus named read-only SQL queries.</p>
+          </div>
+          <div class="card">
+            <h3>Uploads</h3>
+            <p>Photos and files go to R2 with a size cap, and come back under a sandbox, so a file never runs code on your site.</p>
+          </div>
+          <div class="card">
+            <h3>Hooks that wait for your laptop</h3>
+            <p>A page calls a card on your machine. When the machine is offline, the call waits in a queue and goes when it connects again.</p>
+          </div>
+          <div class="card">
+            <h3>Op buttons</h3>
+            <p>A button restarts an app as the person who pressed it, under their own Wires. An approval or a passkey applies as anywhere else.</p>
+          </div>
+          <div class="card">
+            <h3>Crons and webhooks</h3>
+            <p>Schedules call your hooks, servers post events, and the page sends a push to the people that you choose.</p>
+          </div>
+        </div>
+      </section>
+
       <div class="band">
         <section class="wrap">
           <div class="head">
@@ -300,6 +337,8 @@
             <pre><code><b>$</b> kitshn vault run personal -- npm run dev</code></pre>
             <pre><code><b>$</b> kitshn share 5173 --ttl 1h</code></pre>
             <pre><code><b>$</b> kitshn run gpu-box --sync --out dist -- make build</code></pre>
+            <pre><code><b>$</b> kitshn send report.pdf laptop</code></pre>
+            <pre><code><b>$</b> kitshn ssh-agent --target home -- git push</code></pre>
             <p><b>✓</b> no .env file, no saved token, no open port</p>
           </figure>
           <div>
@@ -308,6 +347,8 @@
               <li>git gets a short-lived GitHub token for each pull and push</li>
               <li>A shared dev server deletes itself when time is up</li>
               <li>Builds run on a copy of your folder, and the results come back</li>
+              <li><code>kitshn send</code> drops a file into the inbox of another machine</li>
+              <li><code>kitshn ssh-agent</code> signs with SSH keys that stay on another machine, with optional approval per signature</li>
               <li>Your AI tools call kitshn through <code>kitshn mcp</code> or <code>kitshn tool</code></li>
               <li>Local tools open your cards at <code>&lt;card&gt;.kitshn.localhost</code></li>
             </ul>

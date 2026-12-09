@@ -18,6 +18,7 @@ The source of truth is [docs/v3/architecture.md](https://github.com/Yarden-zamir
 | Static website on Cloudflare (supports `_headers`, `_redirects`, multi-hostnames) | `cfApp({ assets })` | A `cf-app` card (Workers Static Assets). |
 | Cloudflare Worker (optional `assets`, `kv`, `durableObjects`, `crons`, `env`) | `cfApp({ main, compatibilityDate })` | A `cf-app` card on the edge. |
 | Small folder or single file in R2 | `site()` or `file()` | A `site` or `file` card (`files.publish`). |
+| Site with shared state, rows, SQL, uploads, live updates, hooks or op buttons, and no server | `site({ output, state, kv, live, collections, ... })` | An Active Site: a `site` card with its own SQLite Durable Object at `/_kitshn/*` (see [Active Sites](#active-sites)). |
 | TCP or UDP game server port | `ports()` | A `ports` card on a machine. |
 | Custom external plugin | `plugin(kind, config, options?)` | `<kind>.deploy`. |
 
@@ -77,6 +78,66 @@ export default defineApps(({ repo }) => {
 - `plugin("nix", { flake: ".#app" }, { card?, env?, stores?, backup? })` passes `config` to `nix.deploy`. The app options stay in the third argument, so they never clash with config keys.
 - Editor types: `kitshn types` writes `kitshn-env.d.ts` (the module types and the services of the Compose file); with `--server`, also the Room and Member names, the store keys and the plugin configs of that kitshn, so `from`, `key` and `plugin()` configs are checked. Add `/// <reference path="./kitshn-env.d.ts" />` when no tsconfig includes it. It holds names only; keep it out of a public repo when its names are private.
 
+## Active Sites
+
+A `site` card with Active Site fields gets a backend at `/_kitshn/*` on its own host: one SQLite Durable Object (`SiteDO`) per card, no server and no visitor account. Access signs people in; the Wires of the card give each caller `view`, `use` or `control`. An identity Member (an account) makes the email login and the phone token of one person the same principal, so their rows and `kv/me/*` keys follow them across devices. `everyone` with `view` lets anyone read (writers sign in at `/_kitshn/login`); `everyone` with `use` lets anyone write. The full guide with five copy-paste apps: [docs/user/active-sites.md](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/active-sites.md).
+
+```ts
+import { defineApp, site } from "kitshn";
+
+export default defineApp(
+  site({
+    output: "public",
+    card: "todo",
+    state: true, // /_kitshn/state: one shared JSON document
+    kv: true, // /_kitshn/kv/<key> and /_kitshn/kv/me/<key>
+    live: true, // /_kitshn/live: kv, row, hook and presence events
+    collections: { todos: { rules: { read: "author | control", update: "author" }, indexes: ["done"] } },
+    queries: { open: { sql: "SELECT id, data_json FROM rows WHERE collection = 'todos' AND created_by = :me" } },
+    uploads: { enabled: true, maxBytes: 20_000_000 },
+    hooks: { agent: { target: { kind: "card", cardId: "laptop-agent", path: "/todo" }, delivery: "queue" } },
+    ops: { restart: { cardId: "web", op: "compose.restart", allowInputKeys: ["service"] } },
+    inbound: { ci: { auth: { secretStore: { storeId: "todo-secrets", key: "CI_TOKEN" } }, target: { kind: "collection", collection: "todos" } } },
+    notify: { enabled: true, recipients: ["<Member id>"] },
+    crons: { morning: { schedule: "0 6 * * *", hook: "agent", payload: { kind: "daily" } } },
+  }),
+);
+```
+
+```html
+<script type="module">
+  import kitshn from "/_kitshn/sdk.js";
+  const me = await kitshn.me(); // { signedIn, principalId, level, canView, canUse, canControl }
+  const todos = kitshn.collection("todos");
+  todos.subscribe(async () => render((await todos.list({ where: { done: false }, sort: "createdAt" })).rows));
+  kitshn.state().subscribe(({ value, version }) => {});
+  await todos.add({ title: "Milk", done: false });
+  await todos.patch(id, { done: true }, { ifVersion: row.version }); // 409 when the row moved
+  await kitshn.kv("score").set(3, { ifVersion: 0 }); // ifVersion 0: create once
+  await kitshn.query("open");
+  const file = await kitshn.upload(input.files[0]); // { id, url, filename, ... }
+  const call = await kitshn.hook("agent", { id }); // queue: { deliveryId, status, onStatus(cb) }
+  const run = await kitshn.op("restart", { service: "app" }); // { status: "ask", url, wait() } needs approval
+  await kitshn.notify({ title: "Done", path: "/" });
+  kitshn.onPresence(({ members, anonymous }) => {});
+</script>
+```
+
+The five kinds of Active Site:
+
+1. **Public board or party quiz:** `state`, `kv`, `live` and presence; `everyone` with `view` and `use`. Count with `kv(...).set(n + 1, { ifVersion })` and retry on 409.
+2. **Personal checklist with an agent hook:** `collections` with `author` rules for one account across phone and laptop, and a `queue` hook to a card on the laptop. A queued call waits while the machine is offline (no attempts spent, at most 7 days) and goes when it connects again; retries back off from 10 s to 1 h, up to `maxAttempts` (default 10).
+3. **Private ops dashboard:** `ops` buttons run one op on one card as the caller, under their own Wires, so an Ask or a passkey applies: an Ask answers 202 `{ status: "ask", askId, url }`; after approval, send the same op again. The Member who configured the button must hold that op outright (no Ask, no passkey) on the target card. A button never runs `site.configure`, `site.import`, `site.export`, `site.sql` or an op of `wire.*`, `member.*`, `room.*`, `card.*`, `ask.*`, `pause.*`, `change.*`, `machine.*`, `backup.*`, `device.*`, `store.*` or `secret.*`.
+4. **Media gallery or drop box:** `uploads` in R2 under `Content-Security-Policy: default-src 'none'; sandbox` and `nosniff`; `maxBytes` per file (at most 100 MiB), `maxTotalBytes` for all (250 MiB default, 1 GiB at most), `delete: "author | control"`.
+5. **Live tracker:** `inbound` webhooks write a row or a shared key, `crons` call a hook on a 5-field UTC schedule, `notify` sends Web Push to fixed Member ids. `auth: "wire"` needs a signed-in kitshn caller with `use`; a `secretStore` secret goes in `Authorization: Bearer`, and Access still stands in front, so an outside caller needs a site that `everyone` views. A GitHub repository webhook sends no bearer token: post from a GitHub Actions step with `curl`.
+
+- `kitshn deploy` publishes the files, then calls `site.configure { cardId, active }` with every Active Site field of the recipe, so a field that the recipe drops goes off. A recipe with no Active Site field leaves the config alone (keep `state: false` or use **Turn off Active Site** in the map's Active Site tab to clear it). `site.configure` needs `control` on the site, and `use` on each hook target card, each store and each op button card; it fails if a grant is missing or waits for an Ask if its Wire asks (exit 3, the files stay published).
+- `kitshn check` checks the fields with the Worker's schema: names are lowercase slugs, a query is one read-only `SELECT`/`WITH` over `rows`, `kv` and `uploads` with declared `:name` params (`:me` is the caller), a cron names a hook of the site, an inbound webhook writes a collection of the site.
+- `kitshn try` runs `/_kitshn/*` locally: SQLite with the tables of `SiteDO` (queries run as on Cloudflare), one caller `local-dev` with `control`, and hooks, op buttons and notifications printed instead of sent. Inbound secrets come from `.env.local` or `--env`. It checks no Access, rate limit or Turnstile.
+- Agent ops on a site card: `site.configure`, `site.kv_get`, `site.kv_set`, `site.kv_patch`, `site.kv_delete` (key `state` is the state document), `site.rows_list`, `site.rows_mutate`, `site.sql`, `site.deliveries`, `site.replay`, `site.uploads_stats`, `site.export` and `site.import`.
+- Limits: 500 keys per scope, 256 KiB per value or row, 32 collections of 10,000 rows, 500 rows per query, 10,000 uploads, 200 queued calls. A deleted site card keeps its data 7 days for Undo, then kitshn purges it.
+- Cost on the Cloudflare Free plan: SQLite Durable Objects run there, a `SiteDO` uses no compute while nothing wakes it, live sockets hibernate (the SDK `ping` gets its `pong` without waking the object), and R2 includes 10 GB of storage.
+
 ## GitHub Actions workflow
 
 Use the shared v3 deploy workflow:
@@ -116,7 +177,7 @@ jobs:
 | `kitshn logs <card> [--plugin <kind>] [--live] [--tail <n>] [--dir <app>]` | Calls `<plugin>.logs`, or with `--live` follows `<plugin>.logs_live` in a Session. `--tail` is 1 to 5000, default 200. |
 | `kitshn share <file\|localhost:<port>> --card <id> --hostname <name>` | Publishes a file, or shares a local port, and prints its address. |
 | `kitshn share <port> [--ttl <dur>] [--machine <name>] [--room <room>] [--hostname <name>] [--public]` | Shares a local port with no card of yours: it makes a temporary `local-port` card on the machine (default: this joined machine, else the only online one) in the machine's Room, at `<port>-<machine>.<zone>`, prints the address and deletes the card when you press Ctrl-C or `--ttl` ends (`15m`, `1h`, `7d`; default `1h`, at most `7d`). `--public` adds a `view` Wire for `everyone` that ends with the TTL on the server even if the CLI is killed hard (the temporary card itself stays until deleted if the CLI cannot run its cleanup). |
-| `kitshn try [--dir <app>] [--app <key>] [--port <n>] [--env KEY=VALUE]... [--check]` | Runs one `compose`, `"cf-app"` or `site` app on `127.0.0.1`. Env values come from `.env.local` and `--env`, with the defaults of the recipe; every missing or wrong key fails before Docker or wrangler starts. `--check` stops after the route check. |
+| `kitshn try [--dir <app>] [--app <key>] [--port <n>] [--env KEY=VALUE]... [--check]` | Runs one `compose`, `"cf-app"` or `site` app on `127.0.0.1`. Env values come from `.env.local` and `--env`, with the defaults of the recipe; every missing or wrong key fails before Docker or wrangler starts. An Active Site also gets a local `/_kitshn/*` runtime. `--check` stops after the route check. |
 | `kitshn op <name> [<json input> \| --input <file\|->] [--passkey] [--body <file>] [--intent <text>]` | Calls any kernel or plugin op. `--input` reads the JSON input from a file, or from stdin with `-`: use it for an input that is too large for an argument (keep the JSON small when combined with `--body`, because it travels in a header). |
 | `kitshn tool list [--json]` | Lists the MCP tools of kitshn (`/mcp` `tools/list`) as `<name>\t<description>`, or the whole list with its input schemas as JSON. |
 | `kitshn tool call <tool> [<json> \| --input <file\|->] [--arg key=value]... [--intent <text>] [--json]` | Calls one MCP tool (`tools/call`) and prints the op data, or the whole MCP result with `--json`. Each `--arg` sets one argument over the JSON input; its value is a JSON literal (`true`, `3`, `["a"]`) or else text: `kitshn tool call jobs.list --arg cardId=box`. A tool error exits 1; an Ask prints its `/ask` link and exits 3. |

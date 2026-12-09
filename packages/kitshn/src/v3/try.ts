@@ -8,6 +8,9 @@ import { parseEnv } from "node:util";
 import { childEnv, insideRepo } from "../build.ts";
 import { CliError, errorText, fail } from "../cli-error.ts";
 import { SOCAT_IMAGE, WRANGLER, freePort, pickApp } from "../try.ts";
+import { Schema } from "effect";
+import { ActiveConfigSchema, hasActiveFeatures } from "../../../edge/src/v3/shared/active-site.ts";
+import { LOCAL_CALLER, startActiveTry } from "./active-try.ts";
 import { localEnvValue } from "./env.ts";
 import { pluginFieldOf, type App, type Apps } from "./recipe.ts";
 
@@ -123,14 +126,7 @@ export function localEnv(
     if (flags.length > 0) fail(`${key} has no env, so it takes no --env.`);
     return {};
   }
-  const values: Record<string, string> = {};
-  for (const [name, value] of Object.entries(file === null ? {} : parseEnv(file)))
-    if (value !== undefined) values[name] = value;
-  for (const flag of flags) {
-    const equals = flag.indexOf("=");
-    if (equals < 1) fail(`--env takes KEY=VALUE; ${flag} is not.`);
-    values[flag.slice(0, equals)] = flag.slice(equals + 1);
-  }
+  const values = localValues(file, flags);
   const out: Record<string, string> = bags ? { ...values } : {};
   const problems: string[] = [];
   for (const [name, spec] of Object.entries(env)) {
@@ -144,6 +140,19 @@ export function localEnv(
       `the env of ${key} is not ready: ${problems.join("; ")}. Set the keys in ${LOCAL_ENV_FILE} or with --env.`,
     );
   return out;
+}
+
+/** The values of `.env.local`, then each `--env KEY=VALUE` over them. */
+export function localValues(file: string | null, flags: readonly string[]): Record<string, string> {
+  const values: Record<string, string> = {};
+  for (const [name, value] of Object.entries(file === null ? {} : parseEnv(file)))
+    if (value !== undefined) values[name] = value;
+  for (const flag of flags) {
+    const equals = flag.indexOf("=");
+    if (equals < 1) fail(`--env takes KEY=VALUE; ${flag} is not.`);
+    values[flag.slice(0, equals)] = flag.slice(equals + 1);
+  }
+  return values;
 }
 
 /** The wrangler config of a site: its folder as static assets. */
@@ -346,7 +355,13 @@ export async function tryApp(apps: Apps, options: TryOptions, io: TryIo, deps: T
   )
     return fail(`${key} listens on its recipe port ${app.compose!.port}; leave out --port.`);
   const envFile = join(options.dir, LOCAL_ENV_FILE);
-  const values = localEnv(key, app, existsSync(envFile) ? readFileSync(envFile, "utf8") : null, options.env);
+  const envText = existsSync(envFile) ? readFileSync(envFile, "utf8") : null;
+  // An Active Site takes the secrets of its inbound webhooks from the same local values.
+  const config = field === "site" && app.site!.active !== undefined ? app.site!.active : null;
+  const decoded = config === null ? null : Schema.decodeUnknownSync(ActiveConfigSchema)(config);
+  const active = hasActiveFeatures(decoded) ? decoded : null;
+  const values =
+    active === null ? localEnv(key, app, envText, options.env) : localValues(envText, options.env);
   const needed = app.needs?.apps ?? [];
   if (needed.length > 0)
     io.err(`kitshn: try runs ${key} alone; it does not start ${needed.join(", ")}, which ${key} needs.`);
@@ -374,6 +389,23 @@ export async function tryApp(apps: Apps, options: TryOptions, io: TryIo, deps: T
   try {
     const port =
       (field === "compose" ? app.compose!.port : undefined) ?? options.port ?? (await deps.freePort());
+    // An Active Site: kitshn answers /_kitshn/* on the port of try and passes the rest to wrangler on a port of its own.
+    const wranglerPort = active === null ? port : await deps.freePort();
+    if (active !== null) {
+      const front = await startActiveTry({
+        config: active,
+        cardId: app.card ?? key,
+        dataDir: join(root, "site"),
+        secrets: values,
+        log: (line) => io.err(`kitshn: ${key}: ${line}`),
+        port,
+        upstream: `http://127.0.0.1:${wranglerPort}`,
+      });
+      run.cleanups.push(front.close);
+      io.out(
+        `kitshn: ${key} answers /_kitshn/ here with local data, as ${LOCAL_CALLER.name} with control; hooks, op buttons and notifications print instead of going out.`,
+      );
+    }
     const proc =
       field === "compose"
         ? await startCompose(run, key, app, port, values)
@@ -387,7 +419,7 @@ export async function tryApp(apps: Apps, options: TryOptions, io: TryIo, deps: T
                     insideRepo(options.dir, app["cf-app"]!.main, "the Worker module"),
                     app["cf-app"]!.compatibilityDate ?? "2026-10-20",
                   ),
-            port,
+            wranglerPort,
           );
     const address = `http://127.0.0.1:${port}/`;
     const answer = await firstAnswer(deps, address, Promise.race([proc.exited, stopped]));

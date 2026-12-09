@@ -769,7 +769,12 @@ async function deployApp(
           { cardId: targetCardId, path, contentType: contentType(path) },
           { body: await openAsBlob(join(folder, path)) },
         );
-      return done([`${paths.length} file(s)`]);
+      // After the files, so the pages that use the runtime are there when it turns on. A recipe without Active Site
+      // fields leaves the config of the card alone. An Ask exits 3 like any deploy op: the files stay published.
+      const active = app.site!.active;
+      if (active === undefined) return done([`${paths.length} file(s)`]);
+      await callData(client, "site.configure", { cardId: targetCardId, active });
+      return done([`${paths.length} file(s)`, "and its Active Site config"]);
     }
     case "file": {
       const path = app.file!.path;

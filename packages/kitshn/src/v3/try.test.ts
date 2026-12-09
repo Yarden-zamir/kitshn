@@ -4,6 +4,8 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { EXIT, runCli } from "./cli.ts";
 import type { App, Apps } from "./recipe.ts";
+import { createServer, type Server } from "node:http";
+import { freePort } from "../try.ts";
 import { localEnv, tryApp, type Proc, type TryDeps, type TryOptions } from "./try.ts";
 
 let dir: string;
@@ -229,6 +231,52 @@ describe("kitshn try: Ctrl-C", () => {
       await tryApp({ app: { site: { output: "dist" } } }, options({ check: false }), local, fake.deps),
     ).toBe(false);
     expect(err).toContain("kitshn: app stopped.");
+  });
+});
+
+describe("kitshn try: an Active Site", () => {
+  it("answers /_kitshn/ itself and passes every other path to wrangler on a port of its own", async () => {
+    files({ "dist/index.html": "x" });
+    const port = await freePort();
+    const fake = fakeDeps();
+    const servers: Server[] = [];
+    const deps: TryDeps = {
+      ...fake.deps,
+      // wrangler: a static server on the port that try gives it.
+      start(argv, start) {
+        if (argv.includes("dev")) {
+          const server = createServer((_, res) => res.end("static"));
+          server.listen(Number(argv[argv.indexOf("--port") + 1]), "127.0.0.1");
+          servers.push(server);
+        }
+        return fake.deps.start(argv, start);
+      },
+      fetch: (url, init) => fetch(url, init),
+      freePort,
+    };
+    const seen: Promise<[unknown, string]>[] = [];
+    const local = {
+      ...io,
+      out: (line: string) => {
+        out.push(line);
+        if (!line.includes("runs at")) return;
+        const address = `http://127.0.0.1:${port}`;
+        seen.push(
+          Promise.all([
+            fetch(`${address}/_kitshn/me`).then((answer) => answer.json()),
+            fetch(`${address}/`).then((answer) => answer.text()),
+          ]).finally(() => fake.ctrlC()),
+        );
+      },
+    };
+    const app = { app: { site: { output: "dist", active: { kv: true } } } };
+    expect(await tryApp(app, options({ check: false, port }), local, deps)).toBe(true);
+    for (const server of servers) server.close();
+    const [me, page] = await seen[0]!;
+    expect(me).toMatchObject({ principalId: "local-dev", level: "control" });
+    expect(page).toBe("static");
+    expect(out.some((line) => line.includes("answers /_kitshn/ here"))).toBe(true);
+    expect(fake.started[0]!.argv).not.toContain(String(port));
   });
 });
 

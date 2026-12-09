@@ -495,12 +495,39 @@ describe("kitshn forward and connect", () => {
       socket.on("error", reject);
     });
 
-  const listening = () =>
-    until(
+  /**
+   * A local client socket once it connected. A refused attempt tries again for a while, and any other error fails the
+   * test with its message instead of an unhandled socket error (CI saw ECONNREFUSED here).
+   */
+  const dial = async (port: number): Promise<Socket> => {
+    const deadline = Date.now() + 5000;
+    for (;;) {
+      const socket = netConnect({ port, host: "127.0.0.1", allowHalfOpen: true });
+      const error = await new Promise<NodeJS.ErrnoException | null>((done) => {
+        socket.once("connect", () => done(null));
+        socket.once("error", done);
+      });
+      if (error === null) return socket;
+      socket.destroy();
+      if (error.code !== "ECONNREFUSED" || Date.now() > deadline) throw error;
+      await new Promise((done) => setTimeout(done, 20));
+    }
+  };
+
+  const listening = (forwarding?: Promise<number>) => {
+    const found = until(
       () =>
         lines.find((line) => line.startsWith("connect to localhost:"))?.slice("connect to localhost:".length),
       "local port",
     ).then(Number);
+    if (forwarding === undefined) return found;
+    return Promise.race([
+      found,
+      forwarding.then((code) => {
+        throw new Error(`forward exited ${code} before listening: ${lines.join(" | ")}`);
+      }),
+    ]);
+  };
 
   it("carries a client that half-closes: its whole upload first, then the whole answer", async () => {
     const machine = echoAtClose();
@@ -512,7 +539,7 @@ describe("kitshn forward and connect", () => {
       machine,
       signal.io,
     );
-    expect(await listening()).toBe(local);
+    expect(await listening(forwarding)).toBe(local);
     // More than the first credit of a stream, both ways.
     const payload = randomBytes(INITIAL_CREDIT_BYTES * 2 + 1);
     const [a, b] = await Promise.all([halfClose(local, payload), halfClose(local, payload.subarray(0, 10))]);
@@ -543,8 +570,7 @@ describe("kitshn forward and connect", () => {
       machine,
       signal.io,
     );
-    await listening();
-    const socket = netConnect({ port: local, host: "127.0.0.1", allowHalfOpen: true });
+    const socket = await dial(await listening(forwarding));
     const got: Buffer[] = [];
     socket.on("data", (chunk: Buffer) => got.push(chunk));
     socket.on("end", () => socket.end("late"));
@@ -563,7 +589,7 @@ describe("kitshn forward and connect", () => {
     }));
     const local = await freePort();
     const forwarding = cli(["forward", "box", `8080:${local}`], (call) => machine.grant(call), machine);
-    await listening();
+    await listening(forwarding);
     const socket = netConnect({ port: local, host: "127.0.0.1" });
     socket.on("error", () => {});
     await new Promise((done) => socket.on("close", done));

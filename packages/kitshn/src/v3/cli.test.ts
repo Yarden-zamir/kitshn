@@ -89,6 +89,30 @@ describe("kitshn check", () => {
     expect(server.calls).toHaveLength(0);
   });
 
+  it("checks an Active Site config with the schema of the Worker and the rules of site.configure", async () => {
+    files({
+      "kitshn.recipe.ts": recipe(`{ web: site({
+        output: "dist",
+        kv: true,
+        queries: { mine: { sql: "SELECT * FROM rows WHERE created_by = :me" } },
+        inbound: { gh: { auth: "wire", target: { kind: "collection", collection: "events" } } },
+        crons: { tick: { schedule: "*/5 * * * *", hook: "missing" } },
+      }) }`),
+    });
+    expect(await cli(["check"], () => run(null))).toBe(EXIT.failed);
+    const text = err.join("\n");
+    expect(text).toContain("web.site.active.inbound.gh.target");
+    expect(text).toContain("web.site.active.crons.tick.hook");
+    err.length = 0;
+    files({
+      "kitshn.recipe.ts": recipe(
+        `{ web: site({ output: "dist", queries: { bad: { sql: "DELETE FROM rows" } } }) }`,
+      ),
+    });
+    expect(await cli(["check"], () => run(null))).toBe(EXIT.failed);
+    expect(err.join("\n")).toContain("web.site.active.queries.bad");
+  });
+
   it("marks the card of a compose or cf-app app without card as found on deploy", async () => {
     files({
       "kitshn.recipe.ts": recipe(
@@ -385,6 +409,40 @@ describe("kitshn deploy", () => {
       "the env of app-web-1-prod is not ready: LOG is not one of debug, info; DB is missing",
     );
     expect(op("compose.deploy")).toBeUndefined();
+  });
+
+  it("sends the Active Site config with site.configure after the files, and only when the recipe has one", async () => {
+    const active = `state: true, live: true, collections: { todos: {} }`;
+    files({
+      "kitshn.recipe.ts": recipe(
+        `{ board: site({ output: "dist", ${active} }), docs: site({ output: "dist" }) }`,
+      ),
+      "dist/index.html": "<h1>hi</h1>",
+    });
+    const answer = (call: Recorded): Reply =>
+      call.path === "/op/files.publish" ? run({ key: "files/x" }) : run({ changeId: "c1" });
+    expect(await cli(["deploy"], answer)).toBe(EXIT.ok);
+    const configures = server.calls.filter((call) => call.path === "/op/site.configure");
+    expect(configures.map((call) => call.input)).toEqual([
+      { cardId: "board", active: { state: true, live: true, collections: { todos: {} } } },
+    ]);
+    const paths = server.calls.map((call) => call.path);
+    expect(paths.indexOf("/op/site.configure")).toBeGreaterThan(paths.indexOf("/op/files.publish"));
+  });
+
+  it("exits 3 when site.configure waits for approval, with the files published", async () => {
+    files({
+      "kitshn.recipe.ts": recipe(`{ board: site({ output: "dist", kv: true }) }`),
+      "dist/index.html": "<h1>hi</h1>",
+    });
+    const code = await cli(["deploy"], (call) =>
+      call.path === "/op/site.configure" ? ask("ask-site") : run({ key: "files/x" }),
+    );
+    expect(code).toBe(EXIT.asked);
+    expect(err.join("\n")).toContain(
+      `site.configure waits for approval. Approve it here: ${server.url}/ask/ask-site`,
+    );
+    expect(op("files.publish")).toBeDefined();
   });
 
   it("asks for the first deploy of an app without card", async () => {
