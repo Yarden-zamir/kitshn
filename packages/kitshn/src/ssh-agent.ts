@@ -317,6 +317,17 @@ export function shownName(bytes: Uint8Array): string {
   return chars.length > MAX_SHOWN_CHARS ? `${chars.slice(0, MAX_SHOWN_CHARS).join("")}…` : text;
 }
 
+/** Strips control/bidi characters from arbitrary text before printing it to a terminal. */
+export function sanitizeTerminalText(text: string): string {
+  return text.replace(CONTROL_OR_BIDI, "?");
+}
+
+/** Short 8-hex-char SHA-256 digest tag so an approver can match the terminal prompt to the Ask screen. */
+async function digestTag(data: Uint8Array, sha256: Sha256): Promise<string> {
+  const hash = await sha256(data);
+  return Array.from(hash.subarray(0, 4), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
 /** RFC 4252 section 7: the message number of a user authentication request. */
 const SSH_MSG_USERAUTH_REQUEST = 50;
 /** The method of a public key login, and the host-bound one of OpenSSH 8.9 that adds the host key of the server. */
@@ -325,7 +336,9 @@ const SSHSIG_MAGIC = utf8("SSHSIG");
 const SSHSIG_HASHES: Readonly<Record<string, number>> = { sha256: 32, sha512: 64 };
 
 /** The login of `data`, or null when it is no well-formed public key login request. */
-function userauthOf(data: Uint8Array): { user: Uint8Array; keyBlob: Uint8Array } | null {
+function userauthOf(
+  data: Uint8Array,
+): { user: Uint8Array; keyBlob: Uint8Array; hostKey: Uint8Array | null } | null {
   try {
     const reader = new SshReader(data);
     const sessionId = reader.string();
@@ -336,9 +349,9 @@ function userauthOf(data: Uint8Array): { user: Uint8Array; keyBlob: Uint8Array }
     if (!PUBLICKEY_METHODS.has(method) || !reader.boolean()) return null;
     reader.string();
     const keyBlob = reader.string();
-    if (method !== "publickey") reader.string();
+    const hostKey = method === "publickey" ? null : reader.string();
     reader.end();
-    return { user, keyBlob };
+    return { user, keyBlob, hostKey };
   } catch {
     return null;
   }
@@ -351,7 +364,8 @@ function sshsigOf(data: Uint8Array): Uint8Array | null {
     const reader = new SshReader(data.subarray(SSHSIG_MAGIC.byteLength));
     const namespace = reader.string();
     reader.string();
-    const hashLength = SSHSIG_HASHES[reader.text()];
+    const hashAlg = reader.text();
+    const hashLength = Object.hasOwn(SSHSIG_HASHES, hashAlg) ? SSHSIG_HASHES[hashAlg] : undefined;
     const hash = reader.string();
     reader.end();
     if (namespace.byteLength === 0 || hashLength !== hash.byteLength) return null;
@@ -363,30 +377,40 @@ function sshsigOf(data: Uint8Array): Uint8Array | null {
 
 /**
  * What the bytes of a sign request sign, in words that an approver reads: a login (`ssh-auth`), a signed message such
- * as a git commit (`sshsig`), or anything else (`raw`). Throws for empty or oversized data, and for a login whose key
- * is not `keyBlob`, so a signature never carries a key that the approver did not see.
+ * as a git commit (`sshsig`), or anything else (`raw`). Each summary carries a short digest tag of `data` (and the
+ * server host key fingerprint for host-bound logins) so two requests can always be told apart. Throws for empty or
+ * oversized data, and for a login whose key is not `keyBlob`.
  */
-export function describeSignPayload(data: Uint8Array, keyBlob: Uint8Array): SignPayload {
+export async function describeSignPayload(
+  data: Uint8Array,
+  keyBlob: Uint8Array,
+  sha256: Sha256 = webSha256,
+): Promise<SignPayload> {
   if (data.byteLength === 0) throw new Error("the data to sign is empty");
   if (data.byteLength > MAX_SSH_SIGN_DATA)
     throw new Error(`the data to sign has ${data.byteLength} bytes, over ${MAX_SSH_SIGN_DATA}`);
+  const tag = await digestTag(data, sha256);
   const login = userauthOf(data);
   if (login !== null) {
     if (!equalBytes(login.keyBlob, keyBlob))
       throw new Error("the login names another key than the one asked");
-    return { purpose: "ssh-auth", summary: `SSH login as ${shownName(login.user)}` };
+    const hostPart =
+      login.hostKey !== null && login.hostKey.byteLength > 0
+        ? ` on host ${await fingerprintOf(login.hostKey, sha256)}`
+        : "";
+    return { purpose: "ssh-auth", summary: `SSH login as ${shownName(login.user)}${hostPart} (#${tag})` };
   }
   const namespace = sshsigOf(data);
-  if (namespace !== null) return { purpose: "sshsig", summary: `SSHSIG ${shownName(namespace)}` };
-  return { purpose: "raw", summary: `raw payload (${data.byteLength} bytes)` };
+  if (namespace !== null) return { purpose: "sshsig", summary: `SSHSIG ${shownName(namespace)} (#${tag})` };
+  return { purpose: "raw", summary: `raw payload (${data.byteLength} bytes, #${tag})` };
 }
 
-/** Why `flags` is no flag set for a key of `keyType`, or null. Only an RSA key takes the SHA-2 flags. */
+/** Why `flags` is no flag set for a key of `keyType`, or null. Only RSA keys/certs take the SHA-2 flags. */
 export function signFlagsProblem(keyType: string, flags: number): string | null {
   if (!Number.isInteger(flags) || flags < 0) return "the flags are no non-negative integer";
-  if (keyType === "ssh-rsa")
+  if (keyType === "ssh-rsa" || keyType === "ssh-rsa-cert-v01@openssh.com")
     return [0, SSH_AGENT_RSA_SHA2_256, SSH_AGENT_RSA_SHA2_512].includes(flags)
       ? null
-      : `an ssh-rsa key takes the flags 0, ${SSH_AGENT_RSA_SHA2_256} or ${SSH_AGENT_RSA_SHA2_512}, not ${flags}`;
+      : `an ${keyType} key takes the flags 0, ${SSH_AGENT_RSA_SHA2_256} or ${SSH_AGENT_RSA_SHA2_512}, not ${flags}`;
   return flags === 0 ? null : `an ${keyType} key takes no flags, not ${flags}`;
 }

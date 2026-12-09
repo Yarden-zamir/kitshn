@@ -2,7 +2,16 @@
 // `.pub` line, which holds the comment. `kitshn ssh-agent init` writes it, and the `ssh-agent` plugin of the daemon
 // reads it on each call, so a new key needs no restart. Node only (node:crypto, node:fs); Bun runs it too.
 import { createPrivateKey, createPublicKey, generateKeyPairSync, sign, type KeyObject } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import {
   MANAGED_KEY_FILE,
@@ -32,6 +41,10 @@ export function keyBlobOf(key: KeyObject): Uint8Array {
 export function readManagedKey(data: string): ManagedKey | null {
   const path = managedKeyPath(data);
   if (!existsSync(path)) return null;
+  const stat = lstatSync(path);
+  if (!stat.isFile()) throw new Error("the managed key is not a regular file");
+  if (process.platform !== "win32" && (stat.mode & 0o077) !== 0)
+    throw new Error("the managed key is readable by other users; chmod 0600 it");
   const privateKey = createPrivateKey(readFileSync(path, "utf8"));
   const keyBlob = keyBlobOf(privateKey);
   let comment = "";
@@ -56,7 +69,8 @@ export function writeManagedKey(data: string, comment: string, force: boolean): 
   chmodSync(folder, 0o700);
   const { privateKey } = generateKeyPairSync("ed25519");
   const pem = privateKey.export({ format: "pem", type: "pkcs8" });
-  writeFileSync(`${path}.new`, pem, { mode: 0o600 });
+  rmSync(`${path}.new`, { force: true });
+  writeFileSync(`${path}.new`, pem, { mode: 0o600, flag: "wx" });
   renameSync(`${path}.new`, path);
   const keyBlob = keyBlobOf(privateKey);
   writeFileSync(`${path}.pub`, `${publicKeyLine(keyBlob, comment)}\n`, { mode: 0o644 });

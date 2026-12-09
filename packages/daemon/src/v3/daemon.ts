@@ -567,6 +567,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
       data,
       upstream: options.sshAgentUpstream === undefined ? sshAgent.upstream : options.sshAgentUpstream,
       allow: sshAgent.allow,
+      allowRaw: sshAgent.allowRaw,
       ownSockets: [
         options.pluginSocket,
         ...(process.platform === "win32" ? [] : [linkSocketPath(data, options.pluginSocket, pluginAccess)]),

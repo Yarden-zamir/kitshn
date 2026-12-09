@@ -55,19 +55,28 @@ export interface SshAgentOptions {
   readonly allow: ReadonlySet<string> | null;
   /** The sockets of this daemon, which an upstream never is. */
   readonly ownSockets: readonly string[];
+  /** Allow blind `raw` payloads (off by default; set via `KITSHN_SSH_AGENT_ALLOW_RAW=1`). */
+  readonly allowRaw?: boolean;
   readonly log: (text: string) => void;
   readonly upstreamTimeoutMs?: number;
 }
 
-/** The options of the environment of the daemon: `KITSHN_SSH_AGENT_UPSTREAM` and `KITSHN_SSH_AGENT_ALLOW`. */
+/** The options of the environment of the daemon: `KITSHN_SSH_AGENT_UPSTREAM`, `KITSHN_SSH_AGENT_ALLOW` and `KITSHN_SSH_AGENT_ALLOW_RAW`. */
 export function sshAgentEnv(env: Readonly<Record<string, string | undefined>>) {
-  const allow = (env["KITSHN_SSH_AGENT_ALLOW"] ?? "")
-    .split(",")
-    .map((entry) => entry.trim())
-    .filter((entry) => entry !== "");
+  const rawAllow = env["KITSHN_SSH_AGENT_ALLOW"];
+  const allow =
+    rawAllow === undefined || rawAllow === ""
+      ? null
+      : new Set(
+          rawAllow
+            .split(",")
+            .map((entry) => entry.trim())
+            .filter((entry) => entry !== ""),
+        );
   return {
     upstream: env["KITSHN_SSH_AGENT_UPSTREAM"] || null,
-    allow: allow.length === 0 ? null : new Set(allow),
+    allow,
+    allowRaw: env["KITSHN_SSH_AGENT_ALLOW_RAW"] === "1",
   };
 }
 
@@ -135,14 +144,18 @@ export function sshAgentPlugin(options: SshAgentOptions): MachinePlugin {
   /** The keys of every source that is on, after the allowlist; the first source wins a key that two hold. */
   async function keys(): Promise<Key[]> {
     const found: Key[] = [];
-    const managed = readManagedKey(options.data);
-    if (managed !== null)
-      found.push({
-        keyBlob: managed.keyBlob,
-        comment: managed.comment,
-        fingerprint: await fingerprintOf(managed.keyBlob),
-        sign: async (data) => signEd25519(managed.privateKey, data),
-      });
+    try {
+      const managed = readManagedKey(options.data);
+      if (managed !== null)
+        found.push({
+          keyBlob: managed.keyBlob,
+          comment: managed.comment,
+          fingerprint: await fingerprintOf(managed.keyBlob),
+          sign: async (data) => signEd25519(managed.privateKey, data),
+        });
+    } catch (error) {
+      options.log(`ssh-agent: managed key not loaded: ${errorText(error)}`);
+    }
     if (upstream !== null && problem === null) {
       try {
         const listed = parseIdentitiesAnswer(await askAgent(upstream, identitiesRequest(), timeoutMs));
@@ -182,7 +195,7 @@ export function sshAgentPlugin(options: SshAgentOptions): MachinePlugin {
       },
       [SSH_SIGN_OP]: {
         mode: "call",
-        level: "use",
+        level: "control",
         ask: { text: "sign {purpose} ({summary}) with {fingerprint} on {card}", secret: ["data"] },
         async run(context) {
           const input = decode(SignInput, context.input);
@@ -196,7 +209,11 @@ export function sshAgentPlugin(options: SshAgentOptions): MachinePlugin {
             throw new Error("invalid: the fingerprint is not the one of the key");
           const flagsProblem = signFlagsProblem(keyTypeOf(keyBlob), flags);
           if (flagsProblem !== null) throw new Error(`invalid: ${flagsProblem}`);
-          const payload = describeSignPayload(data, keyBlob);
+          const payload = await describeSignPayload(data, keyBlob);
+          if (payload.purpose === "raw" && options.allowRaw !== true)
+            throw new Error(
+              "invalid: raw SSH signing is disabled on this machine (set KITSHN_SSH_AGENT_ALLOW_RAW=1 to allow)",
+            );
           if (payload.purpose !== input.purpose || payload.summary !== input.summary)
             throw new Error(
               `invalid: the data signs ${payload.purpose} (${payload.summary}), not ${input.purpose} (${input.summary})`,

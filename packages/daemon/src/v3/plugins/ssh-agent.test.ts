@@ -32,21 +32,21 @@ afterEach(() => {
   for (const server of servers.splice(0)) server.close();
 });
 
-function host(data: string, extra: { upstream?: string; allow?: string[] } = {}) {
+function host(data: string, extra: { upstream?: string; allow?: string[]; allowRaw?: boolean } = {}) {
   const logs: string[] = [];
-  const plugins = new PluginHost([
-    sshAgentPlugin({
-      data,
-      upstream: extra.upstream ?? null,
-      allow: extra.allow === undefined ? null : new Set(extra.allow),
-      ownSockets: [join(data, "plugins.sock")],
-      log: (line) => void logs.push(line),
-      upstreamTimeoutMs: 2000,
-    }),
-  ]);
+  const plugin = sshAgentPlugin({
+    data,
+    upstream: extra.upstream ?? null,
+    allow: extra.allow === undefined ? null : new Set(extra.allow),
+    ...(extra.allowRaw === undefined ? {} : { allowRaw: extra.allowRaw }),
+    ownSockets: [join(data, "plugins.sock")],
+    log: (line) => void logs.push(line),
+    upstreamTimeoutMs: 2000,
+  });
+  const plugins = new PluginHost([plugin]);
   const call = (op: string, input: Record<string, unknown>) =>
     plugins.call(op, { cardId: C("m1"), caller: owner, input: { cardId: "m1", ...input } });
-  return { call, logs };
+  return { call, logs, plugin };
 }
 
 /** A login request that signs `keyBlob`, as OpenSSH builds it. */
@@ -69,7 +69,7 @@ async function signInput(keyBlob: Uint8Array, data: Uint8Array) {
     keyBlob: base64Of(keyBlob),
     data: base64Of(data),
     flags: 0,
-    ...describeSignPayload(data, keyBlob),
+    ...(await describeSignPayload(data, keyBlob)),
   };
 }
 
@@ -212,13 +212,32 @@ describe("ssh-agent plugin", () => {
     rmSync(folder, { recursive: true, force: true });
   });
 
-  it("reads the upstream and the allowlist from the environment", () => {
-    expect(sshAgentEnv({})).toEqual({ upstream: null, allow: null });
+  it("reads the upstream, allowlist (fail-closed on blank), and allowRaw from the environment, and requires control on sign", async () => {
+    expect(sshAgentEnv({})).toEqual({ upstream: null, allow: null, allowRaw: false });
+    expect(sshAgentEnv({ KITSHN_SSH_AGENT_ALLOW: " , " })).toEqual({
+      upstream: null,
+      allow: new Set(),
+      allowRaw: false,
+    });
     expect(
       sshAgentEnv({
         KITSHN_SSH_AGENT_UPSTREAM: "/run/agent",
         KITSHN_SSH_AGENT_ALLOW: " SHA256:a, ,SHA256:b",
+        KITSHN_SSH_AGENT_ALLOW_RAW: "1",
       }),
-    ).toEqual({ upstream: "/run/agent", allow: new Set(["SHA256:a", "SHA256:b"]) });
+    ).toEqual({ upstream: "/run/agent", allow: new Set(["SHA256:a", "SHA256:b"]), allowRaw: true });
+
+    const data = tempFolder();
+    const { keyBlob, privateKey } = writeManagedKey(data, "box", false);
+    const closed = host(data);
+    expect(closed.plugin.ops[SSH_SIGN_OP]?.level).toBe("control");
+    await expect(closed.call(SSH_SIGN_OP, await signInput(keyBlob, utf8("blind")))).rejects.toThrow(
+      "raw SSH signing is disabled",
+    );
+    const open = host(data, { allowRaw: true });
+    const rawSig = (await open.call(SSH_SIGN_OP, await signInput(keyBlob, utf8("blind")))) as {
+      signature: string;
+    };
+    expect(verifies(createPublicKey(privateKey), utf8("blind"), rawSig.signature)).toBe(true);
   });
 });

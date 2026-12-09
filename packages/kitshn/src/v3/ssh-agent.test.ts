@@ -156,14 +156,14 @@ describe("kitshn ssh-agent", () => {
     ]);
     const data = loginData();
     expect(verifies(data, await request(path, signRequest(keyBlob, data, 0)))).toBe(true);
-    expect(signCalls()[0]!.input).toEqual({
+    expect(signCalls()[0]!.input).toMatchObject({
       cardId: "place-1",
       fingerprint: await fingerprintOf(keyBlob),
       keyBlob: base64Of(keyBlob),
       data: base64Of(data),
       flags: 0,
       purpose: "ssh-auth",
-      summary: "SSH login as deploy",
+      summary: expect.stringMatching(/^SSH login as deploy \(#[0-9a-f]{8}\)$/),
     });
     stopSignal!();
     expect(await exit).toBe(EXIT.ok);
@@ -187,9 +187,13 @@ describe("kitshn ssh-agent", () => {
     expect(verifies(data, await request(path, signRequest(keyBlob, data, 0)))).toBe(true);
     const [first, second] = signCalls();
     expect(second!.input).toEqual(first!.input);
-    expect((first!.input as { summary: string }).summary).toBe("SSHSIG git");
+    expect((first!.input as { summary: string }).summary).toMatch(/^SSHSIG git \(#[0-9a-f]{8}\)$/);
     expect(
-      lines.some((line) => line.includes(`${SSH_SIGN_OP} waits for approval: ${server!.url}/ask/a1`)),
+      lines.some(
+        (line) =>
+          line.includes(`${SSH_SIGN_OP} (SSHSIG git (#`) &&
+          line.includes(`waits for approval: ${server!.url}/ask/a1`),
+      ),
     ).toBe(true);
     stopSignal!();
     expect(await exit).toBe(EXIT.ok);
@@ -272,5 +276,28 @@ describe("kitshn ssh-agent", () => {
     expect(await runCli(["ssh-agent", "list", "--target", "home"], io())).toBe(EXIT.ok);
     expect(lines).toEqual([`${await fingerprintOf(keyBlob)} home key (ssh-ed25519)`]);
     expect(await runCli(["ssh-agent", "init"], io())).toBe(EXIT.usage);
+  });
+
+  it("cancels a pending Ask on timeout so abandoned Asks do not linger", async () => {
+    const cancelled: string[] = [];
+    const base = daemon(
+      () => ask("a-timeout"),
+      () => "pending",
+    );
+    const { path, exit } = await agent(
+      (call) => {
+        if (call.path === "/op/ask.cancel") {
+          cancelled.push(String((call.input as { askId?: string }).askId));
+          return run({});
+        }
+        return base(call);
+      },
+      ["--ask-timeout", "0.05"],
+    );
+    const data = loginData();
+    expect(await request(path, signRequest(keyBlob, data, 0))).toEqual(Uint8Array.of(SSH_AGENT.FAILURE));
+    expect(cancelled).toEqual(["a-timeout"]);
+    stopSignal!();
+    expect(await exit).toBe(EXIT.ok);
   });
 });

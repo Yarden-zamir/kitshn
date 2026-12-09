@@ -25,12 +25,13 @@ import {
   parsePublicKeyLine,
   parseRequest,
   publicKeyLine,
+  sanitizeTerminalText,
   signResponse,
   takeFrames,
 } from "../ssh-agent.ts";
 import { managedKeyPath, writeManagedKey } from "../ssh-key.ts";
 import { askLink, type CallOptions } from "./client.ts";
-import { EXIT, callData, dataOf, isRecord, usage, type CliIo } from "./common.ts";
+import { EXIT, dataOf, isRecord, usage, type CliIo } from "./common.ts";
 import { exitOf, listen, machineOf, pollAsk, type Place, type Remote } from "./remote.ts";
 
 export const SSH_AGENT_OPTIONS = {
@@ -157,7 +158,10 @@ async function printKeys(io: CliIo, keys: readonly Listed[], json: boolean) {
       ),
     );
   if (keys.length === 0) io.err("kitshn: no SSH keys.");
-  for (const key of keys) io.out(`${key.fingerprint} ${key.comment} (${keyTypeOf(key.keyBlob)})`);
+  for (const key of keys)
+    io.out(
+      `${key.fingerprint} ${sanitizeTerminalText(key.comment)} (${sanitizeTerminalText(keyTypeOf(key.keyBlob))})`,
+    );
 }
 
 async function listLocal(io: CliIo, data: string, json: boolean): Promise<number> {
@@ -172,9 +176,56 @@ async function listLocal(io: CliIo, data: string, json: boolean): Promise<number
   return EXIT.ok;
 }
 
+/** Calls `op` and waits for an Ask if needed, cancelling the Ask on timeout or abort so none lingers pending. */
+async function callWithAsk(
+  remote: Remote,
+  op: string,
+  input: object,
+  label: string,
+  askTimeoutMs: number,
+  signal?: AbortSignal,
+): Promise<unknown> {
+  const { client, io } = remote;
+  if (signal?.aborted) return fail(`cancelled ${label} before sending`);
+  let answer = await client.call(op, input);
+  if (!answer.ok && "askId" in answer) {
+    const { askId } = answer;
+    io.err(`kitshn: ${op} (${label}) waits for approval: ${askLink(client.server, askId)}`);
+    const { state } = await pollAsk(remote, askId, askTimeoutMs, signal);
+    if (state !== "approved") {
+      if (state === "pending" || state === "aborted") {
+        await client.call("ask.cancel", { askId }).catch(() => {});
+      }
+      return fail(
+        state === "aborted"
+          ? `cancelled ${label} after the client disconnected`
+          : state === "pending"
+            ? `the Ask of ${label} got no answer in ${askTimeoutMs / 1000} s`
+            : `the Ask of ${label} is ${state}`,
+      );
+    }
+    if (signal?.aborted) return fail(`cancelled ${label} after approval`);
+    // The approval binds this exact input, so the same call now runs once.
+    answer = await client.call(op, input);
+  }
+  return dataOf(client, op, answer);
+}
+
 /** The keys that `machine` offers, checked: each blob must be base64 and its fingerprint is computed here. */
-async function remoteKeys(remote: Remote, machine: Place): Promise<Listed[]> {
-  const data = await callData(remote.client, SSH_IDENTITIES_OP, { cardId: machine.placeId });
+async function remoteKeys(
+  remote: Remote,
+  machine: Place,
+  askTimeoutMs: number = ASK_TIMEOUT_MS,
+  signal?: AbortSignal,
+): Promise<Listed[]> {
+  const data = await callWithAsk(
+    remote,
+    SSH_IDENTITIES_OP,
+    { cardId: machine.placeId },
+    `list keys on ${machine.name}`,
+    askTimeoutMs,
+    signal,
+  );
   const identities = isRecord(data) ? data["identities"] : undefined;
   if (!Array.isArray(identities)) return fail(`${SSH_IDENTITIES_OP} answered no identities.`);
   return Promise.all(
@@ -202,31 +253,18 @@ async function remoteSign(
   machine: Place,
   request: { readonly keyBlob: Uint8Array; readonly data: Uint8Array; readonly flags: number },
   askTimeoutMs: number,
+  signal: AbortSignal,
 ): Promise<Uint8Array> {
-  const { client, io } = remote;
+  const { io } = remote;
   const input: SshSignInput & { readonly cardId: string } = {
     cardId: machine.placeId,
     fingerprint: await fingerprintOf(request.keyBlob),
     keyBlob: base64Of(request.keyBlob),
     data: base64Of(request.data),
     flags: request.flags,
-    ...describeSignPayload(request.data, request.keyBlob),
+    ...(await describeSignPayload(request.data, request.keyBlob)),
   };
-  let answer = await client.call(SSH_SIGN_OP, input);
-  if (!answer.ok && "askId" in answer) {
-    const { askId } = answer;
-    io.err(`kitshn: ${SSH_SIGN_OP} waits for approval: ${askLink(client.server, askId)}`);
-    const { state } = await pollAsk(remote, askId, askTimeoutMs);
-    if (state !== "approved")
-      return fail(
-        state === "pending"
-          ? `the Ask of ${input.summary} got no answer in ${askTimeoutMs / 1000} s`
-          : `the Ask of ${input.summary} is ${state}`,
-      );
-    // The approval binds this exact input, so the same call now runs once.
-    answer = await client.call(SSH_SIGN_OP, input);
-  }
-  const data = dataOf(client, SSH_SIGN_OP, answer);
+  const data = await callWithAsk(remote, SSH_SIGN_OP, input, input.summary, askTimeoutMs, signal);
   const signature = isRecord(data) ? data["signature"] : undefined;
   if (typeof signature !== "string") return fail(`${SSH_SIGN_OP} answered no signature.`);
   io.err(`kitshn: signed ${input.summary} with ${input.fingerprint} on ${machine.name}`);
@@ -234,12 +272,19 @@ async function remoteSign(
 }
 
 /** The reply to one client message. Every failure is `SSH_AGENT_FAILURE`, with its reason on stderr. */
-async function reply(remote: Remote, machine: Place, message: Uint8Array, askTimeoutMs: number) {
+async function reply(
+  remote: Remote,
+  machine: Place,
+  message: Uint8Array,
+  askTimeoutMs: number,
+  signal: AbortSignal,
+) {
   try {
     const request = parseRequest(message);
-    if (request.type === "identities") return identitiesAnswer(await remoteKeys(remote, machine));
+    if (request.type === "identities")
+      return identitiesAnswer(await remoteKeys(remote, machine, askTimeoutMs, signal));
     if (request.type === "sign")
-      return signResponse(await remoteSign(remote, machine, request, askTimeoutMs));
+      return signResponse(await remoteSign(remote, machine, request, askTimeoutMs, signal));
     // Adding, removing, locking and every extension stay refused: the keys live on the target machine.
     return failureMessage();
   } catch (error) {
@@ -248,12 +293,16 @@ async function reply(remote: Remote, machine: Place, message: Uint8Array, askTim
   }
 }
 
-/** Reads framed messages from one client and answers them in order. */
+/** Reads framed messages from one client and answers them in order; stops work when the client leaves. */
 function serveClient(
   socket: Socket,
-  answer: (message: Uint8Array) => Promise<Uint8Array>,
+  signal: AbortSignal,
+  answer: (message: Uint8Array, signal: AbortSignal) => Promise<Uint8Array>,
   log: (line: string) => void,
 ) {
+  const clientAbort = new AbortController();
+  const abortClient = () => clientAbort.abort();
+  signal.addEventListener("abort", abortClient, { once: true });
   let buffer: Uint8Array = new Uint8Array(0);
   let queued = 0;
   let chain = Promise.resolve();
@@ -263,7 +312,11 @@ function serveClient(
     socket.destroy();
   };
   socket.on("error", () => {});
-  socket.on("close", () => clearTimeout(stall));
+  socket.on("close", () => {
+    clearTimeout(stall);
+    signal.removeEventListener("abort", abortClient);
+    clientAbort.abort();
+  });
   socket.on("data", (chunk: Uint8Array) => {
     let messages: Uint8Array[];
     try {
@@ -277,12 +330,15 @@ function serveClient(
     if (queued + messages.length > MAX_QUEUED) return drop(`more than ${MAX_QUEUED} requests at once`);
     for (const message of messages) {
       queued++;
-      chain = chain
-        .then(() => answer(message))
-        .then((bytes) => {
+      chain = chain.then(async () => {
+        try {
+          if (socket.destroyed || clientAbort.signal.aborted) return;
+          const bytes = await answer(message, clientAbort.signal);
+          if (!socket.destroyed && !clientAbort.signal.aborted) socket.write(frame(bytes));
+        } finally {
           queued--;
-          if (!socket.destroyed) socket.write(frame(bytes));
-        });
+        }
+      });
     }
   });
 }
@@ -331,6 +387,7 @@ async function serve(remote: Remote, target: string, options: ServeOptions): Pro
   const temp = options.socket === null ? mkdtempSync(join(tmpdir(), `${SSH_AGENT_SOCKET_PREFIX}-`)) : null;
   const path = temp === null ? options.socket! : join(temp, "agent.sock");
   const sockets = new Set<Socket>();
+  const serverAbort = new AbortController();
   let server: Server | null = null;
   let child: ChildProcess | null = null;
   let bound = false;
@@ -340,9 +397,15 @@ async function serve(remote: Remote, target: string, options: ServeOptions): Pro
     server = createServer((socket) => {
       sockets.add(socket);
       socket.on("close", () => sockets.delete(socket));
-      serveClient(socket, (message) => reply(remote, machine, message, options.askTimeoutMs), io.err);
+      serveClient(
+        socket,
+        serverAbort.signal,
+        (message, clientSignal) => reply(remote, machine, message, options.askTimeoutMs, clientSignal),
+        io.err,
+      );
     });
     await listen(server, path);
+    server.on("error", (error) => io.err(`kitshn: ssh-agent server error: ${errorText(error)}`));
     bound = true;
     chmodSync(path, 0o600);
     if (options.command.length > 0) {
@@ -359,6 +422,7 @@ async function serve(remote: Remote, target: string, options: ServeOptions): Pro
     return EXIT.ok;
   } finally {
     stop();
+    serverAbort.abort();
     for (const socket of sockets) socket.destroy();
     server?.close();
     if (bound) rmSync(path, { force: true });

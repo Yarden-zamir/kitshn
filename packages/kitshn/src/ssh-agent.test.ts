@@ -136,54 +136,64 @@ describe("keys", () => {
 });
 
 describe("describeSignPayload", () => {
-  it("names a login and its user", () => {
-    expect(describeSignPayload(login(keyA, "deploy"), keyA)).toEqual({
-      purpose: "ssh-auth",
-      summary: "SSH login as deploy",
-    });
-    expect(describeSignPayload(login(keyA, "root", "publickey-hostbound-v00@openssh.com"), keyA)).toEqual({
-      purpose: "ssh-auth",
-      summary: "SSH login as root",
-    });
-  });
-
-  it("refuses a login that names another key than the one asked", () => {
-    expect(() => describeSignPayload(login(keyB), keyA)).toThrow("another key");
-  });
-
-  it("names an SSHSIG message by its namespace", () => {
-    expect(describeSignPayload(sshsig("git"), keyA)).toEqual({ purpose: "sshsig", summary: "SSHSIG git" });
-    expect(describeSignPayload(sshsig("file", "sha256", 32), keyA).summary).toBe("SSHSIG file");
-    // A hash of the wrong length is no SSHSIG message.
-    expect(describeSignPayload(sshsig("git", "sha512", 32), keyA).purpose).toBe("raw");
-  });
-
-  it("shows control, invisible and bidi characters as ? so an Ask cannot be disguised", () => {
-    expect(describeSignPayload(login(keyA, "root‮​x\nGranted"), keyA).summary).toBe(
-      "SSH login as root??x?Granted",
+  it("names a login, its user, host key fingerprint (when host-bound) and short digest", async () => {
+    const plain = await describeSignPayload(login(keyA, "deploy"), keyA);
+    expect(plain.purpose).toBe("ssh-auth");
+    expect(plain.summary).toMatch(/^SSH login as deploy \(#[0-9a-f]{8}\)$/);
+    const hostbound = await describeSignPayload(
+      login(keyA, "root", "publickey-hostbound-v00@openssh.com"),
+      keyA,
     );
-    expect(describeSignPayload(sshsig("git\u0007⁦"), keyA).summary).toBe("SSHSIG git??");
-    expect(describeSignPayload(login(keyA, "a".repeat(100)), keyA).summary).toBe(
-      `SSH login as ${"a".repeat(64)}…`,
-    );
-    expect(describeSignPayload(login(keyA, Uint8Array.of(0xff, 0x41)), keyA).summary).toBe("SSH login as �A");
+    expect(hostbound.purpose).toBe("ssh-auth");
+    expect(hostbound.summary).toMatch(/^SSH login as root on host SHA256:[A-Za-z0-9+/]+ \(#[0-9a-f]{8}\)$/);
   });
 
-  it("calls anything else raw and refuses empty or oversized data", () => {
-    expect(describeSignPayload(utf8("hello"), keyA)).toEqual({
-      purpose: "raw",
-      summary: "raw payload (5 bytes)",
-    });
-    expect(() => describeSignPayload(new Uint8Array(0), keyA)).toThrow("empty");
-    expect(() => describeSignPayload(new Uint8Array(64 * 1024 + 1), keyA)).toThrow("over 65536");
+  it("refuses a login that names another key than the one asked", async () => {
+    await expect(describeSignPayload(login(keyB), keyA)).rejects.toThrow("another key");
+  });
+
+  it("names an SSHSIG message by its namespace and digest", async () => {
+    const git = await describeSignPayload(sshsig("git"), keyA);
+    expect(git.purpose).toBe("sshsig");
+    expect(git.summary).toMatch(/^SSHSIG git \(#[0-9a-f]{8}\)$/);
+    expect((await describeSignPayload(sshsig("file", "sha256", 32), keyA)).summary).toMatch(
+      /^SSHSIG file \(#[0-9a-f]{8}\)$/,
+    );
+    // A hash of the wrong length or inherited property name is no SSHSIG message.
+    expect((await describeSignPayload(sshsig("git", "sha512", 32), keyA)).purpose).toBe("raw");
+    expect((await describeSignPayload(sshsig("git", "constructor", 32), keyA)).purpose).toBe("raw");
+  });
+
+  it("shows control, invisible and bidi characters as ? so an Ask cannot be disguised", async () => {
+    expect((await describeSignPayload(login(keyA, "root\u202e\u200bx\nGranted"), keyA)).summary).toMatch(
+      /^SSH login as root\?\?x\?Granted \(#[0-9a-f]{8}\)$/,
+    );
+    expect((await describeSignPayload(sshsig("git\u0007\u2066"), keyA)).summary).toMatch(
+      /^SSHSIG git\?\? \(#[0-9a-f]{8}\)$/,
+    );
+    expect((await describeSignPayload(login(keyA, "a".repeat(100)), keyA)).summary).toMatch(
+      new RegExp(`^SSH login as ${"a".repeat(64)}\u2026 \\(#[0-9a-f]{8}\\)$`),
+    );
+    expect((await describeSignPayload(login(keyA, Uint8Array.of(0xff, 0x41)), keyA)).summary).toMatch(
+      /^SSH login as \ufffdA \(#[0-9a-f]{8}\)$/,
+    );
+  });
+
+  it("calls anything else raw and refuses empty or oversized data", async () => {
+    const raw = await describeSignPayload(utf8("hello"), keyA);
+    expect(raw.purpose).toBe("raw");
+    expect(raw.summary).toMatch(/^raw payload \(5 bytes, #[0-9a-f]{8}\)$/);
+    await expect(describeSignPayload(new Uint8Array(0), keyA)).rejects.toThrow("empty");
+    await expect(describeSignPayload(new Uint8Array(64 * 1024 + 1), keyA)).rejects.toThrow("over 65536");
   });
 });
 
 describe("signFlagsProblem", () => {
-  it("takes the SHA-2 flags only for RSA keys", () => {
+  it("takes the SHA-2 flags only for RSA keys and RSA certificates", () => {
     expect(signFlagsProblem("ssh-ed25519", 0)).toBeNull();
     expect(signFlagsProblem("ssh-ed25519", 2)).toContain("takes no flags");
     expect(signFlagsProblem("ssh-rsa", 4)).toBeNull();
+    expect(signFlagsProblem("ssh-rsa-cert-v01@openssh.com", 4)).toBeNull();
     expect(signFlagsProblem("ssh-rsa", 6)).toContain("0, 2 or 4");
     expect(signFlagsProblem("ssh-rsa", -2)).toContain("non-negative");
   });

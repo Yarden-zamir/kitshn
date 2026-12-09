@@ -1006,14 +1006,29 @@ export async function pollAsk(
   remote: Remote,
   askId: string,
   timeoutMs: number | null,
+  signal?: AbortSignal,
 ): Promise<{ readonly state: string; readonly data: unknown }> {
   const until = timeoutMs === null ? null : Date.now() + timeoutMs;
   const sleep = remote.io.sleep ?? wait;
   for (;;) {
+    if (signal?.aborted) return { state: "aborted", data: null };
     const data = await callData(remote.client, "ask.read", { askId });
+    if (signal?.aborted) return { state: "aborted", data: null };
     const state = isRecord(data) ? text(data["state"]) : "";
     if (state !== "pending" || (until !== null && Date.now() >= until)) return { state, data };
-    await sleep(until === null ? POLL_MS : Math.min(POLL_MS, Math.max(0, until - Date.now())));
+    const delay = until === null ? POLL_MS : Math.min(POLL_MS, Math.max(0, until - Date.now()));
+    if (signal === undefined) {
+      await sleep(delay);
+    } else {
+      await new Promise<void>((done) => {
+        const onAbort = () => done();
+        signal.addEventListener("abort", onAbort, { once: true });
+        void sleep(delay).finally(() => {
+          signal.removeEventListener("abort", onAbort);
+          done();
+        });
+      });
+    }
   }
 }
 
