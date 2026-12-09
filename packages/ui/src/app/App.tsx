@@ -1270,14 +1270,7 @@ function CardPanel({
             read={statsRead(graph, snapshot.viewer, card.id, "compose.stats", now)}
           />
         )}
-        <CardCapabilities
-          card={card}
-          graph={graph}
-          viewer={snapshot.viewer}
-          now={now}
-          store={store}
-          nav={nav}
-        />
+        <CardCapabilities card={card} graph={graph} viewer={snapshot.viewer} now={now} store={store} />
         <AccessMatrix
           graph={graph}
           snapshot={snapshot}

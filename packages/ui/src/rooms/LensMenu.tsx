@@ -1,4 +1,4 @@
-import { cardLook, isMachineCard } from "@kitshn/core/client";
+import { isMachineCard } from "@kitshn/core/client";
 // The lens menu: the Eye button of the topbar and its popover with the base lens (Clean, Links, Access, Placement), the
 // filters of the lens, the overlay switches and the legend. The popover keeps one width for every lens, so nothing
 // jumps when the lens changes; on a phone it spans the screen below the topbar.

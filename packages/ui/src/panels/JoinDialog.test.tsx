@@ -7,7 +7,6 @@ import {
   type OpName,
   type OpResult,
   type PlaceLive,
-  type RoomId,
 } from "@kitshn/core/client";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";

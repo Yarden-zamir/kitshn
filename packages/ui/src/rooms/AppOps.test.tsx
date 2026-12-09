@@ -10,7 +10,6 @@ import {
   type JobId,
   type JobView,
   type MemberId,
-  type RoomId,
   type WireId,
 } from "@kitshn/core/client";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";

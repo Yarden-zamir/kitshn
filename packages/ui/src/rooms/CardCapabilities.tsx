@@ -37,7 +37,6 @@ import type { MenuItem } from "../primitives/Menu.tsx";
 import { Segmented } from "../primitives/Segmented.tsx";
 import { Tag } from "../primitives/Tag.tsx";
 import { MenuButton } from "../viewers/MenuButton.tsx";
-import type { EntityNav } from "./EntityText.tsx";
 import { cardFace, lookName } from "./face.ts";
 import type { RoomsStore } from "./store.ts";
 import "./capabilities.css";
@@ -191,10 +190,9 @@ export interface CardCapabilitiesProps {
   readonly viewer: MemberId;
   readonly now: number;
   readonly store: RoomsStore;
-  readonly nav?: EntityNav | undefined;
 }
 
-export function CardCapabilities({ card, graph, viewer, now, store, nav }: CardCapabilitiesProps) {
+export function CardCapabilities({ card, graph, viewer, now, store }: CardCapabilitiesProps) {
   const [removing, setRemoving] = useState<CapabilityKey | null>(null);
   const keys = capabilityKeys(card);
   const editable = canChange(graph, viewer, card, now);
