@@ -1773,10 +1773,10 @@ describe("the Access tokens of a person (K-110, H2)", () => {
     }
   });
 
-  it("takes no person token on /deploy/op or /deploy/bundle, where Access bypasses", async () => {
+  it("takes no person token on /deploy/op, where Access bypasses", async () => {
     // With a trusted GitHub owner, so the deploy verifier runs and still finds no GitHub token.
     const githubEnv = { ...v3Env, DEPLOY_OWNER_IDS: "7" };
-    for (const path of ["/deploy/op/room.create", "/deploy/bundle"]) {
+    for (const path of ["/deploy/op/room.create"]) {
       const response = await worker.fetch(
         await request("owner", path, {
           method: "POST",

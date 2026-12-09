@@ -24,14 +24,7 @@ import { loadGraph } from "./kernel/graph.ts";
 import { ownerEmails, seedOwners } from "./kernel/owners.ts";
 import { siteLevel, type ContentAnswer } from "./kernel/content.ts";
 import { pauseModeOf } from "./kernel/op.ts";
-import {
-  PASSKEY_PREFIX,
-  createV3Verifier,
-  fromOtherSite,
-  routeKernel,
-  toForwardedCaller,
-  type Verify,
-} from "./kernel/router.ts";
+import { createV3Verifier, routeKernel, toForwardedCaller, type Verify } from "./kernel/router.ts";
 import {
   accessKeys,
   cfAccessPlugin,

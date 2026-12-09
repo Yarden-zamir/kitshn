@@ -980,8 +980,8 @@ describe("card.set_capability", () => {
     const object = await seed();
     // Ana owns the top Room, so she holds every zone and controls every card, and still cannot take app.example.com.
     const taken = await setConfig(object, "ana", "site", {
-      driver: "file",
-      name: "site.txt",
+      driver: "site",
+      file: "site.txt",
       hostname: "APP.example.com",
     });
     expect([taken.status, taken.body.error?.message]).toEqual([
@@ -1000,8 +1000,8 @@ describe("card.set_capability", () => {
     expect(
       (
         await setConfig(object, "ana", "site", {
-          driver: "file",
-          name: "site.txt",
+          driver: "site",
+          file: "site.txt",
           hostname: "site.example.com",
         })
       ).body.ok,
