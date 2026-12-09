@@ -148,12 +148,32 @@ export const ACTION_NOTIFY = ["on-fail", "always", "never"] as const;
 export type ActionNotify = (typeof ACTION_NOTIFY)[number];
 
 /**
+ * What else starts an Action, besides a caller and its `schedule`: `login` when the daemon of its machine starts (a
+ * boot or a login of the user that runs it), `wake` each time the machine connects to kitshn again, `webhook` a
+ * `POST /join/hooks/actions/<card>/<action>` with the token of `actions.webhook_token`. Each such run is a detached Job of
+ * `grantedBy`, as a scheduled one.
+ */
+export const ACTION_TRIGGERS = ["login", "wake", "webhook"] as const;
+export type ActionTrigger = (typeof ACTION_TRIGGERS)[number];
+
+/** What a run that is not a caller's does while the last such run of the Action still runs. Default `forbid`. */
+export const ACTION_CONCURRENCY = ["forbid", "replace"] as const;
+export type ActionConcurrency = (typeof ACTION_CONCURRENCY)[number];
+
+/** The longest `timeoutMs` of an Action: one day. */
+export const ACTION_TIMEOUT_MAX_MS = 24 * 60 * 60 * 1000;
+
+/**
  * A named command of a card (K-1781). `run` is the argv; each `{param}` in it takes the value of that
  * param, inside its one element. `level`: what a caller needs on the card (`action.<name>` at that level). `service`:
  * the Compose service that runs it in its container; without it, it runs on the host, which needs `exec.run` or full
  * `control` on the machine when the Actions are defined. A service name cannot start with `-`, so `docker compose
  * exec` never reads it as an option.
  * - `schedule`: a 5-field UTC cron; kitshn runs the Action then as a detached Job of `grantedBy`.
+ * - `trigger`: `login`, `wake` or `webhook` (`ACTION_TRIGGERS`) also start it as such a Job.
+ * - `concurrency`: `forbid` (the default) skips a scheduled or triggered run while the last one runs; `replace` stops
+ *   the last one first.
+ * - `timeoutMs`: the job-shim stops the program after this long (TERM, then KILL).
  * - `notify`: when a run pushes its caller; a scheduled run pushes `grantedBy`.
  * - `cwd`: the folder of a host Action. `secrets`: stores whose keys the process gets; each needs `use`.
  * - `grantedBy`: the Member who defined the Actions. Only kitshn writes it; a scheduled run checks that Member's Wires.
@@ -175,6 +195,11 @@ export const RecipeAction = Schema.Struct({
     Schema.String.check(Schema.makeFilter((schedule: string) => cronProblem(schedule) ?? undefined)),
   ),
   notify: Schema.optionalKey(Schema.Literals(ACTION_NOTIFY)),
+  trigger: Schema.optionalKey(Schema.Literals(ACTION_TRIGGERS)),
+  concurrency: Schema.optionalKey(Schema.Literals(ACTION_CONCURRENCY)),
+  timeoutMs: Schema.optionalKey(
+    Schema.Int.check(Schema.isBetween({ minimum: 1000, maximum: ACTION_TIMEOUT_MAX_MS })),
+  ),
   cwd: Schema.optionalKey(
     Schema.String.check(
       Schema.isMinLength(1),
@@ -265,13 +290,16 @@ export function buildActionArgv(
  * Actions. `compose`: the card runs Compose services, so an Action may name one.
  */
 export function actionProblems(
-  action: Pick<RecipeAction, "schedule" | "params" | "service" | "cwd">,
+  action: Pick<RecipeAction, "schedule" | "trigger" | "params" | "service" | "cwd">,
   compose: boolean,
 ): readonly { readonly field: string; readonly message: string }[] {
   const problems: { field: string; message: string }[] = [];
-  // A cron fire has no caller to fill params.
-  if (action.schedule !== undefined && action.params !== undefined && Object.keys(action.params).length > 0)
+  // A cron fire or a trigger has no caller to fill params.
+  const hasParams = action.params !== undefined && Object.keys(action.params).length > 0;
+  if (action.schedule !== undefined && hasParams)
     problems.push({ field: "params", message: "A scheduled Action takes no params." });
+  if (action.trigger !== undefined && hasParams)
+    problems.push({ field: "params", message: "A triggered Action takes no params." });
   if (action.service !== undefined && !compose)
     problems.push({ field: "service", message: "Only an Action of a compose app runs in a service." });
   if (action.service !== undefined && action.cwd !== undefined)
@@ -329,10 +357,13 @@ const pluginFields = {
     strategy: Schema.optionalKey(DeployStrategySchema),
     healthcheck: Schema.optionalKey(HealthcheckSchema),
   }),
-  /** A Worker or Workers Static Assets site on the Cloudflare edge. Set `main`, `assets`, or both. */
+  /**
+   * Custom Worker JS on the Cloudflare edge (`main`), with optional static `assets` that it serves first. A site of
+   * static files alone is a `site` app.
+   */
   "cf-app": Schema.Struct({
-    main: Schema.optionalKey(RepoPath),
-    compatibilityDate: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^\d{4}-\d{2}-\d{2}$/))),
+    main: RepoPath,
+    compatibilityDate: Schema.String.check(Schema.isPattern(/^\d{4}-\d{2}-\d{2}$/)),
     compatibilityFlags: Schema.optionalKey(
       Schema.Array(Schema.String.check(Schema.isPattern(/^[a-z0-9_]{1,80}$/))).check(Schema.isMaxLength(20)),
     ),
@@ -348,10 +379,23 @@ const pluginFields = {
     hostname: Schema.optionalKey(Hostnames),
   }),
   /**
-   * Every file under `output`, except dot files (K-805), to a `site` card of the `files` plugin. `active`: the Active
-   * Site config that a deploy sends with `site.configure` after the files; the same schema as the Worker's.
+   * Every file under `output`, except dot files (K-805), to a `site` card. On place-edge each file goes to R2
+   * (`files.publish`) and `active` (the Active Site config, sent with `site.configure` after the files) runs in its
+   * `SiteDO`. On a machine the folder goes over a Session as one release (`deploy.start`), served at `hostname` with
+   * `spa`, `autoindex` and `headers`.
    */
-  site: Schema.Struct({ output: RepoPath, active: Schema.optionalKey(ActiveConfigSchema) }),
+  site: Schema.Struct({
+    output: RepoPath,
+    active: Schema.optionalKey(ActiveConfigSchema),
+    hostname: Schema.optionalKey(Hostnames),
+    spa: Schema.optionalKey(Schema.Boolean),
+    autoindex: Schema.optionalKey(Schema.Boolean),
+    headers: Schema.optionalKey(
+      Schema.Record(Schema.String.check(Schema.isPattern(/^[A-Za-z0-9-]{1,64}$/)), Schema.String).check(
+        Schema.isMaxProperties(20),
+      ),
+    ),
+  }),
   /** One file to a `file` card of the `files` plugin. */
   file: Schema.Struct({ path: RepoPath }),
   /** A game port: DNS records, nftables doors and a relay. */
@@ -360,6 +404,18 @@ const pluginFields = {
     port: Port,
     protocol: Schema.Literals(["tcp", "udp"]),
     srv: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[a-z0-9-]{1,32}$/))),
+  }),
+  /**
+   * One process that the daemon of a machine keeps running, with no Docker: `command` (an argv), `restart` (`always`,
+   * `on-failure` by default, or `never`), and `port` and `hostname` when it serves HTTP. `kitshn apply` puts it on this
+   * machine; `kitshn deploy` on the card of the app.
+   */
+  service: Schema.Struct({
+    command: Command,
+    cwd: Schema.optionalKey(Text.check(Schema.isMaxLength(1024))),
+    restart: Schema.optionalKey(Schema.Literals(["always", "on-failure", "never"])),
+    port: Schema.optionalKey(Port),
+    hostname: Schema.optionalKey(Hostnames),
   }),
   /**
    * The Actions of a card that runs on a machine and that this recipe does not deploy: the machine itself, or any card
@@ -373,17 +429,28 @@ export type PluginField = keyof typeof pluginFields;
 export const PLUGIN_FIELDS = Object.keys(pluginFields) as PluginField[];
 export type BuiltInField = Exclude<PluginField, "plugin">;
 
-/** The plugin and deploy op of each built-in field, and which app options that op takes. */
+/**
+ * The plugin and deploy op of each built-in field, which app options that op takes, and `driver`: the workload driver
+ * of the card that `deploy.ensure_card` finds or makes for an app of the field with no `card`. A field with no driver
+ * deploys to the card whose id is its app key.
+ */
 export const FIELD_TARGETS: Record<
   BuiltInField,
-  { readonly kind: string; readonly deploy: string; readonly env: boolean; readonly backup: boolean }
+  {
+    readonly kind: string;
+    readonly deploy: string;
+    readonly env: boolean;
+    readonly backup: boolean;
+    readonly driver: "compose" | "cf-worker" | null;
+  }
 > = {
-  compose: { kind: "compose", deploy: "compose.deploy", env: true, backup: true },
-  "cf-app": { kind: "cf-app", deploy: "cf-app.deploy", env: true, backup: false },
-  site: { kind: "files", deploy: "files.publish", env: false, backup: false },
-  file: { kind: "files", deploy: "files.publish", env: false, backup: false },
-  ports: { kind: "ports", deploy: "ports.set", env: false, backup: true },
-  "card-actions": { kind: "actions", deploy: "actions.configure", env: false, backup: false },
+  compose: { kind: "compose", deploy: "compose.deploy", env: true, backup: true, driver: "compose" },
+  "cf-app": { kind: "cf-app", deploy: "cf-app.deploy", env: true, backup: false, driver: "cf-worker" },
+  site: { kind: "files", deploy: "files.publish", env: false, backup: false, driver: null },
+  file: { kind: "files", deploy: "files.publish", env: false, backup: false, driver: null },
+  ports: { kind: "ports", deploy: "ports.set", env: false, backup: true, driver: null },
+  service: { kind: "service", deploy: "service.apply", env: true, backup: true, driver: null },
+  "card-actions": { kind: "actions", deploy: "actions.configure", env: false, backup: false, driver: null },
 };
 
 /** How long a suggested Wire lasts, such as `15m`, `1h` or `7d`. */
@@ -505,12 +572,11 @@ export function pluginFieldOf(app: App): PluginField {
   return field;
 }
 
-/** The fields whose card kitshn resolves on deploy with `deploy.ensure_card` when the recipe names no card. */
-/** The workload driver of the card that `deploy.ensure_card` finds or makes for each field. */
-export const ENSURED_FIELDS = { compose: "compose", "cf-app": "cf-worker" } as const;
-export type EnsuredField = keyof typeof ENSURED_FIELDS;
-export const isEnsuredField = (field: PluginField): field is EnsuredField =>
-  Object.hasOwn(ENSURED_FIELDS, field);
+/** The workload driver of the card that `deploy.ensure_card` resolves for an app of `field`, or null (`FIELD_TARGETS`). */
+export const ensuredDriverOf = (field: PluginField): "compose" | "cf-worker" | null =>
+  field === "plugin" ? null : FIELD_TARGETS[field].driver;
+/** Whether kitshn resolves the card of an app of `field` on deploy (`deploy.ensure_card`) when it names none. */
+export const isEnsuredField = (field: PluginField): boolean => ensuredDriverOf(field) !== null;
 
 /** The card that an app deploys to, or null when kitshn resolves it on deploy (`deploy.ensure_card`). */
 export function cardOf(key: string, app: App): string | null {
@@ -616,9 +682,6 @@ function appIssues(key: string, app: App): RecipeIssue[] {
     );
   if (field === "cf-app") {
     const cf = app["cf-app"]!;
-    if (cf.main === undefined && cf.assets === undefined) issue("cf-app", "Set main, assets, or both.");
-    if (cf.main !== undefined && cf.compatibilityDate === undefined)
-      issue("cf-app.compatibilityDate", "A Worker with main needs compatibilityDate.");
     const names = [
       ...(cf.assets === undefined ? [] : ["ASSETS"]),
       ...(cf.kv ?? []),
@@ -640,8 +703,6 @@ function appIssues(key: string, app: App): RecipeIssue[] {
   const stores = app.stores ?? [];
   const takesEnv = stores.length > 0 || Object.keys(app.env ?? {}).length > 0;
   if (takesEnv && !target.env) issue("env", `A ${field} app takes no env or store values.`);
-  if (field === "cf-app" && app["cf-app"]?.main === undefined && takesEnv)
-    issue("env", "A static cf-app without main takes no env or store values.");
   const swappable = new Set([
     ...stores,
     ...Object.values(app.env ?? {}).flatMap((spec) =>

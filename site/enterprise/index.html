@@ -343,8 +343,8 @@
           <pre><code><span class="c-kw">import</span> { cfApp, compose, defineApps, secret } <span class="c-kw">from</span> <span class="c-str">"kitshn"</span>;
 
 <span class="c-kw">export default</span> defineApps({
-  <span class="c-key">docs</span>: cfApp({ build: <span class="c-str">"npm run build"</span>, assets: <span class="c-str">"dist"</span>, hostname: <span class="c-str">"docs"</span>, previews: <span class="c-kw">true</span>,
-    suggest: { room: <span class="c-str">"Engineering"</span> } }),
+  <span class="c-key">docs</span>: cfApp({ main: <span class="c-str">"docs.ts"</span>, compatibilityDate: <span class="c-str">"2026-11-01"</span>, build: <span class="c-str">"npm run build"</span>,
+    assets: <span class="c-str">"dist"</span>, hostname: <span class="c-str">"docs"</span>, previews: <span class="c-kw">true</span>, suggest: { room: <span class="c-str">"Engineering"</span> } }),
   <span class="c-key">billing</span>: compose({ runsOn: [<span class="c-str">"docker"</span>, <span class="c-str">"prod"</span>], suggest: { room: <span class="c-str">"Finance"</span> },
     env: { DATABASE_URL: secret.string({ minLength: <span class="c-str">16</span> }) } }),
 });</code></pre>

@@ -1,23 +1,26 @@
 // Card Actions beyond their manual runs: who may define them (`checkActions`, for `actions.configure` and Compose
-// deploys) and their schedules. Each Action with a `schedule` in the `actions` capability of a card on a machine has one
-// row in `action_schedules`, which `syncSchedules` rebuilds from the cards after every graph change. The alarm starts the
-// due rows as detached Jobs of the Member who defined the Actions (`grantedBy`), after it checks that Member's Wires
-// again, so a revoked Wire stops the schedule.
+// deploys), their schedules and their triggers. Each Action with a `schedule` or a `trigger` in the `actions` capability
+// of a card on a machine has one row in `action_schedules`, which `syncSchedules` rebuilds from the cards after every
+// graph change; the daily backup has one row too (`BACKUP_SCHEDULE`, K-1817). The alarm starts the due rows, and the
+// connection of a machine its `login` and `wake` rows, as detached Jobs of the Member who defined the Actions
+// (`grantedBy`), after it checks that Member's Wires again, so a revoked Wire stops them.
 import {
   EVERYONE_MEMBER_ID,
   cardTarget,
   evaluateRule,
-  isPlaceCard,
   previewOf,
   workloadDriver,
   type Card,
   type CardId,
   type Graph,
+  type JobId,
   type MemberId,
   type Requirement,
+  PLACE_EDGE_ID,
+  machinePlace,
 } from "@kitshn/core";
-import { actionProblems, type RecipeAction } from "../../../../kitshn/src/v3/recipe.ts";
-import { getJob } from "../db/store.ts";
+import { actionProblems, type ActionTrigger, type RecipeAction } from "../../../../kitshn/src/v3/recipe.ts";
+import { getJob, putJob, type Json } from "../db/store.ts";
 import { PluginError } from "../plugins/contract.ts";
 import { nextCronTime } from "@kitshn/core/active-site";
 import { readAllNeed } from "../plugins/stores.ts";
@@ -35,13 +38,33 @@ export const SCHEDULE_BATCH = 20;
 export const SCHEDULE_START_TIMEOUT_MS = 15_000;
 
 export type ScheduleOutcome =
-  "started" | "failed" | "skipped:paused" | "skipped:unauthorized" | "skipped:offline" | "skipped:running";
+  | "started"
+  | "failed"
+  | "skipped:paused"
+  | "skipped:unauthorized"
+  | "skipped:offline"
+  | "skipped:running"
+  | "skipped:off";
+
+/** What started a run that no caller asked for: its cron `schedule`, or one of its `trigger`s. */
+export type RunOrigin = "schedule" | ActionTrigger;
+
+/**
+ * K-1817: the daily backup, in the same table as the scheduled Actions, on the built-in place-edge card (which runs no
+ * Action of its own). Its cron is UTC, as every schedule.
+ */
+export const BACKUP_SCHEDULE = {
+  cardId: PLACE_EDGE_ID,
+  actionName: "backup",
+  schedule: "0 3 * * *",
+} as const;
 
 /** One row of `action_schedules`, as `actions.schedules` answers it. */
 export interface ScheduleView {
   readonly actionName: string;
-  readonly schedule: string;
-  readonly nextRunAt: number;
+  readonly schedule: string | null;
+  readonly trigger: ActionTrigger | null;
+  readonly nextRunAt: number | null;
   readonly lastRunAt: number | null;
   readonly lastJobId: string | null;
   readonly lastOutcome: string | null;
@@ -56,7 +79,7 @@ type CardRef = Pick<Card, "capabilities" | "links"> & {
 /** The machine that runs a card: the card itself for a machine, else its place; null for a card on no machine. */
 export const placeOf = (
   card: Pick<Card, "capabilities"> & { readonly id: string; readonly placeId: string | null },
-): CardId | null => (isPlaceCard(card) ? card.id : card.placeId) as CardId | null;
+): CardId | null => machinePlace(card);
 
 /**
  * What defining these Actions needs from a Member besides `control` on the card. A1: a host Action runs a command on
@@ -131,68 +154,117 @@ export const stampActions = (actions: Actions, memberId: MemberId): Actions =>
 
 const keyOf = (cardId: string, actionName: string) => JSON.stringify([cardId, actionName]);
 
-/** The scheduled Actions of the graph: each Action with a `schedule` on a card that runs on a machine. */
-function wantedSchedules(
-  graph: Graph,
-): Map<string, { cardId: CardId; actionName: string; schedule: string }> {
-  const wanted = new Map<string, { cardId: CardId; actionName: string; schedule: string }>();
+interface Wanted {
+  readonly cardId: CardId;
+  readonly actionName: string;
+  readonly schedule: string | null;
+  readonly trigger: ActionTrigger | null;
+}
+
+/** The Actions of the graph that start on their own: a `schedule` or a `trigger`. */
+function wantedSchedules(graph: Graph): Map<string, Wanted> {
+  const wanted = new Map<string, Wanted>();
   for (const card of graph.cards.values()) {
     if (placeOf(card) === null || previewOf(card) !== null) continue;
     for (const [actionName, action] of Object.entries(actionsOf(card)))
-      if (action.schedule !== undefined)
-        wanted.set(keyOf(card.id, actionName), { cardId: card.id, actionName, schedule: action.schedule });
+      if (action.schedule !== undefined || action.trigger !== undefined)
+        wanted.set(keyOf(card.id, actionName), {
+          cardId: card.id,
+          actionName,
+          schedule: action.schedule ?? null,
+          trigger: action.trigger ?? null,
+        });
   }
   return wanted;
 }
 
 /**
  * Brings `action_schedules` to the card bodies: a new scheduled Action gets its next time after `now`, a changed
- * schedule gets a new one, and the row of an Action that went (or of a card that left its machine) goes. Unchanged rows
- * keep their cursor. Returns whether a row changed.
+ * schedule gets a new one, a changed trigger is written, and the row of an Action that went (or of a card that left its
+ * machine) goes. Unchanged rows keep their cursor and last run. Returns whether a row changed.
  */
 export function syncSchedules(sql: SqlStorage, graph: Graph, now: number): boolean {
   const wanted = wantedSchedules(graph);
   let changed = false;
   const rows = sql
-    .exec<{ card_id: string; action_name: string; schedule: string }>(
-      "SELECT card_id, action_name, schedule FROM action_schedules",
+    .exec<{ card_id: string; action_name: string; schedule: string | null; trigger: string | null }>(
+      "SELECT card_id, action_name, schedule, trigger FROM action_schedules",
     )
     .toArray();
+  const nextOf = (want: Wanted) => (want.schedule === null ? null : nextCronTime(want.schedule, now));
+  /** A row that neither runs on a cron nor has a trigger has nothing to do. */
+  const idle = (want: Wanted, next: number | null) => next === null && want.trigger === null;
   for (const row of rows) {
+    // The daily backup has its own sync (`syncBackupSchedule`).
+    if (row.card_id === BACKUP_SCHEDULE.cardId && row.action_name === BACKUP_SCHEDULE.actionName) continue;
     const key = keyOf(row.card_id, row.action_name);
     const want = wanted.get(key);
     wanted.delete(key);
-    if (want !== undefined && want.schedule === row.schedule) continue;
+    if (want !== undefined && want.schedule === row.schedule && want.trigger === row.trigger) continue;
     changed = true;
-    const next = want === undefined ? null : nextCronTime(want.schedule, now);
-    if (want === undefined || next === null)
+    const next = want === undefined ? null : want.schedule === row.schedule ? undefined : nextOf(want);
+    if (want === undefined || (next !== undefined && idle(want, next))) {
       sql.exec(
         "DELETE FROM action_schedules WHERE card_id = ? AND action_name = ?",
         row.card_id,
         row.action_name,
       );
+      continue;
+    }
+    if (next === undefined)
+      sql.exec(
+        "UPDATE action_schedules SET trigger = ? WHERE card_id = ? AND action_name = ?",
+        want.trigger,
+        row.card_id,
+        row.action_name,
+      );
     else
       sql.exec(
-        "UPDATE action_schedules SET schedule = ?, next_run_at = ? WHERE card_id = ? AND action_name = ?",
-        want.schedule,
+        "UPDATE action_schedules SET schedule = ?, next_run_at = ?, trigger = ? WHERE card_id = ? AND action_name = ?",
+        next === null ? null : want.schedule,
         next,
+        want.trigger,
         row.card_id,
         row.action_name,
       );
   }
   for (const want of wanted.values()) {
-    const next = nextCronTime(want.schedule, now);
-    if (next === null) continue;
+    const next = nextOf(want);
+    if (idle(want, next)) continue;
     changed = true;
     sql.exec(
-      "INSERT INTO action_schedules (card_id, action_name, schedule, next_run_at) VALUES (?, ?, ?, ?)",
+      "INSERT INTO action_schedules (card_id, action_name, schedule, next_run_at, trigger) VALUES (?, ?, ?, ?, ?)",
       want.cardId,
       want.actionName,
-      want.schedule,
+      next === null ? null : want.schedule,
       next,
+      want.trigger,
     );
   }
   return changed;
+}
+
+/**
+ * K-1817: the row of the daily backup exists while backups are on and a card has something to back up, so an object
+ * without backups never wakes for it. A row that stays keeps its cursor.
+ */
+export function syncBackupSchedule(sql: SqlStorage, wanted: boolean, now: number): void {
+  const where = [BACKUP_SCHEDULE.cardId, BACKUP_SCHEDULE.actionName] as const;
+  const [row] = sql
+    .exec("SELECT 1 FROM action_schedules WHERE card_id = ? AND action_name = ?", ...where)
+    .toArray();
+  if (!wanted) {
+    if (row !== undefined)
+      sql.exec("DELETE FROM action_schedules WHERE card_id = ? AND action_name = ?", ...where);
+    return;
+  }
+  if (row !== undefined) return;
+  sql.exec(
+    "INSERT INTO action_schedules (card_id, action_name, schedule, next_run_at) VALUES (?, ?, ?, ?)",
+    ...where,
+    BACKUP_SCHEDULE.schedule,
+    nextCronTime(BACKUP_SCHEDULE.schedule, now),
+  );
 }
 
 /** The earliest next run of any scheduled Action, for the alarm; null without one. */
@@ -208,8 +280,9 @@ export function scheduleViews(sql: SqlStorage, cardId: CardId): ScheduleView[] {
   return sql
     .exec<{
       action_name: string;
-      schedule: string;
-      next_run_at: number;
+      schedule: string | null;
+      trigger: ActionTrigger | null;
+      next_run_at: number | null;
       last_run_at: number | null;
       last_job_id: string | null;
       last_outcome: string | null;
@@ -218,6 +291,7 @@ export function scheduleViews(sql: SqlStorage, cardId: CardId): ScheduleView[] {
     .map((row) => ({
       actionName: row.action_name,
       schedule: row.schedule,
+      trigger: row.trigger,
       nextRunAt: row.next_run_at,
       lastRunAt: row.last_run_at,
       lastJobId: row.last_job_id,
@@ -235,6 +309,8 @@ export interface ScheduleDeps {
   readonly publish: (events: readonly Broadcast[]) => void;
   /** Override for tests; defaults to `SCHEDULE_START_TIMEOUT_MS`. */
   readonly startTimeoutMs?: number;
+  /** K-1817: starts the daily backups; null when backups are off. Answers the cards whose backup started. */
+  readonly dailyBackups?: ((now: number) => Promise<readonly CardId[] | null>) | null;
 }
 
 /**
@@ -275,34 +351,125 @@ export async function runDueSchedules(deps: ScheduleDeps, now: number): Promise<
   }
   await Promise.allSettled(
     ready.map(async ({ cardId, actionName, lastJobId }) => {
-      const where = [cardId, actionName] as const;
-      const run = await runOne(deps, cardId, actionName, lastJobId, now);
-      if (run === null) {
-        sql.exec("DELETE FROM action_schedules WHERE card_id = ? AND action_name = ?", ...where);
-        return;
-      }
-      if (run.outcome === "started" || run.outcome === "failed")
-        sql.exec(
-          "UPDATE action_schedules SET last_run_at = ?, last_job_id = COALESCE(?, last_job_id), last_outcome = ? WHERE card_id = ? AND action_name = ?",
-          now,
-          run.jobId ?? null,
-          run.outcome,
-          ...where,
-        );
-      else
-        sql.exec(
-          "UPDATE action_schedules SET last_outcome = ? WHERE card_id = ? AND action_name = ?",
-          run.outcome,
-          ...where,
-        );
+      const run =
+        cardId === BACKUP_SCHEDULE.cardId && actionName === BACKUP_SCHEDULE.actionName
+          ? await runBackups(deps, now)
+          : await runOne(deps, cardId, actionName, lastJobId, now, "schedule");
+      record(sql, cardId, actionName, run, now);
     }),
   );
 }
 
 /**
- * One due run. Null: the card, its machine or the schedule of the Action went, so the row is stale. The Member who
- * defined the Actions must still hold `control` on the card and `actionGrants` outright: no passkey (no session proves
- * one at fire time), and an Ask counts as no.
+ * Starts every Action of the cards of `placeId` whose trigger is `trigger` (`login` when its daemon started, `wake` when
+ * it connected again). Each run checks its Member's Wires, as a scheduled one.
+ */
+export async function runTriggers(
+  deps: ScheduleDeps,
+  placeId: CardId,
+  trigger: Exclude<ActionTrigger, "webhook">,
+  now: number,
+): Promise<void> {
+  const { sql } = deps;
+  const graph = loadGraph(sql);
+  syncSchedules(sql, graph, now);
+  const rows = sql
+    .exec<{ card_id: string; action_name: string; last_job_id: string | null }>(
+      "SELECT card_id, action_name, last_job_id FROM action_schedules WHERE trigger = ?",
+      trigger,
+    )
+    .toArray()
+    .filter((row) => {
+      const card = graph.cards.get(row.card_id as CardId);
+      return card !== undefined && placeOf(card) === placeId;
+    });
+  await Promise.allSettled(
+    rows.map(async (row) => {
+      const cardId = row.card_id as CardId;
+      record(
+        sql,
+        cardId,
+        row.action_name,
+        await runOne(deps, cardId, row.action_name, row.last_job_id, now, trigger),
+        now,
+      );
+    }),
+  );
+}
+
+/** A `webhook` run of one Action, after the route checked its token. Null: the card has no such webhook Action. */
+export async function runWebhook(
+  deps: ScheduleDeps,
+  cardId: CardId,
+  actionName: string,
+  now: number,
+): Promise<{ readonly outcome: ScheduleOutcome; readonly jobId?: string } | null> {
+  const { sql } = deps;
+  syncSchedules(sql, loadGraph(sql), now);
+  const [row] = sql
+    .exec<{ last_job_id: string | null }>(
+      "SELECT last_job_id FROM action_schedules WHERE card_id = ? AND action_name = ? AND trigger = 'webhook'",
+      cardId,
+      actionName,
+    )
+    .toArray();
+  if (row === undefined) return null;
+  const run = await runOne(deps, cardId, actionName, row.last_job_id, now, "webhook");
+  record(sql, cardId, actionName, run, now);
+  return run;
+}
+
+/** Writes what a run did into its row; a stale row (null) goes. */
+function record(
+  sql: SqlStorage,
+  cardId: string,
+  actionName: string,
+  run: { readonly outcome: ScheduleOutcome; readonly jobId?: string } | null,
+  now: number,
+): void {
+  const where = [cardId, actionName] as const;
+  if (run === null) {
+    sql.exec("DELETE FROM action_schedules WHERE card_id = ? AND action_name = ?", ...where);
+    return;
+  }
+  if (run.outcome === "started" || run.outcome === "failed")
+    sql.exec(
+      "UPDATE action_schedules SET last_run_at = ?, last_job_id = COALESCE(?, last_job_id), last_outcome = ? WHERE card_id = ? AND action_name = ?",
+      now,
+      run.jobId ?? null,
+      run.outcome,
+      ...where,
+    );
+  else
+    sql.exec(
+      "UPDATE action_schedules SET last_outcome = ? WHERE card_id = ? AND action_name = ?",
+      run.outcome,
+      ...where,
+    );
+}
+
+/** K-1817: the daily backup run of its row. A pause skips that day; backups that are off skip every day. */
+async function runBackups(deps: ScheduleDeps, now: number): Promise<{ readonly outcome: ScheduleOutcome }> {
+  if (deps.dailyBackups === undefined || deps.dailyBackups === null) return { outcome: "skipped:off" };
+  if (deps.isPaused()) return { outcome: "skipped:paused" };
+  try {
+    await deps.dailyBackups(now);
+    return { outcome: "started" };
+  } catch (error) {
+    console.error("v3 daily backups failed", error);
+    return { outcome: "failed" };
+  }
+}
+
+/** Whether `origin` starts this Action: its cron for a scheduled run, else its trigger. */
+const startsFrom = (action: RecipeAction, origin: RunOrigin) =>
+  origin === "schedule" ? action.schedule !== undefined : action.trigger === origin;
+
+/**
+ * One run that no caller asked for. Null: the card, its machine or the schedule or trigger of the Action went, so the
+ * row is stale. The Member who defined the Actions must still hold `control` on the card and `actionGrants` outright:
+ * no passkey (no session proves one at fire time), and an Ask counts as no. While the last such run still runs,
+ * `concurrency: "forbid"` skips this one and `"replace"` stops the last one first.
  */
 async function runOne(
   deps: ScheduleDeps,
@@ -310,6 +477,7 @@ async function runOne(
   actionName: string,
   lastJobId: string | null,
   now: number,
+  origin: RunOrigin,
 ): Promise<{ readonly outcome: ScheduleOutcome; readonly jobId?: string } | null> {
   if (deps.isPaused()) return { outcome: "skipped:paused" };
   const graph = loadGraph(deps.sql);
@@ -317,13 +485,7 @@ async function runOne(
   if (card === undefined || previewOf(card) !== null) return null;
   const action = actionsOf(card)[actionName];
   const placeId = placeOf(card);
-  if (action?.schedule === undefined || placeId === null) return null;
-  // Overlap guard: skip this tick while the previous scheduled Job is still active.
-  if (lastJobId !== null) {
-    const previous = getJob(deps.sql, lastJobId);
-    if (previous !== null && (previous.state === "queued" || previous.state === "running"))
-      return { outcome: "skipped:running" };
-  }
+  if (action === undefined || !startsFrom(action, origin) || placeId === null) return null;
   const grantedBy = action.grantedBy as MemberId | undefined;
   let requirements: Requirement[];
   try {
@@ -343,12 +505,28 @@ async function runOne(
   )
     return { outcome: "skipped:unauthorized" };
   if (deps.runtime === undefined || !deps.runtime.connected(placeId)) return { outcome: "skipped:offline" };
+  const previous = lastJobId === null ? null : getJob(deps.sql, lastJobId);
+  if (previous !== null && (previous.state === "queued" || previous.state === "running")) {
+    if ((action.concurrency ?? "forbid") === "forbid") return { outcome: "skipped:running" };
+    // The exit that follows reads as `canceled`, as after `jobs.stop`.
+    putJob(deps.sql, {
+      ...previous,
+      progress: { ...(isObject(previous.progress) ? previous.progress : {}), stopped: true },
+    });
+    try {
+      await deps.runtime.stopJob(placeId, previous.id as JobId);
+    } catch (error) {
+      console.warn(`v3 ${origin} run of ${actionName} of ${cardId} could not stop its last run`, error);
+      return { outcome: "skipped:running" };
+    }
+  }
   try {
     const jobId = await startScheduledAction({
       sql: deps.sql,
       card,
       name: actionName,
       action,
+      origin,
       grantedBy,
       requirements,
       now,
@@ -359,7 +537,10 @@ async function runOne(
     return { outcome: "started", jobId };
   } catch (error) {
     // The Job row (when there is one) ended as failed, which pushes like any failed Job.
-    console.warn(`v3 scheduled Action ${actionName} of ${cardId} did not start`, error);
+    console.warn(`v3 ${origin} run of Action ${actionName} of ${cardId} did not start`, error);
     return { outcome: "failed" };
   }
 }
+
+const isObject = (value: unknown): value is Record<string, Json> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);

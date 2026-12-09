@@ -25,6 +25,7 @@ import {
   type StatsOpName,
   isPlaceCard,
   workloadDriver,
+  machinePlace,
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import * as store from "../db/store.ts";
@@ -69,7 +70,8 @@ function statsPlace(name: StatsOpName, card: Card): CardId {
   if (target === "place" && !isPlaceCard(card)) throw invalid(`Card ${cardId} is no machine.`);
   if (target === "compose" && workloadDriver(card) !== "compose")
     throw invalid(`Card ${cardId} is no Compose app.`);
-  const placeId = isPlaceCard(card) ? card.id : card.placeId;
+  const placeId = machinePlace(card);
+  // place-edge has no daemon, so it has no stats.
   if (placeId === null) throw invalid(`Card ${cardId} runs on no machine.`);
   return placeId as CardId;
 }

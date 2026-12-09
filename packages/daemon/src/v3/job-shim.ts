@@ -9,6 +9,7 @@
 //    sends `stdout`, `stderr` and `exit`; the daemon sends `stdin`, `close` (the end of stdin) and `signal`. One
 //    connection at a time: a new one replaces the old. A slow reader slows the program down, as a pipe does.
 // The environment, with the store values that `secrets` named, comes only on stdin and never touches the disk.
+import type { DeployReport } from "./protocol.ts";
 import {
   type SessionFrame,
   type SignalName,
@@ -60,6 +61,8 @@ export interface ShimSpec {
   readonly cwd: string;
   readonly env: Readonly<Record<string, string>>;
   readonly stdin: boolean;
+  /** Stop the program (TERM, then KILL after the grace) once it ran this long. The shim holds the timer, so a daemon restart keeps it. */
+  readonly timeoutMs?: number;
 }
 
 /** `shim.json`: written once the program runs. */
@@ -82,6 +85,8 @@ export interface ShimExit {
   readonly signal: string | null;
   readonly error?: string;
   readonly lost?: true;
+  /** The release of a deploy Session (`ExitStatus.deploy`). */
+  readonly deploy?: DeployReport;
   readonly endedAt: number;
 }
 
@@ -231,6 +236,16 @@ export async function runJobShim(folder: string): Promise<void> {
   const sink = spec.stdin ? (child.stdin as Bun.FileSink) : null;
   let stdinChain: Promise<unknown> = Promise.resolve();
   let killTimer: ReturnType<typeof setTimeout> | undefined;
+  const stopAfter =
+    spec.timeoutMs === undefined
+      ? undefined
+      : setTimeout(() => {
+          if (ended !== null) return;
+          signalGroup(child.pid, "TERM");
+          killTimer ??= setTimeout(() => {
+            if (ended === null) signalGroup(child.pid, "KILL");
+          }, KILL_GRACE_MS);
+        }, spec.timeoutMs);
   const handle = (frame: SessionFrame, socket: Socket) => {
     switch (frame.channel) {
       case "stdin":
@@ -334,6 +349,7 @@ export async function runJobShim(folder: string): Promise<void> {
   reading.clear();
   await pumps;
   clearTimeout(killTimer);
+  clearTimeout(stopAfter);
   for (const fd of Object.values(spool)) closeSync(fd);
   const signal = child.signalCode === null ? null : String(child.signalCode);
   ended = {

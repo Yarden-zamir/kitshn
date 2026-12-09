@@ -1,12 +1,14 @@
 // The projections of the audience that leave the kernel: Cloudflare Access, the daemon grant tables (K-706) and
 // the game-port doors (K-2005). Only full-level, no-ask grants cross this boundary: of persons, tokens and machines,
 // and of attested place sub-identities in the grant tables only. The `/op` middleware alone enforces `ops` and `asks`.
-import { capabilityKeys, isPlaceCard } from "./card.ts";
+import { capabilityConfig, capabilityKeys, isPlaceCard, placeIngress } from "./card.ts";
 import { effectiveAudience, everyoneViews, isFullGrant, type Grant } from "./audience.ts";
 import {
   cardTarget,
   higherLevel,
+  machinePlace,
   ownerPlace,
+  type Card,
   type CardId,
   type Graph,
   type Level,
@@ -139,6 +141,11 @@ export interface DaemonGrants {
    * that hold no Wire of their own.
    */
   readonly public: boolean;
+  /**
+   * The LAN door of the card (section 2.2): its place has `ingress: "lan"`, `everyone` views it, and its workload names
+   * a `lanPort`. The daemon then serves the card on that port of every address of the machine. Missing: no door.
+   */
+  readonly lanPort?: number;
   /** One row per leaf and passkey need, with the highest level. */
   readonly rows: readonly GrantRow[];
 }
@@ -160,12 +167,23 @@ export function daemonGrants(graph: Graph, cardId: CardId, now: number): DaemonG
     });
   }
   const card = graph.cards.get(cardId);
+  const lanPort = card === undefined || !publicView ? null : lanDoorPort(graph, card);
   return {
     cardId,
     ...(card === undefined ? {} : { capabilities: capabilityKeys(card) }),
     public: publicView,
+    ...(lanPort === null ? {} : { lanPort }),
     rows: [...rows.values()].sort(byLeafThenPasskey),
   };
+}
+
+/** The `lanPort` of a card's workload when its machine has `ingress: "lan"`; null otherwise. */
+function lanDoorPort(graph: Graph, card: Card): number | null {
+  const placeId = machinePlace(card);
+  const place = placeId === null ? undefined : graph.cards.get(placeId);
+  if (place === undefined || placeIngress(place) !== "lan") return null;
+  const port = capabilityConfig(card, "workload")?.["lanPort"];
+  return typeof port === "number" && Number.isInteger(port) && port >= 1 && port <= 65_535 ? port : null;
 }
 
 /** The grant table of one machine: every card that runs on the place, its own place card included. */

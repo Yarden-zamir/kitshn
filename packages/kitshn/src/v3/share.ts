@@ -56,6 +56,18 @@ function localMachineId(env: Readonly<Record<string, string | undefined>>): stri
   }
 }
 
+/** The machine of `kitshn apply`: `--machine`, else this machine when it joined kitshn. */
+export async function applyMachine(remote: Remote, wanted: string | undefined): Promise<Place> {
+  const { places } = await readState(remote.client);
+  if (wanted !== undefined)
+    return findPlace(places, wanted) ?? usage(`No machine is named ${wanted}: name one with --machine.`);
+  const local = localMachineId(remote.io.env);
+  return (
+    places.find((place) => place.placeId === local) ??
+    usage("this machine has not joined kitshn, or you cannot read its machine.json: name one with --machine.")
+  );
+}
+
 /** The machine of the share: --machine, else this machine when it joined, else the only connected machine. */
 function machineOf(places: readonly Place[], wanted: string | undefined, env: CliIo["env"]): Place {
   const names = places.map((place) => `${place.name} (${place.placeId})`).join(", ") || "none";

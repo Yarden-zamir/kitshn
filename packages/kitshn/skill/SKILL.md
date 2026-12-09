@@ -15,9 +15,9 @@ The source of truth is [docs/v3/architecture.md](https://github.com/Yarden-zamir
 | Need | Constructor in `kitshn.recipe.ts` | Target |
 | --- | --- | --- |
 | Docker Compose app (with or without `build:`) | `compose()` | A placed card with a `workload` of driver `compose` on a machine. |
-| Static website on Cloudflare (supports `_headers`, `_redirects`, multi-hostnames) | `cfApp({ assets })` | A card with a `workload` of driver `cf-worker` (Workers Static Assets). |
-| Cloudflare Worker (optional `assets`, `kv`, `durableObjects`, `crons`, `env`) | `cfApp({ main, compatibilityDate })` | A card with a `workload` of driver `cf-worker` on the edge. |
-| Small folder or single file in R2 | `site()` or `file()` | A `site` or `file` card (`files.publish`). |
+| Cloudflare Worker: custom Worker JS (optional `assets`, `kv`, `durableObjects`, `crons`, `env`) | `cfApp({ main, compatibilityDate })` | A card with a `workload` of driver `cf-worker` on `place-edge`. A `cfApp` always has `main`. |
+| Static website, or a single file | `site()` or `file()` | A `site` card on `place-edge` (files in R2, `files.publish`; `file()` is a single-file site), or on a machine: one release per deploy over a Session, with `hostname`, `spa`, `autoindex` and `headers` ([where a card runs](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/places.md)). |
+| A process that a machine keeps running, with no Docker (a bot, a sync tool, a dev server) | `service({ command, restart?, port?, hostname?, env? })` | A card with a `workload` of driver `service` on a machine; `kitshn apply` puts it on this machine. |
 | Site with shared state, rows, SQL, uploads, live updates, hooks or op buttons, and no server | `site({ output, state, kv, live, collections, ... })` | An Active Site: a `site` card with its own SQLite Durable Object at `/_kitshn/*` (see [Active Sites](#active-sites)). |
 | TCP or UDP game server port | `ports()` | A `ports` card on a machine. |
 | Named commands, by hand or on a UTC cron, for a card that already runs on a machine (the machine itself, or any placed card) | `cardActions({ card, actions })` | The `actions` of that card (`actions.configure`); see [Card Actions](#card-actions-named-commands-by-hand-or-on-a-schedule). |
@@ -28,7 +28,7 @@ The source of truth is [docs/v3/architecture.md](https://github.com/Yarden-zamir
 The recipe is TypeScript that the CLI runs (K-802, K-803). It declares what the app is and needs; kitshn supplies where it lives (zone, repo, Rooms, stores), so the same file works in any repo and on any kitshn. Write no domain, card id, Room id or store id unless you mean it.
 
 ```ts
-import { action, cfApp, compose, defineApps, param, secret, value } from "kitshn";
+import { action, cfApp, compose, defineApps, param, secret, site, value } from "kitshn";
 
 export default defineApps(({ repo }) => {
   const web = compose({
@@ -54,7 +54,7 @@ export default defineApps(({ repo }) => {
     },
   });
   const api = cfApp({ main: "src/worker.ts", compatibilityDate: "2026-11-01", hostname: `${repo.slug}-api`, needs: [web] });
-  const docs = cfApp({ assets: "docs/dist", hostname: ["docs", "example.org"], previews: true });
+  const docs = site({ output: "docs/dist" });
   return { web, api, docs };
 });
 ```
@@ -74,7 +74,7 @@ export default defineApps(({ repo }) => {
 - Each Compose deploy keeps a release on the machine (its images tagged `kitshn-rel/<card>:<release>-<service>`, its settings with `${VAR}` lines and no values), the last 5 by default (`KITSHN_KEEP_RELEASES` on the daemon, 1 to 20). `kitshn rollback <card>` starts the one before the active release with no rebuild; the map shows them under Deployments.
 - When a store value that an app reads changes after its deploy, the card shows "Out of date". `kitshn redeploy <card>` (or Redeploy on the map) starts the active release again with the current values when kitshn's stores give every key, else runs the repo's `kitshn.yml` (it needs `workflow_dispatch`), else prints the `kitshn deploy` command to run.
 - A Worker gets literals and values as plain vars and secrets as secret bindings. TypeScript `main` modules are bundled with esbuild. `KITSHN_ARTIFACT_PATH` / `KITSHN_ARTIFACTS` take a folder from an earlier build job.
-- `actions` (`compose` and `cardActions`): `action({ title, level, service?, params?, run, schedule?, notify?, cwd?, secrets? })` with `param.int({ min, max })`, `param.oneOf([...])` or `param.string({ pattern, maxLength? })`. `run` gets a slot per param, which becomes `{name}` in its one argument. Callers run it with `kitshn do <card> <name> param=value`. A Wire grants one Action with `ops: ["action.<name>"]`. `schedule`, `notify`, `cwd` and `secrets`: see [Card Actions](#card-actions-named-commands-by-hand-or-on-a-schedule).
+- `actions` (`compose` and `cardActions`): `action({ title, level, service?, params?, run, schedule?, trigger?, concurrency?, timeoutMs?, notify?, cwd?, secrets? })` with `param.int({ min, max })`, `param.oneOf([...])` or `param.string({ pattern, maxLength? })`. `run` gets a slot per param, which becomes `{name}` in its one argument. Callers run it with `kitshn do <card> <name> param=value`. A Wire grants one Action with `ops: ["action.<name>"]`. `schedule`, `notify`, `cwd` and `secrets`: see [Card Actions](#card-actions-named-commands-by-hand-or-on-a-schedule).
 - `backup`: `compose({ backup: { service, dump } })` backs up every named volume after the dump; `ports` takes one path; `plugin` takes 1+ paths. Backups are off until the kitshn admin sets the Worker variable `KITSHN_V3_BACKUP=1` (with `KITSHN_BACKUP_KEY`). Then they run daily at 03:00 UTC (with a measured R2 guard) and on demand via `backup.run`, `backup.list`, and `backup.restore`.
 - `plugin("nix", { flake: ".#app" }, { card?, env?, stores?, backup? })` passes `config` to `nix.deploy`. The app options stay in the third argument, so they never clash with config keys.
 - Editor types: `kitshn types` writes `kitshn-env.d.ts` (the module types and the services of the Compose file); with `--server`, also the Room and Member names, the store keys and the plugin configs of that kitshn, so `from`, `key` and `plugin()` configs are checked. Add `/// <reference path="./kitshn-env.d.ts" />` when no tsconfig includes it. It holds names only; keep it out of a public repo when its names are private.
@@ -169,7 +169,8 @@ export default defineApps({
 - Defining Actions needs `control` on the card, `exec.run` or full `control` on the machine for a host Action (no `service`), and `control` with `secrets.read.*` (or full `control`) on each card in `secrets`. Only a signed-in Member defines them; `actions.configure` refuses pull request runs, and a pull request preview cannot schedule Actions. `card.create` and `card.set_capability` refuse the `actions` capability, and Undo never restores earlier Actions.
 - `service` is for a Compose app (`workload` driver `compose`) only, and an Action with a `service` takes no `cwd`. A scheduled Action takes no `params`.
 - A scheduled run is a detached Job of the Member who defined the Actions (kitshn stamps `grantedBy`; a recipe never sets it). Before each run kitshn checks that Member's Wires again, with no passkey and no Ask. kitshn skips the run when that Member lost access, kitshn is paused, the machine is offline, or the previous scheduled run is still active, and never catches up on missed runs. `notify` pushes that Member.
-- `kitshn op actions.schedules '{"cardId":"nas"}'` (`view`) lists `actionName`, `schedule`, `nextRunAt`, `lastRunAt`, `lastJobId` and `lastOutcome` (`started`, `failed`, `skipped:paused`, `skipped:unauthorized`, `skipped:offline`, `skipped:running`). The map shows the same in the Actions section of the card.
+- `trigger: "login"` runs it when the daemon of its machine starts, `"wake"` each time the machine connects again, and `"webhook"` on `POST /join/hooks/actions/<card>/<action>` with `Authorization: Bearer <token>` (`kitshn op actions.webhook_token '{"cardId":"nas","action":"sync"}'`, `control`; defining the Actions again makes a new token). `concurrency: "replace"` stops the last scheduled or triggered run before a new one; `"forbid"` (default) skips the new one. `timeoutMs` stops the program after that long.
+- `kitshn op actions.schedules '{"cardId":"nas"}'` (`view`) lists `actionName`, `schedule`, `trigger`, `nextRunAt`, `lastRunAt`, `lastJobId` and `lastOutcome` (`started`, `failed`, `skipped:paused`, `skipped:unauthorized`, `skipped:offline`, `skipped:running`). The map shows the same in the Actions section of the card.
 - Run one by hand with `kitshn do nas backup`. A manual run checks the caller's own Wires, including `secrets.read.*` on each card in `secrets`.
 
 ## Proxy cards: call an outside API without its key
@@ -191,7 +192,7 @@ kitshn op proxy.configure '{"cardId":"<cardId>","proxy":{
 - `proxy.configure` needs `control` on the proxy and `secrets.read.<KEY>` (or full `control`) on the card that holds the key. kitshn reads the key as the caller who saved the config; when that Member loses the read, run `proxy.configure` again. For a bearer token use `"header": "authorization", "prefix": "Bearer "`. Leave out `auth` for an API with no key and `methods` for all of `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`.
 - Give the caller `use` on the card, or a `use` Wire with `ops: ["proxy.call"]` for API calls only. A Wire with an approval or a passkey refuses: a streamed call cannot wait.
 - Call `https://<admin host>/proxy/<cardId>/<path>` with a login or a service token (`cf-access-client-id`, `cf-access-client-secret`). kitshn sends it to `<baseUrl>/<path>` and streams the answer.
-- On a joined machine with the loopback mesh on, call `http://<slug>.kitshn.localhost:4783/<path>` with no token. The slug is the card name as a DNS label plus the last 6 letters and digits of the card id (`Anthropic API` on `card-7f3a1b` gives `anthropic-api-7f3a1b`); `kitshn mesh` lists it. Point an SDK's base URL there and give it any placeholder key: kitshn replaces the key header.
+- On a joined machine, call `http://<slug>.kitshn.localhost:4783/<path>` with no token (the loopback mesh is on by default). The slug is the card name as a DNS label plus the last 6 letters and digits of the card id (`Anthropic API` on `card-7f3a1b` gives `anthropic-api-7f3a1b`); `kitshn mesh` lists it. Point an SDK's base URL there and give it any placeholder key: kitshn replaces the key header.
 - kitshn follows no redirect, drops the caller's cookies and `authorization`, refuses its own hosts, its managed zones and private addresses, and passes back only API metadata headers.
 
 ## GitHub Actions workflow
@@ -239,7 +240,8 @@ jobs:
 | `kitshn op <name> [<json input> \| --input <file\|->] [--passkey] [--body <file>] [--intent <text>]` | Calls any kernel or plugin op. `--input` reads the JSON input from a file, or from stdin with `-`: use it for an input that is too large for an argument (keep the JSON small when combined with `--body`, because it travels in a header). |
 | `kitshn tool list [--json]` | Lists the MCP tools of kitshn (`/mcp` `tools/list`) as `<name>\t<description>`, or the whole list with its input schemas as JSON. |
 | `kitshn tool call <tool> [<json> \| --input <file\|->] [--arg key=value]... [--intent <text>] [--json]` | Calls one MCP tool (`tools/call`) and prints the op data, or the whole MCP result with `--json`. Each `--arg` sets one argument over the JSON input; its value is a JSON literal (`true`, `3`, `["a"]`) or else text: `kitshn tool call jobs.list --arg cardId=box`. A tool error exits 1; an Ask prints its `/ask` link and exits 3. |
-| `kitshn mcp` | A stdio MCP server for an MCP client that starts a command: it sends each JSON-RPC line of stdin to `/mcp` with the CLI's credentials and prints each answer on stdout (diagnostics go to stderr). Client config: `{"mcpServers":{"kitshn":{"command":"kitshn","args":["mcp"],"env":{"KITSHN_SERVER":"https://kitshn.example.com"}}}}`. It reads the credentials on each call: when a `kitshn login` expires, calls fail with a JSON-RPC error until you run `kitshn login` again in a terminal; the client needs no restart. |
+| `kitshn apply [--dir <dir>] [--app <key>] [--machine <name>]` | Puts the `service` and `cardActions` apps of a local recipe (dotfiles, a home server) on this machine, or on `--machine`, through `/op`. Each goes to its `card`, else to the card of the machine named by the app key, which apply makes in Private. |
+| `kitshn mcp` | The one stdio MCP server of a machine: it sends each JSON-RPC line of stdin to `/mcp` with the CLI's credentials and prints each answer on stdout (diagnostics go to stderr). Its catalog adds two local tools: `local_mesh_list` and `local_mesh_fetch` reach the cards of the loopback mesh (left out with `KITSHN_MESH_PORT=off`). Client config: `{"mcpServers":{"kitshn":{"command":"kitshn","args":["mcp"],"env":{"KITSHN_SERVER":"https://kitshn.example.com"}}}}`. It reads the credentials on each call: when a `kitshn login` expires, calls fail with a JSON-RPC error until you run `kitshn login` again in a terminal; the client needs no restart. |
 | `kitshn vault list [<store>]` | Lists the vaults that you see (cards with `values_meta`: id, name, Room), or the key names of one card that you may read. Never a value. |
 | `kitshn vault run <store>[,<store>...] -- <command...>` | Runs a local command with every key of the stores in its environment (`secrets.inject`), replacing matching environment variables like dotenv; a later store wins a key that two give. Writes nothing to disk, forwards signals cleanly and exits with the command's code. |
 | `kitshn vault get <store> <KEY>` | Prints one value as it is, with no newline, for a pipe: `kitshn vault get personal TOKEN \| tool`. |
@@ -322,7 +324,7 @@ The `kitshn` binary of the daemon also runs the CLI above. It takes the server f
 | `kitshn status [--json]` | This machine, its key and its daemon. |
 | `kitshn mesh [--json]` | The loopback mesh: the `http://<name>.kitshn.localhost:<port>` address of each peer card that this machine reaches. Exits 1 when it is off. |
 
-The loopback mesh is off by default, so another OS user of a shared machine cannot borrow the machine's access through a local port (K-701). Turn it on with `KITSHN_MESH_PORT=on` (port 4783) or `KITSHN_MESH_PORT=<port>` in the environment of the daemon service, then restart it. It listens on `127.0.0.1` and `::1` only. A browser, `curl` or script on the machine then opens a peer card at `http://<name>.kitshn.localhost:<port>`, where `<name>` is the first label of the card's hostname (the slug of an `endpoint` card), or its card id when two cards share that label (a `*.localhost` name needs no DNS or hosts file). The daemon adds the machine's token. It serves only the cards of the machine's reach list (its Wires), checked on each request, and refuses cross-site subrequests, iframes, and non-GET/HEAD navigations from other sites.
+The loopback mesh is on by default, on port 4783. On a machine shared by several OS users, any of them can borrow the machine's access through it (K-701): set `KITSHN_MESH_PORT=off` (or another port) in the environment of the daemon service, then restart it. It listens on `127.0.0.1` and `::1` only. A browser, `curl` or script on the machine then opens a peer card at `http://<name>.kitshn.localhost:<port>`, where `<name>` is the first label of the card's hostname (the slug of an `endpoint` card), or its card id when two cards share that label (a `*.localhost` name needs no DNS or hosts file). For a card on another machine the daemon adds the machine's token; a card on this same machine gets the request straight on its local port or socket. It serves only the cards of the machine's reach list (its Wires), checked on each request, and refuses cross-site subrequests, iframes, and non-GET/HEAD navigations from other sites.
 
 Each command that calls kitshn needs one identity:
 
@@ -349,4 +351,6 @@ When you cannot read `machine.json`, a command with `KITSHN_ATTEST` goes through
 | `the health check of <card>-<slot> did not pass` | The new release did not answer in time; the old one still serves. Read the log lines of the deploy, fix the app or raise `healthcheck.timeoutMs`. |
 | `listens on ${KITSHN_PORT}` | A blue-green app with `port` must listen on `${KITSHN_PORT}` in its Compose file. |
 | `an op on <card> is in progress` | Another deploy, rollback or restart of the card runs; wait for it to end. |
-| A Compose container misses a value | Pass it on in the Compose file: `environment: { NAME: ${NAME} }`. |
+| A Compose container misses a value | A secret or value of the app reaches only the services that name it (K-822): `environment: [NAME]` or `environment: { NAME: ${NAME} }`. Every service gets the `KITSHN_*` variables. |
+| `The machine ... is offline` from `deploy.start` | A bundle deploy streams to the machine over a Session, so the machine must be online. Start its daemon and run the deploy again. |
+| `cf-app.main` is missing | A `cfApp` is custom Worker JS. A site of static files alone is `site()`. |

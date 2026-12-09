@@ -1,7 +1,7 @@
 // The v3 CLI: `check`, `types`, `deploy`, `logs`, `share`, `try`, `op`, `tool`, `mcp`, `vault`, `clip`, `paste`, `git-cred`, `send`, `ssh-agent`, `login` and the remote commands of
 // remote.ts. Every command but `check`, `types` and `try` calls `/op/<plugin>.<op>` (or `/deploy/op/<plugin>.<op>` for GitHub Actions OIDC), the
 // same endpoint as the UI and `/mcp`.
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import {
   cpSync,
   existsSync,
@@ -19,7 +19,7 @@ import { COMMIT_SHA, NO_ASK_HEADER, type ComposeOpOutput } from "@kitshn/core/cl
 import { Option, Schema } from "effect";
 import { type Artifact, artifactFolder, artifactsByApp } from "../artifacts.ts";
 import { type AssetSession, uploadAssets } from "../assets.ts";
-import { bundleWorker, insideRepo, runBuild } from "../build.ts";
+import { bundleWorker, insideRepo } from "../build.ts";
 import { CliError, errorText, fail } from "../cli-error.ts";
 import { contentType } from "../media.ts";
 import { isHiddenName } from "../names.ts";
@@ -59,14 +59,15 @@ import {
   type LoadedRecipe,
 } from "./recipe-cli.ts";
 import * as remote from "./remote.ts";
+import { sessionKey as newSessionKey } from "./session.ts";
 import { stats, windowOf } from "./stats.ts";
 import {
-  ENSURED_FIELDS,
   FIELD_TARGETS,
   PLUGIN_KIND,
   cardOf,
+  ensuredDriverOf,
   isEnsuredField,
-  type EnsuredField,
+  type PluginField,
   hostnamesOf,
   pluginFieldOf,
   pluginKindOf,
@@ -74,7 +75,7 @@ import {
   type App,
 } from "./recipe.ts";
 import { StoredRecipe } from "./context.ts";
-import { portOf, shareEphemeral } from "./share.ts";
+import { applyMachine, portOf, shareEphemeral } from "./share.ts";
 import { nodeTryDeps, tryApp } from "./try.ts";
 import { gitCred } from "./git-cred.ts";
 import { mcpStdio } from "./mcp-stdio.ts";
@@ -106,10 +107,6 @@ export const USAGE = overview("app");
 
 // ── deploy ───────────────────────────────────────────────────────────────────
 
-/** Maximum source archive size (under Cloudflare's 100 MB request body limit). */
-const MAX_ARCHIVE = 95 * 1024 * 1024;
-/** Transient status poll misses tolerated before failing a Compose deploy. */
-const STATUS_MISSES = 10;
 /** Legacy infrastructure and CLI-reserved KITSHN_* names that must never reach app environments. */
 const INFRASTRUCTURE = new Set([
   "SSH_KEY",
@@ -359,8 +356,13 @@ function prepareArtifact(
 /** The cap of a preview deploy, as the recipe writes it; empty for production. */
 type PreviewLimitsField = { readonly previewLimits?: NonNullable<NonNullable<App["previews"]>["limits"]> };
 
+/**
+ * A Compose deploy from the source of the repo: `deploy.start` answers the Pass of a Session to the machine of the card,
+ * and this streams the bundle over it (one JSON line with the env, then the tar.gz), and prints the output of the
+ * build. No copy rests in kitshn, and no size cap of a request applies.
+ */
 async function deployComposeBundle(
-  client: OpClient,
+  target: remote.Remote,
   dir: string,
   cardId: string,
   key: string,
@@ -371,70 +373,165 @@ async function deployComposeBundle(
   dump: { readonly service: string; readonly command: readonly string[] } | null,
   actions: NonNullable<App["actions"]>,
   previewLimits: PreviewLimitsField,
-  io: CliIo,
   commit: string | undefined,
 ): Promise<string[]> {
-  const archive = execFileSync(
-    "tar",
-    ["-czf", "-", "--exclude=node_modules", "--exclude=.env.local", "-C", dir, "."],
-    {
-      maxBuffer: MAX_ARCHIVE + 1,
-    },
-  );
-  if (archive.length > MAX_ARCHIVE) fail("the source archive is larger than 95 MB.");
-  io.err(`kitshn: sending source bundle (${Math.round(archive.length / 1024)} KB) for ${cardId}...`);
-  const uploaded = dataOf(client, "bundle", await client.uploadBundle(cardId, new Blob([archive]))) as {
-    bundleId?: string;
-  };
-  if (typeof uploaded.bundleId !== "string" || uploaded.bundleId === "")
-    fail("bundle upload returned no bundleId.");
-  const started = (await callData(client, "deploy.compose_start", {
+  const { client } = target;
+  const sessionKey = await newSessionKey();
+  const started = (await callData(client, "deploy.start", {
     cardId,
-    bundleId: uploaded.bundleId,
-    file: compose.file,
+    key: sessionKey.thumbprint,
     hostnames: [...hostnames],
-    port: compose.port ?? null,
-    environment,
-    recipeKey: key,
-    env,
-    dump,
+    bundle: {
+      file: compose.file,
+      port: compose.port ?? null,
+      environment,
+      recipeKey: key,
+      dump,
+      ...releaseFields(compose, commit),
+    },
     actions,
     ...previewLimits,
-    ...releaseFields(compose, commit),
-  })) as { jobId: string; machine: string };
-  io.err(`kitshn: building and starting ${cardId} on ${started.machine} (job ${started.jobId})...`);
-  let offset = 0;
-  let misses = 0;
-  const until = Date.now() + 38 * 60_000;
-  for (;;) {
-    if (Date.now() > until) fail("the compose deploy did not finish within 38 minutes.");
-    await new Promise((done) => setTimeout(done, 3000));
-    let status: { state: string; output: string; offset?: number } | null = null;
-    try {
-      status = (await callData(client, "deploy.job_status", {
-        cardId,
-        jobId: started.jobId,
-        since: offset,
-      })) as { state: string; output: string; offset?: number };
-      misses = 0;
-    } catch (error) {
-      misses++;
-      if (misses >= STATUS_MISSES) throw error;
-      io.err(`kitshn: status poll failed (${errorText(error)}); retrying.`);
+  })) as { machine?: unknown };
+  await openBundleSession(target, cardId, dir, started, sessionKey, env);
+  return hostnames.map((h) => `https://${h}`);
+}
+
+/**
+ * `kitshn apply`: puts the `service` and `card-actions` apps of a local recipe (dotfiles, a home server) on a machine,
+ * straight through `/op`, with no GitHub run and no bundle. Each app goes to the card that the recipe names, else to the
+ * card of the machine whose name is the app key, which apply makes when there is none.
+ */
+async function apply(
+  target: remote.Remote,
+  dir: string,
+  only: string | null,
+  machine: string | undefined,
+): Promise<number> {
+  const { client, io } = target;
+  const params = readDeployParams(io.env);
+  const loaded = loadRecipe(dir, io, contextZones(await deployContext(client), io), params.secrets);
+  if (only !== null && !Object.hasOwn(loaded.apps, only)) return usage(`No app has the key ${only}.`);
+  const place = await applyMachine(target, machine);
+  let state = await remote.readState(client);
+  let applied = 0;
+  for (const [key, app] of Object.entries(loaded.apps)) {
+    if (only !== null && key !== only) continue;
+    const field = pluginFieldOf(app);
+    if (field !== "service" && field !== "card-actions") {
+      io.err(`kitshn: ${key} is a ${field} app: kitshn deploy puts it on its card.`);
       continue;
     }
-    if (status.output.length > 0) {
-      io.write(new TextEncoder().encode(status.output));
+    let cardId =
+      app.card ??
+      state.cards.find((card) => card.placeId === place.placeId && card.title === key)?.id ??
+      null;
+    if (cardId === null) {
+      const made = (await callData(client, "card.create", {
+        name: key,
+        roomId: "private",
+        placeId: place.placeId,
+        capabilities: field === "service" ? { workload: { driver: "service" } } : {},
+      })) as { cardId: string };
+      cardId = made.cardId;
+      io.err(`kitshn: made the card ${key} (${cardId}) on ${place.name}.`);
+      state = await remote.readState(client);
     }
-    if (typeof status.offset === "number" && status.offset > offset) {
-      offset = status.offset;
-    } else if (status.output.length > 0) {
-      offset += status.output.length;
+    if (field === "service") {
+      const env = (await appEnv(client, app, cardId, false, params.values)).values;
+      await callData(
+        client,
+        FIELD_TARGETS.service.deploy,
+        serviceInput(app.service!, { cardId, key, environment: "prod", env }),
+      );
+      io.out(`${key}: running \`${app.service!.command.join(" ")}\` on ${place.name} (${cardId})`);
+    } else {
+      const actions = app.actions ?? {};
+      await callData(client, FIELD_TARGETS["card-actions"].deploy, { cardId, actions });
+      io.out(`${key}: ${Object.keys(actions).length} Action(s) on ${cardId}`);
     }
-    if (status.state === "succeeded") break;
-    if (status.state === "failed") fail(`compose deploy failed (job ${started.jobId}).`);
+    applied++;
   }
-  return hostnames.map((h) => `https://${h}`);
+  if (applied === 0) io.err("kitshn: the recipe has no service or card-actions app to apply.");
+  return EXIT.ok;
+}
+
+/** The input of `service.apply` for the `service` field of an app. */
+function serviceInput(
+  service: NonNullable<App["service"]>,
+  at: {
+    readonly cardId: string;
+    readonly key: string;
+    readonly environment: string;
+    readonly env: Record<string, string>;
+  },
+) {
+  return {
+    cardId: at.cardId,
+    command: [...service.command],
+    ...(service.cwd === undefined ? {} : { cwd: service.cwd }),
+    ...(service.restart === undefined ? {} : { restart: service.restart }),
+    ...(service.port === undefined ? {} : { port: service.port }),
+    ...(service.hostname === undefined ? {} : { hostnames: [...hostnamesOf(service.hostname)] }),
+    env: at.env,
+    recipeKey: at.key,
+    environment: at.environment,
+  };
+}
+
+/** `deploy.start` of a site on a machine: the whole folder as one release over the Session of its Pass. */
+async function streamBundle(
+  target: remote.Remote,
+  cardId: string,
+  folder: string,
+  start: { readonly hostnames: readonly string[]; readonly bundle: Readonly<Record<string, unknown>> },
+) {
+  const sessionKey = await newSessionKey();
+  const started = await callData(target.client, "deploy.start", {
+    cardId,
+    key: sessionKey.thumbprint,
+    hostnames: [...start.hostnames],
+    bundle: start.bundle,
+  });
+  await openBundleSession(target, cardId, folder, started, sessionKey, {});
+}
+
+/**
+ * Opens the Session of a `deploy.start` Pass and sends the bundle on its stdin: one JSON line with the env, then the
+ * tar.gz of `folder` as tar packs it. The output of the machine prints as it comes; a failed deploy fails the command.
+ */
+async function openBundleSession(
+  target: remote.Remote,
+  cardId: string,
+  folder: string,
+  started: unknown,
+  sessionKey: Awaited<ReturnType<typeof newSessionKey>>,
+  env: Readonly<Record<string, string>>,
+) {
+  const machine =
+    typeof started === "object" && started !== null ? (started as { machine?: unknown }).machine : null;
+  target.io.err(`kitshn: sending ${cardId} to ${String(machine)}...`);
+  const session = await remote.openSession(
+    target,
+    remote.grantOf("deploy.start", started),
+    sessionKey,
+    await remote.sessionRoute(target),
+  );
+  const tar = spawn(
+    "tar",
+    ["-czf", "-", "--exclude=node_modules", "--exclude=.env.local", "-C", folder, "."],
+    { stdio: ["ignore", "pipe", "inherit"] },
+  );
+  const tarDone = new Promise<number>((done, failed) => {
+    tar.once("error", failed);
+    tar.once("close", (code: number | null) => done(code ?? 1));
+  });
+  async function* bundle(): AsyncIterable<Uint8Array> {
+    yield new TextEncoder().encode(`${JSON.stringify({ env })}\n`);
+    for await (const chunk of tar.stdout!) yield chunk as Uint8Array;
+    if ((await tarDone) !== 0) throw new Error("tar could not pack the bundle.");
+  }
+  const code = await remote.runJobSession(target.io, session, bundle());
+  if (code !== 0) fail(`the deploy of ${cardId} failed (exit ${code}).`);
 }
 
 /**
@@ -444,18 +541,23 @@ async function deployComposeBundle(
 async function ensureCard(
   client: OpClient,
   key: string,
-  field: EnsuredField,
+  field: PluginField,
   app: App,
   io: CliIo,
 ): Promise<string> {
+  const driver = ensuredDriverOf(field) ?? fail(`unreachable: ${key} has a card of its own.`);
   const inActions = io.env["GITHUB_ACTIONS"] === "true";
-  const hostname = field === "compose" ? app.compose!.hostname : app["cf-app"]!.hostname;
+  // Every field with a driver names its address in `hostname`, and a machine field its labels in `runsOn`.
+  const config = (app[field as keyof App] ?? {}) as {
+    readonly hostname?: string | readonly string[];
+    readonly runsOn?: readonly string[];
+  };
   const answer = await client.call("deploy.ensure_card", {
     key,
-    driver: ENSURED_FIELDS[field],
-    hostnames: hostname === undefined ? [] : [...hostnamesOf(hostname)],
+    driver,
+    hostnames: config.hostname === undefined ? [] : [...hostnamesOf(config.hostname)],
     cardId: null,
-    ...(field === "compose" ? { runsOn: [...(app.compose!.runsOn ?? ["docker"])] } : {}),
+    ...(driver === "compose" ? { runsOn: [...(config.runsOn ?? ["docker"])] } : {}),
     suggest: app.suggest ?? null,
     envSummary: envSummary(app),
   });
@@ -479,7 +581,7 @@ function printSkipped(io: CliIo, key: string, skipped: unknown) {
 
 /** Deploys one app with its plugin's deploy op. Returns its production card and the lines to print, or null when skipped. */
 async function deployApp(
-  client: OpClient,
+  target: remote.Remote,
   dir: string,
   key: string,
   label: string,
@@ -489,6 +591,7 @@ async function deployApp(
   artifact: Artifact | null,
   io: CliIo,
 ): Promise<{ readonly cardId: string; readonly prodCardId: string; readonly lines: string[] } | null> {
+  const { client } = target;
   const field = pluginFieldOf(app);
   const backup = app.backup ?? null;
   const preview = gh.eventName === "pull_request";
@@ -569,7 +672,7 @@ async function deployApp(
       if (composeNeedsBuild(compose, text)) {
         return done(
           await deployComposeBundle(
-            client,
+            target,
             dir,
             targetCardId,
             key,
@@ -580,7 +683,6 @@ async function deployApp(
             dump,
             actions,
             previewLimits,
-            io,
             commit,
           ),
         );
@@ -606,43 +708,35 @@ async function deployApp(
     }
     case "cf-app": {
       const cfApp = app["cf-app"]!;
-      const isStaticOnly = cfApp.main === undefined;
       if (cfApp.assets !== undefined) {
         prepareArtifact(dir, key, label, cfApp.assets.folder, Boolean(cfApp.build), artifact, io.env, io);
       }
-      let moduleCode: string | undefined;
       const shouldBundle =
-        cfApp.main !== undefined &&
-        (cfApp.main.endsWith(".ts") ||
-          cfApp.main.endsWith(".tsx") ||
-          cfApp.main.endsWith(".mts") ||
-          cfApp.build !== undefined ||
-          cfApp.assets !== undefined ||
-          cfApp.durableObjects !== undefined ||
-          cfApp.kv !== undefined);
-      if (cfApp.main !== undefined) {
-        if (shouldBundle) {
-          const work = mkdtempSync(join(tmpdir(), "kitshn-worker-"));
-          try {
-            moduleCode = bundleWorker(
-              dir,
-              {
-                main: cfApp.main,
-                compatibilityDate: cfApp.compatibilityDate!,
-                ...(cfApp.build === undefined ? {} : { build: cfApp.build }),
-                ...(cfApp.durableObjects === undefined ? {} : { durableObjects: cfApp.durableObjects }),
-              },
-              work,
-            ).module;
-          } finally {
-            rmSync(work, { recursive: true, force: true });
-          }
-        } else {
-          moduleCode = readRepoFile(dir, cfApp.main);
+        cfApp.main.endsWith(".ts") ||
+        cfApp.main.endsWith(".tsx") ||
+        cfApp.main.endsWith(".mts") ||
+        cfApp.build !== undefined ||
+        cfApp.assets !== undefined ||
+        cfApp.durableObjects !== undefined ||
+        cfApp.kv !== undefined;
+      let moduleCode: string;
+      if (shouldBundle) {
+        const work = mkdtempSync(join(tmpdir(), "kitshn-worker-"));
+        try {
+          moduleCode = bundleWorker(
+            dir,
+            {
+              main: cfApp.main,
+              compatibilityDate: cfApp.compatibilityDate,
+              ...(cfApp.build === undefined ? {} : { build: cfApp.build }),
+              ...(cfApp.durableObjects === undefined ? {} : { durableObjects: cfApp.durableObjects }),
+            },
+            work,
+          ).module;
+        } finally {
+          rmSync(work, { recursive: true, force: true });
         }
-      } else if (cfApp.build !== undefined) {
-        runBuild(dir, cfApp.build);
-      }
+      } else moduleCode = readRepoFile(dir, cfApp.main);
 
       if ((cfApp.kv?.length ?? 0) > 0) {
         const storage = (await callData(client, "cf-app.storage", {
@@ -665,7 +759,7 @@ async function deployApp(
             );
 
       // A literal or a value of the env goes to the Worker as a plain var, a secret as a secret binding.
-      const resolved = isStaticOnly ? null : await appEnv(client, app, targetCardId, preview, deployParams);
+      const resolved = await appEnv(client, app, targetCardId, preview, deployParams);
       const vars: Record<string, string> = {};
       const secrets: Record<string, string> = {};
       for (const [name, text] of Object.entries(resolved?.values ?? {})) {
@@ -682,8 +776,8 @@ async function deployApp(
 
       const payload: Record<string, unknown> = {
         cardId: targetCardId,
-        ...(moduleCode === undefined ? {} : { module: moduleCode }),
-        ...(cfApp.compatibilityDate === undefined ? {} : { compatibilityDate: cfApp.compatibilityDate }),
+        module: moduleCode,
+        compatibilityDate: cfApp.compatibilityDate,
         ...(cfApp.compatibilityFlags === undefined ? {} : { compatibilityFlags: cfApp.compatibilityFlags }),
         ...(uploadedAssets === null
           ? {}
@@ -711,9 +805,30 @@ async function deployApp(
       return done([`Worker ${script}`, ...urls]);
     }
     case "site": {
-      const folder = join(dir, app.site!.output);
+      const site = app.site!;
+      const folder = join(dir, site.output);
       const paths = siteFiles(folder);
-      if (paths.length === 0) return fail(`The site folder ${app.site!.output} has no files.`);
+      if (paths.length === 0) return fail(`The site folder ${site.output} has no files.`);
+      // A site on a machine takes its folder as one release over a Session; a site on place-edge takes each file.
+      const where = (await callData(client, "diagnostics.read", { cardId: targetCardId })) as {
+        machine?: unknown;
+      };
+      if (where.machine !== null && where.machine !== undefined) {
+        if (site.active !== undefined)
+          return fail(`${key} has an Active Site config: a site with data runs on place-edge only for now.`);
+        if (site.hostname === undefined) return fail(`${key} runs on a machine: give it a hostname.`);
+        const hostnames = [...hostnamesOf(site.hostname)];
+        await streamBundle(target, targetCardId, folder, {
+          hostnames,
+          bundle: {
+            ...(site.spa === undefined ? {} : { spa: site.spa }),
+            ...(site.autoindex === undefined ? {} : { autoindex: site.autoindex }),
+            ...(site.headers === undefined ? {} : { headers: site.headers }),
+            ...(commitOf(dir, io.env) === undefined ? {} : { commit: commitOf(dir, io.env) }),
+          },
+        });
+        return done([`${paths.length} file(s) as one release`, ...hostnames.map((h) => `https://${h}`)]);
+      }
       for (const path of paths)
         await callData(
           client,
@@ -760,6 +875,15 @@ async function deployApp(
       });
       return done([`${ports.protocol} ${ports.hostname}:${ports.port}`, JSON.stringify(data)]);
     }
+    case "service": {
+      const env = (await appEnv(client, app, targetCardId, preview, deployParams)).values;
+      const status = await callData(
+        client,
+        FIELD_TARGETS.service.deploy,
+        serviceInput(app.service!, { cardId: targetCardId, key, environment, env }),
+      );
+      return done([`${app.service!.command.join(" ")}`, JSON.stringify(status)]);
+    }
     case "card-actions": {
       // Always sent, so an Action that the recipe drops leaves the card body too.
       const actions = app.actions ?? {};
@@ -785,7 +909,8 @@ async function deployApp(
  * K-820: each app after the apps that it needs. An app that fails or waits for an Ask does not stop the others, but
  * the apps that need it do not deploy.
  */
-async function deploy(client: OpClient, io: CliIo, dir: string, only: string | null): Promise<number> {
+async function deploy(target: remote.Remote, dir: string, only: string | null): Promise<number> {
+  const { client, io } = target;
   // Before the recipe runs: the params file leaves the disk, so no repo code reads it.
   const deployParams = readDeployParams(io.env);
   const context = await deployContext(client);
@@ -817,7 +942,7 @@ async function deploy(client: OpClient, io: CliIo, dir: string, only: string | n
     }
     try {
       const deployed = await deployApp(
-        client,
+        target,
         dir,
         key,
         label,
@@ -1351,7 +1476,9 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
       return usage("--out goes with run --sync: it names a path to copy back from the scratch folder.");
     switch (command) {
       case "deploy":
-        return await deploy(client, io, dir, values.app ?? null);
+        return await deploy(target, dir, values.app ?? null);
+      case "apply":
+        return await apply(target, dir, values.app ?? null, values.machine);
       case "restart":
         return await restart(client, io, rest[0] ?? usage("restart needs a card id."), values.service);
       case "rollback":

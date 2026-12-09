@@ -33,6 +33,7 @@ import {
   type Level,
   type MemberId,
   type Requirement,
+  machinePlace,
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import {
@@ -149,7 +150,7 @@ function targetCard(graph: Graph, cardId: CardId, target: "place" | "port" | "an
 
 /** The machine that runs a card: the card itself for a machine. */
 function machineOf(card: Card): CardId {
-  const placeId = isPlaceCard(card) ? card.id : card.placeId;
+  const placeId = machinePlace(card);
   if (placeId === null) throw invalid(`Card ${card.id} runs on no machine.`);
   return placeId;
 }
@@ -693,6 +694,7 @@ function actionPlan(
       kind: "action",
       cardId: card.id,
       service: action.service ?? null,
+      ...(action.timeoutMs === undefined ? {} : { timeoutMs: action.timeoutMs }),
       argv: [...built.argv],
       cwd: input.cwd,
       env: {},
@@ -720,6 +722,8 @@ export async function startScheduledAction(input: {
   readonly card: Card;
   readonly name: string;
   readonly action: RecipeAction;
+  /** What started it: its cron, or one of its triggers. */
+  readonly origin: "schedule" | "login" | "wake" | "webhook";
   readonly grantedBy: MemberId;
   /** What `grantedBy` holds for the run; `jobs.attach` of its Job needs them again. */
   readonly requirements: readonly Requirement[];
@@ -745,6 +749,7 @@ export async function startScheduledAction(input: {
       kind: "action",
       cardId: card.id,
       service: action.service ?? null,
+      ...(action.timeoutMs === undefined ? {} : { timeoutMs: action.timeoutMs }),
       argv: [...built.argv],
       cwd: action.cwd ?? null,
       env: {},
@@ -756,7 +761,7 @@ export async function startScheduledAction(input: {
     requirements: input.requirements,
     text: "",
     bound: null,
-    summary: `scheduled: ${action.title}`,
+    summary: `${input.origin === "schedule" ? "scheduled" : input.origin}: ${action.title}`,
     now: input.now,
     runtime: input.runtime,
     publish: input.publish,

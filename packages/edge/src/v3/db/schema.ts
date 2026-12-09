@@ -5,6 +5,7 @@ import {
   JOB_KINDS,
   JOB_STATES,
   KITSHN_ROOM_ID,
+  PLACE_EDGE_ID,
   PRIVATE_ROOM_ID,
   type AskState,
   type JobKind,
@@ -13,8 +14,9 @@ import {
 
 export { ACTIVE_JOB_STATES, ASK_STATES, JOB_KINDS, JOB_STATES, type AskState, type JobKind, type JobState };
 import { ICON_LIMIT, ICON_TYPES } from "kitshn/icon";
+import { ACTION_TRIGGERS } from "../../../../kitshn/src/v3/recipe.ts";
 import { BUILT_IN_CAPABILITIES, CARD_TAGS, EXTERNAL_PREFIX, LINK_RELATIONS } from "@kitshn/core/client";
-import { migrateCardsToCapabilities } from "./migrate-capabilities.ts";
+import { migrateCardsToCapabilities, migrateHistoryFileToSite } from "./migrate-capabilities.ts";
 
 /**
  * The relational SQLite schema of the v3 Durable Object (docs/v3/architecture.md section 5).
@@ -56,6 +58,37 @@ const jobsTable = (name: string) => `CREATE TABLE ${name} (
     signal TEXT,
     ended_at INTEGER,
     ${bool("notify")}
+  ) STRICT`;
+
+/** Schema 8 made `action_schedules` with a cron `schedule` on every row; schema 11 rebuilds it with `trigger`. */
+const ACTION_SCHEDULES_V8 = `CREATE TABLE IF NOT EXISTS action_schedules (
+    card_id TEXT NOT NULL,
+    action_name TEXT NOT NULL,
+    schedule TEXT NOT NULL,
+    next_run_at INTEGER NOT NULL,
+    last_run_at INTEGER,
+    last_job_id TEXT,
+    last_outcome TEXT,
+    PRIMARY KEY (card_id, action_name)
+  ) STRICT`;
+
+/**
+ * One row per Action that starts on its own: a cron `schedule` (with `next_run_at`), a `trigger`, or both, and the
+ * built-in daily backup (`BACKUP_SCHEDULE` of schedules.ts). `last_*` is what the last such run did, for `concurrency`
+ * and the map.
+ */
+const actionSchedulesTable = (name: string) => `CREATE TABLE IF NOT EXISTS ${name} (
+    card_id TEXT NOT NULL,
+    action_name TEXT NOT NULL,
+    schedule TEXT,
+    next_run_at INTEGER,
+    trigger TEXT CHECK (trigger IS NULL OR trigger IN (${sqlList(ACTION_TRIGGERS)})),
+    last_run_at INTEGER,
+    last_job_id TEXT,
+    last_outcome TEXT,
+    PRIMARY KEY (card_id, action_name),
+    CHECK ((schedule IS NULL) = (next_run_at IS NULL)),
+    CHECK (schedule IS NOT NULL OR trigger IS NOT NULL)
   ) STRICT`;
 
 /** Each table of section 5 with its definition. The keys are the table names that the state export reads. */
@@ -226,16 +259,7 @@ export const TABLES = {
   ) STRICT`,
   // Scheduled card Actions (kernel/schedules.ts): the run cursor of each Action with a `schedule` in a card body. The
   // kernel rebuilds the rows from the card bodies after every graph change, so no foreign key and no state export.
-  action_schedules: `CREATE TABLE IF NOT EXISTS action_schedules (
-    card_id TEXT NOT NULL,
-    action_name TEXT NOT NULL,
-    schedule TEXT NOT NULL,
-    next_run_at INTEGER NOT NULL,
-    last_run_at INTEGER,
-    last_job_id TEXT,
-    last_outcome TEXT,
-    PRIMARY KEY (card_id, action_name)
-  ) STRICT`,
+  action_schedules: actionSchedulesTable("action_schedules"),
 } as const satisfies Record<string, string>;
 
 export type TableName = keyof typeof TABLES;
@@ -373,6 +397,24 @@ const EVERYONE_TRIGGERS = [
 ];
 
 /**
+ * The built-in `place-edge` card stays a place of the edge: no delete, no loss of its `place` capability, and no other
+ * card claims `kind: "edge"`.
+ */
+const PLACE_EDGE_TRIGGERS = [
+  `CREATE TRIGGER cards_place_edge_delete BEFORE DELETE ON cards WHEN OLD.id = '${PLACE_EDGE_ID}'
+   BEGIN ${fail("the place-edge card stays")}; END`,
+  `CREATE TRIGGER card_capabilities_place_edge_delete BEFORE DELETE ON card_capabilities
+   WHEN OLD.card_id = '${PLACE_EDGE_ID}' AND OLD.capability = 'place'
+   BEGIN ${fail("the place-edge card stays a place")}; END`,
+  `CREATE TRIGGER card_capabilities_place_edge_kind BEFORE UPDATE OF config ON card_capabilities
+   WHEN NEW.capability = 'place' AND (NEW.card_id = '${PLACE_EDGE_ID}') != (json_extract(NEW.config, '$.kind') IS 'edge')
+   BEGIN ${fail("only place-edge is a place of kind edge")}; END`,
+  `CREATE TRIGGER card_capabilities_place_edge_kind_insert BEFORE INSERT ON card_capabilities
+   WHEN NEW.capability = 'place' AND (NEW.card_id = '${PLACE_EDGE_ID}') != (json_extract(NEW.config, '$.kind') IS 'edge')
+   BEGIN ${fail("only place-edge is a place of kind edge")}; END`,
+];
+
+/**
  * Each schema version as its statements. Append a version; never edit a shipped one.
  * The key `v3_schema_version` differs from the v2 `schema_version`, so the in-place importer (WP1.4) can run
  * both in one Durable Object.
@@ -457,10 +499,7 @@ const MIGRATIONS: ReadonlyArray<ReadonlyArray<string | ((sql: SqlStorage) => voi
     "CREATE INDEX IF NOT EXISTS offline_drops_expires ON offline_drops (expires_at)",
   ],
   // Scheduled card Actions. An older Worker ignores the table.
-  [
-    TABLES.action_schedules,
-    "CREATE INDEX IF NOT EXISTS action_schedules_next ON action_schedules (next_run_at)",
-  ],
+  [ACTION_SCHEDULES_V8, "CREATE INDEX IF NOT EXISTS action_schedules_next ON action_schedules (next_run_at)"],
   // Pure capabilities: `kind` and `body` of every card become capabilities, links and tags (legacy-cards.ts), the cards
   // in History too, and the store and endpoint ops in Wires become `secrets.*`, `values.*` and `proxy.*`. It rolls
   // forward only: an older Worker reads the dropped columns.
@@ -478,6 +517,37 @@ const MIGRATIONS: ReadonlyArray<ReadonlyArray<string | ((sql: SqlStorage) => voi
     "CREATE INDEX IF NOT EXISTS card_links_to ON card_links (to_card_id)",
     "CREATE INDEX IF NOT EXISTS card_capabilities_capability ON card_capabilities (capability)",
     "CREATE INDEX IF NOT EXISTS capability_sync_retry ON capability_sync (retry_at) WHERE retry_at IS NOT NULL",
+  ],
+  // The built-in `place-edge` card. Every edge workload (`site`, `cf-worker`) runs on it, and the `file` driver folds
+  // into `site` (single-file mode). It rolls forward only: an older Worker reads a card on `place-edge` as a machine card.
+  [
+    `INSERT INTO cards (id, place_id, room_id, name, icon, notes)
+     VALUES ('${PLACE_EDGE_ID}', NULL, '${PRIVATE_ROOM_ID}', 'Cloudflare edge', NULL, '')`,
+    `INSERT INTO card_capabilities (card_id, capability, version, config, granted_by)
+     VALUES ('${PLACE_EDGE_ID}', 'place', 1, '{"kind":"edge","ingress":"tunnel"}', NULL)`,
+    `UPDATE card_capabilities SET config = json_set(config, '$.kind', 'machine'), version = version + 1
+     WHERE capability = 'place' AND card_id != '${PLACE_EDGE_ID}'`,
+    ...PLACE_EDGE_TRIGGERS,
+    `UPDATE card_capabilities
+     SET config = json_set(json_remove(config, '$.name'), '$.driver', 'site', '$.file', json_extract(config, '$.name')),
+       version = version + 1
+     WHERE capability = 'workload' AND json_extract(config, '$.driver') = 'file'`,
+    migrateHistoryFileToSite,
+    `UPDATE cards SET place_id = '${PLACE_EDGE_ID}' WHERE place_id IS NULL AND id IN (
+       SELECT card_id FROM card_capabilities WHERE capability = 'workload'
+         AND json_extract(config, '$.driver') IN ('site', 'cf-worker'))`,
+  ],
+  // Triggered Actions (`login`, `wake`, `webhook`) and the daily backup share `action_schedules`, and the day of the
+  // last daily backup moves from `meta` into its row. It rolls forward only: an older Worker reads no `trigger`.
+  [
+    actionSchedulesTable("action_schedules_v11"),
+    `INSERT INTO action_schedules_v11 (card_id, action_name, schedule, next_run_at, last_run_at, last_job_id, last_outcome)
+     SELECT card_id, action_name, schedule, next_run_at, last_run_at, last_job_id, last_outcome FROM action_schedules`,
+    "DROP TABLE action_schedules",
+    "ALTER TABLE action_schedules_v11 RENAME TO action_schedules",
+    "CREATE INDEX IF NOT EXISTS action_schedules_next ON action_schedules (next_run_at)",
+    "CREATE INDEX IF NOT EXISTS action_schedules_trigger ON action_schedules (trigger) WHERE trigger IS NOT NULL",
+    "DELETE FROM meta WHERE key = 'backup_last_daily_date'",
   ],
 ];
 

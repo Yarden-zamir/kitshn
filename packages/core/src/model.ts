@@ -67,13 +67,34 @@ export const opPatternCovers = (pattern: string, op: string) =>
   (pattern.endsWith(NAMESPACE_SUFFIX) && op.startsWith(pattern.slice(0, -"*".length)));
 
 /**
+ * The built-in place of the Cloudflare edge, beside the `everyone` Member and the `kitshn` Room. It holds the `place`
+ * capability (`kind: "edge"`, `ingress: "tunnel"`), is always online, and has no daemon: no `/connect` WebSocket, no
+ * Session and no `place.stats`. A `site` or `cf-worker` card on the edge has it as its `placeId`.
+ */
+export const PLACE_EDGE_ID = "place-edge" as CardId;
+
+/**
  * The place that runs a card: the card itself for a card with the `place` capability (whose `placeId` is null), else its `placeId`. Null
- * for the edge and for cards with no place. Every check of "this card runs on that machine" reads it, so a machine
- * also owns its own place card, which carries its Session endpoint (docs/v3/architecture.md section 3).
+ * for cards with no place. Every check of "this card runs on that place" reads it, so a machine also owns its own place
+ * card, which carries its Session endpoint (docs/v3/architecture.md section 3).
  */
 export const ownerPlace = (card: Pick<Card, "id" | "capabilities" | "placeId">): CardId | null =>
   // `isPlaceCard` of card.ts, inline: the `/ask` bundle reads this module and must not carry card.ts.
   card.capabilities.place !== undefined ? card.id : card.placeId;
+
+/** A place with a daemon: every place card but `place-edge`. */
+export const isMachineCard = (card: { readonly id: string; readonly capabilities: Card["capabilities"] }) =>
+  card.capabilities.place !== undefined && card.id !== PLACE_EDGE_ID;
+
+/** The machine (a place with a daemon) that runs a card, or null for the edge and for cards with no place. */
+export const machinePlace = (card: {
+  readonly id: string;
+  readonly placeId: string | null;
+  readonly capabilities: Card["capabilities"];
+}): CardId | null => {
+  const place = (card.capabilities.place !== undefined ? card.id : card.placeId) as CardId | null;
+  return place === PLACE_EDGE_ID ? null : place;
+};
 
 /** A permission boundary. A Folder is a Room with a parent; the parent is always a top-level Room. */
 export interface Room {

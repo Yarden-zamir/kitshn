@@ -129,6 +129,35 @@ describe("daemon grant tables", () => {
     ]);
   });
 
+  it("opens a LAN door only for a card that everyone views on a lan machine and that names a lanPort", () => {
+    const lanWorld = (ingress: "tunnel" | "lan", lanPort: number | undefined, wires: readonly Wire[]) =>
+      buildGraph({
+        ...world(wires),
+        cards: [
+          card("box", "home", {
+            capabilities: { place: { version: 1, config: { kind: "machine", ingress }, grantedBy: null } },
+          }),
+          card("web", "proj", {
+            placeId: "box",
+            capabilities: {
+              workload: {
+                version: 1,
+                config: { driver: "compose", ...(lanPort === undefined ? {} : { lanPort }) },
+                grantedBy: null,
+              },
+            },
+          }),
+        ],
+      });
+    const everyone = [wire("open", onCard("web"), "everyone")];
+    expect(daemonGrants(lanWorld("lan", 8080, everyone), C("web"), 0).lanPort).toBe(8080);
+    // No everyone Wire: the card stays on loopback and the mesh.
+    expect(daemonGrants(lanWorld("lan", 8080, []), C("web"), 0).lanPort).toBeUndefined();
+    // A tunnel machine serves it through Cloudflare, and a card with no lanPort has no door.
+    expect(daemonGrants(lanWorld("tunnel", 8080, everyone), C("web"), 0).lanPort).toBeUndefined();
+    expect(daemonGrants(lanWorld("lan", undefined, everyone), C("web"), 0).lanPort).toBeUndefined();
+  });
+
   it("holds every card of the place, and the place card itself", () => {
     const table = placeGrantTable(graphOf([]), C("box"), 0);
     expect([...table.keys()].sort()).toEqual(["app", "box"]);

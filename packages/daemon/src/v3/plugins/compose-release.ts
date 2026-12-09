@@ -8,6 +8,7 @@
 // - a loopback port app: the daemon listens on the recipe port and forwards to the port of the active slot.
 // Each deploy that succeeds keeps a release: its images tagged `kitshn-rel/<cardId>:<release>-<service>` and its Compose
 // settings with `${VAR}` lines left as they are, so no value lands on disk. A rollback starts a kept release again.
+import { APP_SOCKET, appFolderOf } from "../apphost.ts";
 import {
   DEPLOY_SLOTS,
   HEALTHCHECK_LIMITS,
@@ -38,7 +39,6 @@ import { type Runner, errorText, must } from "../run.ts";
 import { readJson, writeJson } from "./common.ts";
 
 /** The socket file that a Compose app serves in `$KITSHN_SOCKET_DIR` (`$KITSHN_DEFAULT_SOCKET`). */
-export const APP_SOCKET = "default.sock";
 /** The image repository of the kept releases of a card. */
 export const releaseRepo = (cardId: CardId) => `kitshn-rel/${cardId}`;
 
@@ -85,7 +85,6 @@ interface ReleaseMeta {
   readonly createdAt: number;
 }
 
-export const appFolderOf = (data: string, cardId: CardId) => join(data, "apps", cardId);
 export const recordFileOf = (data: string, cardId: CardId) => join(appFolderOf(data, cardId), "kitshn.json");
 const pendingFileOf = (data: string, cardId: CardId) => join(appFolderOf(data, cardId), "pending.json");
 const releasesFolderOf = (data: string, cardId: CardId) => join(appFolderOf(data, cardId), "releases");

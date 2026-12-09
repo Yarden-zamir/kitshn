@@ -6,7 +6,6 @@ import type { AppAccess } from "@kitshn/core/machine";
 export const CONFIG_FILE_LIMIT = 100_000;
 
 /** K-805: the Worker of a static site. Static assets answer every file request directly on Cloudflare. */
-export const STATIC_WORKER = `export default { fetch(request, env) { return env.ASSETS.fetch(request); } };\n`;
 
 /** The asset manifest of the direct upload flow: paths to a 32-hex hash and a size. */
 export function parseManifest(value: unknown): Record<string, { hash: string; size: number }> | string {

@@ -15,8 +15,9 @@ kitshn v3 runs on `main`. Start here:
 - Add kitshn to an app repo: the agent skill [packages/kitshn/skill/SKILL.md](../packages/kitshn/skill/SKILL.md). On a joined machine, `kitshn skill install` installs it for coding agents.
 - [Active Sites](user/active-sites.md): shared state, rows, SQL, uploads, live updates, hooks and op buttons on a `site` card, with no server. Five copy-paste apps.
 - [Proxy cards](user/proxies.md): call an outside API, such as the Anthropic API, with a key that stays a secret of a card. Machines reach it on the loopback mesh.
-- [Card Actions](user/actions.md): named commands on any card that runs on a machine, run by hand or on a UTC cron schedule.
-- [Use kitshn from your terminal](user/local-cli.md): secrets with no `.env` file, git tokens, dev server shares, MCP tools, remote builds and the loopback mesh.
+- [Card Actions](user/actions.md): named commands on any card that runs on a machine, run by hand, on a UTC cron schedule, or on a login, wake or webhook trigger.
+- [Where a card runs](user/places.md): `place-edge` and machines, sites on a machine with releases and rollback, and machines on the LAN only (`ingress: "lan"`).
+- [Use kitshn from your terminal](user/local-cli.md): secrets with no `.env` file, git tokens, dev server shares, one MCP server, remote builds, the loopback mesh, and services from a local recipe (`kitshn apply`).
 - [Know who opens your app](user/app-identity.md)
 - [Trust kitshn passes in an outside service](user/passes.md): kitshn 2 only. kitshn v3 issues no passes.
 

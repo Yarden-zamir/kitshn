@@ -40,7 +40,6 @@ import type { AccessAppListing } from "../src/v3/reconcile/plan.ts";
 import { FakeCloudflare } from "../src/v3/reconcile/testkit.ts";
 import type { Machine } from "@kitshn/core/machine";
 import { backupPassword } from "../src/v3/kernel/backup.ts";
-import { putBundleRecord } from "../src/v3/kernel/deploy.ts";
 import { secretsKey, writeSecret } from "../src/v3/kernel/secrets.ts";
 import { redeemPass } from "../src/v3/kernel/passes.ts";
 import { CONNECT_PING, V3_PROTOCOL } from "../../daemon/src/v3/protocol.ts";
@@ -63,7 +62,7 @@ import { INPUT_HEADER, TAB_TAG } from "../src/v3/kernel/do.ts";
 import { MACHINE_OFFLINE_GRACE_MS, OFFLINE_SINCE_KEY } from "../src/v3/kernel/parity.ts";
 import { findLeaf, loadGraph } from "../src/v3/kernel/graph.ts";
 import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
-import { BACKUP_ACCESS_MS, DAILY_BACKUP_DAY_KEY, backupAccess } from "../src/v3/kernel/backup.ts";
+import { BACKUP_ACCESS_MS, backupAccess } from "../src/v3/kernel/backup.ts";
 import { IMPORTED_KEY, NATIVE_UPGRADE_KEY } from "../src/v3/migrate/import.ts";
 import { adminHosts, serveHost } from "../src/v3/worker.ts";
 import { migrate } from "../src/v3/migrate/v2/migrations.ts";
@@ -523,55 +522,6 @@ describe("/connect", () => {
     }
   });
 });
-describe("source bundle uploads", () => {
-  /** A bundle upload of partner@example.com for the `minecraft` card, from the admin or the passkey Access app. */
-  async function upload(path: string, aud: "admin-aud" | "passkey-aud") {
-    const body = new Uint8Array([31, 139, 8, 0]);
-    const request = new Request(`https://${HOST}${path}`, {
-      method: "POST",
-      headers: {
-        "cf-access-jwt-assertion": await accessToken(aud, { email: "partner@example.com" }),
-        "content-type": "application/gzip",
-        "content-length": String(body.length),
-        "x-kitshn-input": JSON.stringify({ cardId: "minecraft" }),
-      },
-      body,
-    });
-    const response = await worker.fetch(request, { ...v3Env, ACCESS_PASSKEY_AUD: "passkey-aud" });
-    return { status: response.status, body: (await response.json()) as Record<string, unknown> };
-  }
-
-  it("asks for a passkey when the Wire needs one, and takes the upload on /op/passkey/bundle", async () => {
-    await state("dev");
-    await runInDurableObject(v3Env.KITSHN.getByName("kitshn"), (_, durable) =>
-      putWire(durable.storage.sql, {
-        id: "w-partner-minecraft-control",
-        targetKind: "card",
-        targetId: "minecraft",
-        who: "partner",
-        level: "control",
-        ops: null,
-        needsPasskey: true,
-        asks: null,
-        endsAt: null,
-      }),
-    );
-    expect(await upload("/op/bundle", "admin-aud")).toMatchObject({
-      status: 403,
-      body: { ok: false, error: { code: "passkey" } },
-    });
-    // The passkey route takes only a session of the passkey Access app.
-    expect(await upload("/op/passkey/bundle", "admin-aud")).toMatchObject({
-      status: 403,
-      body: { ok: false, error: { code: "passkey" } },
-    });
-    expect(await upload("/op/passkey/bundle", "passkey-aud")).toMatchObject({
-      status: 200,
-      body: { ok: true, data: { bundleId: expect.any(String) } },
-    });
-  });
-});
-
 describe("plugins.list and state.read on the production Worker", () => {
   /** A drop accept of an external plugin, which `/api/plugins` forwards for the map. */
   const T3_ACCEPTS = [{ label: "Open in t3", extensions: [".t3"], op: "t3.open" }];
@@ -1116,16 +1066,34 @@ describe("backup.run and backup.restore", () => {
     daemon.socket.close();
   });
 
-  it("runs the daily backups once per UTC day after 03:00, skips a paused day, and measures R2 (K-1817, K-1818)", async () => {
+  it("runs the daily backups from their row of action_schedules at 03:00 UTC, skips a paused day, and measures R2 (K-1817, K-1818)", async () => {
     const object = v3Env.KITSHN.getByName("kitshn");
-    const daily = (now: number) => runInDurableObject(object, (instance) => instance.dailyBackups(now));
     const HOUR = 60 * 60 * 1000;
     const key = await seedWithMachine();
-    // The run of the real day happens first with no daemon, so the alarm starts no job in this test.
-    await daily(Date.now());
     const daemon = await connect();
     await answer(daemon, key, V3_PROTOCOL);
     await daemon.next("grants");
+    // Any op sets the alarm, which writes the row of the daily backup: backups are on, and groceries has data.
+    expect((await op("owner", "card.set_data", { cardId: "groceries", notes: "daily" })).status).toBe(200);
+    const row = () =>
+      runInDurableObject(
+        object,
+        (_, durable) =>
+          durable.storage.sql
+            .exec<{ schedule: string; next_run_at: number; last_outcome: string | null }>(
+              "SELECT schedule, next_run_at, last_outcome FROM action_schedules WHERE card_id = 'place-edge' AND action_name = 'backup'",
+            )
+            .toArray()[0],
+      );
+    expect((await row())?.schedule).toBe("0 3 * * *");
+    const due = (at: number) =>
+      runInDurableObject(object, (_, durable) =>
+        durable.storage.sql.exec(
+          "UPDATE action_schedules SET next_run_at = ? WHERE card_id = 'place-edge' AND action_name = 'backup'",
+          at,
+        ),
+      );
+    const tick = (now: number) => runInDurableObject(object, (instance) => instance.runActionSchedules(now));
     await v3Env.BUCKET!.put("test/daily-size.bin", new Uint8Array(4321));
     let r2Bytes = 0;
     for (const object of (await v3Env.BUCKET!.list()).objects) r2Bytes += object.size;
@@ -1133,9 +1101,12 @@ describe("backup.run and backup.restore", () => {
     try {
       // A Sunday in the future, so its day differs from the real one.
       const sunday = Date.UTC(2031, 0, 5);
-      expect(await daily(sunday + 2 * HOUR)).toBeNull();
+      await due(sunday + 3 * HOUR);
+      const quiet = daemon.messages.length;
+      await tick(sunday + 2 * HOUR);
+      expect(daemon.messages.slice(quiet).some((message) => message.type === "job")).toBe(false);
       const seen = daemon.messages.length;
-      expect(await daily(sunday + 3 * HOUR)).toEqual(["groceries"]);
+      await tick(sunday + 3 * HOUR);
       const job = await daemon.next("job", seen);
       expect(job["command"]).toMatchObject({
         kind: "backup",
@@ -1145,8 +1116,9 @@ describe("backup.run and backup.restore", () => {
       });
       expect(await jobOf(String(job["id"]))).toMatchObject({ caller: "kitshn", state: "running" });
       daemon.send({ type: "jobResult", id: job["id"], result: { ok: true, output: "daily" } });
-      // The alarm can wake many times a day; the run happens once.
-      expect(await daily(sunday + 20 * HOUR)).toBeNull();
+      // The row moved to the next day, so the alarm runs it once a day.
+      const monday = sunday + 24 * HOUR;
+      expect(await row()).toMatchObject({ next_run_at: monday + 3 * HOUR, last_outcome: "started" });
 
       // "Back up now" sends the same measured size, so the daemon's 8 GB guard sees the real total.
       const now = daemon.messages.length;
@@ -1156,22 +1128,20 @@ describe("backup.run and backup.restore", () => {
       await runInDurableObject(object, (_, durable) =>
         putMeta(durable.storage.sql, PAUSE_MODE_KEY, "lockdown"),
       );
-      const monday = sunday + 24 * HOUR;
       const before = daemon.messages.length;
-      expect(await daily(monday + 4 * HOUR)).toEqual([]);
+      await tick(monday + 4 * HOUR);
+      expect((await row())?.last_outcome).toBe("skipped:paused");
       await runInDurableObject(object, (_, durable) => putMeta(durable.storage.sql, PAUSE_MODE_KEY, "off"));
       // The paused day stays skipped after Resume; the next day runs again, without a prune.
-      expect(await daily(monday + 5 * HOUR)).toBeNull();
+      await tick(monday + 5 * HOUR);
       expect(daemon.messages.slice(before).some((message) => message.type === "job")).toBe(false);
       const tuesday = monday + 24 * HOUR;
-      expect(await daily(tuesday + 3 * HOUR)).toEqual(["groceries"]);
+      await tick(tuesday + 3 * HOUR);
       expect((await daemon.next("job", before))["command"]).toMatchObject({ prune: false });
     } finally {
-      await runInDurableObject(object, (_, durable) => {
-        putMeta(durable.storage.sql, PAUSE_MODE_KEY, "off");
-        // The real day counts as done, so the alarm starts no job in a later test of this shared store.
-        putMeta(durable.storage.sql, DAILY_BACKUP_DAY_KEY, new Date().toISOString().slice(0, 10));
-      });
+      await runInDurableObject(object, (_, durable) => putMeta(durable.storage.sql, PAUSE_MODE_KEY, "off"));
+      // The row waits far ahead, so the alarm starts no job in a later test of this shared store.
+      await due(Date.UTC(2099, 0, 1));
       await v3Env.BUCKET!.delete("test/daily-size.bin");
       daemon.socket.close();
     }
@@ -1434,8 +1404,9 @@ describe("first-owner bootstrap", () => {
 
     const owner = await stateOf("owner");
     expect(owner.rooms.map((room) => room.id)).toEqual([KITSHN_ROOM_ID, PRIVATE_ROOM_ID]);
-    // A fresh install has no admin card, only the zone card of KITSHN_ZONE, in Private.
+    // A fresh install has no admin card, only the built-in place-edge and the zone card of KITSHN_ZONE, in Private.
     expect(owner.cards).toMatchObject([
+      { id: "place-edge", capabilities: { place: { config: { kind: "edge", ingress: "tunnel" } } } },
       { id: "zone-example_com", capabilities: { zone: {} }, roomId: PRIVATE_ROOM_ID },
     ]);
     const emails = owner.members.flatMap((member) => (member.kind === "leaf" ? [member.externalId] : []));
@@ -1460,7 +1431,7 @@ describe("first-owner bootstrap", () => {
     expect(created.status).toBe(200);
     expect((await call("partner", "/api/state")).status).toBe(403);
     // A seeded store seeds nothing more, not even the localhost demo.
-    expect((await stateOf("dev")).cards.map((card) => cardLook(card))).toEqual(["zone"]);
+    expect((await stateOf("dev")).cards.map((card) => cardLook(card))).toEqual(["place", "zone"]);
   });
 });
 
@@ -1899,8 +1870,8 @@ describe("production cutover", () => {
       ["circle:everyone", "circle:owner", KITSHN_ROOM_ID, PRIVATE_ROOM_ID].sort(),
     );
     expect(owner.cards.map((card) => card.id).sort()).toEqual(
-      // The Worker makes the zone card of KITSHN_ZONE on its first start too.
-      [ADMIN_RESOURCE_ID, PRIVATE_PAGE, PUBLIC_PAGE, "zone-example_com"].sort(),
+      // The Worker makes the zone card of KITSHN_ZONE on its first start too, and place-edge is built in.
+      [ADMIN_RESOURCE_ID, PRIVATE_PAGE, PUBLIC_PAGE, "place-edge", "zone-example_com"].sort(),
     );
     expect(owner.wires.length).toBeGreaterThan(0);
     await runInDurableObject(object, (_, durable) => {
@@ -2764,6 +2735,11 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
         }),
       );
       putCard(sql, legacyCard({ id: "llm-unset", kind: "endpoint", placeId: null, roomId: "dev", body: {} }));
+      // A card of this same machine needs no address: the mesh reaches its local port or socket.
+      putCard(
+        sql,
+        legacyCard({ id: "own-app", kind: "compose-app", placeId: "vps-1", roomId: "dev", body: {} }),
+      );
       const tunnel = { cardId: "peer-t3", hostname: "t3.example.com", service: { kind: "port", port: 3773 } };
       putPluginKv(
         sql,
@@ -2782,7 +2758,11 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
     const daemon = await connect();
     await answer(daemon, key, V3_PROTOCOL);
     const grants = await daemon.next("grants");
-    expect(grants["places"]).toEqual([{ placeId: "vps-2", clientId: "vps-2.access" }]);
+    // vps-1 reaches its own card own-app through its Wire on dev, so its own token names it too.
+    expect(grants["places"]).toEqual([
+      { placeId: "vps-1", clientId: "vps-1.access" },
+      { placeId: "vps-2", clientId: "vps-2.access" },
+    ]);
     const groceries = (grants["tables"] as { cardId: string; rows: { verifier: string }[] }[]).find(
       (table) => table.cardId === "groceries",
     );
@@ -2799,6 +2779,14 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
         capabilities: ["proxy"],
         level: "control",
         slug: "anthropic-api-llm",
+      },
+      {
+        cardId: "own-app",
+        machineId: "vps-1",
+        address: "own-app",
+        capabilities: ["workload"],
+        level: "control",
+        local: true,
       },
       {
         cardId: "peer-app",
@@ -4307,28 +4295,19 @@ describe("exec ops, Passes and Sessions (#401)", () => {
     daemon.onRequest((message) =>
       message.type === "job-start" ? { code: 0, signal: null, stdout: "", stderr: "", truncated: false } : {},
     );
-    const bundle = async () => {
-      const bundleId = crypto.randomUUID();
-      await inObject((sql) =>
-        putBundleRecord(sql, bundleId, {
-          cardId: "groceries" as never,
-          placeId: "vps-1" as never,
-          createdAt: Date.now(),
-        }),
-      );
-      return bundleId;
-    };
+    const { thumbprint } = await sessionKey();
     const deploy = async (who: Who, actions: unknown) =>
-      op(who, "deploy.compose_start", {
+      op(who, "deploy.start", {
         cardId: "groceries",
-        bundleId: await bundle(),
-        file: "compose.yaml",
+        key: thumbprint,
         hostnames: ["groceries.example.com"],
-        port: null,
-        environment: "production",
-        recipeKey: "groceries",
-        env: {},
-        dump: null,
+        bundle: {
+          file: "compose.yaml",
+          port: null,
+          environment: "production",
+          recipeKey: "groceries",
+          dump: null,
+        },
         actions,
       });
     const restart = {
@@ -4374,7 +4353,7 @@ describe("exec ops, Passes and Sessions (#401)", () => {
             endsAt: null,
           }),
         );
-      await onMachine(["deploy.compose_start"]);
+      await onMachine(["deploy.start"]);
       expect((await deploy("partner", { restart, reboot })).status).toBe(403);
       await onMachine(["exec.run"]);
       expect((await deploy("partner", { restart, reboot })).status).toBe(200);
@@ -4385,7 +4364,7 @@ describe("exec ops, Passes and Sessions (#401)", () => {
         durable.storage.setAlarm(future),
       );
       expect((await deploy("owner", { restart, reboot })).status).toBe(200);
-      // `deploy.compose_start` writes hostnames directly and must move a future alarm forward to reconcile them.
+      // `deploy.start` writes hostnames directly and must move a future alarm forward to reconcile them.
       const alarmAfterDeploy = await runInDurableObject(v3Env.KITSHN.getByName("kitshn"), (_, durable) =>
         durable.storage.getAlarm(),
       );
@@ -5176,30 +5155,30 @@ describe("machine metrics and Compose health (protocol 4.1)", () => {
         }),
       ),
     );
+    const { thumbprint } = await newSessionKey().then(async (pair) => ({
+      thumbprint: await jwkThumbprint(await exportSessionJwk(pair.publicKey)),
+    }));
+    /** The input that the daemon gets with the Pass of the deploy Session (`compose.deploy_bundle`). */
     const deploy = async (cardId: string, hostname: string) => {
-      const bundleId = crypto.randomUUID();
-      await runInDurableObject(object, (_, durable) =>
-        putBundleRecord(durable.storage.sql, bundleId, {
-          cardId: cardId as never,
-          placeId: "vps-1" as never,
-          createdAt: Date.now(),
-        }),
-      );
-      const seen = daemon.messages.length;
-      const started = await op("owner", "deploy.compose_start", {
+      const started = await op("owner", "deploy.start", {
         cardId,
-        bundleId,
-        file: "compose.yaml",
+        key: thumbprint,
         hostnames: [hostname],
-        port: null,
-        environment: "production",
-        recipeKey: "groceries",
-        env: {},
-        dump: null,
+        bundle: {
+          file: "compose.yaml",
+          port: null,
+          environment: "production",
+          recipeKey: "groceries",
+          dump: null,
+        },
         previewLimits: { cpus: 1, memory: "512m" },
       });
       expect([started.status, JSON.stringify(started.body)]).toEqual([200, expect.anything()]);
-      return (await daemon.next("job", seen))["command"] as Record<string, unknown>;
+      const jobId = String((started.body.data as Record<string, unknown>)["jobId"]);
+      const spec = await runInDurableObject(object, (_, durable) =>
+        durable.storage.sql.exec<{ spec: string }>("SELECT spec FROM passes WHERE job_id = ?", jobId).one(),
+      );
+      return (JSON.parse(spec.spec) as { input: Record<string, unknown> }).input;
     };
     const prod = await deploy("groceries", "groceries.example.com");
     expect(prod).not.toHaveProperty("previewGroup");
@@ -5210,6 +5189,62 @@ describe("machine metrics and Compose health (protocol 4.1)", () => {
       previewLimits: { cpus: 1, memoryBytes: 512 * 1024 * 1024 },
     });
     daemon.socket.close();
+  });
+
+  it("keeps the release that a deploy Session reports at its end, and fails at once for an offline machine", async () => {
+    const daemon = await statsDaemon();
+    const object = v3Env.KITSHN.getByName("kitshn");
+    const { thumbprint } = await newSessionKey().then(async (pair) => ({
+      thumbprint: await jwkThumbprint(await exportSessionJwk(pair.publicKey)),
+    }));
+    const input = {
+      cardId: "groceries",
+      key: thumbprint,
+      hostnames: ["groceries.example.com"],
+      bundle: {
+        file: "compose.yaml",
+        port: null,
+        environment: "production",
+        recipeKey: "groceries",
+        dump: null,
+      },
+    };
+    const started = await op("owner", "deploy.start", input);
+    expect(started.body.data).toMatchObject({ kind: "session", machine: expect.any(String) });
+    const jobId = String((started.body.data as Record<string, unknown>)["jobId"]);
+    const deploy = {
+      releaseTag: "r-2031-01-05-abc",
+      previousReleaseTag: null,
+      commit: null,
+      imageDigest: null,
+      strategy: "recreate",
+      slot: null,
+      retainedReleases: ["r-2031-01-05-abc"],
+    };
+    daemon.send({ type: "job-report", jobId, event: { kind: "start" } });
+    daemon.send({ type: "job-report", jobId, event: { kind: "exit", code: 0, signal: null, deploy } });
+    const deployState = () =>
+      runInDurableObject(object, (_, durable) => {
+        const job = getJob(durable.storage.sql, jobId);
+        const state = getCard(durable.storage.sql, "groceries")?.capabilities.workload?.config["deploy"];
+        return { job: job?.state, state };
+      });
+    let seen = await deployState();
+    for (let i = 0; i < 200 && seen.state === undefined; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      seen = await deployState();
+    }
+    expect(seen).toMatchObject({ job: "succeeded", state: { activeRelease: "r-2031-01-05-abc" } });
+    daemon.socket.close();
+    let offline = await op("owner", "deploy.start", input);
+    for (let i = 0; i < 200 && offline.status !== 503; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      offline = await op("owner", "deploy.start", input);
+    }
+    expect([offline.status, (offline.body as { error?: { code: string } }).error?.code]).toEqual([
+      503,
+      "offline",
+    ]);
   });
 
   it("answers offline for a daemon of protocol 4.0 and sends it no stats request", async () => {

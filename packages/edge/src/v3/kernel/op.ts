@@ -74,11 +74,13 @@ import {
   showValue,
   type AskTemplate,
   isPlaceCard,
+  defaultPlaceOf,
   isZoneCard,
   previewLink,
   isValueReadOp,
   SECRETS_READ_ALL,
   VALUES_READ_ALL,
+  PLACE_EDGE_ID,
 } from "@kitshn/core";
 import { Schema } from "effect";
 import { BARE_PLUGIN_OPS } from "@kitshn/core/attest";
@@ -116,7 +118,13 @@ import { matchingPlaces, type PlaceRuntimeInfo } from "./placement.ts";
 import { cardTitle, findLeaf, loadGraph, madeByInvite, nameOf, serviceTokenIdOf } from "./graph.ts";
 import { READ_MAP, holdsTopRoom } from "./state.ts";
 import { claimedHostnames, configHostnames } from "./hosts.ts";
-import { CapabilityError, checkNewCard, removeCapability, setCapability } from "./capability-hooks.ts";
+import {
+  CapabilityError,
+  checkNewCard,
+  checkWorkloadPlace,
+  removeCapability,
+  setCapability,
+} from "./capability-hooks.ts";
 import { isExecOp, runExec, type ApprovedRun, type ExecRuntime } from "./exec.ts";
 import { isStatsOp, runStats, type StatsRuntime } from "./stats.ts";
 import { approvedWireProblem, createsMembers, defaultWires, wireGrant } from "./suggest.ts";
@@ -1775,8 +1783,26 @@ function execute(
         for (const wire of graph.wiresOn.get(targetKey(cardTarget(cardId))) ?? []) writer.wire(wire.id, null);
       return { changeId: done(`card.move ${cardId} to ${toRoomId}`) };
     }
+    case "card.set_place": {
+      const { cardId, placeId } = call.input;
+      const card = found(store.getCard(sql, cardId), "card", cardId);
+      if (card.capabilities.place !== undefined)
+        throw invalid(`Card ${cardId} is a place: it runs no workload.`);
+      if (!isPlaceCard(getCard(graph, placeId))) throw invalid(`Card ${placeId} is not a place.`);
+      const driver = card.capabilities.workload?.config["driver"];
+      if (driver === undefined) throw invalid(`Card ${cardId} has no workload to move.`);
+      // The data of an Active Site lives in the SiteDO of place-edge, so it never moves with the card.
+      if (card.capabilities.data !== undefined && placeId !== PLACE_EDGE_ID)
+        throw invalid(
+          `Card ${cardId} holds data (an Active Site): copy it out with site.export and remove its data before it moves.`,
+        );
+      checkWorkloadPlace(driver, placeId);
+      writer.cardRow(cardId, { ...card, placeId });
+      return { changeId: done(`card.set_place ${cardId} ${placeId}`) };
+    }
     case "card.create": {
-      const { name, roomId, placeId, notes, capabilities } = call.input;
+      const { name, roomId, notes, capabilities } = call.input;
+      const placeId = call.input.placeId ?? (defaultPlaceOf(capabilities) as CardId | null);
       getRoom(graph, roomId);
       if (placeId !== null && !isPlaceCard(getCard(graph, placeId)))
         throw invalid(`Card ${placeId} is not a place.`);
@@ -1859,6 +1885,19 @@ function execute(
           : { ...place.config, labels: [...labels] };
       writer.capability(placeId, "place", { config: config as JsonObject, grantedBy: place.grantedBy });
       return { changeId: done(`place.set_labels ${placeId} ${labels.join(",")}`) };
+    }
+    case "place.set_ingress": {
+      const { placeId, ingress } = call.input;
+      if (placeId === PLACE_EDGE_ID)
+        throw invalid("place-edge is the Cloudflare edge: its ingress stays tunnel.");
+      const card = found(store.getCard(sql, placeId), "card", placeId);
+      const place = card.capabilities.place;
+      if (place === undefined) throw invalid(`Card ${placeId} is not a place.`);
+      writer.capability(placeId, "place", {
+        config: { ...place.config, ingress },
+        grantedBy: place.grantedBy,
+      });
+      return { changeId: done(`place.set_ingress ${placeId} ${ingress}`) };
     }
     case "room.rename": {
       const { roomId, name } = call.input;

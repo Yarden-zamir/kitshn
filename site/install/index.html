@@ -104,11 +104,13 @@
           <li class="card step" data-card="recipe">
             <div class="step-main">
               <h3>Add a recipe</h3>
-              <p>Put <code>kitshn.recipe.ts</code> at the root of your repo. This one deploys a static site at <code>site.&lt;your zone&gt;</code> that everyone can open, and gives each pull request its own address. See the <a href="https://github.com/Yarden-zamir/kitshn/blob/main/packages/kitshn/skill/SKILL.md">recipe guide</a> for Compose apps, Workers and game ports.</p>
+              <p>Put <code>kitshn.recipe.ts</code> at the root of your repo. This one deploys a small Worker that serves the built files at <code>site.&lt;your zone&gt;</code>, which everyone can open, and gives each pull request its own address. <code>worker.ts</code> can be one line: <code>export default { fetch: (request, env) =&gt; env.ASSETS.fetch(request) };</code>. See the <a href="https://github.com/Yarden-zamir/kitshn/blob/main/packages/kitshn/skill/SKILL.md">recipe guide</a> for Compose apps, Workers and game ports.</p>
               <div class="code"><button type="button" class="copy">Copy</button><pre><code>import { cfApp, defineApp } from "kitshn";
 
 export default defineApp(
   cfApp({
+    main: "worker.ts",
+    compatibilityDate: "2026-11-01",
     build: "npm ci &amp;&amp; npm run build",
     assets: "dist",
     hostname: "site",

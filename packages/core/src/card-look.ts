@@ -9,6 +9,7 @@ import {
   externalPluginsOf,
   hasCapability,
   linksOf,
+  siteFile,
   workloadDriver,
   type CapabilityKey,
   type CardCapability,
@@ -20,15 +21,25 @@ import {
 } from "./card.ts";
 
 /**
- * What the map shows for a card, from its capabilities in this order: `place`, the `workload` driver, `proxy`, `repo`,
- * `zone`, `values_meta` (a vault), `actions`, an external plugin, else `plain`.
+ * What the map shows for a card, from its capabilities in this order: `place`, the `workload` driver (`file` for a site
+ * in single-file mode), `proxy`, `repo`, `zone`, `values_meta` (a vault), `actions`, an external plugin, else `plain`.
  */
 export type CardLook =
-  "place" | WorkloadDriver | "proxy" | "repo" | "zone" | "vault" | "actions" | ExternalCapability | "plain";
+  | "place"
+  | WorkloadDriver
+  | "file"
+  | "proxy"
+  | "repo"
+  | "zone"
+  | "vault"
+  | "actions"
+  | ExternalCapability
+  | "plain";
 
 export function cardLook(card: HasCapabilities): CardLook {
   if (hasCapability(card, "place")) return "place";
   const driver = workloadDriver(card);
+  if (driver === "site" && siteFile(card) !== null) return "file";
   if (driver !== null) return driver;
   if (hasCapability(card, "proxy")) return "proxy";
   if (hasCapability(card, "repo")) return "repo";
@@ -77,7 +88,7 @@ export const previewLink = (card: { readonly links: readonly CardLink[] }): Card
 export function lookCapability(card: HasCapabilities): CapabilityKey | null {
   const look = cardLook(card);
   if (look === "plain") return null;
-  if ((WORKLOAD_DRIVERS as readonly string[]).includes(look)) return "workload";
+  if (look === "file" || (WORKLOAD_DRIVERS as readonly string[]).includes(look)) return "workload";
   if (look === "vault") return "values_meta";
   return look as CapabilityKey;
 }

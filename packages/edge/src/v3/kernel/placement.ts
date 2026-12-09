@@ -6,6 +6,7 @@ import {
   isPlaceCard,
   capabilityConfig,
   runtimeConfig,
+  PLACE_EDGE_ID,
 } from "@kitshn/core";
 import { deployLabels, machineFacts } from "./facts.ts";
 import { cardTitle } from "./graph.ts";
@@ -105,7 +106,8 @@ export function matchingPlaces(
   const required = deployLabels(runsOn.map((label) => label.trim().toLowerCase()).filter(Boolean));
   const matches: PlaceCandidate[] = [];
   for (const card of graph.cards.values()) {
-    if (!isPlaceCard(card)) continue;
+    // `runsOn` picks a machine: place-edge runs no machine workload.
+    if (!isPlaceCard(card) || card.id === PLACE_EDGE_ID) continue;
     const candidate = describePlace(card, statusOf(card.id));
     if (required.every((need) => candidate.allLabels.includes(need))) matches.push(candidate);
   }

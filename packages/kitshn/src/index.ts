@@ -190,6 +190,15 @@ export function action<const P extends { readonly [name: string]: Param<unknown>
   readonly schedule?: string;
   /** When a run pushes its caller (a scheduled run: the deployer). Default `never`; a failed Job always shows in the bell. */
   readonly notify?: "on-fail" | "always" | "never";
+  /**
+   * What else starts it as a Job of the deployer: `login` when the daemon of its machine starts, `wake` each time the
+   * machine connects again, `webhook` a POST with the token of `actions.webhook_token`. A triggered Action takes no params.
+   */
+  readonly trigger?: "login" | "wake" | "webhook";
+  /** While its last scheduled or triggered run still runs: `forbid` (the default) skips, `replace` stops that run. */
+  readonly concurrency?: "forbid" | "replace";
+  /** Stop the program after this long (1 s to 1 day). */
+  readonly timeoutMs?: number;
   /** The folder that a host Action runs in. */
   readonly cwd?: string;
   /** Store cards whose keys the process gets as variables. */
@@ -211,6 +220,9 @@ export function action<const P extends { readonly [name: string]: Param<unknown>
       ...(options.service === undefined ? {} : { service: options.service }),
       ...(options.schedule === undefined ? {} : { schedule: options.schedule }),
       ...(options.notify === undefined ? {} : { notify: options.notify }),
+      ...(options.trigger === undefined ? {} : { trigger: options.trigger }),
+      ...(options.concurrency === undefined ? {} : { concurrency: options.concurrency }),
+      ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
       ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
       ...(options.secrets === undefined ? {} : { secrets: [...options.secrets] }),
       ...(Object.keys(params).length === 0
@@ -360,15 +372,8 @@ export interface CfWorker extends CfCommon, WithEnv {
   readonly durableObjects?: { readonly [binding: string]: string };
   readonly crons?: readonly string[];
 }
-/** A static site served by Workers Static Assets, with no Worker code. */
-export interface CfStatic extends CfCommon {
-  readonly assets: string | CfAssets;
-  readonly main?: never;
-  readonly compatibilityDate?: never;
-  readonly env?: never;
-  readonly stores?: never;
-}
-export const cfApp = (options: CfWorker | CfStatic): AppSpec => app("cf-app", options);
+/** Custom Worker JS; a site of static files alone is `site`. */
+export const cfApp = (options: CfWorker): AppSpec => app("cf-app", options);
 
 // ── Active Sites ─────────────────────────────────────────────────────────────
 
@@ -527,6 +532,21 @@ export const ports = (
  * The Actions of a card that already runs on a machine: the machine itself, or a card placed on one. `card` defaults to
  * the app key. `kitshn deploy` sends them with `actions.configure`, so an Action that the recipe drops goes.
  */
+/**
+ * One process that the daemon of a machine keeps running (`kitshn apply` on this machine, `kitshn deploy` on its card):
+ * `command` is its argv; `restart` is `on-failure` by default; `port` and `hostname` when it serves HTTP.
+ */
+export const service = (
+  options: AppCommon &
+    WithEnv & {
+      readonly command: readonly [string, ...string[]];
+      readonly cwd?: string;
+      readonly restart?: "always" | "on-failure" | "never";
+      readonly port?: number;
+      readonly hostname?: Hostname | readonly Hostname[];
+    },
+): AppSpec => app("service", options);
+
 export const cardActions = (
   options: AppCommon & { readonly actions: { readonly [name: string]: Action } },
 ): AppSpec => app("card-actions", options);
@@ -632,6 +652,18 @@ function compileApps(
         };
         break;
       }
+      case "service":
+        out["service"] = {
+          ...config,
+          ...(config["hostname"] === undefined
+            ? {}
+            : {
+                hostname: Array.isArray(config["hostname"])
+                  ? (config["hostname"] as string[]).map(host)
+                  : host(String(config["hostname"])),
+              }),
+        };
+        break;
       case "ports":
         out["ports"] = { ...config, hostname: host(String(config["hostname"])) };
         if (backup !== undefined) out["backup"] = backup;

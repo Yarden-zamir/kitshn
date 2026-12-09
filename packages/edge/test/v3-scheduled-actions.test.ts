@@ -136,8 +136,13 @@ async function machine(id: string, connect = true) {
       legacyCard({ id: `${id}-app`, kind: "t3-app", placeId: id, roomId: PRIVATE_ROOM_ID, body: {} }),
     );
   });
+  if (!connect) return { id, app: `${id}-app`, messages: [] as Message[], socket: null, key };
+  return { id, app: `${id}-app`, ...(await dial(id, key)), key };
+}
+
+/** A daemon of the machine `id` that connects, answers its challenge and reports its status (with `bootId`). */
+async function dial(id: string, key: Awaited<ReturnType<typeof newMachineKey>>, bootId?: string) {
   const messages: Message[] = [];
-  if (!connect) return { id, app: `${id}-app`, messages, socket: null };
   const headers = new Headers({ upgrade: "websocket" });
   headers.set("cf-access-jwt-assertion", await accessToken("connect-aud", { common_name: `${id}.access` }));
   const response = await worker.fetch(new Request(`https://${HOST}/connect`, { headers }), v3Env);
@@ -147,7 +152,7 @@ async function machine(id: string, connect = true) {
     if (typeof event.data !== "string") return;
     const message = JSON.parse(event.data) as Message;
     messages.push(message);
-    if (message.type === "job-start")
+    if (message.type === "job-start" || message.type === "job-stop")
       socket.send(JSON.stringify({ type: "result", id: message["id"], ok: true, data: {} }));
   });
   const next = async (type: string) => {
@@ -159,9 +164,18 @@ async function machine(id: string, connect = true) {
   const signature = await signText(key, connectText(HOST, id, String(challenge?.["challenge"])));
   socket.send(JSON.stringify({ type: "answer", signature, protocol: V3_PROTOCOL }));
   expect(await next("accepted")).toBeDefined();
-  socket.send(JSON.stringify({ type: "status", version: "3.0.0", os: "linux", plugins: [], user: "kitshn" }));
+  socket.send(
+    JSON.stringify({
+      type: "status",
+      version: "3.0.0",
+      os: "linux",
+      plugins: [],
+      user: "kitshn",
+      ...(bootId === undefined ? {} : { bootId }),
+    }),
+  );
   expect(await next("grants")).toBeDefined();
-  return { id, app: `${id}-app`, messages, socket };
+  return { messages, socket };
 }
 
 /** A `secret-store` card with one key. */
@@ -428,6 +442,82 @@ describe("scheduled Actions", () => {
     expect(await runWith("on-fail", 1)).toEqual(["https://push.example.com/sched-push"]);
     expect(await runWith("always", 0)).toEqual(["https://push.example.com/sched-push"]);
     expect(await runWith("never", 0)).toEqual([]);
+    box.socket?.close(1000);
+  });
+
+  it("starts wake Actions on each connection and login Actions on a new boot id, with replace stopping the last run", async () => {
+    const box = await machine("sched-trigger");
+    const actions = {
+      sync: { title: "Sync", level: "control", run: ["sync.sh"], trigger: "wake", concurrency: "replace" },
+      warm: { title: "Warm", level: "control", run: ["warm.sh"], trigger: "login", timeoutMs: 60_000 },
+    };
+    expect((await op("actions.configure", { cardId: box.app, actions })).ok).toBe(true);
+    expect((await op("actions.schedules", { cardId: box.app })).data?.["schedules"]).toMatchObject([
+      { actionName: "sync", schedule: null, trigger: "wake", nextRunAt: null },
+      { actionName: "warm", schedule: null, trigger: "login", nextRunAt: null },
+    ]);
+    box.socket?.close(1000);
+    const first = await dial(box.id, box.key, "boot-1");
+    const started = async (count: number) => {
+      for (let i = 0; i < 300 && jobStarts(first.messages).length < count; i++)
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      return jobStarts(first.messages);
+    };
+    // A new boot id runs the login Action; the connection runs the wake Action.
+    const starts = await started(2);
+    expect(starts.map((start) => (start["spec"] as { argv: string[] }).argv[0]).sort()).toEqual([
+      "sync.sh",
+      "warm.sh",
+    ]);
+    expect(starts.find((start) => (start["spec"] as { argv: string[] }).argv[0] === "warm.sh")).toMatchObject(
+      {
+        spec: { timeoutMs: 60_000 },
+      },
+    );
+    const jobs = (await op("jobs.list", { cardId: box.app })).data?.["jobs"] as Record<string, unknown>[];
+    expect(jobs.map((job) => job["summary"]).sort()).toEqual(["login: Warm", "wake: Sync"]);
+    first.socket.close(1000);
+
+    // The same boot id again is no login; the wake Action replaces its last run, which still runs.
+    const second = await dial(box.id, box.key, "boot-1");
+    for (let i = 0; i < 300 && jobStarts(second.messages).length < 1; i++)
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(jobStarts(second.messages).map((start) => (start["spec"] as { argv: string[] }).argv[0])).toEqual([
+      "sync.sh",
+    ]);
+    expect(second.messages.some((message) => message.type === "job-stop")).toBe(true);
+    second.socket.close(1000);
+  });
+
+  it("starts a webhook Action with its token only, below the public /join path", async () => {
+    const box = await machine("sched-hook");
+    const actions = { deploy: { title: "Deploy", level: "control", run: ["deploy.sh"], trigger: "webhook" } };
+    expect((await op("actions.configure", { cardId: box.app, actions })).ok).toBe(true);
+    const issued = await op("actions.webhook_token", { cardId: box.app, action: "deploy" });
+    expect(issued.data?.["path"]).toBe(`/join/hooks/actions/${box.app}/deploy`);
+    const hook = (token: string, path = String(issued.data?.["path"])) =>
+      worker.fetch(
+        new Request(`https://${HOST}${path}`, {
+          method: "POST",
+          headers: { authorization: `Bearer ${token}` },
+        }),
+        v3Env,
+      );
+    expect((await hook("kwh_wrong")).status).toBe(404);
+    expect((await hook(String(issued.data?.["token"]), `/join/hooks/actions/${box.app}/other`)).status).toBe(
+      404,
+    );
+    const started = await hook(String(issued.data?.["token"]));
+    expect(started.status).toBe(202);
+    expect(jobStarts(box.messages)).toMatchObject([{ spec: { argv: ["deploy.sh"] } }]);
+    // A manual Action gets no webhook token.
+    const manual = { other: { title: "Other", level: "control", run: ["other.sh"] } };
+    expect((await op("actions.configure", { cardId: box.app, actions: manual })).ok).toBe(true);
+    expect((await op("actions.webhook_token", { cardId: box.app, action: "other" })).error?.code).toBe(
+      "invalid",
+    );
+    // The Actions defined again end the old token.
+    expect((await op("actions.configure", { cardId: box.app, actions })).ok).toBe(true);
     box.socket?.close(1000);
   });
 

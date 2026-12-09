@@ -10,10 +10,9 @@ import type { AccountApi, CloudflareConfig } from "./kernel/cloudflare.ts";
 import { DEVICE_JOIN_PATH, routeJoin } from "./kernel/join.ts";
 import { placeMachines, type ConnectConfig } from "./kernel/connect.ts";
 import { parseExtraZones } from "./kernel/hosts.ts";
-import { MAX_BUNDLE_BYTES } from "./kernel/deploy.ts";
 import { ACCESS_KIND } from "./migrate/import.ts";
 import { appKey } from "./reconcile/plan.ts";
-import { INPUT_HEADER, KitshnV3 } from "./kernel/do.ts";
+import { KitshnV3 } from "./kernel/do.ts";
 import type { BucketLister } from "./kernel/backup.ts";
 import { serveRestic } from "./kernel/restic.ts";
 import { serveProxy } from "./kernel/proxy.ts";
@@ -245,6 +244,7 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
               cards,
               app: githubAppClient({ id: env.GITHUB_APP_ID, key: env.GITHUB_APP_KEY }),
               runs,
+              linkRepo: (cardId, repo, memberId) => this.linkRepo(cardId, repo, memberId),
             }),
       ...((stores) =>
         stores === null
@@ -357,16 +357,6 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
     const { GITHUB_APP_ID: id, GITHUB_APP_KEY: key } = this.env;
     if (!id || !key) return null;
     return dispatchWorkflow({ id, key }, repoId, branch);
-  }
-
-  protected override onBundleDone(bundleId: string): void {
-    const bucket = this.env.BUCKET;
-    if (bucket === undefined) return;
-    this.ctx.waitUntil(
-      bucket.delete(`deploys/${bundleId}.tar.gz`).catch((error: unknown) => {
-        console.warn(`v3 deploy bundle ${bundleId} cleanup failed`, error);
-      }),
-    );
   }
 
   protected override async objectType(key: string): Promise<string | null> {
@@ -730,119 +720,6 @@ export async function serveAssets(request: Request, assets: Fetcher | undefined)
 /** One verifier per isolate, so the Access key set and its cache live as long as the isolate. */
 const verifiers = new WeakMap<V3Env, Verify>();
 
-/**
- * A source bundle upload. `deploy`: `/deploy/bundle`, which Access bypasses, so it takes a GitHub Actions OIDC token
- * only (H2). `/op/bundle` and `/op/passkey/bundle` take a login, so another site may not send them (C1).
- */
-async function handleBundleUpload(
-  request: Request,
-  env: V3Env,
-  stub: DurableObjectStub<ProductionKitshnV3>,
-  verify: Verify,
-  route: "deploy" | "op" | "passkey",
-): Promise<Response> {
-  if (request.method !== "POST")
-    return Response.json(
-      { ok: false, error: { code: "invalid", message: "Upload bundles with POST." } },
-      { status: 405 },
-    );
-  if (fromOtherSite(request, new URL(request.url).origin))
-    return Response.json(
-      { ok: false, error: { code: "refused", message: "kitshn takes no write from another site." } },
-      { status: 403 },
-    );
-  const passkeyRoute = route === "passkey";
-  if (env.BUCKET === undefined)
-    return Response.json(
-      { ok: false, error: { code: "internal", message: "R2 BUCKET is not configured on this kitshn." } },
-      { status: 503 },
-    );
-  const identity = await verify(request, route === "deploy" ? "deploy" : "any");
-  if (identity === null)
-    return Response.json(
-      { ok: false, error: { code: "refused", message: "Sign in first." } },
-      { status: 401 },
-    );
-  if (route === "deploy" && identity.verifier !== "repo")
-    return Response.json(
-      {
-        ok: false,
-        error: { code: "refused", message: "/deploy/bundle takes a GitHub Actions OIDC token only." },
-      },
-      { status: 403 },
-    );
-  // As routeKernel does: an Access JWT does not tell a passkey login from an OTP one, so only the passkey app counts.
-  if (passkeyRoute && !identity.passkeyApp)
-    return Response.json(
-      {
-        ok: false,
-        error: { code: "passkey", message: "This route needs a session of the passkey Access app." },
-      },
-      { status: 403 },
-    );
-  let cardId = "";
-  try {
-    const parsed = JSON.parse(request.headers.get(INPUT_HEADER) ?? "") as { cardId?: unknown };
-    if (typeof parsed.cardId === "string") cardId = parsed.cardId;
-  } catch {
-    // Handled below.
-  }
-  if (cardId === "")
-    return Response.json(
-      { ok: false, error: { code: "invalid", message: `Send {"cardId":"..."} in ${INPUT_HEADER}.` } },
-      { status: 400 },
-    );
-  const length = Number(request.headers.get("content-length") ?? "");
-  if (request.body === null || !Number.isFinite(length) || length <= 0)
-    return Response.json(
-      {
-        ok: false,
-        error: { code: "invalid", message: "A bundle upload needs a body with a Content-Length." },
-      },
-      { status: 411 },
-    );
-  if (length > MAX_BUNDLE_BYTES)
-    return Response.json(
-      { ok: false, error: { code: "invalid", message: "The source bundle is larger than 95 MB." } },
-      { status: 413 },
-    );
-  const auth = await stub.authorizeBundle(toForwardedCaller(identity, passkeyRoute), cardId);
-  if (!auth.ok)
-    return Response.json(
-      { ok: false, error: { code: auth.code, message: auth.message } },
-      { status: auth.status },
-    );
-  await env.BUCKET.put(`deploys/${auth.bundleId}.tar.gz`, request.body, {
-    httpMetadata: { contentType: "application/gzip" },
-  });
-  return Response.json({ ok: true, data: { bundleId: auth.bundleId } });
-}
-
-async function handleMachineBundleDownload(
-  request: Request,
-  env: V3Env,
-  stub: DurableObjectStub<ProductionKitshnV3>,
-  verify: Verify,
-  bundleId: string,
-): Promise<Response> {
-  if (request.method !== "GET") return text("Use GET.", 405);
-  if (env.BUCKET === undefined) return text("R2 BUCKET is not configured.", 503);
-  if (!/^[a-z0-9-]{8,64}$/i.test(bundleId)) return text("Invalid bundle id.", 400);
-  const identity = await verify(request);
-  if (identity === null || identity.verifier !== "token") return text("Unauthorized.", 403);
-  const allowed = await stub.authorizeMachineBundle(identity.externalId, bundleId);
-  if (!allowed) return text("Forbidden.", 403);
-  const object = await env.BUCKET.get(`deploys/${bundleId}.tar.gz`);
-  if (object === null) return text("Bundle not found.", 404);
-  return new Response(object.body, {
-    headers: {
-      "content-type": "application/gzip",
-      "content-length": String(object.size),
-      "cache-control": "no-store",
-    },
-  });
-}
-
 const isCardId = Schema.is(CardIdSchema);
 const BACKUPS_ROUTE = "/connect/backups/";
 
@@ -962,6 +839,33 @@ export async function relaySession(
   });
 }
 
+/** `POST /join/hooks/actions/<cardId>/<action>` with `Authorization: Bearer <token>` (`actions.webhook_token`). */
+export const ACTION_WEBHOOK_PREFIX = "/join/hooks/actions/";
+
+async function actionWebhook(
+  request: Request,
+  url: URL,
+  stub: DurableObjectStub<ProductionKitshnV3>,
+): Promise<Response> {
+  if (request.method !== "POST")
+    return Response.json(
+      { ok: false, error: { code: "invalid", message: "Start a webhook with POST." } },
+      { status: 405 },
+    );
+  const [cardId, action, ...rest] = url.pathname
+    .slice(ACTION_WEBHOOK_PREFIX.length)
+    .split("/")
+    .map(decodeURIComponent);
+  const header = request.headers.get("authorization") ?? "";
+  if (cardId === undefined || action === undefined || rest.length > 0 || !header.startsWith("Bearer "))
+    return Response.json(
+      { ok: false, error: { code: "not-found", message: "No such webhook." } },
+      { status: 404 },
+    );
+  const answer = await stub.actionWebhook(cardId, action, header.slice("Bearer ".length).trim());
+  return Response.json(answer.body, { status: answer.status });
+}
+
 export default {
   async fetch(request: Request, env: V3Env): Promise<Response> {
     let verify = verifiers.get(env);
@@ -982,19 +886,6 @@ export default {
         headers: { "content-type": "text/plain", "cache-control": "no-store" },
       });
     }
-    if (url.pathname === "/deploy/bundle") return handleBundleUpload(request, env, stub, verify, "deploy");
-    if (url.pathname === "/op/bundle") return handleBundleUpload(request, env, stub, verify, "op");
-    // K-1723: the passkey Access app covers `/op/passkey/*`, so a caller whose Wire needs a passkey uploads here.
-    if (url.pathname === `${PASSKEY_PREFIX}bundle`)
-      return handleBundleUpload(request, env, stub, verify, "passkey");
-    if (url.pathname.startsWith("/connect/bundle/"))
-      return handleMachineBundleDownload(
-        request,
-        env,
-        stub,
-        verify,
-        url.pathname.slice("/connect/bundle/".length),
-      );
     if (url.pathname.startsWith(BACKUPS_ROUTE))
       return handleMachineBackups(request, env, stub, verify, url.pathname.slice(BACKUPS_ROUTE.length));
     if (url.pathname === DROPS_PATH || url.pathname.startsWith(`${DROPS_PATH}/`))
@@ -1008,6 +899,9 @@ export default {
         fetch: (upstream) => fetch(upstream),
       });
     }
+    // The webhook of an Action with trigger webhook, below the public Access path `/join`, so the bootstrap needs no
+    // new application: its token, not Access, proves the caller.
+    if (url.pathname.startsWith(ACTION_WEBHOOK_PREFIX)) return actionWebhook(request, url, stub);
     // K-602, K-1706: `kitshn join` and `kitshn rekey` trade a one-time code below the public Access path `/join`.
     const join = routeJoin(request, stub);
     if (join !== null) return join;

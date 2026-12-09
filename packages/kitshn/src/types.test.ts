@@ -40,7 +40,13 @@ describe("recipe constructors (K-801, K-804)", () => {
       compile(
         defineApps({
           app: compose({ hostname: ["brew", "brew.example.org"], previews: true }),
-          cv: cfApp({ assets: "site", hostname: "cv", previews: { suggest: { room: "Previews" } } }),
+          cv: cfApp({
+            main: "w.ts",
+            compatibilityDate: "2026-11-01",
+            assets: "site",
+            hostname: "cv",
+            previews: { suggest: { room: "Previews" } },
+          }),
           cron: cfApp({ main: "w.ts", compatibilityDate: "2026-11-01" }),
           api: cfApp({ main: "w.ts", compatibilityDate: "2026-11-01", hostname: true }),
         }),
@@ -51,7 +57,12 @@ describe("recipe constructors (K-801, K-804)", () => {
         previews: { hostname: "homebrew-tap-pr-{pr}.example.com" },
       },
       cv: {
-        "cf-app": { assets: { folder: "site" }, hostname: "cv.example.com" },
+        "cf-app": {
+          main: "w.ts",
+          compatibilityDate: "2026-11-01",
+          assets: { folder: "site" },
+          hostname: "cv.example.com",
+        },
         previews: { hostname: "homebrew-tap-cv-pr-{pr}.example.com", suggest: { room: "Previews" } },
       },
       cron: { "cf-app": { main: "w.ts", compatibilityDate: "2026-11-01" } },

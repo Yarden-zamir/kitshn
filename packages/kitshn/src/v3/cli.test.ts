@@ -116,7 +116,7 @@ describe("kitshn check", () => {
   it("marks the card of a compose or cf-app app without card as found on deploy", async () => {
     files({
       "kitshn.recipe.ts": recipe(
-        `{ web: compose({ file: "c.yml", hostname: "w" }), api: cfApp({ card: "api-1", assets: "s" }) }`,
+        `{ web: compose({ file: "c.yml", hostname: "w" }), api: cfApp({ card: "api-1", main: "w.js", compatibilityDate: "2026-11-01" }) }`,
       ),
     });
     expect(await cli(["check"], () => run(null))).toBe(EXIT.ok);
@@ -295,6 +295,57 @@ export const wrong = plugin("nix", { flake: 1 });
       throw new Error(String((error as { stdout?: Buffer }).stdout));
     }
   }, 30_000);
+});
+
+describe("kitshn apply", () => {
+  it("puts a service and the Actions of a card on this machine, making the cards that are missing", async () => {
+    files({
+      "kitshn.recipe.ts": `import { defineApps, service, cardActions, action, site } from "kitshn";
+export default defineApps({
+  sync: service({ command: ["rclone", "sync", "a", "b"], restart: "always", env: { MODE: "fast" } }),
+  chores: cardActions({ actions: { tidy: action({ title: "Tidy", level: "control", run: () => ["tidy.sh"], trigger: "login" }) } }),
+  docs: site({ output: "dist" }),
+});
+`,
+    });
+    let made = 0;
+    const answer = (call: Recorded): Reply => {
+      if (call.path === "/op/state.read")
+        return run({
+          places: [{ placeId: "box", name: "box", connected: true, protocol: "4.2.0" }],
+          rooms: [],
+          cards: [{ id: "chores-card", name: "chores", placeId: "box", capabilities: {} }],
+          myAsks: [],
+          asksToAnswer: [],
+        });
+      if (call.path === "/op/card.create") return run({ cardId: `new-${++made}` });
+      if (call.path === "/op/stores.env") return run({ values: { MODE: "fast" }, missing: [], problems: [] });
+      return run({});
+    };
+    const code = await cli(["apply", "--machine", "box"], answer, { GITHUB_REPOSITORY: "" });
+    expect(code).toBe(EXIT.ok);
+    expect(op("card.create")?.input).toEqual({
+      name: "sync",
+      roomId: "private",
+      placeId: "box",
+      capabilities: { workload: { driver: "service" } },
+    });
+    expect(op("service.apply")?.input).toEqual({
+      cardId: "new-1",
+      command: ["rclone", "sync", "a", "b"],
+      restart: "always",
+      env: { MODE: "fast" },
+      recipeKey: "sync",
+      environment: "prod",
+    });
+    // The card of the machine named by the app key takes the Actions; no second card is made.
+    expect(op("actions.configure")?.input).toMatchObject({
+      cardId: "chores-card",
+      actions: { tidy: { run: ["tidy.sh"] } },
+    });
+    expect(server.calls.filter((call) => call.path === "/op/card.create")).toHaveLength(1);
+    expect(err.join("\n")).toContain("docs is a site app: kitshn deploy");
+  });
 });
 
 describe("kitshn deploy", () => {
@@ -795,7 +846,11 @@ describe("kitshn logs", () => {
           zones: ["example.com"],
           repo: { owner: "acme", name: "shop", slug: "shop" },
         },
-        apps: { app: { "cf-app": { assets: { folder: "site" }, hostname: "shop.example.com" } } },
+        apps: {
+          app: {
+            "cf-app": { main: "w.js", compatibilityDate: "2026-11-01", hostname: "shop.example.com" },
+          },
+        },
         cards: { app: "box" },
         at: 1,
       },

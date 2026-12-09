@@ -2,7 +2,7 @@
 // `backup.restore` record a `jobs` row and send the job to the daemon of the card's place over `/connect`. The daemon
 // runs the backup hook of the card's plugin (capability 7) and answers with `jobResult`, which ends the row
 // (connect.ts). `backup.list` reads those rows back. The alarm of the Durable Object starts the daily run (K-1817).
-import type { CardId, Graph } from "@kitshn/core";
+import { machinePlace, type CardId, type Graph } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import type { JobCommand } from "../../../../daemon/src/v3/protocol.ts";
 import { JOB_STATES } from "../db/schema.ts";
@@ -14,11 +14,6 @@ import { pauseModeOf } from "./op.ts";
 
 export const BACKUP_PLUGIN = "backup";
 
-const DAY_MS = 24 * 60 * 60 * 1000;
-/** K-1817: the daily run starts at 03:00 UTC. */
-export const DAILY_BACKUP_HOUR_UTC = 3;
-/** The `meta` key of the UTC day (`YYYY-MM-DD`) of the last daily run, so the run happens at most once a day. */
-export const DAILY_BACKUP_DAY_KEY = "backup_last_daily_date";
 /** K-1818: the `meta` key of the bytes of the whole R2 bucket, as the last daily run measured them. */
 export const BUCKET_BYTES_KEY = "backup_bucket_bytes";
 /** The caller of the jobs of the daily run; History and diagnostics show it as is. */
@@ -179,8 +174,6 @@ export async function bucketBytes(bucket: BucketLister): Promise<number> {
   return bytes;
 }
 
-const utcDay = (time: number) => new Date(time).toISOString().slice(0, 10);
-
 /**
  * K-1817: the cards of the daily run: Compose apps on a machine, without PR previews. Known limit: other plugins with
  * a backup hook (such as `ports` with a world folder) back up only on "Back up now"; revisit when `PluginReport`
@@ -197,24 +190,15 @@ export const dailyBackupCards = (sql: SqlStorage): CardId[] =>
     .toArray()
     .map((row) => row.id as CardId);
 
-/** The next due time of the daily run: 03:00 UTC today, or tomorrow when today's run already happened. */
-export function nextDailyBackupAt(sql: SqlStorage, now: number): number {
-  const today = new Date(now);
-  today.setUTCHours(DAILY_BACKUP_HOUR_UTC, 0, 0, 0);
-  const lastDay = store.getMeta(sql, DAILY_BACKUP_DAY_KEY);
-  // Lexicographic `>=` on YYYY-MM-DD also guards against minor backward clock steps and future-date tests.
-  const ranToday = lastDay !== null && lastDay >= utcDay(now);
-  return ranToday ? today.getTime() + DAY_MS : today.getTime();
-}
-
 export interface Backups {
   readonly plugin: Plugin;
   /**
-   * K-1817, K-1818: the daily run when it is due at `now`: measures the bucket, then starts one backup for each card of
-   * `dailyBackupCards`. Returns the cards whose job started, or null when the run is not due. A pause skips the run of
-   * that day. A card whose machine is offline logs and waits for the next day.
+   * K-1817, K-1818: the daily run, which its row of `action_schedules` starts at 03:00 UTC (`BACKUP_SCHEDULE`):
+   * measures the bucket, then starts one backup for each card of `dailyBackupCards`. Returns the cards whose job
+   * started. The scheduler skips the run of a paused day. A card whose machine is offline logs and waits for the next
+   * day.
    */
-  daily(bucket: BucketLister | null, now: number): Promise<readonly CardId[] | null>;
+  daily(bucket: BucketLister | null, now: number): Promise<readonly CardId[]>;
 }
 
 export function backups(config: BackupConfig): Backups {
@@ -238,9 +222,10 @@ export function backups(config: BackupConfig): Backups {
     if (pauseModeOf(sql) !== "off") throw new PluginError("paused", "kitshn is paused.");
     const card = store.getCard(sql, cardId);
     if (card === null) throw new PluginError("not-found", `No card ${cardId}.`);
-    if (card.placeId === null) throw new PluginError("invalid", `Card ${cardId} runs on no machine.`);
+    const placeId = machinePlace(card);
+    if (placeId === null) throw new PluginError("invalid", `Card ${cardId} runs on no machine.`);
     const id = newJobNumber();
-    if (!bridge.sendJob(card.placeId as CardId, id, command(password)))
+    if (!bridge.sendJob(placeId, id, command(password)))
       throw new PluginError(
         "offline",
         `The machine of ${cardId} is not connected. Try again when it is online.`,
@@ -281,10 +266,7 @@ export function backups(config: BackupConfig): Backups {
     return { jobId, runId };
   }
 
-  async function daily(bucket: BucketLister | null, now: number): Promise<readonly CardId[] | null> {
-    if (now < nextDailyBackupAt(sql, now)) return null;
-    // Written first, so a failure below never runs the day again.
-    store.putMeta(sql, DAILY_BACKUP_DAY_KEY, utcDay(now));
+  async function daily(bucket: BucketLister | null, now: number): Promise<readonly CardId[]> {
     if (pauseModeOf(sql) !== "off") {
       console.warn("v3 daily backups: kitshn is paused, so the run of today is skipped (K-1504).");
       return [];

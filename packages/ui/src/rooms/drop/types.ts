@@ -71,8 +71,15 @@ export interface DropOps {
     input: OpInput<K>,
   ) => Promise<OpResult<K>>;
   readonly plugin: (name: PluginOpName, input: unknown, bytes?: Blob | null) => Promise<PluginOpResult>;
-  /** `POST /op/bundle`: a Compose source tar.gz for a card. Answers its bundle id. */
-  readonly uploadBundle: (cardId: CardId, bundle: Blob) => Promise<string>;
+  /**
+   * `deploy.start` with `start` (its hostnames and bundle input), then the tar.gz over the Session of its Pass. Resolves
+   * when the machine built and started it; rejects with the end of its output when it failed.
+   */
+  readonly deployBundle: (
+    cardId: CardId,
+    start: Readonly<Record<string, unknown>>,
+    bundle: Blob,
+  ) => Promise<void>;
   /** One line of progress for the dialog, such as `Uploading 3 of 12`. */
   readonly progress?: (text: string) => void;
 }

@@ -85,6 +85,7 @@ describe("createRegistry", () => {
           resolveRepo: async () => ({ repo: "", repoId: "", private: false, defaultBranch: "" }),
         },
         runs: { allow: () => {} },
+        linkRepo: async () => "change",
       }),
       ...valuesPlugins({
         masterKey: "k".repeat(32),

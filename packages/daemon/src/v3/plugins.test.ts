@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { AccessTable, GrantTable } from "./grants.ts";
 import { PluginHost } from "./plugin.ts";
 import { gzipSync } from "node:zlib";
-import { composePlugin, deployComposeBundle, validateTarGz } from "./plugins/compose.ts";
+import { composePlugin, deployComposeSession, validateTarGz } from "./plugins/compose.ts";
 import { localhostPlugin } from "./plugins/localhost.ts";
 import { DOOR_SECONDS, portsPlugin } from "./plugins/ports.ts";
 import type { Caller } from "./protocol.ts";
@@ -78,8 +78,16 @@ function expectInjected(up: Call | undefined, names: readonly string[], secret: 
   const config = JSON.parse(up?.options?.stdin ?? "") as {
     services: Record<string, { environment: Record<string, string | null> }>;
   };
-  const fromEnv = Object.fromEntries(Object.keys(env).map((name) => [name, null]));
+  // K-822: only the kitshn variables go into every service; the app env fills `${VAR}` and the services that name it.
+  const fromEnv = Object.fromEntries(
+    Object.keys(env)
+      .filter((name) => name.startsWith("KITSHN_"))
+      .map((name) => [name, null]),
+  );
   expect(config.services["worker"]?.environment).toEqual(fromEnv);
+  expect(
+    Object.keys(config.services["worker"]?.environment ?? {}).some((name) => !name.startsWith("KITSHN_")),
+  ).toBe(false);
   expect(config.services["web"]?.environment).toEqual({
     ...fromEnv,
     OWN: "x",
@@ -306,7 +314,7 @@ describe("compose plugin", () => {
     ]);
   });
 
-  it("downloads and builds a compose source bundle via /connect/bundle and streams output", async () => {
+  it("builds a compose source bundle that the client streams over a Session, and answers its release", async () => {
     const data = tempFolder();
     const { runner, calls } = composeRunner((command, call) => {
       if (command.startsWith("tar ")) {
@@ -316,40 +324,45 @@ describe("compose plugin", () => {
       if (command.includes(" up ")) return { stdout: "Building app...\nStarted\n" };
     });
     const host = new PluginHost([composePlugin({ data, runner })]);
-    let downloadedUrl = "";
     let deployed = false;
     const chunks: string[] = [];
-    const outcome = await deployComposeBundle(
+    const bundle = makeTarGz([{ name: "compose.yml", body: "services: {}\n" }]);
+    const header = new TextEncoder().encode(`${JSON.stringify({ env: { AUTH_SECRET: "top-secret" } })}\n`);
+    // The header and the bundle come in pieces that do not follow the newline, as a Session sends them.
+    const all = new Uint8Array([...header, ...bundle]);
+    const pieces = [
+      all.subarray(0, 7),
+      all.subarray(7, header.byteLength + 3),
+      all.subarray(header.byteLength + 3),
+    ];
+    const status = await deployComposeSession(
       {
         data,
         runner,
-        identity: { server: "https://kit.example.com", clientId: "cid", clientSecret: "csec" },
         access: accessFor("app-tick3d-1404333575-prod"),
-        fetcher: (async (input: URL | string) => {
-          downloadedUrl = String(input);
-          return new Response(makeTarGz([{ name: "compose.yml", body: "services: {}\n" }]), { status: 200 });
-        }) as unknown as typeof fetch,
         onDeployed: () => {
           deployed = true;
           host.refreshExposures();
         },
       },
+      C("app-tick3d-1404333575-prod"),
       {
-        kind: "compose-deploy",
-        cardId: C("app-tick3d-1404333575-prod"),
-        bundleId: "bundle-12345678",
         file: "compose.yml",
         hostnames: ["tick3d.example.com"],
         port: null,
         environment: "prod",
         recipeKey: "app",
-        env: { AUTH_SECRET: "top-secret" },
         dump: null,
       },
-      (chunk) => chunks.push(chunk),
+      {
+        write: async (bytes) => void chunks.push(new TextDecoder().decode(bytes)),
+        stdin: (async function* () {
+          yield* pieces;
+        })(),
+        signal: new AbortController().signal,
+      },
     );
-    expect(outcome.ok).toBe(true);
-    expect(downloadedUrl).toBe("https://kit.example.com/connect/bundle/bundle-12345678");
+    expect(status).toMatchObject({ code: 0, deploy: { strategy: "recreate" } });
     expect(deployed).toBe(true);
     expect(chunks.join("")).toContain("Building app...");
     const up = calls.find((c) => c.argv.includes("up"));
@@ -592,5 +605,45 @@ describe("validateTarGz", () => {
     expect(() => validateTarGz(makeTarGz([{ name: "hard", type: "1", link: "compose.yml" }]))).toThrow(
       "disallowed tar entry type",
     );
+  });
+});
+
+describe("compose.deploy_bundle", () => {
+  it("fails with no header, with no bundle, and with a header that is no JSON", async () => {
+    const data = tempFolder();
+    const { runner } = composeRunner();
+    const run = async (...pieces: Uint8Array[]) => {
+      const out: string[] = [];
+      const status = await deployComposeSession(
+        { data, runner },
+        C("shop"),
+        {
+          file: "compose.yml",
+          hostnames: ["shop.example.com"],
+          port: null,
+          environment: "prod",
+          recipeKey: "app",
+          dump: null,
+        },
+        {
+          write: async (bytes) => void out.push(new TextDecoder().decode(bytes)),
+          stdin: (async function* () {
+            yield* pieces;
+          })(),
+          signal: new AbortController().signal,
+        },
+      );
+      return { status, out: out.join("") };
+    };
+    const text = (value: string) => new TextEncoder().encode(value);
+    expect(await run()).toMatchObject({
+      status: { code: 1 },
+      out: expect.stringContaining("before the bundle header"),
+    });
+    expect(await run(text('{"env":{}}\n'))).toMatchObject({
+      status: { code: 1 },
+      out: expect.stringContaining("no bundle"),
+    });
+    expect((await run(text("not json\nxx"))).status.code).toBe(1);
   });
 });

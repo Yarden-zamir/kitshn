@@ -6,27 +6,15 @@ import { SECRET_STORE, VALUE_STORE } from "../../viewers/stores.ts";
 import { isRelativePath } from "@kitshn/core/paths";
 import { contentType } from "../../../../kitshn/src/media.ts";
 import { isHiddenName } from "../../../../kitshn/src/names.ts";
-import {
-  fetchWithAuthRedirect,
-  headerJson,
-  INPUT_HEADER,
-  OpTransportError,
-  opPath,
-  pluginData,
-  PluginOpRefused,
-  type PluginOpName,
-  type PluginOpResult,
-} from "../../lib/op.ts";
+import { pluginData, PluginOpRefused, type PluginOpName } from "../../lib/op.ts";
 import { callPluginOpWithPasskey } from "../../lib/op-passkey.ts";
+import { grantOf } from "../../lib/stream.ts";
+import { openSession, sessionKey } from "../../lib/session.ts";
 import { tarGzip, type TarEntry } from "./tar.ts";
 import type { DropInput, DropOps, DropResult, DroppedFile } from "./types.ts";
 
 /** A site drop publishes at most this many files, one `files.publish` each; a bigger site needs `kitshn deploy`. */
 export const MAX_SITE_FILES = 500;
-/** The largest file that Workers static assets serve. */
-export const MAX_ASSET_BYTES = 25 * 1024 * 1024;
-/** The waits before each retry of an assets bucket that Cloudflare answered busy (`offline`). */
-const ASSET_RETRY_MS = [500, 2000];
 
 /** The text for people of a refusal or an Ask of a kernel op. */
 const refusalOf = (result: { readonly askId: string } | { readonly error: { readonly message: string } }) =>
@@ -144,7 +132,7 @@ export async function deployFiles(
       ops.progress?.(`Uploading ${index + 1} of ${files.length}: ${file.path}`);
       const title = files.length === 1 ? input.title : file.path;
       const cardId = await createCard(ops, made, roomId, title, null, {
-        workload: { driver: "file", hostname: input.hostname, name: objectName(file.path) },
+        workload: { driver: "site", hostname: input.hostname, file: objectName(file.path) },
       });
       await call(ops, "files.publish", { cardId, path: null, contentType: typeOf(file) }, file.file);
     }
@@ -212,8 +200,8 @@ export async function deployStore(
 // ── compose ────────────────────────────────────────────────────────────────
 
 /**
- * A Compose app from source: the card on the chosen machine, the source bundle (`POST /op/bundle`), then
- * `deploy.compose_start`. The machine builds and starts it; the card shows the Job.
+ * A Compose app from source: the card on the chosen machine, then `deploy.start`, whose Session takes the source
+ * bundle. The machine builds and starts it; the card shows the Job.
  */
 export async function deployCompose(
   entries: readonly TarEntry[],
@@ -229,20 +217,15 @@ export async function deployCompose(
     const cardId = await createCard(ops, made, input.roomId, input.title, machineId, {
       workload: { driver: "compose" },
     });
-    ops.progress?.(`Uploading the source (${Math.ceil(bundle.size / 1024)} KB)`);
-    const bundleId = await ops.uploadBundle(cardId, bundle);
-    ops.progress?.("Starting the build");
-    await call(ops, "deploy.compose_start", {
+    ops.progress?.(`Sending the source (${Math.ceil(bundle.size / 1024)} KB) and building it`);
+    await ops.deployBundle(
       cardId,
-      bundleId,
-      file,
-      hostnames: [hostname],
-      port: input.port,
-      environment: "production",
-      recipeKey: "app",
-      env: {},
-      dump: null,
-    });
+      {
+        hostnames: [hostname],
+        bundle: { file, port: input.port, environment: "production", recipeKey: "app", dump: null },
+      },
+      bundle,
+    );
     return { cardIds: [cardId] };
   });
 }
@@ -258,110 +241,6 @@ export async function deployWorker(moduleCode: string, input: DropInput, ops: Dr
     });
     ops.progress?.("Deploying the Worker");
     await call(ops, "cf-app.deploy", { cardId, module: moduleCode, ...hostnamesOf(input) });
-    return { cardIds: [cardId] };
-  });
-}
-
-function base64(bytes: Uint8Array): string {
-  let text = "";
-  for (let start = 0; start < bytes.length; start += 0x8000)
-    text += String.fromCharCode(...bytes.subarray(start, start + 0x8000));
-  return btoa(text);
-}
-
-const encodeBlob = async (blob: Blob) => base64(new Uint8Array(await blob.arrayBuffer()));
-
-const hex = (buffer: ArrayBuffer) =>
-  [...new Uint8Array(buffer)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
-
-/** K-805: the hash that Workers static assets key a file by, as `uploadAssets` of the CLI makes it. */
-async function assetHash(encoded: string, path: string): Promise<string> {
-  const dot = path.lastIndexOf(".");
-  const extension = dot > path.lastIndexOf("/") ? path.slice(dot + 1).toLowerCase() : "";
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(encoded + extension));
-  return hex(digest).slice(0, 32);
-}
-
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-
-const isBusy = (result: PluginOpResult) => !result.ok && "error" in result && result.error.code === "offline";
-
-/** One bucket through `cf-app.assets_upload`, again after a wait while Cloudflare answers busy. */
-async function uploadBucket(ops: DropOps, input: unknown, body: Blob): Promise<PluginOpResult> {
-  let result = await ops.plugin("cf-app.assets_upload", input, body);
-  for (const wait of ASSET_RETRY_MS) {
-    if (!isBusy(result)) break;
-    await sleep(wait);
-    result = await ops.plugin("cf-app.assets_upload", input, body);
-  }
-  return result;
-}
-
-/**
- * A static site as Workers static assets: the manifest (`cf-app.assets_session`), each bucket through
- * `cf-app.assets_upload` (the browser cannot post to api.cloudflare.com), then `cf-app.deploy` with the token.
- * `_headers` and `_redirects` are config for Cloudflare, not files to serve. Only one file is in memory as base64 at
- * a time while hashing, and one bucket while uploading.
- */
-export async function deployAssets(
-  pages: readonly SitePage[],
-  input: DropInput,
-  ops: DropOps,
-): Promise<DropResult> {
-  const big = pages.find((page) => page.data.size > MAX_ASSET_BYTES);
-  if (big !== undefined)
-    throw new Error(
-      `${big.path} is ${Math.ceil(big.data.size / 1024 / 1024)} MB; Cloudflare serves files of at most 25 MB.`,
-    );
-  let headers: string | null = null;
-  let redirects: string | null = null;
-  const manifest: Record<string, { hash: string; size: number }> = {};
-  const byHash = new Map<string, SitePage>();
-  ops.progress?.("Hashing the files");
-  for (const page of pages) {
-    if (page.path === "_headers") headers = await page.data.text();
-    else if (page.path === "_redirects") redirects = await page.data.text();
-    else if (!page.path.split("/").some(isHiddenName)) {
-      const hash = await assetHash(await encodeBlob(page.data), page.path);
-      manifest[`/${page.path}`] = { hash, size: page.data.size };
-      byHash.set(hash, page);
-    }
-  }
-  if (Object.keys(manifest).length === 0) throw new Error("The folder has no files to serve.");
-  return undoOnFailure(ops, async (made) => {
-    const cardId = await createCard(ops, made, input.roomId, input.title, null, {
-      workload: { driver: "cf-worker", ...hostnamesOf(input) },
-    });
-    const session = (await call(ops, "cf-app.assets_session", { cardId, manifest })) as {
-      jwt: string;
-      buckets: string[][];
-    };
-    let completion = session.jwt;
-    for (const [index, bucket] of session.buckets.entries()) {
-      ops.progress?.(`Uploading ${index + 1} of ${session.buckets.length} batches`);
-      const form = new FormData();
-      for (const hash of bucket) {
-        const page = byHash.get(hash);
-        if (page === undefined) throw new Error(`Cloudflare asked for an unknown file ${hash}.`);
-        form.append(hash, new Blob([await encodeBlob(page.data)], { type: page.type }), hash);
-      }
-      const body = new Response(form);
-      const type = body.headers.get("content-type") ?? "";
-      const answer = pluginData(
-        await uploadBucket(ops, { cardId, jwt: session.jwt, contentType: type }, await body.blob()),
-      ) as { jwt: string | null };
-      if (answer.jwt !== null) completion = answer.jwt;
-    }
-    ops.progress?.("Deploying the site");
-    await call(ops, "cf-app.deploy", {
-      cardId,
-      assets: {
-        jwt: completion,
-        ...(headers === null ? {} : { headers }),
-        ...(redirects === null ? {} : { redirects }),
-      },
-      ...hostnamesOf(input),
-    });
     return { cardIds: [cardId] };
   });
 }
@@ -402,15 +281,16 @@ export async function deployPort(
 
 // ── github ─────────────────────────────────────────────────────────────────
 
-/** A `repo` card, named by the id that GitHub gives the repo (`github.resolve_repo`), so a rename cannot redirect it. */
+/**
+ * A `repo` card: a card, then `github.link_repo`, which takes the id that GitHub gives the repo, so a rename cannot
+ * redirect it. Only an owner may link a repo, so the lookup runs first and a refusal leaves no card behind.
+ */
 export async function deployRepo(repo: string, input: DropInput, ops: DropOps): Promise<DropResult> {
   ops.progress?.(`Looking up ${repo}`);
-  const found = (await call(ops, "github.resolve_repo", { repo })) as { repo: string; repoId: string };
-  // The card is the last call, so nothing can fail after it.
+  await call(ops, "github.resolve_repo", { repo });
   const made: Made = { cards: [], folder: null };
-  const cardId = await createCard(ops, made, input.roomId, input.title, null, {
-    repo: { repo: found.repo, repoId: found.repoId },
-  });
+  const cardId = await createCard(ops, made, input.roomId, input.title, null, {});
+  await call(ops, "github.link_repo", { cardId, repo });
   return { cardIds: [cardId] };
 }
 
@@ -469,41 +349,57 @@ export async function deployExternal(
 
 // ── transport ──────────────────────────────────────────────────────────────
 
-type BundleAnswer =
-  | { readonly ok: true; readonly data: { readonly bundleId?: unknown } }
-  | { readonly ok: false; readonly error: { readonly code?: string; readonly message: string } };
-
-async function postBundle(cardId: CardId, bundle: Blob, passkey: boolean): Promise<BundleAnswer> {
-  const response = await fetchWithAuthRedirect(
-    opPath("bundle", passkey),
-    {
-      method: "POST",
-      headers: { "content-type": "application/gzip", [INPUT_HEADER]: headerJson({ cardId }) },
-      body: bundle,
-    },
-    passkey,
-  );
-  const answer = (await response.json().catch(() => null)) as BundleAnswer | null;
-  if (answer === null) throw new OpTransportError(response.status, `bundle upload: HTTP ${response.status}`);
-  return answer;
-}
-
 /**
- * `POST /op/bundle` (packages/edge/src/v3/worker.ts), as `uploadBundle` of the CLI client sends it, once more on
- * `/op/passkey/bundle` when the Wire of the card needs a passkey (K-1723).
+ * `deploy.start` (once more through the passkey app when the Wire needs it, K-1723), then the bundle on the stdin of its
+ * Session: one JSON line with the env (a drop sends none), then the tar.gz.
  */
-export async function uploadBundle(cardId: CardId, bundle: Blob): Promise<string> {
-  let answer = await postBundle(cardId, bundle, false);
-  if (!answer.ok && answer.error.code === "passkey") answer = await postBundle(cardId, bundle, true);
-  if (!answer.ok) throw new PluginOpRefused(answer.error.message);
-  if (typeof answer.data.bundleId !== "string") throw new Error("The bundle upload answered no bundle id.");
-  return answer.data.bundleId;
+export async function deployBundle(
+  cardId: CardId,
+  start: Readonly<Record<string, unknown>>,
+  bundle: Blob,
+  progress?: (text: string) => void,
+): Promise<void> {
+  const { thumbprint } = await sessionKey();
+  const answer = await callPluginOpWithPasskey("deploy.start", { cardId, key: thumbprint, ...start }, null);
+  if (!answer.ok)
+    throw new PluginOpRefused("error" in answer ? answer.error.message : "deploy.start was refused.");
+  const grant = grantOf(answer.data);
+  if (grant === null) throw new Error("deploy.start answered no Pass.");
+  const header = new TextEncoder().encode(`${JSON.stringify({ env: {} })}\n`);
+  async function* stdin(): AsyncIterable<Uint8Array> {
+    yield header;
+    const reader = bundle.stream().getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return;
+      yield value;
+    }
+  }
+  await new Promise<void>((resolve, reject) => {
+    let tail = "";
+    openSession(
+      grant,
+      {
+        onReady: () => {},
+        onOutput: (_channel, text) => {
+          tail = (tail + text).slice(-2000);
+          const line = tail.trimEnd().split("\n").at(-1);
+          if (line !== undefined && line !== "") progress?.(line.slice(0, 120));
+        },
+        onEnd: (end) =>
+          end.kind === "exit" && end.code === 0
+            ? resolve()
+            : reject(new Error(end.kind === "exit" ? (end.error ?? tail.trim()) : end.text)),
+      },
+      { stdin: stdin() },
+    );
+  });
 }
 
 /** The calls of a drop over HTTP. `kernel` is the store's `run`, so a new card shows at once and joins Undo. */
 export const httpDropOps = (kernel: DropOps["kernel"], progress?: (text: string) => void): DropOps => ({
   kernel,
   plugin: (name, input, bytes) => callPluginOpWithPasskey(name, input, bytes ?? null),
-  uploadBundle,
+  deployBundle: (cardId, start, bundle) => deployBundle(cardId, start, bundle, progress),
   ...(progress === undefined ? {} : { progress }),
 });

@@ -19,11 +19,12 @@ import {
   type Room,
   type Target,
   type Wire,
-  isPlaceCard,
   cardLook,
   runtimeConfig,
   hasFullControl,
   capabilityRecord,
+  isMachineCard,
+  machinePlace,
 } from "@kitshn/core";
 import { Schema } from "effect";
 import { acceptProblem } from "@kitshn/core/attest";
@@ -141,7 +142,7 @@ export function listPlugins(source: IntrospectSource, graph: Graph): PluginsList
     ops: [],
   }));
   const machines = [...graph.cards.values()]
-    .filter((card) => isPlaceCard(card))
+    .filter((card) => isMachineCard(card))
     .map((card) => machineInfo(card, source.machine(card.id)));
   const deployment = source.deployment();
   return {
@@ -305,7 +306,7 @@ export function readStateSummary(
     rooms: visible.rooms.map((room) => roomView(scope, room)),
     cards: visible.cards.map((card) => cardView(registry, scope, card)),
     places: visible.cards
-      .filter((card) => isPlaceCard(card))
+      .filter((card) => isMachineCard(card))
       .map((card) => machineInfo(card, source.machine(card.id))),
     members: visible.members.map((member) => ({
       id: member.id,
@@ -397,7 +398,7 @@ function diagnoseCard(source: IntrospectSource, graph: Graph, viewer: MemberId, 
     .flatMap(({ kind, key }) => store.getCfObject(source.sql, kind, key) ?? [])
     .map(cfView);
   const full = controls(scope, cardTarget(card.id));
-  const placeId = isPlaceCard(card) ? card.id : card.placeId;
+  const placeId = machinePlace(card);
   const place = placeId === null ? undefined : graph.cards.get(placeId);
   return {
     scope: "card" as const,

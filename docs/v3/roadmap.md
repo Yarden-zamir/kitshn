@@ -66,3 +66,8 @@ A `site` card with a backend at `/_kitshn/*` ([architecture.md section 1.5](arch
 
 - **Ephemeral clipboard: Shipped.** `clipboard.write`, `clipboard.read` and `clipboard.clear` keep a text slot in the memory of the Durable Object for at most 15 minutes, and `kitshn clip` and `kitshn paste` use it ([#494](https://github.com/Yarden-zamir/kitshn/pull/494) "ephemeral cross-device clipboard"). Guide: [docs/user/local-cli.md](../user/local-cli.md#copy-text-between-your-devices-kitshn-clip-and-kitshn-paste).
 - **Offline file drops: Shipped.** `files.drop_offline` and `kitshn send --offline` keep a file in R2 until the daemon of the machine connects and takes it into its inbox ([#496](https://github.com/Yarden-zamir/kitshn/pull/496) "offline file drops"). Guide: [docs/user/local-cli.md](../user/local-cli.md#send-to-a-machine-that-is-offline---offline).
+
+## Places and machine-hosted deploys
+
+- **In review: [#507](https://github.com/Yarden-zamir/kitshn/pull/507) "place-edge, machine sites, LAN ingress and Session deploys".** The built-in `place-edge`, `place.set_ingress` (`tunnel` or `lan`) with the LAN door of `everyone`, the loopback mesh on by default with same-machine routes, `site` on a machine (releases and rollback) and `card.set_place`, `deploy.start` over Sessions, the `service` driver and `kitshn apply`, Action triggers, `kitshn mcp` with local tools, and the `repo` hardening. Guide: [docs/user/places.md](../user/places.md).
+- **Open:** the `data` capability (an Active Site) on a machine (`MachineSiteBackend` over `bun:sqlite`), a KeepAlive job-shim so a service outlives its daemon, and a blue/green `service`.

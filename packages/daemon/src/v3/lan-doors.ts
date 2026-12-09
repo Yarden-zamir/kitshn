@@ -1,0 +1,113 @@
+// The LAN door of a `lan` place (docs/v3/architecture.md section 2.2): a card that `everyone` views and that names a
+// `lanPort` listens on that port of every address of the machine, and each connection goes on as raw TCP to the card's
+// loopback port or Unix socket. The Worker decides which cards get a door (`lanPort` of the grant table), so a deleted
+// `everyone` Wire closes the door at the next grant push. No Cloudflare object and no Access login sit in front: on a
+// lan place, `everyone` means everyone who reaches the LAN.
+import { type Server, type Socket, connect, createServer } from "node:net";
+import type { CardId } from "@kitshn/core/client";
+import type { Service } from "./protocol.ts";
+import { errorText } from "./run.ts";
+
+/** One open (or failed) door, as `kitshn status` shows it. */
+export interface LanDoor {
+  readonly cardId: CardId;
+  readonly port: number;
+  /** Why the door is closed; null while it listens. */
+  readonly problem: string | null;
+}
+
+export interface LanDoorOptions {
+  /** Where the card listens on this machine now (`PluginHost.localService`). Read for each connection. */
+  readonly localService: (cardId: CardId) => Service | null;
+  readonly log: (text: string) => void;
+  /** The address that a door binds; every address of the machine by default. */
+  readonly host?: string;
+}
+
+interface Open {
+  readonly port: number;
+  readonly server: Server;
+  problem: string | null;
+}
+
+export class LanDoors {
+  readonly #open = new Map<CardId, Open>();
+  readonly #options: LanDoorOptions;
+
+  constructor(options: LanDoorOptions) {
+    this.#options = options;
+  }
+
+  /** Opens the doors of `wanted` (card and port) and closes every other one. A port that changes reopens its door. */
+  async sync(wanted: ReadonlyMap<CardId, number>): Promise<void> {
+    for (const [cardId, door] of this.#open)
+      if (wanted.get(cardId) !== door.port) {
+        door.server.close();
+        this.#open.delete(cardId);
+        this.#options.log(`the LAN door of ${cardId} on port ${door.port} is closed`);
+      }
+    await Promise.all(
+      [...wanted]
+        .filter(([cardId]) => !this.#open.has(cardId))
+        .map(([cardId, port]) => this.#listen(cardId, port)),
+    );
+  }
+
+  list(): readonly LanDoor[] {
+    return [...this.#open].map(([cardId, door]) => ({ cardId, port: door.port, problem: door.problem }));
+  }
+
+  stop(): void {
+    for (const door of this.#open.values()) door.server.close();
+    this.#open.clear();
+  }
+
+  #listen(cardId: CardId, port: number): Promise<void> {
+    const server = createServer((client) => this.#pipe(cardId, client));
+    const door: Open = { port, server, problem: null };
+    this.#open.set(cardId, door);
+    return new Promise((resolve) => {
+      server.once("error", (error: NodeJS.ErrnoException) => {
+        door.problem =
+          error.code === "EADDRINUSE" ? `the port ${port} is in use on this machine` : errorText(error);
+        this.#options.log(`the LAN door of ${cardId} is closed: ${door.problem}`);
+        resolve();
+      });
+      server.listen(port, this.#options.host ?? "0.0.0.0", () => {
+        this.#options.log(`the LAN door of ${cardId} listens on port ${port}`);
+        resolve();
+      });
+    });
+  }
+
+  #pipe(cardId: CardId, client: Socket): void {
+    const service = this.#options.localService(cardId);
+    if (service === null) {
+      client.end();
+      return;
+    }
+    const upstream =
+      service.kind === "unix"
+        ? connect({ path: service.path })
+        : connect({ host: "127.0.0.1", port: service.port });
+    const close = () => {
+      upstream.destroy();
+      client.destroy();
+    };
+    upstream.on("error", close);
+    client.on("error", close);
+    upstream.on("close", () => client.destroy());
+    client.on("close", () => upstream.destroy());
+    client.pipe(upstream);
+    upstream.pipe(client);
+  }
+}
+
+/** The doors that a grant table asks for: each card with a `lanPort`. */
+export function wantedDoors(
+  tables: Iterable<{ readonly cardId: CardId; readonly lanPort?: number }>,
+): ReadonlyMap<CardId, number> {
+  const wanted = new Map<CardId, number>();
+  for (const table of tables) if (table.lanPort !== undefined) wanted.set(table.cardId, table.lanPort);
+  return wanted;
+}

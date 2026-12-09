@@ -1,6 +1,6 @@
 // @vitest-environment node
 import type { CardId, RoomId } from "@kitshn/core/client";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import {
   canRunImmediately,
   defaultInput,
@@ -8,7 +8,7 @@ import {
   matchDropPayload,
   registerDropHandler,
 } from "./matchers.ts";
-import { deployAssets, DropFailed, MAX_ASSET_BYTES } from "./deploy.ts";
+import { DropFailed } from "./deploy.ts";
 import { MAX_DROP_FILES, normalizeDataTransfer, payloadOf, splitText, uriList } from "./normalize.ts";
 import { BundleTooLarge, extractExposePort, synthesizeComposeYml, tarBlob, tarGzip } from "./tar.ts";
 import { composePorts, parseEnv } from "./text.ts";
@@ -84,10 +84,9 @@ function fakeOps(answers: Record<string, unknown> = {}) {
         data: typeof answer === "function" ? (answer as (input: unknown) => unknown)(input) : answer,
       };
     },
-    uploadBundle: async (cardId, bundle) => {
-      calls.push({ name: "bundle", input: { cardId } });
+    deployBundle: async (cardId, start, bundle) => {
+      calls.push({ name: "deploy.start", input: { cardId, ...start } });
       bundles.push(bundle);
-      return "bundle1";
     },
   };
   return { ops, calls, bundles };
@@ -142,7 +141,7 @@ describe("files", () => {
           name,
           roomId: ROOM,
           placeId: null,
-          capabilities: { workload: { driver: "file", hostname: null, name } },
+          capabilities: { workload: { driver: "site", hostname: null, file: name } },
         },
       });
       expect(calls[1]).toMatchObject({
@@ -202,11 +201,11 @@ describe("files", () => {
     expect(calls[1]?.input).toMatchObject({
       roomId: "folder1",
       name: "a.jpg",
-      capabilities: { workload: { name: "a.jpg" } },
+      capabilities: { workload: { file: "a.jpg" } },
     });
     expect(calls[3]?.input).toMatchObject({
       name: "trip/b.jpg",
-      capabilities: { workload: { name: "b.jpg" } },
+      capabilities: { workload: { file: "b.jpg" } },
     });
   });
 
@@ -358,23 +357,17 @@ describe("compose", () => {
     expect(canRunImmediately(choices)).toBeNull();
     const { ops, calls, bundles } = fakeOps();
     await compose.run(input(compose), ops);
-    expect(calls.map((each) => each.name)).toEqual(["card.create", "bundle", "deploy.compose_start"]);
+    expect(calls.map((each) => each.name)).toEqual(["card.create", "deploy.start"]);
     expect(calls[0]?.input).toEqual({
       name: "shop",
       roomId: ROOM,
       placeId: "m1",
       capabilities: { workload: { driver: "compose" } },
     });
-    expect(calls[2]?.input).toEqual({
+    expect(calls[1]?.input).toEqual({
       cardId: "card1",
-      bundleId: "bundle1",
-      file: "compose.yml",
       hostnames: ["shop.example.com"],
-      port: 8080,
-      environment: "production",
-      recipeKey: "app",
-      env: {},
-      dump: null,
+      bundle: { file: "compose.yml", port: 8080, environment: "production", recipeKey: "app", dump: null },
     });
     const tar = await untar(await gunzip(bundles[0]!));
     expect([...tar.keys()]).toEqual(["compose.yml", "src/app.py"]);
@@ -435,7 +428,7 @@ describe("compose", () => {
     const tar = await untar(await gunzip(bundles[0]!));
     expect(tar.get("compose.yml")).toBe(synthesizeComposeYml(8080));
     expect(tar.get("compose.yml")).toContain('"127.0.0.1:8080:8080"');
-    expect(calls.at(-1)?.input).toMatchObject({ file: "compose.yml", port: 8080 });
+    expect(calls.at(-1)?.input).toMatchObject({ bundle: { file: "compose.yml", port: 8080 } });
   });
 
   it("a synthesized compose.yml takes the port that the person set, or the socket with none", async () => {
@@ -473,79 +466,9 @@ describe("compose", () => {
 });
 
 describe("cf-app", () => {
-  it("a folder with index.html is a static site first and a Cloudflare static site second", async () => {
-    const payload = folder(
-      "blog",
-      file("index.html", "<p>hi</p>"),
-      file("_headers", "/*\n  X-A: b"),
-      file("css/a.css", "a{}"),
-    );
-    expect(await ids(payload)).toEqual(["files:site", "cf-app:assets", "files:folder"]);
-    const assets = await pick(payload, "cf-app:assets");
-    const { ops, calls } = fakeOps({
-      "cf-app.assets_session": (session: { manifest: Record<string, { hash: string }> }) => ({
-        jwt: "session",
-        buckets: [Object.values(session.manifest).map((each) => each.hash)],
-      }),
-      "cf-app.assets_upload": { jwt: "done" },
-    });
-    await assets.run(input(assets), ops);
-    expect(calls.map((each) => each.name)).toEqual([
-      "card.create",
-      "cf-app.assets_session",
-      "cf-app.assets_upload",
-      "cf-app.deploy",
-    ]);
-    const manifest = (calls[1]!.input as { manifest: Record<string, { hash: string; size: number }> })
-      .manifest;
-    expect(Object.keys(manifest)).toEqual(["/index.html", "/css/a.css"]);
-    expect(manifest["/index.html"]?.hash).toMatch(/^[0-9a-f]{32}$/);
-    expect((calls[2]!.input as { contentType: string }).contentType).toMatch(
-      /^multipart\/form-data; boundary=/,
-    );
-    expect(calls[0]?.input).toMatchObject({ name: "blog" });
-    expect(calls[0]?.input).not.toHaveProperty("body.hostnames");
-    expect(calls[3]?.input).toEqual({ cardId: "card1", assets: { jwt: "done", headers: "/*\n  X-A: b" } });
-  });
-
-  it("refuses a file over 25 MB before it hashes or makes a card", async () => {
-    const big = { path: "video.mp4", data: { size: MAX_ASSET_BYTES + 1 } as Blob, type: "video/mp4" };
-    const { ops, calls } = fakeOps();
-    await expect(
-      deployAssets([big], { ...input(await pick(folder("s", file("index.html")), "cf-app:assets")) }, ops),
-    ).rejects.toThrow("at most 25 MB");
-    expect(calls).toEqual([]);
-  });
-
-  it("uploads a bucket again while Cloudflare answers busy", async () => {
-    vi.spyOn(globalThis, "setTimeout").mockImplementation(((done: () => void) => {
-      done();
-      return 0;
-    }) as unknown as typeof setTimeout);
-    const assets = await pick(folder("blog", file("index.html", "<p>hi</p>")), "cf-app:assets");
-    const { ops, calls } = fakeOps({
-      "cf-app.assets_session": (session: { manifest: Record<string, { hash: string }> }) => ({
-        jwt: "session",
-        buckets: [Object.values(session.manifest).map((each) => each.hash)],
-      }),
-    });
-    let busy = 2;
-    const plugin = ops.plugin;
-    const flaky: DropOps = {
-      ...ops,
-      plugin: async (name, body, bytes) =>
-        name === "cf-app.assets_upload" && busy-- > 0
-          ? { ok: false, error: { code: "offline", message: "Cloudflare is busy (HTTP 503)." } }
-          : plugin(name, body, bytes),
-    };
-    await assets.run(input(assets), flaky);
-    expect(calls.map((each) => each.name)).toEqual([
-      "card.create",
-      "cf-app.assets_session",
-      "cf-app.assets_upload",
-      "cf-app.deploy",
-    ]);
-    vi.restoreAllMocks();
+  it("a folder with index.html is a site on the edge, never a static-only Worker", async () => {
+    const payload = folder("blog", file("index.html", "<p>hi</p>"), file("css/a.css", "a{}"));
+    expect(await ids(payload)).toEqual(["files:site", "files:folder"]);
   });
 
   it("a site in dist/ publishes dist/ at the root", async () => {
@@ -594,12 +517,13 @@ describe("cf-app", () => {
       file("src/index.ts"),
     );
     expect((await pick(unbuilt, "cf-app:build")).unavailable).toContain("needs a build");
+    // A wrangler folder of static assets alone is no Worker: the drop offers it as a site.
     const assets = folder(
       "w",
       file("wrangler.toml", '[assets]\ndirectory = "./public"\n'),
       file("public/index.html"),
     );
-    expect((await pick(assets, "cf-app:assets")).priority).toBe(105);
+    expect(await ids(assets)).not.toContain("cf-app:assets");
   });
 
   it("a folder with kitshn.recipe.ts matches its target and says that the recipe needs kitshn deploy", async () => {
@@ -700,9 +624,11 @@ describe("urls", () => {
           name: "site",
           roomId: ROOM,
           placeId: null,
-          capabilities: { repo: { repo: "Ann/Site", repoId: "42" } },
+          capabilities: {},
         },
       },
+      // Only github.link_repo writes the repo capability, with the id that GitHub gives it.
+      { name: "github.link_repo", input: { cardId: "card1", repo: "ann/site" }, bytes: null },
     ]);
     expect(
       await ids(

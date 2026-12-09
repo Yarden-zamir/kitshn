@@ -3,7 +3,13 @@
 import { Schema } from "effect";
 import type { AskTemplate } from "./ask.ts";
 import { ASK_STATES, LEVELS, VERIFIERS, type AskId as AskIdType } from "./model.ts";
-import { BUILT_IN_CAPABILITIES, CARD_TAGS, EXTERNAL_PREFIX, isCapabilityKey } from "./card.ts";
+import {
+  BUILT_IN_CAPABILITIES,
+  CARD_TAGS,
+  EXTERNAL_PREFIX,
+  PLACE_INGRESSES,
+  isCapabilityKey,
+} from "./card.ts";
 import { CapabilityConfig } from "./capability-config.ts";
 
 const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
@@ -154,6 +160,13 @@ export const kernelOps = {
     output: Changed,
     description: "Move a card into another Room or Folder. Needs control on the card and on the new Room.",
     ask: { text: "move the card {cardId} to the Room {toRoomId}" },
+  }),
+  "card.set_place": defineOp({
+    input: Schema.Struct({ cardId: CardId, placeId: CardId }),
+    output: Changed,
+    description:
+      "Move the workload of a card to another place: place-edge or a machine (a site runs on either). Needs control on the card and on the place. The new place serves it after its next deploy; a card with data (an Active Site) stays on place-edge: copy its data out with site.export first.",
+    ask: { text: "move the card {cardId} to the place {placeId}" },
   }),
   "card.create": defineOp({
     input: Schema.Struct({
@@ -307,6 +320,13 @@ export const kernelOps = {
     output: Changed,
     description: "Set the labels of a machine, which deploys match against runsOn.",
     ask: { text: "set the labels of the machine {placeId} to {labels}" },
+  }),
+  "place.set_ingress": defineOp({
+    input: Schema.Struct({ placeId: CardId, ingress: Schema.Literals(PLACE_INGRESSES) }),
+    output: Changed,
+    description:
+      "Set how traffic reaches the cards of a machine: tunnel (Cloudflare DNS, Tunnel and Access) or lan (no Cloudflare object; a card stays on loopback and the mesh until a view Wire of everyone opens its lanPort on the LAN).",
+    ask: { text: "set the ingress of the machine {placeId} to {ingress}" },
   }),
   "machine.join": defineOp({
     input: Schema.Struct({ name: Schema.optionalKey(Name), roomId: Schema.optionalKey(RoomId) }),

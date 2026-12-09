@@ -35,7 +35,6 @@ export interface OpClient {
   call<K extends OpName>(name: K, input: unknown, options?: CallOptions): Promise<OpAnswer<OpOutput<K>>>;
   call(name: string, input: unknown, options?: CallOptions): Promise<OpAnswer>;
   /** Uploads a Compose source archive to R2 for `cardId` and returns `{ bundleId }`. */
-  uploadBundle(cardId: string, body: Blob): Promise<OpAnswer<{ readonly bundleId: string }>>;
 }
 
 /** The header of the JSON input of an op with a raw body. The same name as `INPUT_HEADER` of the Worker. */
@@ -118,24 +117,7 @@ export function opClient(
     return answer;
   }
 
-  async function uploadBundle(cardId: string, body: Blob): Promise<OpAnswer<{ readonly bundleId: string }>> {
-    const authHeaders = await headers();
-    const path = isOidc(authHeaders) ? "/deploy/bundle" : "/op/bundle";
-    const response = await fetcher(new URL(path, server), {
-      method: "POST",
-      headers: {
-        ...authHeaders,
-        "content-type": "application/gzip",
-        [INPUT_HEADER]: asciiJson(JSON.stringify({ cardId })),
-      },
-      body,
-    });
-    const answer = toAnswer(await response.json().catch(() => null));
-    if (answer === null) return fail(`bundle upload: unexpected answer (HTTP ${response.status}).`);
-    return answer as OpAnswer<{ readonly bundleId: string }>;
-  }
-
-  return { server, call, uploadBundle } as OpClient;
+  return { server, call } as OpClient;
 }
 
 /** Every ambient environment variable that carries or fetches a credential for a server. */

@@ -8,6 +8,8 @@ import { CapabilityConfig } from "./capability-config.ts";
 export { CAPABILITY_CONFIG_MAX_CHARS, CapabilityConfig } from "./capability-config.ts";
 import {
   BUILT_IN_CAPABILITIES,
+  PLACE_INGRESSES,
+  PLACE_KINDS,
   WORKLOAD_DRIVERS,
   externalPluginOf,
   isBuiltInCapability,
@@ -23,6 +25,22 @@ const WorkloadConfig = CapabilityConfig.check(
       typeof config["driver"] === "string" &&
       (WORKLOAD_DRIVERS as readonly string[]).includes(config["driver"]),
     { expected: `a workload with a driver of ${WORKLOAD_DRIVERS.join(", ")}` },
+  ),
+);
+
+/**
+ * The config of a place. `machine` (its keys and tunnel) belongs to the join flow, which decodes it more strictly; the
+ * kernel only fixes what every reader of a place relies on: its kind and its ingress.
+ */
+export const PlaceConfig = CapabilityConfig.check(
+  Schema.makeFilter(
+    (config: Schema.JsonObject) =>
+      (config["kind"] === undefined || (PLACE_KINDS as readonly unknown[]).includes(config["kind"])) &&
+      (config["ingress"] === undefined ||
+        (PLACE_INGRESSES as readonly unknown[]).includes(config["ingress"])),
+    {
+      expected: `a place with a kind of ${PLACE_KINDS.join(", ")} and an ingress of ${PLACE_INGRESSES.join(", ")}`,
+    },
   ),
 );
 
@@ -43,7 +61,7 @@ export interface CapabilitySpec extends CapabilityRules {
 
 const SCHEMAS: { readonly [K in BuiltInCapability]: Schema.Decoder<unknown> } = {
   workload: WorkloadConfig,
-  place: CapabilityConfig,
+  place: PlaceConfig,
   proxy: CapabilityConfig,
   repo: CapabilityConfig,
   zone: CapabilityConfig,

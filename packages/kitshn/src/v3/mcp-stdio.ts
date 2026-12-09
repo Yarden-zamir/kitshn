@@ -1,8 +1,11 @@
-// `kitshn mcp`: a local stdio MCP server for MCP clients that start a command. Each JSON-RPC line of stdin goes to the
-// `/mcp` of kitshn with the credentials of the CLI, and each answer goes to stdout as one line. stdout carries JSON-RPC
-// only, so every diagnostic goes to stderr.
+// `kitshn mcp`: the one local stdio MCP server for agents on a machine. Its catalog is the tools of kitshn (`/mcp`, with
+// the credentials of the CLI) and the tools of this machine (`LOCAL_TOOLS`: the cards that the loopback mesh reaches,
+// and a request to one of them), so an agent needs one server. Each JSON-RPC line of stdin goes to kitshn unless it
+// calls or lists a local tool, and each answer goes to stdout as one line. stdout carries JSON-RPC only, so every
+// diagnostic goes to stderr.
 import { errorText } from "../cli-error.ts";
 import { EXIT, isRecord, usage, type CliIo } from "./common.ts";
+import type { Fetch } from "./client.ts";
 import { postMcp, type McpTarget } from "./tool.ts";
 
 type Id = string | number | null;
@@ -44,7 +47,86 @@ async function* linesOf(bytes: AsyncIterable<Uint8Array>): AsyncGenerator<string
   if (pending !== "") yield withoutCr(pending);
 }
 
-/** Sends one line to kitshn and prints its answer. Never throws: a failure becomes a JSON-RPC error. */
+/** The port of the loopback mesh of this machine (`KITSHN_MESH_PORT` of the daemon), or null when it is off. */
+export function meshPortOf(env: Readonly<Record<string, string | undefined>>): number | null {
+  const value = env["KITSHN_MESH_PORT"]?.trim().toLowerCase() ?? "";
+  if (value === "off" || value === "0") return null;
+  if (value === "" || value === "on") return 4783;
+  const port = Number(value);
+  return Number.isInteger(port) && port >= 1 && port <= 65_535 ? port : null;
+}
+
+/** The tools of this machine, which the catalog of kitshn has not. */
+export const LOCAL_TOOLS = [
+  {
+    name: "local_mesh_list",
+    description:
+      "List the cards that this machine reaches on its loopback mesh: each one's http://<card>.kitshn.localhost URL, card id and capabilities. A card of this machine is reached directly, a card of another machine through Cloudflare with the machine's credentials.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  },
+  {
+    name: "local_mesh_fetch",
+    description:
+      "Send one HTTP request to a card through the loopback mesh of this machine, and answer its status and text. card is the mesh name of local_mesh_list.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        card: { type: "string", description: "The mesh name or card id." },
+        path: { type: "string", description: "The path and query, starting with /." },
+        method: { type: "string", enum: ["GET", "POST", "PUT", "PATCH", "DELETE"] },
+        body: { type: "string" },
+      },
+      required: ["card", "path"],
+      additionalProperties: false,
+    },
+  },
+] as const;
+
+const LABEL = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
+/** The longest text of an answer of `local_mesh_fetch`, so one page never floods the context of an agent. */
+const FETCH_TEXT_MAX = 64 * 1024;
+
+/** Runs one local tool, as the `result` of `tools/call`. */
+async function callLocal(
+  name: string,
+  args: unknown,
+  port: number,
+  fetcher: Fetch,
+  signal: AbortSignal,
+): Promise<{ readonly content: readonly { type: "text"; text: string }[]; readonly isError?: true }> {
+  const text = (value: string, isError = false) => ({
+    content: [{ type: "text" as const, text: value }],
+    ...(isError ? { isError: true as const } : {}),
+  });
+  if (name === "local_mesh_list") {
+    const answer = await fetcher(new URL(`http://kitshn.localhost:${port}/`), { signal });
+    return text(await answer.text(), !answer.ok);
+  }
+  const input = isRecord(args) ? args : {};
+  const card = typeof input["card"] === "string" ? input["card"].toLowerCase() : "";
+  const path = typeof input["path"] === "string" ? input["path"] : "";
+  if (!LABEL.test(card)) return text(`${JSON.stringify(input["card"])} is no mesh name.`, true);
+  if (!path.startsWith("/")) return text("path starts with /.", true);
+  const method = typeof input["method"] === "string" ? input["method"] : "GET";
+  const answer = await fetcher(new URL(`http://${card}.kitshn.localhost:${port}${path}`), {
+    method,
+    signal,
+    ...(typeof input["body"] === "string" && method !== "GET" ? { body: input["body"] } : {}),
+  });
+  const body = await answer.text();
+  return text(`HTTP ${answer.status}\n${body.slice(0, FETCH_TEXT_MAX)}`, answer.status >= 400);
+}
+
+/** The local tool that a `tools/call` names, or null. */
+const localCall = (message: unknown): { readonly name: string; readonly args: unknown } | null => {
+  if (!isRecord(message) || message["method"] !== "tools/call" || !isRecord(message["params"])) return null;
+  const name = message["params"]["name"];
+  return LOCAL_TOOLS.some((tool) => tool.name === name)
+    ? { name: name as string, args: message["params"]["arguments"] }
+    : null;
+};
+
+/** Sends one line to kitshn, or to a local tool, and prints its answer. Never throws: a failure becomes a JSON-RPC error. */
 async function forward(target: McpTarget, io: CliIo, line: string, signal: AbortSignal): Promise<void> {
   let message: unknown;
   try {
@@ -55,8 +137,28 @@ async function forward(target: McpTarget, io: CliIo, line: string, signal: Abort
   }
   const notification = isNotification(message);
   const id = idOf(message);
+  const port = meshPortOf(io.env);
   try {
-    const answer = await postMcp(target, message, signal);
+    const local = port === null ? null : localCall(message);
+    if (local !== null && port !== null) {
+      const result = await callLocal(local.name, local.args, port, io.fetch ?? fetch, signal);
+      if (!notification) io.out(JSON.stringify({ jsonrpc: "2.0", id, result }));
+      return;
+    }
+    let answer = await postMcp(target, message, signal);
+    // One catalog: the tools of kitshn, then the tools of this machine.
+    if (
+      port !== null &&
+      isRecord(message) &&
+      message["method"] === "tools/list" &&
+      isRecord(answer) &&
+      isRecord(answer["result"]) &&
+      Array.isArray(answer["result"]["tools"])
+    )
+      answer = {
+        ...answer,
+        result: { ...answer["result"], tools: [...answer["result"]["tools"], ...LOCAL_TOOLS] },
+      };
     if (answer !== null && !notification) io.out(JSON.stringify(answer));
   } catch (error) {
     if (signal.aborted) return;

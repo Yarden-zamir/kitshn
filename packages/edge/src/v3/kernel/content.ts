@@ -174,11 +174,10 @@ function hostContent(
     return { kind: "broken", reason: `the card ${card.id} has a workload that is no file data` };
   const prefix = cardPrefix(card.id as CardId);
   const objects = { contentType: null, public: access === "public" } as const;
-  if (workloadDriver(card) === "site")
+  // A site in single-file mode serves its one object at every path.
+  if (data.file === undefined)
     return { kind: "objects", keys: siteKeys(prefix, pathname), fileName: null, ...objects };
-  // A file card with no upload yet has nothing to serve.
-  if (data.name === undefined) return { kind: "objects", keys: [], fileName: null, ...objects };
-  return { kind: "objects", keys: [`${prefix}${data.name}`], fileName: data.name, ...objects };
+  return { kind: "objects", keys: [`${prefix}${data.file}`], fileName: data.file, ...objects };
 }
 
 type LibraryRow = {

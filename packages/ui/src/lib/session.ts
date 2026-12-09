@@ -3,6 +3,7 @@
 // frames of the Job. `session.ts` of `@kitshn/core` holds the wire; this file holds what a browser does with it.
 import type { SessionGrant } from "@kitshn/core/client";
 import {
+  INITIAL_CREDIT_BYTES,
   KEEPALIVE_MS,
   PASS_PARAM,
   SESSION_CLOSE,
@@ -89,6 +90,11 @@ export interface SessionHandlers {
 }
 
 export interface SessionOptions {
+  /**
+   * What the page sends on the stdin of the Job, once the Session is ready, within the credit that the machine grants;
+   * a `close` follows its end. Missing: the page sends no stdin.
+   */
+  readonly stdin?: AsyncIterable<Uint8Array>;
   /** Tests pass a fake socket and a key. */
   readonly socket?: (url: string) => WebSocket;
   readonly key?: () => Promise<PageKey>;
@@ -97,6 +103,8 @@ export interface SessionOptions {
 
 /** The stream of the Job in a Session; `dial` streams (TCP) are for the CLI. */
 const JOB_STREAM = 0;
+/** The most stdin bytes of one frame. */
+const STDIN_FRAME_BYTES = 32 * 1024;
 
 /**
  * Opens the Session of `grant` and reads its Job: stdout and stderr apart, then its exit. It grants credit for each
@@ -114,11 +122,34 @@ export function openSession(
   let phase: "hello" | "proving" | "ready" | "ended" = "hello";
   let keepalive: ReturnType<typeof setInterval> | null = null;
   const decoders = { stdout: new TextDecoder(), stderr: new TextDecoder() };
+  /** The stdin credit that the machine granted; `wake` runs when it grants more or the Session ends. */
+  let credit = INITIAL_CREDIT_BYTES;
+  let wake = () => {};
+  const pumpStdin = async (stdin: AsyncIterable<Uint8Array>) => {
+    for await (const chunk of stdin) {
+      let offset = 0;
+      while (offset < chunk.byteLength) {
+        if (phase !== "ready") return;
+        if (credit === 0) {
+          await new Promise<void>((resolve) => (wake = resolve));
+          continue;
+        }
+        const size = Math.min(credit, STDIN_FRAME_BYTES, chunk.byteLength - offset);
+        credit -= size;
+        send(
+          encodeFrame({ channel: "stdin", stream: JOB_STREAM, bytes: chunk.slice(offset, offset + size) }),
+        );
+        offset += size;
+      }
+    }
+    if (phase === "ready") send(encodeFrame({ channel: "close", stream: JOB_STREAM }));
+  };
 
   /** Ends once. `close`: the code that this side closes with; null when the socket closed already. */
   const finish = (end: SessionEnd | null, close: number | null) => {
     if (phase === "ended") return;
     phase = "ended";
+    wake();
     if (keepalive !== null) clearInterval(keepalive);
     // No close reason: a browser throws on one over 123 bytes, and `onEnd` carries the text.
     if (close !== null && socket.readyState <= WebSocket.OPEN) socket.close(close);
@@ -163,6 +194,12 @@ export function openSession(
         KEEPALIVE_MS,
       );
       handlers.onReady();
+      if (options.stdin !== undefined)
+        pumpStdin(options.stdin).catch((error: unknown) =>
+          broken(
+            `The page could not send its input: ${error instanceof Error ? error.message : String(error)}`,
+          ),
+        );
       return;
     }
     broken("The session endpoint sent text out of turn.");
@@ -187,13 +224,17 @@ export function openSession(
           send(encodeFrame({ channel: "credit", stream: JOB_STREAM, bytes: frame.bytes.byteLength }));
         return;
       }
+      case "credit":
+        credit += frame.bytes;
+        wake();
+        return;
       case "exit":
         return finish(
           { kind: "exit", code: frame.code, signal: frame.signal, error: frame.error ?? null },
           SESSION_CLOSE.ended,
         );
       default:
-        // keepalive, and frames that only the machine reads (stdin, resize, signal, credit, dial, close).
+        // keepalive, and frames that only the machine reads (stdin, resize, signal, dial, close).
         return;
     }
   };

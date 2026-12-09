@@ -168,7 +168,7 @@ describe("drops from outside the page", () => {
       name: "photo.png",
       roomId: "games",
       placeId: null,
-      capabilities: { workload: { driver: "file", hostname: null, name: "photo.png" } },
+      capabilities: { workload: { driver: "site", hostname: null, file: "photo.png" } },
     });
     expect(fetch).toHaveBeenCalledWith(expect.stringContaining("files.publish"), expect.anything());
     expect(screen.queryByRole("dialog", { name: "Drop on the map" })).toBeNull();
@@ -204,7 +204,7 @@ describe("drops from outside the page", () => {
     expect(call).toHaveBeenCalledWith(
       "card.create",
       expect.objectContaining({
-        capabilities: { workload: expect.objectContaining({ driver: "file" }) },
+        capabilities: { workload: expect.objectContaining({ driver: "site" }) },
         roomId: "games",
       }),
     );

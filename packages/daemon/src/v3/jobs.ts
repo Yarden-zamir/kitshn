@@ -53,6 +53,8 @@ export interface JobProcess {
   readonly cwd: string;
   readonly env: Readonly<Record<string, string>>;
   readonly stdin: boolean;
+  /** The job-shim stops the program after this long (an Action's `timeoutMs`). */
+  readonly timeoutMs?: number;
 }
 
 /** Where the output of a running Job goes: the Session that started it or attached to it. */
@@ -76,7 +78,14 @@ export interface JobsOptions {
 }
 
 const statusOf = (exit: ShimExit): JobEvent =>
-  exit.lost === true ? { kind: "lost" } : { kind: "exit", code: exit.code, signal: exit.signal };
+  exit.lost === true
+    ? { kind: "lost" }
+    : {
+        kind: "exit",
+        code: exit.code,
+        signal: exit.signal,
+        ...(exit.deploy === undefined ? {} : { deploy: exit.deploy }),
+      };
 
 function readJson<T>(file: string): T | null {
   try {

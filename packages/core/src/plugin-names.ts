@@ -10,6 +10,7 @@ export const MACHINE_BUILT_IN_PLUGINS: readonly string[] = [
   "ports",
   "beam",
   "ssh-agent",
+  "service",
 ];
 
 /**
@@ -50,6 +51,7 @@ export const APP_FIELDS: readonly string[] = [
   "site",
   "file",
   "ports",
+  "service",
   "card-actions",
   "plugin",
   "card",

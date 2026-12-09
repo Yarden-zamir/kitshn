@@ -114,8 +114,15 @@ export function processOf(
       cwd: home,
       env: all,
       stdin: spec.stdin,
+      ...(spec.timeoutMs === undefined ? {} : { timeoutMs: spec.timeoutMs }),
     };
-  return { argv: [program, ...args], cwd: spec.cwd ?? home, env: all, stdin: spec.stdin };
+  return {
+    argv: [program, ...args],
+    cwd: spec.cwd ?? home,
+    env: all,
+    stdin: spec.stdin,
+    ...(spec.kind === "action" && spec.timeoutMs !== undefined ? { timeoutMs: spec.timeoutMs } : {}),
+  };
 }
 
 /** The close reason of a WebSocket holds at most 123 bytes of UTF-8. */

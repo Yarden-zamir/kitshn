@@ -31,6 +31,7 @@ import {
   externalCapability,
   runtimeConfig,
   capabilityKeys,
+  machinePlace,
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import {
@@ -71,7 +72,7 @@ import * as store from "../db/store.ts";
 import { ACCESS_KIND } from "../migrate/import.ts";
 import { appKey } from "../reconcile/plan.ts";
 import { CardIdSchema, PluginError, callOp, type Plugin } from "../plugins/contract.ts";
-import { appendJobOutput, deleteBundleRecord, readJobOutputState } from "./deploy.ts";
+import { appendJobOutput, readJobOutputState } from "./deploy.ts";
 import { sha256Hex } from "./asks.ts";
 import { previewDeployOf } from "./deploy.ts";
 import { checkActions, stampActions } from "./schedules.ts";
@@ -506,8 +507,6 @@ export class ConnectBridge {
     private readonly publish: (events: readonly Broadcast[]) => void,
     /** The stored daemon exposures changed: the reconciler runs, then daemons get their new `access` push. */
     private readonly exposuresChanged: () => void = () => {},
-    /** Called when a job referencing an R2 deploy bundle finishes so the temporary archive is deleted. */
-    private readonly bundleDone: (bundleId: string) => void = () => {},
     /** The last socket of a place that was online closed, so its machine is offline now. */
     private readonly wentOffline: (placeId: CardId) => void = () => {},
     private readonly sessions: SessionHooks = {
@@ -523,6 +522,8 @@ export class ConnectBridge {
     ) => Promise<Record<string, string>> = async () => ({}),
     /** A daemon of the place passed its challenge (or connected keyless): the machine is online again. */
     private readonly cameOnline: (placeId: CardId) => void = () => {},
+    /** A daemon of the place reported a boot id that kitshn has not heard: its daemon started (a boot or a login). */
+    private readonly startedDaemon: (placeId: CardId) => void = () => {},
   ) {}
 
   /** The hosts of kitshn itself, in lowercase: no daemon exposure and no address of the direct path may name one. */
@@ -863,6 +864,7 @@ export class ConnectBridge {
     const before = store.getMeta(sql, bootKey(placeId));
     if (before === bootId) return;
     store.putMeta(sql, bootKey(placeId), bootId);
+    this.startedDaemon(placeId);
     if (before === null) return;
     const now = Date.now();
     const lost = sql
@@ -882,6 +884,15 @@ export class ConnectBridge {
     const job = store.getJob(sql, message.jobId);
     if (job === null || job.placeId !== placeId) return;
     const { event } = message;
+    // A deploy Session (`deploy.start`) ends with its release, which the card keeps (`jobDone`).
+    if (event.kind === "exit" && event.deploy !== undefined && job.kind === "deploy")
+      store.putJob(sql, {
+        ...job,
+        progress: {
+          ...(isObject(job.progress) ? job.progress : {}),
+          deploy: event.deploy as unknown as store.Json,
+        },
+      });
     const next =
       event.kind === "start"
         ? startedJob(sql, job.id)
@@ -892,6 +903,7 @@ export class ConnectBridge {
             Date.now(),
           );
     if (next !== null) this.publish([jobEvent(next)]);
+    if (next !== null && next.kind === "deploy") this.jobDone(next);
   }
 
   /**
@@ -1045,10 +1057,6 @@ export class ConnectBridge {
     const job = store.getJob(sql, String(message.id));
     if (job === null || job.placeId !== attachment.placeId || job.state !== "running") return;
     const { ok, output, backup, deploy } = message.result;
-    const bundleId =
-      isObject(job.progress) && typeof job.progress["bundleId"] === "string"
-        ? job.progress["bundleId"]
-        : null;
     const progress =
       backup === undefined && deploy === undefined
         ? job.progress
@@ -1067,10 +1075,6 @@ export class ConnectBridge {
     this.jobDone(next);
     if (!ok && output !== "" && readJobOutputState(sql, job.id).offset === 0) {
       appendJobOutput(sql, job.id, output.slice(-JOB_SUMMARY_MAX_CHARS));
-    }
-    if (bundleId !== null) {
-      deleteBundleRecord(sql, bundleId);
-      this.bundleDone(bundleId);
     }
     const { id: jobId, state, cardId, kind } = next;
     this.publish([
@@ -1299,7 +1303,7 @@ export class ConnectBridge {
    * capability. The same null for a missing card, a card that the plugin does not serve and an offline machine, so a
    * refusal cannot tell whether a card exists.
    */
-  machinePlugin(graph: Graph, name: string, rawInput: unknown): Plugin | null {
+  machinePlugin(graph: Graph, name: string, rawInput: unknown, builtInOnly = false): Plugin | null {
     if (isOpName(name)) return null;
     const dot = name.indexOf(".");
     const kind = name.slice(0, dot);
@@ -1309,11 +1313,12 @@ export class ConnectBridge {
     const card = graph.cards.get(target.value.cardId);
     if (card === undefined) return null;
     // `exec.run` targets the place card itself; every other machine op targets a card that runs on a place.
-    const placeId = isPlaceCard(card) ? card.id : card.placeId;
+    const placeId = machinePlace(card);
     if (placeId === null) return null;
     const plugin = this.socketOf(placeId)?.attachment.plugins.find((each) => each.plugin === kind);
     const spec = plugin?.ops.find((op: OpSpec) => op.name === name);
     if (plugin === undefined || spec === undefined) return null;
+    if (builtInOnly && plugin.external) return null;
     if (!pluginServesCard(plugin, card)) return null;
     const cardId = card.id;
     const message = (memberId: MemberId) => {
@@ -1421,7 +1426,7 @@ export class ConnectBridge {
    * A `session` op of a machine plugin: a Job of kind `session` and the Pass of its one Session. The input names the
    * Session key in `key`, as every exec op that answers a Pass does.
    */
-  private async sessionOp(
+  async sessionOp(
     placeId: CardId,
     cardId: CardId,
     name: string,
@@ -1432,6 +1437,8 @@ export class ConnectBridge {
       readonly passkey: boolean;
       readonly requirements: readonly Requirement[];
       readonly spec: JobSpec;
+      /** The kind of its Job: `session` for a plugin op, `deploy` for `deploy.start`. */
+      readonly jobKind?: Extract<JobKind, "session" | "deploy">;
     },
   ): Promise<unknown> {
     const key =
@@ -1453,7 +1460,7 @@ export class ConnectBridge {
       id: crypto.randomUUID(),
       placeId,
       cardId,
-      kind: "session",
+      kind: call.jobKind ?? "session",
       caller: call.memberId,
       state: "queued",
       progress: { requirements: call.requirements as unknown as store.Json },
@@ -1752,11 +1759,25 @@ function reachOf(
       if (peer !== null) peers.push(peer);
       continue;
     }
-    const machineId = ownerPlace(card);
-    if (machineId === null || machineId === placeId) continue;
+    const machineId = machinePlace(card);
+    if (machineId === null) continue;
     const level = daemonGrants(graph, card.id, now)
       .rows.filter((row) => row.leafId === leaf)
       .reduce<Level | null>((best, row) => (best === null ? row.level : higherLevel(best, row.level)), null);
+    if (machineId === placeId) {
+      // A card of this same machine: the mesh reaches its loopback port or socket directly (`local`), so it needs no
+      // address of its own; a card on a lan place has none.
+      if (!isPlaceCard(card) && level !== null)
+        peers.push({
+          cardId: card.id,
+          machineId,
+          address: tunnels.get(card.id) ?? bodyAddress(card) ?? card.id,
+          capabilities: capabilityKeys(card),
+          level,
+          local: true,
+        });
+      continue;
+    }
     if (isPlaceCard(card)) {
       // Plan #401: an agent opens a Session of another machine through its own daemon (`/<placeId>/session?pass=…` on
       // the link socket). The Pass decides and Access admits every machine, so each machine with a session host is a

@@ -197,14 +197,20 @@ describe("github OIDC verifier", () => {
           trustedActors: ["alice"],
           blockedActors: ["x"],
         },
-        "ann/site",
+        "42",
       ),
     ).toEqual({ previewTrust: "strict", trustedActors: ["alice"], blockedActors: ["x"] });
-    expect(repoPolicyFromBody({ repo: "other/site", repoId: "99" }, "ann/site")).toBeNull();
-    // H4: by the repo id when both have one, so a renamed repo keeps its card and a remade one does not.
+    // C2 + H3: only the GitHub repo id matches. A card that names the repo by name with another id gives a run of that
+    // repo no trust, and neither does a card with no id.
+    expect(
+      repoPolicyFromBody({ repo: "ann/site", repoId: "99", trustedActors: ["mallory"] }, "42"),
+    ).toBeNull();
+    expect(repoPolicyFromBody({ repo: "ann/site", trustedActors: ["mallory"] }, "42")).toBeNull();
+    expect(repoPolicyFromBody({ repo: "ann/site", repoId: "42" }, "")).toBeNull();
+    // H4: a renamed repo keeps its card (same id), and a repo made again under the name does not (another id).
     const card = { repo: "Ann/Site", repoId: "42", trustedRefs: ["refs/heads/release/*"] };
-    expect(repoPolicyFromBody(card, "ann/renamed", "42")).toEqual({ trustedRefs: ["refs/heads/release/*"] });
-    expect(repoPolicyFromBody(card, "ann/site", "43")).toBeNull();
+    expect(repoPolicyFromBody(card, "42")).toEqual({ trustedRefs: ["refs/heads/release/*"] });
+    expect(repoPolicyFromBody(card, "43")).toBeNull();
   });
 
   it("H4: runs a write-trusted event on a trusted ref as the repo, and every other run as a preview", async () => {
@@ -272,6 +278,7 @@ describe("github ops", () => {
   const repoCard = { id: "repo1", kind: "repo", body: { repo: "ann/site", repoId: "42" } };
 
   async function plugin() {
+    const links: { cardId: string; repo: unknown }[] = [];
     const calls: string[] = [];
     const allowed: string[] = [];
     const { keys } = await jwtSigner();
@@ -292,8 +299,12 @@ describe("github ops", () => {
         },
       },
       runs: { allow: (repo, runId) => void allowed.push(`${repo} ${runId}`) },
+      linkRepo: async (cardId, repo) => {
+        links.push({ cardId, repo });
+        return "change-1";
+      },
     });
-    return { github, calls, allowed };
+    return { github, calls, allowed, links };
   }
 
   it("mints a token by repo id; a preview gets no write token", async () => {
@@ -327,6 +338,36 @@ describe("github ops", () => {
     expect(github.ops?.["resolve_repo"]?.requires({ repo: "ann/site" })).toEqual([
       { ...roomTarget(KITSHN_ROOM_ID), level: "use" },
     ]);
+  });
+
+  it("link_repo takes the repo id from GitHub, needs control on the top Room and the card, and never runs for a preview", async () => {
+    const { github, calls, links } = await plugin();
+    expect(
+      await callPlugin(github, "github.link_repo", {
+        cardId: "repo1",
+        repo: "ann/site",
+        trustedActors: ["bob"],
+      }),
+    ).toEqual({ changeId: "change-1", repoId: "42" });
+    expect(calls).toEqual(["resolve ann/site"]);
+    expect(links).toEqual([
+      { cardId: "repo1", repo: { repo: "ann/site", repoId: "42", trustedActors: ["bob"] } },
+    ]);
+    expect(github.ops?.["link_repo"]?.requires({ cardId: "repo1", repo: "ann/site" })).toEqual([
+      { ...roomTarget(KITSHN_ROOM_ID), level: "control" },
+      { targetKind: "card", targetId: "repo1", level: "control" },
+    ]);
+    await expect(
+      callPlugin(github, "github.link_repo", { cardId: "repo1", repo: "ann/site" }, { preview: true }),
+    ).rejects.toMatchObject({ code: "refused" });
+    await expect(
+      callPlugin(github, "github.link_repo", { cardId: "repo1", repo: "ann/missing" }),
+    ).rejects.toMatchObject({ code: "not-found" });
+    expect(await callPlugin(github, "github.link_repo", { cardId: "repo1", repo: null })).toEqual({
+      changeId: "change-1",
+      repoId: null,
+    });
+    expect(links.at(-1)).toEqual({ cardId: "repo1", repo: null });
   });
 
   it("resolve_repo refuses a name that is not owner/name, and says not-found when the App lacks the repo", async () => {

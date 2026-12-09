@@ -61,5 +61,5 @@ export const DEMO_DROP =
 export const demoDropOps: DropOps = {
   kernel: () => Promise.reject(new Error(DEMO_DROP)),
   plugin: () => Promise.reject(new Error(DEMO_DROP)),
-  uploadBundle: () => Promise.reject(new Error(DEMO_DROP)),
+  deployBundle: () => Promise.reject(new Error(DEMO_DROP)),
 };

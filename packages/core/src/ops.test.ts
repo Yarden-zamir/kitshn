@@ -7,6 +7,7 @@ import { decodeOpInput, isOpName, kernelOps, opNames, type OpInput, type OpName 
 /** One valid input per kernel op. A new op fails to compile here until it has a sample. */
 const samples = {
   "card.move": { cardId: "c1", toRoomId: "r1" },
+  "card.set_place": { cardId: "c1", placeId: "place-edge" },
   "card.create": { name: "Keys", roomId: "r1", placeId: null, capabilities: { values_meta: {} } },
   "card.set_data": { cardId: "c1", name: "Keys", notes: "the API keys" },
   "card.set_capability": { cardId: "c1", capability: "values_meta", config: { allowInPreviews: false } },
@@ -40,6 +41,7 @@ const samples = {
   "member.delete": { memberId: "alice" },
   "ask.answer": { askId: "a1", answer: "approve", duration: "1h", targetScope: "card", opScope: "op" },
   "place.set_labels": { placeId: "m1", labels: ["deploy", "docker", "arch:arm64"] },
+  "place.set_ingress": { placeId: "m1", ingress: "lan" },
   "ask.cancel": { askId: "a1" },
   "ask.read": { askId: "a1" },
   "change.undo": { changeId: "ch1" },
@@ -141,6 +143,7 @@ describe("OpRegistry", () => {
       ["place.set_labels", { placeId: "m1", labels: ["-docker"] }],
       ["place.set_labels", { placeId: "m1", labels: ["docker", "docker"] }],
       ["place.set_labels", { placeId: "m1", labels: Array.from({ length: 21 }, (_, i) => `l${i}`) }],
+      ["place.set_ingress", { placeId: "m1", ingress: "wan" }],
       ["place.set_labels", { placeId: "m1", labels: ["x".repeat(41)] }],
     ];
     for (const [name, input] of bad)

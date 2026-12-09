@@ -7,8 +7,10 @@ import {
   capabilityConfigProblem,
   capabilitySetProblem,
   capabilitySpec,
+  PLACE_EDGE_ID,
   rulesOf,
   workloadDriver,
+  workloadPlaceProblem,
   type CapabilityKey,
   type CapabilityRules,
   type CardId,
@@ -48,6 +50,24 @@ export function checkNewCard(
   const keys = Object.keys(capabilities) as CapabilityKey[];
   for (const key of keys) checkConfig(key, capabilities[key]!, rulesFor);
   checkSet(keys, placeId, rulesFor);
+  checkWorkloadPlace(capabilities["workload"]?.["driver"], placeId);
+  checkDataPlace(keys, placeId);
+}
+
+/** A workload runs only where its driver can run (`workloadPlaceProblem`). */
+export function checkWorkloadPlace(driver: unknown, placeId: string | null): void {
+  if (driver === undefined) return;
+  const problem = workloadPlaceProblem(driver, placeId);
+  if (problem !== null) throw new CapabilityError(problem);
+}
+
+/**
+ * Known limit: the `data` of an Active Site runs in a `SiteDO`, so only a site on place-edge holds it; a site on a
+ * machine serves static releases only. Revisit with a machine `ActiveSiteBackend` over `bun:sqlite`.
+ */
+function checkDataPlace(keys: readonly string[], placeId: string | null): void {
+  if (keys.includes("data") && placeId !== PLACE_EDGE_ID)
+    throw new CapabilityError("Only a site on place-edge holds data (an Active Site) for now.");
 }
 
 /** `onAdd` and `onChange`: sets one capability of an existing card, after the checks. */
@@ -70,6 +90,8 @@ export function setCapability(
     );
   const keys = [...new Set([...(Object.keys(card.capabilities) as CapabilityKey[]), key])];
   checkSet(keys, card.placeId, rulesFor);
+  if (key === "workload") checkWorkloadPlace(next.config["driver"], card.placeId);
+  checkDataPlace([key], card.placeId);
   writer.capability(cardId, key, next);
 }
 

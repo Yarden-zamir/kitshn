@@ -129,11 +129,11 @@ describe("validateRecipe", () => {
       "app.previews.stores.flags",
     ]);
     expect(issuesOf(withApp({ ...valid.docs, stores: valid.web.stores }))).toEqual(["app.env"]);
-    expect(
-      issuesOf(
-        withApp({ "cf-app": { assets: { folder: "s" } }, env: { A: { kind: "literal", value: "1" } } }),
-      ),
-    ).toEqual(["app.env"]);
+    // A cf-app is custom Worker JS: one with assets alone is no cf-app (a site is).
+    expect(issuesOf(withApp({ "cf-app": { assets: { folder: "s" } } }))).toEqual([
+      "app.cf-app.main",
+      "app.cf-app.compatibilityDate",
+    ]);
     expect(issuesOf(withApp({ ...valid.docs, previews: { hostname: "d-pr-{pr}.example.com" } }))).toEqual([
       "app.previews",
     ]);

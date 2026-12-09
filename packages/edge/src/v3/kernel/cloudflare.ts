@@ -1,5 +1,5 @@
 // The bridge from the graph and the plugin exposures (capability 3) to the single Cloudflare reconciler (WP2.2).
-import type { Card, CardId, Graph } from "@kitshn/core";
+import { machinePlace, placeIngress, type Card, type CardId, type Graph } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import { HOSTNAME, type Service } from "../../../../daemon/src/v3/protocol.ts";
 import * as store from "../db/store.ts";
@@ -269,7 +269,10 @@ export function placedTunnels(
   const placed = new Map<string, { placeId: CardId; hosts: Map<string, CardId> }>();
   const claimed = new Set<string>();
   for (const card of graph.cards.values()) {
-    if (card.placeId === null || card.placeId === card.id) continue;
+    if (machinePlace(card) === null || card.placeId === null || card.placeId === card.id) continue;
+    // A lan place routes nothing through its tunnel (section 2.2).
+    const place = graph.cards.get(card.placeId);
+    if (place === undefined || placeIngress(place) === "lan") continue;
     const tunnelId = config.tunnelOf(card.placeId);
     if (tunnelId === null) continue;
     const entry = placed.get(tunnelId) ?? { placeId: card.placeId, hosts: new Map<string, CardId>() };

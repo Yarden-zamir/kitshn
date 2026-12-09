@@ -909,6 +909,19 @@ describe("an Active Site hook", () => {
       expect(deleted.ok, JSON.stringify(deleted)).toBe(true);
       return op("change.undo", { changeId: deleted.data?.["changeId"] });
     };
+    // The data of an Active Site lives in a SiteDO: a site on a machine takes none for now.
+    await runInDurableObject(v3Env.KITSHN.getByName("kitshn"), (_, state) => {
+      putCard(
+        state.storage.sql,
+        legacyCard({ id: "box", kind: "place", placeId: null, roomId: PRIVATE_ROOM_ID, body: {} }),
+      );
+      putCard(
+        state.storage.sql,
+        legacyCard({ id: "box-site", kind: "site", placeId: "box", roomId: PRIVATE_ROOM_ID, body: {} }),
+      );
+    });
+    const refused = await op("site.configure", { cardId: "box-site", active: { state: true } });
+    expect([refused.ok, refused.error?.message]).toEqual([false, expect.stringContaining("place-edge")]);
     // Plain site data names no Member, so the whole card comes back.
     const { cardId: plain } = await board("undo-plain", null);
     expect((await op("site.configure", { cardId: plain, active: { state: true } })).ok).toBe(true);

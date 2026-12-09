@@ -5,8 +5,10 @@ import type { CardId, Level } from "@kitshn/core/client";
 import type { BackupHook } from "./backup.ts";
 import {
   type Caller,
+  type DeployReport,
   type Exposure,
   type OpSpec,
+  type Service,
   type PluginRecipe,
   type DropAccept,
   type PluginCapability,
@@ -28,6 +30,8 @@ export interface OpContext {
 export interface ExitStatus {
   readonly code: number | null;
   readonly signal: string | null;
+  /** The release that a deploy Session made; it reaches kitshn with the end of its Job. */
+  readonly deploy?: DeployReport;
 }
 
 /** Stream 0 of the Session of a built-in `session` op (sessions.ts). */
@@ -83,6 +87,11 @@ export interface MachinePlugin {
   readonly ops: Readonly<Record<string, OpHandler>>;
   /** Capability 3: the current exposures. The host reads them again after each op of the plugin. */
   exposures?(): readonly Exposure[];
+  /**
+   * Where each card of the plugin listens on this machine, with or without a hostname: the loopback mesh and the LAN
+   * door of a `lan` place reach it there.
+   */
+  services?(): readonly LocalService[];
   /** Capability 7: the backup hook of a card of this plugin, or null when the card is not one of its own. */
   backup?(cardId: CardId): Promise<BackupHook | null>;
 }
@@ -106,6 +115,12 @@ export type SessionRoute =
   | { readonly kind: "external"; open(context: OpContext, peer: ExternalSessionPeer): ExternalSession };
 
 export type HostChange = "plugins" | "exposures";
+
+/** The loopback port or Unix socket of one card of this machine. */
+export interface LocalService {
+  readonly cardId: CardId;
+  readonly service: Service;
+}
 
 export interface ExposureBucket {
   readonly plugin: string;
@@ -166,6 +181,19 @@ export class PluginHost {
     // same list after a daemon reconnect, `#exposuresMaybeChanged()` still emits it.
     this.#lastExposures = JSON.stringify(this.exposureBuckets());
     this.#emit("plugins");
+  }
+
+  /**
+   * Where a card of this machine listens: what a built-in plugin reports (`services`), else the service of a tunnel
+   * exposure of any plugin. null: the card serves nothing here.
+   */
+  localService(cardId: string): Service | null {
+    for (const plugin of this.#builtIns.values())
+      for (const each of plugin.services?.() ?? []) if (each.cardId === cardId) return each.service;
+    for (const bucket of this.exposureBuckets())
+      for (const exposure of bucket.exposures)
+        if (exposure.kind === "tunnel" && exposure.cardId === cardId) return exposure.service;
+    return null;
   }
 
   /** Reads the exposures again, for a source that changes outside an op (a Compose bundle deploy). */
