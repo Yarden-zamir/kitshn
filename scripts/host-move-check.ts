@@ -1,5 +1,5 @@
 // K-1209: proves that no link to the old admin host remains, so the move can end with no redirect.
-//   node scripts/host-move-check.ts kit.yarden-zamir.com Yarden-zamir [more owners]
+//   node scripts/host-move-check.ts kit.example.com Yarden-zamir [more owners]
 // It searches the default branch of every repo of each owner with GitHub code search, and every file of this
 // checkout with git grep. It prints each hit and exits 1 while one remains. Known limit: GitHub code search covers
 // only default branches; an open branch that names the old host shows up when it merges. Revisit if branches matter.
