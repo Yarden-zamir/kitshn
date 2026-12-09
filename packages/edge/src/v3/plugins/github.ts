@@ -28,16 +28,16 @@ import {
 export const GITHUB_ISSUER = "https://token.actions.githubusercontent.com";
 
 /**
- * H4: the events whose run executes code or input that a person without write access can steer: a pull request, or
- * a workflow that a pull request, a review or a comment starts. Their runs are previews, whatever their ref.
+ * H4: the only GitHub Actions events that require write access to the repo and may act as production on a trusted ref.
+ * Every other event — pull requests, reviews, comments, workflow_run, issues, discussions, watch, fork, etc. — fails
+ * closed to a preview, whatever its ref.
  */
-const PREVIEW_EVENTS: ReadonlySet<string> = new Set([
-  "pull_request",
-  "pull_request_target",
-  "pull_request_review",
-  "pull_request_review_comment",
-  "issue_comment",
-  "workflow_run",
+const PRODUCTION_EVENTS: ReadonlySet<string> = new Set([
+  "push",
+  "workflow_dispatch",
+  "release",
+  "schedule",
+  "repository_dispatch",
 ]);
 
 /** The events that only a person with write access to the repo can start, so `same-repo` trusts their actor. */
@@ -57,12 +57,12 @@ export function refTrusted(ref: string, trustedRefs: readonly string[]): boolean
   );
 }
 
-/** H4: a run is a preview unless a write-trusted event ran on a trusted ref. */
+/** H4: a run is a preview unless a write-trusted production event ran on a trusted ref. */
 export const runIsPreview = (
   eventName: string,
   ref: string,
   trustedRefs: readonly string[] = DEFAULT_TRUSTED_REFS,
-): boolean => PREVIEW_EVENTS.has(eventName) || pullNumber(ref) !== null || !refTrusted(ref, trustedRefs);
+): boolean => !PRODUCTION_EVENTS.has(eventName) || pullNumber(ref) !== null || !refTrusted(ref, trustedRefs);
 
 /**
  * How PR preview runs pass the actor gate:

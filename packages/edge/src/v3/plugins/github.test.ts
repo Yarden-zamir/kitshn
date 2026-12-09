@@ -217,12 +217,20 @@ describe("github OIDC verifier", () => {
     expect(runIsPreview("workflow_dispatch", "refs/heads/main")).toBe(false);
     expect(runIsPreview("push", "refs/heads/feature")).toBe(true);
     expect(runIsPreview("workflow_dispatch", "refs/heads/feature")).toBe(true);
-    // Events that someone without write access can start are previews, even on main.
+    // Only the explicit production event allowlist acts as production; outsider-startable and unknown events fail closed to preview.
+    for (const event of ["push", "workflow_dispatch", "release", "schedule", "repository_dispatch"])
+      expect(runIsPreview(event, "refs/heads/main"), event).toBe(false);
     for (const event of [
       "workflow_run",
       "issue_comment",
       "pull_request_review",
       "pull_request_review_comment",
+      "issues",
+      "discussion",
+      "discussion_comment",
+      "watch",
+      "fork",
+      "status",
     ])
       expect(runIsPreview(event, "refs/heads/main"), event).toBe(true);
     // A repo card's own refs replace the defaults.
