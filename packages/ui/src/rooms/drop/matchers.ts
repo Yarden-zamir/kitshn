@@ -257,11 +257,11 @@ const storesHandler: DropHandler = {
       plugin: "stores",
       id: `stores:${kind}`,
       cardLook: "vault",
-      label: kind === SECRET_STORE ? "Secret store" : "Value store",
+      label: kind === SECRET_STORE ? "Secrets" : "Values",
       description:
         kind === SECRET_STORE
-          ? `Seal the ${keys} in a secret store. Apps get them as env; no one reads them back.`
-          : `Keep the ${keys} as plain values that apps get as env and people can read.`,
+          ? `Seal the ${keys} as the secrets of a new card. Apps get them as env; no one reads them back.`
+          : `Keep the ${keys} as the plain values of a new card, which apps get as env and people can read.`,
       priority: kind === SECRET_STORE ? 90 : 85,
       needsInput: [],
       defaultTitle: title,

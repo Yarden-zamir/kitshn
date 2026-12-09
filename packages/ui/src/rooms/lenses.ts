@@ -13,7 +13,6 @@ import {
   inheritanceChain,
   isFullGrant,
   leavesOf,
-  ownerPlace,
   roomTarget,
   targetKey,
   type Card,
@@ -26,9 +25,11 @@ import {
   type RoomId,
   type Target,
   cardLook,
+  machinePlace,
+  isMachineCard,
 } from "@kitshn/core/client";
 import { conventionStore, type AppEnvCheck } from "@kitshn/edge/store-env";
-import { bindingsOf, isStoreCard } from "../viewers/stores.ts";
+import { bindingsOf, isVault } from "../viewers/stores.ts";
 import type { Activity } from "./activity.ts";
 import { appKindOf } from "./app-ops.ts";
 import { configDriftOf } from "./deployments.ts";
@@ -45,6 +46,8 @@ export type BaseLensId = (typeof BASE_LENS_IDS)[number];
 export const LINK_KINDS = ["store", "needs", "peer"] as const;
 export type LinkKind = (typeof LINK_KINDS)[number];
 /** `edge`: the cards that run on no machine (the Worker, Cloudflare, stores). A card id: one machine. */
+const isMachineOf = (card: Card | undefined) => card !== undefined && isMachineCard(card);
+
 export type PlaceFilter = "all" | "edge" | CardId;
 
 export type BaseLens =
@@ -152,7 +155,7 @@ export function liveLens(lens: BaseLens, graph: Graph): BaseLens {
     lens.id === "placement" &&
     lens.placeFilter !== "all" &&
     lens.placeFilter !== "edge" &&
-    maybeLook(graph.cards.get(lens.placeFilter)) !== "place"
+    !isMachineOf(graph.cards.get(lens.placeFilter))
   )
     return { ...lens, placeFilter: "all" };
   return lens;
@@ -189,7 +192,7 @@ export function storeLinks(graph: Graph): StoreLink[] {
   const links: StoreLink[] = [];
   const isStore = (id: string) => {
     const found = graph.cards.get(id as CardId);
-    return found !== undefined && isStoreCard(found);
+    return found !== undefined && isVault(found);
   };
   for (const app of graph.cards.values()) {
     if (appKindOf(cardLook(app)) === null) continue;
@@ -258,7 +261,7 @@ export function peerLinks(graph: Graph, now: number): PeerLink[] {
   if (placeOfLeaf.size === 0) return [];
   const links = new Map<string, { placeId: CardId; target: Target; level: Level; cards: Set<CardId> }>();
   for (const card of graph.cards.values()) {
-    const host = ownerPlace(card);
+    const host = machinePlace(card);
     if (host === null) continue;
     for (const grant of effectiveAudience(graph, cardTarget(card.id), now).grants) {
       const placeId = placeOfLeaf.get(grant.leafId);
@@ -554,7 +557,8 @@ export function prepareLens(input: LensInput): PreparedLens {
       const { placeFilter, problemsOnly } = lens;
       let shown = 0;
       for (const card of graph.cards.values()) {
-        const host = ownerPlace(card);
+        // The edge is no machine: its cards show as `edge`, with no tether.
+        const host = machinePlace(card);
         const place = host === null ? undefined : graph.cards.get(host);
         const health = healthOf(cardHealth, card.id);
         const status = effectiveStatus(cardFace(card).status, health);
@@ -1084,4 +1088,4 @@ export const needsEnvChecks = (lens: BaseLens, overlays: LensOverlays, focus: Ca
   overlays.envAlerts ||
   lens.id === "links" ||
   lens.id === "placement" ||
-  (focus !== undefined && (appKindOf(cardLook(focus)) !== null || isStoreCard(focus)));
+  (focus !== undefined && (appKindOf(cardLook(focus)) !== null || isVault(focus)));

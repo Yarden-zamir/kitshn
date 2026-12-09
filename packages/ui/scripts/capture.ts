@@ -33,7 +33,10 @@ interface View {
  * `public-overview`: the map at each detail level after an Everyone `view` Wire on Games. `join`: the Add machine
  * dialog with its Room picker. `zone`: the Access Matrix of the zone card. `new-room`: New Room with Public on.
  * `stats`: the metrics of the preview pr-88, with its shared cap and its OOM kill. `machine-stats`: the metrics of
- * studio in its card panel. `endpoint`: the card panel of the endpoint Anthropic API, its addresses and config.
+ * studio in its card panel. `endpoint`: the card panel of the proxy Anthropic API, its addresses and config.
+ * `capabilities`: the Capabilities section of riffle. `add-capability`: its `+ Add capability` menu open. `lan-card`:
+ * the wiki on the LAN machine attic, with its `LAN · Everyone` badge. `lan-machine`: attic with its ingress control.
+ * `edge-card`: the card panel of place-edge.
  * `drop-over`: a file dragged from the desktop over Games, with its drop frame and pill. `drop-dialog`: the drop dialog
  * of that file once it lands.
  * `deployments`: the release history of riffle. `rollback`: the confirm of a rollback to a kept release. `drift`: the
@@ -65,6 +68,11 @@ type Shot =
   | "palette"
   | "machines"
   | "machine-card"
+  | "capabilities"
+  | "add-capability"
+  | "lan-card"
+  | "lan-machine"
+  | "edge-card"
   | "endpoint"
   | "hoist"
   | "flight"
@@ -95,6 +103,11 @@ const UI_SHOTS = [
   "palette",
   "machines",
   "machine-card",
+  "capabilities",
+  "add-capability",
+  "lan-card",
+  "lan-machine",
+  "edge-card",
   "endpoint",
   "hoist",
   "flight",
@@ -402,7 +415,25 @@ async function shootUi(page: Page, shot: (typeof UI_SHOTS)[number]) {
     await panel.getByRole("list", { name: "Loaded plugins" }).waitFor();
   } else if (shot === "endpoint") {
     const panel = await openCard(page, "Anthropic API");
-    await panel.getByRole("form", { name: "Endpoint config" }).scrollIntoViewIfNeeded();
+    await panel.getByRole("form", { name: "Proxy config" }).scrollIntoViewIfNeeded();
+  } else if (shot === "capabilities" || shot === "add-capability") {
+    const panel = await openCard(page, "riffle");
+    // The metrics load after the panel opens and push the sections down: scroll once they are in.
+    await panel.getByText(/^peak/).first().waitFor();
+    await panel
+      .getByRole("region", { name: "Capabilities" })
+      .evaluate((region) => region.scrollIntoView({ block: "nearest" }));
+    if (shot === "add-capability") await panel.getByRole("button", { name: "+ Add capability" }).click();
+  } else if (shot === "lan-card") {
+    await openCard(page, "wiki");
+  } else if (shot === "lan-machine") {
+    const panel = await openCard(page, "attic");
+    await panel.getByRole("list", { name: "Loaded plugins" }).waitFor();
+    await panel
+      .getByRole("group", { name: "Ingress of attic" })
+      .evaluate((group) => group.scrollIntoView({ block: "nearest" }));
+  } else if (shot === "edge-card") {
+    await openCard(page, "Cloudflare edge");
   } else if (shot === "machine-card") {
     const panel = await openCard(page, "studio");
     await panel.getByRole("list", { name: "Loaded plugins" }).scrollIntoViewIfNeeded();

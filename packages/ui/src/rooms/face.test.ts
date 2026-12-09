@@ -1,61 +1,51 @@
-import { kindCard } from "./kind-card.ts";
-import type { Card, CardId, RoomId } from "@kitshn/core/client";
+import type { Card, JsonObject } from "@kitshn/core/client";
+import { capabilityCard } from "./capability-card.ts";
 import { describe, expect, it } from "vitest";
 import { endpointLine } from "../viewers/endpoint.ts";
-import { cardFace, kindLabel } from "./face.ts";
+import { cardFace, lookName } from "./face.ts";
 
-describe("card kind labels", () => {
-  it("names a known kind, and reads an unknown plugin kind as its own words", () => {
-    expect(kindLabel("cf-worker")).toBe("Cloudflare Worker");
-    expect(kindLabel("site.static")).toBe("Static site");
-    expect(kindLabel("my-plugin.thing_kind")).toBe("My plugin thing kind");
+describe("card look names", () => {
+  it("names a known look, and reads an unknown plugin type as its own words", () => {
+    expect(lookName("cf-worker")).toBe("Cloudflare Worker");
+    expect(lookName("site.static")).toBe("Static site");
+    expect(lookName("my-plugin.thing_kind")).toBe("My plugin thing kind");
   });
 });
 
-describe("endpoint cards", () => {
-  const endpoint = (body: unknown): Card =>
-    kindCard({
-      id: "ep" as CardId,
-      kind: "endpoint",
-      roomId: "r" as RoomId,
-      placeId: null,
-      body,
-    });
+describe("proxy cards", () => {
+  const endpoint = (proxy: JsonObject, name = "ep"): Card =>
+    capabilityCard({ id: "ep", roomId: "r", name, capabilities: { proxy } });
 
   it("draw a plug, take their name as title, and have no web address to preview", () => {
-    const face = cardFace(
-      endpoint({ name: "Anthropic API", endpoint: { baseUrl: "https://api.anthropic.com" } }),
-    );
-    expect(kindLabel("proxy")).toBe("API proxy");
+    const face = cardFace(endpoint({ baseUrl: "https://api.anthropic.com" }, "Anthropic API"));
+    expect(lookName("proxy")).toBe("API proxy");
     expect(face.icon).toEqual({ kind: "glyph", name: "plug" });
     expect(face.title).toBe("Anthropic API");
     expect(face.address).toBeNull();
   });
 
   it("show their upstream host and key header in place of an address, or that they are not configured", () => {
-    const auth = { storeId: "s", key: "K", header: "X-Api-Key" };
-    expect(endpointLine(endpoint({ endpoint: { baseUrl: "https://api.anthropic.com/v1", auth } }))).toBe(
+    const auth = { key: "K", header: "X-Api-Key" };
+    expect(endpointLine(endpoint({ baseUrl: "https://api.anthropic.com/v1", auth }))).toBe(
       "api.anthropic.com · x-api-key",
     );
-    expect(endpointLine(endpoint({ endpoint: { baseUrl: "https://api.example.com" } }))).toBe(
-      "api.example.com · no key",
-    );
-    expect(endpointLine(endpoint({ name: "new" }))).toBe("Not configured");
-    expect(endpointLine(endpoint({ endpoint: { baseUrl: "not a url" } }))).toBe("Not configured");
-    expect(endpointLine(kindCard({ id: "ep", kind: "site", roomId: "r", body: {} }))).toBeNull();
+    expect(endpointLine(endpoint({ baseUrl: "https://api.example.com" }))).toBe("api.example.com · no key");
+    expect(endpointLine(endpoint({}))).toBe("Not configured");
+    expect(endpointLine(endpoint({ baseUrl: "not a url" }))).toBe("Not configured");
+    expect(
+      endpointLine(capabilityCard({ id: "ep", roomId: "r", capabilities: { workload: { driver: "site" } } })),
+    ).toBeNull();
   });
 });
 
 describe("card address", () => {
-  const card = (body: unknown): Card =>
-    kindCard({
-      id: "c" as CardId,
-      kind: "site",
-      roomId: "r" as RoomId,
-      placeId: null,
-      body,
+  const card = (config: object): Card =>
+    capabilityCard({
+      id: "c",
+      roomId: "r",
+      capabilities: { workload: { driver: "site", ...config } as JsonObject },
     });
-  const address = (body: unknown) => cardFace(card(body)).address;
+  const address = (config: object) => cardFace(card(config)).address;
 
   it("reads the fields of native v3 cards in the order of the Worker's site meta", () => {
     expect(address({ hostname: "a.example.com" })).toBe("a.example.com");

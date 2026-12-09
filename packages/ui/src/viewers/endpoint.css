@@ -1,4 +1,4 @@
-/* The panel of an endpoint card. Map-only: the /ask bundle never imports it. */
+/* The panel of a card with a `proxy` capability. Map-only: the /ask bundle never imports it. */
 .ep,
 .ep-group,
 .ep-auth,

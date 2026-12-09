@@ -1,7 +1,7 @@
 // The operations section of the card panel: Problems from `diagnostics.read`, the Action buttons, the Jobs of
 // `jobs.list` with their output, Attach and Stop, Remove and Tear down with their confirm, and the warning of
 // `card.delete` on an app card whose app may still run.
-import { kindCard } from "./kind-card.ts";
+import { capabilityCard, type CardSpec } from "./capability-card.ts";
 import {
   buildGraph,
   type AskId,
@@ -10,7 +10,6 @@ import {
   type JobId,
   type JobView,
   type MemberId,
-  type RoomId,
   type WireId,
 } from "@kitshn/core/client";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -28,10 +27,12 @@ import type { JobsSource } from "./jobs.ts";
 
 beforeEach(() => localStorage.clear());
 
-const card = (id: string, kind: string, extra: Partial<Card> & { readonly body?: object } = {}): Card => {
-  const { body, ...rest } = extra;
-  return { ...kindCard({ id, kind, roomId: "home", body: body ?? { title: id } }), ...rest };
-};
+const card = (
+  id: string,
+  capabilities: NonNullable<CardSpec["capabilities"]>,
+  extra: Omit<CardSpec, "id" | "roomId" | "capabilities"> & { readonly roomId?: string } = {},
+): Card => capabilityCard({ id, roomId: "home", ...extra, capabilities });
+const COMPOSE = { workload: { driver: "compose" } } as const;
 
 const diagnostics = (patch: Partial<CardDiagnostics> = {}) =>
   ({
@@ -112,17 +113,13 @@ const graph = buildGraph({
   ...demo,
   cards: [
     ...demo.cards,
-    card("valheim", "compose-app", {
-      roomId: "games" as RoomId,
-      placeId: "studio" as CardId,
-      body: { title: "valheim", actions: VALHEIM_ACTIONS },
-    }),
+    card("valheim", { ...COMPOSE, actions: VALHEIM_ACTIONS }, { roomId: "games", placeId: "studio" }),
   ],
 });
 
 function renderOps(props: Partial<CardOpsProps> = {}) {
   const all: CardOpsProps = {
-    card: card("riffle", "compose-app"),
+    card: card("riffle", COMPOSE),
     source: fakeSource(),
     jobs: fakeJobs(),
     runAction: vi.fn<RunAction>(async () => ({ ok: true, data: { kind: "started", jobId: "run-1" } })),
@@ -291,7 +288,10 @@ describe("CardOps", () => {
 
   it("loads the jobs again when the refresh key moves", async () => {
     const jobs = fakeJobs();
-    const props = renderOps({ card: card("notes", "file"), jobs });
+    const props = renderOps({
+      card: card("notes", { workload: { driver: "site", file: "notes.html" } }),
+      jobs,
+    });
     expect(await screen.findByText("No job ran on this card yet.")).toBeTruthy();
     // A file card runs no app, so it has no lifecycle action and no Actions.
     expect(screen.queryByRole("region", { name: "App" })).toBeNull();
@@ -302,11 +302,11 @@ describe("CardOps", () => {
 
   it("runs an Action with no params at once and attaches to the Job it started", async () => {
     const jobs = fakeJobs();
-    const riffle = card("riffle", "compose-app", {
-      roomId: "home-lab" as RoomId,
-      placeId: "studio" as CardId,
-      body: { title: "riffle", actions: RIFFLE_ACTIONS },
-    });
+    const riffle = card(
+      "riffle",
+      { ...COMPOSE, actions: RIFFLE_ACTIONS },
+      { roomId: "home-lab", placeId: "studio" },
+    );
     const { runAction } = renderOps({ card: riffle, jobs });
     const actions = await screen.findByRole("region", { name: "Actions" });
     // All four Actions run under the viewer's Wires on riffle and its stores (a host Action needs no machine control
@@ -327,10 +327,7 @@ describe("CardOps", () => {
   });
 
   it("checks the params of an Action before it sends them, as the Worker would", async () => {
-    const riffle = card("riffle", "compose-app", {
-      roomId: "home-lab" as RoomId,
-      body: { title: "riffle", actions: RIFFLE_ACTIONS },
-    });
+    const riffle = card("riffle", { ...COMPOSE, actions: RIFFLE_ACTIONS }, { roomId: "home-lab" });
     const { runAction } = renderOps({ card: riffle });
     await userEvent.click(await screen.findByRole("button", { name: "Run migration" }));
     const dialog = await screen.findByRole("dialog", { name: "Run migration" });
@@ -354,11 +351,11 @@ describe("CardOps", () => {
   });
 
   it("asks Why before an Action that makes an Ask, sends it as the intent, and links the Ask", async () => {
-    const valheim = card("valheim", "compose-app", {
-      roomId: "games" as RoomId,
-      placeId: "studio" as CardId,
-      body: { title: "valheim", actions: VALHEIM_ACTIONS },
-    });
+    const valheim = card(
+      "valheim",
+      { ...COMPOSE, actions: VALHEIM_ACTIONS },
+      { roomId: "games", placeId: "studio" },
+    );
     const runAction = vi.fn<RunAction>(async () => ({ ok: false, askId: "ask-9" as AskId }));
     renderOps({ card: valheim, runAction });
     await userEvent.click(await screen.findByRole("button", { name: "Save world Approval" }));
@@ -397,7 +394,7 @@ describe("CardOps", () => {
   it("tears down a Worker, and links the Ask when the teardown waits on one", async () => {
     const source = fakeSource();
     source.teardown.mockResolvedValueOnce({ ok: false, askId: "ask-3" as AskId });
-    const { onRemoved } = renderOps({ card: card("docs", "cf-app"), source });
+    const { onRemoved } = renderOps({ card: card("docs", { workload: { driver: "cf-worker" } }), source });
     await userEvent.click(screen.getByRole("button", { name: "Tear down Worker…" }));
     const confirm = await screen.findByRole("dialog", { name: "Tear down docs?" });
     await userEvent.click(within(confirm).getByRole("button", { name: "Tear down" }));
@@ -439,16 +436,17 @@ describe("scheduled Actions", () => {
   };
   const RESTART = { title: "Restart", level: "use", run: ["systemctl", "restart", "nas"] };
   /** A machine in Home lab, where you hold control with no passkey: its Actions run on its host. */
-  const nas = card("nas", "place", {
-    roomId: "home-lab" as RoomId,
-    body: { title: "nas", actions: { restart: RESTART, nightly: NIGHTLY } },
-  });
+  const nas = card(
+    "nas",
+    { place: { kind: "machine" }, actions: { restart: RESTART, nightly: NIGHTLY } },
+    { roomId: "home-lab" },
+  );
   const withNas = buildGraph({
     ...demo,
     cards: [
       ...demo.cards,
       nas,
-      card("restic-7c2e", "secret-store", { roomId: "home-lab" as RoomId, body: { name: "Restic keys" } }),
+      card("restic-7c2e", { values_meta: {} }, { roomId: "home-lab", name: "Restic keys" }),
     ],
   });
   const row = (patch: Partial<ActionSchedule> = {}): ActionSchedule => ({
@@ -517,11 +515,10 @@ describe("scheduled Actions", () => {
     const actionSchedules = schedulesOf(async () => [
       row({ actionName: "backup", lastOutcome: "skipped:running" }),
     ]);
-    const hostCard = card("leases", "t3-app", {
-      roomId: "home-lab" as RoomId,
-      placeId: "nas" as CardId,
-      body: {
-        title: "leases",
+    const hostCard = card(
+      "leases",
+      {
+        "external:t3": { type: "t3-app" },
         actions: {
           backup: {
             title: "Back up",
@@ -532,7 +529,8 @@ describe("scheduled Actions", () => {
           },
         },
       },
-    });
+      { roomId: "home-lab", placeId: "nas" },
+    );
     const limited = buildGraph({
       ...demo,
       cards: [...demo.cards, nas, hostCard],
@@ -570,10 +568,11 @@ describe("scheduled Actions", () => {
 
   it("reads no schedules for a card whose Actions have none", async () => {
     const actionSchedules = schedulesOf(async () => []);
-    const plain = card("nas", "place", {
-      roomId: "home-lab" as RoomId,
-      body: { title: "nas", actions: { restart: RESTART } },
-    });
+    const plain = card(
+      "nas",
+      { place: { kind: "machine" }, actions: { restart: RESTART } },
+      { roomId: "home-lab" },
+    );
     renderOps({ card: plain, graph: withNas, now: NOW, actionSchedules });
     expect(await screen.findByRole("button", { name: "Restart" })).toBeTruthy();
     expect(actionSchedules).not.toHaveBeenCalled();

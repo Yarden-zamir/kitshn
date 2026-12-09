@@ -1,9 +1,9 @@
 // The face of a card (plugin capability 1). Its own module, so the ask route reads card titles without the map code.
-import { cardLook, externalPluginOf, lookConfig, type Card } from "@kitshn/core/client";
+import { PLACE_EDGE_ID, cardLook, externalPluginOf, lookConfig, type Card } from "@kitshn/core/client";
 import { DOT_STATES, type DotState } from "../primitives/Dot.tsx";
 import type { IconName } from "../primitives/Icons.tsx";
 
-/** A built-in kind draws an ink icon; a plugin card may name its own icon text in its body. */
+/** A built-in look draws an ink icon; a plugin card may name its own icon text in its config. */
 export type CardIcon =
   { readonly kind: "glyph"; readonly name: IconName } | { readonly kind: "text"; readonly text: string };
 
@@ -17,10 +17,11 @@ export interface CardFace {
 /**
  * The icon and spoken label of each card look (`cardLook`), and of the kitshn 2 types that an imported card keeps in
  * its `external:kitshn2` capability. A plugin card names its own icon in its config. Limit: no plugin or registry gives
- * labels to the browser, so this table holds them. Revisit with the capability-driven map.
+ * labels to the browser, so this table holds them. Revisit when `plugins.list` reaches every viewer of the map.
  */
 const LOOKS: Partial<Record<string, { readonly icon: IconName; readonly label: string }>> = {
   place: { icon: "machine", label: "Machine" },
+  "place-edge": { icon: "cloud", label: "Cloudflare edge" },
   compose: { icon: "stack", label: "Compose app" },
   "cf-worker": { icon: "cloud", label: "Cloudflare Worker" },
   file: { icon: "file", label: "File" },
@@ -48,8 +49,9 @@ const LOOKS: Partial<Record<string, { readonly icon: IconName; readonly label: s
   "claude-proxy-endpoint": { icon: "plug", label: "Claude proxy" },
 };
 
-/** What a card is, for its icon and label: its look, or the kitshn 2 type of an imported card. */
+/** What a card is, for its icon and label: its look, place-edge, or the kitshn 2 type of an imported card. */
 export function lookOf(card: Card): string {
+  if (card.id === PLACE_EDGE_ID) return "place-edge";
   const look = cardLook(card);
   const type = lookConfig(card)["type"];
   return externalPluginOf(look) !== null && typeof type === "string" && LOOKS[type] !== undefined
@@ -58,7 +60,7 @@ export function lookOf(card: Card): string {
 }
 
 /** The spoken name of a card look: `Compose app` for `compose`; an unknown one reads as its own words. */
-export function kindLabel(look: string): string {
+export function lookName(look: string): string {
   const known = LOOKS[look]?.label;
   if (known !== undefined) return known;
   const words = [...(externalPluginOf(look) ?? look)]
@@ -105,7 +107,8 @@ export function cardFace(card: Card): CardFace {
   return {
     title: text(card.name) ?? text(v2?.name) ?? card.id,
     icon: iconOf(text(body.icon), lookOf(card)),
-    status: statusOf(text(body.status) ?? text(v2?.status)),
+    // place-edge is Cloudflare itself: always online, with no daemon to report a status.
+    status: card.id === PLACE_EDGE_ID ? "online" : statusOf(text(body.status) ?? text(v2?.status)),
     address: addressOf(body, v2),
   };
 }

@@ -9,7 +9,7 @@ license: MIT
 ## 1. Cutover order (live Worker & daemons)
 
 1. Set `KITSHN_V3_RECONCILE=0` and `KITSHN_V3_DAEMON_UPGRADE=0` as Worker `secret_text` bindings before uploading v3 so the reconciler does not fight un-upgraded daemons.
-2. If you use `secret-store` cards, set `KITSHN_STORES_KEY` (32+ chars, `secret_text`). `ACCESS_PASSKEY_AUD` falls back to `ACCESS_FRESH_AUD`.
+2. Set `KITSHN_STORES_KEY` (32+ chars, `secret_text`): the secrets and values of every card (the kitshn 2 `secret-store` cards included) and the kernel's own keys need it. `ACCESS_PASSKEY_AUD` falls back to `ACCESS_FRESH_AUD`.
 3. Upload the v3 Worker via `packages/edge/public/install` (or push to `main`).
    - **Local bundle:** Build with `pnpm --filter @kitshn/edge run build:v3` and pass `KITSHN_BUNDLE=packages/edge/dist/kitshn-v3-edge.tar.gz`. A kitshn 2 bundle of an old release fails on a migrated v3 Durable Object (`no such column: machine_id`).
    - First boot runs `importV2` atomically (`jobs` → `v2_jobs`, Circles → Rooms, `Everyone` → a full-level `view` Wire of the built-in `everyone` Member, preserves Access app IDs/AUDs, VAPID keys, and `tunnel_objects`).
@@ -21,7 +21,7 @@ license: MIT
    - Copy Wires from the old `p-*` card to the new v3 card.
    - For cross-machine agent calls, add `<machine>/<plugin>:agents` to `circle:agents`.
    - Delete the old `p-*` card and its shadowing `/*` v2 Access app (`kitshn T3 on <machine>`). A `/*` Access app shadows the v3 bare-host app and causes `401` AUD mismatches.
-   - If a non-kitshn Bypass app sits on a path like `/mcp`, expose a second hostname for bypass paths and pin `body.address` to the primary hostname.
+   - If a non-kitshn Bypass app sits on a path like `/mcp`, expose a second hostname for bypass paths and pin `address` in the config of the card's `external:<plugin>` capability to the primary hostname.
 6. After all online daemons reconnect on protocol `v3`, set `KITSHN_V3_RECONCILE=1` (`secret_text`), verify tunnel ingress counts, then remove `KITSHN_V3_DAEMON_UPGRADE=0` so offline machines self-update on next connect (K-627).
 
 ## 2. Fail-closed behavior changes
@@ -30,7 +30,7 @@ license: MIT
 - First reconciler run drops legacy v2 circle policies on adopted Access apps; visitors sign in once.
 - v3 serves no v2 `/agent/*` route, and a v2 daemon gets only its `update` job (K-627): `kitshn state`, `kitshn status` and `kitshn logs` of a v2 CLI fail until its machine runs daemon v3.
 - Daemon v3 does not report the sites of a v2 `sites.json`. Their tunnel rules stay as kitshn 2 wrote them until a v3 deploy or `kitshn share` takes the hostname.
-- `site.static` cards upgrade in place to `cf-app` on their first v3 deploy and adopt existing `kitshn-*` Worker routes (Cloudflare `10020`).
+- `site.static` cards (imported as `external:kitshn2` with that `type`) upgrade in place to a `cf-worker` workload on their first `cfApp` deploy and adopt existing `kitshn-*` Worker routes (Cloudflare `10020`). A `cfApp` needs `main`.
 
 ## 3. App repo migration (v2 `kitshn.config.ts` to v3 `kitshn.recipe.ts`, and the workflow)
 
@@ -39,7 +39,7 @@ The v3 CLI reads only `kitshn.recipe.ts`: `export default defineApp(...)` or `de
 | v2 field | v3 constructor | Notes |
 | --- | --- | --- |
 | `compose: { path, address, runsOn }` | `compose({ file, hostname, runsOn?, port?, build? })` | Omit `card`. `hostname` accepts `string \| string[]` (max 5). |
-| `site: { folder, address, build? }` | `cfApp({ assets: "<folder>", hostname, build? })` | Workers Static Assets. |
+| `site: { folder, address, build? }` | `site({ output: "<folder>", hostname, build? })` | A `site` card on `place-edge` (files in R2). `cfApp` is for custom Worker JS only. |
 | `worker: { main, compatibilityDate, ... }` | `cfApp({ main, compatibilityDate, ..., hostname? })` | Keeps `kv`, `durableObjects`, `crons`, `vars`, `assets`, `compatibilityFlags`. |
 | `deploy: [{ on: "push", branch, startsIn: "Everyone" }]` | `branch?`, `suggest: { room?, wires? }` | v3 has no `public` field: suggest `{ who: "everyone", level: "view" }`, or give the card an `everyone` Wire on the map. `suggest` applies only when the first deploy creates the card. |
 | `deploy: [{ on: "pull_request", name: "pr-{pr}" }]` | `previews: true` or `previews: { hostname: "<name>-pr-{pr}.<zone>", suggest?, stores? }` | Requires prod card to exist first (deploy default branch once). |
@@ -54,3 +54,10 @@ The v3 CLI reads only `kitshn.recipe.ts`: `export default defineApp(...)` or `de
 - **Rollback:** Restore the Durable Object via 30-day PITR first (`importV2` renames `jobs` → `v2_jobs`, so a v2 bundle alone fails), then re-bootstrap the pre-cutover `edge-<version>`.
 - **Emergency reconciler stop:** Set `KITSHN_V3_RECONCILE=0` (`secret_text`).
 - **After all daemons and app repos move to v3:** Delete any remaining `p-*` cards.
+
+## 5. Upgrade a v3 kitshn from card kinds to card capabilities
+
+- The Durable Object moves every card in place on the first start of the new release: schema 9 turns each kind into capabilities, and schema 10 adds `place-edge` and turns each `file` card into a single-file `site`. Nothing to run. Daemons update themselves to the matching release (K-627).
+- Recipes: a `cfApp` needs `main`; a site of static files is `site({ output, hostname })`. `file()` still deploys one file, now as a single-file site.
+- `endpoint` cards are `proxy` cards: callers use `/proxy/<cardId>/<path>`, and Wire ops `endpoint.*` became `proxy.*` (`endpoint.proxy` became `proxy.call`). The loopback mesh slug stays.
+- Store cards: any card holds secrets and values. A script that made a `secret-store` or `value-store` card now makes a card with `values_meta` (`card.create` with `"capabilities":{"values_meta":{}}`), and `kitshn vault` takes any card.

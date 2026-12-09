@@ -35,7 +35,7 @@ const PARTS = {
   apps: {
     name: "App Workers",
     where: "Cloudflare",
-    does: "One Worker script per cf-app card and per preview. Static requests are free, and a visit never wakes kitshn.",
+    does: "One Worker script per Worker card (a cfApp) and per preview. Static requests are free, and a visit never wakes kitshn.",
   },
   tunnel: {
     name: "Tunnel",
@@ -232,7 +232,7 @@ const JOURNEYS = {
       },
       {
         t: "A cf-app skips the machine",
-        d: "For a static site or Worker app, Actions uploads the files and kitshn deploys the Worker through the Cloudflare API. No machine is involved.",
+        d: "For a Worker app (a cfApp), Actions uploads its code and kitshn deploys the Worker through the Cloudflare API. A static site goes to R2. No machine is involved.",
         go: [["worker", "apps"]],
         say: { apps: ["deployed", "ok"] },
       },

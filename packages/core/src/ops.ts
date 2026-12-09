@@ -165,7 +165,7 @@ export const kernelOps = {
     input: Schema.Struct({ cardId: CardId, placeId: CardId }),
     output: Changed,
     description:
-      "Move the workload of a card to another place: place-edge or a machine (a site runs on either). Needs control on the card and on the place. The new place serves it after its next deploy; a card with data (an Active Site) stays on place-edge: copy its data out with site.export first.",
+      "Move the workload of a card to another place: place-edge or a machine (a site runs on either). Needs control on the card and on the place. The new place serves it after its next deploy; a card with data (an Active Site) stays where it runs: copy its data out with site.export first.",
     ask: { text: "move the card {cardId} to the place {placeId}" },
   }),
   "card.create": defineOp({
@@ -210,7 +210,7 @@ export const kernelOps = {
     input: Schema.Struct({ cardId: CardId, capability: CapabilityKeySchema, config: CapabilityConfig }),
     output: Changed,
     description:
-      "Attach a capability to a card or replace its config, such as the preview policy of values_meta or the settings of repo. Capabilities with their own op (workload, actions, data, proxy, place) change only through that op.",
+      "Attach a capability to a card or replace its config, such as a workload or the preview policy of values_meta. Capabilities with their own op (actions, data, proxy, place, repo, zone) change only through that op.",
     ask: { text: "set the {capability} capability of the card {cardId} to {config}" },
   }),
   "card.remove_capability": defineOp({

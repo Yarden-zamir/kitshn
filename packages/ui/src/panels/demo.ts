@@ -11,6 +11,7 @@ import {
   type OpResult,
   cardLook,
   lookConfig,
+  isMachineCard,
 } from "@kitshn/core/client";
 import {
   categoriesOf,
@@ -46,7 +47,6 @@ const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 const LIBRARY_KINDS = new Set(["file", "site"]);
-const PLACE_KIND = "place";
 
 export interface DemoPanelsOptions {
   readonly wait: () => Promise<unknown>;
@@ -402,7 +402,7 @@ export function demoPanelsSource({
     async machines() {
       await wait();
       return cards()
-        .filter((card) => cardLook(card) === PLACE_KIND)
+        .filter(isMachineCard)
         .map((card) => {
           const online = cardFace(card).status === "online";
           return {
@@ -427,7 +427,7 @@ export function demoPanelsSource({
     },
     async resetKey(placeId) {
       await wait();
-      if (!cards().some((card) => card.id === placeId && cardLook(card) === PLACE_KIND))
+      if (!cards().some((card) => card.id === placeId && isMachineCard(card)))
         throw new Error(`No machine ${placeId}.`);
       rekeys += 1;
       const code = `kjr_demo${String(rekeys).padStart(4, "0")}`;
@@ -436,7 +436,7 @@ export function demoPanelsSource({
     async plugins() {
       await wait();
       const machines = cards()
-        .filter((card) => cardLook(card) === PLACE_KIND)
+        .filter(isMachineCard)
         .map((card): PluginsList["machines"][number] => {
           const connected = cardFace(card).status === "online";
           return {

@@ -1,0 +1,63 @@
+/* The Capabilities and Secrets & values sections of the card panel (CardCapabilities.tsx, App.tsx). */
+.card-capabilities,
+.card-values {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  min-width: 0;
+  padding-top: 8px;
+  border-top: var(--bw) solid var(--hairline);
+}
+.capability-list {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.capability-row {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  padding: 7px 9px;
+  background: var(--surface);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-card);
+}
+.capability-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.capability-sum {
+  min-width: 0;
+  margin: 0;
+  font-size: 0.8rem;
+  overflow-wrap: anywhere;
+}
+.capability-empty {
+  margin: 0;
+  font-size: 0.82rem;
+}
+.capability-fields {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  font-size: 0.76rem;
+}
+.capability-fields > div {
+  display: flex;
+  gap: 8px;
+  min-width: 0;
+}
+.capability-fields dt {
+  flex: none;
+  color: var(--muted);
+}
+.capability-fields dd {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}

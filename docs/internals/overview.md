@@ -8,5 +8,5 @@ kitshn runs apps, sites, files and machines on Cloudflare, and decides who may o
 - **K-002** "Create a repo, push, and it deploys" stays true. A new app repo needs a recipe and a workflow file, and nothing else: no per-repo secret, no setup step in kitshn. The one exception is the first deploy of an app, which waits for one answer of the owner (K-819).
 - **K-003** kitshn runs on Cloudflare only. Its logic and state run in one Worker with one Durable Object. Machines do only machine work: tunnels, local sites, Compose deploys, commands and builds.
 - **K-004** kitshn fits the Cloudflare free plan. A paid plan only raises limits, and no feature needs it.
-- **K-005** kitshn knows nothing about T3 Code. T3 Code and other programs add their own card kinds as external plugins on the plugin socket of the daemon ([architecture.md section 1.4](../v3/architecture.md#14-the-local-plugin-socket)).
+- **K-005** kitshn knows nothing about T3 Code. T3 Code and other programs are external plugins on the plugin socket of the daemon, and each adds only its own capability `external:<plugin>` ([architecture.md section 1.4](../v3/architecture.md#14-the-local-plugin-socket)).
 - **K-006** Every unexpected state fails closed: a request that kitshn cannot decide gets no access, and the error says why.

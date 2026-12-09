@@ -191,7 +191,8 @@ function baseUrlProblem(text: string): string | undefined {
   if (text.includes("?") || text.includes("#")) return "The base URL has no query and no fragment.";
   const url = new URL(text);
   if (url.protocol !== "https:") return "kitshn calls https APIs only.";
-  if (url.username !== "" || url.password !== "") return "Put the key in a secret store, not in the URL.";
+  if (url.username !== "" || url.password !== "")
+    return "Put the key in the secrets of a card, not in the URL.";
   return undefined;
 }
 
@@ -217,7 +218,7 @@ export function formProblems(form: EndpointForm): FormProblems {
               : undefined;
   const problems: Record<string, string | undefined> = {
     baseUrl: baseUrlProblem(form.baseUrl.trim()),
-    storeId: form.useKey && form.storeId === null ? "Pick the secret store that holds the key." : undefined,
+    storeId: form.useKey && form.storeId === null ? "Pick the card that holds the key." : undefined,
     key:
       form.useKey && !STORE_KEY.test(form.key.trim())
         ? "Give the key name in the store, such as ANTHROPIC_API_KEY."
@@ -229,7 +230,7 @@ export function formProblems(form: EndpointForm): FormProblems {
   return Object.fromEntries(Object.entries(problems).filter(([, value]) => value !== undefined));
 }
 
-/** The input of `endpoint.configure` for a form with no problems. Methods in their fixed order; all of them as none. */
+/** The input of `proxy.configure` for a form with no problems. Methods in their fixed order; all of them as none. */
 export function inputOf(form: EndpointForm): EndpointInput {
   const methods = PROXY_METHODS.filter((method) => form.methods.includes(method));
   const headers = form.headers.map((row) => [row.name.trim(), row.value] as const);

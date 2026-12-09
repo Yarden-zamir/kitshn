@@ -1,4 +1,4 @@
-import { kindCard } from "./kind-card.ts";
+import { capabilityCard } from "./capability-card.ts";
 import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
@@ -101,8 +101,13 @@ describe("social preview", () => {
   });
 });
 
-const card = (id: string, address: string, kind = "site"): Card =>
-  kindCard({ id, kind, roomId: "sites", body: { title: id, address } });
+/** A site card; `file` makes it a site in single-file mode. */
+const card = (id: string, address: string, file?: string): Card =>
+  capabilityCard({
+    id,
+    roomId: "sites",
+    capabilities: { workload: { driver: "site", address, ...(file === undefined ? {} : { file }) } },
+  });
 
 describe("card panel site preview", () => {
   it("shows the social preview, not a frame, when the site refuses frames", async () => {
@@ -129,7 +134,7 @@ describe("card panel site preview", () => {
     const panel = (id: string, patch: Partial<SiteMeta>, livePreview: "auto" | "on") =>
       render(
         <CardSitePreview
-          card={card(id, `${id}.example.com`, "file")}
+          card={card(id, `${id}.example.com`, `${id}.html`)}
           address={`${id}.example.com`}
           siteMeta={createSiteMetaStore(async () => meta({ url: `https://${id}.example.com/`, ...patch }))}
           display={{ livePreview }}

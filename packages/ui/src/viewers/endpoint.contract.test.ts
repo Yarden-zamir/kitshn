@@ -11,7 +11,7 @@ import {
   proxySlug as edgeSlug,
 } from "../../../edge/src/v3/plugins/proxy.ts";
 import { MESH_PORT as DAEMON_MESH_PORT } from "../../../daemon/src/v3/mesh.ts";
-import { DEMO_ENDPOINT } from "../rooms/demo-endpoint.ts";
+import { DEMO_PROXY } from "../rooms/demo-endpoint.ts";
 import {
   PROXY_METHODS,
   PROXY_CALL_OP,
@@ -24,14 +24,11 @@ import {
   formOf,
   inputOf,
 } from "./endpoint.ts";
-import { kindCard } from "../rooms/kind-card.ts";
+import { capabilityCard } from "../rooms/capability-card.ts";
 
 /** The config as the plugin decodes it from the `proxy` capability of a card, or null when it refuses it. */
 const decode = (config: object) =>
-  proxyConfigOf({
-    ...kindCard({ id: "p", kind: "endpoint", roomId: "r", body: {} }),
-    capabilities: { proxy: { version: 1, config: config as never, grantedBy: null } },
-  });
+  proxyConfigOf(capabilityCard({ id: "p", roomId: "r", capabilities: { proxy: config as never } }));
 
 describe("the map's copy of the endpoint plugin", () => {
   it("has the plugin's methods, header cap, proxy op, route and the daemon's mesh port", () => {
@@ -57,22 +54,23 @@ describe("the map's copy of the endpoint plugin", () => {
   });
 
   it("sends a config that the plugin decodes, and reads back the config that it stores", () => {
-    // An endpoint card of schema 8, as the migration makes it: a proxy with a uses link to the vault.
-    const card = kindCard({
+    // A proxy card whose key lives in the vault of its uses link.
+    const card = capabilityCard({
       id: "anthropic",
-      kind: "endpoint",
       roomId: "r",
-      body: { name: "Anthropic API", endpoint: DEMO_ENDPOINT },
+      name: "Anthropic API",
+      capabilities: { proxy: DEMO_PROXY },
+      links: [{ relation: "uses", toCardId: "secrets", config: {} }],
+      grantedBy: { proxy: "you" },
     });
     const config = endpointOf(card);
-    expect(config).toEqual(DEMO_ENDPOINT);
-    const sent = configureInput(card.id, inputOf(formOf(config)));
-    const { grantedBy: _granted, auth, ...rest } = DEMO_ENDPOINT;
-    expect(sent).toEqual({
-      cardId: "anthropic",
-      proxy: { ...rest, auth: { key: auth!.key, header: auth!.header } },
-      vaultId: auth!.storeId,
+    expect(config).toEqual({
+      ...DEMO_PROXY,
+      auth: { storeId: "secrets", ...DEMO_PROXY.auth },
+      grantedBy: "you",
     });
+    const sent = configureInput(card.id, inputOf(formOf(config)));
+    expect(sent).toEqual({ cardId: "anthropic", proxy: DEMO_PROXY, vaultId: "secrets" });
     expect(decode(sent.proxy)).toEqual(sent.proxy);
 
     const plain = inputOf({ ...formOf(null), baseUrl: "https://api.example.com/v1", useKey: false });

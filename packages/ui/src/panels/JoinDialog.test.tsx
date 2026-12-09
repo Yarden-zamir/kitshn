@@ -1,4 +1,4 @@
-import { kindCard } from "../rooms/kind-card.ts";
+import { capabilityCard } from "../rooms/capability-card.ts";
 import {
   buildGraph,
   type CardId,
@@ -7,7 +7,6 @@ import {
   type OpName,
   type OpResult,
   type PlaceLive,
-  type RoomId,
 } from "@kitshn/core/client";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -54,12 +53,11 @@ function setup(props: Partial<JoinDialogProps> = {}) {
     ...input,
     cards: [
       ...input.cards,
-      kindCard({
+      capabilityCard({
         id: PLACE,
-        kind: "place",
-        placeId: null,
-        roomId: "private" as RoomId,
-        body: { name: "garage" },
+        roomId: "private",
+        name: "garage",
+        capabilities: { place: { kind: "machine" } },
       }),
     ],
   };

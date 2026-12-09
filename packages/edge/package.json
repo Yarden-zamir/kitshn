@@ -28,8 +28,7 @@
     "./reads": "./src/v3/shared/reads.ts",
     "./site-data": "./src/v3/shared/site-data.ts",
     "./site-router": "./src/v3/shared/site-router.ts",
-    "./store-env": "./src/v3/shared/store-env.ts",
-    "./legacy-cards": "./src/v3/db/legacy-cards.ts"
+    "./store-env": "./src/v3/shared/store-env.ts"
   },
   "version": "0.0.0"
 }

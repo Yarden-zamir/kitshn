@@ -232,7 +232,7 @@ function hookOf(form: HookForm, base: HookConfig | null): HookConfig | { readonl
     target = { kind: "card", cardId: form.cardId, path: form.path, method: form.method };
   } else {
     if (form.storeId === null || form.storeKey.trim() === "")
-      return { problem: "Pick the secret store and the key that holds the URL." };
+      return { problem: "Pick the card and the secret that holds the URL." };
     target = {
       kind: "external",
       urlStore: { storeId: form.storeId, key: form.storeKey.trim() },
@@ -297,10 +297,10 @@ function HookEditor({
       ) : (
         <div className="as-row">
           <Pick
-            label="Secret store"
+            label="Card with the secret"
             value={form.storeId}
             options={storeOptions(graph)}
-            placeholder="No secret store"
+            placeholder="No card"
             onChange={(storeId) => set({ ...form, storeId })}
           />
           <Field
@@ -463,7 +463,7 @@ function inboundOf(
   let auth: InboundConfig["auth"] = "wire";
   if (form.auth === "secret") {
     if (form.storeId === null || form.storeKey.trim() === "")
-      return { problem: "Pick the secret store and the key that holds the shared secret." };
+      return { problem: "Pick the card and the secret that holds the shared secret." };
     auth = { secretStore: { storeId: form.storeId, key: form.storeKey.trim() } };
   }
   let target: InboundConfig["target"];
@@ -507,10 +507,10 @@ function InboundEditor({
       {form.auth === "secret" && (
         <div className="as-row">
           <Pick
-            label="Secret store"
+            label="Card with the secret"
             value={form.storeId}
             options={storeOptions(graph)}
-            placeholder="No secret store"
+            placeholder="No card"
             onChange={(storeId) => set({ ...form, storeId })}
           />
           <Field

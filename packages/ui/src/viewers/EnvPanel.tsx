@@ -50,7 +50,7 @@ import {
 } from "./env-model.ts";
 import { MenuButton } from "./MenuButton.tsx";
 import { appOfCard, type RecipesSource } from "./recipes.ts";
-import { SECRET_STORE, VALUE_STORE, isStoreCard, type StoreList, type StoresSource } from "./stores.ts";
+import { SECRET_STORE, VALUE_STORE, isVault, type StoreList, type StoresSource } from "./stores.ts";
 import "./env.css";
 
 const MASK = "••••••••";
@@ -89,7 +89,7 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
 const storeIcon = (kind: string) => (kind === SECRET_STORE ? "key" : "sliders");
 
 /** The vaults of the map (cards with `values_meta`), by id. Any card holds secrets and values both. */
-const storeCards = (graph: Graph) => [...graph.cards.values()].filter(isStoreCard);
+const storeCards = (graph: Graph) => [...graph.cards.values()].filter(isVault);
 
 /** The stores that reach the app: the wired ones, then the convention stores that exist and are not turned off. */
 function reachingStores(graph: Graph, cardId: CardId, bindings: EnvBindings) {
@@ -442,8 +442,8 @@ export function EnvPanel({ card, graph, stores, recipes, nav, focusKey = null, o
         if (rows.length === 0) return null;
         const title = { secret: "Secrets", value: "Values", literal: "Constants" }[kind];
         const note = {
-          secret: "from secret-stores · checked on the Worker, never shown",
-          value: "from value-stores · typed, with defaults",
+          secret: "from card secrets · checked on the Worker, never shown",
+          value: "from card values · typed, with defaults",
           literal: "literal in kitshn.recipe.ts",
         }[kind];
         return (
@@ -598,9 +598,9 @@ const VIA_TEXT = {
   convention: "by name",
 } as const;
 
-/** The value of a value-store key in a store list, for the row and the editor. */
+/** The value of a plain key in the list of a card, for the row and the editor; null for a secret. */
 const listValue = (list: StoreList | undefined, key: string, preview: boolean) =>
-  list?.kind === VALUE_STORE ? ((preview ? list.previewValues : list.values)[key] ?? null) : null;
+  list === undefined ? null : ((preview ? list.previewValues : list.values)[key] ?? null);
 
 function EnvRow(props: EnvRowProps) {
   const { card, entry, spec, mode, bindings, lists, nav, editing, onEdit, onBindings } = props;

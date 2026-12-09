@@ -1,5 +1,5 @@
-// The typed `env` of a compiled recipe (docs/internals/deploys.md K-808): each key is a secret of a `secret-store`, a
-// value of a `value-store` with a typed default, or a literal. The CLI (`check`, `try`, `deploy`) and the Worker
+// The typed `env` of a compiled recipe (docs/internals/deploys.md K-808): each key is a sealed secret of a card, a
+// plain value of a card with a typed default, or a literal. The CLI (`check`, `try`, `deploy`) and the Worker
 // (`stores.check`, `stores.env`) check a value with these same functions, so they never disagree. Pure.
 import { Schema } from "effect";
 import { ENV_KEY, envValueProblem, patternProblem } from "./env-rules.ts";
@@ -37,7 +37,7 @@ const common = {
   key: Schema.optionalKey(EnvKey),
 };
 
-/** A secret: a `secret-store` key. It has no default and no literal preview value, so no secret lands in the recipe. */
+/** A secret: a sealed key of a card. It has no default and no literal preview value, so no secret lands in the recipe. */
 export const SecretSpec = Schema.Struct({
   kind: Schema.Literal("secret"),
   ...common,
@@ -48,7 +48,7 @@ export const SecretSpec = Schema.Struct({
 });
 export type SecretSpec = typeof SecretSpec.Type;
 
-/** A typed value of a `value-store`, with an optional default and preview value, both as text. */
+/** A typed plain value of a card, with an optional default and preview value, both as text. */
 export const ValueSpec = Schema.Struct({
   kind: Schema.Literal("value"),
   type: Schema.Literals(["string", "int", "bool", "oneOf", "url"]),

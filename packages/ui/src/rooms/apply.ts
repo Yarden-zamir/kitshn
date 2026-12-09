@@ -7,6 +7,7 @@ import {
   checkK105,
   targetKey,
   type CardId,
+  defaultPlaceOf,
   type Graph,
   type K105Result,
   type KernelCall,
@@ -136,8 +137,14 @@ export function applyCall(snapshot: RoomsSnapshot, call: Call, newId: string): R
         cards: graph.cards.map((card) => {
           if (card.id !== cardId) return card;
           const version = (card.capabilities[capability]?.version ?? 0) + 1;
+          // As the Worker does: a site or Worker added to a card with no place runs on place-edge.
+          const placeId =
+            capability === "workload" && card.placeId === null
+              ? (defaultPlaceOf({ workload: config }) as CardId | null)
+              : card.placeId;
           return {
             ...card,
+            placeId,
             capabilities: { ...card.capabilities, [capability]: { version, config, grantedBy: null } },
           };
         }),

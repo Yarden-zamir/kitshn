@@ -1,5 +1,5 @@
-import { kindCard, plainVaults } from "./kind-card.ts";
-import { runtimeConfig, type JsonObject } from "@kitshn/core/client";
+import { PLACE_EDGE_ID, runtimeConfig, type JsonObject } from "@kitshn/core/client";
+import { capabilityCard } from "./capability-card.ts";
 // The typed env of the `?demo=1` map: two apps of one repo (`notes`, `notes-api`), their stores, the stored compiled
 // recipe with the one before it, and the env ops. The ops run the resolver of the Worker (`@kitshn/edge/store-env`)
 // over the demo store rows, so every state of the Env panel is the state that the Worker would answer.
@@ -30,34 +30,50 @@ export const DEMO_ENV_ROOMS: readonly Room[] = [
   { id: "stores" as RoomId, parentRoomId: null, name: "Stores" },
 ];
 
-const card = (id: string, kind: string, roomId: string, body: Record<string, unknown>): Card =>
-  kindCard({ id, kind, roomId, body: { title: id, ...body } });
-
-/** `envBindings` of an app card body, as `stores.set_bindings` writes it. */
+/** `envBindings` of an app workload, as `stores.set_bindings` writes it. */
 const NOTES_BINDINGS: EnvBindings = { stores: ["notes-secrets", "shared-smtp", "flags"] };
-// notes-api names no secret store: `notes-api-values` reaches it by name (the convention store).
+// notes-api names no vault: `notes-api-values` reaches it by name (the convention store).
 const API_BINDINGS: EnvBindings = { stores: ["flags"] };
 
+const vault = (id: string, roomId: string, config: JsonObject = {}): Card =>
+  capabilityCard({ id, roomId, capabilities: { values_meta: config } });
+
 export const DEMO_ENV_CARDS: readonly Card[] = [
-  {
-    ...card("notes", "compose-app", "web-apps", {
-      status: "online",
-      address: `notes.${ZONE}`,
-      envBindings: NOTES_BINDINGS,
-    }),
-    placeId: "studio" as CardId,
-  },
-  card("notes-api", "cf-app", "web-apps", {
-    status: "online",
-    address: `notes-api.${ZONE}`,
-    envBindings: API_BINDINGS,
+  capabilityCard({
+    id: "notes",
+    roomId: "web-apps",
+    placeId: "studio",
+    capabilities: {
+      workload: {
+        driver: "compose",
+        status: "online",
+        address: `notes.${ZONE}`,
+        envBindings: NOTES_BINDINGS as JsonObject,
+      },
+    },
   }),
-  card("notes-secrets", "secret-store", "stores", {}),
-  card("shared-smtp", "secret-store", "stores", { allowInPreviews: false }),
-  card("flags", "value-store", "stores", {}),
-  card("notes-api-values", "value-store", "stores", {}),
-  card("unused-secrets", "secret-store", PRIVATE_ROOM_ID, { allowInPreviews: false }),
+  capabilityCard({
+    id: "notes-api",
+    roomId: "web-apps",
+    placeId: PLACE_EDGE_ID,
+    capabilities: {
+      workload: {
+        driver: "cf-worker",
+        status: "online",
+        address: `notes-api.${ZONE}`,
+        envBindings: API_BINDINGS as JsonObject,
+      },
+    },
+  }),
+  vault("notes-secrets", "stores"),
+  vault("shared-smtp", "stores", { allowInPreviews: false }),
+  vault("flags", "stores"),
+  vault("notes-api-values", "stores"),
+  vault("unused-secrets", PRIVATE_ROOM_ID, { allowInPreviews: false }),
 ];
+
+/** The cards whose demo keys are plain values; every other key is a secret. */
+export const DEMO_PLAIN_CARDS: ReadonlySet<string> = new Set(["config", "flags", "notes-api-values"]);
 
 export const DEMO_ENV_WIRES: readonly Wire[] = [
   {
@@ -200,6 +216,8 @@ interface DemoEnvDeps {
   readonly rows: (storeId: string) => {
     readonly rows: ReadonlyMap<string, string>;
     readonly overrides: ReadonlyMap<string, string>;
+    /** The keys that are sealed secrets; the rest are plain values. */
+    readonly secrets: ReadonlySet<string>;
   } | null;
   /** Runs a map change through the demo Worker (history, Undo, live event). */
   readonly run: (call: Call) => Promise<unknown>;
@@ -219,8 +237,9 @@ export function demoEnvOps({
     missing: (storeId) => cardOf(storeId) === null,
     exists: (storeId) => cardOf(storeId) !== null,
     keyKind(storeId, key) {
-      if (!(rows(storeId)?.rows.has(key) ?? false)) return null;
-      return plainVaults.has(storeId) ? "value" : "secret";
+      const found = rows(storeId);
+      if (!(found?.rows.has(key) ?? false)) return null;
+      return found?.secrets.has(key) === true ? "secret" : "value";
     },
     has: (storeId, key) => rows(storeId)?.rows.has(key) ?? false,
     allowsPreview(storeId, key) {

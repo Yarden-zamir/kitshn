@@ -30,7 +30,7 @@ export default defineApps({
         schedule: "0 3 * * *", // every day at 03:00 UTC
         notify: "on-fail",
         cwd: "/srv",
-        secrets: ["restic-keys"], // the store card that holds RESTIC_PASSWORD
+        secrets: ["restic-keys"], // the card that holds RESTIC_PASSWORD
       }),
       prune: action({ title: "Prune", level: "control", run: () => ["restic", "prune"] }),
     },

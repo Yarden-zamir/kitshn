@@ -22,7 +22,6 @@ import { STATUS, pin } from "./env-model.ts";
 import {
   SECRET_STORE,
   STORE_KEY,
-  VALUE_STORE,
   allowsPreview,
   bindingsOf,
   storeData,
@@ -81,12 +80,15 @@ export function StoreEditor({ card, stores, run, graph, nav }: StoreEditorProps)
   );
   const [newKey, setNewKey] = useState("");
   const [newValue, setNewValue] = useState("");
+  /** Whether a new key is sealed: picked in the add form, else as the keys that the card holds now. */
+  const [sealNew, setSealNew] = useState<boolean | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const undoTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const valueInput = useRef<HTMLDivElement>(null);
 
-  // A vault with plain values only shows them; any other vault, also an empty one, keeps its values sealed.
-  const secret = load.status !== "ready" || load.list.kind === SECRET_STORE;
+  // Each key is a sealed secret or a plain value. A new key follows the card: plain when every key it holds is plain.
+  const sealedByDefault = load.status !== "ready" || load.list.kind === SECRET_STORE;
+  const newSecret = sealNew ?? sealedByDefault;
   const data = storeData(card);
 
   const reload = async () => {
@@ -149,12 +151,12 @@ export function StoreEditor({ card, stores, run, graph, nav }: StoreEditorProps)
       resultNotice(await run("card.set_capability", { cardId: card.id, capability: "values_meta", config })),
     );
   };
-  /** Whether a listed key is a secret; a new key is one when the vault keeps its values sealed. */
+  /** Whether a listed key is a sealed secret. */
   const isSecret = (key: string) =>
-    load.status === "ready" ? (load.list.keys.find((each) => each.key === key)?.secret ?? secret) : secret;
+    load.status !== "ready" || (load.list.keys.find((each) => each.key === key)?.secret ?? true);
 
   const valueOf = (list: StoreList, key: string) =>
-    list.kind === SECRET_STORE ? (revealed.get(key) ?? null) : (list.values[key] ?? "");
+    isSecret(key) ? (revealed.get(key) ?? null) : (list.values[key] ?? "");
 
   const reveal = (key: string) =>
     void change(async () => {
@@ -185,13 +187,10 @@ export function StoreEditor({ card, stores, run, graph, nav }: StoreEditorProps)
       hide(current.key);
     });
 
-  /** Deletes a key. Value stores offer Undo from the listed value; secret stores never pull plaintext into memory. */
+  /** Deletes a key. A plain value offers Undo from the listed value; a secret never pulls plaintext into memory. */
   const deleteKey = (key: string) =>
     void change(async () => {
-      const old =
-        !secret && load.status === "ready" && load.list.kind === VALUE_STORE
-          ? (load.list.values[key] ?? null)
-          : null;
+      const old = !isSecret(key) && load.status === "ready" ? (load.list.values[key] ?? null) : null;
       setEdit(null);
       setDeleting(null);
       hide(key);
@@ -235,9 +234,10 @@ export function StoreEditor({ card, stores, run, graph, nav }: StoreEditorProps)
     newKey === "" || STORE_KEY.test(newKey) ? null : "A key is a variable name, like API_TOKEN.";
   const addKey = () =>
     void change(async () => {
-      await stores.set(card.id, newKey, newValue, false, secret);
+      await stores.set(card.id, newKey, newValue, false, newSecret);
       setNewKey("");
       setNewValue("");
+      setSealNew(null);
     });
 
   const readers =
@@ -252,7 +252,7 @@ export function StoreEditor({ card, stores, run, graph, nav }: StoreEditorProps)
     );
 
   return (
-    <section className="store" aria-label={`${secret ? "Secrets" : "Values"} of ${card.id}`}>
+    <section className="store" aria-label={`Secrets & values of ${card.id}`}>
       {usage !== null && (
         <p className="store-readers">
           {readers.length === 0 ? (
@@ -297,7 +297,7 @@ export function StoreEditor({ card, stores, run, graph, nav }: StoreEditorProps)
       )}
 
       <div className="store-head">
-        <span className="label">{secret ? "Secrets" : "Values"}</span>
+        <span className="label">Secrets & values</span>
         <Switch
           label="Allow in previews"
           checked={data.allowInPreviews}
@@ -317,7 +317,8 @@ export function StoreEditor({ card, stores, run, graph, nav }: StoreEditorProps)
           {load.list.keys.map(({ key, previewOverride }) => {
             const list = load.list;
             const value = valueOf(list, key);
-            const previewValue = list.kind === SECRET_STORE ? null : (list.previewValues[key] ?? null);
+            const secret = isSecret(key);
+            const previewValue = secret ? null : (list.previewValues[key] ?? null);
             const refs = usage?.consumers.filter((each) => each.storeKey === key) ?? [];
             const failing = refs.filter((each) => each.status === "invalid");
             const ambiguous = refs.some((each) => each.status === "ambiguous");
@@ -433,15 +434,15 @@ export function StoreEditor({ card, stores, run, graph, nav }: StoreEditorProps)
                   <div className="store-edit" role="group" aria-label={`Edit ${key}`}>
                     <Field
                       label="Value"
-                      type={secret ? "password" : "text"}
-                      placeholder={secret ? "Type a new value" : ""}
+                      type={isSecret(key) ? "password" : "text"}
+                      placeholder={isSecret(key) ? "Type a new value" : ""}
                       autoComplete="off"
                       value={edit.value}
                       onChange={(event) => setEdit({ ...edit, value: event.target.value })}
                     />
                     <Field
                       label="Preview value (for pull request previews)"
-                      type={secret ? "password" : "text"}
+                      type={isSecret(key) ? "password" : "text"}
                       placeholder={previewOverride ? "Type to replace it" : "Empty: previews get the value"}
                       autoComplete="off"
                       value={edit.preview}
@@ -526,12 +527,17 @@ export function StoreEditor({ card, stores, run, graph, nav }: StoreEditorProps)
         <div ref={valueInput} className="store-add-value">
           <Field
             label="Value"
-            type={secret ? "password" : "text"}
+            type={newSecret ? "password" : "text"}
             autoComplete="off"
             value={newValue}
             onChange={(event) => setNewValue(event.target.value)}
           />
         </div>
+        <Switch
+          label="Secret"
+          checked={newSecret}
+          onChange={(event) => setSealNew(event.currentTarget.checked)}
+        />
         <Button type="submit" size="sm" variant="primary" disabled={newKey === "" || keyError !== null}>
           Add key
         </Button>

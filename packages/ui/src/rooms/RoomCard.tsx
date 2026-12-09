@@ -29,7 +29,7 @@ import {
 } from "./grid.ts";
 import { configDriftOf, driftText } from "./deployments.ts";
 import { endpointLine } from "../viewers/endpoint.ts";
-import { cardFace, kindLabel, type CardFace, type CardIcon } from "./face.ts";
+import { cardFace, lookName, lookOf, type CardFace, type CardIcon } from "./face.ts";
 import { HEALTH_BADGES, effectiveStatus, healthText } from "./health.ts";
 import { PIP_GLYPH, PIP_TEXT, type TileLens } from "./lenses.ts";
 import { LEVEL_MARK, type GridItem } from "./model.ts";
@@ -58,6 +58,8 @@ interface TileProps {
   readonly directWires: number;
   /** True when a direct Wire on this card or Folder makes it public while its enclosing Room is not. */
   readonly directPublic?: boolean;
+  /** The LAN port that the machine of this card opens to everyone (`lanDoors`). */
+  readonly lanPort?: number | undefined;
   /**
    * A move of this card or Folder waits for an approval, or for the Worker (a move of this tab under way): it shows
    * dimmed where it still is, with a sticker.
@@ -252,6 +254,16 @@ export const healthBadge = (health: CardHealth | undefined, tips: boolean, compa
   );
 };
 
+/** `LAN · Everyone`: the machine of the card serves it to anyone on its network, on this port. */
+const lanPill = (port: number, tips: boolean) =>
+  tip(
+    tips,
+    `Anyone on the LAN of its machine opens it on port ${port}`,
+    <span className="wire-pill public" aria-hidden="true">
+      LAN
+    </span>,
+  );
+
 /** "Out of date": a store value that the app reads changed after its deploy (#384). The tooltip names the stores. */
 const driftTag = (card: Card, tips: boolean) => {
   const drift = configDriftOf(card);
@@ -305,7 +317,7 @@ export function TileFace(props: TileFaceProps) {
   const { card, face: givenFace, w, h, activity, marks, tips } = props;
   const site = props.site ?? PLAIN_SITE;
   const face = givenFace ?? cardFace(card);
-  const kind = kindLabel(cardLook(card));
+  const kind = lookName(lookOf(card));
   const { look, meta } = site;
   const icon = tip(
     tips,
@@ -316,7 +328,7 @@ export function TileFace(props: TileFaceProps) {
   );
   const dot = effectiveStatus(face.status, props.health);
   const status = tip(tips, DOT_TEXT[dot], <Dot state={dot} label={`${face.title} is ${dot}`} />);
-  const kindTag = <span className="kind-tag">{cardLook(card)}</span>;
+  const kindTag = <span className="kind-tag">{lookOf(card)}</span>;
   // A card with no web address shows a line of its own there: an endpoint shows its upstream host.
   const line = face.address ?? endpointLine(card);
   if (w === 1)
@@ -533,6 +545,7 @@ export const RoomCard = memo(function RoomCard(props: RoomCardProps) {
           ...(props.health && HEALTH_BADGES[props.health.state] ? [healthText(props.health)] : []),
           ...(props.lit ? [] : ["private"]),
           ...(props.directPublic ? ["public"] : []),
+          ...(props.lanPort === undefined ? [] : [`LAN · Everyone on port ${props.lanPort}`]),
           ...(activity ? [activityLabel(activity)] : []),
           ...(props.pendingMove ? [pendingText(props.pendingMove)] : []),
           ...lensWords(props.lens),
@@ -585,6 +598,7 @@ export const RoomCard = memo(function RoomCard(props: RoomCardProps) {
               {reachMark(props.reach)}
               {lensMarks(props.lens, tips, rect.w === 1)}
               {wirePill(props.directWires, "card", { tips, directPublic: props.directPublic })}
+              {props.lanPort !== undefined && lanPill(props.lanPort, tips)}
               {pendingSticker(props.pendingMove, props.onOpenMove, tips)}
             </>
           }

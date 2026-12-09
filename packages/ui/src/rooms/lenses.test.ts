@@ -1,4 +1,4 @@
-import { kindCard } from "./kind-card.ts";
+import { capabilityCard } from "./capability-card.ts";
 import {
   KITSHN_ROOM_ID,
   buildGraph,
@@ -201,7 +201,10 @@ describe("canvas lenses", () => {
       const base = demoGraph(NOW);
       return buildGraph({
         ...base,
-        cards: [...base.cards, kindCard({ id: C("vps"), kind: "place", placeId: null, roomId, body: {} })],
+        cards: [
+          ...base.cards,
+          capabilityCard({ id: "vps", roomId, capabilities: { place: { kind: "machine" } } }),
+        ],
         members: [
           ...base.members,
           { kind: "leaf", id: "vps-agent" as MemberId, name: "vps", verifier: "place", externalId: "vps" },
@@ -393,7 +396,7 @@ describe("canvas lenses", () => {
 
   it("gives no green public pill to an everyone view Wire that is op-scoped or waits on an ask", () => {
     const base = demoGraph(NOW);
-    expect(resolveLens(input(baseLens("access")), null).announce).toBe("Access lens: 3 public cards");
+    expect(resolveLens(input(baseLens("access")), null).announce).toBe("Access lens: 4 public cards");
     for (const gate of [{ ops: ["site.view"] }, { asks: "you" as MemberId }]) {
       const gated = buildGraph({
         ...base,
@@ -401,7 +404,7 @@ describe("canvas lenses", () => {
       });
       const resolved = resolveLens(input(baseLens("access"), {}, gated), null);
       expect(resolved.tiles.get(C("trek-site"))?.public).toBeNull();
-      expect(resolved.announce).toBe("Access lens: 2 public cards");
+      expect(resolved.announce).toBe("Access lens: 3 public cards");
     }
   });
 
@@ -418,6 +421,7 @@ describe("canvas lenses", () => {
       "tether studio>notes",
       "tether studio>pr-88",
       "tether studio>riffle",
+      "tether studio>vite",
     ]);
     // All machines: a machine's tethers show only while it has the focus.
     const all = resolveLens(input(baseLens("placement")), E("pi"));
@@ -458,13 +462,7 @@ describe("canvas lenses", () => {
       ...base,
       cards: [
         ...base.cards,
-        kindCard({
-          id: C("constructor"),
-          kind: "value-store",
-          placeId: null,
-          roomId: "stores" as RoomId,
-          body: {},
-        }),
+        capabilityCard({ id: "constructor", roomId: "stores", capabilities: { values_meta: {} } }),
       ],
     });
     const problems = resolveLens(

@@ -8,6 +8,8 @@ import { PendingMoveDiff } from "../rooms/PendingMoves.tsx";
 import { moveOfAsk } from "../rooms/pending-moves.ts";
 import type { ViewerMap } from "../lib/map.ts";
 import type { AskView } from "./model.ts";
+// The diff and the deploy form show fields, switches, menus and entity chips: the page itself never loads them.
+import "../styles/controls.css";
 
 export interface MoveDiffProps {
   readonly ask: AskView;

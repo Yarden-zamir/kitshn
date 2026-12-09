@@ -17,6 +17,7 @@ import {
   type RoomId,
   type Target,
   cardLook,
+  isMachineCard,
 } from "@kitshn/core/client";
 import {
   useCallback,
@@ -140,6 +141,7 @@ import {
   cardDeleteBlock,
   foldersOf,
   directPublicTargetKeys,
+  lanDoors,
   directWires,
   layoutRoomsFrom,
   litCardIds,
@@ -891,6 +893,10 @@ export function RoomsMap(props: RoomsMapProps) {
     () => directPublicTargetKeys(graph, now, publicRooms),
     [graph, now, publicRooms],
   );
+  const lanPorts = useMemo(
+    () => lanDoors(graph, now, props.snapshot.pauseMode),
+    [graph, now, props.snapshot.pauseMode],
+  );
   const bloomed = useArrivals(litIds, BLOOM_MS);
   /** A spotlight wins over the search, and both win over the lens. */
   const override = useMemo<Highlight | null>(
@@ -913,11 +919,7 @@ export function RoomsMap(props: RoomsMapProps) {
   const hoverable = useMemo<ReadonlySet<EdgeEnd>>(() => {
     if (lens.id === "access") return NO_ENDS;
     if (lens.id === "placement")
-      return new Set(
-        [...graph.cards.values()]
-          .filter((card) => cardLook(card) === "place")
-          .map((card) => cardEnd(card.id)),
-      );
+      return new Set([...graph.cards.values()].filter(isMachineCard).map((card) => cardEnd(card.id)));
     const ends = new Set(prepared.edges.flatMap((edge) => [edge.from, edge.to, ...edge.cards.map(cardEnd)]));
     // A Folder whose card has an edge: the edge ends on its tile, so pointing at the tile focuses it.
     for (const [folder, cards] of prepared.folderCards)
@@ -2526,6 +2528,7 @@ export function RoomsMap(props: RoomsMapProps) {
         }
         directWires={directWires(graph, cardTarget(card.id)).length}
         directPublic={directPublic.has(targetKey(cardTarget(card.id)))}
+        lanPort={lanPorts.get(card.id)}
         lit={litCards.has(card.id)}
         bloomed={bloomed.has(card.id)}
         pendingMove={pendingFrom.get(item.rect.id)}
