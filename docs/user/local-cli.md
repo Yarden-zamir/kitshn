@@ -88,6 +88,17 @@ It sends a copy of the folder (default: the current one) to a new scratch folder
 
 Without `--out`, a run is one `exec.run` call; with `--out`, it is two. Each run of the same command makes the same calls, so after you approve an Ask `once`, run the command again and it goes through.
 
+## Send a file to a machine: `kitshn send`
+
+```sh
+kitshn send ./photo.jpg laptop
+kitshn send ./report.pdf laptop --name q3-report.pdf
+```
+
+The file goes into `~/Downloads/kitshn-inbox` on the machine, and the machine shows a desktop notification. The machine must be online: the bytes go straight to it over a Session and are never stored on the way. A file with a taken name gets `-1`, `-2`, and so on, so no file is overwritten. The machine checks the size and the SHA-256 of the file and drops a file that does not match.
+
+`kitshn send` calls the op `beam.send` on the machine's place card. It runs no shell and writes only into the inbox. To let a friend send you files and do nothing else, give them a Wire to your machine with `ops: ["beam.send"]`. To use another inbox folder, set `KITSHN_INBOX_DIR` for the daemon of the machine.
+
 ## Reach your cards from local tools: `kitshn mesh`
 
 On a joined machine, the loopback mesh lets a browser, `curl` or a script reach the cards that the machine has Wires to, with no login. The daemon adds the machine's token.

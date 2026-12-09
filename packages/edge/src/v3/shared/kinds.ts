@@ -28,6 +28,7 @@ export const MACHINE_PLUGIN_KINDS: Readonly<Record<string, readonly string[]>> =
   compose: [COMPOSE_APP_KIND],
   localhost: ["local-port"],
   ports: ["port"],
+  beam: [PLACE_KIND],
 };
 
 export const BUILT_IN_CARD_KINDS: ReadonlySet<string> = new Set([

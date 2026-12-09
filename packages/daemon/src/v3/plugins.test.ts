@@ -274,6 +274,7 @@ describe("compose plugin", () => {
     const io = {
       write: async (bytes: Uint8Array, output: "stdout" | "stderr") =>
         void written.push(`${output}:${new TextDecoder().decode(bytes)}`),
+      stdin: (async function* () {})(),
       signal: new AbortController().signal,
     };
     expect(await route.open(at("shop", {}), io)).toEqual({ code: 0, signal: null });

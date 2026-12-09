@@ -33,6 +33,12 @@ export interface ExitStatus {
 export interface SessionIo {
   /** Sends bytes to the client. Resolves when the Session may send more, so a slow client slows the op down. */
   write(bytes: Uint8Array, output: "stdout" | "stderr"): Promise<void>;
+  /**
+   * The bytes that the client sends on stream 0, in order, for one reader. It ends at the client's `close` and throws
+   * when the Session closes first. The client gets the credit of a chunk back when the op asks for the next one, so at
+   * most one credit window (64 KiB) waits here and a slow op slows the client.
+   */
+  readonly stdin: AsyncIterable<Uint8Array>;
   /** Aborts when the Session closes. */
   readonly signal: AbortSignal;
 }

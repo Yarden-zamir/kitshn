@@ -132,9 +132,14 @@ export function findPlace(places: readonly Place[], target: string): Place | nul
 
 /** The place card of a machine name or place card id. Any other card fails with what it is. */
 export async function placeOf(client: OpClient, target: string): Promise<string> {
+  return (await machineOf(client, target)).placeId;
+}
+
+/** The machine of a name or place card id, with whether it is online. Any other card fails with what it is. */
+export async function machineOf(client: OpClient, target: string): Promise<Place> {
   const { places, cards } = await readState(client);
   const place = findPlace(places, target);
-  if (place !== null) return place.placeId;
+  if (place !== null) return place;
   const card = cards.find((entry) => entry.id === target);
   if (card !== undefined) {
     const host = places.find((entry) => entry.placeId === card.placeId);

@@ -9,11 +9,15 @@ import {
   parseHandshake,
   proveSession,
 } from "@kitshn/core/client";
+import { createHash } from "node:crypto";
+import { readFileSync, readdirSync } from "node:fs";
 import { createServer } from "node:net";
+import { join } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { selfCommand } from "./self.ts";
 import { type JobEvent, Jobs } from "./jobs.ts";
 import { type MachinePlugin, PluginHost } from "./plugin.ts";
+import { beamPlugin } from "./plugins/beam.ts";
 import type { JobSpec, Redeemed } from "./protocol.ts";
 import { type RedeemRequest, SessionServer, processOf } from "./sessions.ts";
 import { C, SHIM, owner, tempFolder, until } from "./testkit.ts";
@@ -30,6 +34,21 @@ const demo: MachinePlugin = {
       level: "use",
       async open(_context, io) {
         await io.write(new TextEncoder().encode("line\n"), "stdout");
+        return { code: 0, signal: null };
+      },
+    },
+    /** Reads all of stdin and answers how many bytes came. */
+    "demo.count": {
+      mode: "session",
+      level: "use",
+      async open(_context, io) {
+        let size = 0;
+        for await (const chunk of io.stdin) {
+          size += chunk.byteLength;
+          // A slow reader, so the client has to wait for the credit that each chunk gives back.
+          await new Promise((resolve) => setTimeout(resolve, 1));
+        }
+        await io.write(new TextEncoder().encode(`${size}\n`), "stdout");
         return { code: 0, signal: null };
       },
     },
@@ -464,5 +483,116 @@ describe("the session endpoint", () => {
     await until(() => c.closed() !== null, "the end");
     expect(c.text("stdout")).toBe("line\n");
     expect(c.frames.at(-1)).toEqual({ channel: "exit", stream: 0, code: 0, signal: null });
+  });
+
+  /** Sends `bytes` on stream 0 within the credit of the daemon, then `close`. */
+  async function upload(c: Awaited<ReturnType<typeof client>>, bytes: Uint8Array) {
+    const granted = () =>
+      c.frames.reduce((sum, frame) => sum + (frame.channel === "credit" ? frame.bytes : 0), 0);
+    let sent = 0;
+    while (sent < bytes.byteLength) {
+      await until(() => INITIAL_CREDIT_BYTES + granted() > sent, "credit from the daemon");
+      const size = Math.min(16 * 1024, INITIAL_CREDIT_BYTES + granted() - sent, bytes.byteLength - sent);
+      c.send({ channel: "stdin", stream: 0, bytes: bytes.subarray(sent, sent + size) });
+      sent += size;
+    }
+    c.send({ channel: "close", stream: 0 });
+  }
+
+  it("feeds the stdin of a built-in session op past the first credit window, and ends it at close", async () => {
+    const { port } = endpoint(() => ({
+      jobId: J("count"),
+      spec: { kind: "op", op: "demo.count", cardId: C("app"), caller: owner, input: {} },
+    }));
+    const c = await client(port);
+    await c.ready();
+    const size = 3 * INITIAL_CREDIT_BYTES + 17;
+    await upload(c, new Uint8Array(size));
+    await until(() => c.closed() !== null, "the end");
+    expect(c.text("stdout")).toBe(`${size}\n`);
+    expect(c.frames.at(-1)).toEqual({ channel: "exit", stream: 0, code: 0, signal: null });
+  });
+
+  it("beams a file through a Session into the inbox (beam.send)", async () => {
+    const inbox = join(tempFolder(), "inbox");
+    const host = new PluginHost([beamPlugin({ inbox, notify: () => {}, log: () => {} })]);
+    const bytes = new Uint8Array(2 * INITIAL_CREDIT_BYTES + 5).map((_, index) => index % 251);
+    const sha256 = createHash("sha256").update(bytes).digest("hex");
+    const input = { cardId: C("m1"), filename: "photo.jpg", size: bytes.byteLength, sha256 };
+    const { port } = endpoint(
+      () => ({
+        jobId: J("beam"),
+        spec: { kind: "op", op: "beam.send", cardId: C("m1"), caller: owner, input },
+      }),
+      host,
+    );
+    const c = await client(port);
+    await c.ready();
+    await upload(c, bytes);
+    await until(() => c.closed() !== null, "the end");
+    expect(c.frames.at(-1)).toEqual({ channel: "exit", stream: 0, code: 0, signal: null });
+    const path = join(inbox, "photo.jpg");
+    expect(JSON.parse(c.text("stdout"))).toEqual({
+      ok: true,
+      path,
+      filename: "photo.jpg",
+      bytes: bytes.byteLength,
+      sha256,
+    });
+    expect(readFileSync(path).equals(bytes)).toBe(true);
+    expect(readdirSync(inbox)).toEqual(["photo.jpg"]);
+  });
+
+  it("drops the .part file of a beam whose Session closes before the end of the file", async () => {
+    const inbox = join(tempFolder(), "inbox");
+    const host = new PluginHost([beamPlugin({ inbox, notify: () => {}, log: () => {} })]);
+    const input = { cardId: C("m1"), filename: "big.bin", size: 1000 };
+    const { port } = endpoint(
+      () => ({
+        jobId: J("cut"),
+        spec: { kind: "op", op: "beam.send", cardId: C("m1"), caller: owner, input },
+      }),
+      host,
+    );
+    const c = await client(port);
+    await c.ready();
+    c.send({ channel: "stdin", stream: 0, bytes: new Uint8Array(10) });
+    await until(() => readdirSync(inbox).length === 1, "the .part file");
+    c.ws.close();
+    await until(() => readdirSync(inbox).length === 0, "the .part file to go");
+  });
+
+  it("drops 0-byte stdin frames on built-in session ops without queueing them", async () => {
+    let seenChunks = 0;
+    const host = new PluginHost([
+      {
+        name: "probe",
+        version: "1.0.0",
+        ops: {
+          "probe.stdin": {
+            mode: "session",
+            level: "use",
+            async open(_context, io) {
+              for await (const chunk of io.stdin) seenChunks += chunk.byteLength > 0 ? 1 : 1000;
+              return { code: 0, signal: null };
+            },
+          },
+        },
+      },
+    ]);
+    const { port } = endpoint(
+      () => ({
+        jobId: J("empty-stdin"),
+        spec: { kind: "op", op: "probe.stdin", cardId: C("m1"), caller: owner, input: {} },
+      }),
+      host,
+    );
+    const c = await client(port);
+    await c.ready();
+    for (let i = 0; i < 200; i++) c.send({ channel: "stdin", stream: 0, bytes: new Uint8Array(0) });
+    c.send({ channel: "stdin", stream: 0, bytes: new TextEncoder().encode("ok") });
+    c.send({ channel: "close", stream: 0 });
+    await until(() => c.closed() !== null, "the end");
+    expect(seenChunks).toBe(1);
   });
 });
