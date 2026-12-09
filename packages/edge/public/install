@@ -2,7 +2,7 @@
 # kitshn bootstrap (K-1201 to K-1207). It sets up kitshn on a Cloudflare account, and a second
 # run changes only what is not right yet (K-1205). It uses only sh, curl, jq and tar (K-1203).
 #
-#   curl -fsSL https://kit.yarden-zamir.com/install | \
+#   curl -fsSL https://kitshn.yarden-zamir.com/install | \
 #     CLOUDFLARE_API_TOKEN=... KITSHN_HOST=kit.example.com KITSHN_OWNER_EMAILS=you@example.com sh
 #
 # Optional: KITSHN_ACCOUNT_ID (when the token sees more than one account), KITSHN_BUNDLE (a URL or a
