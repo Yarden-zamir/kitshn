@@ -719,7 +719,7 @@ const wordsBeforeDash = (argv: readonly string[]) => {
  * request goes to that one server. It never prints: with no identity it completes commands and flags only.
  */
 async function complete(argv: readonly string[], files: MachineFiles, io: MachineIo): Promise<number> {
-  const { runCli, planCompletion } = await import("kitshn/v3");
+  const { runCli, planCompletion, stripAmbientCredentials } = await import("kitshn/v3");
   const words = argv.slice(wordsBeforeDash(argv).length + 1);
   const quiet: MachineIo = { ...io, err: () => {} };
   const noIdentity: MachineIo = {
@@ -732,8 +732,8 @@ async function complete(argv: readonly string[], files: MachineFiles, io: Machin
   if (plan.dynamic === null) return runCli(argv, noIdentity);
   let routed: MachineIo;
   try {
-    // On Tab, ambient env credentials (`KITSHN_TOKEN`, `KITSHN_ATTEST*`) go only to the ambient server (`KITSHN_SERVER`
-    // or `machine.json`), never to an arbitrary `--server` typed on the command line.
+    // On Tab, ambient env credentials go only to the ambient server (`KITSHN_SERVER` or `machine.json`), never to an
+    // arbitrary `--server` typed on the command line.
     let routeIo = quiet;
     if (plan.server !== null) {
       const read = readMachine(files.machineFile);
@@ -742,16 +742,7 @@ async function complete(argv: readonly string[], files: MachineFiles, io: Machin
         URL.canParse(plan.server) &&
         URL.canParse(ambient) &&
         new URL(plan.server).origin === new URL(ambient).origin;
-      if (!sameAmbient) {
-        routeIo = {
-          ...quiet,
-          env: Object.fromEntries(
-            Object.entries(quiet.env).filter(
-              ([key]) => key !== "KITSHN_TOKEN" && key !== "KITSHN_ATTEST" && key !== "KITSHN_ATTEST_FILE",
-            ),
-          ),
-        };
-      }
+      if (!sameAmbient) routeIo = { ...quiet, env: stripAmbientCredentials(quiet.env) };
     }
     const route = await routeOf(plan.server, files, plan.asMachine ? AS_MACHINE : null, routeIo, "live");
     const target = plan.server ?? route.env["KITSHN_SERVER"] ?? "";

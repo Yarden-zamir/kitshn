@@ -138,6 +138,23 @@ export function opClient(
   return { server, call, uploadBundle } as OpClient;
 }
 
+/** Every ambient environment variable that carries or fetches a credential for a server. */
+const AMBIENT_CREDENTIAL_VARS: ReadonlySet<string> = new Set([
+  "KITSHN_TOKEN",
+  "CF_ACCESS_CLIENT_ID",
+  "CF_ACCESS_CLIENT_SECRET",
+  "KITSHN_ATTEST",
+  "KITSHN_ATTEST_FILE",
+  "ACTIONS_ID_TOKEN_REQUEST_URL",
+  "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
+]);
+
+/** Returns `env` without ambient credential variables, so a Tab with a foreign `--server` never leaks them. */
+export const stripAmbientCredentials = (
+  env: Readonly<Record<string, string | undefined>>,
+): Record<string, string | undefined> =>
+  Object.fromEntries(Object.entries(env).filter(([key]) => !AMBIENT_CREDENTIAL_VARS.has(key)));
+
 /** The service token of `KITSHN_TOKEN=<client id>:<secret>` or of the two Access variables (K-1778). */
 export function serviceToken(env: Readonly<Record<string, string | undefined>>) {
   const token = env["KITSHN_TOKEN"] ?? "";

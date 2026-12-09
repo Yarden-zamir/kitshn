@@ -1505,6 +1505,10 @@ describe("help and completion of the daemon binary", () => {
       [{ KITSHN_ATTEST: "attested-token" }, ["--server", "https://evil.example", "ssh", ""]],
       [{ KITSHN_TOKEN: "cid:csec" }, ["run", "--server=https://evil.example", ""]],
       [
+        { CF_ACCESS_CLIENT_ID: "cid", CF_ACCESS_CLIENT_SECRET: "csec" },
+        ["run", "--server=https://evil.example", ""],
+      ],
+      [
         { KITSHN_TOKEN: "cid:csec", KITSHN_ATTEST: "attested-token", KITSHN_SERVER: "https://kit.example" },
         ["run", "--server=https://evil.example", ""],
       ],

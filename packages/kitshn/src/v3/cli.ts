@@ -24,7 +24,14 @@ import { CliError, errorText, fail } from "../cli-error.ts";
 import { contentType } from "../media.ts";
 import { isHiddenName } from "../names.ts";
 import { deployOrder, missingNeeds, type AppResult } from "../recipe.ts";
-import { credentials, opClient, type CallOptions, type Fetch, type OpClient } from "./client.ts";
+import {
+  credentials,
+  opClient,
+  stripAmbientCredentials,
+  type CallOptions,
+  type Fetch,
+  type OpClient,
+} from "./client.ts";
 import {
   AskedError,
   EXIT,
@@ -1196,14 +1203,7 @@ async function complete(own: readonly string[], words: readonly string[], io: Cl
     if (!URL.canParse(server)) return null;
     // On Tab, ambient env credentials go only to the ambient server's origin, never to an arbitrary `--server`.
     const sameAmbient = URL.canParse(ambient) && new URL(ambient).origin === new URL(server).origin;
-    const env =
-      parsed.server === null || sameAmbient
-        ? io.env
-        : Object.fromEntries(
-            Object.entries(io.env).filter(
-              ([key]) => key !== "KITSHN_TOKEN" && key !== "KITSHN_ATTEST" && key !== "KITSHN_ATTEST_FILE",
-            ),
-          );
+    const env = parsed.server === null || sameAmbient ? io.env : stripAmbientCredentials(io.env);
     const base = io.fetch ?? fetch;
     const signal = AbortSignal.timeout(REMOTE_TIMEOUT_MS);
     // A Tab never makes an Ask or spends one (NO_ASK_HEADER); the intent tells the approver of an older kitshn why.

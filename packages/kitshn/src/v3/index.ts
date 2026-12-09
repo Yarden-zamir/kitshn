@@ -15,6 +15,7 @@ export {
   askLink,
   credentials,
   opClient,
+  stripAmbientCredentials,
   type Credentials,
   type Fetch,
   type OpAnswer,
