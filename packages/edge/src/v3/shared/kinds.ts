@@ -14,6 +14,8 @@ export const REPO_KIND = "repo";
 /** The card kinds of the `stores` edge plugin (packages/edge/src/v3/plugins/stores.ts). */
 export const SECRET_STORE = "secret-store";
 export const VALUE_STORE = "value-store";
+/** The card kind of the `endpoint` edge plugin (packages/edge/src/v3/plugins/endpoint.ts). */
+export const ENDPOINT_KIND = "endpoint";
 
 /** The card kind of the `compose` machine plugin (packages/daemon/src/v3/plugins/compose.ts). */
 export const COMPOSE_APP_KIND = "compose-app";
@@ -41,6 +43,7 @@ export const BUILT_IN_CARD_KINDS: ReadonlySet<string> = new Set([
   REPO_KIND,
   SECRET_STORE,
   VALUE_STORE,
+  ENDPOINT_KIND,
   ...Object.values(MACHINE_PLUGIN_KINDS).flat(),
 ]);
 
@@ -59,6 +62,7 @@ export const BUILT_IN_PLUGINS: readonly string[] = [
   "stores",
   "files",
   "site",
+  ENDPOINT_KIND,
   CF_APP_KIND,
   "github",
   "cf-access",

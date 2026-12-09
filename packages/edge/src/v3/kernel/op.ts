@@ -99,6 +99,7 @@ import { cardTitle, findLeaf, loadGraph, madeByInvite, nameOf, serviceTokenIdOf 
 import { READ_MAP, holdsTopRoom } from "./state.ts";
 import { cardHostnames, claimedHostnames } from "./hosts.ts";
 import { BUILT_IN_CARD_KINDS, isReservedPluginName } from "../shared/kinds.ts";
+import { ENDPOINT_KEY } from "../plugins/endpoint.ts";
 import { isExecOp, runExec, type ApprovedRun, type ExecRuntime } from "./exec.ts";
 import { isStatsOp, runStats, type StatsRuntime } from "./stats.ts";
 import { approvedWireProblem, createsMembers, defaultWires, wireGrant } from "./suggest.ts";
@@ -418,6 +419,9 @@ async function run(
     throw invalid("A preview card and its app come from deploy.preview_ensure, not from an op.");
   if (setsBodyKey(call, "active"))
     throw invalid("Active Site settings come from site.configure, not from an op.");
+  // The config names the Member whose store key it spends (`grantedBy`), so only endpoint.configure stamps it.
+  if (setsBodyKey(call, ENDPOINT_KEY))
+    throw invalid("The config of an endpoint comes from endpoint.configure, not from an op.");
   if (call.op === "machine.join" && caller.memberId === EVERYONE_MEMBER_ID)
     throw new OpFailure("refused", "A machine joins only for a signed-in Member.");
   if (call.op === "machine.join" && plugins.joinsMachines !== true)

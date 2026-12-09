@@ -130,6 +130,8 @@ import {
   type SiteOpAnswer,
 } from "../shared/active-site.ts";
 import { queueSitesOnPlace, resolveHook } from "./hooks.ts";
+import { resolveEndpoint, type EndpointTarget } from "./endpoint.ts";
+import { ENDPOINT_KEY, endpointPlugin, type EndpointConfig } from "../plugins/endpoint.ts";
 import {
   ConnectBridge,
   DAEMON_TAG,
@@ -1277,8 +1279,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       publish,
       scheduleReconcile: () => this.reconcileSoon(),
     });
+    const endpoint = endpointPlugin({
+      cards: sqlCards(sql),
+      reservedHosts: () => this.reservedEndpointHosts(),
+      configure: (cardId, config, memberId) => this.configureEndpoint(cardId, config, memberId),
+    });
     const backupJobs = this.backups();
-    const kernel = [...introspection, deploy, device];
+    const kernel = [...introspection, deploy, device, endpoint];
     return backupJobs === null ? kernel : [...kernel, backupJobs.plugin];
   }
 
@@ -1623,6 +1630,65 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       siteId,
       hook,
       withTurnstile,
+    );
+  }
+
+  /** The hosts that no endpoint calls: the admin host of kitshn, and the old one during a host move (K-1209). */
+  private reservedEndpointHosts(): readonly string[] {
+    const host = this.deployment()?.host ?? null;
+    return [...(host === null ? [] : [host]), ...(this.createConnect()?.hosts ?? [])];
+  }
+
+  /** `endpoint.configure`: the `endpoint` key of the card body, written as a recorded change (History, Undo). */
+  private async configureEndpoint(
+    cardId: CardId,
+    endpoint: EndpointConfig,
+    memberId: MemberId,
+  ): Promise<string> {
+    const sql = this.ctx.storage.sql;
+    const changeId = this.ctx.storage.transactionSync(() => {
+      const card = store.getCard(sql, cardId);
+      if (card === null) throw new PluginError("not-found", `No card ${cardId}.`);
+      const body =
+        typeof card.body === "object" && card.body !== null && !Array.isArray(card.body) ? card.body : {};
+      const writer = new Writer(sql);
+      writer.card(cardId, { ...card, body: { ...body, [ENDPOINT_KEY]: endpoint } as store.Json });
+      return commit(sql, writer, memberId, `endpoint.configure ${cardId}`, Date.now(), null);
+    });
+    this.publish([{ event: { type: "graph.changed", changeId }, to: "all" }]);
+    return changeId;
+  }
+
+  /**
+   * RPC of the Worker: where a call of the endpoint `cardId` goes now and the headers that it adds (kernel/endpoint.ts),
+   * for a signed-in person, token leaf or machine. The store key leaves the kernel only toward the upstream.
+   */
+  async endpointProxy(
+    identity: typeof ForwardedCaller.Type,
+    cardId: string,
+    method: string,
+  ): Promise<EndpointTarget> {
+    const sql = this.ctx.storage.sql;
+    // A pull request run never spends a key of the map.
+    if (identity.preview)
+      return { ok: false, status: 403, code: "refused", message: "A pull request run calls no endpoint." };
+    const graph = loadGraph(sql);
+    const memberId =
+      findLeaf(graph, identity.verifier, identity.externalId) ??
+      (identity.verifier === "token" ? machineMember(graph, identity.externalId) : null);
+    if (memberId === null || memberId === EVERYONE_MEMBER_ID)
+      return { ok: false, status: 403, code: "refused", message: noMemberMessage(identity) };
+    return resolveEndpoint(
+      {
+        graph,
+        pauseMode: pauseModeOf(sql),
+        now: Date.now(),
+        reservedHosts: this.reservedEndpointHosts(),
+        readStore: (grantor, ref) => this.readHookStore(grantor, ref),
+      },
+      memberId,
+      cardId,
+      method,
     );
   }
 

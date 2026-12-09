@@ -2519,6 +2519,15 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
           roomId: "dev",
           body: { address },
         });
+      // An endpoint runs on the edge: the machine reaches it on the admin host, below its own path.
+      putCard(sql, {
+        id: "llm",
+        kind: "endpoint",
+        placeId: null,
+        roomId: "dev",
+        body: { name: "Anthropic API", endpoint: { baseUrl: "https://api.anthropic.com" } },
+      });
+      putCard(sql, { id: "llm-unset", kind: "endpoint", placeId: null, roomId: "dev", body: {} });
       const tunnel = { cardId: "peer-t3", hostname: "t3.example.com", service: { kind: "port", port: 3773 } };
       putPluginKv(
         sql,
@@ -2547,6 +2556,15 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
       cards: [{ cardId: "groceries", audiences: [{ aud: "aud-groceries", passkey: false }] }],
     });
     expect((await daemon.next("reach"))["peers"]).toEqual([
+      // An endpoint with no config yet is no peer.
+      {
+        cardId: "llm",
+        machineId: "edge",
+        address: "kit.example.com/endpoint/llm",
+        kind: "endpoint",
+        level: "control",
+        slug: "anthropic-api",
+      },
       {
         cardId: "peer-app",
         machineId: "vps-2",

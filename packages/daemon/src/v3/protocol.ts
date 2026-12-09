@@ -166,7 +166,8 @@ const CardKind = Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9.-]{0,63}$/)
 /**
  * The direct path (K-1609): a card on another machine that this machine reaches, the address of its exposure, its kind, and the highest
  * level that this machine holds on it with no Ask. `kind` and `level` are optional on the wire, so a daemon still
- * reads the `reach` of a Worker from before them.
+ * reads the `reach` of a Worker from before them. An `endpoint` card has the address `<admin host>/endpoint/<cardId>`
+ * (`peerAddress` of link.ts), and `slug` names it on the loopback mesh in place of the first label of the address.
  */
 export const Peer = Schema.Struct({
   cardId: CardId,
@@ -174,6 +175,7 @@ export const Peer = Schema.Struct({
   address: Text,
   kind: Schema.optionalKey(CardKind),
   level: Schema.optionalKey(Level),
+  slug: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/))),
 });
 export type Peer = typeof Peer.Type;
 

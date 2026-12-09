@@ -3047,8 +3047,14 @@ describe("introspection ops (plugins.list, state.read, diagnostics.read)", () =>
       "diagnostics",
       "deploy",
       "device",
+      "endpoint",
       "backup",
     ]);
+    expect(byName.get("endpoint")).toMatchObject({
+      enabled: true,
+      cardKinds: ["endpoint"],
+      ops: [{ name: "endpoint.configure", level: "control", mode: "call" }],
+    });
     // Backups are off here, so their ops are unknown, and a call says how to turn them on (K-1815).
     expect(byName.get("backup")).toMatchObject({ enabled: false, ops: [] });
     const backup = await op(object, "ana", "backup.run", { cardId: "vps" });
