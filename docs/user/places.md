@@ -50,6 +50,6 @@ Then kitshn makes no DNS record, Tunnel route or Access application for any card
 - on the same machine, through the loopback mesh (`http://<card>.kitshn.localhost:4783`, see [the loopback mesh](local-cli.md#reach-your-cards-from-local-tools-kitshn-mesh)),
 - from another machine, with `kitshn forward` or a Session.
 
-To open a card to the LAN, give `everyone` a `view` Wire on it and set `lanPort` in its workload. The daemon then listens on that port of every address of the machine (`LAN · Everyone`) and passes each connection to the card. Remove the Wire, and the port closes. `kitshn status` on the machine lists the open LAN ports.
+To open a card to the LAN, give `everyone` a `view` Wire on it and set `lanPort` in its workload. The daemon then listens on that port of every address of the machine (`LAN · Everyone`) and passes each connection to the card. Remove the Wire, or enter Lockdown, and the port closes. `kitshn status` on the machine lists the open LAN ports.
 
 The session host of the machine keeps its Tunnel, so Sessions, `kitshn run` and `kitshn ssh` keep working.

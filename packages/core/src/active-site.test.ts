@@ -561,12 +561,15 @@ describe("op buttons, inbound webhooks, notify and crons", () => {
 });
 
 describe("machineDataProblem", () => {
-  it("refuses the features of the kernel and a recursive query on a machine site, and takes the rest", () => {
+  it("refuses the features of the kernel and any WITH query on a machine site, and takes the rest", () => {
     expect(machineDataProblem({ kv: true, queries: { open: { sql: "SELECT * FROM rows" } } })).toBeNull();
     expect(machineDataProblem({ crons: {} })).toContain("crons");
     const loop = "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n) SELECT x FROM n";
-    expect(machineDataProblem({ queries: { loop: { sql: loop } } })).toContain("WITH RECURSIVE");
+    expect(machineDataProblem({ queries: { loop: { sql: loop } } })).toContain("uses WITH");
+    // SQLite allows recursive CTEs without the RECURSIVE keyword too.
+    const implicitLoop = "WITH n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n) SELECT count(*) FROM n";
+    expect(machineDataProblem({ queries: { loop: { sql: implicitLoop } } })).toContain("uses WITH");
     // The word inside a string is no keyword.
-    expect(machineDataProblem({ queries: { q: { sql: "SELECT 'recursive' AS word" } } })).toBeNull();
+    expect(machineDataProblem({ queries: { q: { sql: "SELECT 'with' AS word" } } })).toBeNull();
   });
 });

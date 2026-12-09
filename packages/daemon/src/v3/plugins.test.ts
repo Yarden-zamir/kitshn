@@ -624,6 +624,12 @@ describe("validateTarGz", () => {
     ).toThrow("passes through symlink 'a/x'");
     const inside = makeTarGz([{ name: "sub/link", type: "2", link: "../compose.yml" }]);
     expect(() => validateTarGz(inside, { symlinks: false })).toThrow("contains a symlink");
+    // A pax `size` record could override the ustar size and hide a later entry from the parser.
+    const paxSize = makeTarGz([
+      { name: "pax", type: "x", body: "13 size=1024\n" },
+      { name: "a.txt", body: "ok" },
+    ]);
+    expect(() => validateTarGz(paxSize)).toThrow("disallowed pax size header");
   });
 
   it("caps the bundle before and after gunzip, so a gzip bomb fails", async () => {

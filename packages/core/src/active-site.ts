@@ -956,7 +956,8 @@ export const EDGE_ONLY_FEATURES = [
 
 /**
  * Why a site on a machine cannot hold this `data` config, or null. A named query there runs on the event loop of the
- * daemon with no deadline, so `WITH RECURSIVE`, which can loop for ever, is refused. Known limit: revisit when
+ * daemon with no deadline, so any CTE (`WITH`, which SQLite lets recurse even without `RECURSIVE`) is refused. Known
+ * limit: non-CTE multi-way joins (for example `json_each` over a literal) can still be expensive; revisit when
  * `site.db` moves to a Bun Worker that a deadline can stop.
  */
 export function machineDataProblem(config: Readonly<Record<string, unknown>>): string | null {
@@ -967,8 +968,8 @@ export function machineDataProblem(config: Readonly<Record<string, unknown>>): s
   for (const [name, query] of named) {
     const sql = (query as { sql?: unknown } | null)?.sql;
     const words = typeof sql === "string" ? (withoutStrings(sql)?.match(WORD) ?? []) : [];
-    if (words.some((word) => word.toUpperCase() === "RECURSIVE"))
-      return `The query ${name} uses WITH RECURSIVE, which a site on a machine does not run: it could stop the daemon.`;
+    if (words.some((word) => word.toUpperCase() === "WITH"))
+      return `The query ${name} uses WITH, which a site on a machine does not run: a recursive CTE could stop the daemon.`;
   }
   return null;
 }

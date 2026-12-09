@@ -346,24 +346,27 @@ export function validateTarGz(
       continue;
     }
     if (typeFlag === "x" || typeFlag === "g") {
-      if (typeFlag === "x") {
-        const pax = decoder.decode(tar.subarray(dataStart, dataEnd));
-        let pos = 0;
-        while (pos < pax.length) {
-          const sp = pax.indexOf(" ", pos);
-          if (sp < 0) break;
-          const recLen = Number.parseInt(pax.slice(pos, sp), 10);
-          if (!Number.isFinite(recLen) || recLen <= 0) break;
-          const rec = pax.slice(sp + 1, pos + recLen).replace(/\n$/, "");
-          const eq = rec.indexOf("=");
-          if (eq > 0) {
-            const key = rec.slice(0, eq);
-            const val = rec.slice(eq + 1);
+      const pax = decoder.decode(tar.subarray(dataStart, dataEnd));
+      let pos = 0;
+      while (pos < pax.length) {
+        const sp = pax.indexOf(" ", pos);
+        if (sp < 0) break;
+        const recLen = Number.parseInt(pax.slice(pos, sp), 10);
+        if (!Number.isFinite(recLen) || recLen <= 0) break;
+        const rec = pax.slice(sp + 1, pos + recLen).replace(/\n$/, "");
+        const eq = rec.indexOf("=");
+        if (eq > 0) {
+          const key = rec.slice(0, eq);
+          const val = rec.slice(eq + 1);
+          if (key === "size") {
+            throw new Error("source bundle contains disallowed pax size header.");
+          }
+          if (typeFlag === "x") {
             if (key === "path") nextPath = val;
             else if (key === "linkpath") nextLink = val;
           }
-          pos += recLen;
         }
+        pos += recLen;
       }
       offset = nextOffset;
       continue;
