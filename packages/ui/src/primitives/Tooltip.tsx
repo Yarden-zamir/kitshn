@@ -1,5 +1,6 @@
 import { cloneElement, useEffect, useId, useRef, useState, type ReactElement } from "react";
 import { createPortal } from "react-dom";
+import "./tooltip.css";
 
 export const TOOLTIP_DELAY_MS = 300;
 const GAP = 6;
