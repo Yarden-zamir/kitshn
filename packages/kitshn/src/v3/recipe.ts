@@ -4,6 +4,7 @@
 import {
   ACTION_NAME,
   DeployStrategySchema,
+  ExecStores,
   HealthcheckSchema,
   UnknownPlaceholder,
   fillPlaceholders,
@@ -12,7 +13,7 @@ import {
   keysMatch,
   placeholdersOf,
 } from "@kitshn/core";
-import { ActiveConfigSchema } from "../../../edge/src/v3/shared/active-site.ts";
+import { ActiveConfigSchema, cronProblem } from "../../../edge/src/v3/shared/active-site.ts";
 import { pluginNameProblem } from "../../../edge/src/v3/shared/kinds.ts";
 import { Schema } from "effect";
 import { AppKey, deployOrder } from "../recipe.ts";
@@ -142,12 +143,20 @@ const ActionParam = Schema.Union([
 ]);
 export type ActionParam = typeof ActionParam.Type;
 
+/** When a scheduled run of an Action pushes the Member who scheduled it. Default `never`. */
+export const ACTION_NOTIFY = ["on-fail", "always", "never"] as const;
+export type ActionNotify = (typeof ACTION_NOTIFY)[number];
+
 /**
  * A named command of a card (K-1781). `run` is the argv; each `{param}` in it takes the value of that
  * param, inside its one element. `level`: what a caller needs on the card (`action.<name>` at that level). `service`:
  * the Compose service that runs it in its container; without it, it runs on the host, which needs `exec.run` or full
- * `control` on the machine at deploy time. A service name cannot start with `-`, so `docker compose exec` never reads
- * it as an option.
+ * `control` on the machine when the Actions are defined. A service name cannot start with `-`, so `docker compose
+ * exec` never reads it as an option.
+ * - `schedule`: a 5-field UTC cron; kitshn runs the Action then as a detached Job of `grantedBy`.
+ * - `notify`: when a run pushes its caller; a scheduled run pushes `grantedBy`.
+ * - `cwd`: the folder of a host Action. `secrets`: stores whose keys the process gets; each needs `use`.
+ * - `grantedBy`: the Member who defined the Actions. Only kitshn writes it; a scheduled run checks that Member's Wires.
  */
 export const RecipeAction = Schema.Struct({
   title: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(80)),
@@ -162,6 +171,19 @@ export const RecipeAction = Schema.Struct({
       keysMatch(ACTION_NAME, "param"),
     ),
   ),
+  schedule: Schema.optionalKey(
+    Schema.String.check(Schema.makeFilter((schedule: string) => cronProblem(schedule) ?? undefined)),
+  ),
+  notify: Schema.optionalKey(Schema.Literals(ACTION_NOTIFY)),
+  cwd: Schema.optionalKey(
+    Schema.String.check(
+      Schema.isMinLength(1),
+      Schema.isMaxLength(512),
+      Schema.makeFilter((path: string) => !/\p{Cc}/u.test(path) || "holds a control character"),
+    ),
+  ),
+  secrets: Schema.optionalKey(ExecStores),
+  grantedBy: Schema.optionalKey(Schema.String),
 });
 export type RecipeAction = typeof RecipeAction.Type;
 /** The Actions of an app, by name. A deploy writes them to the `actions` key of the card body. */
@@ -238,14 +260,37 @@ export function buildActionArgv(
   }
 }
 
+/**
+ * Why one Action breaks a rule that the schema cannot hold, by field, for the CLI and for every Worker op that writes
+ * Actions. `compose`: the card runs Compose services, so an Action may name one.
+ */
+export function actionProblems(
+  action: Pick<RecipeAction, "schedule" | "params" | "service" | "cwd">,
+  compose: boolean,
+): readonly { readonly field: string; readonly message: string }[] {
+  const problems: { field: string; message: string }[] = [];
+  // A cron fire has no caller to fill params.
+  if (action.schedule !== undefined && action.params !== undefined && Object.keys(action.params).length > 0)
+    problems.push({ field: "params", message: "A scheduled Action takes no params." });
+  if (action.service !== undefined && !compose)
+    problems.push({ field: "service", message: "Only an Action of a compose app runs in a service." });
+  if (action.service !== undefined && action.cwd !== undefined)
+    problems.push({ field: "cwd", message: "An Action in a service runs in its container: set no cwd." });
+  return problems;
+}
+
 /** Every rule of the Actions of an app that the schema cannot hold. */
 function actionIssues(
   field: PluginField,
-  actions: Readonly<Record<string, RecipeAction>>,
+  actions: NonNullable<App["actions"]>,
   issue: (path: string, message: string) => void,
 ) {
-  if (field !== "compose") return issue("actions", "Only a compose app takes Actions.");
+  if (field !== "compose" && field !== "card-actions")
+    return issue("actions", "Only a compose or cardActions app takes Actions.");
   for (const [name, action] of Object.entries(actions)) {
+    for (const problem of actionProblems(action, field === "compose"))
+      issue(`actions.${name}.${problem.field}`, problem.message);
+    if (action.grantedBy !== undefined) issue(`actions.${name}.grantedBy`, "kitshn sets grantedBy.");
     const used = new Set(action.run.flatMap(placeholdersOf));
     const declared = action.params ?? {};
     for (const placeholder of used)
@@ -316,6 +361,11 @@ const pluginFields = {
     protocol: Schema.Literals(["tcp", "udp"]),
     srv: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[a-z0-9-]{1,32}$/))),
   }),
+  /**
+   * The Actions of a card that runs on a machine and that this recipe does not deploy: the machine itself, or any card
+   * placed on one. A deploy sends `actions` with `actions.configure`, so an Action that the recipe drops goes.
+   */
+  "card-actions": Schema.Struct({}),
   /** A custom plugin: kitshn passes `config` to `<kind>.deploy` and never reads it. */
   plugin: Schema.Struct({ kind: PluginKind, config: Schema.Unknown }),
 };
@@ -333,6 +383,7 @@ export const FIELD_TARGETS: Record<
   site: { kind: "files", deploy: "files.publish", env: false, backup: false },
   file: { kind: "files", deploy: "files.publish", env: false, backup: false },
   ports: { kind: "ports", deploy: "ports.set", env: false, backup: true },
+  "card-actions": { kind: "actions", deploy: "actions.configure", env: false, backup: false },
 };
 
 /** How long a suggested Wire lasts, such as `15m`, `1h` or `7d`. */
@@ -419,7 +470,7 @@ const App = Schema.Struct({
     }),
   ),
   backup: Schema.optionalKey(Backup),
-  /** Named commands that callers run on the card with typed params (`action.<name>`). Compose apps only. */
+  /** Named commands that callers run on the card with typed params (`action.<name>`). Compose and card-actions apps. */
   actions: Schema.optionalKey(RecipeActions),
 });
 /** One app of a recipe, as a recipe writes it. Set exactly one plugin field. */
@@ -604,6 +655,7 @@ function appIssues(key: string, app: App): RecipeIssue[] {
   }
 
   if (app.actions !== undefined) actionIssues(field, app.actions, issue);
+  else if (field === "card-actions") issue("actions", "A cardActions app sets actions.");
   if (app.site?.active !== undefined) activeIssues(app.site.active, issue);
   if (app.backup === undefined) return issues;
   if (!target.backup) issue("backup", `A ${field} app has no backup: only machine apps do.`);

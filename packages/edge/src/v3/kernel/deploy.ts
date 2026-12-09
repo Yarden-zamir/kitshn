@@ -48,7 +48,6 @@ import {
   normalizePreviewLimits,
   Suggest,
   validateRecipe,
-  type RecipeAction,
 } from "../../../../kitshn/src/v3/recipe.ts";
 import { DeployContext, RecipeSnapshot, StoredRecipe } from "../../../../kitshn/src/v3/context.ts";
 import { RecipeList } from "../shared/reads.ts";
@@ -71,6 +70,7 @@ import type { ConnectBridge } from "./connect.ts";
 import type { Broadcast } from "./events.ts";
 import { deleteCardSiteMeta } from "./site-meta.ts";
 import { trackSiteCard } from "./site-retention.ts";
+import { checkActions, stampActions } from "./schedules.ts";
 import { PAUSED_MESSAGE, canClosedPrTearDown, gateDeployEnsure, pauseModeOf } from "./op.ts";
 import {
   deriveAppCardId,
@@ -217,32 +217,6 @@ export function readJobOutput(sql: SqlStorage, jobId: string, since = 0): { outp
   if (since >= offset) return { output: "", offset };
   if (since <= startOffset) return { output: text, offset };
   return { output: text.slice(since - startOffset), offset };
-}
-
-/**
- * Plan #401, section 5: a deploy defines the Actions of its card. A Compose Action (with `service`) runs inside the
- * project's containers, which the deploy controls already. A host Action runs on the machine itself, so only a caller
- * who controls the machine defines one. Known limit: a passkey Wire on the machine does not count here, as a deploy
- * comes from the CLI or a workflow; revisit if a host Action needs a passkey owner.
- */
-export function checkHostActions(
-  graph: Graph,
-  caller: { readonly memberId: MemberId; readonly passkey: boolean },
-  placeId: CardId,
-  actions: Readonly<Record<string, RecipeAction>> | undefined,
-  now: number,
-): void {
-  const host = Object.entries(actions ?? {}).filter(([, action]) => action.service === undefined);
-  if (host.length === 0) return;
-  // A1: a host Action runs a command on the machine, so it needs what `exec.run` needs there: `exec.run` or full
-  // control. A Wire for deploys only, such as `deploy.compose_start`, is not enough.
-  const requirements: Requirement[] = [{ ...cardTarget(placeId), level: "control", op: "exec.run" }];
-  const request = { caller: caller.memberId, passkey: caller.passkey, requirements };
-  if (evaluateRule(graph, request, now).verdict !== "run")
-    throw new PluginError(
-      "refused",
-      `The Actions ${host.map(([name]) => name).join(", ")} run on the host, so they need exec.run on the machine ${placeId}. Give them a service, or deploy as a member who may run commands on the machine.`,
-    );
 }
 
 /** The `actions` of a deploy input: missing keeps the Actions of the card, `{}` removes them. */
@@ -953,13 +927,15 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             now: context.now,
             previewOf: previewParent(card.body),
           });
-          checkHostActions(
-            loadGraph(sql),
-            { memberId: context.caller.memberId, passkey: context.caller.passkey ?? false },
-            card.placeId as CardId,
-            input.actions,
-            context.now,
-          );
+          // Plan #401, section 5: a deploy defines the Actions of its card, with the checks of actions.configure.
+          if (input.actions !== undefined)
+            checkActions(
+              loadGraph(sql),
+              { memberId: context.caller.memberId, passkey: context.caller.passkey ?? false },
+              card,
+              input.actions,
+              context.now,
+            );
           const bundle = getBundleRecord(sql, input.bundleId);
           if (bundle === null || bundle.cardId !== input.cardId || bundle.placeId !== card.placeId)
             throw new PluginError("invalid", `Bundle ${input.bundleId} does not belong to ${input.cardId}.`);
@@ -975,7 +951,9 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             hostnames: [...input.hostnames],
             project: input.cardId,
             status: "online",
-            ...(input.actions === undefined ? {} : { actions: input.actions }),
+            ...(input.actions === undefined
+              ? {}
+              : { actions: stampActions(input.actions, context.caller.memberId) }),
           } as store.Json;
           if (JSON.stringify(prevBody) !== JSON.stringify(nextBody)) {
             store.putCard(sql, { ...card, body: nextBody });

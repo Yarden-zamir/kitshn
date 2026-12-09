@@ -184,6 +184,18 @@ export const TABLES = {
     created_at INTEGER NOT NULL,
     expires_at INTEGER NOT NULL
   ) STRICT`,
+  // Scheduled card Actions (kernel/schedules.ts): the run cursor of each Action with a `schedule` in a card body. The
+  // kernel rebuilds the rows from the card bodies after every graph change, so no foreign key and no state export.
+  action_schedules: `CREATE TABLE IF NOT EXISTS action_schedules (
+    card_id TEXT NOT NULL,
+    action_name TEXT NOT NULL,
+    schedule TEXT NOT NULL,
+    next_run_at INTEGER NOT NULL,
+    last_run_at INTEGER,
+    last_job_id TEXT,
+    last_outcome TEXT,
+    PRIMARY KEY (card_id, action_name)
+  ) STRICT`,
 } as const satisfies Record<string, string>;
 
 export type TableName = keyof typeof TABLES;
@@ -266,6 +278,7 @@ const LATER_TABLES: ReadonlySet<string> = new Set([
   "passes",
   "secrets",
   "offline_drops",
+  "action_schedules",
 ] satisfies TableName[]);
 
 /** `rooms` and `cards` as schema 1 made them, with the `public` column that schema 4 drops. */
@@ -398,6 +411,11 @@ const MIGRATIONS: ReadonlyArray<ReadonlyArray<string>> = [
     TABLES.offline_drops,
     "CREATE INDEX IF NOT EXISTS offline_drops_place ON offline_drops (place_id, state)",
     "CREATE INDEX IF NOT EXISTS offline_drops_expires ON offline_drops (expires_at)",
+  ],
+  // Scheduled card Actions. An older Worker ignores the table.
+  [
+    TABLES.action_schedules,
+    "CREATE INDEX IF NOT EXISTS action_schedules_next ON action_schedules (next_run_at)",
   ],
 ];
 

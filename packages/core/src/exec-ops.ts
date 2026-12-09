@@ -40,7 +40,7 @@ const Env = Schema.Record(Schema.String, Schema.String.check(Schema.isMaxLength(
   keysMatch(ENV_NAME, "variable"),
 );
 /** The `secret-store` and `value-store` cards whose keys the process gets as variables. Each needs `use`. */
-const Stores = Schema.Array(CardId).check(Schema.isMaxLength(10), Schema.isUnique());
+export const ExecStores = Schema.Array(CardId).check(Schema.isMaxLength(10), Schema.isUnique());
 /** A POSIX account name, as `useradd` takes it. */
 const PosixUser = Schema.String.check(Schema.isPattern(/^[a-z_][a-z0-9_-]{0,31}\$?$/));
 /** An OpenSSH public key line, such as `ssh-ed25519 AAAA... me@laptop`. */
@@ -78,7 +78,7 @@ export const JOB_OUTPUT_MAX_BYTES = 256 * 1024;
  */
 const runOptions = {
   cwd: defaultTo(Schema.NullOr(Text), null),
-  secrets: defaultTo(Stores, []),
+  secrets: defaultTo(ExecStores, []),
   stdin: defaultTo(Schema.Boolean, false),
   wait: Schema.optionalKey(Schema.Boolean),
   timeoutMs: Schema.optionalKey(

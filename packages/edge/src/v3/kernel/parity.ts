@@ -603,12 +603,19 @@ export function jobPushes(sql: SqlStorage, graph: Graph, job: store.Job, now: nu
 }
 
 /**
- * The push of a Job that ended, to the devices of its caller, when the run asked for it (`notify`) and the caller did
- * not mute Jobs. A failed Job pushes through `jobPushes` already, so it gets none here. The message never holds the
- * argv or the output, only the summary of the row (the program or the Action) and how it ended.
+ * The push of a Job that ended, to the devices of its caller, when the run asked for it (`notify`, or the Action
+ * policy `on-fail` in `progress` for a lost Job) and the caller did not mute Jobs. A failed Job pushes through
+ * `jobPushes` already, so it gets none here. The message never holds the argv or the output, only the summary of the
+ * row (the program or the Action) and how it ended.
  */
 export function jobEndPush(sql: SqlStorage, graph: Graph, job: store.Job, now: number): PushBatch | null {
-  if (job.notify !== true || job.state === "failed") return null;
+  const progress = job.progress;
+  const onFail =
+    typeof progress === "object" &&
+    progress !== null &&
+    !Array.isArray(progress) &&
+    (progress as Readonly<Record<string, unknown>>)["notify"] === "on-fail";
+  if (job.state === "failed" || !(job.notify === true || (onFail && job.state === "lost"))) return null;
   const caller = job.caller as MemberId;
   if (activeMutes(readMutes(sql, caller), now).job !== undefined) return null;
   const targets = readDevices(sql, caller).map((device) => ({ viewer: caller, device }));

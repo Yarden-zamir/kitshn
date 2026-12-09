@@ -68,7 +68,8 @@ import { appKey } from "../reconcile/plan.ts";
 import { CardIdSchema, PluginError, callOp, type Plugin } from "../plugins/contract.ts";
 import { appendJobOutput, deleteBundleRecord, readJobOutputState } from "./deploy.ts";
 import { sha256Hex } from "./asks.ts";
-import { checkHostActions, previewDeployOf } from "./deploy.ts";
+import { previewDeployOf } from "./deploy.ts";
+import { checkActions, stampActions } from "./schedules.ts";
 import { RecipeActions, RecipePreviewLimits } from "../../../../kitshn/src/v3/recipe.ts";
 
 /**
@@ -1486,7 +1487,12 @@ export class ConnectBridge {
       );
     const { actions, previewLimits } = decoded.value;
     const sql = this.ctx.storage.sql;
-    checkHostActions(loadGraph(sql), caller, placeId, actions, Date.now());
+    if (actions !== undefined) {
+      const graph = loadGraph(sql);
+      const target = graph.cards.get(cardId);
+      if (target === undefined) throw new PluginError("not-found", `No card ${cardId}.`);
+      checkActions(graph, caller, target, actions, Date.now());
+    }
     // K-906: the caller never names the group; the Worker sets it only for a preview card.
     const {
       previewGroup: _group,
@@ -1501,7 +1507,10 @@ export class ConnectBridge {
     if (actions !== undefined && card !== null) {
       const body =
         typeof card.body === "object" && card.body !== null && !Array.isArray(card.body) ? card.body : {};
-      store.putCard(sql, { ...card, body: { ...body, actions: actions as store.Json } });
+      store.putCard(sql, {
+        ...card,
+        body: { ...body, actions: stampActions(actions, caller.memberId) as store.Json },
+      });
       this.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
     }
     return result;

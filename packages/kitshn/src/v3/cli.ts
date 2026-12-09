@@ -822,6 +822,13 @@ async function deployApp(
       });
       return done([`${ports.protocol} ${ports.hostname}:${ports.port}`, JSON.stringify(data)]);
     }
+    case "card-actions": {
+      // Always sent, so an Action that the recipe drops leaves the card body too.
+      const actions = app.actions ?? {};
+      await callData(client, FIELD_TARGETS["card-actions"].deploy, { cardId: targetCardId, actions });
+      const scheduled = Object.values(actions).filter((action) => action.schedule !== undefined).length;
+      return done([`${Object.keys(actions).length} Action(s), ${scheduled} scheduled`]);
+    }
     case "plugin": {
       const plugin = app.plugin!;
       const env = (await appEnv(client, app, targetCardId, preview, deployParams)).values;

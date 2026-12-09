@@ -350,6 +350,63 @@ describe("Actions", () => {
       1,
     );
   });
+
+  it("schedules an Action on a cron and refuses what a cron fire or a host cannot run", () => {
+    const backup = {
+      title: "Nightly backup",
+      level: "control",
+      run: ["/usr/local/bin/backup.sh"],
+      schedule: "0 3 * * *",
+      notify: "on-fail",
+      cwd: "/srv/data",
+      secrets: ["backup-keys"],
+    } as const;
+    const machine = { "card-actions": {}, card: "laptop" };
+    expect(validateRecipe({ nightly: { ...machine, actions: { backup } } })).toEqual([]);
+    expect(validateRecipe(withApp({ compose, actions: { backup, grep } }))).toEqual([]);
+    expect(
+      issuesOf({
+        nightly: {
+          ...machine,
+          actions: {
+            cron: { ...backup, schedule: "61 * * * *" },
+            never: { ...backup, schedule: "0 0 30 2 *" },
+            control: { ...backup, cwd: "/srv\u0000x" },
+            notify: { ...backup, notify: "sometimes" },
+          },
+        },
+      }).sort(),
+    ).toEqual([
+      "nightly.actions.control.cwd",
+      "nightly.actions.cron.schedule",
+      "nightly.actions.never.schedule",
+      "nightly.actions.notify.notify",
+    ]);
+    expect(
+      issuesOf({
+        nightly: {
+          ...machine,
+          actions: {
+            params: { ...backup, run: ["x", "{n}"], params: { n: { type: "int", min: 1, max: 2 } } },
+            service: { title: "s", level: "use", run: ["x"], service: "web" },
+            stamped: { ...backup, grantedBy: "someone" },
+          },
+        },
+      }).sort(),
+    ).toEqual([
+      "nightly.actions.params.params",
+      "nightly.actions.service.service",
+      "nightly.actions.stamped.grantedBy",
+    ]);
+    // A Compose Action runs in its service's container, so it has no host folder.
+    expect(issuesOf(withApp({ compose, actions: { grep: { ...grep, cwd: "/srv" } } }))).toEqual([
+      "app.actions.grep.cwd",
+    ]);
+    expect(issuesOf({ nightly: machine })).toEqual(["nightly.actions"]);
+    expect(
+      issuesOf({ nightly: { ...machine, env: { A: { kind: "literal", value: "1" } }, actions: {} } }),
+    ).toEqual(["nightly.env"]);
+  });
 });
 
 describe("Compose deploy strategies (#384)", () => {

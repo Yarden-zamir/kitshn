@@ -176,16 +176,24 @@ export interface Action {
 type Slots<P> = { readonly [K in keyof P]: P[K] extends Param<infer T> ? Slot<T> : never };
 
 /**
- * A named command of a Compose card, which callers run with `kitshn do` (`action.<name>`). `run` gets a slot per
- * param and returns the argv.
+ * A named command of a card, which callers run with `kitshn do` (`action.<name>`). `run` gets a slot per param and
+ * returns the argv. With `schedule`, kitshn also runs it on that 5-field UTC cron, as the Member who deployed it.
  */
 export function action<const P extends { readonly [name: string]: Param<unknown> } = {}>(options: {
   readonly title: string;
   readonly level: "use" | "control";
-  /** The Compose service that runs it; without it, it runs on the host of the machine. */
+  /** The Compose service that runs it (compose apps only); without it, it runs on the host of the machine. */
   readonly service?: ComposeService;
   readonly params?: P;
   readonly run: (params: Slots<P>) => readonly string[];
+  /** A 5-field cron in UTC, such as `0 3 * * *`. A scheduled Action takes no params. */
+  readonly schedule?: string;
+  /** When a run pushes its caller (a scheduled run: the deployer). Default `never`; a failed Job always shows in the bell. */
+  readonly notify?: "on-fail" | "always" | "never";
+  /** The folder that a host Action runs in. */
+  readonly cwd?: string;
+  /** Store cards whose keys the process gets as variables. */
+  readonly secrets?: readonly string[];
 }): Action {
   const params = options.params ?? ({} as P);
   const slots = Object.fromEntries(
@@ -201,6 +209,10 @@ export function action<const P extends { readonly [name: string]: Param<unknown>
       level: options.level,
       run,
       ...(options.service === undefined ? {} : { service: options.service }),
+      ...(options.schedule === undefined ? {} : { schedule: options.schedule }),
+      ...(options.notify === undefined ? {} : { notify: options.notify }),
+      ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
+      ...(options.secrets === undefined ? {} : { secrets: [...options.secrets] }),
       ...(Object.keys(params).length === 0
         ? {}
         : { params: Object.fromEntries(Object.entries(params).map(([name, each]) => [name, each[PARAM]])) }),
@@ -511,6 +523,14 @@ export const ports = (
   },
 ): AppSpec => app("ports", options);
 
+/**
+ * The Actions of a card that already runs on a machine: the machine itself, or a card placed on one. `card` defaults to
+ * the app key. `kitshn deploy` sends them with `actions.configure`, so an Action that the recipe drops goes.
+ */
+export const cardActions = (
+  options: AppCommon & { readonly actions: { readonly [name: string]: Action } },
+): AppSpec => app("card-actions", options);
+
 /** A custom plugin: kitshn passes `config` to `<kind>.deploy`. The app options go in `options`. */
 export const plugin = <const K extends string>(
   kind: K,
@@ -569,7 +589,7 @@ function compileApps(
   const keys = new Map<AppSpec, string>();
   for (const [key, spec] of Object.entries(specs)) {
     if (typeof spec !== "object" || spec === null || !(APP in spec))
-      refuse(`${key} is not an app: make it with compose, cfApp, site, file, ports or plugin.`);
+      refuse(`${key} is not an app: make it with compose, cfApp, site, file, ports, cardActions or plugin.`);
     if (keys.has(spec)) refuse(`${keys.get(spec)} and ${key} are the same app; make each app once.`);
     keys.set(spec, key);
   }
