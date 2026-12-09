@@ -128,6 +128,7 @@ Every view imports shared components from `packages/ui/src/primitives/` — neve
 - **Passive site previews never download:** a locked `SitePreview` frame never gets `allow-downloads`. Only a frame that the viewer unlocked (double-click or `Interact`) gets it. `site-meta` marks a binary or attachment response as not frameable (for a `file` card, from the R2 object type), so the card shows its summary and no frame. **Reason:** a click on a card must never start a file download.
 - **Never draw the `kitshn` top Room on the map:** show its inherited Wires as `via kitshn` chips in the Access Matrix instead.
 - **One diff view for a change of access:** every view that shows who gains or loses access through a change uses `rooms/MatrixDiff.tsx`. Do not build a second diff view.
+- **Drag motion is spring physics:** a dragged card, Folder or Room moves and tilts through `rooms/physics.ts`, which writes `transform` (`.ghost.lift`, `.ghost-stack`) and `--tilt` (`.room.moving`) on animation frames. Never set those from JSX, or give them a CSS transition or keyframes: React would overwrite the frame loop and CSS would lag behind it.
 - **Portaled overlays & map drag handlers:** React drag events bubble through portals to ancestor map handlers (`RoomsMap`), and `elementsFromPoint` sees through open menus and dialogs. Guard map-level drop/drag handlers with `event.target instanceof Node && event.currentTarget.contains(event.target)`.
 
 ## 6. Done Checklist

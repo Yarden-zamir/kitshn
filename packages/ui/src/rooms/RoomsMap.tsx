@@ -89,6 +89,14 @@ import {
 import { FolderWindow, WIN_HEAD } from "./FolderWindow.tsx";
 import { carriesDrop, takeDataTransfer, type TakenDrop } from "./drop/take.ts";
 import { INITIAL_LOD, resolveMapLod, type LodState } from "./lod.ts";
+import {
+  aimFromRect,
+  createBodyDriver,
+  type Aim,
+  type BodyConfig,
+  type BodyDriver,
+  type Pose,
+} from "./physics.ts";
 import { MoveTo } from "./MoveTo.tsx";
 import { RoomChip } from "./EntityText.tsx";
 import { ImpactBar, type ImpactPreview } from "./Impact.tsx";
@@ -218,7 +226,8 @@ type DragKind =
       readonly kind: "card";
       readonly card: Card;
       readonly span: Span;
-      readonly tilt: number;
+      /** Where the pressed tile was on screen: the ghost lifts off from there. Null when it had no box. */
+      readonly from: Aim | null;
       readonly sum: boolean;
       readonly intent: DropIntent | null;
       /** Shift, ⌘ or Ctrl was held: a click toggles the card in the selection and opens nothing. */
@@ -229,7 +238,7 @@ type DragKind =
   | {
       readonly kind: "folder";
       readonly folder: FolderItem;
-      readonly tilt: number;
+      readonly from: Aim | null;
       /** A Folder lands only in a slot of a top-level Room: Folders hold no Folders. */
       readonly intent: SlotIntent | null;
     }
@@ -249,7 +258,6 @@ type DragKind =
       readonly kind: "room";
       readonly roomId: RoomId;
       readonly origin: Point;
-      readonly tilt: number;
       /** ⌘ or Ctrl is held: a drop on another top-level Room nests this Room in it as a Folder. Never for a group. */
       readonly nest: boolean;
       /** The other top-level Room under the pointer. */
@@ -274,7 +282,6 @@ type Drag = Press & DragKind;
 /** The drag ghost of a card or a Folder. */
 interface Ghost {
   readonly span: Span;
-  readonly tilt: number;
   /** The room that the drop lands in, or the room that the tile leaves while no drop shows. */
   readonly roomId: RoomId;
   readonly tone: "sum" | "group" | null;
@@ -301,8 +308,29 @@ const STEP_Y = CELL_H + GAP;
 const MAX_WINDOW = 6;
 /** On a phone a room jump puts the room title near the top edge. */
 const PHONE_TOP = 10;
-/** A room tilts this much of a card's tilt while it moves: it is much bigger. */
-const ROOM_TILT = 0.3;
+/**
+ * A lifted card or Folder. Its grip trails the pointer by about 20ms, it glides from its slot to rest right of and
+ * above the pointer (so the drop slot under the pointer stays in view, like `.ghost` in rooms.css) in about 170ms,
+ * its scale pops past its lifted size once, and its tilt swings with its speed and wobbles once as it levels out.
+ */
+const LIFT_BODY: BodyConfig = {
+  follow: { stiffness: 8000, damping: 179, precision: 0.05, velocityPrecision: 2 },
+  glide: { stiffness: 900, damping: 51, precision: 0.05, velocityPrecision: 2 },
+  scale: { stiffness: 700, damping: 34, precision: 0.0005, velocityPrecision: 0.01 },
+  tilt: { stiffness: 700, damping: 29, precision: 0.02, velocityPrecision: 0.5 },
+  offset: { x: 14, y: -10 },
+  restAngle: -2,
+  maxAngle: 9,
+  tiltSpeed: 1200,
+};
+/** A moving Room: only its tilt shows, from the pointer speed. A Room is much bigger than a card: it tilts less. */
+const ROOM_BODY: BodyConfig = {
+  ...LIFT_BODY,
+  follow: { stiffness: 1600, damping: 80, precision: 0.05, velocityPrecision: 2 },
+  offset: { x: 0, y: 0 },
+  restAngle: 0,
+  maxAngle: 2.7,
+};
 /** The green globe and Wire count of a Room that `everyone` views. */
 const PUBLIC_ROOM_TIP = "Includes Everyone: every card in this Room is public.";
 /** A touch press that stays this long on a card enters selection mode instead of a drag. Its menu is on `⋯`. */
@@ -490,9 +518,10 @@ interface CachedRect {
 }
 
 const clampInt = (value: number, min: number, max: number) => Math.max(min, Math.min(max, Math.round(value)));
-/** The ghost tilt eases toward the horizontal pointer speed. */
-const nextTilt = (tilt: number, velocity: number) =>
-  tilt * 0.65 + Math.max(-6.5, Math.min(6.5, velocity * 0.42 - 1.4)) * 0.35;
+/** The scale of a ghost tile: a wide tile shrinks to `GHOST_MAX_W`. */
+const ghostFit = (span: Span) => Math.min(1, GHOST_MAX_W / spanPx(span.w, CELL_W));
+/** The pointer that holds the ghost of a tile of `span`, which is lifted a little above its fitted size. */
+const liftAim = (pointer: Point, span: Span): Aim => ({ ...pointer, scale: ghostFit(span) * 1.05 });
 
 const freezeRooms = (layout: Layout, boxes: readonly RoomBox[]): Layout => ({
   ...layout,
@@ -641,6 +670,36 @@ export function RoomsMap(props: RoomsMapProps) {
   const dragRef = useRef<Drag | null>(null);
   /** Whether React `drag` state is currently non-null, so pan/pinch and un-moved clicks skip `setDragState(null)`. */
   const dragInStateRef = useRef(false);
+  /** The lifted card or Folder: a spring body that animation frames write to the ghost, with no React render. */
+  const liftRef = useRef<BodyDriver | null>(null);
+  /** A moving Room and its group tilt by the pointer speed and level out when the pointer stops. */
+  const roomTiltRef = useRef<BodyDriver | null>(null);
+  useEffect(() => {
+    const lift = createBodyDriver(LIFT_BODY, (pose: Pose) => {
+      ghostRef.current?.style.setProperty(
+        "transform",
+        `translate3d(${pose.x.toFixed(2)}px, ${pose.y.toFixed(2)}px, 0)`,
+      );
+      ghostStackRef.current?.style.setProperty(
+        "transform",
+        `rotate(${pose.angle.toFixed(2)}deg) scale(${pose.scale.toFixed(4)})`,
+      );
+    });
+    const roomTilt = createBodyDriver(ROOM_BODY, (pose: Pose) => {
+      const current = dragRef.current;
+      if (current?.kind !== "room") return;
+      const tilt = `${pose.angle.toFixed(2)}deg`;
+      roomElsRef.current.get(current.roomId)?.style.setProperty("--tilt", tilt);
+      for (const each of current.group)
+        roomElsRef.current.get(each.roomId)?.style.setProperty("--tilt", tilt);
+    });
+    liftRef.current = lift;
+    roomTiltRef.current = roomTilt;
+    return () => {
+      lift.stop();
+      roomTilt.stop();
+    };
+  }, []);
   const listenersActiveRef = useRef(false);
   const justDragged = useRef(false);
   const fitted = useRef(false);
@@ -764,6 +823,8 @@ export function RoomsMap(props: RoomsMapProps) {
   const commitDragState = (next: Drag | null) => {
     dragRef.current = next;
     if (next === null) {
+      liftRef.current?.stop();
+      roomTiltRef.current?.stop();
       if (dragInStateRef.current) {
         dragInStateRef.current = false;
         setDragState(null);
@@ -1488,20 +1549,14 @@ export function RoomsMap(props: RoomsMapProps) {
   /** Updates DOM positions and tilts for active drags directly via refs so pointer moves skip React renders. */
   const syncDragDom = useCallback((current: Drag | null) => {
     if (!current || !current.moved) return;
+    // The frame loop moves the ghost; this places a ghost that just mounted, before its first paint.
     if (current.kind === "card" || current.kind === "folder") {
-      if (ghostRef.current)
-        ghostRef.current.style.translate = `${current.pointer.x}px ${current.pointer.y}px`;
-      if (ghostStackRef.current)
-        ghostStackRef.current.style.setProperty("--tilt", `${current.tilt.toFixed(1)}deg`);
+      liftRef.current?.flush();
       return;
     }
     if (current.kind === "room") {
       if (roomPillRef.current)
         roomPillRef.current.style.translate = `${current.pointer.x}px ${current.pointer.y}px`;
-      const tilt = `${(current.tilt * ROOM_TILT).toFixed(2)}deg`;
-      roomElsRef.current.get(current.roomId)?.style.setProperty("--tilt", tilt);
-      for (const each of current.group)
-        roomElsRef.current.get(each.roomId)?.style.setProperty("--tilt", tilt);
       return;
     }
     if (current.kind === "who") {
@@ -1977,10 +2032,12 @@ export function RoomsMap(props: RoomsMapProps) {
         const solo = current.group.length === 0;
         const nest = solo && (event.metaKey || event.ctrlKey);
         const over = nest ? topRoomAt(pointer, current.roomId) : null;
-        const tilt = nextTilt(current.tilt, event.movementX);
-        const next: Drag = { ...current, ...moved, tilt, nest, over };
+        const next: Drag = { ...current, ...moved, nest, over };
         dragRef.current = next;
         syncDragDom(next);
+        const aim = { ...pointer, scale: 1 };
+        if (firstMove) roomTiltRef.current?.start(null, aim);
+        else roomTiltRef.current?.aim(aim);
         if (firstMove || current.nest !== nest || current.over !== over) commitDragState(next);
         const all = [{ roomId: current.roomId, origin: current.origin }, ...current.group];
         onLayout((currentLayout) => ({
@@ -2061,11 +2118,11 @@ export function RoomsMap(props: RoomsMapProps) {
           grid && hit
             ? resolveCardDrop(grid, current.card, current.span, hit.lx, hit.ly, current.group)
             : null;
-        const tilt = nextTilt(current.tilt, event.movementX);
         const sum = event.metaKey || event.ctrlKey;
-        const next: Drag = { ...current, ...moved, intent, tilt, sum };
+        const next: Drag = { ...current, ...moved, intent, sum };
         dragRef.current = next;
-        syncDragDom(next);
+        if (firstMove) liftRef.current?.start(current.from, liftAim(pointer, current.span));
+        else liftRef.current?.aim(liftAim(pointer, current.span));
         if (firstMove || current.sum !== sum || !sameIntent(current.intent, intent)) commitDragState(next);
         return;
       }
@@ -2076,10 +2133,11 @@ export function RoomsMap(props: RoomsMapProps) {
         const key = targetKey(roomTarget(room.id));
         const intent =
           grid && hit ? resolveSlotDrop(grid, key, toSpan(rect.w, rect.h), hit.lx, hit.ly) : null;
-        const tilt = nextTilt(current.tilt, event.movementX);
-        const next: Drag = { ...current, ...moved, intent, tilt };
+        const next: Drag = { ...current, ...moved, intent };
         dragRef.current = next;
-        syncDragDom(next);
+        const span = toSpan(rect.w, rect.h);
+        if (firstMove) liftRef.current?.start(current.from, liftAim(pointer, span));
+        else liftRef.current?.aim(liftAim(pointer, span));
         if (firstMove || !sameIntent(current.intent, intent)) commitDragState(next);
         return;
       }
@@ -2328,11 +2386,12 @@ export function RoomsMap(props: RoomsMapProps) {
   useLayoutEffect(() => {
     tileActionsRef.current = {
       cardDown(card, rect, event) {
+        const span = toSpan(rect.w, rect.h);
         press(event, {
           kind: "card",
           card,
-          span: toSpan(rect.w, rect.h),
-          tilt: -2,
+          span,
+          from: aimFromRect(event.currentTarget.getBoundingClientRect(), spanPx(span.w, CELL_W)),
           sum: false,
           intent: null,
           toggle: event.shiftKey || event.metaKey || event.ctrlKey,
@@ -2343,7 +2402,8 @@ export function RoomsMap(props: RoomsMapProps) {
         press(event, { kind: "tile-size", tile, roomId, rect, preview: null });
       },
       folderDown(item, event) {
-        press(event, { kind: "folder", folder: item, tilt: -2, intent: null });
+        const from = aimFromRect(event.currentTarget.getBoundingClientRect(), spanPx(item.rect.w, CELL_W));
+        press(event, { kind: "folder", folder: item, from, intent: null });
       },
       folderCardDown(card, event) {
         const span = savedSpan(layout, card);
@@ -2838,7 +2898,6 @@ export function RoomsMap(props: RoomsMapProps) {
         group.length === 0 && intent?.kind === "slot" && drag.sum && canSum(card.roomId, intent.roomId);
       return {
         span,
-        tilt: drag.tilt,
         roomId: intent && "roomId" in intent ? intent.roomId : card.roomId,
         tone: sums ? "sum" : intent?.kind === "folder-new" ? "group" : null,
         lead: (
@@ -2863,7 +2922,6 @@ export function RoomsMap(props: RoomsMapProps) {
       const span = toSpan(rect.w, rect.h);
       return {
         span,
-        tilt: drag.tilt,
         roomId: drag.intent?.roomId ?? parent,
         tone: null,
         lead: (
@@ -3126,10 +3184,6 @@ export function RoomsMap(props: RoomsMapProps) {
                     width: box.width,
                     height: roomHeight(rows),
                     ...accentStyle(box.room.id),
-                    ...(drag?.kind === "room" &&
-                      movingRooms.has(box.room.id) && {
-                        "--tilt": `${(drag.tilt * ROOM_TILT).toFixed(2)}deg`,
-                      }),
                   } as CSSProperties
                 }
                 data-drop={roomDrop(box.room.id)}
@@ -3161,7 +3215,6 @@ export function RoomsMap(props: RoomsMapProps) {
                             kind: "room",
                             roomId: box.room.id,
                             origin: { x: box.x, y: box.y },
-                            tilt: 0,
                             nest: false,
                             over: null,
                             toggle: event.shiftKey || event.metaKey || event.ctrlKey,
@@ -3443,23 +3496,15 @@ export function RoomsMap(props: RoomsMapProps) {
             ref={ghostRef}
             className={cx(
               "ghost",
+              "lift",
               // The live bloom: grayscale over Private (which clears direct Wires), full color over a Room.
               ghost.roomId === PRIVATE_ROOM_ID && "priv",
               ghost.tone,
             )}
-            style={{ translate: `${drag.pointer.x}px ${drag.pointer.y}px`, ...accentStyle(ghost.roomId) }}
+            style={accentStyle(ghost.roomId)}
             aria-hidden="true"
           >
-            <div
-              ref={ghostStackRef}
-              className="ghost-stack"
-              style={
-                {
-                  "--tilt": `${ghost.tilt.toFixed(1)}deg`,
-                  "--fit": Math.min(1, GHOST_MAX_W / spanPx(ghost.span.w, CELL_W)),
-                } as CSSProperties
-              }
-            >
+            <div ref={ghostStackRef} className="ghost-stack">
               {/* The farthest card first, so each nearer card and the lead paint over it. Keys by card: no remount
                 on a pointer move, so the gather plays once and the favicons never reload. */}
               {ghost.behind
