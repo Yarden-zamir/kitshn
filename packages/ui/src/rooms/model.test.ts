@@ -191,8 +191,9 @@ describe("rooms view model", () => {
   });
 
   it("rolls up the direct Wires on cards and Folders inside a room", () => {
-    // The Wire of the machine studio on photos (the demo's peer link, in the Folder media) counts too.
-    expect(rollup(graph(), room("home-lab"))).toEqual({ wires: 2, targets: 2 });
+    // The Wire of the machine studio on photos (the demo's peer link, in the Folder media) counts too, and so does its
+    // Wire on the endpoint Anthropic API.
+    expect(rollup(graph(), room("home-lab"))).toEqual({ wires: 3, targets: 3 });
     expect(rollup(graph(), room("machines"))).toEqual({ wires: 0, targets: 0 });
   });
 

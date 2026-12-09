@@ -27,6 +27,7 @@ import {
   type Span,
 } from "./grid.ts";
 import { configDriftOf, driftText } from "./deployments.ts";
+import { endpointLine } from "../viewers/endpoint.ts";
 import { cardFace, kindLabel, type CardFace, type CardIcon } from "./face.ts";
 import { HEALTH_BADGES, effectiveStatus, healthText } from "./health.ts";
 import { PIP_GLYPH, PIP_TEXT, type TileLens } from "./lenses.ts";
@@ -315,6 +316,8 @@ export function TileFace(props: TileFaceProps) {
   const dot = effectiveStatus(face.status, props.health);
   const status = tip(tips, DOT_TEXT[dot], <Dot state={dot} label={`${face.title} is ${dot}`} />);
   const kindTag = <span className="kind-tag">{card.kind}</span>;
+  // A card with no web address shows a line of its own there: an endpoint shows its upstream host.
+  const line = face.address ?? endpointLine(card);
   if (w === 1)
     return (
       <>
@@ -332,7 +335,7 @@ export function TileFace(props: TileFaceProps) {
   if (h === 1)
     return (
       <>
-        {card.kind !== MACHINE_KIND && look.showAddress && chromeBar(face.address ?? card.kind)}
+        {card.kind !== MACHINE_KIND && look.showAddress && chromeBar(line ?? card.kind)}
         <span className="tile-body">
           {icon}
           <span className="tile-text">
@@ -346,7 +349,7 @@ export function TileFace(props: TileFaceProps) {
                 {look.subDescription && meta?.description != null
                   ? meta.description
                   : look.showAddress
-                    ? (face.address ?? kindTag)
+                    ? (line ?? kindTag)
                     : kindTag}
               </span>
             )}
@@ -370,7 +373,7 @@ export function TileFace(props: TileFaceProps) {
   const description = meta?.description ?? null;
   return (
     <>
-      {look.showAddress && chromeBar(face.address ?? card.kind)}
+      {look.showAddress && chromeBar(line ?? card.kind)}
       {look.body === "live" && site.src !== null ? (
         <div className="tile-live">
           <SiteFrame src={site.src} title={face.title} variant="tile" />

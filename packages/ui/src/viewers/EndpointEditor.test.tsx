@@ -1,0 +1,134 @@
+import { buildGraph, type CardId, type GraphInput, type MemberId } from "@kitshn/core/client";
+import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+import { PluginOpRefused } from "../lib/op.ts";
+import { demoGraph } from "../rooms/demo.ts";
+import { EndpointEditor } from "./EndpointEditor.tsx";
+import type { EndpointsSource } from "./endpoint.ts";
+
+function renderEditor(
+  cardId: string,
+  {
+    viewer = "you",
+    edit = (input: GraphInput) => input,
+    configure = vi.fn<EndpointsSource["configure"]>(async () => {}),
+  } = {},
+) {
+  const now = Date.now();
+  const graph = buildGraph(edit(demoGraph(now)));
+  const card = graph.cards.get(cardId as CardId)!;
+  render(
+    <EndpointEditor
+      card={card}
+      graph={graph}
+      viewer={viewer as MemberId}
+      now={now}
+      endpoints={{ configure }}
+      gateOptions={{ complete: true, pauseMode: "off" }}
+    />,
+  );
+  return { configure, form: screen.getByRole("form", { name: "Endpoint config" }) };
+}
+
+/** The demo map with a new, unconfigured endpoint card `ep-new` in Home lab. */
+const withNewEndpoint = (input: GraphInput): GraphInput => ({
+  ...input,
+  cards: [
+    ...input.cards,
+    {
+      id: "ep-new" as CardId,
+      kind: "endpoint",
+      roomId: input.cards.find((card) => card.id === "secrets")!.roomId,
+      placeId: null,
+      body: { name: "Weather API" },
+    },
+  ],
+});
+
+describe("Endpoint editor", () => {
+  it("shows where callers reach a configured endpoint and the config, without any secret value", () => {
+    const { form } = renderEditor("anthropic-7f3a1b");
+    expect(screen.getByText("Configured")).toBeTruthy();
+    expect(screen.getByText(`${window.location.origin}/endpoint/anthropic-7f3a1b/<path>`)).toBeTruthy();
+    expect(screen.getByText("http://anthropic-api-7f3a1b.kitshn.localhost:4783")).toBeTruthy();
+    expect((within(form).getByLabelText("Base URL") as HTMLInputElement).value).toBe(
+      "https://api.anthropic.com",
+    );
+    expect(within(form).getByRole("button", { name: "Secret store: secrets" })).toBeTruthy();
+    expect((within(form).getByLabelText("Key name") as HTMLInputElement).value).toBe("ANTHROPIC_API_KEY");
+    expect((within(form).getByLabelText("Header 1 value") as HTMLInputElement).value).toBe("2023-06-01");
+    expect((within(form).getByRole("checkbox", { name: "POST" }) as HTMLInputElement).checked).toBe(true);
+    expect((within(form).getByRole("checkbox", { name: "PUT" }) as HTMLInputElement).checked).toBe(false);
+    expect(document.body.textContent).not.toContain("sk-ant-demo-key");
+  });
+
+  it("configures a new endpoint through endpoint.configure with the key from a secret store", async () => {
+    const { configure, form } = renderEditor("ep-new", { edit: withNewEndpoint });
+    expect(screen.getByText("Not configured")).toBeTruthy();
+    const save = within(form).getByRole("button", { name: "Save endpoint" }) as HTMLButtonElement;
+    await userEvent.type(within(form).getByLabelText("Base URL"), "http://api.weather.example/v2/");
+    expect(within(form).getByText("kitshn calls https APIs only.")).toBeTruthy();
+    expect(save.disabled).toBe(true);
+
+    await userEvent.clear(within(form).getByLabelText("Base URL"));
+    await userEvent.type(within(form).getByLabelText("Base URL"), "https://api.weather.example/v2/");
+    await userEvent.click(within(form).getByRole("button", { name: /^Secret store/ }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "secrets" }));
+    await userEvent.type(within(form).getByLabelText("Key name"), "WEATHER_KEY");
+    await userEvent.clear(within(form).getByLabelText("Header"));
+    await userEvent.type(within(form).getByLabelText("Header"), "authorization");
+    await userEvent.type(within(form).getByLabelText("Prefix (optional)"), "Bearer ");
+    for (const method of ["PUT", "PATCH", "DELETE"])
+      await userEvent.click(within(form).getByRole("checkbox", { name: method }));
+    await userEvent.click(within(form).getByRole("button", { name: "Add header" }));
+    await userEvent.type(within(form).getByLabelText("Header 1 name"), "accept");
+    await userEvent.type(within(form).getByLabelText("Header 1 value"), "application/json");
+    await userEvent.click(save);
+
+    expect(configure).toHaveBeenCalledWith("ep-new", {
+      baseUrl: "https://api.weather.example/v2/",
+      auth: { storeId: "secrets", key: "WEATHER_KEY", header: "authorization", prefix: "Bearer " },
+      headers: { accept: "application/json" },
+      methods: ["GET", "HEAD", "POST"],
+    });
+    expect(await screen.findByText("Saved.")).toBeTruthy();
+  });
+
+  it("refuses a fixed header that the key header already sets, and a fixed authorization header", async () => {
+    const { form } = renderEditor("anthropic-7f3a1b");
+    await userEvent.click(within(form).getByRole("button", { name: "Add header" }));
+    await userEvent.type(within(form).getByLabelText("Header 2 name"), "X-Api-Key");
+    expect(within(form).getByText("The API key already sets x-api-key.")).toBeTruthy();
+    await userEvent.clear(within(form).getByLabelText("Header 2 name"));
+    await userEvent.type(within(form).getByLabelText("Header 2 name"), "Authorization");
+    expect(within(form).getByText(/A fixed header is no secret/)).toBeTruthy();
+    expect((within(form).getByRole("button", { name: "Save endpoint" }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+  });
+
+  it("shows the refusal of endpoint.configure, such as a missing use on the store", async () => {
+    const configure = vi.fn<EndpointsSource["configure"]>(async () => {
+      throw new PluginOpRefused("Refused: needs use on card:secrets.");
+    });
+    const { form } = renderEditor("anthropic-7f3a1b", { configure });
+    await userEvent.click(within(form).getByRole("checkbox", { name: "PUT" }));
+    await userEvent.click(within(form).getByRole("button", { name: "Save endpoint" }));
+    expect((await screen.findByRole("alert")).textContent).toBe("Refused: needs use on card:secrets.");
+  });
+
+  it("is read-only for a viewer with no control on the card", () => {
+    // dana views Home lab's Room through the family set's use Wire, and holds no control there.
+    const { configure, form } = renderEditor("anthropic-7f3a1b", { viewer: "dana" });
+    expect(within(form).getByText(/Only control on the card changes it/)).toBeTruthy();
+    expect((within(form).getByLabelText("Base URL") as HTMLInputElement).disabled).toBe(true);
+    expect((within(form).getByRole("button", { name: "Add header" }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+    expect((within(form).getByRole("button", { name: "Save endpoint" }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+    expect(configure).not.toHaveBeenCalled();
+  });
+});

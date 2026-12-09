@@ -1,5 +1,6 @@
 import type { Card, CardId, RoomId } from "@kitshn/core/client";
 import { describe, expect, it } from "vitest";
+import { endpointLine } from "../viewers/endpoint.ts";
 import { cardFace, kindLabel } from "./face.ts";
 
 describe("card kind labels", () => {
@@ -7,6 +8,39 @@ describe("card kind labels", () => {
     expect(kindLabel("cf-app")).toBe("Cloudflare Worker");
     expect(kindLabel("site.static")).toBe("Static site");
     expect(kindLabel("my-plugin.thing_kind")).toBe("My plugin thing kind");
+  });
+});
+
+describe("endpoint cards", () => {
+  const endpoint = (body: unknown): Card => ({
+    id: "ep" as CardId,
+    kind: "endpoint",
+    roomId: "r" as RoomId,
+    placeId: null,
+    body,
+  });
+
+  it("draw a plug, take their name as title, and have no web address to preview", () => {
+    const face = cardFace(
+      endpoint({ name: "Anthropic API", endpoint: { baseUrl: "https://api.anthropic.com" } }),
+    );
+    expect(kindLabel("endpoint")).toBe("Endpoint");
+    expect(face.icon).toEqual({ kind: "glyph", name: "plug" });
+    expect(face.title).toBe("Anthropic API");
+    expect(face.address).toBeNull();
+  });
+
+  it("show their upstream host and key header in place of an address, or that they are not configured", () => {
+    const auth = { storeId: "s", key: "K", header: "X-Api-Key" };
+    expect(endpointLine(endpoint({ endpoint: { baseUrl: "https://api.anthropic.com/v1", auth } }))).toBe(
+      "api.anthropic.com · x-api-key",
+    );
+    expect(endpointLine(endpoint({ endpoint: { baseUrl: "https://api.example.com" } }))).toBe(
+      "api.example.com · no key",
+    );
+    expect(endpointLine(endpoint({ name: "new" }))).toBe("Not configured");
+    expect(endpointLine(endpoint({ endpoint: { baseUrl: "not a url" } }))).toBe("Not configured");
+    expect(endpointLine({ ...endpoint({}), kind: "site" })).toBeNull();
   });
 });
 

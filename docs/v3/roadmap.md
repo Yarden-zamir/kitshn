@@ -53,3 +53,7 @@ A `site` card with a backend at `/_kitshn/*` ([architecture.md section 1.5](arch
 - **Slice 5, buttons and the client: Shipped.** Op buttons, inbound webhooks, notify, crons and `/_kitshn/sdk.js` ([#489](https://github.com/Yarden-zamir/kitshn/pull/489) "op buttons, inbound webhooks, notify, crons and sdk.js").
 - **Slice 6, recipe, CLI and docs: Shipped.** `site()` takes the Active Site fields, `kitshn check` checks them, `kitshn deploy` sends them with `site.configure`, and `kitshn try` runs `/_kitshn/*` locally.
 - **Slice 7, map UI: Shipped.** Active Site tab on `site` cards (access summary, Overview/Data/Deliveries/Automation editors, Data Explorer, Export/Import, Replay) and site push link opening in `sw.js`.
+
+## Endpoint cards
+
+- **Endpoint cards: Shipped.** An `endpoint` card calls an outside https API with a key from a `secret-store`: `endpoint.configure`, the `/endpoint/<cardId>/<path>` proxy and the loopback mesh slug ([#492](https://github.com/Yarden-zamir/kitshn/pull/492) "endpoint cards, an outside API called with a key that stays in a secret store"). The map creates and configures them, and the demo map has one. Guide: [docs/user/endpoints.md](../user/endpoints.md).

@@ -510,6 +510,27 @@ describe("topbar + menu", () => {
     expect(screen.queryByRole("dialog", { name: "New Card" })).toBeNull();
   });
 
+  it("creates an Endpoint card with its name, and its panel offers the endpoint config", async () => {
+    const { call } = renderApp();
+    await room("Games");
+    await openCreate("New Card");
+    const form = await dialog("New Card");
+    await userEvent.click(
+      within(within(form).getByRole("group", { name: "Kind" })).getByRole("button", { name: "Endpoint" }),
+    );
+    await userEvent.type(within(form).getByLabelText("Name"), "OpenAI API");
+    await userEvent.click(within(form).getByRole("button", { name: "Create card" }));
+    expect(call).toHaveBeenCalledWith("card.create", {
+      kind: "endpoint",
+      roomId: "private",
+      placeId: null,
+      body: { name: "OpenAI API" },
+    });
+    const panel = await dialog("OpenAI API");
+    expect(within(panel).getByText("Not configured")).toBeTruthy();
+    expect(within(panel).getByRole("form", { name: "Endpoint config" })).toBeTruthy();
+  });
+
   it("checks the kind name of Other kind and File paths before it sends", async () => {
     const { call } = renderApp();
     await room("Games");

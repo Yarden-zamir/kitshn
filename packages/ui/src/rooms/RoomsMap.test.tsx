@@ -99,7 +99,7 @@ describe("Rooms map", () => {
 
   it("renders no native title and no <select>, with every panel open", async () => {
     renderApp();
-    await userEvent.click(await screen.findByRole("button", { name: "Home lab 4" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Home lab 5" }));
     await openWho();
     expect(document.body.querySelectorAll("[title], select")).toHaveLength(0);
     await userEvent.click(screen.getByRole("button", { name: /Inbox/ }));
@@ -296,7 +296,7 @@ describe("Rooms map", () => {
     const zoomEl = document.querySelector(".zoom") as HTMLElement;
 
     // Open Access Matrix to confirm it tracks camera motion imperatively too.
-    await userEvent.click(screen.getByRole("button", { name: "Home lab 4" }));
+    await userEvent.click(screen.getByRole("button", { name: "Home lab 5" }));
     const matrixEl = screen.getByRole("dialog", { name: "Access for Home lab" });
     const startTransform = worldEl.style.transform;
     const startZoom = zoomEl.textContent;
@@ -358,10 +358,10 @@ describe("Rooms map", () => {
 describe("Access Matrix", () => {
   it("groups Wires by CTRL / USE / VIEW with the rollup of direct Wires inside", async () => {
     renderApp();
-    await userEvent.click(await screen.findByRole("button", { name: "Home lab 4" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Home lab 5" }));
     const matrix = screen.getByRole("dialog", { name: "Access for Home lab" });
     expect(within(matrix).getByTestId("rollup").textContent).toBe(
-      "+2 direct Wires on 2 cards and Folders inside",
+      "+3 direct Wires on 3 cards and Folders inside",
     );
     const use = within(matrix).getByText("USE").closest(".tier") as HTMLElement;
     expect(within(use).getByText("family")).toBeTruthy();
@@ -371,7 +371,7 @@ describe("Access Matrix", () => {
 
   it("shows the Wires of the top Room as inherited `via kitshn` chips, and no kitshn Room on the map", async () => {
     renderApp();
-    await screen.findByRole("button", { name: "Home lab 4" });
+    await screen.findByRole("button", { name: "Home lab 5" });
     expect(screen.queryByRole("button", { name: /^kitshn/ })).toBeNull();
     // A Private card inherits them too, and an inherited chip is no button: it opens no editor.
     for (const [open, name] of [
@@ -390,7 +390,7 @@ describe("Access Matrix", () => {
 
   it("wires Everyone like any Member: green, inherited below, with a warning above VIEW, and revoked", async () => {
     const { call } = renderApp();
-    await userEvent.click(await screen.findByRole("button", { name: "Home lab 4" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Home lab 5" }));
     const matrix = screen.getByRole("dialog", { name: "Access for Home lab" });
     // Everyone may hold any level; above VIEW the editor warns that it reaches anyone on the internet.
     await userEvent.click(within(matrix).getByRole("button", { name: "Add a Member at USE" }));

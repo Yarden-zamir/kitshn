@@ -51,6 +51,7 @@ import { EMPTY_LAYOUT, decodeLayout, type Layout } from "./grid.ts";
 import { EVERYONE_MEMBER_ID, KITSHN_ROOM_ID, PRIVATE_ROOM_ID } from "./model.ts";
 import { moveInput } from "./pending-moves.ts";
 import { DEMO_ACTIVE, demoSites } from "./demo-site.ts";
+import { DEMO_ENDPOINT, demoEndpoints } from "./demo-endpoint.ts";
 import { createSiteMetaStore } from "./site-meta.ts";
 import { demoHealth } from "../panels/demo-stats.ts";
 import type { Call, LiveEvent, RoomsSnapshot, RoomsSource } from "./source.ts";
@@ -177,6 +178,8 @@ export function demoGraph(now: number): GraphInput {
         { placeId: "studio" as CardId },
       ),
       card("secrets", "secret-store", "home-lab", { title: "secrets" }),
+      // An outside API that kitshn calls with the key of `secrets`: callers never see the key (demo-endpoint.ts).
+      card("anthropic-7f3a1b", "endpoint", "home-lab", { name: "Anthropic API", endpoint: DEMO_ENDPOINT }),
       card(
         "jellyfin",
         "compose-app",
@@ -291,6 +294,8 @@ export function demoGraph(now: number): GraphInput {
       wire("w-video-dana", "card:trip-video", "dana", "view", { endsAt: now + 24 * 60 * MINUTE }),
       // The machine studio uses photos on pi: a peer link that the Links lens draws.
       wire("w-photos-studio", "card:photos", "t3-studio", "use"),
+      // The agent on studio calls the Anthropic API through its loopback mesh, and can do nothing else with the card.
+      wire("w-anthropic-t3", "card:anthropic-7f3a1b", "t3-studio", "use", { ops: ["endpoint.proxy"] }),
       // The machine pi uses the apps of Home lab on studio through one Room Wire: one peer link to the Room.
       wire("w-home-pi", "room:home-lab", "pi-agent", "use"),
       // A public site: anyone, signed in or not, views it.
@@ -567,7 +572,11 @@ function demoJob(emit: (event: LiveEvent) => void): () => void {
 }
 
 const DEMO_VALUES: Readonly<Record<string, Readonly<Record<string, string>>>> = {
-  secrets: { DATABASE_URL: "postgres://riffle:hunter2@db:5432/riffle", SESSION_KEY: "s3cr3t-session-key" },
+  secrets: {
+    DATABASE_URL: "postgres://riffle:hunter2@db:5432/riffle",
+    SESSION_KEY: "s3cr3t-session-key",
+    ANTHROPIC_API_KEY: "sk-ant-demo-key",
+  },
   config: { FEED_LIMIT: "200", LOG_LEVEL: "info" },
   ...DEMO_ENV_VALUES,
 };
@@ -941,6 +950,18 @@ export function demoRoomsSource({
         );
         const next = { ...snapshot, graph: { ...snapshot.graph, cards } };
         record(next, { summary: `site.configure ${cardId}`, memberName: "you", cards: [cardId] }, null);
+      },
+    }),
+    endpoints: demoEndpoints({
+      wait,
+      graph: () => snapshot.graph,
+      paused,
+      configure(cardId, endpoint) {
+        const cards = snapshot.graph.cards.map((each) =>
+          each.id === cardId ? { ...each, body: { ...(each.body as object), endpoint } } : each,
+        );
+        const next = { ...snapshot, graph: { ...snapshot.graph, cards } };
+        record(next, { summary: `endpoint.configure ${cardId}`, memberName: "you", cards: [cardId] }, null);
       },
     }),
     siteMeta: createSiteMetaStore(

@@ -1,0 +1,78 @@
+/* The panel of an endpoint card. Map-only: the /ask bundle never imports it. */
+.ep,
+.ep-group,
+.ep-auth,
+.ep-headers {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+.ep p {
+  margin: 0;
+}
+.ep .muted {
+  font-size: 0.82rem;
+}
+.ep-group {
+  padding: 10px 12px;
+  background: var(--surface);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-card);
+}
+.ep-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-height: 1.9rem;
+}
+.ep-route {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+.ep-route .address {
+  justify-content: space-between;
+}
+.ep-auth {
+  padding: 10px;
+  background: var(--raised);
+  border: var(--bw) solid var(--hairline);
+  border-radius: var(--r-card);
+}
+.ep-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 6px 8px;
+  min-width: 0;
+}
+.ep-row > .field-wrap {
+  flex: 1 1 9rem;
+  min-width: 0;
+}
+.ep-row-end {
+  margin-bottom: 2px;
+}
+.ep-methods {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.ep-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+}
+.ep-add {
+  justify-self: start;
+}
+.ep-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
