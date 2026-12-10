@@ -294,6 +294,7 @@ export const AccessMatrix = memo(function AccessMatrix({
 
   /** Sends one call after the local checks. Resolves true when the Worker took it. */
   const send = async (call: Call) => {
+    if (pending) return false;
     const refusal = localRefusal(snapshot, call, Date.now());
     if (refusal !== null) {
       setAlert(refusal);
@@ -306,7 +307,7 @@ export const AccessMatrix = memo(function AccessMatrix({
   };
   /** Hoist to Room: the calls run as one batch (or in order when `runBatch` is omitted) and stop at the first refusal. */
   const hoist = async (shared: Hoist) => {
-    if (!room) return;
+    if (pending || !room) return;
     const calls = hoistCalls(graph, room.id, shared);
     if (runBatch) {
       const at = Date.now();

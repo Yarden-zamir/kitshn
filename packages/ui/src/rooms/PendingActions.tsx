@@ -159,6 +159,7 @@ export function flowLinks(
     if (to === undefined) return [];
     const seen = new Set<string>();
     return flow.cards.flatMap((card) => {
+      if (flow.to.kind === "room" && card.roomId === flow.to.roomId) return [];
       const from = tileBox(graph, boxes, cardTarget(card.id));
       // Two cards of one Folder start at its tile: one connector is enough. A card already inside draws none.
       const id = from === null ? "" : `${from.x},${from.y}`;

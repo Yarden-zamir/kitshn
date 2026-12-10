@@ -204,9 +204,15 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
     const now = Date.now();
     const options = { complete: current.admin, pauseMode: current.pauseMode };
     // An Ask answer or an Undo is gated by its record, which the map does not hold: the Worker says if it needs one.
-    const gates = calls.flatMap((call) =>
-      isGraphGated(call.name) ? [kernelGate(graph, current.viewer, kernelCall(call), now, options)] : [],
-    );
+    // A missing card, Wire or Room (deleted in another tab before this click ran) falls back to the Worker too.
+    const gates = calls.flatMap((call) => {
+      if (!isGraphGated(call.name)) return [];
+      try {
+        return [kernelGate(graph, current.viewer, kernelCall(call), now, options)];
+      } catch {
+        return [];
+      }
+    });
     return worstGate(gates).kind === "passkey";
   };
 
@@ -325,13 +331,13 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
         resolve([]);
         return;
       }
+      const graphNow = latestSnapshot.current?.graph ?? null;
+      const passkey = options.passkey ?? needsPasskey(calls);
       running.current += 1;
       const batch = (batchSeq.current += 1);
       const { within } = options;
-      const graphNow = latestSnapshot.current?.graph ?? null;
       // A batch of a flow draws nothing of its own: the flow shows the whole change from its start.
       const steps = within === undefined ? stepsOf(calls, graphNow, options.slots) : [];
-      const passkey = options.passkey ?? needsPasskey(calls);
       const owner = within?.id ?? batch;
       if (steps.length > 0) setActions((current) => [...current, { id: batch, steps, passkey, created: [] }]);
       else if (passkey && within !== undefined) markPasskey(within.id);

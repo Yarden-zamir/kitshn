@@ -181,7 +181,7 @@ describe("in-place changes", () => {
     const { pass } = renderHeld();
     await room("Home lab");
     await pick(tileOf("[data-folder='media']"), "Turn into Room");
-    expect(tileOf("[data-folder='media']").getAttribute("aria-label")).toContain("Promoting to Room");
+    expect(tileOf("[data-folder='media']").getAttribute("aria-label")).toContain("Promoting…");
     // No teleport: Media is no top-level Room until the Worker answers.
     expect(screen.queryByRole("region", { name: "Room Media" })).toBeNull();
     pass();

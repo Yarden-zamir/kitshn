@@ -674,6 +674,37 @@ describe("moveCards", () => {
     expect(cancelled).toEqual({ ok: true, data: {} });
     expect((await source.mine()).some((ask) => ask.id === moved.askId)).toBe(false);
   });
+
+  it("handles a batch referencing a missing card or Wire without throwing or wedging live reloads", async () => {
+    const demo = demoRoomsSource({ latencyMs: 0, live: false });
+    let push: (event: LiveEvent) => void = () => {};
+    const load = vi.fn(demo.load);
+    const source: RoomsSource = {
+      ...demo,
+      load,
+      subscribe: (onEvent) => {
+        push = onEvent;
+        return () => {};
+      },
+    };
+    const hook = renderHook(() => useRooms(source, () => {}));
+    await waitFor(() => expect(hook.result.current.snapshot).not.toBeNull());
+    const initialLoads = load.mock.calls.length;
+
+    const deleted = await hook.result.current.run("card.delete", { cardId: "gone-card" as CardId });
+    expect(deleted.ok).toBe(false);
+    const wireDeleted = await hook.result.current.run("wire.delete", { wireId: "gone-wire" as never });
+    expect(wireDeleted.ok).toBe(false);
+    const moved = await hook.result.current.run("card.move", {
+      cardId: "gone-card" as CardId,
+      toRoomId: "machines" as RoomId,
+    });
+    expect(moved.ok).toBe(false);
+
+    // Live reload must still run (running.current must be back at 0).
+    act(() => push({ type: "graph.changed", changeId: null }));
+    await waitFor(() => expect(load.mock.calls.length).toBeGreaterThan(initialLoads));
+  });
 });
 
 describe("card health", () => {

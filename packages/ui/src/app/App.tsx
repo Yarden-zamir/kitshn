@@ -918,11 +918,14 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
                 source={source.panels}
                 graph={ready}
                 nav={entityNav}
-                setPublic={async (card, open) =>
-                  (await store.runBatch(publicCalls(ready, cardTarget(card.id), open))).find(
-                    (result) => !result.ok,
-                  ) ?? null
-                }
+                setPublic={async (card, open) => {
+                  if (accessPending(store.actions, cardTarget(card.id)) !== null) return null;
+                  return (
+                    (await store.runBatch(publicCalls(ready, cardTarget(card.id), open))).find(
+                      (result) => !result.ok,
+                    ) ?? null
+                  );
+                }}
                 gateOf={(card, open) =>
                   publicGate(ready, snapshot.viewer, [card], open, now, {
                     complete: snapshot.admin,

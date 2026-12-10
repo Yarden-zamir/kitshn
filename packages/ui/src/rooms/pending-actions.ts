@@ -256,7 +256,7 @@ export function pendingMarks(
           put(cardTarget(step.cardId), "edit", `→ ${nameOf(step.placeId)}`, passkey);
           break;
         case "promote":
-          put(roomTarget(step.roomId), "promote", "Promoting to Room…", passkey);
+          put(roomTarget(step.roomId), "promote", "Promoting…", passkey);
           break;
         case "access":
           put(step.target, "access", "Updating access…", passkey);
