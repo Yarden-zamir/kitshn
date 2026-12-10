@@ -10,6 +10,22 @@ Every workload runs on a place. A place is the Cloudflare edge (`place-edge`, bu
 
 A new `site` or `cf-worker` card with no place runs on `place-edge`. `place-edge` is always online. It has no daemon, so it has no stats, no Session and no Jobs of its own. On the map, a `site` card moves between `place-edge` and a machine in its panel ([the card panel](cards.md#places-on-the-map)).
 
+## Which machine a deploy picks: sets and `runsOn`
+
+Machines have no labels. Member sets group them, and the same set can also hold a Wire.
+
+- **Deploy machines** is the set of machines that you offer to the apps of repos. A first deploy lands only on a machine of it. Add a machine to it in the Who panel, as to any set.
+- **Automated sets** follow what each daemon reports when it connects: `place:os-macos`, `place:os-linux`, `place:os-windows`, `place:arch-arm64`, `place:arch-x86_64`, `place:docker` and `place:gpu`. The kernel keeps `all:people`, `all:machines` and `all:repos`. Nobody edits them; wire them, or put them in a set of your own.
+- `runsOn` names a Member by id or by its name in any case: one Member, an ordered list (the first entry with an online machine wins), or `{ allOf: [...] }`.
+
+```ts
+compose({ runsOn: "Docker" });                                 // any Deploy machine with Docker
+compose({ runsOn: ["bigmac", "Macs"] });                       // bigmac, else a machine of the set Macs
+compose({ runsOn: { allOf: ["place:docker", "arm64"] } });     // Docker and arm64
+```
+
+Your machine labels became sets in place: `deploy` became Deploy machines, a label such as `docker` or `arm64` the automated set of that fact, and every other label (`server`) a set of its own (`label:server`). A recipe that names an old label, such as `runsOn: ["docker", "server"]`, still resolves by name, but a list now means "this one, else that one". Use `{ allOf: [...] }` for "both".
+
 ## A site on a machine
 
 Make the card on the machine, or move a card there, then deploy it. Each deploy is one release:

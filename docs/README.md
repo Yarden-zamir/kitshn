@@ -49,6 +49,7 @@ Each rule has a stable `K-` number. A rule `K-<section><nn>` lives in the file o
 | K-18xx | [Logs, backups and the state export](internals/logs-and-backups.md) |
 | K-19xx | [Notifications](internals/notifications.md) |
 | K-20xx | [Ports](internals/ports.md) |
+| K-21xx | [Events and deliveries](internals/events.md) |
 
 ### kitshn 2 maintainer procedures
 

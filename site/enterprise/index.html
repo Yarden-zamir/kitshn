@@ -334,7 +334,7 @@
           <li class="card"><span class="pipe-n">1</span><h3>Authenticate</h3><p>The run presents a GitHub OIDC token. Only allowlisted owners pass. A pull request from an untrusted author waits until an owner approves its preview.</p></li>
           <li class="card"><span class="pipe-n">2</span><h3>Authorize</h3><p>The repo needs a <code>control</code> Wire on its card. The first deploy of a new app opens an Ask, and its approval makes the card, wires the repo and reruns the workflow.</p></li>
           <li class="card"><span class="pipe-n">3</span><h3>Compile</h3><p>The recipe names no card ids, domains or stores. The CLI runs it with no credentials, refuses output that holds a secret, and the Worker checks the JSON against the schema.</p></li>
-          <li class="card"><span class="pipe-n">4</span><h3>Place</h3><p>A container lands only on a machine with every <code>runsOn</code> label. The approver picks that machine on the Ask.</p></li>
+          <li class="card"><span class="pipe-n">4</span><h3>Place</h3><p>A container lands only on a machine that the owner put in Deploy machines and that <code>runsOn</code> names, such as the sets <code>Docker</code> and <code>Prod</code>. The approver picks that machine on the Ask.</p></li>
           <li class="card"><span class="pipe-n">5</span><h3>Preview</h3><p>Each pull request gets its own card on the same machine as its app, in <code>Private</code> or the Room that the recipe suggests for previews. A preview is never more public than its app. Closing the pull request removes it.</p></li>
           <li class="card"><span class="pipe-n">6</span><h3>Release</h3><p>The card starts in the Room that the recipe suggests and the approver confirms, or in Private. After that, the map decides who reaches it.</p></li>
         </ol>
@@ -345,7 +345,7 @@
 <span class="c-kw">export default</span> defineApps({
   <span class="c-key">docs</span>: site({ build: <span class="c-str">"npm run build"</span>, output: <span class="c-str">"dist"</span>, hostname: <span class="c-str">"docs"</span>, previews: <span class="c-kw">true</span>,
     suggest: { room: <span class="c-str">"Engineering"</span> } }),
-  <span class="c-key">billing</span>: compose({ runsOn: [<span class="c-str">"docker"</span>, <span class="c-str">"prod"</span>], suggest: { room: <span class="c-str">"Finance"</span> },
+  <span class="c-key">billing</span>: compose({ runsOn: { allOf: [<span class="c-str">"Docker"</span>, <span class="c-str">"Prod"</span>] }, suggest: { room: <span class="c-str">"Finance"</span> },
     env: { DATABASE_URL: secret.string({ minLength: <span class="c-str">16</span> }) } }),
 });</code></pre>
         </figure>

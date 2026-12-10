@@ -235,7 +235,7 @@ describe("an Active Site", () => {
       principalId: leaves.bob,
       leafId: leaves.bob,
       kind: "person",
-      sets: [crew],
+      sets: [crew, "all:people"],
       level: "use",
     });
     expect((await me(emails.carol)).body).toMatchObject({ signedIn: true, level: "view", canUse: false });

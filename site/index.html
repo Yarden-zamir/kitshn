@@ -206,7 +206,7 @@
               <pre class="fm-open"><code><span class="c-kw">import</span> { cfApp, compose, defineApps, site } <span class="c-kw">from</span> <span class="c-str">"kitshn"</span>;
 
 <span class="c-kw">const</span> storage = compose({ file: <span class="c-str">"storage.yaml"</span>,
-  hostname: <span class="c-str">"storage"</span>, runsOn: [<span class="c-str">"home"</span>] });
+  hostname: <span class="c-str">"storage"</span>, runsOn: <span class="c-str">"Home"</span> });
 
 <span class="c-kw">export default</span> defineApps({</code></pre>
               <ul>
@@ -219,7 +219,7 @@
     crons: [<span class="c-str">"0 7 * * *"</span>] }),</code></pre></li>
                 <li data-part="storage" class="home"><pre><code>  <span class="c-key">storage</span>,</code></pre></li>
                 <li data-part="photos" class="home"><pre><code>  <span class="c-key">photos</span>: <span class="c-kind k-compose">compose</span>({ file: <span class="c-str">"photos.yaml"</span>,
-    hostname: <span class="c-str">"photos"</span>, runsOn: [<span class="c-str">"home"</span>],
+    hostname: <span class="c-str">"photos"</span>, runsOn: <span class="c-str">"Home"</span>,
     needs: [storage] }),</code></pre></li>
               </ul>
               <pre class="fm-close"><code>});</code></pre>
