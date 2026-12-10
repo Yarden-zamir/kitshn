@@ -179,6 +179,7 @@ Each row also keeps the health of its Action: `lastStatus` (`ok`, `failing`, or 
 - One failure is not enough, so a network blip alerts nobody: the Action becomes `failing` after 2 failures in a row. A `401` or `403` of an `http` Action means that its key is wrong or ended, so it fails at once.
 - When an Action becomes `failing`, kitshn publishes `action.failed` and pushes the Member who defined it: "The Action Test the API token on Cloudflare keys is failing". The push names the titles only, never the error. An `http` Action pushes nothing for a failure before that. A command Action still pushes each failed Job as before.
 - When it passes again, kitshn publishes `action.recovered`.
+- When an Action is the `testAction` of a key ([key details](cards.md#key-details-expiry-and-tests)), a new production value of that key forgets its failures in a row and runs it once at once, so a rotated key turns `ok` in seconds.
 
 The health lives outside the card, so a run never changes the card, its History or Undo. On the map, a failing Action shows `Failing · 2 in a row` and its last error; a healthy one shows nothing more.
 

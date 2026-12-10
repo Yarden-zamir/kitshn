@@ -17,8 +17,10 @@ An event is a fact about a card: a machine booted, a person logged in, a service
 | `site.submitted` | an Active Site | `use` | when a visitor adds a row |
 | `action.failed` | any card | `control` | when an Action that starts on its own starts failing: at once on `401` or `403` of an `http` Action, else after 2 failed runs in a row ([Actions](actions.md#health-failing-and-recovered)) |
 | `action.recovered` | any card | `control` | when such an Action passes again |
+| `value.expiring` | any card | `control` | when a key with an `expiresAt` enters its warning time, and again with 24 hours left ([key details](cards.md#key-details-expiry-and-tests)) |
+| `value.expired` | any card | `control` | when a key reaches its `expiresAt` |
 
-You need the event's level on the card, or a Wire that names `event:<type>` (`event:place.login`, `event:place.*`, `event:*`) in its `ops`. A Wire that needs a passkey does not count: a subscription runs with nobody there to prove one.
+You need the event's level on the card, or a Wire that names `event:<type>` (`event:place.login`, `event:place.*`, `event:*`) in its `ops`. A Wire that needs a passkey does not count: a subscription runs with nobody there to prove one. `value.expiring` and `value.expired` name a key, so you also need `secrets.list` on the card or the read of that key (`secrets.read.<KEY>` or `values.read.<KEY>`); without it, you get nothing.
 
 ## What runs
 
