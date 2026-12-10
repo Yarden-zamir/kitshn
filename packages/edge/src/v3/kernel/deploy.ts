@@ -1525,6 +1525,11 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             Schema.isMinProperties(1),
             Schema.isMaxProperties(10),
           ),
+          params: Schema.optionalKey(
+            Schema.Array(Schema.String.check(Schema.isPattern(/^[A-Z0-9_]{1,64}$/))).check(
+              Schema.isMaxLength(100),
+            ),
+          ),
         }),
         output: Schema.Struct({ repoId: Schema.String, replaced: Schema.Boolean }),
         level: "control",

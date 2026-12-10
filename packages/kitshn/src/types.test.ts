@@ -190,6 +190,16 @@ describe("recipe constructors (K-801, K-804)", () => {
     ).toEqual([]);
   });
 
+  it("compiles the proxies of compose() into its compose field, at most 10 unique cards", () => {
+    const compiled = compile(defineApps({ app: compose({ proxies: ["llm", "maps"] }) }));
+    expect(compiled).toMatchObject({ app: { compose: { file: "compose.yml", proxies: ["llm", "maps"] } } });
+    expect(validateRecipe(compiled)).toEqual([]);
+    const compose11 = { file: "c.yml", hostname: "w.example.com" };
+    const many = Array.from({ length: 11 }, (_, index) => `proxy-${index}`);
+    expect(validateRecipe({ web: { compose: { ...compose11, proxies: many } } })).not.toEqual([]);
+    expect(validateRecipe({ web: { compose: { ...compose11, proxies: ["llm", "llm"] } } })).not.toEqual([]);
+  });
+
   it("moves the Active Site fields of site() under active, and leaves a plain site without one", () => {
     expect(compile(defineApp(site({ output: "dist" })))).toEqual({ app: { site: { output: "dist" } } });
     const board = site({

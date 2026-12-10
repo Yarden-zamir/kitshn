@@ -114,7 +114,7 @@ import {
   type Backups,
   type BucketLister,
 } from "./backup.ts";
-import { deployPlugin } from "./deploy.ts";
+import { deployPlugin, type DeployPluginConfig } from "./deploy.ts";
 import { claimedHostnames } from "./hosts.ts";
 import {
   syncZoneCards,
@@ -1993,7 +1993,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       storage: this.ctx.storage,
       askKey: () => this.askKey(),
       machineStatus: (placeId) => this.machineStatus(placeId),
-      bridge,
+      bridge: this.deployBridge(),
       publish,
       scheduleReconcile: () => this.reconcileSoon(),
       validateHostnames: (cardId, hostnames, claimant) =>
@@ -2094,6 +2094,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private cloudflare(): CloudflareConfig | null {
     if (this.cloudflareOnce === undefined) this.cloudflareOnce = this.createCloudflare();
     return this.cloudflareOnce;
+  }
+
+  /** The daemon calls of the deploy ops; the kernel tests, which have no `/connect`, fake them. */
+  protected deployBridge(): DeployPluginConfig["bridge"] {
+    return this.bridge();
   }
 
   private bridge(): ConnectBridge | null {
