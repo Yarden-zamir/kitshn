@@ -196,7 +196,7 @@ async function fetchSafe(
 }
 
 /** The first `max` bytes of a body; `reject` gives null for a larger body, `truncate` cuts it. */
-async function readCapped(
+async function readLimited(
   response: Response,
   max: number,
   overflow: "truncate" | "reject",
@@ -397,7 +397,7 @@ async function storeFavicon(
       await fetched.response.body?.cancel();
       continue;
     }
-    const bytes = await readCapped(fetched.response, FAVICON_MAX_BYTES, "reject").catch(() => null);
+    const bytes = await readLimited(fetched.response, FAVICON_MAX_BYTES, "reject").catch(() => null);
     // The bytes name their type: a server's content type is not trusted.
     const type = bytes === null ? null : iconType(bytes);
     if (bytes === null || type === null) continue;
@@ -456,7 +456,7 @@ export async function refreshMeta(
     const frame = frameCheck(response.headers, context.adminHost);
     const download = downloadReason(response.headers);
     const isHtml = (response.headers.get("content-type") ?? "").toLowerCase().includes("html");
-    const html = isHtml ? await readCapped(response, HTML_MAX_BYTES, "truncate").catch(() => null) : null;
+    const html = isHtml ? await readLimited(response, HTML_MAX_BYTES, "truncate").catch(() => null) : null;
     if (!isHtml) await response.body?.cancel();
     const parsed = html === null ? null : await parseHtml(html);
     const resolve = (href: string) => (URL.canParse(href, url.href) ? new URL(href, url) : null);

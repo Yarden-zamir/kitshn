@@ -7,6 +7,7 @@ import { useState } from "react";
 import { resultNotice, type PluginOpResult } from "../lib/op.ts";
 import { messageOf, useLoad, when } from "../panels/load.tsx";
 import { Button } from "../primitives/Button.tsx";
+import { Dialog } from "../primitives/Dialog.tsx";
 import { Tag } from "../primitives/Tag.tsx";
 import {
   DELIVERY_BADGE,
@@ -38,6 +39,8 @@ export function CardEvents(props: CardEventsProps) {
   const loaded = useLoad(() => source.list(), `${card.id} ${refreshKey}`);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  /** The subscription whose Delete waits for its confirm. */
+  const [deleting, setDeleting] = useState<SubscriptionView | null>(null);
   if (loaded.state.status === "loading") return null;
   if (loaded.state.status === "failed")
     return <p className="muted card-ops-hint">Events are hidden: {loaded.state.message}</p>;
@@ -69,13 +72,7 @@ export function CardEvents(props: CardEventsProps) {
             card={card}
             subscription={subscription}
             busy={busy === subscription.id}
-            onDelete={() =>
-              void act(
-                subscription.id,
-                () => source.deleteSubscription(subscription.id),
-                `Deleted the subscription to ${subscription.spec.on}.`,
-              )
-            }
+            onDelete={() => setDeleting(subscription)}
           />
         ))}
       </ul>
@@ -108,6 +105,36 @@ export function CardEvents(props: CardEventsProps) {
           {notice}
         </p>
       )}
+      <Dialog
+        open={deleting !== null}
+        onClose={() => setDeleting(null)}
+        heading={`Delete the subscription to ${deleting?.spec.on ?? ""}?`}
+        footer={
+          <>
+            <Button onClick={() => setDeleting(null)}>Cancel</Button>
+            <Button
+              variant="danger"
+              onClick={() => {
+                const subscription = deleting;
+                setDeleting(null);
+                if (subscription !== null)
+                  void act(
+                    subscription.id,
+                    () => source.deleteSubscription(subscription.id),
+                    `Deleted the subscription to ${subscription.spec.on}.`,
+                  );
+              }}
+            >
+              Delete subscription
+            </Button>
+          </>
+        }
+      >
+        <p>
+          Its open deliveries are canceled, and no later event runs it. A recipe that declares it adds it
+          again at its next deploy.
+        </p>
+      </Dialog>
     </section>
   );
 }

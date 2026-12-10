@@ -443,7 +443,7 @@ const TrustedRefs = Schema.Array(
 
 const RunId = Schema.String.check(Schema.isPattern(/^[1-9][0-9]{0,19}$/));
 
-/** GitHub caps `output.summary` and `output.text` of a Check Run at 65,535 characters: 64 KB of Markdown. */
+/** GitHub limits `output.summary` and `output.text` of a Check Run to 65,535 characters: 64 KB of Markdown. */
 export const CHECK_RUN_TEXT_MAX = 65_535;
 /** GitHub takes at most 50 annotations in one request. */
 export const CHECK_RUN_ANNOTATIONS_MAX = 50;
@@ -473,8 +473,18 @@ const Workflow = Schema.String.check(
 const GitRef = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(255));
 
 export function githubPlugin(config: GithubConfig): Plugin {
-  const repoOf = (cardId: typeof CardIdSchema.Type) =>
-    readCapability(config.cards, cardId, "repo", RepoData).data;
+  const repoOf = (cardId: typeof CardIdSchema.Type) => {
+    try {
+      return readCapability(config.cards, cardId, "repo", RepoData).data;
+    } catch (error) {
+      if (error instanceof PluginError) throw error;
+      // A card that names its repo with no id was never linked by id: no GitHub call names the repo by its name.
+      throw new PluginError(
+        "refused",
+        `The repo card ${cardId} names no GitHub repo id. Link it with github.link_repo.`,
+      );
+    }
+  };
   return {
     kind: "github",
     cards: [{ look: "repo", title: "Repo", icon: "github" }],
@@ -575,7 +585,7 @@ export function githubPlugin(config: GithubConfig): Plugin {
       }),
       set_check_run: callOp({
         description:
-          "Create (no checkRunId) or update a GitHub Check Run on a commit of a repo card: status queued, in_progress or completed (with a conclusion), a title, a Markdown summary and up to 64 KB of Markdown text (such as a log), and up to 50 annotations on lines of the diff. detailsUrl defaults to the kitshn map.",
+          "Create (no checkRunId) or update a GitHub Check Run on a commit of a repo card (control): status queued, in_progress or completed (with a conclusion), a title, a Markdown summary and up to 64 KB of Markdown text (such as a log), and up to 50 annotations on lines of the diff. detailsUrl defaults to the kitshn map.",
         input: Schema.Struct({
           cardId: CardIdSchema,
           checkRunId: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))),
@@ -592,7 +602,8 @@ export function githubPlugin(config: GithubConfig): Plugin {
           detailsUrl: Schema.optionalKey(HttpsUrl),
         }),
         output: Schema.Struct({ checkRunId: Schema.Int, url: Schema.String }),
-        ...onCard("use"),
+        // A Check Run can satisfy a required check of a pull request, as a push could: `control`, as a write token.
+        ...onCard("control"),
         async run(context, input) {
           // A pull request run would mark its own commit as passed.
           if (context.caller.preview)
@@ -639,7 +650,7 @@ export function githubPlugin(config: GithubConfig): Plugin {
       }),
       dispatch: callOp({
         description:
-          "Start a GitHub Actions workflow of a repo card that has a workflow_dispatch trigger (its file in .github/workflows, or its id) on ref (default: the default branch), with optional string inputs. Runs on GitHub's machines, so it is the fallback of a subscription when every machine is offline or a pull request comes from an untrusted fork.",
+          "Start a GitHub Actions workflow (control on the repo card) that has a workflow_dispatch trigger (its file in .github/workflows, or its id) on ref (default: the default branch), with optional string inputs. Runs on GitHub's machines, so it is the fallback of a subscription when every machine is offline or a pull request comes from an untrusted fork.",
         input: Schema.Struct({
           cardId: CardIdSchema,
           workflow: Workflow,
@@ -651,7 +662,8 @@ export function githubPlugin(config: GithubConfig): Plugin {
           ),
         }),
         output: Schema.Struct({ repo: Schema.String, branch: Schema.String, url: Schema.String }),
-        ...onCard("use"),
+        // A workflow runs with the secrets of the repo: `control`, as a write token.
+        ...onCard("control"),
         async run(context, input) {
           if (context.caller.preview)
             throw new PluginError("refused", "A pull request run starts no workflow.");

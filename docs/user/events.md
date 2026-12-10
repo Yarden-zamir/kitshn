@@ -74,7 +74,7 @@ The policies: `concurrency` (`queue`, `cancel-previous` or `drop`, with `limit` 
 The kitshn GitHub App tells kitshn of each push, tag and pull request of a repo that a repo card links (`github.link_repo`). kitshn matches the repo by its numeric id, so a renamed repo, or a new repo with an old name, reaches no card.
 
 - `github.pushed` carries `repo`, `repoId`, `ref`, `branch`, `sha`, `before` and `pusher`; `github.tagged` carries `repo`, `repoId`, `tag` and `sha`.
-- `github.pr_synced` carries `repo`, `repoId`, `pr`, `action`, `baseRef`, `headRef`, `headSha`, `fork`, `author` and `trusted`. `trusted` follows the trust settings of the repo card, as for a preview: a branch of the repo itself is trusted in `same-repo` mode (the default), and a fork only when its author is the owner, an owner id or in `trustedActors`. `blockedActors` is never trusted.
+- `github.pr_synced` carries `repo`, `repoId`, `pr`, `action`, `baseRef`, `headRef`, `headSha`, `fork`, `author` and `trusted`. `trusted` follows the trust settings of the repo card, as for a preview: a branch of the repo itself is trusted in `same-repo` mode (the default), and a fork only when both its author and the owner of the fork are the repo owner, an owner id or in `trustedActors`. `blockedActors` is never trusted.
 - A subscription to `github.pr_synced` skips an untrusted pull request (`trustedAuthorsOnly`, default `true`). Only an op may say `trustedAuthorsOnly: false`: the code of a pull request from an untrusted fork never runs on your machines.
 
 `fallback` runs one op in kitshn instead of the handler, as the subscriber and under the rules of an op handler:
@@ -88,12 +88,18 @@ ci: subscribe({
   where: { subject: "repo-1" },
   runOn: "place:docker",
   run: async (event, ctx) => ack(),
-  // A fork from a stranger builds on GitHub's machines instead of yours.
-  fallback: { when: "untrusted-fork", op: "github.dispatch", input: { cardId: "repo-1", workflow: "ci.yml" } },
+  // A fork from a stranger builds on GitHub's machines instead of yours, for its own number and commit.
+  fallback: {
+    when: "untrusted-fork",
+    op: "github.dispatch",
+    input: { cardId: "repo-1", workflow: "pr.yml", inputs: { pr: "{event.pr}", sha: "{event.headSha}" } },
+  },
 }),
 ```
 
-Two ops of the repo card (`use`) close the loop with GitHub:
+A string of an op input or a fallback input may name `{event.<field>}`: kitshn puts that field of the event in its place, as text, at each run. Only fields that nobody outside picks qualify: `pr`, `headSha`, `sha`, `tag`, `baseRef`, `repoId`, `jobId`, `placeId`, `cardId`, `collection` and `rowId`. A branch name of a pull request (`headRef`) or an author does not, since a stranger chooses them.
+
+Two ops of the repo card close the loop with GitHub. Each needs `control` on it, as a write token does: a Check Run can pass a required check, and a workflow runs with the repo's secrets. A Wire with `ops: ["github.dispatch"]` gives only that one.
 
 - `github.set_check_run` creates (no `checkRunId`) or updates a Check Run on a commit: `status` (`queued`, `in_progress`, `completed` with a `conclusion`), `title`, a Markdown `summary`, up to 64 KB of Markdown `text` such as a log, up to 50 `annotations` on lines of the diff (`path`, `startLine`, `endLine`, `level`, `message`), and `detailsUrl` (default: your kitshn map).
 - `github.dispatch` starts a workflow with a `workflow_dispatch` trigger: `workflow` (its file in `.github/workflows`, or its id), `ref` (default: the default branch) and string `inputs`.

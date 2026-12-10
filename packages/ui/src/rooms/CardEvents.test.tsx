@@ -126,12 +126,22 @@ describe("the events of a card", () => {
     expect(within(danas).queryByRole("button")).toBeNull();
   });
 
-  it("deletes a subscription and its deliveries, and says why when kitshn refuses", async () => {
+  it("deletes a subscription and its deliveries after a confirm, and says why when kitshn refuses", async () => {
     const source = setup("riffle-gh");
     const subscriptions = within(await screen.findByRole("list", { name: "Subscriptions" })).getAllByRole(
       "listitem",
     );
     await userEvent.click(within(subscriptions[0]!).getByRole("button", { name: "Delete" }));
+    const confirm = screen.getByRole("dialog", { name: "Delete the subscription to github.pushed?" });
+    await userEvent.click(within(confirm).getByRole("button", { name: "Cancel" }));
+    expect(source.deleteSubscription).not.toHaveBeenCalled();
+    await userEvent.click(within(subscriptions[0]!).getByRole("button", { name: "Delete" }));
+    await userEvent.click(
+      within(screen.getByRole("dialog", { name: "Delete the subscription to github.pushed?" })).getByRole(
+        "button",
+        { name: "Delete subscription" },
+      ),
+    );
     expect(source.deleteSubscription).toHaveBeenCalledWith("sub-ci");
     expect(await screen.findByText("Deleted the subscription to github.pushed.")).toBeTruthy();
     expect(

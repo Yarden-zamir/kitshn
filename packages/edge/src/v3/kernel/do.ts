@@ -58,7 +58,7 @@ import { SITE_RETENTION_MS, deletedSites, forgetDeletedSite, nextSitePurge } fro
 import type { ContentAudiences, ContentLogin } from "../plugins/cf-access.ts";
 import { PluginError, isPluginOff, type Plugin, type PluginOff } from "../plugins/contract.ts";
 import { cardPrefix } from "../plugins/files.ts";
-import { pullRequestTrusted, type WebhookFact } from "../plugins/github-webhook.ts";
+import { pullRequestTrusted, type AuthorTrust, type WebhookFact } from "../plugins/github-webhook.ts";
 import {
   DEFAULT_TRUSTED_REFS,
   evaluatePreviewTrust,
@@ -86,6 +86,7 @@ import { ACTIVE_JOB_STATES } from "../db/schema.ts";
 import { actionsOf, deployOf, isExecOp, jobEvent, type ExecRuntime } from "./exec.ts";
 import { isStatsOp, seesCard } from "./stats.ts";
 import { EventEngine, EventError, LEASE_MS, edgeOpOf, type EndedDelivery } from "./pubsub.ts";
+import { eventInput } from "@kitshn/core/subscription-rules";
 import { opHandlerOutcome, subscriberCaller } from "./event-ops.ts";
 import { prunePasses, redeemPass } from "./passes.ts";
 import { isPasskeyCliPath, nextPasskeyCliExpiry, passkeyCliRoute, sweepPasskeyCli } from "./passkey-cli.ts";
@@ -586,7 +587,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * Publishes an event that kitshn itself publishes (`publishedBy: "kernel"`): a GitHub webhook, the end of a Job, a
    * new row of an Active Site. `cause` is the delivery of an `op` handler behind it, so the event carries that delivery
    * at `depth + 1` and the loop guard stops a chain (K-2106). It never throws: a spent row budget or a payload that
-   * does not decode only logs, since the fact happened whatever its subscribers get. Returns the deliveries it wrote.
+   * does not decode only logs, since the fact happened whatever its subscribers get. Returns the deliveries it wrote,
+   * or `"budget"` when the day's row budget refused the fan-out (K-2102), so a webhook asks GitHub to send it again.
    */
   protected publishKernelEvent<E extends EventType>(
     type: E,
@@ -594,11 +596,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     id: string,
     data: EventPayload<E>,
     cause: store.JobCause | null,
-  ): number {
+  ): number | "budget" {
     const now = Date.now();
-    // K-2101: an event that no subscription takes costs no read.
-    if (!this.events().subscribed(type)) return 0;
     try {
+      // K-2101: an event that no subscription takes costs no read.
+      if (!this.events().subscribed(type)) return 0;
       const def = BUILT_IN_EVENTS[type];
       if (def.publishedBy !== "kernel") throw new Error(`${type} is an event that a machine publishes.`);
       const event: EventEnvelope = {
@@ -621,11 +623,19 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         (placeId) => this.machineStatus(placeId).online,
       );
       this.notifyEnded();
-      if (deliveries > 0) this.deliveriesDue();
+      if (deliveries > 0) {
+        this.deliveriesDue();
+        // A debounce, a retry or a startTimeout of a new row comes due later: the alarm must know it.
+        this.ctx.waitUntil(
+          this.scheduleAlarm(null).catch((alarmError: unknown) => {
+            console.error("v3 alarm not armed for new deliveries", alarmError);
+          }),
+        );
+      }
       return deliveries;
     } catch (publishError) {
       console.error(`v3 event ${type} of ${subject} not published`, publishError);
-      return 0;
+      return publishError instanceof EventError && publishError.code === "refused" ? "budget" : 0;
     }
   }
 
@@ -639,23 +649,24 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   githubWebhook(
     deliveryId: string,
     fact: WebhookFact,
-  ): { readonly cards: number; readonly deliveries: number } {
+  ): { readonly cards: number; readonly deliveries: number; readonly budget: boolean } {
     const type =
       fact.kind === "pushed"
         ? "github.pushed"
         : fact.kind === "tagged"
           ? "github.tagged"
           : "github.pr_synced";
-    if (!this.events().subscribed(type)) return { cards: 0, deliveries: 0 };
+    if (!this.events().subscribed(type)) return { cards: 0, deliveries: 0, budget: false };
     const graph = loadGraph(this.ctx.storage.sql);
     const repo = { repo: fact.repo, repoId: fact.repoId };
     let cards = 0;
     let deliveries = 0;
+    let budget = false;
     for (const card of graph.cards.values()) {
       const config = capabilityConfig(card, "repo");
       if (config === null || config["repoId"] !== fact.repoId) continue;
       cards += 1;
-      deliveries +=
+      const published =
         fact.kind === "pushed"
           ? this.publishKernelEvent(
               "github.pushed",
@@ -692,16 +703,22 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
                   headSha: fact.headSha,
                   fork: fact.fork,
                   author: fact.author,
-                  trusted: pullRequestTrusted(
-                    fact,
-                    this.previewGateConfig(),
-                    repoPolicyFromBody(config, repo),
-                  ),
+                  trusted: pullRequestTrusted(fact, this.authorTrust(), repoPolicyFromBody(config, repo)),
                 },
                 null,
               );
+      if (published === "budget") budget = true;
+      else deliveries += published;
     }
-    return { cards, deliveries };
+    return { cards, deliveries, budget };
+  }
+
+  /**
+   * The trust rules of kitshn for the author of a pull request (K-2118): `DEPLOY_PREVIEW_TRUST` and
+   * `DEPLOY_TRUSTED_ACTORS` apply also on a kitshn with no `DEPLOY_OWNER_IDS`, where the preview gate is off.
+   */
+  protected authorTrust(): AuthorTrust | null {
+    return this.previewGateConfig();
   }
 
   /**
@@ -714,37 +731,48 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     rowId: string,
     cause: store.JobCause | null = null,
   ): number {
-    if (!this.events().subscribed("site.submitted")) return 0;
-    if (!loadGraph(this.ctx.storage.sql).cards.has(siteId as CardId)) return 0;
-    return this.publishKernelEvent(
+    try {
+      if (!this.events().subscribed("site.submitted")) return 0;
+      if (!loadGraph(this.ctx.storage.sql).cards.has(siteId as CardId)) return 0;
+    } catch (readError) {
+      console.error(`v3 site.submitted of ${siteId} not published`, readError);
+      return 0;
+    }
+    const published = this.publishKernelEvent(
       "site.submitted",
       siteId as CardId,
       crypto.randomUUID(),
       { collection, rowId },
       cause,
     );
+    return published === "budget" ? 0 : published;
   }
 
   /** `job.ended` of a Job that ended, with the delivery of the `op` handler that started it as its cause. */
   private jobEnded(jobId: string): void {
-    if (!this.events().subscribed("job.ended")) return;
-    const sql = this.ctx.storage.sql;
-    const job = store.getJob(sql, jobId);
-    const subject = (job?.cardId ?? job?.placeId ?? null) as CardId | null;
-    if (job === null || subject === null) return;
-    this.publishKernelEvent(
-      "job.ended",
-      subject,
-      job.id,
-      {
-        jobId: job.id,
-        kind: job.kind,
-        state: job.state,
-        exitCode: job.exitCode ?? null,
-        placeId: (job.placeId ?? null) as CardId | null,
-      },
-      store.getJobCause(sql, job.id),
-    );
+    try {
+      if (!this.events().subscribed("job.ended")) return;
+      const sql = this.ctx.storage.sql;
+      const job = store.getJob(sql, jobId);
+      const subject = (job?.cardId ?? job?.placeId ?? null) as CardId | null;
+      if (job === null || subject === null) return;
+      this.publishKernelEvent(
+        "job.ended",
+        subject,
+        job.id,
+        {
+          jobId: job.id,
+          kind: job.kind,
+          state: job.state,
+          exitCode: job.exitCode ?? null,
+          placeId: (job.placeId ?? null) as CardId | null,
+        },
+        store.getJobCause(sql, job.id),
+      );
+    } catch (readError) {
+      // `publish` calls it for every Job that ends: an event that it cannot read must never stop the broadcast.
+      console.error(`v3 job.ended of ${jobId} not published`, readError);
+    }
   }
 
   /** Sends `deliveries.wake` to each connected daemon of 4.3 that may have a due delivery. */
@@ -777,18 +805,27 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * the object.
    */
   private async runOpDeliveries(): Promise<void> {
+    // A drain that ran a delivery may leave work (a retry, a snooze, the rest of a burst): it arms the alarm, so that
+    // work runs on a quiet kitshn too. A drain that ran nothing changed nothing, and leaves the alarm as it is.
+    const ran = await this.runDueOpDeliveries();
+    if (ran === OP_RUNS_PER_DRAIN) await this.scheduleAlarm(Date.now() + ALARM_RETRY_MS);
+    else if (ran > 0) await this.scheduleAlarm(null);
+  }
+
+  /** The drain of `runOpDeliveries`: how many deliveries it ran, at most `OP_RUNS_PER_DRAIN`. */
+  private async runDueOpDeliveries(): Promise<number> {
     const sql = this.ctx.storage.sql;
     const engine = this.events();
     for (let runs = 0; runs < OP_RUNS_PER_DRAIN; runs += 1) {
       // K-1504: a Pause halts dispatch; the Resume drains again.
-      if (pauseModeOf(sql) !== "off") return;
+      if (pauseModeOf(sql) !== "off") return runs;
       const leased = engine.claim(
         loadGraph(sql),
         PLACE_EDGE_ID,
         Date.now(),
         (place) => place === PLACE_EDGE_ID,
       );
-      if (leased === null) return;
+      if (leased === null) return runs;
       const lease = { deliveryId: leased.row.id, attempt: leased.row.attempt };
       // The `op` handler, or the `fallback` op of a fallback row (an untrusted pull request, every machine offline).
       const run = edgeOpOf(leased.row, leased.sub.spec);
@@ -799,7 +836,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         run === null
           ? { _tag: "term", reason: "The subscription has no fallback op any more." }
           : opButtonOpProblem(run.op) === null
-            ? await this.runOpHandler(leased.sub.owner, run.op, run.input, lease, leased.row.depth)
+            ? await this.runOpHandler(
+                leased.sub.owner,
+                run.op,
+                // `{event.<field>}` in a string of the input takes that field of the event (`eventInput`).
+                eventInput(run.input, (JSON.parse(leased.row.event) as EventEnvelope).data),
+                lease,
+                leased.row.depth,
+              )
             : { _tag: "term", reason: `An op handler may not run ${run.op}.` };
       try {
         engine.complete(PLACE_EDGE_ID, lease, outcome, Date.now());
@@ -810,7 +854,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       }
       this.notifyEnded();
     }
-    await this.scheduleAlarm(Date.now() + ALARM_RETRY_MS);
+    return OP_RUNS_PER_DRAIN;
   }
 
   /** Runs one op as the subscriber, and keeps its lease while the op runs, so a slow op never runs twice. */

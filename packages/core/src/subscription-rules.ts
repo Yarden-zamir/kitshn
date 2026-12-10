@@ -12,7 +12,9 @@ export interface SubscriptionShape {
   readonly on: EventType;
   readonly where: { readonly match?: Readonly<Record<string, unknown>> };
   readonly handler:
-    { readonly kind: "command" } | { readonly kind: "recipe" } | { readonly kind: "op"; readonly op: string };
+    | { readonly kind: "command" }
+    | { readonly kind: "recipe" }
+    | { readonly kind: "op"; readonly op: string; readonly input?: unknown };
   readonly runOn?: unknown;
   readonly onLost?: unknown;
   readonly catchUp?: unknown;
@@ -23,7 +25,63 @@ export interface SubscriptionShape {
   readonly debounce?: { readonly key?: string };
   readonly throttle?: { readonly key?: string };
   readonly trustedAuthorsOnly?: boolean;
-  readonly fallback?: { readonly when: "all-offline" | "untrusted-fork"; readonly op: string };
+  readonly fallback?: {
+    readonly when: "all-offline" | "untrusted-fork";
+    readonly op: string;
+    readonly input?: unknown;
+  };
+}
+
+/**
+ * The payload fields that `{event.<field>}` in a string of an op input may name: ids, numbers, commit shas and names
+ * that a maintainer chose. Never text that the author of an event chooses, such as `headRef`, `author` or `pusher`, so
+ * a stranger's pull request cannot write into the input of an op that runs as the subscriber.
+ */
+export const TEMPLATE_FIELDS: ReadonlySet<string> = new Set([
+  "pr",
+  "headSha",
+  "sha",
+  "tag",
+  "baseRef",
+  "repoId",
+  "jobId",
+  "placeId",
+  "cardId",
+  "collection",
+  "rowId",
+]);
+
+const TEMPLATE = /\{event\.([A-Za-z0-9_]+)\}/g;
+
+/** Every `{event.<field>}` of the strings of an op input, with the path of its string. */
+function templatesOf(value: unknown, path: string): { readonly path: string; readonly field: string }[] {
+  if (typeof value === "string")
+    return [...value.matchAll(TEMPLATE)].map((match) => ({ path, field: match[1]! }));
+  if (Array.isArray(value)) return value.flatMap((each, index) => templatesOf(each, `${path}.${index}`));
+  if (typeof value === "object" && value !== null)
+    return Object.entries(value).flatMap(([key, each]) => templatesOf(each, `${path}.${key}`));
+  return [];
+}
+
+/**
+ * The input of an op handler or fallback for one event: each `{event.<field>}` in a string takes that field of the
+ * payload as text (null as an empty string). The rules allow only `TEMPLATE_FIELDS` that the event has.
+ */
+export function eventInput(input: unknown, data: unknown): Readonly<Record<string, unknown>> {
+  const payload = (typeof data === "object" && data !== null ? data : {}) as Readonly<
+    Record<string, unknown>
+  >;
+  const fill = (value: unknown): unknown =>
+    typeof value === "string"
+      ? value.replace(TEMPLATE, (whole, field: string) =>
+          TEMPLATE_FIELDS.has(field) && Object.hasOwn(payload, field) ? String(payload[field] ?? "") : whole,
+        )
+      : Array.isArray(value)
+        ? value.map(fill)
+        : typeof value === "object" && value !== null
+          ? Object.fromEntries(Object.entries(value).map(([key, each]) => [key, fill(each)]))
+          : value;
+  return fill(input) as Readonly<Record<string, unknown>>;
 }
 
 /** The fields that only a handler on a machine takes. */
@@ -103,6 +161,18 @@ export function subscriptionShapeProblems(
           "With trustedAuthorsOnly: false the handler runs for every pull request, so an untrusted-fork fallback never runs.",
       });
   }
+  const inputs: [string, unknown][] = [
+    ...(handler.kind === "op" ? [["handler.input", handler.input] as [string, unknown]] : []),
+    ...(spec.fallback === undefined ? [] : [["fallback.input", spec.fallback.input] as [string, unknown]]),
+  ];
+  const offered = fields.filter((each) => TEMPLATE_FIELDS.has(each));
+  for (const [base, input] of inputs)
+    for (const { path, field } of templatesOf(input, base))
+      if (!offered.includes(field))
+        problems.push({
+          path,
+          message: `{event.${field}} is no field that an op input takes: ${spec.on} offers ${offered.join(", ") || "none"}.`,
+        });
   if (spec.offline === true) {
     if (handler.kind !== "command" || EventRegistry[spec.on].local !== true)
       problems.push({

@@ -61,8 +61,11 @@ import { dispatchWorkflow, rerunWorkflowRun } from "./plugins/github-app.ts";
 import {
   GITHUB_WEBHOOK_PATH,
   MAX_WEBHOOK_BYTES,
+  readLimited,
+  signatureShaped,
   webhookFact,
   webhookSignatureValid,
+  type WebhookFact,
 } from "./plugins/github-webhook.ts";
 import { sqlAllowedRuns, sqlCards, sqlCfKv } from "./plugins/sql.ts";
 import { valuesPlugins } from "./plugins/stores.ts";
@@ -383,6 +386,15 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
 
   protected override dropBucket(): Pick<Bucket, "delete"> | null {
     return this.env.BUCKET === undefined ? null : r2Bucket(this.env.BUCKET);
+  }
+
+  /** K-2118: the author trust of the GitHub events, with the preview trust settings also when no owner ids are set. */
+  protected override authorTrust() {
+    return {
+      ownerIds: ownerIds(this.env),
+      defaultTrust: parsePreviewTrustEnv(this.env.DEPLOY_PREVIEW_TRUST),
+      trustedActors: parseTrustedActorsEnv(this.env.DEPLOY_TRUSTED_ACTORS),
+    };
   }
 
   protected override previewGateConfig() {
@@ -892,12 +904,19 @@ async function actionWebhook(
 
 /**
  * `POST /join/hooks/github`: the webhook of the kitshn GitHub App (K-2118). It fails closed: no secret is 503, a missing
- * or wrong `X-Hub-Signature-256` is 401, and only a delivery that the signature proves reaches the Durable Object.
+ * or wrong `X-Hub-Signature-256` is 401 (a header of the wrong shape before kitshn reads the body), a body past 5 MB is
+ * 413 also when it comes chunked, and only a delivery that the signature proves reaches the Durable Object. A spent row
+ * budget is 503, so GitHub marks the delivery failed and an owner can send it again.
  */
-async function githubWebhook(
+export async function githubWebhook(
   request: Request,
-  env: V3Env,
-  stub: DurableObjectStub<ProductionKitshnV3>,
+  env: Pick<V3Env, "GITHUB_WEBHOOK_SECRET">,
+  stub: {
+    readonly githubWebhook: (
+      deliveryId: string,
+      fact: WebhookFact,
+    ) => Promise<{ readonly cards: number; readonly deliveries: number; readonly budget: boolean }>;
+  },
 ): Promise<Response> {
   const answer = (status: number, body: unknown) => Response.json(body, { status });
   const refuse = (status: number, code: string, message: string) =>
@@ -906,12 +925,15 @@ async function githubWebhook(
   const secret = env.GITHUB_WEBHOOK_SECRET ?? "";
   if (secret === "")
     return refuse(503, "off", "This kitshn has no GITHUB_WEBHOOK_SECRET, so it takes no GitHub webhook.");
+  const header = request.headers.get("x-hub-signature-256");
+  if (!signatureShaped(header))
+    return refuse(401, "signature", "The webhook has no X-Hub-Signature-256 of sha256 and 64 hex digits.");
   const length = Number(request.headers.get("content-length") ?? "0");
-  if (length > MAX_WEBHOOK_BYTES) return refuse(413, "too-large", "The webhook payload is too large.");
-  const body = new Uint8Array(await request.arrayBuffer());
-  if (body.byteLength > MAX_WEBHOOK_BYTES)
+  if (Number.isFinite(length) && length > MAX_WEBHOOK_BYTES)
     return refuse(413, "too-large", "The webhook payload is too large.");
-  if (!(await webhookSignatureValid(secret, body, request.headers.get("x-hub-signature-256"))))
+  const body = await readLimited(request.body, MAX_WEBHOOK_BYTES);
+  if (body === null) return refuse(413, "too-large", "The webhook payload is too large.");
+  if (!(await webhookSignatureValid(secret, body, header)))
     return refuse(401, "signature", "The X-Hub-Signature-256 of this webhook is wrong.");
   const event = request.headers.get("x-github-event") ?? "";
   if (event === "ping") return answer(200, { ok: true, data: { pong: true } });
@@ -930,7 +952,14 @@ async function githubWebhook(
   }
   const fact = webhookFact(event, payload);
   if (fact === null) return answer(202, { ok: true, data: { cards: 0, deliveries: 0 } });
-  return answer(202, { ok: true, data: await stub.githubWebhook(deliveryId, fact) });
+  const { budget, ...published } = await stub.githubWebhook(deliveryId, fact);
+  if (budget)
+    return refuse(
+      503,
+      "refused",
+      "kitshn wrote its event rows of today (UTC). Redeliver this webhook from the App settings after midnight UTC.",
+    );
+  return answer(202, { ok: true, data: published });
 }
 
 export default {

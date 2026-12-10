@@ -23,6 +23,7 @@ import {
   LEASE_MS,
   ROWS_PER_DELIVERY,
   backoffMs,
+  UNTRUSTED_PULL_REQUEST,
   edgeOpOf,
   specProblem,
   subscriberProblem,
@@ -1148,6 +1149,81 @@ describe("pull requests and fallbacks (events PR C)", () => {
       world.engine.tick(NOW + 1, () => loadGraph(world.sql));
       expect(world.rows().map((row) => [row["state"], row["error"]])).toEqual([
         ["dead", "The subscription has no fallback op any more."],
+      ]);
+    }));
+
+  it("never leases a row of an untrusted pull request to a machine after the subscription changed, nor after a replay", () =>
+    withWorld((world) => {
+      world.subscribe(
+        {
+          on: "github.pr_synced",
+          runOn: undefined,
+          handler: { kind: "op", ...dispatch },
+          trustedAuthorsOnly: false,
+        },
+        "s-switch",
+      );
+      expect(world.publish(pr(false))).toEqual({ deliveries: 1, skipped: 0 });
+      // The subscriber turns the op into a command on a machine, which takes only trusted pull requests.
+      world.subscribe({ on: "github.pr_synced", trustedAuthorsOnly: undefined }, "s-switch");
+      expect(claim(world, MAC)).toBeNull();
+      const [row] = world.rows();
+      expect([row?.["state"], row?.["error"]]).toEqual(["dead", UNTRUSTED_PULL_REQUEST]);
+      expect(world.engine.replay(String(row?.["id"]), NOW + 1)).toBe(true);
+      expect(claim(world, MAC, NOW + 2)).toBeNull();
+      expect(world.rows()[0]?.["state"]).toBe("dead");
+    }));
+
+  it("keeps the policies of handler rows and fallback rows apart", () =>
+    withWorld((world) => {
+      // Debounce: an untrusted fork never drops the waiting run of a trusted pull request.
+      world.subscribe(
+        {
+          on: "github.pr_synced",
+          debounce: { period: 60_000 },
+          fallback: { when: "untrusted-fork", ...dispatch },
+        },
+        "s-debounce",
+      );
+      // cancel-previous: an untrusted fork never cancels a trusted run.
+      world.subscribe(
+        {
+          on: "github.pr_synced",
+          concurrency: { mode: "cancel-previous" },
+          fallback: { when: "untrusted-fork", ...dispatch },
+        },
+        "s-cancel",
+      );
+      world.publish(pr(true, "pr-trusted"));
+      world.publish(pr(false, "pr-fork"));
+      const states = (id: string) =>
+        world
+          .rows()
+          .filter((row) => row["subscription_id"] === id)
+          .map((row) => [row["event_id"], row["fallback"], row["state"]]);
+      expect(states("s-debounce")).toEqual([
+        ["pr-fork", 1, "pending"],
+        ["pr-trusted", 0, "pending"],
+      ]);
+      expect(states("s-cancel")).toEqual([
+        ["pr-fork", 1, "pending"],
+        ["pr-trusted", 0, "pending"],
+      ]);
+    }));
+
+  it("keeps a waiting untrusted-fork fallback when catchUp keeps the newest trusted event", () =>
+    withWorld((world) => {
+      world.online.clear();
+      world.subscribe(
+        { on: "github.pr_synced", catchUp: true, fallback: { when: "untrusted-fork", ...dispatch } },
+        "s-catch",
+      );
+      world.publish(pr(false, "pr-fork"));
+      world.publish(pr(true, "pr-one"));
+      world.publish(pr(true, "pr-two"));
+      expect(world.rows().map((row) => [row["event_id"], row["fallback"], row["state"]])).toEqual([
+        ["pr-fork", 1, "pending"],
+        ["pr-two", 0, "pending"],
       ]);
     }));
 

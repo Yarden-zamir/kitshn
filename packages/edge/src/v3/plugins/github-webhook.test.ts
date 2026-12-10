@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   pullRequestTrusted,
+  readLimited,
   webhookFact,
   webhookSignatureValid,
   type WebhookFact,
@@ -117,8 +118,11 @@ describe("webhookFact", () => {
       fork: false,
       author: "eve",
       authorId: "99",
+      headOwner: null,
     });
-    expect(webhookFact("pull_request", pull({ repo: { id: 43 } }))).toMatchObject({ fork: true });
+    expect(
+      webhookFact("pull_request", pull({ repo: { id: 43, owner: { login: "mallory", id: 66 } } })),
+    ).toMatchObject({ fork: true, headOwner: { login: "mallory", id: "66" } });
     expect(webhookFact("pull_request", pull({ repo: null }))).toMatchObject({ fork: true });
     for (const action of ["opened", "reopened"])
       expect(webhookFact("pull_request", pull({ repo: { id: 42 } }, action))).toMatchObject({ action });
@@ -142,6 +146,7 @@ describe("pullRequestTrusted", () => {
       fork: true,
       author: "eve",
       authorId: "99",
+      headOwner: { login: "eve", id: "99" },
       ...overrides,
     }) as Extract<WebhookFact, { kind: "pr_synced" }>;
   const trust = { ownerIds: ["7"], defaultTrust: "same-repo" as const, trustedActors: () => [] };
@@ -154,10 +159,57 @@ describe("pullRequestTrusted", () => {
   });
 
   it("trusts the owner, an owner id and a trusted actor, and blocks a blocked actor first", () => {
-    expect(pullRequestTrusted(fact({ author: "ann" }), trust, null)).toBe(true);
-    expect(pullRequestTrusted(fact({ authorId: "7" }), trust, null)).toBe(true);
+    const own = { headOwner: { login: "ann", id: "1" } };
+    expect(pullRequestTrusted(fact({ author: "ann", ...own }), trust, null)).toBe(true);
+    expect(pullRequestTrusted(fact({ authorId: "7", headOwner: { login: "x", id: "7" } }), trust, null)).toBe(
+      true,
+    );
     expect(pullRequestTrusted(fact(), trust, { trustedActors: ["eve"] })).toBe(true);
     expect(pullRequestTrusted(fact(), { ...trust, trustedActors: () => ["eve"] }, null)).toBe(true);
     expect(pullRequestTrusted(fact({ fork: false }), trust, { blockedActors: ["eve"] })).toBe(false);
+  });
+
+  it("trusts a fork only when the owner of its head repo passes too, and never one whose owner is gone", () => {
+    // A trusted author opens a pull request from the fork of a stranger, who pushes the commits of each synchronize.
+    expect(
+      pullRequestTrusted(fact({ author: "ann", headOwner: { login: "mallory", id: "66" } }), trust, null),
+    ).toBe(false);
+    expect(pullRequestTrusted(fact({ author: "ann", headOwner: null }), trust, null)).toBe(false);
+    expect(
+      pullRequestTrusted(fact({ headOwner: { login: "mallory", id: "66" } }), trust, {
+        trustedActors: ["eve"],
+      }),
+    ).toBe(false);
+    expect(
+      pullRequestTrusted(fact({ headOwner: { login: "mallory", id: "66" } }), trust, {
+        trustedActors: ["eve", "mallory"],
+      }),
+    ).toBe(true);
+    // A branch of the repo itself has no other owner to ask.
+    expect(pullRequestTrusted(fact({ fork: false, headOwner: null }), trust, null)).toBe(true);
+  });
+
+  it("applies DEPLOY_PREVIEW_TRUST=strict also with no owner ids", () => {
+    const strict = { ownerIds: [], defaultTrust: "strict" as const, trustedActors: () => [] };
+    expect(pullRequestTrusted(fact({ fork: false }), strict, null)).toBe(false);
+    expect(pullRequestTrusted(fact({ fork: false }), { ...strict, trustedActors: () => ["eve"] }, null)).toBe(
+      true,
+    );
+  });
+});
+
+describe("readLimited", () => {
+  const stream = (...chunks: number[]) =>
+    new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const size of chunks) controller.enqueue(new Uint8Array(size));
+        controller.close();
+      },
+    });
+
+  it("reads a body up to its limit and stops past it", async () => {
+    expect((await readLimited(stream(3, 4), 7))?.byteLength).toBe(7);
+    expect(await readLimited(stream(3, 5), 7)).toBeNull();
+    expect((await readLimited(null, 7))?.byteLength).toBe(0);
   });
 });

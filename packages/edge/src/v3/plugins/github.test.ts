@@ -487,11 +487,11 @@ describe("github ops", () => {
       ),
     ).rejects.toMatchObject({ code: "refused" });
     expect(github.ops?.["set_check_run"]?.requires({ cardId: "repo1" })).toEqual([
-      { targetKind: "card", targetId: "repo1", level: "use" },
+      { targetKind: "card", targetId: "repo1", level: "control" },
     ]);
   });
 
-  it("dispatch starts a workflow by repo id, needs use on the card, and refuses a preview or a bad workflow", async () => {
+  it("dispatch starts a workflow by repo id, needs control on the card, and refuses a preview or a bad workflow", async () => {
     const { github, calls } = await plugin();
     expect(
       await callPlugin(github, "github.dispatch", {
@@ -509,8 +509,27 @@ describe("github ops", () => {
       callPlugin(github, "github.dispatch", { cardId: "repo1", workflow: "ci.yml" }, { preview: true }),
     ).rejects.toMatchObject({ code: "refused" });
     expect(github.ops?.["dispatch"]?.requires({ cardId: "repo1" })).toEqual([
-      { targetKind: "card", targetId: "repo1", level: "use" },
+      { targetKind: "card", targetId: "repo1", level: "control" },
     ]);
+  });
+
+  it("refuses a repo card that names its repo with no id, so an op handler ends instead of retrying", async () => {
+    const { keys } = await jwtSigner();
+    const unlinked = githubPlugin({
+      verify: { audiences: [AUDIENCE], ownerIds: ["7"], keys },
+      cards: cardsOf({ id: "old", kind: "repo", body: { repo: "ann/old" } }),
+      app: {} as never,
+      runs: { allow: () => {} },
+      linkRepo: async () => "change",
+    });
+    for (const [name, input] of [
+      ["github.dispatch", { cardId: "old", workflow: "ci.yml" }],
+      ["github.set_check_run", { cardId: "old", name: "x", headSha: "a".repeat(40), status: "queued" }],
+    ] as const)
+      await expect(callPlugin(unlinked, name, input)).rejects.toMatchObject({
+        code: "refused",
+        message: expect.stringContaining("names no GitHub repo id"),
+      });
   });
 
   it("resolve_repo refuses a name that is not owner/name, and says not-found when the App lacks the repo", async () => {

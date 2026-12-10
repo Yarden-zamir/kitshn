@@ -273,7 +273,7 @@ export function WhoInspector(props: WhoInspectorProps) {
           <Button size="sm" pressed={props.focused} onClick={props.onToggleFocus}>
             Focus on map
           </Button>
-          {!everyone && (
+          {!everyone && !automated && (
             <Button size="sm" pressed={open?.kind === "rename"} onClick={() => setOpen({ kind: "rename" })}>
               Rename
             </Button>

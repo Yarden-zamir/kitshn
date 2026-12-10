@@ -348,6 +348,7 @@ describe("WhoPanel", () => {
     await userEvent.click(within(list).getByRole("button", { name: /Auto sets/ }));
     await open("Docker");
     expect(within(inspector).getByText("Kept by kitshn")).toBeTruthy();
+    expect(within(inspector).queryByRole("button", { name: "Rename" })).toBeNull();
     expect(within(inspector).queryByRole("button", { name: "+ Add a member" })).toBeNull();
     expect(within(inspector).queryByRole("button", { name: /^Remove / })).toBeNull();
     expect(within(inspector).queryByRole("button", { name: /Delete group/ })).toBeNull();

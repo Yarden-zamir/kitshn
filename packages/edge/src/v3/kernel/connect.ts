@@ -1469,6 +1469,7 @@ export class ConnectBridge {
                     passkey: context.caller.passkey ?? false,
                     requirements: [{ ...cardTarget(cardId), level: spec.level, op: name }],
                     spec: { kind: "op", ...message(context.caller.memberId) },
+                    ...(context.caller.cause === undefined ? {} : { cause: context.caller.cause }),
                   }),
           });
     return { kind, ops: { [short]: op } };
@@ -1491,6 +1492,8 @@ export class ConnectBridge {
       readonly spec: JobSpec;
       /** The kind of its Job: `session` for a plugin op, `deploy` for `deploy.start`. */
       readonly jobKind?: Extract<JobKind, "session" | "deploy">;
+      /** The delivery of an `op` handler that makes the call: its Job keeps it for `job.ended` (K-2106). */
+      readonly cause?: store.JobCause;
     },
   ): Promise<unknown> {
     const key =
@@ -1522,6 +1525,7 @@ export class ConnectBridge {
     const sql = this.ctx.storage.sql;
     const { grant, ended } = this.ctx.storage.transactionSync(() => {
       store.putJob(sql, job);
+      if (call.cause !== undefined) store.putJobCause(sql, job.id, call.cause);
       return storePass(
         sql,
         pass,

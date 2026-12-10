@@ -154,6 +154,10 @@ const untrustedPullRequest = (spec: SubscriptionSpec, event: EventEnvelope) =>
   spec.trustedAuthorsOnly !== false &&
   (event.data as { readonly trusted?: unknown } | null)?.trusted !== true;
 
+/** Why a delivery of an untrusted pull request ends before its handler runs. */
+export const UNTRUSTED_PULL_REQUEST =
+  "The author of this pull request is not trusted by the repo card, and the subscription takes only trusted ones (trustedAuthorsOnly).";
+
 /**
  * The op that `place-edge` runs for a delivery that it leased: the `fallback` op of the subscription for a fallback
  * row, else its `op` handler. Null when the row asks for one that the subscription no longer has.
@@ -573,15 +577,18 @@ export class EventEngine {
     }
     // A subscriber that lost the event gets nothing, and costs no row.
     if (eventProblem(graph, sub.owner, spec, now) !== null) return false;
+    let fallback = false;
+    // The policies see only the rows of the same kind: a fallback of an untrusted pull request never debounces,
+    // cancels, throttles or replaces a delivery of the handler, nor the other way round.
     const open = (where: string, ...bindings: unknown[]) =>
       this.#sql
         .exec<DeliveryRow>(
-          `SELECT * FROM deliveries WHERE subscription_id = ? AND ${where} ORDER BY created_at`,
+          `SELECT * FROM deliveries WHERE subscription_id = ? AND fallback = ? AND ${where} ORDER BY created_at`,
           sub.id,
+          fallback ? 1 : 0,
           ...bindings,
         )
         .toArray();
-    let fallback = false;
     const insert = (state: DeliveryState, nextAt: number | null, error: string | null) => {
       const id = crypto.randomUUID();
       const json = JSON.stringify(event);
@@ -806,6 +813,12 @@ export class EventEngine {
           continue;
         }
         if (!machines.places.includes(placeId)) continue;
+        // Fail closed again at the lease: a row of an untrusted pull request that a subscription took while it said
+        // `trustedAuthorsOnly: false` never runs once the subscription changed (an update, then a replay).
+        if (row.fallback === 0 && untrustedPullRequest(sub.spec, JSON.parse(row.event) as EventEnvelope)) {
+          this.#end(row, "dead", UNTRUSTED_PULL_REQUEST, now);
+          continue;
+        }
         if (row.place_id === null) {
           const online = machines.places.filter((place) => place === placeId || isOnline(place));
           const others = online.filter((place) => place !== row.last_place_id);
@@ -815,8 +828,9 @@ export class EventEngine {
         if (limit !== null) {
           const [busy] = this.#sql
             .exec<{ n: number }>(
-              "SELECT count(*) AS n FROM deliveries WHERE subscription_id = ? AND state = 'leased' AND concurrency_key IS ?",
+              "SELECT count(*) AS n FROM deliveries WHERE subscription_id = ? AND state = 'leased' AND fallback = ? AND concurrency_key IS ?",
               sub.id,
+              row.fallback,
               row.concurrency_key,
             )
             .toArray();

@@ -214,11 +214,12 @@ ci: subscribe({
   where: { subject: "repo-1" },
   runOn: "place:docker",
   run: "bun test",
-  fallback: { when: "untrusted-fork", op: "github.dispatch", input: { cardId: "repo-1", workflow: "ci.yml" } },
+  // {event.<field>} fills a safe field of the event at each run: pr, headSha, sha, tag, baseRef, repoId, jobId, placeId, collection, rowId.
+  fallback: { when: "untrusted-fork", op: "github.dispatch", input: { cardId: "repo-1", workflow: "pr.yml", inputs: { pr: "{event.pr}", sha: "{event.headSha}" } } },
 }),
 ```
 
-- Report back to GitHub with `github.set_check_run` (`use` on the repo card): `kitshn op github.set_check_run '{"cardId":"repo-1","name":"kitshn ci","headSha":"<sha>","status":"completed","conclusion":"success","text":"<markdown log, at most 64 KB>"}'`, with up to 50 `annotations` (`path`, `startLine`, `endLine`, `level`, `message`). `github.dispatch` (`cardId`, `workflow`, `ref?`, `inputs?`) starts a `workflow_dispatch` workflow on GitHub's machines.
+- Report back to GitHub with `github.set_check_run` (`control` on the repo card, or a Wire with `ops: ["github.set_check_run"]`): `kitshn op github.set_check_run '{"cardId":"repo-1","name":"kitshn ci","headSha":"<sha>","status":"completed","conclusion":"success","text":"<markdown log, at most 64 KB>"}'`, with up to 50 `annotations` (`path`, `startLine`, `endLine`, `level`, `message`). `github.dispatch` (`cardId`, `workflow`, `ref?`, `inputs?`; `control` too) starts a `workflow_dispatch` workflow on GitHub's machines.
 - kitshn publishes `job.ended` and `site.submitted` itself; a Job or a row that an op handler makes counts one step deeper (loop guard at depth 4).
 
 ## Proxy cards: call an outside API without its key

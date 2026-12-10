@@ -6100,6 +6100,7 @@ describe("events, subscriptions and deliveries (event ops)", () => {
     fork: true,
     author: "eve",
     authorId: "99",
+    headOwner: { login: "eve", id: "99" },
     ...overrides,
   });
   const deleteApp = { op: "files.delete", input: { cardId: "app", path: null } };
@@ -6131,14 +6132,24 @@ describe("events, subscriptions and deliveries (event ops)", () => {
     expect(await stub(object).githubWebhook("d-same", pullRequest({ fork: false }))).toEqual({
       cards: 1,
       deliveries: 2,
+      budget: false,
     });
     // A fork of an author whom nothing trusts: only the fallback runs, in kitshn.
-    expect(await stub(object).githubWebhook("d-fork", pullRequest())).toEqual({ cards: 1, deliveries: 1 });
+    expect(await stub(object).githubWebhook("d-fork", pullRequest())).toEqual({
+      cards: 1,
+      deliveries: 1,
+      budget: false,
+    });
     // GitHub redelivers with the same id, and no subscriber gets it twice.
-    expect(await stub(object).githubWebhook("d-fork", pullRequest())).toEqual({ cards: 1, deliveries: 0 });
+    expect(await stub(object).githubWebhook("d-fork", pullRequest())).toEqual({
+      cards: 1,
+      deliveries: 0,
+      budget: false,
+    });
     expect(await stub(object).githubWebhook("d-none", pullRequest({ repoId: "44" }))).toEqual({
       cards: 0,
       deliveries: 0,
+      budget: false,
     });
     await until(async () =>
       (await deliveriesOf(object)).some((each) => each.fallback && each.state !== "pending"),
@@ -6152,6 +6163,76 @@ describe("events, subscriptions and deliveries (event ops)", () => {
     ).toEqual([
       ["pending", true],
       ["pending", true],
+    ]);
+  });
+
+  it("carries the delivery of an op handler through the Job that it starts, and stops the chain at depth 4", async () => {
+    const object = await seedEvents();
+    // A crash of svc tears the Worker down; the end of each teardown tears it down again: a loop through Jobs.
+    const teardown = { kind: "op", op: "cf-app.teardown", input: { cardId: "worker" } };
+    const first = await op(object, "ana", "subscriptions.create", {
+      on: "service.crashed",
+      where: { subject: "svc" },
+      handler: teardown,
+    });
+    const again = await op(object, "ana", "subscriptions.create", {
+      on: "job.ended",
+      where: { subject: "worker" },
+      handler: teardown,
+    });
+    expect([first.body.ok, again.body.ok]).toEqual([true, true]);
+    expect((await op(object, mac, "events.publish", crash("loop-1"))).body.data).toMatchObject({
+      deliveries: 1,
+    });
+    const chain = async () =>
+      (await deliveriesOf(object))
+        .filter((each) => each.subscriptionId === again.body.data?.["subscriptionId"])
+        .toSorted((a, b) => a.event.depth - b.event.depth);
+    await until(async () => (await chain()).some((each) => each.state === "dead"));
+    const crashed = (await deliveriesOf(object)).find(
+      (each) => each.subscriptionId === first.body.data?.["subscriptionId"],
+    )!;
+    const rows = await chain();
+    expect(rows.map((each) => [each.event.depth, each.state])).toEqual([
+      [1, "succeeded"],
+      [2, "succeeded"],
+      [3, "succeeded"],
+      [4, "dead"],
+    ]);
+    // Each job.ended names the delivery whose op started its Job.
+    expect(rows[0]!.event.causationId).toBe((crashed as unknown as { id: string }).id);
+    expect(rows[1]!.event.causationId).toBe((rows[0] as unknown as { id: string }).id);
+    expect(await inDb(object, (sql) => sql.exec("SELECT count(*) AS n FROM job_causes").one()["n"])).toBe(4);
+  });
+
+  it("fills {event.<field>} of an op input from the event it runs for", async () => {
+    const object = await seedEvents();
+    const created = await op(object, "ana", "subscriptions.create", {
+      on: "site.submitted",
+      where: { subject: "app" },
+      handler: {
+        kind: "op",
+        op: "files.delete",
+        input: { cardId: "{event.collection}-{event.rowId}", path: null },
+      },
+    });
+    expect(created.body.ok).toBe(true);
+    // headRef is text that a stranger chooses: no input may take it.
+    const refused = await op(object, "ana", "subscriptions.create", {
+      on: "github.pr_synced",
+      where: { subject: "app" },
+      handler: { kind: "op", op: "files.delete", input: { cardId: "app", path: "{event.headRef}" } },
+      trustedAuthorsOnly: false,
+    });
+    expect([refused.body.error?.code, refused.body.error?.message]).toEqual([
+      "invalid",
+      expect.stringContaining("{event.headRef} is no field that an op input takes"),
+    ]);
+    expect(await stub(object).siteSubmitted("app", "orders", "r1")).toBe(1);
+    await until(async () => (await deliveriesOf(object)).every((each) => each.state !== "pending"));
+    // The op ran for the card that the event named: orders-r1, which does not exist.
+    expect((await deliveriesOf(object)).map((each) => [each.state, each.error])).toEqual([
+      ["dead", expect.stringContaining("orders-r1")],
     ]);
   });
 

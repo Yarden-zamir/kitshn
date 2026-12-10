@@ -5,19 +5,22 @@ import { evaluatePreviewTrust, type PreviewTrustMode, type RepoPreviewPolicy } f
 
 /** `POST /join/hooks/github`: below the public Access path `/join`, so the bootstrap needs no new application. */
 export const GITHUB_WEBHOOK_PATH = "/join/hooks/github";
-/** GitHub caps a webhook payload at 25 MB; kitshn reads at most this much, since a fact needs only the head. */
+/** GitHub limits a webhook payload to 25 MB; kitshn reads at most this much, since a fact needs only the head. */
 export const MAX_WEBHOOK_BYTES = 5 * 1024 * 1024;
 
 const SIGNATURE_PREFIX = "sha256=";
 
-const hexBytes = (hex: string): Uint8Array<ArrayBuffer> | null => {
-  if (hex.length !== 64) return null;
-  const bytes = new Uint8Array(32);
-  for (let index = 0; index < 32; index += 1) {
-    const byte = Number.parseInt(hex.slice(index * 2, index * 2 + 2), 16);
-    if (Number.isNaN(byte)) return null;
-    bytes[index] = byte;
-  }
+/** `sha256=` and 64 hex digits: the only shape of `X-Hub-Signature-256` that kitshn reads. */
+const SIGNATURE = /^sha256=[0-9a-f]{64}$/i;
+
+/** Whether a header has the shape of a signature, before kitshn reads the body that it signs. */
+export const signatureShaped = (header: string | null): header is string =>
+  header !== null && SIGNATURE.test(header);
+
+const hexBytes = (hex: string): Uint8Array<ArrayBuffer> => {
+  const bytes = new Uint8Array(hex.length / 2);
+  for (let index = 0; index < bytes.length; index += 1)
+    bytes[index] = Number.parseInt(hex.slice(index * 2, index * 2 + 2), 16);
   return bytes;
 };
 
@@ -30,9 +33,8 @@ export async function webhookSignatureValid(
   body: Uint8Array<ArrayBuffer>,
   header: string | null,
 ): Promise<boolean> {
-  if (secret === "" || header === null || !header.startsWith(SIGNATURE_PREFIX)) return false;
+  if (secret === "" || !signatureShaped(header)) return false;
   const signature = hexBytes(header.slice(SIGNATURE_PREFIX.length).toLowerCase());
-  if (signature === null) return false;
   const key = await crypto.subtle.importKey(
     "raw",
     new TextEncoder().encode(secret),
@@ -73,6 +75,8 @@ export type WebhookFact =
       readonly fork: boolean;
       readonly author: string;
       readonly authorId: string;
+      /** The owner of the head repo, who can push to its branch; null when GitHub names none (a deleted fork). */
+      readonly headOwner: { readonly login: string; readonly id: string } | null;
     });
 
 /** The pull request actions that mean new code to build. */
@@ -146,7 +150,10 @@ export function webhookFact(event: string, body: unknown): WebhookFact | null {
     if (headSha === null || !SHA.test(headSha) || headRef === null || baseRef === null || author === null)
       return null;
     // A head repo that GitHub no longer names (a deleted fork) or another repo than the base is a fork: fail closed.
-    const headRepoId = numericId(record(head?.["repo"])?.["id"]);
+    const headRepo = record(head?.["repo"]);
+    const headRepoId = numericId(headRepo?.["id"]);
+    const headOwnerRecord = record(headRepo?.["owner"]);
+    const headOwnerLogin = text(headOwnerRecord?.["login"]);
     return {
       ...repo,
       kind: "pr_synced",
@@ -158,6 +165,10 @@ export function webhookFact(event: string, body: unknown): WebhookFact | null {
       fork: headRepoId === null || headRepoId !== repo.repoId,
       author,
       authorId: authorId ?? "",
+      headOwner:
+        headOwnerLogin === null
+          ? null
+          : { login: headOwnerLogin, id: numericId(headOwnerRecord?.["id"]) ?? "" },
     };
   }
   return null;
@@ -171,32 +182,72 @@ export interface AuthorTrust {
 }
 
 /**
- * Whether the author of a pull request passes the trust rules of its repo card, the same rules as the preview gate of
- * a GitHub run: a blocked author never; the repo owner, an owner id or a trusted actor always; and in `same-repo` mode
- * (the default) the author of a branch of the repo itself, which only a person with write access pushes. A fork of an
- * author whom nothing trusts is untrusted, so its code never runs on a machine.
+ * Whether a pull request passes the trust rules of its repo card, the same rules as the preview gate of a GitHub run:
+ * a blocked login never; the repo owner, an owner id or a trusted actor always; and in `same-repo` mode (the default)
+ * the author of a branch of the repo itself, which only a person with write access pushes. A fork counts as an event
+ * that an outsider can start, and both its author and the owner of its head repo must pass, since the owner pushes
+ * the commits that a `synchronize` brings: a trusted author never vouches for the fork of a stranger. A fork whose
+ * head repo names no owner is untrusted, so its code never runs on a machine.
  */
 export function pullRequestTrusted(
   fact: Extract<WebhookFact, { kind: "pr_synced" }>,
   trust: AuthorTrust | null,
   policy: RepoPreviewPolicy | null,
 ): boolean {
-  return evaluatePreviewTrust(
-    {
-      repo: fact.repo,
-      owner: fact.owner,
-      actor: fact.author,
-      actorId: fact.authorId,
-      // A fork counts as an event that an outsider can start, which `same-repo` never trusts by itself.
-      eventName: fact.fork ? "pull_request_target" : "pull_request",
-      runId: `pr-${fact.pr}`,
-      preview: true,
-    },
-    {
-      ownerIds: trust?.ownerIds ?? [],
-      defaultTrust: trust?.defaultTrust ?? "same-repo",
-      trustedActors: trust?.trustedActors(fact.repo) ?? [],
-      repoPolicy: policy,
-    },
-  ).allowed;
+  const passes = (login: string, id: string) =>
+    evaluatePreviewTrust(
+      {
+        repo: fact.repo,
+        owner: fact.owner,
+        actor: login,
+        actorId: id,
+        eventName: fact.fork ? "pull_request_target" : "pull_request",
+        runId: `pr-${fact.pr}`,
+        preview: true,
+      },
+      {
+        ownerIds: trust?.ownerIds ?? [],
+        defaultTrust: trust?.defaultTrust ?? "same-repo",
+        trustedActors: trust?.trustedActors(fact.repo) ?? [],
+        repoPolicy: policy,
+      },
+    ).allowed;
+  if (!passes(fact.author, fact.authorId)) return false;
+  if (!fact.fork) return true;
+  return fact.headOwner !== null && passes(fact.headOwner.login, fact.headOwner.id);
+}
+
+/**
+ * The bytes of a webhook body, or null when it passes `max`: read as a stream and stopped at the limit, so a chunked
+ * body with no or a false `Content-Length` never fills the memory of the Worker.
+ */
+export async function readLimited(
+  body: ReadableStream<Uint8Array> | null,
+  max: number,
+): Promise<Uint8Array<ArrayBuffer> | null> {
+  if (body === null) return new Uint8Array(0);
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > max) {
+        await reader.cancel().catch(() => {});
+        return null;
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return bytes;
 }
