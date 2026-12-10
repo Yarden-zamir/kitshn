@@ -76,6 +76,7 @@ type DeliveryRow = {
   event: string;
   state: DeliveryState;
   attempt: number;
+  attempt_base: number;
   snoozes: number;
   place_id: string | null;
   last_place_id: string | null;
@@ -180,13 +181,25 @@ export function authorizedPlaces(
 ): { readonly places: readonly CardId[] } | { readonly problem: string } {
   const resolved = resolveRunOn(graph, spec.runOn, null);
   if ("problem" in resolved) return { problem: `runOn: ${resolved.problem}` };
-  const places = resolved.places.filter(
-    (place) =>
-      ruleProblem(graph, owner, [{ ...cardTarget(place), level: "control", op: "exec.run" }], now) === null,
-  );
+  const places: CardId[] = [];
+  let passkeyProblem: string | null = null;
+  for (const place of resolved.places) {
+    const problem = ruleProblem(
+      graph,
+      owner,
+      [{ ...cardTarget(place), level: "control", op: "exec.run" }],
+      now,
+    );
+    if (problem === null) places.push(place);
+    else if (passkeyProblem === null && problem.includes("needs a passkey")) passkeyProblem = problem;
+  }
   return places.length > 0
     ? { places }
-    : { problem: "The subscriber holds exec.run on no machine of runOn, so no machine may run its handler." };
+    : {
+        problem:
+          passkeyProblem ??
+          "The subscriber holds exec.run on no machine of runOn, so no machine may run its handler.",
+      };
 }
 
 /**
@@ -439,6 +452,11 @@ export class EventEngine {
     isOnline: IsOnline,
   ): boolean {
     const { spec } = sub;
+    // Guard against a cached subscription whose row was cascade-deleted by a card/Room/Member delete trigger.
+    if (this.#sql.exec("SELECT 1 FROM event_subscriptions WHERE id = ?", sub.id).toArray().length === 0) {
+      this.invalidate();
+      return false;
+    }
     // A subscriber that lost the event gets nothing, and costs no row.
     if (eventProblem(graph, sub.owner, spec, now) !== null) return false;
     const open = (where: string, ...bindings: unknown[]) =>
@@ -496,7 +514,7 @@ export class EventEngine {
           return (
             exec(
               `UPDATE deliveries SET event = ?, event_source = ?, event_id = ?, causation_id = ?, depth = ?,
-                 concurrency_key = ?, updated_at = ?
+                 concurrency_key = ?, start_by = ?, updated_at = ?
                WHERE id = ? AND state = 'pending' AND attempt = 0`,
               JSON.stringify(event),
               event.source,
@@ -504,6 +522,7 @@ export class EventEngine {
               event.causationId,
               event.depth,
               keyOf(event.data, spec.concurrency?.key),
+              spec.startTimeout === undefined ? null : now + spec.startTimeout,
               now,
               kept.id,
             ).rowsWritten > 0
@@ -575,73 +594,108 @@ export class EventEngine {
     isOnline: IsOnline,
   ): { row: DeliveryRow; sub: Subscription; leaseUntil: number } | null {
     if (this.budgetSpent(now)) return null;
-    const named = this.allSubscriptions().filter((sub) => {
-      if (!runsOnMachine(sub.spec.handler)) return false;
-      const resolved = resolveRunOn(graph, sub.spec.runOn, null);
-      return "places" in resolved && resolved.places.includes(placeId);
-    });
-    if (named.length === 0) return null;
-    const due = this.#sql
-      .exec<DeliveryRow>(
-        `SELECT * FROM deliveries WHERE state = 'pending' AND next_at <= ? AND (start_by IS NULL OR start_by > ?)
-           AND (place_id IS NULL OR place_id = ?) AND subscription_id IN (SELECT value FROM json_each(?))
-         ORDER BY next_at, created_at, subscription_id LIMIT 50`,
-        now,
-        now,
-        placeId,
-        JSON.stringify(named.map((sub) => sub.id)),
-      )
-      .toArray();
     const machinesOf = new Map<
       string,
       { readonly places: readonly CardId[] } | { readonly problem: string }
     >();
-    for (const row of due) {
-      const sub = this.subscription(row.subscription_id);
-      if (sub === null) continue;
-      let machines = machinesOf.get(sub.id);
-      if (machines === undefined) {
-        const problem = eventProblem(graph, sub.owner, sub.spec, now);
-        machines = problem === null ? authorizedPlaces(graph, sub.owner, sub.spec, now) : { problem };
-        machinesOf.set(sub.id, machines);
+    const eligibleIds: string[] = [];
+    for (const sub of this.allSubscriptions()) {
+      if (!runsOnMachine(sub.spec.handler)) continue;
+      const resolved = resolveRunOn(graph, sub.spec.runOn, null);
+      if (!("places" in resolved) || !resolved.places.includes(placeId)) continue;
+      const problem = eventProblem(graph, sub.owner, sub.spec, now);
+      const machines = problem === null ? authorizedPlaces(graph, sub.owner, sub.spec, now) : { problem };
+      machinesOf.set(sub.id, machines);
+      // Include only subscriptions where this machine is authorized to run, or where no machine can run (so claim
+      // still dead-letters revoked subscriptions). A subscription authorized only on other machines stays out of this
+      // machine's query so its backlog cannot starve this machine.
+      if ("problem" in machines || machines.places.includes(placeId)) eligibleIds.push(sub.id);
+    }
+    if (eligibleIds.length === 0) return null;
+    const idsJson = JSON.stringify(eligibleIds);
+    const PAGE = 50;
+    const MAX_PAGES = 20;
+    let cursor: { nextAt: number; createdAt: number; subId: string; id: string } | null = null;
+    for (let page = 0; page < MAX_PAGES; page++) {
+      const due: DeliveryRow[] = this.#sql
+        .exec<DeliveryRow>(
+          cursor === null
+            ? `SELECT * FROM deliveries WHERE state = 'pending' AND next_at <= ? AND (start_by IS NULL OR start_by > ?)
+                 AND (place_id IS NULL OR place_id = ?) AND subscription_id IN (SELECT value FROM json_each(?))
+               ORDER BY next_at, created_at, subscription_id, id LIMIT ${PAGE}`
+            : `SELECT * FROM deliveries WHERE state = 'pending' AND next_at <= ? AND (start_by IS NULL OR start_by > ?)
+                 AND (place_id IS NULL OR place_id = ?) AND subscription_id IN (SELECT value FROM json_each(?))
+                 AND (next_at > ? OR (next_at = ? AND (created_at > ? OR (created_at = ? AND (subscription_id > ? OR (subscription_id = ? AND id > ?))))))
+               ORDER BY next_at, created_at, subscription_id, id LIMIT ${PAGE}`,
+          ...(cursor === null
+            ? [now, now, placeId, idsJson]
+            : [
+                now,
+                now,
+                placeId,
+                idsJson,
+                cursor.nextAt,
+                cursor.nextAt,
+                cursor.createdAt,
+                cursor.createdAt,
+                cursor.subId,
+                cursor.subId,
+                cursor.id,
+              ]),
+        )
+        .toArray();
+      if (due.length === 0) return null;
+      for (const row of due) {
+        const sub = this.subscription(row.subscription_id);
+        if (sub === null) continue;
+        const machines = machinesOf.get(sub.id);
+        if (machines === undefined) continue;
+        if ("problem" in machines) {
+          this.#end(row, "dead", machines.problem, now);
+          continue;
+        }
+        if (!machines.places.includes(placeId)) continue;
+        if (row.place_id === null) {
+          const online = machines.places.filter((place) => place === placeId || isOnline(place));
+          const others = online.filter((place) => place !== row.last_place_id);
+          if ((others.length > 0 ? others : online)[0] !== placeId) continue;
+        }
+        const limit = sub.spec.concurrency?.mode === "queue" ? (sub.spec.concurrency.limit ?? 1) : null;
+        if (limit !== null) {
+          const [busy] = this.#sql
+            .exec<{ n: number }>(
+              "SELECT count(*) AS n FROM deliveries WHERE subscription_id = ? AND state = 'leased' AND concurrency_key IS ?",
+              sub.id,
+              row.concurrency_key,
+            )
+            .toArray();
+          if ((busy?.n ?? 0) >= limit) continue;
+        }
+        const leaseUntil = now + LEASE_MS;
+        let leased: DeliveryRow | undefined;
+        this.#write(now, (exec) => {
+          // A started delivery has no `startTimeout` left: a retry or a snooze never drops.
+          leased = exec(
+            `UPDATE deliveries SET state = 'leased', attempt = attempt + 1, lease_until = ?, next_at = NULL,
+               place_id = ?, last_place_id = NULL, start_by = NULL, updated_at = ?
+             WHERE id = ? AND state = 'pending' AND attempt = ? RETURNING *`,
+            leaseUntil,
+            placeId,
+            now,
+            row.id,
+            row.attempt,
+          ).rows[0] as DeliveryRow | undefined;
+        });
+        if (leased !== undefined) return { row: leased, sub, leaseUntil };
       }
-      if ("problem" in machines) {
-        this.#end(row, "dead", machines.problem, now);
-        continue;
-      }
-      if (!machines.places.includes(placeId)) continue;
-      if (row.place_id === null) {
-        const online = machines.places.filter((place) => place === placeId || isOnline(place));
-        const others = online.filter((place) => place !== row.last_place_id);
-        if ((others.length > 0 ? others : online)[0] !== placeId) continue;
-      }
-      const limit = sub.spec.concurrency?.mode === "queue" ? (sub.spec.concurrency.limit ?? 1) : null;
-      if (limit !== null) {
-        const [busy] = this.#sql
-          .exec<{ n: number }>(
-            "SELECT count(*) AS n FROM deliveries WHERE subscription_id = ? AND state = 'leased' AND concurrency_key IS ?",
-            sub.id,
-            row.concurrency_key,
-          )
-          .toArray();
-        if ((busy?.n ?? 0) >= limit) continue;
-      }
-      const leaseUntil = now + LEASE_MS;
-      let leased: DeliveryRow | undefined;
-      this.#write(now, (exec) => {
-        // A started delivery has no `startTimeout` left: a retry or a snooze never drops.
-        leased = exec(
-          `UPDATE deliveries SET state = 'leased', attempt = attempt + 1, lease_until = ?, next_at = NULL,
-             place_id = ?, last_place_id = NULL, start_by = NULL, updated_at = ?
-           WHERE id = ? AND state = 'pending' AND attempt = ? RETURNING *`,
-          leaseUntil,
-          placeId,
-          now,
-          row.id,
-          row.attempt,
-        ).rows[0] as DeliveryRow | undefined;
-      });
-      if (leased !== undefined) return { row: leased, sub, leaseUntil };
+      if (due.length < PAGE) return null;
+      const last = due[due.length - 1]!;
+      cursor = {
+        nextAt: last.next_at!,
+        createdAt: last.created_at,
+        subId: last.subscription_id,
+        id: last.id,
+      };
     }
     return null;
   }
@@ -718,7 +772,7 @@ export class EventEngine {
       return "fenced";
     const sub = this.subscription(row.subscription_id);
     const maxAttempts = sub?.spec.retry?.maxAttempts ?? DEFAULT_MAX_ATTEMPTS;
-    const spent = row.attempt - row.snoozes;
+    const spent = row.attempt - row.attempt_base - row.snoozes;
     const checkpoint = lease.checkpoint === undefined ? row.checkpoint : JSON.stringify(lease.checkpoint);
     // A spent budget lets leased work end (`ack`, `term`), but schedules no more work.
     if ((outcome._tag === "snooze" || outcome._tag === "retry") && this.budgetSpent(now))
@@ -791,22 +845,42 @@ export class EventEngine {
       .toArray();
     const waiting = sql
       .exec<DeliveryRow>(
-        "SELECT * FROM deliveries WHERE state = 'pending' AND place_id IS NOT NULL LIMIT 200",
+        "SELECT * FROM deliveries WHERE state = 'pending' ORDER BY updated_at ASC, id ASC LIMIT 200",
       )
       .toArray();
     let orphaned = 0;
     if (waiting.length > 0) {
       const current = graph();
+      const machinesOf = new Map<
+        string,
+        { readonly places: readonly CardId[] } | { readonly problem: string } | null
+      >();
       for (const row of waiting) {
         const sub = this.subscription(row.subscription_id);
-        if (sub === null) continue;
-        const resolved = resolveRunOn(current, sub.spec.runOn, null);
-        const place = row.place_id as CardId;
-        const error = !current.cards.has(place)
-          ? `The machine ${place} that it waits for is gone.`
-          : "places" in resolved && resolved.places.includes(place)
-            ? null
-            : `runOn no longer names the machine ${place} that it waits for.`;
+        if (sub === null) {
+          if (this.#end(row, "dead", "The subscription is gone.", now)) orphaned += 1;
+          continue;
+        }
+        let status = machinesOf.get(sub.id);
+        if (status === undefined) {
+          const evProblem = eventProblem(current, sub.owner, sub.spec, now);
+          status =
+            evProblem !== null
+              ? { problem: evProblem }
+              : runsOnMachine(sub.spec.handler)
+                ? authorizedPlaces(current, sub.owner, sub.spec, now)
+                : null;
+          machinesOf.set(sub.id, status);
+        }
+        let error: string | null = null;
+        if (status !== null && "problem" in status) {
+          error = status.problem;
+        } else if (row.place_id !== null && status !== null) {
+          const place = row.place_id as CardId;
+          if (!current.cards.has(place)) error = `The machine ${place} that it waits for is gone.`;
+          else if (!status.places.includes(place))
+            error = `The subscriber no longer holds exec.run on ${place}, or runOn no longer names it.`;
+        }
         if (error !== null && this.#end(row, "dead", error, now)) orphaned += 1;
       }
     }
@@ -817,7 +891,7 @@ export class EventEngine {
           const sub = this.subscription(row.subscription_id);
           const onLost = sub?.spec.onLost ?? "wait-for-place";
           const maxAttempts = sub?.spec.retry?.maxAttempts ?? DEFAULT_MAX_ATTEMPTS;
-          const outOfAttempts = row.attempt - row.snoozes >= maxAttempts;
+          const outOfAttempts = row.attempt - row.attempt_base - row.snoozes >= maxAttempts;
           const [state, placeId, lastPlaceId, error]: [DeliveryState, string | null, string | null, string] =
             onLost === "fail" || outOfAttempts
               ? [
@@ -933,7 +1007,7 @@ export class EventEngine {
     this.#write(now, (exec) => {
       changed =
         exec(
-          `UPDATE deliveries SET state = 'pending', next_at = ?, snoozes = attempt, place_id = NULL, last_place_id = NULL,
+          `UPDATE deliveries SET state = 'pending', next_at = ?, attempt_base = attempt, snoozes = 0, place_id = NULL, last_place_id = NULL,
              start_by = ?, error = NULL, updated_at = ?
            WHERE id = ? AND state = ? AND attempt = ? RETURNING id`,
           now,

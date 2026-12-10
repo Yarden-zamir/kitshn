@@ -2085,7 +2085,9 @@ function selfReportedRefusal(graph: Graph, ...memberIds: readonly (MemberId | nu
 /** An automated set takes no edit: its keeper (the kernel or a plugin) holds its members, name and life. */
 const managedSetRefusal = (set: SetMember) =>
   invalid(
-    `${set.name} (${set.id}) is an automated set that ${set.managedBy?.plugin === "kernel" ? "kitshn" : `the ${set.managedBy?.plugin} plugin`} keeps. Wire it, or put it in a set of your own; its members change on their own.`,
+    isSelfReportedSet(set)
+      ? `${set.name} (${set.id}) is an automated set that the ${set.managedBy?.plugin} plugin keeps. Use it in runOn or runsOn; it cannot hold Wires or sit in another set.`
+      : `${set.name} (${set.id}) is an automated set that ${set.managedBy?.plugin === "kernel" ? "kitshn" : `the ${set.managedBy?.plugin} plugin`} keeps. Wire it, or put it in a set of your own; its members change on their own.`,
   );
 
 /**

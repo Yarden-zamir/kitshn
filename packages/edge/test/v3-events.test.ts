@@ -393,7 +393,12 @@ describe("leases (Kleppmann fencing)", () => {
       expect(world.row(leased.row.id)["state"]).toBe("failed");
       expect(world.engine.cancel(leased.row.id, NOW, "x")).toBe(false);
       expect(world.engine.replay(leased.row.id, NOW + 1)).toBe(true);
-      expect(world.row(leased.row.id)).toMatchObject({ state: "pending", attempt: 1, snoozes: 1 });
+      expect(world.row(leased.row.id)).toMatchObject({
+        state: "pending",
+        attempt: 1,
+        attempt_base: 1,
+        snoozes: 0,
+      });
       // The attempt count stays, so the old lease stays fenced; the new lease is attempt 2.
       expect(claim(world, MAC, NOW + 1)?.row.attempt).toBe(2);
       expect(world.engine.cancel(leased.row.id, NOW + 2, "no more")).toBe(true);
@@ -608,5 +613,100 @@ describe("the review fixes of the engine", () => {
       const of = (id: string) => world.rows().find((row) => row["event_id"] === id)!;
       expect(of("first")["state"]).toBe("pending");
       expect(of("second")["state"]).toBe("pending");
+    }));
+
+  it("self-heals cached subscriptions deleted by a card delete trigger when the card id returns", () =>
+    withWorld((world) => {
+      world.subscribe({}, "sub-gone");
+      expect(world.publish({ id: "e1" }).deliveries).toBe(1);
+      // Simulate card delete trigger cascading into event_subscriptions without going through deleteSubscription.
+      world.sql.exec("DELETE FROM cards WHERE id = 'app'");
+      world.sql.exec(
+        "INSERT INTO cards (id, place_id, room_id, name, icon, notes) VALUES ('app', ?, 'team', 'App', NULL, '')",
+        MAC,
+      );
+      expect(world.publish({ id: "e2" })).toEqual({ deliveries: 0, skipped: 1 });
+      expect(world.engine.allSubscriptions()).toEqual([]);
+    }));
+
+  it("does not starve a machine behind 50+ pending rows of higher-priority or unauthorized subscriptions", () =>
+    withWorld((world) => {
+      // Case A: 60 rows for [mac, pi] while mac is online, plus 1 row for pi alone.
+      world.subscribe({ runOn: ["mac", "pi"] }, "mac-first");
+      world.subscribe({ runOn: "pi" }, "pi-only");
+      for (let i = 0; i < 60; i++) world.publish({ id: `m-${i}` }, NOW + i);
+      const leased = claim(world, PI, NOW + 100);
+      expect(leased).not.toBeNull();
+      expect(leased!.sub.id).toBe("pi-only");
+    }));
+
+  it("resets the snooze count on replay while keeping attempt monotonic for fencing", () =>
+    withWorld((world) => {
+      world.subscribe({});
+      world.publish({});
+      const first = claim(world, MAC)!;
+      world.sql.exec(
+        "UPDATE deliveries SET snoozes = ?, attempt = ? WHERE id = ?",
+        MAX_SNOOZES,
+        MAX_SNOOZES + 1,
+        first.row.id,
+      );
+      expect(
+        world.engine.complete(
+          MAC,
+          { deliveryId: first.row.id, attempt: MAX_SNOOZES + 1 },
+          { _tag: "snooze", delay: 10_000 },
+          NOW,
+        ),
+      ).toBe("ok");
+      expect(world.row(first.row.id)).toMatchObject({ state: "failed" });
+      expect(world.engine.replay(first.row.id, NOW + 1)).toBe(true);
+      expect(world.row(first.row.id)).toMatchObject({
+        state: "pending",
+        attempt: MAX_SNOOZES + 1,
+        attempt_base: MAX_SNOOZES + 1,
+        snoozes: 0,
+      });
+      const again = claim(world, MAC, NOW + 1)!;
+      expect(again.row.attempt).toBe(MAX_SNOOZES + 2);
+      expect(world.engine.complete(MAC, leaseOf(again), { _tag: "snooze", delay: 10_000 }, NOW + 2)).toBe(
+        "ok",
+      );
+      expect(world.row(first.row.id)).toMatchObject({ state: "pending", snoozes: 1 });
+    }));
+
+  it("dead-letters pending rows when pinned machine loses exec.run or unpinned runOn empties", () =>
+    withWorld((world) => {
+      // Pinned to mac, then subscriber loses exec.run on mac (while keeping pi).
+      world.subscribe({ runOn: ["mac", "pi"] }, "pinned");
+      world.publish({ id: "p1" });
+      claim(world, MAC);
+      world.engine.tick(NOW + LEASE_MS, () => loadGraph(world.sql));
+      expect(world.rows()[0]).toMatchObject({ state: "pending", place_id: MAC });
+      // Remove the room wire on team and grant event:job.ended on app + exec.run on pi only.
+      store.deleteWire(world.sql, "w-ana");
+      world.sql.exec(
+        `INSERT INTO wires (id, target_kind, target_id, who, level, ops, needs_passkey, asks, ends_at)
+         VALUES ('w-app', 'card', 'app', 'ana', 'view', '["event:job.ended"]', 0, NULL, NULL),
+                ('w-pi', 'card', ?, 'ana', 'control', '["exec.run"]', 0, NULL, NULL)`,
+        PI,
+      );
+      const swept1 = world.engine.tick(NOW + LEASE_MS + 1, () => loadGraph(world.sql));
+      expect(swept1.orphaned).toBe(1);
+      expect(world.rows()[0]).toMatchObject({ state: "dead" });
+
+      // Unpinned delivery whose runOn set becomes empty.
+      world.sql.exec(
+        "INSERT INTO members (id, kind, verifier, external_id, identity, body) VALUES ('s-empty', 'set', NULL, NULL, 0, '{\"name\":\"Temp\"}')",
+      );
+      world.sql.exec("INSERT INTO member_edges (set_id, member_id) VALUES ('s-empty', 'leaf-pi')");
+      world.subscribe({ runOn: "s-empty", catchUp: true }, "unpinned");
+      world.online.delete(PI);
+      world.publish({ id: "u1", subject: "app" as CardId }, NOW + LEASE_MS + 2);
+      // Empty the set, then tick.
+      world.sql.exec("DELETE FROM member_edges WHERE set_id = 's-empty'");
+      const swept2 = world.engine.tick(NOW + LEASE_MS + 3, () => loadGraph(world.sql));
+      expect(swept2.orphaned).toBe(1);
+      expect(world.rows().find((row) => row["event_id"] === "u1")).toMatchObject({ state: "dead" });
     }));
 });

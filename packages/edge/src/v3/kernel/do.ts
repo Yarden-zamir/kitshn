@@ -2536,9 +2536,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
 
   /**
    * The leaf of a GitHub repo (`owner/name`) that the verifier trusts but that no owner added yet. Its first op call
-   * makes the leaf `repo:<owner/name>` with the GitHub id of the repo (`repoId`, H4). The leaf holds no Wire and joins
-   * no set: an owner wires it, or puts it in a set such as `github:<owner>`, so a new repo of a trusted owner gets
-   * nothing by itself. A pause makes no leaf (K-1504).
+   * makes the leaf `repo:<owner/name>` with the GitHub id of the repo (`repoId`, H4). The leaf holds no direct Wire and
+   * joins only the automated `all:repos` set ("Repos"), so unless an owner wires `all:repos` or puts the leaf in a set
+   * such as `github:<owner>`, a new repo of a trusted owner gets nothing by itself. A pause makes no leaf (K-1504).
    */
   private repoLeaf(rawExternalId: string, repoId: string): MemberId | "paused" | "invalid" {
     const sql = this.ctx.storage.sql;
@@ -2771,6 +2771,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    */
   publish(broadcasts: readonly Broadcast[]): void {
     if (broadcasts.some(({ event }) => event.type === "graph.changed")) {
+      // Card, Room or Member deletes cascade into `event_subscriptions` via SQLite triggers; drop the in-memory cache.
+      this.eventsOnce?.invalidate();
       this.pushGrants();
       this.disconnectActiveSites();
       this.syncActionSchedules();

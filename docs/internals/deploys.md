@@ -19,7 +19,7 @@ An app repo holds a recipe, `kitshn.recipe.ts`, and a workflow file. This file h
   - The trusted refs are `trustedRefs` of the `repo` card, an exact ref or a prefix that ends in `*`. Without it: `refs/heads/main`, `refs/heads/master` and `refs/tags/*`. So a push to a feature branch is a preview. The Worker knows no card and uses the defaults; the kernel sets the flag again with the card.
   - With `previewTrust: "same-repo"`, the actor gate passes the events that need write access (`pull_request`, `push`, `workflow_dispatch`). The others need a trusted actor or an allowed run.
   - A repo leaf holds the GitHub id of its repo (`repoId` in its body). A run of the same name with another id is a repo that was made again, and the kernel refuses it. A leaf from before this rule takes the id of its first run.
-  - A new repo leaf joins no set. An owner puts it in a set such as `github:<owner>`, so a new repo of a trusted owner gets no Wire by itself.
+  - A new repo leaf holds no direct Wire and joins only the automated `all:repos` set ("Repos"). Unless an owner wires `all:repos` or puts the leaf in a set such as `github:<owner>`, a new repo of a trusted owner gets no Wire by itself.
 
 ## Compose deploys
 

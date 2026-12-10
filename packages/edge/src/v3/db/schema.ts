@@ -284,10 +284,11 @@ export const TABLES = {
   ) STRICT, WITHOUT ROWID`,
   // One row per event that one subscription takes (kernel/pubsub.ts). `(subscription_id, event_source, event_id)` is
   // the inbox of the subscriber, so an event reaches it once. `attempt` counts the leases and is the fencing token of
-  // every heartbeat and end; `snoozes` counts the leases that a snooze gave back, so `attempt - snoozes` is what the
-  // retries spent. `place_id` is the machine of the lease, or the one that `wait-for-place` waits for; `last_place_id`
-  // the machine whose lease ran out under `retry-elsewhere`, which runs it again only when no other machine can. No foreign key
-  // on it: the card may go, and the claim checks it again. Out of the state export.
+  // every heartbeat and end; `attempt_base` is `attempt` at the last replay and `snoozes` counts the leases that a
+  // snooze gave back since then, so `attempt - attempt_base - snoozes` is what the retries spent. `place_id` is the
+  // machine of the lease, or the one that `wait-for-place` waits for; `last_place_id` the machine whose lease ran out
+  // under `retry-elsewhere`, which runs it again only when no other machine can. No foreign key on it: the card may go,
+  // and the claim checks it again. Out of the state export.
   deliveries: `CREATE TABLE IF NOT EXISTS deliveries (
     id TEXT PRIMARY KEY,
     subscription_id TEXT NOT NULL REFERENCES event_subscriptions (id) ON DELETE CASCADE,
@@ -296,7 +297,8 @@ export const TABLES = {
     ${json("event")} CHECK (json_type(event) = 'object'),
     state TEXT NOT NULL CHECK (state IN (${sqlList(DELIVERY_STATES)})),
     attempt INTEGER NOT NULL DEFAULT 0 CHECK (attempt >= 0),
-    snoozes INTEGER NOT NULL DEFAULT 0 CHECK (snoozes >= 0 AND snoozes <= attempt),
+    attempt_base INTEGER NOT NULL DEFAULT 0 CHECK (attempt_base >= 0 AND attempt_base <= attempt),
+    snoozes INTEGER NOT NULL DEFAULT 0 CHECK (snoozes >= 0 AND attempt_base + snoozes <= attempt),
     place_id TEXT,
     last_place_id TEXT,
     lease_until INTEGER,

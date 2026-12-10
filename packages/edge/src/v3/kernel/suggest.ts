@@ -93,7 +93,11 @@ export function resolveSuggest(graph: Graph, suggest: Suggest | null | undefined
         ...entry,
         skipped:
           entry.skipped ??
-          (wire.asks !== undefined && asks === null ? `no Member ${wire.asks} to ask` : null),
+          (wire.asks !== undefined && asks === null
+            ? `no Member ${wire.asks} to ask`
+            : asks !== null && isSelfReportedSet(graph.members.get(asks))
+              ? `${wire.asks} ${SELF_REPORTED_SET_MESSAGE}`
+              : null),
       });
     const who = wire.who;
     switch (who.kind) {

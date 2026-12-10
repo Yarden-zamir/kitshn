@@ -182,7 +182,7 @@ export const eventOps = {
     input: SubscriptionSpecSchema,
     output: Schema.Struct({ subscriptionId: Id }),
     description:
-      "Subscribe to an event of a card or of every card of a Room. Needs event:<type> at the level of the event on the subject, and exec.run on each machine of runOn.",
+      "Subscribe to an event of a card or of every card of a Room. Needs event:<type> at the level of the event on the subject, and exec.run on at least one machine of runOn. Edge op handlers are not yet supported.",
   }),
   "subscriptions.update": defineEventOp({
     input: Schema.Struct({ subscriptionId: Id, spec: SubscriptionSpecSchema }),
