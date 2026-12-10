@@ -315,6 +315,16 @@
   font-size: 0.78rem;
   color: var(--muted);
 }
+/* A change of this Member under way (WhoInspector `changing`). */
+.who-pending {
+  justify-self: start;
+  padding: 1px 6px;
+  font-size: 0.74rem;
+  font-weight: 700;
+  border: var(--bw) dashed var(--border);
+  border-radius: var(--r-tag);
+  background: color-mix(in srgb, var(--info) 18%, var(--surface));
+}
 .who-actions,
 .who-rename {
   display: flex;

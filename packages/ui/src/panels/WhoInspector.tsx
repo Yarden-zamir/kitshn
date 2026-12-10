@@ -42,6 +42,7 @@ import { MatrixDiff, WireTags, memberIcon, timeLeft } from "../rooms/MatrixDiff.
 import { LEVEL_MARK, opensToAnyone } from "../rooms/model.ts";
 import { TargetChip, TargetPicker, targetLabel, type NewMemberLaunch } from "../rooms/NewMemberWizard.tsx";
 import type { Call, RoomsSnapshot } from "../rooms/source.ts";
+import type { PendingAction } from "../rooms/pending-actions.ts";
 import type { RoomsStore } from "../rooms/store.ts";
 import { AsksPicker, EXPIRY_PRESETS, OpsField, WireEditor, passkeyHelps } from "../rooms/WireEditor.tsx";
 import {
@@ -103,6 +104,8 @@ export interface WhoInspectorProps {
   readonly now: number;
   readonly member: Member;
   readonly store: RoomsStore;
+  /** A change of this Member, or of a Wire that it holds, under way (`memberPending`). */
+  readonly changing?: PendingAction | null | undefined;
   readonly devices: DevicesSource;
   readonly asks: readonly AskView[];
   readonly focused: boolean;
@@ -266,6 +269,11 @@ export function WhoInspector(props: WhoInspectorProps) {
                 </>
               )}
             </span>
+            {props.changing && (
+              <span className="who-pending" role="status">
+                {props.changing.passkey ? "🔑 Updating: waits for your passkey…" : "⏳ Updating…"}
+              </span>
+            )}
           </div>
         </div>
         <div className="who-actions" role="group" aria-label="Actions">

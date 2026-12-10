@@ -267,10 +267,14 @@ export function packRoom(graph: Graph, room: Room, layout: Layout, cols: number 
 }
 
 /** The top-level Rooms in map order: Private first, then by name. */
+/** The order of top-level Rooms on the canvas: Private first, then by name. */
+const topOrder = (a: Room, b: Room) =>
+  Number(b.id === PRIVATE_ROOM_ID) - Number(a.id === PRIVATE_ROOM_ID) || byName(a, b);
+
 const topRooms = (graph: Graph): Room[] =>
   mapRooms(graph)
     .filter((room) => room.parentRoomId === null)
-    .sort((a, b) => Number(b.id === PRIVATE_ROOM_ID) - Number(a.id === PRIVATE_ROOM_ID) || byName(a, b));
+    .sort(topOrder);
 
 /** The accent of each top-level Room, in turn. Private has none: it stays flush. */
 const ROOM_COLORS = ["--info", "--green", "--violet", "--pink", "--warning", "--coral"] as const;
@@ -322,8 +326,14 @@ export function layoutRoomsFrom(
   slots: Layout["slots"],
   /** The ghost cards that each top-level room shows (pending moves): its frame grows for them. */
   ghosts?: ReadonlyMap<RoomId, GhostNeed>,
+  /**
+   * Top-level Rooms that a change of this tab makes and the Worker has not answered yet: each takes the place that the
+   * new Room will take, so it lands where its ghost waited.
+   */
+  pendingRooms: readonly Room[] = [],
 ): RoomBox[] {
-  const rooms = topRooms(graph);
+  const rooms =
+    pendingRooms.length === 0 ? topRooms(graph) : [...topRooms(graph), ...pendingRooms].sort(topOrder);
   const sized = rooms.map((room) => {
     const saved = roomsLayout[room.id];
     const packed = packRoomSlots(graph, room, slots, saved?.cols ?? null);

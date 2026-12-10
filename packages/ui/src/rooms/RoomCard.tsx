@@ -33,6 +33,7 @@ import { cardFace, lookName, lookOf, type CardFace, type CardIcon } from "./face
 import { HEALTH_BADGES, alertBadge, effectiveStatus, healthText } from "./health.ts";
 import { PIP_GLYPH, PIP_TEXT, type TileLens } from "./lenses.ts";
 import { LEVEL_MARK, type GridItem } from "./model.ts";
+import { markText, markWords, type PendingMark } from "./pending-actions.ts";
 import type { FlightMove, PendingMove } from "./pending-moves.ts";
 import { OgImage, SiteFrame } from "./SitePreview.tsx";
 import { readyMeta, useSiteMeta, type SiteMeta, type SiteMetaStore } from "./site-meta.ts";
@@ -67,6 +68,8 @@ interface TileProps {
   readonly pendingMove?: PendingMove | FlightMove | undefined;
   /** A click on the pending sticker: opens the dialog of the move. */
   readonly onOpenMove?: OpenMove | undefined;
+  /** A change of this tab to this card or Folder waits for the Worker (a delete, a rename, an access change). */
+  readonly pendingMark?: PendingMark | undefined;
 }
 
 const place = (rect: GridRect, pushedTo: TileProps["pushedTo"]) => {
@@ -129,7 +132,7 @@ export const wirePill = (
   );
 
 /** `Pending move to Home lab (asks dana)`: the tooltip and the accessible name of the pending sticker. */
-export const pendingText = (move: PendingMove | FlightMove) =>
+export const pendingText = (move: PendingMove | FlightMove): string =>
   "flight" in move
     ? `Moving to ${move.to.name}${move.flight.passkey ? " (waits for your passkey)" : ""}`
     : `Pending move to ${move.to.name} (${move.mine ? `asks ${move.ask.approver}` : `from ${move.ask.caller.name}`})`;
@@ -171,6 +174,22 @@ const pendingSticker = (
   );
 
 type OpenMove = (askId: PendingMove["ask"]["id"]) => void;
+
+/** The `⏳ Deleting…` sticker of a change under way, in the marks of its tile. A source card of a flow has none. */
+export const markSticker = (mark: PendingMark | undefined, tips: boolean) =>
+  mark !== undefined &&
+  mark.label !== "" &&
+  tip(
+    tips,
+    markWords(mark),
+    <span className={cx("pending-sticker", "mark", `mark-${mark.tone}`)} aria-hidden="true">
+      <span className="clip">{markText(mark)}</span>
+    </span>,
+  );
+
+/** The tile classes of a change under way. */
+export const markClasses = (mark: PendingMark | undefined) =>
+  mark === undefined ? false : cx("pending-mark", `mark-${mark.tone}`, mark.passkey && "mark-passkey");
 
 const reachMark = (reach: Level | null | undefined) =>
   reach && <span className={cx("tier-mark", `tier-${reach}`)}>{LEVEL_MARK[reach]}</span>;
@@ -569,6 +588,7 @@ export const RoomCard = memo(function RoomCard(props: RoomCardProps) {
           ...(props.lanPort === undefined ? [] : [`LAN · Everyone on port ${props.lanPort}`]),
           ...(activity ? [activityLabel(activity)] : []),
           ...(props.pendingMove ? [pendingText(props.pendingMove)] : []),
+          ...(props.pendingMark && props.pendingMark.label !== "" ? [markWords(props.pendingMark)] : []),
           ...lensWords(props.lens),
         ].join(", ")}
         aria-pressed={props.selected}
@@ -589,6 +609,7 @@ export const RoomCard = memo(function RoomCard(props: RoomCardProps) {
           props.lifted && "lifted",
           props.bloomed ? "bloomed" : props.landed && "landed",
           props.pendingMove && "pending-out",
+          markClasses(props.pendingMark),
         )}
         style={style}
         onPointerDown={(event) => onPointerDown(card, rect, event)}
@@ -622,6 +643,7 @@ export const RoomCard = memo(function RoomCard(props: RoomCardProps) {
               {wirePill(props.directWires, "card", { tips, directPublic: props.directPublic })}
               {props.lanPort !== undefined && lanPill(props.lanPort, tips)}
               {pendingSticker(props.pendingMove, props.onOpenMove, tips)}
+              {markSticker(props.pendingMark, tips)}
             </>
           }
         />
@@ -769,6 +791,7 @@ export const FolderTile = memo(function FolderTile(props: FolderTileProps) {
         `Folder ${room.name}, ${cards.length} cards`,
         ...(props.directPublic ? ["public"] : []),
         ...(props.pendingMove ? [pendingText(props.pendingMove)] : []),
+        ...(props.pendingMark && props.pendingMark.label !== "" ? [markWords(props.pendingMark)] : []),
       ].join(", ")}
       aria-expanded={props.open}
       data-folder={room.id}
@@ -782,6 +805,7 @@ export const FolderTile = memo(function FolderTile(props: FolderTileProps) {
         props.lifted && "lifted",
         props.landed && "landed",
         props.pendingMove && "pending-out",
+        markClasses(props.pendingMark),
       )}
       style={place(rect, props.pushedTo)}
       onPointerDown={(event) => onPointerDown(item, event)}
@@ -801,6 +825,7 @@ export const FolderTile = memo(function FolderTile(props: FolderTileProps) {
             {reachMark(props.reach)}
             {wirePill(props.directWires, "Folder", { tips, directPublic: props.directPublic })}
             {pendingSticker(props.pendingMove, props.onOpenMove, tips)}
+            {markSticker(props.pendingMark, tips)}
           </>
         }
       />

@@ -30,12 +30,22 @@ const MODES: Record<
 const RESUME: OpInput<"pause.set"> = { paused: false };
 
 /** The topbar control: red while kitshn runs, yellow while it is paused. */
+/** `Pausing…`: what the topbar button says while a change to `mode` waits for the Worker. */
+const PENDING_WORDS: Record<PauseMode, string> = {
+  off: "Resuming…",
+  pause: "Pausing…",
+  lockdown: "Locking down…",
+};
+
 export function BigRedButton({
   mode,
+  pending,
   disabled,
   onOpen,
 }: {
   readonly mode: PauseMode;
+  /** A change of the pause mode under way: the button names it, with `🔑` while it waits for the passkey. */
+  readonly pending?: { readonly mode: PauseMode; readonly passkey: boolean } | null;
   readonly disabled: boolean;
   readonly onOpen: () => void;
 }) {
@@ -45,10 +55,15 @@ export function BigRedButton({
       variant={mode === "off" ? "danger" : "primary"}
       className="big-red"
       aria-haspopup="dialog"
+      aria-busy={Boolean(pending)}
       disabled={disabled}
       onClick={onOpen}
     >
-      {mode === "off" ? "■ Pause…" : "▶ Resume…"}
+      {pending
+        ? `${pending.passkey ? "🔑" : "⏳"} ${PENDING_WORDS[pending.mode]}`
+        : mode === "off"
+          ? "■ Pause…"
+          : "▶ Resume…"}
     </Button>
   );
 }

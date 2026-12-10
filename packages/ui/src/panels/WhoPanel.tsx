@@ -12,6 +12,7 @@ import type { DevicesSource } from "../rooms/devices.ts";
 import type { EntityNav } from "../rooms/EntityText.tsx";
 import type { NewMemberLaunch } from "../rooms/NewMemberWizard.tsx";
 import type { RoomsSnapshot } from "../rooms/source.ts";
+import { memberPending, type PendingAction } from "../rooms/pending-actions.ts";
 import type { RoomsStore } from "../rooms/store.ts";
 import { WHO_KINDS, memberSummaries, type WhoFilter } from "../rooms/who-model.ts";
 import { WhoDirectory } from "./WhoDirectory.tsx";
@@ -23,6 +24,8 @@ export interface WhoPanelProps {
   readonly snapshot: RoomsSnapshot;
   readonly now: number;
   readonly store: RoomsStore;
+  /** The changes of this tab under way (`useRooms().actions`): the inspector says when one changes its Member. */
+  readonly actions?: readonly PendingAction[] | undefined;
   readonly devices: DevicesSource;
   /** The pending Asks that the viewer answers and those that the viewer made. */
   readonly asks: readonly AskView[];
@@ -188,6 +191,7 @@ export function WhoPanel(props: WhoPanelProps) {
               now={now}
               member={selected}
               store={props.store}
+              changing={memberPending(props.actions ?? [], selected.id)}
               devices={props.devices}
               asks={props.asks}
               focused={focused}

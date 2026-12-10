@@ -102,12 +102,12 @@ describe("placeMoves", () => {
       throw new Error("no free slot in Home lab");
     })();
     const occupiedSlot = { col: plainHome.items[0]!.rect.col, row: plainHome.items[0]!.rect.row, w: 1, h: 1 };
+    let id = 0;
     const flight = (cardId: CardId, slot?: { col: number; row: number; w: number; h: number }) => ({
-      cardId,
-      toRoomId: "home-lab" as RoomId,
-      batch: 1,
+      id: (id += 1),
+      steps: [{ kind: "card.move" as const, cardId, toRoomId: "home-lab" as RoomId, slot }],
       passkey: true,
-      slot,
+      created: [],
     });
     const inside = flightMoves(graph, [flight(docsCard.id, freeSlot)]);
     const boxes = layoutRoomsFrom(graph, {}, {}, ghostCounts(inside));

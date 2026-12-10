@@ -1,11 +1,11 @@
 // The moves that wait: pending `card.move` and `room.move` Asks, read from the exact Ask text (`<op> <canonical JSON
-// input>`, askText in packages/edge/src/v3/kernel/asks.ts), and the card moves of this tab that wait for the Worker
-// (`Flight`, store.ts). The map draws each one as a ghost at the destination with a connector from the origin.
+// input>`, askText in packages/edge/src/v3/kernel/asks.ts), and the card and Folder moves of this tab that wait for the
+// Worker (pending-actions.ts). The map draws each one as a ghost at the destination with a connector from the origin.
 import type { Card, CardId, Graph, Room, RoomId } from "@kitshn/core/client";
 import { statusAt, type AskView } from "../ask/model.ts";
 import { cardFace } from "./face.ts";
 import type { GhostNeed } from "./model.ts";
-import type { Flight, FlightSlot } from "./store.ts";
+import type { FlightSlot, PendingAction } from "./pending-actions.ts";
 
 export type MoveSubject =
   { readonly kind: "card"; readonly card: Card } | { readonly kind: "folder"; readonly room: Room };
@@ -23,20 +23,51 @@ export interface PendingMove extends MovePath {
   readonly mine: boolean;
 }
 
-/** A card move of this tab that waits for the Worker, or for the viewer's passkey. */
+/** A card or Folder move of this tab that waits for the Worker, or for the viewer's passkey. */
 export interface FlightMove extends MovePath {
-  readonly flight: Flight;
+  readonly flight: {
+    /** Unique among the moves under way: the action and what moves. */
+    readonly key: string;
+    readonly passkey: boolean;
+    /** The dropped slot that the ghost waits in (a card dropped on a top-level Room). */
+    readonly slot?: FlightSlot | undefined;
+  };
 }
 
-/** The card moves under way that the map can draw: a card it sees, into another Room it sees. */
-export function flightMoves(graph: Graph, flights: readonly Flight[]): FlightMove[] {
-  return flights.flatMap((flight) => {
-    const card = graph.cards.get(flight.cardId);
-    const from = card && graph.rooms.get(card.roomId);
-    const to = graph.rooms.get(flight.toRoomId);
-    if (!card || !from || !to || from.id === to.id) return [];
-    return [{ flight, subject: { kind: "card", card }, from, to }];
-  });
+/** The moves under way that the map can draw: a card or Folder it sees, into another Room it sees. */
+export function flightMoves(graph: Graph, actions: readonly PendingAction[]): FlightMove[] {
+  return actions.flatMap((action) =>
+    action.steps.flatMap((step): FlightMove[] => {
+      const to =
+        step.kind === "card.move" || step.kind === "room.move" ? graph.rooms.get(step.toRoomId) : undefined;
+      if (to === undefined) return [];
+      const flight = (id: string, slot?: FlightSlot) => ({
+        key: `${action.id}-${id}`,
+        passkey: action.passkey,
+        slot,
+      });
+      if (step.kind === "card.move") {
+        const card = graph.cards.get(step.cardId);
+        const from = card && graph.rooms.get(card.roomId);
+        if (!card || !from || from.id === to.id) return [];
+        return [{ flight: flight(card.id, step.slot), subject: { kind: "card", card }, from, to }];
+      }
+      if (step.kind !== "room.move") return [];
+      const room = graph.rooms.get(step.roomId);
+      const from = room?.parentRoomId == null ? undefined : graph.rooms.get(room.parentRoomId);
+      if (!room || !from || from.id === to.id) return [];
+      return [{ flight: flight(room.id), subject: { kind: "folder", room }, from, to }];
+    }),
+  );
+}
+
+/** A ghost tile that waits in a Room with no move to it: a card or Folder that an action of this tab makes. */
+export interface Arrival {
+  readonly key: string;
+  /** The Room or Folder that it lands in. A Folder's ghost waits in the Folder's Room. */
+  readonly to: Room;
+  /** The free slot of a top-level Room that it was dropped on. */
+  readonly slot: FlightSlot | null;
 }
 
 type MoveInput =
@@ -111,14 +142,20 @@ export function pendingMoves(
 }
 
 /** The dropped slot that the ghost of `move` waits in: only a card move of this tab dropped on a top-level Room has one. */
-export const ghostSlot = (move: MovePath): FlightSlot | null =>
-  "flight" in move && move.to.parentRoomId === null ? ((move as FlightMove).flight.slot ?? null) : null;
+export const ghostSlot = (move: MovePath | Arrival): FlightSlot | null =>
+  "slot" in move
+    ? move.to.parentRoomId === null
+      ? move.slot
+      : null
+    : "flight" in move && move.to.parentRoomId === null
+      ? ((move as FlightMove).flight.slot ?? null)
+      : null;
 
 /**
  * The ghost cards that each top-level Room shows: a move into a Folder lands in the Folder's Room. A ghost with a
  * dropped slot waits in that slot, so it adds no row unless the slot reaches below the grid (`bottom`).
  */
-export function ghostCounts(moves: readonly MovePath[]): Map<RoomId, GhostNeed> {
+export function ghostCounts(moves: readonly (MovePath | Arrival)[]): Map<RoomId, GhostNeed> {
   const needs = new Map<RoomId, GhostNeed>();
   for (const move of moves) {
     const top = move.to.parentRoomId ?? move.to.id;

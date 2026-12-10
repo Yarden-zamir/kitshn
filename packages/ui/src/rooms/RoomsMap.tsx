@@ -165,7 +165,16 @@ import { FolderFace, FolderTile, GhostTile, RoomCard } from "./RoomCard.tsx";
 import { addressUrl } from "../viewers/AddressPill.tsx";
 import { cardFace } from "./face.ts";
 import type { RoomsSnapshot } from "./source.ts";
-import { moveCards, type Flight, type MoveOptions, type useRooms } from "./store.ts";
+import { moveCards, type MoveOptions, type RoomsStore, type useRooms } from "./store.ts";
+import {
+  accessPending,
+  markText,
+  markWords,
+  pendingMarks,
+  type PendingAction,
+  type PendingMark,
+} from "./pending-actions.ts";
+import { PendingActionLayer, flowLinks, pendingActionPlan } from "./PendingActions.tsx";
 import {
   FlightMoveLayer,
   PendingMoveDialog,
@@ -547,10 +556,13 @@ export interface RoomsMapProps {
   readonly now: number;
   readonly store: Pick<
     ReturnType<typeof useRooms>,
-    "run" | "runCall" | "runBatch" | "setNotice" | "siteMeta"
+    "run" | "runCall" | "runBatch" | "setNotice" | "siteMeta" | "trackAction"
   >;
-  /** The card moves of this tab under way (`useRooms().flights`): each draws as a pending move until it ends. */
-  readonly flights?: readonly Flight[];
+  /**
+   * The changes of this tab under way (`useRooms().actions`): a move draws as a pending move, a new card, Folder or
+   * Room as a ghost, and a delete, rename or access change as a mark on its tile, until it ends.
+   */
+  readonly actions?: readonly PendingAction[];
   /** The job or upload that runs on each card. */
   readonly activity: ReadonlyMap<CardId, Activity>;
   /** The selected cards: a click selects one and opens it, Shift, ⌘ or Ctrl and a click or a marquee select several. */
@@ -593,7 +605,7 @@ export interface RoomsMapProps {
 }
 
 const NO_ASKS: readonly AskView[] = [];
-const NO_FLIGHTS: readonly Flight[] = [];
+const NO_ACTIONS: readonly PendingAction[] = [];
 
 /** What the command palette asks of the map. */
 export interface RoomsMapHandle {
@@ -634,7 +646,7 @@ export function RoomsMap(props: RoomsMapProps) {
     spotlight,
     now,
     store,
-    flights,
+    actions: actionsGiven,
     activity,
     selection,
     onSelect,
@@ -853,29 +865,54 @@ export function RoomsMap(props: RoomsMapProps) {
     [graph, asksToAnswer, myAsks, now],
   );
   const moves = pendingOnMap ? everyPending : NO_MOVES;
-  // The moves under way show even with the pending moves hidden: they end by themselves in a moment.
-  const flying = useMemo(() => flightMoves(graph, flights ?? NO_FLIGHTS), [graph, flights]);
+  const actions = actionsGiven ?? NO_ACTIONS;
+  // The changes under way show even with the pending moves hidden: they end by themselves in a moment.
+  const flying = useMemo(() => flightMoves(graph, actions), [graph, actions]);
   const allMoves = useMemo(() => [...moves, ...flying], [moves, flying]);
+  const actionPlan = useMemo(() => pendingActionPlan(graph, actions), [graph, actions]);
   // A string key, so the clock tick that rebuilds `moves` does not lay the rooms out again.
-  const ghostKey = JSON.stringify([...ghostCounts(allMoves)]);
-  const boxes = useMemo(
+  const ghostKey = JSON.stringify([...ghostCounts([...allMoves, ...actionPlan.arrivals])]);
+  const ghostRoomsKey = JSON.stringify(actionPlan.rooms.map((ghost) => ghost.room));
+  /** Every top-level box, the ghosts of new Rooms included: a ghost takes the place that its Room will take. */
+  const laidOut = useMemo(
     () =>
       layoutRoomsFrom(
         graph,
         layout.rooms,
         layout.slots,
         new Map(JSON.parse(ghostKey) as [RoomId, GhostNeed][]),
+        JSON.parse(ghostRoomsKey) as Room[],
       ),
-    [graph, layout.rooms, layout.slots, ghostKey],
+    [graph, layout.rooms, layout.slots, ghostKey, ghostRoomsKey],
   );
+  const boxes = useMemo(() => laidOut.filter((box) => graph.rooms.has(box.room.id)), [laidOut, graph]);
   const pendingPlan = useMemo(() => {
-    const { places, extraRows } = placeMoves(graph, boxes, allMoves);
+    const { places, arrivals, extraRows } = placeMoves(graph, boxes, allMoves, actionPlan.arrivals);
+    const ghostRooms = actionPlan.rooms.flatMap((ghost) => {
+      const box = laidOut.find((each) => each.room.id === ghost.room.id);
+      return box ? [{ ghost, box }] : [];
+    });
     return {
       extraRows,
       asks: places.flatMap((place) => ("ask" in place.move ? [{ ...place, move: place.move }] : [])),
       flights: places.flatMap((place) => ("flight" in place.move ? [{ ...place, move: place.move }] : [])),
+      arrivals: actionPlan.arrivals.flatMap((ghost) => {
+        const box = arrivals.get(ghost.key);
+        return box ? [{ ghost, box }] : [];
+      }),
+      ghostRooms,
+      links: flowLinks(graph, [...boxes, ...ghostRooms.map(({ box }) => box)], actionPlan.flows, arrivals),
     };
-  }, [graph, boxes, allMoves]);
+  }, [graph, boxes, laidOut, allMoves, actionPlan]);
+  /** The mark of each card, Folder and Room that a change under way touches in place (a delete, a rename, access). */
+  const marks = useMemo(() => {
+    const byTarget = pendingMarks(actions, (cardId) => {
+      const card = graph.cards.get(cardId);
+      return card ? cardFace(card).title : cardId;
+    });
+    for (const [key, mark] of actionPlan.created) byTarget.set(key, mark);
+    return byTarget;
+  }, [actions, graph, actionPlan]);
   /** The pending move of each card and Folder that waits to leave. The first Ask wins when two move the same one. */
   const pendingFrom = useMemo(() => {
     const byTarget = new Map<string, PendingMove | FlightMove>();
@@ -1380,60 +1417,78 @@ export function RoomsMap(props: RoomsMapProps) {
 
   /**
    * Moves cards; a Folder that they leave empty goes, and its window closes. When the rule preview already says the
-   * move needs a passkey, the first call goes through the passkey app, so the move never shows `Moving…` first.
+   * move needs a passkey, the store sends the first call through the passkey app, so it never shows `Moving…` first.
    */
   const moveAll = async (
     cards: readonly Card[],
     toRoomId: RoomId,
     intent?: string,
     options: Omit<MoveOptions, "intent" | "passkey"> = {},
+    on: RoomsStore = store,
   ) => {
-    const passkey =
-      moveGate(graph, snapshot.viewer, cards, toRoomId, Date.now(), gateOpts).kind === "passkey";
-    const { ok, dismantled } = await moveCards(store, graph, cards, toRoomId, {
-      ...options,
-      intent,
-      passkey,
-    });
+    const { ok, dismantled } = await moveCards(on, graph, cards, toRoomId, { ...options, intent });
     if (dismantled.length > 0) setOpenFolder((id) => (id !== null && dismantled.includes(id) ? null : id));
     return ok;
   };
 
-  /** ⌘+Drag = Sum: a new independent Room with `wires(A) ∪ wires(B)`, then the card moves into it. */
-  const sum = async (card: Card, to: RoomId) => {
+  /**
+   * ⌘+Drag = Sum: a new independent Room with `wires(A) ∪ wires(B)`, then the card moves into it. One pending action
+   * from the first op to the last, so the map shows the new Room and the card on its way with no gap between them.
+   */
+  const sum = (card: Card, to: RoomId) => {
     const from = card.roomId;
     const wires = sumWires(graph, from, to, Date.now());
     const name = `${roomName(from)} + ${roomName(to)}`.slice(0, 80);
-    const created = await store.run("room.create", { name, parentRoomId: null });
-    if (!created.ok) return;
-    const roomId = created.data.roomId;
-    for (const wire of wires) {
-      const set = await store.run("wire.set", {
-        ...wire,
-        wireId: null,
-        targetKind: "room",
-        targetId: roomId,
-      });
-      if (!set.ok) return;
-    }
-    if (await moveAll([card], roomId))
-      store.setNotice(`Made ${name} with ${wires.length} Wires and moved ${cardFace(card).title} in.`);
+    const step = { kind: "create-room", name, parentRoomId: null, cardIds: [card.id] } as const;
+    return store.trackAction([step], async (tracked) => {
+      const created = await tracked.run("room.create", { name, parentRoomId: null });
+      if (!created.ok) return;
+      const roomId = created.data.roomId;
+      for (const wire of wires) {
+        const set = await tracked.run("wire.set", {
+          ...wire,
+          wireId: null,
+          targetKind: "room",
+          targetId: roomId,
+        });
+        if (!set.ok) return;
+      }
+      if (await moveAll([card], roomId, undefined, {}, tracked))
+        store.setNotice(`Made ${name} with ${wires.length} Wires and moved ${cardFace(card).title} in.`);
+    });
   };
 
-  const makeFolder = async (cards: readonly Card[], intent: Extract<DropIntent, { kind: "folder-new" }>) => {
-    const created = await store.run("room.create", {
+  /**
+   * A card dropped on a card: a new Folder in the dropped slot, then both cards move in. One pending action draws the
+   * ghost Folder and the cards on their way from the first op to the last.
+   */
+  const makeFolder = (cards: readonly Card[], intent: Extract<DropIntent, { kind: "folder-new" }>) => {
+    const all = [intent.target, ...cards];
+    const { col, row } = intent.slot;
+    const slot = { col, row, w: 1, h: 1 } as const;
+    const step = {
+      kind: "create-room",
       name: "New folder",
       parentRoomId: intent.roomId,
+      cardIds: all.map((card) => card.id),
+      slot,
+    } as const;
+    return store.trackAction([step], async (tracked) => {
+      const [created] = await tracked.runBatch(
+        [{ name: "room.create", input: { name: "New folder", parentRoomId: intent.roomId } }],
+        {
+          // The slot saves in the render that shows the new Folder, so it lands where its ghost waited.
+          onCommit: ([result]) => {
+            if (result?.ok !== true || !("roomId" in result.data)) return;
+            const slotKey = targetKey(roomTarget(result.data.roomId));
+            onLayout((current) => ({ ...current, slots: { ...current.slots, [slotKey]: slot } }));
+          },
+        },
+      );
+      if (created?.ok !== true || !("roomId" in created.data)) return;
+      const folderId = created.data.roomId;
+      if (await moveAll(all, folderId, undefined, {}, tracked)) setOpenFolder(folderId);
     });
-    if (!created.ok) return;
-    const folderId = created.data.roomId;
-    const { col, row } = intent.slot;
-    const slotKey = targetKey(roomTarget(folderId));
-    onLayout((current) => ({
-      ...current,
-      slots: { ...current.slots, [slotKey]: { col, row, w: 1, h: 1 } },
-    }));
-    if (await moveAll([intent.target, ...cards], folderId)) setOpenFolder(folderId);
   };
 
   /** Says that the Room under a drop is gone: another tab deleted it while the drag ran. */
@@ -2533,6 +2588,7 @@ export function RoomsMap(props: RoomsMapProps) {
           directPublic={directPublic.has(targetKey(roomTarget(item.room.id)))}
           open={openFolder === item.room.id}
           pendingMove={pendingFrom.get(item.rect.id)}
+          pendingMark={marks.get(item.rect.id)}
           onOpenMove={setOpenMoveId}
           lifted={drag?.kind === "folder" && drag.moved && drag.folder.room.id === item.room.id}
           landed={landed === item.rect.id}
@@ -2567,6 +2623,7 @@ export function RoomsMap(props: RoomsMapProps) {
         lit={litCards.has(card.id)}
         bloomed={bloomed.has(card.id)}
         pendingMove={pendingFrom.get(item.rect.id)}
+        pendingMark={marks.get(item.rect.id)}
         onOpenMove={setOpenMoveId}
         selected={chosen.has(card.id)}
         lifted={
@@ -3196,6 +3253,7 @@ export function RoomsMap(props: RoomsMapProps) {
             const recommendedHoistCount = recommendedHoistCounts.get(box.room.id) ?? 0;
             const isRenaming = renaming?.roomId === box.room.id;
             const items = roomItems(box);
+            const mark: PendingMark | undefined = marks.get(targetKey(roomTarget(box.room.id)));
             return (
               <section
                 key={box.room.id}
@@ -3216,6 +3274,7 @@ export function RoomsMap(props: RoomsMapProps) {
                   dropRoom === box.room.id && "over drop-target",
                   movingRooms.has(box.room.id) && "moving",
                   nesting === box.room.id && "over-combine",
+                  mark && cx("pending-mark", `mark-${mark.tone}`, mark.passkey && "mark-passkey"),
                 )}
                 style={
                   {
@@ -3277,6 +3336,15 @@ export function RoomsMap(props: RoomsMapProps) {
                         <span className="count">{box.cardCount}</span>
                         {box.isPrivate && <span className="room-note">· 0 Wires</span>}
                       </button>
+                      {mark && mark.label !== "" && (
+                        <span
+                          role="status"
+                          className={cx("pending-sticker", "mark", `mark-${mark.tone}`)}
+                          aria-label={`${box.room.name}: ${markWords(mark)}`}
+                        >
+                          <span className="clip">{markText(mark)}</span>
+                        </span>
+                      )}
                       {isPublic && (
                         <Tooltip content={PUBLIC_ROOM_TIP}>
                           <span className="room-public" role="img" aria-label="Public">
@@ -3373,6 +3441,11 @@ export function RoomsMap(props: RoomsMapProps) {
 
           <PendingMoveLayer places={pendingPlan.asks} onOpen={setOpenMoveId} />
           <FlightMoveLayer places={pendingPlan.flights} />
+          <PendingActionLayer
+            arrivals={pendingPlan.arrivals}
+            rooms={pendingPlan.ghostRooms}
+            links={pendingPlan.links}
+          />
           <LensOverlay prepared={prepared} resolved={resolved} anchors={anchors} graph={graph} />
 
           {folder && folderParent && windowPlace && folderPack && (
@@ -3455,6 +3528,7 @@ export function RoomsMap(props: RoomsMapProps) {
             runBatch={store.runBatch}
             store={store}
             dropTier={dropTier(matrix)}
+            pending={accessPending(actions, matrix)}
             highlight={who}
             nav={matrixNav}
             onNewMember={onNewMember}

@@ -2,7 +2,6 @@
 // Private for owners, or the first Room the viewer can create in.
 import type { CardId, Graph, JsonObject, RoomId } from "@kitshn/core/client";
 import { useState } from "react";
-import { resultNotice } from "../lib/op.ts";
 import { Button } from "../primitives/Button.tsx";
 import { cx } from "../primitives/cx.ts";
 import { Dialog } from "../primitives/Dialog.tsx";
@@ -101,38 +100,25 @@ export function NewCardDialog({ graph, snapshot, now, run, onCreated, onClose }:
       rooms.find((each) => gateFor(each.id).kind !== "deny");
     return room?.id ?? PRIVATE_ROOM_ID;
   });
-  const [alert, setAlert] = useState<string | null>(null);
-  const [sending, setSending] = useState(false);
 
   const title = name.trim();
   const badFileName = choice === "file" && title !== "" && !isValidFileName(title);
   const gate = gateFor(roomId);
-  const ready = title !== "" && !badFileName && gate.kind !== "deny" && !sending;
+  const ready = title !== "" && !badFileName && gate.kind !== "deny";
 
+  /**
+   * Closes at once: the map draws the new card as a ghost in its Room until the Worker answers, and the store shows a
+   * refusal or an Ask as the map notice.
+   */
   const create = async () => {
-    setSending(true);
-    setAlert(null);
-    try {
-      const created = await run("card.create", {
-        name: title,
-        roomId,
-        placeId: null,
-        capabilities: PRESETS[choice](title),
-      });
-      if (created.ok) {
-        onClose();
-        onCreated(created.data.cardId, roomId);
-      } else if ("askId" in created) {
-        // The store already shows the Ask notice; close so a second click cannot open a duplicate Ask.
-        onClose();
-      } else {
-        setAlert(resultNotice(created));
-      }
-    } catch (error) {
-      setAlert(String(error));
-    } finally {
-      setSending(false);
-    }
+    onClose();
+    const created = await run("card.create", {
+      name: title,
+      roomId,
+      placeId: null,
+      capabilities: PRESETS[choice](title),
+    });
+    if (created.ok) onCreated(created.data.cardId, roomId);
   };
 
   return (
@@ -214,11 +200,6 @@ export function NewCardDialog({ graph, snapshot, now, run, onCreated, onClose }:
           </p>
         )}
         {gate.kind !== "allow" && <GateTag gate={gate} />}
-        {alert !== null && (
-          <p className="matrix-alert" role="alert">
-            {alert}
-          </p>
-        )}
       </form>
     </Dialog>
   );

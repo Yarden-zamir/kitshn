@@ -48,7 +48,12 @@ describe("New Room and Room controls", () => {
     await userEvent.type(within(form).getByLabelText("Name"), "Garden");
     await userEvent.click(within(form).getByRole("switch", { name: /Public/ }));
     await userEvent.click(within(form).getByRole("button", { name: "Create Room" }));
-    expect(call).toHaveBeenCalledWith("room.create", { name: "Garden", parentRoomId: null });
+    // The demo owner's Wire on the top Room needs a passkey, so the map sends it through the passkey app at once.
+    expect(call).toHaveBeenCalledWith(
+      "room.create",
+      { name: "Garden", parentRoomId: null },
+      { passkey: true },
+    );
     // Public is a full-level view Wire of everyone on the new Room.
     expect(call).toHaveBeenCalledWith(
       "wire.set",
@@ -59,6 +64,7 @@ describe("New Room and Room controls", () => {
         ops: null,
         endsAt: null,
       }),
+      { passkey: true },
     );
     expect(await room("Garden")).toBeTruthy();
     expect(screen.queryByRole("dialog", { name: "New Room" })).toBeNull();
@@ -95,14 +101,18 @@ describe("Member editor", () => {
     await userEvent.type(within(form).getByLabelText("Service token client id"), "abc.access");
     await userEvent.type(within(form).getByLabelText(/Access service token id/), "tok-1");
     await userEvent.click(within(form).getByRole("button", { name: "Just create" }));
-    expect(call).toHaveBeenCalledWith("member.set", {
-      memberId: null,
-      name: "ci-bot",
-      kind: "leaf",
-      verifier: "token",
-      externalId: "abc.access",
-      serviceTokenId: "tok-1",
-    });
+    expect(call).toHaveBeenCalledWith(
+      "member.set",
+      {
+        memberId: null,
+        name: "ci-bot",
+        kind: "leaf",
+        verifier: "token",
+        externalId: "abc.access",
+        serviceTokenId: "tok-1",
+      },
+      { passkey: true },
+    );
     // The new Member takes the selection of the panel.
     expect(await within(members(who)).findByRole("option", { name: /^ci-bot/, selected: true })).toBeTruthy();
   });
@@ -120,6 +130,7 @@ describe("Member editor", () => {
     expect(call).toHaveBeenCalledWith(
       "member.set",
       expect.objectContaining({ kind: "set", name: "everyone", memberIds: ["family", "you"] }),
+      { passkey: true },
     );
 
     await userEvent.click(await within(members(who)).findByRole("option", { name: /^family/ }));
@@ -352,7 +363,7 @@ describe("deletes", () => {
     await waitFor(() => expect(undo.disabled).toBe(false));
     await userEvent.click(screen.getByRole("button", { name: "Room Garden actions" }));
     await userEvent.click(screen.getByRole("menuitem", { name: "Delete room" }));
-    expect(call).toHaveBeenCalledWith("room.delete", { roomId: expect.any(String) });
+    expect(call).toHaveBeenCalledWith("room.delete", { roomId: expect.any(String) }, { passkey: true });
     await waitFor(() => expect(screen.queryByRole("region", { name: "Room Garden" })).toBeNull());
   });
 });
@@ -457,7 +468,7 @@ describe("topbar + menu", () => {
         .getAttribute("aria-pressed"),
     ).toBe("true");
     await userEvent.type(within(form).getByLabelText("Name (optional)"), "garage{Enter}");
-    expect(call).toHaveBeenLastCalledWith("machine.join", { name: "garage" });
+    expect(call).toHaveBeenLastCalledWith("machine.join", { name: "garage" }, { passkey: true });
     expect((await within(form).findByLabelText("Join command")).textContent).toContain("kjt_demo0001");
     expect(within(form).getByText(/lands in Private/)).toBeTruthy();
     await userEvent.click(within(form).getByRole("button", { name: "Close" }));
@@ -468,7 +479,7 @@ describe("topbar + menu", () => {
       within(within(again).getByRole("group", { name: "Room" })).getByRole("button", { name: "Machines" }),
     );
     await userEvent.click(within(again).getByRole("button", { name: "Make join command" }));
-    expect(call).toHaveBeenLastCalledWith("machine.join", { roomId: "machines" });
+    expect(call).toHaveBeenLastCalledWith("machine.join", { roomId: "machines" }, { passkey: true });
     expect(await within(again).findByText(/lands in Machines/)).toBeTruthy();
   });
 
@@ -545,12 +556,16 @@ describe("topbar + menu", () => {
     );
     await userEvent.type(within(form).getByLabelText("Name"), "OpenAI API");
     await userEvent.click(within(form).getByRole("button", { name: "Create card" }));
-    expect(call).toHaveBeenCalledWith("card.create", {
-      name: "OpenAI API",
-      roomId: "private",
-      placeId: null,
-      capabilities: { proxy: {} },
-    });
+    expect(call).toHaveBeenCalledWith(
+      "card.create",
+      {
+        name: "OpenAI API",
+        roomId: "private",
+        placeId: null,
+        capabilities: { proxy: {} },
+      },
+      { passkey: true },
+    );
     const panel = await dialog("OpenAI API");
     expect(within(panel).getByText("Not configured")).toBeTruthy();
     expect(within(panel).getByRole("form", { name: "Proxy config" })).toBeTruthy();
