@@ -254,7 +254,10 @@ describe("resolveProxy", () => {
       wire("grant", { card: "vault" }, "alice", { level: "use" }),
     ];
     const { deps: d, reads } = deps({ wires: revoked });
-    expect(await refusal(resolveProxy(d, "bob" as MemberId, "api", "POST"))).toEqual([403, "refused"]);
+    const stopped = await resolveProxy(d, "bob" as MemberId, "api", "POST");
+    expect(stopped.ok ? null : [stopped.status, stopped.code]).toEqual([403, "refused"]);
+    // A `use` caller never learns the name of the key.
+    expect(stopped.ok ? "" : stopped.message).not.toContain("KEY");
     expect(reads).toEqual([]);
     expect(await refusal(resolve({ pauseMode: "pause" }))).toEqual([503, "paused"]);
     expect(await refusal(resolve({}, "bob", "GET"))).toEqual([405, "invalid"]);

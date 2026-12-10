@@ -95,9 +95,14 @@ async function read(bucket: ResticBucket, key: string, request: Request): Promis
     "content-type": "application/octet-stream",
   });
   if (range === null || range.offset === 0) {
-    // restic asks for `bytes=0-` to read a whole file, which also covers an empty one.
+    // restic asks for `bytes=0-` to read a whole file. An empty file has no byte 0, so a range of it is not satisfiable
+    // (RFC 9110 section 14.1.1); restic reads an empty file with no Range header.
     const object = await bucket.get(key, range?.length === undefined ? {} : { range });
     if (object === null) return plain("Not found.", 404);
+    if (range !== null && object.size === 0) {
+      headers.set("content-range", "bytes */0");
+      return plain("The file is empty.", 416, headers);
+    }
     const length = range?.length === undefined ? object.size : Math.min(range.length, object.size);
     headers.set("content-length", String(length));
     if (range === null) return new Response(object.body, { headers });

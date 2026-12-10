@@ -22,7 +22,11 @@ function setup() {
   const registry = createRegistry([
     clipboardPlugin({
       store,
-      cards: cardsOf({ id: "box", kind: "place", body: {} }, { id: "notes", kind: "file", body: {} }),
+      cards: cardsOf(
+        { id: "box", kind: "place", body: {} },
+        { id: "place-edge", kind: "place", body: {} },
+        { id: "notes", kind: "file", body: {} },
+      ),
       principalOf: (memberId) => principals[memberId] ?? memberId,
       nameOf: (memberId) => `name of ${memberId}`,
     }),
@@ -129,9 +133,10 @@ describe("clipboard ops", () => {
     await call("ana-mac", "write", { cardId: "box", text: "to the box" });
     expect(await call("ana-mac", "read", {})).toEqual({ ok: true, empty: true });
     expect(await call("bob", "read", { cardId: "box" })).toMatchObject({ text: "to the box" });
-    await expect(call("ana-mac", "write", { cardId: "notes", text: "x" })).rejects.toMatchObject({
-      code: "invalid",
-    });
+    for (const cardId of ["notes", "place-edge"])
+      await expect(call("ana-mac", "write", { cardId, text: "x" }), cardId).rejects.toMatchObject({
+        code: "invalid",
+      });
     await expect(call("ana-mac", "read", { cardId: "gone" })).rejects.toMatchObject({ code: "not-found" });
   });
 

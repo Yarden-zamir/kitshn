@@ -1077,7 +1077,9 @@ describe("an Active Site collection", () => {
     }
     expect((await write(host, path, OWNER, "DELETE")).status).toBe(204);
     expect((await visit(host, path, null)).status).toBe(404);
-    expect((await write(host, `${path}`, emails.ana, "DELETE")).status).toBe(404);
+    // Only a controller learns that a row is missing; Ana is refused as for a row of someone else.
+    expect((await write(host, path, OWNER, "DELETE")).status).toBe(404);
+    expect(await errorCode(await write(host, path, emails.ana, "DELETE"))).toEqual([403, "refused"]);
 
     // A chosen id is taken once.
     expect((await write(host, "/_kitshn/data/notes?id=fixed", emails.bob, "POST", { n: 1 })).status).toBe(
@@ -1150,6 +1152,11 @@ describe("an Active Site collection", () => {
     expect(rows((await json(await visit(host, "/_kitshn/data/diary", emails.bob))).body)).toEqual([]);
     expect((await visit(host, "/_kitshn/data/diary", null)).status).toBe(401);
     expect((await visit(host, `/_kitshn/data/diary/${String(entry["id"])}`, emails.bob)).status).toBe(403);
+    // A missing row answers Bob the same as a row of Ana, so he never learns which ids exist.
+    expect((await visit(host, "/_kitshn/data/diary/missing", emails.bob)).status).toBe(403);
+    expect((await write(host, "/_kitshn/data/diary/missing", emails.bob, "PATCH", { mood: 1 })).status).toBe(
+      403,
+    );
     expect((await visit(host, "/_kitshn/data/staff", emails.ana)).status).toBe(403);
     expect(rows((await json(await visit(host, "/_kitshn/data/staff", OWNER))).body).length).toBe(1);
     for (const socket of [ana, bob, anonymous]) socket.socket.close(1000, "done");
@@ -1326,6 +1333,8 @@ describe("Active Site uploads", () => {
     expect((await del(emails.bob)).status).toBe(403);
     expect((await del(emails.anaPhone)).status).toBe(204);
     expect(await v3Env.BUCKET!.head(key)).toBeNull();
+    // Gone: Bob is refused as before, so a delete never tells him whether the file existed.
+    expect((await del(emails.bob)).status).toBe(403);
     expect((await visit(host, String(upload["url"]), null)).status).toBe(404);
     expect((await visit(host, "/_kitshn/uploads/nope", null)).status).toBe(404);
   });

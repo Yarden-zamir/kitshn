@@ -26,6 +26,7 @@ const queue: DropQueue = {
 };
 const cards = cardsOf(
   { id: "box", kind: "place", body: {} },
+  { id: "place-edge", kind: "place", body: {} },
   { id: "site", kind: "site", body: { hostname: null } },
 );
 const input = { cardId: "box", filename: "a.txt", size: 1, sha256: "0".repeat(64) };
@@ -64,6 +65,11 @@ describe("files.drop_offline", () => {
     expect(await refusal(person, { ...input, cardId: "site" })).toEqual([
       "invalid",
       expect.stringContaining("site"),
+    ]);
+    // place-edge is a place with no daemon: a file queued for it would wait in R2 for ever.
+    expect(await refusal(person, { ...input, cardId: "place-edge" })).toEqual([
+      "invalid",
+      expect.stringContaining("no machine"),
     ]);
     expect(await refusal(person, { ...input, cardId: "nope" })).toEqual(["not-found", expect.any(String)]);
     expect(await refusal(person, { ...input, filename: ".env" })).toEqual([

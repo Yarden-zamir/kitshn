@@ -124,7 +124,8 @@ export async function resolveProxy(
       return refuse(
         403,
         "refused",
-        `The Member who configured ${cardId} no longer reads its secret ${auth.key}; run proxy.configure again.`,
+        // A `use` caller never learns the name of the key (as `http-action.ts`).
+        `The Member who configured ${cardId} no longer reads its secret; run proxy.configure again.`,
       );
     let secret: string;
     try {

@@ -6,6 +6,8 @@ import {
   cardTarget,
   effectiveAudience,
   everyoneViews,
+  type CapabilityKey,
+  type CapabilityRules,
   type Card,
   type CardId,
   type Graph,
@@ -46,6 +48,8 @@ export interface ParityContext {
   readonly machineStatus: (placeId: CardId) => MachineStatus;
   /** The Cloudflare client of the reconciler; null when the reconciler is off. */
   readonly cloudflare: CfApiClient | null;
+  /** The rules of each capability, with those of plugins, as `change.undo` reads them. */
+  readonly capabilityRules: (key: CapabilityKey) => CapabilityRules;
 }
 
 /** Reads answer bare JSON, like `/api/state`; actions answer `{ ok, data }`, like `PUT /api/layout`. */
@@ -689,7 +693,8 @@ export function keyExpiryPush(
     graph,
     "job",
     now,
-    (reach, viewer) => reach.has(card.id) && seesKey(graph, viewer, card.id, key, now),
+    // A push has no session, so it needs a Wire that names the key without a passkey (as `mayNameKey`).
+    (reach, viewer) => reach.has(card.id) && seesKey(graph, viewer, card.id, key, now, false),
   );
   if (targets.length === 0) return null;
   const id = `key:${card.id}:${key}`;

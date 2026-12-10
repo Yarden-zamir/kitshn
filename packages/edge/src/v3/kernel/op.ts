@@ -21,7 +21,6 @@ import {
   type CapabilityRules,
   type Card,
   type JsonObject,
-  type JsonValue,
   isJsonObject,
   capabilityConfig,
   canonicalJson,
@@ -119,8 +118,7 @@ import {
   readChange,
   restoreConflict,
   touchedLater,
-  type CapabilityPatch,
-  type RowPatch,
+  undoProblem,
 } from "./changes.ts";
 import { jobAudience, type Broadcast } from "./events.ts";
 import { matchingPlaces, runOnText, type PlaceRuntimeInfo } from "./placement.ts";
@@ -654,7 +652,7 @@ function keyActionRequirements(graph: Graph, call: AnyCall): Requirement[] {
  */
 function requireSeesChangedMetaKeys(
   graph: Graph,
-  member: MemberId,
+  caller: Caller,
   card: Card,
   beforeConfig: JsonObject | null,
   afterConfig: JsonObject | null,
@@ -667,7 +665,7 @@ function requireSeesChangedMetaKeys(
   for (const key of keys)
     if (
       canonicalJson(before[key]) !== canonicalJson(after[key]) &&
-      !seesKey(graph, member, card.id, key, now)
+      !seesKey(graph, caller.memberId, card.id, key, now, caller.passkey ?? false)
     )
       throw new OpFailure(
         "refused",
@@ -680,20 +678,16 @@ function requireSeesChangedMetaKeys(
  * the keys that it reads (`shownCard`), so its write changes only those: the entry of a key that it may not name stays
  * as it was, and a change to one is refused.
  */
-function keyMetaWrite(
-  graph: Graph,
-  member: MemberId,
-  card: Card,
-  config: JsonObject,
-  now: number,
-): JsonObject {
+function keyMetaWrite(graph: Graph, caller: Caller, card: Card, config: JsonObject, now: number): JsonObject {
   const entries = (value: unknown) => (isJsonObject(value) ? value : {});
   const before = entries(capabilityConfig(card, "values_meta")?.["keys"]);
   const after = entries(config["keys"]);
-  const sees = (key: string) => seesKey(graph, member, card.id, key, now);
+  const sees = (key: string) => seesKey(graph, caller.memberId, card.id, key, now, caller.passkey ?? false);
   const hidden = Object.keys(before).filter((key) => !sees(key));
-  for (const [key, entry] of Object.entries(after))
-    if (!sees(key) && canonicalJson(entry) !== canonicalJson(before[key]))
+  // Any hidden key in the write is refused, even one equal to the stored entry: else a caller could guess the
+  // metadata of a key that it may not name and learn from the answer whether the guess was right.
+  for (const key of Object.keys(after))
+    if (!sees(key))
       throw new OpFailure(
         "refused",
         `Only a Member who may list the keys of ${card.id} (secrets.list) or read ${key} changes the metadata of ${key}.`,
@@ -1682,59 +1676,15 @@ function undoRequirements(
   ];
 }
 
-/**
- * Why Undo may not write back this capability, or null. An `undoable` capability comes back after Undo checks again
- * that the caller may set it (`undoRequirements`). Any other capability comes back only with its whole card (Undo of
- * a `card.create` or a `card.delete`), and even then not one that spends the grant of a Member (`grantedBy`, or
- * Actions that name one), which only its own op writes after its own checks.
- */
-/** Whether a config names the Member whose grant one of its entries spends (an Action, a hook, an op button, ...). */
-const namesGrant = (value: JsonValue): boolean =>
-  Array.isArray(value)
-    ? value.some(namesGrant)
-    : isJsonObject(value) &&
-      Object.entries(value).some(
-        ([key, inner]) => (key === "grantedBy" && typeof inner === "string") || namesGrant(inner),
-      );
-
-function capabilityUndoProblem(
-  sql: SqlStorage,
-  patch: readonly RowPatch[],
-  entry: CapabilityPatch,
-  rulesFor: (key: CapabilityKey) => CapabilityRules,
-): string | null {
-  const key = entry.capability as CapabilityKey;
-  const current = store.getCapability(sql, entry.cardId, key);
-  const same = JSON.stringify(current?.config ?? null) === JSON.stringify(entry.before?.config ?? null);
-  if (same && (current?.grantedBy ?? null) === (entry.before?.grantedBy ?? null)) return null;
-  const rules = rulesFor(key);
-  if (rules.undoable) return null;
-  const ops = rules.ops.join(", ") || "kitshn itself";
-  const wholeCard = patch.some(
-    (each) =>
-      each.table === "cards" &&
-      each.id === entry.cardId &&
-      (each.before === null || store.getCard(sql, each.id) === null),
-  );
-  if (!wholeCard) return `it restores the ${key} capability, which only ${ops} changes`;
-  if (entry.before === null) return null;
-  const spends =
-    entry.before.grantedBy !== null ||
-    namesGrant(entry.before.config) ||
-    (key === "actions" && Object.keys(entry.before.config).length > 0);
-  return spends
-    ? `it restores the ${key} capability, which spends the grant of a Member; run ${ops} instead`
-    : null;
-}
-
 function undo(
   sql: SqlStorage,
   graph: Graph,
-  caller: MemberId,
+  callerSession: Caller,
   changeId: ChangeId,
   now: number,
   rulesFor: (key: CapabilityKey) => CapabilityRules,
 ) {
+  const caller = callerSession.memberId;
   const change = readChange(sql, changeNumber(changeId));
   if (change === null) throw new OpFailure("not-found", `No change ${changeId}.`);
   if (touchedLater(sql, change))
@@ -1742,24 +1692,16 @@ function undo(
       "invalid",
       `A later change touches the same rows, so change ${changeId} cannot be undone.`,
     );
-  // As `card.delete` does: the values of a card never leave with an Undo, which History could not bring back.
-  for (const entry of change.patch)
-    if (entry.table === "cards" && entry.before === null && store.valueKeys(sql, entry.id).length > 0)
-      throw new OpFailure(
-        "invalid",
-        `Change ${changeId} cannot be undone: it deletes ${entry.id}, which holds keys. Delete its keys first.`,
-      );
+  const problem = undoProblem(sql, change.patch, rulesFor);
+  if (problem !== null) throw new OpFailure("invalid", `Change ${changeId} cannot be undone: ${problem}.`);
   for (const entry of change.patch)
     if (entry.table === "card_capabilities") {
-      const problem = capabilityUndoProblem(sql, change.patch, entry, rulesFor);
-      if (problem !== null)
-        throw new OpFailure("invalid", `Change ${changeId} cannot be undone: ${problem}.`);
       if (entry.capability === "values_meta") {
         const card = graph.cards.get(entry.cardId as CardId);
         if (card !== undefined) {
           requireSeesChangedMetaKeys(
             graph,
-            caller,
+            callerSession,
             card,
             capabilityConfig(card, "values_meta"),
             entry.before?.config ?? null,
@@ -2003,7 +1945,7 @@ function execute(
       const card = graph.cards.get(cardId);
       const config =
         capability === "values_meta" && card !== undefined
-          ? keyMetaWrite(graph, caller, card, call.input.config, now)
+          ? keyMetaWrite(graph, callerSession, card, call.input.config, now)
           : call.input.config;
       if (capability === "values_meta" && card !== undefined) validateValuesMetaActions(card, config);
       setCapability(sql, writer, cardId, capability, { config, grantedBy: null }, rulesFor);
@@ -2014,7 +1956,14 @@ function execute(
       found(store.getCard(sql, cardId), "card", cardId);
       const card = graph.cards.get(cardId);
       if (capability === "values_meta" && card !== undefined)
-        requireSeesChangedMetaKeys(graph, caller, card, capabilityConfig(card, "values_meta"), null, now);
+        requireSeesChangedMetaKeys(
+          graph,
+          callerSession,
+          card,
+          capabilityConfig(card, "values_meta"),
+          null,
+          now,
+        );
       removeCapability(sql, writer, cardId, capability, rulesFor);
       return { changeId: done(`card.remove_capability ${cardId} ${capability}`) };
     }
@@ -2134,7 +2083,7 @@ function execute(
       return { paused };
     }
     case "change.undo":
-      return undo(sql, graph, caller, call.input.changeId, now, rulesFor);
+      return undo(sql, graph, callerSession, call.input.changeId, now, rulesFor);
     case "ask.answer":
     case "ask.cancel":
     case "ask.read":

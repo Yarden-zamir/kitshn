@@ -637,6 +637,30 @@ describe("writes of key metadata", () => {
       expect.stringContaining("secrets.list"),
     ]);
     expect(await storedMeta(object)).toEqual({ API_TOKEN: visible, ACCOUNT: hidden });
+    // A hidden key in a write is refused even with its stored metadata, so a guess never tells whether it was right.
+    const guess = await write({ API_TOKEN: visible, ACCOUNT: hidden });
+    expect(guess.error?.code).toBe("refused");
+  });
+
+  it("names a key on a write only through a Wire that the session's passkey covers", async () => {
+    const object = await seed();
+    const meta = { description: "CI token" };
+    expect((await setKeys(object, { API_TOKEN: meta })).ok).toBe(true);
+    await inDb(object, (sql) => {
+      putWire(sql, wire("w-dan-meta", { who: "dan", ops: ["card.set_capability"] }));
+      putWire(sql, wire("w-dan-read", { who: "dan", ops: ["secrets.read.API_TOKEN"], needsPasskey: true }));
+    });
+    // The map shows dan the key name, since his Wire reads it with a passkey ...
+    const shown = (await state(object, "dan")).cards.find((card) => card.id === "vault");
+    expect(Object.keys(shown?.capabilities.values_meta?.config["keys"] ?? {})).toEqual(["API_TOKEN"]);
+    // ... but a write with no passkey may not change its metadata.
+    const refused = await op(object, "dan", "card.set_capability", {
+      cardId: "vault",
+      capability: "values_meta",
+      config: { keys: { API_TOKEN: { description: "mine" } } },
+    });
+    expect(refused.error?.code).toBe("refused");
+    expect(await storedMeta(object)).toEqual({ API_TOKEN: meta });
   });
 
   it("keeps who defined an Action that stays as it was, and its webhook token, when another is added", async () => {

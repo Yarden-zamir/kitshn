@@ -180,6 +180,21 @@ describe("the Active Site client module", () => {
     }
   });
 
+  it("drops a waiting reconnect when the last listener leaves while no socket is open", async () => {
+    vi.useFakeTimers();
+    try {
+      FakeSocket.all = [];
+      const stop = (sdk.default["onEvent"] as (cb: (m: unknown) => void) => () => void)(() => {});
+      FakeSocket.all[0]!.onopen?.();
+      FakeSocket.all[0]!.onclose?.();
+      expect(vi.getTimerCount()).toBe(1);
+      stop();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("delivers an initial read to a late subscribe on an already-open socket", async () => {
     FakeSocket.all = [];
     answer = (url) =>
