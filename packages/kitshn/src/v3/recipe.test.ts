@@ -458,3 +458,75 @@ describe("Compose deploy strategies (#384)", () => {
     ).toBeNull();
   });
 });
+
+describe("the subscriptions of a recipe (section 1.6)", () => {
+  const box = (subscriptions: Record<string, unknown>) => ({
+    box: { service: { command: ["sleep", "1d"] }, subscriptions },
+  });
+  const command = { on: "place.login", where: {}, runOn: "mac-1", handler: { kind: "command", run: "true" } };
+  const op = { on: "service.crashed", where: {}, handler: { kind: "op", op: "notify.send", input: {} } };
+
+  it("takes the three handler forms", () => {
+    expect(
+      validateRecipe(
+        box({
+          login: { ...command, offline: true },
+          build: { ...command, on: "github.pushed", handler: { kind: "recipe", export: "build" } },
+          ping: op,
+        }),
+      ),
+    ).toEqual([]);
+  });
+
+  it("says what is wrong with each handler, and where", () => {
+    const paths = (subscriptions: Record<string, unknown>) =>
+      // As JSON, like a compiled recipe: an undefined field is no field.
+      validateRecipe(JSON.parse(JSON.stringify(box(subscriptions)))).map(
+        (issue) => `${issue.path}: ${issue.message}`,
+      );
+    expect(
+      paths({
+        noMachine: { ...command, runOn: undefined },
+        opOnMachine: { ...op, runOn: "mac-1", secrets: ["v-1"] },
+        opDenied: { ...op, handler: { kind: "op", op: "card.delete", input: {} } },
+        notLocal: { ...command, on: "github.pushed", offline: true },
+        offlineFunction: {
+          ...command,
+          offline: true,
+          handler: { kind: "recipe", export: "offlineFunction" },
+        },
+        offlineSecrets: { ...command, offline: true, secrets: ["v-1"] },
+        otherExport: { ...command, handler: { kind: "recipe", export: "else" } },
+        badField: { ...command, where: { match: { nope: 1 } }, debounce: { key: "bootId", period: 1000 } },
+      }),
+    ).toEqual([
+      "box.subscriptions.noMachine.runOn: A command or a function needs runOn: the machines that may run it.",
+      "box.subscriptions.opOnMachine.runOn: An op runs in kitshn itself, with no machine: it takes no runOn.",
+      "box.subscriptions.opOnMachine.secrets: An op runs in kitshn itself, with no machine: it takes no secrets.",
+      "box.subscriptions.opDenied.handler.op: An op handler may not run card.delete.",
+      "box.subscriptions.notLocal.offline: offline is for a command of an event that a machine fires on its own: place.login, place.wake, place.boot.",
+      "box.subscriptions.offlineFunction.offline: offline is for a command of an event that a machine fires on its own: place.login, place.wake, place.boot.",
+      "box.subscriptions.offlineSecrets.secrets: An offline command gets no secrets: while the machine is offline, no kitshn gives them.",
+      "box.subscriptions.otherExport.handler.export: A function handler names its own subscription: otherExport.",
+      "box.subscriptions.badField.where.match.nope: place.login has no payload field nope; it has placeId, bootId.",
+    ]);
+  });
+
+  it("refuses a name twice in the recipe, a name that is no identifier, and the recipe marker", () => {
+    expect(
+      validateRecipe({
+        ...box({ login: command }),
+        web: { service: { command: ["x"] }, subscriptions: { login: command } },
+      }),
+    ).toEqual([
+      {
+        path: "web.subscriptions.login",
+        message: "box also names the subscription login; each name is unique in the recipe.",
+      },
+    ]);
+    expect(validateRecipe(box({ "on-login": command })).length).toBeGreaterThan(0);
+    expect(
+      validateRecipe(box({ login: { ...command, recipe: { repo: "r-1", name: "login" } } })).length,
+    ).toBeGreaterThan(0);
+  });
+});

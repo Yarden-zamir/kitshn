@@ -1,7 +1,7 @@
 // The `/op` client of the CLI (docs/v3/architecture.md section 6.1): the same endpoint as the UI and `/mcp`, so the
 // CLI has exact agent parity and no route of its own. Type-only import of the core.
 import { INTENT_HEADER, type OpError, type OpName, type OpOutput } from "@kitshn/core/client";
-import { fail } from "../cli-error.ts";
+import { CliError, fail } from "../cli-error.ts";
 import { ACCESS_TOKEN_HEADER, loginTokens, liveToken, type LoginStore } from "./login.ts";
 
 /** The answer of one op: its output, an Ask to wait on, or an error. Bytes flow in Sessions (session.ts). */
@@ -24,6 +24,9 @@ export interface CallOptions {
 }
 
 export type Fetch = (input: URL, init: RequestInit) => Promise<Response>;
+
+/** kitshn, or something in front of it such as Access, answered HTTP with no op result. */
+export class HttpAnswerError extends CliError {}
 
 /** The credentials of one call. `passkey`: the call goes to the passkey route, which takes another Access token. */
 export type Credentials = (call?: {
@@ -107,12 +110,13 @@ export function opClient(
     const type = response.headers.get("content-type") ?? "";
     if (!type.startsWith("application/json")) {
       const text = await response.text().catch(() => "");
-      return fail(
+      throw new HttpAnswerError(
         `${name}: kitshn answered HTTP ${response.status} with no op result. ${text.slice(0, 200)}`,
       );
     }
     const answer = toAnswer(await response.json().catch(() => null));
-    if (answer === null) return fail(`${name}: the answer is not an op result (HTTP ${response.status}).`);
+    if (answer === null)
+      throw new HttpAnswerError(`${name}: the answer is not an op result (HTTP ${response.status}).`);
     return answer;
   }
 

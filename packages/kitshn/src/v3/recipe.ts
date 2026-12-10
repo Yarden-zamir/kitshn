@@ -13,8 +13,19 @@ import {
   keysMatch,
   placeholdersOf,
   RunOnTargetSchema,
+  BUILT_IN_EVENTS,
+  EVENT_TYPES,
+  HandlerSchema,
+  SubscriptionSpecSchema,
+  eventFields,
+  type SubscriptionSpec,
 } from "@kitshn/core";
-import { ActiveConfigSchema, cronProblem, machineDataProblem } from "@kitshn/core/active-site";
+import {
+  ActiveConfigSchema,
+  cronProblem,
+  machineDataProblem,
+  opButtonOpProblem,
+} from "@kitshn/core/active-site";
 import { pluginNameProblem } from "@kitshn/core/plugin-names";
 import { Schema } from "effect";
 import { AppKey, deployOrder } from "../recipe.ts";
@@ -512,6 +523,103 @@ export function expiresInMs(text: string): number {
   return Number(match[1]) * unit;
 }
 
+// ── Subscriptions (docs/v3/architecture.md section 1.6) ──────────────────────
+
+const [CommandHandler, CoreRecipeHandler, OpHandler] = HandlerSchema.members;
+/** A subscription name: the same rule as the `export` of a `recipe` handler, which names it. */
+const SubscriptionName = CoreRecipeHandler.fields.export;
+const { recipe: _recipe, handler: _handler, where: coreWhere, ...specFields } = SubscriptionSpecSchema.fields;
+/**
+ * One subscription as a recipe compiles it: `SubscriptionSpec` of the core without `recipe`, a `recipe` handler
+ * without `repo` (the deploy sets both to the repo card), and a subject that defaults to the card of its app.
+ */
+const RecipeSubscription = Schema.Struct({
+  ...specFields,
+  where: Schema.Struct({
+    subject: Schema.optionalKey(coreWhere.fields.subject),
+    match: coreWhere.fields.match,
+  }),
+  handler: Schema.Union([
+    CommandHandler,
+    Schema.Struct({ kind: CoreRecipeHandler.fields.kind, export: SubscriptionName }),
+    OpHandler,
+  ]),
+});
+export type RecipeSubscription = typeof RecipeSubscription.Encoded;
+
+/** The events that a machine fires on its own, also offline: the only ones that take `offline`. */
+const LOCAL_EVENTS = EVENT_TYPES.filter((type) => BUILT_IN_EVENTS[type].local === true);
+/** The fields that only a handler on a machine takes. */
+const MACHINE_ONLY = ["runOn", "onLost", "catchUp", "offline", "secrets"] as const;
+
+/**
+ * The rules of one subscription that the schema cannot say. Known limit: the edge checks the same shape rules in
+ * `specProblem` (pubsub.ts); revisit by calling it here once it moves to `@kitshn/core`.
+ */
+function subscriptionIssues(
+  name: string,
+  each: RecipeSubscription,
+  issue: (path: string, message: string) => void,
+) {
+  const path = `subscriptions.${name}`;
+  const fields = eventFields(each.on);
+  const named: [string, string | undefined][] = [
+    ...Object.keys(each.where.match ?? {}).map((field): [string, string] => [`where.match.${field}`, field]),
+    ["concurrency.key", each.concurrency?.key],
+    ["debounce.key", each.debounce?.key],
+    ["throttle.key", each.throttle?.key],
+  ];
+  for (const [at, field] of named)
+    if (field !== undefined && !fields.includes(field))
+      issue(`${path}.${at}`, `${each.on} has no payload field ${field}; it has ${fields.join(", ")}.`);
+  const handler = each.handler;
+  if (handler.kind === "recipe" && handler.export !== name)
+    issue(`${path}.handler.export`, `A function handler names its own subscription: ${name}.`);
+  if (handler.kind === "op") {
+    for (const field of MACHINE_ONLY)
+      if (each[field] !== undefined)
+        issue(`${path}.${field}`, `An op runs in kitshn itself, with no machine: it takes no ${field}.`);
+    if (opButtonOpProblem(handler.op) !== null)
+      issue(`${path}.handler.op`, `An op handler may not run ${handler.op}.`);
+  } else if (each.runOn === undefined)
+    issue(`${path}.runOn`, "A command or a function needs runOn: the machines that may run it.");
+  if (each.offline === true) {
+    if (handler.kind !== "command" || !LOCAL_EVENTS.includes(each.on))
+      issue(
+        `${path}.offline`,
+        `offline is for a command of an event that a machine fires on its own: ${LOCAL_EVENTS.join(", ")}.`,
+      );
+    if (each.secrets !== undefined)
+      issue(
+        `${path}.secrets`,
+        "An offline command gets no secrets: while the machine is offline, no kitshn gives them.",
+      );
+  }
+}
+
+/**
+ * The `SubscriptionSpec` of one subscription of a recipe for `subscriptions.create`: the subject defaults to
+ * `appCard`, and `repo` (the repo card of the deploy, or the machine card of a local apply) marks the recipe that
+ * declared it. A function handler needs a real repo card: without one, the answer says what to do.
+ */
+export function subscriptionSpecOf(
+  name: string,
+  each: RecipeSubscription,
+  at: { readonly appCard: string; readonly repo: string; readonly repoCard: boolean },
+): SubscriptionSpec | { readonly problem: string } {
+  const { handler, where, ...rest } = each;
+  if (handler.kind === "recipe" && !at.repoCard)
+    return {
+      problem: `${name} runs a function of the recipe, which a machine checks out of a repo card, and no card holds this repo. Link the GitHub repo to a card first (github.link_repo), or run a command instead.`,
+    };
+  return Schema.decodeUnknownSync(SubscriptionSpecSchema)({
+    ...rest,
+    where: { ...where, subject: where.subject ?? at.appCard },
+    handler: handler.kind === "recipe" ? { ...handler, repo: at.repo } : handler,
+    recipe: { repo: at.repo, name },
+  });
+}
+
 const optionalPluginFields = Object.fromEntries(
   PLUGIN_FIELDS.map((field) => [field, Schema.optionalKey(pluginFields[field])]),
 ) as { readonly [K in PluginField]: Schema.optionalKey<(typeof pluginFields)[K]> };
@@ -553,6 +661,8 @@ const App = Schema.Struct({
   backup: Schema.optionalKey(Backup),
   /** Named commands that callers run on the card with typed params (`action.<name>`). Compose and card-actions apps. */
   actions: Schema.optionalKey(RecipeActions),
+  /** The event subscriptions that a deploy keeps in step, by a name that is unique in the recipe. */
+  subscriptions: Schema.optionalKey(Schema.Record(SubscriptionName, RecipeSubscription)),
 });
 /** One app of a recipe, as a recipe writes it. Set exactly one plugin field. */
 export type App = typeof App.Encoded;
@@ -730,6 +840,7 @@ function appIssues(key: string, app: App): RecipeIssue[] {
       issue(`previews.stores.${store}`, "A preview store must differ from the store it replaces.");
   }
 
+  for (const [name, each] of Object.entries(app.subscriptions ?? {})) subscriptionIssues(name, each, issue);
   if (app.actions !== undefined) actionIssues(field, app.actions, issue);
   else if (field === "card-actions") issue("actions", "A cardActions app sets actions.");
   if (app.site?.active !== undefined) {
@@ -760,6 +871,17 @@ export function validateRecipe(input: unknown): RecipeIssue[] {
       issues.push({ path: key, message: `The apps ${other} and ${key} deploy to the card ${card}.` });
     owners.set(card, key);
   }
+  const subscribers = new Map<string, string>();
+  for (const [key, app] of Object.entries(apps))
+    for (const name of Object.keys(app.subscriptions ?? {})) {
+      const other = subscribers.get(name);
+      if (other !== undefined)
+        issues.push({
+          path: `${key}.subscriptions.${name}`,
+          message: `${other} also names the subscription ${name}; each name is unique in the recipe.`,
+        });
+      subscribers.set(name, key);
+    }
   const order = deployOrder(apps);
   if ("error" in order) issues.push({ path: "", message: order.error });
   return issues;

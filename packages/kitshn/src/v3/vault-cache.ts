@@ -1,0 +1,478 @@
+// The opt-in offline cache of `kitshn vault get` and `vault run`. A card opts in with `offlineCacheTtl` on its
+// `values_meta`, and `secrets.inject` then answers `offlineCacheTtlMs`. A read always goes online first: what kitshn
+// answers refreshes the cache, a refusal drops it, and only a network failure (kitshn unreachable) reads it, until it
+// ends. The cache of one server and one identity is one file, encrypted with AES-256-GCM under a random key that the
+// keychain of the OS keeps: the macOS keychain, the Secret Service, or DPAPI on Windows. The key is short hex, so it
+// fits one line of `security -i` (which cuts lines at 4 KiB), and each tool reads it on stdin, never from argv.
+import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { CliError, fail } from "../cli-error.ts";
+import { HttpAnswerError, hasOidc, serviceToken, type OpClient } from "./client.ts";
+import { dataOf, isRecord, type CliIo } from "./common.ts";
+import { configDir, jwtClaims, tool, type LoginStore, type Tool } from "./login.ts";
+
+type Env = Readonly<Record<string, string | undefined>>;
+
+// ── Keychains ────────────────────────────────────────────────────────────────
+
+/** A small secret per account in a store of the OS. No adapter puts the secret into the argv of a process. */
+export interface KeychainStore {
+  readonly name: string;
+  get(account: string): Promise<string | null>;
+  /** false: the store did not keep it. */
+  set(account: string, secret: string): Promise<boolean>;
+  delete(account: string): Promise<void>;
+}
+
+/** The tool of a keychain is missing, so the cache does nothing. */
+export class KeychainMissing extends Error {}
+
+export type ToolRun = (command: string, args: readonly string[], input?: string) => Promise<Tool>;
+
+const SERVICE = "kitshn-vault-cache";
+/** Accounts and keys are lowercase hex, which is one safe word on a `security -i` line. */
+const HEX = /^[0-9a-f]{1,128}$/;
+
+const present = (done: Tool, command: string): Tool => {
+  if (done.code === -1) throw new KeychainMissing(`${command} is missing`);
+  return done;
+};
+const secretOf = (done: Tool) => (done.code === 0 && done.stdout.trim() !== "" ? done.stdout.trim() : null);
+
+/** macOS: `security`. `-i` reads the command that adds the secret from stdin. */
+export function macKeychain(run: ToolRun = tool): KeychainStore {
+  const get = async (account: string) =>
+    secretOf(
+      present(
+        await run("security", ["find-generic-password", "-s", SERVICE, "-a", account, "-w"]),
+        "security",
+      ),
+    );
+  return {
+    name: "the macOS keychain",
+    get,
+    async set(account, secret) {
+      if (!HEX.test(account) || !HEX.test(secret)) return false;
+      present(
+        await run("security", ["-i"], `add-generic-password -U -s ${SERVICE} -a ${account} -w ${secret}\n`),
+        "security",
+      );
+      // `security -i` exits 0 when one of its commands fails, so read the secret back.
+      return (await get(account)) === secret;
+    },
+    async delete(account) {
+      present(await run("security", ["delete-generic-password", "-s", SERVICE, "-a", account]), "security");
+    },
+  };
+}
+
+/** Linux: `secret-tool` of libsecret, which needs a running Secret Service; `store` reads the secret on stdin. */
+export function secretToolKeychain(run: ToolRun = tool): KeychainStore {
+  const key = (account: string) => ["service", SERVICE, "account", account];
+  return {
+    name: "the Secret Service keyring",
+    async get(account) {
+      return secretOf(present(await run("secret-tool", ["lookup", ...key(account)]), "secret-tool"));
+    },
+    async set(account, secret) {
+      const done = present(
+        await run("secret-tool", ["store", "--label", "kitshn vault cache", ...key(account)], secret),
+        "secret-tool",
+      );
+      return done.code === 0;
+    },
+    async delete(account) {
+      present(await run("secret-tool", ["clear", ...key(account)]), "secret-tool");
+    },
+  };
+}
+
+const POWERSHELL = "powershell.exe";
+const powershell = (script: string) => ["-NoProfile", "-NonInteractive", "-Command", script];
+/** Encrypts stdin with DPAPI for the current user. */
+const PROTECT =
+  "$v = [Console]::In.ReadToEnd(); [Console]::Out.Write((ConvertTo-SecureString -String $v -AsPlainText -Force | ConvertFrom-SecureString))";
+/** Decrypts the DPAPI blob on stdin. */
+const UNPROTECT =
+  "$s = ConvertTo-SecureString -String ([Console]::In.ReadToEnd().Trim()); $b = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($s); try { [Console]::Out.Write([Runtime.InteropServices.Marshal]::PtrToStringBSTR($b)) } finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($b) }";
+
+/**
+ * Windows: DPAPI of the current user through PowerShell, which reads the secret and the blob on stdin. The blob goes to
+ * `<dir>/<account>.dpapi`. Known limit: Windows ignores the 0600 mode, so the file relies on the ACL of the user
+ * profile (as the login file does); DPAPI still binds the blob to this user.
+ */
+export function dpapiKeychain(dir: string, run: ToolRun = tool): KeychainStore {
+  const file = (account: string) => join(dir, `${account}.dpapi`);
+  return {
+    name: "Windows DPAPI",
+    async get(account) {
+      if (!HEX.test(account) || !existsSync(file(account))) return null;
+      return secretOf(
+        present(
+          await run(POWERSHELL, powershell(UNPROTECT), readFileSync(file(account), "utf8")),
+          POWERSHELL,
+        ),
+      );
+    },
+    async set(account, secret) {
+      if (!HEX.test(account)) return false;
+      const blob = secretOf(present(await run(POWERSHELL, powershell(PROTECT), secret), POWERSHELL));
+      if (blob === null) return false;
+      writePrivate(file(account), blob);
+      return true;
+    },
+    async delete(account) {
+      if (HEX.test(account)) rmSync(file(account), { force: true });
+    },
+  };
+}
+
+/** A keychain in memory, for tests. */
+export function memoryKeychain(): KeychainStore & { readonly secrets: Map<string, string> } {
+  const secrets = new Map<string, string>();
+  return {
+    name: "memory",
+    secrets,
+    get: async (account) => secrets.get(account) ?? null,
+    set: async (account, secret) => (secrets.set(account, secret), true),
+    delete: async (account) => void secrets.delete(account),
+  };
+}
+
+/** The folder of the cache files: `<config>/kitshn/vault-cache`. */
+export const vaultCacheDir = (env: Env) => join(configDir(env), "vault-cache");
+
+/** The keychain of this OS, or null where kitshn knows none. */
+export function osKeychain(env: Env): KeychainStore | null {
+  if (process.platform === "darwin") return macKeychain();
+  if (process.platform === "linux") return secretToolKeychain();
+  if (process.platform === "win32") return dpapiKeychain(vaultCacheDir(env));
+  return null;
+}
+
+// ── The cache ────────────────────────────────────────────────────────────────
+
+export interface VaultCacheEntry {
+  /** The title of the card, so an offline `vault get <name>` finds it by name. */
+  readonly title: string;
+  readonly values: Readonly<Record<string, string>>;
+  /** `values` holds every key of the card (a `vault run`), not only the keys that `vault get` read. */
+  readonly complete: boolean;
+  readonly cachedAt: number;
+  readonly expiresAt: number;
+}
+type Entries = Readonly<Record<string, VaultCacheEntry>>;
+
+export interface VaultCache {
+  /** Every live entry, by card id. */
+  entries(now: number): Promise<Entries>;
+  /** The live entry of a card by its id, or by its title or the slug of its title when one card has it. */
+  find(name: string, now: number): Promise<{ readonly id: string; readonly entry: VaultCacheEntry } | null>;
+  /**
+   * Keeps what kitshn answered for a card: `ttlMs` null drops its entry. A `complete` read replaces the values; a read
+   * of some keys adds them to the entry.
+   */
+  keep(
+    card: { readonly id: string; readonly title: string },
+    values: Readonly<Record<string, string>>,
+    complete: boolean,
+    ttlMs: number | null,
+    now: number,
+  ): Promise<void>;
+  /** Drops the entry of a card, by id, title or slug. */
+  drop(name: string): Promise<void>;
+}
+
+/** A title as a slug: `Personal Tokens` → `personal-tokens`. */
+export const slugOf = (text: string) =>
+  text
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((part) => part !== "")
+    .join("-");
+
+/** The card id of the entry that `name` names: its id, else the one entry whose title or slug it is. */
+function idOf(entries: Entries, name: string): string | null {
+  if (Object.hasOwn(entries, name)) return name;
+  const named = Object.entries(entries).filter(
+    ([, entry]) =>
+      entry.title.toLowerCase() === name.toLowerCase() ||
+      (slugOf(name) !== "" && slugOf(entry.title) === slugOf(name)),
+  );
+  return named.length === 1 ? named[0]![0] : null;
+}
+
+const writePrivate = (file: string, text: string) => {
+  mkdirSync(join(file, ".."), { recursive: true, mode: 0o700 });
+  const temp = `${file}.${process.pid}.tmp`;
+  writeFileSync(temp, text, { mode: 0o600 });
+  chmodSync(temp, 0o600);
+  renameSync(temp, file);
+};
+
+const live = (entries: Entries, now: number): Entries =>
+  Object.fromEntries(Object.entries(entries).filter(([, entry]) => entry.expiresAt > now));
+
+/**
+ * The cache of one server `origin` and one `identity`, so one identity never reads the cache of another. A missing
+ * keychain tool makes it do nothing, with one line on stderr. Known limit: two commands that write the cache at the
+ * same moment keep only the last write; a lost entry is read online again.
+ */
+export function openVaultCache(options: {
+  readonly origin: string;
+  readonly identity: string;
+  readonly keychain: KeychainStore;
+  readonly dir: string;
+  readonly warn: (line: string) => void;
+}): VaultCache {
+  const { keychain, warn } = options;
+  const account = createHash("sha256")
+    .update(`${options.origin}\n${options.identity}`)
+    .digest("hex")
+    .slice(0, 40);
+  const file = join(options.dir, `${account}.bin`);
+  let off = false;
+  /** Runs one keychain step; a missing tool turns the cache off for this process. */
+  const guarded = async <T>(step: () => Promise<T>, fallback: T): Promise<T> => {
+    if (off) return fallback;
+    try {
+      return await step();
+    } catch (error) {
+      if (!(error instanceof KeychainMissing)) throw error;
+      off = true;
+      warn(`kitshn: no offline vault cache here: ${error.message}.`);
+      return fallback;
+    }
+  };
+
+  async function read(): Promise<Entries> {
+    if (off || !existsSync(file)) return {};
+    const key = await guarded(() => keychain.get(account), null);
+    try {
+      if (key === null) throw new Error("no key");
+      const sealed = JSON.parse(readFileSync(file, "utf8")) as { iv: string; tag: string; data: string };
+      const decipher = createDecipheriv(
+        "aes-256-gcm",
+        Buffer.from(key, "hex"),
+        Buffer.from(sealed.iv, "base64"),
+      );
+      decipher.setAAD(Buffer.from(account));
+      decipher.setAuthTag(Buffer.from(sealed.tag, "base64"));
+      const text = Buffer.concat([decipher.update(Buffer.from(sealed.data, "base64")), decipher.final()]);
+      const entries: unknown = JSON.parse(text.toString("utf8"));
+      return isRecord(entries) ? (entries as Entries) : {};
+    } catch {
+      // A file that its key no longer opens holds nothing that this identity can use.
+      if (!off) rmSync(file, { force: true });
+      return {};
+    }
+  }
+
+  async function write(entries: Entries): Promise<void> {
+    if (off) return;
+    if (Object.keys(entries).length === 0) {
+      rmSync(file, { force: true });
+      await guarded(() => keychain.delete(account), undefined);
+      return;
+    }
+    let key = await guarded(() => keychain.get(account), null);
+    if (off) return;
+    if (key === null || !HEX.test(key) || key.length !== 64) {
+      key = randomBytes(32).toString("hex");
+      if (!(await guarded(() => keychain.set(account, key!), false))) {
+        if (!off) warn(`kitshn: no offline vault cache: ${keychain.name} did not keep its key.`);
+        off = true;
+        return;
+      }
+    }
+    const iv = randomBytes(12);
+    const cipher = createCipheriv("aes-256-gcm", Buffer.from(key, "hex"), iv);
+    cipher.setAAD(Buffer.from(account));
+    const data = Buffer.concat([cipher.update(JSON.stringify(entries), "utf8"), cipher.final()]);
+    writePrivate(
+      file,
+      JSON.stringify({
+        iv: iv.toString("base64"),
+        tag: cipher.getAuthTag().toString("base64"),
+        data: data.toString("base64"),
+      }),
+    );
+  }
+
+  async function drop(name: string): Promise<void> {
+    const entries = await read();
+    const id = idOf(entries, name);
+    if (id === null) return;
+    const { [id]: _dropped, ...rest } = entries;
+    await write(rest);
+  }
+
+  return {
+    entries: async (now) => live(await read(), now),
+    drop,
+    async find(name, now) {
+      const all = await read();
+      const entries = live(all, now);
+      // An ended entry leaves the disk at the next read.
+      if (Object.keys(entries).length !== Object.keys(all).length) await write(entries);
+      const id = idOf(entries, name);
+      return id === null ? null : { id, entry: entries[id]! };
+    },
+    async keep(card, values, complete, ttlMs, now) {
+      if (ttlMs === null) return drop(card.id);
+      const entries = live(await read(), now);
+      const before = entries[card.id];
+      const entry: VaultCacheEntry = {
+        title: card.title,
+        values: complete || before === undefined ? { ...values } : { ...before.values, ...values },
+        complete: complete || (before?.complete ?? false),
+        cachedAt: now,
+        expiresAt: now + ttlMs,
+      };
+      await write({ ...entries, [card.id]: entry });
+    },
+  };
+}
+
+/**
+ * Who calls kitshn, for the cache: a service token by its client id, or a `kitshn login` by its email. Null (no cache)
+ * for an attested caller, a GitHub Actions run, or credentials that the caller of the CLI supplies.
+ */
+export async function cacheIdentity(
+  io: Pick<CliIo, "env" | "credentials">,
+  login: LoginStore,
+  origin: string,
+): Promise<string | null> {
+  if (io.credentials !== undefined) return null;
+  const token = serviceToken(io.env);
+  if (token !== null) return io.env["KITSHN_ATTEST"] ? null : `token:${token["cf-access-client-id"]}`;
+  if (hasOidc(io.env)) return null;
+  const tokens = await login.read(origin);
+  const email = tokens === null ? null : jwtClaims(tokens.kitshn).email;
+  return email === null ? null : `login:${email.toLowerCase()}`;
+}
+
+/** The socket errors of a server that cannot be reached, as Node (undici) and Bun name them. */
+const UNREACHABLE = new Set([
+  "ECONNREFUSED",
+  "ECONNRESET",
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "ETIMEDOUT",
+  "ENETUNREACH",
+  "ENETDOWN",
+  "EHOSTUNREACH",
+  "EHOSTDOWN",
+  "UND_ERR_CONNECT_TIMEOUT",
+  "UND_ERR_SOCKET",
+  "ConnectionRefused",
+  "ConnectionClosed",
+  "FailedToOpenSocket",
+]);
+
+/** Whether `error` says that kitshn cannot be reached: no DNS, no route, no connection or a timeout. Never an answer. */
+export function isUnreachable(error: unknown): boolean {
+  if (error instanceof CliError || !(error instanceof Error)) return false;
+  if (error.name === "TimeoutError") return true;
+  const codes = [
+    error,
+    error.cause,
+    ...(error.cause instanceof AggregateError ? error.cause.errors : []),
+  ].map((each) => (isRecord(each) || each instanceof Error ? (each as { code?: unknown }).code : undefined));
+  return codes.some((code) => typeof code === "string" && UNREACHABLE.has(code));
+}
+
+/**
+ * `secrets.inject` of `keys` (null: every key) of a card, online, and what it means for the cache: an answer with a
+ * TTL keeps the values, an answer without one or a refusal drops them. An Ask changes nothing. A network failure
+ * throws as it is, for the caller to read the cache.
+ */
+export async function readThrough(
+  client: OpClient,
+  cache: VaultCache | null,
+  card: { readonly id: string; readonly title: string },
+  keys: readonly string[] | null,
+  now: number,
+): Promise<Record<string, string>> {
+  let answer;
+  try {
+    answer = await client.call("secrets.inject", { cardId: card.id, keys });
+  } catch (error) {
+    if (error instanceof HttpAnswerError) await cache?.drop(card.id);
+    throw error;
+  }
+  if (!answer.ok && "error" in answer) await cache?.drop(card.id);
+  const data = dataOf(client, "secrets.inject", answer);
+  if (!isRecord(data) || !isRecord(data["values"])) return fail("secrets.inject answered with no values.");
+  const values = Object.fromEntries(
+    Object.entries(data["values"]).map(([key, value]) => [key, String(value)]),
+  );
+  const ttl = data["offlineCacheTtlMs"];
+  await cache?.keep(card, values, keys === null, typeof ttl === "number" && ttl > 0 ? ttl : null, now);
+  return values;
+}
+
+/**
+ * The cache of the CLI for the server of `client`, or null: no identity that a cache may serve, no keychain on this
+ * OS, or `vaultKeychain: null` in `io`.
+ */
+export async function vaultCacheFor(
+  client: OpClient,
+  io: Pick<CliIo, "env" | "credentials" | "err" | "vaultKeychain">,
+  login: LoginStore,
+): Promise<VaultCache | null> {
+  const keychain = io.vaultKeychain === undefined ? osKeychain(io.env) : io.vaultKeychain;
+  if (keychain === null) return null;
+  const origin = new URL(client.server).origin;
+  const identity = await cacheIdentity(io, login, origin);
+  if (identity === null) return null;
+  return openVaultCache({ origin, identity, keychain, dir: vaultCacheDir(io.env), warn: io.err });
+}
+
+/**
+ * Reads every cached card of the server of `client` and of `identity` online again: each one is kept with a new end,
+ * or dropped when kitshn refuses it or keeps no cache of it. A network failure stops the refresh and keeps the rest.
+ * The daemon calls it when `/connect` accepts it; `client` must call kitshn as `identity` (see `cacheIdentity`).
+ */
+export async function refreshVaultCache(options: {
+  readonly client: OpClient;
+  readonly identity: string;
+  readonly env: Env;
+  /** Default: the keychain of this OS. */
+  readonly keychain?: KeychainStore | null;
+  readonly warn?: (line: string) => void;
+  readonly now?: () => number;
+}): Promise<{ readonly kept: number; readonly dropped: number }> {
+  const keychain = options.keychain === undefined ? osKeychain(options.env) : options.keychain;
+  const now = options.now ?? Date.now;
+  if (keychain === null) return { kept: 0, dropped: 0 };
+  const cache = openVaultCache({
+    origin: new URL(options.client.server).origin,
+    identity: options.identity,
+    keychain,
+    dir: vaultCacheDir(options.env),
+    warn: options.warn ?? (() => {}),
+  });
+  let kept = 0;
+  let dropped = 0;
+  for (const [id, entry] of Object.entries(await cache.entries(now()))) {
+    try {
+      await readThrough(
+        options.client,
+        cache,
+        { id, title: entry.title },
+        entry.complete ? null : Object.keys(entry.values),
+        now(),
+      );
+      if ((await cache.entries(now()))[id] === undefined) dropped++;
+      else kept++;
+    } catch (error) {
+      if (isUnreachable(error)) break;
+      if (!(error instanceof CliError)) throw error;
+      // An Ask keeps the entry; a refusal already dropped it.
+      if ((await cache.entries(now()))[id] === undefined) dropped++;
+    }
+  }
+  return { kept, dropped };
+}

@@ -1,19 +1,15 @@
 // `kitshn vault`: the secrets and values of any card from a shell, through the `secrets` ops. `run` puts them into the
-// environment of one local command and writes nothing to disk; `set` takes its value from stdin only, so a secret never
-// shows in the argument list of a process.
+// environment of one local command; `set` takes its value from stdin only, so a secret never shows in the argument list
+// of a process. A card that opts in to the offline cache (vault-cache.ts) is also kept, encrypted, for when kitshn is
+// unreachable; `set` and `delete` drop that copy.
 import { spawn } from "node:child_process";
 import { constants } from "node:os";
 import { CliError, errorText, fail } from "../cli-error.ts";
 import { AskedError, EXIT, callData, isRecord, usage, type LocalSignal } from "./common.ts";
 import { readState, type CardRef, type Remote } from "./remote.ts";
+import { isUnreachable, readThrough, slugOf, vaultCacheFor, type VaultCache } from "./vault-cache.ts";
 
-/** A title as a slug: `Personal Tokens` → `personal-tokens`. */
-export const slugOf = (text: string) =>
-  text
-    .toLowerCase()
-    .split(/[^a-z0-9]+/)
-    .filter((part) => part !== "")
-    .join("-");
+export { slugOf };
 
 /** The cards that the caller sees, with the name of their Room. Any card holds secrets and values. */
 async function visibleStores(remote: Remote) {
@@ -50,19 +46,22 @@ export function findStore(stores: readonly Store[], name: string): Store | null 
 }
 
 /**
- * The card id of a store. A caller that cannot read the map, such as a service token, names the card by its id, which
- * then goes to the `secrets` op as it is.
+ * The card id and title of a store. A caller that cannot read the map, such as a service token, names the card by its
+ * id, which then goes to the `secrets` op as it is.
  */
-async function storeId(remote: Remote, name: string): Promise<string> {
+async function storeRef(
+  remote: Remote,
+  name: string,
+): Promise<{ readonly id: string; readonly title: string }> {
   let stores: Store[];
   try {
     stores = await visibleStores(remote);
   } catch (error) {
-    if (error instanceof CliError && !(error instanceof AskedError)) return name;
+    if (error instanceof CliError && !(error instanceof AskedError)) return { id: name, title: name };
     throw error;
   }
   const store = findStore(stores, name);
-  if (store !== null) return store.id;
+  if (store !== null) return { id: store.id, title: store.title };
   const known = stores
     .filter(isVault)
     .map((each) => `${each.title} (${each.id})`)
@@ -86,17 +85,47 @@ async function list(remote: Remote, name: string | undefined): Promise<number> {
   return EXIT.ok;
 }
 
-/** Every key of the stores, in order: a later store wins a key that two give, as a later dotenv file does. */
-export async function injected(remote: Remote, names: readonly string[]): Promise<Record<string, string>> {
-  const values: Record<string, string> = {};
-  for (const name of names) {
-    const data = await callData(remote.client, "secrets.inject", {
-      cardId: await storeId(remote, name),
-      keys: null,
-    });
-    if (!isRecord(data) || !isRecord(data["values"])) return fail("secrets.inject answered with no values.");
-    for (const [key, value] of Object.entries(data["values"])) values[key] = String(value);
+const storeId = async (remote: Remote, name: string) => (await storeRef(remote, name)).id;
+
+/**
+ * `keys` (null: every key) of a store, online first. Only when kitshn cannot be reached does it read the offline cache,
+ * and only a live entry that holds every key asked for; it says so on stderr.
+ */
+async function readStore(
+  remote: Remote,
+  cache: VaultCache | null,
+  name: string,
+  keys: readonly string[] | null,
+): Promise<Record<string, string>> {
+  try {
+    return await readThrough(remote.client, cache, await storeRef(remote, name), keys, Date.now());
+  } catch (error) {
+    if (cache === null || !isUnreachable(error)) throw error;
+    const found = await cache.find(name, Date.now());
+    const values = found?.entry.values ?? {};
+    const holds =
+      found !== null &&
+      (keys === null ? found.entry.complete : keys.every((key) => Object.hasOwn(values, key)));
+    const origin = new URL(remote.client.server).origin;
+    if (!holds)
+      return fail(
+        `cannot reach ${origin} (${errorText(error)}), and the offline cache holds no live copy of ${name}.`,
+      );
+    remote.io.err(
+      `kitshn: cannot reach ${origin}, so ${name} comes from the offline cache, which keeps it until ${new Date(found.entry.expiresAt).toISOString()}.`,
+    );
+    return keys === null ? { ...values } : Object.fromEntries(keys.map((key) => [key, values[key]!]));
   }
+}
+
+/** Every key of the stores, in order: a later store wins a key that two give, as a later dotenv file does. */
+async function injected(
+  remote: Remote,
+  cache: VaultCache | null,
+  names: readonly string[],
+): Promise<Record<string, string>> {
+  const values: Record<string, string> = {};
+  for (const name of names) Object.assign(values, await readStore(remote, cache, name, null));
   return values;
 }
 
@@ -104,13 +133,18 @@ export async function injected(remote: Remote, names: readonly string[]): Promis
 const exitOf = (code: number | null, signal: NodeJS.Signals | null) =>
   code ?? 128 + (signal === null ? 0 : (constants.signals[signal] ?? 0));
 
-async function runWith(remote: Remote, stores: string, argv: readonly string[]): Promise<number> {
+async function runWith(
+  remote: Remote,
+  cache: VaultCache | null,
+  stores: string,
+  argv: readonly string[],
+): Promise<number> {
   const { io } = remote;
   const names = stores.split(",").filter((name) => name !== "");
   if (names.length === 0) return usage("vault run needs a store, such as vault run personal -- <command>.");
   const [command, ...args] = argv;
   if (command === undefined) return usage("vault run needs a command after --.");
-  const env = { ...io.env, ...(await injected(remote, names)) };
+  const env = { ...io.env, ...(await injected(remote, cache, names)) };
   const child = spawn(command, args, { cwd: io.cwd, env, stdio: "inherit" });
   // On a TTY, the foreground process group already delivers SIGINT to the child on Ctrl-C; forwarding a second
   // SIGINT would trigger force-quit in tools like docker compose or vitest. Still catch INT so this wrapper stays alive
@@ -130,13 +164,9 @@ async function runWith(remote: Remote, stores: string, argv: readonly string[]):
   }
 }
 
-async function get(remote: Remote, name: string, key: string): Promise<number> {
+async function get(remote: Remote, cache: VaultCache | null, name: string, key: string): Promise<number> {
   // `secrets.inject` of one key reads a secret or a plain value alike, under the read op of that key.
-  const data = await callData(remote.client, "secrets.inject", {
-    cardId: await storeId(remote, name),
-    keys: [key],
-  });
-  const value = isRecord(data) && isRecord(data["values"]) ? data["values"][key] : undefined;
+  const value = (await readStore(remote, cache, name, [key]))[key];
   if (typeof value !== "string") return fail("secrets.inject answered with no value.");
   // The exact bytes, with no newline, so `kitshn vault get personal TOKEN | tool` passes the value as it is.
   await remote.io.write(new TextEncoder().encode(value));
@@ -166,19 +196,21 @@ export async function vault(
 ): Promise<number> {
   const [sub, store, key, extra] = args;
   const needs = (what: string) => usage(`vault ${sub} needs ${what}.`);
+  const cache = () => vaultCacheFor(remote.client, remote.io, remote.login);
   switch (sub) {
     case "list":
       return list(remote, store);
     case "run":
-      return runWith(remote, store ?? needs("a store"), [...args.slice(2), ...tail]);
+      return runWith(remote, await cache(), store ?? needs("a store"), [...args.slice(2), ...tail]);
     case "get":
-      return get(remote, store ?? needs("a store"), key ?? needs("a key"));
+      return get(remote, await cache(), store ?? needs("a store"), key ?? needs("a key"));
     case "set": {
       if (extra !== undefined)
         return usage(`vault set takes no value argument, which ps would show: ${STDIN_HINT}.`);
       const cardId = await storeId(remote, store ?? needs("a store"));
       const name = key ?? needs("a key");
       const value = await stdinValue(remote, raw);
+      await (await cache())?.drop(cardId);
       await callData(remote.client, "secrets.set", { cardId, key: name, value, preview: false });
       remote.io.err(`kitshn: set ${name} in ${cardId}.`);
       return EXIT.ok;
@@ -186,6 +218,7 @@ export async function vault(
     case "delete": {
       const cardId = await storeId(remote, store ?? needs("a store"));
       const name = key ?? needs("a key");
+      await (await cache())?.drop(cardId);
       await callData(remote.client, "secrets.delete", { cardId, key: name, preview: false });
       remote.io.err(`kitshn: deleted ${name} from ${cardId}.`);
       return EXIT.ok;

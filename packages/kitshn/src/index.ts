@@ -232,6 +232,215 @@ export function action<const P extends { readonly [name: string]: Param<unknown>
   };
 }
 
+// ── Events: subscribe (docs/v3/architecture.md section 1.6) ──────────────────
+
+/**
+ * The payload of each built-in event: thin ids and metadata, never a secret. A copy of `BUILT_IN_EVENTS` of
+ * `@kitshn/core`, because this module imports nothing; `events.test.ts` proves that the two stay equal.
+ */
+export interface EventPayloads {
+  readonly "place.login": { readonly placeId: string; readonly bootId: string };
+  readonly "place.wake": { readonly placeId: string; readonly sleptMs: number };
+  readonly "place.boot": { readonly placeId: string; readonly bootId: string };
+  readonly "job.ended": {
+    readonly jobId: string;
+    readonly kind: string;
+    readonly state: string;
+    readonly exitCode: number | null;
+    readonly placeId: string | null;
+  };
+  readonly "service.crashed": { readonly exitCode: number | null; readonly restarts: number };
+  readonly "github.pushed": {
+    readonly repo: string;
+    readonly ref: string;
+    readonly sha: string;
+    readonly before: string | null;
+    readonly pusher: string;
+  };
+  readonly "github.pr_synced": {
+    readonly repo: string;
+    readonly pr: number;
+    readonly action: string;
+    readonly headRef: string;
+    readonly headSha: string;
+    readonly author: string;
+  };
+  readonly "github.tagged": { readonly repo: string; readonly tag: string; readonly sha: string };
+  readonly "site.submitted": { readonly collection: string; readonly rowId: string };
+}
+export type EventType = keyof EventPayloads;
+/** The events that a machine fires on its own, also while it is offline: only they take `offline`. */
+export type LocalEventType = "place.login" | "place.wake" | "place.boot";
+/** A top-level payload field of an event, which `match` and a `key` name. */
+export type PayloadField<E extends EventType> = keyof EventPayloads[E] & string;
+
+/** One event as a handler gets it, in the shape of a CloudEvent. */
+export interface EventEnvelope<E extends EventType = EventType> {
+  readonly id: string;
+  /** `kitshn`, or `place:<placeId>` for an event of a machine. */
+  readonly source: string;
+  readonly type: E;
+  readonly v: number;
+  /** The card that the event is about. */
+  readonly subject: string;
+  readonly time: number;
+  readonly seq: number;
+  readonly causationId: string | null;
+  readonly depth: number;
+  readonly data: EventPayloads[E];
+}
+
+/**
+ * How long, as a whole number and a unit: `30s`, `10m`, `2h` or `1d`. The recipe compiles it to milliseconds, so a
+ * time reads the same here as `expiresIn` of a Wire, and no number hides its unit.
+ */
+export type Duration = `${number}${"s" | "m" | "h" | "d"}`;
+const UNIT_MS = { s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 } as const;
+const durationMs = (text: Duration, path: string): number => {
+  const unit = String(text).slice(-1);
+  const count = Number(String(text).slice(0, -1));
+  return Object.hasOwn(UNIT_MS, unit) && Number.isInteger(count) && count > 0
+    ? count * UNIT_MS[unit as keyof typeof UNIT_MS]
+    : refuse(`${path} is no duration such as 30s, 10m, 2h or 1d.`);
+};
+
+/** What a callback reports at its end. `retry` spends an attempt; `snooze` waits without one; `term` dead-letters. */
+export type Outcome =
+  | { readonly _tag: "ack" }
+  | { readonly _tag: "retry"; readonly delay?: number }
+  | { readonly _tag: "snooze"; readonly delay: number }
+  | { readonly _tag: "term"; readonly reason: string };
+/** Done. A callback that returns nothing acks too. */
+export const ack = (): Outcome => ({ _tag: "ack" });
+/** Run again later, which spends an attempt: after `delay`, else after the backoff of kitshn. */
+export const retry = (delay?: Duration): Outcome =>
+  delay === undefined ? { _tag: "retry" } : { _tag: "retry", delay: durationMs(delay, "retry") };
+/** Run again after `delay` (at least 10 s) without spending an attempt. */
+export const snooze = (delay: Duration): Outcome => ({ _tag: "snooze", delay: durationMs(delay, "snooze") });
+/** Give up now: the delivery is dead and says `reason`. */
+export const term = (reason: string): Outcome => ({ _tag: "term", reason });
+
+/** What a callback gets besides the event. */
+export interface HandlerContext {
+  /** 1 for the first run of the delivery. */
+  readonly attempt: number;
+  /** What the last `heartbeat` of an earlier attempt kept, else null. */
+  readonly checkpoint: unknown;
+  /**
+   * Keeps the lease alive and, with an argument, keeps a small JSON checkpoint for the next attempt. `fenced` or
+   * `canceled`: stop now, because the delivery is no longer this run's.
+   */
+  heartbeat(checkpoint?: unknown): Promise<"ok" | "fenced" | "canceled">;
+}
+/** A callback of a recipe, which a machine of `runOn` runs from a checkout of the repo. */
+export type Callback<E extends EventType = EventType> = (
+  event: EventEnvelope<E>,
+  context: HandlerContext,
+) => Promise<Outcome | void> | Outcome | void;
+
+/** One op that kitshn runs as the subscriber, on the edge, with no machine. */
+export interface OpRun {
+  readonly op: string;
+  readonly input?: { readonly [key: string]: unknown };
+}
+
+/** The options of `subscribe`. */
+export interface SubscriptionOptions<E extends EventType> {
+  readonly on: E;
+  readonly where?: {
+    /** A card id, or `{ room }`: every card of that Room and its Folders. Default: the card of the app. */
+    readonly subject?: string | { readonly room: string };
+    /** Each named payload field must equal its value. */
+    readonly match?: Partial<EventPayloads[E]>;
+  };
+  /**
+   * What runs: a shell command line (the event is in `$KITSHN_EVENT_JSON`), a function of this recipe, or one op
+   * `{ op, input }` that kitshn runs with no machine.
+   */
+  readonly run: string | Callback<E> | OpRun;
+  /** The machines that may run a command or a function; an op takes none. */
+  readonly runOn?: RunOn;
+  /** At most `limit` (default 1) running deliveries per `key` value; a new one queues, cancels the old, or drops. */
+  readonly concurrency?: {
+    readonly mode: "queue" | "cancel-previous" | "drop";
+    readonly limit?: number;
+    readonly key?: PayloadField<E>;
+  };
+  /** A new event replaces a waiting one of the same key, and runs after `period` of quiet. */
+  readonly debounce?: { readonly key?: PayloadField<E>; readonly period: Duration };
+  /** At most `limit` deliveries of the same key start per `period`; the rest drop. */
+  readonly throttle?: { readonly key?: PayloadField<E>; readonly limit: number; readonly period: Duration };
+  readonly retry?: { readonly maxAttempts?: number };
+  /** When a machine drops its run: wait for it (default), let another machine take it, or fail. */
+  readonly onLost?: "wait-for-place" | "retry-elsewhere" | "fail";
+  /** When every machine of `runOn` is offline: `true` keeps one run for later, else the event is skipped. */
+  readonly catchUp?: boolean;
+  /** Drop a delivery that no machine started in this time. */
+  readonly startTimeout?: Duration;
+  /** A command of a machine event also runs while the machine is offline, and kitshn hears of it later. */
+  readonly offline?: E extends LocalEventType ? boolean : never;
+  /** Vault cards whose keys the command or function gets as variables. */
+  readonly secrets?: readonly string[];
+  /** When the subscriber hears of a delivery that ends; default `on-fail`. */
+  readonly notify?: "on-fail" | "always" | "never";
+}
+
+const SUBSCRIPTION = Symbol("kitshn.subscription");
+/** A subscription made by `subscribe`. Name it in `subscriptions` of an app. */
+export interface Subscription {
+  readonly [SUBSCRIPTION]: object;
+}
+
+/**
+ * Reacts to an event of a card or of every card of a Room. `kitshn deploy` keeps the subscriptions of a recipe in step,
+ * as the Member who deploys, and each name is unique in the recipe.
+ */
+export const subscribe = <E extends EventType>(options: SubscriptionOptions<E>): Subscription => ({
+  [SUBSCRIPTION]: { ...options },
+});
+
+/** The JSON of one subscription; a function becomes a `recipe` handler that names the subscription. */
+function compileSubscription(path: string, name: string, each: Subscription): Record<string, unknown> {
+  if (typeof each !== "object" || each === null || !(SUBSCRIPTION in each))
+    return refuse(`${path} is not made with subscribe().`);
+  const { run, where, debounce, throttle, startTimeout, ...rest } = each[
+    SUBSCRIPTION
+  ] as SubscriptionOptions<EventType>;
+  const handler =
+    typeof run === "string"
+      ? { kind: "command", run }
+      : typeof run === "function"
+        ? { kind: "recipe", export: name }
+        : typeof run === "object" && run !== null
+          ? { kind: "op", op: run.op, input: run.input ?? {} }
+          : refuse(`${path}.run is a command, a function or { op, input }.`);
+  return {
+    ...rest,
+    where: { ...where },
+    handler,
+    ...(debounce === undefined
+      ? {}
+      : { debounce: { ...debounce, period: durationMs(debounce.period, `${path}.debounce.period`) } }),
+    ...(throttle === undefined
+      ? {}
+      : { throttle: { ...throttle, period: durationMs(throttle.period, `${path}.throttle.period`) } }),
+    ...(startTimeout === undefined ? {} : { startTimeout: durationMs(startTimeout, `${path}.startTimeout`) }),
+  };
+}
+
+/** The function of the subscription `name` among the apps, or null when its `run` is none. */
+function callbackOf(specs: { readonly [key: string]: AppSpec }, name: string): Callback | null {
+  const found = Object.values(specs).flatMap((spec) => {
+    const subscriptions = spec[APP].options["subscriptions"] as Record<string, Subscription> | undefined;
+    const each =
+      subscriptions === undefined || !Object.hasOwn(subscriptions, name) ? undefined : subscriptions[name];
+    return each === undefined ? [] : [(each[SUBSCRIPTION] as SubscriptionOptions<EventType>).run];
+  });
+  if (found.length > 1) refuse(`${found.length} apps name the subscription ${name}; each name is unique.`);
+  const [run] = found;
+  return typeof run === "function" ? (run as Callback) : null;
+}
+
 // ── Placement: suggest ───────────────────────────────────────────────────────
 
 /** Who a suggested Wire is for. */
@@ -306,6 +515,8 @@ interface AppCommon {
   readonly branch?: string;
   /** Apps of this recipe that deploy first (K-820). */
   readonly needs?: readonly AppSpec[];
+  /** Made with `subscribe`, by a name that is unique in the recipe. */
+  readonly subscriptions?: { readonly [name: string]: Subscription };
 }
 interface WithEnv {
   readonly env?: Env;
@@ -596,26 +807,33 @@ export const plugin = <const K extends string>(
 // ── Recipes ──────────────────────────────────────────────────────────────────
 
 const RECIPE = Symbol.for("kitshn.recipe");
+const CALLBACK = Symbol.for("kitshn.recipe.callback");
 /** The default export of `kitshn.recipe.ts`. */
 export interface Recipe {
   readonly [RECIPE]: (inputs: Inputs, files: { readonly exists: (path: string) => boolean }) => unknown;
+  /** The function of the subscription `name`, for the machine that runs it; null when its `run` is none. */
+  readonly [CALLBACK]: (inputs: Inputs, name: string) => Callback | null;
 }
 
 /** The recipe of a repo with one app (key `app`). */
-export const defineApp = (spec: AppSpec | ((inputs: Inputs) => AppSpec)): Recipe => ({
-  [RECIPE]: (inputs, files) => {
-    const one = typeof spec === "function" ? spec(inputs) : spec;
-    return compileApps({ app: one }, inputs, files, true);
-  },
-});
+export const defineApp = (spec: AppSpec | ((inputs: Inputs) => AppSpec)): Recipe => {
+  const one = (inputs: Inputs) => ({ app: typeof spec === "function" ? spec(inputs) : spec });
+  return {
+    [RECIPE]: (inputs, files) => compileApps(one(inputs), inputs, files, true),
+    [CALLBACK]: (inputs, name) => callbackOf(one(inputs), name),
+  };
+};
 
 /** The recipe of a repo with up to 10 apps, by key (a lowercase letter, then lowercase letters or digits). */
 export const defineApps = <const K extends string>(
   specs: { readonly [P in K]: AppSpec } | ((inputs: Inputs) => { readonly [P in K]: AppSpec }),
-): Recipe => ({
-  [RECIPE]: (inputs, files) =>
-    compileApps(typeof specs === "function" ? specs(inputs) : specs, inputs, files, false),
-});
+): Recipe => {
+  const all = (inputs: Inputs) => (typeof specs === "function" ? specs(inputs) : specs);
+  return {
+    [RECIPE]: (inputs, files) => compileApps(all(inputs), inputs, files, false),
+    [CALLBACK]: (inputs, name) => callbackOf(all(inputs), name),
+  };
+};
 
 class RecipeFailure extends Error {
   override readonly name = "RecipeError";
@@ -645,7 +863,7 @@ function compileApps(
   for (const [key, spec] of Object.entries(specs)) {
     const { field, options } = spec[APP];
     const label = key === "app" ? inputs.repo.slug : `${inputs.repo.slug}-${key}`;
-    const { card, branch, needs, env, stores, suggest, previews, backup, actions, ...config } =
+    const { card, branch, needs, subscriptions, env, stores, suggest, previews, backup, actions, ...config } =
       options as Record<string, unknown>;
     const out: Record<string, unknown> = {};
     switch (field) {
@@ -761,6 +979,13 @@ function compileApps(
           typeof each === "object" && each !== null && ACTION in each
             ? each[ACTION]
             : refuse(`${key}.actions.${name} is not made with action().`),
+        ]),
+      );
+    if (subscriptions !== undefined)
+      out["subscriptions"] = Object.fromEntries(
+        Object.entries(subscriptions as Record<string, Subscription>).map(([name, each]) => [
+          name,
+          compileSubscription(`${key}.subscriptions.${name}`, name, each),
         ]),
       );
     compiled[key] = out;

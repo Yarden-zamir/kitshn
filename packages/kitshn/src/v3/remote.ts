@@ -97,7 +97,10 @@ export async function readState(client: OpClient) {
       callerName: text(ask["callerName"]),
       approverName: text(ask["approverName"]),
     }));
+  const viewer = isRecord(state["viewer"]) ? state["viewer"] : {};
   return {
+    /** The Member id of the caller, or empty when the answer names none. */
+    viewerId: text(viewer["memberId"]),
     places: list(state["places"]).map((place): Place => ({
       placeId: text(place["placeId"]),
       name: text(place["name"]),

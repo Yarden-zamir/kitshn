@@ -19,8 +19,11 @@ const inputs: Inputs = {
   zones: ["example.com", "example.org"],
   repo: { owner: "Yarden-zamir", name: "Homebrew-Tap", slug: "homebrew-tap" },
 };
+type Compile = (inputs: Inputs, files: { readonly exists: (path: string) => boolean }) => unknown;
 const compile = (recipe: Recipe, files: readonly string[] = ["compose.yml"]) =>
-  recipe[Symbol.for("kitshn.recipe") as keyof Recipe](inputs, { exists: (path) => files.includes(path) });
+  (recipe as unknown as Record<symbol, Compile>)[Symbol.for("kitshn.recipe")]!(inputs, {
+    exists: (path) => files.includes(path),
+  });
 
 // The package typecheck runs this file, so each `@ts-expect-error` below must stay an error.
 describe("recipe constructors (K-801, K-804)", () => {
