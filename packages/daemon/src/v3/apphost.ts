@@ -14,9 +14,36 @@ export const APP_SOCKET = "default.sock";
 
 export const appFolderOf = (data: string, cardId: CardId) => join(data, "apps", cardId);
 
+const shortName = (cardId: CardId) => createHash("sha256").update(cardId).digest("hex").slice(0, 16);
+
 /** K-607: short and fixed in length, so the socket path fits the 104-byte limit of macOS. */
-export const appSocketFolder = (data: string, cardId: CardId) =>
-  join(data, "s", createHash("sha256").update(cardId).digest("hex").slice(0, 16));
+export const appSocketFolder = (data: string, cardId: CardId) => join(data, "s", shortName(cardId));
+
+/** The socket that a card calls its `proxy` cards on (`$KITSHN_MESH_SOCKET`, `CardMeshSockets` of mesh.ts). */
+export const MESH_SOCKET = "mesh.sock";
+/** Fixed read-only mount target inside Compose containers, so containers never learn the host user or data layout. */
+export const MESH_CONTAINER_DIR = "/run/kitshn";
+export const MESH_CONTAINER_SOCKET = `${MESH_CONTAINER_DIR}/${MESH_SOCKET}`;
+
+/**
+ * The folder of a card's own mesh socket, as short as its socket folder. It is apart from the socket folder, which a
+ * Compose remove deletes, because the daemon serves the socket for as long as the grant table names the card.
+ */
+export const meshSocketFolder = (data: string, cardId: CardId) => join(data, "m", shortName(cardId));
+
+export const meshSocketOf = (data: string, cardId: CardId) =>
+  join(meshSocketFolder(data, cardId), MESH_SOCKET);
+
+/**
+ * Creates the folder of a card's own mesh socket. A container mounts it, so it must exist before `up`, or Docker
+ * creates it as root. Others may search it (0755): a container user of rootless Docker is another user.
+ */
+export function prepareMeshFolder(data: string, cardId: CardId): string {
+  const folder = meshSocketFolder(data, cardId);
+  mkdirSync(folder, { recursive: true });
+  if (process.platform !== "win32") chmodSync(folder, 0o755);
+  return folder;
+}
 
 /** Creates the folders of an app, with a socket folder that a container can write (needed for rootless Docker). */
 export function prepareAppFolders(data: string, cardId: CardId) {

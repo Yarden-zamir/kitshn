@@ -22,8 +22,11 @@ export interface Visitor {
 
 export type GrantsListener = (changed: readonly CardId[]) => void;
 
+/** The grant table of a card with what only the daemon reads: `meshProxies` (`CardGrants` of protocol.ts). */
+export type PlacedGrants = DaemonGrants & { readonly meshProxies?: readonly CardId[] };
+
 export class GrantTable {
-  #tables = new Map<CardId, DaemonGrants>();
+  #tables = new Map<CardId, PlacedGrants>();
   /** The place of each machine's Access service token client id, as the Worker pushed it. */
   #places = new Map<string, CardId>();
   #hash: string | null = null;
@@ -35,7 +38,7 @@ export class GrantTable {
 
   /** Replaces the whole table and tells the listeners which cards changed. Returns those cards. */
   replace(
-    tables: readonly DaemonGrants[],
+    tables: readonly PlacedGrants[],
     hash: string,
     places: readonly PlaceClient[] = [],
   ): readonly CardId[] {
@@ -62,11 +65,11 @@ export class GrantTable {
   }
 
   /** Every card that the table names. */
-  all(): readonly DaemonGrants[] {
+  all(): readonly PlacedGrants[] {
     return [...this.#tables.values()];
   }
 
-  get(cardId: CardId): DaemonGrants | null {
+  get(cardId: CardId): PlacedGrants | null {
     return this.#tables.get(cardId) ?? null;
   }
 

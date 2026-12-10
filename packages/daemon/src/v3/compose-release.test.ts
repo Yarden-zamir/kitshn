@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { PluginHost } from "./plugin.ts";
 import { composePlugin } from "./plugins/compose.ts";
-import { appSocketFolder } from "./apphost.ts";
+import { appSocketFolder, meshSocketFolder } from "./apphost.ts";
 import {
   activeProjectOf,
   freePort,
@@ -24,6 +24,7 @@ import {
   recoverReleases,
   releaseSettings,
   stopProxy,
+  withMeshMount,
 } from "./plugins/compose-release.ts";
 import type { Caller } from "./protocol.ts";
 import { C, fakeRunner, owner, tempFolder, type Call } from "./testkit.ts";
@@ -502,6 +503,37 @@ describe("boot recovery", () => {
 });
 
 describe("compose settings", () => {
+  it("gives every service $KITSHN_MESH_SOCKET and binds its folder read-only at /run/kitshn", async () => {
+    const data = tempFolder();
+    const { runner, calls } = docker();
+    const host = new PluginHost([composePlugin({ data, runner })]);
+    await host.call("compose.deploy", at("shop", deployInput));
+    const up = upOf(calls).at(-1);
+    const folder = meshSocketFolder(data, C("shop"));
+    expect(up?.options?.env?.["KITSHN_MESH_SOCKET"]).toBe("/run/kitshn/mesh.sock");
+    // The folder exists before `up`, so Docker does not make it as root.
+    expect(existsSync(folder)).toBe(true);
+    const settings = JSON.parse(up?.options?.stdin ?? "{}") as {
+      services: { web: { environment: Record<string, unknown>; volumes: unknown[] } };
+    };
+    expect(settings.services.web.environment["KITSHN_MESH_SOCKET"]).toBeNull();
+    expect(settings.services.web.volumes).toEqual([
+      { type: "volume", source: "db", target: "/data" },
+      { type: "bind", source: folder, target: "/run/kitshn", read_only: true },
+    ]);
+  });
+
+  it("keeps a mount that a service has at /run/kitshn already", () => {
+    const own = { type: "bind", source: "/elsewhere", target: "/run/kitshn" };
+    const settings = JSON.stringify({ services: { a: { volumes: [own] }, b: {} } });
+    expect(JSON.parse(withMeshMount(settings, "/m/x"))).toEqual({
+      services: {
+        a: { volumes: [own] },
+        b: { volumes: [{ type: "bind", source: "/m/x", target: "/run/kitshn", read_only: true }] },
+      },
+    });
+  });
+
   it("pins only generated volume names to the name from before slots", () => {
     expect(
       pinVolumes(

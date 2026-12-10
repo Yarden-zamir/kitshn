@@ -32,6 +32,10 @@ import {
   runtimeConfig,
   capabilityKeys,
   machinePlace,
+  linksOf,
+  workloadDriver,
+  type DaemonGrants,
+  type PauseMode,
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import {
@@ -1198,9 +1202,11 @@ export class ConnectBridge {
       ? [...placeGrantTable(graph, placeId, now, pauseMode).values()]
       : [];
     const places = placeClients(graph, tables);
-    await this.pushOnce(socket, "grantsHash", { tables, places }, (hash) => ({
+    const adminHost = this.config.hosts[0]?.toLowerCase() ?? null;
+    const meshed = withMeshProxies(graph, placeId, tables, now, adminHost, pauseMode);
+    await this.pushOnce(socket, "grantsHash", { tables: meshed, places }, (hash) => ({
       type: "grants",
-      tables,
+      tables: meshed,
       places,
       hash,
     }));
@@ -1221,7 +1227,7 @@ export class ConnectBridge {
       extraZones: this.config.extraZones ?? [],
       reserved: this.reservedHosts(),
       claimed: claimedHostnames(sql, graph),
-      adminHost: this.config.hosts[0]?.toLowerCase() ?? null,
+      adminHost,
     });
     await this.pushOnce(socket, "reachHash", peers, (hash) => ({ type: "reach", peers, hash }));
     // Protocol 4.3. A daemon before it refuses a message that it cannot read, which would drop its link.
@@ -1908,6 +1914,46 @@ function proxyPeer(graph: Graph, card: Card, leaf: MemberId, adminHost: string, 
     level: held.reduce<Level>((best, row) => higherLevel(best, row.level), "use"),
     ...(slug === null ? {} : { slug }),
   };
+}
+
+/**
+ * The own mesh socket of each Compose card of the place (`$KITSHN_MESH_SOCKET`, `CardMeshSockets` of the daemon): the
+ * `proxy` cards that the card links with `uses` and that the place leaf calls, as `proxyPeer` decides for the reach
+ * list. The daemon forwards with the machine's token, so a container reaches only what it names and its machine may
+ * call, never the rest of the machine's reach. A Pause or a Lockdown leaves every list empty.
+ */
+export function withMeshProxies(
+  graph: Graph,
+  placeId: CardId,
+  tables: readonly DaemonGrants[],
+  now: number,
+  adminHost: string | null,
+  pauseMode: PauseMode,
+): Array<DaemonGrants & { readonly meshProxies?: readonly CardId[] }> {
+  const leaf = findLeaf(graph, "place", placeId);
+  return tables.map((table) => {
+    const card = graph.cards.get(table.cardId);
+    if (card === undefined || machinePlace(card) !== placeId || workloadDriver(card) !== "compose")
+      return table;
+    const meshProxies =
+      leaf === null || adminHost === null || pauseMode !== "off"
+        ? []
+        : [
+            ...new Set(
+              linksOf(card, "uses")
+                // A link names a card id as text; only a card of the graph counts.
+                .map((link) => graph.cards.get(link.toCardId as CardId))
+                .filter(
+                  (proxy): proxy is Card =>
+                    proxy !== undefined &&
+                    hasCapability(proxy, "proxy") &&
+                    proxyPeer(graph, proxy, leaf, adminHost, now) !== null,
+                )
+                .map((proxy) => proxy.id),
+            ),
+          ].sort();
+    return { ...table, meshProxies };
+  });
 }
 
 export const placeKey = (graph: Graph, placeId: CardId): MachineKey | null => {
