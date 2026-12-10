@@ -13,20 +13,13 @@ import {
   keysMatch,
   placeholdersOf,
   RunOnTargetSchema,
-  BUILT_IN_EVENTS,
-  EVENT_TYPES,
   HandlerSchema,
   SubscriptionSpecSchema,
-  eventFields,
   type SubscriptionSpec,
 } from "@kitshn/core";
-import {
-  ActiveConfigSchema,
-  cronProblem,
-  machineDataProblem,
-  opButtonOpProblem,
-} from "@kitshn/core/active-site";
+import { ActiveConfigSchema, cronProblem, machineDataProblem } from "@kitshn/core/active-site";
 import { pluginNameProblem } from "@kitshn/core/plugin-names";
+import { subscriptionShapeProblems } from "@kitshn/core/subscription-rules";
 import { Schema } from "effect";
 import { AppKey, deployOrder } from "../recipe.ts";
 import { EnvSchema, envSchemaIssues } from "./env.ts";
@@ -547,54 +540,16 @@ const RecipeSubscription = Schema.Struct({
 });
 export type RecipeSubscription = typeof RecipeSubscription.Encoded;
 
-/** The events that a machine fires on its own, also offline: the only ones that take `offline`. */
-const LOCAL_EVENTS = EVENT_TYPES.filter((type) => BUILT_IN_EVENTS[type].local === true);
-/** The fields that only a handler on a machine takes. */
-const MACHINE_ONLY = ["runOn", "onLost", "catchUp", "offline", "secrets"] as const;
-
-/**
- * The rules of one subscription that the schema cannot say. Known limit: the edge checks the same shape rules in
- * `specProblem` (pubsub.ts); revisit by calling it here once it moves to `@kitshn/core`.
- */
+/** The rules of one subscription that the schema cannot say: the shape rules of core, and the name of a function. */
 function subscriptionIssues(
   name: string,
   each: RecipeSubscription,
   issue: (path: string, message: string) => void,
 ) {
   const path = `subscriptions.${name}`;
-  const fields = eventFields(each.on);
-  const named: [string, string | undefined][] = [
-    ...Object.keys(each.where.match ?? {}).map((field): [string, string] => [`where.match.${field}`, field]),
-    ["concurrency.key", each.concurrency?.key],
-    ["debounce.key", each.debounce?.key],
-    ["throttle.key", each.throttle?.key],
-  ];
-  for (const [at, field] of named)
-    if (field !== undefined && !fields.includes(field))
-      issue(`${path}.${at}`, `${each.on} has no payload field ${field}; it has ${fields.join(", ")}.`);
-  const handler = each.handler;
-  if (handler.kind === "recipe" && handler.export !== name)
+  for (const problem of subscriptionShapeProblems(each)) issue(`${path}.${problem.path}`, problem.message);
+  if (each.handler.kind === "recipe" && each.handler.export !== name)
     issue(`${path}.handler.export`, `A function handler names its own subscription: ${name}.`);
-  if (handler.kind === "op") {
-    for (const field of MACHINE_ONLY)
-      if (each[field] !== undefined)
-        issue(`${path}.${field}`, `An op runs in kitshn itself, with no machine: it takes no ${field}.`);
-    if (opButtonOpProblem(handler.op) !== null)
-      issue(`${path}.handler.op`, `An op handler may not run ${handler.op}.`);
-  } else if (each.runOn === undefined)
-    issue(`${path}.runOn`, "A command or a function needs runOn: the machines that may run it.");
-  if (each.offline === true) {
-    if (handler.kind !== "command" || !LOCAL_EVENTS.includes(each.on))
-      issue(
-        `${path}.offline`,
-        `offline is for a command of an event that a machine fires on its own: ${LOCAL_EVENTS.join(", ")}.`,
-      );
-    if (each.secrets !== undefined)
-      issue(
-        `${path}.secrets`,
-        "An offline command gets no secrets: while the machine is offline, no kitshn gives them.",
-      );
-  }
 }
 
 /**

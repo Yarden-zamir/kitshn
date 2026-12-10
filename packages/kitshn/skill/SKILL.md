@@ -174,6 +174,37 @@ export default defineApps({
 - `kitshn op actions.schedules '{"cardId":"nas"}'` (`view`) lists `actionName`, `schedule`, `trigger`, `nextRunAt`, `lastRunAt`, `lastJobId` and `lastOutcome` (`started`, `failed`, `skipped:paused`, `skipped:unauthorized`, `skipped:offline`, `skipped:running`). The map shows the same in the Actions section of the card.
 - Run one by hand with `kitshn do nas backup`. A manual run checks the caller's own Wires, including `secrets.read.*` on each card in `secrets`.
 
+## Events: react with `subscribe`
+
+An app takes `subscriptions: { <name>: subscribe({...}) }`. `kitshn deploy` and `kitshn apply` keep them in step as the deploying Member (add, change, remove by name; a name is unique in the recipe). `where.subject` defaults to the app's card; `place.*` events name the machine card. Times are `30s`, `10m`, `2h`, `1d`. Guide: [docs/user/events.md](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/events.md).
+
+```ts
+import { ack, retry, subscribe } from "kitshn";
+
+subscriptions: {
+  // A shell command on a machine; offline: true also runs it while kitshn is unreachable (place.* only, no secrets).
+  mail: subscribe({ on: "place.login", where: { subject: "mac-1" }, runOn: "mac-1", offline: true, run: "open -a Mail" }),
+  // A function of this repo, run with Bun from a checkout of the pushed commit (the repo card must be linked).
+  build: subscribe({
+    on: "github.pushed",
+    where: { subject: "repo-1", match: { ref: "refs/heads/main" } },
+    runOn: "place:docker",
+    debounce: { key: "ref", period: "30s" },
+    secrets: ["registry"],
+    run: async (event, ctx) => {
+      if ((await ctx.heartbeat({ sha: event.data.sha })) !== "ok") return; // fenced or canceled: stop
+      return ack(); // or retry("1m"), snooze("10m"), term("reason"); nothing = ack
+    },
+  }),
+  // One op with no machine, run as you; ops that grant access, edit the map or read secrets are refused.
+  restart: subscribe({ on: "service.crashed", run: { op: "action.run", input: { cardId: "web", action: "restart", detach: true } } }),
+},
+```
+
+- A command gets `KITSHN_EVENT_JSON`, `KITSHN_DELIVERY_ID`, `KITSHN_ATTEMPT` and `KITSHN_CHECKPOINT`; exit 0 acks, anything else retries. `secrets` cards are read under your Wires at each run and never written to disk.
+- You need `event:<type>` (or the event's level) on the subject with no passkey, and `exec.run` on a machine of `runOn` for a command or a function.
+- Policies: `concurrency`, `debounce`, `throttle`, `retry: { maxAttempts }`, `onLost`, `catchUp`, `startTimeout`, `notify` (`on-fail` default pushes your devices). Check runs with `kitshn op deliveries.list` and `kitshn op deliveries.replay '{"deliveryId":"<id>"}'`.
+
 ## Proxy cards: call an outside API without its key
 
 A card with the `proxy` capability names an outside https API. kitshn keeps the API key as a secret of the proxy card itself, or of a vault card that it `uses`, and adds it to each call, so a machine, agent or app calls the API and never holds the key. Use it instead of copying an API key into a `.env` file or an agent's environment. Guide: [docs/user/proxies.md](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/proxies.md).
@@ -245,7 +276,7 @@ jobs:
 | `kitshn mcp` | The one stdio MCP server of a machine: it sends each JSON-RPC line of stdin to `/mcp` with the CLI's credentials and prints each answer on stdout (diagnostics go to stderr). Its catalog adds two local tools: `local_mesh_list` and `local_mesh_fetch` reach the cards of the loopback mesh (left out with `KITSHN_MESH_PORT=off`). Client config: `{"mcpServers":{"kitshn":{"command":"kitshn","args":["mcp"],"env":{"KITSHN_SERVER":"https://kitshn.example.com"}}}}`. It reads the credentials on each call: when a `kitshn login` expires, calls fail with a JSON-RPC error until you run `kitshn login` again in a terminal; the client needs no restart. |
 | `kitshn vault list [<store>]` | Lists the vaults that you see (cards with `values_meta`: id, name, Room), or the key names of one card that you may read. Never a value. |
 | `kitshn vault run <store>[,<store>...] -- <command...>` | Runs a local command with every key of the stores in its environment (`secrets.inject`), replacing matching environment variables like dotenv; a later store wins a key that two give. Writes nothing to disk, forwards signals cleanly and exits with the command's code. |
-| `kitshn vault get <store> <KEY>` | Prints one value as it is, with no newline, for a pipe: `kitshn vault get personal TOKEN \| tool`. |
+| `kitshn vault get <store> <KEY>` | Prints one value as it is, with no newline, for a pipe: `kitshn vault get personal TOKEN \| tool`. A vault with `offlineCacheTtl` (such as `24h` in its `values_meta`) is still read live, and only when kitshn is unreachable do `get` and `run` read an encrypted copy under the OS keychain, saying so on stderr. |
 | `kitshn vault set <store> <KEY> [--raw]` and `kitshn vault delete <store> <KEY>` | Sets a key from stdin only, so the value never shows in `ps` (`printf %s "$VALUE" \| kitshn vault set personal TOKEN`); one trailing newline is cut unless `--raw`. `delete` removes a key with its preview value. A store is its card id, or its title in any case. |
 | `kitshn clip [--ttl <dur>] [--once] [--to <machine> \| --card <id>] [--json]` and `kitshn clip --clear` | Puts stdin, else the clipboard of this computer, on a short-lived kitshn clipboard (`clipboard.write`). The text lives only in the Durable Object's memory (never disk, History, logs or an `/ask` page) for `--ttl` (default `2m`, `5s` to `15m`), at most 256 KiB. Without `--to` it is your own clipboard on every device of your identity and needs no Wire; `--to` uses a machine's clipboard and needs `use` on its place card. `--once`: the first paste deletes it. `clip` never prints the text. Example: `printf %s "$TOKEN" \| kitshn clip --once`. |
 | `kitshn paste [--from <machine> \| --card <id>] [--clear] [--copy\|-c] [--json]` | Prints that clipboard's exact text with no newline (`clipboard.read`), for a pipe: `kitshn paste \| gh auth login --with-token`. `--clear` deletes it after the read, `--copy` also puts it on this computer's clipboard. Exits 1 when it is empty or expired. During a Pause, `clip` and `paste` are refused but `clip --clear` runs. |

@@ -858,6 +858,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
         machine.accept(handshake);
         keepCaKey(data, handshake.sshCaPublicKey);
         void checkSessions();
+        void refreshVaultCache(identity, log);
         options.onAccepted?.();
       },
     },
@@ -1077,5 +1078,30 @@ function osUser(): { readonly user?: string } {
     return username === "" ? {} : { user: username };
   } catch {
     return {};
+  }
+}
+
+/**
+ * The offline vault cache of this machine's own identity (`kitshn vault` run as the machine) follows kitshn at each
+ * accepted connection: an entry is read again online, so a revoked Wire, a deleted card or an `offlineCacheTtl` that was
+ * turned off drops it. Known limit: entries of a `kitshn login` of a person refresh only at that person's next online
+ * read, since the daemon never holds their login; revisit if a machine keeps person logins that stay offline long.
+ */
+async function refreshVaultCache(identity: MachineIdentity, log: (text: string) => void): Promise<void> {
+  try {
+    const { opClient, refreshVaultCache: refresh } = await import("kitshn/v3");
+    const client = opClient(identity.server, async () => ({
+      "cf-access-client-id": identity.clientId,
+      "cf-access-client-secret": identity.clientSecret,
+    }));
+    const { dropped } = await refresh({
+      client,
+      identity: `token:${identity.clientId}`,
+      env: process.env,
+      warn: log,
+    });
+    if (dropped > 0) log(`dropped ${dropped} entries of the offline vault cache that kitshn no longer gives`);
+  } catch (error) {
+    log(`the offline vault cache was not refreshed: ${errorText(error)}`);
   }
 }

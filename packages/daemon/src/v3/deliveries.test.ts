@@ -51,7 +51,7 @@ function fakeOps(leases: Lease[], status: () => "ok" | "fenced" | "canceled" = (
 
 const noRecipe: DeliveryHandler = async () => ({ _tag: "term", reason: "no recipe in this test" });
 
-async function eventually(check: () => boolean, ms = 3000) {
+async function eventually(check: () => boolean, ms = 10_000) {
   const end = Date.now() + ms;
   while (!check()) {
     if (Date.now() > end) throw new Error("timed out");
@@ -112,5 +112,6 @@ describe.skipIf(process.platform === "win32")("delivery worker", () => {
         }
       });
       expect(calls.map((call) => call.op)).not.toContain("deliveries.complete");
-    });
+      // A loaded machine (the whole check runs at once) can take seconds to start a shell.
+    }, 30_000);
 });

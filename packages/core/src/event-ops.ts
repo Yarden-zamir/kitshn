@@ -119,7 +119,10 @@ export const SubscriptionSpecSchema = Schema.Struct({
   ),
   /** Who hears of the end of a delivery; default `on-fail`. */
   notify: Schema.optionalKey(Schema.Literals(SUBSCRIPTION_NOTIFY)),
-  /** The recipe that declared it: `kitshn deploy` of the repo card `repo` keeps the subscription `name` in step. */
+  /**
+   * The recipe that declared it: `kitshn deploy` of the repo card `repo` (or `kitshn apply` on the machine card `repo`,
+   * for a recipe with no repo card) keeps the subscription `name` in step.
+   */
   recipe: Schema.optionalKey(Schema.Struct({ repo: CardId, name: Field })),
 });
 export type SubscriptionSpec = typeof SubscriptionSpecSchema.Type;

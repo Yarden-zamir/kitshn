@@ -590,6 +590,16 @@ describe("offline triggers, reports, the edge runner and notify (events PR B)", 
     const command = { ...base, runOn: "mac", handler: { kind: "command", run: "x" } } as SubscriptionSpec;
     expect(specProblem({ ...command, offline: true })).toContain("offline is for");
     expect(specProblem({ ...command, on: "place.login", where: { subject: MAC }, offline: true })).toBeNull();
+    // An offline run reads no secret, so a spec that asks for both is refused, never run without them.
+    expect(
+      specProblem({
+        ...command,
+        on: "place.login",
+        where: { subject: MAC },
+        offline: true,
+        secrets: ["vault" as CardId],
+      }),
+    ).toContain("gets no secrets");
   });
 
   it("needs github.mint_token on the repo card of a recipe handler, which names a GitHub repo", () =>

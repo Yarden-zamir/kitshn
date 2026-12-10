@@ -56,6 +56,10 @@ kitshn vault delete personal OLD_KEY
 
 `set` reads the value from stdin only, so it never shows in `ps` or your shell history. It cuts one trailing newline; `--raw` keeps it.
 
+### Read a vault while kitshn is unreachable
+
+A vault can opt in to an offline cache: set `offlineCacheTtl` (such as `24h`, at most `30d`) in its `values_meta`. While kitshn answers, `vault get` and `vault run` always read it live, so a revoked Wire or a rotated value applies at once, and keep a copy for that long. Only when kitshn cannot be reached (no network, DNS, connection or a timeout) do they use the copy, and they say so on stderr. A refusal or any other answer of kitshn deletes the copy, as do `vault set`, `vault delete` and turning the TTL off. The copy is encrypted under a key in your OS keychain (macOS Keychain, Secret Service on Linux, DPAPI on Windows); with no keychain tool there is no cache. A service token or a `kitshn login` gets a cache of its own; a GitHub Actions run gets none. On a machine, the daemon reads the copies of its own token again each time it connects.
+
 ## Git over HTTPS with no saved token: `kitshn git-cred`
 
 For a GitHub repo that has a `repo` card, git asks kitshn for a short-lived token each time it needs one. No personal access token is kept on the machine.

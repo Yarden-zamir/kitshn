@@ -236,7 +236,7 @@ export function action<const P extends { readonly [name: string]: Param<unknown>
 
 /**
  * The payload of each built-in event: thin ids and metadata, never a secret. A copy of `BUILT_IN_EVENTS` of
- * `@kitshn/core`, because this module imports nothing; `events.test.ts` proves that the two stay equal.
+ * `@kitshn/core`, because this module imports nothing; `subscribe.test.ts` proves that the two stay equal.
  */
 export interface EventPayloads {
   readonly "place.login": { readonly placeId: string; readonly bootId: string };

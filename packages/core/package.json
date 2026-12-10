@@ -16,7 +16,8 @@
     "./logs": "./src/logs.ts",
     "./machine": "./src/machine.ts",
     "./paths": "./src/paths.ts",
-    "./plugin-names": "./src/plugin-names.ts"
+    "./plugin-names": "./src/plugin-names.ts",
+    "./subscription-rules": "./src/subscription-rules.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json",

@@ -31,6 +31,8 @@ It is a pnpm workspace. Run `pnpm install`, then `pnpm run check` (format, lint,
 - A daemon test run binds the loopback mesh on port 4783 unless it passes `meshPort`; the mesh is on by default.
 - Every store holds the automated Member sets (`all:*`, `place:*`, `managed_by`) and the set Deploy machines from schema 12. A test that counts Members, set edges or a principal's `sets` sees them; `holdsMembers` ignores them. SQLite triggers keep `all:*`, so never write their edges, and History never records them.
 - The event engine (`kernel/pubsub.ts`) writes only through its `#write`, which reads each cursor once and counts `rowsWritten` against the daily budget: read `RETURNING` rows from what `exec` returns, never from the cursor again.
+- `packages/kitshn/src/index.ts` imports nothing (K-801), so its event names and payloads are a copy of `BUILT_IN_EVENTS`: change both, and `subscribe.test.ts` fails until they match.
+- The daemon runs a recipe callback in a child of its own binary (`event-run`, `recipe-handler.ts`). The child speaks to the daemon over Bun IPC only and never on stdout, which carries the output of the recipe and may hold a secret.
 - `edge/src/v3/shared/site-router.ts` and `site-data.ts` serve Active Sites in the Worker and in the daemon (`@kitshn/edge/site-router`, `@kitshn/edge/site-data`): keep them free of Worker-only globals such as `FixedLengthStream` and `cloudflare:*` imports.
 
 ## Build, release and deploy

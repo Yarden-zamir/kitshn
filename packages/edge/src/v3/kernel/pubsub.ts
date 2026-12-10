@@ -35,7 +35,7 @@ import {
   type SubscriptionSpec,
   type Target,
 } from "@kitshn/core";
-import { opButtonOpProblem } from "@kitshn/core/active-site";
+import { subscriptionShapeProblems } from "@kitshn/core/subscription-rules";
 import { Schema } from "effect";
 import * as store from "../db/store.ts";
 import { resolveRunOn } from "./placement.ts";
@@ -256,31 +256,7 @@ export function subscriberProblem(
 
 /** Why a spec cannot be stored, or null: the shape rules that the schema cannot say. */
 export function specProblem(spec: SubscriptionSpec): string | null {
-  const fields = new Set(Object.keys(BUILT_IN_EVENTS[spec.on].payload.fields));
-  const named = [
-    ...Object.keys(spec.where.match ?? {}),
-    spec.concurrency?.key,
-    spec.debounce?.key,
-    spec.throttle?.key,
-  ].filter((field): field is string => field !== undefined);
-  const unknown = named.find((field) => !fields.has(field));
-  if (unknown !== undefined) return `${spec.on} has no payload field ${unknown}.`;
-  if (runsOnMachine(spec.handler) && spec.runOn === undefined)
-    return `A ${spec.handler.kind} handler needs runOn: the machines that may run it.`;
-  if (spec.handler.kind === "op") {
-    // The same ops as an Active Site button: nothing that grants access, edits the map, writes values or runs an
-    // event op. The subscriber's Wires still decide each run.
-    const forbidden = opButtonOpProblem(spec.handler.op);
-    if (forbidden !== null) return `An op handler may not run ${spec.handler.op}.`;
-    const machineOnly = (["runOn", "onLost", "catchUp", "offline", "secrets"] as const).find(
-      (field) => spec[field] !== undefined,
-    );
-    if (machineOnly !== undefined)
-      return `An op handler runs in kitshn itself and takes no ${machineOnly}: it is for a handler on a machine.`;
-  }
-  if (spec.offline === true && (spec.handler.kind !== "command" || EventRegistry[spec.on].local !== true))
-    return "offline is for a command handler of an event that a machine fires on its own (place.*).";
-  return null;
+  return subscriptionShapeProblems(spec)[0]?.message ?? null;
 }
 
 /** Whether the card is the subject of the spec: the card itself, or a card of its Room or of a Folder of it. */
