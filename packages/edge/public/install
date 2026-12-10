@@ -3,7 +3,7 @@
 # run changes only what is not right yet (K-1205). It uses only sh, curl, jq and tar (K-1203).
 #
 #   curl -fsSL https://kitshn.yarden-zamir.com/install | \
-#     CLOUDFLARE_API_TOKEN=... KITSHN_HOST=kit.example.com KITSHN_OWNER_EMAILS=you@example.com sh
+#     CLOUDFLARE_API_TOKEN=... KITSHN_HOST=kitshn.example.com KITSHN_OWNER_EMAILS=you@example.com sh
 #
 # Optional: KITSHN_ACCOUNT_ID (when the token sees more than one account), KITSHN_BUNDLE (a URL or a
 # local path of kitshn-edge.tar.gz), KITSHN_SET_TOKEN=1 (store a new API token in the Worker),
@@ -40,7 +40,7 @@ for tool in curl jq tar base64; do
   command -v "$tool" >/dev/null 2>&1 || die "this script needs $tool. Install it and run the script again."
 done
 [ -n "${CLOUDFLARE_API_TOKEN:-}" ] || die "set CLOUDFLARE_API_TOKEN. Make a token with this link, and give its Zone permissions all zones of the account: $TOKEN_LINK"
-[ -n "${KITSHN_HOST:-}" ] || die "set KITSHN_HOST to the admin address, for example kit.example.com."
+[ -n "${KITSHN_HOST:-}" ] || die "set KITSHN_HOST to the admin address, for example kitshn.example.com."
 [ -n "${KITSHN_OWNER_EMAILS:-}" ] || die "set KITSHN_OWNER_EMAILS to your email (a comma-separated list for more)."
 [ -z "${KITSHN_IMPORT:-}" ] || die "kitshn v3 does not import a state export yet. Run the script again without KITSHN_IMPORT."
 [ -z "${KITSHN_OWNER_DEVICES:-}" ] || die "kitshn v3 does not read KITSHN_OWNER_DEVICES. Run the script again without it."

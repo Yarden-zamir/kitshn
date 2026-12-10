@@ -3,6 +3,7 @@
 // itself, or of the vault card that its `uses` link names: kitshn reads it as the Member who configured the proxy
 // (`grantedBy`) and adds it to each call, so no caller ever holds it. Only `proxy.configure` writes the capability.
 import {
+  EVERYONE_MEMBER_ID,
   capabilityConfig,
   cardTarget,
   linksOf,
@@ -217,6 +218,12 @@ export function proxyPlugin(config: ProxyPluginConfig): Plugin {
         requirementOps: ["secrets.read"],
         ask: { text: "configure the proxy {card}" },
         async run(context, input) {
+          // The proxy sends the key as `grantedBy` on every call, so it must name one signed-in Member, and a pull
+          // request run never binds a key of the vault to a card.
+          if (context.caller.memberId === EVERYONE_MEMBER_ID)
+            throw new PluginError("refused", "Only a signed-in Member configures a proxy.");
+          if (context.caller.preview)
+            throw new PluginError("refused", "A pull request run configures no proxy.");
           if (config.cards.get(input.cardId) === null)
             throw new PluginError("not-found", `No card ${input.cardId}.`);
           const vaultId =

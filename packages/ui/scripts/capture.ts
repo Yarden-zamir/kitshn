@@ -34,7 +34,7 @@ interface View {
  * dialog with its Room picker. `zone`: the Access Matrix of the zone card. `new-room`: New Room with Public on.
  * `stats`: the metrics of the preview pr-88, with its shared cap and its OOM kill. `machine-stats`: the metrics of
  * studio in its card panel. `endpoint`: the card panel of the proxy Anthropic API, its addresses and config.
- * `capabilities`: the Capabilities section of riffle. `add-capability`: its `+ Add capability` menu open. `lan-card`:
+ * `capabilities`: the Capabilities section of riffle. `add-capability`: the `+ Add capability` menu of secrets open. `lan-card`:
  * the wiki on the LAN machine attic, with its `LAN · Everyone` badge. `lan-machine`: attic with its ingress control.
  * `edge-card`: the card panel of place-edge. `events`: the Events section of the repo card example/riffle, its
  * subscriptions and deliveries. `who-auto`: the Who panel with its Auto sets group open on Docker.
@@ -449,14 +449,20 @@ async function shootUi(page: Page, shot: (typeof UI_SHOTS)[number]) {
   } else if (shot === "endpoint") {
     const panel = await openCard(page, "Anthropic API");
     await panel.getByRole("form", { name: "Proxy config" }).scrollIntoViewIfNeeded();
-  } else if (shot === "capabilities" || shot === "add-capability") {
+  } else if (shot === "capabilities") {
     const panel = await openCard(page, "riffle");
     // The metrics load after the panel opens and push the sections down: scroll once they are in.
     await panel.getByText(/^peak/).first().waitFor();
     await panel
       .getByRole("region", { name: "Capabilities" })
       .evaluate((region) => region.scrollIntoView({ block: "nearest" }));
-    if (shot === "add-capability") await panel.getByRole("button", { name: "+ Add capability" }).click();
+  } else if (shot === "add-capability") {
+    // riffle holds every capability that the menu offers, so the menu shows on a card that still lacks some.
+    const panel = await openCard(page, "secrets");
+    await panel
+      .getByRole("region", { name: "Capabilities" })
+      .evaluate((region) => region.scrollIntoView({ block: "nearest" }));
+    await panel.getByRole("button", { name: "+ Add capability" }).click();
   } else if (shot === "lan-card") {
     await openCard(page, "wiki");
   } else if (shot === "lan-machine") {

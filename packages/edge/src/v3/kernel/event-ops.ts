@@ -329,8 +329,9 @@ function run(
         name === "subscriptions.update" ? (rawInput as EventOpInput<"subscriptions.update">) : null;
       const spec = update?.spec ?? (rawInput as EventOpInput<"subscriptions.create">);
       const old = update === null ? null : engine.subscription(update.subscriptionId);
-      if (update !== null && old === null)
-        throw new OpFailure("not-found", `No subscription ${update.subscriptionId}.`);
+      // As `subscriptions.delete`: a caller who does not manage it never learns that the subscription exists.
+      if (update !== null && (old === null || !manages(graph, caller, old, name, now)))
+        throw new OpFailure("not-found", `No subscription ${update.subscriptionId} that you manage.`);
       if (old !== null && old.owner !== caller.memberId)
         throw refused("Only its subscriber changes a subscription. Delete it and subscribe as yourself.");
       // Its open deliveries carry events of one type and subject; another event or subject is a new subscription.

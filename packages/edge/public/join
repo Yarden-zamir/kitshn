@@ -2,7 +2,7 @@
 # kitshn join (K-602): installs the kitshn daemon for this user, joins the machine with a one-time
 # code, and starts the daemon as a user service (K-601). "Add machine" on the map prints the command:
 #
-#   curl -fsSL https://kit.example.com/join | sh -s -- <code> https://kit.example.com
+#   curl -fsSL https://kitshn.example.com/join | sh -s -- <code> https://kitshn.example.com
 #
 # Optional: KITSHN_DAEMON (a local kitshn binary instead of the release download).
 set -eu

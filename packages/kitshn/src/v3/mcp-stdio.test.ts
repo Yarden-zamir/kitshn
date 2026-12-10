@@ -159,9 +159,17 @@ describe("the local tools of kitshn mcp", () => {
     const seen: string[] = [];
     const fetchLocal = (async (url: URL, init: RequestInit) => {
       seen.push(`${init.method ?? "GET"} ${url.href}`);
-      return url.hostname === "kitshn.localhost"
-        ? new Response(JSON.stringify({ routes: [{ slug: "notes" }] }))
-        : new Response("hello", { status: 200 });
+      if (url.hostname === "kitshn.localhost")
+        return new Response(JSON.stringify({ routes: [{ slug: "notes" }] }));
+      if (url.hostname !== "big.kitshn.localhost") return new Response("hello", { status: 200 });
+      // An endless body: the tool reads 64 KiB of it and cancels the rest.
+      const chunk = new TextEncoder().encode("x".repeat(16 * 1024));
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          pull: (controller) => controller.enqueue(chunk),
+          cancel: () => void seen.push("canceled big"),
+        }),
+      );
     }) as never;
     const { out } = await bridge(
       () =>
@@ -169,6 +177,8 @@ describe("the local tools of kitshn mcp", () => {
           `${call(1, "local_mesh_list", {})}\n`,
           `${call(2, "local_mesh_fetch", { card: "Notes", path: "/api?x=1" })}\n`,
           `${call(3, "local_mesh_fetch", { card: "../evil", path: "/" })}\n`,
+          `${call(4, "local_mesh_fetch", { card: "notes", path: "/", method: "CONNECT" })}\n`,
+          `${call(5, "local_mesh_fetch", { card: "big", path: "/" })}\n`,
         ),
       {
         fetch: fetchLocal,
@@ -178,6 +188,8 @@ describe("the local tools of kitshn mcp", () => {
     expect(seen).toEqual([
       "GET http://kitshn.localhost:5000/",
       "GET http://notes.kitshn.localhost:5000/api?x=1",
+      "GET http://big.kitshn.localhost:5000/",
+      "canceled big",
     ]);
     expect(out).toContainEqual({
       jsonrpc: "2.0",
@@ -185,6 +197,9 @@ describe("the local tools of kitshn mcp", () => {
       result: { content: [{ type: "text", text: "HTTP 200\nhello" }] },
     });
     expect(out.find((line) => line["id"] === 3)).toMatchObject({ result: { isError: true } });
+    expect(out.find((line) => line["id"] === 4)).toMatchObject({ result: { isError: true } });
+    const big = out.find((line) => line["id"] === 5) as { result: { content: { text: string }[] } };
+    expect(big.result.content[0]!.text).toBe(`HTTP 200\n${"x".repeat(64 * 1024)}`);
     expect(server?.calls).toEqual([]);
   });
 

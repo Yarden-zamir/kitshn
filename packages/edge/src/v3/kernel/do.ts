@@ -1684,7 +1684,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private async machineRedeploy(
     cardId: CardId,
     placeId: CardId,
-    caller: { readonly memberId: MemberId; readonly passkey: boolean },
+    caller: { readonly memberId: MemberId; readonly passkey: boolean; readonly cause?: store.JobCause },
     input: { readonly releaseTag: string } & StoreEnv,
   ): Promise<{ jobId: string; releaseTag: string }> {
     const bridge = this.bridge();
@@ -1709,6 +1709,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       createdAt: Date.now(),
     };
     save(job);
+    // K-2106: a redeploy that a recipe callback starts is part of its chain, so the loop guard sees it.
+    if (caller.cause !== undefined) store.putJobCause(sql, job.id, caller.cause);
     let output: unknown;
     try {
       output = await bridge.machineCall(placeId, cardId, "compose.rollback", caller.memberId, {
@@ -3007,6 +3009,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         now,
         machineStatus: (placeId) => this.machineStatus(placeId),
         cloudflare: this.cloudflare()?.client ?? null,
+        capabilityRules: capabilityRulesFrom(this.bridge()?.allReports() ?? []),
       });
     return error(404, "not-found", "No such kernel route.");
   }
@@ -3429,7 +3432,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
                 return (
                   viewer !== undefined &&
                   seesCard(graph, viewer, to.card as CardId, Date.now()) &&
-                  (to.key === undefined || seesKey(graph, viewer, to.card as CardId, to.key, Date.now()))
+                  (to.key === undefined ||
+                    seesKey(graph, viewer, to.card as CardId, to.key, Date.now(), true))
                 );
               })
             : [...new Set(to.flatMap((id) => this.ctx.getWebSockets(id)))];

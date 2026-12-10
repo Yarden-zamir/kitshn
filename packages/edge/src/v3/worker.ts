@@ -24,7 +24,13 @@ import { loadGraph } from "./kernel/graph.ts";
 import { ownerEmails, seedOwners } from "./kernel/owners.ts";
 import { siteLevel, type ContentAnswer } from "./kernel/content.ts";
 import { pauseModeOf } from "./kernel/op.ts";
-import { createV3Verifier, routeKernel, toForwardedCaller, type Verify } from "./kernel/router.ts";
+import {
+  createV3Verifier,
+  fromOtherSite,
+  routeKernel,
+  toForwardedCaller,
+  type Verify,
+} from "./kernel/router.ts";
 import {
   accessKeys,
   cfAccessPlugin,
@@ -855,7 +861,10 @@ export async function relaySession(
     );
   if (request.headers.get("upgrade")?.toLowerCase() !== "websocket")
     return refuse(426, "Expected a WebSocket.");
-  const pass = new URL(request.url).searchParams.get(PASS_PARAM);
+  const url = new URL(request.url);
+  // The Pass is the secret, but the admin login is a cookie of the whole host: another site never opens a Session.
+  if (fromOtherSite(request, url.origin)) return refuse(403, "kitshn opens no Session for another site.");
+  const pass = url.searchParams.get(PASS_PARAM);
   if (pass === null || pass === "") return refuse(400, `Send the Pass in ?${PASS_PARAM}=.`);
   const identity = await verify(request);
   if (identity === null) return refuse(401, "Sign in first.");

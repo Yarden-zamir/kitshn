@@ -2,6 +2,7 @@
 // `state.read` and `diagnostics.read`. They are kernel plugins, so `/op/<name>` and `/mcp` serve them like any other
 // op, and an agent never needs a screenshot to learn non-visual state.
 import {
+  EVERYONE_MEMBER_ID,
   KITSHN_ROOM_ID,
   callerLeaves,
   cardTarget,
@@ -43,7 +44,7 @@ import {
   WireView,
 } from "../shared/reads.ts";
 import * as store from "../db/store.ts";
-import { CardIdSchema, callOp, type Plugin, type PluginOff } from "../plugins/contract.ts";
+import { CardIdSchema, PluginError, callOp, type Plugin, type PluginOff } from "../plugins/contract.ts";
 import type { Registry } from "../plugins/registry.ts";
 import { answerableAsks, askView, callerAsks, pendingAsks } from "./asks.ts";
 import type { MachineReport } from "./connect.ts";
@@ -523,6 +524,9 @@ export function introspectionPlugins(source: IntrospectSource): Plugin[] {
           requires: ({ cardId = null }) =>
             cardId === null ? onTopRoom() : [{ ...cardTarget(cardId), level: "view" as const }],
           run: async (context, { cardId = null }) => {
+            // As `stores.check`: the Jobs, changes and Cloudflare objects of a card are not for the public, even of a public card.
+            if (context.caller.memberId === EVERYONE_MEMBER_ID)
+              throw new PluginError("refused", "Sign in to diagnose a card.");
             const graph = loadGraph(sql);
             return cardId === null
               ? diagnoseSystem(source, graph, context.now)
