@@ -29,6 +29,7 @@ import {
 import { DEMO_VIEWER, demoMoveAsks, demoSource } from "../ask/demo.ts";
 import {
   addDemoAsk,
+  answerDemoAsk,
   isDemoQueueEvent,
   readDemoQueue,
   resetDemoQueue,
@@ -1029,12 +1030,11 @@ export function demoRoomsSource({
   /** Acts on an answer of the queue: an approved Ask runs its call once, and the map hears that it is answered. */
   const settle = (askId: string, answer: DemoAnswer) => {
     if (settled.has(askId)) return;
+    settled.add(askId);
     const queued =
       drop(moves.toAnswer, askId) ?? readDemoQueue().made.find((ask) => ask.id === askId) ?? null;
-    if (queued === null) return;
-    settled.add(askId);
     // The demo agent retries an approved move at once, as an agent does after `ask.read` says approved.
-    const move = moveInput(queued);
+    const move = queued === null ? null : moveInput(queued);
     if (answer === "approved" && !onApproved.has(askId) && move?.kind === "card")
       run({ name: "card.move", input: { cardId: move.id, toRoomId: move.to } }, true);
     if (answer === "approved") onApproved.get(askId)?.();
@@ -1070,8 +1070,17 @@ export function demoRoomsSource({
   /** `approved`: the caller retries a call whose Ask was approved, so it runs with no second Ask. */
   const run = (call: Call, approved = false): OpResult<OpName> => {
     if (call.name === "ask.cancel") {
-      if (drop(moves.mine, call.input.askId) === null)
+      const queue = readDemoQueue();
+      const inQueue =
+        queue.made.some((ask) => ask.id === call.input.askId) &&
+        queue.answers[call.input.askId] === undefined;
+      if (drop(moves.mine, call.input.askId) === null && !inQueue)
         return refuse("not-found", `No Ask ${call.input.askId}.`);
+      if (inQueue) {
+        settled.add(call.input.askId);
+        onApproved.delete(call.input.askId);
+        answerDemoAsk(call.input.askId, "denied");
+      }
       emit({ type: "ask.answered", askId: call.input.askId, state: "denied" });
       return { ok: true, data: {} };
     }

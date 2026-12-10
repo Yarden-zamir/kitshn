@@ -309,8 +309,11 @@ export interface GhostNeed {
 }
 
 /** The rows that a Room of `rows` and `cols` adds for its ghosts: a dropped slot inside the grid adds none. */
-export const extraGhostRows = (need: GhostNeed | undefined, rows: number, cols: number) =>
-  need === undefined ? 0 : Math.max(Math.ceil(need.count / Math.max(1, cols)), need.bottom - rows, 0);
+export const extraGhostRows = (need: GhostNeed | undefined, rows: number, cols: number) => {
+  if (need === undefined) return 0;
+  const start = Math.max(rows, need.bottom);
+  return Math.max(0, start + Math.ceil(need.count / Math.max(1, cols)) - rows);
+};
 
 /** Every top-level room on the canvas from `roomsLayout` and `slots` alone, ignoring window and display edits. */
 export function layoutRoomsFrom(

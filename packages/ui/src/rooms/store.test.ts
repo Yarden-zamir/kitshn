@@ -526,6 +526,51 @@ describe("moveCards", () => {
       "machines",
     );
   });
+
+  it("clears a landed flight on a newer snapshot even if a later move redirected the card elsewhere, and lets the demo cancel its own Ask", async () => {
+    const source = demoRoomsSource({ latencyMs: 0, live: false });
+    const hook = renderHook(() => useRooms(source, () => {}));
+    await waitFor(() => expect(hook.result.current.snapshot).not.toBeNull());
+    const graph = buildGraph(hook.result.current.snapshot!.graph);
+    const docs = graph.cards.get("docs" as CardId);
+    if (!docs) throw new Error("missing docs");
+
+    const origLoad = source.load;
+    const slowLoad = held<void>();
+    vi.spyOn(source, "load")
+      .mockImplementationOnce(async () => {
+        await slowLoad.promise;
+        return origLoad();
+      })
+      .mockImplementation(() => origLoad());
+
+    let moveA: Promise<unknown> = Promise.resolve();
+    act(() => {
+      moveA = moveCards(hook.result.current, graph, [docs], "machines" as RoomId);
+    });
+    await waitFor(() => expect(hook.result.current.flights).toHaveLength(1));
+    let moveB: Promise<unknown> = Promise.resolve();
+    act(() => {
+      moveB = moveCards(hook.result.current, graph, [docs], "home-lab" as RoomId);
+    });
+    await act(async () => {
+      await moveB;
+      slowLoad.release();
+      await moveA;
+    });
+    expect(hook.result.current.flights).toEqual([]);
+    expect(hook.result.current.snapshot?.graph.cards.find((each) => each.id === "docs")?.roomId).toBe(
+      "home-lab",
+    );
+
+    // Demo Ask made by moving into Games can be cancelled cleanly.
+    const moved = await source.call("card.move", { cardId: "docs" as CardId, toRoomId: "games" as RoomId });
+    expect(moved.ok).toBe(false);
+    if (moved.ok || !("askId" in moved)) throw new Error("expected askId");
+    const cancelled = await source.call("ask.cancel", { askId: moved.askId });
+    expect(cancelled).toEqual({ ok: true, data: {} });
+    expect((await source.mine()).some((ask) => ask.id === moved.askId)).toBe(false);
+  });
 });
 
 describe("card health", () => {

@@ -56,9 +56,9 @@ describe("ApprovalCard", () => {
         caller: { id: "everyone" as AskView["caller"]["id"], name: "everyone", verifier: "everyone" },
       }),
     );
-    const sum = screen.getByTestId("ask-sum");
-    expect(sum.textContent).toContain("Public");
-    expect(sum.textContent).toContain(preview() ?? "");
+    const sum = screen.getByRole("contentinfo").querySelector(".ask-sum");
+    expect(sum?.textContent).toContain("Public");
+    expect(sum?.textContent).toContain(preview() ?? "");
   });
 
   it("says that no Why was given", () => {

@@ -305,6 +305,7 @@ export function ApprovalCard({
       </main>
     );
 
+  const preview = wirePreview(ask, choice);
   return (
     <main className="ask">
       {header}
@@ -343,7 +344,7 @@ export function ApprovalCard({
           </div>
           <p className="ask-preview" aria-live="polite">
             <Tag tone={once ? "plain" : "accent"}>{once ? "Once" : "Wire"}</Tag>
-            <span data-testid="wire-preview">{wirePreview(ask, choice)}</span>
+            <span data-testid="wire-preview">{preview}</span>
           </p>
         </section>
 
@@ -353,9 +354,9 @@ export function ApprovalCard({
       <footer className="ask-bar">
         {open && (
           // The strips scroll away on a phone: the bar keeps who gets what, and says so when it is anyone on the internet.
-          <p className="ask-sum" data-testid="ask-sum">
+          <p className="ask-sum">
             {ask.caller.verifier === "everyone" && <Tag tone="coral">Public</Tag>}
-            <span className="clip">{wirePreview(ask, choice)}</span>
+            <span className="clip">{preview}</span>
           </p>
         )}
         {state.status === "approved" && state.byYou && state.wire.kind === "active" ? (

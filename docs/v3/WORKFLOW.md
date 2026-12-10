@@ -11,7 +11,7 @@ Each section has two parts:
 ## Overview
 
 ```text
-coordinator thread ── briefs ──► one agent per area (own worktree, own branch)
+coordinator thread ── briefs ──► parallel agents (own worktree, own branch)
                                    │ local tests (pnpm run check, workerd, bun, playwright)
                                    ▼
                                  PR targeting main

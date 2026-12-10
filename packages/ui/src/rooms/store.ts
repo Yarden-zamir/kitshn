@@ -80,9 +80,11 @@ export interface Flight {
   readonly slot?: FlightSlot | undefined;
   /**
    * The move landed, but the snapshot that shows it has not loaded yet (a newer load is under way). The flight keeps
-   * drawing until the snapshot shows the card in `toRoomId`, so the card never jumps back to its origin meanwhile.
+   * drawing until a snapshot shows the card in `toRoomId` or comes from a load started after `landedAfterLoad`, so a
+   * later move to another Room never leaves the ghost stuck.
    */
   readonly landed?: boolean;
+  readonly landedAfterLoad?: number | undefined;
 }
 
 /** A grid rectangle of a top-level Room, in cells. */
@@ -188,19 +190,17 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
   );
   /** The card moves under way, which the map draws as pending moves. Each batch clears independently when it ends. */
   const [flights, setFlights] = useState<readonly Flight[]>([]);
-  /** The map of the last full snapshot that loaded, so a landed flight ends as soon as a snapshot shows it. */
+  /** The map of the last full snapshot that loaded, and its load sequence number. */
   const latestGraph = useRef<GraphInput | null>(null);
-  /**
-   * Ends the landed flights that `graph` shows. Limit: a card that another tab moves elsewhere before this tab's reload
-   * lands keeps its ghost until it reaches the destination or goes. Revisit if that shows up in use.
-   */
-  const pruneLanded = (graph: GraphInput) => {
+  const latestLoadSeq = useRef(0);
+  /** Ends the landed flights that `graph` shows, or that landed before load `seq` started. */
+  const pruneLanded = (graph: GraphInput, seq: number) => {
     latestGraph.current = graph;
-    setFlights((current) =>
-      current.some((flight) => flight.landed === true && shown(graph, flight))
-        ? current.filter((flight) => flight.landed !== true || !shown(graph, flight))
-        : current,
-    );
+    latestLoadSeq.current = seq;
+    const done = (flight: Flight) =>
+      flight.landed === true &&
+      (shown(graph, flight) || (flight.landedAfterLoad !== undefined && seq > flight.landedAfterLoad));
+    setFlights((current) => (current.some(done) ? current.filter((flight) => !done(flight)) : current));
   };
 
   /** The runs under way. A live event that lands meanwhile waits: the last run to end reloads once. */
@@ -227,7 +227,7 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
 
   /** Loads the snapshot. Marks stale when a newer load started meanwhile, so neither answer nor error overwrites it. */
   const loadLatest = async (): Promise<
-    | { readonly status: "ok"; readonly snapshot: RoomsSnapshot }
+    | { readonly status: "ok"; readonly snapshot: RoomsSnapshot; readonly seq: number }
     | { readonly status: "stale" }
     | { readonly status: "error"; readonly error: unknown }
   > => {
@@ -239,7 +239,7 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
     } catch (error) {
       return seq === loadSeq.current ? { status: "error", error } : { status: "stale" };
     }
-    return seq === loadSeq.current ? { status: "ok", snapshot: next } : { status: "stale" };
+    return seq === loadSeq.current ? { status: "ok", snapshot: next, seq } : { status: "stale" };
   };
 
   const reload = async () => {
@@ -251,7 +251,7 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
     }
     startTransition(() => {
       setSnapshot(keepLive(result.snapshot));
-      pruneLanded(result.snapshot.graph);
+      pruneLanded(result.snapshot.graph, result.seq);
       setLoad({ status: "ready" });
     });
   };
@@ -335,17 +335,19 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
       );
       if (batchFlights.length > 0) setFlights((current) => [...current, ...batchFlights]);
       /**
-       * Ends the flights of the batch. `landed`: the moves that landed keep drawing until a snapshot shows them; one
-       * that the latest snapshot already shows ends now.
+       * Ends the flights of the batch. `landed`: the moves that landed keep drawing until a snapshot shows them or a
+       * load started after `landedAfterLoad` arrives; one that the latest snapshot already shows ends now.
        */
-      const clearFlights = (landed?: ReadonlySet<CardId>) => {
+      const clearFlights = (landed?: ReadonlySet<CardId>, landedAfterLoad?: number) => {
         if (batchFlights.length > 0)
           setFlights((current) =>
             current.flatMap((flight) =>
               flight.batch !== batch
                 ? [flight]
-                : landed?.has(flight.cardId) === true && !shown(latestGraph.current, flight)
-                  ? [{ ...flight, landed: true }]
+                : landed?.has(flight.cardId) === true &&
+                    !shown(latestGraph.current, flight) &&
+                    (landedAfterLoad === undefined || latestLoadSeq.current <= landedAfterLoad)
+                  ? [{ ...flight, landed: true, landedAfterLoad }]
                   : [],
             ),
           );
@@ -386,6 +388,7 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
           const last = running.current === 1;
           const stale = results.some((result) => result.ok) || (last && missed.current);
           if (last) missed.current = false;
+          const landedSeq = loadSeq.current;
           const loaded = stale ? await loadLatest() : ({ status: "stale" } as const);
           if (loaded.status === "error") {
             for (const id of batchChangeIds) {
@@ -400,15 +403,15 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
           }
           const reloaded =
             loaded.status === "ok"
-              ? { next: loaded.snapshot, failure: null }
+              ? { next: loaded.snapshot, seq: loaded.seq, failure: null }
               : loaded.status === "error"
-                ? { next: null, failure: `Could not reload the map: ${message(loaded.error)}` }
-                : { next: null, failure: null };
+                ? { next: null, seq: null, failure: `Could not reload the map: ${message(loaded.error)}` }
+                : { next: null, seq: null, failure: null };
           const commit = () => {
             // The snapshot and the end of the flights land in one render, so a moved card replaces its ghost in place.
-            if (reloaded.next !== null) {
+            if (reloaded.next !== null && reloaded.seq !== null) {
               setSnapshot(keepLive(reloaded.next));
-              pruneLanded(reloaded.next.graph);
+              pruneLanded(reloaded.next.graph, reloaded.seq);
             }
             const landed = new Set(
               reloaded.next === null && reloaded.failure === null
@@ -417,8 +420,8 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
                   )
                 : [],
             );
-            clearFlights(landed);
-            options.onCommit?.(results);
+            clearFlights(landed, landedSeq);
+            if (reloaded.next !== null) options.onCommit?.(results);
             const lastResult = results.at(-1);
             setNotice(reloaded.failure ?? (lastResult === undefined ? null : resultNotice(lastResult)));
             setUndo((stack) =>

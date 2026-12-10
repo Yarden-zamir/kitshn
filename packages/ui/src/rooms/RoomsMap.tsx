@@ -1473,9 +1473,10 @@ export function RoomsMap(props: RoomsMapProps) {
           return;
         }
         // Save the destination slot as the move lands, in the same render as the snapshot, so the origin tile stays
-        // put in flight and the card replaces its ghost in place.
+        // put in flight and the card replaces its ghost in place. When the drop pushes an existing tile out of the
+        // way, wait below the grid instead of covering that tile while in flight.
         void moveAll([card], intent.roomId, undefined, {
-          slots: new Map([[card.id, intent.slot]]),
+          slots: intent.pushed.size === 0 ? new Map([[card.id, intent.slot]]) : undefined,
           onLanded: () => commitSlot(intent),
         });
         return;
@@ -1516,10 +1517,13 @@ export function RoomsMap(props: RoomsMapProps) {
           return;
         }
         landRooms([intent.roomId]);
-        // Limit: only the lead card's ghost waits in its dropped slot; the rest of the selection waits below the
-        // grid. Revisit if group drops need every ghost in place.
+        // Limit: only the lead card's ghost waits in its dropped slot (when free); the rest of the selection waits
+        // below the grid. Revisit if group drops need every ghost in place.
         void moveAll(leaving, intent.roomId, undefined, {
-          slots: leaving.includes(card) ? new Map([[card.id, intent.slot]]) : undefined,
+          slots:
+            leaving.includes(card) && intent.pushed.size === 0
+              ? new Map([[card.id, intent.slot]])
+              : undefined,
           onLanded: () => onLayout((current) => commitGroupSlots(current, grid, intent, placed, rest)),
         });
         return;

@@ -81,30 +81,61 @@ describe("placeMoves", () => {
     ]);
   });
 
-  it("puts a dropped card's ghost in its dropped slot, and grows the Room only when the slot is below the grid", () => {
+  it("puts a dropped card's ghost in a free dropped slot, falls back below the grid when occupied, and never overlaps unslotted ghosts", () => {
     const docsCard = graph.cards.get("docs" as CardId);
-    if (!docsCard) throw new Error("no docs card");
-    const flight = (row: number) => ({
-      cardId: docsCard.id,
+    const notesCard = graph.cards.get("notes" as CardId);
+    if (!docsCard || !notesCard) throw new Error("no demo cards");
+    const plain = layoutRoomsFrom(graph, {}, {});
+    const plainHome = plain.find((box) => box.room.id === "home-lab");
+    if (!plainHome) throw new Error("no Home lab");
+    // Find a genuinely free cell inside Home lab's existing grid, and an occupied one.
+    const freeSlot = (() => {
+      for (let row = 0; row < plainHome.rows; row += 1)
+        for (let col = 0; col < plainHome.cols; col += 1)
+          if (
+            !plainHome.items.some(
+              ({ rect }) =>
+                col >= rect.col && col < rect.col + rect.w && row >= rect.row && row < rect.row + rect.h,
+            )
+          )
+            return { col, row, w: 1, h: 1 };
+      throw new Error("no free slot in Home lab");
+    })();
+    const occupiedSlot = { col: plainHome.items[0]!.rect.col, row: plainHome.items[0]!.rect.row, w: 1, h: 1 };
+    const flight = (cardId: CardId, slot?: { col: number; row: number; w: number; h: number }) => ({
+      cardId,
       toRoomId: "home-lab" as RoomId,
       batch: 1,
       passkey: true,
-      slot: { col: 1, row, w: 1, h: 1 },
+      slot,
     });
-    const inside = flightMoves(graph, [flight(0)]);
-    expect(ghostCounts(inside).get("home-lab" as RoomId)).toEqual({ count: 0, bottom: 1 });
+    const inside = flightMoves(graph, [flight(docsCard.id, freeSlot)]);
     const boxes = layoutRoomsFrom(graph, {}, {}, ghostCounts(inside));
-    const plain = layoutRoomsFrom(graph, {}, {});
     const home = boxes.find((box) => box.room.id === "home-lab");
     if (!home) throw new Error("no Home lab");
-    // A slot inside the grid: no extra row, so the Room does not bounce.
-    expect(home.height).toBe(plain.find((box) => box.room.id === "home-lab")?.height);
+    // A free slot inside the grid: no extra row, so the Room does not bounce.
+    expect(home.height).toBe(plainHome.height);
     const { places, extraRows } = placeMoves(graph, boxes, inside);
     expect(extraRows.has("home-lab" as RoomId)).toBe(false);
-    expect(places[0]?.ghost).toEqual(itemBox(home, { col: 1, row: 0, w: 1, h: 1 }));
+    expect(places[0]?.ghost).toEqual(itemBox(home, freeSlot));
 
-    const below = flightMoves(graph, [flight(home.rows + 1)]);
-    expect(placeMoves(graph, boxes, below).extraRows.get("home-lab" as RoomId)).toBe(2);
+    // An occupied slot falls back below the grid instead of covering the existing tile.
+    const occupied = flightMoves(graph, [flight(docsCard.id, occupiedSlot)]);
+    const occPlaced = placeMoves(graph, plain, occupied);
+    expect(occPlaced.extraRows.get("home-lab" as RoomId)).toBe(1);
+    expect(occPlaced.places[0]?.ghost.y).toBeGreaterThanOrEqual(
+      itemBox(plainHome, { col: 0, row: plainHome.rows, w: 1, h: 1 }).y,
+    );
+
+    // A slotted ghost below the grid + an unslotted ghost in the same Room must never overlap.
+    const mixed = flightMoves(graph, [
+      flight(docsCard.id, { col: 0, row: plainHome.rows, w: 1, h: 1 }),
+      flight(notesCard.id),
+    ]);
+    const mixedBoxes = layoutRoomsFrom(graph, {}, {}, ghostCounts(mixed));
+    const mixedPlaced = placeMoves(graph, mixedBoxes, mixed);
+    expect(mixedPlaced.extraRows.get("home-lab" as RoomId)).toBe(2);
+    expect(mixedPlaced.places[0]?.ghost).not.toEqual(mixedPlaced.places[1]?.ghost);
   });
 
   it("bends the connector along the axis where the boxes are farther apart", () => {
