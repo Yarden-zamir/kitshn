@@ -61,3 +61,19 @@
   margin: 0;
   overflow-wrap: anywhere;
 }
+
+/* The name and notes of a card (CardAbout.tsx). */
+.card-about {
+  display: grid;
+  gap: 8px;
+}
+.card-about-actions {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 6px;
+}
+.card-notes {
+  margin: 0;
+  white-space: pre-wrap;
+}

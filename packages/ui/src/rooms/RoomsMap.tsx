@@ -2720,6 +2720,8 @@ export function RoomsMap(props: RoomsMapProps) {
     const address = cardFace(card).address;
     return [
       { id: "open", label: "Open", onSelect: () => onOpenCard(card.id) },
+      // The card panel holds the name and notes (`CardAbout`).
+      { id: "rename", label: "Rename or edit notes", onSelect: () => onOpenCard(card.id) },
       { id: "access", label: "Access Matrix", onSelect: () => setMatrix(cardTarget(card.id)) },
       { id: "move", label: "Move to…", onSelect: () => setMoving(card.id) },
       ...historyItem({ cardId: card.id }),

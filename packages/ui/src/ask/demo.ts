@@ -3,6 +3,7 @@
 import type { AskId, CardId, ChangeId, MemberId, RoomId, WireId } from "@kitshn/core/client";
 import { DURATIONS, type AskView } from "./model.ts";
 import { demoDeployAsks } from "./demo-deploy.ts";
+import { answerDemoAsk, readDemoQueue, unanswered } from "./demo-queue.ts";
 import type { AskSource } from "./source.ts";
 
 /** The leaf Member that the demo runs as. */
@@ -183,16 +184,29 @@ export function demoMoveAsks(now: number): { readonly toAnswer: AskView[]; reado
 
 const wait = () => new Promise((resolve) => setTimeout(resolve, LATENCY_MS));
 
-export function demoSource(): AskSource {
+/**
+ * The demo Worker of the Ask queue: the seeded Asks and the Asks that the demo map made (demo-queue.ts), less the ones
+ * answered in this demo session, in the Inbox or on `/ask`. `moves: false` leaves out the seeded move (tests).
+ */
+export function demoSource({ moves = true }: { readonly moves?: boolean } = {}): AskSource {
   let wires = 0;
   return {
-    // The move that waits for the viewer comes last: the queue opens on the deploy Ask as before.
-    load: async () => [
-      ...demoAsks(Date.now()),
-      ...demoMoveAsks(Date.now()).toAnswer,
-      ...demoDeployAsks(Date.now()),
-    ],
+    // The move that waits for the viewer comes after the first Ask: the queue opens on the deploy Ask as before.
+    load: async () => {
+      const now = Date.now();
+      const queue = readDemoQueue();
+      return unanswered(
+        [
+          ...demoAsks(now),
+          ...(moves ? demoMoveAsks(now).toAnswer : []),
+          ...demoDeployAsks(now),
+          ...queue.made,
+        ],
+        queue,
+      );
+    },
     async answer(input) {
+      answerDemoAsk(input.askId, input.answer === "approve" ? "approved" : "denied");
       await wait();
       const timed = input.answer === "approve" && input.duration !== "once";
       wires += 1;

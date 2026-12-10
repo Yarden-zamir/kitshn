@@ -383,7 +383,7 @@ describe("Inbox", () => {
 });
 
 describe("card menu", () => {
-  it("opens on right-click with Open, Access Matrix, Move to… and Copy address, and no public shortcut", async () => {
+  it("opens on right-click with Open, Rename, Access Matrix, Move to… and Copy address, and no public shortcut", async () => {
     const { call } = renderApp();
     await room("Games");
     fireEvent.contextMenu(tile(/^riffle/), { clientX: 40, clientY: 40 });
@@ -392,7 +392,15 @@ describe("card menu", () => {
       within(menu)
         .getAllByRole("menuitem")
         .map((item) => item.textContent),
-    ).toEqual(["Open", "Access Matrix", "Move to…", "View history", "Copy address", "Delete card"]);
+    ).toEqual([
+      "Open",
+      "Rename or edit notes",
+      "Access Matrix",
+      "Move to…",
+      "View history",
+      "Copy address",
+      "Delete card",
+    ]);
     await userEvent.keyboard("{Escape}");
 
     await userEvent.click(screen.getByRole("button", { name: "Actions for riffle" }));

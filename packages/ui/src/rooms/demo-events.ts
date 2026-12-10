@@ -207,7 +207,12 @@ function seed(now: number): { subscriptions: SubscriptionView[]; deliveries: Del
 const ok: PluginOpResult = { ok: true, data: {} };
 const refuse = (message: string): PluginOpResult => ({ ok: false, error: { code: "invalid", message } });
 
-export function demoEvents(wait: () => Promise<unknown>, now = Date.now()): EventsSource {
+/** `paused`: whether the demo map is paused, so a replay waits for Resume as on the Worker (K-1504). */
+export function demoEvents(
+  wait: () => Promise<unknown>,
+  now = Date.now(),
+  paused: () => boolean = () => false,
+): EventsSource {
   let state = seed(now);
   const change = (deliveryId: string, next: Partial<DeliveryView>) => {
     state = {
@@ -233,6 +238,15 @@ export function demoEvents(wait: () => Promise<unknown>, now = Date.now()): Even
     },
     async replay(deliveryId) {
       await wait();
+      if (paused())
+        return {
+          ok: false,
+          error: {
+            code: "paused",
+            message:
+              "kitshn is paused. Resume with the Pause button in the top bar of the map, or call pause.set { paused: false }.",
+          },
+        };
       const row = find(deliveryId);
       if (row === undefined || ["pending", "leased", "succeeded"].includes(row.state))
         return refuse("Only a delivery that failed, died, was canceled or dropped runs again.");

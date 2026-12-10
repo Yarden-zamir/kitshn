@@ -177,6 +177,16 @@ describe("the events of a card", () => {
     expect(screen.queryByRole("list", { name: "Subscriptions" })).toBeNull();
   });
 
+  it("refuses a replay while kitshn is paused, as the Worker does", async () => {
+    const source = demoEvents(noWait, NOW, () => true);
+    const { deliveries } = await source.list();
+    const failed = deliveries.find((each) => each.state === "failed" || each.state === "dead");
+    if (!failed) throw new Error("the demo has no failed delivery");
+    const result = await source.replay(failed.id);
+    expect(result.ok).toBe(false);
+    expect(!result.ok && "error" in result && result.error.code).toBe("paused");
+  });
+
   it("shows nothing for a card that no subscription is about, and says why when the list fails", async () => {
     const { container } = render(
       <CardEvents

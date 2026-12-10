@@ -474,6 +474,37 @@ export function demoPanelsSource({
             looks: [],
             ops: ops("plugins", "view", ["list"]),
           },
+          // The ops of packages/edge/src/v3/plugins/proxy.ts and site.ts. A null level: the rule of the call decides.
+          {
+            name: "proxy",
+            scope: "edge",
+            enabled: true,
+            looks: ["proxy"],
+            ops: [...ops("proxy", "control", ["configure"]), ...ops("proxy", "use", ["call"])],
+          },
+          {
+            name: "site",
+            scope: "edge",
+            enabled: true,
+            looks: ["site"],
+            ops: [
+              ...ops("site", "control", ["configure"]),
+              ...ops("site", null, [
+                "deliveries",
+                "replay",
+                "rows_list",
+                "rows_mutate",
+                "sql",
+                "uploads_stats",
+                "export",
+                "import",
+                "kv_get",
+                "kv_set",
+                "kv_patch",
+                "kv_delete",
+              ]),
+            ],
+          },
           {
             name: "github",
             scope: "edge",
