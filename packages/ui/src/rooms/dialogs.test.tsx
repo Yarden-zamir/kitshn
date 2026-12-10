@@ -1,6 +1,6 @@
 // Copy at the point of action: the pending move of a Folder says Folder, and a new card in a public Room warns that
 // everyone gains view.
-import { buildGraph, type MemberId, type RoomId } from "@kitshn/core/client";
+import { buildGraph, type MemberId } from "@kitshn/core/client";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
