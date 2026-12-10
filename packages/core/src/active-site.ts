@@ -2,6 +2,7 @@
 // primitives that a backend implements, and the pure checks that every backend shares. No Cloudflare type appears
 // here, so a machine backend (`bun:sqlite`, local disk, native WebSocket) can implement the same contract.
 import {
+  EVENT_OP_NAMESPACES,
   EVERYONE_MEMBER_ID,
   atLeast,
   cardTarget,
@@ -556,6 +557,8 @@ export function opButtonOpProblem(op: string): string | null {
   if (
     FORBIDDEN_BUTTON_OPS.has(op) ||
     FORBIDDEN_BUTTON_PREFIXES.some((prefix) => op.startsWith(prefix)) ||
+    // A subscription and its deliveries run under the subscriber's own Wires, which a page must never borrow.
+    EVENT_OP_NAMESPACES.has(op.split(".")[0]!) ||
     (capability !== null && !capabilityRules(capability).allowInSiteButton)
   )
     return `An op button may not run ${op}.`;

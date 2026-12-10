@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { opButtonOpProblem } from "./active-site.ts";
 import { buildGraph } from "./build.ts";
+import { placeSetsOf } from "./auto-sets.ts";
 import { eventOpNames, isEventOpName, decodeEventOpInput } from "./event-ops.ts";
 import { BUILT_IN_EVENTS, EVENT_TYPES, decodeEventPayload, eventFields, eventOpName } from "./events.ts";
 import { KERNEL_NAMESPACES } from "./namespaces.ts";
@@ -79,5 +81,23 @@ describe("the event ops", () => {
     expect(() =>
       decodeEventOpInput("deliveries.complete", { deliveryId: "d1", attempt: 0, outcome: { _tag: "ack" } }),
     ).toThrow();
+  });
+});
+
+describe("the place sets of a daemon report", () => {
+  it("puts a machine in the sets of what it reports and leaves the facts it does not report alone", () => {
+    expect(placeSetsOf({ os: "darwin arm64" })).toEqual({
+      in: ["os-macos", "arch-arm64"],
+      out: ["os-linux", "os-windows", "arch-x86_64"],
+    });
+    expect(placeSetsOf({ os: "linux x64", docker: true, gpu: false })).toEqual({
+      in: ["os-linux", "arch-x86_64", "docker"],
+      out: ["os-macos", "os-windows", "arch-arm64", "gpu"],
+    });
+    expect(placeSetsOf({ os: "plan9 mips" })).toEqual({ in: [], out: [] });
+  });
+
+  it("keeps every event op off an Active Site op button", () => {
+    for (const name of eventOpNames) expect(opButtonOpProblem(name)).not.toBeNull();
   });
 });

@@ -15,6 +15,7 @@ import {
   ROWS_PER_DELIVERY,
   backoffMs,
 } from "../src/v3/kernel/pubsub.ts";
+import { syncPlaceSets } from "../src/v3/kernel/place-sets.ts";
 import type { V3Db } from "./v3-db-worker.ts";
 
 /** The deliveries engine (pubsub.ts) on a real SQLite Durable Object: leases, fencing, policies and the row budget. */
@@ -403,5 +404,25 @@ describe("what a daemon reports", () => {
       const graph = loadGraph(world.sql);
       expect(world.engine.subscribedEvents(graph, MAC)).toEqual(["service.crashed"]);
       expect(world.engine.subscribedEvents(graph, PI)).toEqual(["place.wake"]);
+    }));
+});
+
+describe("the place sets that a daemon status keeps (K-635)", () => {
+  it("follows each report, writes only a change, and keeps what a report does not name", () =>
+    withWorld((world) => {
+      const sets = () =>
+        world.sql
+          .exec<{ set_id: string }>(
+            "SELECT set_id FROM member_edges WHERE member_id = 'leaf-mac' AND set_id LIKE 'place:%' ORDER BY set_id",
+          )
+          .toArray()
+          .map((row) => row.set_id);
+      world.sql.exec("INSERT INTO member_edges (set_id, member_id) VALUES ('place:gpu', 'leaf-mac')");
+      expect(syncPlaceSets(world.sql, MAC, { os: "darwin arm64" })).toBe(true);
+      expect(sets()).toEqual(["place:arch-arm64", "place:gpu", "place:os-macos"]);
+      expect(syncPlaceSets(world.sql, MAC, { os: "darwin arm64" })).toBe(false);
+      expect(syncPlaceSets(world.sql, MAC, { os: "linux arm64", docker: true, gpu: false })).toBe(true);
+      expect(sets()).toEqual(["place:arch-arm64", "place:docker", "place:os-linux"]);
+      expect(syncPlaceSets(world.sql, "nowhere", { os: "linux x64" })).toBe(false);
     }));
 });
