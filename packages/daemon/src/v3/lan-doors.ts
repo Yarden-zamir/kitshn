@@ -27,25 +27,52 @@ export interface LanDoorOptions {
 interface Open {
   readonly port: number;
   readonly server: Server;
+  /** The connections of the door, so a closed door ends them and frees its port at once. */
+  readonly clients: Set<Socket>;
   problem: string | null;
+}
+
+/** Closes the listener and every connection of a door, and resolves once the port is free. */
+function closeDoor(door: Open): Promise<void> {
+  for (const client of door.clients) client.destroy();
+  // The callback also comes for a server that never listened (its bind failed), with an error that changes nothing.
+  return new Promise((resolve) => door.server.close(() => resolve()));
 }
 
 export class LanDoors {
   readonly #open = new Map<CardId, Open>();
   readonly #options: LanDoorOptions;
+  /** The sync that runs now: each one waits for the one before, so two never bind the same port. */
+  #syncing: Promise<void> = Promise.resolve();
+  #stopped = false;
 
   constructor(options: LanDoorOptions) {
     this.#options = options;
   }
 
-  /** Opens the doors of `wanted` (card and port) and closes every other one. A port that changes reopens its door. */
-  async sync(wanted: ReadonlyMap<CardId, number>): Promise<void> {
+  /**
+   * Opens the doors of `wanted` (card and port) and closes every other one. A port that changes reopens its door, and
+   * a door that could not bind tries again. Every door that goes closes before a new one binds, so two cards that swap
+   * ports in one grant push never meet `EADDRINUSE`.
+   */
+  sync(wanted: ReadonlyMap<CardId, number>): Promise<void> {
+    const run = this.#syncing.then(() => this.#sync(wanted));
+    this.#syncing = run.catch(() => {});
+    return run;
+  }
+
+  async #sync(wanted: ReadonlyMap<CardId, number>): Promise<void> {
+    if (this.#stopped) return;
+    const closing: Promise<void>[] = [];
     for (const [cardId, door] of this.#open)
-      if (wanted.get(cardId) !== door.port) {
-        door.server.close();
+      if (wanted.get(cardId) !== door.port || door.problem !== null) {
         this.#open.delete(cardId);
-        this.#options.log(`the LAN door of ${cardId} on port ${door.port} is closed`);
+        closing.push(closeDoor(door));
+        if (door.problem === null)
+          this.#options.log(`the LAN door of ${cardId} on port ${door.port} is closed`);
       }
+    await Promise.all(closing);
+    if (this.#stopped) return;
     await Promise.all(
       [...wanted]
         .filter(([cardId]) => !this.#open.has(cardId))
@@ -58,13 +85,19 @@ export class LanDoors {
   }
 
   stop(): void {
-    for (const door of this.#open.values()) door.server.close();
+    this.#stopped = true;
+    for (const door of this.#open.values()) void closeDoor(door);
     this.#open.clear();
   }
 
   #listen(cardId: CardId, port: number): Promise<void> {
-    const server = createServer((client) => this.#pipe(cardId, client));
-    const door: Open = { port, server, problem: null };
+    const clients = new Set<Socket>();
+    const server = createServer((client) => {
+      clients.add(client);
+      client.on("close", () => clients.delete(client));
+      this.#pipe(cardId, client);
+    });
+    const door: Open = { port, server, clients, problem: null };
     this.#open.set(cardId, door);
     return new Promise((resolve) => {
       server.once("error", (error: NodeJS.ErrnoException) => {

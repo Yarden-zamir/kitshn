@@ -1,10 +1,13 @@
+import { existsSync, statSync } from "node:fs";
 import { createServer } from "node:net";
 import { request } from "node:http";
 import { describe, expect, it, onTestFinished } from "vitest";
+import { meshSocketOf } from "./apphost.ts";
+import { GrantTable, type PlacedGrants } from "./grants.ts";
 import { ReachTable, peerTarget } from "./link.ts";
-import { meshPortOf, meshRoutes, resolveMeshHost, serveMesh } from "./mesh.ts";
+import { CardMeshSockets, meshPortOf, meshRoutes, resolveMeshHost, serveMesh } from "./mesh.ts";
 import type { Peer } from "./protocol.ts";
-import { C } from "./testkit.ts";
+import { C, tempFolder } from "./testkit.ts";
 
 const peer = (cardId: string, address: string): Peer => ({ cardId: C(cardId), machineId: "m2", address });
 const reachOf = (...peers: Peer[]) => {
@@ -413,5 +416,167 @@ describe("same-machine peers", () => {
     // A card that serves nothing yet answers 502, never a request elsewhere.
     expect((await send(port, `idle.kitshn.localhost:${port}`, "/")).status).toBe(502);
     expect(mesh.routes().map((route) => route.slug)).toEqual(["web", "sock", "idle"]);
+  });
+});
+
+describe("the own mesh socket of a card", () => {
+  /** One HTTP request over a Unix socket. */
+  const sendUnix = (
+    socketPath: string,
+    host: string,
+    path: string,
+    init: { method?: string; body?: string; headers?: Record<string, string> } = {},
+  ) =>
+    new Promise<{ status: number; body: string }>((resolve, reject) => {
+      const call = request(
+        { socketPath, path, method: init.method ?? "GET", headers: { host, ...init.headers } },
+        (response) => {
+          let body = "";
+          response.on("data", (chunk) => (body += chunk));
+          response.on("end", () => resolve({ status: response.statusCode ?? 0, body }));
+        },
+      );
+      call.on("error", reject);
+      call.end(init.body);
+    });
+
+  const table = (cardId: string, meshProxies?: readonly string[]): PlacedGrants => ({
+    cardId: C(cardId),
+    public: false,
+    rows: [],
+    ...(meshProxies === undefined ? {} : { meshProxies: meshProxies.map(C) }),
+  });
+
+  /**
+   * kitshn on loopback: it records each call. The reach list holds the proxies llm and other, the peer grocer and the
+   * local card db; the card app names llm, grocer, db and a proxy that the reach list lacks.
+   */
+  async function world() {
+    const seen: Array<{ path: string; body: string; headers: Headers }> = [];
+    const upstream = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      async fetch(req) {
+        const url = new URL(req.url);
+        seen.push({ path: `${url.pathname}${url.search}`, body: await req.text(), headers: req.headers });
+        return new Response("from kitshn", { headers: { "content-type": "text/plain" } });
+      },
+    });
+    onTestFinished(() => void upstream.stop(true));
+    const proxyPeer = (cardId: string, slug: string): Peer => ({
+      cardId: C(cardId),
+      machineId: "edge",
+      address: `127.0.0.1:${upstream.port}/proxy/${cardId}`,
+      capabilities: ["proxy"],
+      slug,
+    });
+    const reach = reachOf(
+      proxyPeer("llm", "anthropic-api"),
+      proxyPeer("other", "openai-api"),
+      { ...peer("grocer", `127.0.0.1:${upstream.port}`), capabilities: ["workload"] },
+      { ...peer("db", "db"), local: true, capabilities: ["proxy"] },
+    );
+    const grants = new GrantTable();
+    grants.replace([table("app", ["llm", "grocer", "db", "ghost"]), table("web")], "h1");
+    const data = tempFolder();
+    const sockets = new CardMeshSockets({
+      data,
+      grants,
+      reach,
+      token: () => ({ clientId: "machine-id", clientSecret: "machine-secret" }),
+      log: () => {},
+      scheme: "http",
+    });
+    onTestFinished(() => sockets.stop());
+    await sockets.sync();
+    return { seen, reach, grants, sockets, data, socket: meshSocketOf(data, C("app")) };
+  }
+
+  it("reaches a uses-linked proxy by path or by Host, with the machine token and no header of Cloudflare or kitshn", async () => {
+    const { seen, socket } = await world();
+    expect(statSync(socket).mode & 0o777).toBe(0o666);
+    const answer = await sendUnix(socket, "unix", "/anthropic-api/v1/messages?beta=true", {
+      method: "POST",
+      body: '{"model":"x"}',
+      headers: {
+        "content-type": "application/json",
+        "cf-access-client-id": "stolen",
+        "cf-connecting-ip": "1.2.3.4",
+        "x-kitshn-v3-caller": "owner",
+        cookie: "CF_Authorization=stolen",
+      },
+    });
+    expect(answer).toEqual({ status: 200, body: "from kitshn" });
+    expect(seen[0]).toMatchObject({ path: "/proxy/llm/v1/messages?beta=true", body: '{"model":"x"}' });
+    const headers = seen[0]!.headers;
+    expect(headers.get("cf-access-client-id")).toBe("machine-id");
+    expect(headers.get("cf-access-client-secret")).toBe("machine-secret");
+    expect(headers.get("cf-connecting-ip")).toBeNull();
+    expect(headers.get("x-kitshn-v3-caller")).toBeNull();
+    expect(headers.get("cookie")).toBeNull();
+    expect(headers.get("content-type")).toBe("application/json");
+
+    expect(await sendUnix(socket, "anthropic-api.kitshn.localhost", "/v1/models")).toEqual({
+      status: 200,
+      body: "from kitshn",
+    });
+    expect(await sendUnix(socket, "localhost", "/llm/v1/models")).toMatchObject({ status: 200 });
+    // A dotted path names no proxy, and below a Host it stays below the route of the proxy.
+    expect((await sendUnix(socket, "unix", "/anthropic-api/../../op/state.export")).status).toBe(403);
+    await sendUnix(socket, "anthropic-api.kitshn.localhost", "/../../op/state.export");
+    expect(seen.slice(1).map((each) => each.path)).toEqual([
+      "/proxy/llm/v1/models",
+      "/proxy/llm/v1/models",
+      "/proxy/llm/op/state.export",
+    ]);
+    expect(JSON.parse((await sendUnix(socket, "unix", "/")).body)).toEqual({
+      cardId: "app",
+      proxies: [{ slug: "anthropic-api", cardId: "llm" }],
+    });
+  });
+
+  it("refuses a proxy that the card does not link, a peer that is no proxy, and a card of this machine", async () => {
+    const { seen, socket } = await world();
+    for (const [host, path] of [
+      ["unix", "/openai-api/v1/models"],
+      ["openai-api.kitshn.localhost", "/v1/models"],
+      ["unix", "/other/v1/models"],
+      ["unix", "/grocer/"],
+      ["grocer.kitshn.localhost", "/"],
+      ["unix", "/db/"],
+      ["unix", "/ghost/"],
+      ["evil.example.com.kitshn.localhost", "/"],
+    ] as const)
+      expect((await sendUnix(socket, host, path)).status, `${host}${path}`).toBe(403);
+    expect((await sendUnix(socket, "unix", "/", { method: "POST" })).status).toBe(404);
+    expect(seen).toEqual([]);
+  });
+
+  it("blocks the next request on the open socket when the uses link or the Wire of the machine goes", async () => {
+    const { reach, grants, socket } = await world();
+    expect((await sendUnix(socket, "unix", "/anthropic-api/x")).status).toBe(200);
+    grants.replace([table("app", ["grocer"]), table("web")], "h2");
+    expect((await sendUnix(socket, "unix", "/anthropic-api/x")).status).toBe(403);
+    grants.replace([table("app", ["llm"]), table("web")], "h3");
+    expect((await sendUnix(socket, "unix", "/anthropic-api/x")).status).toBe(200);
+    reach.replace(reach.list().filter((each) => each.cardId !== "llm"));
+    expect((await sendUnix(socket, "unix", "/anthropic-api/x")).status).toBe(403);
+  });
+
+  it("answers 400 on a malformed request target without crashing the daemon (B1)", async () => {
+    const { socket } = await world();
+    expect((await sendUnix(socket, "unix", "//[/x")).status).toBe(400);
+    // The socket stays alive for the next good request.
+    expect((await sendUnix(socket, "unix", "/anthropic-api/ok")).status).toBe(200);
+  });
+
+  it("serves a socket only for a card with meshProxies, and deletes it when the card leaves the grant table", async () => {
+    const { grants, sockets, data, socket } = await world();
+    expect(sockets.cards()).toEqual([C("app")]);
+    expect(existsSync(meshSocketOf(data, C("web")))).toBe(false);
+    grants.replace([table("web")], "h2");
+    await sockets.sync();
+    expect(sockets.cards()).toEqual([]);
+    expect(existsSync(socket)).toBe(false);
   });
 });

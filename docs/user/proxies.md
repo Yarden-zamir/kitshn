@@ -66,6 +66,27 @@ The slug is the card name as a DNS label, plus the last 6 letters and digits of 
 
 Point an SDK at the mesh address as its base URL. If the SDK insists on an API key, give it any placeholder: kitshn replaces the key header.
 
+## Call it from a Compose container
+
+A Compose app gets its own mesh socket at `$KITSHN_MESH_SOCKET` (`/run/kitshn/mesh.sock`). kitshn binds its folder read-only into every container of the app at `/run/kitshn`, so the app needs no Compose change, no host network and no credential.
+
+The socket reaches only the proxy cards that the app's card links with `uses`, and only while the machine holds `use` on them with no approval or passkey step. It reaches no other card, no peer of the loopback mesh and no route of kitshn. Known limit: no op or recipe field makes that `uses` link yet, so the socket reaches no proxy until one does.
+
+Name the proxy by its slug (or card id) in the path or in the Host:
+
+```sh
+curl --unix-socket "$KITSHN_MESH_SOCKET" http://unix/anthropic-api-7f3a1b/v1/messages \
+  -H "content-type: application/json" -d @request.json
+curl --unix-socket "$KITSHN_MESH_SOCKET" http://anthropic-api-7f3a1b.kitshn.localhost/v1/messages \
+  -H "content-type: application/json" -d @request.json
+```
+
+- `GET /` lists the proxies that the socket reaches now.
+- A proxy that the card does not link, or that the machine cannot call, answers `403`.
+- When the `uses` link or the machine's Wire goes, the next call answers `403`. The container keeps running.
+- The daemon drops the `cf-*` and `x-kitshn-*` headers of the container and adds the machine's token.
+- Known limit: the socket is a Unix socket on the machine, so Docker Desktop on macOS and Windows may not pass it into a container.
+
 ## What keeps the key safe
 
 - The key stays a secret of its card. No caller, config or answer holds it, and the map never reads it.

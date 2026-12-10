@@ -68,4 +68,103 @@ describe("LAN doors", () => {
     await doors.sync(new Map([[C("idle"), port]]));
     expect(await ask(port, "x")).toBe("");
   });
+
+  it("opens a door again once its port is free, after a bind that failed", async () => {
+    const port = await freePort();
+    const taken = Bun.listen({ hostname: "127.0.0.1", port, socket: { data() {} } });
+    const doors = new LanDoors({
+      host: "127.0.0.1",
+      log: () => {},
+      localService: () => ({ kind: "port", port: echo.port }),
+    });
+    const echo = Bun.listen({
+      hostname: "127.0.0.1",
+      port: 0,
+      socket: { data: (socket, data) => void socket.write(`card got ${data.toString()}`) },
+    });
+    onTestFinished(() => echo.stop(true));
+    onTestFinished(() => doors.stop());
+    await doors.sync(new Map([[C("web"), port]]));
+    expect(doors.list()[0]?.problem).toContain("in use");
+    taken.stop(true);
+    await doors.sync(new Map([[C("web"), port]]));
+    expect(doors.list()).toEqual([{ cardId: C("web"), port, problem: null }]);
+    expect(await ask(port, "back")).toBe("card got back");
+  });
+
+  it("swaps the ports of two cards in one sync, with an open connection on each", async () => {
+    const card = (name: string) => {
+      const server = Bun.listen({
+        hostname: "127.0.0.1",
+        port: 0,
+        socket: { data: (socket, data) => void socket.write(`${name} got ${data.toString()}`) },
+      });
+      onTestFinished(() => server.stop(true));
+      return server.port;
+    };
+    const ports = new Map([
+      ["a", card("a")],
+      ["b", card("b")],
+    ]);
+    const doors = new LanDoors({
+      host: "127.0.0.1",
+      log: () => {},
+      localService: (cardId) => ({ kind: "port", port: ports.get(cardId)! }),
+    });
+    onTestFinished(() => doors.stop());
+    const [one, two] = [await freePort(), await freePort()];
+    await doors.sync(
+      new Map([
+        [C("a"), one],
+        [C("b"), two],
+      ]),
+    );
+    // A connection that stays open must not keep the port of its door.
+    const held = connect({ host: "127.0.0.1", port: one });
+    held.on("error", () => {});
+    await new Promise((resolve) => held.once("connect", resolve));
+    await doors.sync(
+      new Map([
+        [C("a"), two],
+        [C("b"), one],
+      ]),
+    );
+    expect(doors.list().toSorted((x, y) => (x.cardId < y.cardId ? -1 : 1))).toEqual([
+      { cardId: C("a"), port: two, problem: null },
+      { cardId: C("b"), port: one, problem: null },
+    ]);
+    expect(await ask(one, "hi")).toBe("b got hi");
+    expect(await ask(two, "hi")).toBe("a got hi");
+    held.destroy();
+  });
+
+  it("runs syncs that overlap one after the other, so a card takes a port that another door just left", async () => {
+    const echo = Bun.listen({
+      hostname: "127.0.0.1",
+      port: 0,
+      socket: { data: (socket, data) => void socket.write(`card got ${data.toString()}`) },
+    });
+    onTestFinished(() => echo.stop(true));
+    const doors = new LanDoors({
+      host: "127.0.0.1",
+      log: () => {},
+      localService: () => ({ kind: "port", port: echo.port }),
+    });
+    onTestFinished(() => doors.stop());
+    const [one, two] = [await freePort(), await freePort()];
+    // The daemon starts a sync on each grant push and never waits for the one before.
+    const first = doors.sync(new Map([[C("a"), one]]));
+    const second = doors.sync(
+      new Map([
+        [C("a"), two],
+        [C("b"), one],
+      ]),
+    );
+    await Promise.all([first, second]);
+    expect(doors.list().toSorted((x, y) => (x.cardId < y.cardId ? -1 : 1))).toEqual([
+      { cardId: C("a"), port: two, problem: null },
+      { cardId: C("b"), port: one, problem: null },
+    ]);
+    expect(await ask(one, "hi")).toBe("card got hi");
+  });
 });
