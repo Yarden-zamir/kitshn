@@ -77,8 +77,12 @@ export interface CardActionsProps {
   readonly onStarted: (jobId: JobId) => void;
 }
 
+/** The host of a URL, or the text itself when it is none. */
+const hostOf = (url: string) => (URL.canParse(url) ? new URL(url).host : url);
+
 /** An Action that needs a row of its own to say how it runs, not only a button. */
 const hasDetails = (action: CardAction) =>
+  action.http !== null ||
   action.schedule !== null ||
   notifyText(action.notify) !== null ||
   action.cwd !== null ||
@@ -86,7 +90,8 @@ const hasDetails = (action: CardAction) =>
 
 /**
  * One button for each Action of the card that the viewer may run, and a row for each that runs on a schedule, notifies,
- * or sets a folder or stores; none when the body has no Actions.
+ * calls a URL, or sets a folder or stores; none when the body has no Actions. A `hidden` Action gets no button: it
+ * runs by name, and its Jobs show under Jobs.
  */
 export function CardActions(props: CardActionsProps) {
   const { card, graph, viewer, now, gateOptions, run, schedules, refreshKey, onStarted } = props;
@@ -94,6 +99,7 @@ export function CardActions(props: CardActionsProps) {
   const [busy, setBusy] = useState<string | null>(null);
   const [outcome, setOutcome] = useState<Outcome | null>(null);
   const shown = actionsOf(card)
+    .filter((action) => !action.hidden)
     .map((action) => ({ action, gate: actionGate(graph, viewer, card, action, now, gateOptions) }))
     .filter(({ gate }) => gate.kind !== "deny");
   const scheduled = shown.some(({ action }) => action.schedule !== null);
@@ -182,8 +188,9 @@ export function CardActions(props: CardActionsProps) {
 }
 
 /**
- * How an Action runs besides its button: its UTC cron with the next and last scheduled run, its notify policy, its
- * folder, and the names of its stores (never their values).
+ * How an Action runs besides its button: its UTC cron with the next and last scheduled run, its health when it fails,
+ * its notify policy, the method and host of an `http` call, its folder, and the names of its stores (never their
+ * values). A healthy Action shows no health: only a failure is news.
  */
 function ActionDetails({
   action,
@@ -213,12 +220,23 @@ function ActionDetails({
           {notify !== null && <Tag tone={action.notify === "on-fail" ? "warning" : "plain"}>{notify}</Tag>}
         </span>
       )}
-      {view !== null && (
+      {view !== null && view.nextRunAt !== null && (
         <span className="muted ops-meta">
           Next run {when(view.nextRunAt)}
           {view.lastOutcome !== null &&
             // A skipped tick keeps `lastRunAt` of the run before it, so only a run that happened shows its time.
             ` · last run ${ranAt === null ? "" : `${when(ranAt)} `}${outcomeText(view.lastOutcome)}`}
+        </span>
+      )}
+      {view !== null && view.lastStatus === "failing" && (
+        <span className="card-panel-row">
+          <Tag tone="coral">{`Failing · ${view.consecutiveFailures} in a row`}</Tag>
+          {view.lastError !== null && <span className="ops-meta card-ops-wrap">{view.lastError}</span>}
+        </span>
+      )}
+      {action.http !== null && (
+        <span className="ops-meta mono card-ops-wrap">
+          {action.http.method} {hostOf(action.http.url)}
         </span>
       )}
       {action.cwd !== null && <span className="ops-meta mono card-ops-wrap">in {action.cwd}</span>}
@@ -236,7 +254,20 @@ function runOutcome(action: CardAction, result: PluginOpResult, onStarted: (jobI
           : (resultNotice(result) ?? "kitshn refused the Action."),
       askId: "askId" in result ? result.askId : null,
     };
-  const data = result.data as { readonly kind?: unknown; readonly jobId?: unknown };
+  const data = result.data as {
+    readonly kind?: unknown;
+    readonly jobId?: unknown;
+    readonly exitCode?: unknown;
+    readonly stdout?: unknown;
+    readonly stderr?: unknown;
+  };
+  // An `http` Action ran in kitshn and ended in the call: its answer is the end, with a one-line reason.
+  if (data.kind === "done" && typeof data.jobId === "string") {
+    const passed = data.exitCode === 0;
+    const line = passed ? data.stdout : data.stderr;
+    const reason = typeof line === "string" && line.trim() !== "" ? ` ${line.trim()}` : "";
+    return { text: `${action.title} ${passed ? "passed" : "failed"}.${reason}`, askId: null };
+  }
   if (data.kind === "started" && typeof data.jobId === "string") {
     onStarted(data.jobId as JobId);
     return { text: `${action.title} started. Its output shows under Jobs.`, askId: null };

@@ -47,6 +47,25 @@ export const RIFFLE_ACTIONS = {
     secrets: ["secrets"],
     grantedBy: "you",
   },
+  "check-api": {
+    kind: "http",
+    title: "Check feed API",
+    level: "use",
+    url: "https://api.riffle.example.com/health",
+    expectJsonPath: { path: "status", equals: "ok" },
+    schedule: "*/30 * * * *",
+    grantedBy: "you",
+  },
+  "test-token": {
+    kind: "http",
+    title: "Test API token",
+    level: "control",
+    hidden: true,
+    url: "https://api.riffle.example.com/v1/token/verify",
+    headers: { authorization: "Bearer {secret:API_TOKEN}" },
+    schedule: "0 */8 * * *",
+    grantedBy: "you",
+  },
 } as const;
 
 /** The `actions` body key of the machine `studio`, as `cardActions` deploys it: a nightly cleanup of old images. */
@@ -325,10 +344,27 @@ export function demoActionSchedules(wait: () => Promise<unknown>): ActionSchedul
         lastRunAt: nextRunAt - 24 * HOUR,
         lastJobId: `${cardId}-${actionName}-nightly`,
         lastOutcome: "started",
+        lastStatus: "ok" as const,
+        lastCheckedAt: nextRunAt - 24 * HOUR,
+        consecutiveFailures: 0,
+        lastError: null,
       };
     };
     if (cardId === "studio") return [row("prune", STUDIO_ACTIONS.prune.schedule, 3, 0)];
-    if (cardId === "riffle") return [row("snapshot", RIFFLE_ACTIONS.snapshot.schedule, 2, 30)];
+    if (cardId === "riffle")
+      return [
+        {
+          ...row("check-api", RIFFLE_ACTIONS["check-api"].schedule, 0, 0),
+          nextRunAt: now + 12 * MINUTE,
+          lastRunAt: now - 18 * MINUTE,
+          lastStatus: "failing" as const,
+          lastCheckedAt: now - 18 * MINUTE,
+          consecutiveFailures: 2,
+          lastError: "HTTP 502, expected 200 to 299.",
+        },
+        row("snapshot", RIFFLE_ACTIONS.snapshot.schedule, 2, 30),
+        row("test-token", RIFFLE_ACTIONS["test-token"].schedule, 0, 0),
+      ];
     return [];
   };
 }

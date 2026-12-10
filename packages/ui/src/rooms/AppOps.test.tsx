@@ -309,13 +309,14 @@ describe("CardOps", () => {
     );
     const { runAction } = renderOps({ card: riffle, jobs });
     const actions = await screen.findByRole("region", { name: "Actions" });
-    // All four Actions run under the viewer's Wires on riffle and its stores (a host Action needs no machine control
-    // at manual run time; defining it did).
+    // Every Action runs under the viewer's Wires on riffle and its stores (a host Action needs no machine control
+    // at manual run time; defining it did). The hidden `test-token` gets no button.
     expect(
       within(actions)
         .getAllByRole("button")
         .map((button) => button.textContent),
-    ).toEqual(["Restart web", "Run migration", "Flush cache", "Snapshot media"]);
+    ).toEqual(["Restart web", "Run migration", "Flush cache", "Snapshot media", "Check feed API"]);
+    expect(within(actions).queryByRole("button", { name: "Test API token" })).toBeNull();
     await userEvent.click(within(actions).getByRole("button", { name: "Restart web" }));
     expect(runAction).toHaveBeenCalledWith(
       "riffle",
@@ -456,6 +457,10 @@ describe("scheduled Actions", () => {
     lastRunAt: Date.UTC(2026, 11, 1, 3),
     lastJobId: "job-9",
     lastOutcome: "started",
+    lastStatus: "ok",
+    lastCheckedAt: Date.UTC(2026, 11, 1, 3, 5),
+    consecutiveFailures: 0,
+    lastError: null,
     ...patch,
   });
   const schedulesOf = (read: ActionSchedulesSource) => vi.fn<ActionSchedulesSource>(read);
@@ -473,6 +478,27 @@ describe("scheduled Actions", () => {
     expect(actionSchedules).toHaveBeenCalledWith("nas");
     // An Action with nothing more to say keeps its plain button.
     expect(within(actions).getByRole("button", { name: "Restart" })).toBeTruthy();
+  });
+
+  it("shows a failing http Action with its reason and its host, and nothing for a healthy one", async () => {
+    const riffle = card("riffle", { ...COMPOSE, actions: RIFFLE_ACTIONS }, { roomId: "home-lab" });
+    const actionSchedules = schedulesOf(async () => [
+      row({
+        actionName: "check-api",
+        schedule: "*/30 * * * *",
+        lastStatus: "failing",
+        consecutiveFailures: 2,
+        lastError: "HTTP 502, expected 200 to 299.",
+      }),
+      row({ actionName: "snapshot", schedule: "30 2 * * *" }),
+    ]);
+    renderOps({ card: riffle, now: NOW, actionSchedules });
+    const check = await screen.findByRole("listitem", { name: "Check feed API" });
+    expect(await within(check).findByText("Failing · 2 in a row")).toBeTruthy();
+    expect(within(check).getByText("HTTP 502, expected 200 to 299.")).toBeTruthy();
+    expect(within(check).getByText("GET api.riffle.example.com")).toBeTruthy();
+    const snapshot = screen.getByRole("listitem", { name: "Snapshot media" });
+    expect(within(snapshot).queryByText(/Failing/)).toBeNull();
   });
 
   it("runs a scheduled Action by hand like any other", async () => {

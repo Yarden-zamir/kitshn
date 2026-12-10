@@ -1,9 +1,17 @@
 // The Actions of a card (K-1781): named commands that a recipe deploy or `actions.configure` writes to the `actions`
-// key of the body of any card that runs on a machine. A caller runs one with `action.<name>` and typed params; the argv
-// stays in the body, so the map never sends one. Each Action runs detached, so an approval of its Ask starts it with no
+// key of the body of a card. A command Action runs on the machine of its card; an `http` Action is a call that kitshn
+// makes itself, so any card holds one. A caller runs one with `action.<name>` and typed params; the argv stays in the
+// body, so the map never sends one. Each Action runs detached, so an approval of its Ask starts it with no
 // second click. An Action with a `schedule` also runs on that UTC cron; `actions.schedules` says when.
 import type { Card, CardId, Graph, MemberId, Requirement } from "@kitshn/core/client";
-import { SECRETS_READ_ALL, capabilityConfig, cardTarget } from "@kitshn/core/client";
+import {
+  SECRETS_READ_ALL,
+  capabilityConfig,
+  cardTarget,
+  httpActionKeyRefs,
+  secretReadOp,
+  valueReadOp,
+} from "@kitshn/core/client";
 import { isRecord } from "../lib/kernel.ts";
 import { callPluginOp, pluginData, type CallOpOptions, type PluginOpResult } from "../lib/op.ts";
 import { gateOf, type Gate, type GateOptions } from "./impact.ts";
@@ -21,9 +29,21 @@ export type ActionNotify = (typeof ACTION_NOTIFY)[number];
 /** One Action of a card: `RecipeAction` of packages/kitshn/src/v3/recipe.ts, with its name. */
 export interface CardAction {
   readonly name: string;
+  /** `command` runs on the machine of the card; `http` is a call that kitshn makes itself. */
+  readonly kind: "command" | "http";
   readonly title: string;
   readonly level: "use" | "control";
+  /** No button on the card; it still runs by name, and its schedule and Jobs still show. */
+  readonly hidden: boolean;
+  /** The argv of a command Action; empty for an `http` Action. */
   readonly run: readonly string[];
+  /** The call of an `http` Action; null for a command Action. */
+  readonly http: {
+    readonly method: string;
+    readonly url: string;
+    readonly headers: Readonly<Record<string, string>>;
+    readonly body: string | null;
+  } | null;
   /** The Compose service that runs it; null: it runs on the host of the card. */
   readonly service: string | null;
   readonly params: Readonly<Record<string, ActionParam>>;
@@ -43,6 +63,19 @@ export const actionOp = (name: string) => `action.${name}` as const;
 const isNotify = (value: unknown): value is ActionNotify => ACTION_NOTIFY.some((each) => each === value);
 const isStringList = (value: unknown): value is string[] =>
   Array.isArray(value) && value.every((each) => typeof each === "string");
+const isStringRecord = (value: unknown): value is Record<string, string> =>
+  isRecord(value) && Object.values(value).every((each) => typeof each === "string");
+
+/** The call of an `http` Action, or null when the entry is none. */
+const httpOf = (value: Record<string, unknown>): CardAction["http"] =>
+  value.kind === "http" && typeof value.url === "string"
+    ? {
+        method: typeof value.method === "string" ? value.method : "GET",
+        url: value.url,
+        headers: isStringRecord(value.headers) ? value.headers : {},
+        body: typeof value.body === "string" ? value.body : null,
+      }
+    : null;
 
 const isParam = (value: unknown): value is ActionParam => {
   if (!isRecord(value)) return false;
@@ -62,15 +95,19 @@ export function actionsOf(card: Card): readonly CardAction[] {
   return Object.entries(actions).flatMap(([name, value]): CardAction[] => {
     if (!isRecord(value) || typeof value.title !== "string") return [];
     if (value.level !== "use" && value.level !== "control") return [];
-    if (!isStringList(value.run)) return [];
+    const http = httpOf(value);
+    if (http === null && (value.kind === "http" || !isStringList(value.run))) return [];
     const params = isRecord(value.params) ? value.params : {};
     if (!Object.values(params).every(isParam)) return [];
     return [
       {
         name,
+        kind: http === null ? "command" : "http",
         title: value.title,
         level: value.level,
-        run: value.run as string[],
+        hidden: value.hidden === true,
+        run: isStringList(value.run) ? value.run : [],
+        http,
         service: typeof value.service === "string" ? value.service : null,
         params: params as Record<string, ActionParam>,
         schedule: typeof value.schedule === "string" ? value.schedule : null,
@@ -84,14 +121,25 @@ export function actionsOf(card: Card): readonly CardAction[] {
 
 /**
  * What the rule needs for `action.<name>`: the level of the Action on the card, plus `control` with
- * `secrets.read.*` on each card whose keys the Action injects (matching `actionPlan` on the Worker). Defining a host Action requires machine
- * `exec.run` at configure/deploy time, not at manual run time (safe delegation).
+ * `secrets.read.*` on each card whose keys the Action injects, or for an `http` Action the read of each key that it
+ * sends (matching `actionPlan` on the Worker). Defining a host Action requires machine `exec.run` at configure/deploy
+ * time, not at manual run time (safe delegation).
  */
 export function actionRequirements(card: Card, action: CardAction): Requirement[] {
   const op = actionOp(action.name);
   const needs: Requirement[] = [{ ...cardTarget(card.id), level: action.level, op }];
   for (const storeId of action.secrets)
     needs.push({ ...cardTarget(storeId), level: "control", op: SECRETS_READ_ALL });
+  if (action.http !== null)
+    for (const ref of httpActionKeyRefs({
+      headers: action.http.headers,
+      ...(action.http.body === null ? {} : { body: action.http.body }),
+    }))
+      needs.push({
+        ...cardTarget(card.id),
+        level: "control",
+        op: ref.kind === "secret" ? secretReadOp(ref.key) : valueReadOp(ref.key),
+      });
   return needs;
 }
 
@@ -181,37 +229,59 @@ export const httpRunAction: RunAction = (cardId, action, params, opts) =>
 export type ScheduleOutcome =
   "started" | "failed" | "skipped:paused" | "skipped:unauthorized" | "skipped:offline" | "skipped:running";
 
-/** One row of `actions.schedules`: a scheduled Action of the card, its next run and its last one. */
+/**
+ * One row of `actions.schedules`: an Action of the card that starts on its own (a cron, a trigger or both), its next
+ * run, its last one and its health.
+ */
 export interface ActionSchedule {
   readonly actionName: string;
-  readonly schedule: string;
-  readonly nextRunAt: number;
+  /** Null for an Action that only a trigger starts. */
+  readonly schedule: string | null;
+  readonly nextRunAt: number | null;
   readonly lastRunAt: number | null;
   readonly lastJobId: string | null;
   /** A `ScheduleOutcome`; a newer Worker may send one that this map does not know. */
   readonly lastOutcome: string | null;
+  /** Null until a run ended, and on an older Worker. `failing` holds until a run passes. */
+  readonly lastStatus: "ok" | "failing" | null;
+  readonly lastCheckedAt: number | null;
+  /** 0 on an older Worker. */
+  readonly consecutiveFailures: number;
+  /** Why the last run failed, with no secret in it. */
+  readonly lastError: string | null;
 }
 
 /** `actions.schedules` of a card; null when the Worker has no such op yet (an older Worker). */
 export type ActionSchedulesSource = (cardId: CardId) => Promise<readonly ActionSchedule[] | null>;
 
-const isSchedule = (value: unknown): value is ActionSchedule =>
-  isRecord(value) &&
-  typeof value.actionName === "string" &&
-  typeof value.schedule === "string" &&
-  typeof value.nextRunAt === "number" &&
-  (value.lastRunAt === null || typeof value.lastRunAt === "number") &&
-  (value.lastJobId === null || typeof value.lastJobId === "string") &&
-  (value.lastOutcome === null || typeof value.lastOutcome === "string");
+const textOrNull = (value: unknown): string | null => (typeof value === "string" ? value : null);
+const numberOrNull = (value: unknown): number | null => (typeof value === "number" ? value : null);
+
+/** One row as the map reads it, or null when it has no Action name. Fields that an older Worker omits default. */
+const scheduleOf = (value: unknown): ActionSchedule | null =>
+  isRecord(value) && typeof value.actionName === "string"
+    ? {
+        actionName: value.actionName,
+        schedule: textOrNull(value.schedule),
+        nextRunAt: numberOrNull(value.nextRunAt),
+        lastRunAt: numberOrNull(value.lastRunAt),
+        lastJobId: textOrNull(value.lastJobId),
+        lastOutcome: textOrNull(value.lastOutcome),
+        lastStatus: value.lastStatus === "ok" || value.lastStatus === "failing" ? value.lastStatus : null,
+        lastCheckedAt: numberOrNull(value.lastCheckedAt),
+        consecutiveFailures: typeof value.consecutiveFailures === "number" ? value.consecutiveFailures : 0,
+        lastError: textOrNull(value.lastError),
+      }
+    : null;
 
 export const httpActionSchedules: ActionSchedulesSource = async (cardId) => {
   const result = await callPluginOp("actions.schedules", { cardId });
   // An older Worker answers `not-found` for an op that it does not have; a card that went answers the same.
   if (!result.ok && "error" in result && result.error.code === "not-found") return null;
   const data = pluginData(result);
-  if (!isRecord(data) || !Array.isArray(data.schedules) || !data.schedules.every(isSchedule))
+  if (!isRecord(data) || !Array.isArray(data.schedules))
     throw new Error("actions.schedules sent an answer that the map cannot read.");
-  return data.schedules;
+  return data.schedules.flatMap((row) => scheduleOf(row) ?? []);
 };
 
 const OUTCOME_TEXT: Readonly<Record<ScheduleOutcome, string>> = {

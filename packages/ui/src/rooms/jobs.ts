@@ -3,6 +3,7 @@
 // The caller of a Job may attach and stop it with no Wire; anyone else needs `control` on the card.
 import {
   ACTIVE_JOB_STATES,
+  PLACE_EDGE_ID,
   type Card,
   type CardId,
   type Graph,
@@ -70,8 +71,12 @@ const STOP_KINDS: ReadonlySet<JobKind> = new Set([
 
 const ACTIVE: ReadonlySet<JobState> = new Set(ACTIVE_JOB_STATES);
 export const isActiveJob = (job: Pick<JobView, "state">) => ACTIVE.has(job.state);
-export const hasOutput = (job: Pick<JobView, "kind">) => OUTPUT_KINDS.has(job.kind);
-export const canStop = (job: Pick<JobView, "kind" | "state">) => isActiveJob(job) && STOP_KINDS.has(job.kind);
+/** A Job of an `http` Action ran in kitshn itself, on `place-edge`: its summary is all of its output, and no process stops. */
+const inKitshn = (job: Pick<JobView, "placeId">) => job.placeId === PLACE_EDGE_ID;
+export const hasOutput = (job: Pick<JobView, "kind" | "placeId">) =>
+  OUTPUT_KINDS.has(job.kind) && !inKitshn(job);
+export const canStop = (job: Pick<JobView, "kind" | "state" | "placeId">) =>
+  isActiveJob(job) && STOP_KINDS.has(job.kind) && !inKitshn(job);
 
 /** `exit 0`, `signal TERM`, or null while it runs or when nothing reported an end. */
 export function exitText(job: Pick<JobView, "exitCode" | "signal">): string | null {
