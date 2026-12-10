@@ -1,4 +1,5 @@
 import type { SubscriptionSpec, SubscriptionView } from "@kitshn/core";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -228,5 +229,28 @@ describe("snapshotOf", () => {
     } as LoadedRecipe;
     expect(snapshotOf(loaded, { app: "svc" }, {}).apps).toEqual({ app: { service: { command: ["x"] } } });
     expect(apps["app"]!.subscriptions).toBeDefined();
+  });
+});
+
+describe("recipeSource", () => {
+  it("keeps two recipe subdirectories inside one GitHub repo distinct", () => {
+    const root = mkdtempSync(join(tmpdir(), "kitshn-sub-dirs-"));
+    try {
+      const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
+      execFileSync("git", ["init", "-q"], { cwd: root, env });
+      execFileSync("git", ["remote", "add", "origin", "https://github.com/acme/mono.git"], {
+        cwd: root,
+        env,
+      });
+      const web = join(root, "apps", "web");
+      const api = join(root, "apps", "api");
+      mkdirSync(web, { recursive: true });
+      mkdirSync(api, { recursive: true });
+      expect(recipeSource(root, {})).toBe("acme/mono");
+      expect(recipeSource(web, {})).toBe("acme/mono:apps/web");
+      expect(recipeSource(api, {})).toBe("acme/mono:apps/api");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

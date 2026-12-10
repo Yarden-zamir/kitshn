@@ -110,8 +110,8 @@ export class DeliveryWorker {
 
   async #claim(): Promise<void> {
     try {
-      await this.#beatFirst;
       do {
+        await this.#beatFirst;
         this.#again = false;
         while (!this.#stopped && this.#running.size < MAX_RUNNING) {
           const sentAt = this.#now;
@@ -170,23 +170,25 @@ export class DeliveryWorker {
       controller.abort();
     };
     // The lease runs from when kitshn got the request, which is after it went out: a local deadline from the send
-    // time ends the run no later than kitshn's own.
+    // time plus the server's remaining lease ends the run no later than kitshn's own (even when kitshn skips a write
+    // while more than half the lease remains).
     let lost: ReturnType<typeof setTimeout> | undefined;
-    const holdUntil = (sentAt: number) => {
+    const holdUntil = (sentAt: number, remainingMs: number) => {
       clearTimeout(lost);
       lost = setTimeout(
         () => stop("lost", `no heartbeat reached kitshn for ${leaseMs / 1000} s`),
-        Math.max(0, sentAt + leaseMs - this.#now),
+        Math.max(0, sentAt + Math.min(leaseMs, remainingMs) - this.#now),
       );
     };
-    holdUntil(claimedAt);
+    holdUntil(claimedAt, leaseMs);
     const heartbeat = async (next?: unknown): Promise<HeartbeatStatus> => {
       if (next !== undefined) state.checkpoint = { value: next as Checkpoint };
       const carried = state.checkpoint;
       const sentAt = this.#now;
       let status: HeartbeatStatus;
+      let remainingMs: number | undefined;
       try {
-        ({ status } = await ops("deliveries.heartbeat", {
+        ({ status, remainingMs } = await ops("deliveries.heartbeat", {
           ...fence,
           ...(carried === null ? {} : { checkpoint: carried.value }),
         }));
@@ -198,7 +200,7 @@ export class DeliveryWorker {
       }
       if (status === "ok") {
         if (state.checkpoint === carried) state.checkpoint = null;
-        if (state.stopped === null) holdUntil(sentAt);
+        if (state.stopped === null) holdUntil(sentAt, remainingMs ?? Math.floor(leaseMs / 2));
       } else stop(status, `kitshn answered ${status}`);
       return status;
     };

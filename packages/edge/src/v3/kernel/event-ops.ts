@@ -197,8 +197,13 @@ async function asSubscriber(
 ): Promise<unknown> {
   const { result } = await runAs(owner, op, input);
   if (result.ok) return result.data;
-  const why = "askId" in result || result.error.message === NO_ASK_MESSAGE ? NEEDS_ASK : result.error.message;
-  throw refused(`The subscriber cannot run ${op} on ${input.cardId}: ${why}`);
+  if ("askId" in result || result.error.message === NO_ASK_MESSAGE)
+    throw refused(`The subscriber cannot run ${op} on ${input.cardId}: ${NEEDS_ASK}`);
+  // Preserve transient error codes (e.g. `internal` from a GitHub outage) so the daemon retries instead of dead-lettering.
+  throw new OpFailure(
+    result.error.code,
+    `The subscriber cannot run ${op} on ${input.cardId}: ${result.error.message}`,
+  );
 }
 
 /**
@@ -443,7 +448,13 @@ function run(
       throw new Error("deliveries.credentials awaits, so runEventOp runs it before this switch.");
     case "deliveries.heartbeat": {
       const input = rawInput as EventOpInput<"deliveries.heartbeat">;
-      return plain({ status: engine.heartbeat(graph, mustBeMachine(graph, caller, name), input, now) });
+      const status = engine.heartbeat(graph, mustBeMachine(graph, caller, name), input, now);
+      const leaseUntil =
+        status === "ok" ? (engine.delivery(input.deliveryId)?.row.lease_until ?? null) : null;
+      return plain({
+        status,
+        ...(leaseUntil === null ? {} : { remainingMs: Math.max(0, leaseUntil - now) }),
+      });
     }
     case "deliveries.complete": {
       const input = rawInput as EventOpInput<"deliveries.complete">;

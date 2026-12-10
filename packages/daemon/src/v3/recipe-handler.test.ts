@@ -141,4 +141,28 @@ process.exit(0);
     expect(beats).toEqual([{ step: 2 }]);
     expect(outcome).toEqual({ _tag: "snooze", delay: 10000 });
   });
+
+  it("does not spawn a child when the abort signal is already aborted", async () => {
+    let spawned = false;
+    const child = spawnEventRun(() => {
+      spawned = true;
+      throw new Error("should not spawn");
+    });
+    const controller = new AbortController();
+    controller.abort();
+    const outcome = await child(
+      tempFolder(),
+      {
+        name: "ci",
+        inputs: { zone: "z", zones: ["z"], repo: { owner: "o", name: "n", slug: "n" } },
+        event: {},
+        attempt: 1,
+        checkpoint: null,
+      },
+      {},
+      { signal: controller.signal, heartbeat: async () => "ok" },
+    );
+    expect(spawned).toBe(false);
+    expect(outcome).toEqual({ _tag: "retry" });
+  });
 });

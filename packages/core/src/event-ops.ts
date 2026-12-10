@@ -336,7 +336,11 @@ export const eventOps = {
   }),
   "deliveries.heartbeat": defineEventOp({
     input: Schema.Struct({ ...Lease.fields, checkpoint: Schema.optionalKey(Checkpoint) }),
-    output: Schema.Struct({ status: Schema.Literals(["ok", "fenced", "canceled"]) }),
+    output: Schema.Struct({
+      status: Schema.Literals(["ok", "fenced", "canceled"]),
+      /** Milliseconds remaining on the server lease when `status` is `ok`, so the daemon matches kitshn's deadline even when a write is skipped. */
+      remainingMs: Schema.optionalKey(Count),
+    }),
     machineOnly: true,
     description:
       "For a machine: extend the lease of a running delivery and keep a checkpoint. fenced or canceled: stop the handler.",

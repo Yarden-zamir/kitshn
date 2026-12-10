@@ -245,14 +245,38 @@ export function repoOf(
   return owner && name && path.length >= 2 ? { owner, name } : null;
 }
 
+/** Path of `dir` inside its git worktree (with no leading/trailing slash), or `""` at repo root or outside git. */
+function repoPrefix(dir: string): string {
+  try {
+    return execFileSync("git", ["rev-parse", "--show-prefix"], {
+      cwd: dir,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+      env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
+    })
+      .trim()
+      .replace(/^\/+|\/+$/g, "");
+  } catch {
+    return "";
+  }
+}
+
 /**
- * Which recipe this is, for the marker of its subscriptions (`recipe.source`): `owner/name` of its GitHub repo, else
- * `local:<folder>-<hash>`. The hash of the full path keeps two folders of one name apart, and keeps the path itself
- * out of kitshn.
+ * Which recipe this is, for the marker of its subscriptions (`recipe.source`): `owner/name` of its GitHub repo (plus
+ * `:<subdir>` when invoked from a subdirectory so two recipes in one repo stay apart), else `local:<folder>-<hash>`.
+ * The hash of the full path keeps two folders of one name apart, and keeps the path itself out of kitshn.
  */
 export function recipeSource(dir: string, env: Readonly<Record<string, string | undefined>>): string {
   const repo = repoOf(dir, env);
-  if (repo !== null) return `${repo.owner}/${repo.name}`.toLowerCase();
+  if (repo !== null) {
+    const base = `${repo.owner}/${repo.name}`.toLowerCase();
+    const prefix = repoPrefix(dir);
+    if (prefix === "") return base;
+    const full = `${base}:${prefix}`;
+    if (full.length <= 200) return full;
+    const hash = createHash("sha256").update(prefix).digest("hex").slice(0, 12);
+    return `${base}:${prefix.slice(0, Math.max(1, 200 - base.length - 14))}-${hash}`;
+  }
   let folder = resolve(dir);
   try {
     folder = realpathSync(folder);

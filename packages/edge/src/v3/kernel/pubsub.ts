@@ -994,14 +994,15 @@ export class EventEngine {
         for (const run of runs) results.push(this.#record(exec, graph, placeId, run, now));
       }),
     );
-    // A machine that was offline long may report many runs of one trigger: its subscriber hears of them once.
-    const noted = new Set<string>();
-    this.#ended = [
-      ...this.#ended.slice(0, mark),
-      ...this.#ended
-        .slice(mark)
-        .filter((ended) => !noted.has(ended.subscriptionId) && noted.add(ended.subscriptionId)),
-    ];
+    // A machine that was offline long may report many runs of one trigger: its subscriber hears of them once,
+    // preferring a failure over a success so `notify: "always"` never hides a failure in the same batch.
+    const bySub = new Map<string, EndedDelivery>();
+    for (const ended of this.#ended.slice(mark)) {
+      const prev = bySub.get(ended.subscriptionId);
+      if (prev === undefined || (prev.state === "succeeded" && ended.state !== "succeeded"))
+        bySub.set(ended.subscriptionId, ended);
+    }
+    this.#ended = [...this.#ended.slice(0, mark), ...bySub.values()];
     return results;
   }
 

@@ -128,6 +128,7 @@ export function recipeHandler(options: RecipeHandlerOptions): DeliveryHandler {
   };
 
   return async (run) => {
+    if (run.signal.aborted) return { _tag: "retry" };
     const { lease, credentials } = run;
     const { handler } = lease;
     if (handler.kind !== "recipe") throw new Error(`the recipe runner got a ${handler.kind} handler`);
@@ -149,7 +150,9 @@ export function recipeHandler(options: RecipeHandlerOptions): DeliveryHandler {
     };
 
     const picked = await locked(handler.repo, async () => {
+      if (run.signal.aborted) return { kind: "aborted" as const };
       await fetchMirror(runner, mirror, remoteUrl(fullName), repo.token, ok);
+      if (run.signal.aborted) return { kind: "aborted" as const };
       const choice = await chooseCommit(lease.event, handler.repo, {
         async resolve(rev) {
           const ran = await git(["rev-parse", "--verify", "--quiet", `${rev}^{commit}`]);
@@ -161,11 +164,13 @@ export function recipeHandler(options: RecipeHandlerOptions): DeliveryHandler {
         },
       });
       if (choice.kind === "term") return choice;
+      if (run.signal.aborted) return { kind: "aborted" as const };
       mkdirSync(join(data, "event-runs"), { recursive: true, mode: 0o700 });
       const folder = mkdtempSync(join(data, "event-runs", "r-"));
       await ok(["worktree", "add", "--detach", "--force", folder, choice.sha]);
       return { kind: "checkout" as const, folder };
     });
+    if (picked.kind === "aborted") return { _tag: "retry" };
     if (picked.kind === "term") {
       log(`delivery ${lease.deliveryId}: ${picked.reason}`);
       return { _tag: "term", reason: picked.reason };
@@ -251,6 +256,7 @@ async function fetchMirror(
 export function spawnEventRun(spawn: Spawn = spawnGroup): ChildRunner {
   const decodeOutcome = Schema.decodeUnknownSync(OutcomeSchema);
   return async (folder, start, env, run) => {
+    if (run.signal.aborted) return { _tag: "retry" };
     let end: Outcome | null = null;
     let child: ReturnType<Spawn> | null = null;
     const send = (message: ToChild) => child?.send?.(message);
@@ -278,6 +284,11 @@ export function spawnEventRun(spawn: Spawn = spawnGroup): ChildRunner {
     };
     child = spawn([...selfCommand(), "event-run", folder], { env, cwd: folder, ipc: onMessage });
     const kill = () => child?.kill();
+    if (run.signal.aborted) {
+      kill();
+      await child.exited;
+      return { _tag: "retry" };
+    }
     run.signal.addEventListener("abort", kill, { once: true });
     try {
       await child.exited;

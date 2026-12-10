@@ -605,16 +605,17 @@ export class ConnectBridge {
 
   /** Upgrades a daemon request. `clientId` is the Access service token that the Worker verified. */
   open(request: Request, graph: Graph, clientId: string): Response {
-    if (request.headers.get("upgrade")?.toLowerCase() !== "websocket")
-      return Response.json(
-        { ok: false, error: { code: "invalid", message: "Expected a WebSocket." } },
-        { status: 426 },
-      );
+    // Check place ownership before the Upgrade header so a deleted machine's plain probe gets 403 and clears offline triggers.
     const place = placeOfClient(graph, clientId);
     if (place === null)
       return Response.json(
         { ok: false, error: { code: "refused", message: "This service token belongs to no place." } },
         { status: 403 },
+      );
+    if (request.headers.get("upgrade")?.toLowerCase() !== "websocket")
+      return Response.json(
+        { ok: false, error: { code: "invalid", message: "Expected a WebSocket." } },
+        { status: 426 },
       );
     const [client, server] = Object.values(new WebSocketPair()) as [WebSocket, WebSocket];
     this.ctx.acceptWebSocket(server, [DAEMON_TAG, placeTag(place.placeId)]);

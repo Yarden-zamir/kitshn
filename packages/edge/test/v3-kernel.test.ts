@@ -5688,7 +5688,10 @@ describe("events, subscriptions and deliveries (event ops)", () => {
       handler: { kind: "command", run: "restart-and-tell" },
     });
     const lease = { deliveryId: claimed.deliveryId, attempt: 1 };
-    expect((await op(object, mac, "deliveries.heartbeat", lease)).body.data).toEqual({ status: "ok" });
+    expect((await op(object, mac, "deliveries.heartbeat", lease)).body.data).toEqual({
+      status: "ok",
+      remainingMs: expect.any(Number),
+    });
     expect(
       (await op(object, mac, "deliveries.complete", { ...lease, attempt: 2, outcome: { _tag: "ack" } })).body
         .data,
