@@ -1,7 +1,7 @@
 // The `github` edge plugin: capability 8 for `repo` leaves from GitHub Actions OIDC tokens with the preview `actor`
 // gate (docs/v3/architecture.md section 2.4), the `repo` capability, and the ops `github.mint_token`,
 // `github.rerun_on_allow`, `github.resolve_repo`, `github.link_repo` (the only writer of `repo`),
-// `github.set_check_run` and `github.dispatch`.
+// `github.set_check_run`, `github.dispatch` and `github.delete_run_logs`.
 import {
   EVERYONE_MEMBER_ID,
   KITSHN_ROOM_ID,

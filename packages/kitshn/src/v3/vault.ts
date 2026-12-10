@@ -1,7 +1,8 @@
 // `kitshn vault`: the secrets and values of any card from a shell, through the `secrets` ops. `run` puts them into the
-// environment of one local command, and masks them in its output unless that goes straight to a terminal; `set` takes
-// its value from stdin only, so a secret never shows in the argument list of a process. A card that opts in to the offline cache (vault-cache.ts) is also kept, encrypted, for when kitshn is
-// unreachable; `set` and `delete` drop that copy.
+// environment of one local command, and masks them in its output unless that goes straight to a terminal (K-1834);
+// `set` takes its value from stdin only, so a secret never shows in the argument list of a process. A card that opts in
+// to the offline cache (vault-cache.ts) is also kept, encrypted, for when kitshn is unreachable; `set` and `delete`
+// drop that copy.
 import { createSecretByteScrubber } from "@kitshn/core";
 import { spawn } from "node:child_process";
 import { constants } from "node:os";
