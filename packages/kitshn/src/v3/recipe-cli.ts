@@ -11,7 +11,7 @@ import type { Inputs } from "../index.ts";
 import type { OpClient } from "./client.ts";
 import { callData, type CliIo } from "./common.ts";
 import { AppEnvCheck, DeployContext, StoredRecipe, blocks, type RecipeSnapshot } from "./context.ts";
-import { RECIPE_FILE, evaluateRecipe, inputsFor, leakedSecrets, repoOf } from "./evaluate.ts";
+import { RECIPE_FILE, evaluateRecipe, inputsFor, leakedSecrets, recipeSource, repoOf } from "./evaluate.ts";
 import { cardOf, composeFileIssue, pluginKindOf, validateRecipe, type Apps } from "./recipe.ts";
 import { buildRecipeDeclarations } from "./recipe-dts.macro.ts";
 
@@ -26,6 +26,8 @@ export interface LoadedRecipe {
   readonly inputs: Inputs;
   /** The SHA-256 of `kitshn.recipe.ts`, which the stored recipe names. */
   readonly sha256: string;
+  /** Which recipe this is, for the marker of its subscriptions (`recipeSource`). */
+  readonly source: string;
 }
 
 /**
@@ -61,7 +63,7 @@ export function loadRecipe(
   const sha256 = createHash("sha256")
     .update(readFileSync(join(dir, RECIPE_FILE)))
     .digest("hex");
-  return { apps: apps as Apps, inputs, sha256 };
+  return { apps: apps as Apps, inputs, sha256, source: recipeSource(dir, io.env) };
 }
 
 /** The zones of a run with no server: `KITSHN_ZONE` and `KITSHN_ZONES`, else `example.com`. */
@@ -201,7 +203,7 @@ export async function check(dir: string, io: CliIo, client: OpClient | null): Pr
   if (current !== null) {
     // The stored recipe names no `suggest` (only a first deploy reads it) and only the apps whose cards the caller sees.
     const comparable = Object.fromEntries(
-      Object.entries(loaded.apps).map(([key, app]) => {
+      Object.entries(storedApps(loaded.apps)).map(([key, app]) => {
         const { suggest: _suggest, ...rest } = app;
         return [key, rest];
       }),
@@ -216,6 +218,18 @@ export async function check(dir: string, io: CliIo, client: OpClient | null): Pr
   return ok;
 }
 
+/**
+ * The apps as a deploy stores them: without `subscriptions`, whose handlers only their subscriber reads (K-2111),
+ * while anyone who sees the card of an app reads its stored recipe.
+ */
+const storedApps = (apps: Apps): Apps =>
+  Object.fromEntries(
+    Object.entries(apps).map(([key, app]) => {
+      const { subscriptions: _subscriptions, ...rest } = app;
+      return [key, rest];
+    }),
+  );
+
 /** The snapshot that a production deploy stores (`deploy.recipe_save`). */
 export function snapshotOf(
   loaded: LoadedRecipe,
@@ -225,7 +239,7 @@ export function snapshotOf(
   return {
     source: { commit: env["GITHUB_SHA"] ?? null, sha256: loaded.sha256 },
     inputs: { zone: loaded.inputs.zone, zones: [...loaded.inputs.zones], repo: { ...loaded.inputs.repo } },
-    apps: loaded.apps,
+    apps: storedApps(loaded.apps),
     cards: { ...cards },
   };
 }

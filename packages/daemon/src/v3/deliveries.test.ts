@@ -1,0 +1,284 @@
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { type DeliveryHandler, DeliveryWorker, type Lease } from "./deliveries.ts";
+import { commandHandler } from "./event-command.ts";
+import { type MachineOps, OpRefused } from "./machine-ops.ts";
+import { tempFolder } from "./testkit.ts";
+
+const lease = (deliveryId: string, run: string, extra: Partial<Lease> = {}): Lease =>
+  ({
+    deliveryId,
+    attempt: 1,
+    leaseUntil: Date.now() + 120_000,
+    event: {
+      id: "e1",
+      source: "kitshn",
+      type: "job.ended",
+      v: 1,
+      subject: "c1",
+      time: 1,
+      seq: 0,
+      causationId: null,
+      depth: 0,
+      data: {},
+    },
+    handler: { kind: "command", run },
+    checkpoint: null,
+    credentials: false,
+    timeoutMs: 60_000,
+    ...extra,
+  }) as unknown as Lease;
+
+type Answer = (input: Record<string, unknown>) => unknown;
+
+/** A kitshn that hands out `leases` once each, answers the rest from `answers`, and records each call in order. */
+function fakeOps(leases: Lease[], answers: Partial<Record<string, Answer>> = {}) {
+  const calls: { op: string; input: Record<string, unknown> }[] = [];
+  const queue = [...leases];
+  const defaults: Record<string, Answer> = {
+    "deliveries.claim": () => ({ delivery: queue.shift() ?? null }),
+    "deliveries.heartbeat": () => ({ status: "ok" }),
+    "deliveries.credentials": () => ({ secrets: { API_KEY: "s3cret" }, repo: null }),
+    "deliveries.complete": () => ({ status: "ok" }),
+  };
+  const ops = (async (op: string, input: Record<string, unknown>) => {
+    calls.push({ op, input });
+    const answer = answers[op] ?? defaults[op];
+    if (answer === undefined) throw new Error(`unexpected ${op}`);
+    return answer(input);
+  }) as unknown as MachineOps;
+  return { ops, calls, callsOf: (name: string) => calls.filter((call) => call.op === name) };
+}
+
+const noRecipe: DeliveryHandler = async () => ({ _tag: "term", reason: "no recipe in this test" });
+/** A handler that runs until its signal aborts, then answers `ack` (which a killed run never reports). */
+const untilKilled: DeliveryHandler = ({ signal }) =>
+  new Promise((resolve) => signal.addEventListener("abort", () => resolve({ _tag: "ack" })));
+const unreachable = () => {
+  throw new TypeError("fetch failed");
+};
+
+async function eventually(check: () => boolean, ms = 10_000) {
+  const end = Date.now() + ms;
+  while (!check()) {
+    if (Date.now() > end) throw new Error("timed out");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
+describe("delivery worker", () => {
+  it.skipIf(process.platform === "win32")(
+    "acks exit 0 and retries any other exit, with the secrets and the event in the environment",
+    async () => {
+      const folder = tempFolder();
+      const out = join(folder, "env");
+      const { ops, callsOf } = fakeOps([
+        lease("d1", `printf '%s %s %s' "$API_KEY" "$KITSHN_DELIVERY_ID" "$KITSHN_ATTEMPT" > ${out}`, {
+          credentials: true,
+        }),
+        lease("d2", "exit 3"),
+      ]);
+      const logs: string[] = [];
+      const worker = new DeliveryWorker({
+        ops,
+        handlers: { command: commandHandler((text) => logs.push(text)), recipe: noRecipe },
+        log: (text) => logs.push(text),
+      });
+      worker.wake();
+      await worker.idle();
+      expect(callsOf("deliveries.complete").map((call) => call.input)).toEqual(
+        expect.arrayContaining([
+          { deliveryId: "d1", attempt: 1, outcome: { _tag: "ack" } },
+          { deliveryId: "d2", attempt: 1, outcome: { _tag: "retry" } },
+        ]),
+      );
+      expect(readFileSync(out, "utf8")).toBe("s3cret d1 1");
+      // Only the exit reaches the log, never a secret.
+      expect(logs.join("\n")).not.toContain("s3cret");
+    },
+  );
+
+  for (const status of ["fenced", "canceled"] as const)
+    it.skipIf(process.platform === "win32")(
+      `kills the process group at once on ${status} and never completes`,
+      async () => {
+        const folder = tempFolder();
+        const pidFile = join(folder, "pid");
+        const started = () => existsSync(pidFile) && readFileSync(pidFile, "utf8").trim() !== "";
+        // A grandchild in the background: only a kill of the whole group ends it.
+        const { ops, callsOf } = fakeOps([lease("d1", `sleep 30 & echo $! > ${pidFile}; wait`)], {
+          // Only once the grandchild runs, so a slow shell start never races the kill.
+          "deliveries.heartbeat": () => ({ status: started() ? status : "ok" }),
+        });
+        const worker = new DeliveryWorker({
+          ops,
+          handlers: { command: commandHandler(() => {}), recipe: noRecipe },
+          log: () => {},
+          keepaliveMs: 50,
+        });
+        worker.wake();
+        await eventually(started);
+        await worker.idle();
+        const grandchild = Number(readFileSync(pidFile, "utf8").trim());
+        await eventually(() => {
+          try {
+            process.kill(grandchild, 0);
+            return false;
+          } catch {
+            return true;
+          }
+        });
+        expect(callsOf("deliveries.complete")).toEqual([]);
+        // A loaded machine (the whole check runs at once) can take seconds to start a shell.
+      },
+      30_000,
+    );
+
+  it("kills a run whose heartbeats reach kitshn for no whole lease, and never completes it", async () => {
+    const { ops, callsOf } = fakeOps([lease("d1", "x")], { "deliveries.heartbeat": unreachable });
+    const logs: string[] = [];
+    const worker = new DeliveryWorker({
+      ops,
+      handlers: { command: untilKilled, recipe: noRecipe },
+      log: (text) => logs.push(text),
+      keepaliveMs: 20,
+      leaseMs: 150,
+    });
+    worker.wake();
+    await worker.idle();
+    expect(callsOf("deliveries.heartbeat").length).toBeGreaterThan(0);
+    expect(callsOf("deliveries.complete")).toEqual([]);
+    expect(logs.some((line) => line.includes("no heartbeat reached kitshn"))).toBe(true);
+  });
+
+  it("kills a run past its timeoutMs and completes it with retry", async () => {
+    const { ops, callsOf } = fakeOps([lease("d1", "x", { timeoutMs: 30 })]);
+    const worker = new DeliveryWorker({
+      ops,
+      handlers: { command: untilKilled, recipe: noRecipe },
+      log: () => {},
+    });
+    worker.wake();
+    await worker.idle();
+    expect(callsOf("deliveries.complete").map((call) => call.input["outcome"])).toEqual([{ _tag: "retry" }]);
+  });
+
+  it("heartbeats every running lease on an accept before it claims again", async () => {
+    const { ops, calls } = fakeOps([lease("d1", "x")]);
+    let release = () => {};
+    const worker = new DeliveryWorker({
+      ops,
+      handlers: {
+        command: () => new Promise((resolve) => (release = () => resolve({ _tag: "ack" }))),
+        recipe: noRecipe,
+      },
+      log: () => {},
+    });
+    worker.wake();
+    await eventually(() => calls.filter((call) => call.op === "deliveries.claim").length === 2);
+    const before = calls.length;
+    worker.accepted();
+    await eventually(() => calls.length >= before + 2);
+    expect(calls.slice(before, before + 2).map((call) => call.op)).toEqual([
+      "deliveries.heartbeat",
+      "deliveries.claim",
+    ]);
+    release();
+    await worker.idle();
+  });
+
+  it("terms a delivery whose credentials kitshn refuses, and retries one that kitshn did not answer", async () => {
+    const refused = () => {
+      throw new OpRefused(
+        "deliveries.credentials: the subscriber holds no Wire to the vault card",
+        "refused",
+        403,
+      );
+    };
+    const { ops, callsOf } = fakeOps([lease("d1", "x", { credentials: true })], {
+      "deliveries.credentials": refused,
+    });
+    const worker = new DeliveryWorker({
+      ops,
+      handlers: { command: untilKilled, recipe: noRecipe },
+      log: () => {},
+    });
+    worker.wake();
+    await worker.idle();
+    expect(callsOf("deliveries.complete").map((call) => call.input["outcome"])).toEqual([
+      { _tag: "term", reason: "deliveries.credentials: the subscriber holds no Wire to the vault card" },
+    ]);
+
+    const down = fakeOps([lease("d2", "x", { credentials: true })], {
+      "deliveries.credentials": unreachable,
+    });
+    const again = new DeliveryWorker({
+      ops: down.ops,
+      handlers: { command: untilKilled, recipe: noRecipe },
+      log: () => {},
+    });
+    again.wake();
+    await again.idle();
+    expect(down.callsOf("deliveries.complete").map((call) => call.input["outcome"])).toEqual([
+      { _tag: "retry" },
+    ]);
+  });
+
+  it("sends a checkpoint again when its heartbeat did not reach kitshn", async () => {
+    let first = true;
+    const { ops, callsOf } = fakeOps([lease("d1", "x")], {
+      "deliveries.heartbeat": () => {
+        if (first) {
+          first = false;
+          throw new TypeError("fetch failed");
+        }
+        return { status: "ok" };
+      },
+    });
+    const worker = new DeliveryWorker({
+      ops,
+      handlers: {
+        command: async ({ heartbeat }) => {
+          await heartbeat({ step: 1 }).catch(() => "lost");
+          await heartbeat();
+          return { _tag: "ack" };
+        },
+        recipe: noRecipe,
+      },
+      log: () => {},
+    });
+    worker.wake();
+    await worker.idle();
+    expect(callsOf("deliveries.heartbeat").map((call) => call.input["checkpoint"])).toEqual([
+      { step: 1 },
+      { step: 1 },
+    ]);
+    // kitshn kept it, so the end carries none.
+    expect(callsOf("deliveries.complete")[0]!.input).not.toHaveProperty("checkpoint");
+  });
+
+  it("claims again after a short wait when a claim does not reach kitshn", async () => {
+    let failed = false;
+    const queue = [lease("d1", "x")];
+    const { ops, callsOf } = fakeOps([], {
+      "deliveries.claim": () => {
+        if (!failed) {
+          failed = true;
+          throw new TypeError("fetch failed");
+        }
+        return { delivery: queue.shift() ?? null };
+      },
+    });
+    const worker = new DeliveryWorker({
+      ops,
+      handlers: { command: async () => ({ _tag: "ack" }), recipe: noRecipe },
+      log: () => {},
+      claimRetryMs: [10],
+    });
+    worker.wake();
+    await eventually(() => callsOf("deliveries.complete").length === 1);
+    await worker.idle();
+    expect(callsOf("deliveries.complete")[0]!.input).toMatchObject({ deliveryId: "d1" });
+  });
+});

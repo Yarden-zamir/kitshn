@@ -27,3 +27,4 @@ export { COMPLETE_COMMAND, planCompletion } from "./completion.ts";
 export { WINDOWS_DAEMON_CLOUDFLARED, findCloudflared, machineDataDir } from "./cloudflared.ts";
 export { SSH_PROXY_FLAG } from "./remote.ts";
 export { liveToken, systemStore, type LoginStore, type LoginTokens } from "./login.ts";
+export { cacheIdentity, refreshVaultCache, type KeychainStore } from "./vault-cache.ts";

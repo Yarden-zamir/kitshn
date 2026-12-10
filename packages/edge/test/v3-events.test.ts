@@ -2,7 +2,9 @@ import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import {
+  DEFAULT_HANDLER_TIMEOUT_MS,
   MAX_SNOOZES,
+  PLACE_EDGE_ID,
   type CardId,
   type EventEnvelope,
   type EventType,
@@ -21,8 +23,12 @@ import {
   LEASE_MS,
   ROWS_PER_DELIVERY,
   backoffMs,
+  specProblem,
   subscriberProblem,
+  triggerUntil,
 } from "../src/v3/kernel/pubsub.ts";
+import { NEEDS_ASK, opHandlerOutcome } from "../src/v3/kernel/event-ops.ts";
+import { NO_ASK_MESSAGE } from "../src/v3/kernel/op.ts";
 import { syncPlaceSets } from "../src/v3/kernel/place-sets.ts";
 import type { V3Db } from "./v3-db-worker.ts";
 
@@ -39,8 +45,8 @@ interface World {
   readonly engine: EventEngine;
   readonly online: Set<CardId>;
   readonly isOnline: (place: CardId) => boolean;
-  /** Subscribes as ana, under the same check that `subscriptions.create` runs. */
-  subscribe(spec: Readonly<Record<string, unknown>>, id?: string): string;
+  /** Subscribes as ana (or `owner`) with a command handler on mac, unless `spec` says otherwise; undefined drops a key. */
+  subscribe(spec: Readonly<Record<string, unknown>>, id?: string, owner?: MemberId): string;
   publish(event: Partial<EventEnvelope>, now?: number): { deliveries: number; skipped: number };
   row(id: string): Record<string, SqlStorageValue>;
   rows(): Record<string, SqlStorageValue>[];
@@ -96,17 +102,20 @@ const withWorld = <R>(body: (world: World) => R) =>
       engine,
       online,
       isOnline,
-      subscribe(spec, id = crypto.randomUUID()) {
+      subscribe(spec, id = crypto.randomUUID(), owner = ANA) {
+        const full = {
+          on: "job.ended",
+          where: { subject: "app" },
+          runOn: "mac",
+          handler: { kind: "command", run: "notify" },
+          ...spec,
+        };
         engine.putSubscription(
           id,
-          ANA,
-          {
-            on: "job.ended",
-            where: { subject: "app" },
-            runOn: "mac",
-            handler: { kind: "command", run: "notify" },
-            ...spec,
-          } as SubscriptionSpec,
+          owner,
+          Object.fromEntries(
+            Object.entries(full).filter(([, value]) => value !== undefined),
+          ) as unknown as SubscriptionSpec,
           NOW,
           NOW,
         );
@@ -417,6 +426,332 @@ describe("what a daemon reports", () => {
       const graph = loadGraph(world.sql);
       expect(world.engine.subscribedEvents(graph, MAC)).toEqual(["service.crashed"]);
       expect(world.engine.subscribedEvents(graph, PI)).toEqual(["place.wake"]);
+    }));
+});
+
+describe("offline triggers, reports, the edge runner and notify (events PR B)", () => {
+  const login = {
+    on: "place.login",
+    where: { subject: MAC },
+    handler: { kind: "command", run: "say hi" },
+    offline: true,
+  };
+  /** A Member with one Wire on team. */
+  const member = (world: World, id: string, wire: Record<string, unknown>) => {
+    store.putMember(world.sql, {
+      id,
+      kind: "leaf",
+      verifier: "person",
+      externalId: `${id}@example.com`,
+      body: {},
+    });
+    store.putWire(world.sql, {
+      id: `w-${id}`,
+      targetKind: "room",
+      targetId: "team",
+      who: id,
+      level: "control",
+      ops: null,
+      needsPasskey: false,
+      asks: null,
+      endsAt: null,
+      ...wire,
+    });
+    return id as MemberId;
+  };
+
+  it("lists the offline triggers that the subscriber holds now on the machine, with no passkey and no Ask", () =>
+    withWorld((world) => {
+      world.subscribe(login, "s-on");
+      world.subscribe({ ...login, offline: undefined }, "s-online-only");
+      world.subscribe({ ...login, where: { subject: { room: "team" } }, runOn: PI }, "s-pi");
+      world.subscribe(login, "s-passkey", member(world, "bob", { needsPasskey: true }));
+      world.subscribe(login, "s-ask", member(world, "cara", { asks: ANA }));
+      world.subscribe(login, "s-no-exec", member(world, "dan", { ops: ["event:place.login"] }));
+      const graph = loadGraph(world.sql);
+      expect(world.engine.offlineTriggers(graph, MAC, NOW)).toEqual([
+        {
+          subscriptionId: "s-on",
+          on: "place.login",
+          subjects: [MAC],
+          run: "say hi",
+          maxAttempts: 4,
+          timeoutMs: DEFAULT_HANDLER_TIMEOUT_MS,
+          until: null,
+        },
+      ]);
+      // A Room subject names the cards of the machine that it covers; runOn names pi only.
+      expect(
+        world.engine.offlineTriggers(graph, PI, NOW).map((each) => [each.subscriptionId, each.subjects]),
+      ).toEqual([["s-pi", [PI]]]);
+    }));
+
+  it("ends an offline trigger when the last Wire that gives it ends, and never pushes one that has ended", () =>
+    withWorld((world) => {
+      const HOUR = 60 * 60_000;
+      // fay holds the trigger through two timed Wires on team: it ends with the later one. A Wire of someone else
+      // that ends sooner changes nothing.
+      const fay = member(world, "fay", { endsAt: NOW + HOUR });
+      store.putWire(world.sql, {
+        id: "w-fay-later",
+        targetKind: "room",
+        targetId: "team",
+        who: fay,
+        level: "control",
+        ops: null,
+        needsPasskey: false,
+        asks: null,
+        endsAt: NOW + 3 * HOUR,
+      });
+      member(world, "gil", { endsAt: NOW + HOUR / 2 });
+      world.subscribe({ ...login, timeout: 60_000 }, "s-fay", fay);
+      const graph = loadGraph(world.sql);
+      expect(world.engine.offlineTriggers(graph, MAC, NOW)).toMatchObject([
+        { subscriptionId: "s-fay", timeoutMs: 60_000, until: NOW + 3 * HOUR },
+      ]);
+      expect(world.engine.offlineTriggers(graph, MAC, NOW + 3 * HOUR)).toEqual([]);
+    }));
+
+  it("checks a bounded number of Wire ends for until, and ends a trigger too early rather than too late", () => {
+    const ends = Array.from({ length: 100 }, (_, index) => NOW + (index + 1) * 1000);
+    expect(triggerUntil(ends, (at) => at >= NOW + 5000)).toBe(NOW + 5000);
+    expect(triggerUntil(ends.slice(0, 10), () => false)).toBeNull();
+    expect(triggerUntil(ends, () => false)).toBe(ends[63]);
+  });
+
+  it("records each offline run once, refuses one that is no offline trigger of the caller, and dedupes the publish", () =>
+    withWorld((world) => {
+      world.subscribe(login, "s-on");
+      world.subscribe({ ...login, offline: undefined }, "s-online-only");
+      const graph = loadGraph(world.sql);
+      const event = {
+        id: "boot-1-login",
+        type: "place.login" as const,
+        subject: MAC,
+        seq: 1,
+        time: NOW - 60_000,
+        data: { placeId: MAC, bootId: "boot-1" },
+      };
+      const run = {
+        subscriptionId: "s-on",
+        event,
+        ok: false,
+        error: "exit 2",
+        attempts: 3,
+        ranAt: NOW - 50_000,
+      };
+      expect(
+        world.engine.report(
+          graph,
+          MAC,
+          [
+            run,
+            { ...run, subscriptionId: "s-online-only" },
+            { ...run, subscriptionId: "gone" },
+            { ...run, event: { ...event, id: "other", data: { placeId: PI, bootId: "boot-1" } } },
+          ],
+          NOW,
+        ),
+      ).toEqual(["recorded", "refused", "refused", "refused"]);
+      // pi runs no card of the subject, and a second report of the same run is a duplicate.
+      expect(world.engine.report(graph, PI, [run], NOW)).toEqual(["refused"]);
+      expect(world.engine.report(graph, MAC, [run], NOW)).toEqual(["duplicate"]);
+      expect(
+        world
+          .rows()
+          .map((row) => [
+            row["subscription_id"],
+            row["state"],
+            row["attempt"],
+            row["place_id"],
+            row["error"],
+          ]),
+      ).toEqual([["s-on", "failed", 3, MAC, "exit 2"]]);
+      // The machine publishes the event after its report: only the subscription that did not run it gets it.
+      expect(world.publish({ ...event, source: `place:${MAC}` })).toEqual({ deliveries: 1, skipped: 1 });
+      // The failed run is noted for a push to its subscriber.
+      expect(world.engine.takeEnded()).toEqual([
+        {
+          deliveryId: expect.any(String),
+          subscriptionId: "s-on",
+          owner: ANA,
+          type: "place.login",
+          subject: MAC,
+          state: "failed",
+        },
+      ]);
+      store.putMeta(world.sql, "event_rows:2026-12-10", String(EVENT_ROWS_PER_DAY));
+      expect(() =>
+        world.engine.report(graph, MAC, [{ ...run, event: { ...event, id: "later" } }], NOW),
+      ).toThrow(EventError);
+    }));
+
+  it("refuses a run that match does not take or whose subscriber lost the Wire, and pushes once per subscription", () =>
+    withWorld((world) => {
+      world.subscribe({ ...login, where: { subject: MAC, match: { bootId: "boot-1" } } }, "s-match");
+      const run = (id: string, bootId: string) => ({
+        subscriptionId: "s-match",
+        event: {
+          id,
+          type: "place.login" as const,
+          subject: MAC,
+          seq: 1,
+          time: NOW,
+          data: { placeId: MAC, bootId },
+        },
+        ok: false,
+        attempts: 1,
+        ranAt: NOW,
+      });
+      const graph = loadGraph(world.sql);
+      expect(
+        world.engine.report(graph, MAC, [run("a", "boot-1"), run("b", "boot-1"), run("c", "boot-2")], NOW),
+      ).toEqual(["recorded", "recorded", "refused"]);
+      expect(world.engine.takeEnded()).toHaveLength(1);
+      store.deleteWire(world.sql, "w-ana");
+      expect(world.engine.report(loadGraph(world.sql), MAC, [run("d", "boot-1")], NOW)).toEqual(["refused"]);
+    }));
+
+  it("fences the credentials of a lease that ran out before the alarm swept it", () =>
+    withWorld((world) => {
+      world.subscribe({}, "s-command");
+      world.publish({});
+      const leased = claim(world, MAC)!;
+      const lease = { deliveryId: leased.row.id, attempt: leased.row.attempt };
+      expect(world.engine.held(MAC, lease, NOW)?.sub.id).toBe("s-command");
+      expect(world.engine.held(MAC, lease, leased.leaseUntil)).toBeNull();
+      expect(world.engine.held(PI, lease, NOW)).toBeNull();
+    }));
+
+  it("leases an op handler's delivery to place-edge only, and a machine handler's to a machine only", () =>
+    withWorld((world) => {
+      world.subscribe({ runOn: undefined, handler: { kind: "op", op: "files.delete", input: {} } }, "s-op");
+      world.subscribe({}, "s-command");
+      world.publish({});
+      expect(claim(world, PLACE_EDGE_ID)?.sub.id).toBe("s-op");
+      expect(claim(world, PLACE_EDGE_ID)).toBeNull();
+      expect(claim(world, MAC)?.sub.id).toBe("s-command");
+      expect(claim(world, MAC)).toBeNull();
+    }));
+
+  it("maps the answer of an op handler: done acks, an Ask or a refusal ends it, anything else retries", () => {
+    expect(opHandlerOutcome({ ok: true, data: {} })).toEqual({ _tag: "ack" });
+    expect(opHandlerOutcome({ ok: false, askId: "a1" as never })).toEqual({
+      _tag: "term",
+      reason: NEEDS_ASK,
+    });
+    expect(opHandlerOutcome({ ok: false, error: { code: "refused", message: NO_ASK_MESSAGE } })).toEqual({
+      _tag: "term",
+      reason: NEEDS_ASK,
+    });
+    expect(opHandlerOutcome({ ok: false, error: { code: "not-found", message: "No card x." } })).toEqual({
+      _tag: "term",
+      reason: "No card x.",
+    });
+    expect(opHandlerOutcome({ ok: false, error: { code: "offline", message: "mac is offline." } })).toEqual({
+      _tag: "retry",
+    });
+    expect(opHandlerOutcome({ ok: false, error: { code: "internal", message: "boom" } })).toEqual({
+      _tag: "retry",
+    });
+  });
+
+  it("lets an op handler run only what an Active Site button may, and takes no field of a machine handler", () => {
+    const base = {
+      on: "job.ended",
+      where: { subject: "app" },
+      handler: { kind: "op", op: "files.delete", input: {} },
+    } as SubscriptionSpec;
+    expect(specProblem(base)).toBeNull();
+    for (const op of [
+      "wire.set",
+      "card.set_data",
+      "secrets.list",
+      "subscriptions.create",
+      "events.publish",
+      "deliveries.replay",
+    ])
+      expect(specProblem({ ...base, handler: { kind: "op", op, input: {} } })).toContain(`may not run ${op}`);
+    expect(specProblem({ ...base, runOn: "mac" })).toContain("takes no runOn");
+    expect(specProblem({ ...base, secrets: ["vault" as CardId] })).toContain("takes no secrets");
+    const command = { ...base, runOn: "mac", handler: { kind: "command", run: "x" } } as SubscriptionSpec;
+    expect(specProblem({ ...command, offline: true })).toContain("offline is for");
+    expect(specProblem({ ...command, on: "place.login", where: { subject: MAC }, offline: true })).toBeNull();
+    // An offline run reads no secret, so a spec that asks for both is refused, never run without them.
+    expect(
+      specProblem({
+        ...command,
+        on: "place.login",
+        where: { subject: MAC },
+        offline: true,
+        secrets: ["vault" as CardId],
+      }),
+    ).toContain("gets no secrets");
+  });
+
+  it("needs github.mint_token on the repo card of a recipe handler, which names a GitHub repo", () =>
+    withWorld((world) => {
+      const recipe = {
+        on: "job.ended",
+        where: { subject: "app" },
+        runOn: "mac",
+        handler: { kind: "recipe", repo: "repo", export: "onEnd" },
+      } as SubscriptionSpec;
+      store.putCard(world.sql, fixture("repo", { roomId: "team" }));
+      expect(subscriberProblem(loadGraph(world.sql), ANA, recipe, NOW)).toContain("names no GitHub repo");
+      store.putCard(
+        world.sql,
+        fixture("repo", { roomId: "team", capabilities: { repo: { repo: "acme/app", repoId: "1" } } }),
+      );
+      expect(subscriberProblem(loadGraph(world.sql), ANA, recipe, NOW)).toBeNull();
+      // view on the repo card shows it, but reads no code.
+      const eve = member(world, "eve", { ops: ["event:job.ended", "exec.run"] });
+      store.putWire(world.sql, {
+        id: "w-eve-repo",
+        targetKind: "card",
+        targetId: "repo",
+        who: eve,
+        level: "view",
+        ops: null,
+        needsPasskey: false,
+        asks: null,
+        endsAt: null,
+      });
+      expect(subscriberProblem(loadGraph(world.sql), eve, recipe, NOW)).toContain("github.mint_token");
+    }));
+
+  it("notes the end of a delivery for a push as notify asks: failures by default, never none, always also success", () =>
+    withWorld((world) => {
+      world.subscribe({}, "s-default");
+      world.subscribe({ notify: "never" }, "s-never");
+      world.subscribe({ notify: "always" }, "s-always");
+      world.publish({});
+      for (let leased = claim(world, MAC); leased !== null; leased = claim(world, MAC))
+        world.engine.complete(
+          MAC,
+          { deliveryId: leased.row.id, attempt: leased.row.attempt },
+          leased.sub.id === "s-always" ? { _tag: "ack" } : { _tag: "term", reason: "no" },
+          NOW,
+        );
+      const ended = world.engine.takeEnded();
+      expect(ended.map((each) => [world.row(each.deliveryId)["subscription_id"], each.state]).sort()).toEqual(
+        [
+          ["s-always", "succeeded"],
+          ["s-default", "dead"],
+        ],
+      );
+      expect(world.engine.takeEnded()).toEqual([]);
+    }));
+
+  it("wakes the machines that may run a due delivery, and none for an op handler or one not due yet", () =>
+    withWorld((world) => {
+      world.subscribe({}, "s-mac");
+      world.subscribe({ runOn: undefined, handler: { kind: "op", op: "files.delete", input: {} } }, "s-op");
+      world.subscribe({ runOn: PI, debounce: { period: 60_000 } }, "s-pi-later");
+      world.publish({});
+      const graph = () => loadGraph(world.sql);
+      expect([...world.engine.wakePlaces(NOW, graph)]).toEqual([MAC]);
+      expect([...world.engine.wakePlaces(NOW + 60_000, graph)].sort()).toEqual([MAC, PI]);
     }));
 });
 

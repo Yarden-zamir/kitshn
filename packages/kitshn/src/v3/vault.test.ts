@@ -76,6 +76,8 @@ async function cli(argv: readonly string[], answer: (call: Recorded) => Reply, e
     out: (line) => out.push(line),
     err: (line) => err.push(line),
     write: (chunk) => void bytes.push(Buffer.from(chunk)),
+    // The offline cache has its own tests (vault-cache.test.ts); these never touch a keychain.
+    vaultKeychain: null,
     ...rest,
   });
 }

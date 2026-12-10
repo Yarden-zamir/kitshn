@@ -17,6 +17,7 @@ import {
   type CardId,
   type Graph,
   type MemberId,
+  type Outcome,
   type Requirement,
   type OpError,
   type RouteOpName,
@@ -78,7 +79,8 @@ import { CONNECT_PING, CONNECT_PONG } from "../../../../daemon/src/v3/protocol.t
 import { ACTIVE_JOB_STATES } from "../db/schema.ts";
 import { actionsOf, deployOf, isExecOp, jobEvent, type ExecRuntime } from "./exec.ts";
 import { isStatsOp, seesCard } from "./stats.ts";
-import { EventEngine } from "./pubsub.ts";
+import { EventEngine, EventError, LEASE_MS, type EndedDelivery } from "./pubsub.ts";
+import { opHandlerOutcome, subscriberCaller } from "./event-ops.ts";
 import { prunePasses, redeemPass } from "./passes.ts";
 import { isPasskeyCliPath, nextPasskeyCliExpiry, passkeyCliRoute, sweepPasskeyCli } from "./passkey-cli.ts";
 import { passHash, sessionHostname } from "@kitshn/core";
@@ -221,6 +223,7 @@ import {
   VAPID_META_KEY,
   askPushMessage,
   askPushTargets,
+  deliveryPush,
   devicesOf,
   jobEndPush,
   jobPushes,
@@ -281,6 +284,14 @@ import {
 
 /** A failed alarm step runs again after a minute, so one bad run never stops expiry for good. */
 export const ALARM_RETRY_MS = 60 * 1000;
+/** The deliveries of `op` handlers that one drain runs at most; the alarm runs the rest. */
+const OP_RUNS_PER_DRAIN = 25;
+/** Whether an op that succeeded may have made a delivery due now: a publish that wrote one, a replay, a Resume. */
+const startsDeliveries = (name: string, data: unknown) =>
+  name === "events.publish"
+    ? (data as { readonly deliveries: number }).deliveries > 0
+    : name === "deliveries.replay" ||
+      (name === "pause.set" && (data as { readonly paused: boolean }).paused === false);
 
 /** Every tab socket has this tag, so live events never go to daemon sockets. A colon cannot be part of a Member id. */
 export const TAB_TAG = "kitshn:tab";
@@ -517,6 +528,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private readonly clipboard = new ClipboardStore();
   /** Events, subscriptions and deliveries (pubsub.ts), with the subscriptions cached in RAM. */
   private eventsOnce: EventEngine | undefined;
+  /** The run of due `op` handler deliveries, one at a time (`drainOpDeliveries`), and whether it looks once more. */
+  private opDrain: Promise<void> | null = null;
+  private opDrainAgain = false;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -543,6 +557,129 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   protected events(): EventEngine {
     this.eventsOnce ??= new EventEngine(this.ctx.storage);
     return this.eventsOnce;
+  }
+
+  /**
+   * A delivery may be due now (a publish that wrote some, a replay, a Resume): the daemons that may run it get
+   * `deliveries.wake`, and the `op` handlers run. It never throws.
+   */
+  private deliveriesDue(): void {
+    try {
+      this.wakeDaemons(Date.now());
+    } catch (wakeError) {
+      console.error("v3 daemons not woken for their deliveries", wakeError);
+    }
+    this.ctx.waitUntil(
+      this.drainOpDeliveries().catch((drainError: unknown) => {
+        console.error("v3 op handler deliveries not run", drainError);
+      }),
+    );
+  }
+
+  /** Sends `deliveries.wake` to each connected daemon of 4.3 that may have a due delivery. */
+  private wakeDaemons(now: number): void {
+    const bridge = this.bridge();
+    if (bridge === null) return;
+    for (const placeId of this.events().wakePlaces(now, () => loadGraph(this.ctx.storage.sql)))
+      bridge.wakeDeliveries(placeId);
+  }
+
+  /** Runs the due deliveries of `op` handlers, one drain at a time; a call during a drain makes it look once more. */
+  private drainOpDeliveries(): Promise<void> {
+    this.opDrainAgain = true;
+    this.opDrain ??= (async () => {
+      try {
+        while (this.opDrainAgain) {
+          this.opDrainAgain = false;
+          await this.runOpDeliveries();
+        }
+      } finally {
+        this.opDrain = null;
+      }
+    })();
+    return this.opDrain;
+  }
+
+  /**
+   * Leases due deliveries of `op` handlers to `place-edge`, through the same fenced claim as a machine, and runs each op
+   * as its subscriber. At most `OP_RUNS_PER_DRAIN` run in one drain; the alarm takes the rest, so a burst never holds
+   * the object.
+   */
+  private async runOpDeliveries(): Promise<void> {
+    const sql = this.ctx.storage.sql;
+    const engine = this.events();
+    for (let runs = 0; runs < OP_RUNS_PER_DRAIN; runs += 1) {
+      // K-1504: a Pause halts dispatch; the Resume drains again.
+      if (pauseModeOf(sql) !== "off") return;
+      const leased = engine.claim(
+        loadGraph(sql),
+        PLACE_EDGE_ID,
+        Date.now(),
+        (place) => place === PLACE_EDGE_ID,
+      );
+      if (leased === null) return;
+      const { handler } = leased.sub.spec;
+      const lease = { deliveryId: leased.row.id, attempt: leased.row.attempt };
+      if (handler.kind !== "op")
+        throw new Error(`place-edge leased delivery ${lease.deliveryId} of a machine handler.`);
+      // Known limit: an op handler runs no event op (`specProblem`), and the kernel publishes no event of its own yet,
+      // so no event carries its delivery as `causationId`. Revisit when a kernel event (such as `job.ended`) is published.
+      // A subscription stored before a rule change must not run an op that an op handler may no longer run.
+      const outcome: Outcome =
+        opButtonOpProblem(handler.op) === null
+          ? await this.runOpHandler(leased.sub.owner, handler.op, handler.input, lease)
+          : { _tag: "term", reason: `An op handler may not run ${handler.op}.` };
+      try {
+        engine.complete(PLACE_EDGE_ID, lease, outcome, Date.now());
+      } catch (completeError) {
+        // A spent row budget takes no retry: the lease runs out, and the alarm hands it back.
+        if (!(completeError instanceof EventError)) throw completeError;
+        console.warn(`v3 delivery ${lease.deliveryId} not ended: ${completeError.message}`);
+      }
+      this.notifyEnded();
+    }
+    await this.scheduleAlarm(Date.now() + ALARM_RETRY_MS);
+  }
+
+  /** Runs one op as the subscriber, and keeps its lease while the op runs, so a slow op never runs twice. */
+  private async runOpHandler(
+    owner: MemberId,
+    op: string,
+    input: unknown,
+    lease: { readonly deliveryId: string; readonly attempt: number },
+  ): Promise<Outcome> {
+    const sql = this.ctx.storage.sql;
+    const keep = setInterval(() => {
+      try {
+        this.events().heartbeat(loadGraph(sql), PLACE_EDGE_ID, lease, Date.now());
+      } catch (heartbeatError) {
+        console.warn(`v3 lease of delivery ${lease.deliveryId} not kept`, heartbeatError);
+      }
+    }, LEASE_MS / 4);
+    try {
+      return opHandlerOutcome((await this.op(subscriberCaller(owner), op, input)).result);
+    } catch (opError) {
+      console.error(`v3 op handler of delivery ${lease.deliveryId} failed`, opError);
+      return { _tag: "retry" };
+    } finally {
+      clearInterval(keep);
+    }
+  }
+
+  /** Pushes each delivery that ended to its subscriber, as its `notify` asks (`deliveryPush`). */
+  private notifyEnded(): void {
+    for (const ended of this.eventsOnce?.takeEnded() ?? [])
+      this.pushLater(`the end of delivery ${ended.deliveryId}`, () => this.pushDelivery(ended));
+  }
+
+  private async pushDelivery(ended: EndedDelivery): Promise<void> {
+    const sql = this.ctx.storage.sql;
+    const batch = deliveryPush(sql, loadGraph(sql), ended, Date.now());
+    if (batch !== null)
+      await this.deliverPush(batch.targets, batch.message, {
+        urgency: "normal",
+        event: `delivery:${ended.deliveryId}`,
+      });
   }
 
   /**
@@ -1536,6 +1673,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
               (cardId, caller) => this.appEnvFor(cardId, caller),
               (placeId) => this.machineCameOnline(placeId),
               (placeId) => this.machineBooted(placeId),
+              this.events(),
             );
       // K-627: the first use after a wake. A socket that hibernated through a deploy sends no new `status`.
       this.connectOnce?.updateDaemons();
@@ -2741,7 +2879,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       ...(bridge === null
         ? {}
         : { stats: { speaksStats: (placeId) => bridge.speaksStats(placeId), stats: bridge.stats } }),
-      events: { engine: this.events(), isOnline: (placeId) => this.machineStatus(placeId).online },
+      events: {
+        engine: this.events(),
+        isOnline: (placeId) => this.machineStatus(placeId).online,
+        runAs: (memberId, op, opInput) => this.op(subscriberCaller(memberId), op, opInput),
+      },
       joinsMachines: this.accountApi() !== null,
       zones: this.zones(),
       capabilityRules: capabilityRulesFrom(bridge?.allReports() ?? []),
@@ -2754,7 +2896,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     this.publish(outcome.events);
     for (const { event } of outcome.events)
       if (event.type === "ask.created") this.pushLater(`Ask ${event.askId}`, () => this.pushAsk(event.askId));
+    this.notifyEnded();
     if (outcome.result.ok) {
+      if (startsDeliveries(name, outcome.result.data)) this.deliveriesDue();
       const reconcile =
         this.cloudflare() !== null && outcome.events.some(({ event }) => event.type === "graph.changed");
       if (reconcile) this.reconcileAgain = true;
@@ -3012,7 +3156,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   /**
    * The single alarm: expires timed Wires, runs the reconciler, starts the daily backups when they are due, pushes
    * the machines that stayed offline, purges deleted sites past their Undo window, starts the due scheduled Actions,
-   * ends the leases of deliveries that ran out, and sets the next due time. It never throws.
+   * ends the leases of deliveries that ran out, starts the deliveries that came due, and sets the next due time. It
+   * never throws.
    */
   override async alarm(): Promise<void> {
     try {
@@ -3068,6 +3213,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         this.events().tick(now, () => loadGraph(this.ctx.storage.sql));
       } catch (eventError) {
         console.error("v3 deliveries not swept", eventError);
+      }
+      this.notifyEnded();
+      // A lease that ran out went back to pending, or a retry, snooze or debounce came due: its runner claims it now.
+      try {
+        this.wakeDaemons(now);
+        await this.drainOpDeliveries();
+      } catch (drainError) {
+        console.error("v3 due deliveries not started", drainError);
       }
       // A graph change during the run left `reconcileAgain` set, so scheduleAlarm makes the alarm due now.
       await this.scheduleAlarm(due);

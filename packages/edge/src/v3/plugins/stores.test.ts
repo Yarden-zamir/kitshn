@@ -52,7 +52,7 @@ const wire = (id: string, who: string, ops: readonly string[] | null): Wire => (
 /**
  * The card `app` (any card: a Compose workload) holds the secrets and values. `owner` controls it in full; `api`
  * holds `control` narrowed to `secrets.read.API_KEY`; `region` to `values.read.REGION`; `all` to `secrets.read.*`;
- * `viewer` holds only `view`.
+ * `viewer` holds only `view`; `step` controls it in full with a passkey, and `asker` after `owner` approves.
  */
 function setup(meta: object | null = null) {
   const { rows, port } = memoryRows();
@@ -76,7 +76,7 @@ function setup(meta: object | null = null) {
         verifier: "everyone",
         externalId: "everyone",
       },
-      ...["owner", "api", "region", "all", "viewer"].map(leaf),
+      ...["owner", "api", "region", "all", "viewer", "step", "asker"].map(leaf),
     ],
     wires: [
       wire("w-owner", "owner", null),
@@ -84,6 +84,8 @@ function setup(meta: object | null = null) {
       wire("w-region", "region", ["values.read.REGION"]),
       wire("w-all", "all", ["secrets.read.*"]),
       { ...wire("w-viewer", "viewer", null), level: "view" },
+      { ...wire("w-step", "step", null), needsPasskey: true },
+      { ...wire("w-asker", "asker", null), asks: "owner" as MemberId },
     ],
   });
   const registry = createRegistry(
@@ -94,9 +96,17 @@ function setup(meta: object | null = null) {
       graph: () => graph,
     }),
   );
-  const call = async (name: string, input: object, options: { memberId?: string; preview?: boolean } = {}) =>
+  const call = async (
+    name: string,
+    input: object,
+    options: { memberId?: string; preview?: boolean; passkey?: boolean } = {},
+  ) =>
     registry.run(registry.prepare(name, input), {
-      caller: { memberId: (options.memberId ?? "owner") as MemberId, preview: options.preview ?? false },
+      caller: {
+        memberId: (options.memberId ?? "owner") as MemberId,
+        preview: options.preview ?? false,
+        passkey: options.passkey ?? false,
+      },
       now: 1,
       body: null,
     });
@@ -213,14 +223,20 @@ describe("universal secrets and values", () => {
     ).rejects.toMatchObject({ code: "refused" });
   });
 
-  it("inject gives every key, or refuses the whole preview call when one key is blocked", async () => {
-    const { set, call } = setup({ keys: { PROD: { allowInPreviews: false } } });
+  it("inject gives every key with the keychain cache time of the card, or refuses the whole preview call when one key is blocked", async () => {
+    const { set, call } = setup({ keys: { PROD: { allowInPreviews: false } }, offlineCacheTtl: "2h" });
     await set("A", "1");
     await set("PROD", "2");
     await set("PLAIN", "3", false);
     expect(await call("secrets.inject", { cardId: "app", keys: null })).toEqual({
       values: { A: "1", PROD: "2", PLAIN: "3" },
+      offlineCacheTtlMs: 2 * 60 * 60_000,
     });
+    // A read that needed a passkey or an approved Ask is never cached for keyless offline reads.
+    for (const options of [{ memberId: "step", passkey: true }, { memberId: "asker" }])
+      expect(await call("secrets.inject", { cardId: "app", keys: null }, options)).toMatchObject({
+        offlineCacheTtlMs: null,
+      });
     await expect(
       call("secrets.inject", { cardId: "app", keys: null }, { preview: true }),
     ).rejects.toMatchObject({

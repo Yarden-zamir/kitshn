@@ -80,6 +80,7 @@ import { nodeTryDeps, tryApp } from "./try.ts";
 import { gitCred } from "./git-cred.ts";
 import { mcpStdio } from "./mcp-stdio.ts";
 import { syncRun } from "./sync-run.ts";
+import { syncSubscriptions } from "./subscription-sync.ts";
 import { toolArguments, toolCall, toolList, type McpTarget } from "./tool.ts";
 import { send } from "./send.ts";
 import { clip, paste, systemClipboard } from "./clip.ts";
@@ -414,6 +415,7 @@ async function apply(
   const place = await applyMachine(target, machine);
   let state = await remote.readState(client);
   let applied = 0;
+  const cards: Record<string, string> = {};
   for (const [key, app] of Object.entries(loaded.apps)) {
     if (only !== null && key !== only) continue;
     const field = pluginFieldOf(app);
@@ -461,10 +463,16 @@ async function apply(
       await callData(client, FIELD_TARGETS["card-actions"].deploy, { cardId, actions });
       io.out(`${key}: ${Object.keys(actions).length} Action(s) on ${cardId}`);
     }
+    cards[key] = cardId;
     applied++;
   }
-  if (applied === 0) io.err("kitshn: the recipe has no service or card-actions app to apply.");
-  return EXIT.ok;
+  if (applied === 0) {
+    io.err("kitshn: the recipe has no service or card-actions app to apply.");
+    return EXIT.ok;
+  }
+  const recipe = { repo: loaded.inputs.repo, source: loaded.source };
+  const synced = await syncSubscriptions(client, io, loaded.apps, cards, recipe, place.placeId);
+  return synced === "ok" ? EXIT.ok : synced === "asked" ? EXIT.asked : EXIT.failed;
 }
 
 /** The input of `service.apply` for the `service` field of an app. */
@@ -996,10 +1004,22 @@ async function deploy(target: remote.Remote, dir: string, only: string | null): 
       results.set(key, "failed");
     }
   }
-  if (gh.eventName !== "pull_request" && Object.keys(cards).length > 0)
-    await saveRecipe(client, io, loaded, cards);
-  if (failed) return EXIT.failed;
-  return [...results.values()].every((result) => result === "done") ? EXIT.ok : EXIT.asked;
+  // Only a production deploy stores the recipe and keeps its subscriptions in step: a preview or a skipped branch never
+  // changes them, and kitshn refuses event ops to a pull request run.
+  const production = gh.eventName !== "pull_request" && Object.keys(cards).length > 0;
+  if (production) await saveRecipe(client, io, loaded, cards);
+  const synced = production
+    ? await syncSubscriptions(
+        client,
+        io,
+        apps,
+        cards,
+        { repo: loaded.inputs.repo, source: loaded.source },
+        null,
+      )
+    : "ok";
+  if (failed || synced === "failed") return EXIT.failed;
+  return synced === "ok" && [...results.values()].every((result) => result === "done") ? EXIT.ok : EXIT.asked;
 }
 
 /**

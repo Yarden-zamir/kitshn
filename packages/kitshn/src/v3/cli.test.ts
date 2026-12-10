@@ -64,6 +64,8 @@ async function cli(
   server = await fakeKitshn((call) => {
     const reply = answer(call);
     const data = (reply.json as { data?: { zones?: unknown } })?.data;
+    if (call.path === "/op/subscriptions.list" && !Object.hasOwn(data ?? {}, "subscriptions"))
+      return run({ subscriptions: [] });
     return call.path === "/op/deploy.context" && data?.zones === undefined ? run(CONTEXT) : reply;
   });
   const args = serverFlag ? argv.map((arg) => (arg === "SERVER" ? server.url : arg)) : argv;
@@ -236,7 +238,7 @@ describe("kitshn types", () => {
   it("writes kitshn-env.d.ts that tsc accepts with the recipe, with the facts of the server", async () => {
     files({
       "kitshn.recipe.ts": `/// <reference path="./kitshn-env.d.ts" />
-import { defineApp, compose, secret, plugin } from "kitshn";
+import { defineApp, compose, secret, plugin, subscribe, retry, ack } from "kitshn";
 export default defineApp(compose({
   suggest: { room: "Apps" },
   env: { MAIL: secret.string({ from: "shared-smtp", key: "SMTP_PASS" }) },
@@ -247,6 +249,13 @@ export const nix = plugin("nix", { flake: ".#app" });
 export const bad = secret.string({ from: "shared-smtp", key: "NOPE" });
 // @ts-expect-error: flake is a string.
 export const wrong = plugin("nix", { flake: 1 });
+export const watch = subscribe({
+  on: "github.pushed",
+  runOn: "box",
+  run: async (event, context) => (event.data.sha === "x" && context.attempt < 3 ? retry("1m") : ack()),
+});
+// @ts-expect-error: github.pushed has no payload field nope.
+export const badMatch = subscribe({ on: "github.pushed", where: { match: { nope: 1 } }, run: "true" });
 `,
       "compose.yml": "services:\n  app:\n    image: nginx\n  db:\n    image: postgres\n",
       "tsconfig.json": JSON.stringify({

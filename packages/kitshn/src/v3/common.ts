@@ -14,6 +14,7 @@ import type { Scope } from "./commands.ts";
 import type { LoginStore } from "./login.ts";
 import type { OpenSocket, Sink } from "./session.ts";
 import type { TryDeps } from "./try.ts";
+import type { KeychainStore } from "./vault-cache.ts";
 
 /**
  * Exit codes: a refused or failed step is 1, bad arguments 2, and an op that waits for an Ask 3. `kitshn run` and
@@ -114,6 +115,8 @@ export interface CliIo {
   readonly daemonData?: string;
   /** The clipboard of this computer, for `clip` and `paste --copy`; its command-line tools by default. */
   readonly localClipboard?: LocalClipboard;
+  /** The keychain of the offline vault cache: the one of this OS by default; null keeps no cache. */
+  readonly vaultKeychain?: KeychainStore | null;
   /** How `asks wait` and `jobs logs --follow` wait between two reads; a timer by default. */
   readonly sleep?: (ms: number) => Promise<void>;
 }

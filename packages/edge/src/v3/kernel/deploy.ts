@@ -112,6 +112,20 @@ const encodeJson = (value: unknown): ArrayBuffer => {
   return buffer;
 };
 
+/**
+ * K-2111: the apps of a recipe with no `subscriptions`. They hold handler commands, op inputs and secret card ids that
+ * only their subscriber reads, so a stored recipe keeps none and a reader of the card sees none (the subscriptions
+ * themselves live in `subscriptions.*`).
+ */
+const withoutSubscriptions = (apps: Readonly<Record<string, unknown>>): Record<string, unknown> =>
+  Object.fromEntries(
+    Object.entries(apps).map(([key, app]) => {
+      if (!isRecord(app)) return [key, app];
+      const { subscriptions: _subscriptions, ...rest } = app;
+      return [key, rest];
+    }),
+  );
+
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
@@ -311,7 +325,8 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
         Object.keys(cards).flatMap((key) => {
           const app = snapshot.apps[key];
           if (!isRecord(app)) return [];
-          const { suggest: _suggest, ...rest } = app;
+          // A recipe stored before K-2111 may still hold `subscriptions`.
+          const { suggest: _suggest, subscriptions: _subscriptions, ...rest } = app;
           return [[key, rest]];
         }),
       );
@@ -1185,7 +1200,11 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           if (new TextEncoder().encode(JSON.stringify(input)).byteLength > RECIPE_MAX_BYTES)
             throw new PluginError("invalid", `A stored recipe holds at most ${RECIPE_MAX_BYTES} bytes.`);
           const replaced = recipeByRepoId(sql, repoId) !== null;
-          saveRecipe(sql, repoId, repo, { ...input, at: context.now });
+          saveRecipe(sql, repoId, repo, {
+            ...input,
+            apps: withoutSubscriptions(input.apps),
+            at: context.now,
+          });
           return { repoId, replaced };
         },
       }),

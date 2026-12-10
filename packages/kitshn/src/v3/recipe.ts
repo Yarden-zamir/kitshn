@@ -13,9 +13,13 @@ import {
   keysMatch,
   placeholdersOf,
   RunOnTargetSchema,
+  HandlerSchema,
+  SubscriptionSpecSchema,
+  type SubscriptionSpec,
 } from "@kitshn/core";
 import { ActiveConfigSchema, cronProblem, machineDataProblem } from "@kitshn/core/active-site";
 import { pluginNameProblem } from "@kitshn/core/plugin-names";
+import { subscriptionShapeProblems } from "@kitshn/core/subscription-rules";
 import { Schema } from "effect";
 import { AppKey, deployOrder } from "../recipe.ts";
 import { EnvSchema, envSchemaIssues } from "./env.ts";
@@ -512,6 +516,70 @@ export function expiresInMs(text: string): number {
   return Number(match[1]) * unit;
 }
 
+// ── Subscriptions (docs/v3/architecture.md section 1.6) ──────────────────────
+
+const [CommandHandler, CoreRecipeHandler, OpHandler] = HandlerSchema.members;
+/** A subscription name: the same rule as the `export` of a `recipe` handler, which names it. */
+const SubscriptionName = CoreRecipeHandler.fields.export;
+const { recipe: _recipe, handler: _handler, where: coreWhere, ...specFields } = SubscriptionSpecSchema.fields;
+/**
+ * One subscription as a recipe compiles it: `SubscriptionSpec` of the core without `recipe`, a `recipe` handler
+ * without `repo` (the deploy sets both to the repo card), and a subject that defaults to the card of its app.
+ */
+const RecipeSubscription = Schema.Struct({
+  ...specFields,
+  where: Schema.Struct({
+    subject: Schema.optionalKey(coreWhere.fields.subject),
+    match: coreWhere.fields.match,
+  }),
+  handler: Schema.Union([
+    CommandHandler,
+    Schema.Struct({ kind: CoreRecipeHandler.fields.kind, export: SubscriptionName }),
+    OpHandler,
+  ]),
+});
+export type RecipeSubscription = typeof RecipeSubscription.Encoded;
+
+/** The rules of one subscription that the schema cannot say: the shape rules of core, and the name of a function. */
+function subscriptionIssues(
+  name: string,
+  each: RecipeSubscription,
+  issue: (path: string, message: string) => void,
+) {
+  const path = `subscriptions.${name}`;
+  for (const problem of subscriptionShapeProblems(each)) issue(`${path}.${problem.path}`, problem.message);
+  if (each.handler.kind === "recipe" && each.handler.export !== name)
+    issue(`${path}.handler.export`, `A function handler names its own subscription: ${name}.`);
+}
+
+/**
+ * The `SubscriptionSpec` of one subscription of a recipe for `subscriptions.create`: the subject defaults to
+ * `appCard`, and `repo` (the repo card of the deploy, or the machine card of a local apply) with `source` (which
+ * recipe, `recipeSource` of evaluate.ts) marks the recipe that declared it. A function handler needs a real repo card: without one, the answer says what to do.
+ */
+export function subscriptionSpecOf(
+  name: string,
+  each: RecipeSubscription,
+  at: {
+    readonly appCard: string;
+    readonly repo: string;
+    readonly source: string;
+    readonly repoCard: boolean;
+  },
+): SubscriptionSpec | { readonly problem: string } {
+  const { handler, where, ...rest } = each;
+  if (handler.kind === "recipe" && !at.repoCard)
+    return {
+      problem: `${name} runs a function of the recipe, which a machine checks out of a repo card, and no card holds this repo. Link the GitHub repo to a card first (github.link_repo), or run a command instead.`,
+    };
+  return Schema.decodeUnknownSync(SubscriptionSpecSchema)({
+    ...rest,
+    where: { ...where, subject: where.subject ?? at.appCard },
+    handler: handler.kind === "recipe" ? { ...handler, repo: at.repo } : handler,
+    recipe: { repo: at.repo, source: at.source, name },
+  });
+}
+
 const optionalPluginFields = Object.fromEntries(
   PLUGIN_FIELDS.map((field) => [field, Schema.optionalKey(pluginFields[field])]),
 ) as { readonly [K in PluginField]: Schema.optionalKey<(typeof pluginFields)[K]> };
@@ -553,6 +621,8 @@ const App = Schema.Struct({
   backup: Schema.optionalKey(Backup),
   /** Named commands that callers run on the card with typed params (`action.<name>`). Compose and card-actions apps. */
   actions: Schema.optionalKey(RecipeActions),
+  /** The event subscriptions that a deploy keeps in step, by a name that is unique in the recipe. */
+  subscriptions: Schema.optionalKey(Schema.Record(SubscriptionName, RecipeSubscription)),
 });
 /** One app of a recipe, as a recipe writes it. Set exactly one plugin field. */
 export type App = typeof App.Encoded;
@@ -730,6 +800,7 @@ function appIssues(key: string, app: App): RecipeIssue[] {
       issue(`previews.stores.${store}`, "A preview store must differ from the store it replaces.");
   }
 
+  for (const [name, each] of Object.entries(app.subscriptions ?? {})) subscriptionIssues(name, each, issue);
   if (app.actions !== undefined) actionIssues(field, app.actions, issue);
   else if (field === "card-actions") issue("actions", "A cardActions app sets actions.");
   if (app.site?.active !== undefined) {
@@ -760,6 +831,17 @@ export function validateRecipe(input: unknown): RecipeIssue[] {
       issues.push({ path: key, message: `The apps ${other} and ${key} deploy to the card ${card}.` });
     owners.set(card, key);
   }
+  const subscribers = new Map<string, string>();
+  for (const [key, app] of Object.entries(apps))
+    for (const name of Object.keys(app.subscriptions ?? {})) {
+      const other = subscribers.get(name);
+      if (other !== undefined)
+        issues.push({
+          path: `${key}.subscriptions.${name}`,
+          message: `${other} also names the subscription ${name}; each name is unique in the recipe.`,
+        });
+      subscribers.set(name, key);
+    }
   const order = deployOrder(apps);
   if ("error" in order) issues.push({ path: "", message: order.error });
   return issues;

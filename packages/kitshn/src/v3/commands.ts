@@ -190,6 +190,9 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     server: true,
     usage: ["deploy [--dir <app>] [--app <key>]"],
     flags: [DIR, { name: "app", value: "key", about: "deploy only this app of the recipe" }],
+    notes: [
+      "A production deploy also keeps the subscriptions of the recipe in step, as you: it creates, changes and deletes the ones that it made before.",
+    ],
     examples: ["kitshn deploy", "kitshn deploy --app api"],
   },
   {
@@ -211,6 +214,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     ],
     notes: [
       "A service app keeps a process running on the machine; a card-actions app sets the Actions of a card. apply finds the card named by the app key on the machine, or makes it, then sets it. Other apps go with kitshn deploy.",
+      "apply keeps the subscriptions of those apps in step, as kitshn deploy does.",
     ],
     examples: ["kitshn apply --dir ~/dotfiles", "kitshn apply --app sync"],
   },
@@ -475,7 +479,10 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
       "kitshn vault run personal,work -- npm test",
       'printf %s "$TOKEN" | kitshn vault set personal GITHUB_TOKEN',
     ],
-    notes: ["vault run writes nothing to disk; a later store wins a key that two give."],
+    notes: [
+      "A later store wins a key that two give.",
+      "A store whose card keeps an offline cache is also kept, encrypted under a key in the keychain of this computer; get and run read that copy only while kitshn cannot be reached, and set or delete drop it.",
+    ],
   },
   {
     name: "clip",

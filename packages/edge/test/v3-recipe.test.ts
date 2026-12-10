@@ -18,6 +18,7 @@ import {
 } from "../src/v3/db/store.ts";
 import { findLeaf, loadGraph } from "../src/v3/kernel/graph.ts";
 import { syncZoneCards } from "../src/v3/kernel/zones.ts";
+import { recipeByRepoId, saveRecipe } from "../src/v3/kernel/recipes.ts";
 import worker, { TEST_IDENTITY_HEADER, TEST_OBJECT_HEADER, type TestEnv } from "./v3-kernel-worker.ts";
 import { legacyCard } from "../src/v3/db/testkit.ts";
 
@@ -597,6 +598,39 @@ describe("stored compiled recipes (K-803)", () => {
     expect((await publicOp(object, "deploy.recipe_list", {})).body.data).toEqual({ recipes: [] });
     const invalid = await op(object, shop, "deploy.recipe_save", { ...snapshot("x"), apps: { Bad: {} } });
     expect(invalid.body.error?.code).toBe("invalid");
+  });
+
+  it("keeps no subscriptions in a stored recipe and shows none of one stored before (K-2111)", async () => {
+    const object = await seed();
+    const subscriptions = {
+      onEnd: {
+        on: "job.ended",
+        where: {},
+        runOn: "mac",
+        handler: { kind: "command", run: "echo the-command" },
+      },
+    };
+    const withSubscriptions = (commit: string) => {
+      const base = snapshot(commit);
+      return { ...base, apps: { app: { ...base.apps.app, subscriptions } } };
+    };
+    // A snapshot that a deploy stored before the server stripped them.
+    await runInDurableObject(stub(object), (_, state) =>
+      saveRecipe(state.storage.sql, "777", "acme/shop", { ...withSubscriptions("old"), at: 1 }),
+    );
+    const saved = await op(object, shop, "deploy.recipe_save", withSubscriptions("new"));
+    expect(saved.body.ok, JSON.stringify(saved.body)).toBe(true);
+    const stored = await runInDurableObject(stub(object), (_, state) =>
+      JSON.stringify(recipeByRepoId(state.storage.sql, "777")?.current),
+    );
+    expect(stored).not.toContain("the-command");
+    const read = await data(object, ana, "deploy.recipe_read", { cardId: "web" });
+    expect(read).toMatchObject({
+      current: { source: { commit: "new" } },
+      previous: { source: { commit: "old" } },
+    });
+    expect(JSON.stringify(read)).not.toContain("the-command");
+    expect(JSON.stringify(read)).not.toContain("subscriptions");
   });
   it("hands the needs between cards to /api/state, only where the viewer sees both cards", async () => {
     const object = await seed();

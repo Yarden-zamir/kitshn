@@ -19,6 +19,8 @@ import {
 } from "@kitshn/core/client";
 import {
   CardHealthSchema,
+  EVENT_TYPES,
+  OfflineTriggerSchema,
   STATS_MAX_POINTS,
   STATS_MIN_POINTS,
   STATS_WINDOWS,
@@ -46,8 +48,11 @@ import { Schema } from "effect";
  * Minor 4.2 adds offline file drops: the Worker sends `drops.ready` only to a daemon of 4.2 or later, and the daemon
  * pulls `/connect/drops` only from a Worker of 4.2 or later (`speaksDrops`). A daemon before 4.2 refuses a message it
  * cannot decode, so the Worker must never send it `drops.ready`.
+ *
+ * Minor 4.3 adds events: the Worker sends `events` (the subscribed event types and the offline triggers of the
+ * machine) and `deliveries.wake` only to a daemon of 4.3 or later (`speaksEvents`).
  */
-export const V3_PROTOCOL = "4.2.0";
+export const V3_PROTOCOL = "4.3.0";
 
 /** A release is the first 12 hex digits of its commit (`scripts/build.ts`). */
 export const isRelease = (version: string) =>
@@ -73,6 +78,9 @@ export const speaksStats = (protocol: string) => atLeast(protocol, 4, 1);
 
 /** Whether a peer that named `protocol` speaks `drops.ready` and serves `/connect/drops` (4.2 or later). */
 export const speaksDrops = (protocol: string) => atLeast(protocol, 4, 2);
+
+/** Whether a daemon that named `protocol` reads `events` and `deliveries.wake` (4.3 or later). */
+export const speaksEvents = (protocol: string) => atLeast(protocol, 4, 3);
 
 const Text = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096));
 /**
@@ -522,6 +530,19 @@ export const WorkerMessage = Schema.Union([
     hash: Hash,
   }),
   Schema.Struct({ type: Schema.Literal("reach"), peers: Schema.Array(Peer), hash: Hash }),
+  /**
+   * Protocol 4.3, on connect and on each change: the event types that this machine publishes and some subscription
+   * takes (`subscribed`; any other local event costs no call), and its offline triggers (`OfflineTriggerSchema`), which
+   * the daemon keeps in `triggers.json` to run while kitshn is unreachable.
+   */
+  Schema.Struct({
+    type: Schema.Literal("events"),
+    subscribed: Schema.Array(Schema.Literals(EVENT_TYPES)),
+    triggers: Schema.Array(OfflineTriggerSchema),
+    hash: Hash,
+  }),
+  /** Protocol 4.3: a delivery that this machine may run is due, so the daemon calls `deliveries.claim` now. */
+  Schema.Struct({ type: Schema.Literal("deliveries.wake") }),
   /** Capability 2, `call`: the daemon answers with `result` and the same id. */
   Schema.Struct({
     type: Schema.Literal("op"),
