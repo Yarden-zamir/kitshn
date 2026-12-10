@@ -102,7 +102,7 @@ describe("Proxy editor", () => {
     expect(screen.getByText("http://weather-api-epnew.kitshn.localhost:4783")).toBeTruthy();
   });
 
-  it("keeps the form editable when the viewer controls the card but lacks use on the chosen store", async () => {
+  it("keeps the form editable when the viewer controls the card but may not read the key of the chosen store", async () => {
     const { form } = renderEditor("anthropic-7f3a1b", {
       viewer: "erin",
       edit: (input) => ({
@@ -135,7 +135,8 @@ describe("Proxy editor", () => {
             targetKind: "card",
             targetId: "secrets" as CardId,
             who: "erin" as MemberId,
-            level: "view",
+            // `use` reads no secret: proxy.configure needs control with secrets.read.<KEY> on the store.
+            level: "use",
             ops: null,
             needsPasskey: false,
             asks: null,
@@ -144,9 +145,10 @@ describe("Proxy editor", () => {
         ],
       }),
     });
-    // Erin controls the endpoint card, so fields stay enabled even though she only has view on `secrets`.
+    // Erin controls the endpoint card, so fields stay enabled even though she only has use on `secrets`.
     expect((within(form).getByLabelText("Base URL") as HTMLInputElement).disabled).toBe(false);
-    expect(within(form).getByText(/pick another store or turn the API key off/)).toBeTruthy();
+    expect(within(form).getByText(/pick another card or turn the API key off/)).toBeTruthy();
+    expect(within(form).getAllByText("secrets.read.ANTHROPIC_API_KEY").length).toBeGreaterThan(0);
     expect((within(form).getByRole("button", { name: "Save proxy" }) as HTMLButtonElement).disabled).toBe(
       true,
     );
@@ -157,6 +159,25 @@ describe("Proxy editor", () => {
     expect((within(form).getByRole("button", { name: "Save proxy" }) as HTMLButtonElement).disabled).toBe(
       false,
     );
+  });
+
+  it("offers the proxy card itself as the card that holds its key", async () => {
+    const { configure, form } = renderEditor("ep-new", { edit: withNewEndpoint });
+    await userEvent.type(within(form).getByLabelText("Base URL"), "https://api.weather.example/v2/");
+    await userEvent.click(within(form).getByRole("button", { name: /^Card with the key/ }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "This card · Weather API" }));
+    await userEvent.type(within(form).getByLabelText("Key name"), "WEATHER_KEY");
+    await userEvent.click(within(form).getByRole("button", { name: "Save proxy" }));
+    expect(configure).toHaveBeenCalledWith(
+      "ep-new",
+      expect.objectContaining({ auth: expect.objectContaining({ storeId: "ep-new", key: "WEATHER_KEY" }) }),
+    );
+  });
+
+  it("says that every joined machine runs the loopback mesh on port 4783 by default", () => {
+    renderEditor("anthropic-7f3a1b");
+    expect(document.body.textContent).toContain("loopback mesh on port 4783 by default");
+    expect(document.body.textContent).not.toContain("KITSHN_MESH_PORT");
   });
 
   it("refuses a fixed header that the key header already sets, and a fixed authorization header", async () => {
