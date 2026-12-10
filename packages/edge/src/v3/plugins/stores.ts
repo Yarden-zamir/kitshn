@@ -143,11 +143,16 @@ export interface StoresConfig {
   readonly onEnvChange?: (
     change: { readonly storeId: CardId } | { readonly appCardId: CardId },
   ) => Promise<void>;
-  /** A production value of one key was set or deleted: the kernel retests the key and refreshes its alerts. */
+  /**
+   * A production value of one key was set or deleted: the kernel retests the key and refreshes its alerts. `change`:
+   * whether the key came or went (not an overwrite). `cause`: the delivery of an `op` handler behind the write (K-2106).
+   */
   readonly onKeyWritten?: (change: {
     readonly storeId: CardId;
     readonly key: string;
     readonly deleted: boolean;
+    readonly created: boolean;
+    readonly cause: { readonly deliveryId: string; readonly depth: number } | null;
   }) => void;
 }
 
@@ -390,7 +395,13 @@ export function valuesPlugins(config: StoresConfig): Plugin[] {
         rows.put({ cardId: input.cardId, key: rowKey, value, encrypted: secret });
         if (!input.preview) {
           await config.onEnvChange?.({ storeId: input.cardId });
-          config.onKeyWritten?.({ storeId: input.cardId, key: input.key, deleted: false });
+          config.onKeyWritten?.({
+            storeId: input.cardId,
+            key: input.key,
+            deleted: false,
+            created: held === null,
+            cause: context.caller.cause ?? null,
+          });
         }
         return {};
       },
@@ -419,7 +430,13 @@ export function valuesPlugins(config: StoresConfig): Plugin[] {
         if (!input.preview) {
           rows.delete(input.cardId, input.key);
           await config.onEnvChange?.({ storeId: input.cardId });
-          config.onKeyWritten?.({ storeId: input.cardId, key: input.key, deleted: true });
+          config.onKeyWritten?.({
+            storeId: input.cardId,
+            key: input.key,
+            deleted: true,
+            created: false,
+            cause: context.caller.cause ?? null,
+          });
         }
         return {};
       },

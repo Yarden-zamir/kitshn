@@ -30,11 +30,12 @@ export type LiveEvent =
 
 /**
  * An event and the leaves whose tabs get it. Ask events go only to the caller and the approvers. `{ card }`: the
- * tabs whose viewer sees that card (`seesCard`).
+ * tabs whose viewer sees that card (`seesCard`); with `key`, only those whose viewer may also name that key of the card
+ * (`seesKey`), so an event about a key tells no one else that the key exists.
  */
 export interface Broadcast {
   readonly event: LiveEvent;
-  readonly to: "all" | readonly MemberId[] | { readonly card: string };
+  readonly to: "all" | readonly MemberId[] | { readonly card: string; readonly key?: string };
 }
 
 /**

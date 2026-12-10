@@ -298,6 +298,7 @@ import {
   canReadState,
   holdsTopRoom,
   readState,
+  seesKey,
   topRoomGrants,
 } from "./state.ts";
 
@@ -1071,27 +1072,33 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   /**
-   * After a production write of a key: a key with an `expiresAt` refreshes the alerts of its card, and a set key with a
-   * `testAction` runs that Action once (`runRetest`), so a rotated key turns `ok` at once. The retest runs after the
-   * write answered; a Pause, an offline machine or a failure never fails the write.
+   * After a production write of a key: a key with an `expiresAt` that came or went refreshes the alerts of its card (an
+   * overwrite changes none), and a set key with a `testAction` runs that Action once (`runRetest`), so a rotated key
+   * turns `ok` at once. The retest runs after the write answered, with the delivery behind the write as its cause; a
+   * Pause, an offline machine or a failure never fails the write.
    */
   private keyWritten(change: {
     readonly storeId: CardId;
     readonly key: string;
     readonly deleted: boolean;
+    readonly created: boolean;
+    readonly cause: store.JobCause | null;
   }): void {
     const sql = this.ctx.storage.sql;
     const card = loadGraph(sql).cards.get(change.storeId);
     const meta = card === undefined ? undefined : keyMetas(capabilityConfig(card, "values_meta"))[change.key];
     if (meta === undefined) return;
-    if (meta.expiresAt !== undefined || meta.testAction !== undefined)
+    if (meta.expiresAt !== undefined && (change.created || change.deleted))
       this.publish([
-        { event: { type: "card.alerts", cardId: change.storeId }, to: { card: change.storeId } },
+        {
+          event: { type: "card.alerts", cardId: change.storeId },
+          to: { card: change.storeId, key: change.key },
+        },
       ]);
     const testAction = meta.testAction;
     if (change.deleted || testAction === undefined) return;
     this.ctx.waitUntil(
-      runRetest(this.scheduleDeps(), change.storeId, testAction, Date.now())
+      runRetest(this.scheduleDeps(), change.storeId, change.key, testAction, Date.now(), change.cause)
         .then(() => this.scheduleAlarm(null))
         .catch((retestError: unknown) => {
           console.error(`v3 retest ${testAction} of ${change.storeId} not started`, retestError);
@@ -1136,8 +1143,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           });
       });
     }
-    for (const cardId of new Set(crossings.map((crossing) => crossing.cardId)))
-      this.publish([{ event: { type: "card.alerts", cardId }, to: { card: cardId } }]);
+    this.publish(
+      crossings.map(({ cardId, key }) => ({
+        event: { type: "card.alerts", cardId },
+        to: { card: cardId, key },
+      })),
+    );
   }
 
   private driftDeps(): DriftDeps {
@@ -3394,7 +3405,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
                 graph ??= loadGraph(this.ctx.storage.sql);
                 const viewer = this.ctx.getTags(socket).find((tag) => tag !== TAB_TAG) as
                   MemberId | undefined;
-                return viewer !== undefined && seesCard(graph, viewer, to.card as CardId, Date.now());
+                return (
+                  viewer !== undefined &&
+                  seesCard(graph, viewer, to.card as CardId, Date.now()) &&
+                  (to.key === undefined || seesKey(graph, viewer, to.card as CardId, to.key, Date.now()))
+                );
               })
             : [...new Set(to.flatMap((id) => this.ctx.getWebSockets(id)))];
       const message = JSON.stringify(event satisfies LiveEvent);

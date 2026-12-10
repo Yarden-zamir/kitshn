@@ -27,14 +27,15 @@ const idOf = (cardId: string, key: string) => JSON.stringify([cardId, key]);
 /**
  * Every key with an `expiresAt` that holds a production value. A key that went (`secrets.delete`) or that lost its
  * `expiresAt` is no longer watched, so its row goes at the next sweep. It reads the `values_meta` rows through their
- * index and one `values` row per such key.
+ * index and one `values` row per such key. A preview override row (`preview:<KEY>`) is never a key of its own, even
+ * in a `values_meta` written before key names were checked.
  */
 function watchedKeys(sql: SqlStorage): WatchedKey[] {
   return sql
     .exec<{ card_id: string; key: string; meta: string }>(
       `SELECT c.card_id, j.key, j.value AS meta
        FROM card_capabilities c, json_each(c.config, '$.keys') j
-       WHERE c.capability = 'values_meta' AND j.type = 'object'
+       WHERE c.capability = 'values_meta' AND j.type = 'object' AND j.key NOT LIKE 'preview:%'
          AND json_type(j.value, '$.expiresAt') IN ('integer', 'real')
          AND EXISTS (SELECT 1 FROM "values" v WHERE v.card_id = c.card_id AND v.key = j.key)`,
     )
@@ -145,7 +146,10 @@ export function cardAlertsOf(
     if (dated.length > 0) {
       const held = new Set(
         sql
-          .exec<{ key: string }>('SELECT key FROM "values" WHERE card_id = ?', card.id)
+          .exec<{ key: string }>(
+            `SELECT key FROM "values" WHERE card_id = ? AND key NOT LIKE 'preview:%'`,
+            card.id,
+          )
           .toArray()
           .map((row) => row.key),
       );

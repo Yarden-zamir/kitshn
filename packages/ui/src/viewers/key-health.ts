@@ -79,8 +79,28 @@ export interface PresetDraft {
   readonly value: string;
 }
 
-/** The name of the test Action of a key, `test_<key>` in lower case, cut to the 40 characters of an Action name. */
-export const testActionName = (key: string) => `test_${key.toLowerCase()}`.slice(0, 40);
+const NAME_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789";
+
+/**
+ * A new name for the one-click test of a key: `test_key_` and 6 random characters. It never holds the key name, which
+ * the map, `actions.schedules`, Jobs and pushes show to people who may not name the key (pillar 3).
+ */
+export function newTestActionName(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(6));
+  return `test_key_${[...bytes].map((byte) => NAME_CHARS[byte % NAME_CHARS.length]).join("")}`;
+}
+
+/**
+ * The `testAction` of a key that a one-click test may update in place: a hidden `http` Action of the card, as a
+ * one-click test makes it. Null when the key has none, or when it names another kind of Action, which stays as it is.
+ */
+export function ownTestAction(card: Card, meta: KeyMeta | undefined): string | null {
+  const name = meta?.testAction;
+  const action = name === undefined ? undefined : capabilityConfig(card, "actions")?.[name];
+  return name !== undefined && isRecord(action) && action["kind"] === "http" && action["hidden"] === true
+    ? name
+    : null;
+}
 
 /** The template that sends a key: `{secret:KEY}` for a secret, `{value:KEY}` for a plain value. */
 export const keyRef = (key: string, secret: boolean) => `{${secret ? "secret" : "value"}:${key}}`;
@@ -88,7 +108,8 @@ export const keyRef = (key: string, secret: boolean) => `{${secret ? "secret" : 
 /** The hidden `http` Action of a preset for a key, as `actions.configure` takes it. */
 export function presetAction(draft: PresetDraft, key: string, secret: boolean): JsonObject {
   const ref = keyRef(key, secret);
-  const base = { kind: "http", title: `Test ${key}`.slice(0, 80), level: "control", hidden: true };
+  // The title names no key: it shows wherever the Action does (pillar 3).
+  const base = { kind: "http", title: "Key test", level: "control", hidden: true };
   const call =
     draft.preset === "cloudflare"
       ? {
@@ -111,12 +132,21 @@ export function presetAction(draft: PresetDraft, key: string, secret: boolean): 
   return { ...base, ...call, schedule: TEST_SCHEDULE };
 }
 
-/** Why a preset cannot be saved yet, or null. The Worker checks the Action again. */
-export function presetProblem(draft: PresetDraft): string | null {
+/**
+ * Why a preset cannot be saved yet, or null. A custom header sends the key by reference (`{secret:KEY}` or
+ * `{value:KEY}`), so a pasted key never lands in the Actions of the card. The Worker checks the Action again.
+ */
+export function presetProblem(draft: PresetDraft, key: string): string | null {
   if (draft.preset === "cloudflare" || draft.preset === "github") return null;
   if (!draft.url.startsWith("https://") || !URL.canParse(draft.url)) return "The URL starts with https://.";
   if (draft.preset === "custom" && (draft.header.trim() === "" || draft.value.trim() === ""))
     return "A custom test sends one header with the key.";
+  if (
+    draft.preset === "custom" &&
+    !draft.value.includes(keyRef(key, true)) &&
+    !draft.value.includes(keyRef(key, false))
+  )
+    return `The header sends the key as ${keyRef(key, true)} or ${keyRef(key, false)}, never the key itself.`;
   return null;
 }
 
@@ -125,19 +155,30 @@ const HIDDEN_REF = ":[hidden]}";
 
 /**
  * The Actions of a card with `name` set to `action`, as `actions.configure` takes them: kitshn writes `grantedBy` and
- * `webhookNonce` itself, so they go. Null when the card holds a key reference that this viewer cannot see, since
- * writing it back would break that Action.
+ * `webhookNonce` itself, so they go, and keeps both on each Action that stays as it was. An error when the card holds a
+ * key reference that this viewer cannot see, since writing it back would break that Action, or when `name` is an
+ * Action of the card other than `replaces`, which this write must not overwrite.
  */
-export function withAction(card: Card, name: string, action: JsonObject): JsonObject | null {
+export function withAction(
+  card: Card,
+  name: string,
+  action: JsonObject,
+  replaces: string | null,
+): { readonly actions: JsonObject } | { readonly error: string } {
   const current = capabilityConfig(card, "actions") ?? {};
-  if (JSON.stringify(current).includes(HIDDEN_REF)) return null;
+  if (JSON.stringify(current).includes(HIDDEN_REF))
+    return {
+      error: "This card has Actions that send keys you cannot see, so only their owner changes them.",
+    };
+  if (!ACTION_NAME.test(name)) return { error: `${name} is no Action name.` };
+  if (Object.hasOwn(current, name) && name !== replaces)
+    return { error: `This card has an Action ${name} already. Try again for a new name.` };
   const actions: Record<string, JsonObject> = {};
   for (const [each, value] of Object.entries(current)) {
     if (!isRecord(value)) continue;
     const { grantedBy: _granted, webhookNonce: _nonce, ...rest } = value;
     actions[each] = rest as JsonObject;
   }
-  if (!ACTION_NAME.test(name)) return null;
   actions[name] = action;
-  return actions;
+  return { actions };
 }

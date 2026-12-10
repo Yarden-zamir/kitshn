@@ -233,7 +233,7 @@ describe("Store editor", () => {
       config: {
         allowInPreviews: false,
         keys: expect.objectContaining({
-          CF_API_TOKEN: expect.objectContaining({ testAction: "test_cf_api_token" }),
+          CF_API_TOKEN: expect.objectContaining({ testAction: "test_key_c4f9q2" }),
         }),
       },
     });
@@ -250,7 +250,7 @@ describe("Store editor", () => {
         allowInPreviews: false,
         keys: expect.objectContaining({
           DATABASE_URL: { allowInPreviews: true },
-          GITHUB_TOKEN: expect.objectContaining({ testAction: "test_github_token" }),
+          GITHUB_TOKEN: expect.objectContaining({ testAction: "test_key_g7h2m5" }),
         }),
       },
     });

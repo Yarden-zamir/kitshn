@@ -200,6 +200,17 @@ const need = (cardId: CardId, level: Level, op: string): Requirement => ({
   op,
 });
 
+/**
+ * What a manual run of the Action `name` of `card` with no params needs: its level, and the read of each key that an
+ * `http` Action sends or of each store that a command Action injects.
+ */
+export function actionRunNeeds(graph: Graph, card: Card, name: string, action: RecipeAction): Requirement[] {
+  const own = need(card.id, action.level, actionOp(name));
+  return isHttpAction(action)
+    ? [own, ...httpActionGrants(card.id, action)]
+    : [own, ...storeRequirements(graph, (action.secrets ?? []) as CardId[])];
+}
+
 /** One `jobs` row as `jobs.list` and `jobs.get` answer it. Never the argv, the environment or the output. */
 export const jobView = (graph: Graph, job: store.Job): JobView =>
   ({
@@ -914,6 +925,8 @@ export async function startScheduledAction(input: {
   /** What started it: its cron, or one of its triggers. */
   readonly origin: "schedule" | "login" | "wake" | "webhook" | "retest";
   readonly grantedBy: MemberId;
+  /** The delivery of an `op` handler behind the run (a retest after its write of a key), for the loop guard (K-2106). */
+  readonly cause?: store.JobCause;
   /** What `grantedBy` holds for the run; `jobs.attach` of its Job needs them again. */
   readonly requirements: readonly Requirement[];
   readonly now: number;
@@ -929,7 +942,12 @@ export async function startScheduledAction(input: {
   const secrets = action.secrets ?? [];
   const plan = launchPlan({
     sql,
-    caller: { memberId: input.grantedBy, passkey: false, preview: false },
+    caller: {
+      memberId: input.grantedBy,
+      passkey: false,
+      preview: false,
+      ...(input.cause === undefined ? {} : { cause: input.cause }),
+    },
     kind: "action",
     op: actionOp(input.name),
     card,

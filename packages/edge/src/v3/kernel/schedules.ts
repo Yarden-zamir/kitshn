@@ -8,8 +8,11 @@
 // its last pass or failure, and the failures in a row that make it `failing`.
 import {
   EVERYONE_MEMBER_ID,
+  canonicalJson,
   cardTarget,
   evaluateRule,
+  secretReadOp,
+  valueReadOp,
   previewOf,
   workloadDriver,
   type Card,
@@ -29,7 +32,7 @@ import {
   type ActionTrigger,
   type RecipeAction,
 } from "../../../../kitshn/src/v3/recipe.ts";
-import { getJob, putJob, type Json } from "../db/store.ts";
+import { getJob, putJob, type Json, type JobCause } from "../db/store.ts";
 import { PluginError } from "../plugins/contract.ts";
 import { nextCronTime } from "@kitshn/core/active-site";
 import { readAllNeed } from "../plugins/stores.ts";
@@ -200,16 +203,39 @@ export function checkActions(
   }
 }
 
+/** An Action as its definer wrote it: without the `grantedBy` and `webhookNonce` that kitshn stamps. */
+const definition = (action: RecipeAction) => {
+  const { grantedBy: _by, webhookNonce: _nonce, ...rest } = action;
+  return canonicalJson(rest);
+};
+
 /**
  * The Actions with `grantedBy` set to the Member who defines them, and a `webhookNonce` on each webhook Action: the one
  * that `previous` (the Actions on the card now) holds for it, so a deploy keeps its token, else a new one. Any value
- * that the caller sent is dropped.
+ * that the caller sent is dropped. An Action that stays as `previous` holds it keeps its `grantedBy` and token while
+ * that Member still holds what its runs need (`keeps`, `definerHolds`): a write of another Action, such as a one-click
+ * key test, neither takes over the runs of an Action that someone else defined nor ends its webhook token. An unchanged
+ * Action whose definer lost access goes to the caller, who `checkActions` checked for every Action of the write.
  */
-export function stampActions(actions: Actions, memberId: MemberId, previous: Actions): Actions {
+export function stampActions(
+  actions: Actions,
+  memberId: MemberId,
+  previous: Actions,
+  keeps: (name: string, action: RecipeAction) => boolean,
+): Actions {
   return Object.fromEntries(
     Object.entries(actions).map(([name, action]) => {
+      const before = previous[name];
+      // A webhook Action stored with no token yet gets one below, as `actions.webhook_token` tells its owner.
+      if (
+        before !== undefined &&
+        definition(before) === definition(action) &&
+        (before.trigger !== "webhook" || before.webhookNonce !== undefined) &&
+        keeps(name, before)
+      )
+        return [name, before];
       const { webhookNonce: _sent, ...rest } = action;
-      const kept = previous[name]?.trigger === "webhook" ? previous[name]?.webhookNonce : undefined;
+      const kept = before?.trigger === "webhook" ? before.webhookNonce : undefined;
       return [
         name,
         {
@@ -220,6 +246,38 @@ export function stampActions(actions: Actions, memberId: MemberId, previous: Act
       ];
     }),
   );
+}
+
+/**
+ * What the Member who defined an Action (`grantedBy`) holds for each run that no caller asked for: `control` on the
+ * card, and `httpActionGrants` for an `http` Action or `actionGrants` for a command Action. Throws for a store that
+ * went, or a command Action of a card on no machine.
+ */
+function definerNeeds(graph: Graph, card: CardRef, name: string, action: RecipeAction): Requirement[] {
+  const control: Requirement = { ...cardTarget(card.id as CardId), level: "control", op: CONFIGURE_OP };
+  if (isHttpAction(action)) return [control, ...httpActionGrants(card.id as CardId, action)];
+  const placeId = placeOf(card);
+  if (placeId === null) throw new PluginError("invalid", `Card ${card.id} runs on no machine.`);
+  return [control, ...actionGrants(graph, placeId, { [name]: action })];
+}
+
+/** Whether the Member who defined an Action of `card` still holds, outright, what its runs need (`definerNeeds`). */
+export function definerHolds(graph: Graph, card: CardRef, now: number) {
+  return (name: string, action: RecipeAction): boolean => {
+    const grantedBy = action.grantedBy as MemberId | undefined;
+    if (
+      grantedBy === undefined ||
+      grantedBy === EVERYONE_MEMBER_ID ||
+      graph.members.get(grantedBy)?.kind !== "leaf"
+    )
+      return false;
+    try {
+      const requirements = definerNeeds(graph, card, name, action);
+      return evaluateRule(graph, { caller: grantedBy, passkey: false, requirements }, now).verdict === "run";
+    } catch {
+      return false;
+    }
+  };
 }
 
 /** 128 random bits for the token of a webhook Action. */
@@ -587,28 +645,42 @@ export async function runWebhook(
 /**
  * The test of a key after a production write of it (`secrets.set`, `values.set`): its `testAction` runs once now, as a
  * detached Job of the Member who defined it, with the checks of a scheduled run (Pause, that Member's Wires, an offline
- * machine, a run that still runs). A row of the Action forgets its failures in a row first, so the new key needs one
- * pass to turn `ok` and one failure counts as the first. Answers what the run did; null when the card has no such Action.
+ * machine, a run that still runs). An `http` test runs only when it sends the key, so a link to another Action never
+ * makes a key write start it. Once the run starts, its row forgets its failures in a row, so the new key needs one pass
+ * to turn `ok` and one failure counts as the first; a skipped run keeps them. `cause` is the delivery of an `op`
+ * handler behind the write (K-2106). Answers what the run did; null when the card has no such Action.
  */
 export async function runRetest(
   deps: ScheduleDeps,
   cardId: CardId,
+  key: string,
   actionName: string,
   now: number,
+  cause: JobCause | null,
 ): Promise<{ readonly outcome: ScheduleOutcome; readonly jobId?: string } | null> {
   const { sql } = deps;
   const where = [cardId, actionName] as const;
-  sql.exec(
-    "UPDATE action_schedules SET consecutive_failures = 0, last_error = NULL WHERE card_id = ? AND action_name = ?",
-    ...where,
-  );
+  const card = loadGraph(sql).cards.get(cardId);
+  const action = card === undefined ? undefined : actionsOf(card)[actionName];
+  if (action === undefined) return null;
+  if (isHttpAction(action)) {
+    const reads = new Set(httpActionGrants(cardId, action).map((requirement) => requirement.op));
+    if (!reads.has(secretReadOp(key)) && !reads.has(valueReadOp(key))) return null;
+  }
   const [row] = sql
     .exec<{ last_job_id: string | null }>(
       "SELECT last_job_id FROM action_schedules WHERE card_id = ? AND action_name = ?",
       ...where,
     )
     .toArray();
-  const run = await runOne(deps, cardId, actionName, row?.last_job_id ?? null, now, "retest");
+  const run = await runOne(deps, cardId, actionName, row?.last_job_id ?? null, now, "retest", {
+    cause,
+    onStart: () =>
+      sql.exec(
+        "UPDATE action_schedules SET consecutive_failures = 0, last_error = NULL WHERE card_id = ? AND action_name = ?",
+        ...where,
+      ),
+  });
   // A retest never deletes a row: `syncSchedules` owns which Actions have one.
   if (row !== undefined && run !== null) record(sql, cardId, actionName, run, now);
   return run;
@@ -678,6 +750,8 @@ async function runOne(
   lastJobId: string | null,
   now: number,
   origin: RunOrigin,
+  /** `cause`: the delivery behind the run (K-2106). `onStart`: runs once, just before the Job starts. */
+  options: { readonly cause?: JobCause | null; readonly onStart?: () => void } = {},
 ): Promise<{ readonly outcome: ScheduleOutcome; readonly jobId?: string } | null> {
   if (deps.isPaused()) return { outcome: "skipped:paused" };
   const graph = loadGraph(deps.sql);
@@ -703,12 +777,7 @@ async function runOne(
   };
   let requirements: Requirement[];
   try {
-    requirements = [
-      { ...cardTarget(card.id), level: "control", op: CONFIGURE_OP },
-      ...(http !== null
-        ? httpActionGrants(card.id, http)
-        : actionGrants(graph, placeId as CardId, { [actionName]: action })),
-    ];
+    requirements = definerNeeds(graph, card, actionName, action);
   } catch {
     // A store that went, or that is no store any more.
     return unauthorized();
@@ -725,12 +794,13 @@ async function runOne(
   const label = `${origin === "schedule" ? "scheduled" : origin}: ${action.title}`;
   if (http !== null) {
     if (busy) return { outcome: "skipped:running" };
+    options.onStart?.();
     const run = await startHttpAction({
       sql: deps.sql,
       card,
       name: actionName,
       action: http,
-      caller: { memberId: grantedBy, passkey: false, preview: false },
+      caller: { memberId: grantedBy, passkey: false, preview: false, ...causeOf(options.cause) },
       requirements,
       notify: action.notify ?? "never",
       summary: label,
@@ -756,6 +826,7 @@ async function runOne(
       return { outcome: "skipped:running" };
     }
   }
+  options.onStart?.();
   try {
     const jobId = await startScheduledAction({
       sql: deps.sql,
@@ -764,6 +835,7 @@ async function runOne(
       action,
       origin,
       grantedBy,
+      ...causeOf(options.cause),
       requirements,
       now,
       runtime: deps.runtime,
@@ -777,6 +849,10 @@ async function runOne(
     return { outcome: "failed" };
   }
 }
+
+/** The `cause` field of a Job caller, which a run with no cause leaves out. */
+const causeOf = (cause: JobCause | null | undefined) =>
+  cause === null || cause === undefined ? {} : { cause };
 
 const isObject = (value: unknown): value is Record<string, Json> =>
   typeof value === "object" && value !== null && !Array.isArray(value);

@@ -147,7 +147,7 @@ A manual run checks your own Wires: the level of the Action on the card, `contro
 
 ## How a schedule or a trigger runs
 
-- kitshn runs a scheduled Action as a detached Job of the Member who defined it. kitshn writes that Member into the Action as `grantedBy`; a recipe cannot set it.
+- kitshn runs a scheduled Action as a detached Job of the Member who defined it. kitshn writes that Member into the Action as `grantedBy`; a recipe cannot set it. A later write that leaves an Action as it was keeps its `grantedBy` and webhook token, unless that Member lost access.
 - Before each run, kitshn checks that this Member still has `control` on the card and the machine and store rights above, with no passkey and no Ask. When the Member loses one, the run is skipped.
 - kitshn skips a run when kitshn is paused, the machine is offline, or the previous run is still active and `concurrency` is `forbid`. It does not catch up on missed runs: the next run is the next cron time. An `http` call cannot be stopped, so `replace` skips it too.
 - A `login` Action runs when the daemon of its machine reports a new boot id: a boot, or a login of the user that runs the daemon. A `wake` Action runs each time the machine connects to kitshn again.

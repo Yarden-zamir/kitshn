@@ -2,8 +2,18 @@ import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { KITSHN_ROOM_ID, type MemberId, type SubscriptionSpec } from "@kitshn/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { putCard, putMember, putMeta, putRoom, putWire, type Wire } from "../src/v3/db/store.ts";
+import {
+  deleteWire,
+  getCard,
+  putCard,
+  putMember,
+  putMeta,
+  putRoom,
+  putWire,
+  type Wire,
+} from "../src/v3/db/store.ts";
 import { legacyCard, legacyOpInput } from "../src/v3/db/testkit.ts";
+import { subscriberCaller } from "../src/v3/kernel/event-ops.ts";
 import { nextExpiryDue } from "../src/v3/kernel/expiry.ts";
 import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
 import { VAPID_META_KEY, writeDevices } from "../src/v3/kernel/parity.ts";
@@ -24,7 +34,7 @@ const inDb = <R>(object: string, body: (sql: SqlStorage) => R) =>
 const DAY = 86_400_000;
 const UPSTREAM = "https://api.upstream.dev/v1/verify";
 
-type Who = "ana" | "bob" | "erin";
+type Who = "ana" | "bob" | "erin" | "dan";
 type OpAnswer = { ok: boolean; data?: Record<string, unknown>; error?: { code: string; message: string } };
 
 const identity = (who: Who) =>
@@ -36,6 +46,8 @@ async function op(object: string, who: Who, name: string, input: unknown): Promi
       method: "POST",
       headers: {
         "content-type": "application/json",
+        // A refusal, never an Ask: each test reads the verdict of the rule at once.
+        "x-kitshn-no-ask": "1",
         [TEST_OBJECT_HEADER]: object,
         [TEST_IDENTITY_HEADER]: identity(who),
       },
@@ -77,7 +89,7 @@ const SUBSCRIBERS = ["ana", "bob", "erin"] as const;
 /**
  * ana owns kitshn and has a push device. bob holds only the events of the vault (`event:value.*`), so he may not learn
  * a key name; erin holds the events and the read of API_TOKEN. Each subscribes to `value.expiring` and `value.expired`
- * of the vault, which holds the secret API_TOKEN and the value ACCOUNT.
+ * of the vault, which holds the secret API_TOKEN and the value ACCOUNT. dan holds nothing until a test wires him.
  */
 async function seed() {
   const object = crypto.randomUUID();
@@ -95,7 +107,7 @@ async function seed() {
         body: { name: "Vault" },
       }),
     );
-    for (const id of SUBSCRIBERS)
+    for (const id of [...SUBSCRIBERS, "dan"])
       putMember(sql, {
         id,
         kind: "leaf",
@@ -381,7 +393,7 @@ describe("the retest after a production write of a key", () => {
     });
     await settle();
     expect(calls).toEqual([]);
-    expect(paused.ok || paused.error?.code === "paused").toBe(true);
+    expect(paused.error?.code).toBe("paused");
   });
 
   it("keeps the write when the retest fails", async () => {
@@ -399,5 +411,278 @@ describe("the retest after a production write of a key", () => {
     // The failures in a row started again from 0, so this is the first one.
     expect(await health(object)).toMatchObject({ lastStatus: "failing", consecutiveFailures: 1 });
     expect((await state(object, "ana")).cardAlerts["vault"]).toEqual({ expiring: 0, expired: 0, failing: 1 });
+  });
+});
+
+describe("the retest, its cause and its failures in a row", () => {
+  it("records the delivery of an op handler behind the write as the cause of the retest Job (K-2106)", async () => {
+    const object = await seed();
+    expect((await op(object, "ana", "actions.configure", { cardId: "vault", actions: { verify } })).ok).toBe(
+      true,
+    );
+    expect((await setKeys(object, { API_TOKEN: { testAction: "verify" } })).ok).toBe(true);
+    upstream(200);
+    const cause = { deliveryId: "d-writer", depth: 2 };
+    const outcome = await runInDurableObject(stub(object), (instance) =>
+      instance.op(
+        subscriberCaller("ana" as MemberId, cause),
+        "secrets.set",
+        legacyOpInput("secrets.set", { cardId: "vault", key: "API_TOKEN", value: "tok-9", preview: false }),
+      ),
+    );
+    expect(outcome.result.ok).toBe(true);
+    await settle();
+    expect(calls).toEqual(["Bearer tok-9"]);
+    const job = (await health(object))?.["lastJobId"];
+    expect(
+      await inDb(object, (sql) =>
+        sql.exec("SELECT delivery_id, depth FROM job_causes WHERE job_id = ?", String(job)).toArray(),
+      ),
+    ).toEqual([{ delivery_id: "d-writer", depth: 2 }]);
+  });
+
+  it("keeps the failures in a row when the retest does not start", async () => {
+    const object = await seed();
+    // dan defines the test, then loses the card: each retest is skipped as unauthorized.
+    await inDb(object, (sql) => putWire(sql, wire("w-dan", { who: "dan" })));
+    expect((await op(object, "dan", "actions.configure", { cardId: "vault", actions: { verify } })).ok).toBe(
+      true,
+    );
+    expect((await setKeys(object, { API_TOKEN: { testAction: "verify" } })).ok).toBe(true);
+    upstream(401);
+    expect((await op(object, "ana", "action.verify", { cardId: "vault" })).ok).toBe(true);
+    await settle();
+    expect(await health(object)).toMatchObject({ consecutiveFailures: 1 });
+    await inDb(object, (sql) => deleteWire(sql, "w-dan"));
+    upstream();
+    expect(
+      (
+        await op(object, "ana", "secrets.set", {
+          cardId: "vault",
+          key: "API_TOKEN",
+          value: "t",
+          preview: false,
+        })
+      ).ok,
+    ).toBe(true);
+    await settle();
+    expect(calls).toEqual([]);
+    expect(await health(object)).toMatchObject({
+      lastOutcome: "skipped:unauthorized",
+      consecutiveFailures: 2,
+    });
+  });
+
+  it("runs no http test that does not send the key that was written", async () => {
+    const object = await seed();
+    expect((await op(object, "ana", "actions.configure", { cardId: "vault", actions: { verify } })).ok).toBe(
+      true,
+    );
+    expect((await setKeys(object, { ACCOUNT: { testAction: "verify" } })).ok).toBe(true);
+    upstream();
+    expect(
+      (await op(object, "ana", "values.set", { cardId: "vault", key: "ACCOUNT", value: "a", preview: false }))
+        .ok,
+    ).toBe(true);
+    await settle();
+    expect(calls).toEqual([]);
+  });
+});
+
+describe("key names in event ops (K-2119)", () => {
+  async function delivering() {
+    const object = await seed();
+    await runInDurableObject(stub(object), (_, durable) => {
+      const spec = {
+        on: "value.expiring",
+        where: { subject: "vault", match: { key: "API_TOKEN" } },
+        handler: { kind: "op", op: "card.get", input: { cardId: "vault" } },
+      } as unknown as SubscriptionSpec;
+      new EventEngine(durable.storage).putSubscription(
+        "s-ana-match",
+        "ana" as MemberId,
+        spec,
+        Date.now(),
+        Date.now(),
+      );
+    });
+    expect((await setKeys(object, { API_TOKEN: { expiresAt: Date.now() + 3 * DAY } })).ok).toBe(true);
+    await sweep(object, Date.now());
+    return object;
+  }
+
+  it("lists no delivery or subscription that names a key to a manager who may not name it", async () => {
+    const object = await delivering();
+    const lists = async (who: Who) => ({
+      deliveries: (await op(object, who, "deliveries.list", {})).data?.["deliveries"] as unknown[],
+      subscriptions: (
+        ((await op(object, who, "subscriptions.list", {})).data?.["subscriptions"] ?? []) as { id: string }[]
+      ).map((sub) => sub.id),
+    });
+    const ana = await lists("ana");
+    expect(JSON.stringify(ana.deliveries)).toContain("API_TOKEN");
+    expect(ana.subscriptions).toContain("s-ana-match");
+
+    // dan manages the subscriptions of the vault, narrowed to the two list ops: he learns no key name.
+    await inDb(object, (sql) =>
+      putWire(sql, wire("w-dan", { who: "dan", ops: ["deliveries.list", "subscriptions.list"] })),
+    );
+    const dan = await lists("dan");
+    expect(dan.deliveries).toEqual([]);
+    expect(dan.subscriptions).toContain("s-ana-value.expiring");
+    expect(dan.subscriptions).not.toContain("s-ana-match");
+    expect(JSON.stringify(dan)).not.toContain("API_TOKEN");
+  });
+
+  it("refuses a subscription to an event that names keys unless the subscriber may name them", async () => {
+    const object = await seed();
+    const subscribe = (who: Who, match?: Record<string, string>) =>
+      op(object, who, "subscriptions.create", {
+        on: "value.expiring",
+        where: { subject: "vault", ...(match === undefined ? {} : { match }) },
+        handler: { kind: "op", op: "action.verify", input: { cardId: "vault" } },
+      });
+    const answers = [
+      await subscribe("bob"),
+      await subscribe("erin"),
+      await subscribe("erin", { key: "ACCOUNT" }),
+      await subscribe("erin", { key: "API_TOKEN" }),
+    ];
+    expect(answers.map((answer) => answer.error?.code ?? answer.ok)).toEqual([
+      "refused",
+      "refused",
+      "refused",
+      true,
+    ]);
+    expect(answers[1]?.error?.message).toContain("where.match.key");
+    expect((await subscribe("ana")).ok).toBe(true);
+  });
+});
+
+const checkAccount = {
+  kind: "http",
+  title: "Check account",
+  level: "control",
+  hidden: true,
+  url: UPSTREAM,
+  headers: { "X-Account": "{value:ACCOUNT}" },
+} as const;
+
+const storedMeta = (object: string) =>
+  inDb(object, (sql) => getCard(sql, "vault")?.capabilities.values_meta?.config["keys"]);
+const storedActions = (object: string) =>
+  inDb(
+    object,
+    (sql) => getCard(sql, "vault")?.capabilities.actions?.config as Record<string, Record<string, unknown>>,
+  );
+
+describe("writes of key metadata", () => {
+  it("links a test or rotate Action only when it exists and the writer may run it", async () => {
+    const object = await seed();
+    expect((await op(object, "ana", "actions.configure", { cardId: "vault", actions: { verify } })).ok).toBe(
+      true,
+    );
+    // dan reads API_TOKEN and sets key metadata, but may not run verify.
+    const ops = ["card.set_capability", "secrets.set", "secrets.read.API_TOKEN"];
+    await inDb(object, (sql) => putWire(sql, wire("w-dan", { who: "dan", ops })));
+    const link = (who: Who, meta: Record<string, unknown>) =>
+      op(object, who, "card.set_capability", {
+        cardId: "vault",
+        capability: "values_meta",
+        config: { keys: { API_TOKEN: meta } },
+      });
+    expect((await link("dan", { testAction: "verify" })).error?.code).toBe("refused");
+    expect((await link("dan", { rotateAction: "verify" })).error?.code).toBe("refused");
+    const missing = await link("ana", { testAction: "nope" });
+    expect([missing.error?.code, missing.error?.message]).toEqual([
+      "invalid",
+      expect.stringContaining("no Action nope"),
+    ]);
+    await inDb(object, (sql) => putWire(sql, wire("w-dan", { who: "dan", ops: [...ops, "action.verify"] })));
+    expect((await link("dan", { testAction: "verify" })).ok).toBe(true);
+    // A link that stays needs nothing new.
+    await inDb(object, (sql) => putWire(sql, wire("w-dan", { who: "dan", ops })));
+    expect((await link("dan", { testAction: "verify", description: "CI token" })).ok).toBe(true);
+  });
+
+  it("keeps the metadata of the keys that a writer may not name, and refuses a change to one", async () => {
+    const object = await seed();
+    expect(
+      (
+        await op(object, "ana", "actions.configure", {
+          cardId: "vault",
+          actions: { verify, check_account: checkAccount },
+        })
+      ).ok,
+    ).toBe(true);
+    const hidden = { allowInPreviews: false, expiresAt: Date.now() + 90 * DAY, testAction: "check_account" };
+    expect((await setKeys(object, { API_TOKEN: { testAction: "verify" }, ACCOUNT: hidden })).ok).toBe(true);
+
+    // erin reads API_TOKEN only, so her view of the vault holds that key alone; her write keeps ACCOUNT.
+    await inDb(object, (sql) =>
+      putWire(sql, wire("w-erin-meta", { who: "erin", ops: ["card.set_capability"] })),
+    );
+    const write = (keys: Record<string, unknown>) =>
+      op(object, "erin", "card.set_capability", {
+        cardId: "vault",
+        capability: "values_meta",
+        config: { keys },
+      });
+    const visible = { testAction: "verify", description: "CI token" };
+    expect((await write({ API_TOKEN: visible })).ok).toBe(true);
+    expect(await storedMeta(object)).toEqual({ API_TOKEN: visible, ACCOUNT: hidden });
+    const refused = await write({ API_TOKEN: visible, ACCOUNT: { allowInPreviews: true } });
+    expect([refused.error?.code, refused.error?.message]).toEqual([
+      "refused",
+      expect.stringContaining("secrets.list"),
+    ]);
+    expect(await storedMeta(object)).toEqual({ API_TOKEN: visible, ACCOUNT: hidden });
+  });
+
+  it("keeps who defined an Action that stays as it was, and its webhook token, when another is added", async () => {
+    const object = await seed();
+    const hook = {
+      kind: "http",
+      title: "Hook",
+      level: "control",
+      url: UPSTREAM,
+      trigger: "webhook",
+    } as const;
+    expect((await op(object, "ana", "actions.configure", { cardId: "vault", actions: { hook } })).ok).toBe(
+      true,
+    );
+    const before = (await storedActions(object))["hook"]!;
+    expect(before["grantedBy"]).toBe("ana");
+    expect(typeof before["webhookNonce"]).toBe("string");
+
+    await inDb(object, (sql) => putWire(sql, wire("w-dan", { who: "dan" })));
+    expect(
+      (await op(object, "dan", "actions.configure", { cardId: "vault", actions: { hook, verify } })).ok,
+    ).toBe(true);
+    const after = await storedActions(object);
+    expect(after["hook"]).toEqual(before);
+    expect(after["verify"]?.["grantedBy"]).toBe("dan");
+
+    // A change of the Action makes the writer its definer; a webhook keeps its token.
+    expect(
+      (
+        await op(object, "dan", "actions.configure", {
+          cardId: "vault",
+          actions: { hook: { ...hook, title: "Hook 2" }, verify },
+        })
+      ).ok,
+    ).toBe(true);
+    const changed = (await storedActions(object))["hook"]!;
+    expect([changed["grantedBy"], changed["webhookNonce"]]).toEqual(["dan", before["webhookNonce"]]);
+  });
+
+  it("watches no key that holds metadata but no value", async () => {
+    const object = await seed();
+    expect((await setKeys(object, { GHOST: { expiresAt: Date.now() - DAY } })).ok).toBe(true);
+    expect(await inDb(object, (sql) => nextExpiryDue(sql, Date.now()))).toBeNull();
+    await sweep(object, Date.now());
+    expect(await stageOf(object, "GHOST")).toBeNull();
+    expect(await delivered(object)).toEqual([]);
+    expect((await state(object, "ana")).cardAlerts["vault"]).toBeUndefined();
   });
 });

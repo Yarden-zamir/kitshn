@@ -32,12 +32,12 @@ export const demoKeyMeta = (now: number): JsonObject => ({
       description: "Edits the DNS of the home-lab zone",
       expiresAt: now - 2 * DAY,
       rotateUrl: "https://dash.cloudflare.com/profile/api-tokens",
-      testAction: "test_cf_api_token",
+      testAction: "test_key_c4f9q2",
     },
     GITHUB_TOKEN: {
       description: "Release bot",
       expiresAt: now + 80 * DAY,
-      testAction: "test_github_token",
+      testAction: "test_key_g7h2m5",
       rotateAction: "rotate_github_token",
     },
   },
@@ -45,9 +45,9 @@ export const demoKeyMeta = (now: number): JsonObject => ({
 
 /** The hidden Actions of `secrets`: two one-click tests and a rotation. */
 export const DEMO_KEY_ACTIONS = {
-  test_cf_api_token: {
+  test_key_c4f9q2: {
     kind: "http",
-    title: "Test CF_API_TOKEN",
+    title: "Key test",
     level: "control",
     hidden: true,
     url: "https://api.cloudflare.com/client/v4/user/tokens/verify",
@@ -56,9 +56,9 @@ export const DEMO_KEY_ACTIONS = {
     schedule: "0 */8 * * *",
     grantedBy: "you",
   },
-  test_github_token: {
+  test_key_g7h2m5: {
     kind: "http",
-    title: "Test GITHUB_TOKEN",
+    title: "Key test",
     level: "control",
     hidden: true,
     url: "https://api.github.com/user",
@@ -72,7 +72,7 @@ export const DEMO_KEY_ACTIONS = {
   },
   rotate_github_token: {
     kind: "http",
-    title: "Rotate GITHUB_TOKEN",
+    title: "Rotate the release token",
     level: "control",
     hidden: true,
     method: "POST",
@@ -97,14 +97,14 @@ export function demoKeySchedules(now: number): ActionSchedule[] {
   });
   return [
     {
-      ...row("test_cf_api_token"),
+      ...row("test_key_c4f9q2"),
       lastRunAt: now - 2 * HOUR - 5 * MINUTE,
       lastStatus: "failing",
       lastCheckedAt: now - 2 * HOUR - 5 * MINUTE,
       consecutiveFailures: 1,
       lastError: "HTTP 401, expected 200 to 299.",
     },
-    row("test_github_token"),
+    row("test_key_g7h2m5"),
   ];
 }
 

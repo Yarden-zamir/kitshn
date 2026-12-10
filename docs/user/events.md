@@ -20,7 +20,7 @@ An event is a fact about a card: a machine booted, a person logged in, a service
 | `value.expiring` | any card | `control` | when a key with an `expiresAt` enters its warning time, and again with 24 hours left ([key details](cards.md#key-details-expiry-and-tests)) |
 | `value.expired` | any card | `control` | when a key reaches its `expiresAt` |
 
-You need the event's level on the card, or a Wire that names `event:<type>` (`event:place.login`, `event:place.*`, `event:*`) in its `ops`. A Wire that needs a passkey does not count: a subscription runs with nobody there to prove one. `value.expiring` and `value.expired` name a key, so you also need `secrets.list` on the card or the read of that key (`secrets.read.<KEY>` or `values.read.<KEY>`); without it, you get nothing.
+You need the event's level on the card, or a Wire that names `event:<type>` (`event:place.login`, `event:place.*`, `event:*`) in its `ops`. A Wire that needs a passkey does not count: a subscription runs with nobody there to prove one. `value.expiring` and `value.expired` name a key, so you also need `secrets.list` on the card, or the read of that key (`secrets.read.<KEY>` or `values.read.<KEY>`) with `where.match.key` set to it; kitshn refuses the subscription otherwise. Someone who manages the subscriptions of the card but may not name the key sees neither its deliveries nor a subscription that matches it.
 
 ## What runs
 

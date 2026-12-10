@@ -3,6 +3,7 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { demoGraph, demoRoomsSource } from "../rooms/demo.ts";
+import { DEMO_KEY_ACTIONS } from "../rooms/demo-keys.ts";
 import type { RunAction } from "../rooms/actions.ts";
 import { StoreEditor } from "./StoreEditor.tsx";
 
@@ -151,15 +152,20 @@ describe("The health of each key", () => {
     await waitFor(() =>
       expect(runAction).toHaveBeenCalledWith(
         "secrets",
-        expect.objectContaining({ name: "test_cf_api_token" }),
+        expect.objectContaining({ name: "test_key_c4f9q2" }),
         {},
         { passkey: false },
       ),
     );
-    expect(await screen.findByText("Test CF_API_TOKEN passed.")).toBeTruthy();
+    expect(await screen.findByText("Key test passed.")).toBeTruthy();
     const rotate = within(cf).getByRole("link", { name: "Rotate →" });
     expect(rotate.getAttribute("href")).toBe("https://dash.cloudflare.com/profile/api-tokens");
     expect(rotate.getAttribute("rel")).toBe("noopener noreferrer");
+    // The tooltip names the host that the link opens.
+    expect(
+      document.getElementById(rotate.closest("[aria-describedby]")!.getAttribute("aria-describedby")!)
+        ?.textContent,
+    ).toBe("Opens dash.cloudflare.com");
     await userEvent.click(within(await health("GITHUB_TOKEN")).getByRole("button", { name: "Rotate now" }));
     await waitFor(() =>
       expect(runAction).toHaveBeenLastCalledWith(
@@ -181,9 +187,12 @@ describe("The health of each key", () => {
     await waitFor(() => expect(configureActions).toHaveBeenCalled());
     const [cardId, actions] = configureActions.mock.calls[0]!;
     expect(cardId).toBe("secrets");
-    expect(actions?.["test_database_url"]).toEqual({
+    // A new random name and a neutral title: neither names the key, which they would show to people who may not.
+    const name = Object.keys(actions ?? {}).find((each) => !Object.hasOwn(DEMO_KEY_ACTIONS, each));
+    expect(name).toMatch(/^test_key_[a-z0-9]{6}$/);
+    expect(actions?.[name!]).toEqual({
       kind: "http",
-      title: "Test DATABASE_URL",
+      title: "Key test",
       level: "control",
       hidden: true,
       url: "https://api.github.com/user",
@@ -195,17 +204,58 @@ describe("The health of each key", () => {
       schedule: "0 */8 * * *",
     });
     // The Actions that the card holds stay, without what only kitshn writes.
-    expect(Object.keys(actions ?? {})).toContain("test_cf_api_token");
+    expect(Object.keys(actions ?? {})).toContain("test_key_c4f9q2");
     expect(JSON.stringify(actions)).not.toContain("grantedBy");
     await waitFor(() =>
       expect(run).toHaveBeenCalledWith("card.set_capability", {
         cardId: "secrets",
         capability: "values_meta",
         config: expect.objectContaining({
-          keys: expect.objectContaining({ DATABASE_URL: { testAction: "test_database_url" } }),
+          keys: expect.objectContaining({ DATABASE_URL: { testAction: name } }),
         }),
       }),
     );
+  });
+
+  it("updates the own test of a key in place, and keeps every other Action", async () => {
+    const { run, configureActions } = renderStore("secrets");
+    const cf = await key("CF_API_TOKEN");
+    await userEvent.click(within(cf).getByRole("button", { name: "Details" }));
+    const preset = within(cf).getByRole("group", { name: "One-click test of CF_API_TOKEN" });
+    expect(preset.textContent).toContain("test_key_c4f9q2");
+    await userEvent.click(within(preset).getByRole("button", { name: "Save test" }));
+    await waitFor(() => expect(configureActions).toHaveBeenCalled());
+    const [, actions] = configureActions.mock.calls[0]!;
+    expect(Object.keys(actions ?? {}).sort()).toEqual(Object.keys(DEMO_KEY_ACTIONS).sort());
+    await waitFor(() =>
+      expect(run).toHaveBeenCalledWith(
+        "card.set_capability",
+        expect.objectContaining({
+          config: expect.objectContaining({
+            keys: expect.objectContaining({
+              CF_API_TOKEN: expect.objectContaining({ testAction: "test_key_c4f9q2" }),
+            }),
+          }),
+        }),
+      ),
+    );
+  });
+
+  it("refuses a custom test whose header holds no reference to the key", async () => {
+    const { configureActions } = renderStore("secrets");
+    const db = await key("DATABASE_URL");
+    await userEvent.click(within(db).getByRole("button", { name: "Details" }));
+    const preset = within(db).getByRole("group", { name: "One-click test of DATABASE_URL" });
+    await userEvent.click(within(preset).getByRole("button", { name: "Custom HTTPS" }));
+    await userEvent.type(within(preset).getByLabelText("URL"), "https://api.example.com/v1/me");
+    await userEvent.clear(within(preset).getByLabelText("Value"));
+    await userEvent.type(within(preset).getByLabelText("Value"), "Bearer pasted-raw-key");
+    const save = within(preset).getByRole("button", { name: "Save test" }) as HTMLButtonElement;
+    expect(save.disabled).toBe(true);
+    expect(preset.textContent).toContain("{secret:DATABASE_URL}");
+    await userEvent.type(within(preset).getByLabelText("Value"), " {{secret:DATABASE_URL}");
+    expect(save.disabled).toBe(false);
+    expect(configureActions).not.toHaveBeenCalled();
   });
 
   it("edits the metadata of a key and refuses a rotate URL that is not https", async () => {

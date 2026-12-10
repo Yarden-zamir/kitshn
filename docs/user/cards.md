@@ -31,15 +31,17 @@ Every card has a **Secrets & values** section. On a vault (a card with `values_m
 
 - A key that expires soon shows `Expires in 5d` in amber, and `Expired` in coral. Its test shows `Test failed · 2h ago` in coral, with the error in its tooltip, or `OK · 3h ago`. A key with nothing to say shows nothing.
 - **Test now** and **Rotate now** run the test and rotate Actions; **Rotate →** opens the rotate page.
-- **One-click test** writes a hidden `http` Action `test_<key>` that calls Cloudflare (`/user/tokens/verify`), GitHub (`/user`), your own URL with a Bearer header, or your own URL with one header of your choice, every 8 hours, and names it as the test of the key.
+- **One-click test** writes a hidden `http` Action titled `Key test` that calls Cloudflare (`/user/tokens/verify`), GitHub (`/user`), your own URL with a Bearer header, or your own URL with one header of your choice, every 8 hours, and names it as the test of the key. Its name is `test_key_` and 6 random characters, so it never shows the key name to people who see the Actions of the card; saving the test again updates the same Action. A custom header sends the key as `{secret:KEY}` or `{value:KEY}`, never the key itself.
+- To name an Action as the test or rotate Action of a key, you need that Action on the card and the right to run it.
 - When you save a new value of a key that has a test, kitshn runs the test at once.
+- A Compose deploy writes all the Actions of its card from the recipe and removes the others, one-click tests too. On a Compose card, keep the test Actions in `kitshn.recipe.ts`.
 - The tile of the card shows a coral badge when a key expired or a test fails, an amber one when a key expires soon, and nothing when all is well.
-- kitshn publishes `value.expiring` when a key enters its warning time and again at 24 hours, and `value.expired` when it expires, once each. It pushes the people who may list the keys of the card or read that key; the push names the card, never the key. A new `expiresAt` later than the old one starts over, so the next expiry warns again.
+- kitshn publishes `value.expiring` when a key enters its warning time and again at 24 hours, and `value.expired` when it expires, once each. It pushes the people who may list the keys of the card or read that key, unless they muted Jobs; the push names the card, never the key. A new `expiresAt` later than the old one starts over, so the next expiry warns again.
 
-Only people who may list the keys, or read that key, see its details. From a terminal:
+Only people who may list the keys, or read that key, see its details. If you read only some keys, saving details changes only those, and the details of the other keys stay. From a terminal:
 
 ```sh
-kitshn op card.set_capability '{"cardId":"cloudflare-keys","capability":"values_meta","config":{"keys":{"CF_API_TOKEN":{"description":"DNS edit token","expiresAt":1798675200000,"warnBeforeDays":7,"rotateUrl":"https://dash.cloudflare.com/profile/api-tokens","testAction":"test_cf_api_token"}}}}'
+kitshn op card.set_capability '{"cardId":"cloudflare-keys","capability":"values_meta","config":{"keys":{"CF_API_TOKEN":{"description":"DNS edit token","expiresAt":1798675200000,"warnBeforeDays":7,"rotateUrl":"https://dash.cloudflare.com/profile/api-tokens","testAction":"test_key_c4f9q2"}}}}'
 ```
 
 `card.set_capability` replaces the whole config, so send the other keys and fields (such as `offlineCacheTtl`) too.

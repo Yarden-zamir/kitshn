@@ -17,6 +17,7 @@ import {
   type CapabilityKey,
   type JsonObject,
   ACTION_NAME,
+  SECRET_KEY_PATTERN,
 } from "./card.ts";
 import { CAPABILITY_RULES, externalRules, type CapabilityRules } from "./capability-rules.ts";
 import { KEY_DESCRIPTION_MAX, MAX_WARN_BEFORE_DAYS, rotateUrlProblem } from "./key-meta.ts";
@@ -85,7 +86,21 @@ export type KeyMetaConfig = typeof KeyMetaSchema.Type;
  */
 export const ValuesMetaConfig = Schema.Struct({
   allowInPreviews: Schema.optionalKey(Schema.Boolean),
-  keys: Schema.optionalKey(Schema.Record(Schema.String, KeyMetaSchema)),
+  /**
+   * By key name, which `SECRET_KEY_PATTERN` checks, so no entry names a preview row (`preview:<KEY>`). A filter, not a
+   * checked key schema: a `Record` drops a key that fails its key schema without a word.
+   */
+  keys: Schema.optionalKey(
+    Schema.Record(Schema.String, KeyMetaSchema).check(
+      Schema.makeFilter(
+        (keys: Readonly<Record<string, unknown>>) => {
+          const bad = Object.keys(keys).find((key) => !SECRET_KEY_PATTERN.test(key));
+          return bad === undefined ? undefined : `${bad} is no key name`;
+        },
+        { expected: "key names of letters, digits and _" },
+      ),
+    ),
+  ),
   /**
    * Opt-in: how long `kitshn vault` may keep the values of this card in the OS keychain of a machine, to read them while
    * kitshn is unreachable, such as `24h` (`<n>m`, `<n>h` or `<n>d`, at most 30 days). Missing: no cache. Online, a

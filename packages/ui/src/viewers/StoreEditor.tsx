@@ -6,7 +6,7 @@
 // a delete against every app that reads the key before it is saved.
 import type { Card, CardId, Graph, JsonObject, KeyMeta } from "@kitshn/core/client";
 import type { StoreConsumers } from "@kitshn/edge/store-env";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { resultNotice } from "../lib/op.ts";
 import { Button } from "../primitives/Button.tsx";
 import { Dialog } from "../primitives/Dialog.tsx";
@@ -24,7 +24,13 @@ import {
   type RunAction,
 } from "../rooms/actions.ts";
 import { KeyDetails, KeyHealth } from "./KeyHealth.tsx";
-import { presetAction, testActionName, withAction, type PresetDraft } from "./key-health.ts";
+import {
+  newTestActionName,
+  ownTestAction,
+  presetAction,
+  withAction,
+  type PresetDraft,
+} from "./key-health.ts";
 import type { useRooms } from "../rooms/store.ts";
 import { requestEnvFocus } from "./AppTabs.tsx";
 import { STATUS, pin } from "./env-model.ts";
@@ -103,6 +109,8 @@ export function StoreEditor({ card, stores, run, graph, nav, schedules, runActio
   const [tests, setTests] = useState<readonly ActionSchedule[]>([]);
   /** The key whose metadata editor is open. */
   const [details, setDetails] = useState<string | null>(null);
+  /** The name that a new one-click test takes, drawn again for each key whose details open. */
+  const freshTestName = useMemo(() => (details === null ? "" : newTestActionName()), [details]);
   /** The Action that Test now or Rotate now runs. */
   const [busy, setBusy] = useState<string | null>(null);
   const undoTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -225,16 +233,20 @@ export function StoreEditor({ card, stores, run, graph, nav, schedules, runActio
     loadTests();
   };
 
-  /** A one-click test: the hidden `http` Action `test_<key>` with its schedule, then `testAction` on the key. */
+  /** The Action that a one-click test of a key writes: its own test, updated in place, else a new name. */
+  const testNameOf = (key: string) => ownTestAction(card, data.keys[key]) ?? freshTestName;
+  /** A one-click test: a hidden `http` Action with its schedule, then `testAction` on the key. */
   const saveTest = (key: string, draft: PresetDraft) =>
     void change(async () => {
-      const name = testActionName(key);
-      const actions = withAction(card, name, presetAction(draft, key, isSecret(key)));
-      if (actions === null)
-        throw new Error(
-          "This card has Actions that send keys you cannot see, so only their owner changes them.",
-        );
-      await stores.configureActions(card.id, actions);
+      const name = testNameOf(key);
+      const written = withAction(
+        card,
+        name,
+        presetAction(draft, key, isSecret(key)),
+        ownTestAction(card, data.keys[key]),
+      );
+      if ("error" in written) throw new Error(written.error);
+      await stores.configureActions(card.id, written.actions);
       if (await setKeyMeta(key, { ...data.keys[key], testAction: name })) {
         setDetails(null);
         setNotice(`Saved the test of ${key}. It runs every 8 hours and after each new value.`);
@@ -542,7 +554,7 @@ export function StoreEditor({ card, stores, run, graph, nav, schedules, runActio
                     keyName={key}
                     secret={secret}
                     meta={meta}
-                    testName={testActionName(key)}
+                    testName={testNameOf(key)}
                     onSave={(next) =>
                       void setKeyMeta(key, next).then((saved) => {
                         if (saved) setDetails(null);

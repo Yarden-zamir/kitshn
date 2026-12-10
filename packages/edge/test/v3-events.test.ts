@@ -1307,3 +1307,50 @@ describe("pull requests and fallbacks (events PR C)", () => {
       ]);
     }));
 });
+
+describe("events that name a key (K-2119)", () => {
+  /** erin may run handlers on mac and get `value.expiring` of app, and reads API_TOKEN there until a test takes it. */
+  const withReader = (ops: readonly string[]) => (world: World) => {
+    store.putMember(world.sql, {
+      id: "erin",
+      kind: "leaf",
+      verifier: "person",
+      externalId: "erin@example.com",
+      body: {},
+    });
+    store.putWire(world.sql, {
+      id: "w-erin",
+      targetKind: "room",
+      targetId: "team",
+      who: "erin",
+      level: "control",
+      ops: [...ops],
+      needsPasskey: false,
+      asks: null,
+      endsAt: null,
+    });
+  };
+  const READS = ["event:value.expiring", "exec.run", "secrets.read.API_TOKEN"];
+  const expiring = {
+    type: "value.expiring" as EventType,
+    data: { cardId: "app", key: "API_TOKEN", expiresAt: NOW + 86_400_000, daysLeft: 1 },
+  };
+
+  it("ends a delivery at its claim and at its heartbeat once the subscriber may no longer name the key", () =>
+    withWorld((world) => {
+      withReader(READS)(world);
+      world.subscribe({ on: "value.expiring" }, "erin-sub", "erin" as MemberId);
+      expect(world.publish(expiring).deliveries).toBe(1);
+      world.publish(expiring);
+      const leased = claim(world, MAC)!;
+      expect(leased.sub.id).toBe("erin-sub");
+      // erin loses the read of API_TOKEN: the lease ends at its next heartbeat, and the pending row at its claim.
+      withReader(["event:value.expiring", "exec.run"])(world);
+      expect(world.engine.heartbeat(loadGraph(world.sql), MAC, leaseOf(leased), NOW + 1000)).toBe("canceled");
+      expect(claim(world, MAC, NOW + 2000)).toBeNull();
+      expect(world.rows().map((row) => [row["state"], row["error"]])).toEqual([
+        ["dead", expect.stringContaining("nor read this key")],
+        ["dead", expect.stringContaining("nor read this key")],
+      ]);
+    }));
+});

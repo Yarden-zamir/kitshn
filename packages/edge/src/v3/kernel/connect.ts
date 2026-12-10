@@ -76,7 +76,7 @@ import { CardIdSchema, PluginError, callOp, type Need, type Plugin } from "../pl
 import { appendJobOutput, readJobOutputState } from "./deploy.ts";
 import { sha256Hex } from "./asks.ts";
 import { previewDeployOf } from "./deploy.ts";
-import { checkActions, stampActions } from "./schedules.ts";
+import { checkActions, definerHolds, stampActions } from "./schedules.ts";
 import { RecipeActions, RecipePreviewLimits } from "../../../../kitshn/src/v3/recipe.ts";
 
 /**
@@ -1589,9 +1589,11 @@ export class ConnectBridge {
       ...rest,
       ...previewDeployOf(store.getCard(sql, cardId), previewLimits),
     });
+    const after = loadGraph(sql);
+    const deployed = after.cards.get(cardId);
     if (
       actions !== undefined &&
-      store.getCard(sql, cardId) !== null &&
+      deployed !== undefined &&
       writeDeployedCapability(
         sql,
         cardId,
@@ -1600,7 +1602,8 @@ export class ConnectBridge {
           config: stampActions(
             actions,
             caller.memberId,
-            actionsOf(store.getCard(sql, cardId) ?? { capabilities: {} }),
+            actionsOf(deployed),
+            definerHolds(after, deployed, Date.now()),
           ) as JsonObject,
           grantedBy: null,
         },

@@ -77,9 +77,11 @@ export function KeyHealth({ keyName, meta, test, now, busy, onRun }: KeyHealthPr
           </Button>
         )}
         {rotateUrl !== null && (
-          <a className="btn sm" href={rotateUrl} target="_blank" rel="noopener noreferrer">
-            Rotate →
-          </a>
+          <Tooltip content={`Opens ${new URL(rotateUrl).hostname}`}>
+            <a className="btn sm" href={rotateUrl} target="_blank" rel="noopener noreferrer">
+              Rotate →
+            </a>
+          </Tooltip>
         )}
         {rotateAction !== undefined && (
           <Button size="sm" disabled={busy !== null} onClick={() => onRun(rotateAction)}>
@@ -137,7 +139,7 @@ export interface KeyDetailsProps {
   readonly keyName: string;
   readonly secret: boolean;
   readonly meta: KeyMeta | undefined;
-  /** The name that a one-click test of this key takes (`test_<key>`). */
+  /** The name that a one-click test of this key takes: its own test Action, or a new `test_key_<random>`. */
   readonly testName: string;
   readonly onSave: (meta: KeyMeta) => void;
   readonly onSaveTest: (draft: PresetDraft) => void;
@@ -163,7 +165,7 @@ export function KeyDetails({
   });
   const next = metaOf(draft, meta);
   const error = "error" in next ? next.error : null;
-  const presetError = presetProblem(preset);
+  const presetError = presetProblem(preset, keyName);
   const set = (patch: Partial<MetaDraft>) => setDraft({ ...draft, ...patch });
   return (
     <div className="store-edit store-details" role="group" aria-label={`Details of ${keyName}`}>

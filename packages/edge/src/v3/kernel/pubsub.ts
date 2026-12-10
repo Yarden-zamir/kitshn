@@ -205,19 +205,55 @@ export function keyNameProblem(
       ? (event.data as Record<string, unknown>)["key"]
       : undefined;
   if (typeof key !== "string") return KEY_NAME_HIDDEN;
-  const may = ["secrets.list", secretReadOp(key), valueReadOp(key)].some(
+  return mayNameKey(graph, owner, cardTarget(event.subject), key, now) ? null : KEY_NAME_HIDDEN;
+}
+
+/** Whether `member` runs `control` ops on `target` outright that name its keys: `secrets.list`, or the read of `key`. */
+function mayNameKey(graph: Graph, member: MemberId, target: Target, key: string | null, now: number) {
+  const ops = key === null ? ["secrets.list"] : ["secrets.list", secretReadOp(key), valueReadOp(key)];
+  return ops.some(
     (op) =>
       evaluateRule(
         graph,
-        {
-          caller: owner,
-          passkey: false,
-          requirements: [{ ...cardTarget(event.subject), level: "control", op }],
-        },
+        { caller: member, passkey: false, requirements: [{ ...target, level: "control", op }] },
         now,
       ).verdict === "run",
   );
-  return may ? null : KEY_NAME_HIDDEN;
+}
+
+/** The key that a subscription to an event that names keys (`namesKey`) matches on, or null when it matches any key. */
+const matchedKey = (spec: SubscriptionSpec): string | null => {
+  const key = spec.where.match?.["key"];
+  return typeof key === "string" ? key : null;
+};
+
+/**
+ * K-2119: why `member` may not subscribe to an event that names keys, or null. A subscriber that could never get one
+ * is refused at once, not left with a subscription that stays silent: it needs `secrets.list` on the subject, or a
+ * `where.match.key` that it may read there.
+ */
+export function keySubscriptionProblem(
+  graph: Graph,
+  member: MemberId,
+  spec: SubscriptionSpec,
+  now: number,
+): string | null {
+  if (BUILT_IN_EVENTS[spec.on].namesKey !== true) return null;
+  const key = matchedKey(spec);
+  if (mayNameKey(graph, member, subjectTarget(spec), key, now)) return null;
+  return key === null
+    ? `${spec.on} names keys, so it needs secrets.list on the subject, or a where.match.key that you may read.`
+    : `${spec.on} names keys, so it needs secrets.list on the subject or the read of ${key}.`;
+}
+
+/**
+ * K-2119: whether a subscription may be listed to `member`. A subscription to an event that names keys and matches one
+ * key holds that key name, so only its subscriber, who wrote it, and a Member who may name the key see it.
+ */
+export function showsSubscription(graph: Graph, member: MemberId, sub: Subscription, now: number): boolean {
+  if (sub.owner === member || BUILT_IN_EVENTS[sub.spec.on].namesKey !== true) return true;
+  const key = matchedKey(sub.spec);
+  return key === null || mayNameKey(graph, member, subjectTarget(sub.spec), key, now);
 }
 
 /** The value of one payload field as a key of `concurrency`, `debounce` or `throttle`; one key for every event without it. */

@@ -48,6 +48,11 @@ describe("the metadata of a key", () => {
       expect(decodes({ API_TOKEN: meta }), JSON.stringify(meta).slice(0, 60)).toBe(false);
     expect(rotateUrlProblem("https://example.com/rotate")).toBeNull();
   });
+
+  it("names only keys, so no entry names a preview row", () => {
+    for (const key of ["preview:API_TOKEN", "API-TOKEN", "1TOKEN", ""])
+      expect(decodes({ [key]: { expiresAt: 1 } }), key).toBe(false);
+  });
 });
 
 describe("keyExpiry", () => {
@@ -65,6 +70,14 @@ describe("keyExpiry", () => {
     expect(at(0)).toMatchObject({ stage: "expired", status: "expired", daysLeft: 0 });
     expect(at(-5 * DAY_MS)).toMatchObject({ stage: "expired", daysLeft: 0 });
     expect(at(20 * DAY_MS, 30)).toMatchObject({ stage: "expiring_window" });
+  });
+
+  it("with warnBeforeDays 1, goes from ok straight to expiring_24h: the window and the last day start at once", () => {
+    const meta = { expiresAt: now + 3 * DAY_MS, warnBeforeDays: 1 };
+    expect(keyExpiry(meta, now)).toMatchObject({ stage: "ok" });
+    expect(nextExpiryCrossing(meta, now)).toBe(now + 2 * DAY_MS);
+    expect(keyExpiry(meta, now + 2 * DAY_MS)).toMatchObject({ stage: "expiring_24h", daysLeft: 1 });
+    expect(nextExpiryCrossing(meta, now + 2 * DAY_MS)).toBe(now + 3 * DAY_MS);
   });
 
   it("names the next crossing, and none after expiry", () => {
