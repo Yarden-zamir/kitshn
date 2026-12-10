@@ -70,9 +70,6 @@ function atLeast(protocol: string, major: number, minor: number): boolean {
   );
 }
 
-/** Whether a daemon that named `protocol` in its `answer` reads `exposure-result` (protocol 3.1 or later). */
-export const speaksExposureResult = (protocol: string) => atLeast(protocol, 3, 1);
-
 /** Whether a peer that named `protocol` speaks `stats`, `card-health` and `card-health-sync` (4.1 or later). */
 export const speaksStats = (protocol: string) => atLeast(protocol, 4, 1);
 
@@ -648,7 +645,7 @@ export const WorkerMessage = Schema.Union([
   }),
   Schema.Struct({ type: Schema.Literal("request-answer"), requestId: Text, error: Schema.NullOr(Text) }),
   /**
-   * Capability 3, protocol 3.1: the answer to each `exposures` report that names a plugin. `accepted` holds the tunnel
+   * The answer to each `exposures` report. `accepted` holds the tunnel
    * hostnames that the Worker keeps for the reconciler. `dropped` holds each one that it refused, and why. Hostnames
    * are lowercase.
    */
@@ -783,11 +780,8 @@ export const DaemonV3Message = Schema.Union([
   }),
   Schema.Struct({
     type: Schema.Literal("exposures"),
-    /**
-     * The plugin that owns these exposures. Present on every report from this daemon
-     * so the Worker replaces only that plugin's bucket; omitted only by older daemons sending a flat list.
-     */
-    plugin: Schema.optionalKey(PluginName),
+    /** The plugin that owns these exposures, so the Worker replaces only that plugin's bucket. */
+    plugin: PluginName,
     exposures: Schema.Array(Exposure),
   }),
   Schema.Struct({ type: Schema.Literal("result"), id: Text, ok: Schema.Literal(true), data: Unknown }),
@@ -1144,7 +1138,7 @@ export type DaemonToPlugin =
   /**
    * What kitshn did with the last `expose` list of this plugin: the hostnames that it keeps, and each one that it
    * dropped with the reason (such as a hostname that another card holds). It comes after `register` when the daemon
-   * knows an outcome, and each time the outcome changes. A Worker older than protocol 3.1 sends none.
+   * knows an outcome, and each time the outcome changes.
    */
   | ({ readonly type: "exposures-changed" } & ExposureOutcome)
   | {

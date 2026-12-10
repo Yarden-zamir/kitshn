@@ -43,7 +43,7 @@ An app repo holds a recipe, `kitshn.recipe.ts`, and a workflow file. This file h
 
 ## kitshn 2 rules that v3 still cites
 
-These rules describe kitshn 2. v3 does not follow them. They stay because something still cites them: a kitshn 2 procedure in `docs/operations/`, `docs/user/passes.md`, or a field that v3 carries over from kitshn 2.
+These rules describe kitshn 2. v3 does not follow them. They stay because something still cites them: a kitshn 2 procedure in `docs/operations/`, or a field that v3 carries over from kitshn 2.
 
 - **K-821** "Roll back…" returns a deployed card to one of its last finished deploys. Rules:
   - A static or Worker card deploys that Cloudflare version again, with its code, files, bindings, vars and secrets. Cloudflare keeps the last 100 versions.

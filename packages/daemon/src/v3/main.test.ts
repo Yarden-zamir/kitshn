@@ -249,19 +249,8 @@ describe("the command of a daemon v3 start", () => {
       expect(parseCommand([name!, ...args], {}, "linux", "/h")).toEqual({ kind: "setup", name, args });
   });
 
-  it("stops each other kitshn 2 command with its v3 way, and calls an unknown command a usage error", () => {
-    const hint = (name: string) => {
-      const command = parseCommand([name], {}, "linux", "/h");
-      if (command.kind !== "fail") throw new Error(`${name}: ${command.kind}`);
-      return command.error;
-    };
-    expect(hint("agent")).toContain("kitshn op <name>");
-    expect(hint("expose")).toContain("kitshn share");
-    expect(hint("publish")).toContain("kitshn op files.publish");
-    expect(hint("local-users")).toContain("KITSHN_PLUGINS_SOCKET_GROUP");
-    expect(hint("exec")).toContain("needs no exec helper");
-    expect(hint("doors")).toContain("sudo -n nft -f -");
-    // Every other name goes to the app CLI, whose command list decides (machine-cli.ts).
+  it("sends every other name to the app CLI", () => {
+    // The app CLI owns its command list (machine-cli.ts).
     expect(parseCommand(["nope"], {}, "linux", "/h")).toMatchObject({ kind: "app", argv: ["nope"] });
   });
 

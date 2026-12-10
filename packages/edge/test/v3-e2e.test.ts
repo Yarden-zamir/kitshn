@@ -2591,7 +2591,7 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
       putPluginKv(
         sql,
         DAEMON_EXPOSURES_KIND,
-        "vps-2",
+        "vps-2/t3",
         new TextEncoder().encode(JSON.stringify([tunnel])).buffer as ArrayBuffer,
       );
       sql.exec(
@@ -2846,7 +2846,7 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
       putPluginKv(
         sql,
         DAEMON_EXPOSURES_KIND,
-        "vps-2",
+        "vps-2/t3",
         new TextEncoder().encode(JSON.stringify([far])).buffer as ArrayBuffer,
       );
     });
@@ -2886,6 +2886,7 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
       };
       daemon.send({
         type: "exposures",
+        plugin: "t3",
         exposures: [
           tunnel("t3-app", "app.example.com"),
           sock,
@@ -2902,7 +2903,7 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
       });
       const stored = async () =>
         inDurable((sql) => {
-          const blob = getPluginKv(sql, DAEMON_EXPOSURES_KIND, "vps-1");
+          const blob = getPluginKv(sql, DAEMON_EXPOSURES_KIND, "vps-1/t3");
           return blob === null ? null : (JSON.parse(new TextDecoder().decode(blob)) as unknown);
         });
       for (let i = 0; i < 100 && (await stored()) === null; i++) await new Promise((r) => setTimeout(r, 10));
@@ -2946,7 +2947,11 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
       expect(t3?.audiences).toHaveLength(2);
       // The same list again changes nothing, so no second reconciler run is due.
       const puts = fake.calls.length;
-      daemon.send({ type: "exposures", exposures: [sock, tunnel("t3-app", "app.example.com")] });
+      daemon.send({
+        type: "exposures",
+        plugin: "t3",
+        exposures: [sock, tunnel("t3-app", "app.example.com")],
+      });
       await new Promise((resolve) => setTimeout(resolve, 50));
       expect(fake.calls.length).toBe(puts);
       // A card that goes away loses its exposure at once.
@@ -2968,7 +2973,7 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
     }
   });
 
-  it("isolates per-plugin exposure buckets and migrates pre-bucket flat rows without dropping other plugins", async () => {
+  it("isolates per-plugin exposure buckets, and a flat row from before buckets holds no hostname", async () => {
     const key = await seedWithMachine();
     await inDurable((sql) => {
       putCard(
@@ -3003,35 +3008,24 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
       }
       throw new Error(`Timed out waiting for ${what}`);
     };
-    // Start with a pre-bucket flat row holding both groceries and t3-app.
-    daemon.send({
-      type: "exposures",
-      exposures: [tunnel("groceries", "groceries.example.com"), tunnel("t3-app", "t3.example.com")],
-    });
-    await waitFor(async () => ((await readKey("vps-1"))?.length ?? 0) === 2, "flat row stored");
-    // An upgraded daemon reports only the "legacy" bucket at boot before "t3" connects:
-    // groceries moves to vps-1/legacy while t3 stays preserved in the flat row until "t3" reports.
-    // Another card in "legacy" cannot hijack t3.example.com out of the flat row.
+    // A flat `<placeId>` row from before per-plugin buckets (#355) holds no hostname.
+    await inDurable((sql) =>
+      putPluginKv(
+        sql,
+        DAEMON_EXPOSURES_KIND,
+        "vps-1",
+        new TextEncoder().encode(JSON.stringify([tunnel("t3-app", "old.example.com")])).buffer as ArrayBuffer,
+      ),
+    );
     daemon.send({
       type: "exposures",
       plugin: "legacy",
-      exposures: [tunnel("groceries", "groceries.example.com"), tunnel("groceries", "t3.example.com")],
+      exposures: [tunnel("groceries", "groceries.example.com"), tunnel("groceries", "old.example.com")],
     });
-    await waitFor(async () => ((await readKey("vps-1/legacy"))?.length ?? 0) === 1, "legacy bucket stored");
-    expect(await readKey("vps-1/legacy")).toEqual([
-      { cardId: "groceries", hostname: "groceries.example.com", service: { kind: "port", port: 3773 } },
-    ]);
-    expect(await readKey("vps-1")).toEqual([
-      { cardId: "t3-app", hostname: "t3.example.com", service: { kind: "port", port: 3773 } },
-    ]);
-    // Once "t3" reports its bucket, the old flat row becomes empty and deletes itself.
-    daemon.send({
-      type: "exposures",
-      plugin: "t3",
-      exposures: [tunnel("t3-app", "t3.example.com")],
-    });
-    await waitFor(async () => (await readKey("vps-1")) === null, "flat row pruned");
-    expect(await readKey("vps-1/t3")).toHaveLength(1);
+    await waitFor(async () => ((await readKey("vps-1/legacy"))?.length ?? 0) === 2, "legacy bucket stored");
+    daemon.send({ type: "exposures", plugin: "t3", exposures: [tunnel("t3-app", "t3.example.com")] });
+    await waitFor(async () => ((await readKey("vps-1/t3"))?.length ?? 0) === 1, "t3 bucket stored");
+    expect(await readKey("vps-1/legacy")).toHaveLength(2);
     // Reporting an empty "legacy" bucket leaves "t3" untouched.
     daemon.send({ type: "exposures", plugin: "legacy", exposures: [] });
     await waitFor(async () => (await readKey("vps-1/legacy")) === null, "legacy bucket cleared");
@@ -3042,7 +3036,7 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
     daemon.socket.close();
   });
 
-  it("tells a daemon of protocol 3.1 which hostnames it dropped, and that a freed one is taken now", async () => {
+  it("tells the daemon which hostnames it dropped, and that a freed one is taken now", async () => {
     const key = await seedWithMachine();
     const key2 = await addSecondMachine();
     await inDurable((sql) => {

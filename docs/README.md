@@ -20,7 +20,6 @@ kitshn v3 runs on `main`. Start here:
 - [React to events](user/events.md): `subscribe` in a recipe, command, recipe function and op handlers, and offline triggers of a machine (`place.boot`, `place.login`, `place.wake`).
 - [Use kitshn from your terminal](user/local-cli.md): secrets with no `.env` file, git tokens, dev server shares, one MCP server, remote builds, the loopback mesh, and services from a local recipe (`kitshn apply`).
 - [Know who opens your app](user/app-identity.md)
-- [Trust kitshn passes in an outside service](user/passes.md): kitshn 2 only. kitshn v3 issues no passes.
 
 ## Working on kitshn
 
@@ -53,5 +52,4 @@ Each rule has a stable `K-` number. A rule `K-<section><nn>` lives in the file o
 
 ### kitshn 2 maintainer procedures
 
-- [Migration from the machine map](operations/migration.md): the old move from the machine map portal to kitshn 2.
 - [Host move to `kitshn.<zone>`](operations/host-move.md)

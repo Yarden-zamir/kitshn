@@ -7,7 +7,7 @@ A port card shares the ports of a service on one machine, such as a game server.
 
 ## kitshn 2 rules that v3 still cites
 
-These rules describe kitshn 2. v3 does not follow them. They stay because something still cites them: a kitshn 2 procedure in `docs/operations/`, `docs/user/passes.md`, or a field that v3 carries over from kitshn 2.
+These rules describe kitshn 2. v3 does not follow them. They stay because something still cites them: a kitshn 2 procedure in `docs/operations/`, or a field that v3 carries over from kitshn 2.
 
 - **K-2007** The owner reads each port card with its doors and problems (`GET /api/ports`), closes any door, and removes the card. An agent whose circle controls the port machine does the same for that machine's cards, and needs "destroys" to remove a card. Only a direct card reports which ports listen, because the relay's own listener always answers.
 - **K-2009** A relayed card goes through a relay machine with `doors`, TCP only. The port machine's tunnel serves `<name>-relay.<zone>` to `tcp://localhost:<port>`, behind an Access application that lets in only the relay machine's service token. The relay runs `cloudflared access tcp` on that port, so its door table gates the listener like a direct port. Rules:

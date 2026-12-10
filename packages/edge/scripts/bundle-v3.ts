@@ -1,4 +1,4 @@
-// Packs the v3 release bundle (`pnpm --filter @kitshn/edge run build:v3`). The bootstrap uploads it in place of the
+// Packs the v3 release bundle (`pnpm --filter @kitshn/edge run build`). The bootstrap uploads it in place of the
 // v2 Worker with `KITSHN_BUNDLE=packages/edge/dist/kitshn-v3-edge.tar.gz`: the same script name and the same `KITSHN`
 // binding of the `Kitshn` class, so the live Durable Object imports its v2 state on its first start.
 import { execFileSync } from "node:child_process";

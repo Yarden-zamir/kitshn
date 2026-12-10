@@ -23,40 +23,6 @@ export type SetupCommand = (typeof SETUP_COMMANDS)[number];
 const isSetupCommand = (name: string): name is SetupCommand =>
   (SETUP_COMMANDS as readonly string[]).includes(name);
 
-const OP_HINT = "run its v3 op with kitshn op <name> [<json input>]; kitshn ops lists them";
-const SHARE_HINT = "use kitshn share <file|localhost:<port>> --card <id> --hostname <name>";
-const GITHUB_HINT =
-  "kitshn op github.mint_token gives a GitHub token; daemon v3 has no git credential helper yet";
-
-/** The kitshn 2 commands that need the kitshn 2 socket or helpers, which daemon v3 does not have, with the v3 way. */
-const REMOVED_V2_COMMANDS: Readonly<Record<string, string>> = {
-  agent: OP_HINT,
-  expose: SHARE_HINT,
-  unexpose: "delete the card of the share on the map, or with kitshn op card.delete",
-  publish: `${SHARE_HINT}, or kitshn op files.publish`,
-  unpublish: "use kitshn op files.delete",
-  "local-users":
-    "set KITSHN_PLUGINS_SOCKET_GROUP (or pluginsSocketGroup in machine.json) to let a group use the plugin socket",
-  exec: "daemon v3 runs its jobs itself and needs no exec helper",
-  doors:
-    "daemon v3 does not use the doors helper yet: its ports plugin runs sudo -n nft -f -, which the sudoers line of kitshn doors install does not allow. Wait for the v3 doors helper",
-  health: "use kitshn status, or kitshn inspect for the diagnostics",
-  providers: "a provider connects to the plugin socket of daemon v3 (kitshn status names it)",
-  provider: "a provider connects to the plugin socket of daemon v3 (kitshn status names it)",
-  gh: GITHUB_HINT,
-  "git-credential": GITHUB_HINT,
-  "setup-git": GITHUB_HINT,
-  address: OP_HINT,
-  repo: OP_HINT,
-  redirect: OP_HINT,
-  time: OP_HINT,
-  port: OP_HINT,
-};
-
-/** The hint of a kitshn 2 command that daemon v3 does not run, or null for a name that kitshn 2 did not know. */
-const removedHint = (name: string): string | null =>
-  Object.hasOwn(REMOVED_V2_COMMANDS, name) ? REMOVED_V2_COMMANDS[name]! : null;
-
 /**
  * `kitshn run <machine|card> -- <command>` of the app CLI. The daemon's `kitshn run`, which the service files start,
  * takes only flags, so a first argument that is no flag, or a `--`, names the app command.
@@ -210,9 +176,6 @@ export function parseCommand(
       error: "daemon v3 cannot rotate its key yet. Use Reset key on the map, then kitshn rekey <code>.",
     };
   if (name !== "ssh" && isSetupCommand(name)) return { kind: "setup", name, args: rest };
-  const hint = removedHint(name);
-  if (hint !== null)
-    return { kind: "fail", error: `${name} is a kitshn 2 command that daemon v3 does not run. ${hint}.` };
   // Every other name goes to the app CLI, which owns its list (`COMMANDS` of `kitshn/v3`, checked in
   // machine-cli.ts): that module is too large for the start of the daemon (K-629).
   const daemonCommand =

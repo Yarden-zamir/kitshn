@@ -20,13 +20,14 @@ export function decodeState(body: unknown): KernelState {
   if (!edges.every((edge) => typeof edge.setId === "string" && typeof edge.memberId === "string"))
     throw new Error(`${where}: a member edge has no setId or memberId`);
   if (!isRecord(body.uiLayout)) throw new Error(`${where}: uiLayout is not an object`);
-  if (typeof body.paused !== "boolean") throw new Error(`${where}: paused is not a boolean`);
   if (!PAUSE_MODES.some((mode) => mode === body.pauseMode))
     throw new Error(`${where}: pauseMode is not a pause mode`);
   if (typeof body.admin !== "boolean") throw new Error(`${where}: admin is not a boolean`);
   if (typeof body.viewer !== "string") throw new Error(`${where}: viewer is not a Member id`);
   if (typeof body.pendingAsksCount !== "number")
     throw new Error(`${where}: pendingAsksCount is not a number`);
+  for (const field of ["siteMeta", "recipeNeeds", "cardHealth", "cardAlerts"] as const)
+    if (!isRecord(body[field])) throw new Error(`${where}: ${field} is not an object`);
   return body as unknown as KernelState;
 }
 

@@ -30,7 +30,7 @@ The Worker serves pages and files itself, and machines serve live sites through 
 
 ## kitshn 2 rules that v3 still cites
 
-These rules describe kitshn 2. v3 does not follow them. They stay because something still cites them: a kitshn 2 procedure in `docs/operations/`, `docs/user/passes.md`, or a field that v3 carries over from kitshn 2.
+These rules describe kitshn 2. v3 does not follow them. They stay because something still cites them: a kitshn 2 procedure in `docs/operations/`, or a field that v3 carries over from kitshn 2.
 
 - **K-1008** An import adds all past pages of each machine once. Each imported page is private, as a new page, work pages too.
 - **K-1101** "Upload" on the map and `kitshn publish` (K-1116) put a file into R2 and a card into the tray. A file is at most 100 MB. A file dropped onto the map lands where it was dropped, in one revision, so it gets the shares of the circles there at once. An `.html` file becomes a page, and a folder becomes a folder site (K-1129). A drop into a public circle asks first.

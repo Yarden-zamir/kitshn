@@ -100,8 +100,6 @@ export interface V3Env {
   readonly ACCESS_DEVICE_AUD?: string;
   /** K-1723: the passkey Access application in front of `/op/passkey/*`. */
   readonly ACCESS_PASSKEY_AUD?: string;
-  /** The v2 name of the passkey Access application (K-1723), which the bootstrap still sets. */
-  readonly ACCESS_FRESH_AUD?: string;
   /** K-1004: the login Access applications of `pages.<zone>` and `files.<zone>`: `/login`, and `/login/passkey`. */
   readonly PAGES_LOGIN_AUD?: string;
   readonly PAGES_PASSKEY_AUD?: string;
@@ -168,7 +166,6 @@ export const audTags = (...values: ReadonlyArray<string | undefined>): string[] 
 /** The Access settings, or null while no team domain or admin AUD tag is set, as in local development. */
 function accessConfig(env: V3Env): CfAccessConfig | null {
   if (env.ACCESS_TEAM_DOMAIN === "" || audTags(env.ACCESS_ADMIN_AUD).length === 0) return null;
-  const passkey = audTags(env.ACCESS_PASSKEY_AUD);
   return {
     teamDomain: env.ACCESS_TEAM_DOMAIN,
     audiences: audTags(
@@ -177,7 +174,7 @@ function accessConfig(env: V3Env): CfAccessConfig | null {
       env.ACCESS_AGENT_AUD,
       env.ACCESS_DEVICE_AUD,
     ),
-    passkeyAudiences: passkey.length > 0 ? passkey : audTags(env.ACCESS_FRESH_AUD),
+    passkeyAudiences: audTags(env.ACCESS_PASSKEY_AUD),
   };
 }
 

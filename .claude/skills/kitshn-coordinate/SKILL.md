@@ -36,7 +36,7 @@ The whole workflow: `docs/v3/WORKFLOW.md`. Each rule below carries its `Reason:`
 - **Watch every queued PR** with `watch_pull_request` so a flake-dropped PR is never forgotten. **Reason:** a PR once sat dropped from the queue for 7 hours unnoticed.
 - **Unrelated failures:** check the same test on the base branch first. If it passes on base, it belongs to the PR. **Reason:** a PR once merged 4 real regressions called "unrelated".
 - **After admin merges** on a merge-queue branch, cancel stale `merge_group` runs whose `gh-readonly-queue/...` branch no longer exists. Never post a commit status by hand.
-- **After every merge,** fast-forward local `main` and every active coordinator worktree at once (`git pull --ff-only`). Then run `scripts/prune-worktrees.sh --dry-run main`, and run it again without `--dry-run`. Pass `main`: the script defaults to the old `v3` branch, which still exists on `origin`. **Reason:** a stale local `main` gives new briefs and worktrees an old base.
+- **After every merge,** fast-forward local `main` and every active coordinator worktree at once (`git pull --ff-only`). Then run `scripts/prune-worktrees.sh --dry-run`, and run it again without `--dry-run` (defaults to `main`). **Reason:** a stale local `main` gives new briefs and worktrees an old base.
 
 ## Live Cloudflare & machine safety
 

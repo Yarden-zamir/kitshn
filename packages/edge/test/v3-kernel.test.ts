@@ -1542,7 +1542,7 @@ describe("alarm after an op that asks for the reconciler", () => {
       putPluginKv(
         sql,
         DAEMON_EXPOSURES_KIND,
-        "box",
+        "box/legacy",
         exposures(
           ["shop", "shop.example.com"],
           ["dev", "dev.example.com"],
@@ -1628,7 +1628,12 @@ describe("alarm after an op that asks for the reconciler", () => {
     // As `compose.remove`: the daemon reports its exposures without `dev` while the op still runs, and the op ends
     // with no event.
     const after = await runInDurableObject(stub(object), async (instance, state) => {
-      putPluginKv(state.storage.sql, DAEMON_EXPOSURES_KIND, "box", exposures(["shop", "shop.example.com"]));
+      putPluginKv(
+        state.storage.sql,
+        DAEMON_EXPOSURES_KIND,
+        "box/legacy",
+        exposures(["shop", "shop.example.com"]),
+      );
       await (instance as unknown as { exposuresChanged(): Promise<void> }).exposuresChanged();
       const outcome = await instance.op(ana, "plugins.list", {});
       expect([outcome.result.ok, outcome.events]).toEqual([true, []]);
@@ -1888,7 +1893,6 @@ describe("demo seed and /api/state", () => {
         "memberEdges",
         "members",
         "admin",
-        "paused",
         "pauseMode",
         "pendingAsksCount",
         "recipeNeeds",
@@ -1920,7 +1924,7 @@ describe("demo seed and /api/state", () => {
     );
     expect(state.memberEdges.filter((edge) => !automated.has(edge.setId as MemberId))).toHaveLength(2);
     expect(state.pendingAsksCount).toBe(2);
-    expect(state.paused).toBe(false);
+    expect(state.pauseMode).toBe("off");
     expect(state.admin).toBe(true);
   });
 
@@ -2376,7 +2380,7 @@ describe("Lockdown (K-1504)", () => {
       data: { paused: true },
     });
     const state = (await (await request(object, "ana", "/api/state")).json()) as V3State;
-    expect([state.paused, state.pauseMode]).toEqual([true, "lockdown"]);
+    expect(state.pauseMode).toBe("lockdown");
     expect((await op(object, "ana", "wire.set", share("site"))).status).toBe(423);
     await settled(object);
     expect(await policies()).toEqual(["app:people"]);
@@ -2385,7 +2389,7 @@ describe("Lockdown (K-1504)", () => {
     await settled(object);
     expect(await policies()).toEqual(["app:bypass"]);
     const after = (await (await request(object, "ana", "/api/state")).json()) as V3State;
-    expect([after.paused, after.pauseMode]).toEqual([false, "off"]);
+    expect(after.pauseMode).toBe("off");
   });
 });
 

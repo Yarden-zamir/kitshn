@@ -64,7 +64,7 @@ Each machine runs one `kitshn` daemon. This file holds the rules for machines, j
 
 ## kitshn 2 rules that v3 still cites
 
-These rules describe kitshn 2. v3 does not follow them. They stay because something still cites them: a kitshn 2 procedure in `docs/operations/`, `docs/user/passes.md`, or a field that v3 carries over from kitshn 2.
+These rules describe kitshn 2. v3 does not follow them. They stay because something still cites them: a kitshn 2 procedure in `docs/operations/`, or a field that v3 carries over from kitshn 2.
 
 - **K-626** Each machine has the setting "Update daemon automatically", on by default. It needs control on the kitshn admin, as the labels do. An agent needs the right "maintains". Each change is a revision with Undo. Turning it off ends that machine's step and failure in the rollout, so a machine that sleeps or broke never holds the others.
 - **K-633** The panel of a machine has "Connect this machine": live steps from what kitshn knows now (daemon connected, T3 registered, T3 address has its Access rule, member of a circle). The address step names what kitshn knows, not that the address answers. For 7 days after the join, the card shows the open steps. Known limit: a link test is no step yet, because kitshn stores no result of one. Revisit with `linkTest`.

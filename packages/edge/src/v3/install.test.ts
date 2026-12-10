@@ -107,7 +107,7 @@ const freshRoutes = {
   "GET /accounts/acc/workers/domains": ok([]),
 };
 
-/** The secret_text bindings that an operator set on the migrated Worker (docs/v3/migration.md). */
+/** The secret_text bindings that an operator may set on an upgraded Worker. */
 const MIGRATED_SECRETS = [
   "KITSHN_V3_RECONCILE",
   "KITSHN_V3_DAEMON_UPGRADE",

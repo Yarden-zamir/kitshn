@@ -19,6 +19,9 @@ function setup(props: Partial<WhoPanelProps> = {}, input: GraphInput = demoGraph
     viewer: M("you"),
     admin: true,
     layout: EMPTY_LAYOUT,
+    recipeNeeds: {},
+    cardHealth: {},
+    cardAlerts: {},
   };
   const store = {
     run: vi.fn(),

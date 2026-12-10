@@ -55,11 +55,11 @@ export interface RoomsSnapshot {
   /** The `ui_layout` body of the map scope. */
   readonly layout: Layout;
   /** The recipe `needs` between visible cards (app card → the cards that it needs), for the Links lens. */
-  readonly recipeNeeds?: Readonly<Record<string, readonly CardId[]>>;
+  readonly recipeNeeds: Readonly<Record<string, readonly CardId[]>>;
   /** The Compose cards with a health problem, kept live by `card.health`. A missing card is healthy. */
-  readonly cardHealth?: Readonly<Record<string, CardHealth>>;
+  readonly cardHealth: Readonly<Record<string, CardHealth>>;
   /** The cards with expiring or expired keys or failing checks; `card.alerts` reloads them. A missing card has none. */
-  readonly cardAlerts?: Readonly<Record<string, CardAlerts>>;
+  readonly cardAlerts: Readonly<Record<string, CardAlerts>>;
   /**
    * The machines whose daemon reported to this tab, kept live by `place.status`; an offline machine leaves it. Known
    * limit: `/api/state` does not carry it, so it holds only what changed since the tab opened. The join dialog needs
@@ -164,9 +164,9 @@ const snapshotOfState = (state: KernelState): RoomsSnapshot => ({
   viewer: state.viewer,
   admin: state.admin,
   layout: decodeLayout(state.uiLayout[LAYOUT_SCOPE]),
-  recipeNeeds: isRecord(state.recipeNeeds) ? state.recipeNeeds : {},
-  cardHealth: state.cardHealth ?? {},
-  cardAlerts: state.cardAlerts ?? {},
+  recipeNeeds: state.recipeNeeds,
+  cardHealth: state.cardHealth,
+  cardAlerts: state.cardAlerts,
 });
 
 /** The snapshot with the new health of one card; a healthy card leaves the map. */
@@ -175,7 +175,7 @@ export function withCardHealth(
   cardId: string,
   health: CardHealth | null,
 ): RoomsSnapshot {
-  const { [cardId]: _old, ...rest } = snapshot.cardHealth ?? {};
+  const { [cardId]: _old, ...rest } = snapshot.cardHealth;
   return { ...snapshot, cardHealth: health === null ? rest : { ...rest, [cardId]: health } };
 }
 
@@ -194,8 +194,11 @@ export function snapshotOf(body: unknown): RoomsSnapshot {
   return snapshotOfState(decodeState(body));
 }
 
-function seedFromState(store: SiteMetaStore, cards: readonly Card[], raw: unknown): void {
-  if (!isRecord(raw)) return;
+function seedFromState(
+  store: SiteMetaStore,
+  cards: readonly Card[],
+  raw: Readonly<Record<string, unknown>>,
+): void {
   const entries: SiteMetaSeed[] = [];
   for (const card of cards) {
     if (!Object.hasOwn(raw, card.id)) continue;

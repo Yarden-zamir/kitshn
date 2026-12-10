@@ -259,22 +259,21 @@ export interface ActionSchedule {
   readonly lastJobId: string | null;
   /** A `ScheduleOutcome`; a newer Worker may send one that this map does not know. */
   readonly lastOutcome: string | null;
-  /** Null until a run ended, and on an older Worker. `failing` holds until a run passes. */
+  /** Null until a run ended. `failing` holds until a run passes. */
   readonly lastStatus: "ok" | "failing" | null;
   readonly lastCheckedAt: number | null;
-  /** 0 on an older Worker. */
   readonly consecutiveFailures: number;
   /** Why the last run failed, with no secret in it. */
   readonly lastError: string | null;
 }
 
-/** `actions.schedules` of a card; null when the Worker has no such op yet (an older Worker). */
-export type ActionSchedulesSource = (cardId: CardId) => Promise<readonly ActionSchedule[] | null>;
+/** `actions.schedules` of a card. */
+export type ActionSchedulesSource = (cardId: CardId) => Promise<readonly ActionSchedule[]>;
 
 const textOrNull = (value: unknown): string | null => (typeof value === "string" ? value : null);
 const numberOrNull = (value: unknown): number | null => (typeof value === "number" ? value : null);
 
-/** One row as the map reads it, or null when it has no Action name. Fields that an older Worker omits default. */
+/** One row as the map reads it, or null when it has no Action name. */
 const scheduleOf = (value: unknown): ActionSchedule | null =>
   isRecord(value) && typeof value.actionName === "string"
     ? {
@@ -292,10 +291,7 @@ const scheduleOf = (value: unknown): ActionSchedule | null =>
     : null;
 
 export const httpActionSchedules: ActionSchedulesSource = async (cardId) => {
-  const result = await callPluginOp("actions.schedules", { cardId });
-  // An older Worker answers `not-found` for an op that it does not have; a card that went answers the same.
-  if (!result.ok && "error" in result && result.error.code === "not-found") return null;
-  const data = pluginData(result);
+  const data = pluginData(await callPluginOp("actions.schedules", { cardId }));
   if (!isRecord(data) || !Array.isArray(data.schedules))
     throw new Error("actions.schedules sent an answer that the map cannot read.");
   return data.schedules.flatMap((row) => scheduleOf(row) ?? []);

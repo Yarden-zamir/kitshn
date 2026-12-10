@@ -43,7 +43,7 @@ It is a pnpm workspace. Run `pnpm install`, then `pnpm run check` (format, lint,
 ## Build, release and deploy
 
 - CI is `.github/workflows/edge.yml`. On a push to `main`, it publishes the release `edge-<sha12>` and the rolling release `edge`. Then it deploys the Worker through `packages/edge/public/install` with the `kitshn-edge` GitHub Environment. `build-release` runs the code of the commit with a read-only token; only `publish` holds `contents: write`, and it checks nothing out and runs only `gh release`. Keep every build step out of `publish`.
-- `pnpm --filter @kitshn/edge run build` (or `build:v3`, the same script) writes the Worker bundle `packages/edge/dist/kitshn-v3-edge.tar.gz`. Pass it to the bootstrap with `KITSHN_BUNDLE=<path>`. The release publishes it under the name `kitshn-edge.tar.gz`, which the bootstrap downloads.
+- `pnpm --filter @kitshn/edge run build` writes the Worker bundle `packages/edge/dist/kitshn-v3-edge.tar.gz`. Pass it to the bootstrap with `KITSHN_BUNDLE=<path>`. The release publishes it under the name `kitshn-edge.tar.gz`, which the bootstrap downloads.
 - `packages/edge/public/join` is the machine join script (K-602). `packages/edge/public/install` is the bootstrap script (K-1201).
 
 ## Local development

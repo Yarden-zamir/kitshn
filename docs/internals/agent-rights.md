@@ -34,7 +34,7 @@ A machine is a Member of kitshn: its `place` leaf. An agent on a joined machine 
 
 ## kitshn 2 rules that v3 still cites
 
-These rules describe kitshn 2. v3 does not follow them. They stay because something still cites them: a kitshn 2 procedure in `docs/operations/`, `docs/user/passes.md`, or a field that v3 carries over from kitshn 2.
+These rules describe kitshn 2. v3 does not follow them. They stay because something still cites them: a kitshn 2 procedure in `docs/operations/`, or a field that v3 carries over from kitshn 2.
 
 - **K-1730** Each operation has exactly one effect (`EFFECTS` in `packages/kitshn/src/operations.ts`), and the modes of the effects sit on the chips of actors (K-1778). Circles decide where; effects decide what kind of action, the same for every actor. Rules:
   - The effects, with their defaults: "reads" (the map, logs, History, the output of its own jobs, repo read tokens, desired state; automatic), "maintains" (closed machine care, closing invites and asks; automatic), "creates" (new cards, which land only in the creator's own circles, so creating never shares; automatic), "changes" (existing cards in scope: deploys, settings, desired state, repo push tokens, backups; asks the Owner), "runs" (shell and exec on machines in scope; asks the Owner), "destroys" (anything without Undo; asks the Owner), "shares" (shares what the actor manages: its cards into a circle or Everyone, audiences and passes; asks the Owner) and "secrets" (invite codes, key codes, tokens, the last jobs with their output, the state export; off). "shares" alone shares what the actor manages; "shares" and "secrets" together act as the owner (K-1778). Every row of "secrets" has the scope "owner", so "secrets" alone hands out nothing without the Owner. A circle, a member, a level, deploy labels and every other setting of the whole kitshn ask the Owner, whatever "shares" says. A provider never puts a secret in desired state (K-709), so desired state stays "reads", with the scope "any".
@@ -43,11 +43,6 @@ These rules describe kitshn 2. v3 does not follow them. They stay because someth
 
 ### Passes for outside services
 
-kitshn v3 issues no passes. The claims are the kitshn 2 contract in [passes.md](../user/passes.md).
+kitshn v3 issues no passes. The rules below are what is left of the kitshn 2 contract.
 
-- **K-1770** kitshn is an OpenID issuer, `https://kitshn.<zone>`. The Worker serves exactly `/.well-known/openid-configuration` and `/.well-known/jwks.json` with no login and `max-age=300`. Every other path below `/.well-known/` answers "not found". There is no authorization endpoint, because kitshn gives passes only to machines.
 - **K-1771** The pass key is ES256 (P-256), which AWS and Google Cloud accept. The Durable Object makes it and keeps it in its storage, never in a Worker secret. No read path, export, backup, snapshot or History entry includes the private half, and a test checks that. The JWKS lists a retired key for 6 minutes (pass life plus leeway), at most 5 keys. kitshn's own restore to a time rotates the pass key as its last step. After a restore outside kitshn, the owner rotates it at once. Revisit with RS256 for a verifier that refuses ES256.
-- **K-1772** A pass is a JWT with `iss`, `aud` (one allowed audience), `sub` `machine:<machine id>`, `iat`, `exp` 5 minutes later, and `jti`. Only when the audience allows labels: `act` from an attested `t3.thread.id`, and `kitshn_labels`. `sub` holds ids only, never names. kitshn only adds claims and never renames or removes one.
-- **K-1773** Audiences are a list in Settings, each with its exact address and "labels in passes" (off by default). An agent with "shares" adds one, and removes one that it added at once, because that lowers access. An audience grants nothing by itself: the outside service must also trust kitshn.
-- **K-1774** `kitshn agent pass --audience <address>` asks for a pass. It needs "shares" and an audience in the list. kitshn stores no `jti`: only the outside service checks the pass. Known limit: a pass is a bearer token for 5 minutes that kitshn cannot revoke. Revisit with DPoP (RFC 9449).
-- **K-1775** A pass costs one ask event and reads no row beyond a wake. Discovery and JWKS read no row: the public keys are in memory.
