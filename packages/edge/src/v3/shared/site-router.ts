@@ -364,6 +364,8 @@ export interface SiteRuntime {
     readonly body: string;
     readonly path: string;
   }) => Promise<number>;
+  /** The kernel: a visitor or an inbound webhook added a row (`site.submitted`). */
+  readonly submitted: (collection: string, rowId: string) => Promise<void>;
 }
 
 const noBackend = () => fail(503, "internal", "This kitshn has no SITE_DO binding for Active Sites.");
@@ -525,6 +527,15 @@ function listQuery(
   };
 }
 
+/** Tells the kernel of a new row (`site.submitted`). The row is written, so a failure only logs. */
+async function announceRow(runtime: SiteRuntime, collection: string, rowId: string): Promise<void> {
+  try {
+    await runtime.submitted(collection, rowId);
+  } catch (error) {
+    console.error(`site.submitted of a row of ${collection} not published`, error);
+  }
+}
+
 /** `/_kitshn/data/<name>` (list, create) and `/_kitshn/data/<name>/<id>` (read, patch, delete), under the row rules. */
 async function data(
   request: Request,
@@ -532,6 +543,7 @@ async function data(
   site: Site,
   rest: string,
   backend: ActiveSiteBackend | null,
+  runtime: SiteRuntime,
 ): Promise<Response> {
   const slash = rest.indexOf("/");
   const name = slash === -1 ? rest : rest.slice(0, slash);
@@ -607,6 +619,8 @@ async function data(
     guard: { caller, allow, read: rules.read },
     indexes,
   });
+  if (result.ok && change.kind === "create" && result.row !== null)
+    await announceRow(runtime, name, result.row.id);
   if (result.ok)
     return result.row === null
       ? new Response(null, { status: 204, headers: HEADERS })
@@ -1010,7 +1024,10 @@ async function inbound(
     },
     indexes: collection.indexes ?? [],
   });
-  if (result.ok && result.row !== null) return rowResponse(result.row, 201);
+  if (result.ok && result.row !== null) {
+    await announceRow(runtime, target.collection, result.row.id);
+    return rowResponse(result.row, 201);
+  }
   if (
     !result.ok &&
     (result.reason === "full" || result.reason === "too-large" || result.reason === "invalid")
@@ -1140,7 +1157,8 @@ export async function routeActiveSite(request: Request, site: Site, runtime: Sit
     return login(request, url, site, runtime.login);
   if (url.pathname === LOGOUT_PATH) return logout(request);
   if (path.startsWith(HOOK_ROUTE)) return hook(request, url, site, path.slice(HOOK_ROUTE.length), runtime);
-  if (path.startsWith("data/")) return data(request, url, site, path.slice("data/".length), backend());
+  if (path.startsWith("data/"))
+    return data(request, url, site, path.slice("data/".length), backend(), runtime);
   if (path.startsWith("query/")) return query(request, url, site, path.slice("query/".length), backend());
   if (path === "uploads" || path.startsWith("uploads/"))
     return uploads(request, url, site, path.slice("uploads/".length), runtime);

@@ -315,6 +315,14 @@ export const TABLES = {
     CHECK ((state = 'leased') = (lease_until IS NOT NULL)),
     CHECK (state != 'pending' OR next_at IS NOT NULL)
   ) STRICT, WITHOUT ROWID`,
+  // The delivery of an `op` handler that started a Job (kernel/pubsub.ts K-2106): its `job.ended` carries the delivery
+  // as `causationId` at `depth + 1`, so the loop guard sees an op handler that starts a Job that ends. Out of the state
+  // export, as `deliveries` is.
+  job_causes: `CREATE TABLE IF NOT EXISTS job_causes (
+    job_id TEXT PRIMARY KEY REFERENCES jobs (id) ON DELETE CASCADE,
+    delivery_id TEXT NOT NULL,
+    depth INTEGER NOT NULL CHECK (depth >= 0)
+  ) STRICT, WITHOUT ROWID`,
 } as const satisfies Record<string, string>;
 
 export type TableName = keyof typeof TABLES;
@@ -404,6 +412,7 @@ const LATER_TABLES: ReadonlySet<string> = new Set([
   "capability_sync",
   "event_subscriptions",
   "deliveries",
+  "job_causes",
 ] satisfies TableName[]);
 
 /** `rooms` and `cards` as schema 1 made them, with the `public` column that schema 4 drops. */
@@ -679,6 +688,12 @@ const MIGRATIONS: ReadonlyArray<ReadonlyArray<string | ((sql: SqlStorage) => voi
     "CREATE INDEX IF NOT EXISTS deliveries_next ON deliveries (next_at) WHERE state = 'pending'",
     "CREATE INDEX IF NOT EXISTS deliveries_lease ON deliveries (lease_until) WHERE state = 'leased'",
     "CREATE INDEX IF NOT EXISTS deliveries_subscription ON deliveries (subscription_id, state, concurrency_key)",
+  ],
+  // The `fallback` op of a subscription runs in kitshn in place of its handler (`fallback = 1`: only `place-edge` claims
+  // it), and a Job that an `op` handler starts keeps its delivery for the loop guard. An older Worker ignores both.
+  [
+    "ALTER TABLE deliveries ADD COLUMN fallback INTEGER NOT NULL DEFAULT 0 CHECK (fallback IN (0, 1))",
+    TABLES.job_causes,
   ],
 ];
 

@@ -173,6 +173,11 @@ export interface Caller {
   readonly plugin: PluginCaller | null;
   /** An op button of an Active Site (`/_kitshn/op/<name>`): the call may reach only this card (`siteButtonRefusal`). */
   readonly siteButton?: SiteButtonScope;
+  /**
+   * The delivery of an `op` handler that makes this call (K-2106): a Job that it starts and an event that it publishes
+   * carry the delivery as `causationId` at `depth + 1`, so the loop guard stops a chain of handlers.
+   */
+  readonly cause?: store.JobCause;
 }
 
 /**
@@ -793,6 +798,7 @@ async function runPlugin(
       ...(caller.oidcEvent === undefined ? {} : { oidcEvent: caller.oidcEvent }),
       ...(caller.oidcRepoId === undefined ? {} : { oidcRepoId: caller.oidcRepoId }),
       ...(caller.oidcRunId === undefined ? {} : { oidcRunId: caller.oidcRunId }),
+      ...(caller.cause === undefined ? {} : { cause: caller.cause }),
     },
     now,
     body: plugins.body,
@@ -839,6 +845,7 @@ async function withJob(
     ]);
   };
   save(job);
+  if (caller.cause !== undefined) store.putJobCause(storage.sql, job.id, caller.cause);
   let output: unknown;
   try {
     output = await run();

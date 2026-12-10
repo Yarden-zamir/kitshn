@@ -5,6 +5,7 @@
 import {
   VERIFIERS,
   childrenOf,
+  isSelfReportedSet,
   type Graph,
   type Member,
   type MemberId,
@@ -95,8 +96,9 @@ export function MemberEditor({
   const [confirmRevoke, setConfirmRevoke] = useState(false);
   const token = member.kind === "leaf" && member.verifier === "token" ? member : null;
 
+  // A `place:*` set sits in no other set.
   const others = [...graph.members.values()]
-    .filter((each) => each.id !== member.id)
+    .filter((each) => each.id !== member.id && !isSelfReportedSet(each))
     .sort((a, b) => a.name.localeCompare(b.name));
   /** A Member that holds the edited set would close a cycle. */
   const cycles = (id: MemberId) => holds(graph, id, member.id);

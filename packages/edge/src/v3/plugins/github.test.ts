@@ -1,7 +1,7 @@
 import { KITSHN_ROOM_ID, roomTarget } from "@kitshn/core";
 import { exportPKCS8, generateKeyPair, type JWTPayload } from "jose";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { NotInstalled, resolveRepo } from "./github-app.ts";
+import { NotInstalled, resolveRepo, type CheckRunRequest } from "./github-app.ts";
 import {
   GITHUB_ISSUER,
   githubPlugin,
@@ -295,6 +295,7 @@ describe("github ops", () => {
   async function plugin() {
     const links: { cardId: string; repo: unknown }[] = [];
     const calls: string[] = [];
+    const checkRuns: { repoId: string; request: CheckRunRequest }[] = [];
     const allowed: string[] = [];
     const { keys } = await jwtSigner();
     const github = githubPlugin({
@@ -312,14 +313,23 @@ describe("github ops", () => {
             throw new NotInstalled("The kitshn GitHub App is not installed on ann/missing.");
           return { repo: "Ann/Site", repoId: "42", private: true, defaultBranch: "main" };
         },
+        setCheckRun: async (repo, request) => {
+          checkRuns.push({ repoId: repo.repoId, request });
+          return { checkRunId: request.checkRunId ?? 9, url: "https://github.com/ann/site/runs/9" };
+        },
+        dispatch: async (repo, workflow, ref, inputs) => {
+          calls.push(`dispatch ${repo.repoId} ${workflow} ${ref} ${JSON.stringify(inputs ?? null)}`);
+          return { repo: "Ann/Site", branch: ref ?? "main", url: "https://github.com/ann/site/actions" };
+        },
       },
       runs: { allow: (repo, runId) => void allowed.push(`${repo} ${runId}`) },
       linkRepo: async (cardId, repo) => {
         links.push({ cardId, repo });
         return "change-1";
       },
+      mapUrl: "https://kit.example.com/",
     });
-    return { github, calls, allowed, links };
+    return { github, calls, allowed, links, checkRuns };
   }
 
   it("mints a token by repo id; a preview gets no write token", async () => {
@@ -402,6 +412,105 @@ describe("github ops", () => {
       repoId: null,
     });
     expect(links.at(-1)).toEqual({ cardId: "repo1", repo: null });
+  });
+
+  it("set_check_run writes by repo id with the map as details_url, and refuses a preview or a half-made run", async () => {
+    const { github, checkRuns } = await plugin();
+    const sha = "a".repeat(40);
+    expect(
+      await callPlugin(github, "github.set_check_run", {
+        cardId: "repo1",
+        name: "kitshn ci",
+        headSha: sha,
+        status: "completed",
+        conclusion: "failure",
+        text: "## log\nboom",
+        annotations: [{ path: "src/a.ts", startLine: 3, endLine: 3, level: "failure", message: "boom" }],
+      }),
+    ).toEqual({ checkRunId: 9, url: "https://github.com/ann/site/runs/9" });
+    expect(checkRuns).toEqual([
+      {
+        repoId: "42",
+        request: {
+          checkRunId: null,
+          name: "kitshn ci",
+          headSha: sha,
+          status: "completed",
+          conclusion: "failure",
+          detailsUrl: "https://kit.example.com/",
+          output: {
+            title: "kitshn ci",
+            summary: "kitshn ci",
+            text: "## log\nboom",
+            annotations: [{ path: "src/a.ts", startLine: 3, endLine: 3, level: "failure", message: "boom" }],
+          },
+        },
+      },
+    ]);
+    // A plain status update sends no output.
+    await callPlugin(github, "github.set_check_run", {
+      cardId: "repo1",
+      checkRunId: 9,
+      name: "kitshn ci",
+      status: "in_progress",
+    });
+    expect(checkRuns.at(-1)?.request).toMatchObject({ checkRunId: 9, output: null });
+    for (const input of [
+      { name: "x", status: "queued" },
+      { name: "x", headSha: sha, status: "completed" },
+      { name: "x", headSha: sha, status: "queued", conclusion: "success" },
+      {
+        name: "x",
+        headSha: sha,
+        status: "queued",
+        annotations: [{ path: "a", startLine: 5, endLine: 2, level: "notice", message: "m" }],
+      },
+    ])
+      await expect(
+        callPlugin(github, "github.set_check_run", { cardId: "repo1", ...input }),
+      ).rejects.toMatchObject({ code: "invalid" });
+    await expect(
+      callPlugin(github, "github.set_check_run", {
+        cardId: "repo1",
+        name: "x",
+        text: "y".repeat(65_536),
+        headSha: sha,
+        status: "queued",
+      }),
+    ).rejects.toThrow();
+    await expect(
+      callPlugin(
+        github,
+        "github.set_check_run",
+        { cardId: "repo1", name: "x", headSha: sha, status: "queued" },
+        { preview: true },
+      ),
+    ).rejects.toMatchObject({ code: "refused" });
+    expect(github.ops?.["set_check_run"]?.requires({ cardId: "repo1" })).toEqual([
+      { targetKind: "card", targetId: "repo1", level: "use" },
+    ]);
+  });
+
+  it("dispatch starts a workflow by repo id, needs use on the card, and refuses a preview or a bad workflow", async () => {
+    const { github, calls } = await plugin();
+    expect(
+      await callPlugin(github, "github.dispatch", {
+        cardId: "repo1",
+        workflow: "ci.yml",
+        ref: "feature/x",
+        inputs: { pr: "7" },
+      }),
+    ).toEqual({ repo: "Ann/Site", branch: "feature/x", url: "https://github.com/ann/site/actions" });
+    await callPlugin(github, "github.dispatch", { cardId: "repo1", workflow: "ci.yaml" });
+    expect(calls).toEqual(['dispatch 42 ci.yml feature/x {"pr":"7"}', "dispatch 42 ci.yaml null null"]);
+    for (const workflow of ["../x.yml", "ci", "ci.yml/../../x"])
+      await expect(callPlugin(github, "github.dispatch", { cardId: "repo1", workflow })).rejects.toThrow();
+    await expect(
+      callPlugin(github, "github.dispatch", { cardId: "repo1", workflow: "ci.yml" }, { preview: true }),
+    ).rejects.toMatchObject({ code: "refused" });
+    expect(github.ops?.["dispatch"]?.requires({ cardId: "repo1" })).toEqual([
+      { targetKind: "card", targetId: "repo1", level: "use" },
+    ]);
   });
 
   it("resolve_repo refuses a name that is not owner/name, and says not-found when the App lacks the repo", async () => {

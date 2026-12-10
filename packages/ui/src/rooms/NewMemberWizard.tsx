@@ -10,6 +10,7 @@ import {
   canUsePasskey,
   childrenOf,
   getLeaf,
+  isSelfReportedSet,
   leavesOf,
   roomTarget,
   targetKey,
@@ -219,10 +220,14 @@ function duplicateOf(graph: Graph, verifier: "person" | "repo" | "token", extern
   );
 }
 
-/** The sets that hold `memberId` directly, as `device.invite` picks the set of an invite with none named. */
+/**
+ * The sets that hold `memberId` directly, as `device.invite` picks the set of an invite with none named: never an
+ * automated one (`all:people`), whose keeper adds no device.
+ */
 const setsHolding = (graph: Graph, memberId: MemberId): SetMember[] =>
   [...graph.members.values()].filter(
-    (member): member is SetMember => member.kind === "set" && member.memberIds.includes(memberId),
+    (member): member is SetMember =>
+      member.kind === "set" && member.managedBy === undefined && member.memberIds.includes(memberId),
   );
 
 /** The unique leaves of `ids`, sets expanded. */
@@ -261,8 +266,9 @@ export function NewMemberWizard(props: NewMemberWizardProps) {
   const [pickSearch, setPickSearch] = useState("");
   const sets = useMemo(
     () =>
+      // Its keeper holds the members of an automated set (`all:*`, `place:*`), so nobody adds one to it here.
       [...graph.members.values()]
-        .filter((member): member is SetMember => member.kind === "set")
+        .filter((member): member is SetMember => member.kind === "set" && member.managedBy === undefined)
         .sort((a, b) => a.name.localeCompare(b.name)),
     [graph],
   );
@@ -1168,6 +1174,8 @@ function GroupPicker(props: {
   const choices = props.account
     ? signInCandidates(graph, null).map(({ leaf, takenBy }) => ({ member: leaf, takenBy }))
     : [...graph.members.values()]
+        // A `place:*` set sits in no other set.
+        .filter((member) => !isSelfReportedSet(member))
         .sort((a, b) => a.name.localeCompare(b.name))
         .map((member) => ({ member, takenBy: null }));
   const members = choices.filter(({ member }) =>
@@ -1339,7 +1347,7 @@ function DraftRow(props: {
   const { graph, draft, passkeyOk } = props;
   const label = targetLabel(graph, draft.target);
   const approvers = [...graph.members.values()]
-    .filter((member) => member.id !== EVERYONE_MEMBER_ID)
+    .filter((member) => member.id !== EVERYONE_MEMBER_ID && !isSelfReportedSet(member))
     .sort((a, b) => a.name.localeCompare(b.name));
   const summary: ReactNode[] = [
     ...(draft.expiry === "permanent" ? [] : [draft.expiry]),

@@ -252,20 +252,33 @@ export interface EventPayloads {
   readonly "service.crashed": { readonly exitCode: number | null; readonly restarts: number };
   readonly "github.pushed": {
     readonly repo: string;
+    readonly repoId: string;
     readonly ref: string;
+    readonly branch: string;
     readonly sha: string;
     readonly before: string | null;
     readonly pusher: string;
   };
   readonly "github.pr_synced": {
     readonly repo: string;
+    readonly repoId: string;
     readonly pr: number;
     readonly action: string;
+    readonly baseRef: string;
     readonly headRef: string;
     readonly headSha: string;
+    /** The head branch lives in another repo. */
+    readonly fork: boolean;
     readonly author: string;
+    /** The author passes the trust rules of the repo card. */
+    readonly trusted: boolean;
   };
-  readonly "github.tagged": { readonly repo: string; readonly tag: string; readonly sha: string };
+  readonly "github.tagged": {
+    readonly repo: string;
+    readonly repoId: string;
+    readonly tag: string;
+    readonly sha: string;
+  };
   readonly "site.submitted": { readonly collection: string; readonly rowId: string };
 }
 export type EventType = keyof EventPayloads;
@@ -385,6 +398,19 @@ export interface SubscriptionOptions<E extends EventType> {
   readonly secrets?: readonly string[];
   /** When the subscriber hears of a delivery that ends; default `on-fail`. */
   readonly notify?: "on-fail" | "always" | "never";
+  /**
+   * For `github.pr_synced`: skip a pull request whose author the repo card does not trust (default `true`). Only an op
+   * may say `false`: the code of an untrusted pull request never runs on a machine.
+   */
+  readonly trustedAuthorsOnly?: E extends "github.pr_synced" ? boolean : never;
+  /**
+   * One op that kitshn runs instead, with no machine: `all-offline` when every machine of `runOn` is offline,
+   * `untrusted-fork` for a pull request whose author the repo card does not trust. Such as
+   * `{ when: "all-offline", op: "github.dispatch", input: { cardId: "repo-1", workflow: "ci.yml", ref: "main" } }`.
+   */
+  readonly fallback?: OpRun & {
+    readonly when: E extends "github.pr_synced" ? "all-offline" | "untrusted-fork" : "all-offline";
+  };
 }
 
 const SUBSCRIPTION = Symbol("kitshn.subscription");
@@ -405,7 +431,7 @@ export const subscribe = <E extends EventType>(options: SubscriptionOptions<E>):
 function compileSubscription(path: string, name: string, each: Subscription): Record<string, unknown> {
   if (typeof each !== "object" || each === null || !(SUBSCRIPTION in each))
     return refuse(`${path} is not made with subscribe().`);
-  const { run, where, debounce, throttle, startTimeout, timeout, ...rest } = each[
+  const { run, where, debounce, throttle, startTimeout, timeout, fallback, ...rest } = each[
     SUBSCRIPTION
   ] as SubscriptionOptions<EventType>;
   const handler =
@@ -428,6 +454,9 @@ function compileSubscription(path: string, name: string, each: Subscription): Re
       : { throttle: { ...throttle, period: durationMs(throttle.period, `${path}.throttle.period`) } }),
     ...(startTimeout === undefined ? {} : { startTimeout: durationMs(startTimeout, `${path}.startTimeout`) }),
     ...(timeout === undefined ? {} : { timeout: durationMs(timeout, `${path}.timeout`) }),
+    ...(fallback === undefined
+      ? {}
+      : { fallback: { when: fallback.when, op: fallback.op, input: fallback.input ?? {} } }),
   };
 }
 

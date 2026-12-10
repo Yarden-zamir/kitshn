@@ -68,6 +68,13 @@ export interface SiteConfig {
   readonly memberExists: (memberId: string) => boolean;
   /** Writes `active` into the card body as a recorded change, and runs the reconciler for the split login app. */
   readonly configure: (cardId: CardId, active: ActiveConfig, memberId: MemberId) => Promise<string>;
+  /** A row was added (`site.submitted`); `cause` is the delivery of an `op` handler that added it. */
+  readonly submitted?: (
+    cardId: CardId,
+    collection: string,
+    rowId: string,
+    cause: { readonly deliveryId: string; readonly depth: number } | null,
+  ) => void;
 }
 
 /** `state` is the document of `/_kitshn/state`; any other key is a shared KV key. */
@@ -506,7 +513,11 @@ export function sitePlugin(config: SiteConfig): Plugin {
             guard: { caller: ruleCaller(context, input.cardId, "use"), allow, read: rules.read },
             indexes,
           });
-          if (result.ok) return { row: result.row };
+          if (result.ok) {
+            if (input.action === "create" && result.row !== null)
+              config.submitted?.(input.cardId, input.collection, result.row.id, context.caller.cause ?? null);
+            return { row: result.row };
+          }
           switch (result.reason) {
             case "refused":
               throw new PluginError(

@@ -58,6 +58,12 @@ import {
   type GithubVerifyConfig,
 } from "./plugins/github.ts";
 import { dispatchWorkflow, rerunWorkflowRun } from "./plugins/github-app.ts";
+import {
+  GITHUB_WEBHOOK_PATH,
+  MAX_WEBHOOK_BYTES,
+  webhookFact,
+  webhookSignatureValid,
+} from "./plugins/github-webhook.ts";
 import { sqlAllowedRuns, sqlCards, sqlCfKv } from "./plugins/sql.ts";
 import { valuesPlugins } from "./plugins/stores.ts";
 import { cloudflareClient, tokenApi } from "./reconcile/client.ts";
@@ -111,6 +117,11 @@ export interface V3Env {
   readonly SITE_DO?: DurableObjectNamespace<SiteDO>;
   readonly GITHUB_APP_ID?: string;
   readonly GITHUB_APP_KEY?: string;
+  /**
+   * K-2118: the webhook secret of the kitshn GitHub App. Without it `/join/hooks/github` answers 503, so no GitHub event
+   * is published.
+   */
+  readonly GITHUB_WEBHOOK_SECRET?: string;
   /** K-811: comma-separated GitHub user ids whose repos kitshn trusts. Empty: no repo signs in. */
   readonly DEPLOY_OWNER_IDS?: string;
   /** Default PR preview trust mode: `"same-repo"` (default) or `"strict"`. Per-repo `repo` cards can override it. */
@@ -238,6 +249,7 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
               app: githubAppClient({ id: env.GITHUB_APP_ID, key: env.GITHUB_APP_KEY }),
               runs,
               linkRepo: (cardId, repo, memberId) => this.linkRepo(cardId, repo, memberId),
+              mapUrl: env.KITSHN_HOST === "" ? null : `https://${env.KITSHN_HOST}/`,
             }),
       ...((stores) =>
         stores === null
@@ -295,6 +307,8 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
                 ),
               memberExists: (memberId) => loadGraph(sql).members.has(memberId as MemberId),
               configure: (cardId, active, memberId) => this.configureSite(cardId, active, memberId),
+              submitted: (cardId, collection, rowId, cause) =>
+                void this.siteSubmitted(cardId, collection, rowId, cause),
             }))(env.SITE_DO),
     ];
   }
@@ -646,6 +660,9 @@ export async function serveHost(
         askState: (askId) => stub.siteAskState(askId, site.caller.leafId),
         inboundSecretMatches: (name, token) => stub.inboundSecretMatches(site.cardId, name, token),
         notify: (message) => stub.siteNotify(site.cardId, message),
+        submitted: async (collection, rowId) => {
+          await stub.siteSubmitted(site.cardId, collection, rowId);
+        },
       });
     }
   }
@@ -873,6 +890,49 @@ async function actionWebhook(
   return Response.json(answer.body, { status: answer.status });
 }
 
+/**
+ * `POST /join/hooks/github`: the webhook of the kitshn GitHub App (K-2118). It fails closed: no secret is 503, a missing
+ * or wrong `X-Hub-Signature-256` is 401, and only a delivery that the signature proves reaches the Durable Object.
+ */
+async function githubWebhook(
+  request: Request,
+  env: V3Env,
+  stub: DurableObjectStub<ProductionKitshnV3>,
+): Promise<Response> {
+  const answer = (status: number, body: unknown) => Response.json(body, { status });
+  const refuse = (status: number, code: string, message: string) =>
+    answer(status, { ok: false, error: { code, message } });
+  if (request.method !== "POST") return refuse(405, "invalid", "GitHub sends a webhook with POST.");
+  const secret = env.GITHUB_WEBHOOK_SECRET ?? "";
+  if (secret === "")
+    return refuse(503, "off", "This kitshn has no GITHUB_WEBHOOK_SECRET, so it takes no GitHub webhook.");
+  const length = Number(request.headers.get("content-length") ?? "0");
+  if (length > MAX_WEBHOOK_BYTES) return refuse(413, "too-large", "The webhook payload is too large.");
+  const body = new Uint8Array(await request.arrayBuffer());
+  if (body.byteLength > MAX_WEBHOOK_BYTES)
+    return refuse(413, "too-large", "The webhook payload is too large.");
+  if (!(await webhookSignatureValid(secret, body, request.headers.get("x-hub-signature-256"))))
+    return refuse(401, "signature", "The X-Hub-Signature-256 of this webhook is wrong.");
+  const event = request.headers.get("x-github-event") ?? "";
+  if (event === "ping") return answer(200, { ok: true, data: { pong: true } });
+  const deliveryId = request.headers.get("x-github-delivery") ?? "";
+  if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(deliveryId))
+    return refuse(400, "invalid", "The webhook has no X-GitHub-Delivery id.");
+  let payload: unknown;
+  try {
+    payload = JSON.parse(new TextDecoder().decode(body));
+  } catch {
+    return refuse(
+      400,
+      "invalid",
+      "The webhook payload is no JSON. Set its content type to application/json.",
+    );
+  }
+  const fact = webhookFact(event, payload);
+  if (fact === null) return answer(202, { ok: true, data: { cards: 0, deliveries: 0 } });
+  return answer(202, { ok: true, data: await stub.githubWebhook(deliveryId, fact) });
+}
+
 export default {
   async fetch(request: Request, env: V3Env): Promise<Response> {
     let verify = verifiers.get(env);
@@ -909,6 +969,8 @@ export default {
     // The webhook of an Action with trigger webhook, below the public Access path `/join`, so the bootstrap needs no
     // new application: its token, not Access, proves the caller.
     if (url.pathname.startsWith(ACTION_WEBHOOK_PREFIX)) return actionWebhook(request, url, stub);
+    // K-2118: the webhook of the kitshn GitHub App, below `/join` too: its signature, not Access, proves GitHub.
+    if (url.pathname === GITHUB_WEBHOOK_PATH) return githubWebhook(request, env, stub);
     // K-602, K-1706: `kitshn join` and `kitshn rekey` trade a one-time code below the public Access path `/join`.
     const join = routeJoin(request, stub);
     if (join !== null) return join;

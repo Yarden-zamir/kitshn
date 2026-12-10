@@ -298,6 +298,9 @@ export function machineRuntime(backend: MachineSiteBackend): SiteRuntime {
     askState: async () => null,
     inboundSecretMatches: async () => false,
     notify: async () => 0,
+    // Known limit: kitshn publishes `site.submitted`, so a site on a machine publishes none. Revisit when a machine
+    // may publish a kernel event of its own cards.
+    submitted: async () => {},
   };
 }
 

@@ -795,6 +795,33 @@ export const getJob = (sql: SqlStorage, id: string): Job | null => {
   return row === null ? null : job(row);
 };
 
+/** The delivery of an `op` handler that started a Job, and its depth (`job_causes`). */
+export interface JobCause {
+  readonly deliveryId: string;
+  readonly depth: number;
+}
+
+export const putJobCause = (sql: SqlStorage, jobId: string, cause: JobCause): void => {
+  sql.exec(
+    "INSERT INTO job_causes (job_id, delivery_id, depth) VALUES (?, ?, ?) ON CONFLICT (job_id) DO NOTHING",
+    jobId,
+    cause.deliveryId,
+    cause.depth,
+  );
+};
+
+export const getJobCause = (sql: SqlStorage, jobId: string): JobCause | null => {
+  const row = first(
+    sql
+      .exec<{ delivery_id: string; depth: number }>(
+        "SELECT delivery_id, depth FROM job_causes WHERE job_id = ?",
+        jobId,
+      )
+      .toArray(),
+  );
+  return row === null ? null : { deliveryId: row.delivery_id, depth: row.depth };
+};
+
 export const jobsAt = (sql: SqlStorage, placeId: string, state: JobState): ReadonlyArray<Job> =>
   sql
     .exec<JobRow>("SELECT * FROM jobs WHERE place_id = ? AND state = ? ORDER BY created_at", placeId, state)
@@ -1223,6 +1250,7 @@ export const EXPORT_EXCLUDED = [
   "action_schedules",
   "capability_sync",
   "deliveries",
+  "job_causes",
 ] as const satisfies ReadonlyArray<TableName>;
 export type ExportedTable = Exclude<TableName, (typeof EXPORT_EXCLUDED)[number]>;
 export type StateRows = Readonly<Record<ExportedTable, ReadonlyArray<Record<string, SqlStorageValue>>>>;

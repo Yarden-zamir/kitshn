@@ -34,6 +34,11 @@ import {
   type JsonObject,
   PLACE_EDGE_ID,
   base64url,
+  BUILT_IN_EVENTS,
+  decodeEventPayload,
+  type EventEnvelope,
+  type EventPayload,
+  type EventType,
 } from "@kitshn/core";
 import { DurableObject } from "cloudflare:workers";
 import {
@@ -53,6 +58,7 @@ import { SITE_RETENTION_MS, deletedSites, forgetDeletedSite, nextSitePurge } fro
 import type { ContentAudiences, ContentLogin } from "../plugins/cf-access.ts";
 import { PluginError, isPluginOff, type Plugin, type PluginOff } from "../plugins/contract.ts";
 import { cardPrefix } from "../plugins/files.ts";
+import { pullRequestTrusted, type WebhookFact } from "../plugins/github-webhook.ts";
 import {
   DEFAULT_TRUSTED_REFS,
   evaluatePreviewTrust,
@@ -79,7 +85,7 @@ import { CONNECT_PING, CONNECT_PONG } from "../../../../daemon/src/v3/protocol.t
 import { ACTIVE_JOB_STATES } from "../db/schema.ts";
 import { actionsOf, deployOf, isExecOp, jobEvent, type ExecRuntime } from "./exec.ts";
 import { isStatsOp, seesCard } from "./stats.ts";
-import { EventEngine, EventError, LEASE_MS, type EndedDelivery } from "./pubsub.ts";
+import { EventEngine, EventError, LEASE_MS, edgeOpOf, type EndedDelivery } from "./pubsub.ts";
 import { opHandlerOutcome, subscriberCaller } from "./event-ops.ts";
 import { prunePasses, redeemPass } from "./passes.ts";
 import { isPasskeyCliPath, nextPasskeyCliExpiry, passkeyCliRoute, sweepPasskeyCli } from "./passkey-cli.ts";
@@ -576,6 +582,160 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     );
   }
 
+  /**
+   * Publishes an event that kitshn itself publishes (`publishedBy: "kernel"`): a GitHub webhook, the end of a Job, a
+   * new row of an Active Site. `cause` is the delivery of an `op` handler behind it, so the event carries that delivery
+   * at `depth + 1` and the loop guard stops a chain (K-2106). It never throws: a spent row budget or a payload that
+   * does not decode only logs, since the fact happened whatever its subscribers get. Returns the deliveries it wrote.
+   */
+  protected publishKernelEvent<E extends EventType>(
+    type: E,
+    subject: CardId,
+    id: string,
+    data: EventPayload<E>,
+    cause: store.JobCause | null,
+  ): number {
+    const now = Date.now();
+    try {
+      const def = BUILT_IN_EVENTS[type];
+      if (def.publishedBy !== "kernel") throw new Error(`${type} is an event that a machine publishes.`);
+      const event: EventEnvelope = {
+        id,
+        source: "kitshn",
+        type,
+        v: def.version,
+        subject,
+        time: now,
+        seq: 0,
+        causationId: cause?.deliveryId ?? null,
+        depth: cause === null ? 0 : cause.depth + 1,
+        data: decodeEventPayload(type, data) as EventEnvelope["data"],
+      };
+      const sql = this.ctx.storage.sql;
+      const { deliveries } = this.events().publish(
+        loadGraph(sql),
+        event,
+        now,
+        (placeId) => this.machineStatus(placeId).online,
+      );
+      this.notifyEnded();
+      if (deliveries > 0) this.deliveriesDue();
+      return deliveries;
+    } catch (publishError) {
+      console.error(`v3 event ${type} of ${subject} not published`, publishError);
+      return 0;
+    }
+  }
+
+  /**
+   * RPC of the Worker: one GitHub webhook delivery that the Worker proved with its signature (K-2118). It publishes the
+   * fact as a typed event about each `repo` card whose `repoId` is the repo of the delivery: by the numeric id only, so
+   * a rename, a transfer or a new repo with an old name reaches no card. A pull request says whether its author passes
+   * the trust rules of that card. The delivery id of GitHub is the event id, so a redelivery reaches no subscriber
+   * twice. Returns the cards that it reached and the deliveries that it wrote.
+   */
+  githubWebhook(
+    deliveryId: string,
+    fact: WebhookFact,
+  ): { readonly cards: number; readonly deliveries: number } {
+    const graph = loadGraph(this.ctx.storage.sql);
+    const repo = { repo: fact.repo, repoId: fact.repoId };
+    let cards = 0;
+    let deliveries = 0;
+    for (const card of graph.cards.values()) {
+      const config = capabilityConfig(card, "repo");
+      if (config === null || config["repoId"] !== fact.repoId) continue;
+      cards += 1;
+      deliveries +=
+        fact.kind === "pushed"
+          ? this.publishKernelEvent(
+              "github.pushed",
+              card.id,
+              deliveryId,
+              {
+                ...repo,
+                ref: fact.ref,
+                branch: fact.branch,
+                sha: fact.sha,
+                before: fact.before,
+                pusher: fact.pusher,
+              },
+              null,
+            )
+          : fact.kind === "tagged"
+            ? this.publishKernelEvent(
+                "github.tagged",
+                card.id,
+                deliveryId,
+                { ...repo, tag: fact.tag, sha: fact.sha },
+                null,
+              )
+            : this.publishKernelEvent(
+                "github.pr_synced",
+                card.id,
+                deliveryId,
+                {
+                  ...repo,
+                  pr: fact.pr,
+                  action: fact.action,
+                  baseRef: fact.baseRef,
+                  headRef: fact.headRef,
+                  headSha: fact.headSha,
+                  fork: fact.fork,
+                  author: fact.author,
+                  trusted: pullRequestTrusted(
+                    fact,
+                    this.previewGateConfig(),
+                    repoPolicyFromBody(config, repo),
+                  ),
+                },
+                null,
+              );
+    }
+    return { cards, deliveries };
+  }
+
+  /**
+   * RPC of the Worker: a visitor added a row to a collection of an Active Site (`site.submitted`). `cause` is the
+   * delivery of an `op` handler that added it through `site.rows_mutate`.
+   */
+  siteSubmitted(
+    siteId: string,
+    collection: string,
+    rowId: string,
+    cause: store.JobCause | null = null,
+  ): number {
+    if (!loadGraph(this.ctx.storage.sql).cards.has(siteId as CardId)) return 0;
+    return this.publishKernelEvent(
+      "site.submitted",
+      siteId as CardId,
+      crypto.randomUUID(),
+      { collection, rowId },
+      cause,
+    );
+  }
+
+  /** `job.ended` of a Job that ended, with the delivery of the `op` handler that started it as its cause. */
+  private jobEnded(jobId: string): void {
+    const sql = this.ctx.storage.sql;
+    const job = store.getJob(sql, jobId);
+    const subject = (job?.cardId ?? job?.placeId ?? null) as CardId | null;
+    if (job === null || subject === null) return;
+    this.publishKernelEvent(
+      "job.ended",
+      subject,
+      job.id,
+      {
+        jobId: job.id,
+        kind: job.kind,
+        state: job.state,
+        exitCode: job.exitCode ?? null,
+        placeId: (job.placeId ?? null) as CardId | null,
+      },
+      store.getJobCause(sql, job.id),
+    );
+  }
+
   /** Sends `deliveries.wake` to each connected daemon of 4.3 that may have a due delivery. */
   private wakeDaemons(now: number): void {
     const bridge = this.bridge();
@@ -618,17 +778,18 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         (place) => place === PLACE_EDGE_ID,
       );
       if (leased === null) return;
-      const { handler } = leased.sub.spec;
       const lease = { deliveryId: leased.row.id, attempt: leased.row.attempt };
-      if (handler.kind !== "op")
-        throw new Error(`place-edge leased delivery ${lease.deliveryId} of a machine handler.`);
-      // Known limit: an op handler runs no event op (`specProblem`), and the kernel publishes no event of its own yet,
-      // so no event carries its delivery as `causationId`. Revisit when a kernel event (such as `job.ended`) is published.
-      // A subscription stored before a rule change must not run an op that an op handler may no longer run.
+      // The `op` handler, or the `fallback` op of a fallback row (an untrusted pull request, every machine offline).
+      const run = edgeOpOf(leased.row, leased.sub.spec);
+      // The op runs with the delivery as its cause, so a Job that it starts or an event that it publishes carries the
+      // delivery at `depth + 1` and the loop guard sees the chain (K-2106). A subscription stored before a rule change
+      // must not run an op that an op handler may no longer run.
       const outcome: Outcome =
-        opButtonOpProblem(handler.op) === null
-          ? await this.runOpHandler(leased.sub.owner, handler.op, handler.input, lease)
-          : { _tag: "term", reason: `An op handler may not run ${handler.op}.` };
+        run === null
+          ? { _tag: "term", reason: "The subscription has no fallback op any more." }
+          : opButtonOpProblem(run.op) === null
+            ? await this.runOpHandler(leased.sub.owner, run.op, run.input, lease, leased.row.depth)
+            : { _tag: "term", reason: `An op handler may not run ${run.op}.` };
       try {
         engine.complete(PLACE_EDGE_ID, lease, outcome, Date.now());
       } catch (completeError) {
@@ -647,6 +808,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     op: string,
     input: unknown,
     lease: { readonly deliveryId: string; readonly attempt: number },
+    depth: number,
   ): Promise<Outcome> {
     const sql = this.ctx.storage.sql;
     const keep = setInterval(() => {
@@ -657,7 +819,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       }
     }, LEASE_MS / 4);
     try {
-      return opHandlerOutcome((await this.op(subscriberCaller(owner), op, input)).result);
+      const cause = { deliveryId: lease.deliveryId, depth };
+      return opHandlerOutcome((await this.op(subscriberCaller(owner, cause), op, input)).result);
     } catch (opError) {
       console.error(`v3 op handler of delivery ${lease.deliveryId} failed`, opError);
       return { _tag: "retry" };
@@ -2925,8 +3088,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       if (event.type !== "job.updated") continue;
       if (event.state === "failed")
         this.pushLater(`the failed job ${event.jobId}`, () => this.pushFailedJob(event.jobId));
-      if (!(ACTIVE_JOB_STATES as readonly string[]).includes(event.state))
+      if (!(ACTIVE_JOB_STATES as readonly string[]).includes(event.state)) {
         this.pushLater(`the end of job ${event.jobId}`, () => this.pushJobEnd(event.jobId));
+        // The Job id is the event id, so a second broadcast of the same end reaches no subscriber twice.
+        this.jobEnded(event.jobId);
+      }
     }
     let graph: Graph | null = null;
     for (const { event, to } of broadcasts) {

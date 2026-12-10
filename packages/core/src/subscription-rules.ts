@@ -22,6 +22,8 @@ export interface SubscriptionShape {
   readonly concurrency?: { readonly key?: string };
   readonly debounce?: { readonly key?: string };
   readonly throttle?: { readonly key?: string };
+  readonly trustedAuthorsOnly?: boolean;
+  readonly fallback?: { readonly when: "all-offline" | "untrusted-fork"; readonly op: string };
 }
 
 /** The fields that only a handler on a machine takes. */
@@ -62,6 +64,45 @@ export function subscriptionShapeProblems(
       path: "runOn",
       message: `A ${handler.kind} handler needs runOn: the machines that may run it.`,
     });
+  if (spec.trustedAuthorsOnly !== undefined && spec.on !== "github.pr_synced")
+    problems.push({
+      path: "trustedAuthorsOnly",
+      message: "trustedAuthorsOnly is for github.pr_synced, the only event of a pull request.",
+    });
+  // Fail closed: the code of a pull request whose author the repo card does not trust never runs on a machine.
+  if (spec.trustedAuthorsOnly === false && handler.kind !== "op")
+    problems.push({
+      path: "trustedAuthorsOnly",
+      message: `A ${handler.kind} handler runs on a machine, so it never runs for an untrusted pull request: only an op handler may say trustedAuthorsOnly: false. Use fallback with when: "untrusted-fork" to run an op such as github.dispatch for one.`,
+    });
+  const { fallback } = spec;
+  if (fallback !== undefined) {
+    // The same ops as an op handler, checked again before each run.
+    if (opButtonOpProblem(fallback.op) !== null)
+      problems.push({ path: "fallback.op", message: `A fallback may not run ${fallback.op}.` });
+    if (fallback.when === "all-offline" && handler.kind === "op")
+      problems.push({
+        path: "fallback.when",
+        message: "An op handler runs in kitshn with no machine, so it is never all-offline.",
+      });
+    if (fallback.when === "all-offline" && spec.catchUp === true)
+      problems.push({
+        path: "catchUp",
+        message:
+          "catchUp keeps a run for when a machine comes back, and an all-offline fallback runs an op now: choose one.",
+      });
+    if (fallback.when === "untrusted-fork" && spec.on !== "github.pr_synced")
+      problems.push({
+        path: "fallback.when",
+        message: "untrusted-fork is for github.pr_synced, the only event of a pull request.",
+      });
+    if (fallback.when === "untrusted-fork" && spec.trustedAuthorsOnly === false)
+      problems.push({
+        path: "fallback.when",
+        message:
+          "With trustedAuthorsOnly: false the handler runs for every pull request, so an untrusted-fork fallback never runs.",
+      });
+  }
   if (spec.offline === true) {
     if (handler.kind !== "command" || EventRegistry[spec.on].local !== true)
       problems.push({

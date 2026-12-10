@@ -53,7 +53,10 @@ async function call(token: string, method: string, path: string, body?: object):
   if (!response.ok) {
     const text = await response.text();
     if (path.endsWith("/dispatches") && response.status === 422 && text.includes("workflow_dispatch"))
-      throw new GitHubError(422, "Add workflow_dispatch to the repo's kitshn.yml.");
+      throw new GitHubError(
+        422,
+        `Add workflow_dispatch to the workflow ${decodeURIComponent(path.split("/").at(-2) ?? "")}.`,
+      );
     throw new GitHubError(
       response.status,
       `GitHub answered ${response.status} for ${method} ${path}: ${text}`,
@@ -88,28 +91,111 @@ const record = (value: unknown): Record<string, unknown> => {
 export async function rerunWorkflowRun(app: GitHubApp, repoId: string, runId: string) {
   if (runId === "" || ![...runId].every((char) => char >= "0" && char <= "9"))
     throw new Error(`${runId} is not a workflow run id.`);
-  const { token, name } = await actionsToken(app, repoId);
+  const { token, name } = await repoIdToken(app, repoId, ACTIONS);
   await call(token, "POST", `/repos/${name}/actions/runs/${runId}/rerun`);
   return name;
 }
 
 /**
- * #384: starts the repo's `kitshn.yml` on `branch` (null: the default branch), so a redeploy that the machine cannot do
- * by itself runs the workflow with its own secrets. The workflow needs a `workflow_dispatch` trigger.
+ * #384: starts a workflow of the repo (by default its `kitshn.yml`) on `branch` (null: the default branch), so a
+ * redeploy that the machine cannot do by itself runs the workflow with its own secrets, and `github.dispatch` runs one
+ * on GitHub's machines. The workflow needs a `workflow_dispatch` trigger.
  */
-export async function dispatchWorkflow(app: GitHubApp, repoId: string, branch: string | null) {
-  const { token, name } = await actionsToken(app, repoId);
+export async function dispatchWorkflow(
+  app: GitHubApp,
+  repoId: string,
+  branch: string | null,
+  workflow = "kitshn.yml",
+  inputs?: Readonly<Record<string, string>>,
+) {
+  const { token, name } = await repoIdToken(app, repoId, ACTIONS);
   const ref = branch ?? record(await call(token, "GET", `/repos/${name}`))["default_branch"];
   if (typeof ref !== "string" || ref === "") throw new Error(`GitHub named no default branch of ${name}.`);
-  await call(token, "POST", `/repos/${name}/actions/workflows/kitshn.yml/dispatches`, { ref });
-  return { repo: name, branch: ref, url: `https://github.com/${name}/actions/workflows/kitshn.yml` };
+  const file = encodeURIComponent(workflow);
+  await call(token, "POST", `/repos/${name}/actions/workflows/${file}/dispatches`, {
+    ref,
+    ...(inputs === undefined ? {} : { inputs }),
+  });
+  return { repo: name, branch: ref, url: `https://github.com/${name}/actions/workflows/${file}` };
 }
 
+/** One line of a Check Run that GitHub shows on the diff of a pull request. */
+export interface CheckAnnotation {
+  readonly path: string;
+  readonly startLine: number;
+  readonly endLine: number;
+  readonly level: "notice" | "warning" | "failure";
+  readonly message: string;
+  readonly title?: string;
+}
+
+/** A new Check Run (`checkRunId` null) or a change of one. */
+export interface CheckRunRequest {
+  readonly checkRunId: number | null;
+  readonly name: string;
+  readonly headSha: string | null;
+  readonly status: "queued" | "in_progress" | "completed";
+  readonly conclusion?: string;
+  readonly detailsUrl: string | null;
+  readonly output: {
+    readonly title: string;
+    readonly summary: string;
+    readonly text?: string;
+    readonly annotations?: readonly CheckAnnotation[];
+  } | null;
+}
+
+/** Creates or changes a Check Run on the repo with this id, with a token that holds only Checks: write. */
+export async function writeCheckRun(app: GitHubApp, repoId: string, request: CheckRunRequest) {
+  const { token, name } = await repoIdToken(app, repoId, { checks: "write" });
+  const body = {
+    name: request.name,
+    status: request.status,
+    ...(request.checkRunId === null && request.headSha !== null ? { head_sha: request.headSha } : {}),
+    ...(request.conclusion === undefined ? {} : { conclusion: request.conclusion }),
+    ...(request.detailsUrl === null ? {} : { details_url: request.detailsUrl }),
+    ...(request.output === null
+      ? {}
+      : {
+          output: {
+            title: request.output.title,
+            summary: request.output.summary,
+            ...(request.output.text === undefined ? {} : { text: request.output.text }),
+            ...(request.output.annotations === undefined
+              ? {}
+              : {
+                  annotations: request.output.annotations.map((each) => ({
+                    path: each.path,
+                    start_line: each.startLine,
+                    end_line: each.endLine,
+                    annotation_level: each.level,
+                    message: each.message,
+                    ...(each.title === undefined ? {} : { title: each.title }),
+                  })),
+                }),
+          },
+        }),
+  };
+  const answer = record(
+    request.checkRunId === null
+      ? await call(token, "POST", `/repos/${name}/check-runs`, body)
+      : await call(token, "PATCH", `/repos/${name}/check-runs/${request.checkRunId}`, body),
+  );
+  const id = answer["id"];
+  const url = answer["html_url"];
+  if (typeof id !== "number" || typeof url !== "string")
+    throw new Error("GitHub sent a Check Run without an id.");
+  return { checkRunId: id, url };
+}
+
+/** The permissions of a token that starts or reruns a workflow. */
+const ACTIONS = { actions: "write" } as const;
+
 /**
- * K-718, K-819: a token for the repo with this id and only Actions, and the repo's current full name from that token.
- * kitshn names the repo by its id, never by a name that a rename or a new repo can take over.
+ * K-718, K-819: a token for the repo with this id and only `permissions`, and the repo's current full name from that
+ * token. kitshn names the repo by its id, never by a name that a rename or a new repo can take over.
  */
-async function actionsToken(app: GitHubApp, repoId: string) {
+async function repoIdToken(app: GitHubApp, repoId: string, permissions: Readonly<Record<string, string>>) {
   const id = repositoryId(repoId);
   const jwt = await appJwt(app);
   // GitHub looks up an installation only by a repo name, so kitshn asks each installation for a token of
@@ -125,22 +211,26 @@ async function actionsToken(app: GitHubApp, repoId: string) {
       const access = record(
         await call(jwt, "POST", `/app/installations/${installationId}/access_tokens`, {
           repository_ids: [id],
-          permissions: { actions: "write" },
+          permissions,
         }),
       );
       if (typeof access["token"] !== "string") throw new Error("GitHub sent no installation token.");
       token = access["token"];
       break;
     } catch (error) {
-      // This installation does not hold the repo, lacks Actions: write (422), or GitHub refuses it (403, 404).
+      // This installation does not hold the repo, lacks the permission (422), or GitHub refuses it (403, 404).
       if (error instanceof GitHubError && [403, 404, 422].includes(error.status)) continue;
       throw error;
     }
   }
-  if (token === null)
-    throw new Error(
-      "The kitshn GitHub App has no installation with this repo and the permission Actions: write. Install it on the repo and accept the permission.",
+  if (token === null) {
+    const wanted = Object.entries(permissions)
+      .map(([permission, access]) => `${permission}: ${access}`)
+      .join(", ");
+    throw new NotInstalled(
+      `The kitshn GitHub App has no installation with this repo and the permission ${wanted}. Install it on the repo and accept the permission.`,
     );
+  }
   const repositories = record(await call(token, "GET", "/installation/repositories"))["repositories"];
   const repo = (Array.isArray(repositories) ? repositories : [])
     .map(record)

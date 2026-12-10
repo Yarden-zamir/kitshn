@@ -697,7 +697,7 @@ function GrantComposer(props: {
   const [needsPasskey, setNeedsPasskey] = useState(false);
   const passkeyOk = passkeyHelps(graph, member.id);
   const approvers = [...graph.members.values()]
-    .filter((each) => each.id !== EVERYONE_MEMBER_ID)
+    .filter((each) => each.id !== EVERYONE_MEMBER_ID && !isSelfReportedSet(each))
     .sort((a, b) => a.name.localeCompare(b.name));
   const callAt = (at: number): Call | null => {
     if (target === null) return null;
