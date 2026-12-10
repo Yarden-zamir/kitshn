@@ -171,7 +171,7 @@ describe("migrateV3", () => {
         .map((row) => row.name)
         .filter((name) => name !== "sqlite_sequence");
       expect(tables.toSorted()).toEqual(Object.keys(TABLES).toSorted());
-      expect(tables).toHaveLength(25);
+      expect(tables).toHaveLength(26);
       expect(getMeta(sql, "v3_schema_version")).toBe(String(V3_SCHEMA_VERSION));
       expect(sql.exec<{ foreign_keys: number }>("PRAGMA foreign_keys").one().foreign_keys).toBe(1);
       expect(sql.exec("SELECT id FROM rooms ORDER BY id").toArray()).toEqual([
@@ -971,6 +971,21 @@ describe("migrateV3", () => {
     });
   });
 
+  it("takes a version 14 store to version 15: value_expiry_state goes with its card and takes stages only", async () => {
+    await withDbAt(14, (sql, storage) => {
+      expect(migrateV3(storage)).toBe(V3_SCHEMA_VERSION);
+      sql.exec("INSERT INTO cards (id, name) VALUES ('vault', 'Vault')");
+      sql.exec(
+        "INSERT INTO value_expiry_state (card_id, key, last_warned_state) VALUES ('vault', 'API_TOKEN', 'expiring_window')",
+      );
+      expect(() =>
+        sql.exec("UPDATE value_expiry_state SET last_warned_state = 'soon' WHERE key = 'API_TOKEN'"),
+      ).toThrow();
+      sql.exec("DELETE FROM cards WHERE id = 'vault'");
+      expect(sql.exec("SELECT count(*) AS n FROM value_expiry_state").one()).toEqual({ n: 0 });
+    });
+  });
+
   it("takes a plain set that holds an automated id into schema 12, and refuses a leaf that holds one", async () => {
     await withDbAt(11, (sql, storage) => {
       putMember(sql, set("all:people"));
@@ -1251,7 +1266,7 @@ describe("pruning", () => {
 });
 
 describe("state export", () => {
-  it("has every table but values, passes, secrets, offline_drops, action_schedules, capability_sync, deliveries and job_causes", () =>
+  it("has every table but values, passes, secrets, offline_drops, action_schedules, capability_sync, deliveries, job_causes and value_expiry_state", () =>
     withDb((sql) => {
       putRoom(sql, room("team"));
       putCard(sql, card("store", "team"));
@@ -1270,6 +1285,7 @@ describe("state export", () => {
                 "capability_sync",
                 "deliveries",
                 "job_causes",
+                "value_expiry_state",
               ].includes(name),
           )
           .toSorted(),
