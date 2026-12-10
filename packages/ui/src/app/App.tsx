@@ -34,8 +34,14 @@ import {
 } from "react";
 import { useNow } from "../ask/AskApp.tsx";
 import type { AskView } from "../ask/model.ts";
-import { LoginPromptAction, LoginToast, loginPromptText, useLoginPrompt } from "../lib/login-prompt.tsx";
-import { PASSKEY_START_PATH, promptPasskeyLogin, type PendingLogin } from "../lib/op.ts";
+import { loginPromptAction, loginPromptText, useLoginPrompt } from "../lib/login-prompt.tsx";
+import {
+  AUTH_CHANNEL,
+  PASSKEY_CHANNEL,
+  PASSKEY_START_PATH,
+  promptPasskeyLogin,
+  type PendingLogin,
+} from "../lib/op.ts";
 import { statsRead } from "../lib/passive.ts";
 import type { LiveStatus } from "../lib/ws.ts";
 import { Button } from "../primitives/Button.tsx";
@@ -1082,31 +1088,28 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
         {askToast && !inboxOpen && (
           <AskToast ask={askToast} onOpen={openInbox} onDismiss={() => setAskToast(null)} />
         )}
-        {loginPrompt?.kind === "passkey" && <PasskeyDialog prompt={loginPrompt} />}
-        {(loginPrompt?.kind === "session" || store.notice !== null) && (
+        {loginPrompt && <LoginDialog prompt={loginPrompt} />}
+        {store.notice !== null && (
           <ToastRegion>
-            {loginPrompt?.kind === "session" && <LoginToast prompt={loginPrompt} />}
-            {store.notice !== null && (
-              <Toast
-                action={
-                  store.notice.includes(PASSKEY_START_PATH)
-                    ? {
-                        label: "Confirm passkey",
-                        onClick: () => {
-                          void promptPasskeyLogin().then(
-                            () => store.setNotice("Passkey confirmed — retry your change."),
-                            (error: unknown) =>
-                              store.setNotice(error instanceof Error ? error.message : String(error)),
-                          );
-                        },
-                      }
-                    : undefined
-                }
-                onDismiss={() => store.setNotice(null)}
-              >
-                <EntityText text={store.notice} graph={ready} nav={entityNav} />
-              </Toast>
-            )}
+            <Toast
+              action={
+                store.notice.includes(PASSKEY_START_PATH)
+                  ? {
+                      label: "Confirm passkey",
+                      onClick: () => {
+                        void promptPasskeyLogin().then(
+                          () => store.setNotice("Passkey confirmed — retry your change."),
+                          (error: unknown) =>
+                            store.setNotice(error instanceof Error ? error.message : String(error)),
+                        );
+                      },
+                    }
+                  : undefined
+              }
+              onDismiss={() => store.setNotice(null)}
+            >
+              <EntityText text={store.notice} graph={ready} nav={entityNav} />
+            </Toast>
           </ToastRegion>
         )}
       </div>
@@ -1114,20 +1117,38 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
   );
 }
 
-/** The passkey prompt of a request that waits (op.ts): `Confirm passkey` opens the popup on the stack of its click. */
-function PasskeyDialog({ prompt }: { readonly prompt: PendingLogin }) {
+/**
+ * The login prompt of a request that waits (op.ts): shown as a modal `Dialog` for both passkey and expired-session
+ * redirects so it stacks on the top layer above any already-open modal (`NewRoomDialog`, `PauseDialog`, etc.) instead
+ * of sitting inert behind its backdrop.
+ */
+function LoginDialog({ prompt }: { readonly prompt: PendingLogin }) {
   const confirm = useRef<HTMLButtonElement>(null);
   // After the Dialog's own effect, whose `showModal` focuses its first button (Cancel).
-  useEffect(() => confirm.current?.focus(), []);
+  useEffect(() => confirm.current?.focus(), [prompt.kind]);
+  const isPasskey = prompt.kind === "passkey";
   return (
     <Dialog
       open
       onClose={prompt.cancel}
-      heading="Confirm your passkey"
+      heading={isPasskey ? "Confirm your passkey" : "Sign in again"}
       footer={
         <>
           <Button onClick={prompt.cancel}>Cancel</Button>
-          <LoginPromptAction prompt={prompt} buttonRef={confirm} />
+          {prompt.status === "ready" ? (
+            <Button ref={confirm} variant="primary" onClick={prompt.open}>
+              {loginPromptAction(prompt)}
+            </Button>
+          ) : (
+            <a
+              className="btn"
+              href={`${prompt.startPath}?popup=1`}
+              target={isPasskey ? PASSKEY_CHANNEL : AUTH_CHANNEL}
+              rel="noopener noreferrer"
+            >
+              {isPasskey ? "Open passkey page" : "Open sign-in page"}
+            </a>
+          )}
         </>
       }
     >

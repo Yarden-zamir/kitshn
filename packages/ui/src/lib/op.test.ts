@@ -208,6 +208,60 @@ describe("login prompts", () => {
     await expect(session).rejects.toMatchObject(SESSION);
     expect(fetch).toHaveBeenCalledTimes(3);
   });
+
+  it("aborts a waiting call via AbortSignal, clearing the prompt when the last waiter aborts", async () => {
+    const { prompt } = page();
+    redirectingFetch(Infinity);
+    const first = new AbortController();
+    const second = new AbortController();
+    const call1 = callOp("pause.set", { paused: true }, { passkey: true, signal: first.signal });
+    const call2 = callOp("pause.set", { paused: true }, { passkey: true, signal: second.signal });
+    await vi.waitFor(() => expect(prompt()?.kind).toBe("passkey"));
+
+    first.abort(new Error("user left"));
+    await expect(call1).rejects.toThrow("user left");
+    expect(prompt()?.kind).toBe("passkey");
+
+    second.abort(new Error("second left"));
+    await expect(call2).rejects.toThrow("second left");
+    expect(prompt()).toBeNull();
+  });
+
+  it("times out an unclicked prompt after five minutes", async () => {
+    vi.useFakeTimers();
+    try {
+      const { prompt } = page();
+      redirectingFetch(Infinity);
+      const timed = callOp("pause.set", { paused: true }, { passkey: true });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(prompt()?.kind).toBe("passkey");
+      const settled = expect(timed).rejects.toMatchObject({
+        status: 401,
+        message: "Passkey confirmation timed out. Try again.",
+      });
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      await settled;
+      expect(prompt()).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("clears waiting prompts when the last subscriber unsubscribes", async () => {
+    let current: PendingLogin | null = null;
+    const stop = subscribeLoginPrompt((next) => {
+      current = next;
+    });
+    redirectingFetch(Infinity);
+    const pending = callOp("pause.set", { paused: true }, { passkey: true });
+    await vi.waitFor(() => expect(current?.kind).toBe("passkey"));
+    stop();
+    await expect(pending).rejects.toMatchObject({
+      status: 401,
+      message: expect.stringContaining("/op/passkey/start"),
+    });
+  });
 });
 
 describe("intent", () => {

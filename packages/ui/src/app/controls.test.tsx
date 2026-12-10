@@ -740,6 +740,7 @@ describe("login prompts", () => {
     expect(
       within(prompt).getByText("Your passkey confirmation is needed to finish this action."),
     ).toBeTruthy();
+    expect(document.activeElement).toBe(within(prompt).getByRole("button", { name: "Confirm passkey" }));
     expect(open).not.toHaveBeenCalled();
 
     await userEvent.click(within(prompt).getByRole("button", { name: "Confirm passkey" }));
@@ -755,17 +756,29 @@ describe("login prompts", () => {
     expect(fetch.mock.calls.filter(([url]) => url === "/op/passkey/pause.set")).toHaveLength(2);
   });
 
-  it("shows an expired session as a Sign in toast, and Cancel fails the request with no popup", async () => {
+  it("shows an expired session as a Sign in dialog above an open modal, and Cancel or close fails the request with no popup", async () => {
     renderApp();
     await room("Games");
+    await openCreate("New Room");
+    await dialog("New Room");
     redirectOnce("/op/pause.set");
     const open = vi.spyOn(window, "open");
     const call = callOp("pause.set", { paused: true }).catch((error: unknown) => error);
-    const toast = (await screen.findByText("Your login session expired.")).closest(".toast") as HTMLElement;
-    expect(within(toast).getByRole("button", { name: "Sign in" })).toBeTruthy();
-    await userEvent.click(within(toast).getByRole("button", { name: "Cancel" }));
+    const prompt = await dialog("Sign in again");
+    expect(
+      within(prompt).getByText("Your login session expired. Sign in to finish this action."),
+    ).toBeTruthy();
+    expect(within(prompt).getByRole("button", { name: "Sign in" })).toBeTruthy();
+    await userEvent.click(within(prompt).getByRole("button", { name: "Cancel" }));
     expect(await call).toMatchObject({ status: 401, message: SESSION_EXPIRED });
-    expect(screen.queryByText("Your login session expired.")).toBeNull();
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Sign in again" })).toBeNull());
+    expect(open).not.toHaveBeenCalled();
+
+    redirectOnce("/op/passkey/pause.set");
+    const closed = callOp("pause.set", { paused: true }, { passkey: true }).catch((error: unknown) => error);
+    const passkey = await dialog("Confirm your passkey");
+    fireEvent(passkey, new Event("close"));
+    expect(await closed).toMatchObject({ status: 401, message: "Passkey confirmation cancelled." });
     expect(open).not.toHaveBeenCalled();
   });
 });

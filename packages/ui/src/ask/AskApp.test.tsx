@@ -197,7 +197,7 @@ describe("AskApp", () => {
     expect(status()).toBe("APPROVED");
   });
 
-  it("Cancel on the passkey prompt rolls the approval back and opens no popup", async () => {
+  it("Dismiss on the passkey prompt rolls the approval back and opens no popup", async () => {
     const { source } = await mount([makeAsk({ needsPasskey: true })]);
     source.answer.mockImplementationOnce((input, options) => callOp("ask.answer", input, options));
     vi.stubGlobal(
@@ -206,9 +206,9 @@ describe("AskApp", () => {
     );
     const open = vi.spyOn(window, "open");
     await press(/^Approve/);
-    await press("Cancel");
+    await press("Dismiss");
     expect(status()).toBe("PENDING");
-    expect(screen.getByText(/Passkey confirmation cancelled\./)).toBeTruthy();
+    expect(screen.getByText("Passkey confirmation cancelled.")).toBeTruthy();
     expect(open).not.toHaveBeenCalled();
   });
 

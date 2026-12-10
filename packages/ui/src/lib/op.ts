@@ -157,6 +157,8 @@ interface Waiting {
   prompt: PendingLogin;
   readonly done: Promise<void>;
   readonly settle: (error: Error | null) => void;
+  readonly readyTimer: ReturnType<typeof setTimeout>;
+  waiters: number;
   close?: () => void;
 }
 
@@ -170,6 +172,7 @@ const emit = () => listeners.forEach((listener) => listener(shown()));
 function settleWaiting(kind: LoginPromptKind, error: Error | null) {
   const entry = waiting.get(kind);
   if (entry === undefined) return;
+  clearTimeout(entry.readyTimer);
   waiting.delete(kind);
   entry.settle(error);
   emit();
@@ -182,42 +185,86 @@ function settleWaiting(kind: LoginPromptKind, error: Error | null) {
 export function subscribeLoginPrompt(listener: (prompt: PendingLogin | null) => void): () => void {
   listeners.add(listener);
   listener(shown());
-  return () => listeners.delete(listener);
+  return () => {
+    listeners.delete(listener);
+    if (listeners.size === 0 && waiting.size > 0) {
+      for (const [kind, entry] of waiting) {
+        entry.close?.();
+        settleWaiting(kind, new OpTransportError(401, LOGINS[kind].unavailable));
+      }
+    }
+  };
 }
 
-/** Waits until the user finishes the login of `kind` through the page's prompt. */
-function waitForLogin(kind: LoginPromptKind): Promise<void> {
+/** Waits until the user finishes the login of `kind` through the page's prompt, respecting `signal`. */
+function waitForLogin(kind: LoginPromptKind, signal?: AbortSignal | null): Promise<void> {
+  if (signal?.aborted) return Promise.reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
   const spec = LOGINS[kind];
   if (listeners.size === 0) return Promise.reject(new OpTransportError(401, spec.unavailable));
-  const existing = waiting.get(kind);
-  if (existing !== undefined) return existing.done;
-  let settle: Waiting["settle"] = () => {};
-  const done = new Promise<void>((resolve, reject) => {
-    settle = (error) => (error === null ? resolve() : reject(error));
+  let entry = waiting.get(kind);
+  if (entry === undefined) {
+    let settle: Waiting["settle"] = () => {};
+    const done = new Promise<void>((resolve, reject) => {
+      settle = (error) => (error === null ? resolve() : reject(error));
+    });
+    const prompt = (status: PendingLogin["status"]): PendingLogin => ({
+      kind,
+      startPath: spec.startPath,
+      status,
+      open: () => {
+        if (waiting.get(kind) !== created || created.close) return;
+        clearTimeout(created.readyTimer);
+        // A blocked popup fails the waiting requests through `settleWaiting`; a later click asks again.
+        openLoginPopup(kind, (close) => {
+          created.close = close;
+          created.prompt = prompt("waiting");
+          emit();
+        }).catch(() => {});
+      },
+      cancel: () => {
+        if (waiting.get(kind) !== created) return;
+        created.close?.();
+        settleWaiting(kind, new OpTransportError(401, spec.cancelled));
+      },
+    });
+    const created: Waiting = {
+      prompt: prompt("ready"),
+      done,
+      settle: (error) => settle(error),
+      readyTimer: setTimeout(
+        () => settleWaiting(kind, new OpTransportError(401, spec.timedOut)),
+        LOGIN_TIMEOUT_MS,
+      ),
+      waiters: 0,
+    };
+    waiting.set(kind, created);
+    entry = created;
+    emit();
+  }
+  entry.waiters += 1;
+  if (!signal) return entry.done;
+  const active = entry;
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      active.waiters -= 1;
+      if (active.waiters <= 0 && waiting.get(kind) === active) {
+        active.close?.();
+        settleWaiting(kind, new OpTransportError(401, spec.cancelled));
+      }
+      reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    active.done.then(
+      () => {
+        signal.removeEventListener("abort", onAbort);
+        resolve();
+      },
+      (error: unknown) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
+    );
   });
-  const prompt = (status: PendingLogin["status"]): PendingLogin => ({
-    kind,
-    startPath: spec.startPath,
-    status,
-    open: () => {
-      if (waiting.get(kind) !== entry || entry.close) return;
-      // A blocked popup fails the waiting requests through `settleWaiting`; a later click asks again.
-      openLoginPopup(kind, (close) => {
-        entry.close = close;
-        entry.prompt = prompt("waiting");
-        emit();
-      }).catch(() => {});
-    },
-    cancel: () => {
-      if (waiting.get(kind) !== entry) return;
-      entry.close?.();
-      settleWaiting(kind, new OpTransportError(401, spec.cancelled));
-    },
-  });
-  const entry: Waiting = { prompt: prompt("ready"), done, settle: (error) => settle(error) };
-  waiting.set(kind, entry);
-  emit();
-  return done;
 }
 
 /**
@@ -234,7 +281,7 @@ export async function fetchWithAuthRedirect(
   const requestInit: RequestInit = { ...init, credentials: "same-origin", redirect: "manual" };
   const first = await fetch(url, requestInit);
   if (!isRedirectResponse(first)) return first;
-  await waitForLogin(passkey ? "passkey" : "session");
+  await waitForLogin(passkey ? "passkey" : "session", requestInit.signal);
   const second = await fetch(url, requestInit);
   if (isRedirectResponse(second)) {
     throw new OpTransportError(
