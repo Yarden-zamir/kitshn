@@ -4,6 +4,7 @@ import { capabilityCard, type CardSpec } from "./capability-card.ts";
 import {
   DEPLOY_SET_ID,
   DEPLOY_SET_NAME,
+  KERNEL_SETS,
   PLACE_SETS,
   GraphError,
   buildGraph,
@@ -42,6 +43,7 @@ import {
   demoJobs,
   demoLogs,
 } from "./demo-exec.ts";
+import { demoEvents } from "./demo-events.ts";
 import { demoFetchMeta } from "./demo-meta.ts";
 import {
   DEMO_ENV_CARDS,
@@ -321,6 +323,18 @@ export function demoGraph(now: number): GraphInput {
         kind: "set",
         ...auto,
         memberIds: ["t3-studio" as MemberId],
+      })),
+      // The sets that the kernel keeps from the verifier of each leaf.
+      ...(
+        [
+          [KERNEL_SETS.people, ["you", "dana", "sam"]],
+          [KERNEL_SETS.machines, ["t3-studio", "pi-agent"]],
+          [KERNEL_SETS.repos, ["riffle-repo"]],
+        ] as const
+      ).map(([auto, memberIds]): Member => ({
+        kind: "set",
+        ...auto,
+        memberIds: [...memberIds] as MemberId[],
       })),
     ],
     wires: [
@@ -1012,6 +1026,7 @@ export function demoRoomsSource({
     jobs,
     runAction: jobs.run,
     actionSchedules: demoActionSchedules(wait),
+    events: demoEvents(wait),
     stores,
     recipes: demoRecipes(wait),
     devices,

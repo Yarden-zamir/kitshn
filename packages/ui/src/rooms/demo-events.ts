@@ -1,0 +1,256 @@
+// The demo of the Events of a card: subscriptions of the repo card example/riffle (a CI build with an all-offline
+// fallback to GitHub Actions, a pull request check with an untrusted-fork fallback, a Check Run op of dana's whose
+// command you do not read), of riffle and of studio, and deliveries in every state. Replay, Cancel and Delete change
+// the demo state as the Worker would.
+import type {
+  CardId,
+  DeliveryState,
+  DeliveryView,
+  EventEnvelope,
+  MemberId,
+  SubscriptionSpec,
+  SubscriptionView,
+} from "@kitshn/core/client";
+import type { PluginOpResult } from "../lib/op.ts";
+import { DEMO_VIEWER } from "../ask/demo.ts";
+import type { EventsSource } from "./events.ts";
+
+const MINUTE = 60_000;
+const SHA = "9f3c2a1d84e6b0c55f1a2e3d4c5b6a7980f1e2d3";
+
+const dispatch = (workflow: string) => ({
+  op: "github.dispatch",
+  input: { cardId: "riffle-gh", workflow, ref: "main" },
+});
+
+const subscription = (
+  id: string,
+  spec: Partial<SubscriptionSpec> & Pick<SubscriptionSpec, "on" | "handler">,
+  owner: string = DEMO_VIEWER,
+  at = 0,
+): SubscriptionView => ({
+  id,
+  owner,
+  spec: { where: { subject: "riffle-gh" as CardId }, ...spec } as SubscriptionSpec,
+  createdAt: at,
+  updatedAt: at,
+});
+
+function seed(now: number): { subscriptions: SubscriptionView[]; deliveries: DeliveryView[] } {
+  const subscriptions = [
+    subscription("sub-ci", {
+      on: "github.pushed",
+      where: { subject: "riffle-gh" as CardId, match: { branch: "main" } },
+      runOn: "place:docker" as MemberId,
+      handler: { kind: "recipe", repo: "riffle-gh" as CardId, export: "ci" },
+      debounce: { key: "branch", period: 30_000 },
+      fallback: { when: "all-offline", ...dispatch("ci.yml") },
+    }),
+    subscription("sub-pr", {
+      on: "github.pr_synced",
+      runOn: "t3-studio" as MemberId,
+      handler: { kind: "command", run: "bun install && bun test" },
+      concurrency: { mode: "cancel-previous", key: "pr" },
+      fallback: { when: "untrusted-fork", ...dispatch("pr.yml") },
+    }),
+    subscription(
+      "sub-check",
+      {
+        on: "github.pr_synced",
+        handler: {
+          kind: "op",
+          op: "github.set_check_run",
+          input: { cardId: "riffle-gh", name: "kitshn review", status: "queued" },
+        },
+        trustedAuthorsOnly: false,
+      },
+      "dana",
+    ),
+    subscription("sub-crash", {
+      on: "service.crashed",
+      where: { subject: "riffle" as CardId },
+      handler: { kind: "op", op: "action.run", input: { cardId: "riffle", action: "restart", detach: true } },
+    }),
+    subscription(
+      "sub-ended",
+      {
+        on: "job.ended",
+        where: { subject: "riffle" as CardId },
+        runOn: "t3-studio" as MemberId,
+        // A controller of the subject sees someone else's subscription without its command (K-2111).
+        handler: { kind: "command", run: "(only its subscriber reads the command)" },
+      },
+      "dana",
+    ),
+    subscription("sub-login", {
+      on: "place.login",
+      where: { subject: "studio" as CardId },
+      runOn: "t3-studio" as MemberId,
+      handler: { kind: "command", run: "open -a Mail" },
+      offline: true,
+    }),
+  ];
+  let seq = 0;
+  const delivery = (
+    subscriptionId: string,
+    type: EventEnvelope["type"],
+    subject: string,
+    ago: number,
+    state: DeliveryState,
+    more: Partial<DeliveryView> = {},
+    data: Record<string, unknown> = {},
+  ): DeliveryView => {
+    seq += 1;
+    const time = now - ago * MINUTE;
+    return {
+      id: `dl-${seq}`,
+      subscriptionId,
+      event: {
+        id: `ev-${seq}`,
+        source: subject === "studio" ? "place:studio" : "kitshn",
+        type,
+        v: 1,
+        subject,
+        time,
+        seq,
+        causationId: null,
+        depth: 0,
+        data: data as EventEnvelope["data"],
+      },
+      state,
+      attempt: state === "pending" ? 0 : 1,
+      snoozes: 0,
+      placeId: null,
+      nextAt: state === "pending" ? time : null,
+      leaseUntil: state === "leased" ? now + 2 * MINUTE : null,
+      error: null,
+      fallback: false,
+      createdAt: time,
+      updatedAt: time,
+      ...more,
+    } as DeliveryView;
+  };
+  const pushed = { repo: "example/riffle", repoId: "101", ref: "refs/heads/main", branch: "main", sha: SHA };
+  const pr = (number: number, trusted: boolean) => ({
+    repo: "example/riffle",
+    repoId: "101",
+    pr: number,
+    headSha: SHA,
+    fork: !trusted,
+    trusted,
+  });
+  const deliveries = [
+    delivery("sub-ci", "github.pushed", "riffle-gh", 3, "leased", { placeId: "studio" as CardId }, pushed),
+    delivery("sub-pr", "github.pr_synced", "riffle-gh", 9, "pending", {}, pr(415, true)),
+    delivery(
+      "sub-pr",
+      "github.pr_synced",
+      "riffle-gh",
+      26,
+      "succeeded",
+      { fallback: true, attempt: 1, placeId: "place-edge" as CardId },
+      pr(416, false),
+    ),
+    delivery("sub-check", "github.pr_synced", "riffle-gh", 26, "succeeded", {}, pr(416, false)),
+    delivery(
+      "sub-ci",
+      "github.pushed",
+      "riffle-gh",
+      55,
+      "failed",
+      { attempt: 6, snoozes: 2, placeId: "studio" as CardId, error: "Failed after 4 attempts." },
+      pushed,
+    ),
+    delivery(
+      "sub-ci",
+      "github.pushed",
+      "riffle-gh",
+      90,
+      "succeeded",
+      { fallback: true, placeId: "place-edge" as CardId },
+      pushed,
+    ),
+    delivery(
+      "sub-pr",
+      "github.pr_synced",
+      "riffle-gh",
+      130,
+      "canceled",
+      { error: "Canceled by the newer event ev-2." },
+      pr(415, true),
+    ),
+    delivery(
+      "sub-ci",
+      "github.pushed",
+      "riffle-gh",
+      200,
+      "dropped",
+      { error: "Debounced by the newer event ev-6." },
+      pushed,
+    ),
+    delivery("sub-crash", "service.crashed", "riffle", 42, "succeeded", { placeId: "place-edge" as CardId }),
+    delivery("sub-ended", "job.ended", "riffle", 61, "succeeded", { placeId: "studio" as CardId }),
+    delivery("sub-login", "place.login", "studio", 480, "failed", {
+      placeId: "studio" as CardId,
+      error: "exit 1",
+    }),
+  ];
+  // A chain of handlers that publish stops at depth 4: a dead letter that its subscriber can replay.
+  const deep = delivery("sub-crash", "service.crashed", "riffle", 300, "dead", {
+    error: "Loop guard: the event is 4 handlers deep.",
+    attempt: 0,
+  });
+  deliveries.push({ ...deep, event: { ...deep.event, causationId: "dl-9", depth: 4 } });
+  return { subscriptions, deliveries };
+}
+
+const ok: PluginOpResult = { ok: true, data: {} };
+const refuse = (message: string): PluginOpResult => ({ ok: false, error: { code: "invalid", message } });
+
+export function demoEvents(wait: () => Promise<unknown>, now = Date.now()): EventsSource {
+  let state = seed(now);
+  const change = (deliveryId: string, next: Partial<DeliveryView>) => {
+    state = {
+      ...state,
+      deliveries: state.deliveries.map((each) =>
+        each.id === deliveryId ? { ...each, ...next, updatedAt: Date.now() } : each,
+      ),
+    };
+  };
+  const find = (deliveryId: string) => state.deliveries.find((each) => each.id === deliveryId);
+  return {
+    async list() {
+      await wait();
+      return state;
+    },
+    async deleteSubscription(subscriptionId) {
+      await wait();
+      state = {
+        subscriptions: state.subscriptions.filter((each) => each.id !== subscriptionId),
+        deliveries: state.deliveries.filter((each) => each.subscriptionId !== subscriptionId),
+      };
+      return ok;
+    },
+    async replay(deliveryId) {
+      await wait();
+      const row = find(deliveryId);
+      if (row === undefined || ["pending", "leased", "succeeded"].includes(row.state))
+        return refuse("Only a delivery that failed, died, was canceled or dropped runs again.");
+      change(deliveryId, { state: "pending", snoozes: 0, error: null, nextAt: Date.now() });
+      return ok;
+    },
+    async cancel(deliveryId) {
+      await wait();
+      const row = find(deliveryId);
+      if (row === undefined || (row.state !== "pending" && row.state !== "leased"))
+        return refuse("Only an open delivery cancels.");
+      change(deliveryId, {
+        state: "canceled",
+        leaseUntil: null,
+        nextAt: null,
+        error: `Canceled by ${DEMO_VIEWER}.`,
+      });
+      return ok;
+    },
+  };
+}

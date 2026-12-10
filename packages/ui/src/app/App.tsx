@@ -57,6 +57,7 @@ import {
 import { AccessMatrix } from "../rooms/AccessMatrix.tsx";
 import { CardCapabilities } from "../rooms/CardCapabilities.tsx";
 import { CardOps } from "../rooms/AppOps.tsx";
+import { CardEvents } from "../rooms/CardEvents.tsx";
 import { CardDisplaySettings, CardSitePreview } from "../rooms/CardSite.tsx";
 import { displayOf } from "../rooms/display.ts";
 import type { Layout } from "../rooms/grid.ts";
@@ -1305,6 +1306,13 @@ function CardPanel({
           gateOptions={gateOpts}
           refreshKey={activity === undefined ? "" : `${activity.id} ${activity.state}`}
           onRemoved={onAppRemoved}
+        />
+        <CardEvents
+          card={card}
+          graph={graph}
+          viewer={snapshot.viewer}
+          source={source.events}
+          refreshKey={activity === undefined ? "" : `${activity.id} ${activity.state}`}
         />
         <CardValues key={card.id} card={card} open={vault}>
           <StoreEditor card={card} stores={source.stores} run={store.run} graph={graph} nav={nav} />

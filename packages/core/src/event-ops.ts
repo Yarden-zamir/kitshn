@@ -176,7 +176,9 @@ const DeliveryView = Schema.Struct({
   subscriptionId: Id,
   event: EventEnvelopeSchema,
   state: Schema.Literals(DELIVERY_STATES),
+  /** The leases so far: the fencing token. A snooze gives its lease back, so `snoozes` of them spent no attempt. */
   attempt: Count,
+  snoozes: Count,
   placeId: Schema.NullOr(CardId),
   nextAt: Schema.NullOr(Time),
   leaseUntil: Schema.NullOr(Time),

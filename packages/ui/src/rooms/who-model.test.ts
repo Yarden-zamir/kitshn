@@ -67,12 +67,22 @@ describe("memberSummaries", () => {
     const rows = memberSummaries(graph, [], NOW);
     const names = (query: string, filter: Parameters<typeof filterMembers>[2] = "all") =>
       filterMembers(rows, query, filter).map((row) => row.member.name);
-    expect(names("", "set")).toEqual(["agents", "Deploy machines", "Docker", "family", "Linux", "owners"]);
+    expect(names("", "set")).toEqual([
+      "agents",
+      "Deploy machines",
+      "Docker",
+      "family",
+      "Linux",
+      "Machines",
+      "owners",
+      "People",
+      "Repos",
+    ]);
     expect(names("", "everyone")).toEqual(["Everyone"]);
     expect(names("", "place")).toEqual(["agent on pi", "t3 on studio"]);
     expect(names("example/riffle", "repo")).toEqual(["example/riffle"]);
-    // `family` holds sam.
-    expect(names("sam", "set")).toEqual(["family"]);
+    // `family` holds sam, and so does the automated set of every person.
+    expect(names("sam", "set")).toEqual(["family", "People"]);
     // dana reaches Media; so do the members that reach Home lab, its parent.
     expect(names("media", "person")).toContain("dana");
   });
@@ -110,7 +120,7 @@ describe("memberGroupsOf", () => {
       ],
     });
     const groups = memberGroupsOf(nested, M("dana"));
-    expect(groups.direct.map((set) => set.name)).toEqual(["family"]);
+    expect(groups.direct.map((set) => set.name)).toEqual(["family", "People"]);
     expect(groups.indirect.map(({ set, via }) => `${set.name} via ${via.name}`)).toEqual([
       "household via family",
     ]);

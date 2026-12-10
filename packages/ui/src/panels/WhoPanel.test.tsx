@@ -83,10 +83,30 @@ describe("WhoPanel", () => {
       within(list)
         .getAllByRole("group")
         .map((group) => group.getAttribute("aria-label")),
-    ).toEqual(["Public", "Accounts", "Groups", "People", "Devices & Tokens", "Machines", "Repos"]);
+    ).toEqual([
+      "Public",
+      "Accounts",
+      "Groups",
+      "People",
+      "Devices & Tokens",
+      "Machines",
+      "Repos",
+      "Auto sets",
+    ]);
     expect(within(list).getByRole("option", { name: /^family/ }).textContent).toContain("dana, sam");
     await userEvent.click(within(panel).getByRole("button", { name: /^Groups/ }));
-    expect(names(list)).toEqual(["agents", "Deploy machines", "Docker", "family", "Linux", "owners"]);
+    // A kind filter lists the automated sets with the others.
+    expect(names(list)).toEqual([
+      "agents",
+      "Deploy machines",
+      "Docker",
+      "family",
+      "Linux",
+      "Machines",
+      "owners",
+      "People",
+      "Repos",
+    ]);
     await userEvent.click(within(panel).getByRole("button", { name: /^All/ }));
     await userEvent.type(within(panel).getByRole("searchbox", { name: "Search members" }), "dana@");
     expect(names(list)).toEqual(["dana"]);
@@ -282,8 +302,50 @@ describe("WhoPanel", () => {
     expect(devices.revoke).toHaveBeenCalledWith("claude-laptop");
   });
 
+  it("keeps the automated sets in a collapsed Auto sets group that opens and closes", async () => {
+    const { list } = setup();
+    const toggle = within(list).getByRole("button", { name: /Auto sets/ });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(toggle.textContent).toContain("5");
+    const groups = () => within(within(list).getByRole("group", { name: "Groups" })).getAllByRole("option");
+    expect(groups().map((option) => option.querySelector("strong")?.textContent)).toEqual([
+      "agents",
+      "Deploy machines",
+      "family",
+      "owners",
+    ]);
+    expect(within(list).queryByRole("option", { name: /^Docker/ })).toBeNull();
+    await userEvent.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    const auto = within(within(list).getByRole("group", { name: "Auto sets" })).getAllByRole("option");
+    expect(auto.map((option) => option.querySelector("strong")?.textContent)).toEqual([
+      "Docker",
+      "Linux",
+      "Machines",
+      "People",
+      "Repos",
+    ]);
+    await userEvent.click(toggle);
+    expect(within(list).queryByRole("option", { name: /^Docker/ })).toBeNull();
+  });
+
+  it("opens the Auto sets group when the panel opens on an automated set", () => {
+    const { list } = setup({ initialMemberId: M("place:docker") });
+    expect(
+      within(list)
+        .getByRole("button", { name: /Auto sets/ })
+        .getAttribute("aria-expanded"),
+    ).toBe("true");
+    expect(
+      within(list)
+        .getByRole("option", { name: /^Docker/ })
+        .getAttribute("aria-selected"),
+    ).toBe("true");
+  });
+
   it("shows an automated set read-only, and keeps a place set off Wires and Deploy machines from Delete", async () => {
-    const { inspector, open } = setup();
+    const { inspector, list, open } = setup();
+    await userEvent.click(within(list).getByRole("button", { name: /Auto sets/ }));
     await open("Docker");
     expect(within(inspector).getByText("Kept by kitshn")).toBeTruthy();
     expect(within(inspector).queryByRole("button", { name: "+ Add a member" })).toBeNull();
@@ -294,6 +356,11 @@ describe("WhoPanel", () => {
     expect(
       within(inspector).getAllByText("Docker picks machines for runOn and holds no Wire.").length,
     ).toBeGreaterThan(0);
+    // A kernel set comes from the verifier of each leaf, so a Wire may name it.
+    await open("People");
+    expect(within(inspector).getByText("Kept by kitshn")).toBeTruthy();
+    expect(within(inspector).getAllByRole("button", { name: "+ Grant access" }).length).toBeGreaterThan(0);
+    expect(within(inspector).queryByRole("button", { name: "+ Add a member" })).toBeNull();
     await open("Deploy machines");
     expect(within(inspector).getByRole("button", { name: "+ Add a member" })).toBeTruthy();
     expect(within(inspector).queryByRole("button", { name: /Delete group/ })).toBeNull();

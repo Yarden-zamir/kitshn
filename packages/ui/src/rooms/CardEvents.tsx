@@ -1,0 +1,189 @@
+// The Events section of a card panel (docs/v3/architecture.md section 1.6): the subscriptions about the card or its
+// Room, each with what it runs and where, and their deliveries newest first with a state badge, the attempts and the
+// error. The subscriber replays a delivery that ended; anyone who sees one cancels it while it is open. The Worker
+// decides each of them again.
+import type { Card, DeliveryView, Graph, MemberId, SubscriptionView } from "@kitshn/core/client";
+import { useState } from "react";
+import { resultNotice, type PluginOpResult } from "../lib/op.ts";
+import { messageOf, useLoad, when } from "../panels/load.tsx";
+import { Button } from "../primitives/Button.tsx";
+import { Tag } from "../primitives/Tag.tsx";
+import {
+  DELIVERY_BADGE,
+  attemptsText,
+  canCancel,
+  canReplay,
+  cardEvents,
+  handlerText,
+  runOnText,
+  type EventsSource,
+} from "./events.ts";
+import "./events.css";
+
+export interface CardEventsProps {
+  readonly card: Card;
+  readonly graph: Graph;
+  readonly viewer: MemberId;
+  readonly source: EventsSource;
+  /** Changes when the map changes (a subscription made or deleted elsewhere), so the section loads again. */
+  readonly refreshKey: string;
+}
+
+/** The deliveries that one card shows at once; the CLI lists more (`deliveries.list`). */
+const SHOWN_DELIVERIES = 20;
+
+/** Events: nothing for a card that no subscription the viewer sees is about. */
+export function CardEvents(props: CardEventsProps) {
+  const { card, graph, viewer, source, refreshKey } = props;
+  const loaded = useLoad(() => source.list(), `${card.id} ${refreshKey}`);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  if (loaded.state.status === "loading") return null;
+  if (loaded.state.status === "failed")
+    return <p className="muted card-ops-hint">Events are hidden: {loaded.state.message}</p>;
+  const { subscriptions, deliveries } = cardEvents(graph, card, loaded.state.data);
+  if (subscriptions.length === 0) return null;
+  const byId = new Map(subscriptions.map((each) => [each.id, each]));
+
+  const act = async (key: string, call: () => Promise<PluginOpResult>, done: string) => {
+    setBusy(key);
+    try {
+      const result = await call();
+      setNotice(resultNotice(result) ?? done);
+      if (result.ok) loaded.reload();
+    } catch (error) {
+      setNotice(`Could not reach kitshn: ${messageOf(error)}`);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  return (
+    <section className="card-ops card-events" aria-label="Events">
+      <div className="label">Events</div>
+      <ul className="ops-list" aria-label="Subscriptions">
+        {subscriptions.map((subscription) => (
+          <SubscriptionRow
+            key={subscription.id}
+            graph={graph}
+            card={card}
+            subscription={subscription}
+            busy={busy === subscription.id}
+            onDelete={() =>
+              void act(
+                subscription.id,
+                () => source.deleteSubscription(subscription.id),
+                `Deleted the subscription to ${subscription.spec.on}.`,
+              )
+            }
+          />
+        ))}
+      </ul>
+      <div className="label card-events-label">Deliveries</div>
+      {deliveries.length === 0 ? (
+        <p className="muted">No event of this card reached a subscription yet.</p>
+      ) : (
+        <ul className="ops-list" aria-label="Deliveries">
+          {deliveries.slice(0, SHOWN_DELIVERIES).map((delivery) => {
+            const subscription = byId.get(delivery.subscriptionId)!;
+            return (
+              <DeliveryRow
+                key={delivery.id}
+                delivery={delivery}
+                busy={busy === delivery.id}
+                replay={canReplay(delivery, subscription, viewer)}
+                onReplay={() =>
+                  void act(delivery.id, () => source.replay(delivery.id), "The delivery runs again.")
+                }
+                onCancel={() =>
+                  void act(delivery.id, () => source.cancel(delivery.id), "Canceled the delivery.")
+                }
+              />
+            );
+          })}
+        </ul>
+      )}
+      {notice !== null && (
+        <p className="muted card-ops-hint" role="status">
+          {notice}
+        </p>
+      )}
+    </section>
+  );
+}
+
+function SubscriptionRow(props: {
+  readonly graph: Graph;
+  readonly card: Card;
+  readonly subscription: SubscriptionView;
+  readonly busy: boolean;
+  readonly onDelete: () => void;
+}) {
+  const { graph, card, subscription } = props;
+  const { spec } = subscription;
+  const subject = spec.where.subject;
+  const owner = graph.members.get(subscription.owner as MemberId)?.name ?? subscription.owner;
+  return (
+    <li className="ops-item" aria-label={`Subscription to ${spec.on}`}>
+      <div className="ops-item-main">
+        <span className="card-panel-row card-events-tags">
+          <Tag tone="violet">{spec.on}</Tag>
+          <Tag tone="plain">{spec.handler.kind}</Tag>
+          {typeof subject !== "string" && (
+            <Tag tone="stone">{`Room ${graph.rooms.get(subject.room as Card["roomId"])?.name ?? subject.room}`}</Tag>
+          )}
+          {spec.fallback !== undefined && <Tag tone="info">{`fallback ${spec.fallback.when}`}</Tag>}
+          {spec.offline === true && <Tag tone="accent">offline</Tag>}
+        </span>
+        <span className="ops-meta mono card-ops-wrap">{handlerText(subscription)}</span>
+        <span className="muted ops-meta">
+          {`on ${runOnText(graph, subscription)} · by ${owner}`}
+          {typeof subject === "string" && subject !== card.id ? ` · about ${subject}` : ""}
+        </span>
+      </div>
+      <Button size="sm" variant="danger" disabled={props.busy} onClick={props.onDelete}>
+        Delete
+      </Button>
+    </li>
+  );
+}
+
+function DeliveryRow(props: {
+  readonly delivery: DeliveryView;
+  readonly busy: boolean;
+  readonly replay: boolean;
+  readonly onReplay: () => void;
+  readonly onCancel: () => void;
+}) {
+  const { delivery } = props;
+  const badge = DELIVERY_BADGE[delivery.state];
+  const attempts = attemptsText(delivery);
+  return (
+    <li className="ops-item" aria-label={`${delivery.event.type} ${badge.text}`}>
+      <div className="ops-item-main">
+        <span className="card-panel-row card-events-tags">
+          <Tag tone={badge.tone}>{badge.text}</Tag>
+          <Tag tone="violet">{delivery.event.type}</Tag>
+          {delivery.fallback && <Tag tone="info">fallback</Tag>}
+          {delivery.event.depth > 0 && <Tag tone="plain">{`depth ${delivery.event.depth}`}</Tag>}
+        </span>
+        <span className="muted ops-meta">
+          {when(delivery.event.time)}
+          {attempts === null ? "" : ` · ${attempts}`}
+          {delivery.placeId === null ? "" : ` · ${delivery.placeId}`}
+        </span>
+        {delivery.error !== null && <span className="ops-meta mono card-ops-wrap">{delivery.error}</span>}
+      </div>
+      {props.replay && (
+        <Button size="sm" disabled={props.busy} onClick={props.onReplay}>
+          Replay
+        </Button>
+      )}
+      {canCancel(delivery) && (
+        <Button size="sm" disabled={props.busy} onClick={props.onCancel}>
+          Cancel
+        </Button>
+      )}
+    </li>
+  );
+}

@@ -335,6 +335,7 @@ const toView = (row: DeliveryRow): DeliveryView => ({
   event: JSON.parse(row.event) as EventEnvelope,
   state: row.state,
   attempt: row.attempt,
+  snoozes: row.snoozes,
   placeId: row.place_id as CardId | null,
   nextAt: row.next_at,
   leaseUntil: row.lease_until,
