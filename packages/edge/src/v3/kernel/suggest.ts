@@ -14,7 +14,8 @@ import {
   type Target,
   type WireGrant,
   isPlaceCard,
-  capabilityConfig,
+  isSelfReportedSet,
+  SELF_REPORTED_SET_MESSAGE,
 } from "@kitshn/core";
 import { Schema } from "effect";
 import { expiresInMs, type Suggest } from "../../../../kitshn/src/v3/recipe.ts";
@@ -72,12 +73,6 @@ const memberByName = (graph: Graph, name: string): MemberId | null => {
   return null;
 };
 
-const placeLabels = (body: unknown): string[] => {
-  const labels =
-    typeof body === "object" && body !== null ? (body as Record<string, unknown>)["labels"] : undefined;
-  return Array.isArray(labels) ? labels.filter((label): label is string => typeof label === "string") : [];
-};
-
 export function resolveSuggest(graph: Graph, suggest: Suggest | null | undefined): ResolvedSuggest {
   const roomName = suggest?.room;
   const roomId = roomName === undefined ? null : findRoom(graph, roomName);
@@ -98,7 +93,11 @@ export function resolveSuggest(graph: Graph, suggest: Suggest | null | undefined
         ...entry,
         skipped:
           entry.skipped ??
-          (wire.asks !== undefined && asks === null ? `no Member ${wire.asks} to ask` : null),
+          (wire.asks !== undefined && asks === null
+            ? `no Member ${wire.asks} to ask`
+            : asks !== null && isSelfReportedSet(graph.members.get(asks))
+              ? `${wire.asks} ${SELF_REPORTED_SET_MESSAGE}`
+              : null),
       });
     const who = wire.who;
     switch (who.kind) {
@@ -118,7 +117,12 @@ export function resolveSuggest(graph: Graph, suggest: Suggest | null | undefined
           whoKind: "member",
           memberId,
           create: null,
-          skipped: memberId === null ? `no Member named ${who.name}` : null,
+          skipped:
+            memberId === null
+              ? `no Member named ${who.name}`
+              : isSelfReportedSet(graph.members.get(memberId))
+                ? `${who.name} ${SELF_REPORTED_SET_MESSAGE}`
+                : null,
         });
         break;
       }
@@ -148,13 +152,9 @@ export function resolveSuggest(graph: Graph, suggest: Suggest | null | undefined
       }
       case "machine": {
         const places = [...graph.cards.values()].filter(
-          (card) =>
-            isPlaceCard(card) &&
-            ("name" in who
-              ? cardTitle(card).toLowerCase() === who.name.toLowerCase()
-              : who.labels.every((label) => placeLabels(capabilityConfig(card, "place")).includes(label))),
+          (card) => isPlaceCard(card) && cardTitle(card).toLowerCase() === who.name.toLowerCase(),
         );
-        const what = "name" in who ? who.name : `labels ${who.labels.join(", ")}`;
+        const what = who.name;
         if (places.length === 0)
           push({
             label: what,
@@ -201,6 +201,9 @@ export const defaultWires = (wires: readonly SuggestedWireView[]): ApprovedWire[
 export function approvedWireProblem(graph: Graph, wire: ApprovedWire): string | null {
   if ("memberId" in wire.who && !graph.members.has(wire.who.memberId))
     return `No Member ${wire.who.memberId}.`;
+  for (const memberId of ["memberId" in wire.who ? wire.who.memberId : null, wire.asks])
+    if (memberId !== null && isSelfReportedSet(graph.members.get(memberId)))
+      return `${nameOf(graph, memberId)} ${SELF_REPORTED_SET_MESSAGE}.`;
   if ("create" in wire.who) {
     const { verifier, externalId } = wire.who.create;
     if (verifier === "person" && !/^[^\s@]{1,64}@[^\s@]{1,253}$/.test(externalId))

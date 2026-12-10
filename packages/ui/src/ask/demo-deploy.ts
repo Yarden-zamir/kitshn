@@ -45,8 +45,7 @@ const MACHINES = [
     id: "studio" as CardId,
     label: "studio",
     detail: "linux arm64",
-    labels: ["deploy", "docker"],
-    factLabels: ["os:linux", "arch:arm64"],
+    sets: ["Deploy machines", "Docker"],
     online: true,
     canApprove: true,
   },
@@ -54,8 +53,7 @@ const MACHINES = [
     id: "pi" as CardId,
     label: "pi",
     detail: "offline 3h",
-    labels: ["deploy", "docker"],
-    factLabels: [],
+    sets: ["Deploy machines", "Docker"],
     online: false,
     canApprove: true,
   },
@@ -71,7 +69,7 @@ export function demoDeployAsks(now: number): AskView[] {
     needsPasskey: false,
     expiresAt: now + 45 * MINUTE,
     state: { status: "pending" },
-    placeRunsOn: ["docker"],
+    placeRunsOn: "Docker",
     chosenPlaceId: null,
   } as const;
   return [

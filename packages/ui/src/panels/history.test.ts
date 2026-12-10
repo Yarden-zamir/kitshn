@@ -163,7 +163,6 @@ describe("CHANGE_WORDS", () => {
       "card.create": "card.create file notes in home-lab",
       "card.delete": "card.delete file notes",
       "card.set_data": "card.set_data riffle note",
-      "place.set_labels": "place.set_labels studio deploy",
       "place.set_ingress": "place.set_ingress studio lan",
       "card.set_place": "card.set_place app place-edge",
       "room.create": "room.create Games",
@@ -178,6 +177,9 @@ describe("CHANGE_WORDS", () => {
       "pause.set": "pause.set off",
       "ask.answer": "ask.answer a1 1h",
       "change.undo": "change.undo 4",
+      "subscriptions.create": "subscriptions.create s1 job.ended card:riffle",
+      "subscriptions.update": "subscriptions.update s1 job.ended card:riffle",
+      "subscriptions.delete": "subscriptions.delete s1 job.ended room:games",
     };
     expect(Object.keys(samples).sort()).toEqual(Object.keys(CHANGE_WORDS).sort());
     for (const [op, summary] of Object.entries(samples)) {

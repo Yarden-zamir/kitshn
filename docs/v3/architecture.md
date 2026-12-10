@@ -27,7 +27,7 @@ A **Place** is a host that runs workloads: either a **machine** (daemon) or the 
 
 ### 1.2 The 8-capability plugin contract
 
-All plugin operation names are namespaced by plugin: `<plugin>.<op>` (e.g. `compose.deploy`, `compose.logs`, `exec.run`, `secrets.set`). An op pattern of a Wire may name one more segment for a key: `secrets.read.<KEY>`, `secrets.read.*`, `values.read.<KEY>`. Cross-card calls from a plugin go through `/op` as that plugin's Member identity and pass the one rule.
+All plugin operation names are namespaced by plugin: `<plugin>.<op>` (e.g. `compose.deploy`, `compose.logs`, `exec.run`, `secrets.set`). An op pattern of a Wire may name one more segment for a key: `secrets.read.<KEY>`, `secrets.read.*`, `values.read.<KEY>`. An event takes `event:<plugin>.<name>`, `event:<plugin>.*` or `event:*` (section 1.6), so `github.*` never covers `event:github.pushed`; `*` covers both. Cross-card calls from a plugin go through `/op` as that plugin's Member identity and pass the one rule.
 
 | # | Capability | Contract |
 | --- | --- | --- |
@@ -52,6 +52,7 @@ All plugin operation names are namespaced by plugin: `<plugin>.<op>` (e.g. `comp
 | `site` | Edge (built-in) | *(on `site`)* | Active Sites (section 1.5): `configure`, `kv_get`, `kv_set`, `kv_patch`, `kv_delete`, `rows_list`, `rows_mutate`, `sql`, `deliveries`, `replay`, `uploads_stats`, `export`, `import` | The `/_kitshn/*` routes of the `site` card's own host |
 | `actions` | Edge (built-in) | *(on `place` and any card placed on one)* | `configure` (the Actions of the card, K-1781; `control`, plus `exec.run` on the machine for a host Action and `control` with `secrets.read.*` on each card in its `secrets`), `schedules` (`view`): each scheduled Action with its next run and its last run, Job and outcome. The alarm starts a due Action on its 5-field UTC cron as a detached Job of `grantedBy` | None |
 | `clipboard` | Edge (built-in) | *(on `place`, or none)* | `write`, `read`, `clear`: a short-lived text slot in the RAM of the Durable Object only (never SQLite, R2, History or an Ask), the caller's own principal slot or a machine's slot behind `use` | None |
+| `events` / `subscriptions` / `deliveries` | Edge (kernel) | *(any card or Room)* | `events.publish` (the machine that runs the card, for its machine events), `subscriptions.create` / `update` / `delete` / `list`, `deliveries.list` / `replay` / `cancel`, and the lease ops of a machine `deliveries.claim` / `heartbeat` / `complete` (section 1.6) | None |
 | `deploy` | Edge (kernel) | *(any app card)* | `ensure_card`, `preview_ensure`, `preview_remove`, `start` (a Pass of a Session to `<driver>.deploy_bundle` on the machine; the client streams the bundle on its stdin, K-812), `job_status`, `redeploy` | None |
 | `compose` | Machine (built-in) | `compose` | `deploy`, `deploy_bundle` (`session`), `logs`, `logs_live`, `backup` hook, `remove` | `tunnel` (Unix socket default, or free loopback port) |
 | `service` | Machine (built-in) | `service` | `apply` (the command, env and restart policy of one process), `start`, `stop`, `remove`, `status`, `logs` (its spool), `backup` hook | `tunnel` (its loopback `port`) |
@@ -107,6 +108,15 @@ A card with a `workload` whose `data` capability holds an Active Site config (`A
 - **Config:** `site.configure` writes the config. It needs `control` on the site and `use` on every card and store that a hook, an inbound webhook or an op button borrows, and records the caller as `grantedBy`; each delivery checks that grant again. `kitshn deploy` calls it after `files.publish` when the recipe's `site()` holds Active Site fields. The client is `/_kitshn/sdk.js` (`shared/site-sdk.ts`), one ES module with no build.
 - **Lifecycle:** `site.export` and `site.import` move the data as JSON. A deleted site card keeps its `SiteDO` and uploads for 7 days (`SITE_RETENTION_MS`), so Undo restores them; then the kernel purges them.
 
+### 1.6 Events, subscriptions and deliveries
+
+A plugin has three facets: capabilities (what a card holds), ops (a call, 1 to 1) and events (a past fact, 1 to N). The rules with numbers are in [docs/internals/events.md](../internals/events.md).
+
+- **Registry:** `BUILT_IN_EVENTS` in `packages/core/src/events.ts` is closed and typed with Effect Schema (`defineEvent`): `place.login`, `place.wake`, `place.boot` (`control`, may fire offline on the daemon), `job.ended`, `service.crashed`, `github.pushed`, `github.pr_synced`, `github.tagged` (`view`) and `site.submitted` (`use`). Each names its payload (thin ids, never a secret), the `level` that a subscriber needs on the subject, a `version`, and who publishes it: the kernel, or the machine that runs the subject card. An event travels as a CloudEvents-shaped envelope `{ id, source, type, v, subject, time, seq, causationId, depth, data }`.
+- **Subscriptions:** `subscriptions.create` names an event type, a subject (one card, or a Room with its Folders), an optional `match` of payload fields, a handler (`command` or `recipe` on a machine of `runOn`, or one `op`), and the policies `concurrency` (`queue`, `cancel-previous`, `drop`, with `limit` and `key`), `debounce` (trailing), `throttle` (leading), `retry`, `onLost`, `catchUp` and `startTimeout`. `runOn` is a `RunOnTarget`: one Member, an ordered list or `{ allOf }` (section 2.6). The subscriber needs `event:<type>` at the level of the event on the subject, with no passkey and no Ask; only the machines of `runOn` on which it holds `exec.run` run its handler, and it needs at least one. kitshn checks again at every publish, lease and heartbeat. History records each change of a subscription, and only its subscriber changes it, replays its deliveries and reads its command.
+- **Deliveries:** the Durable Object keeps the subscriptions in memory, so an event that nobody takes costs no row; a publish writes one `deliveries` row per subscription that takes it, deduplicated by `(subscription_id, event_source, event_id)`. A daily row budget stops the fan-out before the free plan's limit. A machine leases a due delivery for 2 minutes (`deliveries.claim`); each lease counts an `attempt`, which every heartbeat and end must carry, so a late report of a lost lease is `fenced`. A handler ends with `ack`, `retry` (spends an attempt), `snooze` (spends none) or `term` (dead letter). A chain of handlers stops at depth 4. The one alarm wakes for leases that run out, retries and `startTimeout`, and the object arms it again when it starts. A Pause halts dispatch and keeps the deliveries.
+- **Known limit:** the runners of handlers on machines and of `op` handlers (until then `subscriptions.create` refuses an `op` handler), the offline triggers of the daemon, and the GitHub events come with the next steps (events PR B and C).
+
 ---
 
 ## 2. Trust, identity, Wires, and the one rule
@@ -128,7 +138,7 @@ Geometric `Circle (x, y, r)` containment is removed completely. `Group` and `Mem
     targetId: RoomId | CardId;
     who: MemberId;
     level: "view" | "use" | "control";
-    ops: string[] | null;       // null = full level; non-null = only these ops: an op name, "<plugin>.*" or "*"
+    ops: string[] | null;       // null = full level; non-null = only these ops: an op name, "<plugin>.*", "*" or an event "event:<plugin>.<name>"
     needsPasskey: boolean;
     asks: MemberId | null;      // null = run immediately; MemberId = ask this Member first
     endsAt: number | null;      // epoch ms; null = permanent
@@ -139,6 +149,7 @@ Geometric `Circle (x, y, r)` containment is removed completely. `Group` and `Mem
     - `effectiveWires(card) = wiresOn(card) ∪ effectiveWires(card.roomId)`
   - **Private safety:** Dragging a card into `Private` clears its direct Card Wires by default (undoable); moving between shared Rooms prompts whether to keep or clear direct Wires.
 - **Member:** A **leaf** (`person`, `token`, `repo`, future SSO), an **identity** (one person or account behind several leaves, such as an email and phone tokens; the map calls it an account) or a **set** (named group containing other Members, cycle-free, expanded transitively). An identity holds only leaves, never `everyone`, and a leaf sits in at most one identity; a set may hold identities. A Wire to an identity reaches each of its leaves, and `principalOf` names the identity for any of them. Both `Wire.who` and `Wire.asks` take a `MemberId`.
+  - **Automated sets** have `managedBy: { plugin, key }`: their keeper holds their members, and `member.set` and `member.delete` refuse them (K-640). The kernel keeps `all:people`, `all:machines` and `all:repos` from the leaves of each verifier. The `place` plugin keeps `place:os-macos`, `place:os-linux`, `place:os-windows`, `place:arch-arm64`, `place:arch-x86_64`, `place:docker` and `place:gpu` from what each daemon reports on `/connect` (K-635). An owner wires a kernel set; a `place:*` set is what each daemon reports of itself, so it picks machines only and holds, approves and joins no Wire or set (K-640). The ordinary set Deploy machines (`label:deploy`) is the owner's consent for deploys (K-610), and it stays. Machines have no labels: schema 12 moved each label into a set.
   - **`everyone`** is a built-in leaf with the verifier `everyone`. Schema 4 seeds it in every store; nobody edits or deletes it, and no other leaf takes its verifier. Every caller holds its grants too, so the rule matches a caller's grants and those of `everyone`. A request with no Access login calls ops as `everyone` on `/public/op/*` only (see Admin host Access); every other route answers 401 `Sign in first.`. A Wire to it takes any level, `ops`, `asks` and `endsAt`, and a set may hold it. It is no person, so a passkey Wire gives it nothing and it never counts for K-105.
 
 ### 2.2 The one rule, Access boundary, and passkey routing
@@ -177,7 +188,7 @@ All permission consumers call the same pure `effectiveAudience(card, now)`:
 - **Anti-spam & expiry:** Deduplicate pending Asks per `(caller, target, scope, argsHash)` and cap active pending Asks per caller (10). Timed Wire expiry folds into the existing single DO alarm (never overwriting an earlier due time, never throwing), caps Access `session_duration` to remaining time, and revokes affected sessions on expiry (K-409).
 
 ### 2.4 Preview gating & secrets
-- One `repo` card/Member per repository (no per-branch chips). The first op call of a trusted repo makes its leaf `repo:<owner/name>` with the GitHub id of the repo (`repoId`); a run with the same name and another id is refused. The new leaf joins no set: an owner wires it or puts it in a set such as `github:<owner>`.
+- One `repo` card/Member per repository (no per-branch chips). The first op call of a trusted repo makes its leaf `repo:<owner/name>` with the GitHub id of the repo (`repoId`); a run with the same name and another id is refused. The new leaf holds no direct Wire and joins only the automated `all:repos` set ("Repos"), so unless an owner wires `all:repos` or puts it in a set such as `github:<owner>`, it gets no Wire by itself.
 - A run is a preview unless its event is on the write-access allowlist (`push`, `workflow_dispatch`, `release`, `schedule`, `repository_dispatch`) and it runs on a trusted ref (K-830): `trustedRefs` of the `repo` card, else `refs/heads/main`, `refs/heads/master` and `refs/tags/*`. Every other event fails closed to a preview on any ref.
 - The `github` edge plugin gates PR previews by OIDC event and `actor`. By default (`previewTrust: "same-repo"`), same-repo `pull_request`, `push` and `workflow_dispatch` runs pass (they need write access; GitHub never mints OIDC tokens for fork PRs on `pull_request`), while `pull_request_target`, comment, review and `workflow_run` runs require an explicitly trusted actor or `github.rerun_on_allow`. Each `repo` card can override `previewTrust` (`"same-repo"` | `"strict"`), `trustedActors`, `blockedActors` and `trustedRefs`, and Worker env vars (`DEPLOY_PREVIEW_TRUST`, `DEPLOY_TRUSTED_ACTORS`) set global defaults. Blocked runs receive `403` with the actor and run id.
 - The keys of a card (its `values_meta` capability) also have an optional **`allow in previews`** toggle and optional preview override values.
@@ -197,6 +208,7 @@ All permission consumers call the same pure `effectiveAudience(card, now)`:
 - **`place-edge`** has the `place` config `{ kind: "edge", ingress: "tunnel" }`; a machine has `kind: "machine"`. `ownerPlace` of an edge workload is `place-edge`, and `machinePlace` (null for `place-edge`) is what daemon dispatch, stats, exec, backups and schedules read. `place-edge` is always online and has no `/connect` WebSocket, Session or `place.stats`; machine lists and deploy placement skip it.
 - **Ingress:** `place.set_ingress` sets `tunnel` (default) or `lan` on a machine. On `lan`, `reconcile/plan.ts` makes no DNS record, Tunnel route or Access app for any card of the machine, even with an `everyone` Wire, and `placedTunnels` names no tunnel of it; the session host keeps its route. A card there stays on loopback, the mesh and Sessions.
 - **LAN door:** a card on a `lan` place that `everyone` views (`view`, full level) and whose workload names `lanPort` gets `lanPort` in its daemon grant table. The daemon opens a TCP listener on that port of every address and passes each connection to the card's loopback port or socket (`lan-doors.ts`); `kitshn status` lists the doors. A deleted Wire or Lockdown closes the door at the next grant push.
+- **Where work runs (`RunOnTarget`):** a deploy's `runsOn` and a subscription's `runOn` name a Member by id or by its name in any case (a machine's place leaf, its place card id, or a set), an ordered list (the first entry with an online machine wins) or `{ allOf }` (the machines in every Member). `resolveRunOn` of `kernel/placement.ts` resolves it on the live graph; a name that no Member or two Members hold fails. A deploy takes only machines of Deploy machines (K-610).
 - **Loopback mesh:** on by default on port 4783 (`KITSHN_MESH_PORT=off` or a port). The reach list holds the cards of the machine itself that its place leaf reaches, as `local` peers: the mesh sends them straight to their local service (`PluginHost.localService`), with no machine token.
 
 ---
@@ -240,7 +252,7 @@ card_capabilities -- card_id, capability (built-in or external:<plugin>), versio
 card_links    -- card_id, relation (uses|deploys|preview_of), target_id, config
 card_tags     -- card_id, tag (disabled|archived)
 capability_sync -- card_id, capability, desired, applied, error (effects outside the Durable Object)
-members       -- id, kind (leaf|set), verifier, external_id, identity (1: a set row that is an identity), body
+members       -- id, kind (leaf|set), verifier, external_id, identity (1: a set row that is an identity), body, managed_by (an automated set)
 member_edges  -- set_id, member_id (cycle-checked; an identity holds only leaves, a leaf sits in one identity)
 wires         -- id, target_kind (room|card), target_id, who, level, ops, needs_passkey, asks, ends_at (INDEXED)
 ui_layout     -- scope, body (grid coords and per-card display settings only — NEVER read by security)
@@ -252,6 +264,8 @@ cf_objects    -- kind, key, desired, applied, error, retry_at (single Cloudflare
 values        -- encrypted/plain stores (master key outside DO)
 plugin_kv     -- plugin_kind, scope_key, blob (opaque provider desired state)
 blobs         -- small icons / thumbnails
+event_subscriptions -- id, owner, event_type, subject_kind, subject_id, spec (section 1.6)
+deliveries    -- id, subscription_id, event_source, event_id (UNIQUE together), event, state, attempt, snoozes, place_id, lease_until, next_at, start_by, checkpoint, causation_id, depth, concurrency_key, error
 ```
 
 ---

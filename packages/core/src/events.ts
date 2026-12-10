@@ -1,0 +1,164 @@
+// The typed events of kitshn (docs/v3/architecture.md section 1.6): past-tense facts that a plugin publishes about a
+// card and that subscriptions react to. The registry is closed: a subscription names an exact type of it. The UI
+// imports only the types, through `@kitshn/core/client`.
+import { Schema } from "effect";
+import { EVENT_PREFIX, type Level } from "./model.ts";
+import { CardIdSchema as CardId, IdSchema as Id, TimeSchema as Time } from "./ops.ts";
+
+/**
+ * One event type. `payload` holds thin ids and metadata, never a secret. `level` is what a subscriber needs on the
+ * subject card (`event:<type>` in a Wire `ops` list, or the full level), checked when it subscribes and again at
+ * every delivery.
+ */
+export interface EventDef<P extends Schema.Top> {
+  readonly payload: P;
+  readonly level: Level;
+  /** Additive changes keep the version; a breaking shape takes the next one. */
+  readonly version: number;
+  /** What the event means, for agents, the CLI and the map. */
+  readonly description: string;
+  /** The daemon may fire it on its own while offline (`place.login`, `place.wake`), from its synced triggers. */
+  readonly local?: true;
+  /**
+   * Who may publish it: `kernel` (the Worker itself, such as a GitHub webhook or the end of a Job) or `place` (the
+   * machine that runs the subject card, through `events.publish`). Nobody else publishes it.
+   */
+  readonly publishedBy: "kernel" | "place";
+}
+
+export const defineEvent = <P extends Schema.Top>(def: EventDef<P>): EventDef<P> => def;
+
+const Text = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(256));
+const Sha = Schema.String.check(Schema.isPattern(/^[0-9a-f]{7,64}$/));
+const Repo = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/));
+const Count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
+
+/** The built-in events. A plugin event merges in as `<plugin>.<name>`. */
+export const BUILT_IN_EVENTS = {
+  "place.login": defineEvent({
+    payload: Schema.Struct({ placeId: CardId, bootId: Text }),
+    level: "control",
+    version: 1,
+    description: "A person logged in to the desktop of a machine (once per boot).",
+    local: true,
+    publishedBy: "place",
+  }),
+  "place.wake": defineEvent({
+    payload: Schema.Struct({ placeId: CardId, sleptMs: Count }),
+    level: "control",
+    version: 1,
+    description: "A machine woke from sleep.",
+    local: true,
+    publishedBy: "place",
+  }),
+  "place.boot": defineEvent({
+    payload: Schema.Struct({ placeId: CardId, bootId: Text }),
+    level: "control",
+    version: 1,
+    description: "A machine started its daemon after a boot.",
+    local: true,
+    publishedBy: "place",
+  }),
+  "job.ended": defineEvent({
+    payload: Schema.Struct({
+      jobId: Id,
+      kind: Text,
+      state: Text,
+      exitCode: Schema.NullOr(Schema.Int),
+      placeId: Schema.NullOr(CardId),
+    }),
+    level: "view",
+    version: 1,
+    description: "A Job of the card ended: succeeded, failed, canceled or lost.",
+    publishedBy: "kernel",
+  }),
+  "service.crashed": defineEvent({
+    payload: Schema.Struct({ exitCode: Schema.NullOr(Schema.Int), restarts: Count }),
+    level: "view",
+    version: 1,
+    description: "The process of a service card ended on its own.",
+    publishedBy: "place",
+  }),
+  "github.pushed": defineEvent({
+    payload: Schema.Struct({ repo: Repo, ref: Text, sha: Sha, before: Schema.NullOr(Sha), pusher: Text }),
+    level: "view",
+    version: 1,
+    description: "Commits were pushed to a branch of the repo card.",
+    publishedBy: "kernel",
+  }),
+  "github.pr_synced": defineEvent({
+    payload: Schema.Struct({
+      repo: Repo,
+      pr: Schema.Int.check(Schema.isGreaterThan(0)),
+      action: Text,
+      headRef: Text,
+      headSha: Sha,
+      author: Text,
+    }),
+    level: "view",
+    version: 1,
+    description: "A pull request of the repo card was opened, updated or reopened.",
+    publishedBy: "kernel",
+  }),
+  "github.tagged": defineEvent({
+    payload: Schema.Struct({ repo: Repo, tag: Text, sha: Sha }),
+    level: "view",
+    version: 1,
+    description: "A tag was pushed to the repo card.",
+    publishedBy: "kernel",
+  }),
+  "site.submitted": defineEvent({
+    payload: Schema.Struct({ collection: Text, rowId: Text }),
+    level: "use",
+    version: 1,
+    description: "A visitor added a row to a collection of the Active Site card.",
+    publishedBy: "kernel",
+  }),
+};
+
+type BuiltInEvents = typeof BUILT_IN_EVENTS;
+export type EventType = keyof BuiltInEvents;
+export type EventPayload<E extends EventType> = BuiltInEvents[E]["payload"]["Type"];
+/** The registry of every event type. Today it is the built-in events. */
+export const EventRegistry: { readonly [E in EventType]: EventDef<BuiltInEvents[E]["payload"]> } =
+  BUILT_IN_EVENTS;
+export const EVENT_TYPES = Object.keys(BUILT_IN_EVENTS) as EventType[];
+export const isEventType = (type: string): type is EventType => Object.hasOwn(BUILT_IN_EVENTS, type);
+
+/** The `ops` entry of a Wire that grants an event: `event:<type>`. */
+export const eventOpName = (type: EventType) => `${EVENT_PREFIX}${type}`;
+
+/** The top-level payload fields of an event, which `match` and a `key` of a subscription may name. */
+export const eventFields = (type: EventType): readonly string[] =>
+  Object.keys(BUILT_IN_EVENTS[type].payload.fields);
+
+/**
+ * One event as subscribers get it, in the shape of a CloudEvent. `source` and `id` name it once: a delivery of the same
+ * pair to one subscription happens once. `causationId` is the delivery whose handler published it, and `depth` counts
+ * that chain, so a loop stops (`MAX_EVENT_DEPTH`).
+ */
+export const EventEnvelopeSchema = Schema.Struct({
+  id: Id,
+  /** `kitshn` for the kernel, `place:<placeId>` for a machine. */
+  source: Text,
+  type: Schema.Literals(EVENT_TYPES),
+  v: Schema.Int.check(Schema.isGreaterThan(0)),
+  /** The card that the event is about. */
+  subject: CardId,
+  time: Time,
+  /** The order of the events of one source. */
+  seq: Count,
+  causationId: Schema.NullOr(Id),
+  depth: Count,
+  data: Schema.Json,
+});
+export type EventEnvelope = typeof EventEnvelopeSchema.Type;
+
+/** A delivery at this depth or deeper is a loop: kitshn dead-letters it instead of running its handler. */
+export const MAX_EVENT_DEPTH = 4;
+
+/** Decodes the payload of an event. Throws a `SchemaError` on data that does not match its type. */
+export function decodeEventPayload<E extends EventType>(type: E, data: unknown): EventPayload<E> {
+  const schema = BUILT_IN_EVENTS[type].payload as unknown as Schema.Decoder<EventPayload<E>>;
+  return Schema.decodeUnknownSync(schema)(data);
+}

@@ -12,6 +12,7 @@ import {
   KERNEL_NAMESPACES,
   keysMatch,
   placeholdersOf,
+  RunOnTargetSchema,
 } from "@kitshn/core";
 import { ActiveConfigSchema, cronProblem, machineDataProblem } from "@kitshn/core/active-site";
 import { pluginNameProblem } from "@kitshn/core/plugin-names";
@@ -21,8 +22,11 @@ import { EnvSchema, envSchemaIssues } from "./env.ts";
 
 /** The card ids of the kernel, so a recipe and the Worker never disagree on what an id is. */
 const CardId = kernelOps["card.move"].input.fields.cardId;
-/** The machine labels of the kernel (`place.set_labels`), so `runsOn` names only labels that a machine can carry. */
-const MachineLabels = kernelOps["place.set_labels"].input.fields.labels.check(Schema.isMinLength(1));
+/**
+ * Where a new card runs: one Member (a machine or a set of machines, by id or name), an ordered priority list, or
+ * `{ allOf }` (`RunOnTarget` of `@kitshn/core`).
+ */
+const RunOn = RunOnTargetSchema;
 
 const Text = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096));
 const Command = Schema.Array(Text).check(Schema.isMinLength(1), Schema.isMaxLength(256));
@@ -352,8 +356,11 @@ const pluginFields = {
     port: Schema.optionalKey(Port),
     /** True to upload the repo source bundle and run `docker compose up --build`; inferred when compose has `build:`. */
     build: Schema.optionalKey(Schema.Boolean),
-    /** The labels that a machine needs to run a new card, such as `["docker", "arch:arm64"]`. Default `["docker"]`. */
-    runsOn: Schema.optionalKey(MachineLabels),
+    /**
+     * The machines that may run a new card: a Member set or machine (`"Docker"`), a priority list, or `{ allOf }`.
+     * kitshn takes them only from the set Deploy machines (K-610); without it, any machine of that set.
+     */
+    runsOn: Schema.optionalKey(RunOn),
     /**
      * `recreate` (default): `docker compose up` in place. `blue-green`: start a second slot, wait for `healthcheck`,
      * then switch traffic with no downtime. A blue-green app with `port` listens on `${KITSHN_PORT}`.
@@ -394,8 +401,8 @@ const pluginFields = {
     /** A shell command that writes `output` before the deploy publishes it. */
     build: Schema.optionalKey(Text),
     hostname: Schema.optionalKey(Hostnames),
-    /** The labels of the machine that a first deploy puts the site on; without them, `place-edge`. */
-    runsOn: Schema.optionalKey(MachineLabels),
+    /** The machines that a first deploy may put the site on (as for `compose`); without them, `place-edge`. */
+    runsOn: Schema.optionalKey(RunOn),
     spa: Schema.optionalKey(Schema.Boolean),
     autoindex: Schema.optionalKey(Schema.Boolean),
     headers: Schema.optionalKey(
@@ -472,7 +479,6 @@ const Who = Schema.Union([
     email: Schema.String.check(Schema.isPattern(/^[^\s@]{1,64}@[^\s@]{1,253}$/)),
   }),
   Schema.Struct({ kind: Schema.Literal("machine"), name: Text.check(Schema.isMaxLength(80)) }),
-  Schema.Struct({ kind: Schema.Literal("machine"), labels: MachineLabels }),
   Schema.Struct({
     kind: Schema.Literal("repo"),
     repo: Schema.String.check(Schema.isPattern(/^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/)),

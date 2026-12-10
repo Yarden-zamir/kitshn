@@ -1,6 +1,6 @@
 import { Schema } from "effect";
 /**
- * K-804, K-812: a Compose app. A machine with all `runsOn` labels builds and runs `file`. The app listens on
+ * K-804, K-812: a Compose app. A machine of `runsOn` builds and runs `file`. The app listens on
  * the socket `$KITSHN_DEFAULT_SOCKET` (K-607), as in KitSHn 1, and the tunnel sends the address there.
  */
 /** A relative path that stays inside the repo; the CLI checks it again after symlinks. */

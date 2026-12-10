@@ -137,6 +137,8 @@ const MemberView = Schema.Struct({
   externalId: Schema.NullOr(Schema.String),
   /** The leaves of an identity, or the members of a set. */
   memberIds: Schema.Array(Schema.String),
+  /** Who keeps the members of an automated set (`all:people`, `place:docker`); null for every other Member. */
+  managedBy: Schema.NullOr(Schema.Struct({ plugin: Schema.String, key: Schema.String })),
 });
 export const AskSummary = Schema.Struct({
   id: Schema.String,

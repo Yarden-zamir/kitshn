@@ -74,9 +74,6 @@ function sourceWith(plugins: PanelsSource["plugins"]): PanelsSource {
     wait: async () => {},
     graph: () => demoGraph(0),
     changes: () => [],
-    run: () => {
-      throw new Error("no op in this test");
-    },
   });
   return { ...base, plugins };
 }

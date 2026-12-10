@@ -359,7 +359,12 @@ export function hasDependents(graph: Graph, entry: RowPatch): boolean {
       // Known limit: the Asks of a member go with it (ON DELETE CASCADE). Revisit if Asks must outlive their caller.
       return (
         [...graph.wires.values()].some((wire) => wire.who === entry.id || wire.asks === entry.id) ||
-        [...graph.members.values()].some((member) => childrenOf(member).includes(entry.id as MemberId))
+        // An automated set (`all:people`) is no dependent: its keeper drops the edge with the row.
+        [...graph.members.values()].some(
+          (member) =>
+            !(member.kind === "set" && member.managedBy !== undefined) &&
+            childrenOf(member).includes(entry.id as MemberId),
+        )
       );
     case "wires":
       return false;

@@ -11,6 +11,7 @@ import {
   effectiveAudience,
   everyoneViews,
   isOpName,
+  isEventOpName,
   principalOf,
   type AskId,
   type CardId,
@@ -77,6 +78,7 @@ import { CONNECT_PING, CONNECT_PONG } from "../../../../daemon/src/v3/protocol.t
 import { ACTIVE_JOB_STATES } from "../db/schema.ts";
 import { actionsOf, deployOf, isExecOp, jobEvent, type ExecRuntime } from "./exec.ts";
 import { isStatsOp, seesCard } from "./stats.ts";
+import { EventEngine } from "./pubsub.ts";
 import { prunePasses, redeemPass } from "./passes.ts";
 import { isPasskeyCliPath, nextPasskeyCliExpiry, passkeyCliRoute, sweepPasskeyCli } from "./passkey-cli.ts";
 import { passHash, sessionHostname } from "@kitshn/core";
@@ -513,6 +515,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private readonly retryWorkerRoutes = new Set<string>();
   /** The `clipboard` slots: RAM only, so a restart of the object drops them. */
   private readonly clipboard = new ClipboardStore();
+  /** Events, subscriptions and deliveries (pubsub.ts), with the subscriptions cached in RAM. */
+  private eventsOnce: EventEngine | undefined;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -523,6 +527,22 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     // A daemon's keepalive on `/connect` gets its answer without waking the object. Tabs send none.
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair(CONNECT_PING, CONNECT_PONG));
     closeUntagged(ctx);
+    // A deploy restarts the object and may drop an alarm that was set. Arm it again before the first event; the await
+    // lets a subclass set its fields first, since `scheduleAlarm` reads its settings.
+    void ctx.blockConcurrencyWhile(async () => {
+      await Promise.resolve();
+      try {
+        await this.scheduleAlarm(null);
+      } catch (alarmError) {
+        console.error("v3 alarm not armed on start", alarmError);
+      }
+    });
+  }
+
+  /** The event engine of this object. */
+  protected events(): EventEngine {
+    this.eventsOnce ??= new EventEngine(this.ctx.storage);
+    return this.eventsOnce;
   }
 
   /**
@@ -1530,7 +1550,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    */
   private registryFor(name: string, input: unknown): Registry {
     const edge = this.registry();
-    if (isOpName(name) || isExecOp(name) || isStatsOp(name) || edge.ops.has(name)) return edge;
+    if (isOpName(name) || isExecOp(name) || isStatsOp(name) || isEventOpName(name) || edge.ops.has(name))
+      return edge;
     const builtInOnly = edge.plugins.has(name.slice(0, name.indexOf(".")));
     const machine =
       this.bridge()?.machinePlugin(loadGraph(this.ctx.storage.sql), name, input, builtInOnly) ?? null;
@@ -2515,9 +2536,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
 
   /**
    * The leaf of a GitHub repo (`owner/name`) that the verifier trusts but that no owner added yet. Its first op call
-   * makes the leaf `repo:<owner/name>` with the GitHub id of the repo (`repoId`, H4). The leaf holds no Wire and joins
-   * no set: an owner wires it, or puts it in a set such as `github:<owner>`, so a new repo of a trusted owner gets
-   * nothing by itself. A pause makes no leaf (K-1504).
+   * makes the leaf `repo:<owner/name>` with the GitHub id of the repo (`repoId`, H4). The leaf holds no direct Wire and
+   * joins only the automated `all:repos` set ("Repos"), so unless an owner wires `all:repos` or puts the leaf in a set
+   * such as `github:<owner>`, a new repo of a trusted owner gets nothing by itself. A pause makes no leaf (K-1504).
    */
   private repoLeaf(rawExternalId: string, repoId: string): MemberId | "paused" | "invalid" {
     const sql = this.ctx.storage.sql;
@@ -2550,8 +2571,16 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         changeId: commit(sql, writer, leafId, `member.repo ${externalId}`, Date.now(), null),
       };
     });
-    if (created.changeId !== null)
+    if (created.changeId !== null) {
       this.publish([{ event: { type: "graph.changed", changeId: created.changeId }, to: "all" }]);
+      // The leaf joins `all:repos` (schema 12), so the Access plan runs again as for any change of a set.
+      if (this.cloudflare() !== null) {
+        this.reconcileAgain = true;
+        void this.scheduleAlarm(Date.now()).catch((alarmError: unknown) => {
+          console.error("v3 alarm for a new repo leaf not scheduled", alarmError);
+        });
+      }
+    }
     return created.memberId;
   }
 
@@ -2712,6 +2741,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       ...(bridge === null
         ? {}
         : { stats: { speaksStats: (placeId) => bridge.speaksStats(placeId), stats: bridge.stats } }),
+      events: { engine: this.events(), isOnline: (placeId) => this.machineStatus(placeId).online },
       joinsMachines: this.accountApi() !== null,
       zones: this.zones(),
       capabilityRules: capabilityRulesFrom(bridge?.allReports() ?? []),
@@ -2741,6 +2771,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    */
   publish(broadcasts: readonly Broadcast[]): void {
     if (broadcasts.some(({ event }) => event.type === "graph.changed")) {
+      // Card, Room or Member deletes cascade into `event_subscriptions` via SQLite triggers; drop the in-memory cache.
+      this.eventsOnce?.invalidate();
       this.pushGrants();
       this.disconnectActiveSites();
       this.syncActionSchedules();
@@ -2866,8 +2898,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
 
   /**
    * Sets the one alarm to the next due time: `due` (a retry or a reconciler run), now while a reconciler run is
-   * owed (`reconcileAgain`), the next timed Wire, the next daily backup run, the next scheduled Action, or the end of
-   * the grace time of an offline machine. It only ever moves the alarm earlier: a due alarm may already be dispatching to `alarm()`, and
+   * owed (`reconcileAgain`), the next timed Wire, the next daily backup run, the next scheduled Action, the next due
+   * delivery (`EventEngine.nextDue`), or the end of the grace time of an offline machine. It only ever moves the alarm earlier: a due alarm may already be dispatching to `alarm()`, and
    * moving it later cancels that dispatch. Inside `alarm()`, `getAlarm` reads null unless something set it during
    * the run, so the run still sets its next time. A Wire expiry that is already past waits for `due`, so an expiry
    * that keeps failing cannot spin the alarm. The daily run counts only with backups on and a card to back up, so
@@ -2897,7 +2929,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     syncBackupSchedule(sql, this.backups() !== null && dailyBackupCards(sql).length > 0, now);
     // A past-due run that the last step left (more than one batch) waits a retry time, so it cannot spin the alarm.
     const action = nextScheduleAt(sql);
+    // A lease that runs out, a retry, snooze or debounce that comes due, or a delivery past its startTimeout.
+    const delivery = this.events().nextDue(now);
     const times = [
+      delivery === null || delivery > now ? delivery : now + ALARM_RETRY_MS,
       action === null || action > now ? action : now + ALARM_RETRY_MS,
       drop === null || drop > now ? drop : now + ALARM_RETRY_MS,
       purge === null || purge > now ? purge : now + ALARM_RETRY_MS,
@@ -2977,7 +3012,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   /**
    * The single alarm: expires timed Wires, runs the reconciler, starts the daily backups when they are due, pushes
    * the machines that stayed offline, purges deleted sites past their Undo window, starts the due scheduled Actions,
-   * and sets the next due time. It never throws.
+   * ends the leases of deliveries that ran out, and sets the next due time. It never throws.
    */
   override async alarm(): Promise<void> {
     try {
@@ -3028,6 +3063,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         await this.runActionSchedules(now);
       } catch (scheduleError) {
         console.error("v3 scheduled Actions not run", scheduleError);
+      }
+      try {
+        this.events().tick(now, () => loadGraph(this.ctx.storage.sql));
+      } catch (eventError) {
+        console.error("v3 deliveries not swept", eventError);
       }
       // A graph change during the run left `reconcileAgain` set, so scheduleAlarm makes the alarm due now.
       await this.scheduleAlarm(due);

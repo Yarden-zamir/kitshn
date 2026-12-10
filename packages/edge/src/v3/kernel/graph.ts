@@ -86,7 +86,13 @@ export const madeByInvite = (body: store.Json): boolean =>
 export const toMember = (row: store.Member, memberIds: readonly string[]): Member => {
   const name = memberName(row.body, row.id);
   if (row.kind === "set")
-    return { kind: "set", id: row.id as MemberId, name, memberIds: memberIds as readonly MemberId[] };
+    return {
+      kind: "set",
+      id: row.id as MemberId,
+      name,
+      memberIds: memberIds as readonly MemberId[],
+      ...(row.managedBy === undefined ? {} : { managedBy: row.managedBy }),
+    };
   if (row.kind === "identity")
     return { kind: "identity", id: row.id as MemberId, name, leafIds: memberIds as readonly MemberId[] };
   if (!isVerifier(row.verifier)) throw new Error(`member ${row.id} has unknown verifier "${row.verifier}"`);

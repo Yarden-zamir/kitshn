@@ -192,6 +192,20 @@ describe("inheritance", () => {
     expect(opPatternCovers("*", "card.*")).toBe(true);
   });
 
+  it("keeps events apart from ops in an ops entry", () => {
+    // An op namespace never covers an event of the same plugin.
+    expect(opPatternCovers("github.*", "event:github.pushed")).toBe(false);
+    expect(opPatternCovers("event:github.*", "event:github.pushed")).toBe(true);
+    expect(opPatternCovers("event:github.pushed", "event:github.pushed")).toBe(true);
+    expect(opPatternCovers("event:*", "event:github.pushed")).toBe(true);
+    expect(opPatternCovers("*", "event:github.pushed")).toBe(true);
+    expect(opPatternCovers("event:github.*", "event:githubx.pushed")).toBe(false);
+    expect(opPatternCovers("event:place.*", "event:github.pushed")).toBe(false);
+    // An event pattern never covers an op.
+    expect(opPatternCovers("event:*", "github.dispatch")).toBe(false);
+    expect(opPatternCovers("event:github.*", "github.dispatch")).toBe(false);
+  });
+
   it("keeps the everyone verifier to the built-in everyone Member", () => {
     expect(issuesOf(world([], { members: [leaf("anon", "everyone", "anon")] }))).toEqual(["bad-everyone"]);
     expect(

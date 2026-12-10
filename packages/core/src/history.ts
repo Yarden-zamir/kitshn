@@ -36,7 +36,7 @@ const DEPLOY_ASK_OPS: ReadonlySet<string> = new Set([
   "github.rerun_on_allow",
 ]);
 /**
- * Change ops that change who reaches what. Every other change (cards, Rooms, labels, Undo) is a change of the map, so
+ * Change ops that change who reaches what. Every other change (cards, Rooms, Undo) is a change of the map, so
  * a new kernel op lands in `map` until it joins this list.
  */
 const ACCESS_CHANGE_OPS: ReadonlySet<string> = new Set([
@@ -69,7 +69,6 @@ export const CHANGE_WORDS: Readonly<Record<string, string>> = {
   "card.create": "Created",
   "card.delete": "Deleted",
   "card.set_data": "Updated",
-  "place.set_labels": "Set labels Cleared labels",
   "place.set_ingress": "Set ingress",
   "room.create": "Created Room",
   "room.rename": "Renamed",
@@ -81,6 +80,9 @@ export const CHANGE_WORDS: Readonly<Record<string, string>> = {
   "member.set": "Updated Member",
   "member.delete": "Deleted Member",
   "pause.set": "Changed pause state",
+  "subscriptions.create": "Subscribed to",
+  "subscriptions.update": "Changed the subscription",
+  "subscriptions.delete": "Deleted the subscription",
   "ask.answer": "Approved a request",
   "change.undo": "Undid a change",
 };

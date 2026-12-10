@@ -762,7 +762,7 @@ function machines(context: ParityContext): Response {
   return Response.json({
     machines: places.map((card) => {
       const status = context.machineStatus(card.id);
-      const described = describePlace(card, status);
+      const described = describePlace(context.graph, card, status);
       return {
         id: card.id,
         name: cardTitle(card),
@@ -770,8 +770,7 @@ function machines(context: ParityContext): Response {
         online: status.online,
         version: status.version,
         os: described.os,
-        labels: described.labels,
-        factLabels: described.factLabels,
+        sets: described.sets,
       };
     }),
   });

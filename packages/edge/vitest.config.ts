@@ -19,7 +19,7 @@ export default defineConfig({
             },
           }),
         ],
-        test: { name: "v3-db", include: ["test/v3-db.test.ts"] },
+        test: { name: "v3-db", include: ["test/v3-db.test.ts", "test/v3-events.test.ts"] },
       },
       {
         // WP1.4: the in-place v2 to v3 importer, in a SQLite Durable Object that each test fills from the v2 migrations.

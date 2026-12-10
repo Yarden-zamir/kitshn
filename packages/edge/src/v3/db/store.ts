@@ -1,5 +1,6 @@
 import {
   CARD_TAGS,
+  DEPLOY_SET_ID,
   EVERYONE_MEMBER_ID,
   LINK_RELATIONS,
   isCapabilityKey,
@@ -11,6 +12,7 @@ import {
   type CardTag,
   type JsonObject,
   type LinkRelation,
+  type ManagedBy,
 } from "@kitshn/core/client";
 import { ICON_TYPES, type IconType } from "kitshn/icon";
 import {
@@ -432,7 +434,13 @@ export type Member =
       readonly body: Json;
     }
   | { readonly id: string; readonly kind: "identity"; readonly body: Json }
-  | { readonly id: string; readonly kind: "set"; readonly body: Json };
+  | {
+      readonly id: string;
+      readonly kind: "set";
+      readonly body: Json;
+      /** An automated set (schema 12). `putMember` never writes it: only the schema makes such a set. */
+      readonly managedBy?: ManagedBy;
+    };
 type MemberRow = {
   id: string;
   kind: string;
@@ -441,11 +449,22 @@ type MemberRow = {
   /** 1 on the `set` rows that are identities (schema 6). */
   identity: number;
   body: string;
+  /** JSON `{ plugin, key }` on an automated set. Absent before schema 12, which only the migration tests read. */
+  managed_by?: string | null;
+};
+const managedByOf = (text: string): ManagedBy => {
+  const value = parse(text);
+  if (!isJsonObject(value) || typeof value["plugin"] !== "string" || typeof value["key"] !== "string")
+    throw new Error(`managed_by ${text} has a bad shape`);
+  return { plugin: value["plugin"], key: value["key"] };
 };
 const member = (row: MemberRow): Member => {
   const body = parse(row.body);
   if (row.kind === "set" && row.identity === 1) return { id: row.id, kind: "identity", body };
-  if (row.kind === "set") return { id: row.id, kind: "set", body };
+  if (row.kind === "set")
+    return (row.managed_by ?? null) === null
+      ? { id: row.id, kind: "set", body }
+      : { id: row.id, kind: "set", body, managedBy: managedByOf(row.managed_by!) };
   if (row.kind === "leaf" && row.verifier !== null && row.external_id !== null)
     return { id: row.id, kind: "leaf", verifier: row.verifier, externalId: row.external_id, body };
   throw new Error(`member ${row.id} has a bad shape`);
@@ -481,9 +500,18 @@ export const getMember = (sql: SqlStorage, id: string): Member | null => {
   return row === null ? null : member(row);
 };
 
-/** Whether the store holds a Member besides the built-in `everyone` (schema 4), which every store holds. */
+/**
+ * Whether the store holds a Member that someone made: besides the built-in `everyone` (schema 4), the automated sets
+ * and the set Deploy machines (schema 12), which every store holds.
+ */
 export const holdsMembers = (sql: SqlStorage): boolean =>
-  sql.exec("SELECT id FROM members WHERE id != ? LIMIT 1", EVERYONE_MEMBER_ID).toArray().length > 0;
+  sql
+    .exec(
+      "SELECT id FROM members WHERE id != ? AND id != ? AND managed_by IS NULL LIMIT 1",
+      EVERYONE_MEMBER_ID,
+      DEPLOY_SET_ID,
+    )
+    .toArray().length > 0;
 
 export const deleteMember = (sql: SqlStorage, id: string): void => {
   sql.exec("DELETE FROM members WHERE id = ?", id);
@@ -1194,6 +1222,7 @@ export const EXPORT_EXCLUDED = [
   "offline_drops",
   "action_schedules",
   "capability_sync",
+  "deliveries",
 ] as const satisfies ReadonlyArray<TableName>;
 export type ExportedTable = Exclude<TableName, (typeof EXPORT_EXCLUDED)[number]>;
 export type StateRows = Readonly<Record<ExportedTable, ReadonlyArray<Record<string, SqlStorageValue>>>>;

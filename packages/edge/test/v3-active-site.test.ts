@@ -219,7 +219,7 @@ describe("an Active Site", () => {
         leafId: leaves.ana,
         name: "Ana",
         kind: "identity",
-        sets: [],
+        sets: ["all:people"],
         level: "use",
         canView: true,
         canUse: true,
@@ -235,7 +235,8 @@ describe("an Active Site", () => {
       principalId: leaves.bob,
       leafId: leaves.bob,
       kind: "person",
-      sets: [crew],
+      // The order of the sets follows the ids of the Members, and a set id is random.
+      sets: expect.arrayContaining([crew, "all:people"]),
       level: "use",
     });
     expect((await me(emails.carol)).body).toMatchObject({ signedIn: true, level: "view", canUse: false });
@@ -549,7 +550,7 @@ describe("an Active Site hook", () => {
     expect(sent?.headers.get("cf-access-client-id")).toBe(tokenOf("app-sync").clientId);
     expect(sent?.headers.get("cf-access-client-secret")).toBe(tokenOf("app-sync").clientSecret);
     expect(await sent?.json()).toMatchObject({
-      actor: { principalId: identity, name: "Ana", kind: "identity", sets: [] },
+      actor: { principalId: identity, name: "Ana", kind: "identity", sets: ["all:people"] },
       cardId,
       hook: "submit",
       payload: { summary: "done" },

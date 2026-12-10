@@ -250,7 +250,6 @@ export function kernelRequirements(graph: Graph, call: KernelCall): Requirement[
           op: call.op,
         },
       ];
-    case "place.set_labels":
     case "place.set_ingress":
       return [control(cardTarget(call.input.placeId))];
     case "room.rename":

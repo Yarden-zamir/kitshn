@@ -1,14 +1,17 @@
-import { buildGraph, type Card, type CardId, type RoomId } from "@kitshn/core";
-import { describe, expect, it } from "vitest";
-import { legacyCard, placeEdgeCard } from "../db/testkit.ts";
-import { toCard } from "./graph.ts";
 import {
-  deriveAppCardId,
-  findCardByRepoKey,
-  manualPlaceLabels,
-  matchingPlaces,
-  type PlaceRuntimeInfo,
-} from "./placement.ts";
+  buildGraph,
+  DEPLOY_SET_ID,
+  DEPLOY_SET_NAME,
+  type Card,
+  type CardId,
+  type Member,
+  type MemberId,
+  type RoomId,
+} from "@kitshn/core";
+import { describe, expect, it } from "vitest";
+import { card as storeCard, legacyCard, placeEdgeCard } from "../db/testkit.ts";
+import { toCard } from "./graph.ts";
+import { deriveAppCardId, findCardByRepoKey, matchingPlaces, type PlaceRuntimeInfo } from "./placement.ts";
 
 const room = { id: "r" as RoomId, parentRoomId: null, name: "r" };
 const card = (id: string, kind: string, body: unknown): Card =>
@@ -17,36 +20,77 @@ const graphOf = (...cards: Card[]) =>
   buildGraph({ rooms: [room], cards: [...cards, toCard(placeEdgeCard(room.id))], wires: [], members: [] });
 const offline: PlaceRuntimeInfo = { online: false, version: null, os: null };
 
-describe("place labels", () => {
-  it("reads machine labels from either body shape, lowercased and unique", () => {
-    expect(manualPlaceLabels({ machine: { labels: ["Deploy", " docker ", "deploy", 3] } })).toEqual([
-      "deploy",
-      "docker",
-    ]);
-    expect(manualPlaceLabels({ labels: ["arm"] })).toEqual(["arm"]);
-    expect(manualPlaceLabels(null)).toEqual([]);
+describe("runsOn placement (K-610)", () => {
+  const machine = (id: string, order: number) =>
+    toCard(
+      storeCard(id, { roomId: room.id, capabilities: { place: { kind: "machine", machine: { order } } } }),
+    );
+  const placeLeaf = (id: string): Member => ({
+    kind: "leaf",
+    id: `leaf-${id}` as MemberId,
+    name: id,
+    verifier: "place",
+    externalId: id,
+  });
+  const set = (id: string, name: string, ...leaves: string[]): Member => ({
+    kind: "set",
+    id: id as MemberId,
+    name,
+    memberIds: leaves.map((leaf) => `leaf-${leaf}` as MemberId),
+  });
+  const graph = buildGraph({
+    rooms: [room],
+    cards: [
+      machine("m-b", 2),
+      machine("m-a", 1),
+      machine("m-arm", 3),
+      machine("m-out", 0),
+      toCard(placeEdgeCard(room.id)),
+    ],
+    wires: [],
+    members: [
+      ...["m-a", "m-b", "m-arm", "m-out"].map(placeLeaf),
+      set(DEPLOY_SET_ID, DEPLOY_SET_NAME, "m-a", "m-b", "m-arm"),
+      set("place:docker", "Docker", "m-a", "m-b", "m-arm", "m-out"),
+      set("place:arch-arm64", "arm64", "m-arm"),
+      set("label:server", "server", "m-b", "m-arm"),
+      set("twin-1", "twin"),
+      set("twin-2", "Twin"),
+    ],
+  });
+  const status = (id: CardId): PlaceRuntimeInfo =>
+    id === "m-arm" ? { online: true, version: "3", os: "linux arm64" } : offline;
+  const ids = (runsOn: Parameters<typeof matchingPlaces>[1]) =>
+    matchingPlaces(graph, runsOn, status).map((place) => place.id);
+
+  it("takes only machines of Deploy machines, by order, and every one of them with no runsOn", () => {
+    expect(ids(undefined)).toEqual(["m-a", "m-b", "m-arm"]);
+    // m-out has Docker but is no deploy machine: the owner never offered it.
+    expect(ids("Docker")).toEqual(["m-a", "m-b", "m-arm"]);
+    expect(ids("place:docker")).toEqual(["m-a", "m-b", "m-arm"]);
   });
 
-  it("matches places that carry deploy plus every runsOn label, with live os facts, in order", () => {
-    const graph = graphOf(
-      card("m-b", "place", { machine: { labels: ["deploy", "docker"], order: 2 } }),
-      card("m-a", "place", { machine: { labels: ["deploy", "docker"], order: 1 } }),
-      card("m-nodeploy", "place", { machine: { labels: ["docker"] } }),
-      card("m-arm", "place", { labels: ["deploy", "docker"] }),
-      card("not-a-place", "file", { labels: ["deploy", "docker"] }),
-    );
-    const status = (id: CardId): PlaceRuntimeInfo =>
-      id === "m-arm" ? { online: true, version: "3", os: "linux arm64" } : offline;
-    expect(matchingPlaces(graph, ["docker"], status).map((place) => place.id)).toEqual([
-      "m-a",
-      "m-b",
-      "m-arm",
-    ]);
-    const arm = matchingPlaces(graph, ["Docker", "arch:arm64"], status);
-    expect(arm.map((place) => place.id)).toEqual(["m-arm"]);
-    expect(arm[0]).toMatchObject({ online: true, factLabels: ["os:linux", "unix", "arch:arm64"] });
-    // The same place stops matching when its daemon is gone, since fact labels come from the live report.
-    expect(matchingPlaces(graph, ["arch:arm64"], () => offline)).toEqual([]);
+  it("reads a list as priorities and allOf as an intersection", () => {
+    expect(ids(["arm64", "server"])).toEqual(["m-arm", "m-b"]);
+    expect(ids({ allOf: ["docker", "server"] })).toEqual(["m-b", "m-arm"]);
+    expect(ids({ allOf: ["Docker", "server", "place:arch-arm64"] })).toEqual(["m-arm"]);
+    // A machine by its card id or name.
+    expect(ids(["m-b", "m-a"])).toEqual(["m-b", "m-a"]);
+  });
+
+  it("shows the sets and live state of a candidate", () => {
+    expect(matchingPlaces(graph, "arm64", status)[0]).toMatchObject({
+      id: "m-arm",
+      online: true,
+      os: "linux arm64",
+      sets: ["arm64", DEPLOY_SET_NAME, "Docker", "server"],
+    });
+  });
+
+  it("refuses an entry that names no Member, or two", () => {
+    expect(() => ids("gpu")).toThrow(/No Member or machine is named "gpu"/);
+    expect(() => ids("twin")).toThrow(/2 Members are named "twin"/);
+    expect(() => ids({ allOf: ["Docker", "nope"] })).toThrow(/runsOn: No Member/);
   });
 });
 

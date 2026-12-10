@@ -67,7 +67,7 @@ describe("memberSummaries", () => {
     const rows = memberSummaries(graph, [], NOW);
     const names = (query: string, filter: Parameters<typeof filterMembers>[2] = "all") =>
       filterMembers(rows, query, filter).map((row) => row.member.name);
-    expect(names("", "set")).toEqual(["agents", "family", "owners"]);
+    expect(names("", "set")).toEqual(["agents", "Deploy machines", "Docker", "family", "Linux", "owners"]);
     expect(names("", "everyone")).toEqual(["Everyone"]);
     expect(names("", "place")).toEqual(["agent on pi", "t3 on studio"]);
     expect(names("example/riffle", "repo")).toEqual(["example/riffle"]);

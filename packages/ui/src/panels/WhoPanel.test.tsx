@@ -86,7 +86,7 @@ describe("WhoPanel", () => {
     ).toEqual(["Public", "Accounts", "Groups", "People", "Devices & Tokens", "Machines", "Repos"]);
     expect(within(list).getByRole("option", { name: /^family/ }).textContent).toContain("dana, sam");
     await userEvent.click(within(panel).getByRole("button", { name: /^Groups/ }));
-    expect(names(list)).toEqual(["agents", "family", "owners"]);
+    expect(names(list)).toEqual(["agents", "Deploy machines", "Docker", "family", "Linux", "owners"]);
     await userEvent.click(within(panel).getByRole("button", { name: /^All/ }));
     await userEvent.type(within(panel).getByRole("searchbox", { name: "Search members" }), "dana@");
     expect(names(list)).toEqual(["dana"]);
@@ -280,6 +280,23 @@ describe("WhoPanel", () => {
     expect(next.querySelector(".matrix-diff .chip.diff-lose")?.textContent).toContain("claude-laptop");
     await userEvent.click(within(next).getByRole("button", { name: "Revoke for good" }));
     expect(devices.revoke).toHaveBeenCalledWith("claude-laptop");
+  });
+
+  it("shows an automated set read-only, and keeps a place set off Wires and Deploy machines from Delete", async () => {
+    const { inspector, open } = setup();
+    await open("Docker");
+    expect(within(inspector).getByText("Kept by kitshn")).toBeTruthy();
+    expect(within(inspector).queryByRole("button", { name: "+ Add a member" })).toBeNull();
+    expect(within(inspector).queryByRole("button", { name: /^Remove / })).toBeNull();
+    expect(within(inspector).queryByRole("button", { name: /Delete group/ })).toBeNull();
+    expect(within(inspector).queryByRole("button", { name: /Edit identity/ })).toBeNull();
+    expect(within(inspector).queryByRole("button", { name: "+ Grant access" })).toBeNull();
+    expect(
+      within(inspector).getAllByText("Docker picks machines for runOn and holds no Wire.").length,
+    ).toBeGreaterThan(0);
+    await open("Deploy machines");
+    expect(within(inspector).getByRole("button", { name: "+ Add a member" })).toBeTruthy();
+    expect(within(inspector).queryByRole("button", { name: /Delete group/ })).toBeNull();
   });
 
   it("deletes a person through member.delete after its preview", async () => {

@@ -65,7 +65,7 @@ const PARTS = {
   more: {
     name: "More machines",
     where: "Anywhere",
-    does: "Each machine joins with one command and gets its own daemon, tunnel and place card. On a first deploy, the approver picks one of the machines that have the labels of the recipe's runsOn.",
+    does: "Each machine joins with one command and gets its own daemon, tunnel and place card. On a first deploy, the approver picks one of the machines of Deploy machines that the recipe's runsOn names.",
   },
 };
 
@@ -190,7 +190,7 @@ const JOURNEYS = {
       },
       {
         t: "The first deploy asks you",
-        d: "The repo holds no Wire on a Room or machine yet, so kitshn creates an Ask. You open /ask/<askId> on your phone, pick a machine with the recipe's runsOn labels, and approve.",
+        d: "The repo holds no Wire on a Room or machine yet, so kitshn creates an Ask. You open /ask/<askId> on your phone, pick a machine that the recipe's runsOn names, and approve.",
         go: [
           ["worker", "do"],
           ["do", "worker", "access", "you"],

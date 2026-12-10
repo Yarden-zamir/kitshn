@@ -239,7 +239,7 @@ export type Who =
   | "everyone"
   | MemberName
   | { readonly email: string }
-  | { readonly machine: string | { readonly labels: readonly string[] } }
+  | { readonly machine: string }
   | { readonly repo: string };
 
 export interface SuggestedWire {
@@ -320,7 +320,14 @@ interface Placed {
 
 const app = (field: string, options: object): AppSpec => ({ [APP]: { field, options: { ...options } } });
 
-/** A Docker Compose app on a machine with the labels `deploy` and every `runsOn` label. */
+/**
+ * Where a new card runs: a Member by name or id (a machine, or a set such as `"Docker"` or `"place:arch-arm64"`), an
+ * ordered priority list (the first with an online machine wins), or the machines in every Member of `allOf`. kitshn
+ * picks only machines of the set Deploy machines (K-610).
+ */
+export type RunOn = string | readonly string[] | { readonly allOf: readonly string[] };
+
+/** A Docker Compose app on a machine of the set Deploy machines that `runsOn` names. */
 export const compose = (
   options: AppCommon &
     WithEnv &
@@ -334,8 +341,8 @@ export const compose = (
       /** The port that the app listens on; without it, the socket `$KITSHN_DEFAULT_SOCKET`. */
       readonly port?: number;
       readonly build?: boolean;
-      /** Default `["docker"]`. */
-      readonly runsOn?: readonly string[];
+      /** Default: any machine of Deploy machines. */
+      readonly runsOn?: RunOn;
       /**
        * `"recreate"` (default) runs `docker compose up` in place. `"blue-green"` starts the new release next to the old
        * one, waits for `healthcheck`, then switches traffic with no downtime; with `port`, listen on `${KITSHN_PORT}`.
@@ -515,8 +522,8 @@ export const site = (
       readonly build?: string;
       /** Omitted: no address of its own. `true`: `<repo slug>[-<key>]`. */
       readonly hostname?: true | Hostname | readonly Hostname[];
-      /** The labels of the machine that serves it; without them, it runs on `place-edge`. */
-      readonly runsOn?: readonly string[];
+      /** The machines that may serve it (as for `compose`); without it, it runs on `place-edge`. */
+      readonly runsOn?: RunOn;
       /** A site on a machine: answer `index.html` for a path with no file. */
       readonly spa?: boolean;
       /** A site on a machine: list a folder with no `index.html`. */
@@ -771,9 +778,7 @@ function compileSuggest(suggest: Suggest): unknown {
           ? { kind: "email", email: each.email }
           : "repo" in each
             ? { kind: "repo", repo: each.repo }
-            : typeof each.machine === "string"
-              ? { kind: "machine", name: each.machine }
-              : { kind: "machine", labels: [...each.machine.labels] };
+            : { kind: "machine", name: each.machine };
   return {
     ...(suggest.room === undefined ? {} : { room: suggest.room }),
     ...(suggest.wires === undefined

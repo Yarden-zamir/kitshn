@@ -58,3 +58,16 @@ export type {
   OpOutput,
   OpResult,
 } from "./ops.ts";
+export type { EventDef, EventEnvelope, EventPayload, EventType } from "./events.ts";
+export type {
+  DeliveryState,
+  DeliveryView,
+  EventOpInput,
+  EventOpName,
+  EventOpOutput,
+  Handler,
+  Outcome,
+  SubscriptionSpec,
+  SubscriptionView,
+} from "./event-ops.ts";
+export * from "./auto-sets.ts";

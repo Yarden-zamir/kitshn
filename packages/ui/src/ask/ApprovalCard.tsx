@@ -109,13 +109,8 @@ export function PlacePicker({
               <span className="muted mono ask-place-detail">{option.detail}</span>
             </span>
             <span className="ask-place-tags">
-              {option.labels.map((label) => (
-                <Tag key={label}>{label}</Tag>
-              ))}
-              {option.factLabels.map((label) => (
-                <Tag key={label} tone="stone">
-                  {label}
-                </Tag>
+              {option.sets.map((set) => (
+                <Tag key={set}>{set}</Tag>
               ))}
               {!option.canApprove && <Tag tone="warning">needs higher access</Tag>}
             </span>
@@ -259,11 +254,16 @@ export function ApprovalCard({
       <div className="label">Deploy to</div>
       {ask.choices.length === 0 ? (
         <p className="ask-empty" role="note">
-          No machine matches yet. In Machines, add the labels{" "}
-          {["deploy", ...(ask.placeRunsOn ?? [])].map((label) => (
-            <Tag key={label}>{label}</Tag>
-          ))}{" "}
-          to a machine. It shows here at once.
+          No machine matches yet. In Who, add a machine to <Tag>Deploy machines</Tag>
+          {ask.placeRunsOn === null ? (
+            ""
+          ) : (
+            <>
+              {" "}
+              and to <Tag>{ask.placeRunsOn}</Tag>
+            </>
+          )}
+          . It shows here at once.
         </p>
       ) : (
         <PlacePicker

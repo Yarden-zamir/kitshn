@@ -19,14 +19,14 @@ const valid = {
     compose: {
       file: "compose.yaml",
       hostname: "web.example.com",
-      runsOn: ["docker", "os:linux", "arch:arm64"],
+      runsOn: { allOf: ["Docker", "place:os-linux", "arm64"] },
     },
     suggest: {
       room: "Games",
       wires: [
         { who: { kind: "everyone" }, level: "view" },
         { who: { kind: "email", email: "a@example.com" }, level: "use", needsPasskey: true, expiresIn: "7d" },
-        { who: { kind: "machine", labels: ["gpu"] }, level: "use", ops: ["compose.logs"], asks: "Owners" },
+        { who: { kind: "machine", name: "gpu-box" }, level: "use", ops: ["compose.logs"], asks: "Owners" },
         { who: { kind: "repo", repo: "Yarden-zamir/tick3d" }, level: "control" },
         { who: { kind: "member", name: "Family" }, level: "view" },
       ],
@@ -252,15 +252,16 @@ describe("validateRecipe", () => {
     expect(issuesOf({ a: valid.web, b: valid.web })).toEqual([]);
   });
 
-  it("checks runsOn labels, takes suggest only where a first deploy creates the card, and no room or public", () => {
+  it("checks runsOn, takes suggest only where a first deploy creates the card, and no room or public", () => {
     const compose = { file: "compose.yaml", hostname: "web.example.com" };
+    // One Member, a priority list or `allOf`, by id or name; the labels of recipes before sets read as names.
+    for (const runsOn of ["Deploy machines", ["docker", "server"], { allOf: ["place:docker", "Qlik Macs"] }])
+      expect(issuesOf(withApp({ compose: { ...compose, runsOn } }))).toEqual([]);
     expect(issuesOf(withApp({ compose: { ...compose, runsOn: [] } }))).toEqual(["app.compose.runsOn"]);
-    expect(issuesOf(withApp({ compose: { ...compose, runsOn: ["Docker"] } }))).toEqual([
-      "app.compose.runsOn.0",
+    expect(issuesOf(withApp({ compose: { ...compose, runsOn: { allOf: [] } } }))).toEqual([
+      "app.compose.runsOn.allOf",
     ]);
-    expect(issuesOf(withApp({ compose: { ...compose, runsOn: ["docker", "docker"] } }))).toEqual([
-      "app.compose.runsOn",
-    ]);
+    expect(issuesOf(withApp({ compose: { ...compose, runsOn: "" } }))).toEqual(["app.compose.runsOn"]);
     expect(issuesOf(withApp({ compose, public: true }))).toEqual(["app.public"]);
     expect(issuesOf(withApp({ compose, room: "Games" }))).toEqual(["app.room"]);
     expect(issuesOf(withApp({ compose, suggest: { room: "" } }))).toEqual(["app.suggest.room"]);

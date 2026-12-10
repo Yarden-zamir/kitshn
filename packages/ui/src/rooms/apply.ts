@@ -23,7 +23,6 @@ import {
   type Card,
   type JsonObject,
 } from "@kitshn/core/client";
-import { isRecord } from "../lib/kernel.ts";
 import { PRIVATE_ROOM_ID } from "./model.ts";
 import type { Call, RoomsSnapshot } from "./source.ts";
 
@@ -195,25 +194,6 @@ export function applyCall(snapshot: RoomsSnapshot, call: Call, newId: string): R
                 : each,
           ),
         wires: graph.wires.filter((wire) => wire.who !== memberId),
-      });
-    }
-    case "place.set_labels": {
-      // The same config shape as the kernel: labels live in `machine` of the place when it has one, else at its top.
-      const { placeId, labels } = call.input;
-      return withGraph({
-        cards: graph.cards.map((card) => {
-          const place = card.capabilities.place;
-          if (card.id !== placeId || place === undefined) return card;
-          const machine = isRecord(place.config["machine"]) ? place.config["machine"] : null;
-          const config: JsonObject =
-            machine !== null
-              ? { ...place.config, machine: { ...(machine as JsonObject), labels: [...labels] } }
-              : { ...place.config, labels: [...labels] };
-          return {
-            ...card,
-            capabilities: { ...card.capabilities, place: { ...place, version: place.version + 1, config } },
-          };
-        }),
       });
     }
     case "place.set_ingress": {

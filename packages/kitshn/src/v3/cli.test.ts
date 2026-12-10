@@ -425,7 +425,6 @@ describe("kitshn deploy", () => {
       driver: "compose",
       hostnames: ["web.example.com"],
       cardId: null,
-      runsOn: ["docker"],
       suggest: { room: "Apps", wires: [{ who: { kind: "everyone" }, level: "view" }] },
       envSummary: [
         { key: "DB", kind: "secret", optional: false },
@@ -587,7 +586,7 @@ export default defineApps({
 
   it("names card as the way out of a deploy outside GitHub Actions", async () => {
     files({
-      "kitshn.recipe.ts": recipe(`{ app: compose({ runsOn: ["docker", "arch:arm64"] }) }`),
+      "kitshn.recipe.ts": recipe(`{ app: compose({ runsOn: { allOf: ["Docker", "arm64"] } }) }`),
       "compose.yml": "services: { app: { image: nginx } }\n",
     });
     const code = await cli(["deploy"], (call) =>
@@ -598,7 +597,7 @@ export default defineApps({
     expect(code).toBe(EXIT.failed);
     expect(op("deploy.ensure_card")?.input).toMatchObject({
       hostnames: ["kitshn-v3.example.com"],
-      runsOn: ["docker", "arch:arm64"],
+      runsOn: { allOf: ["Docker", "arm64"] },
       suggest: null,
     });
     expect(err.join("\n")).toContain("set card in kitshn.recipe.ts");

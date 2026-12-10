@@ -345,14 +345,6 @@ export function parseChangeSummary(summary: string, graph: Graph): Segment[] {
         return keys ? ["Updated ", cardPart(parts[1]!), ` (${keys})`] : ["Updated ", cardPart(parts[1]!)];
       }
       break;
-    case "place.set_labels":
-      if (parts.length === 3) {
-        const labels = parts[2]!.split(",").filter(Boolean).join(", ");
-        return labels
-          ? ["Set labels on ", cardPart(parts[1]!), `: ${labels}`]
-          : ["Cleared labels on ", cardPart(parts[1]!)];
-      }
-      break;
     case "card.set_place":
       if (parts.length === 3) return ["Moved ", cardPart(parts[1]!), " to ", cardPart(parts[2]!)];
       break;
@@ -403,6 +395,21 @@ export function parseChangeSummary(summary: string, graph: Graph): Segment[] {
       break;
     case "pause.set":
       return ["Changed pause state"];
+    case "subscriptions.create":
+    case "subscriptions.update":
+    case "subscriptions.delete":
+      // `subscriptions.<op> <id> <event> <card|room>:<id>`.
+      if (parts.length === 4) {
+        const [kind, ...id] = parts[3]!.split(":");
+        const subject = kind === "room" ? roomPart(id.join(":")) : cardPart(id.join(":"));
+        const verb = {
+          create: "Subscribed to",
+          update: "Changed the subscription to",
+          delete: "Deleted the subscription to",
+        }[op.slice("subscriptions.".length) as "create" | "update" | "delete"];
+        return [`${verb} ${parts[2]} of `, subject];
+      }
+      break;
     case "ask.answer":
       return [parts[2] ? `Approved a request (${parts[2]})` : "Approved a request"];
     case "change.undo":
