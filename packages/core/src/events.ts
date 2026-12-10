@@ -24,6 +24,11 @@ export interface EventDef<P extends Schema.Top> {
    * machine that runs the subject card, through `events.publish`). Nobody else publishes it.
    */
   readonly publishedBy: "kernel" | "place";
+  /**
+   * Its payload `key` names a key of the subject card. A key name is as private as the key list (pillar 3), so a
+   * subscriber gets the event only while it may run `secrets.list` on the card or read that key.
+   */
+  readonly namesKey?: true;
 }
 
 export const defineEvent = <P extends Schema.Top>(def: EventDef<P>): EventDef<P> => def;
@@ -157,6 +162,23 @@ export const BUILT_IN_EVENTS = {
     version: 1,
     description: "An Action of the card that was failing passed again.",
     publishedBy: "kernel",
+  }),
+  "value.expiring": defineEvent({
+    payload: Schema.Struct({ cardId: CardId, key: Text, expiresAt: Time, daysLeft: Count }),
+    level: "control",
+    version: 1,
+    description:
+      "A key of the card with an expiresAt in values_meta entered its warning time (warnBeforeDays, 14 by default), or has 24 hours left.",
+    publishedBy: "kernel",
+    namesKey: true,
+  }),
+  "value.expired": defineEvent({
+    payload: Schema.Struct({ cardId: CardId, key: Text, expiresAt: Time }),
+    level: "control",
+    version: 1,
+    description: "A key of the card reached the expiresAt of its values_meta.",
+    publishedBy: "kernel",
+    namesKey: true,
   }),
 };
 

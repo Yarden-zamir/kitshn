@@ -17,6 +17,8 @@ import {
   roomTarget,
   targetKey,
   type Card,
+  type CardAlerts,
+  type CardId,
   type Graph,
   type Member,
   type MemberId,
@@ -33,6 +35,7 @@ import { answerableAsks } from "./asks.ts";
 import { pauseModeOf } from "./op.ts";
 import { recipeNeedsMap } from "./recipes.ts";
 import { cachedMetas } from "./site-meta.ts";
+import { cardAlertsOf } from "./expiry.ts";
 import { cardHealthOf } from "./stats.ts";
 
 /**
@@ -62,6 +65,11 @@ export interface V3State {
   readonly recipeNeeds: Readonly<Record<string, readonly string[]>>;
   /** The Compose cards in `cards` with a health problem (stats.ts). A card that is missing is healthy. */
   readonly cardHealth: Readonly<Record<string, CardHealth>>;
+  /**
+   * The cards in `cards` with keys that expire soon or expired, or with failing Actions (expiry.ts). Counted from the
+   * card as this viewer sees it, so a key that the viewer may not name never counts. A missing card has none.
+   */
+  readonly cardAlerts: Readonly<Record<string, CardAlerts>>;
 }
 
 /** The map is for people. Tokens, repos, places and `everyone` call ops through `/op`, `/mcp` and `/public/op`. */
@@ -145,6 +153,22 @@ export function visibleGraph(graph: Graph, viewer: MemberId, now: number) {
   };
 }
 
+/** Whether a viewer runs an op of `control` on a card outright (no Ask), as `shownCard` reads key names. */
+function controlRunner(graph: Graph, viewer: MemberId, cardId: CardId, now: number) {
+  const leaves = callerLeaves(viewer);
+  const grants = effectiveAudience(graph, cardTarget(cardId), now).grants.filter(
+    (grant) => leaves.has(grant.leafId) && grant.level === "control" && grant.asks === null,
+  );
+  return (op: string) =>
+    grants.some((grant) => grant.ops === null || grant.ops.some((pattern) => opPatternCovers(pattern, op)));
+}
+
+/** Whether a viewer learns the name of `key` of a card: it lists the keys (`secrets.list`) or reads that key. */
+export function seesKey(graph: Graph, viewer: MemberId, cardId: CardId, key: string, now: number): boolean {
+  const runs = controlRunner(graph, viewer, cardId, now);
+  return runs("secrets.list") || runs(secretReadOp(key)) || runs(valueReadOp(key));
+}
+
 /**
  * A card as a viewer who does not read the whole map sees it: the key names of its `values_meta` and any
  * `{secret:KEY}` / `{value:KEY}` inside its `http` Actions only when the viewer may list them (`secrets.list`) or read
@@ -157,12 +181,7 @@ export function shownCard(graph: Graph, viewer: MemberId, card: Card, now: numbe
   const hasMetaKeys = meta !== undefined && isJsonObject(keys);
   const hasActions = actions !== undefined && isJsonObject(actions.config);
   if (!hasMetaKeys && !hasActions) return card;
-  const leaves = callerLeaves(viewer);
-  const grants = effectiveAudience(graph, cardTarget(card.id), now).grants.filter(
-    (grant) => leaves.has(grant.leafId) && grant.level === "control" && grant.asks === null,
-  );
-  const runs = (op: string) =>
-    grants.some((grant) => grant.ops === null || grant.ops.some((pattern) => opPatternCovers(pattern, op)));
+  const runs = controlRunner(graph, viewer, card.id, now);
   if (runs("secrets.list")) return card;
   const canRead = (kind: "secret" | "value", key: string) =>
     kind === "secret" ? runs(secretReadOp(key)) : runs(valueReadOp(key));
@@ -235,9 +254,10 @@ export function readState(sql: SqlStorage, graph: Graph, viewer: MemberId, now: 
       const body = store.getLayout(sql, scope);
       if (body !== null) uiLayout[scope] = body;
     }
+  const shownCards = admin ? cards : cards.map((card) => shownCard(graph, viewer, card, now));
   return {
     rooms,
-    cards: admin ? cards : cards.map((card) => shownCard(graph, viewer, card, now)),
+    cards: shownCards,
     members,
     // The edges of identities and sets alike: `setId` names the identity or set.
     memberEdges: members.flatMap((member) =>
@@ -255,6 +275,7 @@ export function readState(sql: SqlStorage, graph: Graph, viewer: MemberId, now: 
     siteMeta: cachedMetas(sql, cards, now),
     recipeNeeds: recipeNeedsMap(sql, cards),
     cardHealth: cardHealthOf(sql, graph, cards),
+    cardAlerts: cardAlertsOf(sql, shownCards, now),
   };
 }
 

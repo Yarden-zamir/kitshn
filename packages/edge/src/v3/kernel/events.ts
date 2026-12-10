@@ -23,6 +23,8 @@ export type LiveEvent =
     }
   /** The health of a Compose card changed (stats.ts); null when it is healthy again. */
   | { readonly type: "card.health"; readonly cardId: string; readonly health: CardHealth | null }
+  /** The `cardAlerts` of a card may have changed (a key crossed a stage of its expiry, an Action failed or recovered). */
+  | { readonly type: "card.alerts"; readonly cardId: string }
   /** A daemon reported its status, or its machine went offline (null). Only to the tabs that see the place card. */
   | { readonly type: "place.status"; readonly placeId: string; readonly status: PlaceLive | null };
 

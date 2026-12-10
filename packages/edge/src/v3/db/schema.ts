@@ -23,7 +23,7 @@ import {
   KERNEL_SETS,
   LINK_RELATIONS,
 } from "@kitshn/core/client";
-import { DELIVERY_STATES } from "@kitshn/core";
+import { DELIVERY_STATES, EXPIRY_STAGES } from "@kitshn/core";
 import { migrateCardsToCapabilities, migrateHistoryFileToSite } from "./migrate-capabilities.ts";
 import { insertAutoSets, migratePlaceLabels } from "./migrate-sets.ts";
 
@@ -323,6 +323,14 @@ export const TABLES = {
     delivery_id TEXT NOT NULL,
     depth INTEGER NOT NULL CHECK (depth >= 0)
   ) STRICT, WITHOUT ROWID`,
+  // The last expiry stage that the alarm announced for a key with an `expiresAt` (kernel/expiry.ts), so each crossing
+  // is announced once. A key with no row is `ok`. Out of the state export: the alarm derives it again.
+  value_expiry_state: `CREATE TABLE IF NOT EXISTS value_expiry_state (
+    card_id TEXT NOT NULL REFERENCES cards (id) ON DELETE CASCADE,
+    key TEXT NOT NULL,
+    last_warned_state TEXT NOT NULL CHECK (last_warned_state IN (${sqlList(EXPIRY_STAGES)})),
+    PRIMARY KEY (card_id, key)
+  ) STRICT, WITHOUT ROWID`,
 } as const satisfies Record<string, string>;
 
 export type TableName = keyof typeof TABLES;
@@ -413,6 +421,7 @@ const LATER_TABLES: ReadonlySet<string> = new Set([
   "event_subscriptions",
   "deliveries",
   "job_causes",
+  "value_expiry_state",
 ] satisfies TableName[]);
 
 /** `rooms` and `cards` as schema 1 made them, with the `public` column that schema 4 drops. */
@@ -704,6 +713,8 @@ const MIGRATIONS: ReadonlyArray<ReadonlyArray<string | ((sql: SqlStorage) => voi
     "ALTER TABLE action_schedules ADD COLUMN consecutive_failures INTEGER NOT NULL DEFAULT 0 CHECK (consecutive_failures >= 0)",
     "ALTER TABLE action_schedules ADD COLUMN last_error TEXT",
   ],
+  // The expiry stage that the alarm last announced for each key with an `expiresAt`. An older Worker ignores it.
+  [TABLES.value_expiry_state],
 ];
 
 export const V3_SCHEMA_VERSION = MIGRATIONS.length;

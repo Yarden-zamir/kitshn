@@ -61,8 +61,11 @@ export type ScheduleOutcome =
   | "skipped:running"
   | "skipped:off";
 
-/** What started a run that no caller asked for: its cron `schedule`, or one of its `trigger`s. */
-export type RunOrigin = "schedule" | ActionTrigger;
+/**
+ * What started a run that no caller asked for: its cron `schedule`, one of its `trigger`s, or `retest`: a production
+ * write of a key whose `testAction` it is (`runRetest`).
+ */
+export type RunOrigin = "schedule" | ActionTrigger | "retest";
 
 /**
  * K-1817: the daily backup, in the same table as the scheduled Actions, on the built-in place-edge card (which runs no
@@ -581,6 +584,36 @@ export async function runWebhook(
   return run;
 }
 
+/**
+ * The test of a key after a production write of it (`secrets.set`, `values.set`): its `testAction` runs once now, as a
+ * detached Job of the Member who defined it, with the checks of a scheduled run (Pause, that Member's Wires, an offline
+ * machine, a run that still runs). A row of the Action forgets its failures in a row first, so the new key needs one
+ * pass to turn `ok` and one failure counts as the first. Answers what the run did; null when the card has no such Action.
+ */
+export async function runRetest(
+  deps: ScheduleDeps,
+  cardId: CardId,
+  actionName: string,
+  now: number,
+): Promise<{ readonly outcome: ScheduleOutcome; readonly jobId?: string } | null> {
+  const { sql } = deps;
+  const where = [cardId, actionName] as const;
+  sql.exec(
+    "UPDATE action_schedules SET consecutive_failures = 0, last_error = NULL WHERE card_id = ? AND action_name = ?",
+    ...where,
+  );
+  const [row] = sql
+    .exec<{ last_job_id: string | null }>(
+      "SELECT last_job_id FROM action_schedules WHERE card_id = ? AND action_name = ?",
+      ...where,
+    )
+    .toArray();
+  const run = await runOne(deps, cardId, actionName, row?.last_job_id ?? null, now, "retest");
+  // A retest never deletes a row: `syncSchedules` owns which Actions have one.
+  if (row !== undefined && run !== null) record(sql, cardId, actionName, run, now);
+  return run;
+}
+
 /** Writes what a run did into its row; a stale row (null) goes. */
 function record(
   sql: SqlStorage,
@@ -623,9 +656,13 @@ async function runBackups(deps: ScheduleDeps, now: number): Promise<{ readonly o
   }
 }
 
-/** Whether `origin` starts this Action: its cron for a scheduled run, else its trigger. */
+/** Whether `origin` starts this Action: its cron for a scheduled run, its trigger, or any write of its key. */
 const startsFrom = (action: RecipeAction, origin: RunOrigin) =>
-  origin === "schedule" ? action.schedule !== undefined : action.trigger === origin;
+  origin === "retest"
+    ? true
+    : origin === "schedule"
+      ? action.schedule !== undefined
+      : action.trigger === origin;
 
 /**
  * One run that no caller asked for. Null: the card, its machine or the schedule or trigger of the Action went, so the

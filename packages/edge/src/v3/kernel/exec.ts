@@ -912,7 +912,7 @@ export async function startScheduledAction(input: {
   readonly name: string;
   readonly action: CommandAction;
   /** What started it: its cron, or one of its triggers. */
-  readonly origin: "schedule" | "login" | "wake" | "webhook";
+  readonly origin: "schedule" | "login" | "wake" | "webhook" | "retest";
   readonly grantedBy: MemberId;
   /** What `grantedBy` holds for the run; `jobs.attach` of its Job needs them again. */
   readonly requirements: readonly Requirement[];

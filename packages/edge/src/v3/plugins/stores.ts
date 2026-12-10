@@ -143,6 +143,12 @@ export interface StoresConfig {
   readonly onEnvChange?: (
     change: { readonly storeId: CardId } | { readonly appCardId: CardId },
   ) => Promise<void>;
+  /** A production value of one key was set or deleted: the kernel retests the key and refreshes its alerts. */
+  readonly onKeyWritten?: (change: {
+    readonly storeId: CardId;
+    readonly key: string;
+    readonly deleted: boolean;
+  }) => void;
 }
 
 const Candidate = Schema.Struct({ storeId: CardIdSchema, key: Key, value: Schema.NullOr(Value) });
@@ -382,7 +388,10 @@ export function valuesPlugins(config: StoresConfig): Plugin[] {
           throw new PluginError("not-found", `${input.cardId} has no key ${input.key} to override.`);
         const value = secret ? await seal(await keyOnce(), input.cardId, rowKey, input.value) : input.value;
         rows.put({ cardId: input.cardId, key: rowKey, value, encrypted: secret });
-        if (!input.preview) await config.onEnvChange?.({ storeId: input.cardId });
+        if (!input.preview) {
+          await config.onEnvChange?.({ storeId: input.cardId });
+          config.onKeyWritten?.({ storeId: input.cardId, key: input.key, deleted: false });
+        }
         return {};
       },
     });
@@ -410,6 +419,7 @@ export function valuesPlugins(config: StoresConfig): Plugin[] {
         if (!input.preview) {
           rows.delete(input.cardId, input.key);
           await config.onEnvChange?.({ storeId: input.cardId });
+          config.onKeyWritten?.({ storeId: input.cardId, key: input.key, deleted: true });
         }
         return {};
       },

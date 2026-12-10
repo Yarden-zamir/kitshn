@@ -27,7 +27,7 @@ import { changeDetail, history } from "./history.ts";
 import { describePlace } from "./placement.ts";
 import { error } from "./router.ts";
 import { generateVapidJwk } from "./push.ts";
-import { READ_MAP, canReadState, holdsTopRoom, visibleGraph } from "./state.ts";
+import { READ_MAP, canReadState, holdsTopRoom, seesKey, visibleGraph } from "./state.ts";
 import { seesCard } from "./stats.ts";
 import type { EndedDelivery } from "./pubsub.ts";
 
@@ -669,6 +669,32 @@ export function actionFailingPush(
       path: "/",
     },
   };
+}
+
+/**
+ * The push of a key that entered a stage of its expiry (expiry.ts), to the people who may name that key on the card
+ * (`seesKey`: they list the keys or read that one) and who did not mute Jobs. K-1907: a lock screen shows the title,
+ * so it names the card only, never the key. The tag holds the key, so the next stage of the same key replaces it.
+ */
+export function keyExpiryPush(
+  sql: SqlStorage,
+  graph: Graph,
+  card: Card,
+  key: string,
+  expired: boolean,
+  now: number,
+): PushBatch | null {
+  const targets = reachPushTargets(
+    sql,
+    graph,
+    "job",
+    now,
+    (reach, viewer) => reach.has(card.id) && seesKey(graph, viewer, card.id, key, now),
+  );
+  if (targets.length === 0) return null;
+  const id = `key:${card.id}:${key}`;
+  const title = expired ? `A key on ${cardTitle(card)} expired` : `A key on ${cardTitle(card)} expires soon`;
+  return { targets, message: { id, tag: id, title: clip(title, PUSH_TITLE_MAX), body: "", path: "/" } };
 }
 
 /**

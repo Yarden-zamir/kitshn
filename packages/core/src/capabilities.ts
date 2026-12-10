@@ -18,6 +18,8 @@ import {
   type JsonObject,
 } from "./card.ts";
 import { CAPABILITY_RULES, externalRules, type CapabilityRules } from "./capability-rules.ts";
+import { ACTION_NAME } from "./exec-ops.ts";
+import { KEY_DESCRIPTION_MAX, MAX_WARN_BEFORE_DAYS, rotateUrlProblem } from "./key-meta.ts";
 
 /** A port that a LAN door opens on every address of the machine (section 2.6). */
 const isLanPort = (port: unknown) =>
@@ -51,13 +53,39 @@ export const PlaceConfig = CapabilityConfig.check(
   ),
 );
 
+/** The name of an Action of the same card, as `ACTION_NAME` takes it. */
+const ActionName = Schema.String.check(Schema.isPattern(ACTION_NAME));
+
+/**
+ * The metadata of one key (`KeyMeta` of key-meta.ts): its preview rule, what it is for, when it expires, where to
+ * rotate it, and the Actions of the card that test and rotate it. A key of `{ allowInPreviews }` alone stays valid.
+ */
+export const KeyMetaSchema = Schema.Struct({
+  allowInPreviews: Schema.optionalKey(Schema.Boolean),
+  description: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(KEY_DESCRIPTION_MAX))),
+  expiresAt: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))),
+  warnBeforeDays: Schema.optionalKey(
+    Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: MAX_WARN_BEFORE_DAYS })),
+  ),
+  rotateUrl: Schema.optionalKey(
+    Schema.String.check(
+      Schema.makeFilter((text: string) => rotateUrlProblem(text) ?? undefined, {
+        expected: "an https URL with no credentials",
+      }),
+    ),
+  ),
+  rotateAction: Schema.optionalKey(ActionName),
+  testAction: Schema.optionalKey(ActionName),
+});
+export type KeyMetaConfig = typeof KeyMetaSchema.Type;
+
 /**
  * The preview policy of the values of a card. `allowInPreviews` defaults to true: the `github` actor gate already keeps
  * untrusted pull requests out, so a trusted preview gets every key unless the owner turns the card or a key off.
  */
 export const ValuesMetaConfig = Schema.Struct({
   allowInPreviews: Schema.optionalKey(Schema.Boolean),
-  keys: Schema.optionalKey(Schema.Record(Schema.String, Schema.Struct({ allowInPreviews: Schema.Boolean }))),
+  keys: Schema.optionalKey(Schema.Record(Schema.String, KeyMetaSchema)),
   /**
    * Opt-in: how long `kitshn vault` may keep the values of this card in the OS keychain of a machine, to read them while
    * kitshn is unreachable, such as `24h` (`<n>m`, `<n>h` or `<n>d`, at most 30 days). Missing: no cache. Online, a

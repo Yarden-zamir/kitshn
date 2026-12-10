@@ -1251,6 +1251,7 @@ export const EXPORT_EXCLUDED = [
   "capability_sync",
   "deliveries",
   "job_causes",
+  "value_expiry_state",
 ] as const satisfies ReadonlyArray<TableName>;
 export type ExportedTable = Exclude<TableName, (typeof EXPORT_EXCLUDED)[number]>;
 export type StateRows = Readonly<Record<ExportedTable, ReadonlyArray<Record<string, SqlStorageValue>>>>;
