@@ -772,22 +772,17 @@ describe("Folders", () => {
     const folderWindow = await screen.findByRole("region", { name: "Folder Previews" });
     // The first card leaves through its panel; the Folder keeps the other one.
     fireEvent.keyDown(within(folderWindow).getByRole("button", { name: /^pr-412/ }), { key: "Enter" });
-    await userEvent.click(within(await openMove()).getByRole("button", { name: /^Games/ }));
-    // Games asks dana: the move waits for the "Why?" step.
-    await userEvent.click(
-      within(await screen.findByRole("dialog", { name: "Ask dana" })).getByRole("button", {
-        name: "Send Ask",
-      }),
-    );
-    await within(await room("Games")).findByRole("button", { name: /^pr-412/ });
+    // You control Home lab with no Ask: a move into Games would wait for dana (demo Asks stay pending).
+    await userEvent.click(within(await openMove()).getAllByRole("button", { name: /^Home lab/ })[0]!);
+    await within(await room("Home lab")).findByRole("button", { name: /^pr-412/ });
     expect(call).not.toHaveBeenCalledWith("room.delete", expect.anything());
     await userEvent.click(screen.getByRole("button", { name: "Close" }));
 
-    drag(within(folderWindow).getByRole("button", { name: /^pr-415/ }), await room("Games"));
+    drag(within(folderWindow).getByRole("button", { name: /^pr-415/ }), await room("Home lab"));
 
     await waitFor(() => expect(call).toHaveBeenCalledWith("room.delete", { roomId: "previews" }));
     expect(call.mock.calls.slice(-2)).toEqual([
-      ["card.move", { cardId: "pr-415", toRoomId: "games" }],
+      ["card.move", { cardId: "pr-415", toRoomId: "home-lab" }],
       ["room.delete", { roomId: "previews" }],
     ]);
     await waitFor(() => expect(screen.queryByRole("region", { name: "Folder Previews" })).toBeNull());

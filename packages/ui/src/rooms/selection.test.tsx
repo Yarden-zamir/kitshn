@@ -388,14 +388,16 @@ describe("selection", () => {
     await userEvent.type(within(why).getByRole("textbox", { name: "Why? · optional" }), "Game night configs");
     await userEvent.click(within(why).getByRole("button", { name: "Send Ask" }));
     await waitFor(() =>
-      expect(call).toHaveBeenCalledWith(
-        "card.move",
-        { cardId: "config", toRoomId: "games" },
-        { intent: "Game night configs" },
-      ),
+      expect(call).toHaveBeenCalledWith("card.move", expect.objectContaining({ toRoomId: "games" }), {
+        intent: "Game night configs",
+      }),
     );
-    // The new Folder lost its last card, so it goes.
-    await waitFor(() => expect(names(call).at(-1)).toBe("room.delete"));
+    // As on the Worker, the first move makes an Ask that waits for dana and the batch stops there: nothing moves yet,
+    // so the new Folder keeps its cards.
+    expect(
+      await screen.findByRole("button", { name: /waits to move into Games: Waits for dana$/ }),
+    ).toBeTruthy();
+    expect(names(call)).not.toContain("room.delete");
   });
 
   it("adds a Wire to every selected card, then Promote Wires → Room moves it onto a new Room", async () => {

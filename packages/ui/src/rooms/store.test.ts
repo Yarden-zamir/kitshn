@@ -309,15 +309,15 @@ describe("moveCards", () => {
 
     let done: Promise<unknown> = Promise.resolve();
     act(() => {
-      done = moveCards(hook.result.current, graph, cards, "games" as RoomId);
+      done = moveCards(hook.result.current, graph, cards, "machines" as RoomId);
     });
     const view = () => hook.result.current.snapshot?.graph;
     const roomOf = (id: string) => view()?.cards.find((card) => card.id === id)?.roomId;
     const before = MOVED.map(roomOf);
-    // In flight: the cards stay where they are, and each move waits as a flight to Games.
-    expect(before).not.toContain("games");
+    // In flight: the cards stay where they are, and each move waits as a flight to Machines.
+    expect(before).not.toContain("machines");
     expect(hook.result.current.flights.map(({ cardId, toRoomId }) => [cardId, toRoomId])).toEqual(
-      MOVED.map((id) => [id, "games"]),
+      MOVED.map((id) => [id, "machines"]),
     );
     // The Folder that the move empties stays until its cards are out.
     expect(view()?.rooms.some((room) => room.id === "previews")).toBe(true);
@@ -333,7 +333,7 @@ describe("moveCards", () => {
       "room.delete",
     ]);
     expect(load).toHaveBeenCalledTimes(1);
-    expect(MOVED.map(roomOf)).toEqual(["games", "games", "games"]);
+    expect(MOVED.map(roomOf)).toEqual(["machines", "machines", "machines"]);
     expect(view()?.rooms.some((room) => room.id === "previews")).toBe(false);
     expect(hook.result.current.flights).toEqual([]);
   });
@@ -352,7 +352,7 @@ describe("moveCards", () => {
     });
     let done: Promise<unknown> = Promise.resolve();
     act(() => {
-      done = moveCards(hook.result.current, graph, [card], "games" as RoomId);
+      done = moveCards(hook.result.current, graph, [card], "machines" as RoomId);
     });
     expect(hook.result.current.flights).toHaveLength(1);
     gate.release();
@@ -386,7 +386,7 @@ describe("moveCards", () => {
       });
     let done: Promise<unknown> = Promise.resolve();
     act(() => {
-      done = moveCards(hook.result.current, graph, [card], "games" as RoomId);
+      done = moveCards(hook.result.current, graph, [card], "machines" as RoomId);
     });
     await waitFor(() => expect(hook.result.current.flights.map((flight) => flight.passkey)).toEqual([true]));
     gate.release();
@@ -395,7 +395,7 @@ describe("moveCards", () => {
     });
     expect(hook.result.current.flights).toEqual([]);
     expect(hook.result.current.snapshot?.graph.cards.find((each) => each.id === "docs")?.roomId).toBe(
-      "games",
+      "machines",
     );
   });
 
@@ -416,7 +416,7 @@ describe("moveCards", () => {
     let landed = false;
     let done: Promise<unknown> = Promise.resolve();
     act(() => {
-      done = moveCards(hook.result.current, graph, [card], "games" as RoomId, {
+      done = moveCards(hook.result.current, graph, [card], "machines" as RoomId, {
         passkey: true,
         slots: new Map([[card.id, slot]]),
         onLanded: () => {
@@ -437,7 +437,7 @@ describe("moveCards", () => {
     expect(landed).toBe(true);
     expect(hook.result.current.flights).toEqual([]);
     expect(hook.result.current.snapshot?.graph.cards.find((each) => each.id === "docs")?.roomId).toBe(
-      "games",
+      "machines",
     );
   });
 
@@ -458,7 +458,7 @@ describe("moveCards", () => {
     });
     let done: Promise<unknown> = Promise.resolve();
     act(() => {
-      done = moveCards(hook.result.current, graph, [card], "games" as RoomId);
+      done = moveCards(hook.result.current, graph, [card], "machines" as RoomId);
     });
     await waitFor(() => expect(source.load).toHaveBeenCalledTimes(1));
     let newer: Promise<void> = Promise.resolve();
@@ -473,7 +473,7 @@ describe("moveCards", () => {
       await done;
     });
     expect(hook.result.current.snapshot?.graph.cards.find((each) => each.id === "docs")?.roomId).toBe(
-      "games",
+      "machines",
     );
     expect(hook.result.current.flights).toEqual([]);
   });
@@ -502,8 +502,8 @@ describe("moveCards", () => {
     let doneA: Promise<unknown> = Promise.resolve();
     let doneB: Promise<unknown> = Promise.resolve();
     act(() => {
-      doneA = moveCards(hook.result.current, graph, [first], "games" as RoomId);
-      doneB = moveCards(hook.result.current, graph, [second], "games" as RoomId);
+      doneA = moveCards(hook.result.current, graph, [first], "machines" as RoomId);
+      doneB = moveCards(hook.result.current, graph, [second], "machines" as RoomId);
     });
     expect(hook.result.current.flights.map((flight) => flight.cardId)).toEqual(["docs", "notes"]);
 
@@ -514,7 +514,7 @@ describe("moveCards", () => {
     // Batch A landed immediately even though Batch B is still in flight.
     expect(hook.result.current.flights.map((flight) => flight.cardId)).toEqual(["notes"]);
     expect(hook.result.current.snapshot?.graph.cards.find((each) => each.id === "docs")?.roomId).toBe(
-      "games",
+      "machines",
     );
 
     gateB.release();
@@ -523,7 +523,7 @@ describe("moveCards", () => {
     });
     expect(hook.result.current.flights).toEqual([]);
     expect(hook.result.current.snapshot?.graph.cards.find((each) => each.id === "notes")?.roomId).toBe(
-      "games",
+      "machines",
     );
   });
 });
