@@ -347,6 +347,15 @@ export interface EventPayloads {
     readonly error: string | null;
   };
   readonly "action.recovered": { readonly action: string; readonly kind: "command" | "http" };
+  /** A key with an `expiresAt` entered its warning time, or has 24 hours left. */
+  readonly "value.expiring": {
+    readonly cardId: string;
+    readonly key: string;
+    readonly expiresAt: number;
+    readonly daysLeft: number;
+  };
+  /** A key reached its `expiresAt`. */
+  readonly "value.expired": { readonly cardId: string; readonly key: string; readonly expiresAt: number };
 }
 export type EventType = keyof EventPayloads;
 /** The events that a machine fires on its own, also while it is offline: only they take `offline`. */

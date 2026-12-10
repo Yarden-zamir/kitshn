@@ -11,6 +11,7 @@ import {
   checkActions,
   newWebhookNonce,
   stampActions,
+  definerHolds,
   type Actions,
   type ScheduleView,
 } from "../kernel/schedules.ts";
@@ -80,7 +81,9 @@ export function actionsPlugin(config: ActionsPluginConfig): Plugin {
             config.reservedTargets(),
           );
           const stamped =
-            Object.keys(actions).length === 0 ? null : stampActions(actions, memberId, actionsOf(card));
+            Object.keys(actions).length === 0
+              ? null
+              : stampActions(actions, memberId, actionsOf(card), definerHolds(graph, card, context.now));
           return { changeId: await config.configure(card.id, stamped, memberId) };
         },
       }),

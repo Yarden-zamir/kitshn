@@ -23,6 +23,9 @@ import {
   type JsonObject,
   type JsonValue,
   isJsonObject,
+  capabilityConfig,
+  canonicalJson,
+  keyMetas,
   PAUSE_MODES,
   EVERY_OP,
   asTarget,
@@ -122,7 +125,7 @@ import {
 import { jobAudience, type Broadcast } from "./events.ts";
 import { matchingPlaces, runOnText, type PlaceRuntimeInfo } from "./placement.ts";
 import { cardTitle, findLeaf, loadGraph, madeByInvite, nameOf, serviceTokenIdOf } from "./graph.ts";
-import { READ_MAP, holdsTopRoom } from "./state.ts";
+import { READ_MAP, holdsTopRoom, seesKey } from "./state.ts";
 import { claimedHostnames, configHostnames } from "./hosts.ts";
 import {
   CapabilityError,
@@ -131,7 +134,7 @@ import {
   removeCapability,
   setCapability,
 } from "./capability-hooks.ts";
-import { isExecOp, runExec, type ApprovedRun, type ExecRuntime } from "./exec.ts";
+import { actionRunNeeds, actionsOf, isExecOp, runExec, type ApprovedRun, type ExecRuntime } from "./exec.ts";
 import type { HttpActionRuntime } from "./http-action.ts";
 import { isStatsOp, runStats, type StatsRuntime } from "./stats.ts";
 import { isEventOp, runEventOp, type EventRuntime } from "./event-ops.ts";
@@ -550,7 +553,11 @@ async function run(
   const requirements =
     call.op === "change.undo"
       ? undoRequirements(sql, graph, call.input.changeId, plugins.capabilityRules ?? rulesOf)
-      : [...kernelRequirements(graph, call), ...hostRequirements(graph, claimed, call)];
+      : [
+          ...kernelRequirements(graph, call),
+          ...hostRequirements(graph, claimed, call),
+          ...keyActionRequirements(graph, call),
+        ];
   const gated =
     caller.plugin !== null
       ? ({ kind: "run", approval: null } as const)
@@ -594,6 +601,105 @@ const writtenCapabilities = (call: AnyCall): CapabilityKey[] => {
 function hostRequirements(graph: Graph, claimed: ReadonlyMap<string, CardId>, call: AnyCall): Requirement[] {
   const claim = writtenClaim(call);
   return claim === null ? [] : zoneRequirements(graph, claimed, claim, call.op);
+}
+
+/**
+ * The Actions that a write (or Undo) of `values_meta` newly names as `testAction` or `rotateAction` of a key, and that
+ * currently exist on the card. Missing Action names are checked after the gate (`validateValuesMetaActions`) so an
+ * unauthorized caller cannot probe Action names before the rule. A link that stays as it was needs nothing new.
+ */
+function valuesMetaActionRequirements(graph: Graph, card: Card, nextConfig: JsonObject): Requirement[] {
+  const before = keyMetas(capabilityConfig(card, "values_meta"));
+  const actions = actionsOf(card);
+  const requirements: Requirement[] = [];
+  for (const [key, meta] of Object.entries(keyMetas(nextConfig)))
+    for (const field of ["testAction", "rotateAction"] as const) {
+      const name = meta[field];
+      if (name === undefined || name === before[key]?.[field]) continue;
+      if (!Object.hasOwn(actions, name)) continue;
+      const action = actions[name];
+      if (action !== undefined) requirements.push(...actionRunNeeds(graph, card, name, action));
+    }
+  return requirements;
+}
+
+/** Runs after the gate: refuses any new `testAction` or `rotateAction` in `nextConfig` that names no Action of `card`. */
+function validateValuesMetaActions(card: Card | null, nextConfig: JsonObject): void {
+  const before = card === null ? {} : keyMetas(capabilityConfig(card, "values_meta"));
+  const actions = card === null ? {} : actionsOf(card);
+  for (const [key, meta] of Object.entries(keyMetas(nextConfig)))
+    for (const field of ["testAction", "rotateAction"] as const) {
+      const name = meta[field];
+      if (name === undefined || name === before[key]?.[field]) continue;
+      if (!Object.hasOwn(actions, name) || actions[name] === undefined)
+        throw invalid(
+          card === null
+            ? `A new card has no Action ${name} to be the ${field} of ${key}.`
+            : `Card ${card.id} has no Action ${name} to be the ${field} of ${key}.`,
+        );
+    }
+}
+
+function keyActionRequirements(graph: Graph, call: AnyCall): Requirement[] {
+  if (call.op !== "card.set_capability" || call.input.capability !== "values_meta") return [];
+  const card = graph.cards.get(call.input.cardId);
+  if (card === undefined) return [];
+  return valuesMetaActionRequirements(graph, card, call.input.config);
+}
+
+/**
+ * Checks that `member` may read/list every key whose `values_meta` entry differs between `beforeConfig` and
+ * `afterConfig` (used by `change.undo` and `card.remove_capability`, which must refuse rather than silently drop
+ * hidden keys).
+ */
+function requireSeesChangedMetaKeys(
+  graph: Graph,
+  member: MemberId,
+  card: Card,
+  beforeConfig: JsonObject | null,
+  afterConfig: JsonObject | null,
+  now: number,
+): void {
+  const entries = (value: unknown) => (isJsonObject(value) ? value : {});
+  const before = entries(beforeConfig?.["keys"]);
+  const after = entries(afterConfig?.["keys"]);
+  const keys = new Set([...Object.keys(before), ...Object.keys(after)]);
+  for (const key of keys)
+    if (
+      canonicalJson(before[key]) !== canonicalJson(after[key]) &&
+      !seesKey(graph, member, card.id, key, now)
+    )
+      throw new OpFailure(
+        "refused",
+        `Only a Member who may list the keys of ${card.id} (secrets.list) or read ${key} changes the metadata of ${key}.`,
+      );
+}
+
+/**
+ * The `values_meta` config that a write keeps. A caller who may not list the keys of the card sees only the metadata of
+ * the keys that it reads (`shownCard`), so its write changes only those: the entry of a key that it may not name stays
+ * as it was, and a change to one is refused.
+ */
+function keyMetaWrite(
+  graph: Graph,
+  member: MemberId,
+  card: Card,
+  config: JsonObject,
+  now: number,
+): JsonObject {
+  const entries = (value: unknown) => (isJsonObject(value) ? value : {});
+  const before = entries(capabilityConfig(card, "values_meta")?.["keys"]);
+  const after = entries(config["keys"]);
+  const sees = (key: string) => seesKey(graph, member, card.id, key, now);
+  const hidden = Object.keys(before).filter((key) => !sees(key));
+  for (const [key, entry] of Object.entries(after))
+    if (!sees(key) && canonicalJson(entry) !== canonicalJson(before[key]))
+      throw new OpFailure(
+        "refused",
+        `Only a Member who may list the keys of ${card.id} (secrets.list) or read ${key} changes the metadata of ${key}.`,
+      );
+  if (hidden.length === 0) return config;
+  return { ...config, keys: { ...after, ...Object.fromEntries(hidden.map((key) => [key, before[key]!])) } };
 }
 
 /** The card of a configured zone stays: the zone comes from the Worker settings (`syncZoneCards`). */
@@ -1547,12 +1653,16 @@ function undoRequirements(
       case "card_capabilities":
         add(cardTarget(entry.cardId as CardId));
         // An undoable capability comes back as if the caller set it now: `card.set_capability` at its level.
-        if (rulesFor(entry.capability as CapabilityKey).undoable && graph.cards.has(entry.cardId as CardId))
+        if (rulesFor(entry.capability as CapabilityKey).undoable && graph.cards.has(entry.cardId as CardId)) {
+          const card = graph.cards.get(entry.cardId as CardId)!;
           again.push({
-            ...cardTarget(entry.cardId as CardId),
+            ...cardTarget(card.id),
             level: rulesFor(entry.capability as CapabilityKey).configureLevel,
             op: "card.set_capability",
           });
+          if (entry.capability === "values_meta" && entry.before !== null)
+            again.push(...valuesMetaActionRequirements(graph, card, entry.before.config));
+        }
         break;
       case "wires": {
         const now = graph.wires.get(entry.id as WireId);
@@ -1644,6 +1754,20 @@ function undo(
       const problem = capabilityUndoProblem(sql, change.patch, entry, rulesFor);
       if (problem !== null)
         throw new OpFailure("invalid", `Change ${changeId} cannot be undone: ${problem}.`);
+      if (entry.capability === "values_meta") {
+        const card = graph.cards.get(entry.cardId as CardId);
+        if (card !== undefined) {
+          requireSeesChangedMetaKeys(
+            graph,
+            caller,
+            card,
+            capabilityConfig(card, "values_meta"),
+            entry.before?.config ?? null,
+            now,
+          );
+          if (entry.before !== null) validateValuesMetaActions(card, entry.before.config);
+        }
+      }
     }
   const writer = new Writer(sql);
   // The rows first, newest first; then the capabilities, so a card that Undo brings back has its row before them.
@@ -1823,6 +1947,8 @@ function execute(
       if (placeId !== null && !isPlaceCard(getCard(graph, placeId)))
         throw invalid(`Card ${placeId} is not a place.`);
       checkNewCard(placeId, capabilities, rulesFor);
+      if (capabilities["values_meta"] !== undefined)
+        validateValuesMetaActions(null, capabilities["values_meta"]);
       const cardId = crypto.randomUUID() as CardId;
       writer.card(cardId, {
         id: cardId,
@@ -1872,14 +1998,23 @@ function execute(
       return { changeId: done(`card.set_data ${cardId} ${Object.keys(fields).sort().join(",")}`) };
     }
     case "card.set_capability": {
-      const { cardId, capability, config } = call.input;
+      const { cardId, capability } = call.input;
       found(store.getCard(sql, cardId), "card", cardId);
+      const card = graph.cards.get(cardId);
+      const config =
+        capability === "values_meta" && card !== undefined
+          ? keyMetaWrite(graph, caller, card, call.input.config, now)
+          : call.input.config;
+      if (capability === "values_meta" && card !== undefined) validateValuesMetaActions(card, config);
       setCapability(sql, writer, cardId, capability, { config, grantedBy: null }, rulesFor);
       return { changeId: done(`card.set_capability ${cardId} ${capability}`) };
     }
     case "card.remove_capability": {
       const { cardId, capability } = call.input;
       found(store.getCard(sql, cardId), "card", cardId);
+      const card = graph.cards.get(cardId);
+      if (capability === "values_meta" && card !== undefined)
+        requireSeesChangedMetaKeys(graph, caller, card, capabilityConfig(card, "values_meta"), null, now);
       removeCapability(sql, writer, cardId, capability, rulesFor);
       return { changeId: done(`card.remove_capability ${cardId} ${capability}`) };
     }

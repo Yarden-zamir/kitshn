@@ -38,6 +38,8 @@ interface View {
  * the wiki on the LAN machine attic, with its `LAN · Everyone` badge. `lan-machine`: attic with its ingress control.
  * `edge-card`: the card panel of place-edge. `events`: the Events section of the repo card example/riffle, its
  * subscriptions and deliveries. `who-auto`: the Who panel with its Auto sets group open on Docker.
+ * `keys`: the Secrets & values section of the vault secrets, with its key stickers, Test now and Rotate. `key-details`:
+ * the details of GITHUB_TOKEN open, with its one-click test.
  * `drop-over`: a file dragged from the desktop over Games, with its drop frame and pill. `drop-dialog`: the drop dialog
  * of that file once it lands.
  * `deployments`: the release history of riffle. `rollback`: the confirm of a rollback to a kept release. `drift`: the
@@ -99,7 +101,9 @@ type Shot =
   | "rollback"
   | "drift"
   | "drop-over"
-  | "drop-dialog";
+  | "drop-dialog"
+  | "keys"
+  | "key-details";
 const UI_SHOTS = [
   "create",
   "new-card",
@@ -126,6 +130,8 @@ const UI_SHOTS = [
   "machine-stats",
   "drop-over",
   "drop-dialog",
+  "keys",
+  "key-details",
 ] as const satisfies readonly Shot[];
 const EXEC_SHOTS = [
   "ask",
@@ -426,6 +432,20 @@ async function shootUi(page: Page, shot: (typeof UI_SHOTS)[number]) {
     const panel = page.getByRole("dialog", { name: "Machines" });
     await panel.getByRole("button", { name: "Details of studio" }).click();
     await panel.getByRole("list", { name: "Loaded plugins" }).waitFor();
+  } else if (shot === "keys" || shot === "key-details") {
+    const panel = await openCard(page, "secrets");
+    await panel
+      .getByRole("group", { name: "Health of CF_API_TOKEN" })
+      .getByText(/^Test failed/)
+      .waitFor();
+    if (shot === "key-details") {
+      const row = panel.getByRole("listitem", { name: "GITHUB_TOKEN" });
+      await row.getByRole("button", { name: "Details" }).click();
+      await row.getByRole("group", { name: "Details of GITHUB_TOKEN" }).scrollIntoViewIfNeeded();
+    } else
+      await panel
+        .getByRole("list", { name: "Keys" })
+        .evaluate((list) => list.scrollIntoView({ block: "start" }));
   } else if (shot === "endpoint") {
     const panel = await openCard(page, "Anthropic API");
     await panel.getByRole("form", { name: "Proxy config" }).scrollIntoViewIfNeeded();

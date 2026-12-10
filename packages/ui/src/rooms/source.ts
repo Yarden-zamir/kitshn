@@ -1,6 +1,7 @@
 // Where the Rooms app reads the graph and sends ops. `httpRoomsSource` talks to the Worker; demo.ts fakes it.
 import type {
   Card,
+  CardAlerts,
   CardHealth,
   PlaceLive,
   CardId,
@@ -57,6 +58,8 @@ export interface RoomsSnapshot {
   readonly recipeNeeds?: Readonly<Record<string, readonly CardId[]>>;
   /** The Compose cards with a health problem, kept live by `card.health`. A missing card is healthy. */
   readonly cardHealth?: Readonly<Record<string, CardHealth>>;
+  /** The cards with expiring or expired keys or failing checks; `card.alerts` reloads them. A missing card has none. */
+  readonly cardAlerts?: Readonly<Record<string, CardAlerts>>;
   /**
    * The machines whose daemon reported to this tab, kept live by `place.status`; an offline machine leaves it. Known
    * limit: `/api/state` does not carry it, so it holds only what changed since the tab opened. The join dialog needs
@@ -81,6 +84,8 @@ export type LiveEvent =
       /** The progress line; null when the op reports none. */
       readonly progress: string | null;
     }
+  /** The alerts of a card may have changed; the tab loads `/api/state` again, since they depend on the viewer. */
+  | { readonly type: "card.alerts"; readonly cardId: string }
   /** Only to tabs whose viewer sees the card; null when it is healthy again. */
   | { readonly type: "card.health"; readonly cardId: string; readonly health: CardHealth | null }
   /** Only to tabs whose viewer sees the place card; null when its machine went offline. */
@@ -146,6 +151,7 @@ const EVENT_TYPES = [
   "ask.answered",
   "job.updated",
   "card.health",
+  "card.alerts",
   "place.status",
 ] as const;
 
@@ -160,6 +166,7 @@ const snapshotOfState = (state: KernelState): RoomsSnapshot => ({
   layout: decodeLayout(state.uiLayout[LAYOUT_SCOPE]),
   recipeNeeds: isRecord(state.recipeNeeds) ? state.recipeNeeds : {},
   cardHealth: state.cardHealth ?? {},
+  cardAlerts: state.cardAlerts ?? {},
 });
 
 /** The snapshot with the new health of one card; a healthy card leaves the map. */

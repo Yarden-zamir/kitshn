@@ -6,6 +6,7 @@ import {
   type AskDuration,
   type AskId,
   type Card,
+  type CardAlerts,
   type CardHealth,
   type CardId,
   type Member,
@@ -44,6 +45,8 @@ export interface KernelState {
   readonly recipeNeeds?: Readonly<Record<string, readonly CardId[]>>;
   /** The Compose cards with a health problem; a missing card is healthy (omitted by older Workers). */
   readonly cardHealth?: Readonly<Record<string, CardHealth>>;
+  /** The cards with expiring or expired keys or failing checks (`cardAlerts` of `/api/state`). */
+  readonly cardAlerts?: Readonly<Record<string, CardAlerts>>;
 }
 
 export const ASK_STATES = ["pending", "approved", "denied", "expired"] as const;

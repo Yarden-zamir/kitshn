@@ -1883,6 +1883,7 @@ describe("demo seed and /api/state", () => {
     const state = (await response.json()) as V3State;
     expect(Object.keys(state).sort()).toEqual(
       [
+        "cardAlerts",
         "cardHealth",
         "cards",
         "memberEdges",

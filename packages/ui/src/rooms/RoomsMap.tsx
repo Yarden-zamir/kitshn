@@ -7,6 +7,7 @@ import {
   roomTarget,
   targetKey,
   type Card,
+  type CardAlerts,
   type CardHealth,
   type CardId,
   type Graph,
@@ -180,7 +181,7 @@ import {
   type PendingMove,
 } from "./pending-moves.ts";
 import type { AskView } from "../ask/model.ts";
-import { healthOf } from "./health.ts";
+import { alertsOf, healthOf } from "./health.ts";
 import type { AskSource } from "../ask/source.ts";
 
 type Point = { readonly x: number; readonly y: number };
@@ -360,6 +361,7 @@ const NO_CHECKS: ReadonlyMap<CardId, AppEnvCheck> = new Map();
 const NO_MOVES: readonly PendingMove[] = [];
 const NO_NEEDS: Readonly<Record<string, readonly CardId[]>> = {};
 const NO_HEALTH: Readonly<Record<string, CardHealth>> = {};
+const NO_ALERTS: Readonly<Record<string, CardAlerts>> = {};
 const NO_ROOMS: ReadonlySet<RoomId> = new Set();
 
 /** `set` with `id` added, or removed when it is there. */
@@ -2542,6 +2544,7 @@ export function RoomsMap(props: RoomsMapProps) {
         landed={landed === item.rect.id}
         activity={activity.get(card.id)}
         health={healthOf(cardHealth, card.id)}
+        alerts={alertsOf(snapshot.cardAlerts ?? NO_ALERTS, card.id)}
         onMenu={onCardMenu}
         display={displayOf(layout, card)}
         siteMeta={store.siteMeta}

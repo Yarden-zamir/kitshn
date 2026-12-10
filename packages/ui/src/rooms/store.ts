@@ -228,7 +228,11 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
         return;
       }
     }
-    if (event.type === "graph.changed" || (event.type === "layout.changed" && event.scope === LAYOUT_SCOPE)) {
+    if (
+      event.type === "graph.changed" ||
+      event.type === "card.alerts" ||
+      (event.type === "layout.changed" && event.scope === LAYOUT_SCOPE)
+    ) {
       // A reload in the middle of a run would draw a half-done state between two optimistic ones.
       if (running.current > 0) missed.current = true;
       else void reload();

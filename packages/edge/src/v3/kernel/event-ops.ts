@@ -41,6 +41,9 @@ import {
 import {
   EventEngine,
   EventError,
+  keyNameProblem,
+  keySubscriptionProblem,
+  showsSubscription,
   specProblem,
   speaksOfItself,
   subjectTarget,
@@ -343,7 +346,9 @@ function run(
         throw refused(
           `A Member holds at most ${MAX_SUBSCRIPTIONS_PER_MEMBER} subscriptions. Delete one first.`,
         );
-      const lacks = subscriberProblem(graph, caller.memberId, spec, now);
+      const lacks =
+        subscriberProblem(graph, caller.memberId, spec, now) ??
+        keySubscriptionProblem(graph, caller.memberId, spec, now);
       if (lacks !== null) throw refused(`Refused: ${lacks}`);
       const id = old?.id ?? crypto.randomUUID();
       const changeId = storage.transactionSync(() => {
@@ -381,7 +386,12 @@ function run(
       return plain({
         subscriptions: engine
           .allSubscriptions()
-          .filter((sub) => manages(graph, caller, sub, name, now))
+          // K-2119: `control` on the subject (even narrowed to this op) does not name its keys.
+          .filter(
+            (sub) =>
+              manages(graph, caller, sub, name, now) &&
+              showsSubscription(graph, caller.memberId, sub, now, caller.passkey),
+          )
           .map((sub) => viewFor(caller, sub)),
       });
     case "deliveries.list": {
@@ -394,11 +404,18 @@ function run(
             manages(graph, caller, sub, name, now),
         )
         .map((sub) => sub.id);
+      // K-2119: a delivery of an event that names a key shows only to a caller who may name that key now. Known limit:
+      // it filters after `limit`, so a page may hold fewer rows; revisit if a page of hidden rows hides older ones.
       return plain({
-        deliveries: engine.deliveries(ids, {
-          ...(input.state === undefined ? {} : { state: input.state }),
-          limit: input.limit ?? 50,
-        }),
+        deliveries: engine
+          .deliveries(ids, {
+            ...(input.state === undefined ? {} : { state: input.state }),
+            limit: input.limit ?? 50,
+          })
+          .filter(
+            (delivery) =>
+              keyNameProblem(graph, caller.memberId, delivery.event, now, caller.passkey) === null,
+          ),
       });
     }
     case "deliveries.replay":

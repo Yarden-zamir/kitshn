@@ -65,6 +65,7 @@ import { DEMO_ACTIVE, demoSites } from "./demo-site.ts";
 import { DEMO_PROXY, demoEndpoints } from "./demo-endpoint.ts";
 import { createSiteMetaStore } from "./site-meta.ts";
 import { demoHealth } from "../panels/demo-stats.ts";
+import { DEMO_KEY_ACTIONS, DEMO_KEY_VALUES, demoAlerts, demoKeyMeta } from "./demo-keys.ts";
 import type { Call, LiveEvent, RoomsSnapshot, RoomsSource } from "./source.ts";
 
 const MINUTE = 60_000;
@@ -195,7 +196,13 @@ export function demoGraph(now: number): GraphInput {
           values_meta: {},
         },
       }),
-      card("secrets", "home-lab", { capabilities: { values_meta: {} } }),
+      // A vault with key metadata: a key that expires soon, an expired key whose test fails, and a tested key.
+      card("secrets", "home-lab", {
+        capabilities: {
+          values_meta: demoKeyMeta(now),
+          actions: DEMO_KEY_ACTIONS as unknown as JsonObject,
+        },
+      }),
       // An outside API that kitshn calls with the key of `secrets`: callers never see the key (demo-endpoint.ts).
       card("anthropic-7f3a1b", "home-lab", {
         name: "Anthropic API",
@@ -641,6 +648,7 @@ const DEMO_VALUES: Readonly<Record<string, Readonly<Record<string, string>>>> = 
     DATABASE_URL: "postgres://riffle:hunter2@db:5432/riffle",
     SESSION_KEY: "s3cr3t-session-key",
     ANTHROPIC_API_KEY: "sk-ant-demo-key",
+    ...DEMO_KEY_VALUES,
   },
   config: { FEED_LIMIT: "200", LOG_LEVEL: "info" },
   ...DEMO_ENV_VALUES,
@@ -677,6 +685,7 @@ export function demoRoomsSource({
     layout: EMPTY_LAYOUT,
     recipeNeeds: demoRecipeNeeds(graph0),
     cardHealth: demoHealth(Date.now()),
+    cardAlerts: demoAlerts(graph0, Date.now()),
   };
   const paused = () => snapshot.pauseMode !== "off";
   let layout = readDemoLayout();
@@ -809,6 +818,42 @@ export function demoRoomsSource({
         rows.delete(key);
         secrets.delete(key);
       }
+    },
+    async configureActions(cardId, actions) {
+      await wait();
+      if (paused()) throw new PluginOpRefused("kitshn is paused. Resume to change the map.");
+      const stamped =
+        actions === null
+          ? null
+          : (Object.fromEntries(
+              Object.entries(actions).map(([name, action]) => [
+                name,
+                { ...(action as JsonObject), grantedBy: "you" },
+              ]),
+            ) as JsonObject);
+      const cards = snapshot.graph.cards.map((each) => {
+        if (each.id !== cardId) return each;
+        const { actions: _old, ...rest } = each.capabilities;
+        return {
+          ...each,
+          capabilities:
+            stamped === null
+              ? rest
+              : {
+                  ...rest,
+                  actions: {
+                    version: (each.capabilities.actions?.version ?? 0) + 1,
+                    config: stamped,
+                    grantedBy: "you",
+                  },
+                },
+        };
+      });
+      record(
+        { ...snapshot, graph: { ...snapshot.graph, cards } },
+        { summary: `actions.configure ${cardId}`, memberName: "you", cards: [cardId] },
+        null,
+      );
     },
     ...demoEnvOps({
       wait,

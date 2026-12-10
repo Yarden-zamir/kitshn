@@ -23,16 +23,19 @@ export type LiveEvent =
     }
   /** The health of a Compose card changed (stats.ts); null when it is healthy again. */
   | { readonly type: "card.health"; readonly cardId: string; readonly health: CardHealth | null }
+  /** The `cardAlerts` of a card may have changed (a key crossed a stage of its expiry, an Action failed or recovered). */
+  | { readonly type: "card.alerts"; readonly cardId: string }
   /** A daemon reported its status, or its machine went offline (null). Only to the tabs that see the place card. */
   | { readonly type: "place.status"; readonly placeId: string; readonly status: PlaceLive | null };
 
 /**
  * An event and the leaves whose tabs get it. Ask events go only to the caller and the approvers. `{ card }`: the
- * tabs whose viewer sees that card (`seesCard`).
+ * tabs whose viewer sees that card (`seesCard`); with `key`, only those whose viewer may also name that key of the card
+ * (`seesKey`), so an event about a key tells no one else that the key exists.
  */
 export interface Broadcast {
   readonly event: LiveEvent;
-  readonly to: "all" | readonly MemberId[] | { readonly card: string };
+  readonly to: "all" | readonly MemberId[] | { readonly card: string; readonly key?: string };
 }
 
 /**

@@ -20,6 +20,8 @@ import {
   isEventType,
   machinePlace,
   roomTarget,
+  secretReadOp,
+  valueReadOp,
   type CardId,
   type DeliveryState,
   type DeliveryView,
@@ -178,9 +180,95 @@ const deliveryProblem = (
   now: number,
   place: CardId,
 ): string | null =>
-  row.fallback === 1
+  keyNameProblem(graph, sub.owner, JSON.parse(row.event) as EventEnvelope, now) ??
+  (row.fallback === 1
     ? eventProblem(graph, sub.owner, sub.spec, now)
-    : subscriberProblem(graph, sub.owner, sub.spec, now, place);
+    : subscriberProblem(graph, sub.owner, sub.spec, now, place));
+
+/** Why the subscriber may not learn a key name, as the delivery of an event that names one. */
+const KEY_NAME_HIDDEN = "The subscriber may neither list the keys of the card nor read this key.";
+
+/**
+ * Pillar 3: an event whose payload names a key of its subject card (`namesKey`) reaches only a subscriber that may run
+ * `secrets.list` on the card or read that key (`secrets.read.<KEY>` or `values.read.<KEY>`), as `shownCard` shows key
+ * names. Null when it may, else why not.
+ */
+export function keyNameProblem(
+  graph: Graph,
+  owner: MemberId,
+  event: Pick<EventEnvelope, "type" | "subject" | "data">,
+  now: number,
+  passkey = false,
+): string | null {
+  if (!isEventType(event.type) || BUILT_IN_EVENTS[event.type].namesKey !== true) return null;
+  const key =
+    typeof event.data === "object" && event.data !== null && !Array.isArray(event.data)
+      ? (event.data as Record<string, unknown>)["key"]
+      : undefined;
+  if (typeof key !== "string") return KEY_NAME_HIDDEN;
+  return mayNameKey(graph, owner, cardTarget(event.subject), key, now, passkey) ? null : KEY_NAME_HIDDEN;
+}
+
+/** Whether `member` runs `control` ops on `target` outright that name its keys: `secrets.list`, or the read of `key`. */
+function mayNameKey(
+  graph: Graph,
+  member: MemberId,
+  target: Target,
+  key: string | null,
+  now: number,
+  passkey = false,
+) {
+  const ops = key === null ? ["secrets.list"] : ["secrets.list", secretReadOp(key), valueReadOp(key)];
+  return ops.some(
+    (op) =>
+      evaluateRule(
+        graph,
+        { caller: member, passkey, requirements: [{ ...target, level: "control", op }] },
+        now,
+      ).verdict === "run",
+  );
+}
+
+/** The key that a subscription to an event that names keys (`namesKey`) matches on, or null when it matches any key. */
+const matchedKey = (spec: SubscriptionSpec): string | null => {
+  const key = spec.where.match?.["key"];
+  return typeof key === "string" ? key : null;
+};
+
+/**
+ * K-2119: why `member` may not subscribe to an event that names keys, or null. A subscriber that could never get one
+ * is refused at once, not left with a subscription that stays silent: it needs `secrets.list` on the subject, or a
+ * `where.match.key` that it may read there.
+ */
+export function keySubscriptionProblem(
+  graph: Graph,
+  member: MemberId,
+  spec: SubscriptionSpec,
+  now: number,
+): string | null {
+  if (BUILT_IN_EVENTS[spec.on].namesKey !== true) return null;
+  const key = matchedKey(spec);
+  if (mayNameKey(graph, member, subjectTarget(spec), key, now)) return null;
+  return key === null
+    ? `${spec.on} names keys, so it needs secrets.list on the subject, or a where.match.key that you may read.`
+    : `${spec.on} names keys, so it needs secrets.list on the subject or the read of ${key}.`;
+}
+
+/**
+ * K-2119: whether a subscription may be listed to `member`. A subscription to an event that names keys and matches one
+ * key holds that key name, so only its subscriber, who wrote it, and a Member who may name the key see it.
+ */
+export function showsSubscription(
+  graph: Graph,
+  member: MemberId,
+  sub: Subscription,
+  now: number,
+  passkey = false,
+): boolean {
+  if (sub.owner === member || BUILT_IN_EVENTS[sub.spec.on].namesKey !== true) return true;
+  const key = matchedKey(sub.spec);
+  return key === null || mayNameKey(graph, member, subjectTarget(sub.spec), key, now, passkey);
+}
 
 /** The value of one payload field as a key of `concurrency`, `debounce` or `throttle`; one key for every event without it. */
 const keyOf = (data: unknown, field: string | undefined): string =>
@@ -575,8 +663,9 @@ export class EventEngine {
       this.invalidate();
       return false;
     }
-    // A subscriber that lost the event gets nothing, and costs no row.
+    // A subscriber that lost the event, or that may not learn the key that it names, gets nothing and costs no row.
     if (eventProblem(graph, sub.owner, spec, now) !== null) return false;
+    if (keyNameProblem(graph, sub.owner, event, now) !== null) return false;
     let fallback = false;
     const untrusted = untrustedPullRequest(spec, event);
     // Policies separate untrusted pull requests from trusted events so a stranger's fork never debounces, cancels or
@@ -817,6 +906,11 @@ export class EventEngine {
         // Fail closed again at the lease: a row of an untrusted pull request never runs on a machine, nor runs a
         // fallback whose `when` changed away from `untrusted-fork` (an update, then a lease or replay).
         const rowEvent = JSON.parse(row.event) as EventEnvelope;
+        const keyHidden = keyNameProblem(graph, sub.owner, rowEvent, now);
+        if (keyHidden !== null) {
+          this.#end(row, "dead", keyHidden, now);
+          continue;
+        }
         const rowUntrusted = untrustedPullRequest(sub.spec, rowEvent);
         if (rowUntrusted && (row.fallback === 0 || sub.spec.fallback?.when !== "untrusted-fork")) {
           this.#end(row, "dead", UNTRUSTED_PULL_REQUEST, now);

@@ -147,7 +147,7 @@ A manual run checks your own Wires: the level of the Action on the card, `contro
 
 ## How a schedule or a trigger runs
 
-- kitshn runs a scheduled Action as a detached Job of the Member who defined it. kitshn writes that Member into the Action as `grantedBy`; a recipe cannot set it.
+- kitshn runs a scheduled Action as a detached Job of the Member who defined it. kitshn writes that Member into the Action as `grantedBy`; a recipe cannot set it. A later write that leaves an Action as it was keeps its `grantedBy` and webhook token, unless that Member lost access.
 - Before each run, kitshn checks that this Member still has `control` on the card and the machine and store rights above, with no passkey and no Ask. When the Member loses one, the run is skipped.
 - kitshn skips a run when kitshn is paused, the machine is offline, or the previous run is still active and `concurrency` is `forbid`. It does not catch up on missed runs: the next run is the next cron time. An `http` call cannot be stopped, so `replace` skips it too.
 - A `login` Action runs when the daemon of its machine reports a new boot id: a boot, or a login of the user that runs the daemon. A `wake` Action runs each time the machine connects to kitshn again.
@@ -179,6 +179,7 @@ Each row also keeps the health of its Action: `lastStatus` (`ok`, `failing`, or 
 - One failure is not enough, so a network blip alerts nobody: the Action becomes `failing` after 2 failures in a row. A `401` or `403` of an `http` Action means that its key is wrong or ended, so it fails at once.
 - When an Action becomes `failing`, kitshn publishes `action.failed` and pushes the Member who defined it: "The Action Test the API token on Cloudflare keys is failing". The push names the titles only, never the error. An `http` Action pushes nothing for a failure before that. A command Action still pushes each failed Job as before.
 - When it passes again, kitshn publishes `action.recovered`.
+- When an Action is the `testAction` of a key ([key details](cards.md#key-details-expiry-and-tests)), a new production value of that key forgets its failures in a row and runs it once at once, so a rotated key turns `ok` in seconds.
 
 The health lives outside the card, so a run never changes the card, its History or Undo. On the map, a failing Action shows `Failing · 2 in a row` and its last error; a healthy one shows nothing more.
 

@@ -1315,7 +1315,15 @@ function CardPanel({
           refreshKey={activity === undefined ? "" : `${activity.id} ${activity.state}`}
         />
         <CardValues key={card.id} card={card} open={vault}>
-          <StoreEditor card={card} stores={source.stores} run={store.run} graph={graph} nav={nav} />
+          <StoreEditor
+            card={card}
+            stores={source.stores}
+            run={store.run}
+            graph={graph}
+            nav={nav}
+            schedules={source.actionSchedules}
+            runAction={source.runAction}
+          />
         </CardValues>
         {endpoint && (
           <EndpointEditor

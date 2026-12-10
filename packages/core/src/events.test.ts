@@ -29,6 +29,8 @@ describe("the event registry", () => {
       "site.submitted": ["use", false],
       "action.failed": ["control", false],
       "action.recovered": ["control", false],
+      "value.expiring": ["control", false],
+      "value.expired": ["control", false],
     });
   });
 

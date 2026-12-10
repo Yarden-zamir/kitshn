@@ -29,6 +29,7 @@ import {
   siteFile,
   isJsonObject,
   capabilityConfig,
+  keyMetas,
   externalCapability,
   runtimeConfig,
   runtimeCapability,
@@ -161,12 +162,14 @@ import { removeCapability, setCapability, writeDeployedCapability } from "./capa
 import { capabilityRulesFrom } from "./plugin-capabilities.ts";
 import { failCapabilitySync, settleCapabilitySync } from "./capability-sync.ts";
 import { actionsPlugin } from "../plugins/actions.ts";
+import { nextExpiryDue, sweepExpiry } from "./expiry.ts";
 import {
   actionKindOf,
   hasScheduleRow,
   nextScheduleAt,
   recordHealth,
   runDueSchedules,
+  runRetest,
   runTriggers,
   runWebhook,
   scheduleViews,
@@ -242,6 +245,7 @@ import {
   devicesOf,
   jobEndPush,
   jobPushes,
+  keyExpiryPush,
   machinePush,
   nextOfflineDue,
   noteMachineOffline,
@@ -294,6 +298,7 @@ import {
   canReadState,
   holdsTopRoom,
   readState,
+  seesKey,
   topRoomGrants,
 } from "./state.ts";
 
@@ -893,6 +898,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         { action: actionName, kind },
         cause,
       );
+    this.publish([{ event: { type: "card.alerts", cardId: card.id }, to: { card: card.id } }]);
   }
 
   /** Marks any `place-edge` action Job stuck in `running` after a Durable Object restart (older than 60 s) as `lost`. */
@@ -1061,7 +1067,88 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       graph: () => loadGraph(sql),
       apps: this.storeApps(sql),
       onEnvChange: (change) => envChanged(this.driftDeps(), change),
+      onKeyWritten: (change) => this.keyWritten(change),
     };
+  }
+
+  /**
+   * After a production write of a key: a key with an `expiresAt` that came or went refreshes the alerts of its card (an
+   * overwrite changes none), and a set key with a `testAction` runs that Action once (`runRetest`), so a rotated key
+   * turns `ok` at once. The retest runs after the write answered, with the delivery behind the write as its cause; a
+   * Pause, an offline machine or a failure never fails the write.
+   */
+  private keyWritten(change: {
+    readonly storeId: CardId;
+    readonly key: string;
+    readonly deleted: boolean;
+    readonly created: boolean;
+    readonly cause: store.JobCause | null;
+  }): void {
+    const sql = this.ctx.storage.sql;
+    const card = loadGraph(sql).cards.get(change.storeId);
+    const meta = card === undefined ? undefined : keyMetas(capabilityConfig(card, "values_meta"))[change.key];
+    if (meta === undefined) return;
+    if (meta.expiresAt !== undefined && (change.created || change.deleted))
+      this.publish([
+        {
+          event: { type: "card.alerts", cardId: change.storeId },
+          to: { card: change.storeId, key: change.key },
+        },
+      ]);
+    const testAction = meta.testAction;
+    if (change.deleted || testAction === undefined) return;
+    this.ctx.waitUntil(
+      runRetest(this.scheduleDeps(), change.storeId, change.key, testAction, Date.now(), change.cause)
+        .then(() => this.scheduleAlarm(null))
+        .catch((retestError: unknown) => {
+          console.error(`v3 retest ${testAction} of ${change.storeId} not started`, retestError);
+        }),
+    );
+  }
+
+  /**
+   * The expiry step of the alarm (expiry.ts): records each key that entered a stage, publishes `value.expiring` or
+   * `value.expired` about its card, pushes the people who may name the key, and refreshes the alerts of the card. Tests
+   * call it with a chosen time.
+   */
+  sweepKeyExpiry(now: number): void {
+    const sql = this.ctx.storage.sql;
+    const crossings = this.ctx.storage.transactionSync(() => sweepExpiry(sql, now));
+    for (const { cardId, key, expiry } of crossings) {
+      const expired = expiry.stage === "expired";
+      if (expired)
+        this.publishKernelEvent(
+          "value.expired",
+          cardId,
+          crypto.randomUUID(),
+          { cardId, key, expiresAt: expiry.expiresAt },
+          null,
+        );
+      else
+        this.publishKernelEvent(
+          "value.expiring",
+          cardId,
+          crypto.randomUUID(),
+          { cardId, key, expiresAt: expiry.expiresAt, daysLeft: expiry.daysLeft },
+          null,
+        );
+      this.pushLater(`the expiry of a key of ${cardId}`, async () => {
+        const graph = loadGraph(sql);
+        const card = graph.cards.get(cardId);
+        const batch = card === undefined ? null : keyExpiryPush(sql, graph, card, key, expired, Date.now());
+        if (batch !== null)
+          await this.deliverPush(batch.targets, batch.message, {
+            urgency: "normal",
+            event: `key:${cardId}:${key}`,
+          });
+      });
+    }
+    this.publish(
+      crossings.map(({ cardId, key }) => ({
+        event: { type: "card.alerts", cardId },
+        to: { card: cardId, key },
+      })),
+    );
   }
 
   private driftDeps(): DriftDeps {
@@ -3318,7 +3405,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
                 graph ??= loadGraph(this.ctx.storage.sql);
                 const viewer = this.ctx.getTags(socket).find((tag) => tag !== TAB_TAG) as
                   MemberId | undefined;
-                return viewer !== undefined && seesCard(graph, viewer, to.card as CardId, Date.now());
+                return (
+                  viewer !== undefined &&
+                  seesCard(graph, viewer, to.card as CardId, Date.now()) &&
+                  (to.key === undefined || seesKey(graph, viewer, to.card as CardId, to.key, Date.now()))
+                );
               })
             : [...new Set(to.flatMap((id) => this.ctx.getWebSockets(id)))];
       const message = JSON.stringify(event satisfies LiveEvent);
@@ -3453,11 +3544,19 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     syncBackupSchedule(sql, this.backups() !== null && dailyBackupCards(sql).length > 0, now);
     // A past-due run that the last step left (more than one batch) waits a retry time, so it cannot spin the alarm.
     const action = nextScheduleAt(sql);
+    // The next key that crosses a stage of its expiry, or now for a row to bring up to date (expiry.ts).
+    let keys: number | null = null;
+    try {
+      keys = nextExpiryDue(sql, now);
+    } catch (expiryError) {
+      console.error("v3 key expiry not read", expiryError);
+    }
     // A lease that runs out, a retry, snooze or debounce that comes due, or a delivery past its startTimeout.
     const delivery = this.events().nextDue(now);
     const times = [
       delivery === null || delivery > now ? delivery : now + ALARM_RETRY_MS,
       action === null || action > now ? action : now + ALARM_RETRY_MS,
+      keys === null || keys > now ? keys : now + ALARM_RETRY_MS,
       drop === null || drop > now ? drop : now + ALARM_RETRY_MS,
       purge === null || purge > now ? purge : now + ALARM_RETRY_MS,
       due,
@@ -3536,7 +3635,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   /**
    * The single alarm: expires timed Wires, runs the reconciler, starts the daily backups when they are due, pushes
    * the machines that stayed offline, purges deleted sites past their Undo window, starts the due scheduled Actions,
-   * ends the leases of deliveries that ran out, starts the deliveries that came due, and sets the next due time. It
+   * announces the keys that crossed a stage of their expiry, ends the leases of deliveries that ran out, starts the deliveries that came due, and sets the next due time. It
    * never throws.
    */
   override async alarm(): Promise<void> {
@@ -3593,6 +3692,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         await this.runActionSchedules(now);
       } catch (scheduleError) {
         console.error("v3 scheduled Actions not run", scheduleError);
+      }
+      try {
+        this.sweepKeyExpiry(now);
+      } catch (expiryError) {
+        console.error("v3 key expiry not swept", expiryError);
       }
       try {
         this.events().tick(now, () => loadGraph(this.ctx.storage.sql));

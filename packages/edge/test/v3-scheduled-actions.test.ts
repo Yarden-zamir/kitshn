@@ -655,3 +655,45 @@ describe("scheduled Actions", () => {
     box.socket?.close(1000);
   });
 });
+
+describe("the retest of a key by a command Action", () => {
+  it("starts the testAction on the machine after a production write, skips it while it runs or offline", async () => {
+    const box = await machine("retest-box");
+    const check = { title: "Check", level: "control", run: ["check.sh"], schedule: "0 0 1 1 *" } as const;
+    const set = async (value: string) =>
+      (await op("secrets.set", { cardId: box.app, key: "TOKEN", value, preview: false })).ok;
+    expect(await set("t1")).toBe(true);
+    expect((await op("actions.configure", { cardId: box.app, actions: { check } })).ok).toBe(true);
+    const link = await op("card.set_capability", {
+      cardId: box.app,
+      capability: "values_meta",
+      config: { keys: { TOKEN: { testAction: "check" } } },
+    });
+    expect(link.ok, JSON.stringify(link)).toBe(true);
+    const outcome = async (want: string) => {
+      for (let i = 0; i < 100 && (await scheduleRow(box.app))?.["lastOutcome"] !== want; i++)
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      return (await scheduleRow(box.app))?.["lastOutcome"];
+    };
+
+    expect(await set("t2")).toBe(true);
+    expect(await outcome("started")).toBe("started");
+    expect(jobStarts(box.messages)).toMatchObject([{ spec: { argv: ["check.sh"], cardId: box.app } }]);
+    // The daemon never ends that Job, so the next write finds it running.
+    expect(await set("t3")).toBe(true);
+    expect(await outcome("skipped:running")).toBe("skipped:running");
+    expect(jobStarts(box.messages)).toHaveLength(1);
+
+    box.socket?.close(1000);
+    for (let i = 0; i < 100; i++) {
+      const listed = (await (await send("/api/plugins")).json()) as {
+        machines: { placeId: string; connected: boolean }[];
+      };
+      if (listed.machines.find((each) => each.placeId === box.id)?.connected !== true) break;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    expect(await set("t4")).toBe(true);
+    expect(await outcome("skipped:offline")).toBe("skipped:offline");
+    expect(jobStarts(box.messages)).toHaveLength(1);
+  });
+});

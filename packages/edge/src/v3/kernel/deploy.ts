@@ -77,7 +77,7 @@ import type { Broadcast } from "./events.ts";
 import { deleteCardSiteMeta } from "./site-meta.ts";
 import { trackSiteCard } from "./site-retention.ts";
 import { actionsOf } from "./exec.ts";
-import { checkActions, stampActions } from "./schedules.ts";
+import { checkActions, definerHolds, stampActions } from "./schedules.ts";
 import type { ReservedTargets } from "./http-action.ts";
 import { PAUSED_MESSAGE, canClosedPrTearDown, gateDeployEnsure, pauseModeOf } from "./op.ts";
 import {
@@ -1007,7 +1007,12 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               input.cardId,
               "actions",
               {
-                config: stampActions(input.actions, caller.memberId, actionsOf(card)) as JsonObject,
+                config: stampActions(
+                  input.actions,
+                  caller.memberId,
+                  actionsOf(card),
+                  definerHolds(loadGraph(sql), card, context.now),
+                ) as JsonObject,
                 grantedBy: null,
               },
               true,

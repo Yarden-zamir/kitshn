@@ -171,6 +171,8 @@ describe("card health badges", () => {
             ...snapshot.cardHealth,
             riffle: { state: "stopped", since: now, service: null, restarts: 0, exitCode: null },
           },
+          // The failing check of riffle has its own badge; this test is about the LED alone.
+          cardAlerts: {},
         } as typeof snapshot;
       },
     };
@@ -187,5 +189,28 @@ describe("card health badges", () => {
     expect(preview.classList.contains("down")).toBe(true);
     expect(within(preview).getByRole("img", { name: /pr-88 is offline/ }).classList).toContain("offline");
     expect(preview.querySelector(".dot:not(.offline)")).toBeNull();
+  });
+
+  it("marks a card with an expired key or a failing check in coral, one that only expires soon in amber, and a healthy card not at all", async () => {
+    const demo = demoRoomsSource({ latencyMs: 0, live: false });
+    const source = {
+      ...demo,
+      load: async () => ({
+        ...(await demo.load()),
+        cardAlerts: {
+          secrets: { expiring: 1, expired: 1, failing: 1 },
+          config: { expiring: 2, expired: 0, failing: 0 },
+        },
+      }),
+    };
+    render(<App demo source={source} />);
+    await screen.findByRole("region", { name: "Room Sites" });
+    const secrets = tile(/^secrets,/);
+    expect(secrets.getAttribute("aria-label")).toContain(
+      "1 key expired, 1 check failing, 1 key expires soon.",
+    );
+    expect(secrets.querySelector(".health-badge")?.classList).toContain("coral");
+    expect(tile(/^config,/).querySelector(".health-badge")?.classList).toContain("warning");
+    expect(tile(/^riffle,/).getAttribute("aria-label")).not.toContain("check failing");
   });
 });
