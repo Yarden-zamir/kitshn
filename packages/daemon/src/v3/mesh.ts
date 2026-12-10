@@ -4,8 +4,12 @@
 // token, as link.sock does, with the same forwarding (`linkListener`). A peer on this same machine (`local`) goes
 // straight to its loopback port or Unix socket, with no token and no Cloudflare in between. Sessions stay on link.sock
 // only: the mesh reaches peers of the reach list and nothing else.
+import type { CardId } from "@kitshn/core/client";
+import { chmodSync, existsSync, rmSync } from "node:fs";
 import type { IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
+import { meshSocketFolder, meshSocketOf, prepareMeshFolder } from "./apphost.ts";
+import type { GrantTable } from "./grants.ts";
 import {
   type LinkFound,
   type LinkOptions,
@@ -248,4 +252,176 @@ export async function serveMesh(
       if (v6.ok) v6.entry.stop();
     },
   };
+}
+
+// ── the own mesh socket of a card ────────────────────────────────────────────
+//
+// A container must not call with everything that its machine reaches: the place leaf may hold far more than one public
+// app should. So each Compose card gets its own Unix socket, `$KITSHN_MESH_SOCKET`, that reaches only the `proxy` cards
+// of its `meshProxies` (the Worker: the proxies that the card links with `uses` and that its machine calls). It never
+// reaches another card, a peer of the loopback mesh, or kitshn itself. The daemon adds the machine token, as the mesh
+// does, so the container holds no credential and needs no host network.
+
+/** A card's own mesh socket never passes on the headers of Cloudflare and of kitshn itself. */
+const cardMeshDrop = (lowerName: string) => lowerName.startsWith("cf-") || lowerName.startsWith("x-kitshn-");
+
+/**
+ * The `proxy` peers that the own mesh socket of `cardId` reaches now: its `meshProxies` that the reach list holds. Both
+ * tables are read on each request, so a `uses` link or a Wire that goes reaches nothing from the next request on.
+ */
+export function cardMeshPeers(grants: GrantTable, reach: ReachTable, cardId: CardId): readonly Peer[] {
+  const named = new Set<string>(grants.get(cardId)?.meshProxies ?? []);
+  return reach
+    .list()
+    .filter(
+      (peer) => named.has(peer.cardId) && peer.local !== true && (peer.capabilities ?? []).includes("proxy"),
+    );
+}
+
+/**
+ * Where a request on the own mesh socket of `cardId` goes: `http://<slug>.kitshn.localhost/<path>`, or
+ * `http://<any host>/<slug>/<path>` (a client that names no host on a Unix socket, such as `curl --unix-socket`). A
+ * proxy is named by its slug or its card id. `/` lists the proxies that the socket reaches.
+ */
+export function resolveCardMesh(
+  peers: readonly Peer[],
+  cardId: CardId,
+  request: IncomingMessage,
+  scheme: "https" | "http",
+): LinkFound | LinkRefusal | { readonly reply: unknown } {
+  const url = requestUrl(request);
+  const host = (request.headers.host ?? "").toLowerCase();
+  const colon = host.lastIndexOf(":");
+  const name = colon >= 0 ? host.slice(0, colon) : host;
+  let label: string;
+  let pathAndSearch: string;
+  if (name.endsWith(`.${MESH_DOMAIN}`)) {
+    label = name.slice(0, -MESH_DOMAIN.length - 1);
+    pathAndSearch = `${url.pathname}${url.search}`;
+  } else {
+    const [, first = "", ...rest] = url.pathname.split("/");
+    label = first.toLowerCase();
+    pathAndSearch = `/${rest.join("/")}${url.search}`;
+  }
+  if (label === "")
+    return (request.method === "GET" || request.method === "HEAD") && url.pathname === "/"
+      ? {
+          reply: {
+            cardId,
+            proxies: peers.map((peer) => ({ slug: peer.slug ?? cardLabel(peer), cardId: peer.cardId })),
+          },
+        }
+      : { error: "the mesh socket lists its proxies at / and serves nothing else there.", status: 404 };
+  const found = label.includes(".") ? [] : peersOf(peers, label);
+  if (found.length === 0)
+    return {
+      error: `the card ${cardId} reaches no proxy ${label}: link the card to the proxy with uses, and give its machine use on the proxy.`,
+      status: 403,
+    };
+  if (found.length > 1)
+    return {
+      error: `${label} names more than one proxy: use ${found.map(cardLabel).join(" or ")}.`,
+      status: 409,
+    };
+  return peerTarget(found[0]!, pathAndSearch, scheme);
+}
+
+export interface CardMeshOptions extends LinkOptions {
+  /** The data folder of the daemon: each socket is `meshSocketOf(data, cardId)`. */
+  readonly data: string;
+  readonly grants: GrantTable;
+}
+
+/**
+ * Serves the own mesh socket of each card that the grant table gives `meshProxies` (mode 0666, so a container user of
+ * rootless Docker connects), and stops and deletes the socket of every other card. Known limit: no socket on Windows,
+ * where Compose apps get no Unix socket either (K-607).
+ */
+export class CardMeshSockets {
+  readonly #open = new Map<CardId, { readonly path: string; readonly stop: () => void }>();
+  readonly #options: CardMeshOptions;
+  #syncing: Promise<void> = Promise.resolve();
+  #stopped = false;
+
+  constructor(options: CardMeshOptions) {
+    this.#options = options;
+  }
+
+  /** Follows the grant table. Each sync waits for the one before, so two never serve one path. */
+  sync(): Promise<void> {
+    const run = this.#syncing.then(() => this.#sync());
+    this.#syncing = run.catch(() => {});
+    return run;
+  }
+
+  /** The cards whose socket serves now. */
+  cards(): readonly CardId[] {
+    return [...this.#open.keys()];
+  }
+
+  /** Stops every socket; a sync that comes later serves none. */
+  stop(): void {
+    this.#stopped = true;
+    for (const open of this.#open.values()) open.stop();
+    this.#open.clear();
+  }
+
+  async #sync(): Promise<void> {
+    if (process.platform === "win32" || this.#stopped) return;
+    const { data, grants, log } = this.#options;
+    const wanted = new Set(
+      grants
+        .all()
+        .filter((table) => table.meshProxies !== undefined)
+        .map((table) => table.cardId),
+    );
+    for (const [cardId, open] of this.#open) {
+      if (wanted.has(cardId) && existsSync(open.path)) continue;
+      open.stop();
+      this.#open.delete(cardId);
+      if (!wanted.has(cardId)) {
+        rmSync(meshSocketFolder(data, cardId), { recursive: true, force: true });
+        log(`the mesh socket of ${cardId} is closed`);
+      }
+    }
+    for (const cardId of wanted) {
+      if (this.#open.has(cardId)) continue;
+      try {
+        const served = await this.#serve(cardId);
+        if (this.#stopped) served.stop();
+        else this.#open.set(cardId, served);
+      } catch (error) {
+        log(`the mesh socket of ${cardId} is off: ${errorText(error)}`);
+      }
+    }
+  }
+
+  async #serve(cardId: CardId): Promise<{ readonly path: string; readonly stop: () => void }> {
+    const { data, grants, reach } = this.#options;
+    const scheme = this.#options.scheme ?? "https";
+    prepareMeshFolder(data, cardId);
+    const path = meshSocketOf(data, cardId);
+    rmSync(path, { force: true });
+    const { listener, stop } = linkListener(
+      (request) => resolveCardMesh(cardMeshPeers(grants, reach, cardId), cardId, request, scheme),
+      { ...this.#options, dropHeader: cardMeshDrop },
+    );
+    await new Promise<void>((resolve, reject) => {
+      listener.once("error", reject);
+      listener.listen(path, () => {
+        listener.off("error", reject);
+        listener.on("error", (error: Error) =>
+          this.#options.log(`the mesh socket of ${cardId} failed: ${errorText(error)}`),
+        );
+        try {
+          chmodSync(path, 0o666);
+          resolve();
+        } catch (error) {
+          stop();
+          reject(error);
+        }
+      });
+    });
+    return { path, stop };
+  }
 }

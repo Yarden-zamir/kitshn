@@ -47,7 +47,7 @@ import { AccessTable, GrantTable } from "./grants.ts";
 import { LanDoors, wantedDoors } from "./lan-doors.ts";
 import { Jobs } from "./jobs.ts";
 import { ReachTable, serveLinks } from "./link.ts";
-import { type MeshServer, meshPortOf, serveMesh } from "./mesh.ts";
+import { CardMeshSockets, type MeshServer, meshPortOf, serveMesh } from "./mesh.ts";
 import { PluginHost } from "./plugin.ts";
 import { activeProjectOf, composeApps, composePlugin, composePreviewLimits } from "./plugins/compose.ts";
 import { appSocketFolder } from "./apphost.ts";
@@ -771,6 +771,10 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
       ? null
       : await serveMesh(meshPort, { ...linkOptions, localTargets: (cardId) => host.localService(cardId) });
   if (mesh?.port != null) log(`the loopback mesh serves http://<card>.kitshn.localhost:${mesh.port}`);
+  // Apart from KITSHN_MESH_PORT: each socket is in the private data folder and reaches only the proxies of its card.
+  const cardMesh = new CardMeshSockets({ ...linkOptions, data, grants });
+  grants.onChange(() => void cardMesh.sync());
+  void cardMesh.sync();
 
   const lastStatus = new Map<CardId, "online" | "offline">();
   const probe = setInterval(() => {
@@ -886,6 +890,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
     deliveries.stop();
     links.stop();
     mesh?.stop();
+    cardMesh.stop();
     lanDoors.stop();
     service.stopAll();
     plugins.stop();
