@@ -218,6 +218,39 @@ describe("The health of each key", () => {
     );
   });
 
+  it("reads the health of the Actions once one starts on its own, by a trigger too", async () => {
+    const source = demoRoomsSource({ latencyMs: 0, live: false });
+    const schedules = vi.fn(source.actionSchedules);
+    const graph = buildGraph(demoGraph(Date.now()));
+    const card = graph.cards.get("notes-secrets" as CardId)!;
+    const view = (shown: typeof card) => (
+      <StoreEditor
+        card={shown}
+        stores={source.stores}
+        run={vi.fn() as never}
+        graph={graph}
+        nav={{ onOpenCard: vi.fn() }}
+        schedules={schedules}
+        runAction={vi.fn<RunAction>()}
+      />
+    );
+    const { actions: _, ...rest } = card.capabilities;
+    const { rerender } = render(view({ ...card, capabilities: rest }));
+    await key("DB_PASSWORD");
+    expect(schedules).not.toHaveBeenCalled();
+    // As after Save test: the card now holds an Action that a webhook starts.
+    const hook = {
+      kind: "http",
+      title: "Hook",
+      level: "control",
+      url: "https://x.example",
+      trigger: "webhook",
+    };
+    const actions = { version: 1, config: { hook }, grantedBy: null };
+    rerender(view({ ...card, capabilities: { ...rest, actions } }));
+    await waitFor(() => expect(schedules).toHaveBeenCalledWith("notes-secrets"));
+  });
+
   it("updates the own test of a key in place, and keeps every other Action", async () => {
     const { run, configureActions } = renderStore("secrets");
     const cf = await key("CF_API_TOKEN");

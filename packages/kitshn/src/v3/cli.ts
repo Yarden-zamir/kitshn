@@ -63,6 +63,7 @@ import { sessionKey as newSessionKey } from "./session.ts";
 import { stats, windowOf } from "./stats.ts";
 import {
   FIELD_TARGETS,
+  PLUGIN_FIELDS,
   PLUGIN_KIND,
   cardOf,
   ensuredDriverOf,
@@ -71,6 +72,7 @@ import {
   hostnamesOf,
   pluginFieldOf,
   pluginKindOf,
+  secretsCardsOf,
   validateRecipe,
   type App,
 } from "./recipe.ts";
@@ -127,18 +129,21 @@ const INFRASTRUCTURE = new Set([
 interface DeployParams {
   /** `KITSHN_<NAME>` as `<NAME>`; a secret overrides a variable with the same name. */
   readonly values: Record<string, string>;
+  /** The names of `values` that come from GitHub secrets, whose values a machine masks (K-1834). */
+  readonly secretNames: ReadonlySet<string>;
   /** The raw secrets, which the compiled recipe must not hold. */
   readonly secrets: Record<string, string>;
 }
 
 /**
  * Reads `KITSHN_<NAME>` GitHub secrets and variables from `$KITSHN_PARAMS_JSON` (written by the workflow) and removes
- * the file before the recipe or any build command runs.
+ * the file before the recipe or any build command runs. The runner masks the secrets as they are; their encoded forms
+ * get masks here (`githubMask`).
  */
-function readDeployParams(env: Readonly<Record<string, string | undefined>>): DeployParams {
-  const file = env["KITSHN_PARAMS_JSON"];
+function readDeployParams(io: CliIo): DeployParams {
+  const file = io.env["KITSHN_PARAMS_JSON"];
   delete process.env["KITSHN_PARAMS_JSON"];
-  if (!file) return { values: {}, secrets: {} };
+  if (!file) return { values: {}, secretNames: new Set(), secrets: {} };
   if (!existsSync(file)) fail(`the params file ${file} is missing; the workflow and the CLI do not match.`);
   const text = readFileSync(file, "utf8");
   rmSync(file, { force: true });
@@ -147,18 +152,24 @@ function readDeployParams(env: Readonly<Record<string, string | undefined>>): De
     vars?: Record<string, unknown>;
   };
   const values: Record<string, string> = {};
+  const secretNames = new Set<string>();
   const secrets: Record<string, string> = {};
   for (const [key, value] of Object.entries(parsed.secrets ?? {}))
     if (typeof value === "string") secrets[key] = value;
-  for (const source of [parsed.vars ?? {}, parsed.secrets ?? {}]) {
+  for (const [source, secret] of [
+    [parsed.vars ?? {}, false],
+    [parsed.secrets ?? {}, true],
+  ] as const) {
     for (const [key, value] of Object.entries(source)) {
       if (!key.startsWith("KITSHN_") || typeof value !== "string") continue;
       const name = key.slice("KITSHN_".length);
       if (name === "" || !/^[A-Z0-9_]+$/.test(name) || INFRASTRUCTURE.has(name)) continue;
       values[name] = value;
+      if (secret) secretNames.add(name);
     }
   }
-  return { values, secrets };
+  remote.githubMask(io, Object.values(secrets));
+  return { values, secretNames, secrets };
 }
 
 interface GithubRunContext {
@@ -200,25 +211,42 @@ function previewCardIdOf(prodCardId: string, pr: number): string {
 interface AppEnv {
   /** Every variable of the app: params, store bags, then the typed env. */
   readonly values: Record<string, string>;
-  /** The keys of `values` that are secrets, which a Worker gets as secret bindings. */
+  /**
+   * The keys of `values` that are secrets: a typed `secret` key, a key of an encrypted row of a `stores` bag, or a
+   * GitHub secret param. A Worker gets them as secret bindings (a typed key of `value` kind stays a plain var), and a
+   * machine masks their values in the output of a deploy (K-1834).
+   */
   readonly secretKeys: ReadonlySet<string>;
 }
 
 /**
  * The env of an app on its card (K-808): `stores.env` resolves the typed keys on the server through the stores that
  * the map binds to the card, and a key that no store gives falls back to its `KITSHN_<KEY>` param, checked with the
- * same rules. The `stores` bags and the params come first, so a typed key wins.
+ * same rules. From lowest to highest: the `secrets` cards (vaults, then the app's own card `ownCardId`, the production
+ * card also in a preview), the params, the `stores` bags, then the typed keys.
  */
 async function appEnv(
   client: OpClient,
   app: App,
   cardId: string,
   preview: boolean,
-  params: Readonly<Record<string, string>>,
+  deployParams: DeployParams,
+  ownCardId: string = cardId,
 ): Promise<AppEnv> {
+  const own = await cardSecrets(client, app, ownCardId, preview);
+  const params = deployParams.values;
   const bags = await storeValues(client, app, preview);
+  // Whether a key is a secret follows the source that wins it: `secrets` cards, params, bags, then the typed env.
+  const secretKeys = new Set(own.secretKeys);
+  for (const key of Object.keys(params))
+    if (deployParams.secretNames.has(key)) secretKeys.add(key);
+    else secretKeys.delete(key);
+  for (const key of Object.keys(bags.values))
+    if (bags.secretKeys.has(key)) secretKeys.add(key);
+    else secretKeys.delete(key);
   const env = app.env ?? {};
-  if (Object.keys(env).length === 0) return { values: { ...params, ...bags }, secretKeys: new Set() };
+  if (Object.keys(env).length === 0)
+    return { values: { ...own.values, ...params, ...bags.values }, secretKeys };
   const data = (await callData(client, "stores.env", {
     cardId,
     env,
@@ -228,7 +256,7 @@ async function appEnv(
     missing?: string[];
     problems?: { key: string; message: string }[];
   };
-  const values: Record<string, string> = { ...params, ...bags, ...data.values };
+  const values: Record<string, string> = { ...own.values, ...params, ...bags.values, ...data.values };
   const problems = (data.problems ?? []).map((each) => `${each.key} ${each.message}`);
   for (const key of data.missing ?? []) {
     const spec = env[key];
@@ -251,15 +279,67 @@ async function appEnv(
     return fail(
       `the env of ${cardId} is not ready: ${problems.join("; ")}. Set the keys in a store bound to the card, or as KITSHN_<KEY> secrets.`,
     );
-  const secretKeys = new Set(
-    Object.entries(env).flatMap(([key, spec]) => (spec.kind === "secret" ? [key] : [])),
-  );
+  for (const [key, spec] of Object.entries(env))
+    if (spec.kind === "secret") secretKeys.add(key);
+    else if (!deployParams.secretNames.has(key) || Object.hasOwn(data.values ?? {}, key))
+      secretKeys.delete(key);
+  for (const key of secretKeys) if (!Object.hasOwn(values, key)) secretKeys.delete(key);
   return { values, secretKeys };
 }
 
-/** Every key of the `stores` bags of an app. In a pull request run, `previews.stores` swaps or drops a store. */
-async function storeValues(client: OpClient, app: App, preview: boolean): Promise<Record<string, string>> {
+/**
+ * The keys of the `secrets` cards of a compose or cf-app app, and which of them are secrets (encrypted): each vault
+ * card, then the app's own card, the later winning a key. In a pull request run, `previews.stores` swaps or drops a
+ * vault card, and `secrets.inject` leaves out the keys that do not allow previews and hold no preview value
+ * (`skipBlocked`), so a production-only key never reaches a preview and the preview still starts.
+ */
+async function cardSecrets(
+  client: OpClient,
+  app: App,
+  ownCardId: string,
+  preview: boolean,
+): Promise<{ readonly values: Record<string, string>; readonly secretKeys: ReadonlySet<string> }> {
   const values: Record<string, string> = {};
+  const secretKeys = new Set<string>();
+  if (app.secrets === undefined) return { values, secretKeys };
+  const swap = app.previews?.stores ?? {};
+  const cards = [
+    ...secretsCardsOf(app).flatMap((store) => {
+      const cardId = preview && Object.hasOwn(swap, store) ? swap[store]! : store;
+      return cardId === null ? [] : [cardId];
+    }),
+    ownCardId,
+  ];
+  for (const cardId of cards) {
+    const data = await callData(client, "secrets.inject", {
+      cardId,
+      keys: null,
+      ...(preview ? { skipBlocked: true } : {}),
+    });
+    if (!isRecord(data) || !isRecord(data["values"])) return fail("secrets.inject answered with no values.");
+    // Fail closed: an answer that names no secret keys masks every value.
+    const named = data["secretKeys"];
+    const masked = new Set((Array.isArray(named) ? named : Object.keys(data["values"])).map(String));
+    for (const [key, value] of Object.entries(data["values"])) {
+      values[key] = String(value);
+      if (masked.has(key)) secretKeys.add(key);
+      else secretKeys.delete(key);
+    }
+  }
+  return { values, secretKeys };
+}
+
+/**
+ * Every key of the `stores` bags of an app, and which of them are secrets (encrypted). In a pull request run,
+ * `previews.stores` swaps or drops a store.
+ */
+async function storeValues(
+  client: OpClient,
+  app: App,
+  preview: boolean,
+): Promise<{ readonly values: Record<string, string>; readonly secretKeys: ReadonlySet<string> }> {
+  const values: Record<string, string> = {};
+  const secretKeys = new Set<string>();
   const from = new Map<string, string>();
   for (const store of app.stores ?? []) {
     const swap = app.previews?.stores ?? {};
@@ -267,6 +347,10 @@ async function storeValues(client: OpClient, app: App, preview: boolean): Promis
     if (cardId === null) continue;
     const data = await callData(client, "secrets.inject", { cardId, keys: null });
     if (!isRecord(data) || !isRecord(data["values"])) return fail("secrets.inject answered with no values.");
+    // Fail closed: an answer that names no secret keys masks every value.
+    const named = data["secretKeys"];
+    for (const secretKey of Array.isArray(named) ? named : Object.keys(data["values"]))
+      secretKeys.add(String(secretKey));
     for (const [key, value] of Object.entries(data["values"])) {
       // Two stores with one key would leave the app with whichever came last.
       if (from.has(key)) return fail(`The stores ${from.get(key)} and ${cardId} both give ${key}.`);
@@ -274,7 +358,7 @@ async function storeValues(client: OpClient, app: App, preview: boolean): Promis
       values[key] = String(value);
     }
   }
-  return values;
+  return { values, secretKeys };
 }
 
 /** The files of a site folder, without dot files (K-805), as paths relative to the folder with `/`. */
@@ -370,7 +454,7 @@ async function deployComposeBundle(
   environment: string,
   compose: NonNullable<App["compose"]>,
   hostnames: readonly string[],
-  env: Record<string, string>,
+  env: AppEnv,
   dump: { readonly service: string; readonly command: readonly string[] } | null,
   actions: NonNullable<App["actions"]>,
   previewLimits: PreviewLimitsField,
@@ -391,6 +475,7 @@ async function deployComposeBundle(
       ...releaseFields(compose, commit),
     },
     actions,
+    proxies: [...(compose.proxies ?? [])],
     ...previewLimits,
   })) as { machine?: unknown };
   await openBundleSession(target, cardId, dir, started, sessionKey, env);
@@ -409,7 +494,7 @@ async function apply(
   machine: string | undefined,
 ): Promise<number> {
   const { client, io } = target;
-  const params = readDeployParams(io.env);
+  const params = readDeployParams(io);
   const loaded = loadRecipe(dir, io, contextZones(await deployContext(client), io), params.secrets);
   if (only !== null && !Object.hasOwn(loaded.apps, only)) return usage(`No app has the key ${only}.`);
   const place = await applyMachine(target, machine);
@@ -451,7 +536,7 @@ async function apply(
       state = await remote.readState(client);
     }
     if (field === "service") {
-      const env = (await appEnv(client, app, cardId, false, params.values)).values;
+      const env = (await appEnv(client, app, cardId, false, params)).values;
       await callData(
         client,
         FIELD_TARGETS.service.deploy,
@@ -518,7 +603,7 @@ async function streamBundle(
     hostnames: [...start.hostnames],
     bundle: start.bundle,
   });
-  await openBundleSession(target, cardId, folder, started, sessionKey, {});
+  await openBundleSession(target, cardId, folder, started, sessionKey, { values: {}, secretKeys: new Set() });
 }
 
 /**
@@ -531,7 +616,7 @@ async function openBundleSession(
   folder: string,
   started: unknown,
   sessionKey: Awaited<ReturnType<typeof newSessionKey>>,
-  env: Readonly<Record<string, string>>,
+  env: AppEnv,
 ) {
   const machine =
     typeof started === "object" && started !== null ? (started as { machine?: unknown }).machine : null;
@@ -552,7 +637,9 @@ async function openBundleSession(
     tar.once("close", (code: number | null) => done(code ?? 1));
   });
   async function* bundle(): AsyncIterable<Uint8Array> {
-    yield new TextEncoder().encode(`${JSON.stringify({ env })}\n`);
+    yield new TextEncoder().encode(
+      `${JSON.stringify({ env: env.values, secretKeys: [...env.secretKeys] })}\n`,
+    );
     for await (const chunk of tar.stdout!) yield chunk as Uint8Array;
     if ((await tarDone) !== 0) throw new Error("tar could not pack the bundle.");
   }
@@ -570,7 +657,7 @@ async function ensureCard(
   field: PluginField,
   app: App,
   io: CliIo,
-): Promise<string> {
+): Promise<{ readonly cardId: string; readonly pendingMove: PendingMove | null }> {
   const driver = ensuredDriverOf(field) ?? fail(`unreachable: ${key} has a card of its own.`);
   const inActions = io.env["GITHUB_ACTIONS"] === "true";
   // Every field with a driver names its address in `hostname`, and a machine field its machines in `runsOn`.
@@ -597,7 +684,55 @@ async function ensureCard(
   if (!isRecord(data) || typeof data["cardId"] !== "string" || data["cardId"] === "")
     return fail("deploy.ensure_card returned no cardId.");
   printSkipped(io, key, data["skipped"]);
-  return data["cardId"];
+  // A card that moved from a Worker or a Compose app to a site: what kitshn retired, and what is left to do.
+  for (const line of Array.isArray(data["moved"]) ? data["moved"] : [])
+    io.err(`kitshn: ${key}: moved ${data["cardId"]} to a site: ${String(line)}.`);
+  const pending = data["pendingMove"];
+  const from = isRecord(pending) ? pending["from"] : null;
+  const pendingMove: PendingMove | null =
+    isRecord(pending) && (from === "cf-worker" || from === "compose") && typeof pending["note"] === "string"
+      ? { from, note: pending["note"] }
+      : null;
+  return { cardId: data["cardId"], pendingMove };
+}
+
+/** A pull request run of an app that moves to a site on the merge: the driver that its card still runs. */
+interface PendingMove {
+  readonly from: "cf-worker" | "compose";
+  readonly note: string;
+}
+
+/** Removes the preview card `previewId` of a closed pull request, with the ops of the driver that it runs. */
+async function removePreview(client: OpClient, previewId: string, field: "compose" | "cf-app" | "site") {
+  const call = async (name: string, input: Record<string, unknown>) => {
+    const answer = await client.call(name, input);
+    if (!answer.ok && !("error" in answer && answer.error.code === "not-found")) dataOf(client, name, answer);
+  };
+  if (field === "compose") await call("compose.remove", { cardId: previewId, volumes: true });
+  else if (field === "cf-app") await call("cf-app.teardown", { cardId: previewId });
+  // The files of a preview site: its R2 objects on place-edge, or its releases on its machine.
+  else if (await onMachine(client, previewId)) await call("site.remove", { cardId: previewId });
+  else await call("files.delete", { cardId: previewId, path: null });
+}
+
+/**
+ * Builds a site and lists its files. It runs before `deploy.ensure_card`, which may retire the Worker or Compose app of
+ * a card that moves to a site, so a failed build leaves production as it was.
+ */
+function buildSite(
+  dir: string,
+  key: string,
+  label: string,
+  site: NonNullable<App["site"]>,
+  artifact: Artifact | null,
+  io: CliIo,
+): { readonly folder: string; readonly paths: string[] } {
+  prepareArtifact(dir, key, label, site.output, site.build !== undefined, artifact, io.env, io);
+  if (site.build !== undefined && artifact === null) runBuild(dir, site.build);
+  const folder = join(dir, site.output);
+  const paths = siteFiles(folder);
+  if (paths.length === 0) return fail(`The site folder ${site.output} has no files.`);
+  return { folder, paths };
 }
 
 /** The parts of a `suggest` that kitshn did not make, so the owner can make them on the map. */
@@ -614,7 +749,7 @@ async function deployApp(
   label: string,
   app: App,
   gh: GithubRunContext,
-  deployParams: Readonly<Record<string, string>>,
+  deployParams: DeployParams,
   artifact: Artifact | null,
   io: CliIo,
 ): Promise<{ readonly cardId: string; readonly prodCardId: string; readonly lines: string[] } | null> {
@@ -645,12 +780,18 @@ async function deployApp(
     }
   }
 
+  const built =
+    field === "site" && !(preview && gh.action === "closed")
+      ? buildSite(dir, key, label, app.site!, artifact, io)
+      : null;
   const ownCardId = cardOf(key, app);
-  const prodCardId =
-    ownCardId ??
-    (isEnsuredField(field)
-      ? await ensureCard(client, key, field, app, io)
-      : fail(`unreachable: ${key} has no card.`));
+  const prod =
+    ownCardId === null
+      ? isEnsuredField(field)
+        ? await ensureCard(client, key, field, app, io)
+        : fail(`unreachable: ${key} has no card.`)
+      : { cardId: ownCardId, pendingMove: null };
+  const prodCardId = prod.cardId;
   let targetCardId = prodCardId;
   const done = (lines: string[]) => ({ cardId: targetCardId, prodCardId, lines });
   let environment = "prod";
@@ -661,24 +802,17 @@ async function deployApp(
     environment = `pr-${pr}`;
     if (gh.action === "closed") {
       const previewId = previewCardIdOf(prodCardId, pr);
-      if (field === "compose") {
-        const rm = await client.call("compose.remove", { cardId: previewId, volumes: true });
-        if (!rm.ok && !("error" in rm && rm.error.code === "not-found")) dataOf(client, "compose.remove", rm);
-      } else if (field === "cf-app") {
-        const td = await client.call("cf-app.teardown", { cardId: previewId });
-        if (!td.ok && !("error" in td && td.error.code === "not-found"))
-          dataOf(client, "cf-app.teardown", td);
-      } else if (field === "site") {
-        // The files of a preview site: its R2 objects on place-edge, or its releases on its machine.
-        const name = (await onMachine(client, previewId)) ? "site.remove" : "files.delete";
-        const rm = await client.call(name, {
-          cardId: previewId,
-          ...(name === "files.delete" ? { path: null } : {}),
-        });
-        if (!rm.ok && !("error" in rm && rm.error.code === "not-found")) dataOf(client, name, rm);
-      }
+      // A preview made before the recipe moved to a site still runs the driver of the production card.
+      const from = prod.pendingMove?.from;
+      const runs = from === undefined ? field : PLUGIN_FIELDS.find((each) => ensuredDriverOf(each) === from);
+      if (runs === "compose" || runs === "cf-app" || runs === "site")
+        await removePreview(client, previewId, runs);
       await callData(client, "deploy.preview_remove", { cardId: prodCardId, pr });
       return done([`removed preview pr-${pr} (${previewId})`]);
+    }
+    if (prod.pendingMove !== null) {
+      io.out(`kitshn: ${label}skipped (${prod.pendingMove.note}).`);
+      return null;
     }
     const ensured = (await callData(client, "deploy.preview_ensure", {
       cardId: prodCardId,
@@ -693,7 +827,7 @@ async function deployApp(
   switch (field) {
     case "compose": {
       const compose = app.compose!;
-      const env = (await appEnv(client, app, targetCardId, preview, deployParams)).values;
+      const env = await appEnv(client, app, targetCardId, preview, deployParams, prodCardId);
       const hostnames = previewHostname !== null ? [previewHostname] : hostnamesOf(compose.hostname);
       const dump = backup?.dump && backup.service ? { service: backup.service, command: backup.dump } : null;
       // Always sent, so an Action that the recipe drops leaves the card body too.
@@ -725,7 +859,8 @@ async function deployApp(
       const deployed = await callData(client, FIELD_TARGETS.compose.deploy, {
         cardId: targetCardId,
         compose: text,
-        env,
+        env: env.values,
+        secretKeys: [...env.secretKeys],
         recipeKey: key,
         environment,
         hostname: hostnames[0]!,
@@ -733,6 +868,8 @@ async function deployApp(
         port: compose.port ?? null,
         dump,
         actions,
+        // Always sent, so a proxy that the recipe drops is unlinked too.
+        proxies: [...(compose.proxies ?? [])],
         ...previewLimits,
         ...releaseFields(compose, commit),
       });
@@ -794,7 +931,7 @@ async function deployApp(
             );
 
       // A literal or a value of the env goes to the Worker as a plain var, a secret as a secret binding.
-      const resolved = await appEnv(client, app, targetCardId, preview, deployParams);
+      const resolved = await appEnv(client, app, targetCardId, preview, deployParams, prodCardId);
       const vars: Record<string, string> = {};
       const secrets: Record<string, string> = {};
       for (const [name, text] of Object.entries(resolved?.values ?? {})) {
@@ -841,11 +978,7 @@ async function deployApp(
     }
     case "site": {
       const site = app.site!;
-      prepareArtifact(dir, key, label, site.output, site.build !== undefined, artifact, io.env, io);
-      if (site.build !== undefined && artifact === null) runBuild(dir, site.build);
-      const folder = join(dir, site.output);
-      const paths = siteFiles(folder);
-      if (paths.length === 0) return fail(`The site folder ${site.output} has no files.`);
+      const { folder, paths } = built ?? buildSite(dir, key, label, site, artifact, io);
       // A site on a machine takes its folder as one release over a Session; a site on place-edge takes each file.
       const active = site.active;
       if (await onMachine(client, targetCardId)) {
@@ -952,7 +1085,7 @@ async function deployApp(
 async function deploy(target: remote.Remote, dir: string, only: string | null): Promise<number> {
   const { client, io } = target;
   // Before the recipe runs: the params file leaves the disk, so no repo code reads it.
-  const deployParams = readDeployParams(io.env);
+  const deployParams = readDeployParams(io);
   const context = await deployContext(client);
   const loaded = loadRecipe(dir, io, contextZones(context, io), deployParams.secrets);
   const apps = loaded.apps;
@@ -988,7 +1121,7 @@ async function deploy(target: remote.Remote, dir: string, only: string | null): 
         label,
         app,
         gh,
-        deployParams.values,
+        deployParams,
         artifacts.get(key) ?? null,
         io,
       );
@@ -1007,7 +1140,7 @@ async function deploy(target: remote.Remote, dir: string, only: string | null): 
   // Only a production deploy stores the recipe and keeps its subscriptions in step: a preview or a skipped branch never
   // changes them, and kitshn refuses event ops to a pull request run.
   const production = gh.eventName !== "pull_request" && Object.keys(cards).length > 0;
-  if (production) await saveRecipe(client, io, loaded, cards);
+  if (production) await saveRecipe(client, io, loaded, cards, Object.keys(deployParams.values));
   const synced = production
     ? await syncSubscriptions(
         client,
@@ -1026,8 +1159,14 @@ async function deploy(target: remote.Remote, dir: string, only: string | null): 
  * A production deploy stores its compiled recipe on the Worker (`deploy.recipe_save`), so the map, MCP and agents read
  * it without running repo code. A preview never stores one. A failure only warns: the apps are deployed.
  */
-async function saveRecipe(client: OpClient, io: CliIo, loaded: LoadedRecipe, cards: Record<string, string>) {
-  const answer = await client.call("deploy.recipe_save", snapshotOf(loaded, cards, io.env));
+async function saveRecipe(
+  client: OpClient,
+  io: CliIo,
+  loaded: LoadedRecipe,
+  cards: Record<string, string>,
+  params: readonly string[],
+) {
+  const answer = await client.call("deploy.recipe_save", snapshotOf(loaded, cards, io.env, params));
   if (!answer.ok)
     io.err(
       `kitshn: warning: the compiled recipe was not stored (${"error" in answer ? answer.error.message : "it waits for approval"}).`,
@@ -1143,17 +1282,17 @@ async function rollback(
   cardId: string,
   release: string | undefined,
 ) {
-  let env: Record<string, string> | undefined;
+  let env: AppEnv | undefined;
   if (existsSync(join(dir, RECIPE_FILE))) {
-    const deployParams = readDeployParams(io.env);
+    const deployParams = readDeployParams(io);
     const loaded = loadRecipe(dir, io, contextZones(await deployContext(client), io), deployParams.secrets);
     const app = Object.entries(loaded.apps).find(([key, each]) => cardOf(key, each) === cardId)?.[1];
-    if (app !== undefined) env = (await appEnv(client, app, cardId, false, deployParams.values)).values;
+    if (app !== undefined) env = await appEnv(client, app, cardId, false, deployParams);
   }
   const data = (await callData(client, "compose.rollback", {
     cardId,
     ...(release === undefined ? {} : { releaseTag: release }),
-    ...(env === undefined ? {} : { env }),
+    ...(env === undefined ? {} : { env: env.values, secretKeys: [...env.secretKeys] }),
   })) as ComposeOpOutput<"compose.rollback">;
   io.out(
     `kitshn: ${cardId} runs release ${data.releaseTag}${data.commit === null ? "" : ` (commit ${data.commit.slice(0, 7)})`}, after ${data.previousReleaseTag ?? "none"}. Kept: ${data.retainedReleases.join(", ")}.`,
@@ -1343,7 +1482,7 @@ function serverOf(serverFlag: string | undefined, io: CliIo, call: CallOptions) 
   const store = io.login ?? systemStore(io.env);
   const auth = io.credentials ?? credentials(server, io.env, fetcher, store);
   const target: remote.Remote = {
-    client: opClient(server, auth, fetcher, call),
+    client: remote.githubMasked(opClient(server, auth, fetcher, call), io),
     io,
     fetch: fetcher,
     login: store,

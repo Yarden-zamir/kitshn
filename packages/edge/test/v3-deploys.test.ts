@@ -2,7 +2,7 @@
 // routing of `deploy.redeploy`, and the release record of a Job in `jobs.list`.
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { KITSHN_ROOM_ID } from "@kitshn/core";
+import { KITSHN_ROOM_ID, type CardId, type MemberId } from "@kitshn/core";
 import { describe, expect, it } from "vitest";
 import {
   getCard,
@@ -13,14 +13,16 @@ import {
   putMember,
   putRoom,
   putWire,
+  recentChanges,
   type Job,
   type Wire,
 } from "../src/v3/db/store.ts";
+import { syncProxyLinks } from "../src/v3/kernel/deploy.ts";
 import { ENV_FINGERPRINT_KIND, readFingerprint } from "../src/v3/kernel/drift.ts";
 import { jobView } from "../src/v3/kernel/exec.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import worker, { TEST_IDENTITY_HEADER, TEST_OBJECT_HEADER, type TestEnv } from "./v3-kernel-worker.ts";
-import { legacyCard } from "../src/v3/db/testkit.ts";
+import { card, legacyCard } from "../src/v3/db/testkit.ts";
 
 const testEnv = env as unknown as TestEnv;
 type Identity = { verifier: string; externalId: string } & Record<string, unknown>;
@@ -228,6 +230,32 @@ describe("config drift", () => {
     expect((await bodyOf(object))["configDrift"]).toBeUndefined();
   });
 
+  it("counts the keys of the app card itself and of its secrets vaults (secrets)", async () => {
+    const object = await seed();
+    await data(object, shop, "deploy.recipe_save", {
+      source: { commit: "abc1234", sha256: "f".repeat(64) },
+      inputs: {
+        zone: "example.com",
+        zones: ["example.com"],
+        repo: { owner: "acme", name: "shop", slug: "shop" },
+      },
+      apps: {
+        app: {
+          compose: { file: "compose.yml", hostname: "shop.example.com", strategy: "blue-green" },
+          secrets: ["other"],
+        },
+      },
+      cards: { app: "web" },
+    });
+    await deployed(object);
+    await data(object, ana, "values.set", { cardId: "web", key: "MODE", value: "fast", preview: false });
+    expect((await bodyOf(object))["configDrift"]).toMatchObject({ stores: ["web"] });
+    await deployed(object);
+    expect((await bodyOf(object))["configDrift"]).toBeUndefined();
+    await data(object, ana, "secrets.set", { cardId: "other", key: "API", value: "k", preview: false });
+    expect((await bodyOf(object))["configDrift"]).toMatchObject({ stores: ["other"] });
+  });
+
   it("ignores preview values and stores that the app does not read, and counts a bindings change", async () => {
     const object = await seed();
     await deployed(object);
@@ -310,6 +338,35 @@ describe("deploy.redeploy", () => {
     ]);
   });
 
+  it("runs the workflow for a key that a KITSHN_ param gave over a secrets card, instead of the card's value", async () => {
+    const object = await seed();
+    await data(object, ana, "secrets.set", { cardId: "web", key: "TOKEN", value: "card", preview: false });
+    const recipe = (params: readonly string[]) => ({
+      source: { commit: "abc1234", sha256: "f".repeat(64) },
+      inputs: {
+        zone: "example.com",
+        zones: ["example.com"],
+        repo: { owner: "acme", name: "shop", slug: "shop" },
+      },
+      apps: {
+        app: {
+          compose: { file: "compose.yml", hostname: "shop.example.com", strategy: "blue-green" },
+          env: { DB: { kind: "secret" } },
+          secrets: true,
+        },
+      },
+      cards: { app: "web" },
+      ...(params.length === 0 ? {} : { params }),
+    });
+    await data(object, shop, "deploy.recipe_save", recipe(["TOKEN"]));
+    await deployed(object);
+    // The deploy took TOKEN from its param, which kitshn does not hold: only the workflow gives it again.
+    expect((await data(object, ana, "deploy.redeploy", { cardId: "web" }))["mode"]).toBe("github-dispatch");
+    // With no param, the card's own key is the value, and the machine path runs (offline in these tests).
+    await data(object, shop, "deploy.recipe_save", recipe([]));
+    expect((await op(object, ana, "deploy.redeploy", { cardId: "web" })).error?.code).toBe("offline");
+  });
+
   it("refuses a caller that may not use a store of the app, and never runs the workflow for it", async () => {
     const object = await seed();
     await deployed(object);
@@ -343,5 +400,88 @@ describe("deploy.redeploy", () => {
       command: "kitshn deploy --app app",
     });
     expect((await op(object, ana, "deploy.redeploy", { cardId: "web-secrets" })).error?.code).toBe("invalid");
+  });
+});
+
+describe("the proxies of a Compose app (syncProxyLinks)", () => {
+  const proxyCard = (id: string, roomId: string) => ({
+    ...card(id, { roomId, placeId: null, capabilities: { proxy: {} } }),
+  });
+  /** `web` and its proxies: `llm` in team (which repo acme/shop controls), `hidden` in a Room it does not reach. */
+  async function seedProxies() {
+    const object = await seed();
+    await inDb(object, (sql) => {
+      putRoom(sql, { id: "locked", parentRoomId: null, name: "locked" });
+      putCard(sql, proxyCard("llm", "team"));
+      putCard(sql, proxyCard("maps", "team"));
+      putCard(sql, proxyCard("hidden", "locked"));
+      const web = getCard(sql, "web")!;
+      // A `uses` link to a card that is no proxy is not the recipe's to drop.
+      putCard(sql, { ...web, links: [...web.links, { relation: "uses", toCardId: "other", config: {} }] });
+    });
+    return object;
+  }
+  const sync = (object: string, cardId: string, proxies: readonly string[], memberId = "repo:acme/shop") =>
+    runInDurableObject(stub(object), (_, state) =>
+      syncProxyLinks(
+        state.storage,
+        cardId as CardId,
+        proxies,
+        { memberId: memberId as MemberId, passkey: false },
+        Date.now(),
+      ),
+    );
+  const usesOf = async (object: string, cardId: string) =>
+    (await inDb(object, (sql) => getCard(sql, cardId)))!.links
+      .filter((link) => link.relation === "uses")
+      .map((link) => link.toCardId)
+      .sort();
+
+  it("links the proxies of the recipe, unlinks a dropped one, and keeps other uses links", async () => {
+    const object = await seedProxies();
+    expect(await sync(object, "web", ["maps", "llm"])).not.toBeNull();
+    expect(await usesOf(object, "web")).toEqual(["llm", "maps", "other"]);
+    expect(await inDb(object, (sql) => recentChanges(sql, 1)[0]?.summary)).toBe(
+      "compose.deploy web: proxies llm, maps",
+    );
+    // The same list changes nothing and records nothing.
+    expect(await sync(object, "web", ["llm", "maps"])).toBeNull();
+    expect(await sync(object, "web", ["llm"])).not.toBeNull();
+    expect(await usesOf(object, "web")).toEqual(["llm", "other"]);
+  });
+
+  it("refuses a proxy that the deployer cannot call, a card that is missing or no proxy, and a proxy card", async () => {
+    const object = await seedProxies();
+    const refusal = async (cardId: string, proxies: readonly string[]) => {
+      try {
+        await sync(object, cardId, proxies);
+        return null;
+      } catch (error) {
+        return error instanceof Error ? error.message : String(error);
+      }
+    };
+    // One answer for a proxy out of reach and a card that does not exist.
+    expect(await refusal("web", ["hidden"])).toContain("You may not call the proxy card hidden");
+    expect(await refusal("web", ["nope"])).toContain("You may not call the proxy card nope");
+    expect(await refusal("web", ["other"])).toContain("other is no proxy card");
+    expect(await refusal("llm", ["maps"])).toContain("is a proxy card");
+    expect(await usesOf(object, "web")).toEqual(["other"]);
+  });
+
+  it("gives a preview card no proxies", async () => {
+    const object = await seedProxies();
+    await inDb(object, (sql) =>
+      putCard(
+        sql,
+        card("web-pr-1", {
+          roomId: "team",
+          placeId: "box",
+          links: [{ relation: "preview_of", toCardId: "web", config: { pr: 1 } }],
+          capabilities: { workload: { driver: "compose", status: "online" } },
+        }),
+      ),
+    );
+    expect(await sync(object, "web-pr-1", ["llm"])).toBeNull();
+    expect(await usesOf(object, "web-pr-1")).toEqual([]);
   });
 });

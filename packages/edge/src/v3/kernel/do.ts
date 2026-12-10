@@ -72,7 +72,8 @@ import {
   type RepoPreviewPolicy,
 } from "../plugins/github.ts";
 import { RegistryError, createRegistry, type Registry } from "../plugins/registry.ts";
-import { sqlAllowedRuns, sqlCards, sqlValues } from "../plugins/sql.ts";
+import { sqlAllowedRuns, sqlCards, sqlCfKv, sqlValues } from "../plugins/sql.ts";
+import { retireWorker } from "../plugins/cf-app.ts";
 import {
   answerableAsks,
   answersAsk,
@@ -91,7 +92,7 @@ import { isStatsOp, seesCard } from "./stats.ts";
 import { EventEngine, EventError, LEASE_MS, edgeOpOf, type EndedDelivery } from "./pubsub.ts";
 import { eventInput } from "@kitshn/core/subscription-rules";
 import { opHandlerOutcome, subscriberCaller } from "./event-ops.ts";
-import { prunePasses, redeemPass } from "./passes.ts";
+import { prunePasses, redeemPass, type StoreEnv } from "./passes.ts";
 import { isPasskeyCliPath, nextPasskeyCliExpiry, passkeyCliRoute, sweepPasskeyCli } from "./passkey-cli.ts";
 import { passHash, sessionHostname } from "@kitshn/core";
 import { caPublicLine, newSshCa, signUserCertificate, type StoredCa } from "./ssh.ts";
@@ -113,7 +114,7 @@ import {
   type Backups,
   type BucketLister,
 } from "./backup.ts";
-import { deployPlugin } from "./deploy.ts";
+import { deployPlugin, type DeployPluginConfig } from "./deploy.ts";
 import { claimedHostnames } from "./hosts.ts";
 import {
   syncZoneCards,
@@ -1207,7 +1208,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private async injectStores(
     caller: { readonly memberId: MemberId; readonly preview: boolean },
     stores: readonly CardId[],
-  ): Promise<Readonly<Record<string, string>>> {
+  ): Promise<StoreEnv> {
     const registry = this.registry();
     if (!registry.ops.has("secrets.inject"))
       throw new PluginError(
@@ -1215,14 +1216,18 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         "The stores plugin is off (KITSHN_STORES_KEY), so no process gets store keys.",
       );
     const values: Record<string, string> = {};
+    const secretKeys = new Set<string>();
     for (const cardId of stores) {
       const call = registry.prepare("secrets.inject", { cardId, keys: null });
-      const output = (await registry.run(call, { caller, now: Date.now(), body: null })) as {
-        readonly values: Readonly<Record<string, string>>;
-      };
-      Object.assign(values, output.values);
+      const output = (await registry.run(call, { caller, now: Date.now(), body: null })) as StoreEnv;
+      // A later store wins a key, and with it whether the key is a secret.
+      for (const [key, value] of Object.entries(output.values)) {
+        values[key] = value;
+        secretKeys.delete(key);
+      }
+      for (const key of output.secretKeys) secretKeys.add(key);
     }
-    return values;
+    return { values, secretKeys: [...secretKeys] };
   }
 
   /** A sealed service token of kitshn (`RELAY_TOKEN_SECRET`, `hookTokenSecret`), or null while it has none. */
@@ -1643,7 +1648,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private async appEnvOf(
     cardId: CardId,
     caller: { readonly memberId: MemberId; readonly passkey: boolean },
-  ): Promise<{ readonly values: Record<string, string> } | { readonly elsewhere: string }> {
+  ): Promise<StoreEnv | { readonly elsewhere: string }> {
     const sql = this.ctx.storage.sql;
     const stores = this.storesConfig(sql);
     const env = stores === null ? null : await callerProdEnv(stores, cardId, { ...caller, now: Date.now() });
@@ -1660,17 +1665,17 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       return {
         elsewhere: `No store gives ${env.required.join(", ")} of ${cardId}. Put them in a store of the app, or run kitshn rollback from its workflow.`,
       };
-    return { values: env.values };
+    return { values: env.values, secretKeys: env.secretKeys };
   }
 
   /** `appEnvOf` for a rollback, which has no workflow to fall back to: `elsewhere` throws `invalid`. */
   private async appEnvFor(
     cardId: CardId,
     caller: { readonly memberId: MemberId; readonly passkey: boolean },
-  ): Promise<Record<string, string>> {
+  ): Promise<StoreEnv> {
     const env = await this.appEnvOf(cardId, caller);
     if ("elsewhere" in env) throw new PluginError("invalid", env.elsewhere);
-    return env.values;
+    return env;
   }
 
   /**
@@ -1680,8 +1685,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private async machineRedeploy(
     cardId: CardId,
     placeId: CardId,
-    caller: { readonly memberId: MemberId; readonly passkey: boolean },
-    input: { readonly releaseTag: string; readonly env: Record<string, string> },
+    caller: { readonly memberId: MemberId; readonly passkey: boolean; readonly cause?: store.JobCause },
+    input: { readonly releaseTag: string } & StoreEnv,
   ): Promise<{ jobId: string; releaseTag: string }> {
     const bridge = this.bridge();
     if (bridge === null) throw new PluginError("offline", "This kitshn takes no daemon connections.");
@@ -1705,9 +1710,15 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       createdAt: Date.now(),
     };
     save(job);
+    // K-2106: a redeploy that a recipe callback starts is part of its chain, so the loop guard sees it.
+    if (caller.cause !== undefined) store.putJobCause(sql, job.id, caller.cause);
     let output: unknown;
     try {
-      output = await bridge.machineCall(placeId, cardId, "compose.rollback", caller.memberId, input);
+      output = await bridge.machineCall(placeId, cardId, "compose.rollback", caller.memberId, {
+        releaseTag: input.releaseTag,
+        env: input.values,
+        secretKeys: input.secretKeys,
+      });
     } catch (error) {
       save({
         ...job,
@@ -1980,14 +1991,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         cloudflareApiConfigured: this.accountApi() !== null,
       }),
     });
-    const bridge = this.bridge();
     const publish = (events: readonly Broadcast[]) => this.publish(events);
     const deploy = deployPlugin({
       sql,
       storage: this.ctx.storage,
       askKey: () => this.askKey(),
       machineStatus: (placeId) => this.machineStatus(placeId),
-      bridge,
+      bridge: this.deployBridge(),
       publish,
       scheduleReconcile: () => this.reconcileSoon(),
       validateHostnames: (cardId, hostnames, claimant) =>
@@ -2004,10 +2014,15 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       },
       machinePlugins: (placeId) => this.bridge()?.report(placeId).plugins ?? [],
       reservedTargets: () => this.reservedTargets(),
+      retireWorker: async (cardId, script) => {
+        const account = this.accountApi();
+        if (account === null) throw new Error("this kitshn has no Cloudflare account");
+        await retireWorker(account, account.accountId, sqlCfKv(sql), cardId, script);
+      },
       redeploy: {
         env: async (cardId, caller) => {
           const env = await this.appEnvOf(cardId, caller);
-          return "elsewhere" in env ? null : env.values;
+          return "elsewhere" in env ? null : env;
         },
         machine: (cardId, placeId, caller, input) => this.machineRedeploy(cardId, placeId, caller, input),
         dispatch: (repoId, branch) => this.dispatchWorkflow(repoId, branch),
@@ -2083,6 +2098,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private cloudflare(): CloudflareConfig | null {
     if (this.cloudflareOnce === undefined) this.cloudflareOnce = this.createCloudflare();
     return this.cloudflareOnce;
+  }
+
+  /** The daemon calls of the deploy ops; the kernel tests, which have no `/connect`, fake them. */
+  protected deployBridge(): DeployPluginConfig["bridge"] {
+    return this.bridge();
   }
 
   private bridge(): ConnectBridge | null {
@@ -2439,6 +2459,19 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       setCapability(sql, writer, cardId, "proxy", { config: proxy as JsonObject, grantedBy: memberId });
       return commit(sql, writer, memberId, `proxy.configure ${cardId}`, Date.now(), null);
     });
+    this.publish([{ event: { type: "graph.changed", changeId }, to: "all" }]);
+    return changeId;
+  }
+
+  /**
+   * A History change with an empty patch, for an op that writes no row but must leave a record, such as
+   * `github.delete_run_logs` (K-1836). Nothing to undo.
+   */
+  protected recordChange(memberId: MemberId, summary: string): string {
+    const sql = this.ctx.storage.sql;
+    const changeId = this.ctx.storage.transactionSync(() =>
+      commit(sql, new Writer(sql), memberId, summary, Date.now(), null),
+    );
     this.publish([{ event: { type: "graph.changed", changeId }, to: "all" }]);
     return changeId;
   }
@@ -2986,6 +3019,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         now,
         machineStatus: (placeId) => this.machineStatus(placeId),
         cloudflare: this.cloudflare()?.client ?? null,
+        capabilityRules: capabilityRulesFrom(this.bridge()?.allReports() ?? []),
       });
     return error(404, "not-found", "No such kernel route.");
   }
@@ -3408,7 +3442,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
                 return (
                   viewer !== undefined &&
                   seesCard(graph, viewer, to.card as CardId, Date.now()) &&
-                  (to.key === undefined || seesKey(graph, viewer, to.card as CardId, to.key, Date.now()))
+                  (to.key === undefined ||
+                    seesKey(graph, viewer, to.card as CardId, to.key, Date.now(), true))
                 );
               })
             : [...new Set(to.flatMap((id) => this.ctx.getWebSockets(id)))];

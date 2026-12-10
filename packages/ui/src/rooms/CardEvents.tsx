@@ -16,6 +16,7 @@ import {
   canReplay,
   cardEvents,
   handlerText,
+  placeTitle,
   runOnText,
   type EventsSource,
 } from "./events.ts";
@@ -78,7 +79,6 @@ export function CardEvents(props: CardEventsProps) {
           <SubscriptionRow
             key={subscription.id}
             graph={graph}
-            card={card}
             subscription={subscription}
             busy={busy === subscription.id}
             onDelete={() => setDeleting(subscription)}
@@ -95,6 +95,7 @@ export function CardEvents(props: CardEventsProps) {
             return (
               <DeliveryRow
                 key={delivery.id}
+                graph={graph}
                 delivery={delivery}
                 busy={busy === delivery.id}
                 replay={canReplay(delivery, subscription, viewer)}
@@ -150,12 +151,11 @@ export function CardEvents(props: CardEventsProps) {
 
 function SubscriptionRow(props: {
   readonly graph: Graph;
-  readonly card: Card;
   readonly subscription: SubscriptionView;
   readonly busy: boolean;
   readonly onDelete: () => void;
 }) {
-  const { graph, card, subscription } = props;
+  const { graph, subscription } = props;
   const { spec } = subscription;
   const subject = spec.where.subject;
   const owner = graph.members.get(subscription.owner as MemberId)?.name ?? subscription.owner;
@@ -172,10 +172,7 @@ function SubscriptionRow(props: {
           {spec.offline === true && <Tag tone="accent">offline</Tag>}
         </span>
         <span className="ops-meta mono card-ops-wrap">{handlerText(subscription)}</span>
-        <span className="muted ops-meta">
-          {`on ${runOnText(graph, subscription)} · by ${owner}`}
-          {typeof subject === "string" && subject !== card.id ? ` · about ${subject}` : ""}
-        </span>
+        <span className="muted ops-meta">{`on ${runOnText(graph, subscription)} · by ${owner}`}</span>
       </div>
       <Button size="sm" variant="danger" disabled={props.busy} onClick={props.onDelete}>
         Delete
@@ -185,6 +182,7 @@ function SubscriptionRow(props: {
 }
 
 function DeliveryRow(props: {
+  readonly graph: Graph;
   readonly delivery: DeliveryView;
   readonly busy: boolean;
   readonly replay: boolean;
@@ -206,7 +204,7 @@ function DeliveryRow(props: {
         <span className="muted ops-meta">
           {when(delivery.event.time)}
           {attempts === null ? "" : ` · ${attempts}`}
-          {delivery.placeId === null ? "" : ` · ${delivery.placeId}`}
+          {delivery.placeId === null ? "" : ` · on ${placeTitle(props.graph, delivery.placeId)}`}
         </span>
         {delivery.error !== null && <span className="ops-meta mono card-ops-wrap">{delivery.error}</span>}
       </div>

@@ -186,7 +186,7 @@ export function KeyDetails({
   );
   const next = metaOf(draft, meta);
   const errorOf = (field: keyof MetaDraft) => ("error" in next && next.field === field ? next.error : null);
-  const presetError = presetProblem(preset, keyName);
+  const presetError = presetProblem(preset, keyName, secret);
   const presetErrorOf = (field: "url" | "value") =>
     presetError !== null && presetProblemField(preset) === field && (field === "value" || preset.url !== "")
       ? presetError

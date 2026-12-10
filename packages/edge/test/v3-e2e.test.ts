@@ -43,7 +43,8 @@ import { backupPassword } from "../src/v3/kernel/backup.ts";
 import { secretsKey, writeSecret } from "../src/v3/kernel/secrets.ts";
 import { redeemPass } from "../src/v3/kernel/passes.ts";
 import { CONNECT_PING, V3_PROTOCOL } from "../../daemon/src/v3/protocol.ts";
-import { exportSessionJwk, jwkThumbprint, newSessionKey, proveSession } from "@kitshn/core";
+import { exportSessionJwk, jwkThumbprint, newSessionKey, proveSession, type MemberId } from "@kitshn/core";
+import { subscriberCaller } from "../src/v3/kernel/event-ops.ts";
 import type { V3State } from "../src/v3/kernel/state.ts";
 import type { PluginsList, StateSummary } from "../src/v3/shared/reads.ts";
 import { routeKernel } from "../src/v3/kernel/router.ts";
@@ -1035,6 +1036,27 @@ describe("backup.run and backup.restore", () => {
     const restoreId = (restore.body.data as { jobId: string }).jobId;
     daemon.send({ type: "jobResult", id: restoreJob["id"], result: { ok: false, output: "disk full" } });
     expect(await ended(restoreId)).toMatchObject({ kind: "restore", state: "failed", summary: "disk full" });
+
+    // The machine card itself has no placeId of its own: its backup Job still names the machine that runs it.
+    const own = await op("owner", "backup.run", { cardId: "vps-1" });
+    expect(own.status).toBe(200);
+    const ownId = (own.body.data as { jobId: string }).jobId;
+    const ownJob = await jobOf(ownId);
+    expect(ownJob).toMatchObject({ kind: "backup", cardId: "vps-1", placeId: "vps-1" });
+    // K-2106: a backup that a delivery starts records its cause, so the loop guard sees the chain.
+    const cause = { deliveryId: "d-backup", depth: 2 };
+    const chained = await runInDurableObject(v3Env.KITSHN.getByName("kitshn"), async (instance, durable) => {
+      const outcome = await instance.op(subscriberCaller(ownJob!.caller as MemberId, cause), "backup.run", {
+        cardId: "groceries",
+      });
+      const data = outcome.result.ok ? (outcome.result.data as { jobId: string }) : null;
+      return data === null
+        ? null
+        : durable.storage.sql
+            .exec("SELECT delivery_id, depth FROM job_causes WHERE job_id = ?", data.jobId)
+            .toArray();
+    });
+    expect(chained).toEqual([{ delivery_id: "d-backup", depth: 2 }]);
     daemon.socket.close();
   });
 
@@ -1277,6 +1299,15 @@ describe("/connect/backups: restic REST over R2 (K-1813, K-1814)", () => {
         416,
       );
       expect(await bodyOf(await restic("machine", "GET", "/config"))).toBe("config-bytes");
+      // Like Go's http.ServeContent (restic rest-server), an empty file with a Range header answers 200 (never 206 bytes 0-0/0).
+      expect((await upload("machine", `/locks/${ID("0")}`, "")).status).toBe(200);
+      const empty = await restic("machine", "GET", `/locks/${ID("0")}`, { headers: { range: "bytes=0-" } });
+      expect([empty.status, empty.headers.get("content-length"), empty.headers.get("content-range")]).toEqual(
+        [200, "0", null],
+      );
+      expect(await bodyOf(empty)).toBe("");
+      expect(await bodyOf(await restic("machine", "GET", `/locks/${ID("0")}`))).toBe("");
+      expect((await restic("machine", "DELETE", `/locks/${ID("0")}`)).status).toBe(200);
 
       for (const [type, char] of [
         ["keys", "a"],
@@ -4557,6 +4588,9 @@ describe("exec ops, Passes and Sessions (#401)", () => {
         cookie: "CF_Authorization=x",
       };
       expect((await send("owner", path)).status).toBe(426);
+      // A page of another site never opens a Session with the login cookie of the admin host.
+      for (const from of [{ origin: "https://evil.example" }, { "sec-fetch-site": "same-site" }])
+        expect((await send("owner", path, { headers: { ...upgrade, ...from } })).status).toBe(403);
       // Only the caller of the Pass gets the relay.
       expect((await send("partner", path, { headers: upgrade })).status).toBe(404);
       expect(relayed).toEqual([]);
@@ -4661,7 +4695,7 @@ describe("exec ops, Passes and Sessions (#401)", () => {
             "vps-2" as never,
             { passId: other.pass, nonce: "n2", proof: { signature: "", jwk: {} } },
             Date.now(),
-            { inject: async () => ({}) },
+            { inject: async () => ({ values: {}, secretKeys: [] }) },
           ),
         ),
       ).toEqual({ ok: false, error: "No such Pass on this machine." });

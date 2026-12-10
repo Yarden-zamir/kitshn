@@ -24,6 +24,7 @@ import {
   parseHandshake,
   sessionHostname,
 } from "@kitshn/core/client";
+import { secretValuesOf } from "@kitshn/core";
 import type { ServerWebSocket } from "bun";
 import { chmodSync, rmSync } from "node:fs";
 import { type Socket, connect as connectTcp } from "node:net";
@@ -78,7 +79,9 @@ type ProcessSpec = Extract<JobSpec, { kind: "run" | "action" }>;
  * gets its variables only from its `--secrets` stores, and each name passes `actionEnvProblem` first, so no store
  * value changes how `docker` or the host program runs. An Action of a Compose service runs inside that service with
  * `docker compose exec -T`; its variables go by name (`-e NAME`), so their values stay off the argv, and `--` keeps
- * the service name from reading as a flag. Throws when the spec breaks a rule.
+ * the service name from reading as a flag. The values of the store secrets that `secretKeys` names are masked in the
+ * output (`maskValues`, K-1834); plain values and the caller's own variables are not. Throws when the spec breaks a
+ * rule.
  */
 export function processOf(
   spec: ProcessSpec,
@@ -94,6 +97,7 @@ export function processOf(
   const base: Record<string, string> = {};
   for (const [name, value] of Object.entries(env)) if (value !== undefined) base[name] = value;
   const all = { ...base, ...spec.env };
+  const maskValues = secretValuesOf(spec.env, spec.secretKeys ?? []);
   const [program = "", ...args] = spec.argv;
   if (spec.kind === "action" && spec.service !== null)
     return {
@@ -114,6 +118,7 @@ export function processOf(
       cwd: home,
       env: all,
       stdin: spec.stdin,
+      maskValues,
       ...(spec.timeoutMs === undefined ? {} : { timeoutMs: spec.timeoutMs }),
     };
   return {
@@ -121,6 +126,7 @@ export function processOf(
     cwd: spec.cwd ?? home,
     env: all,
     stdin: spec.stdin,
+    maskValues,
     ...(spec.kind === "action" && spec.timeoutMs !== undefined ? { timeoutMs: spec.timeoutMs } : {}),
   };
 }

@@ -2,7 +2,8 @@
 import { Schema } from "effect";
 import * as store from "../db/store.ts";
 import { toCard } from "../kernel/graph.ts";
-import type { CfKvStore } from "./cf-app.ts";
+import type { CardId } from "@kitshn/core";
+import { defaultScriptName, type CfKvStore } from "./cf-app.ts";
 import type { CardReader } from "./contract.ts";
 import type { AllowedRuns } from "./github.ts";
 import type { ValueRows } from "./stores.ts";
@@ -13,6 +14,32 @@ export const sqlCards = (sql: SqlStorage): CardReader => ({
     return card === null ? null : toCard(card);
   },
 });
+
+/**
+ * The cards that claim the Worker script `script`: a `cf-worker` workload that names it, or a card whose default script
+ * name (`defaultScriptName`) it is.
+ */
+export const sqlWorkerScriptOwners =
+  (sql: SqlStorage) =>
+  (script: string): CardId[] =>
+    sql
+      .exec<{ id: string; driver: SqlStorageValue; script: SqlStorageValue }>(
+        `SELECT c.id AS id, json_extract(w.config, '$.driver') AS driver, json_extract(w.config, '$.script') AS script
+         FROM cards c LEFT JOIN card_capabilities w ON w.card_id = c.id AND w.capability = 'workload'`,
+      )
+      .toArray()
+      .filter(
+        (row) => (row.driver === "cf-worker" && row.script === script) || defaultNameOf(row.id) === script,
+      )
+      .map((row) => row.id as CardId);
+
+const defaultNameOf = (cardId: string) => {
+  try {
+    return defaultScriptName(cardId as CardId);
+  } catch {
+    return null;
+  }
+};
 
 export const sqlValues = (sql: SqlStorage): ValueRows => ({
   get: (cardId, key) => store.getValue(sql, cardId, key),

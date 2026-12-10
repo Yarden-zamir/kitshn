@@ -1,7 +1,7 @@
 // The remote commands of the CLI: `run`, `do`, `ssh`, `forward`, `connect`, `cp`, `jobs`,
 // `asks`, `login` and the Session of `logs --live`. Each calls one op, and a Pass in its answer opens a Session
 // (session.ts). A machine name resolves to its place card through `state.read`.
-import { ACTION_NAME } from "@kitshn/core";
+import { ACTION_NAME, ghAddMaskLines, secretValuesOf } from "@kitshn/core";
 import type { SessionGrant } from "@kitshn/core/client";
 import { SESSION_CLOSE, sessionHostname } from "@kitshn/core/client";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
@@ -12,7 +12,7 @@ import { constants, tmpdir } from "node:os";
 import { basename, dirname, join, posix, resolve } from "node:path";
 import type { Writable } from "node:stream";
 import { CliError, errorText, fail } from "../cli-error.ts";
-import { hasOidc, opClient, serviceToken, type Fetch, type OpClient } from "./client.ts";
+import { hasOidc, opClient, serviceToken, type CallOptions, type Fetch, type OpClient } from "./client.ts";
 import { EXIT, callData, isRecord, usage, type CliIo, type LocalSignal } from "./common.ts";
 import {
   ACCESS_TOKEN_HEADER,
@@ -43,6 +43,70 @@ export interface Remote {
   readonly io: CliIo;
   readonly fetch: Fetch;
   readonly login: LoginStore;
+}
+
+// ── GitHub Actions masks ────────────────────────────────────────────────────
+
+/** Whether this run registers `::add-mask::` commands: in GitHub Actions, unless `KITSHN_NO_GH_MASK=1` (K-1835). */
+const writesGithubMasks = (io: CliIo) =>
+  io.env["GITHUB_ACTIONS"] === "true" && io.env["KITSHN_NO_GH_MASK"] !== "1";
+
+/** The mask commands that each CLI run wrote already, so each goes to the log once. */
+const writtenMasks = new WeakMap<CliIo, Set<string>>();
+
+/**
+ * K-1835: in a GitHub Actions run, registers each secret and its encoded forms as a mask (`::add-mask::`), so the log
+ * of the run shows `***` wherever a later step prints one. The commands go to stderr, which the runner reads as well,
+ * so a piped stdout (`kitshn vault get ... | tool`) gets only the value. A tool that prefixes each line of stderr
+ * (`turbo`, `nx`, `concurrently`) or a stderr sent to a file hides the command from the runner, so it would print the
+ * secret instead: such a run sets `KITSHN_NO_GH_MASK=1`.
+ */
+export function githubMask(io: CliIo, secrets: readonly string[]) {
+  if (!writesGithubMasks(io)) return;
+  const written = writtenMasks.get(io) ?? new Set<string>();
+  writtenMasks.set(io, written);
+  for (const line of ghAddMaskLines(secrets)) {
+    if (written.has(line)) continue;
+    written.add(line);
+    io.err(line);
+  }
+}
+
+/**
+ * The secrets in the answer of an op that hands the caller store values or a token: the value of `secrets.read`
+ * (secrets only), the token of `github.mint_token`, and the values of the `secretKeys` of `secrets.inject` and
+ * `stores.env`. A plain value is never masked: it would cut ordinary words such as `true` out of the log.
+ */
+function answerSecrets(op: string, data: unknown): string[] {
+  if (!isRecord(data)) return [];
+  switch (op) {
+    case "secrets.read":
+      return typeof data["value"] === "string" ? [data["value"]] : [];
+    case "github.mint_token":
+      return typeof data["token"] === "string" ? [data["token"]] : [];
+    case "secrets.inject":
+    case "stores.env": {
+      const values = data["values"];
+      if (!isRecord(values)) return [];
+      const strings = Object.fromEntries(Object.entries(values).map(([key, value]) => [key, String(value)]));
+      // Fail closed: an answer that names no secret keys masks every value.
+      const keys = data["secretKeys"];
+      return Array.isArray(keys) ? secretValuesOf(strings, keys.map(String)) : Object.values(strings);
+    }
+    default:
+      return [];
+  }
+}
+
+/** A client that, in a GitHub Actions run, masks every secret that an answer hands it (`githubMask`). */
+export function githubMasked(client: OpClient, io: CliIo): OpClient {
+  if (!writesGithubMasks(io)) return client;
+  const call = async (name: string, input: unknown, options?: CallOptions) => {
+    const answer = await client.call(name, input, options);
+    if (answer.ok) githubMask(io, answerSecrets(name, answer.data));
+    return answer;
+  };
+  return { server: client.server, call } as OpClient;
 }
 
 // ── Machines and cards ──────────────────────────────────────────────────────

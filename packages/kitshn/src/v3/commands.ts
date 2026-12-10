@@ -481,6 +481,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     ],
     notes: [
       "A later store wins a key that two give.",
+      "run shows each secret (never a plain value) as [secret] in output to a pipe, a file or a CI log; in GitHub Actions it also writes ::add-mask:: lines on stderr, which KITSHN_NO_GH_MASK=1 turns off.",
       "A store whose card keeps an offline cache is also kept, encrypted under a key in the keychain of this computer; get and run read that copy only while kitshn cannot be reached, and set or delete drop it.",
     ],
   },
@@ -597,7 +598,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     ],
     examples: [
       "kitshn op state.read",
-      'kitshn op card.move \'{"cardId":"a","roomId":"r"}\'',
+      'kitshn op card.move \'{"cardId":"a","toRoomId":"r"}\'',
       "kitshn op files.publish --input in.json --body site.zip",
     ],
   },
@@ -633,7 +634,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     examples: [
       "kitshn tool list",
       "kitshn tool call state.read",
-      "kitshn tool call card.move --arg cardId=a --arg roomId=r",
+      "kitshn tool call card.move --arg cardId=a --arg toRoomId=r",
     ],
   },
   {

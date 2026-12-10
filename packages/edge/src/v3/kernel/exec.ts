@@ -69,8 +69,8 @@ import {
   withoutFields,
 } from "./op.ts";
 import {
-  actionEnv,
   preparePass,
+  processEnv,
   sessionUrls,
   storePass,
   type PreparedPass,
@@ -78,6 +78,7 @@ import {
   type SessionHosts,
 } from "./passes.ts";
 import { parsePublicKey } from "./ssh.ts";
+import { seesCard } from "./stats.ts";
 
 /** The card kind of the `ports` machine plugin, which `ports.connect` targets. */
 export const PORT_KIND = "port";
@@ -144,10 +145,32 @@ const decodeOr = <T>(decode: () => T): T => {
 const isRecord = (value: unknown): value is Record<string, store.Json> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
-/** The card of an exec op: it exists, and it is of the kind that the op targets. */
-function targetCard(graph: Graph, cardId: CardId, target: "place" | "port" | "any"): Card {
+/** A card of an exec op that exists. Only its existence is checked: the kind, Actions and Jobs wait for `seenBy`. */
+function existingCard(graph: Graph, cardId: CardId): Card {
   const card = graph.cards.get(cardId);
   if (card === undefined) throw new OpFailure("not-found", `No card ${cardId}.`);
+  return card;
+}
+
+/**
+ * Before the gate, a caller with no Wire on a card learns nothing more of it: not its kind, nor whether an Action or a
+ * Job exists, nor the params of an Action. The gate still checks the level and the op of the call.
+ */
+function seenBy(graph: Graph, caller: Caller, card: Card, now: number): void {
+  if (!seesCard(graph, caller.memberId, card.id, now))
+    throw new OpFailure("refused", `Refused: you hold no Wire on ${card.id}.`);
+}
+
+/** The card of an exec op: it exists, the caller holds a Wire on it, and it is of the kind that the op targets. */
+function targetCard(
+  graph: Graph,
+  caller: Caller,
+  cardId: CardId,
+  target: "place" | "port" | "any",
+  now: number,
+): Card {
+  const card = existingCard(graph, cardId);
+  seenBy(graph, caller, card, now);
   if (target === "place" && !isPlaceCard(card)) throw invalid(`Card ${cardId} is no machine.`);
   if (target === "port" && workloadDriver(card) !== "port")
     throw invalid(`Card ${cardId} is no port workload.`);
@@ -453,7 +476,7 @@ function planOf(
     case "exec.run": {
       const runtime = machines();
       const input = decodeOr(() => decodeExecOpInput("exec.run", rawInput));
-      const card = targetCard(graph, input.cardId, "place");
+      const card = targetCard(graph, caller, input.cardId, "place", now);
       const requirements = [need(card.id, def.level, op), ...storeRequirements(graph, input.secrets)];
       return launchPlan({
         sql,
@@ -488,8 +511,10 @@ function planOf(
       const input = decodeOr(() => decodeExecOpInput(op, rawInput));
       const card = targetCard(
         graph,
+        caller,
         input.cardId,
         def.target === "any" || def.target === "app" ? "any" : def.target,
+        now,
       );
       const placeId = machineOf(card);
       const requirements = [need(card.id, def.level, op)];
@@ -543,7 +568,10 @@ function planOf(
     case "jobs.list":
     case "jobs.get": {
       const input = decodeOr(() => decodeExecOpInput(op, rawInput));
-      const card = targetCard(graph, input.cardId, "any");
+      // As `actions.schedules`: the Jobs of a card are not for the public, even of a public card.
+      if (caller.memberId === EVERYONE_MEMBER_ID)
+        throw new OpFailure("refused", "Sign in to read the Jobs of a card.");
+      const card = targetCard(graph, caller, input.cardId, "any", now);
       const requirements = [need(card.id, def.level, op)];
       const jobId = "jobId" in input ? input.jobId : null;
       return {
@@ -585,10 +613,13 @@ function planOf(
     case "jobs.stop":
     case "jobs.attach": {
       const input = decodeOr(() => decodeExecOpInput(op, rawInput));
-      const card = targetCard(graph, input.cardId, "any");
-      const job = store.getJob(sql, input.jobId);
-      if (job === null || job.cardId !== card.id)
-        throw new OpFailure("not-found", `Card ${card.id} has no Job ${input.jobId}.`);
+      const card = existingCard(graph, input.cardId);
+      const found = store.getJob(sql, input.jobId);
+      const job = found !== null && found.cardId === card.id ? found : null;
+      // The caller of a Job reaches it with no Wire; anyone else holds one before the Job shows.
+      if (job === null || job.caller !== caller.memberId || caller.memberId === EVERYONE_MEMBER_ID)
+        seenBy(graph, caller, card, now);
+      if (job === null) throw new OpFailure("not-found", `Card ${card.id} has no Job ${input.jobId}.`);
       if (job.placeId === null) throw invalid(`The Job ${job.id} runs on no machine.`);
       if (job.placeId === PLACE_EDGE_ID) {
         // An `http` Action: the call ended inside the Worker, and its summary is all of its output.
@@ -716,7 +747,7 @@ function actionPlan(
   );
   // `action.run` and `action.<name>` are one call: the rule, the Ask and the binding see `action.<name>`.
   const { action: actionName, ...requested } = decoded;
-  const card = targetCard(graph, requested.cardId, "any");
+  const card = targetCard(graph, caller, requested.cardId, "any", now);
   const action = actionOf(card, actionName);
   const op = actionOp(actionName);
   if (isHttpAction(action)) {
@@ -1130,14 +1161,19 @@ function launchPlan(input: LaunchInput): Plan {
         if (ended !== null) input.publish([jobEvent(ended)]);
       };
       try {
-        const values =
+        const injected =
           options.secrets.length === 0
-            ? {}
+            ? { values: {}, secretKeys: [] }
             : await runtime.inject({ memberId: caller.memberId, preview: caller.preview }, options.secrets);
-        // The caller's own variables win over store keys of the same name. An Action has only store keys.
-        const env = input.spec.kind === "action" ? actionEnv(values) : { ...values, ...input.spec.env };
+        const { env, secretKeys } = processEnv(input.spec, injected);
         const data = await fromDaemon(() =>
-          runtime.startJob(placeId, jobId, { ...spec, env } as JobSpec, wait, input.startTimeoutMs),
+          runtime.startJob(
+            placeId,
+            jobId,
+            { ...spec, env, secretKeys } as JobSpec,
+            wait,
+            input.startTimeoutMs,
+          ),
         );
         if (wait === null) {
           const started = startedJob(sql, job.id);

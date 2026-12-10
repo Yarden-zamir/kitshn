@@ -1,6 +1,7 @@
 import type { AskId, WireId } from "@kitshn/core/client";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { callOp } from "../lib/op.ts";
 import { AskApp, UNDO_MS } from "./AskApp.tsx";
 import { fakeSource, makeAsk, NOW } from "./fixture.ts";
 import type { AskView } from "./model.ts";
@@ -10,7 +11,11 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
   vi.setSystemTime(NOW);
 });
-afterEach(() => vi.useRealTimers());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
 
 async function mount(asks: readonly AskView[]) {
   const fake = fakeSource(asks);
@@ -152,6 +157,59 @@ describe("AskApp", () => {
       { passkey: true, keepalive: false },
     );
     expect(status()).toBe("APPROVED");
+  });
+
+  it("asks for a click before it opens the passkey popup, then sends the approval again", async () => {
+    const { source } = await mount([makeAsk({ needsPasskey: true })]);
+    source.answer.mockImplementationOnce((input, options) => callOp("ask.answer", input, options));
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce({ type: "opaqueredirect", status: 0 } as Response)
+      .mockResolvedValueOnce(new Response(JSON.stringify({ ok: true, data: { wireId: null } })));
+    vi.stubGlobal("fetch", fetch);
+    const open = vi
+      .spyOn(window, "open")
+      .mockReturnValue({ closed: false, close: vi.fn() } as unknown as Window);
+    await press(/^Approve/);
+    expect(screen.getByText("Your passkey confirmation is needed to finish this action.")).toBeTruthy();
+    expect(open).not.toHaveBeenCalled();
+
+    await press("Confirm passkey");
+    expect(open).toHaveBeenCalledExactlyOnceWith(
+      "/op/passkey/start?popup=1",
+      "kitshn-passkey",
+      "popup,width=520,height=680",
+    );
+    expect(screen.getByText(/Finish confirming your passkey/)).toBeTruthy();
+    await act(async () =>
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          origin: window.location.origin,
+          data: { type: "kitshn:passkey-ready" },
+        }),
+      ),
+    );
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+      "/op/passkey/ask.answer",
+      "/op/passkey/ask.answer",
+    ]);
+    expect(screen.queryByText(/passkey confirmation is needed|Finish confirming/)).toBeNull();
+    expect(status()).toBe("APPROVED");
+  });
+
+  it("Dismiss on the passkey prompt rolls the approval back and opens no popup", async () => {
+    const { source } = await mount([makeAsk({ needsPasskey: true })]);
+    source.answer.mockImplementationOnce((input, options) => callOp("ask.answer", input, options));
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => ({ type: "opaqueredirect", status: 0 }) as Response),
+    );
+    const open = vi.spyOn(window, "open");
+    await press(/^Approve/);
+    await press("Dismiss");
+    expect(status()).toBe("PENDING");
+    expect(screen.getByText("Passkey confirmation cancelled.")).toBeTruthy();
+    expect(open).not.toHaveBeenCalled();
   });
 
   it("renders no native title and no <select>", async () => {

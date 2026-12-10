@@ -310,7 +310,7 @@ describe("CardOps", () => {
     const { runAction } = renderOps({ card: riffle, jobs });
     const actions = await screen.findByRole("region", { name: "Actions" });
     // Every Action runs under the viewer's Wires on riffle and its stores (a host Action needs no machine control
-    // at manual run time; defining it did). The hidden `test-token` gets no button.
+    // at manual run time; defining it did). The hidden `test_token` gets no button.
     expect(
       within(actions)
         .getAllByRole("button")
@@ -486,7 +486,7 @@ describe("scheduled Actions", () => {
     const riffle = card("riffle", { ...COMPOSE, actions: RIFFLE_ACTIONS }, { roomId: "home-lab" });
     const actionSchedules = schedulesOf(async () => [
       row({
-        actionName: "check-api",
+        actionName: "check_api",
         schedule: "*/30 * * * *",
         lastStatus: "failing",
         consecutiveFailures: 2,

@@ -7,7 +7,7 @@ import { RESERVED_UPLOAD_PREFIX, UPLOADS_DIR } from "@kitshn/core/active-site";
 import type { CardId } from "@kitshn/core";
 import { HOSTNAME } from "../../../../daemon/src/v3/protocol.ts";
 import { Schema } from "effect";
-import { PLACE_EDGE_ID, capabilityConfig, siteFile } from "@kitshn/core";
+import { PLACE_EDGE_ID, capabilityConfig, siteFile, workloadDriver } from "@kitshn/core";
 import {
   CardIdSchema,
   PluginError,
@@ -103,6 +103,14 @@ export function filesPlugin(config: FilesConfig): Plugin {
 
   /** A site card on the edge: a site on a machine keeps its files on that machine (`MachineSiteBackend`). */
   function edgeSite(cardId: CardId) {
+    // A recipe that names `card` skips `deploy.ensure_card`, which is what moves a Worker or Compose card to a site.
+    const card = config.cards.get(cardId);
+    const driver = card === null ? null : workloadDriver(card);
+    if (driver === "cf-worker" || driver === "compose")
+      throw new PluginError(
+        "invalid",
+        `${cardId} runs a ${driver} app, not a site. A recipe app with card set never moves its card: remove card from the app so that its deploy moves the card to a site, or name a site card.`,
+      );
     const read = readWorkload(config.cards, cardId, FILES_DRIVERS, FilesData);
     if (read.card.placeId !== PLACE_EDGE_ID)
       throw new PluginError("invalid", `The site ${cardId} runs on a machine: deploy it with deploy.start.`);

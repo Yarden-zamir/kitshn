@@ -34,10 +34,18 @@ import {
 } from "react";
 import { useNow } from "../ask/AskApp.tsx";
 import type { AskView } from "../ask/model.ts";
-import { PASSKEY_START_PATH, promptPasskeyLogin } from "../lib/op.ts";
+import { loginPromptAction, loginPromptText, useLoginPrompt } from "../lib/login-prompt.tsx";
+import {
+  AUTH_CHANNEL,
+  PASSKEY_CHANNEL,
+  PASSKEY_START_PATH,
+  promptPasskeyLogin,
+  type PendingLogin,
+} from "../lib/op.ts";
 import { statsRead } from "../lib/passive.ts";
 import type { LiveStatus } from "../lib/ws.ts";
 import { Button } from "../primitives/Button.tsx";
+import { Dialog } from "../primitives/Dialog.tsx";
 import { DOT_TEXT, Dot, type DotState } from "../primitives/Dot.tsx";
 import { Icon, Logo, type IconName } from "../primitives/Icons.tsx";
 import { OverlayPanel } from "../primitives/OverlayPanel.tsx";
@@ -280,6 +288,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
   const onEventRef = useRef<(event: LiveEvent) => void>(() => {});
   const dispatchEvent = useCallback((event: LiveEvent) => onEventRef.current(event), []);
   const store = useRooms(source, dispatchEvent);
+  const loginPrompt = useLoginPrompt();
   const loadInbox = async (announce: string | null) => {
     // The viewer's own Asks only draw pending moves on the map, so a failed read keeps the last list quietly.
     source.mine().then(setMyAsks, (error: unknown) => console.warn("Could not load your Asks", error));
@@ -1081,6 +1090,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
         {askToast && !inboxOpen && (
           <AskToast ask={askToast} onOpen={openInbox} onDismiss={() => setAskToast(null)} />
         )}
+        {loginPrompt && <LoginDialog prompt={loginPrompt} />}
         {store.notice !== null && (
           <ToastRegion>
             <Toast
@@ -1106,6 +1116,46 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
         )}
       </div>
     </RoomColors>
+  );
+}
+
+/**
+ * The login prompt of a request that waits (op.ts): shown as a modal `Dialog` for both passkey and expired-session
+ * redirects so it stacks on the top layer above any already-open modal (`NewRoomDialog`, `PauseDialog`, etc.) instead
+ * of sitting inert behind its backdrop.
+ */
+function LoginDialog({ prompt }: { readonly prompt: PendingLogin }) {
+  const confirm = useRef<HTMLButtonElement>(null);
+  // After the Dialog's own effect, whose `showModal` focuses its first button (Cancel).
+  useEffect(() => confirm.current?.focus(), [prompt.kind]);
+  const isPasskey = prompt.kind === "passkey";
+  return (
+    <Dialog
+      open
+      onClose={prompt.cancel}
+      heading={isPasskey ? "Confirm your passkey" : "Sign in again"}
+      footer={
+        <>
+          <Button onClick={prompt.cancel}>Cancel</Button>
+          {prompt.status === "ready" ? (
+            <Button ref={confirm} variant="primary" onClick={prompt.open}>
+              {loginPromptAction(prompt)}
+            </Button>
+          ) : (
+            <a
+              className="btn"
+              href={`${prompt.startPath}?popup=1`}
+              target={isPasskey ? PASSKEY_CHANNEL : AUTH_CHANNEL}
+              rel="noopener noreferrer"
+            >
+              {isPasskey ? "Open passkey page" : "Open sign-in page"}
+            </a>
+          )}
+        </>
+      }
+    >
+      <p>{loginPromptText(prompt)}</p>
+    </Dialog>
   );
 }
 

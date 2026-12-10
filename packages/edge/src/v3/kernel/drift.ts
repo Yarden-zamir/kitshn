@@ -154,6 +154,7 @@ function readsStore(deps: DriftDeps, cardId: CardId, storeId: CardId): boolean {
   const bindings = apps?.bindings(cardId) ?? null;
   if (env === null || bindings === null) return false;
   const named = new Set<string>([
+    ...(env.secrets ?? []),
     ...(env.stores ?? []),
     ...(bindings.stores ?? []),
     ...Object.values(bindings.pins ?? {}),

@@ -12,7 +12,7 @@ import { capabilityConfig } from "@kitshn/core/client";
 import { isRecord } from "../lib/kernel.ts";
 import { ago } from "../panels/history.ts";
 import type { TagTone } from "../primitives/Tag.tsx";
-import type { ActionSchedule } from "../rooms/actions.ts";
+import { HIDDEN_KEY_REF, type ActionSchedule } from "../rooms/actions.ts";
 
 /** One sticker of a key row; `tip` is the scrubbed error of a failing test, shown in a tooltip. */
 export interface KeySticker {
@@ -167,25 +167,19 @@ export const presetProblemField = (draft: PresetDraft): "url" | "value" =>
     : "value";
 
 /**
- * Why a preset cannot be saved yet, or null. A custom header sends the key by reference (`{secret:KEY}` or
- * `{value:KEY}`), so a pasted key never lands in the Actions of the card. The Worker checks the Action again.
+ * Why a preset cannot be saved yet, or null. A custom header sends the key by the reference of its kind (`{secret:KEY}`
+ * for a secret, `{value:KEY}` for a plain value), so a pasted key never lands in the Actions of the card. The Worker checks the Action again.
  */
-export function presetProblem(draft: PresetDraft, key: string): string | null {
+export function presetProblem(draft: PresetDraft, key: string, secret: boolean): string | null {
   if (draft.preset === "cloudflare" || draft.preset === "github") return null;
   if (!draft.url.startsWith("https://") || !URL.canParse(draft.url)) return "The URL starts with https://.";
   if (draft.preset === "custom" && (draft.header.trim() === "" || draft.value.trim() === ""))
     return "A custom test sends one header with the key.";
-  if (
-    draft.preset === "custom" &&
-    !draft.value.includes(keyRef(key, true)) &&
-    !draft.value.includes(keyRef(key, false))
-  )
-    return `The header sends the key as ${keyRef(key, true)} or ${keyRef(key, false)}, never the key itself.`;
+  // The Worker reads a secret only through {secret:KEY} and a plain value only through {value:KEY}.
+  if (draft.preset === "custom" && !draft.value.includes(keyRef(key, secret)))
+    return `The header sends the key as ${keyRef(key, secret)}, never the key itself.`;
   return null;
 }
-
-/** A key reference that `shownCard` hid from a viewer who may not name the key. */
-const HIDDEN_REF = ":[hidden]}";
 
 /**
  * The Actions of a card with `name` set to `action`, as `actions.configure` takes them: kitshn writes `grantedBy` and
@@ -200,7 +194,7 @@ export function withAction(
   replaces: string | null,
 ): { readonly actions: JsonObject } | { readonly error: string } {
   const current = capabilityConfig(card, "actions") ?? {};
-  if (JSON.stringify(current).includes(HIDDEN_REF))
+  if (JSON.stringify(current).includes(HIDDEN_KEY_REF))
     return {
       error: "This card has Actions that send keys you cannot see, so only their owner changes them.",
     };

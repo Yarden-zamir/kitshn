@@ -53,6 +53,32 @@ Known limits:
 - The `site.*` data ops (`kv_get`, `rows_list`, `export`, ...) work on `place-edge` only; a site on a machine is reached through its own `/_kitshn/*` routes.
 - On a machine every login is its own person: an identity does not join a person's logins, and a passkey Wire does not count.
 
+## Move an app to a site
+
+A static app that runs as a Worker (`cfApp`) or a Compose app moves to `site()` with one recipe change:
+
+1. Change the app in `kitshn.recipe.ts` to `site({ output: "dist", hostname: ... })`, with the same app key.
+2. Merge the change. The deploy of the default branch exits with code 3 and prints an `/ask` link.
+3. Approve on `/ask`. The page shows the driver and place before and after, what kitshn retires, what it deletes for good, and the hostnames. Approve it in the card's own Room: the approver picks no other Room and adds no Wires.
+
+kitshn then reruns the workflow, and the deploy:
+
+- keeps the id, Room, Wires, links and keys of the card,
+- makes it a site on `place-edge`, or with `runsOn` on the machine that runs its Compose app,
+- stops the old Compose project and keeps its volumes, or deletes the old Worker script, its KV namespaces and any Durable Object data of the Worker,
+- routes the hostnames to the site, and publishes its files.
+
+The data of a Worker is gone after the move, and Undo cannot bring the Worker back: copy out what you need first. The CLI builds the site before it moves the card, so a failed build leaves the Worker or Compose app running.
+
+When the machine of the Compose app is offline, or kitshn cannot delete the Worker script, the deploy prints what is left to remove. Who may move a card:
+
+- The move needs `control` on the card and on its Room, as a first deploy does, and the op that retires the old app on the card (`cf-app.teardown` or `compose.remove`). A Wire for `deploy.ensure_card` alone does not do. A repo with an `asks` Wire on the Room gets the Ask, and an Owner moves it at once.
+- A repo moves only a card that it deployed.
+- kitshn refuses the move while a preview card of the app runs: close those pull requests first.
+- The pull request that makes the change gets no preview: its deploy skips the app with a note, and its check passes.
+- An app with `card` set never moves: its deploy fails with a hint. Remove `card` from the app so that its deploy moves the card.
+- kitshn moves no Worker onto a machine, and no Compose app to another machine.
+
 ## A machine on the LAN only: `ingress: "lan"`
 
 By default a machine serves its cards through a Cloudflare Tunnel, behind Access (`ingress: "tunnel"`). On a corporate network or a private VM, turn Cloudflare off for every card of the machine:

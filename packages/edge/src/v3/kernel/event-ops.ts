@@ -233,12 +233,18 @@ async function credentials(
   if (runAs === undefined)
     throw new OpFailure("not-found", "This kitshn reads no credentials of deliveries.");
   const secrets: Record<string, string> = {};
-  // In order: a later card wins a key that two give.
+  const secretKeys = new Set<string>();
+  // In order: a later card wins a key that two give, and with it whether the key is a secret.
   for (const cardId of spec.secrets ?? []) {
     const data = (await asSubscriber(runAs, owner, "secrets.inject", { cardId, keys: null })) as {
       readonly values: Readonly<Record<string, string>>;
+      readonly secretKeys: readonly string[];
     };
-    Object.assign(secrets, data.values);
+    for (const [key, value] of Object.entries(data.values)) {
+      secrets[key] = value;
+      secretKeys.delete(key);
+    }
+    for (const key of data.secretKeys) secretKeys.add(key);
   }
   let repo: EventOpOutput<"deliveries.credentials">["repo"] = null;
   if (spec.handler.kind === "recipe") {
@@ -254,7 +260,7 @@ async function credentials(
   }
   // The runs above awaited, so the lease may have ended meanwhile: its holder gets the credentials, nobody else.
   if (engine.held(placeId, lease, Date.now()) === null) throw fenced();
-  return { secrets, repo };
+  return { secrets, secretKeys: [...secretKeys], repo };
 }
 
 /** The text of a command handler that only its subscriber reads: a controller of the subject sees what it is not. */
@@ -323,8 +329,9 @@ function run(
         name === "subscriptions.update" ? (rawInput as EventOpInput<"subscriptions.update">) : null;
       const spec = update?.spec ?? (rawInput as EventOpInput<"subscriptions.create">);
       const old = update === null ? null : engine.subscription(update.subscriptionId);
-      if (update !== null && old === null)
-        throw new OpFailure("not-found", `No subscription ${update.subscriptionId}.`);
+      // As `subscriptions.delete`: a caller who does not manage it never learns that the subscription exists.
+      if (update !== null && (old === null || !manages(graph, caller, old, name, now)))
+        throw new OpFailure("not-found", `No subscription ${update.subscriptionId} that you manage.`);
       if (old !== null && old.owner !== caller.memberId)
         throw refused("Only its subscriber changes a subscription. Delete it and subscribe as yourself.");
       // Its open deliveries carry events of one type and subject; another event or subject is a new subscription.

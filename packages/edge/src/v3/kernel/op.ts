@@ -21,7 +21,6 @@ import {
   type CapabilityRules,
   type Card,
   type JsonObject,
-  type JsonValue,
   isJsonObject,
   capabilityConfig,
   canonicalJson,
@@ -119,8 +118,7 @@ import {
   readChange,
   restoreConflict,
   touchedLater,
-  type CapabilityPatch,
-  type RowPatch,
+  undoProblem,
 } from "./changes.ts";
 import { jobAudience, type Broadcast } from "./events.ts";
 import { matchingPlaces, runOnText, type PlaceRuntimeInfo } from "./placement.ts";
@@ -130,6 +128,7 @@ import { claimedHostnames, configHostnames } from "./hosts.ts";
 import {
   CapabilityError,
   checkNewCard,
+  checkWorkerScriptClaim,
   checkWorkloadPlace,
   removeCapability,
   setCapability,
@@ -556,7 +555,7 @@ async function run(
       : [
           ...kernelRequirements(graph, call),
           ...hostRequirements(graph, claimed, call),
-          ...keyActionRequirements(graph, call),
+          ...keyActionRequirements(graph, caller, call, now),
         ];
   const gated =
     caller.plugin !== null
@@ -608,11 +607,17 @@ function hostRequirements(graph: Graph, claimed: ReadonlyMap<string, CardId>, ca
  * currently exist on the card. Missing Action names are checked after the gate (`validateValuesMetaActions`) so an
  * unauthorized caller cannot probe Action names before the rule. A link that stays as it was needs nothing new.
  */
-function valuesMetaActionRequirements(graph: Graph, card: Card, nextConfig: JsonObject): Requirement[] {
+function valuesMetaActionRequirements(
+  graph: Graph,
+  card: Card,
+  nextConfig: JsonObject,
+  visible?: (key: string) => boolean,
+): Requirement[] {
   const before = keyMetas(capabilityConfig(card, "values_meta"));
   const actions = actionsOf(card);
   const requirements: Requirement[] = [];
-  for (const [key, meta] of Object.entries(keyMetas(nextConfig)))
+  for (const [key, meta] of Object.entries(keyMetas(nextConfig))) {
+    if (visible !== undefined && !visible(key)) continue;
     for (const field of ["testAction", "rotateAction"] as const) {
       const name = meta[field];
       if (name === undefined || name === before[key]?.[field]) continue;
@@ -620,6 +625,7 @@ function valuesMetaActionRequirements(graph: Graph, card: Card, nextConfig: Json
       const action = actions[name];
       if (action !== undefined) requirements.push(...actionRunNeeds(graph, card, name, action));
     }
+  }
   return requirements;
 }
 
@@ -640,11 +646,13 @@ function validateValuesMetaActions(card: Card | null, nextConfig: JsonObject): v
     }
 }
 
-function keyActionRequirements(graph: Graph, call: AnyCall): Requirement[] {
+function keyActionRequirements(graph: Graph, caller: Caller, call: AnyCall, now: number): Requirement[] {
   if (call.op !== "card.set_capability" || call.input.capability !== "values_meta") return [];
   const card = graph.cards.get(call.input.cardId);
   if (card === undefined) return [];
-  return valuesMetaActionRequirements(graph, card, call.input.config);
+  return valuesMetaActionRequirements(graph, card, call.input.config, (key) =>
+    seesKey(graph, caller.memberId, card.id, key, now, caller.passkey),
+  );
 }
 
 /**
@@ -654,7 +662,7 @@ function keyActionRequirements(graph: Graph, call: AnyCall): Requirement[] {
  */
 function requireSeesChangedMetaKeys(
   graph: Graph,
-  member: MemberId,
+  caller: Caller,
   card: Card,
   beforeConfig: JsonObject | null,
   afterConfig: JsonObject | null,
@@ -667,7 +675,7 @@ function requireSeesChangedMetaKeys(
   for (const key of keys)
     if (
       canonicalJson(before[key]) !== canonicalJson(after[key]) &&
-      !seesKey(graph, member, card.id, key, now)
+      !seesKey(graph, caller.memberId, card.id, key, now, caller.passkey ?? false)
     )
       throw new OpFailure(
         "refused",
@@ -680,20 +688,16 @@ function requireSeesChangedMetaKeys(
  * the keys that it reads (`shownCard`), so its write changes only those: the entry of a key that it may not name stays
  * as it was, and a change to one is refused.
  */
-function keyMetaWrite(
-  graph: Graph,
-  member: MemberId,
-  card: Card,
-  config: JsonObject,
-  now: number,
-): JsonObject {
+function keyMetaWrite(graph: Graph, caller: Caller, card: Card, config: JsonObject, now: number): JsonObject {
   const entries = (value: unknown) => (isJsonObject(value) ? value : {});
   const before = entries(capabilityConfig(card, "values_meta")?.["keys"]);
   const after = entries(config["keys"]);
-  const sees = (key: string) => seesKey(graph, member, card.id, key, now);
+  const sees = (key: string) => seesKey(graph, caller.memberId, card.id, key, now, caller.passkey ?? false);
   const hidden = Object.keys(before).filter((key) => !sees(key));
-  for (const [key, entry] of Object.entries(after))
-    if (!sees(key) && canonicalJson(entry) !== canonicalJson(before[key]))
+  // Any hidden key in the write is refused, even one equal to the stored entry: else a caller could guess the
+  // metadata of a key that it may not name and learn from the answer whether the guess was right.
+  for (const key of Object.keys(after))
+    if (!sees(key))
       throw new OpFailure(
         "refused",
         `Only a Member who may list the keys of ${card.id} (secrets.list) or read ${key} changes the metadata of ${key}.`,
@@ -1208,9 +1212,19 @@ export async function gateDeployEnsure(
     readonly askable?: readonly Requirement[];
     /** `NO_ASK_HEADER` (`x-kitshn-no-ask: 1`): refuse instead of making an Ask or spending a waiting approval. */
     readonly noAsk?: boolean;
+    /**
+     * Leave a waiting approval unused and answer its id: the caller spends it with `spendApproval` in the transaction
+     * that writes, after a long wait (a move to a site that stops a Compose app first), so a failure before the write
+     * keeps the approval for the next try.
+     */
+    readonly deferUse?: boolean;
     readonly now: number;
   },
-): Promise<{ readonly chosenPlaceId: CardId | null; readonly answer: AskSpec["answer"] }> {
+): Promise<{
+  readonly chosenPlaceId: CardId | null;
+  readonly answer: AskSpec["answer"];
+  readonly approvalId?: AskId;
+}> {
   const hash = await askBinding(options.askKey, options.text, options.bind ?? {});
   const sql = storage.sql;
   const graph = loadGraph(sql);
@@ -1228,9 +1242,13 @@ export async function gateDeployEnsure(
   const approval = unusedApproval(sql, { caller: memberId, op: options.op, argsHash: hash }, options.now);
   if (approval !== null) {
     const spec = decodeSpec(approval.spec);
-    storage.transactionSync(() => markUsed(sql, approval.id as AskId, options.now));
+    if (!options.deferUse) storage.transactionSync(() => markUsed(sql, approval.id as AskId, options.now));
     const choice = spec.answer?.choice ?? null;
-    return { chosenPlaceId: choice === null ? null : (choice as CardId), answer: spec.answer };
+    return {
+      chosenPlaceId: choice === null ? null : (choice as CardId),
+      answer: spec.answer,
+      ...(options.deferUse ? { approvalId: approval.id as AskId } : {}),
+    };
   }
   if (verdict.verdict === "run") return { chosenPlaceId: null, answer: null };
   if (paused) throw new OpFailure("paused", PAUSED_ASK_MESSAGE);
@@ -1251,6 +1269,14 @@ export async function gateDeployEnsure(
     options.now,
   );
   throw new AskPendingSignal(outcome);
+}
+
+/** Spends an approval that `gateDeployEnsure` left unused (`deferUse`), inside the caller's write transaction. */
+export function spendApproval(sql: SqlStorage, approvalId: AskId, now: number): void {
+  const ask = store.getAsk(sql, approvalId);
+  if (ask === null || ask.state !== "approved" || decodeSpec(ask.spec).usedAt != null)
+    throw new OpFailure("refused", "The approval of this call was used meanwhile. Run it again.");
+  markUsed(sql, approvalId, now);
 }
 
 /**
@@ -1342,6 +1368,15 @@ async function answer(
   if ((input.room !== undefined || input.wires !== undefined) && spec.deploy === undefined)
     throw new OpFailure("invalid", "Only the Ask of a first deploy takes room and wires.");
   const deploy = spec.deploy;
+  // A move to a site keeps the card in its Room, adds no Wire and runs once: the approver holds that Room or cannot approve.
+  if (deploy?.transition !== undefined) {
+    if (input.duration !== "once")
+      throw new OpFailure("invalid", "A move to a site runs once: approve it once.");
+    if (input.room !== undefined && !("roomId" in input.room && input.room.roomId === deploy.roomId))
+      throw new OpFailure("invalid", `A move to a site keeps the card in its Room ${deploy.roomId}.`);
+    if (input.wires !== undefined && input.wires.length > 0)
+      throw new OpFailure("invalid", "A move to a site adds no Wires.");
+  }
   const approvedRoom: ApprovedRoom | undefined =
     input.room ?? (deploy?.missingRoom == null ? undefined : { create: deploy.missingRoom });
   let roomRequirement: Requirement | null = null;
@@ -1645,11 +1680,27 @@ function undoRequirements(
           add(roomTarget(parent === null ? KITSHN_ROOM_ID : (parent as RoomId)));
         }
         break;
-      case "cards":
+      case "cards": {
         add(cardTarget(entry.id as CardId));
         if (entry.before !== null && !graph.cards.has(entry.id as CardId))
           add(roomTarget(entry.before.roomId as RoomId));
+        // Restoring a `uses` link to a proxy card requires `use` (`proxy.call`) on that proxy card.
+        if (entry.before !== null) {
+          const currentCard = graph.cards.get(entry.id as CardId);
+          const currentUses = new Set(
+            currentCard === undefined
+              ? []
+              : currentCard.links.filter((link) => link.relation === "uses").map((link) => link.toCardId),
+          );
+          for (const link of entry.before.links) {
+            if (link.relation !== "uses" || currentUses.has(link.toCardId)) continue;
+            const target = graph.cards.get(link.toCardId as CardId);
+            if (target !== undefined && target.capabilities.proxy !== undefined)
+              again.push({ ...cardTarget(target.id), level: "use", op: "proxy.call" });
+          }
+        }
         break;
+      }
       case "card_capabilities":
         add(cardTarget(entry.cardId as CardId));
         // An undoable capability comes back as if the caller set it now: `card.set_capability` at its level.
@@ -1682,84 +1733,34 @@ function undoRequirements(
   ];
 }
 
-/**
- * Why Undo may not write back this capability, or null. An `undoable` capability comes back after Undo checks again
- * that the caller may set it (`undoRequirements`). Any other capability comes back only with its whole card (Undo of
- * a `card.create` or a `card.delete`), and even then not one that spends the grant of a Member (`grantedBy`, or
- * Actions that name one), which only its own op writes after its own checks.
- */
-/** Whether a config names the Member whose grant one of its entries spends (an Action, a hook, an op button, ...). */
-const namesGrant = (value: JsonValue): boolean =>
-  Array.isArray(value)
-    ? value.some(namesGrant)
-    : isJsonObject(value) &&
-      Object.entries(value).some(
-        ([key, inner]) => (key === "grantedBy" && typeof inner === "string") || namesGrant(inner),
-      );
-
-function capabilityUndoProblem(
-  sql: SqlStorage,
-  patch: readonly RowPatch[],
-  entry: CapabilityPatch,
-  rulesFor: (key: CapabilityKey) => CapabilityRules,
-): string | null {
-  const key = entry.capability as CapabilityKey;
-  const current = store.getCapability(sql, entry.cardId, key);
-  const same = JSON.stringify(current?.config ?? null) === JSON.stringify(entry.before?.config ?? null);
-  if (same && (current?.grantedBy ?? null) === (entry.before?.grantedBy ?? null)) return null;
-  const rules = rulesFor(key);
-  if (rules.undoable) return null;
-  const ops = rules.ops.join(", ") || "kitshn itself";
-  const wholeCard = patch.some(
-    (each) =>
-      each.table === "cards" &&
-      each.id === entry.cardId &&
-      (each.before === null || store.getCard(sql, each.id) === null),
-  );
-  if (!wholeCard) return `it restores the ${key} capability, which only ${ops} changes`;
-  if (entry.before === null) return null;
-  const spends =
-    entry.before.grantedBy !== null ||
-    namesGrant(entry.before.config) ||
-    (key === "actions" && Object.keys(entry.before.config).length > 0);
-  return spends
-    ? `it restores the ${key} capability, which spends the grant of a Member; run ${ops} instead`
-    : null;
-}
-
 function undo(
   sql: SqlStorage,
   graph: Graph,
-  caller: MemberId,
+  callerSession: Caller,
   changeId: ChangeId,
   now: number,
   rulesFor: (key: CapabilityKey) => CapabilityRules,
 ) {
+  const caller = callerSession.memberId;
   const change = readChange(sql, changeNumber(changeId));
   if (change === null) throw new OpFailure("not-found", `No change ${changeId}.`);
+  if (change.patch.length === 0)
+    throw new OpFailure("invalid", `Change ${changeId} is an audit record and cannot be undone.`);
   if (touchedLater(sql, change))
     throw new OpFailure(
       "invalid",
       `A later change touches the same rows, so change ${changeId} cannot be undone.`,
     );
-  // As `card.delete` does: the values of a card never leave with an Undo, which History could not bring back.
-  for (const entry of change.patch)
-    if (entry.table === "cards" && entry.before === null && store.valueKeys(sql, entry.id).length > 0)
-      throw new OpFailure(
-        "invalid",
-        `Change ${changeId} cannot be undone: it deletes ${entry.id}, which holds keys. Delete its keys first.`,
-      );
+  const problem = undoProblem(sql, change.patch, rulesFor);
+  if (problem !== null) throw new OpFailure("invalid", `Change ${changeId} cannot be undone: ${problem}.`);
   for (const entry of change.patch)
     if (entry.table === "card_capabilities") {
-      const problem = capabilityUndoProblem(sql, change.patch, entry, rulesFor);
-      if (problem !== null)
-        throw new OpFailure("invalid", `Change ${changeId} cannot be undone: ${problem}.`);
       if (entry.capability === "values_meta") {
         const card = graph.cards.get(entry.cardId as CardId);
         if (card !== undefined) {
           requireSeesChangedMetaKeys(
             graph,
-            caller,
+            callerSession,
             card,
             capabilityConfig(card, "values_meta"),
             entry.before?.config ?? null,
@@ -1947,6 +1948,7 @@ function execute(
       if (placeId !== null && !isPlaceCard(getCard(graph, placeId)))
         throw invalid(`Card ${placeId} is not a place.`);
       checkNewCard(placeId, capabilities, rulesFor);
+      checkWorkerScriptClaim(sql, null, capabilities["workload"]);
       if (capabilities["values_meta"] !== undefined)
         validateValuesMetaActions(null, capabilities["values_meta"]);
       const cardId = crypto.randomUUID() as CardId;
@@ -2003,7 +2005,7 @@ function execute(
       const card = graph.cards.get(cardId);
       const config =
         capability === "values_meta" && card !== undefined
-          ? keyMetaWrite(graph, caller, card, call.input.config, now)
+          ? keyMetaWrite(graph, callerSession, card, call.input.config, now)
           : call.input.config;
       if (capability === "values_meta" && card !== undefined) validateValuesMetaActions(card, config);
       setCapability(sql, writer, cardId, capability, { config, grantedBy: null }, rulesFor);
@@ -2014,7 +2016,14 @@ function execute(
       found(store.getCard(sql, cardId), "card", cardId);
       const card = graph.cards.get(cardId);
       if (capability === "values_meta" && card !== undefined)
-        requireSeesChangedMetaKeys(graph, caller, card, capabilityConfig(card, "values_meta"), null, now);
+        requireSeesChangedMetaKeys(
+          graph,
+          callerSession,
+          card,
+          capabilityConfig(card, "values_meta"),
+          null,
+          now,
+        );
       removeCapability(sql, writer, cardId, capability, rulesFor);
       return { changeId: done(`card.remove_capability ${cardId} ${capability}`) };
     }
@@ -2134,7 +2143,7 @@ function execute(
       return { paused };
     }
     case "change.undo":
-      return undo(sql, graph, caller, call.input.changeId, now, rulesFor);
+      return undo(sql, graph, callerSession, call.input.changeId, now, rulesFor);
     case "ask.answer":
     case "ask.cancel":
     case "ask.read":

@@ -26,14 +26,30 @@ import { KEY_DESCRIPTION_MAX, MAX_WARN_BEFORE_DAYS, rotateUrlProblem } from "./k
 const isLanPort = (port: unknown) =>
   typeof port === "number" && Number.isInteger(port) && port >= 1 && port <= 65_535;
 
+/** A Worker script name that Cloudflare accepts. It holds no `/`, `.`, `?` or `#`, so it cannot leave its API path. */
+export const WORKER_SCRIPT_PATTERN = /^[a-z0-9][a-z0-9-]{0,62}$/;
+/** The script of the kitshn Worker itself (`SCRIPT` of the bootstrap): no card may name it. */
+export const KITSHN_WORKER_SCRIPT = "kitshn";
+
+/** Why `script` cannot be the Worker script of a card, or null. Who else claims it is the edge's check. */
+export function workerScriptProblem(script: unknown): string | null {
+  if (typeof script !== "string" || !WORKER_SCRIPT_PATTERN.test(script))
+    return `The Worker script ${JSON.stringify(script)} is not a valid name: use 1 to 63 lowercase letters, digits and dashes.`;
+  if (script === KITSHN_WORKER_SCRIPT) return `The Worker script ${script} is the kitshn Worker itself.`;
+  return null;
+}
+
 const WorkloadConfig = CapabilityConfig.check(
   Schema.makeFilter(
     (config: Schema.JsonObject) =>
       typeof config["driver"] === "string" &&
       (WORKLOAD_DRIVERS as readonly string[]).includes(config["driver"]) &&
-      (config["lanPort"] === undefined || isLanPort(config["lanPort"])),
+      (config["lanPort"] === undefined || isLanPort(config["lanPort"])) &&
+      (config["driver"] !== "cf-worker" ||
+        config["script"] === undefined ||
+        workerScriptProblem(config["script"]) === null),
     {
-      expected: `a workload with a driver of ${WORKLOAD_DRIVERS.join(", ")}, and a lanPort (if any) from 1 to 65535`,
+      expected: `a workload with a driver of ${WORKLOAD_DRIVERS.join(", ")}, a lanPort (if any) from 1 to 65535, and a cf-worker script (if any) of 1 to 63 lowercase letters, digits and dashes that is not ${KITSHN_WORKER_SCRIPT}`,
     },
   ),
 );

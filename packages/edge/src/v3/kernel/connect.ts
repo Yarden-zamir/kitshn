@@ -79,9 +79,9 @@ import { appKey } from "../reconcile/plan.ts";
 import { CardIdSchema, PluginError, callOp, type Need, type Plugin } from "../plugins/contract.ts";
 import { appendJobOutput, readJobOutputState } from "./deploy.ts";
 import { sha256Hex } from "./asks.ts";
-import { previewDeployOf } from "./deploy.ts";
+import { previewDeployOf, syncProxyLinks } from "./deploy.ts";
 import { checkActions, definerHolds, stampActions } from "./schedules.ts";
-import { RecipeActions, RecipePreviewLimits } from "../../../../kitshn/src/v3/recipe.ts";
+import { COMPOSE_PROXIES_MAX, RecipeActions, RecipePreviewLimits } from "../../../../kitshn/src/v3/recipe.ts";
 
 /**
  * What the Worker reads of a `compose.deploy` input; the daemon decodes the rest. Its own schema, not a spread of
@@ -90,6 +90,10 @@ import { RecipeActions, RecipePreviewLimits } from "../../../../kitshn/src/v3/re
 const ComposeDeployFields = Schema.Struct({
   actions: Schema.optionalKey(RecipeActions),
   previewLimits: Schema.optionalKey(RecipePreviewLimits),
+  /** The proxy cards that the app calls on its mesh socket (`compose({ proxies })`); missing leaves the links alone. */
+  proxies: Schema.optionalKey(
+    Schema.Array(Schema.String.check(Schema.isMinLength(1))).check(Schema.isMaxLength(COMPOSE_PROXIES_MAX)),
+  ),
 });
 import { actionsOf, endJob, jobEvent, startedJob } from "./exec.ts";
 import { STATS_TIMEOUT_MS, applyCardHealth, applyCardHealthSync, type StatsRuntime } from "./stats.ts";
@@ -101,6 +105,7 @@ import {
   sessionUrls,
   storePass,
   type RedeemResult,
+  type StoreEnv,
 } from "./passes.ts";
 import { jobAudience, type Broadcast } from "./events.ts";
 import { cardTitle, findLeaf, loadGraph } from "./graph.ts";
@@ -536,7 +541,7 @@ export class ConnectBridge {
     private readonly appEnv: (
       cardId: CardId,
       caller: { readonly memberId: MemberId; readonly passkey: boolean; readonly preview?: boolean },
-    ) => Promise<Record<string, string>> = async () => ({}),
+    ) => Promise<StoreEnv> = async () => ({ values: {}, secretKeys: [] }),
     /** A daemon of the place passed its challenge (or connected keyless): the machine is online again. */
     private readonly cameOnline: (placeId: CardId) => void = () => {},
     /** A daemon of the place reported a boot id that kitshn has not heard: its daemon started (a boot or a login). */
@@ -1437,7 +1442,7 @@ export class ConnectBridge {
                 });
                 return this.call(placeId, {
                   ...message(context.caller.memberId),
-                  input: { ...rawInput, env },
+                  input: { ...rawInput, env: env.values, secretKeys: env.secretKeys },
                 });
               }
               return !plugin.external && name === COMPOSE_DEPLOY_OP
@@ -1574,8 +1579,13 @@ export class ConnectBridge {
         "invalid",
         "The actions or preview limits of the deploy do not match the recipe.",
       );
-    const { actions, previewLimits } = decoded.value;
+    const { actions, previewLimits, proxies } = decoded.value;
     const sql = this.ctx.storage.sql;
+    // Before the deploy, so the app finds its proxies on its mesh socket when it starts.
+    if (proxies !== undefined) {
+      const changeId = syncProxyLinks(this.ctx.storage, cardId, proxies, caller, Date.now());
+      if (changeId !== null) this.publish([{ event: { type: "graph.changed", changeId }, to: "all" }]);
+    }
     if (actions !== undefined) {
       const graph = loadGraph(sql);
       const target = graph.cards.get(cardId);
@@ -1589,6 +1599,7 @@ export class ConnectBridge {
     const {
       previewGroup: _group,
       previewLimits: _limits,
+      proxies: _proxies,
       ...rest
     } = isRecord(rawInput) ? rawInput : ({} as Record<string, unknown>);
     const result = await deploy({
@@ -1941,15 +1952,28 @@ export function withMeshProxies(
         : [
             ...new Set(
               linksOf(card, "uses")
-                // A link names a card id as text; only a card of the graph counts.
-                .map((link) => graph.cards.get(link.toCardId as CardId))
-                .filter(
-                  (proxy): proxy is Card =>
-                    proxy !== undefined &&
-                    hasCapability(proxy, "proxy") &&
-                    proxyPeer(graph, proxy, leaf, adminHost, now) !== null,
-                )
-                .map((proxy) => proxy.id),
+                // A link names a card id as text; only a card of the graph counts. If `grantedBy` is recorded on the
+                // link, the Member who linked it must also still hold `use` (`proxy.call`, no passkey) on the proxy.
+                .flatMap((link) => {
+                  const proxy = graph.cards.get(link.toCardId as CardId);
+                  if (proxy === undefined || !hasCapability(proxy, "proxy")) return [];
+                  if (proxyPeer(graph, proxy, leaf, adminHost, now) === null) return [];
+                  const grantedBy = link.config["grantedBy"];
+                  if (typeof grantedBy === "string") {
+                    const stillCalls =
+                      evaluateRule(
+                        graph,
+                        {
+                          caller: grantedBy as MemberId,
+                          passkey: false,
+                          requirements: [{ ...cardTarget(proxy.id), level: "use", op: "proxy.call" }],
+                        },
+                        now,
+                      ).verdict === "run";
+                    if (!stillCalls) return [];
+                  }
+                  return [proxy.id];
+                }),
             ),
           ].sort();
     return { ...table, meshProxies };

@@ -9,6 +9,8 @@ import {
   useState,
   useTransition,
 } from "react";
+import { loginPromptAction, loginPromptText, useLoginPrompt } from "../lib/login-prompt.tsx";
+import { OpTransportError } from "../lib/op.ts";
 import { Button } from "../primitives/Button.tsx";
 import { Toast, ToastRegion } from "../primitives/Toast.tsx";
 import { ApprovalCard, type ApprovalCardProps } from "./ApprovalCard.tsx";
@@ -84,6 +86,7 @@ export function AskApp({ askId, source, moveOf, deployOf }: AskAppProps) {
   );
   const undo = useRef<UndoWindow | null>(null);
   const now = useNow(1000);
+  const loginPrompt = useLoginPrompt();
 
   const reload = () => {
     setLoad({ status: "loading" });
@@ -135,7 +138,13 @@ export function AskApp({ askId, source, moveOf, deployOf }: AskAppProps) {
           });
       });
     } catch (error) {
-      setToast({ text: `The answer did not reach kitshn: ${String(error)}`, undoFor: null });
+      setToast({
+        text:
+          error instanceof OpTransportError && error.status === 401
+            ? error.message
+            : `The answer did not reach kitshn: ${String(error)}`,
+        undoFor: null,
+      });
     }
   };
 
@@ -186,24 +195,29 @@ export function AskApp({ askId, source, moveOf, deployOf }: AskAppProps) {
           else setToast({ text: message, undoFor: null });
         });
       } catch (error) {
-        setToast({ text: `The revoke did not reach kitshn: ${String(error)}`, undoFor: null });
+        setToast({
+          text:
+            error instanceof OpTransportError && error.status === 401
+              ? error.message
+              : `The revoke did not reach kitshn: ${String(error)}`,
+          undoFor: null,
+        });
       }
     });
   };
 
-  if (load.status === "loading") return <p className="ask-note">Loading the ask…</p>;
-  if (load.status === "failed")
-    return (
+  const ask = asks[queue.index];
+  const body =
+    load.status === "loading" ? (
+      <p className="ask-note">Loading the ask…</p>
+    ) : load.status === "failed" ? (
       <div className="ask-note">
         <p>Could not load this ask: {load.message}</p>
         <Button onClick={reload}>Retry</Button>
       </div>
-    );
-  const ask = asks[queue.index];
-  if (!ask) return <p className="ask-note">No asks wait for you.</p>;
-
-  return (
-    <>
+    ) : !ask ? (
+      <p className="ask-note">No asks wait for you.</p>
+    ) : (
       <ApprovalCard
         key={ask.id}
         ask={ask}
@@ -217,30 +231,49 @@ export function AskApp({ askId, source, moveOf, deployOf }: AskAppProps) {
         move={moveOf?.(ask, now)}
         {...(deployOf === undefined ? {} : { deployOf })}
       />
-      {toast && (
+    );
+
+  return (
+    <>
+      {body}
+      {(loginPrompt || toast) && (
         <ToastRegion>
-          <Toast
-            action={
-              toast.undoFor !== null
-                ? { label: "Undo", onClick: () => undo.current?.decide("undo") }
-                : toast.passkeyRetry !== undefined
-                  ? {
-                      label: "Confirm with passkey",
-                      onClick: () => {
-                        const retry = toast.passkeyRetry!;
-                        setToast(null);
-                        startBusy(async () => {
-                          addOptimistic({ id: retry.askId, state: answerState(retry, null, Date.now()) });
-                          await send(retry, true, false);
-                        });
-                      },
-                    }
+          {loginPrompt && (
+            <Toast
+              action={
+                loginPrompt.status === "ready"
+                  ? { label: loginPromptAction(loginPrompt), onClick: loginPrompt.open }
                   : undefined
-            }
-            onDismiss={toast.undoFor !== null ? undefined : () => setToast(null)}
-          >
-            {toast.text}
-          </Toast>
+              }
+              onDismiss={loginPrompt.cancel}
+            >
+              {loginPromptText(loginPrompt)}
+            </Toast>
+          )}
+          {toast && (
+            <Toast
+              action={
+                toast.undoFor !== null
+                  ? { label: "Undo", onClick: () => undo.current?.decide("undo") }
+                  : toast.passkeyRetry !== undefined
+                    ? {
+                        label: "Confirm with passkey",
+                        onClick: () => {
+                          const retry = toast.passkeyRetry!;
+                          setToast(null);
+                          startBusy(async () => {
+                            addOptimistic({ id: retry.askId, state: answerState(retry, null, Date.now()) });
+                            await send(retry, true, false);
+                          });
+                        },
+                      }
+                    : undefined
+              }
+              onDismiss={toast.undoFor !== null ? undefined : () => setToast(null)}
+            >
+              {toast.text}
+            </Toast>
+          )}
         </ToastRegion>
       )}
     </>

@@ -2750,6 +2750,40 @@ describe("parity routes", () => {
     expect((await request(object, "ana", "/api/changes/999")).status).toBe(404);
   });
 
+  it("GET /api/changes/<id> offers no Undo that change.undo refuses", async () => {
+    const object = await seed();
+    type Detail = { undoable: boolean; undoBlockedReason: string | null };
+    const detail = async (id: string) => (await getJson<Detail>(object, "ana", `/api/changes/${id}`)).body;
+    const refusal = async (id: string) =>
+      (await op(object, "ana", "change.undo", { changeId: id })).body.error?.message;
+
+    // Undo of a card.create would delete a card that holds keys now.
+    const created = await op(object, "ana", "card.create", {
+      kind: "file",
+      roomId: "team",
+      placeId: null,
+      body: { name: "keys.txt", hostname: null },
+    });
+    const cardId = String(created.body.data?.cardId);
+    const createdId = String(created.body.data?.changeId);
+    const set = await op(object, "ana", "secrets.set", { cardId, key: "K", value: "v", preview: false });
+    expect(set.body.ok).toBe(true);
+    // Actions spend the grant of their definer, so only actions.configure writes them back.
+    const actions = await op(object, "ana", "actions.configure", {
+      cardId: "vault",
+      actions: { ping: { kind: "http", title: "Ping", level: "use", url: "https://api.upstream.dev/ping" } },
+    });
+    const actionsId = String(actions.body.data?.changeId);
+    for (const [id, why] of [
+      [createdId, "which holds keys"],
+      [actionsId, "the actions capability, which only actions.* changes"],
+    ] as const) {
+      const shown = await detail(id);
+      expect([shown.undoable, shown.undoBlockedReason], id).toEqual([false, expect.stringContaining(why)]);
+      expect(await refusal(id), id).toContain(why);
+    }
+  });
+
   it("GET /api/history: a job on a hidden card names neither its card nor its Room to a viewer", async () => {
     const object = await seed();
     // bob reaches only `site` in `lab`; the job runs the hidden card `app` (Room `team`) on the place `site`.
@@ -3715,6 +3749,55 @@ describe("introspection ops (plugins.list, state.read, diagnostics.read)", () =>
 });
 
 describe("deploy previews and OIDC isolation", () => {
+  it("keeps a production-only plain value out of secrets.list and secrets.inject in a pull request run", async () => {
+    const object = await seed();
+    await inDb(object, (sql) =>
+      putWire(
+        sql,
+        wire("w-ci-vault", { targetKind: "card", targetId: "vault", who: "ci", level: "control" }),
+      ),
+    );
+    for (const [key, value, preview] of [
+      ["PROD_URL", "https://prod.example.com", false],
+      ["PUBLIC", "shown", false],
+      ["PUBLIC", "shown-in-pr", true],
+    ] as const)
+      expect((await op(object, "ana", "values.set", { cardId: "vault", key, value, preview })).body.ok).toBe(
+        true,
+      );
+    const meta = await op(object, "ana", "card.set_capability", {
+      cardId: "vault",
+      capability: "values_meta",
+      config: { keys: { PROD_URL: { allowInPreviews: false } } },
+    });
+    expect(meta.body.ok).toBe(true);
+    const pr42 = { ...people.ci, preview: true, oidcPr: 42 };
+    const listed = (await op(object, pr42, "secrets.list", { cardId: "vault" })).body.data as {
+      keys: { key: string; value?: string; previewValue?: string }[];
+    };
+    const entry = (key: string) => listed.keys.find((each) => each.key === key);
+    expect(entry("PROD_URL")).toMatchObject({ allowInPreviews: false });
+    expect(entry("PROD_URL")?.value).toBeUndefined();
+    // A preview sees the value that it would read: the preview value, and no production value beside it.
+    expect(entry("PUBLIC")?.value).toBe("shown-in-pr");
+    expect(entry("PUBLIC")?.previewValue).toBeUndefined();
+    // The production read still shows both.
+    const prod = (await op(object, "ana", "secrets.list", { cardId: "vault" })).body.data as typeof listed;
+    expect(prod.keys.find((each) => each.key === "PROD_URL")?.value).toBe("https://prod.example.com");
+
+    // All or nothing by default; skipBlocked leaves the production-only key out instead.
+    expect((await op(object, pr42, "secrets.inject", { cardId: "vault", keys: null })).body.error?.code).toBe(
+      "refused",
+    );
+    const skipped = await op(object, pr42, "secrets.inject", {
+      cardId: "vault",
+      keys: null,
+      skipBlocked: true,
+    });
+    expect(skipped.body.data?.["values"]).toEqual(expect.objectContaining({ PUBLIC: "shown-in-pr" }));
+    expect(skipped.body.data?.["values"]).not.toHaveProperty("PROD_URL");
+  });
+
   it("lets a pull request run read keys where its Wires reach, with the preview rules of each key", async () => {
     const object = await seed();
     // ci reads the keys of vault and controls nothing.
@@ -3734,7 +3817,7 @@ describe("deploy previews and OIDC isolation", () => {
     const pr42 = { ...people.ci, preview: true, oidcPr: 42 };
     expect((await op(object, pr42, "secrets.inject", { cardId: "vault", keys: null })).body).toEqual({
       ok: true,
-      data: { values: { TOKEN: "pr-value" }, offlineCacheTtlMs: null },
+      data: { values: { TOKEN: "pr-value" }, secretKeys: ["TOKEN"], offlineCacheTtlMs: null },
     });
     // The read gives no control: a pull request run still controls only its own preview card,
     // and cannot bind a vault secret via proxy.configure either.
@@ -5987,6 +6070,10 @@ describe("events, subscriptions and deliveries (event ops)", () => {
       (await op(object, "ana", "secrets.set", { cardId: "vault", key: "TOKEN", value: "s3", preview: false }))
         .body.ok,
     ).toBe(true);
+    expect(
+      (await op(object, "ana", "values.set", { cardId: "vault", key: "MODE", value: "prod", preview: false }))
+        .body.ok,
+    ).toBe(true);
     const withSecrets = { ...crashed, secrets: ["vault"] };
     const created = await op(object, "ana", "subscriptions.create", withSecrets);
     await op(object, mac, "events.publish", crash("c1"));
@@ -5998,8 +6085,10 @@ describe("events, subscriptions and deliveries (event ops)", () => {
     };
     expect([claimed.credentials, claimed.timeoutMs]).toEqual([true, DEFAULT_HANDLER_TIMEOUT_MS]);
     const lease = { deliveryId: claimed.deliveryId, attempt: claimed.attempt };
+    // Only the encrypted key is named a secret, so a handler masks no plain value (K-1834).
     expect((await op(object, mac, "deliveries.credentials", lease)).body.data).toEqual({
-      secrets: { TOKEN: "s3" },
+      secrets: { TOKEN: "s3", MODE: "prod" },
+      secretKeys: ["TOKEN"],
       repo: null,
     });
     expect(

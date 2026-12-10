@@ -9,6 +9,8 @@ import {
   type Graph,
   type MemberId,
   type RoomId,
+  isJsonObject,
+  type JsonValue,
 } from "@kitshn/core";
 import { Schema } from "effect";
 import { LEVELS, TARGET_KINDS } from "../db/schema.ts";
@@ -17,6 +19,7 @@ import {
   LINK_RELATIONS,
   rulesOf,
   type CapabilityKey,
+  type CapabilityRules,
   type CardCapability,
   type JsonObject,
 } from "@kitshn/core/client";
@@ -369,4 +372,70 @@ export function hasDependents(graph: Graph, entry: RowPatch): boolean {
     case "wires":
       return false;
   }
+}
+
+/** Whether a config names the Member whose grant one of its entries spends (an Action, a hook, an op button, ...). */
+const namesGrant = (value: JsonValue): boolean =>
+  Array.isArray(value)
+    ? value.some(namesGrant)
+    : isJsonObject(value) &&
+      Object.entries(value).some(
+        ([key, inner]) => (key === "grantedBy" && typeof inner === "string") || namesGrant(inner),
+      );
+
+/**
+ * Why Undo may not write back this capability, or null. An `undoable` capability comes back after Undo checks again
+ * that the caller may set it (`undoRequirements`). Any other capability comes back only with its whole card (Undo of
+ * a `card.create` or a `card.delete`), and even then not one that spends the grant of a Member (`grantedBy`, or
+ * Actions that name one), which only its own op writes after its own checks.
+ */
+function capabilityUndoProblem(
+  sql: SqlStorage,
+  patch: readonly RowPatch[],
+  entry: CapabilityPatch,
+  rulesFor: (key: CapabilityKey) => CapabilityRules,
+): string | null {
+  const key = entry.capability as CapabilityKey;
+  const current = store.getCapability(sql, entry.cardId, key);
+  const same = JSON.stringify(current?.config ?? null) === JSON.stringify(entry.before?.config ?? null);
+  if (same && (current?.grantedBy ?? null) === (entry.before?.grantedBy ?? null)) return null;
+  const rules = rulesFor(key);
+  if (rules.undoable) return null;
+  const ops = rules.ops.join(", ") || "kitshn itself";
+  const wholeCard = patch.some(
+    (each) =>
+      each.table === "cards" &&
+      each.id === entry.cardId &&
+      (each.before === null || store.getCard(sql, each.id) === null),
+  );
+  if (!wholeCard) return `it restores the ${key} capability, which only ${ops} changes`;
+  if (entry.before === null) return null;
+  const spends =
+    entry.before.grantedBy !== null ||
+    namesGrant(entry.before.config) ||
+    (key === "actions" && Object.keys(entry.before.config).length > 0);
+  return spends
+    ? `it restores the ${key} capability, which spends the grant of a Member; run ${ops} instead`
+    : null;
+}
+
+/**
+ * Why Undo may not write back this patch, or null: the one check of `change.undo` and of `GET /api/changes/<id>`, so the
+ * History never offers an Undo that the op refuses. As `card.delete` does, the values of a card never leave with an
+ * Undo, which History could not bring back.
+ */
+export function undoProblem(
+  sql: SqlStorage,
+  patch: readonly RowPatch[],
+  rulesFor: (key: CapabilityKey) => CapabilityRules,
+): string | null {
+  for (const entry of patch)
+    if (entry.table === "cards" && entry.before === null && store.valueKeys(sql, entry.id).length > 0)
+      return `it deletes ${entry.id}, which holds keys. Delete its keys first`;
+  for (const entry of patch)
+    if (entry.table === "card_capabilities") {
+      const problem = capabilityUndoProblem(sql, patch, entry, rulesFor);
+      if (problem !== null) return problem;
+    }
+  return null;
 }

@@ -115,6 +115,8 @@ export const composeOps = {
       releaseTag: Schema.optionalKey(ReleaseTagSchema),
       /** Missing: kitshn reads the values from the stores of the app, which the caller must be able to use. */
       env: Schema.optionalKey(Env),
+      /** The keys of `env` whose values the machine masks in the error of a failed rollout (K-1834). */
+      secretKeys: Schema.optionalKey(Schema.Array(Schema.String)),
     }),
     output: Schema.Struct({
       releaseTag: ReleaseTagSchema,

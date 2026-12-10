@@ -55,6 +55,8 @@ export interface JobProcess {
   readonly stdin: boolean;
   /** The job-shim stops the program after this long (an Action's `timeoutMs`). */
   readonly timeoutMs?: number;
+  /** The values that the job-shim masks in stdout and stderr before the spool and the Session see them. */
+  readonly maskValues?: readonly string[];
 }
 
 /** Where the output of a running Job goes: the Session that started it or attached to it. */

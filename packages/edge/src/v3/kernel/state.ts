@@ -153,19 +153,36 @@ export function visibleGraph(graph: Graph, viewer: MemberId, now: number) {
   };
 }
 
-/** Whether a viewer runs an op of `control` on a card outright (no Ask), as `shownCard` reads key names. */
-function controlRunner(graph: Graph, viewer: MemberId, cardId: CardId, now: number) {
+/**
+ * Whether a viewer runs an op of `control` on a card outright (no Ask), as `shownCard` reads key names. A write passes
+ * the passkey of its session; the map passes `true`, so a Wire that needs a passkey still shows its key names there.
+ */
+function controlRunner(graph: Graph, viewer: MemberId, cardId: CardId, now: number, passkey: boolean) {
   const leaves = callerLeaves(viewer);
   const grants = effectiveAudience(graph, cardTarget(cardId), now).grants.filter(
-    (grant) => leaves.has(grant.leafId) && grant.level === "control" && grant.asks === null,
+    (grant) =>
+      leaves.has(grant.leafId) &&
+      grant.level === "control" &&
+      grant.asks === null &&
+      (!grant.needsPasskey || passkey),
   );
   return (op: string) =>
     grants.some((grant) => grant.ops === null || grant.ops.some((pattern) => opPatternCovers(pattern, op)));
 }
 
-/** Whether a viewer learns the name of `key` of a card: it lists the keys (`secrets.list`) or reads that key. */
-export function seesKey(graph: Graph, viewer: MemberId, cardId: CardId, key: string, now: number): boolean {
-  const runs = controlRunner(graph, viewer, cardId, now);
+/**
+ * Whether a viewer learns the name of `key` of a card: it lists the keys (`secrets.list`) or reads that key. `passkey`
+ * is the passkey of the session that acts: `true` only to render the map, the caller's own on a write.
+ */
+export function seesKey(
+  graph: Graph,
+  viewer: MemberId,
+  cardId: CardId,
+  key: string,
+  now: number,
+  passkey: boolean,
+): boolean {
+  const runs = controlRunner(graph, viewer, cardId, now, passkey);
   return runs("secrets.list") || runs(secretReadOp(key)) || runs(valueReadOp(key));
 }
 
@@ -181,7 +198,7 @@ export function shownCard(graph: Graph, viewer: MemberId, card: Card, now: numbe
   const hasMetaKeys = meta !== undefined && isJsonObject(keys);
   const hasActions = actions !== undefined && isJsonObject(actions.config);
   if (!hasMetaKeys && !hasActions) return card;
-  const runs = controlRunner(graph, viewer, card.id, now);
+  const runs = controlRunner(graph, viewer, card.id, now, true);
   if (runs("secrets.list")) return card;
   const canRead = (kind: "secret" | "value", key: string) =>
     kind === "secret" ? runs(secretReadOp(key)) : runs(valueReadOp(key));

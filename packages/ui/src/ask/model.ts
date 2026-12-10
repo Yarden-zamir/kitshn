@@ -93,6 +93,20 @@ export interface SuggestedWire {
   readonly skipped: string | null;
 }
 
+/** A card that moves from a Worker or a Compose app to a site: it keeps its id, Room, Wires and keys. */
+export interface TransitionPart {
+  readonly from: "cf-worker" | "compose";
+  readonly fromPlaceId: CardId | null;
+  readonly fromPlaceName: string | null;
+  readonly toPlaceId: CardId;
+  readonly toPlaceName: string;
+  /** What kitshn retires, such as `Worker script kitshn-app-x`. */
+  readonly retire: string;
+  /** What the move deletes for good, such as `KV namespace CACHE`; empty for a Compose app, whose volumes stay. */
+  readonly deletes: readonly string[];
+  readonly hostnames: readonly string[];
+}
+
 /** The first-deploy part of an Ask (`deploy.ensure_card`): each part the approver keeps, changes or drops. */
 export interface DeployPart {
   /** The Room that the card gets unless the approver picks another. */
@@ -107,6 +121,8 @@ export interface DeployPart {
     readonly optional: boolean;
   }[];
   readonly approvedRoom: ApprovedRoom | null;
+  /** An existing card that moves to a site (`deploy.ensure_card`); null for a first deploy. */
+  readonly transition: TransitionPart | null;
   /** The Rooms and Members that the approver may pick; empty for the caller. */
   readonly rooms: readonly { readonly id: RoomId; readonly name: string; readonly canPlace: boolean }[];
   readonly members: readonly {
