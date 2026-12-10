@@ -259,7 +259,7 @@ describe("validateRecipe", () => {
       expect(issuesOf(withApp({ compose: { ...compose, runsOn } }))).toEqual([]);
     expect(issuesOf(withApp({ compose: { ...compose, runsOn: [] } }))).toEqual(["app.compose.runsOn"]);
     expect(issuesOf(withApp({ compose: { ...compose, runsOn: { allOf: [] } } }))).toEqual([
-      "app.compose.runsOn",
+      "app.compose.runsOn.allOf",
     ]);
     expect(issuesOf(withApp({ compose: { ...compose, runsOn: "" } }))).toEqual(["app.compose.runsOn"]);
     expect(issuesOf(withApp({ compose, public: true }))).toEqual(["app.public"]);
