@@ -15,14 +15,6 @@ In kitshn 2, a provider was a program on a machine, such as T3 Code, that added 
 These rules describe kitshn 2. v3 does not follow them. They stay because something still cites them: a kitshn 2 procedure in `docs/operations/`, `docs/user/passes.md`, or a field that v3 carries over from kitshn 2.
 
 - **K-709** A resource kind can carry a desired state: a JSON value of at most 64 KB that kitshn stores and pushes to every machine with that provider, without reading it. A value has a shared part, one part per machine and one part per circle. Each machine gets only the shared part, its own part and the parts of the circles that hold a card of that provider on it. A provider may send a JSON Schema of the value, so the map can edit it with generic controls. kitshn does not validate a value against the schema: the provider validates what it applies. A provider never puts a secret in desired state, because an agent reads it with "reads" (K-1730). History records each change, without Undo. `desired-init` writes a part only when it is absent, atomically with owner edits; an empty object is present. A distinct message type makes older daemons and Workers refuse initialization without writing. kitshn checks the kind against the last provider report, so the daemon sends a waiting report before it forwards `desired-set` or `desired-init`.
-
-  | Kind          | Levels             | Notes                                                                       |
-  | ------------- | ------------------ | --------------------------------------------------------------------------- |
-  | `t3.app`      | view, use, control | The T3 apps of one machine. The levels map to the scopes "read", "standard" and "admin". |
-  | `t3.thread`   | view, send         | One thread through upstream guest links.                                    |
-  | `t3.settings` | none               | Settings and themes as desired state (K-709). Not shareable.         |
-
-  A provider kind names its own word for each kitshn level, and a circle level maps to it by K-206. A link from machine A to machine B is B's `t3.app` card shared to a circle that holds A (K-1609). Exec on B is the effect "runs" of A (K-722). The kind `t3.agents` is gone (migration 42). A registration that changes the levels of a kind changes what its shares give, so History records it.
 - **K-722** Exec on another machine runs through kitshn, streamed, with no link. An agent on machine A sends `exec` with the target B, the command, a folder, a timeout (1 to 3,600 seconds) and its `KITSHN_ATTEST`. The answer is `running`, `waiting` with a proposal, or `ended`. Rules:
   - Output flows only within the caller's credit (1 MiB at the start), so the process on B blocks on a full pipe and no hop buffers more. Exactly one `exec-exit` ends the run.
   - The effect is "runs" of A (K-1730). With no mode set, the run asks the Owner, and "off" refuses.

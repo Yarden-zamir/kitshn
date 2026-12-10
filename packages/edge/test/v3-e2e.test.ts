@@ -16,6 +16,7 @@ import {
   putMember,
   putCfObject,
   putPluginKv,
+  putRoom,
   putWire,
   removeMemberEdge,
   type Json,
@@ -1913,6 +1914,230 @@ describe("hosts of the production Worker", () => {
     expect(broken.status).toBe(503);
     // The reason names cards, so the visitor does not get it.
     expect(await broken.text()).not.toContain("family-copy");
+  });
+
+  it("serves migrated v2 library pages and files with Access, sign-out, pause, HTTP redirect and offline page (K-1004, K-110, K-1108)", async () => {
+    const PUBLIC_PAGE = "abcdefghjkmnpqrstuvw";
+    const PRIVATE_PAGE = "bcdefghjkmnpqrstuvwx";
+    const PLANS_PAGE = "cdefghjkmnpqrstuvwxy";
+    const PLAN_FILE = "defghjkmnpqrstuvwxyz";
+    const object = v3Env.KITSHN.getByName(`v3-library-${crypto.randomUUID()}`);
+    await object.fetch("https://kitshn.internal/state");
+    await runInDurableObject(object, (_, durable) => {
+      const sql = durable.storage.sql;
+      sql.exec(
+        `CREATE TABLE IF NOT EXISTS library (id TEXT PRIMARY KEY, kind TEXT NOT NULL, title TEXT NOT NULL,
+          file_name TEXT, thread TEXT, machine TEXT, size INTEGER NOT NULL, content_type TEXT NOT NULL,
+          created_at INTEGER NOT NULL, current_slot INTEGER NOT NULL DEFAULT 0, source TEXT UNIQUE)`,
+      );
+      sql.exec(
+        `CREATE TABLE IF NOT EXISTS library_addresses (kind TEXT NOT NULL, name TEXT NOT NULL,
+          item_id TEXT NOT NULL, PRIMARY KEY (kind, name))`,
+      );
+      putMember(sql, {
+        id: "lib-owner",
+        kind: "leaf",
+        verifier: "person",
+        externalId: "lib-owner@example.com",
+        body: { name: "lib-owner@example.com" },
+      });
+      putMember(sql, {
+        id: "lib-partner",
+        kind: "leaf",
+        verifier: "person",
+        externalId: "lib-partner@example.com",
+        body: { name: "lib-partner@example.com" },
+      });
+      putRoom(sql, { id: "public", parentRoomId: null, name: "Public" });
+      putRoom(sql, { id: "owner-room", parentRoomId: null, name: "Owner" });
+      putRoom(sql, { id: "friends", parentRoomId: null, name: "Friends" });
+      putWire(sql, {
+        id: "w-public",
+        targetKind: "room",
+        targetId: "public",
+        who: "everyone",
+        level: "view",
+        ops: null,
+        needsPasskey: false,
+        asks: null,
+        endsAt: null,
+      });
+      putWire(sql, {
+        id: "w-owner",
+        targetKind: "room",
+        targetId: "owner-room",
+        who: "lib-owner",
+        level: "control",
+        ops: null,
+        needsPasskey: true,
+        asks: null,
+        endsAt: null,
+      });
+      putWire(sql, {
+        id: "w-friends",
+        targetKind: "room",
+        targetId: "friends",
+        who: "lib-partner",
+        level: "view",
+        ops: null,
+        needsPasskey: false,
+        asks: null,
+        endsAt: null,
+      });
+      const addCard = (id: string, roomId: string, name: string) =>
+        putCard(sql, {
+          id,
+          roomId,
+          placeId: null,
+          name,
+          icon: null,
+          notes: "",
+          links: [],
+          tags: [],
+          capabilities: { "external:kitshn2": { version: 1, config: { kind: "page" }, grantedBy: null } },
+        });
+      addCard(PUBLIC_PAGE, "public", "hello");
+      addCard(PRIVATE_PAGE, "owner-room", "notes");
+      addCard(PLANS_PAGE, "friends", "plans");
+      addCard(PLAN_FILE, "friends", "plan");
+      sql.exec(
+        `INSERT INTO library (id, kind, title, file_name, size, content_type, created_at)
+         VALUES (?, 'page', 'hello', NULL, 14, 'text/html', 0),
+                (?, 'page', 'notes', NULL, 14, 'text/html', 0),
+                (?, 'page', 'plans', NULL, 14, 'text/html', 0),
+                (?, 'file', 'plan', 'plan.txt', 4, 'text/plain', 0)`,
+        PUBLIC_PAGE,
+        PRIVATE_PAGE,
+        PLANS_PAGE,
+        PLAN_FILE,
+      );
+      sql.exec(
+        `INSERT INTO library_addresses (kind, name, item_id)
+         VALUES ('page', 'hello', ?), ('page', 'notes', ?), ('page', 'plans', ?), ('file', 'plan', ?)`,
+        PUBLIC_PAGE,
+        PRIVATE_PAGE,
+        PLANS_PAGE,
+        PLAN_FILE,
+      );
+    });
+    const bucket = v3Env.BUCKET!;
+    await bucket.put(`pages/${PUBLIC_PAGE}.html`, "<h1>hello</h1>");
+    await bucket.put(`pages/${PRIVATE_PAGE}.html`, "<h1>notes</h1>");
+    await bucket.put(`pages/${PLANS_PAGE}.html`, "<h1>plans</h1>");
+    await bucket.put(`files/${PLAN_FILE}/plan.txt`, "plan");
+    const assets = { fetch: async (input: Request) => new Response(new URL(input.url).pathname) } as Fetcher;
+    const env: V3Env = {
+      ...v3Env,
+      ASSETS: assets,
+      PAGES_LOGIN_AUD: "pages-login-aud",
+      PAGES_PASSKEY_AUD: "pages-passkey-aud",
+      FILES_LOGIN_AUD: "files-login-aud",
+      FILES_PASSKEY_AUD: "files-passkey-aud",
+    };
+    type Login = { aud: string; email: string; issuedAt?: number; cookie?: string };
+    const get = async (url: string, login?: Login) => {
+      const headers = new Headers();
+      if (login !== undefined) {
+        const token = await accessToken(
+          login.aud,
+          { email: login.email },
+          login.issuedAt === undefined ? {} : { issuedAt: login.issuedAt },
+        );
+        if (login.cookie === undefined) headers.set("cf-access-jwt-assertion", token);
+        else headers.set("cookie", `other=1; ${login.cookie}=${token}`);
+      }
+      const response = await serveHost(new Request(url, { headers }), env, object);
+      return { status: response.status, text: await response.text() };
+    };
+    const ownerPasskey = { aud: "pages-passkey-aud", email: "LIB-OWNER@example.com" };
+
+    // HTTP redirects to HTTPS with 308.
+    const redirected = await serveHost(new Request("http://pages.example.com/hello"), env, object);
+    expect(redirected.status).toBe(308);
+    expect(redirected.headers.get("location")).toBe("https://pages.example.com/hello");
+
+    // Public page opens by name and by id; unknown host shows the offline page (K-1108).
+    expect(await get("https://pages.example.com/hello")).toEqual({ status: 200, text: "<h1>hello</h1>" });
+    expect(await get(`https://pages.example.com/${PUBLIC_PAGE}`)).toEqual({
+      status: 200,
+      text: "<h1>hello</h1>",
+    });
+    expect(await get("https://missing.example.com/")).toEqual({ status: 503, text: "/offline.html" });
+
+    // Private passkey page refuses anonymous, plain login, wrong user, and files-app token.
+    expect((await get("https://pages.example.com/notes")).status).toBe(403);
+    expect(
+      (await get("https://pages.example.com/notes", { ...ownerPasskey, aud: "pages-login-aud" })).status,
+    ).toBe(403);
+    expect(await get("https://pages.example.com/notes", ownerPasskey)).toEqual({
+      status: 200,
+      text: "<h1>notes</h1>",
+    });
+    expect(
+      (await get("https://pages.example.com/notes", { ...ownerPasskey, cookie: "CF_Authorization" })).status,
+    ).toBe(200);
+    expect(
+      (
+        await get("https://pages.example.com/notes", {
+          ...ownerPasskey,
+          cookie: "__Host-kitshn-passkey-token",
+        })
+      ).status,
+    ).toBe(200);
+    expect(
+      (await get("https://pages.example.com/notes", { ...ownerPasskey, email: "lib-partner@example.com" }))
+        .status,
+    ).toBe(403);
+    expect(
+      (await get("https://pages.example.com/notes", { ...ownerPasskey, aud: "files-passkey-aud" })).status,
+    ).toBe(403);
+
+    // Friends plain login opens its page and file; anonymous is refused on the file.
+    const partner1 = { aud: "pages-login-aud", email: "lib-partner@example.com" };
+    expect(await get("https://pages.example.com/plans", partner1)).toEqual({
+      status: 200,
+      text: "<h1>plans</h1>",
+    });
+    expect(await get("https://files.example.com/plan", { ...partner1, aud: "files-login-aud" })).toEqual({
+      status: 200,
+      text: "plan",
+    });
+    expect((await get("https://files.example.com/plan")).status).toBe(403);
+
+    // K-110: a login from before "Sign out everywhere" counts as anonymous; a fresh cookie still wins.
+    const now = Math.floor(Date.now() / 1000);
+    await runInDurableObject(object, (_, durable) =>
+      putMeta(durable.storage.sql, SIGNED_OUT_KEY, String((now - 60) * 1000)),
+    );
+    expect((await get("https://pages.example.com/plans", { ...partner1, issuedAt: now - 120 })).status).toBe(
+      403,
+    );
+    expect((await get("https://pages.example.com/plans", partner1)).status).toBe(200);
+    const stale = await accessToken(
+      "pages-login-aud",
+      { email: "lib-partner@example.com" },
+      { issuedAt: now - 120 },
+    );
+    const fresh = await accessToken("pages-login-aud", { email: "lib-partner@example.com" });
+    const both = await serveHost(
+      new Request("https://pages.example.com/plans", {
+        headers: { "cf-access-jwt-assertion": stale, cookie: `CF_Authorization=${fresh}` },
+      }),
+      env,
+      object,
+    );
+    expect(both.status).toBe(200);
+    await both.body?.cancel();
+
+    // Pause closes private content; lockdown closes public content too.
+    await runInDurableObject(object, (_, durable) => putMeta(durable.storage.sql, PAUSE_MODE_KEY, "pause"));
+    expect((await get("https://pages.example.com/notes", ownerPasskey)).status).toBe(403);
+    expect((await get("https://pages.example.com/hello")).status).toBe(200);
+    await runInDurableObject(object, (_, durable) =>
+      putMeta(durable.storage.sql, PAUSE_MODE_KEY, "lockdown"),
+    );
+    expect((await get("https://pages.example.com/notes", ownerPasskey)).status).toBe(403);
+    expect((await get("https://pages.example.com/hello")).status).toBe(403);
   });
 
   it("serves /join/version, /deploy/version, and /join/windows.ps1 on the admin host (K-617, K-625)", async () => {
