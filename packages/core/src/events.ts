@@ -135,6 +135,29 @@ export const BUILT_IN_EVENTS = {
     description: "A visitor added a row to a collection of the Active Site card.",
     publishedBy: "kernel",
   }),
+  "action.failed": defineEvent({
+    payload: Schema.Struct({
+      action: Text,
+      kind: Schema.Literals(["command", "http"]),
+      consecutiveFailures: Count,
+      /** The `http` Action got 401 or 403: its key is wrong or ended, so it fails at once. */
+      authError: Schema.Boolean,
+      /** Why the last run failed, without any secret of the card and never the answer body; null when none. */
+      error: Schema.NullOr(Text),
+    }),
+    level: "control",
+    version: 1,
+    description:
+      "An Action of the card that runs on a schedule or a trigger started failing: at once on 401 or 403, else after 2 failed runs in a row.",
+    publishedBy: "kernel",
+  }),
+  "action.recovered": defineEvent({
+    payload: Schema.Struct({ action: Text, kind: Schema.Literals(["command", "http"]) }),
+    level: "control",
+    version: 1,
+    description: "An Action of the card that was failing passed again.",
+    publishedBy: "kernel",
+  }),
 };
 
 type BuiltInEvents = typeof BUILT_IN_EVENTS;

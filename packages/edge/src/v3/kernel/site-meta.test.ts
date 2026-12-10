@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { downloadReason, frameCheck, urlProblem } from "./site-meta.ts";
+import { urlProblem } from "@kitshn/core";
+import { downloadReason, frameCheck } from "./site-meta.ts";
 
 describe("urlProblem", () => {
   it.each([

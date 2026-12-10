@@ -175,55 +175,112 @@ export interface Action {
 }
 type Slots<P> = { readonly [K in keyof P]: P[K] extends Param<infer T> ? Slot<T> : never };
 
-/**
- * A named command of a card, which callers run with `kitshn do` (`action.<name>`). `run` gets a slot per param and
- * returns the argv. With `schedule`, kitshn also runs it on that 5-field UTC cron, as the Member who deployed it.
- */
-export function action<const P extends { readonly [name: string]: Param<unknown> } = {}>(options: {
+/** What every Action takes, whatever it runs. */
+interface ActionCommon {
   readonly title: string;
   readonly level: "use" | "control";
-  /** The Compose service that runs it (compose apps only); without it, it runs on the host of the machine. */
-  readonly service?: ComposeService;
-  readonly params?: P;
-  readonly run: (params: Slots<P>) => readonly string[];
+  /** No button on the card; callers still run it by name, and its schedule and Jobs still show. */
+  readonly hidden?: boolean;
   /** A 5-field cron in UTC, such as `0 3 * * *`. A scheduled Action takes no params. */
   readonly schedule?: string;
   /** When a run pushes its caller (a scheduled run: the deployer). Default `never`; a failed Job always shows in the bell. */
   readonly notify?: "on-fail" | "always" | "never";
+  /** While its last scheduled or triggered run still runs: `forbid` (the default) skips, `replace` stops that run. */
+  readonly concurrency?: "forbid" | "replace";
+}
+
+/** A command Action: it runs on the machine of its card. */
+export interface CommandActionOptions<P> extends ActionCommon {
+  readonly kind?: "command";
+  /** The Compose service that runs it (compose apps only); without it, it runs on the host of the machine. */
+  readonly service?: ComposeService;
+  readonly params?: P;
+  readonly run: (params: Slots<P>) => readonly string[];
   /**
    * What else starts it as a Job of the deployer: `login` when the daemon of its machine starts, `wake` each time the
    * machine connects again, `webhook` a POST with the token of `actions.webhook_token`. A triggered Action takes no params.
    */
   readonly trigger?: "login" | "wake" | "webhook";
-  /** While its last scheduled or triggered run still runs: `forbid` (the default) skips, `replace` stops that run. */
-  readonly concurrency?: "forbid" | "replace";
   /** Stop the program after this long (1 s to 1 day). */
   readonly timeoutMs?: number;
   /** The folder that a host Action runs in. */
   readonly cwd?: string;
   /** Store cards whose keys the process gets as variables. */
   readonly secrets?: readonly string[];
-}): Action {
-  const params = options.params ?? ({} as P);
+}
+
+/**
+ * An `http` Action: the Worker calls an HTTPS URL itself, so it needs no machine and fits any card. Headers and body
+ * may hold `{secret:KEY}` and `{value:KEY}` of the card, which kitshn fills at each run and never logs; the URL never
+ * holds one.
+ */
+export interface HttpActionOptions extends ActionCommon {
+  readonly kind: "http";
+  /** https on a public name, with no credentials and no fragment. */
+  readonly url: string;
+  /** Default `GET`. */
+  readonly method?: "GET" | "POST" | "HEAD";
+  /** Up to 16 headers, such as `{ authorization: "Bearer {secret:API_TOKEN}" }`. */
+  readonly headers?: Readonly<Record<string, string>>;
+  /** POST only, at most 64 KiB. */
+  readonly body?: string;
+  /** The status codes that pass. Default 200 to 299. */
+  readonly expectStatus?: number | readonly number[];
+  /** A dotted path into the JSON answer, and the value that it must hold, such as `{ path: "result.status", equals: "active" }`. */
+  readonly expectJsonPath?: { readonly path: string; readonly equals: string | number | boolean };
+  /** Only `webhook`: an http Action runs on no machine. */
+  readonly trigger?: "webhook";
+  /** End the call after this long (1 s to 30 s, default 15 s). */
+  readonly timeoutMs?: number;
+}
+
+/** Copies the fields of `options` that are set, so a recipe never holds `undefined`. */
+const setFields = (options: object, keys: readonly string[]): Record<string, unknown> =>
+  Object.fromEntries(
+    keys.flatMap((key) => {
+      const value = (options as Record<string, unknown>)[key];
+      return value === undefined ? [] : [[key, value]];
+    }),
+  );
+
+/**
+ * A named Action of a card, which callers run with `kitshn do` (`action.<name>`). A command Action: `run` gets a slot
+ * per param and returns the argv. An `http` Action (`kind: "http"`): the Worker calls `url`. With `schedule`, kitshn
+ * also runs it on that 5-field UTC cron, as the Member who deployed it.
+ */
+export function action(options: HttpActionOptions): Action;
+export function action<const P extends { readonly [name: string]: Param<unknown> } = {}>(
+  options: CommandActionOptions<P>,
+): Action;
+export function action(
+  options: HttpActionOptions | CommandActionOptions<Record<string, Param<unknown>>>,
+): Action {
+  const common = setFields(options, ["title", "level", "hidden"]);
+  const timing = setFields(options, ["schedule", "notify", "trigger", "concurrency", "timeoutMs"]);
+  if (options.kind === "http")
+    return {
+      [ACTION]: {
+        kind: "http",
+        ...common,
+        ...setFields(options, ["url", "method", "headers", "body", "expectStatus", "expectJsonPath"]),
+        ...timing,
+      },
+    };
+  const params = options.params ?? {};
   const slots = Object.fromEntries(
     Object.keys(params).map((name) => {
       const text = `{${name}}`;
       return [name, Object.freeze({ [Symbol.toPrimitive]: () => text, toString: () => text })];
     }),
-  ) as unknown as Slots<P>;
+  ) as unknown as Slots<Record<string, Param<unknown>>>;
   const run = options.run(slots).map((part) => String(part));
   return {
     [ACTION]: {
-      title: options.title,
-      level: options.level,
+      ...common,
       run,
-      ...(options.service === undefined ? {} : { service: options.service }),
-      ...(options.schedule === undefined ? {} : { schedule: options.schedule }),
-      ...(options.notify === undefined ? {} : { notify: options.notify }),
-      ...(options.trigger === undefined ? {} : { trigger: options.trigger }),
-      ...(options.concurrency === undefined ? {} : { concurrency: options.concurrency }),
-      ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
-      ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
+      ...setFields(options, ["service"]),
+      ...timing,
+      ...setFields(options, ["cwd"]),
       ...(options.secrets === undefined ? {} : { secrets: [...options.secrets] }),
       ...(Object.keys(params).length === 0
         ? {}
@@ -280,6 +337,16 @@ export interface EventPayloads {
     readonly sha: string;
   };
   readonly "site.submitted": { readonly collection: string; readonly rowId: string };
+  readonly "action.failed": {
+    readonly action: string;
+    readonly kind: "command" | "http";
+    readonly consecutiveFailures: number;
+    /** The `http` Action got 401 or 403. */
+    readonly authError: boolean;
+    /** Why the last run failed, without any secret of the card; null when none. */
+    readonly error: string | null;
+  };
+  readonly "action.recovered": { readonly action: string; readonly kind: "command" | "http" };
 }
 export type EventType = keyof EventPayloads;
 /** The events that a machine fires on its own, also while it is offline: only they take `offline`. */

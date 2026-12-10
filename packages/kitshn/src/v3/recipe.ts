@@ -14,7 +14,11 @@ import {
   placeholdersOf,
   RunOnTargetSchema,
   HandlerSchema,
+  headerNameProblem,
+  headerValueProblem,
+  keyRefsOf,
   SubscriptionSpecSchema,
+  urlProblem,
   type SubscriptionSpec,
 } from "@kitshn/core";
 import { ActiveConfigSchema, cronProblem, machineDataProblem } from "@kitshn/core/active-site";
@@ -171,27 +175,61 @@ export type ActionConcurrency = (typeof ACTION_CONCURRENCY)[number];
 /** The longest `timeoutMs` of an Action: one day. */
 export const ACTION_TIMEOUT_MAX_MS = 24 * 60 * 60 * 1000;
 
+/** What an Action runs: a `command` on a machine (the default), or an `http` call that the Worker makes itself. */
+export const ACTION_KINDS = ["command", "http"] as const;
+export type ActionKind = (typeof ACTION_KINDS)[number];
+export const HTTP_ACTION_METHODS = ["GET", "POST", "HEAD"] as const;
+export type HttpActionMethod = (typeof HTTP_ACTION_METHODS)[number];
+/** The bounds of an `http` Action: its run time (default and range), its URL, its headers and its request body. */
+export const HTTP_ACTION_TIMEOUT_MS = 15_000;
+export const HTTP_ACTION_TIMEOUT_MIN_MS = 1000;
+export const HTTP_ACTION_TIMEOUT_MAX_MS = 30_000;
+export const HTTP_ACTION_URL_MAX = 2048;
+export const HTTP_ACTION_HEADERS_MAX = 16;
+export const HTTP_ACTION_BODY_MAX_BYTES = 64 * 1024;
+/** The most segments of an `expectJsonPath`, and the names that never are one, so a path cannot reach a prototype. */
+export const JSON_PATH_MAX_SEGMENTS = 16;
+const UNSAFE_PATH_SEGMENTS: ReadonlySet<string> = new Set(["__proto__", "constructor", "prototype"]);
+
+const StatusCode = Schema.Int.check(Schema.isBetween({ minimum: 100, maximum: 599 }));
+
+/** The fields that only a `command` Action has, and those that only an `http` Action has. */
+const COMMAND_FIELDS = ["run", "service", "params", "cwd", "secrets"] as const;
+const HTTP_FIELDS = ["url", "method", "headers", "body", "expectStatus", "expectJsonPath"] as const;
+
 /**
- * A named command of a card (K-1781). `run` is the argv; each `{param}` in it takes the value of that
- * param, inside its one element. `level`: what a caller needs on the card (`action.<name>` at that level). `service`:
- * the Compose service that runs it in its container; without it, it runs on the host, which needs `exec.run` or full
- * `control` on the machine when the Actions are defined. A service name cannot start with `-`, so `docker compose
- * exec` never reads it as an option.
+ * A named command of a card (K-1781), or with `kind: "http"` a named HTTPS call that the Worker makes itself.
+ * `level`: what a caller needs on the card (`action.<name>` at that level). `hidden`: no button on the card; callers
+ * still run it by name, and its schedule and Jobs still show. `actionProblems` holds the rules of each kind.
+ * Command Actions:
+ * - `run` is the argv; each `{param}` in it takes the value of that param, inside its one element.
+ * - `service`: the Compose service that runs it in its container; without it, it runs on the host, which needs
+ *   `exec.run` or full `control` on the machine when the Actions are defined. A service name cannot start with `-`,
+ *   so `docker compose exec` never reads it as an option.
+ * - `cwd`: the folder of a host Action. `secrets`: stores whose keys the process gets; each needs `use`.
+ * HTTP Actions (any card, no machine):
+ * - `url`: https on a public name, no credentials and no fragment; it never holds a `{secret:KEY}` or `{value:KEY}`.
+ * - `method` (default `GET`), `headers` and `body` (POST only); headers and body may hold `{secret:KEY}` and
+ *   `{value:KEY}` of the card itself, which kitshn fills at each run and never logs.
+ * - `expectStatus` (default 200 to 299) and `expectJsonPath`: what makes a run pass.
+ * Both:
  * - `schedule`: a 5-field UTC cron; kitshn runs the Action then as a detached Job of `grantedBy`.
- * - `trigger`: `login`, `wake` or `webhook` (`ACTION_TRIGGERS`) also start it as such a Job.
+ * - `trigger`: `login`, `wake` or `webhook` (`ACTION_TRIGGERS`) also start it as such a Job; an `http` Action takes
+ *   `webhook` only.
  * - `concurrency`: `forbid` (the default) skips a scheduled or triggered run while the last one runs; `replace` stops
  *   the last one first.
- * - `timeoutMs`: the job-shim stops the program after this long (TERM, then KILL).
+ * - `timeoutMs`: the job-shim stops the program after this long (TERM, then KILL); an `http` call ends after it.
  * - `notify`: when a run pushes its caller; a scheduled run pushes `grantedBy`.
- * - `cwd`: the folder of a host Action. `secrets`: stores whose keys the process gets; each needs `use`.
  * - `grantedBy`: the Member who defined the Actions. Only kitshn writes it; a scheduled run checks that Member's Wires.
  * - `webhookNonce`: a random part of the token of a webhook Action. Only kitshn writes it; `actions.webhook_token` with
  *   `rotate` makes a new one, which ends the old token.
  */
 export const RecipeAction = Schema.Struct({
+  kind: Schema.optionalKey(Schema.Literals(ACTION_KINDS)),
   title: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(80)),
   level: Schema.Literals(["use", "control"]),
-  run: Command,
+  hidden: Schema.optionalKey(Schema.Boolean),
+  run: Schema.optionalKey(Command),
   service: Schema.optionalKey(
     Text.check(Schema.makeFilter((name) => !name.startsWith("-") || "starts with -")),
   ),
@@ -200,6 +238,21 @@ export const RecipeAction = Schema.Struct({
       Schema.isMaxProperties(20),
       keysMatch(ACTION_NAME, "param"),
     ),
+  ),
+  url: Schema.optionalKey(
+    Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(HTTP_ACTION_URL_MAX)),
+  ),
+  method: Schema.optionalKey(Schema.Literals(HTTP_ACTION_METHODS)),
+  headers: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
+  body: Schema.optionalKey(Schema.String),
+  expectStatus: Schema.optionalKey(
+    Schema.Union([StatusCode, Schema.Array(StatusCode).check(Schema.isMinLength(1), Schema.isMaxLength(50))]),
+  ),
+  expectJsonPath: Schema.optionalKey(
+    Schema.Struct({
+      path: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(256)),
+      equals: Schema.Union([Schema.String.check(Schema.isMaxLength(1024)), Schema.Finite, Schema.Boolean]),
+    }),
   ),
   schedule: Schema.optionalKey(
     Schema.String.check(Schema.makeFilter((schedule: string) => cronProblem(schedule) ?? undefined)),
@@ -222,6 +275,50 @@ export const RecipeAction = Schema.Struct({
   webhookNonce: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(64))),
 });
 export type RecipeAction = typeof RecipeAction.Type;
+/** A command Action, as `actionProblems` leaves it: it has `run`. */
+export type CommandAction = RecipeAction & { readonly kind?: "command"; readonly run: readonly string[] };
+/** An `http` Action, as `actionProblems` leaves it: it has `url`. */
+export type HttpAction = RecipeAction & { readonly kind: "http"; readonly url: string };
+export const isHttpAction = (action: RecipeAction): action is HttpAction =>
+  action.kind === "http" && action.url !== undefined;
+export const isCommandAction = (action: RecipeAction): action is CommandAction =>
+  action.kind !== "http" && action.run !== undefined;
+/** An Action as a recipe or the Worker holds it: the store ids of a recipe are plain text. */
+type ActionShape = Omit<RecipeAction, "secrets"> & { readonly secrets?: readonly string[] };
+
+/** The segments of an `expectJsonPath`, or why the path is not one: dotted names, none of them a prototype key. */
+export function jsonPathSegments(path: string): readonly string[] | { readonly problem: string } {
+  const segments = path.split(".");
+  if (segments.length > JSON_PATH_MAX_SEGMENTS)
+    return { problem: `A JSON path has at most ${JSON_PATH_MAX_SEGMENTS} segments.` };
+  if (segments.some((segment) => segment === ""))
+    return { problem: "A JSON path is dotted names, with no empty one." };
+  const unsafe = segments.find((segment) => UNSAFE_PATH_SEGMENTS.has(segment));
+  if (unsafe !== undefined) return { problem: `A JSON path does not name ${unsafe}.` };
+  return segments;
+}
+
+/**
+ * The value at `segments` of a JSON value, through own properties only (`Object.hasOwn`), so no path reaches a
+ * prototype. Undefined when a segment is missing.
+ */
+export function readJsonPath(value: unknown, segments: readonly string[]): unknown {
+  let current = value;
+  for (const segment of segments) {
+    if (typeof current !== "object" || current === null || !Object.hasOwn(current, segment)) return undefined;
+    current = (current as Record<string, unknown>)[segment];
+  }
+  return current;
+}
+
+/** Whether `status` passes `expectStatus`: one code, a list of codes, or by default 200 to 299. */
+export const statusPasses = (expect: RecipeAction["expectStatus"], status: number): boolean =>
+  expect === undefined
+    ? status >= 200 && status <= 299
+    : typeof expect === "number"
+      ? status === expect
+      : expect.includes(status);
+
 /** The Actions of an app, by name. A deploy writes them to the `actions` key of the card body. */
 export const RecipeActions = Schema.Record(Schema.String, RecipeAction).check(
   Schema.isMaxProperties(20),
@@ -268,7 +365,7 @@ function paramText(name: string, param: ActionParam, value: ActionParamValue): s
  * element, so a value never adds or splits an argument. Every param of the Action is needed, and no other.
  */
 export function buildActionArgv(
-  action: RecipeAction,
+  action: CommandAction,
   params: Readonly<Record<string, ActionParamValue>>,
 ): { readonly ok: true; readonly argv: readonly string[] } | { readonly ok: false; readonly error: string } {
   const declared = action.params ?? {};
@@ -301,20 +398,75 @@ export function buildActionArgv(
  * Actions. `compose`: the card runs Compose services, so an Action may name one.
  */
 export function actionProblems(
-  action: Pick<RecipeAction, "schedule" | "trigger" | "params" | "service" | "cwd">,
+  action: ActionShape,
   compose: boolean,
 ): readonly { readonly field: string; readonly message: string }[] {
   const problems: { field: string; message: string }[] = [];
+  const problem = (field: string, message: string) => problems.push({ field, message });
   // A cron fire or a trigger has no caller to fill params.
   const hasParams = action.params !== undefined && Object.keys(action.params).length > 0;
-  if (action.schedule !== undefined && hasParams)
-    problems.push({ field: "params", message: "A scheduled Action takes no params." });
-  if (action.trigger !== undefined && hasParams)
-    problems.push({ field: "params", message: "A triggered Action takes no params." });
+  if (action.schedule !== undefined && hasParams) problem("params", "A scheduled Action takes no params.");
+  if (action.trigger !== undefined && hasParams) problem("params", "A triggered Action takes no params.");
+  if (action.kind === "http") {
+    for (const field of COMMAND_FIELDS)
+      if (action[field] !== undefined) problem(field, `An http Action has no ${field}.`);
+    if (action.trigger !== undefined && action.trigger !== "webhook")
+      problem("trigger", "An http Action runs on no machine, so its only trigger is webhook.");
+    if (
+      action.timeoutMs !== undefined &&
+      (action.timeoutMs < HTTP_ACTION_TIMEOUT_MIN_MS || action.timeoutMs > HTTP_ACTION_TIMEOUT_MAX_MS)
+    )
+      problem("timeoutMs", "An http Action ends after 1 to 30 seconds.");
+    problems.push(...httpProblems(action));
+    return problems;
+  }
+  for (const field of HTTP_FIELDS)
+    if (action[field] !== undefined) problem(field, `Only an http Action (kind: "http") has ${field}.`);
+  if (action.run === undefined) problem("run", "A command Action needs run.");
   if (action.service !== undefined && !compose)
-    problems.push({ field: "service", message: "Only an Action of a compose app runs in a service." });
+    problem("service", "Only an Action of a compose app runs in a service.");
   if (action.service !== undefined && action.cwd !== undefined)
-    problems.push({ field: "cwd", message: "An Action in a service runs in its container: set no cwd." });
+    problem("cwd", "An Action in a service runs in its container: set no cwd.");
+  return problems;
+}
+
+/** The rules of the call of an `http` Action: its URL, method, headers, body and checks. */
+function httpProblems(action: ActionShape): { field: string; message: string }[] {
+  const problems: { field: string; message: string }[] = [];
+  const problem = (field: string, message: string) => problems.push({ field, message });
+  if (action.url === undefined) problem("url", "An http Action needs url.");
+  else {
+    const url = action.url;
+    if (keyRefsOf(url).length > 0)
+      problem("url", "The url holds no {secret:KEY} or {value:KEY}: put a secret in a header or the body.");
+    if (!URL.canParse(url)) problem("url", "The url is no URL.");
+    else {
+      const parsed = new URL(url);
+      const ssrf = urlProblem(parsed, false);
+      if (url.includes("#")) problem("url", "The url has no fragment.");
+      else if (ssrf !== null) problem("url", `kitshn does not call ${parsed.origin}: ${ssrf}`);
+    }
+  }
+  if (action.body !== undefined && (action.method ?? "GET") !== "POST")
+    problem("body", "Only a POST sends a body.");
+  if (
+    action.body !== undefined &&
+    new TextEncoder().encode(action.body).byteLength > HTTP_ACTION_BODY_MAX_BYTES
+  )
+    problem("body", `A body has at most ${HTTP_ACTION_BODY_MAX_BYTES} bytes.`);
+  const names = Object.keys(action.headers ?? {});
+  if (names.length > HTTP_ACTION_HEADERS_MAX)
+    problem("headers", `An http Action sets at most ${HTTP_ACTION_HEADERS_MAX} headers.`);
+  for (const [name, value] of Object.entries(action.headers ?? {})) {
+    const trouble = headerNameProblem(name) ?? headerValueProblem(value);
+    if (trouble !== null) problem(`headers.${name}`, trouble);
+  }
+  if (new Set(names.map((name) => name.toLowerCase())).size !== names.length)
+    problem("headers", "Two headers have the same name.");
+  if (action.expectJsonPath !== undefined) {
+    const segments = jsonPathSegments(action.expectJsonPath.path);
+    if ("problem" in segments) problem("expectJsonPath.path", segments.problem);
+  }
   return problems;
 }
 
@@ -331,13 +483,13 @@ function actionIssues(
       issue(`actions.${name}.${problem.field}`, problem.message);
     if (action.grantedBy !== undefined) issue(`actions.${name}.grantedBy`, "kitshn sets grantedBy.");
     if (action.webhookNonce !== undefined) issue(`actions.${name}.webhookNonce`, "kitshn sets webhookNonce.");
-    const used = new Set(action.run.flatMap(placeholdersOf));
+    const used = new Set((action.run ?? []).flatMap(placeholdersOf));
     const declared = action.params ?? {};
     for (const placeholder of used)
       if (!Object.hasOwn(declared, placeholder))
         issue(`actions.${name}.run`, `{${placeholder}} names no param of the Action.`);
     for (const [param, spec] of Object.entries(declared)) {
-      if (!used.has(param))
+      if (!used.has(param) && action.run !== undefined)
         issue(`actions.${name}.params.${param}`, "The run command does not use this param.");
       if (spec.type === "int" && spec.min > spec.max)
         issue(`actions.${name}.params.${param}`, "min is above max.");

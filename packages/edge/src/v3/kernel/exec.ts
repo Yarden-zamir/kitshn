@@ -34,12 +34,17 @@ import {
   type MemberId,
   type Requirement,
   machinePlace,
+  PLACE_EDGE_ID,
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import {
   RecipeActions,
   buildActionArgv,
+  isCommandAction,
+  isHttpAction,
   type ActionNotify,
+  type CommandAction,
+  type HttpAction,
   type RecipeAction,
 } from "../../../../kitshn/src/v3/recipe.ts";
 import type { JobOutput, JobSpec, WaitResult } from "../../../../daemon/src/v3/protocol.ts";
@@ -48,6 +53,7 @@ import * as store from "../db/store.ts";
 import { readAllNeed } from "../plugins/stores.ts";
 import { RequirementSchema, markUsed, requirementsText } from "./asks.ts";
 import { jobAudience, type Broadcast } from "./events.ts";
+import { httpActionGrants, runHttpCheck, type HttpActionRuntime } from "./http-action.ts";
 import { loadGraph, nameOf } from "./graph.ts";
 import {
   OpFailure,
@@ -329,11 +335,8 @@ export async function runExec(
   plugins: PluginRun,
   approved: { readonly argsHash: string } | null = null,
 ): Promise<OpOutcome> {
-  const runtime = plugins.exec;
-  if (runtime === undefined)
-    throw new OpFailure("not-found", `No op ${name}: this kitshn takes no machines.`);
   const sql = storage.sql;
-  const plan = planOf(sql, loadGraph(sql), caller, name, rawInput, now, runtime, plugins.publish);
+  const plan = planOf(sql, loadGraph(sql), caller, name, rawInput, now, plugins);
   // Each call sends its own Session key and SSH key: the Pass binds them, the approval does not.
   const bound = withoutFields(plan.bound, PER_CALL_FIELDS);
   const [pass, hash] = await Promise.all([
@@ -403,6 +406,10 @@ async function fromDaemon<T>(call: () => Promise<T>): Promise<T> {
   }
 }
 
+/** The exec ops on a kitshn that takes no machines: only an `http` Action runs there. */
+const noMachines = (name: string) =>
+  new OpFailure("not-found", `No op ${name}: this kitshn takes no machines.`);
+
 function planOf(
   sql: SqlStorage,
   graph: Graph,
@@ -410,11 +417,15 @@ function planOf(
   name: string,
   rawInput: unknown,
   now: number,
-  runtime: ExecRuntime,
-  publish: (events: readonly Broadcast[]) => void,
+  plugins: Pick<PluginRun, "exec" | "httpActions" | "publish">,
 ): Plan {
-  if (name.startsWith("action."))
-    return actionPlan(sql, graph, caller, name, rawInput, now, runtime, publish);
+  const { publish } = plugins;
+  if (name.startsWith("action.")) return actionPlan(sql, graph, caller, name, rawInput, now, plugins);
+  // A kitshn with no machines still lists the Jobs of its `http` Actions.
+  const machines = (): ExecRuntime => {
+    if (plugins.exec === undefined) throw noMachines(name);
+    return plugins.exec;
+  };
   if (!isExecOpName(name) || name === "action.run") throw new OpFailure("not-found", `No op ${name}.`);
   const op = name;
   const def = execOps[op];
@@ -429,6 +440,7 @@ function planOf(
       : renderText(def.ask, input, { ...context, card: cardLabel(graph, card.id) });
   switch (op) {
     case "exec.run": {
+      const runtime = machines();
       const input = decodeOr(() => decodeExecOpInput("exec.run", rawInput));
       const card = targetCard(graph, input.cardId, "place");
       const requirements = [need(card.id, def.level, op), ...storeRequirements(graph, input.secrets)];
@@ -461,6 +473,7 @@ function planOf(
     case "exec.ssh":
     case "exec.forward":
     case "ports.connect": {
+      const runtime = machines();
       const input = decodeOr(() => decodeExecOpInput(op, rawInput));
       const card = targetCard(
         graph,
@@ -566,6 +579,29 @@ function planOf(
       if (job === null || job.cardId !== card.id)
         throw new OpFailure("not-found", `Card ${card.id} has no Job ${input.jobId}.`);
       if (job.placeId === null) throw invalid(`The Job ${job.id} runs on no machine.`);
+      if (job.placeId === PLACE_EDGE_ID) {
+        // An `http` Action: the call ended inside the Worker, and its summary is all of its output.
+        if (op !== "jobs.output") throw invalid(`The Job ${job.id} ran in kitshn itself: it has no process.`);
+        const requirements: readonly Requirement[] =
+          job.caller === caller.memberId && caller.memberId !== EVERYONE_MEMBER_ID
+            ? []
+            : [need(card.id, def.level, op)];
+        const from = (input as ExecOpInput<"jobs.output">).from;
+        return {
+          op,
+          requirements,
+          text: textOf(input, card, [need(card.id, def.level, op)]),
+          bound: input,
+          read: true,
+          lowersAccess: false,
+          runsOnApproval: null,
+          session: null,
+          check: () => {},
+          write: () => {},
+          finish: async () => ({ out: "", err: "", next: from, done: true }),
+        };
+      }
+      const runtime = machines();
       const placeId = job.placeId as CardId;
       const jobId = job.id as JobId;
       // Every visitor with no login is `everyone`, so none of them owns a Job that `everyone` started.
@@ -644,7 +680,10 @@ function planOf(
   }
 }
 
-/** `action.<name>` and `action.run`: the argv comes from the card body, and the caller sends only params. */
+/**
+ * `action.<name>` and `action.run`: the argv (or the call of an `http` Action) comes from the card body, and the caller
+ * sends only params.
+ */
 function actionPlan(
   sql: SqlStorage,
   graph: Graph,
@@ -652,9 +691,9 @@ function actionPlan(
   name: string,
   rawInput: unknown,
   now: number,
-  runtime: ExecRuntime,
-  publish: (events: readonly Broadcast[]) => void,
+  plugins: Pick<PluginRun, "exec" | "httpActions" | "publish">,
 ): Plan {
+  const { publish } = plugins;
   const staticForm = name === "action.run";
   // A2: an Action gets variables only from its stores. Decoding would drop the field without a word.
   if (isRecord(rawInput) && Object.hasOwn(rawInput, "env"))
@@ -668,9 +707,19 @@ function actionPlan(
   const { action: actionName, ...requested } = decoded;
   const card = targetCard(graph, requested.cardId, "any");
   const action = actionOf(card, actionName);
+  const op = actionOp(actionName);
+  if (isHttpAction(action)) {
+    if (plugins.httpActions === undefined) throw noMachines(name);
+    return httpActionPlan(sql, graph, caller, card, actionName, action, requested, now, {
+      runtime: plugins.httpActions,
+      publish,
+    });
+  }
+  const runtime = plugins.exec;
+  if (runtime === undefined) throw noMachines(name);
+  if (!isCommandAction(action)) throw invalid(`The Action ${actionName} of ${card.id} has no run.`);
   const built = buildActionArgv(action, requested.params);
   if (!built.ok) throw invalid(built.error);
-  const op = actionOp(actionName);
   // The caller needs `use` on the Action's own stores too: an interactive run never borrows `grantedBy`.
   const input = {
     ...requested,
@@ -707,10 +756,150 @@ function actionPlan(
     text,
     bound: requested,
     summary: op,
+    actionName,
     now,
     runtime,
     publish,
   });
+}
+
+/**
+ * A manual run of an `http` Action: the Worker makes the call itself and answers its end, with no Session, no Pass and
+ * no machine. The caller needs the level of the Action and the read of each key that it sends on the card: a manual
+ * run never borrows `grantedBy`. An approval grants a Wire; the caller then runs the Action again.
+ */
+function httpActionPlan(
+  sql: SqlStorage,
+  graph: Graph,
+  caller: Caller,
+  card: Card,
+  actionName: string,
+  action: HttpAction,
+  requested: Omit<ExecOpInput<"action.run">, "action">,
+  now: number,
+  deps: { readonly runtime: HttpActionRuntime; readonly publish: (events: readonly Broadcast[]) => void },
+): Plan {
+  if (Object.keys(requested.params).length > 0) throw invalid("An http Action takes no params.");
+  if (requested.stdin) throw invalid("An http Action takes no stdin.");
+  if (requested.cwd !== null || requested.secrets.length > 0)
+    throw invalid("An http Action runs on no machine: it takes no cwd and no stores.");
+  const op = actionOp(actionName);
+  const requirements = [need(card.id, action.level, op), ...httpActionGrants(card.id, action)];
+  const text = renderText(actionAsk, requested, {
+    card: cardLabel(graph, card.id),
+    action: showValue(actionName),
+    argv: showValue([action.method ?? "GET", action.url]),
+  });
+  let run: Promise<HttpActionRun> | null = null;
+  return {
+    op,
+    requirements,
+    text,
+    bound: requested,
+    read: false,
+    lowersAccess: false,
+    runsOnApproval: null,
+    session: null,
+    check: () => {},
+    write: () => {
+      run = startHttpAction({
+        sql,
+        card,
+        name: actionName,
+        action,
+        caller,
+        requirements,
+        notify: notifyOf(requested.notify, action.notify),
+        summary: op,
+        now,
+        runtime: deps.runtime,
+        publish: deps.publish,
+      });
+    },
+    finish: async () => {
+      if (run === null) throw new Error("An http Action plan finished before its write");
+      const { jobId, check } = await run;
+      return {
+        kind: "done",
+        jobId,
+        exitCode: check.ok ? 0 : 1,
+        signal: null,
+        stdout: check.ok ? `${check.message}\n` : "",
+        stderr: check.ok ? "" : `${check.message}\n`,
+        truncated: false,
+      };
+    },
+  };
+}
+
+/** The end of one run of an `http` Action: its Job, and the scrubbed answer of the call. */
+export interface HttpActionRun {
+  readonly jobId: JobId;
+  readonly check: Awaited<ReturnType<typeof runHttpCheck>>;
+}
+
+/**
+ * Runs an `http` Action as a Job of `caller` on `place-edge`, whose rule (or `grantedBy` check) passed already: a
+ * `running` row, the call, then the end with its scrubbed answer as the summary. The broadcast of the end publishes
+ * `job.ended`, pushes, and writes the health of the Action (kernel/do.ts). Known limit: an object that restarts during
+ * the call leaves its row `running`; revisit if that shows in the Jobs list.
+ */
+export async function startHttpAction(input: {
+  readonly sql: SqlStorage;
+  readonly card: Card;
+  readonly name: string;
+  readonly action: HttpAction;
+  readonly caller: JobCaller;
+  readonly requirements: readonly Requirement[];
+  readonly notify: ActionNotify;
+  readonly summary: string;
+  readonly now: number;
+  readonly runtime: HttpActionRuntime;
+  readonly publish: (events: readonly Broadcast[]) => void;
+}): Promise<HttpActionRun> {
+  const { sql, caller } = input;
+  const queued = newJob({
+    kind: "action",
+    card: input.card,
+    placeId: PLACE_EDGE_ID,
+    caller: caller.memberId,
+    requirements: input.requirements,
+    summary: input.summary,
+    notify: input.notify,
+    actionName: input.name,
+    now: input.now,
+  });
+  const job: store.Job = { ...queued, state: "running" };
+  store.putJob(sql, job);
+  if (caller.cause !== undefined) store.putJobCause(sql, job.id, caller.cause);
+  input.publish([jobEvent(job)]);
+  let check: HttpActionRun["check"];
+  try {
+    check = await runHttpCheck(input.runtime, caller.memberId, input.card.id, input.action);
+  } catch (error) {
+    // `runHttpCheck` answers every failure of the call itself; this is a bug, so it names no detail.
+    console.error(`v3 http Action ${input.name} of ${input.card.id} failed`, error);
+    check = { ok: false, status: null, authError: false, message: "The call failed inside kitshn." };
+  }
+  const current = store.getJob(sql, job.id);
+  if (current !== null && current.state === "running") {
+    const ended: store.Job = {
+      ...current,
+      state: check.ok ? "succeeded" : "failed",
+      exitCode: check.ok ? 0 : 1,
+      signal: null,
+      summary: `${input.summary}: ${check.message}`.slice(0, 2000),
+      progress: {
+        ...(isRecord(current.progress) ? current.progress : {}),
+        authError: check.authError,
+        ...(check.ok ? {} : { error: check.message }),
+      },
+      endedAt: Date.now(),
+    };
+    store.putJob(sql, ended);
+    input.publish([jobEvent(ended)]);
+  }
+  return { jobId: job.id as JobId, check };
 }
 
 /**
@@ -721,7 +910,7 @@ export async function startScheduledAction(input: {
   readonly sql: SqlStorage;
   readonly card: Card;
   readonly name: string;
-  readonly action: RecipeAction;
+  readonly action: CommandAction;
   /** What started it: its cron, or one of its triggers. */
   readonly origin: "schedule" | "login" | "wake" | "webhook";
   readonly grantedBy: MemberId;
@@ -762,6 +951,7 @@ export async function startScheduledAction(input: {
     text: "",
     bound: null,
     summary: `${input.origin === "schedule" ? "scheduled" : input.origin}: ${action.title}`,
+    actionName: input.name,
     now: input.now,
     runtime: input.runtime,
     publish: input.publish,
@@ -785,6 +975,8 @@ const newJob = (input: {
   readonly requirements: readonly Requirement[];
   readonly summary: string;
   readonly notify: ActionNotify;
+  /** The Action of an `action` Job: its end writes the health of the Action (`recordHealth`). */
+  readonly actionName?: string;
   readonly now: number;
 }): store.Job => ({
   id: crypto.randomUUID(),
@@ -796,6 +988,7 @@ const newJob = (input: {
   progress: {
     requirements: input.requirements as unknown as store.Json,
     ...(input.notify === "on-fail" ? { notify: "on-fail" } : {}),
+    ...(input.actionName === undefined ? {} : { action: input.actionName }),
   },
   summary: input.summary,
   createdAt: input.now,
@@ -832,6 +1025,8 @@ interface LaunchInput {
   readonly text: string;
   readonly bound: unknown;
   readonly summary: string;
+  /** The Action of an `action` Job. */
+  readonly actionName?: string;
   readonly now: number;
   readonly runtime: ExecRuntime;
   readonly publish: (events: readonly Broadcast[]) => void;
@@ -864,6 +1059,7 @@ function launchPlan(input: LaunchInput): Plan {
       keyThumbprint: options.key,
       stores: options.secrets,
       notify,
+      ...(input.actionName === undefined ? {} : { actionName: input.actionName }),
       job: null,
       check: () => {},
       extra: async () => ({}),
@@ -880,6 +1076,7 @@ function launchPlan(input: LaunchInput): Plan {
     requirements: input.requirements,
     summary: input.summary,
     notify,
+    ...(input.actionName === undefined ? {} : { actionName: input.actionName }),
     now,
   });
   const jobId = job.id as JobId;
@@ -964,6 +1161,8 @@ interface SessionInput {
   readonly keyThumbprint: string;
   readonly stores?: readonly CardId[];
   readonly notify?: ActionNotify;
+  /** The Action of an `action` Job. */
+  readonly actionName?: string;
   /** `jobs.attach`: the Job of the Session exists already. */
   readonly job: store.Job | null;
   readonly check: () => void;
@@ -995,6 +1194,7 @@ function sessionPlan(input: SessionInput): Plan {
       requirements: input.requirements,
       summary: input.summary,
       notify: input.notify ?? "never",
+      ...(input.actionName === undefined ? {} : { actionName: input.actionName }),
       now,
     });
   let grant: Record<string, unknown> | null = null;

@@ -15,6 +15,7 @@ export * from "./base64.ts";
 export * from "./session.ts";
 export * from "./json-schema.ts";
 export * from "./health.ts";
+export * from "./http-rules.ts";
 export type {
   ActionOpInput,
   ExecOpInput,

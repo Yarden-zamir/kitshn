@@ -1,5 +1,6 @@
-// The `actions` kernel plugin: the Actions of any card that runs on a machine (the machine itself, or a card placed on
-// one), with their schedules. `actions.configure` writes the `actions` key of the card body as a recorded change;
+// The `actions` kernel plugin: the Actions of a card, with their schedules and their health. A command Action runs on
+// the machine of its card (the machine itself, or a card placed on one); an `http` Action runs in the Worker, so any
+// card holds one. `actions.configure` writes the `actions` key of the card body as a recorded change;
 // `card.create` and `card.set_data` refuse that key, and Undo never restores it (kernel/op.ts). A Compose deploy writes
 // the Actions of its card too, with the same checks (`checkActions`).
 import { EVERYONE_MEMBER_ID, type CardId, type Graph, type MemberId } from "@kitshn/core";
@@ -13,10 +14,13 @@ import {
   type Actions,
   type ScheduleView,
 } from "../kernel/schedules.ts";
+import type { ReservedTargets } from "../kernel/http-action.ts";
 import { CardIdSchema, PluginError, callOp, onCard, type Plugin } from "./contract.ts";
 
 export interface ActionsPluginConfig {
   readonly graph: () => Graph;
+  /** The hosts and zones of kitshn itself, which no `http` Action calls. */
+  readonly reservedTargets: () => ReservedTargets;
   /** Writes the Actions into the card body as a recorded change, or removes them for null, and syncs the schedules. */
   readonly configure: (cardId: CardId, actions: Actions | null, memberId: MemberId) => Promise<string>;
   readonly schedules: (cardId: CardId) => readonly ScheduleView[];
@@ -40,6 +44,10 @@ const ScheduleViewSchema = Schema.Struct({
   lastRunAt: Schema.NullOr(Schema.Number),
   lastJobId: Schema.NullOr(Schema.String),
   lastOutcome: Schema.NullOr(Schema.String),
+  lastStatus: Schema.NullOr(Schema.Literals(["ok", "failing"])),
+  lastCheckedAt: Schema.NullOr(Schema.Number),
+  consecutiveFailures: Schema.Int,
+  lastError: Schema.NullOr(Schema.String),
 });
 
 export function actionsPlugin(config: ActionsPluginConfig): Plugin {
@@ -48,7 +56,7 @@ export function actionsPlugin(config: ActionsPluginConfig): Plugin {
     ops: {
       configure: callOp({
         description:
-          "Set the Actions of a card that runs on a machine (the machine or a card placed on one); null or {} removes them. An Action with schedule runs on that UTC cron as you. Host Actions need exec.run on the machine, secrets need use on each store.",
+          'Set the Actions of a card; null or {} removes them. A command Action runs on the machine of the card (host Actions need exec.run there, secrets need secrets.read.* on each store). An http Action (kind: "http") calls an https URL from kitshn itself on any card; each {secret:KEY} or {value:KEY} of its headers and body needs secrets.read.KEY or values.read.KEY on the card. An Action with schedule runs on that UTC cron as you.',
         input: Schema.Struct({ cardId: CardIdSchema, actions: Schema.NullOr(RecipeActions) }),
         output: Schema.Struct({ changeId: Schema.String }),
         ...onCard("control"),
@@ -69,6 +77,7 @@ export function actionsPlugin(config: ActionsPluginConfig): Plugin {
             card,
             actions,
             context.now,
+            config.reservedTargets(),
           );
           const stamped =
             Object.keys(actions).length === 0 ? null : stampActions(actions, memberId, actionsOf(card));
@@ -120,7 +129,7 @@ export function actionsPlugin(config: ActionsPluginConfig): Plugin {
       }),
       schedules: callOp({
         description:
-          "The Actions of a card that start on their own: each schedule or trigger, its next run, and its last run, Job and outcome.",
+          "The Actions of a card that start on their own: each schedule or trigger, its next run, its last run, Job and outcome, and its health (lastStatus ok or failing, consecutiveFailures, lastError).",
         input: Schema.Struct({ cardId: CardIdSchema }),
         output: Schema.Struct({ schedules: Schema.Array(ScheduleViewSchema) }),
         ...onCard("view"),

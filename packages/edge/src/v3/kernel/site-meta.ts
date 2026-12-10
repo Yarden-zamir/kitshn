@@ -1,7 +1,7 @@
 // The metadata of a card's own web address (`GET /api/cards/<cardId>/meta`) and its favicon (`.../favicon`): title,
 // description, preview image, favicon and whether the admin host may show it in a frame. kitshn fetches only the
 // address that the card holds, never a URL of the request, and each hop must pass `urlProblem` (no SSRF).
-import { addressConfigs, type Card, type CardId } from "@kitshn/core";
+import { addressConfigs, urlProblem, type Card, type CardId } from "@kitshn/core";
 import { ICON_LIMIT, iconType } from "kitshn/icon";
 import { Option, Schema } from "effect";
 import { SiteMeta } from "../shared/reads.ts";
@@ -22,41 +22,6 @@ export const FAVICON_MAX_BYTES = ICON_LIMIT;
 const TEXT_MAX_CHARS = 1000;
 /** kitshn tries at most this many favicon addresses of one page, so a page cannot make it fetch without end. */
 export const MAX_ICON_CANDIDATES = 5;
-
-/** Names that never resolve to a public site: local, private and reserved suffixes (RFC 6761, RFC 8375). */
-const PRIVATE_SUFFIXES = [
-  "localhost",
-  "local",
-  "internal",
-  "lan",
-  "localdomain",
-  "home.arpa",
-  "test",
-  "invalid",
-];
-
-const isDigits = (text: string) => text !== "" && [...text].every((char) => char >= "0" && char <= "9");
-
-/**
- * Why kitshn does not fetch `url`, or null. `allowHttp`: the card holds an explicit `http://` address. The URL parser
- * turns every IPv4 form (`0x7f.1`, `2130706433`) into dotted digits and wraps IPv6 in brackets, so both checks below
- * see every IP literal. Known limit: a public name that resolves to a private address passes; the Worker cannot reach
- * private networks, so the request fails there. Revisit if kitshn fetches through a tunnel.
- */
-export function urlProblem(url: URL, allowHttp: boolean): string | null {
-  if (url.protocol !== "https:" && !(url.protocol === "http:" && allowHttp))
-    return `${url.protocol} is not https.`;
-  if (url.username !== "" || url.password !== "") return "The address holds credentials.";
-  if (url.port !== "") return "kitshn fetches sites on the default port only.";
-  const host = url.hostname.endsWith(".") ? url.hostname.slice(0, -1) : url.hostname;
-  if (host.startsWith("[")) return "The address is an IP literal.";
-  const labels = host.split(".");
-  if (isDigits(labels.at(-1) ?? "")) return "The address is an IP literal.";
-  if (labels.length < 2) return "The address has no public domain.";
-  if (PRIVATE_SUFFIXES.some((suffix) => host === suffix || host.endsWith(`.${suffix}`)))
-    return "The address is a private name.";
-  return null;
-}
 
 const AddressBody = Schema.Struct({
   address: Schema.optionalKey(Schema.Unknown),

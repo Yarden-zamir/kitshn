@@ -11,7 +11,7 @@ import {
   validateRecipe,
   APP_FIELD_NAMES,
   type Apps,
-  type RecipeAction,
+  type CommandAction,
 } from "./recipe.ts";
 
 const valid = {
@@ -307,7 +307,7 @@ describe("Actions", () => {
   });
 
   it("refuses a value that does not fit its param, and a missing or extra param", () => {
-    const refused = (action: RecipeAction, params: Record<string, string | number>) =>
+    const refused = (action: CommandAction, params: Record<string, string | number>) =>
       buildActionArgv(action, params).ok;
     expect(refused(restart, { seconds: 61, service: "web" })).toBe(false);
     expect(refused(restart, { seconds: 1.5, service: "web" })).toBe(false);
