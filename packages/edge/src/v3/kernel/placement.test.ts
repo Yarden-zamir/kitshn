@@ -11,12 +11,7 @@ import {
 import { describe, expect, it } from "vitest";
 import { card as storeCard, legacyCard, placeEdgeCard } from "../db/testkit.ts";
 import { toCard } from "./graph.ts";
-import {
-  deriveAppCardId,
-  findCardByRepoKey,
-  matchingPlaces,
-  type PlaceRuntimeInfo,
-} from "./placement.ts";
+import { deriveAppCardId, findCardByRepoKey, matchingPlaces, type PlaceRuntimeInfo } from "./placement.ts";
 
 const room = { id: "r" as RoomId, parentRoomId: null, name: "r" };
 const card = (id: string, kind: string, body: unknown): Card =>
@@ -27,7 +22,9 @@ const offline: PlaceRuntimeInfo = { online: false, version: null, os: null };
 
 describe("runsOn placement (K-610)", () => {
   const machine = (id: string, order: number) =>
-    toCard(storeCard(id, { roomId: room.id, capabilities: { place: { kind: "machine", machine: { order } } } }));
+    toCard(
+      storeCard(id, { roomId: room.id, capabilities: { place: { kind: "machine", machine: { order } } } }),
+    );
   const placeLeaf = (id: string): Member => ({
     kind: "leaf",
     id: `leaf-${id}` as MemberId,
@@ -43,7 +40,13 @@ describe("runsOn placement (K-610)", () => {
   });
   const graph = buildGraph({
     rooms: [room],
-    cards: [machine("m-b", 2), machine("m-a", 1), machine("m-arm", 3), machine("m-out", 0), toCard(placeEdgeCard(room.id))],
+    cards: [
+      machine("m-b", 2),
+      machine("m-a", 1),
+      machine("m-arm", 3),
+      machine("m-out", 0),
+      toCard(placeEdgeCard(room.id)),
+    ],
     wires: [],
     members: [
       ...["m-a", "m-b", "m-arm", "m-out"].map(placeLeaf),

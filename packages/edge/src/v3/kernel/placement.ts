@@ -133,13 +133,16 @@ export function resolveRunOn(
     if ("problem" in resolved) return resolved;
     const places: CardId[] = [];
     for (const member of resolved.members)
-      for (const place of placesOf(member).toSorted(byOrder(graph))) if (!places.includes(place)) places.push(place);
+      for (const place of placesOf(member).toSorted(byOrder(graph)))
+        if (!places.includes(place)) places.push(place);
     return { places };
   }
   const resolved = resolveAll((target as { readonly allOf: readonly string[] }).allOf);
   if ("problem" in resolved) return resolved;
   const [first = [], ...rest] = resolved.members.map(placesOf);
-  return { places: first.filter((place) => rest.every((other) => other.includes(place))).toSorted(byOrder(graph)) };
+  return {
+    places: first.filter((place) => rest.every((other) => other.includes(place))).toSorted(byOrder(graph)),
+  };
 }
 
 /** A `RunOnTarget` as one line of text for an Ask and an error. */

@@ -85,11 +85,18 @@ export interface PlaceFacts {
 export function placeSetsOf(facts: PlaceFacts): { readonly in: PlaceSetKey[]; readonly out: PlaceSetKey[] } {
   const [platform = "", arch = ""] = facts.os.trim().toLowerCase().split(/\s+/);
   const os: PlaceSetKey | null =
-    platform === "darwin" ? "os-macos" : platform === "linux" ? "os-linux" : platform === "win32" ? "os-windows" : null;
+    platform === "darwin"
+      ? "os-macos"
+      : platform === "linux"
+        ? "os-linux"
+        : platform === "win32"
+          ? "os-windows"
+          : null;
   const cpu: PlaceSetKey | null =
     arch === "arm64" ? "arch-arm64" : arch === "x64" || arch === "x86_64" ? "arch-x86_64" : null;
   const known = new Map<PlaceSetKey, boolean>();
-  if (os !== null) for (const key of ["os-macos", "os-linux", "os-windows"] as const) known.set(key, key === os);
+  if (os !== null)
+    for (const key of ["os-macos", "os-linux", "os-windows"] as const) known.set(key, key === os);
   if (cpu !== null) for (const key of ["arch-arm64", "arch-x86_64"] as const) known.set(key, key === cpu);
   if (facts.docker !== undefined) known.set("docker", facts.docker);
   if (facts.gpu !== undefined) known.set("gpu", facts.gpu);

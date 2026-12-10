@@ -125,7 +125,8 @@ const withWorld = <R>(body: (world: World) => R) =>
         );
       },
       row: (id) => sql.exec("SELECT * FROM deliveries WHERE id = ?", id).one(),
-      rows: () => sql.exec("SELECT * FROM deliveries ORDER BY created_at, event_id, subscription_id").toArray(),
+      rows: () =>
+        sql.exec("SELECT * FROM deliveries ORDER BY created_at, event_id, subscription_id").toArray(),
     };
     return body(world);
   });

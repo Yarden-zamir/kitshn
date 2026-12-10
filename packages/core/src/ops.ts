@@ -97,11 +97,7 @@ const RunOnRefs = Schema.Array(RunOnRef).check(Schema.isMinLength(1), Schema.isM
 /**
  * Where a deploy or a delivery runs (`RunOnTarget` of model.ts): one Member, an ordered priority list, or `{ allOf }`.
  */
-export const RunOnTargetSchema = Schema.Union([
-  RunOnRef,
-  RunOnRefs,
-  Schema.Struct({ allOf: RunOnRefs }),
-]);
+export const RunOnTargetSchema = Schema.Union([RunOnRef, RunOnRefs, Schema.Struct({ allOf: RunOnRefs })]);
 
 /** A capability key: a built-in one, or `external:<plugin>`. */
 export const CapabilityKeySchema = Schema.Union([
@@ -423,7 +419,6 @@ export const routeOpNames = [
   "zone.expose",
 ] as const;
 export type RouteOpName = (typeof routeOpNames)[number];
-
 
 export const isOpName = (name: string): name is OpName => Object.hasOwn(kernelOps, name);
 

@@ -15,7 +15,13 @@ import {
 export { ACTIVE_JOB_STATES, ASK_STATES, JOB_KINDS, JOB_STATES, type AskState, type JobKind, type JobState };
 import { ICON_LIMIT, ICON_TYPES } from "kitshn/icon";
 import { ACTION_TRIGGERS } from "../../../../kitshn/src/v3/recipe.ts";
-import { BUILT_IN_CAPABILITIES, CARD_TAGS, EXTERNAL_PREFIX, KERNEL_SETS, LINK_RELATIONS } from "@kitshn/core/client";
+import {
+  BUILT_IN_CAPABILITIES,
+  CARD_TAGS,
+  EXTERNAL_PREFIX,
+  KERNEL_SETS,
+  LINK_RELATIONS,
+} from "@kitshn/core/client";
 import { DELIVERY_STATES } from "@kitshn/core";
 import { migrateCardsToCapabilities, migrateHistoryFileToSite } from "./migrate-capabilities.ts";
 import { AUTO_SET_ROWS, migratePlaceLabels } from "./migrate-sets.ts";
@@ -466,7 +472,10 @@ const PLACE_EDGE_TRIGGERS = [
  */
 const KERNEL_SET_RULES = [
   [KERNEL_SETS.people.id, (row: string) => `${row}.verifier = 'person'`],
-  [KERNEL_SETS.machines.id, (row: string) => `${row}.verifier = 'place' AND instr(${row}.external_id, '/') = 0`],
+  [
+    KERNEL_SETS.machines.id,
+    (row: string) => `${row}.verifier = 'place' AND instr(${row}.external_id, '/') = 0`,
+  ],
   [KERNEL_SETS.repos.id, (row: string) => `${row}.verifier = 'repo'`],
 ] as const;
 const kernelSetIds = sqlList(KERNEL_SET_RULES.map(([id]) => id));

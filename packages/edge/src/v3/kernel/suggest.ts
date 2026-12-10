@@ -72,7 +72,6 @@ const memberByName = (graph: Graph, name: string): MemberId | null => {
   return null;
 };
 
-
 export function resolveSuggest(graph: Graph, suggest: Suggest | null | undefined): ResolvedSuggest {
   const roomName = suggest?.room;
   const roomId = roomName === undefined ? null : findRoom(graph, roomName);

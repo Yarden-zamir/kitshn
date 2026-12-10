@@ -17,7 +17,8 @@ import {
 export function legacyPlaceLabels(config: unknown): string[] {
   if (!isJsonObject(config)) return [];
   const machine = config["machine"];
-  const raw = isJsonObject(machine) && Array.isArray(machine["labels"]) ? machine["labels"] : config["labels"];
+  const raw =
+    isJsonObject(machine) && Array.isArray(machine["labels"]) ? machine["labels"] : config["labels"];
   if (!Array.isArray(raw)) return [];
   const labels = raw.flatMap((item) => (typeof item === "string" ? [item.trim().toLowerCase()] : []));
   return [...new Set(labels.filter((label) => label !== ""))];
