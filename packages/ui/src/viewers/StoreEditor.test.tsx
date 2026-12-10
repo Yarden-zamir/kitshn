@@ -3,19 +3,26 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { demoGraph, demoRoomsSource } from "../rooms/demo.ts";
+import type { RunAction } from "../rooms/actions.ts";
 import { StoreEditor } from "./StoreEditor.tsx";
 
 beforeEach(() => localStorage.clear());
 
 function renderStore(cardId: string) {
   const source = demoRoomsSource({ latencyMs: 0, live: false });
-  const graph = buildGraph(demoGraph(Date.now()));
+  const now = Date.now();
+  const graph = buildGraph(demoGraph(now));
   const card = graph.cards.get(cardId as CardId)!;
-  const run = vi.fn(async () => ({ ok: true as const, data: {} }));
+  const run = vi.fn(async (..._args: unknown[]) => ({ ok: true as const, data: {} }));
+  const runAction = vi.fn<RunAction>(async () => ({
+    ok: true,
+    data: { kind: "done", jobId: "j1", exitCode: 0 },
+  }));
   const setBindings = vi.spyOn(source.stores, "setBindings");
   const read = vi.spyOn(source.stores, "read");
   const del = vi.spyOn(source.stores, "delete");
   const set = vi.spyOn(source.stores, "set");
+  const configureActions = vi.spyOn(source.stores, "configureActions");
   render(
     <StoreEditor
       card={card}
@@ -23,9 +30,12 @@ function renderStore(cardId: string) {
       run={run as never}
       graph={graph}
       nav={{ onOpenCard: vi.fn() }}
+      schedules={source.actionSchedules}
+      runAction={runAction}
+      now={now}
     />,
   );
-  return { setBindings, read, del, set };
+  return { setBindings, read, del, set, run, runAction, configureActions };
 }
 
 const key = (name: string) => screen.findByRole("listitem", { name });
@@ -111,5 +121,121 @@ describe("Secrets and values of any card", () => {
     expect(within(region).getByText("eu")).toBeTruthy();
     expect(within(region).queryByRole("button", { name: "Reveal" })).toBeNull();
     expect(within(await key("ADMIN_TOKEN")).getByRole("button", { name: "Reveal" })).toBeTruthy();
+  });
+});
+
+describe("The health of each key", () => {
+  const health = async (name: string) =>
+    within(await key(name)).findByRole("group", { name: `Health of ${name}` });
+
+  it("shows expiry and test stickers, with the scrubbed error of a failing test in a tooltip, and nothing on a plain key", async () => {
+    renderStore("secrets");
+    expect((await health("ANTHROPIC_API_KEY")).textContent).toContain("Expires in 5d");
+    const cf = await health("CF_API_TOKEN");
+    expect(cf.textContent).toContain("Expired");
+    await waitFor(() => expect(cf.textContent).toContain("Test failed · 2h ago"));
+    const failed = within(cf).getByText("Test failed · 2h ago").closest("[aria-describedby]")!;
+    expect(document.getElementById(failed.getAttribute("aria-describedby")!)?.textContent).toBe(
+      "HTTP 401, expected 200 to 299.",
+    );
+    await waitFor(async () => expect((await health("GITHUB_TOKEN")).textContent).toContain("OK · 3h ago"));
+    expect(
+      within(await key("DATABASE_URL")).queryByRole("group", { name: "Health of DATABASE_URL" }),
+    ).toBeNull();
+  });
+
+  it("runs the test and rotate Actions of a key, and links its rotate page safely", async () => {
+    const { runAction } = renderStore("secrets");
+    const cf = await health("CF_API_TOKEN");
+    await userEvent.click(within(cf).getByRole("button", { name: "Test now" }));
+    await waitFor(() =>
+      expect(runAction).toHaveBeenCalledWith(
+        "secrets",
+        expect.objectContaining({ name: "test_cf_api_token" }),
+        {},
+        { passkey: false },
+      ),
+    );
+    expect(await screen.findByText("Test CF_API_TOKEN passed.")).toBeTruthy();
+    const rotate = within(cf).getByRole("link", { name: "Rotate →" });
+    expect(rotate.getAttribute("href")).toBe("https://dash.cloudflare.com/profile/api-tokens");
+    expect(rotate.getAttribute("rel")).toBe("noopener noreferrer");
+    await userEvent.click(within(await health("GITHUB_TOKEN")).getByRole("button", { name: "Rotate now" }));
+    await waitFor(() =>
+      expect(runAction).toHaveBeenLastCalledWith(
+        "secrets",
+        expect.objectContaining({ name: "rotate_github_token" }),
+        {},
+        { passkey: false },
+      ),
+    );
+  });
+
+  it("saves a one-click test as a hidden http Action with its schedule, then names it as the testAction of the key", async () => {
+    const { run, configureActions } = renderStore("secrets");
+    const db = await key("DATABASE_URL");
+    await userEvent.click(within(db).getByRole("button", { name: "Details" }));
+    const preset = within(db).getByRole("group", { name: "One-click test of DATABASE_URL" });
+    await userEvent.click(within(preset).getByRole("button", { name: "GitHub token" }));
+    await userEvent.click(within(preset).getByRole("button", { name: "Save test" }));
+    await waitFor(() => expect(configureActions).toHaveBeenCalled());
+    const [cardId, actions] = configureActions.mock.calls[0]!;
+    expect(cardId).toBe("secrets");
+    expect(actions?.["test_database_url"]).toEqual({
+      kind: "http",
+      title: "Test DATABASE_URL",
+      level: "control",
+      hidden: true,
+      url: "https://api.github.com/user",
+      headers: {
+        Authorization: "Bearer {secret:DATABASE_URL}",
+        Accept: "application/vnd.github+json",
+        "User-Agent": "kitshn",
+      },
+      schedule: "0 */8 * * *",
+    });
+    // The Actions that the card holds stay, without what only kitshn writes.
+    expect(Object.keys(actions ?? {})).toContain("test_cf_api_token");
+    expect(JSON.stringify(actions)).not.toContain("grantedBy");
+    await waitFor(() =>
+      expect(run).toHaveBeenCalledWith("card.set_capability", {
+        cardId: "secrets",
+        capability: "values_meta",
+        config: expect.objectContaining({
+          keys: expect.objectContaining({ DATABASE_URL: { testAction: "test_database_url" } }),
+        }),
+      }),
+    );
+  });
+
+  it("edits the metadata of a key and refuses a rotate URL that is not https", async () => {
+    const { run } = renderStore("secrets");
+    const session = await key("SESSION_KEY");
+    await userEvent.click(within(session).getByRole("button", { name: "Details" }));
+    const details = within(session).getByRole("group", { name: "Details of SESSION_KEY" });
+    await userEvent.type(within(details).getByLabelText("Rotate URL"), "http://example.com");
+    expect(within(details).getByRole("alert").textContent).toContain("https://");
+    expect(
+      (within(details).getByRole("button", { name: "Save details" }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+    await userEvent.clear(within(details).getByLabelText("Rotate URL"));
+    await userEvent.type(within(details).getByLabelText("Description"), "Cookie signing key");
+    await userEvent.type(within(details).getByLabelText("Expires on (UTC)"), "2031-01-31");
+    await userEvent.click(within(details).getByRole("button", { name: "Save details" }));
+    await waitFor(() =>
+      expect(run).toHaveBeenCalledWith(
+        "card.set_capability",
+        expect.objectContaining({
+          config: expect.objectContaining({
+            keys: expect.objectContaining({
+              SESSION_KEY: {
+                description: "Cookie signing key",
+                expiresAt: Date.UTC(2031, 0, 31, 23, 59, 59),
+              },
+            }),
+          }),
+        }),
+      ),
+    );
   });
 });

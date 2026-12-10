@@ -157,6 +157,9 @@ export const previewOf = (card: { readonly links: readonly CardLink[] }): string
   linksOf(card, "preview_of")[0]?.toCardId ?? null;
 
 /** A secret key, a plain value key and the per-key ops that narrow `control` on a card's values. */
+/** The name of an Action of a card, and of each of its params, as a recipe declares them. */
+export const ACTION_NAME = /^[a-z][a-z0-9_]{0,39}$/;
+
 export const SECRET_KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 export const secretReadOp = (key: string) => `secrets.read.${key}`;
 export const valueReadOp = (key: string) => `values.read.${key}`;

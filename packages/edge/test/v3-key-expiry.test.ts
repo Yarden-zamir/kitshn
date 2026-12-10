@@ -321,7 +321,7 @@ function upstream(...codes: number[]) {
 
 const health = async (object: string) => {
   const answer = await op(object, "ana", "actions.schedules", { cardId: "vault" });
-  return (answer.data?.["schedules"] as Record<string, unknown>[]).find(
+  return (answer.data?.["schedules"] as Record<string, unknown>[] | undefined)?.find(
     (row) => row["actionName"] === "verify",
   );
 };

@@ -1,5 +1,5 @@
 import { cardLook } from "@kitshn/core/client";
-import type { Card, CardHealth, CardId, Level, Room, RoomId } from "@kitshn/core/client";
+import type { Card, CardAlerts, CardHealth, CardId, Level, Room, RoomId } from "@kitshn/core/client";
 import {
   memo,
   useState,
@@ -30,7 +30,7 @@ import {
 import { configDriftOf, driftText } from "./deployments.ts";
 import { endpointLine } from "../viewers/endpoint.ts";
 import { cardFace, lookName, lookOf, type CardFace, type CardIcon } from "./face.ts";
-import { HEALTH_BADGES, effectiveStatus, healthText } from "./health.ts";
+import { HEALTH_BADGES, alertBadge, effectiveStatus, healthText } from "./health.ts";
 import { PIP_GLYPH, PIP_TEXT, type TileLens } from "./lenses.ts";
 import { LEVEL_MARK, type GridItem } from "./model.ts";
 import type { FlightMove, PendingMove } from "./pending-moves.ts";
@@ -254,6 +254,19 @@ export const healthBadge = (health: CardHealth | undefined, tips: boolean, compa
   );
 };
 
+/** The badge of the alerts of a card (expiring or expired keys, failing checks); none when it has no alert. */
+export const alertsBadge = (alerts: CardAlerts | undefined, tips: boolean, compact: boolean) => {
+  if (alerts === undefined) return null;
+  const badge = alertBadge(alerts);
+  return tip(
+    tips,
+    badge.text,
+    <span className={cx("health-badge", badge.tone)} role="img" aria-label={badge.text}>
+      {compact ? badge.short : badge.label}
+    </span>,
+  );
+};
+
 /** `LAN · Everyone`: the machine of the card serves it to anyone on its network, on this port. */
 const lanPill = (port: number, tips: boolean) =>
   tip(
@@ -299,6 +312,8 @@ export interface TileFaceProps {
   readonly site?: TileSite;
   /** The health problem of a Compose card; undefined when it is healthy. */
   readonly health?: CardHealth | undefined;
+  /** The alerts of the keys and checks of the card; undefined when it has none. */
+  readonly alerts?: CardAlerts | undefined;
   /** A lens mark is in `marks`: a 1×1 tile then leaves the health to its status LED, so its badge row stays short. */
   readonly lensMarked?: boolean;
 }
@@ -337,6 +352,7 @@ export function TileFace(props: TileFaceProps) {
         <span className="tile-badges">
           {/* Not top left: the `⋯` menu button of a hovered or selected tile sits there. */}
           {!props.lensMarked && healthBadge(props.health, tips, true)}
+          {!props.lensMarked && alertsBadge(props.alerts, tips, true)}
           {marks}
           {status}
         </span>
@@ -370,6 +386,7 @@ export function TileFace(props: TileFaceProps) {
           <span className="tile-marks">
             {/* A 2×1 tile also shows a job tag in its row, so the badge stays short there. */}
             {healthBadge(props.health, tips, w <= 2)}
+            {alertsBadge(props.alerts, tips, w <= 2)}
             {marks}
             {status}
           </span>
@@ -419,6 +436,7 @@ export function TileFace(props: TileFaceProps) {
         <span className="tile-name clip">{face.title}</span>
         {kindTag}
         {healthBadge(props.health, tips, false)}
+        {alertsBadge(props.alerts, tips, false)}
         {marks}
         {status}
       </span>
@@ -455,6 +473,8 @@ export interface RoomCardProps extends TileProps {
   readonly bloom?: boolean;
   /** The health problem of a Compose card (`cardHealth` of the snapshot); undefined when it is healthy. */
   readonly health?: CardHealth | undefined;
+  /** The alerts of the keys and checks of the card (`cardAlerts` of the snapshot); undefined when it has none. */
+  readonly alerts?: CardAlerts | undefined;
 }
 
 /** How a card tile of `span` shows its site: the look, the cached metadata and the live frame address. */
@@ -543,6 +563,7 @@ export const RoomCard = memo(function RoomCard(props: RoomCardProps) {
           cardLook(card),
           dot,
           ...(props.health && HEALTH_BADGES[props.health.state] ? [healthText(props.health)] : []),
+          ...(props.alerts ? [alertBadge(props.alerts).text] : []),
           ...(props.lit ? [] : ["private"]),
           ...(props.directPublic ? ["public"] : []),
           ...(props.lanPort === undefined ? [] : [`LAN · Everyone on port ${props.lanPort}`]),
@@ -592,6 +613,7 @@ export const RoomCard = memo(function RoomCard(props: RoomCardProps) {
           tips={tips}
           site={site}
           health={props.health}
+          alerts={props.alerts}
           lensMarked={hasLensMarks(props.lens)}
           marks={
             <>

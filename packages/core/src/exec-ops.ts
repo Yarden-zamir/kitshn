@@ -4,6 +4,7 @@
 // server lists them as static tools, and the CLI and the UI import the types through `@kitshn/core/client`.
 import { Effect, Schema } from "effect";
 import type { AskTemplate } from "./ask.ts";
+import { ACTION_NAME } from "./card.ts";
 import { DeployMetaSchema } from "./compose-ops.ts";
 import { JOB_KINDS, JOB_STATES } from "./jobs.ts";
 import type { Level } from "./model.ts";
@@ -49,8 +50,6 @@ const SshPublicKey = Schema.String.check(
     /^(ssh-ed25519|ecdsa-sha2-nistp(256|384|521)|ssh-rsa) [A-Za-z0-9+/]+={0,2}( [^\r\n]{0,256})?$/,
   ),
 );
-/** The name of an Action of a card, and of each of its params, as a recipe declares them. */
-export const ACTION_NAME = /^[a-z][a-z0-9_]{0,39}$/;
 const ActionName = Schema.String.check(Schema.isPattern(ACTION_NAME));
 /** The typed parameters of an Action. The Worker checks them against the Action (`buildActionArgv` of `kitshn/v3`). */
 const ActionParams = Schema.Record(

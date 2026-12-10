@@ -4,10 +4,13 @@
 import {
   capabilityConfig,
   hasCapability,
+  keyMetas,
   runtimeConfig,
   type Card,
   type CardId,
   type Graph,
+  type JsonObject,
+  type KeyMeta,
   type MemberId,
 } from "@kitshn/core/client";
 import type { StoreConsumers } from "@kitshn/edge/reads";
@@ -86,6 +89,8 @@ export interface StoresSource {
   readonly check: (input: EnvCheckInput) => Promise<AppEnvCheck>;
   /** `stores.set_bindings`: the stores wired to an app card, its pins, aliases and convention opt-out. */
   readonly setBindings: (cardId: CardId, bindings: EnvBindings) => Promise<void>;
+  /** `actions.configure`: the Actions of a card, such as the hidden test Action of a key; null removes them all. */
+  readonly configureActions: (cardId: CardId, actions: JsonObject | null) => Promise<void>;
   /** `stores.consumers`: the apps that read keys of a store, checked as if `candidate` were saved. */
   readonly consumers: (
     storeId: CardId,
@@ -170,6 +175,9 @@ export const httpStores: StoresSource = {
   async setBindings(cardId, bindings) {
     pluginData(await callPluginOpWithPasskey("stores.set_bindings", { cardId, bindings }));
   },
+  async configureActions(cardId, actions) {
+    pluginData(await callPluginOpWithPasskey("actions.configure", { cardId, actions }));
+  },
   consumers: async (cardId, candidate) =>
     decodeConsumers(
       pluginData(
@@ -187,22 +195,27 @@ export function bindingsOf(card: Card): EnvBindings {
   return isRecord(body.envBindings) ? (body.envBindings as EnvBindings) : {};
 }
 
-/** The preview policy of the values of a card (`values_meta`), as `card.set_capability` writes it. */
+/** The `values_meta` of a card: its preview policy and the metadata of each key, as `card.set_capability` writes it. */
 export interface StoreData {
   readonly allowInPreviews: boolean;
-  readonly keys: Readonly<Record<string, { readonly allowInPreviews: boolean }>>;
+  readonly keys: Readonly<Record<string, KeyMeta>>;
+  /** The whole config, so a write keeps the fields that the panel does not edit (`offlineCacheTtl`). */
+  readonly config: JsonObject;
 }
 
 /** Reads the `values_meta` of a card. A missing `allowInPreviews` means true, as the plugin reads it. */
 export function storeData(card: Card): StoreData {
   const body = capabilityConfig(card, "values_meta") ?? {};
-  const keys: Record<string, { readonly allowInPreviews: boolean }> = {};
-  if (isRecord(body.keys))
-    for (const [key, entry] of Object.entries(body.keys))
-      if (isRecord(entry) && typeof entry.allowInPreviews === "boolean")
-        keys[key] = { allowInPreviews: entry.allowInPreviews };
-  return { allowInPreviews: typeof body.allowInPreviews === "boolean" ? body.allowInPreviews : true, keys };
+  return {
+    allowInPreviews: typeof body.allowInPreviews === "boolean" ? body.allowInPreviews : true,
+    keys: keyMetas(body),
+    config: body,
+  };
 }
+
+/** The `values_meta` config with the metadata of one key replaced; `{}` keeps the key with no metadata. */
+export const withKeyMeta = (data: StoreData, key: string, meta: KeyMeta): JsonObject =>
+  ({ ...data.config, keys: { ...data.keys, [key]: meta } }) as unknown as JsonObject;
 
 /** Whether previews get `key`: its own setting, else the store's. */
 export const allowsPreview = (data: StoreData, key: string) =>

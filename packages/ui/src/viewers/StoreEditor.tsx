@@ -1,9 +1,10 @@
 // The keys of a vault (a card with `values_meta`): list (`secrets.list`), reveal and copy, add, change and delete
-// (`secrets.set` and `values.set`, `secrets.delete` and `values.delete`), and which keys pull request previews get
-// (`card.set_capability` of `values_meta`).
+// (`secrets.set` and `values.set`, `secrets.delete` and `values.delete`), which keys pull request previews get, and the
+// metadata of each key (`card.set_capability` of `values_meta`): its expiry, its rotate link and its test and rotate
+// Actions, whose health `actions.schedules` answers. A one-click test writes a hidden `http` Action (`actions.configure`).
 // `stores.consumers` shows which app reads each key with what rules, which keys apps want here, and checks an edit or
 // a delete against every app that reads the key before it is saved.
-import type { Card, CardId, Graph, JsonObject } from "@kitshn/core/client";
+import type { Card, CardId, Graph, JsonObject, KeyMeta } from "@kitshn/core/client";
 import type { StoreConsumers } from "@kitshn/edge/store-env";
 import { useEffect, useRef, useState } from "react";
 import { resultNotice } from "../lib/op.ts";
@@ -16,6 +17,14 @@ import { Toast, ToastRegion } from "../primitives/Toast.tsx";
 import { Checkbox, Switch } from "../primitives/Toggle.tsx";
 import { cx } from "../primitives/cx.ts";
 import type { EntityNav } from "../rooms/EntityText.tsx";
+import {
+  actionsOf,
+  type ActionSchedule,
+  type ActionSchedulesSource,
+  type RunAction,
+} from "../rooms/actions.ts";
+import { KeyDetails, KeyHealth } from "./KeyHealth.tsx";
+import { presetAction, testActionName, withAction, type PresetDraft } from "./key-health.ts";
 import type { useRooms } from "../rooms/store.ts";
 import { requestEnvFocus } from "./AppTabs.tsx";
 import { STATUS, pin } from "./env-model.ts";
@@ -25,6 +34,7 @@ import {
   allowsPreview,
   bindingsOf,
   storeData,
+  withKeyMeta,
   type StoreList,
   type StoresSource,
 } from "./stores.ts";
@@ -61,11 +71,17 @@ export interface StoreEditorProps {
   /** The map, for the bindings of the apps that read the store. */
   readonly graph?: Graph;
   readonly nav?: EntityNav | undefined;
+  /** `actions.schedules`, for the health of the test Action of each key. */
+  readonly schedules?: ActionSchedulesSource;
+  /** Runs the test or rotate Action of a key (`action.<name>`). */
+  readonly runAction?: RunAction;
+  /** The time that stickers count from; the clock by default. */
+  readonly now?: number;
 }
 
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
-export function StoreEditor({ card, stores, run, graph, nav }: StoreEditorProps) {
+export function StoreEditor({ card, stores, run, graph, nav, schedules, runAction, now }: StoreEditorProps) {
   const [load, setLoad] = useState<Load>({ status: "loading" });
   const [usage, setUsage] = useState<StoreConsumers | null>(null);
   const [revealed, setRevealed] = useState<ReadonlyMap<string, string>>(new Map());
@@ -83,6 +99,12 @@ export function StoreEditor({ card, stores, run, graph, nav }: StoreEditorProps)
   /** Whether a new key is sealed: picked in the add form, else as the keys that the card holds now. */
   const [sealNew, setSealNew] = useState<boolean | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  /** The rows of `actions.schedules`: the health of each test Action. */
+  const [tests, setTests] = useState<readonly ActionSchedule[]>([]);
+  /** The key whose metadata editor is open. */
+  const [details, setDetails] = useState<string | null>(null);
+  /** The Action that Test now or Rotate now runs. */
+  const [busy, setBusy] = useState<string | null>(null);
   const undoTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const valueInput = useRef<HTMLDivElement>(null);
 
@@ -90,6 +112,8 @@ export function StoreEditor({ card, stores, run, graph, nav }: StoreEditorProps)
   const sealedByDefault = load.status !== "ready" || load.list.kind === SECRET_STORE;
   const newSecret = sealNew ?? sealedByDefault;
   const data = storeData(card);
+  const at = now ?? Date.now();
+  const cardActions = actionsOf(card);
 
   const reload = async () => {
     try {
@@ -99,6 +123,15 @@ export function StoreEditor({ card, stores, run, graph, nav }: StoreEditorProps)
     }
     // A Worker without the env ops (or a viewer who may not see the apps) shows the keys without their readers.
     stores.consumers(card.id).then(setUsage, () => setUsage(null));
+    loadTests();
+  };
+  /** The health of the test Actions, read only when the card has an Action that starts on its own. */
+  const loadTests = () => {
+    if (schedules === undefined || !cardActions.some((action) => action.schedule !== null)) return;
+    schedules(card.id).then(
+      (rows) => setTests(rows ?? []),
+      () => setTests([]),
+    );
   };
   useEffect(() => {
     void reload();
@@ -145,12 +178,68 @@ export function StoreEditor({ card, stores, run, graph, nav }: StoreEditorProps)
     if (undoTimer.current !== null) clearTimeout(undoTimer.current);
     undoTimer.current = setTimeout(() => setUndo(null), UNDO_MS);
   };
-  const setData = async (patch: Partial<typeof data>) => {
-    const config = { allowInPreviews: data.allowInPreviews, keys: data.keys, ...patch } as JsonObject;
-    setNotice(
-      resultNotice(await run("card.set_capability", { cardId: card.id, capability: "values_meta", config })),
+  /** Writes the `values_meta` config; a refusal shows its reason. */
+  const writeMeta = async (config: JsonObject) => {
+    const notice = resultNotice(
+      await run("card.set_capability", { cardId: card.id, capability: "values_meta", config }),
     );
+    setNotice(notice);
+    return notice === null;
   };
+  const setAllowInPreviews = (allowInPreviews: boolean) =>
+    void writeMeta({ ...data.config, allowInPreviews } as JsonObject);
+  const setKeyMeta = (key: string, meta: KeyMeta) => writeMeta(withKeyMeta(data, key, meta));
+
+  /** Test now or Rotate now: runs an Action of the card by name, then reads the health again. */
+  const runKeyAction = async (name: string) => {
+    const action = cardActions.find((each) => each.name === name);
+    if (action === undefined || runAction === undefined) {
+      setNotice(`This card has no Action ${name}.`);
+      return;
+    }
+    setBusy(name);
+    setNotice(null);
+    try {
+      let result = await runAction(card.id, action, {}, { passkey: false });
+      // The Worker may want a passkey that the map did not see: retry once through it (K-1723).
+      if (!result.ok && "error" in result && result.error.code === "passkey")
+        result = await runAction(card.id, action, {}, { passkey: true });
+      if (!result.ok)
+        setNotice(
+          "askId" in result
+            ? `${action.title} waits for an approval. It runs once someone approves the Ask.`
+            : (resultNotice(result) ?? `kitshn refused ${action.title}.`),
+        );
+      else {
+        const done = result.data as { readonly kind?: unknown; readonly exitCode?: unknown };
+        setNotice(
+          done.kind === "done"
+            ? `${action.title} ${done.exitCode === 0 ? "passed" : "failed"}.`
+            : `${action.title} started. Its output shows under Jobs.`,
+        );
+      }
+    } catch (error) {
+      setNotice(`Could not reach kitshn: ${errorText(error)}`);
+    }
+    setBusy(null);
+    loadTests();
+  };
+
+  /** A one-click test: the hidden `http` Action `test_<key>` with its schedule, then `testAction` on the key. */
+  const saveTest = (key: string, draft: PresetDraft) =>
+    void change(async () => {
+      const name = testActionName(key);
+      const actions = withAction(card, name, presetAction(draft, key, isSecret(key)));
+      if (actions === null)
+        throw new Error(
+          "This card has Actions that send keys you cannot see, so only their owner changes them.",
+        );
+      await stores.configureActions(card.id, actions);
+      if (await setKeyMeta(key, { ...data.keys[key], testAction: name })) {
+        setDetails(null);
+        setNotice(`Saved the test of ${key}. It runs every 8 hours and after each new value.`);
+      }
+    });
   /** Whether a listed key is a sealed secret. */
   const isSecret = (key: string) =>
     load.status !== "ready" || (load.list.keys.find((each) => each.key === key)?.secret ?? true);
@@ -301,7 +390,7 @@ export function StoreEditor({ card, stores, run, graph, nav }: StoreEditorProps)
         <Switch
           label="Allow in previews"
           checked={data.allowInPreviews}
-          onChange={(event) => void setData({ allowInPreviews: event.target.checked })}
+          onChange={(event) => setAllowInPreviews(event.target.checked)}
         />
       </div>
 
@@ -324,6 +413,11 @@ export function StoreEditor({ card, stores, run, graph, nav }: StoreEditorProps)
             const ambiguous = refs.some((each) => each.status === "ambiguous");
             const hidden = refs.some((each) => each.status === "hidden");
             const broken = edit?.key === key && guard !== null ? breaks(refs, guard) : [];
+            const meta = data.keys[key];
+            const testRow =
+              meta?.testAction === undefined
+                ? null
+                : (tests.find((row) => row.actionName === meta.testAction) ?? null);
             return (
               <li
                 key={key}
@@ -378,7 +472,22 @@ export function StoreEditor({ card, stores, run, graph, nav }: StoreEditorProps)
                   >
                     Edit
                   </Button>
+                  <Button
+                    size="sm"
+                    pressed={details === key}
+                    onClick={() => setDetails(details === key ? null : key)}
+                  >
+                    Details
+                  </Button>
                 </span>
+                <KeyHealth
+                  keyName={key}
+                  meta={meta}
+                  test={testRow}
+                  now={at}
+                  busy={busy}
+                  onRun={(name) => void runKeyAction(name)}
+                />
                 {refs.length > 0 && (
                   <ul className="store-refs" aria-label={`Apps that read ${key}`}>
                     {refs.map((ref) => (
@@ -421,15 +530,28 @@ export function StoreEditor({ card, stores, run, graph, nav }: StoreEditorProps)
                     label="Previews"
                     checked={allowsPreview(data, key)}
                     onChange={(event) =>
-                      void setData({
-                        keys: { ...data.keys, [key]: { allowInPreviews: event.target.checked } },
-                      })
+                      void setKeyMeta(key, { ...meta, allowInPreviews: event.target.checked })
                     }
                   />
                   {previewOverride && (
                     <Tag tone="violet">Preview value{previewValue === null ? "" : `: ${previewValue}`}</Tag>
                   )}
                 </span>
+                {details === key && (
+                  <KeyDetails
+                    keyName={key}
+                    secret={secret}
+                    meta={meta}
+                    testName={testActionName(key)}
+                    onSave={(next) =>
+                      void setKeyMeta(key, next).then((saved) => {
+                        if (saved) setDetails(null);
+                      })
+                    }
+                    onSaveTest={(draft) => saveTest(key, draft)}
+                    onCancel={() => setDetails(null)}
+                  />
+                )}
                 {edit?.key === key && (
                   <div className="store-edit" role="group" aria-label={`Edit ${key}`}>
                     <Field

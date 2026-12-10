@@ -6,6 +6,7 @@ import type { PluginOpResult } from "../lib/op.ts";
 import type { SessionHandlers } from "../lib/session.ts";
 import type { SessionTransport, StreamLine, StreamSource } from "../lib/stream.ts";
 import type { ActionSchedulesSource, RunAction } from "./actions.ts";
+import { demoKeySchedules } from "./demo-keys.ts";
 import type { JobsSource } from "./jobs.ts";
 
 const MINUTE = 60_000;
@@ -351,6 +352,7 @@ export function demoActionSchedules(wait: () => Promise<unknown>): ActionSchedul
       };
     };
     if (cardId === "studio") return [row("prune", STUDIO_ACTIONS.prune.schedule, 3, 0)];
+    if (cardId === "secrets") return demoKeySchedules(now);
     if (cardId === "riffle")
       return [
         {

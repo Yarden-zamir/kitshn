@@ -16,9 +16,9 @@ import {
   type BuiltInCapability,
   type CapabilityKey,
   type JsonObject,
+  ACTION_NAME,
 } from "./card.ts";
 import { CAPABILITY_RULES, externalRules, type CapabilityRules } from "./capability-rules.ts";
-import { ACTION_NAME } from "./exec-ops.ts";
 import { KEY_DESCRIPTION_MAX, MAX_WARN_BEFORE_DAYS, rotateUrlProblem } from "./key-meta.ts";
 
 /** A port that a LAN door opens on every address of the machine (section 2.6). */

@@ -1,5 +1,5 @@
 // How the map shows the health of a Compose card (`cardHealth` of `/api/state`, kept live by `card.health`).
-import type { CardHealth, CardProblem } from "@kitshn/core/client";
+import type { CardAlerts, CardHealth, CardProblem } from "@kitshn/core/client";
 import type { DotState } from "../primitives/Dot.tsx";
 
 export interface HealthBadge {
@@ -43,6 +43,31 @@ export const HEALTH_BADGES: Readonly<Record<CardProblem, HealthBadge | null>> = 
   },
   stopped: null,
 };
+
+const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
+
+/**
+ * The badge of the alerts of a card (`cardAlerts` of `/api/state`): coral when a key expired or a check (an Action that
+ * starts on its own, such as the test of a key) is failing, amber when a key only expires soon.
+ */
+export function alertBadge(alerts: CardAlerts): HealthBadge {
+  const parts = [
+    ...(alerts.expired > 0 ? [plural(alerts.expired, "key expired", "keys expired")] : []),
+    ...(alerts.failing > 0 ? [plural(alerts.failing, "check failing", "checks failing")] : []),
+    ...(alerts.expiring > 0 ? [plural(alerts.expiring, "key expires soon", "keys expire soon")] : []),
+  ];
+  const text = `${parts.join(", ")}.`;
+  const sentence = text.charAt(0).toUpperCase() + text.slice(1);
+  if (alerts.expired > 0) return { label: "Key expired", short: "KEY", tone: "coral", text: sentence };
+  if (alerts.failing > 0) return { label: "Check failing", short: "FAIL", tone: "coral", text: sentence };
+  return { label: "Key expiring", short: "KEY", tone: "warning", text: sentence };
+}
+
+/** The alerts of one card; undefined when it has none. Card ids are user data, so the record is read through `Object.hasOwn`. */
+export const alertsOf = (
+  cardAlerts: Readonly<Record<string, CardAlerts>>,
+  cardId: string,
+): CardAlerts | undefined => (Object.hasOwn(cardAlerts, cardId) ? cardAlerts[cardId] : undefined);
 
 /** The spoken name of a problem, such as `OOMKilled in web`, for the accessible name of a tile. */
 export const healthText = (health: CardHealth): string => {
