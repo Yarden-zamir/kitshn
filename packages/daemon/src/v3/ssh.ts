@@ -16,6 +16,12 @@ import {
 } from "node:fs";
 import { connect } from "node:net";
 import { dirname, join, posix, win32 } from "node:path";
+import {
+  type LinuxPackageManager,
+  linuxOpensshInstall,
+  linuxPackageManager,
+  onPath,
+} from "kitshn/install-hint";
 import { type Platform, pathsFor, windowsElevated } from "../service.ts";
 
 /** The CA public key of kitshn as the daemon last heard it, in its data folder. */
@@ -105,6 +111,70 @@ export async function sshProblem(
   if (installed !== ca) return `the SSH CA of kitshn changed: run ${install} again`;
   if (!(await probe())) return "no sshd listens on 127.0.0.1:22";
   return null;
+}
+
+/** The PowerShell lines that start sshd on Windows now and at each boot. */
+const WINDOWS_START_SSHD = ["  Start-Service sshd", "  Set-Service -Name sshd -StartupType Automatic"];
+
+/**
+ * Why `kitshn ssh install` cannot start yet, with the commands that fix it, or null when it can: the machine has no
+ * sshd, or a Windows sshd never started, so its `sshd_config` does not exist yet (OpenSSH on Windows writes it on the
+ * first start). `install` is the command that runs `kitshn ssh install` again (`sshInstallCommand`).
+ */
+export function sshdSetupProblem(
+  platform: Platform,
+  found: { readonly sshd: boolean; readonly config: boolean },
+  manager: LinuxPackageManager | null,
+  install: string,
+): string | null {
+  const again = `Then run ${install} again.`;
+  if (!found.sshd) {
+    if (platform === "win32")
+      return [
+        "this machine has no OpenSSH server (sshd.exe). Install and start it in an administrator PowerShell:",
+        "  Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0",
+        ...WINDOWS_START_SSHD,
+        again,
+      ].join("\n");
+    if (platform === "darwin")
+      return [
+        "this Mac has no /usr/sbin/sshd, which ships with macOS.",
+        "Check that Remote Login can turn on in System Settings > General > Sharing. If sshd is still missing, the macOS install is damaged: reinstall macOS from Recovery.",
+        again,
+      ].join("\n");
+    return [
+      "this machine has no OpenSSH server (sshd). Install it:",
+      ...linuxOpensshInstall("server", manager),
+      again,
+    ].join("\n");
+  }
+  if (platform === "win32" && !found.config)
+    return [
+      "sshd_config of OpenSSH does not exist yet: Windows writes it when sshd starts for the first time. Start sshd in an administrator PowerShell:",
+      ...WINDOWS_START_SSHD,
+      again,
+    ].join("\n");
+  return null;
+}
+
+/** What to print when nothing listens on 127.0.0.1:22 after `kitshn ssh install`: how to start sshd, and at boot. */
+export function sshdNotListening(platform: Platform, manager: LinuxPackageManager | null): string {
+  if (platform === "darwin")
+    return "Remote Login is off, so nothing listens on 127.0.0.1:22. Turn it on in System Settings > General > Sharing > Remote Login, or run: sudo systemsetup -setremotelogin on";
+  if (platform === "win32")
+    return [
+      "No sshd listens on 127.0.0.1:22 yet. Start it in an administrator PowerShell:",
+      ...WINDOWS_START_SSHD,
+    ].join("\n");
+  // Alpine runs OpenRC; Debian and Ubuntu name the systemd service ssh, the other systems sshd.
+  const command =
+    manager === "apk"
+      ? "sudo rc-update add sshd && sudo rc-service sshd start"
+      : `sudo systemctl enable --now ${manager === "apt-get" ? "ssh" : "sshd"}`;
+  const note = manager === null ? " (the service is ssh on Debian and Ubuntu)" : "";
+  return [`No sshd listens on 127.0.0.1:22 yet. Start it, and at each boot${note}:`, `  ${command}`].join(
+    "\n",
+  );
 }
 
 const MARK = "# kitshn ssh install: trust the SSH user CA of kitshn (exec.ssh)";
@@ -296,7 +366,14 @@ export async function sshInstall(platform: Platform, args: readonly string[], en
     );
   const paths = sshdPaths(platform, env);
   const sshd = paths.sshd.find((file) => existsSync(file));
-  if (sshd === undefined) fail("this machine has no OpenSSH server (sshd). Install it first.");
+  const manager = platform === "linux" ? linuxPackageManager((program) => onPath(program, env)) : null;
+  const problem = sshdSetupProblem(
+    platform,
+    { sshd: sshd !== undefined, config: existsSync(paths.config) },
+    manager,
+    sshInstallCommand(platform),
+  );
+  if (problem !== null || sshd === undefined) fail(problem ?? "this machine has no OpenSSH server (sshd).");
   try {
     installSshTrust(ca, {
       platform,
@@ -323,13 +400,7 @@ export async function sshInstall(platform: Platform, args: readonly string[], en
     [
       `sshd trusts the SSH user CA of kitshn (${paths.ca}). exec.ssh logs in as the user that a certificate names.`,
       ...(reloaded ? [] : ["Reload sshd so it reads the new config."]),
-      ...(listening
-        ? []
-        : platform === "darwin"
-          ? [
-              "Remote Login is off, so nothing listens on 127.0.0.1:22. Turn it on in System Settings > General > Sharing > Remote Login, or run: sudo systemsetup -setremotelogin on",
-            ]
-          : ["No sshd listens on 127.0.0.1:22 yet. Start the OpenSSH server."]),
+      ...(listening ? [] : [sshdNotListening(platform, manager)]),
       "Run this again when kitshn status says that the SSH CA of kitshn changed.",
     ].join("\n"),
   );

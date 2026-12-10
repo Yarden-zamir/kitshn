@@ -450,6 +450,28 @@ describe("kitshn ssh", () => {
     expect(machine.sessions).toEqual([]);
   });
 
+  it("names the install command of this machine when OpenSSH is missing", async () => {
+    // A PATH with a package manager and no OpenSSH.
+    const bin = join(dir, "bin");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "apt-get"), "#!/bin/sh\n", { mode: 0o755 });
+    const path = process.env["PATH"];
+    process.env["PATH"] = bin;
+    try {
+      const machine = fakeMachine(() => ({}));
+      const code = await cli(["ssh", "box"], () => run({}), machine);
+      expect(code).not.toBe(EXIT.ok);
+      expect(lines.join("\n")).toContain(
+        process.platform === "linux"
+          ? "\n  sudo apt-get update && sudo apt-get install -y openssh-client\n"
+          : "ssh-keygen is not on PATH",
+      );
+      expect(op("exec.ssh")).toBeUndefined();
+    } finally {
+      process.env["PATH"] = path;
+    }
+  });
+
   it("with no user, logs in as the user that exec.ssh answers, with the host key in the known hosts of kitshn", async () => {
     // An OpenSSH on the PATH that writes down its arguments.
     const bin = join(dir, "bin");

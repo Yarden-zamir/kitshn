@@ -14,6 +14,7 @@ import type { Writable } from "node:stream";
 import { CliError, errorText, fail } from "../cli-error.ts";
 import { hasOidc, opClient, serviceToken, type CallOptions, type Fetch, type OpClient } from "./client.ts";
 import { EXIT, callData, isRecord, usage, type CliIo, type LocalSignal } from "./common.ts";
+import { linuxPackageManager, onPath, opensshClientMissing } from "./install-hint.ts";
 import {
   ACCESS_TOKEN_HEADER,
   configDir,
@@ -564,10 +565,13 @@ export function sshArgs(options: {
   ];
 }
 
-const tool = (command: string, args: readonly string[]) =>
+/** Runs a program to its end; a missing program fails with `missing`. */
+const tool = (command: string, args: readonly string[], missing: string) =>
   new Promise<void>((done, reject) =>
     execFile(command, [...args], (error) =>
-      error === null ? done() : reject(new CliError(`${command} failed: ${errorText(error)}`)),
+      error === null
+        ? done()
+        : reject(new CliError(error.code === "ENOENT" ? missing : `${command} failed: ${errorText(error)}`)),
     ),
   );
 
@@ -625,8 +629,20 @@ export async function ssh(remote: Remote, target: string, user: string | null, c
     ) ?? (() => {});
   let opening: Promise<Session> | null = null;
   let dials: DialServer | null = null;
+  const missing = (program: string) =>
+    opensshClientMissing(
+      program,
+      process.platform,
+      process.platform === "linux" ? linuxPackageManager((name) => onPath(name)) : null,
+    );
   try {
-    await step(tool("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-C", "kitshn", "-f", join(dir, "id")]));
+    await step(
+      tool(
+        "ssh-keygen",
+        ["-q", "-t", "ed25519", "-N", "", "-C", "kitshn", "-f", join(dir, "id")],
+        missing("ssh-keygen"),
+      ),
+    );
     const key = await step(sessionKey());
     const sshPublicKey = readFileSync(join(dir, "id.pub"), "utf8").trim();
     const data = await step(
@@ -658,7 +674,7 @@ export async function ssh(remote: Remote, target: string, user: string | null, c
       command,
     });
     child = spawn("ssh", args, { stdio: "inherit", env: { ...process.env, [SSH_SOCKET_ENV]: socket } });
-    return await exitOf(child, "kitshn ssh needs OpenSSH: install ssh.");
+    return await exitOf(child, missing("ssh"));
   } catch (error) {
     if (error instanceof Interrupted) return exitCodeOf({ code: null, signal: error.signal });
     throw error;
