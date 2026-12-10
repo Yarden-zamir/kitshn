@@ -585,6 +585,20 @@ describe("⌘K palette", () => {
     expect(await dialog("New Room")).toBeTruthy();
   });
 
+  it("ranks a panel whose name is the query above one that only lists it as a keyword", async () => {
+    renderApp();
+    await room("Games");
+    fireEvent.keyDown(window, { key: "k", metaKey: true });
+    const palette = await dialog("Command palette");
+    await userEvent.type(within(palette).getByRole("combobox"), "Machines");
+    const options = within(palette)
+      .getAllByRole("option")
+      .map((option) => option.textContent);
+    expect(options[0]).toBe("Open Machines");
+    expect(options).toContain("Open Who");
+    expect(within(palette).getAllByRole("option")[0]?.getAttribute("aria-selected")).toBe("true");
+  });
+
   it("opens the Plugins panel with Open Plugins", async () => {
     renderApp();
     await room("Games");

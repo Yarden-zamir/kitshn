@@ -32,15 +32,38 @@ export interface PaletteEntry {
 const MAX_SHOWN = 50;
 const STEP: Partial<Record<string, number>> = { ArrowDown: 1, ArrowUp: -1 };
 
-/** The entries whose label, group, hint or keywords hold every word of the query, by group, at most `MAX_SHOWN`. */
+/**
+ * How well an entry matches: 0 when its label is the query or ends with it (`machines` → `Open Machines`), 1 when its
+ * label holds every word, 2 when only its group, hint or keywords do.
+ */
+function rank(entry: PaletteEntry, query: string, words: readonly string[]): 0 | 1 | 2 {
+  const label = entry.label.toLowerCase();
+  if (query !== "" && (label === query || label.endsWith(` ${query}`))) return 0;
+  return words.every((word) => label.includes(word)) ? 1 : 2;
+}
+
+/**
+ * The entries whose label, group, hint or keywords hold every word of the query, at most `MAX_SHOWN`. Each group stays
+ * together: the group of the best match comes first, and in a group the better matches come first, so a name match
+ * beats a keyword match.
+ */
 export function matching(entries: readonly PaletteEntry[], query: string): PaletteEntry[] {
   const words = query.toLowerCase().split(" ").filter(Boolean);
-  return entries
+  const text = words.join(" ");
+  const ranked = entries
     .filter((entry) => {
-      const text = `${entry.label} ${entry.group} ${entry.hint ?? ""} ${entry.keywords ?? ""}`.toLowerCase();
-      return words.every((word) => text.includes(word));
+      const haystack =
+        `${entry.label} ${entry.group} ${entry.hint ?? ""} ${entry.keywords ?? ""}`.toLowerCase();
+      return words.every((word) => haystack.includes(word));
     })
-    .toSorted((a, b) => PALETTE_GROUPS.indexOf(a.group) - PALETTE_GROUPS.indexOf(b.group))
+    .map((entry) => ({ entry, rank: rank(entry, text, words) }));
+  const best = new Map<PaletteGroup, number>();
+  for (const { entry, rank } of ranked) best.set(entry.group, Math.min(best.get(entry.group) ?? 2, rank));
+  const groupOrder = (group: PaletteGroup) =>
+    (best.get(group) ?? 2) * PALETTE_GROUPS.length + PALETTE_GROUPS.indexOf(group);
+  return ranked
+    .toSorted((a, b) => groupOrder(a.entry.group) - groupOrder(b.entry.group) || a.rank - b.rank)
+    .map(({ entry }) => entry)
     .slice(0, MAX_SHOWN);
 }
 
@@ -56,10 +79,11 @@ export function Palette({ entries, onClose }: PaletteProps) {
   const listId = useId();
   const shown = matching(entries, query);
   const current = Math.min(active, shown.length - 1);
-  const groups = PALETTE_GROUPS.flatMap((group) => {
-    const items = shown.flatMap((entry, index) => (entry.group === group ? [{ entry, index }] : []));
-    return items.length === 0 ? [] : [{ group, items }];
-  });
+  // The groups in the order of `shown`, so the arrow keys move down the list as it reads.
+  const groups = [...new Set(shown.map((entry) => entry.group))].map((group) => ({
+    group,
+    items: shown.flatMap((entry, index) => (entry.group === group ? [{ entry, index }] : [])),
+  }));
 
   useEffect(() => input.current?.focus(), []);
   useEffect(() => {
