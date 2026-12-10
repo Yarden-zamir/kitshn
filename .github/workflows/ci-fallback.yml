@@ -1,0 +1,80 @@
+name: CI fallback
+run-name: CI fallback for PR #${{ inputs.pr }} at ${{ inputs.sha }}
+
+# A CI Mac checks each pull request of a trusted author (the `ci` subscription of kitshn.recipe.ts). When no machine of
+# the set CI Macs is online, kitshn starts this workflow instead (github.dispatch), with the number and head commit of
+# the pull request. It runs the same scripts/ci-check.sh and reports the same Check Run "CI" on that commit.
+# kitshn never dispatches it for an untrusted fork: edge.yml checks those on GitHub's pull_request trigger, whose token
+# is read-only and whose cache is the pull request's own.
+on:
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: The pull request number
+        required: true
+        type: string
+      sha:
+        description: The head commit of the pull request
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: ci-fallback-${{ inputs.pr }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Check the inputs
+        env:
+          PR: ${{ inputs.pr }}
+          SHA: ${{ inputs.sha }}
+        run: |
+          [[ "$PR" =~ ^[0-9]+$ ]] || { echo "pr is no pull request number: $PR"; exit 1; }
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "sha is no commit: $SHA"; exit 1; }
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - run: bash scripts/ci-check.sh
+
+  # Holds the Checks token and runs none of the code of the pull request.
+  report:
+    needs: [check]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      checks: write
+    steps:
+      - name: Report the Check Run "CI"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ inputs.sha }}
+          RESULT: ${{ needs.check.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          case "$RESULT" in
+            success) conclusion=success ;;
+            cancelled) conclusion=cancelled ;;
+            *) conclusion=failure ;;
+          esac
+          gh api "repos/$GITHUB_REPOSITORY/check-runs" \
+            -f name=CI -f head_sha="$SHA" -f status=completed -f conclusion="$conclusion" -f details_url="$RUN_URL" \
+            -f "output[title]=$RESULT on GitHub Actions (no CI Mac was online)" \
+            -f "output[summary]=No machine of the set CI Macs was online, so kitshn ran this check on GitHub Actions: $RUN_URL"

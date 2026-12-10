@@ -265,6 +265,7 @@ ci: subscribe({
 ```
 
 - Report back to GitHub with `github.set_check_run` (`control` on the repo card, or a Wire with `ops: ["github.set_check_run"]`): `kitshn op github.set_check_run '{"cardId":"repo-1","name":"kitshn ci","headSha":"<sha>","status":"completed","conclusion":"success","text":"<markdown log, at most 64 KB>"}'`, with up to 50 `annotations` (`path`, `startLine`, `endLine`, `level`, `message`). `github.dispatch` (`cardId`, `workflow`, `ref?`, `inputs?`; `control` too) starts a `workflow_dispatch` workflow on GitHub's machines.
+- Pull request checks on your own machines (a set such as `CI Macs`, a Check Run, and a GitHub Actions fallback when they are offline): [docs/user/ci-macs.md](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/ci-macs.md). The kitshn repo itself works this way (`kitshn.recipe.ts`, `scripts/ci-check.sh`).
 - kitshn publishes `job.ended` and `site.submitted` itself; a Job or a row that an op handler makes counts one step deeper (loop guard at depth 4).
 
 ## Proxy cards: call an outside API without its key

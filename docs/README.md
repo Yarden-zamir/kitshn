@@ -18,6 +18,7 @@ kitshn v3 runs on `main`. Start here:
 - [Proxy cards](user/proxies.md): call an outside API, such as the Anthropic API, with a key that stays a secret of a card. Machines reach it on the loopback mesh.
 - [Card Actions](user/actions.md): named commands on any card that runs on a machine, run by hand, on a UTC cron schedule, or on a login, wake or webhook trigger.
 - [Where a card runs](user/places.md): `place-edge` and machines, sites on a machine with releases and rollback, and machines on the LAN only (`ingress: "lan"`).
+- [Check pull requests on your own machines](user/ci-macs.md): a `github.pr_synced` subscription runs the checks on a set of machines, reports a Check Run, and falls back to GitHub Actions.
 - [React to events](user/events.md): `subscribe` in a recipe, command, recipe function and op handlers, and offline triggers of a machine (`place.boot`, `place.login`, `place.wake`).
 - [Use kitshn from your terminal](user/local-cli.md): secrets with no `.env` file, git tokens, dev server shares, one MCP server, remote builds, the loopback mesh, and services from a local recipe (`kitshn apply`).
 - [Know who opens your app](user/app-identity.md)

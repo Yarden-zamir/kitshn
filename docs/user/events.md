@@ -114,6 +114,8 @@ kitshn op github.set_check_run '{"cardId":"repo-1","name":"kitshn ci","headSha":
 kitshn op github.dispatch '{"cardId":"repo-1","workflow":"ci.yml","ref":"main","inputs":{"pr":"7"}}'
 ```
 
+[Check pull requests on your own machines](ci-macs.md) puts both ops together: checks on your machines, and GitHub Actions when they are offline.
+
 The App needs the permissions Checks (write) and Actions (write) for these ops, and its webhook set to `https://<your kitshn host>/join/hooks/github` with the events Push and Pull requests and a secret. Give that secret to the install script as `KITSHN_GITHUB_WEBHOOK_SECRET`. Without it, kitshn takes no GitHub webhook.
 
 ## Kernel events
