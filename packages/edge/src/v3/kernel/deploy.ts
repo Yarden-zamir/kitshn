@@ -21,6 +21,9 @@ import {
   cardTarget,
   effectiveAudience,
   evaluateRule,
+  hasCapability,
+  linksOf,
+  type ChangeId,
   holdsGrant,
   getLeaf,
   leavesOf,
@@ -51,6 +54,7 @@ import { Option, Schema } from "effect";
 import { KITSHN2_PLUGIN, pluginNameProblem } from "@kitshn/core/plugin-names";
 import type { PluginReport } from "../../../../daemon/src/v3/protocol.ts";
 import {
+  COMPOSE_PROXIES_MAX,
   RecipeActions,
   RecipePreviewLimits,
   normalizePreviewLimits,
@@ -80,6 +84,7 @@ import {
   type Plugin,
 } from "../plugins/contract.ts";
 import { defaultScriptName, validateWorkerScript } from "../plugins/cf-app.ts";
+import { PROXY_CALL_OP } from "../plugins/proxy.ts";
 import { callerRepo, repoRunOf } from "./asks.ts";
 import { cardTitle, loadGraph } from "./graph.ts";
 import type { ConnectBridge } from "./connect.ts";
@@ -188,6 +193,85 @@ export function readJobOutput(sql: SqlStorage, jobId: string, since = 0): { outp
   if (since >= offset) return { output: "", offset };
   if (since <= startOffset) return { output: text, offset };
   return { output: text.slice(since - startOffset), offset };
+}
+
+/**
+ * The `uses` links of a Compose card to the proxy cards of its recipe (`compose({ proxies })`), which its own mesh
+ * socket reaches (`withMeshProxies` of connect.ts), as a recorded change; null when they are already so. The deployer
+ * must call each proxy itself (`use` with `proxy.call`, no Ask or passkey), so a recipe never hands its app a proxy
+ * that its repo cannot call. A preview card gets none, because it runs pull request code. A `uses` link to a card
+ * that is no proxy stays: on a card with the `proxy` capability that link names its vault (`proxy.configure`), so
+ * such a card names no proxies. `checkOnly` runs the checks and writes nothing.
+ */
+export function syncProxyLinks(
+  storage: Pick<DurableObjectStorage, "sql" | "transactionSync">,
+  cardId: CardId,
+  proxies: readonly string[],
+  caller: { readonly memberId: MemberId; readonly passkey: boolean },
+  now: number,
+  checkOnly = false,
+): ChangeId | null {
+  const sql = storage.sql;
+  const graph = loadGraph(sql);
+  const card = graph.cards.get(cardId);
+  if (card === undefined) throw new PluginError("not-found", `No card ${cardId}.`);
+  const wanted = previewOf(card) === null ? [...new Set(proxies)].sort() : [];
+  if (wanted.length > 0 && hasCapability(card, "proxy"))
+    throw new PluginError(
+      "invalid",
+      `${cardId} is a proxy card: its uses link names its vault, so its recipe names no proxies.`,
+    );
+  for (const proxyId of wanted) {
+    const proxy = graph.cards.get(proxyId as CardId);
+    const calls =
+      proxy !== undefined &&
+      evaluateRule(
+        graph,
+        {
+          caller: caller.memberId,
+          passkey: caller.passkey,
+          requirements: [{ ...cardTarget(proxy.id), level: "use", op: PROXY_CALL_OP }],
+        },
+        now,
+      ).verdict === "run";
+    // One answer for a card that does not exist and one that the caller may not call, so no id can be probed.
+    if (!calls)
+      throw new PluginError(
+        "refused",
+        `You may not call the proxy card ${proxyId} (use with ${PROXY_CALL_OP}, no Ask or passkey), so the app cannot name it in proxies.`,
+      );
+    if (!hasCapability(proxy, "proxy"))
+      throw new PluginError("invalid", `${proxyId} is no proxy card: give it the proxy capability first.`);
+  }
+  const isProxy = (toCardId: string) => {
+    const target = graph.cards.get(toCardId as CardId);
+    return target !== undefined && hasCapability(target, "proxy");
+  };
+  const linked = linksOf(card, "uses")
+    .map((link) => link.toCardId)
+    .filter(isProxy)
+    .sort();
+  if (checkOnly || JSON.stringify(linked) === JSON.stringify(wanted)) return null;
+  return storage.transactionSync(() => {
+    const row = store.getCard(sql, cardId);
+    if (row === null) throw new PluginError("not-found", `No card ${cardId}.`);
+    const writer = new Writer(sql);
+    writer.cardRow(cardId, {
+      ...row,
+      links: [
+        ...row.links.filter((link) => !(link.relation === "uses" && isProxy(link.toCardId))),
+        ...wanted.map((toCardId) => ({ relation: "uses" as const, toCardId, config: {} })),
+      ],
+    });
+    return commit(
+      sql,
+      writer,
+      caller.memberId,
+      `${cardId}: the app uses the proxies ${wanted.join(", ") || "none"}`,
+      now,
+      null,
+    );
+  });
 }
 
 /** The `actions` of a deploy input: missing keeps the Actions of the card, `{}` removes them. */
@@ -1153,6 +1237,8 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           actions: Schema.optionalKey(RecipeActions),
           /** K-906: the shared cap of the previews of the app. Only a preview card forwards it. */
           previewLimits: Schema.optionalKey(RecipePreviewLimits),
+          /** A Compose app: the proxy cards of its mesh socket (`syncProxyLinks`). Missing leaves the links alone. */
+          proxies: Schema.optionalKey(Schema.Array(CardIdSchema).check(Schema.isMaxLength(COMPOSE_PROXIES_MAX))),
         }),
         output: Schema.Unknown,
         ...onCard("control"),
@@ -1198,6 +1284,11 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               context.now,
               config.reservedTargets(),
             );
+          const proxyCaller = { memberId: caller.memberId, passkey: caller.passkey ?? false };
+          if (input.proxies !== undefined) {
+            if (driver !== "compose") throw new PluginError("invalid", "Only a Compose app names proxies.");
+            syncProxyLinks(storage, input.cardId, input.proxies, proxyCaller, context.now, true);
+          }
           const op = `${driver}.deploy_bundle`;
           // The preview fields come from the card alone (`previewDeployOf`), never from the caller's bundle.
           const { previewGroup: _group, previewLimits: _limits, ...bundle } = input.bundle;
@@ -1226,6 +1317,10 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               jobKind: "deploy",
             },
           );
+          // After the Session opened (the machine is online), before the app starts: its mesh socket finds them.
+          const proxiesChanged =
+            input.proxies !== undefined &&
+            syncProxyLinks(storage, input.cardId, input.proxies, proxyCaller, context.now) !== null;
           // The hostnames and address of the workload, so the reconciler and claimedHostnames cover every hostname
           // (extra zones too). The Actions of the recipe go to the `actions` capability.
           const workloadChanged = writeDeployedCapability(sql, input.cardId, "workload", {
@@ -1255,7 +1350,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               },
               true,
             );
-          if (workloadChanged || actionsChanged) {
+          if (workloadChanged || actionsChanged || proxiesChanged) {
             publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
             // New hostnames need their DNS records and Access apps; the op returns no `graph.changed` event.
             await config.scheduleReconcile();

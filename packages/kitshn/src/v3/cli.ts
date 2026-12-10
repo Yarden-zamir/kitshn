@@ -430,6 +430,7 @@ async function deployComposeBundle(
       ...releaseFields(compose, commit),
     },
     actions,
+    proxies: [...(compose.proxies ?? [])],
     ...previewLimits,
   })) as { machine?: unknown };
   await openBundleSession(target, cardId, dir, started, sessionKey, env);
@@ -818,6 +819,8 @@ async function deployApp(
         port: compose.port ?? null,
         dump,
         actions,
+        // Always sent, so a proxy that the recipe drops is unlinked too.
+        proxies: [...(compose.proxies ?? [])],
         ...previewLimits,
         ...releaseFields(compose, commit),
       });

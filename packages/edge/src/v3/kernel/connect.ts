@@ -79,9 +79,13 @@ import { appKey } from "../reconcile/plan.ts";
 import { CardIdSchema, PluginError, callOp, type Need, type Plugin } from "../plugins/contract.ts";
 import { appendJobOutput, readJobOutputState } from "./deploy.ts";
 import { sha256Hex } from "./asks.ts";
-import { previewDeployOf } from "./deploy.ts";
+import { previewDeployOf, syncProxyLinks } from "./deploy.ts";
 import { checkActions, definerHolds, stampActions } from "./schedules.ts";
-import { RecipeActions, RecipePreviewLimits } from "../../../../kitshn/src/v3/recipe.ts";
+import {
+  COMPOSE_PROXIES_MAX,
+  RecipeActions,
+  RecipePreviewLimits,
+} from "../../../../kitshn/src/v3/recipe.ts";
 
 /**
  * What the Worker reads of a `compose.deploy` input; the daemon decodes the rest. Its own schema, not a spread of
@@ -90,6 +94,10 @@ import { RecipeActions, RecipePreviewLimits } from "../../../../kitshn/src/v3/re
 const ComposeDeployFields = Schema.Struct({
   actions: Schema.optionalKey(RecipeActions),
   previewLimits: Schema.optionalKey(RecipePreviewLimits),
+  /** The proxy cards that the app calls on its mesh socket (`compose({ proxies })`); missing leaves the links alone. */
+  proxies: Schema.optionalKey(
+    Schema.Array(Schema.String.check(Schema.isMinLength(1))).check(Schema.isMaxLength(COMPOSE_PROXIES_MAX)),
+  ),
 });
 import { actionsOf, endJob, jobEvent, startedJob } from "./exec.ts";
 import { STATS_TIMEOUT_MS, applyCardHealth, applyCardHealthSync, type StatsRuntime } from "./stats.ts";
@@ -1574,8 +1582,13 @@ export class ConnectBridge {
         "invalid",
         "The actions or preview limits of the deploy do not match the recipe.",
       );
-    const { actions, previewLimits } = decoded.value;
+    const { actions, previewLimits, proxies } = decoded.value;
     const sql = this.ctx.storage.sql;
+    // Before the deploy, so the app finds its proxies on its mesh socket when it starts.
+    if (proxies !== undefined) {
+      const changeId = syncProxyLinks(this.ctx.storage, cardId, proxies, caller, Date.now());
+      if (changeId !== null) this.publish([{ event: { type: "graph.changed", changeId }, to: "all" }]);
+    }
     if (actions !== undefined) {
       const graph = loadGraph(sql);
       const target = graph.cards.get(cardId);
@@ -1589,6 +1602,7 @@ export class ConnectBridge {
     const {
       previewGroup: _group,
       previewLimits: _limits,
+      proxies: _proxies,
       ...rest
     } = isRecord(rawInput) ? rawInput : ({} as Record<string, unknown>);
     const result = await deploy({

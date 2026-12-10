@@ -503,6 +503,9 @@ function actionIssues(
   }
 }
 
+/** The most proxy cards that `proxies` of a Compose app names. */
+export const COMPOSE_PROXIES_MAX = 10;
+
 /** The plugin fields of an app. Exactly one of them is set; `validateRecipe` checks it. */
 const pluginFields = {
   /** A Docker Compose app on a machine. Without `port`, it serves `$KITSHN_DEFAULT_SOCKET` (K-607). */
@@ -523,6 +526,13 @@ const pluginFields = {
      */
     strategy: Schema.optionalKey(DeployStrategySchema),
     healthcheck: Schema.optionalKey(HealthcheckSchema),
+    /**
+     * The proxy cards that the app calls on its own mesh socket (`$KITSHN_MESH_SOCKET`). Each deploy links the card to
+     * them (`uses`), and the deployer must call each one itself. A preview gets none.
+     */
+    proxies: Schema.optionalKey(
+      Schema.Array(CardId).check(Schema.isMaxLength(COMPOSE_PROXIES_MAX), Schema.isUnique()),
+    ),
   }),
   /**
    * Custom Worker JS on the Cloudflare edge (`main`), with optional static `assets` that it serves first. A site of
