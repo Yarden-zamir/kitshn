@@ -18,13 +18,14 @@ export interface SubscriptionShape {
   readonly catchUp?: unknown;
   readonly offline?: boolean;
   readonly secrets?: readonly unknown[];
+  readonly timeout?: unknown;
   readonly concurrency?: { readonly key?: string };
   readonly debounce?: { readonly key?: string };
   readonly throttle?: { readonly key?: string };
 }
 
 /** The fields that only a handler on a machine takes. */
-const MACHINE_ONLY = ["runOn", "onLost", "catchUp", "offline", "secrets"] as const;
+const MACHINE_ONLY = ["runOn", "onLost", "catchUp", "offline", "secrets", "timeout"] as const;
 
 /** Every broken rule, each with the path of its field in the spec. Empty when the spec may be stored. */
 export function subscriptionShapeProblems(
