@@ -442,7 +442,7 @@ describe("the proxies of a Compose app (syncProxyLinks)", () => {
     expect(await sync(object, "web", ["maps", "llm"])).not.toBeNull();
     expect(await usesOf(object, "web")).toEqual(["llm", "maps", "other"]);
     expect(await inDb(object, (sql) => recentChanges(sql, 1)[0]?.summary)).toBe(
-      "web: the app uses the proxies llm, maps",
+      "compose.deploy web: proxies llm, maps",
     );
     // The same list changes nothing and records nothing.
     expect(await sync(object, "web", ["llm", "maps"])).toBeNull();
