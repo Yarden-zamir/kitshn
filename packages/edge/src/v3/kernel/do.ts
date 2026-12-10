@@ -72,7 +72,8 @@ import {
   type RepoPreviewPolicy,
 } from "../plugins/github.ts";
 import { RegistryError, createRegistry, type Registry } from "../plugins/registry.ts";
-import { sqlAllowedRuns, sqlCards, sqlValues } from "../plugins/sql.ts";
+import { sqlAllowedRuns, sqlCards, sqlCfKv, sqlValues } from "../plugins/sql.ts";
+import { retireWorker } from "../plugins/cf-app.ts";
 import {
   answerableAsks,
   answersAsk,
@@ -2004,6 +2005,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       },
       machinePlugins: (placeId) => this.bridge()?.report(placeId).plugins ?? [],
       reservedTargets: () => this.reservedTargets(),
+      retireWorker: async (cardId, script) => {
+        const account = this.accountApi();
+        if (account === null) throw new Error("this kitshn has no Cloudflare account");
+        await retireWorker(account, account.accountId, sqlCfKv(sql), cardId, script);
+      },
       redeploy: {
         env: async (cardId, caller) => {
           const env = await this.appEnvOf(cardId, caller);

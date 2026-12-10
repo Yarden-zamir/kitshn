@@ -36,6 +36,9 @@ import {
   composeOps,
   redeployCommand,
   isPlaceCard,
+  machinePlace,
+  type Card,
+  type RunOnTarget,
   workloadDriver,
   capabilityConfig,
   previewOf,
@@ -68,7 +71,14 @@ import { JOB_STATES } from "../db/schema.ts";
 import * as store from "../db/store.ts";
 import { holdsTopRoom } from "./state.ts";
 import type { HostClaim, HostClaimant } from "./zones.ts";
-import { CardIdSchema, PluginError, callOp, onCard, type Plugin } from "../plugins/contract.ts";
+import {
+  CardIdSchema,
+  PluginError,
+  callOp,
+  onCard,
+  type OpContext,
+  type Plugin,
+} from "../plugins/contract.ts";
 import { defaultScriptName } from "../plugins/cf-app.ts";
 import { callerRepo, repoRunOf } from "./asks.ts";
 import { cardTitle, loadGraph } from "./graph.ts";
@@ -212,7 +222,12 @@ export interface DeployPluginConfig {
   readonly askKey: () => Promise<Uint8Array<ArrayBuffer>>;
   /** Live daemon status of a machine, for the machine choice of `deploy.ensure_card`. */
   readonly machineStatus: (placeId: CardId) => PlaceRuntimeInfo;
-  readonly bridge: Pick<ConnectBridge, "sendJob" | "sessionOp"> | null;
+  readonly bridge: Pick<ConnectBridge, "sendJob" | "sessionOp" | "machineCall"> | null;
+  /**
+   * Deletes the Worker script and KV namespaces of a card that moves from `cf-worker` to a site (`retireWorker` of
+   * cf-app.ts). Missing: kitshn has no Cloudflare account, and the move says so.
+   */
+  readonly retireWorker?: (cardId: CardId, script: string) => Promise<void>;
   readonly publish: (events: readonly Broadcast[]) => void;
   /** Schedules Cloudflare reconciliation after a card/wire mutation. */
   readonly scheduleReconcile: () => Promise<void>;
@@ -340,6 +355,148 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
     return { ...stored, current, previous: stored.previous === null ? null : trim(stored.previous) };
   };
 
+  /**
+   * A recipe moved the app of an existing `cf-worker` or `compose` card to `site()`: the card becomes a site on
+   * place-edge (or, with `runsOn`, on the machine of its Compose app) and keeps its id, Room, Wires, links and keys.
+   * Like a first deploy it needs `control` on the Room of the card besides the card, so a repo with an `asks` Wire
+   * there gets an Ask that names the move. kitshn stops the old Compose project before the write and deletes the old
+   * Worker script after it; the reconciler then routes the hostnames to the site.
+   */
+  async function moveToSite(
+    context: OpContext,
+    card: Card,
+    from: "cf-worker" | "compose",
+    input: {
+      readonly key: string;
+      readonly hostnames: readonly string[];
+      readonly runsOn?: RunOnTarget;
+    },
+    repoRun: ReturnType<typeof repoRunOf>,
+  ) {
+    const { caller, now } = context;
+    const cardId = card.id;
+    if (caller.preview)
+      throw new PluginError(
+        "refused",
+        `${cardId} runs a ${from} app, and a pull request run cannot move it to a site. Merge the change: the deploy of the default branch asks to move it.`,
+      );
+    if (caller.memberId === EVERYONE_MEMBER_ID)
+      throw new PluginError("refused", `Sign in to move ${cardId} to a site.`);
+    if (pauseModeOf(sql) !== "off") throw new PluginError("paused", PAUSED_MESSAGE);
+    const graph = loadGraph(sql);
+    const fromPlace = (card.placeId as CardId | null) ?? null;
+    const placeName = (placeId: CardId | null) => {
+      const place = placeId === null ? undefined : graph.cards.get(placeId);
+      return place === undefined ? (placeId ?? "no place") : cardTitle(place);
+    };
+    // Known limit: a site with `runsOn` stays on the machine of its Compose app, so kitshn picks no other machine
+    // and moves no Worker onto a machine. Revisit when a move needs a machine choice on /ask.
+    let toPlace: CardId = PLACE_EDGE_ID;
+    if (input.runsOn !== undefined) {
+      const machine = from === "compose" ? (machinePlace(card) as CardId | null) : null;
+      const fits =
+        machine !== null &&
+        matchingPlaces(graph, input.runsOn, config.machineStatus).some((place) => place.id === machine);
+      if (machine === null || !fits)
+        throw new PluginError(
+          "invalid",
+          `${cardId} moves to a site on place-edge, or on the machine that runs its Compose app (${placeName(machine)}) when runsOn names it. Remove runsOn, or name that machine.`,
+        );
+      toPlace = machine;
+    }
+    const hostnames = [...new Set(input.hostnames.map((host) => host.toLowerCase()))];
+    config.validateHostnames?.(cardId, hostnames);
+    const workload = capabilityConfig(card, "workload") ?? {};
+    const retired =
+      from === "cf-worker"
+        ? typeof workload["script"] === "string"
+          ? workload["script"]
+          : defaultScriptName(cardId)
+        : typeof workload["project"] === "string"
+          ? workload["project"]
+          : cardId;
+    const what = from === "cf-worker" ? "Worker script" : "Compose project";
+    const roomId = card.roomId as RoomId;
+    const transition = {
+      from,
+      fromPlaceId: fromPlace,
+      toPlaceId: toPlace,
+      retire: `${what} ${retired}`,
+      hostnames,
+    };
+    // The text is also the binding: an approval covers exactly this move.
+    const text =
+      `${ENSURE_OP} ${cardId}: move from ${from} on ${placeName(fromPlace)} to site on ${placeName(toPlace)}, ` +
+      `retire ${what} ${retired}, hostnames: ${hostnames.toSorted().join(", ") || "none"}`;
+    const zoneNeeds = config.zoneRequirements?.({ cardId, hostnames }, ENSURE_OP) ?? [];
+    await gateDeployEnsure(storage, caller.memberId, {
+      askKey: await config.askKey(),
+      op: ENSURE_OP,
+      text,
+      requirements: [control(cardTarget(cardId)), control(roomTarget(roomId)), ...zoneNeeds],
+      askable: zoneNeeds,
+      ...(repoRun === undefined ? {} : { repoRun }),
+      deploy: { roomId, missingRoom: null, wires: [], envSummary: [], transition },
+      bind: { transition },
+      ...(caller.noAsk ? { noAsk: true } : {}),
+      now,
+    });
+
+    // The gate awaited: the card must still be what the approval named.
+    if (pauseModeOf(sql) !== "off") throw new PluginError("paused", PAUSED_MESSAGE);
+    const before = store.getCard(sql, cardId);
+    if (before === null || workloadDriver(before) !== from || before.placeId !== fromPlace)
+      throw new PluginError("invalid", `Card ${cardId} changed meanwhile. Run the deploy again.`);
+    const moved: string[] = [];
+    // The Compose project stops while the card still names its machine; its volumes stay for the owner to prune.
+    if (from === "compose" && fromPlace !== null) {
+      try {
+        if (bridge === null) throw new PluginError("offline", "This kitshn takes no daemon connections.");
+        await bridge.machineCall(fromPlace, cardId, "compose.remove", caller.memberId, { volumes: false });
+        moved.push(`stopped the Compose project ${retired} on ${placeName(fromPlace)}; its volumes stay`);
+      } catch (error) {
+        moved.push(
+          `the Compose project ${retired} may still run on ${placeName(fromPlace)} (${error instanceof Error ? error.message : String(error)}): stop it there with docker compose and prune its volumes`,
+        );
+      }
+    }
+    const next: JsonObject = {
+      driver: "site",
+      status: "online",
+      appKey: typeof workload["appKey"] === "string" ? workload["appKey"] : input.key,
+      hostnames,
+      ...(hostnames[0] === undefined ? {} : { address: hostnames[0] }),
+      ...(typeof workload["repoId"] === "string" ? { repoId: workload["repoId"] } : {}),
+    };
+    storage.transactionSync(() => {
+      const writer = new Writer(sql);
+      writer.card(cardId, {
+        ...before,
+        placeId: toPlace,
+        capabilities: {
+          ...before.capabilities,
+          workload: { version: 0, config: next, grantedBy: before.capabilities.workload?.grantedBy ?? null },
+        },
+      });
+      commit(sql, writer, caller.memberId, `${ENSURE_OP} ${cardId}: moved from ${from} to site`, now, null);
+    });
+    publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
+    // The reconciler routes the hostnames to the site and drops the Worker routes and the old tunnel ingress.
+    await config.scheduleReconcile();
+    if (from === "cf-worker") {
+      try {
+        if (config.retireWorker === undefined) throw new Error("this kitshn has no Cloudflare account");
+        await config.retireWorker(cardId, retired);
+        moved.push(`deleted the Worker script ${retired}`);
+      } catch (error) {
+        moved.push(
+          `the Worker script ${retired} is still on Cloudflare (${error instanceof Error ? error.message : String(error)}): delete it there`,
+        );
+      }
+    }
+    return { cardId, created: false, placeId: toPlace, roomId: null, skipped: [], moved };
+  }
+
   return {
     kind: DEPLOY_PLUGIN,
     ops: {
@@ -370,6 +527,8 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           roomId: Schema.NullOr(Schema.String),
           /** The parts of the suggestion that kitshn did not make, and why. */
           skipped: Schema.Array(Schema.String),
+          /** A card that moved from `cf-worker` or `compose` to a site: what kitshn did, and what is left to do. */
+          moved: Schema.optionalKey(Schema.Array(Schema.String)),
         }),
         level: "control",
         // The handler gates itself with `gateDeployEnsure`: what it needs depends on whether the card exists yet.
@@ -395,6 +554,13 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
 
           // Case A: the card exists. A preview run only reads which card it is; it never changes the prod card.
           const existing = graph.cards.get(cardId);
+          const from = existing === undefined ? null : workloadDriver(existing);
+          if (
+            existing !== undefined &&
+            input.driver === "site" &&
+            (from === "cf-worker" || from === "compose")
+          )
+            return moveToSite(context, existing, from, input, repoRun);
           if (existing !== undefined) {
             const need = control(cardTarget(cardId));
             if (caller.preview) {

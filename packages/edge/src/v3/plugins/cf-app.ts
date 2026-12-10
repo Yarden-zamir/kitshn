@@ -472,15 +472,13 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
         job: "teardown",
         lowersAccess: true,
         async run(_context, input) {
-          await teardown(scriptOf(input.cardId).script);
-          for (const { namespaceId } of config.kv?.list(input.cardId) ?? []) {
-            try {
-              await config.api.call("DELETE", `${account}/storage/kv/namespaces/${namespaceId}`);
-            } catch (error) {
-              if (!(error instanceof CloudflareError && error.status === 404)) throw error;
-            }
-          }
-          config.kv?.removeAll(input.cardId);
+          await retireWorker(
+            config.api,
+            config.accountId,
+            config.kv,
+            input.cardId,
+            scriptOf(input.cardId).script,
+          );
           return {};
         },
       }),
@@ -522,12 +520,38 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
     },
   };
 
-  /** A script that is gone already counts as torn down. */
   async function teardown(script: string) {
+    await deleteScript(config.api, config.accountId, script);
+  }
+}
+
+/** A script that is gone already counts as torn down. */
+async function deleteScript(api: Pick<CloudflareApi, "call">, accountId: string, script: string) {
+  try {
+    await api.call("DELETE", `/accounts/${accountId}/workers/scripts/${script}?force=true`);
+  } catch (error) {
+    if (!(error instanceof CloudflareError && error.status === 404)) throw error;
+  }
+}
+
+/**
+ * Deletes the Worker script of a card and its KV namespaces: `cf-app.teardown`, and a card that `deploy.ensure_card`
+ * moves to a site. A script or namespace that is gone already counts as deleted.
+ */
+export async function retireWorker(
+  api: Pick<CloudflareApi, "call">,
+  accountId: string,
+  kv: CfKvStore | undefined,
+  cardId: CardId,
+  script: string,
+): Promise<void> {
+  await deleteScript(api, accountId, script);
+  for (const { namespaceId } of kv?.list(cardId) ?? []) {
     try {
-      await config.api.call("DELETE", `${account}/workers/scripts/${script}?force=true`);
+      await api.call("DELETE", `/accounts/${accountId}/storage/kv/namespaces/${namespaceId}`);
     } catch (error) {
       if (!(error instanceof CloudflareError && error.status === 404)) throw error;
     }
   }
+  kv?.removeAll(cardId);
 }

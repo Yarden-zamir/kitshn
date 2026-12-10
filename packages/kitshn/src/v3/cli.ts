@@ -71,6 +71,7 @@ import {
   hostnamesOf,
   pluginFieldOf,
   pluginKindOf,
+  secretsCardsOf,
   validateRecipe,
   type App,
 } from "./recipe.ts";
@@ -207,7 +208,8 @@ interface AppEnv {
 /**
  * The env of an app on its card (K-808): `stores.env` resolves the typed keys on the server through the stores that
  * the map binds to the card, and a key that no store gives falls back to its `KITSHN_<KEY>` param, checked with the
- * same rules. The `stores` bags and the params come first, so a typed key wins.
+ * same rules. From lowest to highest: the `secrets` cards (vaults, then the app's own card `ownCardId`, the production
+ * card also in a preview), the params, the `stores` bags, then the typed keys.
  */
 async function appEnv(
   client: OpClient,
@@ -215,10 +217,12 @@ async function appEnv(
   cardId: string,
   preview: boolean,
   params: Readonly<Record<string, string>>,
+  ownCardId: string = cardId,
 ): Promise<AppEnv> {
+  const own = await cardSecrets(client, app, ownCardId, preview);
   const bags = await storeValues(client, app, preview);
   const env = app.env ?? {};
-  if (Object.keys(env).length === 0) return { values: { ...params, ...bags }, secretKeys: new Set() };
+  if (Object.keys(env).length === 0) return { values: { ...own, ...params, ...bags }, secretKeys: new Set() };
   const data = (await callData(client, "stores.env", {
     cardId,
     env,
@@ -228,7 +232,7 @@ async function appEnv(
     missing?: string[];
     problems?: { key: string; message: string }[];
   };
-  const values: Record<string, string> = { ...params, ...bags, ...data.values };
+  const values: Record<string, string> = { ...own, ...params, ...bags, ...data.values };
   const problems = (data.problems ?? []).map((each) => `${each.key} ${each.message}`);
   for (const key of data.missing ?? []) {
     const spec = env[key];
@@ -255,6 +259,49 @@ async function appEnv(
     Object.entries(env).flatMap(([key, spec]) => (spec.kind === "secret" ? [key] : [])),
   );
   return { values, secretKeys };
+}
+
+/**
+ * The keys of the `secrets` cards of a compose or cf-app app: each vault card, then the app's own card, the later
+ * winning a key. In a pull request run, `previews.stores` swaps or drops a vault card, and a card gives only the keys
+ * that allow previews or hold a preview value (`secrets.list`), so a production-only key never reaches a preview.
+ */
+async function cardSecrets(
+  client: OpClient,
+  app: App,
+  ownCardId: string,
+  preview: boolean,
+): Promise<Record<string, string>> {
+  if (app.secrets === undefined) return {};
+  const swap = app.previews?.stores ?? {};
+  const cards = [
+    ...secretsCardsOf(app).flatMap((store) => {
+      const cardId = preview && Object.hasOwn(swap, store) ? swap[store]! : store;
+      return cardId === null ? [] : [cardId];
+    }),
+    ownCardId,
+  ];
+  const values: Record<string, string> = {};
+  for (const cardId of cards) {
+    let keys: string[] | null = null;
+    if (preview) {
+      const listed = await callData(client, "secrets.list", { cardId });
+      if (!isRecord(listed) || !Array.isArray(listed["keys"]))
+        return fail("secrets.list answered with no keys.");
+      keys = listed["keys"].flatMap((entry: unknown) =>
+        isRecord(entry) &&
+        typeof entry["key"] === "string" &&
+        (entry["allowInPreviews"] === true || entry["previewOverride"] === true)
+          ? [entry["key"]]
+          : [],
+      );
+      if (keys.length === 0) continue;
+    }
+    const data = await callData(client, "secrets.inject", { cardId, keys });
+    if (!isRecord(data) || !isRecord(data["values"])) return fail("secrets.inject answered with no values.");
+    for (const [key, value] of Object.entries(data["values"])) values[key] = String(value);
+  }
+  return values;
 }
 
 /** Every key of the `stores` bags of an app. In a pull request run, `previews.stores` swaps or drops a store. */
@@ -597,6 +644,9 @@ async function ensureCard(
   if (!isRecord(data) || typeof data["cardId"] !== "string" || data["cardId"] === "")
     return fail("deploy.ensure_card returned no cardId.");
   printSkipped(io, key, data["skipped"]);
+  // A card that moved from a Worker or a Compose app to a site: what kitshn retired, and what is left to do.
+  for (const line of Array.isArray(data["moved"]) ? data["moved"] : [])
+    io.err(`kitshn: ${key}: moved ${data["cardId"]} to a site: ${String(line)}.`);
   return data["cardId"];
 }
 
@@ -693,7 +743,7 @@ async function deployApp(
   switch (field) {
     case "compose": {
       const compose = app.compose!;
-      const env = (await appEnv(client, app, targetCardId, preview, deployParams)).values;
+      const env = (await appEnv(client, app, targetCardId, preview, deployParams, prodCardId)).values;
       const hostnames = previewHostname !== null ? [previewHostname] : hostnamesOf(compose.hostname);
       const dump = backup?.dump && backup.service ? { service: backup.service, command: backup.dump } : null;
       // Always sent, so an Action that the recipe drops leaves the card body too.
@@ -794,7 +844,7 @@ async function deployApp(
             );
 
       // A literal or a value of the env goes to the Worker as a plain var, a secret as a secret binding.
-      const resolved = await appEnv(client, app, targetCardId, preview, deployParams);
+      const resolved = await appEnv(client, app, targetCardId, preview, deployParams, prodCardId);
       const vars: Record<string, string> = {};
       const secrets: Record<string, string> = {};
       for (const [name, text] of Object.entries(resolved?.values ?? {})) {

@@ -86,9 +86,15 @@ export interface CardEnv {
   readonly env: EnvSchemaType;
   /** `previews.stores` of the app: a store swapped for another one, or left out, in previews. */
   readonly previewStores: Readonly<Record<string, string | null>>;
-  /** The `stores` bags of the app: every key of each goes to the app. */
+  /**
+   * The cards whose every key goes to the app, the later winning a key: the vault cards of `secrets`, the app card
+   * itself when `secrets` is set, then the `stores` bags.
+   */
   readonly stores: readonly string[];
 }
+
+const strings = (value: unknown): string[] =>
+  Array.isArray(value) ? value.filter((each): each is string => typeof each === "string") : [];
 
 /** The env of the app that deploys to a card (or that it previews), from its stored recipe. */
 export function envOfCard(sql: SqlStorage, cardId: CardId): CardEnv | null {
@@ -108,9 +114,10 @@ export function envOfCard(sql: SqlStorage, cardId: CardId): CardEnv | null {
     appKey: entry[0],
     env: decoded._tag === "Some" ? decoded.value : {},
     previewStores: swap._tag === "Some" ? swap.value : {},
-    stores: Array.isArray(fields["stores"])
-      ? fields["stores"].filter((each): each is string => typeof each === "string")
-      : [],
+    stores: [
+      ...(fields["secrets"] === undefined ? [] : [...strings(fields["secrets"]), prodId]),
+      ...strings(fields["stores"]),
+    ],
   };
 }
 

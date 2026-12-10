@@ -631,6 +631,15 @@ interface WithEnv {
   /** Every key of these store cards, besides `env`. */
   readonly stores?: readonly string[];
 }
+/** A `compose` or `cfApp` app that takes the keys of its own card, and of vault cards, at deploy time. */
+interface CardSecrets {
+  /**
+   * `true`: every key (secret or value) of the app's own card. A list: the keys of these vault cards (at most 10, the
+   * later wins a key), then the app's own card. The deploy reads them under its own Wires (`secrets.read.*`). A preview
+   * gets only the keys that allow previews, or their preview values. `KITSHN_<KEY>` params, `stores` and `env` win a key.
+   */
+  readonly secrets?: boolean | readonly string[];
+}
 interface Placed {
   readonly suggest?: Suggest;
   /** `true`: pull request previews at the default address. */
@@ -650,6 +659,7 @@ export type RunOn = string | readonly string[] | { readonly allOf: readonly stri
 export const compose = (
   options: AppCommon &
     WithEnv &
+    CardSecrets &
     Omit<Placed, "previews"> & {
       /** `true`: pull request previews at the default address. */
       readonly previews?: true | ComposePreviews;
@@ -689,7 +699,7 @@ interface CfCommon extends AppCommon, Placed {
   readonly build?: string;
 }
 /** A Worker on the Cloudflare edge, with optional static assets. */
-export interface CfWorker extends CfCommon, WithEnv {
+export interface CfWorker extends CfCommon, WithEnv, CardSecrets {
   readonly main: string;
   readonly compatibilityDate: string;
   readonly compatibilityFlags?: readonly string[];
@@ -971,8 +981,20 @@ function compileApps(
   for (const [key, spec] of Object.entries(specs)) {
     const { field, options } = spec[APP];
     const label = key === "app" ? inputs.repo.slug : `${inputs.repo.slug}-${key}`;
-    const { card, branch, needs, subscriptions, env, stores, suggest, previews, backup, actions, ...config } =
-      options as Record<string, unknown>;
+    const {
+      card,
+      branch,
+      needs,
+      subscriptions,
+      env,
+      stores,
+      secrets,
+      suggest,
+      previews,
+      backup,
+      actions,
+      ...config
+    } = options as Record<string, unknown>;
     const out: Record<string, unknown> = {};
     switch (field) {
       case "compose": {
@@ -1070,6 +1092,7 @@ function compileApps(
       );
     }
     if (stores !== undefined) out["stores"] = stores;
+    if (secrets !== undefined && secrets !== false) out["secrets"] = secrets;
     if (suggest !== undefined) out["suggest"] = compileSuggest(suggest as Suggest);
     if (previews !== undefined) {
       const options: ComposePreviews = previews === true ? {} : (previews as ComposePreviews);

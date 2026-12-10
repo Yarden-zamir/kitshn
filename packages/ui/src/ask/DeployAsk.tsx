@@ -28,7 +28,7 @@ import { MatrixDiff } from "../rooms/MatrixDiff.tsx";
 import { roomColors } from "../rooms/model.ts";
 import { MenuButton } from "../viewers/MenuButton.tsx";
 import type { DeployRender } from "./ApprovalCard.tsx";
-import type { AskView, DeployPart, SuggestedWire } from "./model.ts";
+import type { AskView, DeployPart, SuggestedWire, TransitionPart } from "./model.ts";
 import "./deploy-ask.css";
 
 const LEVELS: readonly Level[] = ["view", "use", "control"];
@@ -264,7 +264,92 @@ function Choice<T extends string>({
   );
 }
 
+const DRIVER: Record<TransitionPart["from"] | "site", string> = {
+  "cf-worker": "Worker",
+  compose: "Compose app",
+  site: "Site",
+};
+
+/**
+ * An existing card that moves from a Worker or a Compose app to a site: one-shot, with the driver and place before and
+ * after, what kitshn retires, and the hostnames. The card keeps its Room and Wires, so there is nothing to pick.
+ */
+function MoveAsk({
+  ask,
+  deploy,
+  transition,
+  open,
+  busy,
+  intro,
+  stamp,
+  onApprove,
+  onDeny,
+}: DeployAskProps & {
+  readonly transition: TransitionPart;
+}) {
+  return (
+    <>
+      <div className="ask-body">
+        {intro}
+        {stamp}
+        <section className="ask-part deploy-room" aria-label="Move">
+          <div className="deploy-row deploy-move" data-testid="deploy-move">
+            <span className="chip-tag">
+              {DRIVER[transition.from]} · {transition.fromPlaceName ?? "no place"}
+            </span>
+            <span aria-hidden="true">→</span>
+            <span className="chip-tag">
+              {DRIVER.site} · {transition.toPlaceName}
+            </span>
+          </div>
+          <p className="deploy-hint">
+            Keeps its id, Room {deploy.roomName}, Wires and keys. Retires the {transition.retire}.
+          </p>
+        </section>
+        <section className="ask-part deploy-env" aria-label="Hostnames">
+          <span className="label">Hostnames</span>
+          <span className="deploy-env-keys">
+            {transition.hostnames.length === 0 ? (
+              <span className="deploy-hint">none</span>
+            ) : (
+              transition.hostnames.map((host) => (
+                <span key={host} className="chip-tag mono">
+                  {host}
+                </span>
+              ))
+            )}
+          </span>
+        </section>
+      </div>
+      <footer className="ask-bar deploy-bar">
+        <div className="deploy-btns">
+          <Button variant="danger" className="ask-deny" disabled={!open} onClick={onDeny}>
+            Deny
+          </Button>
+          <Button
+            variant="primary"
+            className="ask-approve"
+            disabled={!open}
+            onClick={() => onApprove({ room: { roomId: deploy.roomId }, wires: [] })}
+          >
+            {busy ? "Approving…" : "Approve · Move"}
+            {ask.needsPasskey && <span className="tag plain">🔑 Passkey</span>}
+          </Button>
+        </div>
+      </footer>
+    </>
+  );
+}
+
 export default function DeployAsk(props: DeployAskProps) {
+  return props.deploy.transition === null ? (
+    <FirstDeployAsk {...props} />
+  ) : (
+    <MoveAsk {...props} transition={props.deploy.transition} />
+  );
+}
+
+function FirstDeployAsk(props: DeployAskProps) {
   const {
     ask,
     deploy,

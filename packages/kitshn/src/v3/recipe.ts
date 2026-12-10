@@ -737,6 +737,13 @@ const optionalPluginFields = Object.fromEntries(
   PLUGIN_FIELDS.map((field) => [field, Schema.optionalKey(pluginFields[field])]),
 ) as { readonly [K in PluginField]: Schema.optionalKey<(typeof pluginFields)[K]> };
 
+/** The most vault cards that `secrets` of an app names. */
+export const CARD_SECRETS_MAX = 10;
+
+/** The vault cards of `secrets` of an app, in the order that they give keys; the app's own card comes after them. */
+export const secretsCardsOf = (app: { readonly secrets?: true | readonly string[] }): readonly string[] =>
+  app.secrets === undefined || app.secrets === true ? [] : app.secrets;
+
 const App = Schema.Struct({
   ...optionalPluginFields,
   /**
@@ -756,6 +763,16 @@ const App = Schema.Struct({
   env: Schema.optionalKey(EnvSchema),
   /** Store cards whose every key the app takes, besides `env`. */
   stores: Schema.optionalKey(Schema.Array(CardId).check(Schema.isMaxLength(20), Schema.isUnique())),
+  /**
+   * Compose and cf-app only: `true` takes every key of the app's own card; a list takes every key of these vault cards
+   * (the later wins a key), then of the app's own card. The lowest source of the env (`CARD_SECRETS_MAX` cards).
+   */
+  secrets: Schema.optionalKey(
+    Schema.Union([
+      Schema.Literal(true),
+      Schema.Array(CardId).check(Schema.isMaxLength(CARD_SECRETS_MAX), Schema.isUnique()),
+    ]),
+  ),
   /**
    * Pull request previews:
    * - `hostname`: preview address pattern with `{pr}` (e.g. `app-pr-{pr}.example.com`). Enables ephemeral PR cards.
@@ -940,8 +957,11 @@ function appIssues(key: string, app: App): RecipeIssue[] {
   const stores = app.stores ?? [];
   const takesEnv = stores.length > 0 || Object.keys(app.env ?? {}).length > 0;
   if (takesEnv && !target.env) issue("env", `A ${field} app takes no env or store values.`);
+  if (app.secrets !== undefined && field !== "compose" && field !== "cf-app")
+    issue("secrets", `Only a compose or cf-app app takes the keys of its card; a ${field} app does not.`);
   const swappable = new Set([
     ...stores,
+    ...secretsCardsOf(app),
     ...Object.values(app.env ?? {}).flatMap((spec) =>
       spec.kind !== "literal" && spec.from !== undefined ? [spec.from] : [],
     ),

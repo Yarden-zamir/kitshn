@@ -114,6 +114,7 @@ describe("toAskView", () => {
       wires: [],
       envSummary: [{ key: "DB_PASSWORD", kind: "secret", optional: false }],
       approvedRoom: null,
+      transition: null,
       rooms: [{ id: "private", name: "Private", canPlace: true }],
       members: [],
     };

@@ -47,6 +47,16 @@ export const RequirementSchema = Schema.Union([
   }),
 ]);
 
+/** A card that `deploy.ensure_card` moves to a site, as its Ask names it. */
+const TransitionSchema = Schema.Struct({
+  from: Schema.Literals(["cf-worker", "compose"]),
+  fromPlaceId: Schema.NullOr(Schema.String),
+  toPlaceId: Schema.String,
+  /** What kitshn retires, such as `Worker script kitshn-app-x`. */
+  retire: Schema.String,
+  hostnames: Schema.Array(Schema.String),
+});
+
 /** Where an Ask that places a new card looks for machines: the `runsOn` of the deploy, if any. */
 export const PlaceCriteriaSchema = Schema.Struct({ runsOn: Schema.optionalKey(RunOnTargetSchema) });
 export type PlaceCriteria = typeof PlaceCriteriaSchema.Type;
@@ -98,6 +108,11 @@ const AskSpec = Schema.Struct({
           optional: Schema.Boolean,
         }),
       ),
+      /**
+       * An existing card that moves from `cf-worker` or `compose` to a site: its Room stays, no Wire is added, and the
+       * approver sees the driver and place before and after, what kitshn retires, and the hostnames.
+       */
+      transition: Schema.optionalKey(TransitionSchema),
     }),
   ),
   /** Optional GitHub Actions workflow run to automatically rerun when the Ask is approved. */
@@ -340,6 +355,14 @@ function deployView(
       asksName: wire.asks === null ? null : nameOf(graph, wire.asks),
     })),
     envSummary: deploy.envSummary,
+    transition:
+      deploy.transition === undefined
+        ? null
+        : {
+            ...deploy.transition,
+            fromPlaceName: placeTitle(graph, deploy.transition.fromPlaceId),
+            toPlaceName: placeTitle(graph, deploy.transition.toPlaceId),
+          },
     approvedRoom: ask.state === "pending" ? null : (decodeSpec(ask.spec).answer?.room ?? null),
     rooms: approver
       ? cardRooms(graph).map((room) => ({ id: room.id, name: room.name, canPlace: controls(room.id) }))
@@ -354,6 +377,11 @@ function deployView(
       : [],
   };
 }
+
+const placeTitle = (graph: Graph, placeId: string | null) => {
+  const place = placeId === null ? undefined : graph.cards.get(placeId as CardId);
+  return place === undefined ? placeId : cardTitle(place);
+};
 
 /** What `GET /api/asks/<askId>` and each entry of `GET /api/asks/pending` hold. */
 export type AskView = ReturnType<typeof askView>;
