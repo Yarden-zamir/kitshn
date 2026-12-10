@@ -10,10 +10,12 @@ import {
   roomTarget,
   type CardId,
   type MemberId,
+  type Verifier,
 } from "@kitshn/core";
 import { createRemoteJWKSet, jwtVerify, type JWTVerifyGetKey } from "jose";
 import { Option, Schema } from "effect";
 import {
+  GitHubError,
   NotInstalled,
   deleteWorkflowRunLogs,
   dispatchWorkflow,
@@ -435,6 +437,10 @@ export interface GithubConfig {
    * Returns the change id.
    */
   readonly linkRepo: (cardId: CardId, repo: RepoData | null, memberId: MemberId) => Promise<string>;
+  /** The verifier of a leaf Member (null for no leaf), so an op can refuse a `repo` caller. */
+  readonly verifierOf: (memberId: MemberId) => Verifier | null;
+  /** Records an op that writes no row as a History change of `memberId` (an empty patch). Returns the change id. */
+  readonly recordChange: (memberId: MemberId, summary: string) => string;
   /** The map of this kitshn (`https://<host>/`), the default `details_url` of a Check Run; null when unknown. */
   readonly mapUrl?: string | null;
 }
@@ -476,6 +482,32 @@ const Workflow = Schema.String.check(
   Schema.isPattern(/^(?:[A-Za-z0-9][A-Za-z0-9._-]{0,99}\.ya?ml|[1-9][0-9]{0,19})$/),
 );
 const GitRef = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(255));
+
+/** K-1836: a failed delete of run logs as the op error that says why, never `internal` for an answer of GitHub. */
+function runLogsError(error: unknown, repo: string, runId: number): unknown {
+  if (error instanceof NotInstalled) return new PluginError("refused", error.message);
+  if (!(error instanceof GitHubError)) return error;
+  switch (error.status) {
+    case 404:
+    case 410:
+      return new PluginError(
+        "not-found",
+        `GitHub has no logs of run ${runId} of ${repo}: the run or its logs are gone.`,
+      );
+    case 403:
+      return new PluginError(
+        "refused",
+        `GitHub refused to delete the logs of run ${runId} of ${repo}: the kitshn GitHub App needs Actions: write on it.`,
+      );
+    case 409:
+      return new PluginError(
+        "invalid",
+        `GitHub cannot delete the logs of run ${runId} of ${repo} now: the run may still be in progress. Try again once it ends.`,
+      );
+    default:
+      return error;
+  }
+}
 
 export function githubPlugin(config: GithubConfig): Plugin {
   const repoOf = (cardId: typeof CardIdSchema.Type) => {
@@ -687,26 +719,32 @@ export function githubPlugin(config: GithubConfig): Plugin {
       }),
       delete_run_logs: callOp({
         description:
-          "Delete the logs of a GitHub Actions run of a repo card (control), such as a run that printed a secret. Pair it with the rotateAction of the key that leaked.",
+          "Delete the logs of a GitHub Actions run of a repo card (control; a person, token or machine, never a repo run), such as a run that printed a secret. History records it. Pair it with the rotateAction of the key that leaked.",
         input: Schema.Struct({ cardId: CardIdSchema, runId: Schema.Int.check(Schema.isGreaterThan(0)) }),
-        output: Schema.Struct({ repo: Schema.String, runId: Schema.Int }),
+        output: Schema.Struct({ repo: Schema.String, runId: Schema.Int, changeId: Schema.String }),
         // K-1836: logs are the record of what a run did, so removing them is `control`, as a write token.
         ...onCard("control"),
         async run(context, input) {
-          // A pull request run would wipe the trace of what it did.
-          if (context.caller.preview)
-            throw new PluginError("refused", "A pull request run deletes no run logs.");
+          // A run of a repo, a pull request run above all, would wipe the trace of what it did.
+          if (context.caller.preview || config.verifierOf(context.caller.memberId) === "repo")
+            throw new PluginError(
+              "refused",
+              "A GitHub Actions run deletes no run logs: a person, a token or a machine with control on the card does.",
+            );
           if (context.caller.memberId === EVERYONE_MEMBER_ID)
             throw new PluginError("refused", "Sign in to delete the logs of a run.");
+          const repo = repoOf(input.cardId);
+          let name: string;
           try {
-            return {
-              repo: await config.app.deleteRunLogs(repoOf(input.cardId), input.runId),
-              runId: input.runId,
-            };
+            name = await config.app.deleteRunLogs(repo, input.runId);
           } catch (error) {
-            if (error instanceof NotInstalled) throw new PluginError("refused", error.message);
-            throw error;
+            throw runLogsError(error, repo.repo, input.runId);
           }
+          const changeId = config.recordChange(
+            context.caller.memberId,
+            `github.delete_run_logs ${input.cardId} ${name} run ${input.runId}`,
+          );
+          return { repo: name, runId: input.runId, changeId };
         },
       }),
       resolve_repo: callOp({

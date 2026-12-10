@@ -4,10 +4,12 @@
 // every error text loses the values of those keys first. kitshn follows no redirect and reads at most 64 KiB of the answer.
 import {
   cardTarget,
+  expandSecretVariants,
   fillKeyRefs,
   httpActionKeyRefs,
   keyRefsOf,
   outsideUrlProblem,
+  scrubSecrets,
   secretReadOp,
   valueReadOp,
   type CardId,
@@ -64,13 +66,6 @@ export function httpActionUrlProblem(url: string, reserved: ReservedTargets): st
   const problem = outsideUrlProblem(parsed, reserved.hosts, reserved.zones);
   return problem === null ? null : `kitshn does not call ${parsed.origin}: ${problem}`;
 }
-
-/** A text with every key value of the run cut out. A value shorter than 4 characters stays: it would cut words. */
-export const scrub = (text: string, secrets: readonly string[]): string =>
-  secrets
-    .filter((secret) => secret.length >= 4)
-    .toSorted((a, b) => b.length - a.length)
-    .reduce((clean, secret) => clean.replaceAll(secret, "[secret]"), text);
 
 /** The first `max` bytes of a body, and whether there was more. It stops reading at the cap. */
 async function readCapped(body: ReadableStream<Uint8Array>, max: number): Promise<Uint8Array | null> {
@@ -155,7 +150,13 @@ export async function runHttpCheck(
   } catch (error) {
     if (error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError"))
       return fail(`No answer within ${timeoutMs / 1000} s.`);
-    return fail(scrub(`The call failed: ${error instanceof Error ? error.message : String(error)}`, secrets));
+    // Every key value of the run, in each form that an error may print it (K-1834).
+    return fail(
+      scrubSecrets(
+        `The call failed: ${error instanceof Error ? error.message : String(error)}`,
+        expandSecretVariants(secrets),
+      ),
+    );
   }
   const { status } = response;
   if (!statusPasses(action.expectStatus, status)) {

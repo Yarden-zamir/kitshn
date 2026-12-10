@@ -79,6 +79,7 @@ import { trackSiteCard } from "./site-retention.ts";
 import { actionsOf } from "./exec.ts";
 import { checkActions, definerHolds, stampActions } from "./schedules.ts";
 import type { ReservedTargets } from "./http-action.ts";
+import type { StoreEnv } from "./passes.ts";
 import { PAUSED_MESSAGE, canClosedPrTearDown, gateDeployEnsure, pauseModeOf } from "./op.ts";
 import {
   deriveAppCardId,
@@ -237,17 +238,20 @@ export interface DeployPluginConfig {
   readonly machinePlugins?: (placeId: CardId) => readonly PluginReport[];
   /** #384: what `deploy.redeploy` uses. Missing: every redeploy answers the CLI command. */
   readonly redeploy?: {
-    /** The production env that the caller may read from the stores, or null when kitshn cannot give every key. */
+    /**
+     * The production env that the caller may read from the stores and its secret keys, or null when kitshn cannot give
+     * every key.
+     */
     readonly env: (
       cardId: CardId,
       caller: { readonly memberId: MemberId; readonly passkey: boolean },
-    ) => Promise<Record<string, string> | null>;
-    /** Starts the active release again on the machine with `env` (a `rollback` Job). */
+    ) => Promise<StoreEnv | null>;
+    /** Starts the active release again on the machine with the env (a `rollback` Job). */
     readonly machine: (
       cardId: CardId,
       placeId: CardId,
       caller: { readonly memberId: MemberId; readonly passkey: boolean },
-      input: { readonly releaseTag: string; readonly env: Record<string, string> },
+      input: { readonly releaseTag: string } & StoreEnv,
     ) => Promise<{ jobId: string; releaseTag: string }>;
     /** Starts the repo's workflow; null when no GitHub App is configured. */
     readonly dispatch: (
@@ -1067,7 +1071,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             if (env !== null) {
               const started = await redeploy.machine(input.cardId, card.placeId as CardId, caller, {
                 releaseTag: active.value.activeRelease,
-                env,
+                ...env,
               });
               return { mode: "machine" as const, ...started };
             }

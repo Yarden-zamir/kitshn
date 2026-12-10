@@ -51,7 +51,8 @@ const run = (event: { type: string; data: unknown }): HandlerRun =>
       credentials: true,
     } as unknown as Lease,
     credentials: {
-      secrets: { API_KEY: "s3cret" },
+      secrets: { API_KEY: "s3cret", MODE: "production" },
+      secretKeys: ["API_KEY"],
       repo: { fullName: "acme/app", token: "t0k", expiresAt: "x" },
     },
     signal: new AbortController().signal,
@@ -121,7 +122,7 @@ describe.skipIf(process.platform === "win32")("recipe handler", () => {
     if (process.platform !== "win32") expect(statSync(join(data, "repos")).mode & 0o777).toBe(0o700);
   });
 
-  it("masks the secrets of the delivery in the term reason of the callback", async () => {
+  it("masks the secrets of the delivery in the term reason of the callback, and no plain value", async () => {
     const repo = source();
     const handler = recipeHandler({
       data: tempFolder(),
@@ -130,11 +131,14 @@ describe.skipIf(process.platform === "win32")("recipe handler", () => {
       log: () => {},
       remoteUrl: () => repo.dir,
       baseEnv: async () => ({ PATH: process.env["PATH"] ?? "" }),
-      child: async () => ({ _tag: "term", reason: `the API refused s3cret (${btoa("s3cret")})` }),
+      child: async () => ({
+        _tag: "term",
+        reason: `the API refused s3cret (${btoa("s3cret")}) in production`,
+      }),
     });
     expect(await handler(run({ type: "job.ended", data: {} }))).toEqual({
       _tag: "term",
-      reason: "the API refused [secret] ([secret])",
+      reason: "the API refused [secret] ([secret]) in production",
     });
   });
 

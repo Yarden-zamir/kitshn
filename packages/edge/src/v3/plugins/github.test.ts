@@ -1,7 +1,13 @@
 import { EVERYONE_MEMBER_ID, KITSHN_ROOM_ID, roomTarget, type MemberId } from "@kitshn/core";
 import { exportPKCS8, generateKeyPair, type JWTPayload } from "jose";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { NotInstalled, deleteWorkflowRunLogs, resolveRepo, type CheckRunRequest } from "./github-app.ts";
+import {
+  GitHubError,
+  NotInstalled,
+  deleteWorkflowRunLogs,
+  resolveRepo,
+  type CheckRunRequest,
+} from "./github-app.ts";
 import { createRegistry } from "./registry.ts";
 import {
   GITHUB_ISSUER,
@@ -298,6 +304,7 @@ describe("github ops", () => {
     const calls: string[] = [];
     const checkRuns: { repoId: string; request: CheckRunRequest }[] = [];
     const allowed: string[] = [];
+    const changes: string[] = [];
     const { keys } = await jwtSigner();
     const github = githubPlugin({
       verify: { audiences: [AUDIENCE], ownerIds: ["7"], keys },
@@ -323,6 +330,8 @@ describe("github ops", () => {
           return { repo: "Ann/Site", branch: ref ?? "main", url: "https://github.com/ann/site/actions" };
         },
         deleteRunLogs: async (repo, runId) => {
+          // A run id of a GitHub status answers that status.
+          if ([403, 404, 409, 410].includes(runId)) throw new GitHubError(runId, `GitHub answered ${runId}`);
           calls.push(`delete logs ${repo.repoId} ${runId}`);
           return "Ann/Site";
         },
@@ -332,9 +341,14 @@ describe("github ops", () => {
         links.push({ cardId, repo });
         return "change-1";
       },
+      verifierOf: (memberId) => (memberId === "repo:ann/site" ? "repo" : "person"),
+      recordChange: (memberId, summary) => {
+        changes.push(`${memberId}: ${summary}`);
+        return "change-2";
+      },
       mapUrl: "https://kit.example.com/",
     });
-    return { github, calls, allowed, links, checkRuns };
+    return { github, calls, allowed, links, checkRuns, changes };
   }
 
   it("mints a token by repo id; a preview gets no write token", async () => {
@@ -518,13 +532,26 @@ describe("github ops", () => {
     ]);
   });
 
-  it("delete_run_logs deletes the logs of a run by repo id, needs control, and refuses a preview and everyone", async () => {
-    const { github, calls } = await plugin();
+  it("delete_run_logs deletes the logs of a run by repo id, records it in History, and refuses a run, a preview and everyone", async () => {
+    const { github, calls, changes } = await plugin();
     expect(await callPlugin(github, "github.delete_run_logs", { cardId: "repo1", runId: 123 })).toEqual({
       repo: "Ann/Site",
       runId: 123,
+      changeId: "change-2",
     });
     expect(calls).toEqual(["delete logs 42 123"]);
+    expect(changes).toEqual(["caller: github.delete_run_logs repo1 Ann/Site run 123"]);
+    // GitHub's refusals say why, never `internal`, and record nothing.
+    for (const [runId, code] of [
+      [404, "not-found"],
+      [410, "not-found"],
+      [403, "refused"],
+      [409, "invalid"],
+    ] as const)
+      await expect(
+        callPlugin(github, "github.delete_run_logs", { cardId: "repo1", runId }),
+      ).rejects.toMatchObject({ code, message: expect.stringContaining(`run ${runId}`) });
+    expect(changes).toHaveLength(1);
     for (const runId of [0, -1, 1.5, "123"])
       await expect(
         callPlugin(github, "github.delete_run_logs", { cardId: "repo1", runId }),
@@ -533,13 +560,15 @@ describe("github ops", () => {
       callPlugin(github, "github.delete_run_logs", { cardId: "repo1", runId: 1 }, { preview: true }),
     ).rejects.toMatchObject({ code: "refused" });
     const registry = createRegistry([github]);
-    await expect(
-      registry.run(registry.prepare("github.delete_run_logs", { cardId: "repo1", runId: 1 }), {
-        caller: { memberId: EVERYONE_MEMBER_ID as MemberId, preview: false },
-        now: Date.now(),
-        body: null,
-      }),
-    ).rejects.toMatchObject({ code: "refused" });
+    // A run of a repo never wipes its own logs, even one on a trusted ref.
+    for (const memberId of [EVERYONE_MEMBER_ID, "repo:ann/site"])
+      await expect(
+        registry.run(registry.prepare("github.delete_run_logs", { cardId: "repo1", runId: 1 }), {
+          caller: { memberId: memberId as MemberId, preview: false },
+          now: Date.now(),
+          body: null,
+        }),
+      ).rejects.toMatchObject({ code: "refused" });
     expect(calls).toHaveLength(1);
     expect(github.ops?.["delete_run_logs"]?.requires({ cardId: "repo1" })).toEqual([
       { targetKind: "card", targetId: "repo1", level: "control" },
@@ -554,6 +583,8 @@ describe("github ops", () => {
       app: {} as never,
       runs: { allow: () => {} },
       linkRepo: async () => "change",
+      verifierOf: () => null,
+      recordChange: () => "change",
     });
     for (const [name, input] of [
       ["github.dispatch", { cardId: "old", workflow: "ci.yml" }],

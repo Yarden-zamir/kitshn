@@ -5,6 +5,7 @@ import {
   expandSecretVariants,
   ghAddMaskLines,
   scrubSecrets,
+  secretValuesOf,
 } from "./secret-mask.ts";
 
 const SECRET = "s3cr3t-T0ken/+=&?";
@@ -31,8 +32,8 @@ describe("the variants of a secret", () => {
     expect(expandSecretVariants(["abcde"])).toEqual(["abcde"]);
   });
 
-  it("ignores values under 4 characters and dedupes", () => {
-    expect(expandSecretVariants(["abc", "", "x"])).toEqual([]);
+  it("ignores values under 4 characters besides white space, and dedupes", () => {
+    expect(expandSecretVariants(["abc", "", "x", "    ", "\t\t\t\t", " ab "])).toEqual([]);
     expect(expandSecretVariants(["abcd", "abcd"])).toEqual(["abcd"]);
   });
 
@@ -56,6 +57,17 @@ describe("scrubbing text", () => {
     const variants = expandSecretVariants(["line-one\nline-two"]);
     expect(scrubSecrets("got line-two then line-one", variants)).toBe("got [secret] then [secret]");
     expect(scrubSecrets("all: line-one\nline-two.", variants)).toBe("all: [secret].");
+  });
+
+  it("masks overlapping secrets as one range, so no part of either stays", () => {
+    const variants = expandSecretVariants(["abcd", "bcd-secretvalue"]);
+    expect(scrubSecrets("token=abcd-secretvalue", variants)).toBe("token=[secret]");
+    expect(scrubSecrets("x abcd y bcd-secretvalue z", variants)).toBe("x [secret] y [secret] z");
+    const text = "token=abcd-secretvalue end";
+    for (let cut = 0; cut <= text.length; cut += 1)
+      expect(streamed(["abcd", "bcd-secretvalue"], [text.slice(0, cut), text.slice(cut)])).toBe(
+        "token=[secret] end",
+      );
   });
 
   it("returns the text unchanged with no variants", () => {
@@ -117,6 +129,14 @@ describe("the byte scrubber", () => {
   it("passes chunks through with no secrets", () => {
     const chunk = new Uint8Array([1, 2, 3]);
     expect(createSecretByteScrubber([]).push(chunk)).toBe(chunk);
+  });
+});
+
+describe("the values to mask", () => {
+  it("takes only the values of the secret keys", () => {
+    expect(secretValuesOf({ TOKEN: "s3cret", PORT: "8080", DEBUG: "true" }, ["TOKEN", "MISSING"])).toEqual([
+      "s3cret",
+    ]);
   });
 });
 

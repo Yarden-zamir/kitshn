@@ -4661,7 +4661,7 @@ describe("exec ops, Passes and Sessions (#401)", () => {
             "vps-2" as never,
             { passId: other.pass, nonce: "n2", proof: { signature: "", jwk: {} } },
             Date.now(),
-            { inject: async () => ({}) },
+            { inject: async () => ({ values: {}, secretKeys: [] }) },
           ),
         ),
       ).toEqual({ ok: false, error: "No such Pass on this machine." });

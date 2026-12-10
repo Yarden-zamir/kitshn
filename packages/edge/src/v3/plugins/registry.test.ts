@@ -89,6 +89,8 @@ describe("createRegistry", () => {
         },
         runs: { allow: () => {} },
         linkRepo: async () => "change",
+        verifierOf: () => null,
+        recordChange: () => "change",
       }),
       ...valuesPlugins({
         masterKey: "k".repeat(32),

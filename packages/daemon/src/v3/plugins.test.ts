@@ -109,14 +109,18 @@ describe("compose plugin", () => {
     dump: { service: "db", command: ["sqlite3", "/data/app.db", ".backup /data/dump.db"] },
   };
 
-  it("masks the values of the app env in the output of a failed deploy", async () => {
+  it("masks the secrets of the app env in the output of a failed deploy, and no plain value", async () => {
     const { runner } = composeRunner((command) =>
-      command.includes(" up ") ? { code: 1, stdout: "token=s3cret\n", stderr: "bad s3cret" } : undefined,
+      command.includes(" up ")
+        ? { code: 1, stdout: "token=s3cret\n", stderr: "bad s3cret in production" }
+        : undefined,
     );
     const host = new PluginHost([composePlugin({ data: tempFolder(), runner })]);
-    const failed = await host.call("compose.deploy", at("shop", deployInput)).catch((error: Error) => error);
+    const input = { ...deployInput, env: { TOKEN: "s3cret", MODE: "production" }, secretKeys: ["TOKEN"] };
+    const failed = await host.call("compose.deploy", at("shop", input)).catch((error: Error) => error);
     expect(failed).toBeInstanceOf(Error);
     expect((failed as Error).message).toContain("[secret]");
+    expect((failed as Error).message).toContain("in production");
     expect((failed as Error).message).not.toContain("s3cret");
   });
 
@@ -338,7 +342,9 @@ describe("compose plugin", () => {
     let deployed = false;
     const chunks: string[] = [];
     const bundle = makeTarGz([{ name: "compose.yml", body: "services: {}\n" }]);
-    const header = new TextEncoder().encode(`${JSON.stringify({ env: { AUTH_SECRET: "top-secret" } })}\n`);
+    const header = new TextEncoder().encode(
+      `${JSON.stringify({ env: { AUTH_SECRET: "top-secret" }, secretKeys: ["AUTH_SECRET"] })}\n`,
+    );
     // The header and the bundle come in pieces that do not follow the newline, as a Session sends them.
     const all = new Uint8Array([...header, ...bundle]);
     const pieces = [

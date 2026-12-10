@@ -1,7 +1,7 @@
 // The remote commands of the CLI: `run`, `do`, `ssh`, `forward`, `connect`, `cp`, `jobs`,
 // `asks`, `login` and the Session of `logs --live`. Each calls one op, and a Pass in its answer opens a Session
 // (session.ts). A machine name resolves to its place card through `state.read`.
-import { ACTION_NAME, ghAddMaskLines } from "@kitshn/core";
+import { ACTION_NAME, ghAddMaskLines, secretValuesOf } from "@kitshn/core";
 import type { SessionGrant } from "@kitshn/core/client";
 import { SESSION_CLOSE, sessionHostname } from "@kitshn/core/client";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
@@ -47,35 +47,63 @@ export interface Remote {
 
 // ── GitHub Actions masks ────────────────────────────────────────────────────
 
+/** Whether this run registers `::add-mask::` commands: in GitHub Actions, unless `KITSHN_NO_GH_MASK=1` (K-1835). */
+const writesGithubMasks = (io: CliIo) =>
+  io.env["GITHUB_ACTIONS"] === "true" && io.env["KITSHN_NO_GH_MASK"] !== "1";
+
+/** The mask commands that each CLI run wrote already, so each goes to the log once. */
+const writtenMasks = new WeakMap<CliIo, Set<string>>();
+
 /**
- * K-1835: in a GitHub Actions run, registers each value and its encoded forms as a mask (`::add-mask::`), so the log of the
- * run shows `***` wherever a later step prints one. The commands go to stderr, which the runner reads as well, so a
- * piped stdout (`kitshn vault get ... | tool`) gets only the value.
+ * K-1835: in a GitHub Actions run, registers each secret and its encoded forms as a mask (`::add-mask::`), so the log
+ * of the run shows `***` wherever a later step prints one. The commands go to stderr, which the runner reads as well,
+ * so a piped stdout (`kitshn vault get ... | tool`) gets only the value. A tool that prefixes each line of stderr
+ * (`turbo`, `nx`, `concurrently`) or a stderr sent to a file hides the command from the runner, so it would print the
+ * secret instead: such a run sets `KITSHN_NO_GH_MASK=1`.
  */
-export function githubMask(io: CliIo, values: readonly string[]) {
-  if (io.env["GITHUB_ACTIONS"] !== "true") return;
-  for (const line of ghAddMaskLines(values)) io.err(line);
+export function githubMask(io: CliIo, secrets: readonly string[]) {
+  if (!writesGithubMasks(io)) return;
+  const written = writtenMasks.get(io) ?? new Set<string>();
+  writtenMasks.set(io, written);
+  for (const line of ghAddMaskLines(secrets)) {
+    if (written.has(line)) continue;
+    written.add(line);
+    io.err(line);
+  }
 }
 
-/** The ops whose answer hands the caller the values of a store, in `value` or `values` of the data. */
-const VALUE_OPS: ReadonlySet<string> = new Set(["secrets.read", "secrets.inject", "stores.env"]);
-
-const answerValues = (data: unknown): string[] => {
-  if (!isRecord(data)) return [];
-  if (typeof data["value"] === "string") return [data["value"]];
-  return isRecord(data["values"]) ? Object.values(data["values"]).map(String) : [];
-};
-
 /**
- * A client that, in a GitHub Actions run, masks every store value that an answer hands it (`githubMask`). Known
- * limit: those answers do not say which key is a secret, so a plain value of a store is masked too; revisit when
- * `secrets.inject` and `stores.env` name their secret keys.
+ * The secrets in the answer of an op that hands the caller store values or a token: the value of `secrets.read`
+ * (secrets only), the token of `github.mint_token`, and the values of the `secretKeys` of `secrets.inject` and
+ * `stores.env`. A plain value is never masked: it would cut ordinary words such as `true` out of the log.
  */
+function answerSecrets(op: string, data: unknown): string[] {
+  if (!isRecord(data)) return [];
+  switch (op) {
+    case "secrets.read":
+      return typeof data["value"] === "string" ? [data["value"]] : [];
+    case "github.mint_token":
+      return typeof data["token"] === "string" ? [data["token"]] : [];
+    case "secrets.inject":
+    case "stores.env": {
+      const values = data["values"];
+      if (!isRecord(values)) return [];
+      const strings = Object.fromEntries(Object.entries(values).map(([key, value]) => [key, String(value)]));
+      // Fail closed: an answer that names no secret keys masks every value.
+      const keys = data["secretKeys"];
+      return Array.isArray(keys) ? secretValuesOf(strings, keys.map(String)) : Object.values(strings);
+    }
+    default:
+      return [];
+  }
+}
+
+/** A client that, in a GitHub Actions run, masks every secret that an answer hands it (`githubMask`). */
 export function githubMasked(client: OpClient, io: CliIo): OpClient {
-  if (io.env["GITHUB_ACTIONS"] !== "true") return client;
+  if (!writesGithubMasks(io)) return client;
   const call = async (name: string, input: unknown, options?: CallOptions) => {
     const answer = await client.call(name, input, options);
-    if (answer.ok && VALUE_OPS.has(name)) githubMask(io, answerValues(answer.data));
+    if (answer.ok) githubMask(io, answerSecrets(name, answer.data));
     return answer;
   };
   return { server: client.server, call } as OpClient;

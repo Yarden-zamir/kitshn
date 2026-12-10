@@ -69,8 +69,8 @@ import {
   withoutFields,
 } from "./op.ts";
 import {
-  actionEnv,
   preparePass,
+  processEnv,
   sessionUrls,
   storePass,
   type PreparedPass,
@@ -1130,14 +1130,19 @@ function launchPlan(input: LaunchInput): Plan {
         if (ended !== null) input.publish([jobEvent(ended)]);
       };
       try {
-        const values =
+        const injected =
           options.secrets.length === 0
-            ? {}
+            ? { values: {}, secretKeys: [] }
             : await runtime.inject({ memberId: caller.memberId, preview: caller.preview }, options.secrets);
-        // The caller's own variables win over store keys of the same name. An Action has only store keys.
-        const env = input.spec.kind === "action" ? actionEnv(values) : { ...values, ...input.spec.env };
+        const { env, secretKeys } = processEnv(input.spec, injected);
         const data = await fromDaemon(() =>
-          runtime.startJob(placeId, jobId, { ...spec, env } as JobSpec, wait, input.startTimeoutMs),
+          runtime.startJob(
+            placeId,
+            jobId,
+            { ...spec, env, secretKeys } as JobSpec,
+            wait,
+            input.startTimeoutMs,
+          ),
         );
         if (wait === null) {
           const started = startedJob(sql, job.id);

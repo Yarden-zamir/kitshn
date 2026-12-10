@@ -22,7 +22,7 @@ name: kitshn deploy
 # the typed `env` of `kitshn.recipe.ts`, which comes first.
 #
 # The runner masks each KITSHN_* secret as it is. `kitshn deploy` registers `::add-mask::` for their encoded forms
-# (base64, URL, JSON) and for every store value that kitshn hands the run, before the recipe or a build prints anything.
+# (base64, URL, JSON) and for every store secret that kitshn hands the run, before the recipe or a build prints anything.
 on:
   workflow_call:
     inputs:

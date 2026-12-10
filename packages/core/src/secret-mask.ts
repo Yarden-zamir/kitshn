@@ -5,10 +5,22 @@ import { base64 } from "./base64.ts";
 
 export const SECRET_MASK = "[secret]";
 
-/** A value shorter than this is no secret worth masking: masking it would cut ordinary words out of a log. */
+/**
+ * A value with fewer characters than this, besides white space, is no secret worth masking: masking it would cut
+ * ordinary words or indentation out of a log, and GitHub Actions warns about such masks.
+ */
 export const MIN_SECRET_LENGTH = 4;
 /** Base64 of a shorter value is too short and too common to mask. */
 const MIN_BASE64_SOURCE_LENGTH = 6;
+
+/**
+ * The values of `secretKeys` in `values`: what a process masks. Only the keys of encrypted store rows (and GitHub
+ * secrets) are named there, so a plain value such as `true` or `8080` never cuts words out of a log.
+ */
+export const secretValuesOf = (
+  values: Readonly<Record<string, string>>,
+  secretKeys: Iterable<string>,
+): string[] => [...new Set(secretKeys)].flatMap((key) => (Object.hasOwn(values, key) ? [values[key]!] : []));
 
 /**
  * Every form in which a secret may show up in output: the raw value, its URL encoding, its base64 (UTF-8) and its
@@ -18,7 +30,7 @@ const MIN_BASE64_SOURCE_LENGTH = 6;
 export const expandSecretVariants = (secrets: readonly string[]): readonly string[] => {
   const variants = new Set<string>();
   const add = (value: string) => {
-    if (value.length < MIN_SECRET_LENGTH) return;
+    if (value.trim().length < MIN_SECRET_LENGTH) return;
     variants.add(value);
     variants.add(encodeURIComponent(value));
     if (value.length >= MIN_BASE64_SOURCE_LENGTH) variants.add(base64(new TextEncoder().encode(value)));
@@ -52,42 +64,56 @@ const indexVariants = (variants: readonly string[]): VariantIndex => {
 const isHighSurrogate = (code: number) => code >= 0xd800 && code <= 0xdbff;
 
 /**
- * Scans `text` for the leftmost longest variants. With `final` false, more text follows: the scan stops at the first
- * position where a longer variant could still match once that text comes, and holds the rest back. So it holds only a
- * tail that may be the start of a secret, never ordinary output such as a prompt.
+ * Scans `text` for every variant at every position and masks the union of their ranges, so two secrets that overlap
+ * (`abcd` and `bcd-secret` in `abcd-secret`) leave no part of either. With `final` false, more text follows: the scan
+ * stops at the first position where a longer variant could still match once that text comes, and holds the rest back
+ * (from the start of a masked range that the held part may still extend). So it holds only a tail that may be the start
+ * of a secret, never ordinary output such as a prompt.
  */
 const scan = (index: VariantIndex, mask: string, text: string, final: boolean) => {
   let out = "";
+  /** Where the text that is not out yet starts: the end of the last masked range. */
   let literalFrom = 0;
-  let at = 0;
-  while (at < text.length) {
+  /** The masked range that the scan is in: the union of overlapping and adjacent matches. Empty when from === to. */
+  let from = 0;
+  let to = 0;
+  const close = () => {
+    if (from === to) return;
+    out += text.slice(literalFrom, from) + mask;
+    literalFrom = to;
+    from = to;
+  };
+  let stop = text.length;
+  for (let at = 0; at < text.length; at += 1) {
+    if (at > to) close();
     const candidates = index.get(text[at]!);
-    if (candidates === undefined) {
-      at += 1;
-      continue;
-    }
+    if (candidates === undefined) continue;
     const rest = text.length - at;
     if (
       !final &&
       candidates[0]!.length > rest &&
       candidates.some((variant) => variant.length > rest && variant.startsWith(text.slice(at)))
-    )
+    ) {
+      // A range that this position may still extend waits whole for the next chunk.
+      stop = from !== to && at <= to ? from : at;
       break;
-    const match = candidates.find((variant) => text.startsWith(variant, at));
-    if (match === undefined) {
-      at += 1;
-      continue;
     }
-    out += text.slice(literalFrom, at) + mask;
-    at += match.length;
-    literalFrom = at;
+    const match = candidates.find((variant) => text.startsWith(variant, at));
+    if (match === undefined) continue;
+    if (from !== to && at <= to) to = Math.max(to, at + match.length);
+    else {
+      close();
+      from = at;
+      to = at + match.length;
+    }
   }
+  if (from < stop) close();
   // Never split a surrogate pair between two pushes: the half pair would turn into U+FFFD on the way out.
-  if (!final && at > literalFrom && isHighSurrogate(text.charCodeAt(at - 1))) at -= 1;
-  return { out: out + text.slice(literalFrom, at), rest: text.slice(at) };
+  if (!final && stop > literalFrom && isHighSurrogate(text.charCodeAt(stop - 1))) stop -= 1;
+  return { out: out + text.slice(literalFrom, stop), rest: text.slice(stop) };
 };
 
-/** Replaces every variant (see `expandSecretVariants`) in `text` with `[secret]`, longest match first. */
+/** Replaces every variant (see `expandSecretVariants`) in `text` with `[secret]`, overlapping matches as one. */
 export const scrubSecrets = (text: string, variants: readonly string[]): string =>
   variants.length === 0 ? text : scan(indexVariants(variants), SECRET_MASK, text, true).out;
 

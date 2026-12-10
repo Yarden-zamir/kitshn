@@ -30,7 +30,7 @@ export function pkcs8Pem(pem: string): string {
 const API = "https://api.github.com";
 
 /** A GitHub answer that is not 2xx, with its status, so a caller can tell a refusal from a fault. */
-class GitHubError extends Error {
+export class GitHubError extends Error {
   constructor(
     readonly status: number,
     message: string,

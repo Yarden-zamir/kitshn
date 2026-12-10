@@ -430,6 +430,8 @@ describe("typed env: stores.check, stores.env and the bindings of the map (K-808
         PREV: "prod-only-secret",
         BUILT: "2026-12-06",
       },
+      // The secret keys, and never the literal BUILT.
+      secretKeys: ["MAIL", "AMB", "PREV"],
       missing: ["LOG", "NEW"],
       problems: [],
     });
@@ -441,6 +443,7 @@ describe("typed env: stores.check, stores.env and the bindings of the map (K-808
     // previews.stores drops shared: MAIL goes to the params fallback, and AMB comes from the other wired store.
     expect(preview).toEqual({
       values: { AMB: "amb-two-secret", BUILT: "2026-12-06" },
+      secretKeys: ["AMB"],
       missing: ["MAIL", "LOG", "NEW"],
       problems: [{ key: "PREV", message: "needs preview:PREV in web-secrets" }],
     });

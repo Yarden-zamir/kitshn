@@ -13,6 +13,7 @@ import {
   decodeEventPayload,
   expandSecretVariants,
   scrubSecrets,
+  secretValuesOf,
 } from "@kitshn/core";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -137,7 +138,10 @@ export function recipeHandler(options: RecipeHandlerOptions): DeliveryHandler {
     if (handler.kind !== "recipe") throw new Error(`the recipe runner got a ${handler.kind} handler`);
     const repo = credentials.repo;
     if (repo === null) return { _tag: "term", reason: "kitshn gave no repo token for this recipe" };
-    const masks = expandSecretVariants([...Object.values(credentials.secrets), repo.token]);
+    const masks = expandSecretVariants([
+      ...secretValuesOf(credentials.secrets, credentials.secretKeys),
+      repo.token,
+    ]);
     const fullName = decodeFullName(repo.fullName);
     const zone = options.zone();
     if (zone === null) throw new Error("kitshn has named no zone for this machine yet");

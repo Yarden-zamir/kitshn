@@ -30,7 +30,7 @@ export type DeliveryHandler = (run: HandlerRun) => Promise<Outcome>;
 
 /** How many deliveries one machine runs at once. */
 export const MAX_RUNNING = 2;
-const NO_CREDENTIALS: Credentials = { secrets: {}, repo: null };
+const NO_CREDENTIALS: Credentials = { secrets: {}, secretKeys: [], repo: null };
 /** The waits between the tries of `deliveries.complete`. */
 const COMPLETE_RETRY_MS = [1000, 5000, 15_000] as const;
 /** The waits before the next claim after a claim that did not reach kitshn; then the next wake claims. */
