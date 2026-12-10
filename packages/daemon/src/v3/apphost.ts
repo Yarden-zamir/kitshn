@@ -21,6 +21,9 @@ export const appSocketFolder = (data: string, cardId: CardId) => join(data, "s",
 
 /** The socket that a card calls its `proxy` cards on (`$KITSHN_MESH_SOCKET`, `CardMeshSockets` of mesh.ts). */
 export const MESH_SOCKET = "mesh.sock";
+/** Fixed read-only mount target inside Compose containers, so containers never learn the host user or data layout. */
+export const MESH_CONTAINER_DIR = "/run/kitshn";
+export const MESH_CONTAINER_SOCKET = `${MESH_CONTAINER_DIR}/${MESH_SOCKET}`;
 
 /**
  * The folder of a card's own mesh socket, as short as its socket folder. It is apart from the socket folder, which a

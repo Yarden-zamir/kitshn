@@ -504,6 +504,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
   const { identity, data, log } = options;
   // Backups live here, and in default 0600 mode the link and plugin sockets do too; stays 0700 for the daemon user only.
   mkdirSync(data, { recursive: true, mode: 0o700 });
+  if (process.platform !== "win32") chmodSync(data, 0o700);
   const pluginAccess = options.pluginSocketAccess ?? OWNER_ONLY;
   if (process.platform !== "win32") prepareSocketFolder(options.pluginSocket, data, pluginAccess);
   const runner = options.runner ?? bunRunner;

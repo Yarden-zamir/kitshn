@@ -5,9 +5,10 @@
 // straight to its loopback port or Unix socket, with no token and no Cloudflare in between. Sessions stay on link.sock
 // only: the mesh reaches peers of the reach list and nothing else.
 import type { CardId } from "@kitshn/core/client";
-import { chmodSync, existsSync, rmSync } from "node:fs";
+import { existsSync, readdirSync, rmSync } from "node:fs";
 import type { IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
+import { basename, join } from "node:path";
 import { meshSocketFolder, meshSocketOf, prepareMeshFolder } from "./apphost.ts";
 import type { GrantTable } from "./grants.ts";
 import {
@@ -263,7 +264,8 @@ export async function serveMesh(
 // does, so the container holds no credential and needs no host network.
 
 /** A card's own mesh socket never passes on the headers of Cloudflare and of kitshn itself. */
-const cardMeshDrop = (lowerName: string) => lowerName.startsWith("cf-") || lowerName.startsWith("x-kitshn-");
+const cardMeshDrop = (lowerName: string) =>
+  lowerName.startsWith("cf-") || lowerName.startsWith("x-kitshn-") || lowerName === "kitshn-audit-name";
 
 /**
  * The `proxy` peers that the own mesh socket of `cardId` reaches now: its `meshProxies` that the reach list holds. Both
@@ -384,6 +386,13 @@ export class CardMeshSockets {
         log(`the mesh socket of ${cardId} is closed`);
       }
     }
+    // Sweep orphaned mesh socket folders left behind by cards removed while the daemon was down.
+    const meshRoot = join(data, "m");
+    if (existsSync(meshRoot)) {
+      const wantedDirs = new Set([...wanted].map((cardId) => basename(meshSocketFolder(data, cardId))));
+      for (const entry of readdirSync(meshRoot))
+        if (!wantedDirs.has(entry)) rmSync(join(meshRoot, entry), { recursive: true, force: true });
+    }
     for (const cardId of wanted) {
       if (this.#open.has(cardId)) continue;
       try {
@@ -406,22 +415,22 @@ export class CardMeshSockets {
       (request) => resolveCardMesh(cardMeshPeers(grants, reach, cardId), cardId, request, scheme),
       { ...this.#options, dropHeader: cardMeshDrop },
     );
-    await new Promise<void>((resolve, reject) => {
-      listener.once("error", reject);
-      listener.listen(path, () => {
-        listener.off("error", reject);
-        listener.on("error", (error: Error) =>
-          this.#options.log(`the mesh socket of ${cardId} failed: ${errorText(error)}`),
-        );
-        try {
-          chmodSync(path, 0o666);
+    // Bind under umask 0111 (0777 & ~0111 = 0666) instead of calling chmodSync after listen, so no symlink race can chmod another file.
+    const priorUmask = process.umask(0o111);
+    try {
+      await new Promise<void>((resolve, reject) => {
+        listener.once("error", reject);
+        listener.listen(path, () => {
+          listener.off("error", reject);
+          listener.on("error", (error: Error) =>
+            this.#options.log(`the mesh socket of ${cardId} failed: ${errorText(error)}`),
+          );
           resolve();
-        } catch (error) {
-          stop();
-          reject(error);
-        }
+        });
       });
-    });
+    } finally {
+      process.umask(priorUmask);
+    }
     return { path, stop };
   }
 }

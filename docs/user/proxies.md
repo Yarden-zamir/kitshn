@@ -68,7 +68,7 @@ Point an SDK at the mesh address as its base URL. If the SDK insists on an API k
 
 ## Call it from a Compose container
 
-A Compose app gets its own mesh socket at `$KITSHN_MESH_SOCKET`. kitshn binds its folder into every container of the app at the same path, so the app needs no Compose change, no host network and no credential.
+A Compose app gets its own mesh socket at `$KITSHN_MESH_SOCKET` (`/run/kitshn/mesh.sock`). kitshn binds its folder read-only into every container of the app at `/run/kitshn`, so the app needs no Compose change, no host network and no credential.
 
 The socket reaches only the proxy cards that the app's card links with `uses`, and only while the machine holds `use` on them with no approval or passkey step. It reaches no other card, no peer of the loopback mesh and no route of kitshn. Known limit: no op or recipe field makes that `uses` link yet, so the socket reaches no proxy until one does.
 

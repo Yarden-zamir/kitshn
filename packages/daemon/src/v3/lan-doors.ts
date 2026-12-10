@@ -44,6 +44,7 @@ export class LanDoors {
   readonly #options: LanDoorOptions;
   /** The sync that runs now: each one waits for the one before, so two never bind the same port. */
   #syncing: Promise<void> = Promise.resolve();
+  #stopped = false;
 
   constructor(options: LanDoorOptions) {
     this.#options = options;
@@ -61,6 +62,7 @@ export class LanDoors {
   }
 
   async #sync(wanted: ReadonlyMap<CardId, number>): Promise<void> {
+    if (this.#stopped) return;
     const closing: Promise<void>[] = [];
     for (const [cardId, door] of this.#open)
       if (wanted.get(cardId) !== door.port || door.problem !== null) {
@@ -70,6 +72,7 @@ export class LanDoors {
           this.#options.log(`the LAN door of ${cardId} on port ${door.port} is closed`);
       }
     await Promise.all(closing);
+    if (this.#stopped) return;
     await Promise.all(
       [...wanted]
         .filter(([cardId]) => !this.#open.has(cardId))
@@ -82,6 +85,7 @@ export class LanDoors {
   }
 
   stop(): void {
+    this.#stopped = true;
     for (const door of this.#open.values()) void closeDoor(door);
     this.#open.clear();
   }

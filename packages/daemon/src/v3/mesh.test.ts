@@ -563,6 +563,13 @@ describe("the own mesh socket of a card", () => {
     expect((await sendUnix(socket, "unix", "/anthropic-api/x")).status).toBe(403);
   });
 
+  it("answers 400 on a malformed request target without crashing the daemon (B1)", async () => {
+    const { socket } = await world();
+    expect((await sendUnix(socket, "unix", "//[/x")).status).toBe(400);
+    // The socket stays alive for the next good request.
+    expect((await sendUnix(socket, "unix", "/anthropic-api/ok")).status).toBe(200);
+  });
+
   it("serves a socket only for a card with meshProxies, and deletes it when the card leaves the grant table", async () => {
     const { grants, sockets, data, socket } = await world();
     expect(sockets.cards()).toEqual([C("app")]);
