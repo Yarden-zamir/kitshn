@@ -1,6 +1,16 @@
 // The Rooms store: the server snapshot, the optimistic view over it (`useOptimistic`), the session Undo stack,
 // and the live socket. Every op reloads the snapshot, so the Worker stays the source of truth.
-import type { Card, CardId, ChangeId, Graph, OpInput, OpName, OpResult, RoomId } from "@kitshn/core/client";
+import type {
+  Card,
+  CardId,
+  ChangeId,
+  Graph,
+  GraphInput,
+  OpInput,
+  OpName,
+  OpResult,
+  RoomId,
+} from "@kitshn/core/client";
 import { startTransition, useEffect, useEffectEvent, useOptimistic, useRef, useState } from "react";
 import { LAYOUT_SCOPE } from "../lib/kernel.ts";
 import { OpTransportError, resultNotice } from "../lib/op.ts";
@@ -131,6 +141,13 @@ async function sendCalls(
   return results;
 }
 
+/** Whether `graph` shows the move of `flight` done: its card is in the destination, or gone. */
+function shown(graph: GraphInput | null, flight: Flight): boolean {
+  if (graph === null) return false;
+  const card = graph.cards.find((each) => each.id === flight.cardId);
+  return card === undefined || card.roomId === flight.toRoomId;
+}
+
 /** The session Undo stack after `call` answered `result`. */
 function undoAfter(
   stack: readonly ChangeId[],
@@ -171,6 +188,20 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
   );
   /** The card moves under way, which the map draws as pending moves. Each batch clears independently when it ends. */
   const [flights, setFlights] = useState<readonly Flight[]>([]);
+  /** The map of the last full snapshot that loaded, so a landed flight ends as soon as a snapshot shows it. */
+  const latestGraph = useRef<GraphInput | null>(null);
+  /**
+   * Ends the landed flights that `graph` shows. Limit: a card that another tab moves elsewhere before this tab's reload
+   * lands keeps its ghost until it reaches the destination or goes. Revisit if that shows up in use.
+   */
+  const pruneLanded = (graph: GraphInput) => {
+    latestGraph.current = graph;
+    setFlights((current) =>
+      current.some((flight) => flight.landed === true && shown(graph, flight))
+        ? current.filter((flight) => flight.landed !== true || !shown(graph, flight))
+        : current,
+    );
+  };
 
   /** The runs under way. A live event that lands meanwhile waits: the last run to end reloads once. */
   const running = useRef(0);
@@ -220,6 +251,7 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
     }
     startTransition(() => {
       setSnapshot(keepLive(result.snapshot));
+      pruneLanded(result.snapshot.graph);
       setLoad({ status: "ready" });
     });
   };
@@ -264,23 +296,6 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
     onEvent(event);
   });
 
-  // A landed flight ends once a snapshot shows its card in the destination, or the card is gone.
-  // Limit: another tab that moves the card elsewhere before this tab's reload lands keeps the ghost until the card
-  // reaches the destination again or goes. Revisit if that shows up in use.
-  useEffect(() => {
-    if (snapshot === null) return;
-    setFlights((current) => {
-      if (!current.some((flight) => flight.landed === true)) return current;
-      const roomOf = new Map(snapshot.graph.cards.map((card) => [card.id, card.roomId]));
-      const next = current.filter((flight) => {
-        if (flight.landed !== true) return true;
-        const roomId = roomOf.get(flight.cardId);
-        return roomId !== undefined && roomId !== flight.toRoomId;
-      });
-      return next.length === current.length ? current : next;
-    });
-  }, [snapshot, flights]);
-
   useEffect(() => {
     seenChanges.current.clear();
     void reload();
@@ -319,14 +334,17 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
           : [],
       );
       if (batchFlights.length > 0) setFlights((current) => [...current, ...batchFlights]);
-      /** Ends the flights of the batch. `landed`: the moves that landed keep drawing until a snapshot shows them. */
+      /**
+       * Ends the flights of the batch. `landed`: the moves that landed keep drawing until a snapshot shows them; one
+       * that the latest snapshot already shows ends now.
+       */
       const clearFlights = (landed?: ReadonlySet<CardId>) => {
         if (batchFlights.length > 0)
           setFlights((current) =>
             current.flatMap((flight) =>
               flight.batch !== batch
                 ? [flight]
-                : landed?.has(flight.cardId) === true
+                : landed?.has(flight.cardId) === true && !shown(latestGraph.current, flight)
                   ? [{ ...flight, landed: true }]
                   : [],
             ),
@@ -388,7 +406,10 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
                 : { next: null, failure: null };
           const commit = () => {
             // The snapshot and the end of the flights land in one render, so a moved card replaces its ghost in place.
-            if (reloaded.next !== null) setSnapshot(keepLive(reloaded.next));
+            if (reloaded.next !== null) {
+              setSnapshot(keepLive(reloaded.next));
+              pruneLanded(reloaded.next.graph);
+            }
             const landed = new Set(
               reloaded.next === null && reloaded.failure === null
                 ? calls.flatMap((call, index) =>

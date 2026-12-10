@@ -413,8 +413,10 @@ describe("card menu", () => {
     // Games asks dana: an empty Why sends the move with no intent.
     await userEvent.click(within(await dialog("Ask dana")).getByRole("button", { name: "Send Ask" }));
     expect(call).toHaveBeenCalledWith("card.move", { cardId: "riffle", toRoomId: "games" });
+    // The move waits for dana as a pending Ask: its ghost shows in Games and the card stays.
+    expect(await screen.findByRole("button", { name: /^riffle waits to move into Games/ })).toBeTruthy();
 
-    fireEvent.contextMenu(tile(/^riffle/), { clientX: 40, clientY: 40 });
+    fireEvent.contextMenu(tile(/^riffle, /), { clientX: 40, clientY: 40 });
     await userEvent.click(screen.getByRole("menuitem", { name: "Access Matrix" }));
     expect(await dialog("Access for riffle")).toBeTruthy();
   });
