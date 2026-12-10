@@ -120,8 +120,12 @@ export interface StoreApps {
     readonly appKey: string;
     readonly env: EnvSchema;
     readonly previewStores: Readonly<Record<string, string | null>>;
-    /** The `stores` bags of the app: every key of each goes to the app. */
+    /** The `secrets` cards of the app (vaults, then itself), below its params: every key of each goes to the app. */
+    readonly secrets?: readonly string[];
+    /** The `stores` bags of the app, over its params: every key of each goes to the app. */
     readonly stores?: readonly string[];
+    /** The names of the `KITSHN_<KEY>` params of its last deploy, which kitshn does not hold. */
+    readonly params?: readonly string[];
   } | null;
   /** Every app card with a stored recipe. */
   appCards(): readonly CardId[];
@@ -257,9 +261,10 @@ function valueAccess(config: StoresConfig) {
 
   /**
    * The production values that an app card gets from its stored recipe: its `env` keys (with the defaults of value
-   * keys) and every key of its `stores` bags. `required`: the keys that nothing gives, which have no default and are
-   * not optional, so a deploy needs a `KITSHN_<KEY>` param for them. `denied`: a problem is a key that the caller may
-   * not read. Null for a card with no stored recipe.
+   * keys) and every key of its `secrets` cards and `stores` bags. `required`: the keys that nothing gives, which have
+   * no default and are not optional, and the keys that only a `KITSHN_<KEY>` param of the last deploy gives, so a deploy
+   * needs the workflow for them. `denied`: a problem is a key that the caller may not read. Null for a card with no
+   * stored recipe.
    */
   async function prodEnv(
     cardId: CardId,
@@ -279,16 +284,29 @@ function valueAccess(config: StoresConfig) {
     const values: Record<string, string> = {};
     const problems: string[] = [];
     let denied = false;
-    for (const bag of stored.stores ?? []) {
+    // Lowest first, as the CLI orders them: the `secrets` cards, the params (which kitshn does not hold), the `stores`
+    // bags, then the typed env.
+    const fromBags = new Set<string>();
+    const secretsCards = stored.secrets ?? [];
+    for (const bag of [...secretsCards, ...(stored.stores ?? [])]) {
       if (!exists(bag) || !runs(cardTarget(bag as CardId), "control", SECRETS_READ_ALL)) {
         problems.push(`the store ${bag} is not readable: every key of it needs ${SECRETS_READ_ALL}`);
         denied = true;
         continue;
       }
-      for (const key of keysOf(bag)) values[key] = (await plain(bag, key)) ?? "";
+      const isBag = !secretsCards.includes(bag);
+      for (const key of keysOf(bag)) {
+        values[key] = (await plain(bag, key)) ?? "";
+        if (isBag) fromBags.add(key);
+      }
     }
     const resolved = await envValues({ cardId, env: stored.env, bindings, previewSwap: {} }, stores, false);
     Object.assign(values, resolved.values);
+    // A key that a param gave and no store bag or typed key gives now has its value only in the workflow, so a
+    // redeploy goes back there instead of starting the app without it or with a `secrets` card's value.
+    const fromParams = (stored.params ?? []).filter(
+      (key) => !fromBags.has(key) && !Object.hasOwn(resolved.values, key) && stored.env[key] === undefined,
+    );
     problems.push(...resolved.problems.map((each) => `${each.key} ${each.message}`));
     denied ||= resolved.problems.some((each) => each.denied);
     const required: string[] = [];
@@ -297,6 +315,10 @@ function valueAccess(config: StoresConfig) {
       if (spec === undefined || spec.kind === "literal") continue;
       if (spec.kind === "value" && spec.default !== undefined) values[key] = spec.default;
       else if (spec.optional !== true) required.push(key);
+    }
+    for (const key of fromParams) {
+      delete values[key];
+      required.push(key);
     }
     return { values, required, problems, denied, bindings };
   }
@@ -491,18 +513,31 @@ export function valuesPlugins(config: StoresConfig): Plugin[] {
           if (!all && shown.length === 0)
             throw new PluginError("refused", `You may not list the keys of ${input.cardId}.`);
           const meta = metaOf(input.cardId);
+          const { preview } = context.caller;
+          // A preview sees a plain value as a preview reads it (`valueFor`): its preview value, the value of a key that
+          // allows previews, or none, so a production-only value never reaches a pull request run.
+          const shownValue = async (key: string) => {
+            if (!preview) return (await plain(input.cardId, key)) ?? "";
+            try {
+              return await valueFor(context, input.cardId, key, false);
+            } catch (error) {
+              if (error instanceof PluginError && error.code === "refused") return null;
+              throw error;
+            }
+          };
           const entries = [];
           for (const key of shown) {
             const secret = secretOf(input.cardId, key) === true;
             const previewOverride = rows.get(input.cardId, overrideKey(key)) !== null;
             const readable = !secret && reads(key, false);
+            const value = readable ? await shownValue(key) : null;
             entries.push({
               key,
               secret,
               allowInPreviews: allowsPreview(meta, key),
               previewOverride,
-              ...(readable ? { value: (await plain(input.cardId, key)) ?? "" } : {}),
-              ...(readable && previewOverride
+              ...(value === null ? {} : { value }),
+              ...(readable && previewOverride && !preview
                 ? { previewValue: (await plain(input.cardId, overrideKey(key))) ?? "" }
                 : {}),
             });
@@ -518,6 +553,11 @@ export function valuesPlugins(config: StoresConfig): Plugin[] {
         input: Schema.Struct({
           cardId: CardIdSchema,
           keys: Schema.NullOr(Schema.Array(Key).check(Schema.isUnique(), Schema.isMinLength(1))),
+          /**
+           * Leave out the keys that a preview may not read (not for previews, no preview value) instead of refusing them
+           * all, for the keys of a whole card that a preview deploy takes.
+           */
+          skipBlocked: Schema.optionalKey(Schema.Boolean),
         }),
         output: Schema.Struct({
           values: Schema.Record(Schema.String, Schema.String),
@@ -553,8 +593,9 @@ export function valuesPlugins(config: StoresConfig): Plugin[] {
               blocked.push(key);
             }
           }
-          // A workload that starts without some of its keys fails later and less clearly, so all or nothing.
-          if (blocked.length > 0)
+          // A workload that starts without some of its keys fails later and less clearly, so all or nothing, unless
+          // the caller asked to leave them out.
+          if (blocked.length > 0 && input.skipBlocked !== true)
             throw new PluginError(
               "refused",
               `Not for previews and with no preview value: ${blocked.join(", ")} of ${input.cardId}.`,

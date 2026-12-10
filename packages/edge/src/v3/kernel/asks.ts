@@ -54,6 +54,8 @@ const TransitionSchema = Schema.Struct({
   toPlaceId: Schema.String,
   /** What kitshn retires, such as `Worker script kitshn-app-x`. */
   retire: Schema.String,
+  /** What the move deletes for good, such as `KV namespace CACHE`: nothing for a Compose app, whose volumes stay. */
+  deletes: Schema.Array(Schema.String),
   hostnames: Schema.Array(Schema.String),
 });
 

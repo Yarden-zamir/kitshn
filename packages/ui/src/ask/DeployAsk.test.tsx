@@ -155,6 +155,11 @@ describe("move-to-site Ask", () => {
     expect(screen.getByTestId("deploy-move").textContent).toBe("Worker · place-edge→Site · place-edge");
     expect(screen.getByText(/Retires the Worker script kitshn-blog/)).toBeTruthy();
     expect(screen.getByText("blog.example.com")).toBeTruthy();
+    // The data that the move deletes for good, named before the approval.
+    const deletes = screen.getByTestId("deploy-deletes").textContent;
+    expect(deletes).toContain("cannot be undone");
+    expect(deletes).toContain("KV namespace CACHE");
+    expect(deletes).toContain("any Durable Object data of the Worker");
     // Nothing to pick: no Room menu, no Wires, no Duration strip.
     expect(screen.queryByRole("button", { name: /^Room:/ })).toBeNull();
     expect(screen.queryByRole("group", { name: "Duration" })).toBeNull();

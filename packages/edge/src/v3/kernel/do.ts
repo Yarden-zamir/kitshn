@@ -1681,7 +1681,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private async machineRedeploy(
     cardId: CardId,
     placeId: CardId,
-    caller: { readonly memberId: MemberId; readonly passkey: boolean },
+    caller: {
+      readonly memberId: MemberId;
+      readonly passkey: boolean;
+      readonly cause?: { readonly deliveryId: string; readonly depth: number };
+    },
     input: { readonly releaseTag: string; readonly env: Record<string, string> },
   ): Promise<{ jobId: string; releaseTag: string }> {
     const bridge = this.bridge();
@@ -1706,6 +1710,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       createdAt: Date.now(),
     };
     save(job);
+    if (caller.cause !== undefined) store.putJobCause(sql, job.id, caller.cause);
     let output: unknown;
     try {
       output = await bridge.machineCall(placeId, cardId, "compose.rollback", caller.memberId, input);

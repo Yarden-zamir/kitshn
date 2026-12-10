@@ -63,6 +63,7 @@ import { sessionKey as newSessionKey } from "./session.ts";
 import { stats, windowOf } from "./stats.ts";
 import {
   FIELD_TARGETS,
+  PLUGIN_FIELDS,
   PLUGIN_KIND,
   cardOf,
   ensuredDriverOf,
@@ -263,8 +264,9 @@ async function appEnv(
 
 /**
  * The keys of the `secrets` cards of a compose or cf-app app: each vault card, then the app's own card, the later
- * winning a key. In a pull request run, `previews.stores` swaps or drops a vault card, and a card gives only the keys
- * that allow previews or hold a preview value (`secrets.list`), so a production-only key never reaches a preview.
+ * winning a key. In a pull request run, `previews.stores` swaps or drops a vault card, and `secrets.inject` leaves out
+ * the keys that do not allow previews and hold no preview value (`skipBlocked`), so a production-only key never
+ * reaches a preview and the preview still starts.
  */
 async function cardSecrets(
   client: OpClient,
@@ -283,21 +285,11 @@ async function cardSecrets(
   ];
   const values: Record<string, string> = {};
   for (const cardId of cards) {
-    let keys: string[] | null = null;
-    if (preview) {
-      const listed = await callData(client, "secrets.list", { cardId });
-      if (!isRecord(listed) || !Array.isArray(listed["keys"]))
-        return fail("secrets.list answered with no keys.");
-      keys = listed["keys"].flatMap((entry: unknown) =>
-        isRecord(entry) &&
-        typeof entry["key"] === "string" &&
-        (entry["allowInPreviews"] === true || entry["previewOverride"] === true)
-          ? [entry["key"]]
-          : [],
-      );
-      if (keys.length === 0) continue;
-    }
-    const data = await callData(client, "secrets.inject", { cardId, keys });
+    const data = await callData(client, "secrets.inject", {
+      cardId,
+      keys: null,
+      ...(preview ? { skipBlocked: true } : {}),
+    });
     if (!isRecord(data) || !isRecord(data["values"])) return fail("secrets.inject answered with no values.");
     for (const [key, value] of Object.entries(data["values"])) values[key] = String(value);
   }
@@ -617,7 +609,7 @@ async function ensureCard(
   field: PluginField,
   app: App,
   io: CliIo,
-): Promise<string> {
+): Promise<{ readonly cardId: string; readonly pendingMove: PendingMove | null }> {
   const driver = ensuredDriverOf(field) ?? fail(`unreachable: ${key} has a card of its own.`);
   const inActions = io.env["GITHUB_ACTIONS"] === "true";
   // Every field with a driver names its address in `hostname`, and a machine field its machines in `runsOn`.
@@ -647,7 +639,52 @@ async function ensureCard(
   // A card that moved from a Worker or a Compose app to a site: what kitshn retired, and what is left to do.
   for (const line of Array.isArray(data["moved"]) ? data["moved"] : [])
     io.err(`kitshn: ${key}: moved ${data["cardId"]} to a site: ${String(line)}.`);
-  return data["cardId"];
+  const pending = data["pendingMove"];
+  const from = isRecord(pending) ? pending["from"] : null;
+  const pendingMove: PendingMove | null =
+    isRecord(pending) && (from === "cf-worker" || from === "compose") && typeof pending["note"] === "string"
+      ? { from, note: pending["note"] }
+      : null;
+  return { cardId: data["cardId"], pendingMove };
+}
+
+/** A pull request run of an app that moves to a site on the merge: the driver that its card still runs. */
+interface PendingMove {
+  readonly from: "cf-worker" | "compose";
+  readonly note: string;
+}
+
+/** Removes the preview card `previewId` of a closed pull request, with the ops of the driver that it runs. */
+async function removePreview(client: OpClient, previewId: string, field: "compose" | "cf-app" | "site") {
+  const call = async (name: string, input: Record<string, unknown>) => {
+    const answer = await client.call(name, input);
+    if (!answer.ok && !("error" in answer && answer.error.code === "not-found")) dataOf(client, name, answer);
+  };
+  if (field === "compose") await call("compose.remove", { cardId: previewId, volumes: true });
+  else if (field === "cf-app") await call("cf-app.teardown", { cardId: previewId });
+  // The files of a preview site: its R2 objects on place-edge, or its releases on its machine.
+  else if (await onMachine(client, previewId)) await call("site.remove", { cardId: previewId });
+  else await call("files.delete", { cardId: previewId, path: null });
+}
+
+/**
+ * Builds a site and lists its files. It runs before `deploy.ensure_card`, which may retire the Worker or Compose app of
+ * a card that moves to a site, so a failed build leaves production as it was.
+ */
+function buildSite(
+  dir: string,
+  key: string,
+  label: string,
+  site: NonNullable<App["site"]>,
+  artifact: Artifact | null,
+  io: CliIo,
+): { readonly folder: string; readonly paths: string[] } {
+  prepareArtifact(dir, key, label, site.output, site.build !== undefined, artifact, io.env, io);
+  if (site.build !== undefined && artifact === null) runBuild(dir, site.build);
+  const folder = join(dir, site.output);
+  const paths = siteFiles(folder);
+  if (paths.length === 0) return fail(`The site folder ${site.output} has no files.`);
+  return { folder, paths };
 }
 
 /** The parts of a `suggest` that kitshn did not make, so the owner can make them on the map. */
@@ -695,12 +732,18 @@ async function deployApp(
     }
   }
 
+  const built =
+    field === "site" && !(preview && gh.action === "closed")
+      ? buildSite(dir, key, label, app.site!, artifact, io)
+      : null;
   const ownCardId = cardOf(key, app);
-  const prodCardId =
-    ownCardId ??
-    (isEnsuredField(field)
-      ? await ensureCard(client, key, field, app, io)
-      : fail(`unreachable: ${key} has no card.`));
+  const prod =
+    ownCardId === null
+      ? isEnsuredField(field)
+        ? await ensureCard(client, key, field, app, io)
+        : fail(`unreachable: ${key} has no card.`)
+      : { cardId: ownCardId, pendingMove: null };
+  const prodCardId = prod.cardId;
   let targetCardId = prodCardId;
   const done = (lines: string[]) => ({ cardId: targetCardId, prodCardId, lines });
   let environment = "prod";
@@ -711,24 +754,16 @@ async function deployApp(
     environment = `pr-${pr}`;
     if (gh.action === "closed") {
       const previewId = previewCardIdOf(prodCardId, pr);
-      if (field === "compose") {
-        const rm = await client.call("compose.remove", { cardId: previewId, volumes: true });
-        if (!rm.ok && !("error" in rm && rm.error.code === "not-found")) dataOf(client, "compose.remove", rm);
-      } else if (field === "cf-app") {
-        const td = await client.call("cf-app.teardown", { cardId: previewId });
-        if (!td.ok && !("error" in td && td.error.code === "not-found"))
-          dataOf(client, "cf-app.teardown", td);
-      } else if (field === "site") {
-        // The files of a preview site: its R2 objects on place-edge, or its releases on its machine.
-        const name = (await onMachine(client, previewId)) ? "site.remove" : "files.delete";
-        const rm = await client.call(name, {
-          cardId: previewId,
-          ...(name === "files.delete" ? { path: null } : {}),
-        });
-        if (!rm.ok && !("error" in rm && rm.error.code === "not-found")) dataOf(client, name, rm);
-      }
+      // A preview made before the recipe moved to a site still runs the driver of the production card.
+      const from = prod.pendingMove?.from;
+      const runs = from === undefined ? field : PLUGIN_FIELDS.find((each) => ensuredDriverOf(each) === from);
+      if (runs === "compose" || runs === "cf-app" || runs === "site") await removePreview(client, previewId, runs);
       await callData(client, "deploy.preview_remove", { cardId: prodCardId, pr });
       return done([`removed preview pr-${pr} (${previewId})`]);
+    }
+    if (prod.pendingMove !== null) {
+      io.out(`kitshn: ${label}skipped (${prod.pendingMove.note}).`);
+      return null;
     }
     const ensured = (await callData(client, "deploy.preview_ensure", {
       cardId: prodCardId,
@@ -891,11 +926,7 @@ async function deployApp(
     }
     case "site": {
       const site = app.site!;
-      prepareArtifact(dir, key, label, site.output, site.build !== undefined, artifact, io.env, io);
-      if (site.build !== undefined && artifact === null) runBuild(dir, site.build);
-      const folder = join(dir, site.output);
-      const paths = siteFiles(folder);
-      if (paths.length === 0) return fail(`The site folder ${site.output} has no files.`);
+      const { folder, paths } = built ?? buildSite(dir, key, label, site, artifact, io);
       // A site on a machine takes its folder as one release over a Session; a site on place-edge takes each file.
       const active = site.active;
       if (await onMachine(client, targetCardId)) {
@@ -1057,7 +1088,7 @@ async function deploy(target: remote.Remote, dir: string, only: string | null): 
   // Only a production deploy stores the recipe and keeps its subscriptions in step: a preview or a skipped branch never
   // changes them, and kitshn refuses event ops to a pull request run.
   const production = gh.eventName !== "pull_request" && Object.keys(cards).length > 0;
-  if (production) await saveRecipe(client, io, loaded, cards);
+  if (production) await saveRecipe(client, io, loaded, cards, Object.keys(deployParams.values));
   const synced = production
     ? await syncSubscriptions(
         client,
@@ -1076,8 +1107,14 @@ async function deploy(target: remote.Remote, dir: string, only: string | null): 
  * A production deploy stores its compiled recipe on the Worker (`deploy.recipe_save`), so the map, MCP and agents read
  * it without running repo code. A preview never stores one. A failure only warns: the apps are deployed.
  */
-async function saveRecipe(client: OpClient, io: CliIo, loaded: LoadedRecipe, cards: Record<string, string>) {
-  const answer = await client.call("deploy.recipe_save", snapshotOf(loaded, cards, io.env));
+async function saveRecipe(
+  client: OpClient,
+  io: CliIo,
+  loaded: LoadedRecipe,
+  cards: Record<string, string>,
+  params: readonly string[],
+) {
+  const answer = await client.call("deploy.recipe_save", snapshotOf(loaded, cards, io.env, params));
   if (!answer.ok)
     io.err(
       `kitshn: warning: the compiled recipe was not stored (${"error" in answer ? answer.error.message : "it waits for approval"}).`,

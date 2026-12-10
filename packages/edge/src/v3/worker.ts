@@ -67,7 +67,7 @@ import {
   webhookSignatureValid,
   type WebhookFact,
 } from "./plugins/github-webhook.ts";
-import { sqlAllowedRuns, sqlCards, sqlCfKv } from "./plugins/sql.ts";
+import { sqlAllowedRuns, sqlCards, sqlCfKv, sqlWorkerScriptOwners } from "./plugins/sql.ts";
 import { valuesPlugins } from "./plugins/stores.ts";
 import { cloudflareClient, tokenApi } from "./reconcile/client.ts";
 import { PASS_PARAM, SESSION_PATH } from "@kitshn/core";
@@ -264,6 +264,7 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
             api: cloudflareApi(env.CLOUDFLARE_API_TOKEN),
             cards,
             kv: sqlCfKv(sql),
+            scriptOwners: sqlWorkerScriptOwners(sql),
             accessOf: (cardId) => {
               const rows = sql
                 .exec<{ kind: string; key: string; aud: string }>(

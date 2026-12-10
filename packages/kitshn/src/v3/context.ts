@@ -81,6 +81,11 @@ export const RecipeSnapshot = Schema.Struct({
   apps: Schema.Record(Schema.String, Schema.Unknown),
   /** The card of each app key that the deploy reached. */
   cards: Schema.Record(Schema.String, Schema.String),
+  /**
+   * The names (never the values) of the `KITSHN_<KEY>` params of the deploy. kitshn holds no param, so a redeploy from
+   * the map sends an app whose env a param gave back to its workflow (`deploy.redeploy`).
+   */
+  params: Schema.optionalKey(Schema.Array(Schema.String)),
   at: Schema.Number,
 });
 export type RecipeSnapshot = typeof RecipeSnapshot.Type;

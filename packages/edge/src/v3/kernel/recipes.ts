@@ -86,11 +86,12 @@ export interface CardEnv {
   readonly env: EnvSchemaType;
   /** `previews.stores` of the app: a store swapped for another one, or left out, in previews. */
   readonly previewStores: Readonly<Record<string, string | null>>;
-  /**
-   * The cards whose every key goes to the app, the later winning a key: the vault cards of `secrets`, the app card
-   * itself when `secrets` is set, then the `stores` bags.
-   */
+  /** The cards of `secrets` whose every key goes to the app, the later winning a key: its vault cards, then itself. */
+  readonly secrets: readonly string[];
+  /** The `stores` bags of the app: every key of each goes to the app, over the `secrets` cards and the params. */
   readonly stores: readonly string[];
+  /** The names of the `KITSHN_<KEY>` params of the last deploy, which win over the `secrets` cards. */
+  readonly params: readonly string[];
 }
 
 const strings = (value: unknown): string[] =>
@@ -114,10 +115,9 @@ export function envOfCard(sql: SqlStorage, cardId: CardId): CardEnv | null {
     appKey: entry[0],
     env: decoded._tag === "Some" ? decoded.value : {},
     previewStores: swap._tag === "Some" ? swap.value : {},
-    stores: [
-      ...(fields["secrets"] === undefined ? [] : [...strings(fields["secrets"]), prodId]),
-      ...strings(fields["stores"]),
-    ],
+    secrets: fields["secrets"] === undefined ? [] : [...strings(fields["secrets"]), prodId],
+    stores: strings(fields["stores"]),
+    params: strings(stored.current.params),
   };
 }
 

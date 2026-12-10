@@ -306,6 +306,20 @@ function MoveAsk({
             Keeps its id, Room {deploy.roomName}, Wires and keys. Retires the {transition.retire}.
           </p>
         </section>
+        {transition.deletes.length > 0 && (
+          <section className="ask-part deploy-env" aria-label="Deletes" data-testid="deploy-deletes">
+            <span className="label">
+              Deletes <span className="tag warning">cannot be undone</span>
+            </span>
+            <span className="deploy-env-keys">
+              {transition.deletes.map((each) => (
+                <span key={each} className="chip-tag">
+                  {each}
+                </span>
+              ))}
+            </span>
+          </section>
+        )}
         <section className="ask-part deploy-env" aria-label="Hostnames">
           <span className="label">Hostnames</span>
           <span className="deploy-env-keys">

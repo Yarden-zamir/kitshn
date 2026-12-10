@@ -146,7 +146,7 @@ export function demoDeployAsks(now: number): AskView[] {
       card: { id: "blog" as CardId, name: "blog" },
       room: { id: "sites" as RoomId, name: "Sites" },
       command:
-        "deploy.ensure_card blog: move from cf-worker on place-edge to site on place-edge, retire Worker script kitshn-blog, hostnames: blog.example.com",
+        "deploy.ensure_card blog in Room sites: move from cf-worker on place-edge to site on place-edge, retire Worker script kitshn-blog, delete KV namespace CACHE, any Durable Object data of the Worker (cannot be undone), hostnames: blog.example.com",
       placeRunsOn: null,
       choices: null,
       deploy: {
@@ -163,6 +163,7 @@ export function demoDeployAsks(now: number): AskView[] {
           toPlaceId: "place-edge" as CardId,
           toPlaceName: "place-edge",
           retire: "Worker script kitshn-blog",
+          deletes: ["KV namespace CACHE", "any Durable Object data of the Worker"],
           hostnames: ["blog.example.com"],
         },
         rooms: [],

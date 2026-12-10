@@ -19,6 +19,7 @@ import {
 } from "@kitshn/core";
 import { machineDataProblem } from "@kitshn/core/active-site";
 import * as store from "../db/store.ts";
+import { sqlWorkerScriptOwners } from "../plugins/sql.ts";
 import type { Writer } from "./changes.ts";
 
 /** An expected refusal of a capability write; op.ts turns it into an `invalid` answer. */
@@ -54,6 +55,18 @@ export function checkNewCard(
   checkSet(keys, placeId, rulesFor);
   checkWorkloadPlace(capabilities["workload"]?.["driver"], placeId);
   checkDataPlace(capabilities["data"], placeId);
+}
+
+/**
+ * A `cf-worker` workload names no Worker script that another card claims, so `cf-app.teardown` or a move to a site can
+ * never delete the Worker of another card. The name itself is the schema's check (`workerScriptProblem`).
+ */
+export function checkWorkerScriptClaim(sql: SqlStorage, cardId: CardId | null, config: JsonObject | undefined): void {
+  const script = config?.["driver"] === "cf-worker" ? config["script"] : undefined;
+  if (typeof script !== "string") return;
+  const other = sqlWorkerScriptOwners(sql)(script).find((owner) => owner !== cardId);
+  if (other !== undefined)
+    throw new CapabilityError(`The Worker script ${script} belongs to card ${other}.`);
 }
 
 /** A workload runs only where its driver can run (`workloadPlaceProblem`). */
@@ -99,7 +112,10 @@ export function setCapability(
       : card.placeId;
   const keys = [...new Set([...(Object.keys(card.capabilities) as CapabilityKey[]), key])];
   checkSet(keys, placeId, rulesFor);
-  if (key === "workload") checkWorkloadPlace(next.config["driver"], placeId);
+  if (key === "workload") {
+    checkWorkloadPlace(next.config["driver"], placeId);
+    checkWorkerScriptClaim(sql, cardId, next.config);
+  }
   if (key === "data") checkDataPlace(next.config, placeId);
   if (placeId !== card.placeId) writer.cardRow(cardId, { ...card, placeId });
   writer.capability(cardId, key, next);

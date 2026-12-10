@@ -102,6 +102,8 @@ export interface TransitionPart {
   readonly toPlaceName: string;
   /** What kitshn retires, such as `Worker script kitshn-app-x`. */
   readonly retire: string;
+  /** What the move deletes for good, such as `KV namespace CACHE`; empty for a Compose app, whose volumes stay. */
+  readonly deletes: readonly string[];
   readonly hostnames: readonly string[];
 }
 

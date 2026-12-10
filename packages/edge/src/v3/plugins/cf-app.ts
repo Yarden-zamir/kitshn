@@ -1,7 +1,14 @@
 // The `cf-app` edge plugin: a Cloudflare Worker (or Workers Static Assets site) as a card, with a `worker` exposure
 // for its hostnames and the ops `storage`, `assets_session`, `deploy`, `teardown`, `logs` and `logs_live`.
 // `logs_live` returns the URL of a Cloudflare tail, so the browser streams from Cloudflare directly (section 4).
-import { workloadDriver, capabilityConfig, previewOf, externalCapability } from "@kitshn/core";
+import {
+  WORKER_SCRIPT_PATTERN,
+  capabilityConfig,
+  externalCapability,
+  previewOf,
+  workerScriptProblem,
+  workloadDriver,
+} from "@kitshn/core";
 import type { CardId } from "@kitshn/core";
 import { Schema } from "effect";
 import type { LogAnswer } from "@kitshn/core/logs";
@@ -30,7 +37,7 @@ const isLegacyStatic = (card: PluginCard) =>
   capabilityConfig(card, externalCapability(KITSHN2_PLUGIN))?.["type"] === "site.static";
 
 /** A script name that Cloudflare accepts. */
-const Script = Schema.String.check(Schema.isPattern(/^[a-z0-9][a-z0-9-]{0,62}$/));
+const Script = Schema.String.check(Schema.isPattern(WORKER_SCRIPT_PATTERN));
 const Hostname = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(253));
 const Identifier = Schema.String.check(Schema.isPattern(/^[A-Za-z_][A-Za-z0-9_]{0,63}$/));
 
@@ -113,6 +120,8 @@ export interface CfAppConfig {
   readonly api: CloudflareApi;
   readonly cards: CardReader;
   readonly kv?: CfKvStore;
+  /** The other cards whose Worker script is `script` (`sqlWorkerScriptOwners`). Missing: no card claims another's. */
+  readonly scriptOwners?: (script: string) => readonly CardId[];
   /** Optional Access team domain + card audience reader for `KITSHN_ACCESS_*` bindings. */
   readonly accessOf?: (cardId: CardId) => {
     readonly teamDomain: string;
@@ -199,14 +208,38 @@ export function defaultScriptName(cardId: CardId): string {
   return name;
 }
 
+/**
+ * The Worker script of `cardId`, checked before any Cloudflare call names it: a valid name (no `/`, `..`, `?` or
+ * `#` that leaves the API path), not the kitshn Worker, and no script that another card claims. A card that names
+ * one of those could otherwise delete what it does not own.
+ */
+export function validateWorkerScript(
+  cardId: CardId,
+  script: unknown,
+  owners: (script: string) => readonly CardId[] = () => [],
+): string {
+  const problem = workerScriptProblem(script);
+  if (problem !== null) throw new PluginError("invalid", `Card ${cardId}: ${problem}`);
+  const name = script as string;
+  const other = owners(name).find((owner) => owner !== cardId);
+  if (other !== undefined)
+    throw new PluginError("invalid", `Card ${cardId}: the Worker script ${name} belongs to card ${other}.`);
+  return name;
+}
+
 const previewOfCard = (card: PluginCard | null) =>
   card === null ? null : (previewOf(card) as CardId | null);
 
 export function cfAppPlugin(config: CfAppConfig): Plugin {
   const account = `/accounts/${config.accountId}`;
 
-  /** Reads the Worker script name of a `cf-app` or legacy `site.static` card. */
+  /** Reads the checked Worker script name (`validateWorkerScript`) of a `cf-app` or legacy `site.static` card. */
   function scriptOf(cardId: CardId): { readonly script: string; readonly hostnames: readonly string[] } {
+    const found = unsafeScriptOf(cardId);
+    return { ...found, script: validateWorkerScript(cardId, found.script, config.scriptOwners) };
+  }
+
+  function unsafeScriptOf(cardId: CardId): { readonly script: string; readonly hostnames: readonly string[] } {
     const card = config.cards.get(cardId);
     if (card === null) throw new PluginError("not-found", `No card ${cardId}.`);
     if (isLegacyStatic(card)) return { script: defaultScriptName(cardId), hostnames: cardHostnames(card) };
