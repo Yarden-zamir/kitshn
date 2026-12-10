@@ -9,6 +9,7 @@ import {
   useState,
   useTransition,
 } from "react";
+import { LoginToast, useLoginPrompt } from "../lib/login-prompt.tsx";
 import { Button } from "../primitives/Button.tsx";
 import { Toast, ToastRegion } from "../primitives/Toast.tsx";
 import { ApprovalCard, type ApprovalCardProps } from "./ApprovalCard.tsx";
@@ -84,6 +85,7 @@ export function AskApp({ askId, source, moveOf, deployOf }: AskAppProps) {
   );
   const undo = useRef<UndoWindow | null>(null);
   const now = useNow(1000);
+  const loginPrompt = useLoginPrompt();
 
   const reload = () => {
     setLoad({ status: "loading" });
@@ -217,30 +219,33 @@ export function AskApp({ askId, source, moveOf, deployOf }: AskAppProps) {
         move={moveOf?.(ask, now)}
         {...(deployOf === undefined ? {} : { deployOf })}
       />
-      {toast && (
+      {(loginPrompt || toast) && (
         <ToastRegion>
-          <Toast
-            action={
-              toast.undoFor !== null
-                ? { label: "Undo", onClick: () => undo.current?.decide("undo") }
-                : toast.passkeyRetry !== undefined
-                  ? {
-                      label: "Confirm with passkey",
-                      onClick: () => {
-                        const retry = toast.passkeyRetry!;
-                        setToast(null);
-                        startBusy(async () => {
-                          addOptimistic({ id: retry.askId, state: answerState(retry, null, Date.now()) });
-                          await send(retry, true, false);
-                        });
-                      },
-                    }
-                  : undefined
-            }
-            onDismiss={toast.undoFor !== null ? undefined : () => setToast(null)}
-          >
-            {toast.text}
-          </Toast>
+          {loginPrompt && <LoginToast prompt={loginPrompt} />}
+          {toast && (
+            <Toast
+              action={
+                toast.undoFor !== null
+                  ? { label: "Undo", onClick: () => undo.current?.decide("undo") }
+                  : toast.passkeyRetry !== undefined
+                    ? {
+                        label: "Confirm with passkey",
+                        onClick: () => {
+                          const retry = toast.passkeyRetry!;
+                          setToast(null);
+                          startBusy(async () => {
+                            addOptimistic({ id: retry.askId, state: answerState(retry, null, Date.now()) });
+                            await send(retry, true, false);
+                          });
+                        },
+                      }
+                    : undefined
+              }
+              onDismiss={toast.undoFor !== null ? undefined : () => setToast(null)}
+            >
+              {toast.text}
+            </Toast>
+          )}
         </ToastRegion>
       )}
     </>

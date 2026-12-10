@@ -34,10 +34,12 @@ import {
 } from "react";
 import { useNow } from "../ask/AskApp.tsx";
 import type { AskView } from "../ask/model.ts";
-import { PASSKEY_START_PATH, promptPasskeyLogin } from "../lib/op.ts";
+import { LoginPromptAction, LoginToast, loginPromptText, useLoginPrompt } from "../lib/login-prompt.tsx";
+import { PASSKEY_START_PATH, promptPasskeyLogin, type PendingLogin } from "../lib/op.ts";
 import { statsRead } from "../lib/passive.ts";
 import type { LiveStatus } from "../lib/ws.ts";
 import { Button } from "../primitives/Button.tsx";
+import { Dialog } from "../primitives/Dialog.tsx";
 import { DOT_TEXT, Dot, type DotState } from "../primitives/Dot.tsx";
 import { Icon, Logo, type IconName } from "../primitives/Icons.tsx";
 import { OverlayPanel } from "../primitives/OverlayPanel.tsx";
@@ -279,6 +281,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
   const onEventRef = useRef<(event: LiveEvent) => void>(() => {});
   const dispatchEvent = useCallback((event: LiveEvent) => onEventRef.current(event), []);
   const store = useRooms(source, dispatchEvent);
+  const loginPrompt = useLoginPrompt();
   const loadInbox = async (announce: string | null) => {
     // The viewer's own Asks only draw pending moves on the map, so a failed read keeps the last list quietly.
     source.mine().then(setMyAsks, (error: unknown) => console.warn("Could not load your Asks", error));
@@ -1079,31 +1082,57 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
         {askToast && !inboxOpen && (
           <AskToast ask={askToast} onOpen={openInbox} onDismiss={() => setAskToast(null)} />
         )}
-        {store.notice !== null && (
+        {loginPrompt?.kind === "passkey" && <PasskeyDialog prompt={loginPrompt} />}
+        {(loginPrompt?.kind === "session" || store.notice !== null) && (
           <ToastRegion>
-            <Toast
-              action={
-                store.notice.includes(PASSKEY_START_PATH)
-                  ? {
-                      label: "Confirm passkey",
-                      onClick: () => {
-                        void promptPasskeyLogin().then(
-                          () => store.setNotice("Passkey confirmed — retry your change."),
-                          (error: unknown) =>
-                            store.setNotice(error instanceof Error ? error.message : String(error)),
-                        );
-                      },
-                    }
-                  : undefined
-              }
-              onDismiss={() => store.setNotice(null)}
-            >
-              <EntityText text={store.notice} graph={ready} nav={entityNav} />
-            </Toast>
+            {loginPrompt?.kind === "session" && <LoginToast prompt={loginPrompt} />}
+            {store.notice !== null && (
+              <Toast
+                action={
+                  store.notice.includes(PASSKEY_START_PATH)
+                    ? {
+                        label: "Confirm passkey",
+                        onClick: () => {
+                          void promptPasskeyLogin().then(
+                            () => store.setNotice("Passkey confirmed — retry your change."),
+                            (error: unknown) =>
+                              store.setNotice(error instanceof Error ? error.message : String(error)),
+                          );
+                        },
+                      }
+                    : undefined
+                }
+                onDismiss={() => store.setNotice(null)}
+              >
+                <EntityText text={store.notice} graph={ready} nav={entityNav} />
+              </Toast>
+            )}
           </ToastRegion>
         )}
       </div>
     </RoomColors>
+  );
+}
+
+/** The passkey prompt of a request that waits (op.ts): `Confirm passkey` opens the popup on the stack of its click. */
+function PasskeyDialog({ prompt }: { readonly prompt: PendingLogin }) {
+  const confirm = useRef<HTMLButtonElement>(null);
+  // After the Dialog's own effect, whose `showModal` focuses its first button (Cancel).
+  useEffect(() => confirm.current?.focus(), []);
+  return (
+    <Dialog
+      open
+      onClose={prompt.cancel}
+      heading="Confirm your passkey"
+      footer={
+        <>
+          <Button onClick={prompt.cancel}>Cancel</Button>
+          <LoginPromptAction prompt={prompt} buttonRef={confirm} />
+        </>
+      }
+    >
+      <p>{loginPromptText(prompt)}</p>
+    </Dialog>
   );
 }
 
