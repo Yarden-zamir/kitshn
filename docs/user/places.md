@@ -53,6 +53,23 @@ Known limits:
 - The `site.*` data ops (`kv_get`, `rows_list`, `export`, ...) work on `place-edge` only; a site on a machine is reached through its own `/_kitshn/*` routes.
 - On a machine every login is its own person: an identity does not join a person's logins, and a passkey Wire does not count.
 
+## Move an app to a site
+
+A static app that runs as a Worker (`cfApp`) or a Compose app moves to `site()` with one recipe change:
+
+1. Change the app in `kitshn.recipe.ts` to `site({ output: "dist", hostname: ... })`, with the same app key.
+2. Merge the change. The deploy of the default branch exits with code 3 and prints an `/ask` link.
+3. Approve on `/ask`. The page shows the driver and place before and after, what kitshn retires, and the hostnames.
+
+kitshn then reruns the workflow, and the deploy:
+
+- keeps the id, Room, Wires, links and keys of the card,
+- makes it a site on `place-edge`, or with `runsOn` on the machine that runs its Compose app,
+- stops the old Compose project and keeps its volumes, or deletes the old Worker script and its KV namespaces,
+- routes the hostnames to the site, and publishes its files.
+
+When the machine of the Compose app is offline, or kitshn cannot delete the Worker script, the deploy prints what is left to remove. The move needs `control` on the card and on its Room, as a first deploy does: a repo with an `asks` Wire on the Room gets the Ask, and an Owner moves it at once. A pull request run cannot move a card. kitshn moves no Worker onto a machine, and no Compose app to another machine.
+
 ## A machine on the LAN only: `ingress: "lan"`
 
 By default a machine serves its cards through a Cloudflare Tunnel, behind Access (`ingress: "tunnel"`). On a corporate network or a private VM, turn Cloudflare off for every card of the machine:

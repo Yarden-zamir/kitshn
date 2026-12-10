@@ -436,6 +436,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
       requirements: [control(cardTarget(cardId)), control(roomTarget(roomId)), ...zoneNeeds],
       askable: zoneNeeds,
       ...(repoRun === undefined ? {} : { repoRun }),
+      // `gateDeployEnsure` forwards only `deploy` to the Ask, so the move rides there with no Room or Wire to pick.
       deploy: { roomId, missingRoom: null, wires: [], envSummary: [], transition },
       bind: { transition },
       ...(caller.noAsk ? { noAsk: true } : {}),

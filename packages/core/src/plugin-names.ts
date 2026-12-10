@@ -20,6 +20,7 @@ export const MACHINE_BUILT_IN_PLUGINS: readonly string[] = [
 export const BUILT_IN_PLUGINS: readonly string[] = [
   "stores",
   "secrets",
+  "secrets",
   "values",
   "files",
   "site",
@@ -60,6 +61,7 @@ export const APP_FIELDS: readonly string[] = [
   "needs",
   "env",
   "stores",
+  "secrets",
   "previews",
   "backup",
   "actions",
