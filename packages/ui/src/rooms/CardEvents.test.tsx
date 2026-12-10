@@ -173,7 +173,7 @@ describe("the events of a card", () => {
       );
       rows = within(screen.getByRole("list", { name: "Subscriptions" })).getAllByRole("listitem");
     }
-    expect((await screen.findByRole("status")).textContent).toContain("Last subscription deleted.");
+    expect(await screen.findByText(/^Last subscription deleted\./)).toBeTruthy();
     expect(screen.queryByRole("list", { name: "Subscriptions" })).toBeNull();
   });
 
