@@ -1696,6 +1696,8 @@ function undo(
   const caller = callerSession.memberId;
   const change = readChange(sql, changeNumber(changeId));
   if (change === null) throw new OpFailure("not-found", `No change ${changeId}.`);
+  if (change.patch.length === 0)
+    throw new OpFailure("invalid", `Change ${changeId} is an audit record and cannot be undone.`);
   if (touchedLater(sql, change))
     throw new OpFailure(
       "invalid",

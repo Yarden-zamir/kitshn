@@ -364,8 +364,14 @@ export const ComposeBundleInput = Schema.Struct({
   commit: Schema.optionalKey(CommitSha),
 });
 export type ComposeBundleInput = typeof ComposeBundleInput.Type;
-/** The header line of the stdin of `compose.deploy_bundle`. */
-export const BundleHeader = Schema.Struct({ env: Schema.Record(Schema.String, Schema.String) });
+/**
+ * The header line of the stdin of `compose.deploy_bundle`. `secretKeys`: the keys of `env` whose values the Session
+ * output masks (K-1834); missing: none.
+ */
+export const BundleHeader = Schema.Struct({
+  env: Schema.Record(Schema.String, Schema.String),
+  secretKeys: Schema.optionalKey(Schema.Array(Schema.String)),
+});
 export const JobCommand = Schema.Union([UpdateCommand, BackupCommand, RestoreCommand]);
 export type JobCommand = typeof JobCommand.Type;
 
@@ -382,6 +388,11 @@ const ProcessSpec = {
   argv: Schema.Array(Schema.String).check(Schema.isMinLength(1), Schema.isMaxLength(256)),
   cwd: Schema.NullOr(Text),
   env: Env,
+  /**
+   * The keys of `env` whose values are secrets of a store (encrypted rows), which the Worker adds with the store values.
+   * The job-shim masks only their values in the output (K-1834). Missing: none.
+   */
+  secretKeys: Schema.optionalKey(Schema.Array(Schema.String)),
   tty: Schema.Literal(false),
   stdin: Schema.Boolean,
 };

@@ -374,6 +374,8 @@ export const eventOps = {
     output: Schema.Struct({
       /** The keys of the subscription's `secrets` cards, a later card winning a key that two give. */
       secrets: Schema.Record(Schema.String, Schema.String),
+      /** The keys of `secrets` that are secrets (encrypted rows), whose values a handler masks (K-1834). */
+      secretKeys: Schema.Array(Schema.String),
       /** For a `recipe` handler: its repo and a short-lived read token of it; else null. */
       repo: Schema.NullOr(
         Schema.Struct({ fullName: Schema.String, token: Schema.String, expiresAt: Schema.String }),

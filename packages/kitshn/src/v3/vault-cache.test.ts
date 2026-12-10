@@ -157,16 +157,25 @@ describe("the offline vault cache", () => {
     const options = { origin: "https://k.example", keychain, dir, warn: () => {} };
     const mine = openVaultCache({ ...options, identity: "login:a@example.com" });
     const card = { id: "s-1", title: "Personal" };
-    await mine.keep(card, { A: "1", B: "2" }, true, 1000, 0);
-    await mine.keep(card, { A: "1b" }, false, 1000, 500);
-    expect(await mine.lookup("personal", ["A"], 999)).toEqual({ values: { A: "1b" }, expiresAt: 1500 });
-    expect(await mine.lookup("s-1", null, 999)).toEqual({ values: { A: "1b", B: "2" }, expiresAt: 1000 });
+    await mine.keep(card, { values: { A: "1", B: "2" }, secretKeys: new Set(["A"]) }, true, 1000, 0);
+    await mine.keep(card, { values: { A: "1b" }, secretKeys: new Set(["A"]) }, false, 1000, 500);
+    // The cache keeps which key is a secret, so an offline `vault run` masks only it.
+    expect(await mine.lookup("personal", ["A"], 999)).toEqual({
+      values: { A: "1b" },
+      secretKeys: new Set(["A"]),
+      expiresAt: 1500,
+    });
+    expect(await mine.lookup("s-1", null, 999)).toEqual({
+      values: { A: "1b", B: "2" },
+      secretKeys: new Set(["A"]),
+      expiresAt: 1000,
+    });
     expect(
       await openVaultCache({ ...options, identity: "login:b@example.com" }).lookup("s-1", ["A"], 1),
     ).toBeNull();
     expect(await mine.lookup("s-1", ["B"], 1000)).toBeNull();
     expect(await mine.lookup("s-1", null, 1000)).toBeNull();
-    expect(await mine.lookup("s-1", ["A"], 1000)).toEqual({ values: { A: "1b" }, expiresAt: 1500 });
+    expect((await mine.lookup("s-1", ["A"], 1000))?.values).toEqual({ A: "1b" });
     expect(await mine.lookup("s-1", ["A"], 1500)).toBeNull();
     // The ended entry left the disk at that read.
     expect(readdirSync(dir)).toEqual([]);
@@ -188,7 +197,13 @@ describe("the offline vault cache", () => {
       dir,
       warn: () => {},
     });
-    await cache.keep({ id: "s-1", title: "One" }, { A: "1" }, true, HOUR, 0);
+    await cache.keep(
+      { id: "s-1", title: "One" },
+      { values: { A: "1" }, secretKeys: new Set() },
+      true,
+      HOUR,
+      0,
+    );
     locked = true;
     expect(await cache.lookup("s-1", ["A"], 1)).toBeNull();
     expect(readdirSync(dir)).toHaveLength(1);
@@ -209,8 +224,9 @@ describe("the offline vault cache", () => {
       dir: vaultCacheDir(env),
       warn: () => {},
     });
-    await cache.keep({ id: "s-1", title: "One" }, { A: "1" }, true, HOUR, Date.now());
-    await cache.keep({ id: "s-2", title: "Two" }, { B: "2" }, false, HOUR, Date.now());
+    const read = (values: Record<string, string>) => ({ values, secretKeys: new Set<string>() });
+    await cache.keep({ id: "s-1", title: "One" }, read({ A: "1" }), true, HOUR, Date.now());
+    await cache.keep({ id: "s-2", title: "Two" }, read({ B: "2" }), false, HOUR, Date.now());
     const calls: unknown[] = [];
     const client = {
       server: "https://k.example/x",

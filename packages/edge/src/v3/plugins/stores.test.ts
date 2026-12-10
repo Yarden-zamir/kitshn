@@ -230,6 +230,8 @@ describe("universal secrets and values", () => {
     await set("PLAIN", "3", false);
     expect(await call("secrets.inject", { cardId: "app", keys: null })).toEqual({
       values: { A: "1", PROD: "2", PLAIN: "3" },
+      // Only the encrypted keys: a plain value is never masked in output (K-1834).
+      secretKeys: ["A", "PROD"],
       offlineCacheTtlMs: 2 * 60 * 60_000,
     });
     // A read that needed a passkey or an approved Ask is never cached for keyless offline reads.

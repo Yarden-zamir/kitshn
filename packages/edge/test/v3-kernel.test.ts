@@ -3768,7 +3768,7 @@ describe("deploy previews and OIDC isolation", () => {
     const pr42 = { ...people.ci, preview: true, oidcPr: 42 };
     expect((await op(object, pr42, "secrets.inject", { cardId: "vault", keys: null })).body).toEqual({
       ok: true,
-      data: { values: { TOKEN: "pr-value" }, offlineCacheTtlMs: null },
+      data: { values: { TOKEN: "pr-value" }, secretKeys: ["TOKEN"], offlineCacheTtlMs: null },
     });
     // The read gives no control: a pull request run still controls only its own preview card,
     // and cannot bind a vault secret via proxy.configure either.
@@ -6021,6 +6021,10 @@ describe("events, subscriptions and deliveries (event ops)", () => {
       (await op(object, "ana", "secrets.set", { cardId: "vault", key: "TOKEN", value: "s3", preview: false }))
         .body.ok,
     ).toBe(true);
+    expect(
+      (await op(object, "ana", "values.set", { cardId: "vault", key: "MODE", value: "prod", preview: false }))
+        .body.ok,
+    ).toBe(true);
     const withSecrets = { ...crashed, secrets: ["vault"] };
     const created = await op(object, "ana", "subscriptions.create", withSecrets);
     await op(object, mac, "events.publish", crash("c1"));
@@ -6032,8 +6036,10 @@ describe("events, subscriptions and deliveries (event ops)", () => {
     };
     expect([claimed.credentials, claimed.timeoutMs]).toEqual([true, DEFAULT_HANDLER_TIMEOUT_MS]);
     const lease = { deliveryId: claimed.deliveryId, attempt: claimed.attempt };
+    // Only the encrypted key is named a secret, so a handler masks no plain value (K-1834).
     expect((await op(object, mac, "deliveries.credentials", lease)).body.data).toEqual({
-      secrets: { TOKEN: "s3" },
+      secrets: { TOKEN: "s3", MODE: "prod" },
+      secretKeys: ["TOKEN"],
       repo: null,
     });
     expect(

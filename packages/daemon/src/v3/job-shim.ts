@@ -4,7 +4,8 @@
 // 1. It reads `ShimSpec` as JSON on stdin, starts the program as the leader of its own process group, writes
 //    `shim.json` and answers one line on stdout: `{"ready":true}` or `{"error":"..."}`. It writes nothing more there.
 // 2. It writes the first `SPOOL_MAX_BYTES` of stdout and stderr to the spool files `out` and `err` (mode 0600), and
-//    the end of the program to `exit.json`, then it exits.
+//    the end of the program to `exit.json`, then it exits. K-1834: each value of `maskValues` shows as `[secret]` in
+//    both files and in every frame, as the shim masks the output before it keeps or sends any of it.
 // 3. Both sides of the socket send Session frames (`session.ts` of `@kitshn/core`), each after its length as a u32. The shim
 //    sends `stdout`, `stderr` and `exit`; the daemon sends `stdin`, `close` (the end of stdin) and `signal`. One
 //    connection at a time: a new one replaces the old. A slow reader slows the program down, as a pipe does.
@@ -17,6 +18,7 @@ import {
   decodeFrame,
   encodeFrame,
 } from "@kitshn/core/client";
+import { createSecretByteScrubber } from "@kitshn/core";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, closeSync, openSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
@@ -63,6 +65,8 @@ export interface ShimSpec {
   readonly stdin: boolean;
   /** Stop the program (TERM, then KILL after the grace) once it ran this long. The shim holds the timer, so a daemon restart keeps it. */
   readonly timeoutMs?: number;
+  /** Values masked as `[secret]` in stdout and stderr before the spool and the daemon get them (`maskValues`). */
+  readonly maskValues?: readonly string[];
 }
 
 /** `shim.json`: written once the program runs. */
@@ -319,6 +323,13 @@ export async function runJobShim(folder: string): Promise<void> {
   const pump = async (stream: ReadableStream<Uint8Array>, file: "out" | "err") => {
     const channel = file === "out" ? "stdout" : "stderr";
     const reader = stream.getReader();
+    const scrubber = createSecretByteScrubber(spec.maskValues ?? []);
+    const keep = async (chunk: Uint8Array) => {
+      const room = SPOOL_MAX_BYTES - kept[file];
+      if (room > 0) kept[file] += writeSync(spool[file], chunk, 0, Math.min(room, chunk.byteLength));
+      for (let start = 0; start < chunk.byteLength; start += OUTPUT_FRAME_BYTES)
+        await send({ channel, stream: 0, bytes: chunk.subarray(start, start + OUTPUT_FRAME_BYTES) });
+    };
     let timer: ReturnType<typeof setTimeout> | undefined;
     const grace = () => {
       timer = setTimeout(() => void reader.cancel().catch(() => {}), PIPE_GRACE_MS);
@@ -330,16 +341,14 @@ export async function runJobShim(folder: string): Promise<void> {
         const read = await reader.read();
         reading.delete(grace);
         clearTimeout(timer);
-        if (read.done) return;
-        const chunk = read.value;
-        const room = SPOOL_MAX_BYTES - kept[file];
-        if (room > 0) kept[file] += writeSync(spool[file], chunk, 0, Math.min(room, chunk.byteLength));
-        for (let start = 0; start < chunk.byteLength; start += OUTPUT_FRAME_BYTES)
-          await send({ channel, stream: 0, bytes: chunk.subarray(start, start + OUTPUT_FRAME_BYTES) });
+        if (read.done) break;
+        await keep(scrubber.push(read.value));
       }
     } catch {
       // The pipe broke.
     }
+    // The tail that the scrubber held, in case it was the start of a secret.
+    await keep(scrubber.flush()).catch(() => {});
   };
   await connected;
   const pumps = Promise.all([pump(child.stdout, "out"), pump(child.stderr, "err")]);

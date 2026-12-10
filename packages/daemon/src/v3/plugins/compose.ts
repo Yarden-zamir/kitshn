@@ -2,6 +2,7 @@
 // at `$KITSHN_DEFAULT_SOCKET` (`$KITSHN_SOCKET_DIR/default.sock`), so no host port is taken (K-607); a recipe may name
 // a free loopback port instead. Releases, blue/green slots and rollbacks are in compose-release.ts (#384).
 import { COMMIT_SHA, DEPLOY_STRATEGIES, type CardId } from "@kitshn/core/client";
+import { createSecretScrubber, expandSecretVariants, scrubSecrets, secretValuesOf } from "@kitshn/core";
 import { Schema } from "effect";
 import {
   closeSync,
@@ -76,6 +77,8 @@ const MAX_OUTPUT_CHARS = 64 * 1024;
 const Strategy = Schema.Literals(DEPLOY_STRATEGIES);
 const Commit = Schema.String.check(Schema.isPattern(COMMIT_SHA));
 const Env = Schema.Record(Schema.String, Schema.String);
+/** The keys of `env` that are secrets, whose values the output and the error of a deploy mask (K-1834). Missing: none. */
+const SecretKeys = Schema.optionalKey(Schema.Array(Schema.String));
 const DeployInput = Schema.Struct({
   compose: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(MAX_COMPOSE_BYTES)),
   /**
@@ -83,6 +86,7 @@ const DeployInput = Schema.Struct({
    * each service gets them (K-822), and `${VAR}` in the Compose file reads them too.
    */
   env: Env,
+  secretKeys: SecretKeys,
   /** `KITSHN_RECIPE` and `KITSHN_ENVIRONMENT`. Optional, so a CLI from before them still deploys. */
   recipeKey: Schema.optionalKey(Text),
   environment: Schema.optionalKey(Text),
@@ -109,6 +113,7 @@ const RollbackInput = Schema.Struct({
   releaseTag: Schema.optionalKey(Text),
   /** The values that the release starts with: the Worker reads them from the stores, or the caller sends them. */
   env: Schema.optionalKey(Env),
+  secretKeys: SecretKeys,
 });
 
 /** The Compose apps of a data folder, from their records. Reads files only: no Docker. */
@@ -436,13 +441,17 @@ const BUNDLE_HEADER_MAX_BYTES = 1024 * 1024;
 
 /**
  * Takes the stdin of `compose.deploy_bundle`: its first line is the JSON header (the env of the app), and the rest the
- * tar.gz bundle, which goes to `archiveFile` as it comes. Answers the env and the size of the bundle.
+ * tar.gz bundle, which goes to `archiveFile` as it comes. Answers the env, its secret keys and the size of the bundle.
  */
 export async function receiveBundle(
   stdin: AsyncIterable<Uint8Array>,
   archiveFile: string,
   maxBytes = MAX_BUNDLE_BYTES,
-): Promise<{ readonly env: Readonly<Record<string, string>>; readonly bytes: number }> {
+): Promise<{
+  readonly env: Readonly<Record<string, string>>;
+  readonly secretKeys: readonly string[];
+  readonly bytes: number;
+}> {
   let head = new Uint8Array(0);
   let header: typeof BundleHeader.Type | null = null;
   let bytes = 0;
@@ -475,7 +484,7 @@ export async function receiveBundle(
   }
   if (header === null) throw new Error("the Session ended before the bundle header.");
   if (bytes === 0) throw new Error("the Session sent no bundle.");
-  return { env: header.env, bytes };
+  return { env: header.env, secretKeys: header.secretKeys ?? [], bytes };
 }
 
 /**
@@ -498,8 +507,15 @@ export async function deployComposeSession(
 ): Promise<ExitStatus> {
   const encoder = new TextEncoder();
   let output: Promise<void> = Promise.resolve();
-  const emit = (text: string) => {
-    output = output.then(() => io.write(encoder.encode(text), "stdout"));
+  const write = (text: string) => {
+    if (text !== "") output = output.then(() => io.write(encoder.encode(text), "stdout"));
+  };
+  // The secrets of the app env show as `[secret]` from the moment the header brings them.
+  let scrubber = createSecretScrubber([]);
+  const emit = (text: string) => write(scrubber.push(text));
+  const end = async () => {
+    write(scrubber.flush());
+    await output;
   };
   try {
     projectOf(cardId);
@@ -509,7 +525,8 @@ export async function deployComposeSession(
       const stage = mkdtempSync(join(folder, "src-"));
       const archiveFile = join(stage, ".kitshn-bundle.tar.gz");
       try {
-        const { env, bytes } = await receiveBundle(io.stdin, archiveFile);
+        const { env, secretKeys, bytes } = await receiveBundle(io.stdin, archiveFile);
+        scrubber = createSecretScrubber(secretValuesOf(env, secretKeys));
         emit(`kitshn: received the source bundle of ${cardId} (${Math.round(bytes / 1024)} KB).\n`);
         // Known limit: the check reads the whole archive (at most MAX_BUNDLE_BYTES) and its tar (at most
         // MAX_BUNDLE_TAR_BYTES) into memory. Revisit if bundles grow past a few hundred MB.
@@ -562,14 +579,27 @@ export async function deployComposeSession(
       }
     });
     emit(`kitshn: ${cardId} runs release ${deploy.releaseTag}.\n`);
-    await output;
+    await end();
     return { code: 0, signal: null, deploy };
   } catch (error) {
     emit(`${errorText(error)}\n`);
-    await output;
+    await end();
     return { code: 1, signal: null };
   }
 }
+
+/** The error of a failed rollout with the tail of its output, with the secrets of the app env masked. */
+const failedRollout = (
+  error: unknown,
+  output: string,
+  input: { readonly env?: Readonly<Record<string, string>>; readonly secretKeys?: readonly string[] },
+) =>
+  new Error(
+    scrubSecrets(
+      `${errorText(error)}${output.trim() === "" ? "" : `\n${output.trim()}`}`,
+      expandSecretVariants(secretValuesOf(input.env ?? {}, input.secretKeys ?? [])),
+    ),
+  );
 
 export interface ComposeOptions {
   readonly data: string;
@@ -652,7 +682,7 @@ export function composePlugin({
                 preview,
               ),
             ).catch((error: unknown) => {
-              throw new Error(`${errorText(error)}${output.trim() === "" ? "" : `\n${output.trim()}`}`);
+              throw failedRollout(error, output, input);
             });
             return {
               service: plan.record.service,
@@ -699,7 +729,7 @@ export function composePlugin({
                 app.preview ?? null,
               ),
             ).catch((error: unknown) => {
-              throw new Error(`${errorText(error)}${output.trim() === "" ? "" : `\n${output.trim()}`}`);
+              throw failedRollout(error, output, input);
             });
             const { releaseTag, previousReleaseTag, commit, imageDigest, strategy, retainedReleases } =
               deploy;

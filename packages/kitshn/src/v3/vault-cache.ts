@@ -169,7 +169,15 @@ export function osKeychain(env: Env): KeychainStore | null {
 /** One key of a card with its own end: a read of some keys refreshes only those keys. */
 export interface CachedKey {
   readonly value: string;
+  /** An encrypted key, whose value `vault run` masks (K-1834). Missing reads as a secret: in doubt, mask. */
+  readonly secret?: boolean;
   readonly expiresAt: number;
+}
+
+/** The values of a store and the keys among them that are secrets, as `secrets.inject` answers them. */
+export interface StoreValues {
+  readonly values: Record<string, string>;
+  readonly secretKeys: ReadonlySet<string>;
 }
 export interface VaultCacheEntry {
   /** The title of the card, so an offline `vault get <name>` finds it by name. */
@@ -191,14 +199,14 @@ export interface VaultCache {
     name: string,
     keys: readonly string[] | null,
     now: number,
-  ): Promise<{ readonly values: Record<string, string>; readonly expiresAt: number } | null>;
+  ): Promise<(StoreValues & { readonly expiresAt: number }) | null>;
   /**
    * Keeps what kitshn answered for a card: `ttlMs` null drops its entry. A `full` read replaces the keys; a read of
    * some keys refreshes only them.
    */
   keep(
     card: { readonly id: string; readonly title: string },
-    values: Readonly<Record<string, string>>,
+    read: StoreValues,
     full: boolean,
     ttlMs: number | null,
     now: number,
@@ -380,17 +388,21 @@ export function openVaultCache(options: {
       if (!wanted.every((each) => Object.hasOwn(entry.keys, each))) return null;
       return {
         values: Object.fromEntries(wanted.map((each) => [each, entry.keys[each]!.value])),
+        secretKeys: new Set(wanted.filter((each) => entry.keys[each]!.secret !== false)),
         expiresAt: Math.min(...wanted.map((each) => entry.keys[each]!.expiresAt)),
       };
     },
-    async keep(card, values, full, ttlMs, now) {
+    async keep(card, stored, full, ttlMs, now) {
       if (ttlMs === null) return drop(card.id);
       const entries = await read();
       if (entries === "unavailable") return;
       const current = live(entries, now);
       const before = current[card.id];
       const fresh = Object.fromEntries(
-        Object.entries(values).map(([name, value]) => [name, { value, expiresAt: now + ttlMs }]),
+        Object.entries(stored.values).map(([name, value]) => [
+          name,
+          { value, secret: stored.secretKeys.has(name), expiresAt: now + ttlMs },
+        ]),
       );
       const entry: VaultCacheEntry = {
         title: card.title,
@@ -461,7 +473,7 @@ export async function readThrough(
   card: { readonly id: string; readonly title: string },
   keys: readonly string[] | null,
   now: number,
-): Promise<Record<string, string>> {
+): Promise<StoreValues> {
   let answer;
   try {
     answer = await client.call("secrets.inject", { cardId: card.id, keys });
@@ -475,9 +487,15 @@ export async function readThrough(
   const values = Object.fromEntries(
     Object.entries(data["values"]).map(([key, value]) => [key, String(value)]),
   );
+  const named = data["secretKeys"];
+  // Fail closed: an answer that names no secret keys masks every value.
+  const read: StoreValues = {
+    values,
+    secretKeys: new Set(Array.isArray(named) ? named.map(String) : Object.keys(values)),
+  };
   const ttl = data["offlineCacheTtlMs"];
-  await cache?.keep(card, values, keys === null, typeof ttl === "number" && ttl > 0 ? ttl : null, now);
-  return values;
+  await cache?.keep(card, read, keys === null, typeof ttl === "number" && ttl > 0 ? ttl : null, now);
+  return read;
 }
 
 /**

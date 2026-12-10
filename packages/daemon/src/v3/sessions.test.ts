@@ -159,7 +159,8 @@ describe("processOf", () => {
       service: "web",
       argv: ["rake", "db:migrate"],
       cwd: "/app",
-      env: { TOKEN: "s3cret" },
+      env: { TOKEN: "s3cret", MODE: "production" },
+      secretKeys: ["TOKEN"],
       tty: false,
       stdin: false,
     };
@@ -175,6 +176,8 @@ describe("processOf", () => {
       "/app",
       "-e",
       "TOKEN",
+      "-e",
+      "MODE",
       // A service named like a flag stays the service.
       "--",
       "web",
@@ -182,7 +185,9 @@ describe("processOf", () => {
       "db:migrate",
     ]);
     expect(process.argv.join(" ")).not.toContain("s3cret");
-    expect(process.env).toEqual({ PATH: "/bin", TOKEN: "s3cret" });
+    expect(process.env).toEqual({ PATH: "/bin", TOKEN: "s3cret", MODE: "production" });
+    // Only the store secrets are masked in the output: a plain value and the daemon's own environment are not.
+    expect(process.maskValues).toEqual(["s3cret"]);
     // A blue/green app runs its Action in the slot that serves now.
     const slotted = processOf(action as Extract<JobSpec, { kind: "action" }>, "/home/me", {}, () => "shop-g");
     expect(slotted.argv.slice(0, 4)).toEqual(["docker", "compose", "-p", "shop-g"]);
