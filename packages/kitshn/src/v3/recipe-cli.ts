@@ -235,12 +235,14 @@ export function snapshotOf(
   loaded: LoadedRecipe,
   cards: Readonly<Record<string, string>>,
   env: Readonly<Record<string, string | undefined>>,
+  params: readonly string[] = [],
 ): Omit<RecipeSnapshot, "at"> {
   return {
     source: { commit: env["GITHUB_SHA"] ?? null, sha256: loaded.sha256 },
     inputs: { zone: loaded.inputs.zone, zones: [...loaded.inputs.zones], repo: { ...loaded.inputs.repo } },
     apps: storedApps(loaded.apps),
     cards: { ...cards },
+    ...(params.length === 0 ? {} : { params: [...params].sort() }),
   };
 }
 

@@ -3749,6 +3749,55 @@ describe("introspection ops (plugins.list, state.read, diagnostics.read)", () =>
 });
 
 describe("deploy previews and OIDC isolation", () => {
+  it("keeps a production-only plain value out of secrets.list and secrets.inject in a pull request run", async () => {
+    const object = await seed();
+    await inDb(object, (sql) =>
+      putWire(
+        sql,
+        wire("w-ci-vault", { targetKind: "card", targetId: "vault", who: "ci", level: "control" }),
+      ),
+    );
+    for (const [key, value, preview] of [
+      ["PROD_URL", "https://prod.example.com", false],
+      ["PUBLIC", "shown", false],
+      ["PUBLIC", "shown-in-pr", true],
+    ] as const)
+      expect((await op(object, "ana", "values.set", { cardId: "vault", key, value, preview })).body.ok).toBe(
+        true,
+      );
+    const meta = await op(object, "ana", "card.set_capability", {
+      cardId: "vault",
+      capability: "values_meta",
+      config: { keys: { PROD_URL: { allowInPreviews: false } } },
+    });
+    expect(meta.body.ok).toBe(true);
+    const pr42 = { ...people.ci, preview: true, oidcPr: 42 };
+    const listed = (await op(object, pr42, "secrets.list", { cardId: "vault" })).body.data as {
+      keys: { key: string; value?: string; previewValue?: string }[];
+    };
+    const entry = (key: string) => listed.keys.find((each) => each.key === key);
+    expect(entry("PROD_URL")).toMatchObject({ allowInPreviews: false });
+    expect(entry("PROD_URL")?.value).toBeUndefined();
+    // A preview sees the value that it would read: the preview value, and no production value beside it.
+    expect(entry("PUBLIC")?.value).toBe("shown-in-pr");
+    expect(entry("PUBLIC")?.previewValue).toBeUndefined();
+    // The production read still shows both.
+    const prod = (await op(object, "ana", "secrets.list", { cardId: "vault" })).body.data as typeof listed;
+    expect(prod.keys.find((each) => each.key === "PROD_URL")?.value).toBe("https://prod.example.com");
+
+    // All or nothing by default; skipBlocked leaves the production-only key out instead.
+    expect((await op(object, pr42, "secrets.inject", { cardId: "vault", keys: null })).body.error?.code).toBe(
+      "refused",
+    );
+    const skipped = await op(object, pr42, "secrets.inject", {
+      cardId: "vault",
+      keys: null,
+      skipBlocked: true,
+    });
+    expect(skipped.body.data?.["values"]).toEqual(expect.objectContaining({ PUBLIC: "shown-in-pr" }));
+    expect(skipped.body.data?.["values"]).not.toHaveProperty("PROD_URL");
+  });
+
   it("lets a pull request run read keys where its Wires reach, with the preview rules of each key", async () => {
     const object = await seed();
     // ci reads the keys of vault and controls nothing.

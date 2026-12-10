@@ -72,7 +72,8 @@ import {
   type RepoPreviewPolicy,
 } from "../plugins/github.ts";
 import { RegistryError, createRegistry, type Registry } from "../plugins/registry.ts";
-import { sqlAllowedRuns, sqlCards, sqlValues } from "../plugins/sql.ts";
+import { sqlAllowedRuns, sqlCards, sqlCfKv, sqlValues } from "../plugins/sql.ts";
+import { retireWorker } from "../plugins/cf-app.ts";
 import {
   answerableAsks,
   answersAsk,
@@ -113,7 +114,7 @@ import {
   type Backups,
   type BucketLister,
 } from "./backup.ts";
-import { deployPlugin } from "./deploy.ts";
+import { deployPlugin, type DeployPluginConfig } from "./deploy.ts";
 import { claimedHostnames } from "./hosts.ts";
 import {
   syncZoneCards,
@@ -1990,14 +1991,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         cloudflareApiConfigured: this.accountApi() !== null,
       }),
     });
-    const bridge = this.bridge();
     const publish = (events: readonly Broadcast[]) => this.publish(events);
     const deploy = deployPlugin({
       sql,
       storage: this.ctx.storage,
       askKey: () => this.askKey(),
       machineStatus: (placeId) => this.machineStatus(placeId),
-      bridge,
+      bridge: this.deployBridge(),
       publish,
       scheduleReconcile: () => this.reconcileSoon(),
       validateHostnames: (cardId, hostnames, claimant) =>
@@ -2014,6 +2014,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       },
       machinePlugins: (placeId) => this.bridge()?.report(placeId).plugins ?? [],
       reservedTargets: () => this.reservedTargets(),
+      retireWorker: async (cardId, script) => {
+        const account = this.accountApi();
+        if (account === null) throw new Error("this kitshn has no Cloudflare account");
+        await retireWorker(account, account.accountId, sqlCfKv(sql), cardId, script);
+      },
       redeploy: {
         env: async (cardId, caller) => {
           const env = await this.appEnvOf(cardId, caller);
@@ -2093,6 +2098,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private cloudflare(): CloudflareConfig | null {
     if (this.cloudflareOnce === undefined) this.cloudflareOnce = this.createCloudflare();
     return this.cloudflareOnce;
+  }
+
+  /** The daemon calls of the deploy ops; the kernel tests, which have no `/connect`, fake them. */
+  protected deployBridge(): DeployPluginConfig["bridge"] {
+    return this.bridge();
   }
 
   private bridge(): ConnectBridge | null {

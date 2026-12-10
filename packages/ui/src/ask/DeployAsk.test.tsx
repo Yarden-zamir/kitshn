@@ -28,7 +28,7 @@ function renderDeploy(ask: AskView) {
   return onAnswer;
 }
 
-const [missingRoom, existingRoom] = demoDeployAsks(NOW) as [AskView, AskView];
+const [missingRoom, existingRoom, moveToSite] = demoDeployAsks(NOW) as [AskView, AskView, AskView];
 const summary = () => screen.getByTestId("deploy-summary").textContent;
 const wire = (label: string) =>
   within(screen.getByRole("list", { name: "Wires of the new card" }))
@@ -146,5 +146,32 @@ describe("first-deploy Ask", () => {
     expect(screen.getByRole("button", { name: "Room: Sites" })).toBeTruthy();
     expect(await screen.findByText(/Anyone on the internet gets USE/)).toBeTruthy();
     expect(summary()).toBe("riffle-api → Sites · 2 Wires");
+  });
+});
+
+describe("move-to-site Ask", () => {
+  it("shows the driver and place before and after, what kitshn retires and the hostnames, and approves once", async () => {
+    const onAnswer = renderDeploy(moveToSite);
+    expect(screen.getByTestId("deploy-move").textContent).toBe("Worker · place-edge→Site · place-edge");
+    expect(screen.getByText(/Retires the Worker script kitshn-blog/)).toBeTruthy();
+    expect(screen.getByText("blog.example.com")).toBeTruthy();
+    // The data that the move deletes for good, named before the approval.
+    const deletes = screen.getByTestId("deploy-deletes").textContent;
+    expect(deletes).toContain("cannot be undone");
+    expect(deletes).toContain("KV namespace CACHE");
+    expect(deletes).toContain("any Durable Object data of the Worker");
+    // Nothing to pick: no Room menu, no Wires, no Duration strip.
+    expect(screen.queryByRole("button", { name: /^Room:/ })).toBeNull();
+    expect(screen.queryByRole("group", { name: "Duration" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: /^Approve · Move/ }));
+    expect(onAnswer).toHaveBeenCalledWith({
+      askId: "ask-move-to-site",
+      answer: "approve",
+      duration: "once",
+      targetScope: "card",
+      opScope: "op",
+      room: { roomId: "sites" },
+      wires: [],
+    });
   });
 });
