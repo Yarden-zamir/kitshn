@@ -20,6 +20,9 @@ name: kitshn deploy
 #
 # KITSHN_<NAME> GitHub secrets and variables are forwarded to Compose and Worker apps as <NAME>, merged with any
 # the typed `env` of `kitshn.recipe.ts`, which comes first.
+#
+# The runner masks each KITSHN_* secret as it is. `kitshn deploy` registers `::add-mask::` for their encoded forms
+# (base64, URL, JSON) and for every store value that kitshn hands the run, before the recipe or a build prints anything.
 on:
   workflow_call:
     inputs:
@@ -103,6 +106,7 @@ jobs:
           cd "$RUNNER_TEMP"
           gh release download "edge-$version" -R Yarden-zamir/kitshn -p kitshn.mjs -p SHA256SUMS --clobber
           grep ' kitshn.mjs$' SHA256SUMS | sha256sum -c -
+      # The CLI masks the secrets (`::add-mask::` on stderr) before the recipe or a build runs.
       - name: kitshn deploy
         env:
           SERVER: ${{ inputs.server }}

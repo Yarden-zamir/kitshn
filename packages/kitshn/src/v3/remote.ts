@@ -1,7 +1,7 @@
 // The remote commands of the CLI: `run`, `do`, `ssh`, `forward`, `connect`, `cp`, `jobs`,
 // `asks`, `login` and the Session of `logs --live`. Each calls one op, and a Pass in its answer opens a Session
 // (session.ts). A machine name resolves to its place card through `state.read`.
-import { ACTION_NAME } from "@kitshn/core";
+import { ACTION_NAME, ghAddMaskLines } from "@kitshn/core";
 import type { SessionGrant } from "@kitshn/core/client";
 import { SESSION_CLOSE, sessionHostname } from "@kitshn/core/client";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
@@ -12,7 +12,7 @@ import { constants, tmpdir } from "node:os";
 import { basename, dirname, join, posix, resolve } from "node:path";
 import type { Writable } from "node:stream";
 import { CliError, errorText, fail } from "../cli-error.ts";
-import { hasOidc, opClient, serviceToken, type Fetch, type OpClient } from "./client.ts";
+import { hasOidc, opClient, serviceToken, type CallOptions, type Fetch, type OpClient } from "./client.ts";
 import { EXIT, callData, isRecord, usage, type CliIo, type LocalSignal } from "./common.ts";
 import {
   ACCESS_TOKEN_HEADER,
@@ -43,6 +43,42 @@ export interface Remote {
   readonly io: CliIo;
   readonly fetch: Fetch;
   readonly login: LoginStore;
+}
+
+// ── GitHub Actions masks ────────────────────────────────────────────────────
+
+/**
+ * In a GitHub Actions run, registers each value and its encoded forms as a mask (`::add-mask::`), so the log of the
+ * run shows `***` wherever a later step prints one. The commands go to stderr, which the runner reads as well, so a
+ * piped stdout (`kitshn vault get ... | tool`) gets only the value.
+ */
+export function githubMask(io: CliIo, values: readonly string[]) {
+  if (io.env["GITHUB_ACTIONS"] !== "true") return;
+  for (const line of ghAddMaskLines(values)) io.err(line);
+}
+
+/** The ops whose answer hands the caller the values of a store, in `value` or `values` of the data. */
+const VALUE_OPS: ReadonlySet<string> = new Set(["secrets.read", "secrets.inject", "stores.env"]);
+
+const answerValues = (data: unknown): string[] => {
+  if (!isRecord(data)) return [];
+  if (typeof data["value"] === "string") return [data["value"]];
+  return isRecord(data["values"]) ? Object.values(data["values"]).map(String) : [];
+};
+
+/**
+ * A client that, in a GitHub Actions run, masks every store value that an answer hands it (`githubMask`). Known
+ * limit: those answers do not say which key is a secret, so a plain value of a store is masked too; revisit when
+ * `secrets.inject` and `stores.env` name their secret keys.
+ */
+export function githubMasked(client: OpClient, io: CliIo): OpClient {
+  if (io.env["GITHUB_ACTIONS"] !== "true") return client;
+  const call = async (name: string, input: unknown, options?: CallOptions) => {
+    const answer = await client.call(name, input, options);
+    if (answer.ok && VALUE_OPS.has(name)) githubMask(io, answerValues(answer.data));
+    return answer;
+  };
+  return { server: client.server, call } as OpClient;
 }
 
 // ── Machines and cards ──────────────────────────────────────────────────────

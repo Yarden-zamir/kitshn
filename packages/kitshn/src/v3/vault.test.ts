@@ -204,6 +204,36 @@ describe("kitshn vault run", () => {
     expect(await running).toBe(128 + 15);
   });
 
+  it("masks the values in the output of a pipe, split or encoded, and leaves a terminal alone", async () => {
+    const secret = "s3cret-v4lue";
+    const print = `process.stdout.write("out ${secret.slice(0, 5)}"); setTimeout(() => { process.stdout.write("${secret.slice(5)} ${btoa(secret)}\\n"); console.error("err ${secret}"); }, 50)`;
+    const answer = () => run({ values: { TOKEN: secret, SHORT: "abc" } });
+    expect(await cli(["vault", "run", "personal", "--", process.execPath, "-e", print], answer)).toBe(EXIT.ok);
+    expect(Buffer.concat(bytes).toString()).toBe("out [secret] [secret]\n");
+    expect(err).toEqual(["err [secret]"]);
+    // A terminal gets the output as it is, and no mask commands outside GitHub Actions.
+    await server?.close();
+    err = [];
+    expect(
+      await cli(["vault", "run", "personal", "--", process.execPath, "-e", "1"], answer, { stdoutTTY: true }),
+    ).toBe(EXIT.ok);
+    expect(err).toEqual([]);
+  });
+
+  it("registers GitHub Actions masks on stderr before the command runs, and masks its output there", async () => {
+    const secret = "s3cret-v4lue";
+    const answer = () => run({ values: { TOKEN: secret } });
+    const print = `console.log(process.env.TOKEN)`;
+    const code = await cli(["vault", "run", "personal", "--", process.execPath, "-e", print], answer, {
+      env: { GITHUB_ACTIONS: "true" },
+      stdoutTTY: true,
+    });
+    expect(code).toBe(EXIT.ok);
+    expect(err).toContain(`::add-mask::${secret}`);
+    expect(err).toContain(`::add-mask::${btoa(secret)}`);
+    expect(Buffer.concat(bytes).toString()).toBe("[secret]\n");
+  });
+
   it("needs a command, and prints the /ask link and exits 3 when a store waits for approval", async () => {
     expect(await cli(["vault", "run", "personal"], () => run({ values: {} }))).toBe(EXIT.usage);
     expect(await cli(["vault", "run", "personal", "--", "true"], () => ask("a1"))).toBe(EXIT.asked);
@@ -219,6 +249,15 @@ describe("kitshn vault get, set and delete", () => {
     expect(ops()[0]?.input).toEqual({ cardId: "s-personal", keys: ["TOKEN"] });
     expect(Buffer.concat(bytes).toString()).toBe("abc\n  ");
     expect(out).toEqual([]);
+  });
+
+  it("get in GitHub Actions masks the value on stderr and pipes it as it is", async () => {
+    const answer = () => run({ values: { TOKEN: "s3cret-v4lue" } });
+    expect(
+      await cli(["vault", "get", "personal", "TOKEN"], answer, { env: { GITHUB_ACTIONS: "true" } }),
+    ).toBe(EXIT.ok);
+    expect(err).toContain("::add-mask::s3cret-v4lue");
+    expect(Buffer.concat(bytes).toString()).toBe("s3cret-v4lue");
   });
 
   it("set reads the value from stdin, cutting one trailing line break unless --raw", async () => {

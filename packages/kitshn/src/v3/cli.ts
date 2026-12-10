@@ -133,10 +133,11 @@ interface DeployParams {
 
 /**
  * Reads `KITSHN_<NAME>` GitHub secrets and variables from `$KITSHN_PARAMS_JSON` (written by the workflow) and removes
- * the file before the recipe or any build command runs.
+ * the file before the recipe or any build command runs. The runner masks the secrets as they are; their encoded forms
+ * get masks here (`githubMask`).
  */
-function readDeployParams(env: Readonly<Record<string, string | undefined>>): DeployParams {
-  const file = env["KITSHN_PARAMS_JSON"];
+function readDeployParams(io: CliIo): DeployParams {
+  const file = io.env["KITSHN_PARAMS_JSON"];
   delete process.env["KITSHN_PARAMS_JSON"];
   if (!file) return { values: {}, secrets: {} };
   if (!existsSync(file)) fail(`the params file ${file} is missing; the workflow and the CLI do not match.`);
@@ -158,6 +159,7 @@ function readDeployParams(env: Readonly<Record<string, string | undefined>>): De
       values[name] = value;
     }
   }
+  remote.githubMask(io, Object.values(secrets));
   return { values, secrets };
 }
 
@@ -409,7 +411,7 @@ async function apply(
   machine: string | undefined,
 ): Promise<number> {
   const { client, io } = target;
-  const params = readDeployParams(io.env);
+  const params = readDeployParams(io);
   const loaded = loadRecipe(dir, io, contextZones(await deployContext(client), io), params.secrets);
   if (only !== null && !Object.hasOwn(loaded.apps, only)) return usage(`No app has the key ${only}.`);
   const place = await applyMachine(target, machine);
@@ -952,7 +954,7 @@ async function deployApp(
 async function deploy(target: remote.Remote, dir: string, only: string | null): Promise<number> {
   const { client, io } = target;
   // Before the recipe runs: the params file leaves the disk, so no repo code reads it.
-  const deployParams = readDeployParams(io.env);
+  const deployParams = readDeployParams(io);
   const context = await deployContext(client);
   const loaded = loadRecipe(dir, io, contextZones(context, io), deployParams.secrets);
   const apps = loaded.apps;
@@ -1145,7 +1147,7 @@ async function rollback(
 ) {
   let env: Record<string, string> | undefined;
   if (existsSync(join(dir, RECIPE_FILE))) {
-    const deployParams = readDeployParams(io.env);
+    const deployParams = readDeployParams(io);
     const loaded = loadRecipe(dir, io, contextZones(await deployContext(client), io), deployParams.secrets);
     const app = Object.entries(loaded.apps).find(([key, each]) => cardOf(key, each) === cardId)?.[1];
     if (app !== undefined) env = (await appEnv(client, app, cardId, false, deployParams.values)).values;
@@ -1343,7 +1345,7 @@ function serverOf(serverFlag: string | undefined, io: CliIo, call: CallOptions) 
   const store = io.login ?? systemStore(io.env);
   const auth = io.credentials ?? credentials(server, io.env, fetcher, store);
   const target: remote.Remote = {
-    client: opClient(server, auth, fetcher, call),
+    client: remote.githubMasked(opClient(server, auth, fetcher, call), io),
     io,
     fetch: fetcher,
     login: store,

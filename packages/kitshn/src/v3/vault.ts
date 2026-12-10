@@ -1,12 +1,15 @@
 // `kitshn vault`: the secrets and values of any card from a shell, through the `secrets` ops. `run` puts them into the
-// environment of one local command; `set` takes its value from stdin only, so a secret never shows in the argument list
-// of a process. A card that opts in to the offline cache (vault-cache.ts) is also kept, encrypted, for when kitshn is
+// environment of one local command, and masks them in its output unless that goes straight to a terminal; `set` takes
+// its value from stdin only, so a secret never shows in the argument list of a process. A card that opts in to the offline cache (vault-cache.ts) is also kept, encrypted, for when kitshn is
 // unreachable; `set` and `delete` drop that copy.
+import { createSecretByteScrubber } from "@kitshn/core";
 import { spawn } from "node:child_process";
 import { constants } from "node:os";
+import type { Readable } from "node:stream";
 import { CliError, errorText, fail } from "../cli-error.ts";
 import { AskedError, EXIT, callData, isRecord, usage, type LocalSignal } from "./common.ts";
-import { readState, type CardRef, type Remote } from "./remote.ts";
+import { githubMask, readState, stderrOf, type CardRef, type Remote } from "./remote.ts";
+import type { Sink } from "./session.ts";
 import { isUnreachable, readThrough, slugOf, vaultCacheFor, type VaultCache } from "./vault-cache.ts";
 
 export { slugOf };
@@ -129,6 +132,17 @@ async function injected(
 const exitOf = (code: number | null, signal: NodeJS.Signals | null) =>
   code ?? 128 + (signal === null ? 0 : (constants.signals[signal] ?? 0));
 
+/** Copies a pipe of the child to `sink` with each of `values` masked as `[secret]`. */
+async function maskedCopy(stream: Readable, sink: Sink, values: readonly string[]) {
+  const scrubber = createSecretByteScrubber(values);
+  for await (const chunk of stream as AsyncIterable<Uint8Array>) {
+    const out = scrubber.push(chunk);
+    if (out.byteLength > 0) await sink(out);
+  }
+  const tail = scrubber.flush();
+  if (tail.byteLength > 0) await sink(tail);
+}
+
 async function runWith(
   remote: Remote,
   cache: VaultCache | null,
@@ -140,8 +154,31 @@ async function runWith(
   if (names.length === 0) return usage("vault run needs a store, such as vault run personal -- <command>.");
   const [command, ...args] = argv;
   if (command === undefined) return usage("vault run needs a command after --.");
-  const env = { ...io.env, ...(await injected(remote, cache, names)) };
-  const child = spawn(command, args, { cwd: io.cwd, env, stdio: "inherit" });
+  const values = await injected(remote, cache, names);
+  const env = { ...io.env, ...values };
+  // Every injected value is masked: `secrets.inject` does not say which keys are secrets. A terminal gets the output
+  // as it is, so a person keeps colors and prompts; a pipe, a file or a GitHub Actions log gets it masked.
+  const ci = io.env["GITHUB_ACTIONS"] === "true";
+  const masks = ci || io.stdoutTTY !== true ? Object.values(values) : [];
+  githubMask(io, masks);
+  const child = spawn(command, args, {
+    cwd: io.cwd,
+    env,
+    stdio: masks.length === 0 ? "inherit" : ["inherit", "pipe", "pipe"],
+  });
+  const copies =
+    masks.length === 0
+      ? Promise.resolve()
+      : Promise.all([
+          maskedCopy(child.stdout!, io.write, masks),
+          maskedCopy(child.stderr!, stderrOf(io), masks),
+        ]).catch((error: unknown) => {
+          // The local output closed: the command stops, as it would on a broken pipe.
+          child.kill("SIGTERM");
+          throw error;
+        });
+  // A command that cannot start rejects first; its copies end with it.
+  copies.catch(() => {});
   // On a TTY, the foreground process group already delivers SIGINT to the child on Ctrl-C; forwarding a second
   // SIGINT would trigger force-quit in tools like docker compose or vitest. Still catch INT so this wrapper stays alive
   // to return the child's exit code, and always forward TERM (or INT when not on a TTY).
@@ -151,10 +188,12 @@ async function runWith(
       child.kill(`SIG${name}`);
     }) ?? (() => {});
   try {
-    return await new Promise<number>((done, failed) => {
+    const code = await new Promise<number>((done, failed) => {
       child.once("error", (error) => failed(new CliError(`cannot run ${command}: ${errorText(error)}`)));
       child.once("close", (code, signal) => done(exitOf(code, signal)));
     });
+    await copies;
+    return code;
   } finally {
     stop();
   }
