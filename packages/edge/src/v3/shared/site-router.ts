@@ -581,7 +581,11 @@ async function data(
   }
   if (method === "GET") {
     const row = await backend.getRow(name, id!);
-    if (row === null) return fail(404, "not-found", `No row ${id} in ${name}.`);
+    // As `writeRow`: an author-only reader is refused whether the row exists or not, so ids of others never leak.
+    if (row === null)
+      return ruleAllows(rules.read, caller, null)
+        ? fail(404, "not-found", `No row ${id} in ${name}.`)
+        : refuseRule(site, `read ${name}`);
     return ruleAllows(rules.read, caller, row.createdBy)
       ? rowResponse(row)
       : refuseRule(site, `read ${name}`);

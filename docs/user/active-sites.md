@@ -348,6 +348,7 @@ kitshn.kv("status").subscribe(({ value }) => {
 
 - Every write sends `X-Kitshn-Requested: 1` from a page of the same origin. The SDK does it. No route sends CORS headers, so no other site reads an answer.
 - A Pause refuses every write and hook call. Reads and open live sockets keep working.
+- On `GET`, `PATCH`, and `DELETE`, a caller who may touch only the rows or files that it wrote (an `author` rule) gets the same refusal for a missing id as for an id of someone else, so reads and edits never probe ids (a `POST ?id=` create still reports `exists` if an id is taken).
 - On a public site where `everyone` holds `use`, each hook allows each visitor 30 calls in 60 s by default. Notify allows 10 calls in 60 s on every site. Set `rateLimit` to change a limit, or `false` to turn it off. A hook can also ask for Cloudflare Turnstile with `turnstile: { secretStore }`.
 - A hook call that goes through other hooks stops after 3 hops (`X-Kitshn-Hop`), so hooks cannot loop.
 - A named query only reads: one `SELECT` or `WITH` statement over `rows`, `kv` and `uploads`, with `:name` parameters, in a transaction that always rolls back. It answers at most 500 rows.

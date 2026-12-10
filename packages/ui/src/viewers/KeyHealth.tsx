@@ -165,7 +165,7 @@ export function KeyDetails({
   });
   const next = metaOf(draft, meta);
   const error = "error" in next ? next.error : null;
-  const presetError = presetProblem(preset, keyName);
+  const presetError = presetProblem(preset, keyName, secret);
   const set = (patch: Partial<MetaDraft>) => setDraft({ ...draft, ...patch });
   return (
     <div className="store-edit store-details" role="group" aria-label={`Details of ${keyName}`}>

@@ -15,10 +15,15 @@ self.addEventListener("push", (event) => {
   );
 });
 
-/** Only a path of this origin; anything else opens the map. */
+/** Only a path of this origin; anything else, or a path that is no URL, opens the map. */
 const sameOrigin = (path) => {
-  const asked = new URL(path || "/", self.location.origin);
-  return asked.origin === self.location.origin ? asked.href : new URL("/", self.location.origin).href;
+  const map = new URL("/", self.location.origin).href;
+  try {
+    const asked = new URL(path || "/", self.location.origin);
+    return asked.origin === self.location.origin ? asked.href : map;
+  } catch {
+    return map;
+  }
 };
 
 /** The page of a site push: an https URL only, so a push never opens `javascript:` or plain http; else null. */

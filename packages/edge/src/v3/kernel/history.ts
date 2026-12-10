@@ -1,6 +1,6 @@
 // The unified History of the map (`GET /api/history`) and one change in detail (`GET /api/changes/<id>`). Both read
 // the `changes`, `jobs` and `asks` tables as they are: no migration and no write.
-import type { CapabilityKey } from "@kitshn/core";
+import type { CapabilityKey, CapabilityRules } from "@kitshn/core";
 import {
   EVERYONE_MEMBER_ID,
   JOB_STATES,
@@ -37,6 +37,7 @@ import {
   hasDependents,
   rowKey,
   touchedLater,
+  undoProblem,
   type RowPatch,
   type StoredChange,
 } from "./changes.ts";
@@ -655,12 +656,21 @@ function graphRow(entry: RowPatch): ChangePatchDiff["before"] {
   }
 }
 
+/** The sentence of a problem of `undoProblem`, as `change.undo` words it. */
+const undoBlocked = (problem: string | null) =>
+  problem === null ? null : `It cannot be undone: ${problem}.`;
+
 /**
  * One change with the state of each row before and after it. `after` is the `before` of the next change that touched
  * the row, else the live row. Only rows of `rooms`, `cards`, `card_capabilities`, `wires` and `members` are ever in a
  * patch, never a value of a card, so never a secret.
  */
-export function changeDetail(context: Pick<HistoryContext, "sql" | "graph">, rawId: string): Response {
+export function changeDetail(
+  context: Pick<HistoryContext, "sql" | "graph"> & {
+    readonly capabilityRules: (key: CapabilityKey) => CapabilityRules;
+  },
+  rawId: string,
+): Response {
   const { sql, graph } = context;
   const id = Number(rawId);
   const [row] = Number.isSafeInteger(id)
@@ -695,7 +705,7 @@ export function changeDetail(context: Pick<HistoryContext, "sql" | "graph">, raw
           ? "A later change modified the same rows."
           : patch.some((entry) => entry.before === null && hasDependents(graph, entry))
             ? "Later changes depend on rows this change created."
-            : null;
+            : undoBlocked(undoProblem(sql, patch, context.capabilityRules));
   const detail: ChangeDetail = {
     id: String(row.id),
     at: row.at,

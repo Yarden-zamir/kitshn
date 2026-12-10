@@ -408,7 +408,10 @@ export class SiteData {
       return { ok: true, row };
     }
     const current = this.getRow(collection, change.id);
-    if (current === null) return { ok: false, reason: "missing" };
+    // A caller who could not change a row of no author (an `author` rule) is refused whether the row exists or not,
+    // so the answer never tells it which ids other Members hold.
+    if (current === null)
+      return { ok: false, reason: ruleAllows(guard.allow, guard.caller, null) ? "missing" : "refused" };
     if (!ruleAllows(guard.allow, guard.caller, current.createdBy)) return { ok: false, reason: "refused" };
     if (!meets(current, ifMatch))
       return {
@@ -545,7 +548,8 @@ export class SiteData {
   /** Checks the delete rule against the stored upload and removes its row in one step. */
   deleteUpload(id: string, rule: RowRule, caller: RuleCaller): UploadDeleteResult {
     const upload = this.getUpload(id);
-    if (upload === null) return { ok: false, reason: "missing" };
+    // As `writeRow`: an author-only caller is refused whether the upload exists or not.
+    if (upload === null) return { ok: false, reason: ruleAllows(rule, caller, null) ? "missing" : "refused" };
     if (!ruleAllows(rule, caller, upload.createdBy)) return { ok: false, reason: "refused" };
     this.sql.all("DELETE FROM uploads WHERE id = ?", id);
     return { ok: true, upload };

@@ -45,7 +45,7 @@ const PARTS = {
   r2: {
     name: "R2",
     where: "Cloudflare",
-    does: "Pages and files, Active Site uploads, encrypted backups of Compose apps, the source of a deploy while it runs, and the files of kitshn send --offline until their machine takes them.",
+    does: "Pages and files, Active Site uploads, encrypted backups of Compose apps, and the files of kitshn send --offline until their machine takes them. The source of a machine deploy never lands here: it goes to the daemon in a Session.",
   },
   daemon: {
     name: "kitshn daemon",
@@ -72,7 +72,7 @@ const PARTS = {
 // The wires: [from, to, kind, label, bend]. A bend sends the wire around a part instead of through it.
 const WIRES = [
   ["github", "worker", "", "OIDC token"],
-  ["github", "r2", "", "", "left"],
+  ["github", "access", "", "Session"],
   ["you", "access", ""],
   ["visitor", "access", ""],
   ["access", "worker", ""],
@@ -204,23 +204,23 @@ const JOURNEYS = {
         say: { do: ["+ card  + Wire", "ok"], github: "rerun" },
       },
       {
-        t: "The source goes to R2",
-        d: "For a Compose app, Actions uploads the source to R2 through the Worker.",
-        go: [["github", "r2"]],
-        say: { r2: "source.tar.gz" },
+        t: "kitshn opens a Session",
+        d: "For a Compose app, kitshn records a deploy job on the chosen machine and tells its daemon over its WebSocket. Actions gets a one-time Pass for a Session with that daemon.",
+        go: [
+          ["github", "worker", "do"],
+          ["do", "daemon"],
+        ],
+        say: { do: "deploy job", daemon: "Pass" },
       },
       {
-        t: "The machine gets the job",
-        d: "kitshn sends the job to the chosen machine over its WebSocket and tracks it as a job. The daemon downloads the source from R2.",
-        go: [
-          ["do", "daemon"],
-          ["r2", "daemon"],
-        ],
-        say: { daemon: "compose.deploy" },
+        t: "The source goes to the machine",
+        d: "Actions sends the env and the source straight to the daemon in the Session, through Access and the tunnel. No copy rests in kitshn or R2.",
+        go: [["github", "access", "tunnel", "daemon"]],
+        say: { daemon: "source.tar.gz" },
       },
       {
         t: "The daemon builds it",
-        d: "The daemon checks the Compose file, builds it and starts the app on a Unix socket. Logs stream back to the Actions step.",
+        d: "The daemon checks the Compose file, builds it and starts the app on a Unix socket. The build output streams back to the Actions step in the Session.",
         go: [["daemon", "compose"]],
         say: { compose: ["running", "ok"] },
       },

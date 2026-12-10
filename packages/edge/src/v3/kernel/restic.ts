@@ -95,9 +95,14 @@ async function read(bucket: ResticBucket, key: string, request: Request): Promis
     "content-type": "application/octet-stream",
   });
   if (range === null || range.offset === 0) {
-    // restic asks for `bytes=0-` to read a whole file, which also covers an empty one.
+    // restic asks for `bytes=0-` to read a whole file, and treats 416 as a permanent error; like Go's
+    // http.ServeContent (rest-server), answer 200 with Content-Length: 0 for any range on an empty file.
     const object = await bucket.get(key, range?.length === undefined ? {} : { range });
     if (object === null) return plain("Not found.", 404);
+    if (object.size === 0) {
+      headers.set("content-length", "0");
+      return new Response(null, { status: 200, headers });
+    }
     const length = range?.length === undefined ? object.size : Math.min(range.length, object.size);
     headers.set("content-length", String(length));
     if (range === null) return new Response(object.body, { headers });
@@ -106,6 +111,10 @@ async function read(bucket: ResticBucket, key: string, request: Request): Promis
   }
   const head = await bucket.head(key);
   if (head === null) return plain("Not found.", 404);
+  if (head.size === 0) {
+    headers.set("content-length", "0");
+    return new Response(null, { status: 200, headers });
+  }
   if (range.offset >= head.size) {
     headers.set("content-range", `bytes */${head.size}`);
     return plain("The range starts after the end of the file.", 416, headers);
