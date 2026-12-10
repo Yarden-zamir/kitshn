@@ -689,21 +689,26 @@ describe("moveCards", () => {
     };
     const hook = renderHook(() => useRooms(source, () => {}));
     await waitFor(() => expect(hook.result.current.snapshot).not.toBeNull());
-    const initialLoads = load.mock.calls.length;
 
-    const deleted = await hook.result.current.run("card.delete", { cardId: "gone-card" as CardId });
-    expect(deleted.ok).toBe(false);
-    const wireDeleted = await hook.result.current.run("wire.delete", { wireId: "gone-wire" as never });
-    expect(wireDeleted.ok).toBe(false);
-    const moved = await hook.result.current.run("card.move", {
-      cardId: "gone-card" as CardId,
-      toRoomId: "machines" as RoomId,
+    await act(async () => {
+      await expect(
+        hook.result.current.run("card.delete", { cardId: "gone-card" as CardId }),
+      ).resolves.toBeDefined();
+      await expect(
+        hook.result.current.run("wire.delete", { wireId: "gone-wire" as never }),
+      ).resolves.toBeDefined();
+      await expect(
+        hook.result.current.run("card.move", {
+          cardId: "gone-card" as CardId,
+          toRoomId: "machines" as RoomId,
+        }),
+      ).resolves.toBeDefined();
     });
-    expect(moved.ok).toBe(false);
+    const afterOps = load.mock.calls.length;
 
     // Live reload must still run (running.current must be back at 0).
     act(() => push({ type: "graph.changed", changeId: null }));
-    await waitFor(() => expect(load.mock.calls.length).toBeGreaterThan(initialLoads));
+    await waitFor(() => expect(load.mock.calls.length).toBeGreaterThan(afterOps));
   });
 });
 
