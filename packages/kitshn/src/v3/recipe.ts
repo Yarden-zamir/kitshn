@@ -589,8 +589,9 @@ const pluginFields = {
     hostname: Schema.optionalKey(Hostnames),
   }),
   /**
-   * The Actions of a card that runs on a machine and that this recipe does not deploy: the machine itself, or any card
-   * placed on one. A deploy sends `actions` with `actions.configure`, so an Action that the recipe drops goes.
+   * The Actions of a card that this recipe does not deploy: command Actions of a machine or of a card placed on one,
+   * and `http` Actions of any card. A deploy sends `actions` with `actions.configure`, so an Action that the recipe
+   * drops goes.
    */
   "card-actions": Schema.Struct({}),
   /** A custom plugin: kitshn passes `config` to `<kind>.deploy` and never reads it. */

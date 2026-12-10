@@ -797,7 +797,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         return false;
       const progress = job.progress as Readonly<Record<string, store.Json>>;
       const actionName = progress["action"];
-      if (typeof actionName !== "string") return false;
+      // `health` marks a Job whose end counted already, so a second broadcast of the same end counts nothing.
+      if (typeof actionName !== "string" || progress["health"] === true) return false;
       const graph = loadGraph(sql);
       const card = graph.cards.get(job.cardId as CardId);
       const action = card === undefined ? undefined : actionsOf(card)[actionName];
@@ -826,6 +827,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         error,
         at: job.endedAt ?? Date.now(),
       });
+      store.putJob(sql, { ...job, progress: { ...progress, health: true } });
       const cause = store.getJobCause(sql, job.id);
       if (change?.kind === "failed") {
         this.publishKernelEvent(

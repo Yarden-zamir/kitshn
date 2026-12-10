@@ -427,7 +427,7 @@ describe("manual runs of http Actions", () => {
     const jobs = await op(object, "bob", "jobs.list", { cardId: "vault" });
     expect(jobs.ok).toBe(false);
     const own = await op(object, "ana", "jobs.list", { cardId: "vault" });
-    expect((own.data?.["jobs"] as unknown[]).length).toBe(1);
+    expect(own.data?.["jobs"]).toHaveLength(1);
     const output = await op(object, "bob", "jobs.output", {
       cardId: "vault",
       jobId: String(ran.data?.["jobId"]),

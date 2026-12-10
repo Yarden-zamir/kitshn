@@ -1,16 +1,13 @@
 # Card Actions: named commands, by hand or on a schedule
 
-An Action is a named command of a card. People and agents run it with one click on the map or with `kitshn do`, and never see or send the command itself. An Action with a `schedule` also runs on that cron, with no one at the keyboard: a nightly backup, an image cleanup or a cache refresh.
+An Action is a named command of a card. People and agents run it with one click on the map or with `kitshn do`, and never see or send the command itself. An Action with a `schedule` also runs on that cron, with no one at the keyboard: a nightly backup, an image cleanup, a cache refresh or a check that an API key still works.
 
 ## Which cards take Actions
 
-Any card that runs on a machine takes Actions:
+An Action is one of two kinds:
 
-- the machine card itself (`place`): its Actions run on the host;
-- a `compose-app` card: an Action runs in one of its services, or on the host;
-- any other card placed on a machine.
-
-A card on no machine has no Actions. Only an Action of a `compose-app` card names a `service`.
+- A **command** Action (the default) runs a program on the machine of its card: the machine card itself (`place`), a `compose-app` card (in one of its services, or on the host), or any other card placed on a machine. Only an Action of a `compose-app` card names a `service`.
+- An **`http`** Action (`kind: "http"`) is an HTTPS call that kitshn makes itself, from the Worker. It needs no machine, so any card takes one: a vault, a proxy, a site, a machine. It also runs on a kitshn with no machines at all.
 
 ## Define Actions in a recipe
 
@@ -40,7 +37,7 @@ export default defineApps({
 
 `kitshn deploy` sends the whole set with `actions.configure`, so an Action that you drop from the recipe leaves the card too.
 
-The fields of `action()`:
+The fields of a command `action()`:
 
 | Field | What it does |
 | --- | --- |
@@ -55,7 +52,60 @@ The fields of `action()`:
 | `notify` | When a run pushes its caller: `on-fail`, `always` or `never` (default). A scheduled run pushes the Member who defined it. A failed Job always shows in the bell. |
 | `cwd` | The folder of a host Action. An Action with a `service` takes no `cwd`. |
 | `secrets` | Up to 10 cards whose keys the process gets as variables, secrets and plain values alike. |
+| `hidden` | No button on the card. It still runs by name, and its schedule and Jobs still show. Use it for Actions that only a schedule or a script needs, such as a test of a key. |
 
+## HTTP Actions
+
+An `http` Action calls one HTTPS URL. A run passes when the answer has the expected status and, with `expectJsonPath`, a JSON value at a path. Use it to check that an API key still works, to ping a health endpoint, or to call a webhook of another service on a schedule.
+
+```ts
+import { action, cardActions, defineApps } from "kitshn";
+
+export default defineApps({
+  keys: cardActions({
+    card: "cloudflare-keys", // a vault card: it runs on no machine
+    actions: {
+      "test-token": action({
+        kind: "http",
+        title: "Test the API token",
+        level: "control",
+        hidden: true,
+        url: "https://api.cloudflare.com/client/v4/user/tokens/verify",
+        headers: { authorization: "Bearer {secret:CF_API_TOKEN}" },
+        expectJsonPath: { path: "result.status", equals: "active" },
+        schedule: "0 */8 * * *", // three times a day
+      }),
+    },
+  }),
+});
+```
+
+| Field | What it does |
+| --- | --- |
+| `kind` | `"http"`. |
+| `url` | HTTPS on a public name, at most 2048 characters: no IP address, no private name such as `.local`, no port, no user or password, no fragment, and not kitshn itself or a host in its zones. A query is fine. The URL never holds a key. |
+| `method` | `GET` (default), `POST` or `HEAD`. |
+| `headers` | Up to 16 headers. `Authorization` is allowed. kitshn refuses hop headers, `host`, `cookie`, `origin`, `referer` and headers that start with `cf-`, `x-kitshn-`, `x-forwarded-`, `proxy-` or `sec-`. |
+| `body` | The request body of a `POST`, at most 64 KiB. |
+| `expectStatus` | One status or a list of statuses that pass. Default: 200 to 299. A redirect fails unless you expect it: kitshn never follows one. |
+| `expectJsonPath` | `{ path, equals }`: a dotted path such as `result.status` into the JSON answer, and the string, number or boolean that it must hold. At most 16 parts, and never `__proto__`, `constructor` or `prototype`. |
+| `timeoutMs` | 1 to 30 seconds. Default: 15 seconds. |
+| `schedule`, `notify`, `concurrency`, `hidden` | As for a command Action. |
+| `trigger` | Only `webhook`: an `http` Action runs on no machine, so it has no `login` or `wake`. |
+
+An `http` Action takes no `run`, `service`, `params`, `cwd` or `secrets`, and a command Action takes none of the fields above.
+
+### Keys in headers and the body
+
+`{secret:KEY}` and `{value:KEY}` in a header or the body take a secret or a plain value of the same card at each run. kitshn reads the key as whoever runs the Action and never logs it:
+
+- defining the Action needs `secrets.read.KEY` (or `values.read.KEY`) at `control` on the card, or full `control`;
+- a scheduled or webhook run checks that the Member who defined it still holds that read;
+- a manual run checks that the caller holds it. A manual run never borrows the rights of the Member who defined the Action.
+
+kitshn reads at most 64 KiB of the answer, and never stores it. An error text, a Job summary or the health of the Action never holds a key that the Action sent: kitshn cuts each secret and value of at least 4 characters out first.
+
+Each run is a Job of the card, on `place-edge`. Its summary says how it ended, such as `HTTP 200.` or `HTTP 401, expected 200 to 299.`; it has no other output. A manual run answers at once with that line and an exit code of 0 (passed) or 1 (failed).
 ## Define Actions without a recipe
 
 Call `actions.configure` with the card and the full set of Actions. Send `null` or `{}` to remove them all.
@@ -77,13 +127,14 @@ Who may define Actions:
 - The caller needs `control` on the card.
 - A host Action runs a command on the machine, so the caller also needs `exec.run` or full `control` on the machine.
 - Each card in `secrets` needs `control` with `secrets.read.*`, or full `control`.
+- Each `{secret:KEY}` and `{value:KEY}` of an `http` Action needs `secrets.read.KEY` or `values.read.KEY` at `control` on the card.
 - Only a signed-in Member defines Actions: not `everyone`, and not a pull request preview.
 
 kitshn records the change in History. Undo does not bring back earlier Actions: run `actions.configure` again. `card.create` and `card.set_capability` refuse the `actions` capability, and an Active Site button cannot call `actions.*` ops.
 
 ## Run an Action
 
-On the map, open the card. The Actions section has one button for each Action that you may run. An Action with params opens a form first.
+On the map, open the card. The Actions section has one button for each Action that you may run, except a `hidden` one. An Action with params opens a form first.
 
 From a terminal:
 
@@ -92,13 +143,13 @@ kitshn do nas backup
 kitshn do riffle migrate step=14 --detach
 ```
 
-A manual run checks your own Wires: the level of the Action on the card, and `use` on each of its stores. A Wire can grant one Action only, with `ops: ["action.<name>"]`.
+A manual run checks your own Wires: the level of the Action on the card, `use` on each of its stores, and for an `http` Action the read of each key that it sends. A Wire can grant one Action only, with `ops: ["action.<name>"]`. A hidden Action runs by name like any other.
 
 ## How a schedule or a trigger runs
 
 - kitshn runs a scheduled Action as a detached Job of the Member who defined it. kitshn writes that Member into the Action as `grantedBy`; a recipe cannot set it.
 - Before each run, kitshn checks that this Member still has `control` on the card and the machine and store rights above, with no passkey and no Ask. When the Member loses one, the run is skipped.
-- kitshn skips a run when kitshn is paused, the machine is offline, or the previous run is still active and `concurrency` is `forbid`. It does not catch up on missed runs: the next run is the next cron time.
+- kitshn skips a run when kitshn is paused, the machine is offline, or the previous run is still active and `concurrency` is `forbid`. It does not catch up on missed runs: the next run is the next cron time. An `http` call cannot be stopped, so `replace` skips it too.
 - A `login` Action runs when the daemon of its machine reports a new boot id: a boot, or a login of the user that runs the daemon. A `wake` Action runs each time the machine connects to kitshn again.
 
 To start a `webhook` Action from another service, take its token once. It needs `control` on the card:
@@ -116,6 +167,30 @@ The route sits below the public Access path `/join`: the token, not an Access lo
 kitshn op actions.schedules '{"cardId":"nas"}'
 ```
 
-Each row has `actionName`, `schedule`, `trigger`, `nextRunAt` (null for a trigger only), `lastRunAt`, `lastJobId` and `lastOutcome`. The outcome is `started`, `failed` (the Job did not start), `skipped:paused`, `skipped:unauthorized`, `skipped:offline` or `skipped:running`. A skipped run keeps the `lastRunAt` of the run before it.
+Each row has `actionName`, `schedule`, `trigger`, `nextRunAt` (null for a trigger only), `lastRunAt`, `lastJobId` and `lastOutcome`. The outcome is `started`, `failed` (the Job did not start), `skipped:paused`, `skipped:unauthorized`, `skipped:offline` or `skipped:running`. A skipped run keeps the `lastRunAt` of the run before it. A hidden Action has its row too.
 
-On the map, a scheduled Action shows its cron, its next run, its last run, its notify policy, its folder and the names of its stores. The map never shows a store value. The output of each run is under Deploys / Jobs.
+On the map, a scheduled Action shows its cron, its next run, its last run, its notify policy, the method and host of an `http` call, its folder and the names of its stores. The map never shows a store value. The output of each run is under Deploys / Jobs.
+
+## Health: failing and recovered
+
+Each row also keeps the health of its Action: `lastStatus` (`ok`, `failing`, or null before the first run ended), `lastCheckedAt`, `consecutiveFailures` and `lastError`. Every run counts: scheduled, triggered and by hand. A run that was stopped does not.
+
+- A run that passes makes the Action `ok` at once.
+- One failure is not enough, so a network blip alerts nobody: the Action becomes `failing` after 2 failures in a row. A `401` or `403` of an `http` Action means that its key is wrong or ended, so it fails at once.
+- When an Action becomes `failing`, kitshn publishes `action.failed` and pushes the Member who defined it: "The Action Test the API token on Cloudflare keys is failing". The push names the titles only, never the error. An `http` Action pushes nothing for a failure before that. A command Action still pushes each failed Job as before.
+- When it passes again, kitshn publishes `action.recovered`.
+
+The health lives outside the card, so a run never changes the card, its History or Undo. On the map, a failing Action shows `Failing · 2 in a row` and its last error; a healthy one shows nothing more.
+
+Subscribe to the events like any other (`control` on the card, or `event:action.failed` in a Wire):
+
+```ts
+// In the subscriptions of an app of the recipe: rotate the token when its test starts failing.
+rotate: subscribe({
+  on: "action.failed",
+  where: { subject: "cloudflare-keys", match: { action: "test-token" } },
+  run: { op: "action.run", input: { cardId: "cloudflare-keys", action: "rotate-token", detach: true } },
+}),
+```
+
+`action.failed` carries `action`, `kind` (`command` or `http`), `consecutiveFailures`, `authError` and `error`; `action.recovered` carries `action` and `kind`.

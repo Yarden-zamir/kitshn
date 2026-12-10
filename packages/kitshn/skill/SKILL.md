@@ -20,7 +20,7 @@ The source of truth is [docs/v3/architecture.md](https://github.com/Yarden-zamir
 | A process that a machine keeps running, with no Docker (a bot, a sync tool, a dev server) | `service({ command, restart?, port?, hostname?, env? })` | A card with a `workload` of driver `service` on a machine; `kitshn apply` puts it on this machine. |
 | Site with shared state, rows, SQL, uploads, live updates, hooks or op buttons, and no server | `site({ output, state, kv, live, collections, ... })` | An Active Site: a `site` card with its own SQLite database at `/_kitshn/*`, on `place-edge` or its machine (see [Active Sites](#active-sites)). |
 | TCP or UDP game server port | `ports()` | A card with a `workload` of driver `port` on a machine. |
-| Named commands, by hand or on a UTC cron, for a card that already runs on a machine (the machine itself, or any placed card) | `cardActions({ card, actions })` | The `actions` of that card (`actions.configure`); see [Card Actions](#card-actions-named-commands-by-hand-or-on-a-schedule). |
+| Named commands, by hand or on a UTC cron, for a card that already runs on a machine (the machine itself, or any placed card), or HTTPS checks and calls (`kind: "http"`) of any card, such as a vault | `cardActions({ card, actions })` | The `actions` of that card (`actions.configure`); see [Card Actions](#card-actions-named-commands-by-hand-or-on-a-schedule). |
 | Custom external plugin | `plugin(kind, config, options?)` | `<kind>.deploy`. |
 
 ## The recipe: `kitshn.recipe.ts`
@@ -75,7 +75,7 @@ export default defineApps(({ repo }) => {
 - Each Compose deploy keeps a release on the machine (its images tagged `kitshn-rel/<card>:<release>-<service>`, its settings with `${VAR}` lines and no values), the last 5 by default (`KITSHN_KEEP_RELEASES` on the daemon, 1 to 20). `kitshn rollback <card>` starts the one before the active release with no rebuild; the map shows them under Deployments.
 - When a store value that an app reads changes after its deploy, the card shows "Out of date". `kitshn redeploy <card>` (or Redeploy on the map) starts the active release again with the current values when kitshn's stores give every key, else runs the repo's `kitshn.yml` (it needs `workflow_dispatch`), else prints the `kitshn deploy` command to run.
 - A Worker gets literals and values as plain vars and secrets as secret bindings. TypeScript `main` modules are bundled with esbuild. `KITSHN_ARTIFACT_PATH` / `KITSHN_ARTIFACTS` take a folder from an earlier build job.
-- `actions` (`compose` and `cardActions`): `action({ title, level, service?, params?, run, schedule?, trigger?, concurrency?, timeoutMs?, notify?, cwd?, secrets? })` with `param.int({ min, max })`, `param.oneOf([...])` or `param.string({ pattern, maxLength? })`. `run` gets a slot per param, which becomes `{name}` in its one argument. Callers run it with `kitshn do <card> <name> param=value`. A Wire grants one Action with `ops: ["action.<name>"]`. `schedule`, `notify`, `cwd` and `secrets`: see [Card Actions](#card-actions-named-commands-by-hand-or-on-a-schedule).
+- `actions` (`compose` and `cardActions`): `action({ title, level, hidden?, service?, params?, run, schedule?, trigger?, concurrency?, timeoutMs?, notify?, cwd?, secrets? })`, or an HTTPS call `action({ kind: "http", title, level, hidden?, url, method?, headers?, body?, expectStatus?, expectJsonPath?, schedule?, trigger?: "webhook", concurrency?, timeoutMs?, notify? })` with `param.int({ min, max })`, `param.oneOf([...])` or `param.string({ pattern, maxLength? })`. `run` gets a slot per param, which becomes `{name}` in its one argument. Callers run it with `kitshn do <card> <name> param=value`. A Wire grants one Action with `ops: ["action.<name>"]`. `schedule`, `notify`, `cwd` and `secrets`: see [Card Actions](#card-actions-named-commands-by-hand-or-on-a-schedule).
 - `backup`: `compose({ backup: { service, dump } })` backs up every named volume after the dump; `ports` takes one path; `plugin` takes 1+ paths. Backups are off until the kitshn admin sets the Worker variable `KITSHN_V3_BACKUP=1` (with `KITSHN_BACKUP_KEY`). Then they run daily at 03:00 UTC (with a measured R2 guard) and on demand via `backup.run`, `backup.list`, and `backup.restore`.
 - `plugin("nix", { flake: ".#app" }, { card?, env?, stores?, backup? })` passes `config` to `nix.deploy`. The app options stay in the third argument, so they never clash with config keys.
 - Editor types: `kitshn types` writes `kitshn-env.d.ts` (the module types and the services of the Compose file); with `--server`, also the Room and Member names, the store keys and the plugin configs of that kitshn, so `from`, `key` and `plugin()` configs are checked. Add `/// <reference path="./kitshn-env.d.ts" />` when no tsconfig includes it. It holds names only; keep it out of a public repo when its names are private.
@@ -142,7 +142,7 @@ The five kinds of Active Site:
 
 ## Card Actions: named commands, by hand or on a schedule
 
-Any card that runs on a machine takes Actions: the machine (`place`) card, a Compose app, or any card placed on a machine. Use a scheduled Action instead of a crontab on the machine: kitshn checks the Wires before each run, records a Job with its output, and pushes on failure. Guide: [docs/user/actions.md](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/actions.md).
+Any card that runs on a machine takes command Actions: the machine (`place`) card, a Compose app, or any card placed on a machine. Any card at all takes `http` Actions, which the Worker runs itself. Use a scheduled Action instead of a crontab on the machine: kitshn checks the Wires before each run, records a Job with its output, and pushes when it starts failing. Guide: [docs/user/actions.md](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/actions.md).
 
 ```ts
 import { action, cardActions, defineApps } from "kitshn";
@@ -171,8 +171,33 @@ export default defineApps({
 - `service` is for a Compose app (`workload` driver `compose`) only, and an Action with a `service` takes no `cwd`. A scheduled Action takes no `params`.
 - A scheduled run is a detached Job of the Member who defined the Actions (kitshn stamps `grantedBy`; a recipe never sets it). Before each run kitshn checks that Member's Wires again, with no passkey and no Ask. kitshn skips the run when that Member lost access, kitshn is paused, the machine is offline, or the previous scheduled run is still active, and never catches up on missed runs. `notify` pushes that Member.
 - `trigger: "login"` runs it when the daemon of its machine starts, `"wake"` each time the machine connects again, and `"webhook"` on `POST /join/hooks/actions/<card>/<action>` with `Authorization: Bearer <token>` (`kitshn op actions.webhook_token '{"cardId":"nas","action":"sync"}'`, `control`; a deploy keeps the token, and `"rotate":true` makes a new one and ends the old one). `concurrency: "replace"` stops the last scheduled or triggered run before a new one; `"forbid"` (default) skips the new one. `timeoutMs` stops the program after that long.
-- `kitshn op actions.schedules '{"cardId":"nas"}'` (`view`) lists `actionName`, `schedule`, `trigger`, `nextRunAt`, `lastRunAt`, `lastJobId` and `lastOutcome` (`started`, `failed`, `skipped:paused`, `skipped:unauthorized`, `skipped:offline`, `skipped:running`). The map shows the same in the Actions section of the card.
+- `kitshn op actions.schedules '{"cardId":"nas"}'` (`view`) lists `actionName`, `schedule`, `trigger`, `nextRunAt`, `lastRunAt`, `lastJobId`, `lastOutcome` (`started`, `failed`, `skipped:paused`, `skipped:unauthorized`, `skipped:offline`, `skipped:running`) and the health fields below. The map shows the same in the Actions section of the card.
 - Run one by hand with `kitshn do nas backup`. A manual run checks the caller's own Wires, including `secrets.read.*` on each card in `secrets`.
+- `hidden: true` keeps an Action off the button bar of the card (for a key test or a rotation that only a schedule or a script runs); `kitshn do` and `actions.schedules` still see it.
+
+An `http` Action checks or calls an HTTPS URL with the keys of its own card, with no machine. Use it to test an API key on a schedule:
+
+```ts
+keys: cardActions({
+  card: "cloudflare-keys", // a vault card
+  actions: {
+    "test-token": action({
+      kind: "http",
+      title: "Test the API token",
+      level: "control",
+      hidden: true,
+      url: "https://api.cloudflare.com/client/v4/user/tokens/verify",
+      headers: { authorization: "Bearer {secret:CF_API_TOKEN}" }, // filled at each run, never logged
+      expectJsonPath: { path: "result.status", equals: "active" }, // default check: status 200 to 299
+      schedule: "0 */8 * * *",
+    }),
+  },
+}),
+```
+
+- `url`: HTTPS on a public name, no IP, port, credentials or fragment, not kitshn's own hosts or zones, and never a `{secret:KEY}`. `method`: `GET` (default), `POST` or `HEAD`; `body` is for `POST` only (64 KiB). Up to 16 `headers`; `Authorization` is fine, `cookie`, `host` and `cf-*` are not. `{secret:KEY}` and `{value:KEY}` work in headers and body and name keys of the same card. `timeoutMs`: 1 to 30 s, default 15 s. kitshn follows no redirect. `trigger` is only `webhook`. No `run`, `service`, `params`, `cwd` or `secrets`.
+- Defining it needs `secrets.read.<KEY>` (or `values.read.<KEY>`) at `control` on the card for each key; a scheduled run checks that the definer still has it, and `kitshn do` checks the caller. A manual run prints `HTTP 200.` (exit 0) or why it failed (exit 1).
+- Health: `actions.schedules` also answers `lastStatus` (`ok`/`failing`), `lastCheckedAt`, `consecutiveFailures` and `lastError` (no secrets). An Action turns `failing` after 2 failed runs in a row, or at once on `401`/`403` of an `http` Action, and then publishes `action.failed` and pushes the definer; a pass publishes `action.recovered`. Subscribe to them like other events (`control` on the card).
 
 ## Events: react with `subscribe`
 
@@ -317,7 +342,7 @@ A machine is a `place` card. Name it by its machine name or its card id. Each co
 | --- | --- |
 | `kitshn run <machine> [-n] [--cwd <dir>] [--env K=V]... [--secrets <store>]... [--detach] [--notify] [--json] [--timeout <s>] -- <command...>` | `exec.run`: runs the command with stdin, stdout and stderr byte for byte, and exits with its exit code (128 + the signal number when a signal ended it). `-n` sends no stdin. `--secrets` puts the keys of a card in the environment (it needs `control` with `secrets.read.*`, or full `control`, on that card). `--json` waits on kitshn and prints `{ exitCode, signal, stdout, stderr, truncated }`, with no stdin and output capped at 256 KiB; `--timeout` goes with `--json` only. `--detach` prints the Job id and leaves the Job running. `--notify` pushes you when it ends. |
 | `kitshn run <machine> --sync [--dir <path>] [--out <path>]... [--cwd <subdir>] [--env K=V]... [--secrets <store>]... -- <command...>` | One-shot remote compute on a copy of a local folder (default: the current folder). It sends the files that git shows (tracked and untracked, without the ignored ones), or outside a repo every file but `.git` and `node_modules`, to a new scratch folder on the machine; runs the command in it (or in `--cwd`, a path inside it) with its output streamed; copies each `--out` path back into the folder; and deletes the scratch folder, also after a failure or Ctrl-C. Without `--out` it is one `exec.run` call whose script removes the folder on the machine even if the CLI drops; with `--out` it is two (run, then copy back and delete). The calls of a run are the same each time, so an Ask approved `once` matches when you run the command again. It exits with the command's code. The command gets no stdin. `--out` and `--cwd` take relative paths that stay inside the folder, and a symlink that points outside the folder is neither sent nor copied back. Example: `kitshn run gpu-box --sync --out dist -- make build`. Needs `sh` and `tar` on the machine. |
-| `kitshn do <card> <action> [<param>=<value>]... [--secrets <store>]... [--stdin] [--detach] [--notify] [--json]` | Runs an Action of the card (`action.<name>`) with typed params, on a machine card or any card placed on one. An Action takes no `--env`: its environment comes from its own `secrets` and the `--secrets` stores only. `--notify` pushes you when it ends, over the Action's own `notify`. |
+| `kitshn do <card> <action> [<param>=<value>]... [--secrets <store>]... [--stdin] [--detach] [--notify] [--json]` | Runs an Action of the card (`action.<name>`) with typed params: a command Action on a machine card or any card placed on one, or an `http` Action of any card, which kitshn runs at once and answers with its end. An Action takes no `--env`: its environment comes from its own `secrets` and the `--secrets` stores only. `--notify` pushes you when it ends, over the Action's own `notify`. |
 | `kitshn ssh [<user>@]<machine> [--user <name>] [-- <command...>]` | Runs OpenSSH with a short-lived key and certificate (`exec.ssh`), through kitshn: no open port and no key on the machine. It logs in as the user that the machine's daemon runs as, the only user that it may name. The first `kitshn ssh` to a machine keeps its host key in `known_hosts` of the kitshn config folder (`~/.config/kitshn`). |
 | `kitshn forward <machine> <port>[:<local>]` | Forwards a TCP port of the machine's loopback to `localhost` (`exec.forward`). Needs no sshd. Runs until Ctrl-C. |
 | `kitshn connect <port card> [--port <local>]` | Connects to a TCP `port` card on `localhost` (`ports.connect`) and prints `connect to localhost:<port>`. |

@@ -1,7 +1,7 @@
 // The `http` Actions of a card (`kind: "http"`): the Worker calls an outside HTTPS URL itself, so the Action needs no
 // machine and fits any card. Headers and body may hold `{secret:KEY}` and `{value:KEY}` of the card, which kitshn reads
 // at each run as the Member who runs it (the caller, or `grantedBy` for a scheduled or webhook run) and never logs:
-// every error text loses the secret values first. kitshn follows no redirect and reads at most 64 KiB of the answer.
+// every error text loses the values of those keys first. kitshn follows no redirect and reads at most 64 KiB of the answer.
 import {
   cardTarget,
   fillKeyRefs,
@@ -65,7 +65,7 @@ export function httpActionUrlProblem(url: string, reserved: ReservedTargets): st
   return problem === null ? null : `kitshn does not call ${parsed.origin}: ${problem}`;
 }
 
-/** A text with every secret value of the run cut out. A value shorter than 4 characters stays: it would cut words. */
+/** A text with every key value of the run cut out. A value shorter than 4 characters stays: it would cut words. */
 export const scrub = (text: string, secrets: readonly string[]): string =>
   secrets
     .filter((secret) => secret.length >= 4)
@@ -127,7 +127,8 @@ export async function runHttpCheck(
       return fail(`kitshn could not read {${ref.kind}:${ref.key}} of the card.`);
     }
   }
-  const secrets = [...values].flatMap(([name, value]) => (name.startsWith("secret:") ? [value] : []));
+  // A plain value needs `values.read` too, and `actions.schedules` shows the error at `view`, so it goes as well.
+  const secrets = [...values.values()];
   const fill = (template: string) =>
     fillKeyRefs(template, (ref) => values.get(`${ref.kind}:${ref.key}`) ?? "");
   const headers = new Headers();
