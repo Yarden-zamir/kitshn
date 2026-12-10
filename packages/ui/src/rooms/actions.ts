@@ -146,14 +146,28 @@ export function actionRequirements(card: Card, action: CardAction): Requirement[
   return needs;
 }
 
-export const actionGate = (
+/** A key reference that `shownCard` hid from a viewer who may not name the key (`{secret:[hidden]}`). */
+export const HIDDEN_KEY_REF = ":[hidden]}";
+
+/**
+ * Whether the viewer may run an Action. An `http` Action that sends a key the viewer may not name shows it masked, and
+ * a masked reference names no key that the rule could check, so the Action never runs from this viewer.
+ */
+export function actionGate(
   graph: Graph,
   viewer: MemberId,
   card: Card,
   action: CardAction,
   now: number,
   options?: GateOptions,
-): Gate => gateOf(graph, viewer, actionRequirements(card, action), now, options);
+): Gate {
+  if (
+    action.http !== null &&
+    JSON.stringify([action.http.headers, action.http.body]).includes(HIDDEN_KEY_REF)
+  )
+    return { kind: "deny", reason: "It sends a key that you may not read." };
+  return gateOf(graph, viewer, actionRequirements(card, action), now, options);
+}
 
 /** A value of a param as the dialog holds it: the text of its field, or the picked word. */
 export type ParamDrafts = Readonly<Record<string, string>>;

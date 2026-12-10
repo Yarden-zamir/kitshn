@@ -210,6 +210,7 @@ export function backups(config: BackupConfig): Backups {
    */
   async function dispatch(
     caller: string,
+    cause: store.JobCause | undefined,
     now: number,
     cardId: CardId,
     kind: "backup" | "restore",
@@ -232,7 +233,8 @@ export function backups(config: BackupConfig): Backups {
       );
     const job: store.Job = {
       id: String(id),
-      placeId: card.placeId,
+      // The machine itself for a machine card, whose own `placeId` is null.
+      placeId,
       cardId,
       kind,
       caller,
@@ -242,6 +244,8 @@ export function backups(config: BackupConfig): Backups {
       createdAt: now,
     };
     store.putJob(sql, job);
+    // K-2106: a backup that a recipe callback starts is part of its chain, so the loop guard sees it.
+    if (cause !== undefined) store.putJobCause(sql, job.id, cause);
     publish([
       {
         event: { type: "job.updated", jobId: job.id, state: "running", cardId, kind, progress: null },
@@ -251,9 +255,9 @@ export function backups(config: BackupConfig): Backups {
     return job.id;
   }
 
-  async function backup(caller: string, now: number, cardId: CardId) {
+  async function backup(caller: string, cause: store.JobCause | undefined, now: number, cardId: CardId) {
     const runId = crypto.randomUUID() as CardId;
-    const jobId = await dispatch(caller, now, cardId, "backup", { runId }, (password) => ({
+    const jobId = await dispatch(caller, cause, now, cardId, "backup", { runId }, (password) => ({
       kind: "backup",
       cardId,
       runId,
@@ -282,7 +286,7 @@ export function backups(config: BackupConfig): Backups {
     const started: CardId[] = [];
     for (const cardId of dailyBackupCards(sql)) {
       try {
-        await backup(DAILY_BACKUP_CALLER, now, cardId);
+        await backup(DAILY_BACKUP_CALLER, undefined, now, cardId);
         started.push(cardId);
       } catch (error) {
         console.warn(`v3 daily backups: ${cardId} did not start`, error);
@@ -300,7 +304,8 @@ export function backups(config: BackupConfig): Backups {
         input: Schema.Struct({ cardId: CardIdSchema }),
         output: Started,
         ...onCard("control"),
-        run: (context, input) => backup(context.caller.memberId, context.now, input.cardId),
+        run: (context, input) =>
+          backup(context.caller.memberId, context.caller.cause, context.now, input.cardId),
       }),
       restore: callOp({
         description:
@@ -318,6 +323,7 @@ export function backups(config: BackupConfig): Backups {
           const runs = { runId: input.runId, beforeRunId };
           const jobId = await dispatch(
             context.caller.memberId,
+            context.caller.cause,
             context.now,
             input.cardId,
             "restore",

@@ -494,7 +494,7 @@ export function demoPanelsSource({
         machines,
         runtime: {
           version: "3.0.0-demo",
-          host: "kit.example.com",
+          host: "kitshn.example.com",
           zone: "example.com",
           reconcileEnabled: true,
           daemonUpgradeEnabled: false,

@@ -321,8 +321,9 @@ describe("over the Worker", () => {
     const riffle = await screen.findByRole("region", { name: "Backups of riffle" });
     expect(within(riffle).getAllByRole("listitem")).toHaveLength(3);
     expect(within(riffle).getByText(/snapshot 2 GB/)).toBeTruthy();
-    // Every card on a machine shows, so it can start its first backup.
+    // Every card on a machine shows, so it can start its first backup; a card of place-edge has no machine.
     expect(screen.getByRole("region", { name: "Backups of minecraft" })).toBeTruthy();
+    expect(screen.queryByRole("region", { name: /^Backups of trek/ })).toBeNull();
 
     await userEvent.click(within(riffle).getByRole("button", { name: "Back up now" }));
     expect(await screen.findByText("Backup of riffle started.")).toBeTruthy();

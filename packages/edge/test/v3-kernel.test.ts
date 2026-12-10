@@ -2750,6 +2750,40 @@ describe("parity routes", () => {
     expect((await request(object, "ana", "/api/changes/999")).status).toBe(404);
   });
 
+  it("GET /api/changes/<id> offers no Undo that change.undo refuses", async () => {
+    const object = await seed();
+    type Detail = { undoable: boolean; undoBlockedReason: string | null };
+    const detail = async (id: string) => (await getJson<Detail>(object, "ana", `/api/changes/${id}`)).body;
+    const refusal = async (id: string) =>
+      (await op(object, "ana", "change.undo", { changeId: id })).body.error?.message;
+
+    // Undo of a card.create would delete a card that holds keys now.
+    const created = await op(object, "ana", "card.create", {
+      kind: "file",
+      roomId: "team",
+      placeId: null,
+      body: { name: "keys.txt", hostname: null },
+    });
+    const cardId = String(created.body.data?.cardId);
+    const createdId = String(created.body.data?.changeId);
+    const set = await op(object, "ana", "secrets.set", { cardId, key: "K", value: "v", preview: false });
+    expect(set.body.ok).toBe(true);
+    // Actions spend the grant of their definer, so only actions.configure writes them back.
+    const actions = await op(object, "ana", "actions.configure", {
+      cardId: "vault",
+      actions: { ping: { kind: "http", title: "Ping", level: "use", url: "https://api.upstream.dev/ping" } },
+    });
+    const actionsId = String(actions.body.data?.changeId);
+    for (const [id, why] of [
+      [createdId, "which holds keys"],
+      [actionsId, "the actions capability, which only actions.* changes"],
+    ] as const) {
+      const shown = await detail(id);
+      expect([shown.undoable, shown.undoBlockedReason], id).toEqual([false, expect.stringContaining(why)]);
+      expect(await refusal(id), id).toContain(why);
+    }
+  });
+
   it("GET /api/history: a job on a hidden card names neither its card nor its Room to a viewer", async () => {
     const object = await seed();
     // bob reaches only `site` in `lab`; the job runs the hidden card `app` (Room `team`) on the place `site`.

@@ -99,8 +99,11 @@ function listen(fn) {
   else connect();
   return () => {
     listeners.delete(fn);
-    if (listeners.size > 0 || !socket) return;
+    if (listeners.size > 0) return;
+    // A reconnect that waits ends too, so a page with no listener opens no socket later.
     clearTimeout(timer);
+    timer = null;
+    if (!socket) return;
     const ws = socket;
     open = false;
     socket = null;

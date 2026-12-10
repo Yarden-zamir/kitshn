@@ -137,7 +137,10 @@ export function actionsPlugin(config: ActionsPluginConfig): Plugin {
         output: Schema.Struct({ schedules: Schema.Array(ScheduleViewSchema) }),
         ...onCard("view"),
         read: "rule",
-        async run(_context, input) {
+        async run(context, input) {
+          // As `stores.check`: the runs, Jobs and errors of a card are not for the public, even of a public card.
+          if (context.caller.memberId === EVERYONE_MEMBER_ID)
+            throw new PluginError("refused", "Sign in to see the schedules of a card.");
           if (!config.graph().cards.has(input.cardId))
             throw new PluginError("not-found", `No card ${input.cardId}.`);
           return { schedules: config.schedules(input.cardId) };

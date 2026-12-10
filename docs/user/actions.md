@@ -65,7 +65,7 @@ export default defineApps({
   keys: cardActions({
     card: "cloudflare-keys", // a vault card: it runs on no machine
     actions: {
-      "test-token": action({
+      test_token: action({
         kind: "http",
         title: "Test the API token",
         level: "control",
@@ -161,7 +161,7 @@ curl -X POST -H "Authorization: Bearer <token>" https://kitshn.example.com/join/
 
 The route sits below the public Access path `/join`: the token, not an Access login, proves the caller. kitshn keeps no token. A deploy or a new `actions.configure` keeps it. To end a token that leaked, make a new one with `kitshn op actions.webhook_token '{"cardId":"nas","action":"sync","rotate":true}'`; turning the trigger off and on again, or defining the Actions as another Member, also ends it.
 
-`actions.schedules` lists the schedules and triggers of a card. It needs `view` on the card.
+`actions.schedules` lists the schedules and triggers of a card. It needs `view` on the card and a login: `everyone` gets no schedules, not even of a public card.
 
 ```sh
 kitshn op actions.schedules '{"cardId":"nas"}'
@@ -189,8 +189,8 @@ Subscribe to the events like any other (`control` on the card, or `event:action.
 // In the subscriptions of an app of the recipe: rotate the token when its test starts failing.
 rotate: subscribe({
   on: "action.failed",
-  where: { subject: "cloudflare-keys", match: { action: "test-token" } },
-  run: { op: "action.run", input: { cardId: "cloudflare-keys", action: "rotate-token", detach: true } },
+  where: { subject: "cloudflare-keys", match: { action: "test_token" } },
+  run: { op: "action.run", input: { cardId: "cloudflare-keys", action: "rotate_token", detach: true } },
 }),
 ```
 

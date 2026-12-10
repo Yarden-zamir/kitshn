@@ -2,7 +2,16 @@ import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { KITSHN_ROOM_ID, PLACE_EDGE_ID, type MemberId, type SubscriptionSpec } from "@kitshn/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { getJob, putCard, putMember, putMeta, putRoom, putWire, type Wire } from "../src/v3/db/store.ts";
+import {
+  getCard,
+  getJob,
+  putCard,
+  putMember,
+  putMeta,
+  putRoom,
+  putWire,
+  type Wire,
+} from "../src/v3/db/store.ts";
 import { legacyCard, legacyOpInput } from "../src/v3/db/testkit.ts";
 import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
 import { VAPID_META_KEY, writeDevices } from "../src/v3/kernel/parity.ts";
@@ -25,7 +34,7 @@ const MINUTE = 60_000;
 const SECRET = "tok-s3cret-value-123";
 const UPSTREAM = "https://api.upstream.dev/v1/verify";
 
-type Who = "ana" | "bob";
+type Who = "ana" | "bob" | "carl";
 type OpAnswer = {
   ok: boolean;
   data?: Record<string, unknown>;
@@ -67,7 +76,8 @@ const wire = (id: string, fields: Partial<Wire>): Wire => ({
 });
 
 /**
- * ana owns kitshn and has a push device; bob uses the card `vault` (no machine) with an Action Wire only. The vault holds
+ * ana owns kitshn and has a push device; bob uses the card `vault` (no machine) with an Action Wire only; carl holds
+ * no Wire. The vault holds
  * the secret API_TOKEN and the value ACCOUNT; ana subscribes to `action.failed` and `action.recovered` of it.
  */
 async function seed() {
@@ -86,7 +96,7 @@ async function seed() {
         body: { name: "Vault" },
       }),
     );
-    for (const id of ["ana", "bob"])
+    for (const id of ["ana", "bob", "carl"])
       putMember(sql, {
         id,
         kind: "leaf",
@@ -610,5 +620,83 @@ describe("manual runs of http Actions", () => {
     await runInDurableObject(stub(object), (instance) => instance.alarm());
     const job = await inDb(object, (sql) => getJob(sql, "stuck-http-job"));
     expect(job?.state).toBe("lost");
+  });
+});
+
+describe("what a caller with no Wire, or everyone, learns of a card", () => {
+  /** The same op as everyone, with no login (`/public/op` answers every refusal with one fixed text). */
+  async function publicOp(object: string, name: string, input: unknown) {
+    const response = await worker.fetch(
+      new Request(`https://kit.example.com/public/op/${name}`, {
+        method: "POST",
+        headers: { "content-type": "application/json", [TEST_OBJECT_HEADER]: object },
+        body: JSON.stringify(legacyOpInput(name, input)),
+      }),
+      testEnv,
+    );
+    return { status: response.status, body: (await response.json()) as OpAnswer };
+  }
+  const answerOf = (answer: OpAnswer) => [answer.error?.code, answer.error?.message];
+
+  it("names no Action, Job or subscription before the gate", async () => {
+    const object = await seed();
+    const ping = { kind: "http", title: "Ping", level: "use", url: UPSTREAM };
+    expect((await configure(object, { ping })).ok).toBe(true);
+    upstream(status(200));
+    const ran = await op(object, "ana", "action.ping", { cardId: "vault" });
+    const jobId = String(ran.data?.["jobId"]);
+    const refused = ["refused", "Refused: you hold no Wire on vault."];
+    for (const name of ["action.ping", "action.nope"])
+      expect(answerOf(await op(object, "carl", name, { cardId: "vault" })), name).toEqual(refused);
+    for (const id of [jobId, "no-such-job"])
+      expect(answerOf(await op(object, "carl", "jobs.output", { cardId: "vault", jobId: id })), id).toEqual(
+        refused,
+      );
+    // The subscription of ana and a missing one answer carl alike.
+    const spec = {
+      on: "action.failed",
+      where: { subject: "vault" },
+      handler: { kind: "op", op: "card.get", input: { cardId: "vault" } },
+    };
+    await runInDurableObject(stub(object), (_, state) =>
+      new EventEngine(state.storage).putSubscription(
+        "s-ana",
+        "ana" as MemberId,
+        spec as unknown as SubscriptionSpec,
+        Date.now(),
+        Date.now(),
+      ),
+    );
+    const update = (subscriptionId: string) =>
+      op(object, "carl", "subscriptions.update", { subscriptionId, spec });
+    expect(answerOf(await update("s-ana"))).toEqual(["not-found", "No subscription s-ana that you manage."]);
+    expect((await update("s-none")).error?.code).toBe("not-found");
+  });
+
+  it("refuses everyone the schedules, Jobs, diagnosis and proxy of a public card", async () => {
+    const object = await seed();
+    await inDb(object, (sql) => {
+      putWire(sql, wire("w-public", { who: "everyone", level: "view" }));
+      putWire(
+        sql,
+        wire("w-public-proxy", { who: "everyone", ops: ["proxy.configure", "secrets.read.API_TOKEN"] }),
+      );
+    });
+    expect((await configure(object, { verify })).ok).toBe(true);
+    for (const [name, input] of [
+      ["actions.schedules", { cardId: "vault" }],
+      ["jobs.list", { cardId: "vault" }],
+      ["jobs.get", { cardId: "vault", jobId: "any" }],
+      ["diagnostics.read", { cardId: "vault" }],
+      [
+        "proxy.configure",
+        {
+          cardId: "vault",
+          proxy: { baseUrl: "https://api.upstream.dev", auth: { header: "x-api-key", key: "API_TOKEN" } },
+        },
+      ],
+    ] as const)
+      expect((await publicOp(object, name, input)).status, name).toBe(403);
+    expect(await inDb(object, (sql) => getCard(sql, "vault")?.capabilities.proxy)).toBeUndefined();
   });
 });
