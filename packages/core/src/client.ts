@@ -66,7 +66,9 @@ export type {
   EventOpName,
   EventOpOutput,
   Handler,
+  OfflineTrigger,
   Outcome,
+  SubscriptionNotify,
   SubscriptionSpec,
   SubscriptionView,
 } from "./event-ops.ts";

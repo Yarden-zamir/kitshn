@@ -58,8 +58,33 @@ export const PlaceConfig = CapabilityConfig.check(
 export const ValuesMetaConfig = Schema.Struct({
   allowInPreviews: Schema.optionalKey(Schema.Boolean),
   keys: Schema.optionalKey(Schema.Record(Schema.String, Schema.Struct({ allowInPreviews: Schema.Boolean }))),
+  /**
+   * Opt-in: how long `kitshn vault` may keep the values of this card in the OS keychain of a machine, to read them while
+   * kitshn is unreachable, such as `24h` (`<n>m`, `<n>h` or `<n>d`, at most 30 days). Missing: no cache. Online, a
+   * read always goes to kitshn, so a revoked Wire or a rotated value applies at once.
+   */
+  offlineCacheTtl: Schema.optionalKey(
+    Schema.String.check(
+      Schema.isPattern(/^[1-9][0-9]{0,3}[mhd]$/),
+      Schema.makeFilter((text: string) => durationMs(text) <= MAX_OFFLINE_CACHE_TTL_MS, {
+        expected: "a time of at most 30 days",
+      }),
+    ),
+  ),
 });
 export type ValuesMetaConfig = typeof ValuesMetaConfig.Type;
+
+/** The longest `offlineCacheTtl`. */
+export const MAX_OFFLINE_CACHE_TTL_MS = 30 * 24 * 60 * 60_000;
+const UNIT_MS = { m: 60_000, h: 60 * 60_000, d: 24 * 60 * 60_000 } as const;
+/** The milliseconds of a `<n>m`, `<n>h` or `<n>d` time that the schema took. */
+function durationMs(text: string): number {
+  const unit = text.slice(-1) as keyof typeof UNIT_MS;
+  return Number(text.slice(0, -1)) * UNIT_MS[unit];
+}
+/** The `offlineCacheTtl` of a `values_meta` config in milliseconds, or null when the card keeps no cache. */
+export const offlineCacheTtlMs = (config: ValuesMetaConfig | undefined): number | null =>
+  config?.offlineCacheTtl === undefined ? null : durationMs(config.offlineCacheTtl);
 
 export interface CapabilitySpec extends CapabilityRules {
   readonly key: CapabilityKey;

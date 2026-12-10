@@ -28,16 +28,19 @@ export const OPEN_DELIVERY_STATES: readonly DeliveryState[] = ["pending", "lease
 
 /** What a lost lease does: wait for the same machine (default), let another candidate claim it, or fail. */
 export const ON_LOST = ["wait-for-place", "retry-elsewhere", "fail"] as const;
+/** The shell command line of a `command` handler. */
+const CommandRun = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096));
 export const CONCURRENCY_MODES = ["queue", "cancel-previous", "drop"] as const;
 
 /**
- * What runs for a delivery. `command` and `recipe` run on a machine of `runOn` as a Job (PR B adds their runner);
- * `op` is one kitshn op that the kernel runs as the subscriber.
+ * What runs for a delivery. `command` (a shell command line) and `recipe` (the `async run(event, ctx)` of a
+ * `subscribe(...)` in the `kitshn.recipe.ts` of a repo card, by its name) run on a machine of `runOn`; `op` is one
+ * kitshn op that the kernel runs as the subscriber, with no machine.
  */
 export const HandlerSchema = Schema.Union([
   Schema.Struct({
     kind: Schema.Literal("command"),
-    run: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096)),
+    run: CommandRun,
   }),
   Schema.Struct({ kind: Schema.Literal("recipe"), repo: CardId, export: Field }),
   Schema.Struct({
@@ -54,6 +57,13 @@ export type Handler = typeof HandlerSchema.Type;
 
 /** A scalar that `where.match` compares one payload field with. */
 const MatchValue = Schema.Union([Schema.String, Schema.Number, Schema.Boolean, Schema.Null]);
+const Match = Schema.Record(Field, MatchValue).check(Schema.isMaxProperties(10));
+
+/** Who hears of a delivery that ends: `on-fail` (default) pushes the subscriber when it fails or dies. */
+export const SUBSCRIPTION_NOTIFY = ["on-fail", "always", "never"] as const;
+export type SubscriptionNotify = (typeof SUBSCRIPTION_NOTIFY)[number];
+/** The vault cards whose keys a machine handler gets as variables. */
+export const MAX_SUBSCRIPTION_SECRETS = 10;
 
 /** What a subscription reacts to and how its deliveries run. */
 export const SubscriptionSpecSchema = Schema.Struct({
@@ -62,7 +72,7 @@ export const SubscriptionSpecSchema = Schema.Struct({
     /** One card, or every card of a Room and its Folders. */
     subject: Schema.Union([CardId, Schema.Struct({ room: RoomId })]),
     /** Each named payload field must equal its value. */
-    match: Schema.optionalKey(Schema.Record(Field, MatchValue).check(Schema.isMaxProperties(10))),
+    match: Schema.optionalKey(Match),
   }),
   /** The machines that may run a `command` or `recipe` handler; an `op` handler takes none. */
   runOn: Schema.optionalKey(RunOnTargetSchema),
@@ -95,6 +105,22 @@ export const SubscriptionSpecSchema = Schema.Struct({
   catchUp: Schema.optionalKey(Schema.Boolean),
   /** A delivery that no machine claimed in this time is dropped. */
   startTimeout: Schema.optionalKey(Duration),
+  /**
+   * A `command` handler of a `local` event (`place.*`) also runs on its machine while that machine is offline: the
+   * daemon keeps it in its synced triggers and reports the run when it connects again.
+   */
+  offline: Schema.optionalKey(Schema.Boolean),
+  /**
+   * Vault cards whose keys a machine handler gets as variables, read under the subscriber's Wires at each lease
+   * (`deliveries.credentials`). Never written to disk.
+   */
+  secrets: Schema.optionalKey(
+    Schema.Array(CardId).check(Schema.isUnique(), Schema.isMaxLength(MAX_SUBSCRIPTION_SECRETS)),
+  ),
+  /** Who hears of the end of a delivery; default `on-fail`. */
+  notify: Schema.optionalKey(Schema.Literals(SUBSCRIPTION_NOTIFY)),
+  /** The recipe that declared it: `kitshn deploy` of the repo card `repo` keeps the subscription `name` in step. */
+  recipe: Schema.optionalKey(Schema.Struct({ repo: CardId, name: Field })),
 });
 export type SubscriptionSpec = typeof SubscriptionSpecSchema.Type;
 
@@ -148,6 +174,42 @@ const Checkpoint = Schema.Json.check(
 /** A lease: the fencing token `attempt` goes with every heartbeat and the end. */
 const Lease = Schema.Struct({ deliveryId: Id, attempt: Schema.Int.check(Schema.isGreaterThan(0)) });
 
+/**
+ * One offline trigger of a machine, in the `events` message of `/connect`: a subscription with `offline: true` and a
+ * `command` handler, whose `local` event this machine publishes about `subjects`, which runs on this machine, and
+ * whose subscriber holds it now with no passkey and no Ask. The daemon keeps the list in `triggers.json`.
+ */
+export const OfflineTriggerSchema = Schema.Struct({
+  subscriptionId: Id,
+  on: EventTypeSchema,
+  /** The cards of this machine that the subscription's subject covers. */
+  subjects: Schema.Array(CardId),
+  match: Schema.optionalKey(Match),
+  run: CommandRun,
+  maxAttempts: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 20 })),
+});
+export type OfflineTrigger = typeof OfflineTriggerSchema.Type;
+
+/** One run of an offline trigger, which the daemon reports when it connects again (`deliveries.report`). */
+const OfflineRun = Schema.Struct({
+  subscriptionId: Id,
+  /** The event as the machine saw it; its source is `place:<placeId>` of the caller. */
+  event: Schema.Struct({
+    id: Id,
+    type: EventTypeSchema,
+    subject: CardId,
+    seq: Count,
+    time: Time,
+    data: Schema.Json,
+  }),
+  ok: Schema.Boolean,
+  error: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(1000))),
+  attempts: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 20 })),
+  ranAt: Time,
+});
+/** The runs that one `deliveries.report` takes. */
+export const MAX_REPORTED_RUNS = 50;
+
 interface EventOpDef<I extends Schema.Top, O extends Schema.Top> {
   readonly input: I;
   readonly output: O;
@@ -182,7 +244,7 @@ export const eventOps = {
     input: SubscriptionSpecSchema,
     output: Schema.Struct({ subscriptionId: Id }),
     description:
-      "Subscribe to an event of a card or of every card of a Room. Needs event:<type> at the level of the event on the subject, and exec.run on at least one machine of runOn. Edge op handlers are not yet supported.",
+      "Subscribe to an event of a card or of every card of a Room. Needs event:<type> at the level of the event on the subject; a command or recipe handler needs exec.run on at least one machine of runOn, and an op handler runs in kitshn as you.",
   }),
   "subscriptions.update": defineEventOp({
     input: Schema.Struct({ subscriptionId: Id, spec: SubscriptionSpecSchema }),
@@ -235,6 +297,8 @@ export const eventOps = {
           event: EventEnvelopeSchema,
           handler: HandlerSchema,
           checkpoint: Schema.NullOr(Schema.Json),
+          /** The handler needs `deliveries.credentials`: its subscription names `secrets`, or it is a `recipe`. */
+          credentials: Schema.Boolean,
         }),
       ),
     }),
@@ -248,6 +312,31 @@ export const eventOps = {
     machineOnly: true,
     description:
       "For a machine: extend the lease of a running delivery and keep a checkpoint. fenced or canceled: stop the handler.",
+  }),
+  "deliveries.credentials": defineEventOp({
+    input: Lease,
+    output: Schema.Struct({
+      /** The keys of the subscription's `secrets` cards, a later card winning a key that two give. */
+      secrets: Schema.Record(Schema.String, Schema.String),
+      /** For a `recipe` handler: its repo and a short-lived read token of it; else null. */
+      repo: Schema.NullOr(
+        Schema.Struct({ fullName: Schema.String, token: Schema.String, expiresAt: Schema.String }),
+      ),
+    }),
+    machineOnly: true,
+    description:
+      "For a machine: the secrets and the repo token of a delivery that it holds the lease of, read under the subscriber's Wires. Never store them.",
+  }),
+  "deliveries.report": defineEventOp({
+    input: Schema.Struct({
+      runs: Schema.Array(OfflineRun).check(Schema.isMinLength(1), Schema.isMaxLength(MAX_REPORTED_RUNS)),
+    }),
+    output: Schema.Struct({
+      results: Schema.Array(Schema.Literals(["recorded", "duplicate", "refused"])),
+    }),
+    machineOnly: true,
+    description:
+      "For a machine: record the runs of its offline triggers as deliveries, once per subscription and event. refused: the subscription is gone or is no offline trigger of this machine.",
   }),
   "deliveries.complete": defineEventOp({
     input: Schema.Struct({
