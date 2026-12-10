@@ -1951,15 +1951,28 @@ export function withMeshProxies(
         : [
             ...new Set(
               linksOf(card, "uses")
-                // A link names a card id as text; only a card of the graph counts.
-                .map((link) => graph.cards.get(link.toCardId as CardId))
-                .filter(
-                  (proxy): proxy is Card =>
-                    proxy !== undefined &&
-                    hasCapability(proxy, "proxy") &&
-                    proxyPeer(graph, proxy, leaf, adminHost, now) !== null,
-                )
-                .map((proxy) => proxy.id),
+                // A link names a card id as text; only a card of the graph counts. If `grantedBy` is recorded on the
+                // link, the Member who linked it must also still hold `use` (`proxy.call`, no passkey) on the proxy.
+                .flatMap((link) => {
+                  const proxy = graph.cards.get(link.toCardId as CardId);
+                  if (proxy === undefined || !hasCapability(proxy, "proxy")) return [];
+                  if (proxyPeer(graph, proxy, leaf, adminHost, now) === null) return [];
+                  const grantedBy = link.config["grantedBy"];
+                  if (typeof grantedBy === "string") {
+                    const stillCalls =
+                      evaluateRule(
+                        graph,
+                        {
+                          caller: grantedBy as MemberId,
+                          passkey: false,
+                          requirements: [{ ...cardTarget(proxy.id), level: "use", op: "proxy.call" }],
+                        },
+                        now,
+                      ).verdict === "run";
+                    if (!stillCalls) return [];
+                  }
+                  return [proxy.id];
+                }),
             ),
           ].sort();
     return { ...table, meshProxies };

@@ -78,7 +78,7 @@ export default defineApps(({ repo }) => {
 - `proxies` (`compose` only): the proxy cards that the app calls on its own mesh socket `$KITSHN_MESH_SOCKET` (`/run/kitshn/mesh.sock` in every container), by card id, at most 10. Each deploy links the card to them and unlinks dropped ones. The deployer must hold `use` with `proxy.call` on each one (no Ask, no passkey); a preview reaches none.
 
   ```ts
-  export default defineApp(compose({ proxies: ["anthropic-api-7f3a1b"] }));
+  export default defineApp(compose({ proxies: ["card-7f3a1b"] }));
   // in the container:
   // curl --unix-socket "$KITSHN_MESH_SOCKET" http://unix/anthropic-api-7f3a1b/v1/messages -d @request.json
   ```

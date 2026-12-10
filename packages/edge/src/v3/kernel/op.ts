@@ -1365,8 +1365,10 @@ async function answer(
   if ((input.room !== undefined || input.wires !== undefined) && spec.deploy === undefined)
     throw new OpFailure("invalid", "Only the Ask of a first deploy takes room and wires.");
   const deploy = spec.deploy;
-  // A move to a site keeps the card in its Room and adds no Wire: the approver holds that Room or cannot approve.
+  // A move to a site keeps the card in its Room, adds no Wire and runs once: the approver holds that Room or cannot approve.
   if (deploy?.transition !== undefined) {
+    if (input.duration !== "once")
+      throw new OpFailure("invalid", "A move to a site runs once: approve it once.");
     if (input.room !== undefined && !("roomId" in input.room && input.room.roomId === deploy.roomId))
       throw new OpFailure("invalid", `A move to a site keeps the card in its Room ${deploy.roomId}.`);
     if (input.wires !== undefined && input.wires.length > 0)
@@ -1675,11 +1677,27 @@ function undoRequirements(
           add(roomTarget(parent === null ? KITSHN_ROOM_ID : (parent as RoomId)));
         }
         break;
-      case "cards":
+      case "cards": {
         add(cardTarget(entry.id as CardId));
         if (entry.before !== null && !graph.cards.has(entry.id as CardId))
           add(roomTarget(entry.before.roomId as RoomId));
+        // Restoring a `uses` link to a proxy card requires `use` (`proxy.call`) on that proxy card.
+        if (entry.before !== null) {
+          const currentCard = graph.cards.get(entry.id as CardId);
+          const currentUses = new Set(
+            currentCard === undefined
+              ? []
+              : currentCard.links.filter((link) => link.relation === "uses").map((link) => link.toCardId),
+          );
+          for (const link of entry.before.links) {
+            if (link.relation !== "uses" || currentUses.has(link.toCardId)) continue;
+            const target = graph.cards.get(link.toCardId as CardId);
+            if (target !== undefined && target.capabilities.proxy !== undefined)
+              again.push({ ...cardTarget(target.id), level: "use", op: "proxy.call" });
+          }
+        }
         break;
+      }
       case "card_capabilities":
         add(cardTarget(entry.cardId as CardId));
         // An undoable capability comes back as if the caller set it now: `card.set_capability` at its level.

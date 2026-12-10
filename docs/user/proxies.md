@@ -73,7 +73,7 @@ A Compose app gets its own mesh socket at `$KITSHN_MESH_SOCKET` (`/run/kitshn/me
 Name the proxy cards in the recipe, by card id (at most 10):
 
 ```ts
-export default defineApp(compose({ proxies: ["anthropic-api-7f3a1b"] }));
+export default defineApp(compose({ proxies: ["card-7f3a1b"] }));
 ```
 
 Each deploy links the app's card to them with `uses`, and unlinks a proxy that the list drops. The deployer (the repo in GitHub Actions) must call each proxy itself, with `use` and `proxy.call` and no approval or passkey step, or the deploy fails before anything changes. A preview card gets no proxies, because it runs pull request code. A card that is itself a proxy names none: its `uses` link names its vault.

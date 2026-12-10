@@ -216,11 +216,14 @@ export function syncProxyLinks(
   const card = graph.cards.get(cardId);
   if (card === undefined) throw new PluginError("not-found", `No card ${cardId}.`);
   const wanted = previewOf(card) === null ? [...new Set(proxies)].sort() : [];
-  if (wanted.length > 0 && hasCapability(card, "proxy"))
-    throw new PluginError(
-      "invalid",
-      `${cardId} is a proxy card: its uses link names its vault, so its recipe names no proxies.`,
-    );
+  if (hasCapability(card, "proxy")) {
+    if (wanted.length > 0)
+      throw new PluginError(
+        "invalid",
+        `${cardId} is a proxy card: its uses link names its vault, so its recipe names no proxies.`,
+      );
+    return null;
+  }
   for (const proxyId of wanted) {
     const proxy = graph.cards.get(proxyId as CardId);
     const calls =
@@ -229,7 +232,7 @@ export function syncProxyLinks(
         graph,
         {
           caller: caller.memberId,
-          passkey: caller.passkey,
+          passkey: false,
           requirements: [{ ...cardTarget(proxy.id), level: "use", op: PROXY_CALL_OP }],
         },
         now,
@@ -248,10 +251,14 @@ export function syncProxyLinks(
     return target !== undefined && hasCapability(target, "proxy");
   };
   const linked = linksOf(card, "uses")
-    .map((link) => link.toCardId)
-    .filter(isProxy)
+    .filter((link) => isProxy(link.toCardId))
+    .map(
+      (link) =>
+        `${link.toCardId}:${typeof link.config["grantedBy"] === "string" ? link.config["grantedBy"] : ""}`,
+    )
     .sort();
-  if (checkOnly || JSON.stringify(linked) === JSON.stringify(wanted)) return null;
+  const desired = wanted.map((toCardId) => `${toCardId}:${caller.memberId}`);
+  if (checkOnly || JSON.stringify(linked) === JSON.stringify(desired)) return null;
   return storage.transactionSync(() => {
     const row = store.getCard(sql, cardId);
     if (row === null) throw new PluginError("not-found", `No card ${cardId}.`);
@@ -260,14 +267,18 @@ export function syncProxyLinks(
       ...row,
       links: [
         ...row.links.filter((link) => !(link.relation === "uses" && isProxy(link.toCardId))),
-        ...wanted.map((toCardId) => ({ relation: "uses" as const, toCardId, config: {} })),
+        ...wanted.map((toCardId) => ({
+          relation: "uses" as const,
+          toCardId,
+          config: { grantedBy: caller.memberId },
+        })),
       ],
     });
     return commit(
       sql,
       writer,
       caller.memberId,
-      `${cardId}: the app uses the proxies ${wanted.join(", ") || "none"}`,
+      `compose.deploy ${cardId}: proxies ${wanted.join(", ") || "none"}`,
       now,
       null,
     );
@@ -434,8 +445,8 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
         Object.keys(cards).flatMap((key) => {
           const app = snapshot.apps[key];
           if (!isRecord(app)) return [];
-          // A recipe stored before K-2111 may still hold `subscriptions`.
-          const { suggest: _suggest, subscriptions: _subscriptions, ...rest } = app;
+          // A recipe stored before K-2111 may still hold `subscriptions`, and `params` holds deploy param names.
+          const { suggest: _suggest, subscriptions: _subscriptions, params: _params, ...rest } = app;
           return [[key, rest]];
         }),
       );
@@ -468,9 +479,22 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
   ) {
     const { caller, now } = context;
     const cardId = card.id;
+    const graph = loadGraph(sql);
     // The pull request that switches the recipe to `site()` cannot preview it: the production card moves only on the
-    // merge. The CLI skips the preview with this note instead of failing the pull request's check.
-    if (caller.preview)
+    // merge. Check control on the card first so an unauthorized pull request cannot probe card drivers or places.
+    if (caller.preview) {
+      const hasControl =
+        evaluateRule(
+          graph,
+          {
+            caller: caller.memberId,
+            passkey: caller.passkey ?? false,
+            requirements: [{ ...cardTarget(cardId), level: "control", op: ENSURE_OP }],
+          },
+          now,
+        ).verdict === "run";
+      if (!hasControl)
+        throw new PluginError("refused", `Refused: needs control on card:${cardId} for ${ENSURE_OP}.`);
       return {
         cardId,
         created: false,
@@ -482,13 +506,16 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           note: `${cardId} still runs a ${from} app: the deploy of the default branch moves it to a site after the merge, so this pull request has no preview`,
         },
       };
+    }
     if (caller.memberId === EVERYONE_MEMBER_ID)
       throw new PluginError("refused", `Sign in to move ${cardId} to a site.`);
     if (pauseModeOf(sql) !== "off") throw new PluginError("paused", PAUSED_MESSAGE);
-    const graph = loadGraph(sql);
     const workload = capabilityConfig(card, "workload") ?? {};
     // A repo moves only the cards that it deployed, whatever Wires it holds on another repo's card.
-    if (callerRepo(graph, caller.memberId) !== null && workload["repoId"] !== caller.oidcRepoId)
+    if (
+      callerRepo(graph, caller.memberId) !== null &&
+      (typeof caller.oidcRepoId !== "string" || workload["repoId"] !== caller.oidcRepoId)
+    )
       throw new PluginError(
         "refused",
         `${cardId} is not a card that this repo deployed, so it cannot move it.`,
@@ -592,6 +619,12 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
         fresh.roomId !== roomId
       )
         throw new PluginError("invalid", `Card ${cardId} changed meanwhile. Run the deploy again.`);
+      const openPreviews = [...loadGraph(sql).cards.values()].filter((each) => previewOf(each) === cardId);
+      if (openPreviews.length > 0)
+        throw new PluginError(
+          "invalid",
+          `${cardId} has open previews (${openPreviews.map((each) => each.id).join(", ")}) that run its ${from} app. Close their pull requests, or remove those cards, then deploy again.`,
+        );
       return fresh;
     };
     current();
@@ -935,6 +968,11 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           if (placeId !== null && (chosen === undefined || !isPlaceCard(chosen)))
             throw new PluginError("invalid", `The chosen machine ${placeId} is not a machine.`);
           config.validateHostnames?.(cardId, hostnames);
+          const script = input.driver === "cf-worker" ? defaultScriptName(cardId) : null;
+          if (script !== null) {
+            const problem = validateWorkerScript(cardId, script, sqlWorkerScriptOwners(sql));
+            if (problem !== null) throw new PluginError("invalid", problem);
+          }
           const repoName = repo === null ? null : (repo.split("/")[1] ?? repo);
           const title =
             repoName === null ? input.key : input.key === "app" ? repoName : `${repoName} ${input.key}`;
@@ -945,7 +983,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             hostnames,
             ...(hostnames[0] === undefined ? {} : { address: hostnames[0] }),
             ...(caller.oidcRepoId ? { repoId: caller.oidcRepoId } : {}),
-            ...(input.driver === "cf-worker" ? { script: defaultScriptName(cardId) } : {}),
+            ...(script === null ? {} : { script }),
             ...(input.driver === "compose" ? { project: cardId } : {}),
           };
           // One transaction: the new Room, the new Members, the card and its Wires land together, or none does.
@@ -1085,13 +1123,18 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             // A new preview takes nothing of its app's config but the `type` of an external runtime: never its
             // hostnames, env bindings or addresses.
             const type = legacyStatic ? undefined : capabilityConfig(parent, runtime)?.["type"];
+            const previewScript = driver === "cf-worker" ? defaultScriptName(previewId) : null;
+            if (previewScript !== null) {
+              const problem = validateWorkerScript(previewId, previewScript, sqlWorkerScriptOwners(sql));
+              if (problem !== null) throw new PluginError("invalid", problem);
+            }
             const config: JsonObject = {
               ...(previous ?? (typeof type === "string" ? { type } : {})),
               ...(driver === null ? {} : { driver }),
               status: "online",
               address: input.hostname,
               hostnames: [input.hostname],
-              ...(driver === "cf-worker" ? { script: defaultScriptName(previewId) } : {}),
+              ...(previewScript === null ? {} : { script: previewScript }),
               ...(driver === "compose" ? { project: previewId } : {}),
             };
             // The app config of the preview stays apart from its app: release state and drift are its own.
