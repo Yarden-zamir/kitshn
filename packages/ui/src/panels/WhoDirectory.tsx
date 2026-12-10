@@ -1,7 +1,8 @@
 // The directory of the Who panel: a search, kind filter chips and the Members as a listbox. Arrow keys, Home and End
-// move the selection; Enter moves the focus to the Inspector.
+// move the selection; Enter moves the focus to the Inspector. The automated sets (`all:*`, `place:*`) sit in a
+// collapsed Auto sets group, so the Groups that people made stay in view.
 import { EVERYONE_MEMBER_ID, type Graph, type MemberId } from "@kitshn/core/client";
-import { useId, type KeyboardEvent, type PointerEvent, type RefObject } from "react";
+import { useId, useState, type KeyboardEvent, type PointerEvent, type RefObject } from "react";
 import { cx } from "../primitives/cx.ts";
 import { Icon } from "../primitives/Icons.tsx";
 import { Tag } from "../primitives/Tag.tsx";
@@ -38,18 +39,37 @@ const FILTERS: readonly { readonly kind: WhoFilter; readonly label: string }[] =
 const reachText = (reach: MemberSummary["reach"]) =>
   reach === "global" ? "Global" : reach === 0 ? "No access" : `${reach} ${reach === 1 ? "room" : "rooms"}`;
 
+/** A set that the kernel or the `place` plugin keeps: its keeper holds its members. */
+const isAutoSet = (row: MemberSummary) => row.member.kind === "set" && row.member.managedBy !== undefined;
+
+interface Section {
+  readonly title: string | null;
+  readonly rows: readonly MemberSummary[];
+  /** The Auto sets group: collapsed until opened. */
+  readonly auto?: true;
+}
+
 export function WhoDirectory(props: WhoDirectoryProps) {
   const { graph, summaries, query, filter, selected } = props;
   const listId = useId();
+  const autoId = useId();
+  // Opens with the panel when it opens on an automated set, as a Member chip of `place:docker` does.
+  const [autoOpen, setAutoOpen] = useState(() =>
+    summaries.some((row) => row.member.id === selected && isAutoSet(row)),
+  );
   const rows = filterMembers(summaries, query, filter);
   const grouped = filter === "all" && query.trim() === "";
-  const sections = grouped
-    ? WHO_KINDS.map(({ kind, section }) => ({
-        title: section,
-        rows: rows.filter((row) => row.kind === kind),
-      })).filter((section) => section.rows.length > 0)
+  const sections: readonly Section[] = grouped
+    ? [
+        ...WHO_KINDS.map(({ kind, section }) => ({
+          title: section,
+          rows: rows.filter((row) => row.kind === kind && !isAutoSet(row)),
+        })),
+        { title: "Auto sets", rows: rows.filter(isAutoSet), auto: true as const },
+      ].filter((section) => section.rows.length > 0)
     : [{ title: null, rows }];
-  const ordered = sections.flatMap((section) => section.rows);
+  const shown = (section: Section) => section.auto !== true || autoOpen;
+  const ordered = sections.flatMap((section) => (shown(section) ? section.rows : []));
   const optionId = (id: MemberId) => `${listId}-${id}`;
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -130,18 +150,37 @@ export function WhoDirectory(props: WhoDirectoryProps) {
         {ordered.length === 0 && <p className="muted who-empty">No Member matches.</p>}
         {sections.map((section) => (
           <div key={section.title ?? "all"} role="group" aria-label={section.title ?? "Members"}>
-            {section.title !== null && <div className="label who-list-label">{section.title}</div>}
-            {section.rows.map((row) => (
-              <Row
-                key={row.member.id}
-                id={optionId(row.member.id)}
-                graph={graph}
-                row={row}
-                selected={row.member.id === selected}
-                onSelect={() => props.onSelect(row.member.id)}
-                onDrag={props.onDragMember}
-              />
-            ))}
+            {section.auto === true ? (
+              <button
+                type="button"
+                className="label who-list-label who-auto-toggle"
+                aria-expanded={autoOpen}
+                aria-controls={autoId}
+                onClick={() => setAutoOpen((open) => !open)}
+              >
+                <span aria-hidden="true">{autoOpen ? "▾" : "▸"}</span>
+                {section.title}
+                <Tag tone="plain">{section.rows.length}</Tag>
+                <span className="who-auto-note">kept by kitshn</span>
+              </button>
+            ) : (
+              section.title !== null && <div className="label who-list-label">{section.title}</div>
+            )}
+            {shown(section) && (
+              <div id={section.auto === true ? autoId : undefined}>
+                {section.rows.map((row) => (
+                  <Row
+                    key={row.member.id}
+                    id={optionId(row.member.id)}
+                    graph={graph}
+                    row={row}
+                    selected={row.member.id === selected}
+                    onSelect={() => props.onSelect(row.member.id)}
+                    onDrag={props.onDragMember}
+                  />
+                ))}
+              </div>
+            )}
           </div>
         ))}
       </div>

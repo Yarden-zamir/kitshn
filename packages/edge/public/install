@@ -12,7 +12,8 @@
 # KITSHN_ZONES (comma-separated further zones of the account that the extra addresses of an app may use, K-817;
 # a second run keeps the list when it is not set), KITSHN_GITHUB_APP_ID and KITSHN_GITHUB_APP_KEY (the id and the private key file of the kitshn GitHub
 # App, so agent keys can start a repo's kitshn workflow, K-718; a second run keeps them unless
-# KITSHN_SET_GITHUB_APP=1), KITSHN_V3_RECONCILE (0 or 1: the Cloudflare reconciler; a new install turns it on, a second
+# KITSHN_SET_GITHUB_APP=1), KITSHN_GITHUB_WEBHOOK_SECRET (the webhook secret of that App, so its pushes and pull requests
+# become kitshn events, K-2118; a second run keeps it unless KITSHN_SET_GITHUB_APP=1), KITSHN_V3_RECONCILE (0 or 1: the Cloudflare reconciler; a new install turns it on, a second
 # run keeps the value of the Worker), KITSHN_V3_DAEMON_UPGRADE (0 or 1: 0 keeps v2 daemons on their release, K-627; a
 # second run keeps the value of the Worker), KITSHN_V3_BACKUP (0 or 1: backups, which also need KITSHN_BACKUP_KEY, K-1815;
 # off unless set to 1, and a second run keeps the value of the Worker), KITSHN_STORES_KEY (the master key of the secrets of cards, at least 32
@@ -663,6 +664,17 @@ elif [ "$has_app" = true ]; then
   kept "Worker secrets GITHUB_APP_ID and GITHUB_APP_KEY (set KITSHN_SET_GITHUB_APP=1 to replace them)"
 else
   say "  note:    no GitHub App; agent keys cannot start builds until KITSHN_GITHUB_APP_ID and KITSHN_GITHUB_APP_KEY are set"
+fi
+# K-2118: without it, /join/hooks/github answers 503 and no GitHub event reaches a subscription.
+has_hook=$(printf '%s' "$secrets" | jq 'any(.[]; .name == "GITHUB_WEBHOOK_SECRET")')
+if [ -n "${KITSHN_GITHUB_WEBHOOK_SECRET:-}" ] && { [ "$has_hook" != true ] || [ "${KITSHN_SET_GITHUB_APP:-}" = 1 ]; }; then
+  api PUT "/accounts/$ACCOUNT/workers/scripts/$SCRIPT/secrets" \
+    "$(jq -nc --arg secret "$KITSHN_GITHUB_WEBHOOK_SECRET" '{name:"GITHUB_WEBHOOK_SECRET",text:$secret,type:"secret_text"}')" >/dev/null
+  changed "stored the GitHub App webhook secret as the Worker secret GITHUB_WEBHOOK_SECRET (K-2118)"
+elif [ "$has_hook" = true ]; then
+  kept "Worker secret GITHUB_WEBHOOK_SECRET (set KITSHN_SET_GITHUB_APP=1 to replace it)"
+else
+  say "  note:    no GitHub webhook secret; GitHub events reach no subscription until KITSHN_GITHUB_WEBHOOK_SECRET is set"
 fi
 # The master key of the secrets of cards. A new key cannot read what the old key wrote, so a second run keeps the
 # stored key. The script never prints the key: Cloudflare keeps it, and nobody needs a copy.

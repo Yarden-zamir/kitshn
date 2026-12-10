@@ -61,12 +61,13 @@ export interface EventRuntime {
  * A delivery runs as its subscriber, under its own Wires: with no passkey (no session proves one), no Ask (nobody waits
  * to approve it), never as a pull request run and never as an Active Site button.
  */
-export const subscriberCaller = (memberId: MemberId): Caller => ({
+export const subscriberCaller = (memberId: MemberId, cause?: Caller["cause"]): Caller => ({
   memberId,
   passkey: false,
   preview: false,
   ask: { ...NO_ASK_HINT, noAsk: true },
   plugin: null,
+  ...(cause === undefined ? {} : { cause }),
 });
 
 /** Why a run as the subscriber ended with no Ask: nobody approves one for a subscription. */

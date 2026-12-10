@@ -97,6 +97,8 @@ type DeliveryRow = {
   depth: number;
   concurrency_key: string | null;
   error: string | null;
+  /** 1: the row runs the subscription's `fallback` op in kitshn, and only `place-edge` claims it. */
+  fallback: number;
   created_at: number;
   updated_at: number;
 };
@@ -142,6 +144,43 @@ export const subjectTarget = (spec: SubscriptionSpec): Target =>
     : roomTarget(spec.where.subject.room as RoomId);
 
 const runsOnMachine = (handler: Handler) => handler.kind === "command" || handler.kind === "recipe";
+
+/**
+ * Whether the subscription skips this event as a pull request whose author the repo card does not trust: a
+ * `github.pr_synced` that does not say `trusted: true`, unless the subscription says `trustedAuthorsOnly: false`.
+ */
+const untrustedPullRequest = (spec: SubscriptionSpec, event: EventEnvelope) =>
+  event.type === "github.pr_synced" &&
+  spec.trustedAuthorsOnly !== false &&
+  (event.data as { readonly trusted?: unknown } | null)?.trusted !== true;
+
+/** Why a delivery of an untrusted pull request ends before its handler runs. */
+export const UNTRUSTED_PULL_REQUEST =
+  "The author of this pull request is not trusted by the repo card, and the subscription takes only trusted ones (trustedAuthorsOnly).";
+
+/**
+ * The op that `place-edge` runs for a delivery that it leased: the `fallback` op of the subscription for a fallback
+ * row, else its `op` handler. Null when the row asks for one that the subscription no longer has.
+ */
+export function edgeOpOf(
+  row: { readonly fallback: number },
+  spec: SubscriptionSpec,
+): { readonly op: string; readonly input: Readonly<Record<string, unknown>> } | null {
+  const run = row.fallback === 1 ? spec.fallback : spec.handler.kind === "op" ? spec.handler : undefined;
+  return run === undefined ? null : { op: run.op, input: run.input };
+}
+
+/** What the subscriber lacks for one delivery: a fallback row runs in kitshn, so it needs only the event. */
+const deliveryProblem = (
+  graph: Graph,
+  sub: Subscription,
+  row: DeliveryRow,
+  now: number,
+  place: CardId,
+): string | null =>
+  row.fallback === 1
+    ? eventProblem(graph, sub.owner, sub.spec, now)
+    : subscriberProblem(graph, sub.owner, sub.spec, now, place);
 
 /** The value of one payload field as a key of `concurrency`, `debounce` or `throttle`; one key for every event without it. */
 const keyOf = (data: unknown, field: string | undefined): string =>
@@ -300,10 +339,12 @@ const toView = (row: DeliveryRow): DeliveryView => ({
   event: JSON.parse(row.event) as EventEnvelope,
   state: row.state,
   attempt: row.attempt,
+  snoozes: row.snoozes,
   placeId: row.place_id as CardId | null,
   nextAt: row.next_at,
   leaseUntil: row.lease_until,
   error: row.error,
+  fallback: row.fallback === 1,
   createdAt: row.created_at,
   updatedAt: row.updated_at,
 });
@@ -406,6 +447,11 @@ export class EventEngine {
 
   allSubscriptions(): Subscription[] {
     return [...this.#subscriptions().values()].flat();
+  }
+
+  /** Whether any subscription takes events of `type`: from the cache, so an event that none takes reads nothing. */
+  subscribed(type: EventType): boolean {
+    return this.#subscriptions().get(type)!.length > 0;
   }
 
   // ── The daily row budget ───────────────────────────────────────────────────
@@ -531,6 +577,10 @@ export class EventEngine {
     }
     // A subscriber that lost the event gets nothing, and costs no row.
     if (eventProblem(graph, sub.owner, spec, now) !== null) return false;
+    let fallback = false;
+    const untrusted = untrustedPullRequest(spec, event);
+    // Policies separate untrusted pull requests from trusted events so a stranger's fork never debounces, cancels or
+    // throttles trusted runs, while an `all-offline` fallback (trusted) still shares policies with its handler.
     const open = (where: string, ...bindings: unknown[]) =>
       this.#sql
         .exec<DeliveryRow>(
@@ -538,15 +588,16 @@ export class EventEngine {
           sub.id,
           ...bindings,
         )
-        .toArray();
+        .toArray()
+        .filter((row) => untrustedPullRequest(spec, JSON.parse(row.event) as EventEnvelope) === untrusted);
     const insert = (state: DeliveryState, nextAt: number | null, error: string | null) => {
       const id = crypto.randomUUID();
       const json = JSON.stringify(event);
       const written =
         exec(
           `INSERT INTO deliveries (id, subscription_id, event_source, event_id, event, state, next_at, start_by,
-             causation_id, depth, concurrency_key, error, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             causation_id, depth, concurrency_key, error, fallback, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT (subscription_id, event_source, event_id) DO NOTHING`,
           id,
           sub.id,
@@ -561,6 +612,7 @@ export class EventEngine {
           event.depth,
           keyOf(event.data, spec.concurrency?.key),
           error,
+          fallback ? 1 : 0,
           now,
           now,
         ).rowsWritten > 0;
@@ -580,14 +632,22 @@ export class EventEngine {
     // The loop guard: a chain of handlers that publish stops here, as a dead letter that the owner can replay.
     if (event.depth >= MAX_EVENT_DEPTH)
       return insert("dead", null, `Loop guard: the event is ${event.depth} handlers deep.`);
-    if (runsOnMachine(spec.handler)) {
+    // Fail closed: the handler never runs for a pull request whose author the repo card does not trust. Its
+    // `untrusted-fork` fallback runs in kitshn instead, else the event costs no row.
+    if (untrustedPullRequest(spec, event)) {
+      if (spec.fallback?.when !== "untrusted-fork") return false;
+      fallback = true;
+    }
+    if (!fallback && runsOnMachine(spec.handler)) {
       const authorized = authorizedPlaces(graph, sub.owner, spec, now);
       // No machine may run it: a dead letter that says why, never a silent drop.
       if ("problem" in authorized) return insert("dead", null, authorized.problem);
-      if (!authorized.places.some((place) => isOnline(place))) {
+      if (spec.fallback?.when === "all-offline" && !authorized.places.some((place) => isOnline(place)))
+        fallback = true;
+      else if (!authorized.places.some((place) => isOnline(place))) {
         // Every machine is offline: skip, or keep one run, of the newest event, for when one comes back.
         if (spec.catchUp !== true) return false;
-        const [kept] = open("state = 'pending' AND attempt = 0");
+        const [kept] = open("fallback = 0 AND state = 'pending' AND attempt = 0");
         if (kept !== undefined)
           return (
             exec(
@@ -679,8 +739,14 @@ export class EventEngine {
       { readonly places: readonly CardId[] } | { readonly problem: string }
     >();
     const eligibleIds: string[] = [];
+    // `place-edge` runs every row of an `op` handler and the fallback rows of every subscription; a machine never
+    // runs a fallback row.
+    const opIds: string[] = [];
     for (const sub of this.allSubscriptions()) {
-      if (runsOnMachine(sub.spec.handler) === onEdge) continue;
+      if (onEdge && !runsOnMachine(sub.spec.handler)) opIds.push(sub.id);
+      if (!onEdge && !runsOnMachine(sub.spec.handler)) continue;
+      // A machine handler has fallback rows only while it has a fallback; the alarm ends one that lost it.
+      if (onEdge && runsOnMachine(sub.spec.handler) && sub.spec.fallback === undefined) continue;
       if (!onEdge) {
         const resolved = resolveRunOn(graph, sub.spec.runOn, null);
         if (!("places" in resolved) || !resolved.places.includes(placeId)) continue;
@@ -700,6 +766,9 @@ export class EventEngine {
     }
     if (eligibleIds.length === 0) return null;
     const idsJson = JSON.stringify(eligibleIds);
+    const [scope, scopeBindings]: [string, unknown[]] = onEdge
+      ? ["(fallback = 1 OR subscription_id IN (SELECT value FROM json_each(?)))", [JSON.stringify(opIds)]]
+      : ["fallback = 0", []];
     const PAGE = 50;
     const MAX_PAGES = 20;
     let cursor: { nextAt: number; createdAt: number; subId: string; id: string } | null = null;
@@ -709,18 +778,21 @@ export class EventEngine {
           cursor === null
             ? `SELECT * FROM deliveries WHERE state = 'pending' AND next_at <= ? AND (start_by IS NULL OR start_by > ?)
                  AND (place_id IS NULL OR place_id = ?) AND subscription_id IN (SELECT value FROM json_each(?))
+                 AND ${scope}
                ORDER BY next_at, created_at, subscription_id, id LIMIT ${PAGE}`
             : `SELECT * FROM deliveries WHERE state = 'pending' AND next_at <= ? AND (start_by IS NULL OR start_by > ?)
                  AND (place_id IS NULL OR place_id = ?) AND subscription_id IN (SELECT value FROM json_each(?))
+                 AND ${scope}
                  AND (next_at > ? OR (next_at = ? AND (created_at > ? OR (created_at = ? AND (subscription_id > ? OR (subscription_id = ? AND id > ?))))))
                ORDER BY next_at, created_at, subscription_id, id LIMIT ${PAGE}`,
           ...(cursor === null
-            ? [now, now, placeId, idsJson]
+            ? [now, now, placeId, idsJson, ...scopeBindings]
             : [
                 now,
                 now,
                 placeId,
                 idsJson,
+                ...scopeBindings,
                 cursor.nextAt,
                 cursor.nextAt,
                 cursor.createdAt,
@@ -742,6 +814,14 @@ export class EventEngine {
           continue;
         }
         if (!machines.places.includes(placeId)) continue;
+        // Fail closed again at the lease: a row of an untrusted pull request never runs on a machine, nor runs a
+        // fallback whose `when` changed away from `untrusted-fork` (an update, then a lease or replay).
+        const rowEvent = JSON.parse(row.event) as EventEnvelope;
+        const rowUntrusted = untrustedPullRequest(sub.spec, rowEvent);
+        if (rowUntrusted && (row.fallback === 0 || sub.spec.fallback?.when !== "untrusted-fork")) {
+          this.#end(row, "dead", UNTRUSTED_PULL_REQUEST, now);
+          continue;
+        }
         if (row.place_id === null) {
           const online = machines.places.filter((place) => place === placeId || isOnline(place));
           const others = online.filter((place) => place !== row.last_place_id);
@@ -749,14 +829,18 @@ export class EventEngine {
         }
         const limit = sub.spec.concurrency?.mode === "queue" ? (sub.spec.concurrency.limit ?? 1) : null;
         if (limit !== null) {
-          const [busy] = this.#sql
-            .exec<{ n: number }>(
-              "SELECT count(*) AS n FROM deliveries WHERE subscription_id = ? AND state = 'leased' AND concurrency_key IS ?",
+          const leasedRows = this.#sql
+            .exec<{ event: string }>(
+              "SELECT event FROM deliveries WHERE subscription_id = ? AND state = 'leased' AND concurrency_key IS ?",
               sub.id,
               row.concurrency_key,
             )
             .toArray();
-          if ((busy?.n ?? 0) >= limit) continue;
+          const busy = leasedRows.filter(
+            (each) =>
+              untrustedPullRequest(sub.spec, JSON.parse(each.event) as EventEnvelope) === rowUntrusted,
+          ).length;
+          if (busy >= limit) continue;
         }
         const leaseUntil = now + LEASE_MS;
         let leased: DeliveryRow | undefined;
@@ -825,9 +909,7 @@ export class EventEngine {
     if (row.state !== "leased") return "fenced";
     const sub = this.subscription(row.subscription_id);
     const problem =
-      sub === null
-        ? "The subscription is gone."
-        : subscriberProblem(graph, sub.owner, sub.spec, now, placeId);
+      sub === null ? "The subscription is gone." : deliveryProblem(graph, sub, row, now, placeId);
     if (problem !== null) return this.#end(row, "dead", problem, now) ? "canceled" : "fenced";
     if (lease.checkpoint === undefined && row.lease_until !== null && row.lease_until - now > LEASE_MS / 2)
       return "ok";
@@ -1116,20 +1198,24 @@ export class EventEngine {
           if (this.#end(row, "dead", "The subscription is gone.", now)) orphaned += 1;
           continue;
         }
-        let status = machinesOf.get(sub.id);
+        // A fallback row runs in kitshn: it needs only the event, never a machine.
+        const key = `${row.fallback}:${sub.id}`;
+        let status = machinesOf.get(key);
         if (status === undefined) {
           const evProblem = eventProblem(current, sub.owner, sub.spec, now);
           status =
             evProblem !== null
               ? { problem: evProblem }
-              : runsOnMachine(sub.spec.handler)
+              : runsOnMachine(sub.spec.handler) && row.fallback === 0
                 ? authorizedPlaces(current, sub.owner, sub.spec, now)
                 : null;
-          machinesOf.set(sub.id, status);
+          machinesOf.set(key, status);
         }
         let error: string | null = null;
         if (status !== null && "problem" in status) {
           error = status.problem;
+        } else if (row.fallback === 1 && sub.spec.fallback === undefined) {
+          error = "The subscription has no fallback op any more.";
         } else if (row.place_id !== null && status !== null) {
           const place = row.place_id as CardId;
           if (!current.cards.has(place)) error = `The machine ${place} that it waits for is gone.`;
@@ -1233,7 +1319,7 @@ export class EventEngine {
     const due = this.#sql
       .exec<{ subscription_id: string; place_id: string | null }>(
         `SELECT DISTINCT subscription_id, place_id FROM deliveries
-         WHERE state = 'pending' AND next_at <= ? AND (start_by IS NULL OR start_by > ?) LIMIT 500`,
+         WHERE state = 'pending' AND fallback = 0 AND next_at <= ? AND (start_by IS NULL OR start_by > ?) LIMIT 500`,
         now,
         now,
       )

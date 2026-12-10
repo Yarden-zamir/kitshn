@@ -171,7 +171,7 @@ describe("migrateV3", () => {
         .map((row) => row.name)
         .filter((name) => name !== "sqlite_sequence");
       expect(tables.toSorted()).toEqual(Object.keys(TABLES).toSorted());
-      expect(tables).toHaveLength(24);
+      expect(tables).toHaveLength(25);
       expect(getMeta(sql, "v3_schema_version")).toBe(String(V3_SCHEMA_VERSION));
       expect(sql.exec<{ foreign_keys: number }>("PRAGMA foreign_keys").one().foreign_keys).toBe(1);
       expect(sql.exec("SELECT id FROM rooms ORDER BY id").toArray()).toEqual([
@@ -829,7 +829,7 @@ describe("migrateV3", () => {
       ];
       const before = kept();
 
-      expect(migrateV3(storage)).toBe(12);
+      expect(migrateV3(storage, 12)).toBe(12);
       // `members` took a column in place: its Wires and edges stay, and every foreign key still holds.
       expect(kept()).toEqual(before);
       expect(sql.exec("PRAGMA foreign_key_check").toArray()).toEqual([]);
@@ -911,6 +911,28 @@ describe("migrateV3", () => {
       expect(sql.exec("SELECT count(*) AS n FROM deliveries").one()).toEqual({ n: 0 });
     }));
 
+  it("takes a version 12 store to version 13: deliveries run their handler, and a Job keeps the delivery behind it", async () => {
+    await withDbAt(12, (sql, storage) => {
+      sql.exec(
+        `INSERT INTO event_subscriptions (id, owner, event_type, subject_kind, subject_id, spec, created_at, updated_at)
+         VALUES ('s1', '${EVERYONE_MEMBER_ID}', 'job.ended', 'room', 'private', '{}', 1, 1)`,
+      );
+      sql.exec(
+        `INSERT INTO deliveries (id, subscription_id, event_source, event_id, event, state, next_at, created_at, updated_at)
+         VALUES ('d1', 's1', 'kitshn', 'e1', '{}', 'pending', 1, 1, 1)`,
+      );
+      expect(migrateV3(storage)).toBe(V3_SCHEMA_VERSION);
+      expect(sql.exec("SELECT fallback FROM deliveries WHERE id = 'd1'").one()).toEqual({ fallback: 0 });
+      expect(() => sql.exec("UPDATE deliveries SET fallback = 2 WHERE id = 'd1'")).toThrow();
+      sql.exec(
+        "INSERT INTO jobs (id, kind, caller, state, created_at, notify) VALUES ('j1', 'exec.run', 'ana', 'running', 1, 0)",
+      );
+      sql.exec("INSERT INTO job_causes (job_id, delivery_id, depth) VALUES ('j1', 'd1', 2)");
+      sql.exec("DELETE FROM jobs WHERE id = 'j1'");
+      expect(sql.exec("SELECT count(*) AS n FROM job_causes").one()).toEqual({ n: 0 });
+    });
+  });
+
   it("takes a plain set that holds an automated id into schema 12, and refuses a leaf that holds one", async () => {
     await withDbAt(11, (sql, storage) => {
       putMember(sql, set("all:people"));
@@ -930,7 +952,7 @@ describe("migrateV3", () => {
         sql,
         fixture("lone", { roomId: "team", capabilities: { place: { kind: "machine", labels: ["gpu"] } } }),
       );
-      expect(migrateV3(storage)).toBe(12);
+      expect(migrateV3(storage, 12)).toBe(12);
       expect(getMember(sql, "all:people")).toMatchObject({ managedBy: { plugin: "kernel", key: "people" } });
       expect([...store.membersOf(sql, "all:people")]).toEqual(["ana"]);
       expect(getWire(sql, "w-people")).toMatchObject({ who: "all:people" });
@@ -1191,7 +1213,7 @@ describe("pruning", () => {
 });
 
 describe("state export", () => {
-  it("has every table but values, passes, secrets, offline_drops, action_schedules, capability_sync and deliveries", () =>
+  it("has every table but values, passes, secrets, offline_drops, action_schedules, capability_sync, deliveries and job_causes", () =>
     withDb((sql) => {
       putRoom(sql, room("team"));
       putCard(sql, card("store", "team"));
@@ -1209,6 +1231,7 @@ describe("state export", () => {
                 "action_schedules",
                 "capability_sync",
                 "deliveries",
+                "job_causes",
               ].includes(name),
           )
           .toSorted(),

@@ -273,7 +273,7 @@ export function WhoInspector(props: WhoInspectorProps) {
           <Button size="sm" pressed={props.focused} onClick={props.onToggleFocus}>
             Focus on map
           </Button>
-          {!everyone && (
+          {!everyone && !automated && (
             <Button size="sm" pressed={open?.kind === "rename"} onClick={() => setOpen({ kind: "rename" })}>
               Rename
             </Button>
@@ -697,7 +697,7 @@ function GrantComposer(props: {
   const [needsPasskey, setNeedsPasskey] = useState(false);
   const passkeyOk = passkeyHelps(graph, member.id);
   const approvers = [...graph.members.values()]
-    .filter((each) => each.id !== EVERYONE_MEMBER_ID)
+    .filter((each) => each.id !== EVERYONE_MEMBER_ID && !isSelfReportedSet(each))
     .sort((a, b) => a.name.localeCompare(b.name));
   const callAt = (at: number): Call | null => {
     if (target === null) return null;

@@ -1,0 +1,13 @@
+/* The Events section of a card panel (CardEvents.tsx). Map only: the /ask bundle never loads it. */
+.card-events-label {
+  margin-top: 4px;
+}
+/* Event types and states are exact ids: show them as typed, not uppercased like other tags. */
+.card-events-tags .tag {
+  font-family: var(--mono);
+  text-transform: none;
+  letter-spacing: 0;
+}
+.card-events .ops-item {
+  flex-wrap: wrap;
+}

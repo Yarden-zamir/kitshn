@@ -76,7 +76,15 @@ describe.skipIf(process.platform === "win32")("recipe handler", () => {
       },
     });
 
-    const pushed = { repo: "acme/app", ref: "refs/heads/main", sha: repo.main, before: null, pusher: "ana" };
+    const pushed = {
+      repo: "acme/app",
+      repoId: "42",
+      ref: "refs/heads/main",
+      branch: "main",
+      sha: repo.main,
+      before: null,
+      pusher: "ana",
+    };
     expect(await handler(run({ type: "github.pushed", data: pushed }))).toEqual({ _tag: "ack" });
     expect(seen).toHaveLength(1);
     expect(seen[0]!.file).toBe("export default 1;\n");
@@ -88,7 +96,18 @@ describe.skipIf(process.platform === "win32")("recipe handler", () => {
     // The token never reaches the callback.
     expect(JSON.stringify(seen[0]!.env)).not.toContain("t0k");
 
-    const pr = { repo: "acme/app", pr: 1, action: "opened", headRef: "x", headSha: repo.fork, author: "eve" };
+    const pr = {
+      repo: "acme/app",
+      repoId: "42",
+      pr: 1,
+      action: "opened",
+      baseRef: "main",
+      headRef: "x",
+      headSha: repo.fork,
+      fork: true,
+      author: "eve",
+      trusted: true,
+    };
     const refused = await handler(run({ type: "github.pr_synced", data: pr }));
     expect(refused).toMatchObject({ _tag: "term", reason: expect.stringContaining("on no branch") });
     expect(seen).toHaveLength(1);

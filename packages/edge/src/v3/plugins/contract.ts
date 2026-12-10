@@ -146,6 +146,8 @@ export interface PluginCaller {
   readonly oidcRepoId?: string | null;
   /** Verified GitHub Actions workflow run ID from OIDC, when present. */
   readonly oidcRunId?: string | null;
+  /** The delivery of an `op` handler that makes this call, for an event that the op publishes (K-2106). */
+  readonly cause?: { readonly deliveryId: string; readonly depth: number };
 }
 
 export interface OpContext {

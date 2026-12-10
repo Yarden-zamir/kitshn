@@ -803,7 +803,7 @@ const newJob = (input: {
 });
 
 /** Who a Job runs as. A scheduled run has no request, so it has no Ask hint or plugin. */
-type JobCaller = Pick<Caller, "memberId" | "passkey" | "preview">;
+type JobCaller = Pick<Caller, "memberId" | "passkey" | "preview" | "cause">;
 
 interface LaunchInput {
   readonly sql: SqlStorage;
@@ -903,7 +903,10 @@ function launchPlan(input: LaunchInput): Plan {
     check: () => {
       if (!runtime.connected(placeId)) throw offline(placeId);
     },
-    write: () => store.putJob(sql, job),
+    write: () => {
+      store.putJob(sql, job);
+      if (caller.cause !== undefined) store.putJobCause(sql, job.id, caller.cause);
+    },
     finish: async () => {
       input.publish([jobEvent(job)]);
       const fail = (error: unknown) => {
@@ -1011,7 +1014,10 @@ function sessionPlan(input: SessionInput): Plan {
     },
     write: (pass) => {
       if (pass === null) throw new Error("A session call needs its prepared Pass");
-      if (input.job === null) store.putJob(sql, job);
+      if (input.job === null) {
+        store.putJob(sql, job);
+        if (caller.cause !== undefined) store.putJobCause(sql, job.id, caller.cause);
+      }
       ({ grant, ended } = storePass(
         sql,
         pass,

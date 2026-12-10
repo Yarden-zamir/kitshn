@@ -23,6 +23,8 @@ import {
   LEASE_MS,
   ROWS_PER_DELIVERY,
   backoffMs,
+  UNTRUSTED_PULL_REQUEST,
+  edgeOpOf,
   specProblem,
   subscriberProblem,
   triggerUntil,
@@ -1043,5 +1045,265 @@ describe("the review fixes of the engine", () => {
       const swept2 = world.engine.tick(NOW + LEASE_MS + 3, () => loadGraph(world.sql));
       expect(swept2.orphaned).toBe(1);
       expect(world.rows().find((row) => row["event_id"] === "u1")).toMatchObject({ state: "dead" });
+    }));
+});
+
+describe("pull requests and fallbacks (events PR C)", () => {
+  const SHA = "c".repeat(40);
+  /** A `github.pr_synced` of the card app, from a fork whose author the repo card does or does not trust. */
+  const pr = (trusted: boolean, id = `pr-${trusted}`): Partial<EventEnvelope> => ({
+    id,
+    type: "github.pr_synced",
+    data: {
+      repo: "ann/site",
+      repoId: "42",
+      pr: 7,
+      action: "synchronize",
+      baseRef: "main",
+      headRef: "feature",
+      headSha: SHA,
+      fork: true,
+      author: "eve",
+      trusted,
+    },
+  });
+  const dispatch = { op: "files.delete", input: { cardId: "app", path: null } };
+
+  it("never runs a handler for an untrusted pull request, and runs its untrusted-fork fallback on place-edge only", () =>
+    withWorld((world) => {
+      world.subscribe({ on: "github.pr_synced" }, "s-plain");
+      world.subscribe(
+        { on: "github.pr_synced", fallback: { when: "untrusted-fork", ...dispatch } },
+        "s-fallback",
+      );
+      expect(world.publish(pr(false))).toEqual({ deliveries: 1, skipped: 1 });
+      expect(world.rows().map((row) => [row["subscription_id"], row["fallback"]])).toEqual([
+        ["s-fallback", 1],
+      ]);
+      // A machine never claims a fallback row; place-edge claims it and runs the fallback op.
+      expect(claim(world, MAC)).toBeNull();
+      const leased = claim(world, PLACE_EDGE_ID);
+      expect(leased?.sub.id).toBe("s-fallback");
+      expect(edgeOpOf(leased!.row, leased!.sub.spec)).toEqual(dispatch);
+      // A trusted pull request runs the handler on a machine, as any event does.
+      expect(world.publish(pr(true))).toEqual({ deliveries: 2, skipped: 0 });
+      expect(claim(world, MAC)?.row.fallback).toBe(0);
+      // A payload that does not say trusted counts as untrusted.
+      const { trusted: _trusted, ...unknown } = pr(true).data as Record<string, unknown>;
+      expect(world.publish({ ...pr(true, "pr-unknown"), data: unknown as never })).toMatchObject({
+        deliveries: 1,
+      });
+    }));
+
+  it("lets only an op handler take every pull request with trustedAuthorsOnly: false", () =>
+    withWorld((world) => {
+      world.subscribe(
+        {
+          on: "github.pr_synced",
+          runOn: undefined,
+          handler: { kind: "op", ...dispatch },
+          trustedAuthorsOnly: false,
+        },
+        "s-all",
+      );
+      expect(world.publish(pr(false))).toEqual({ deliveries: 1, skipped: 0 });
+      expect(claim(world, PLACE_EDGE_ID)?.row.fallback).toBe(0);
+    }));
+
+  it("runs the all-offline fallback when every machine is offline, keeps it on place-edge, and replays it there", () =>
+    withWorld((world) => {
+      world.subscribe({ runOn: ["mac", "pi"], fallback: { when: "all-offline", ...dispatch } }, "s-offline");
+      expect(world.publish({})).toMatchObject({ deliveries: 1 });
+      expect(world.rows()[0]?.["fallback"]).toBe(0);
+      world.online.clear();
+      expect(world.publish({})).toMatchObject({ deliveries: 1 });
+      const fallbackRow = world.rows().find((row) => row["fallback"] === 1)!;
+      // The machine row waits for a machine; only the fallback row runs now, on place-edge.
+      const leased = claim(world, PLACE_EDGE_ID);
+      expect(leased?.row.id).toBe(fallbackRow["id"]);
+      // A heartbeat of place-edge needs no machine, so it never ends the fallback row as dead.
+      const lease = { deliveryId: leased!.row.id, attempt: 1 };
+      expect(world.engine.heartbeat(loadGraph(world.sql), PLACE_EDGE_ID, lease, NOW)).toBe("ok");
+      expect(world.engine.complete(PLACE_EDGE_ID, lease, { _tag: "term", reason: "x" }, NOW)).toBe("ok");
+      expect(world.engine.replay(leased!.row.id, NOW + 1)).toBe(true);
+      world.online.add(MAC);
+      expect(claim(world, MAC, NOW + 2)?.row.fallback).toBe(0);
+      expect(claim(world, MAC, NOW + 2)).toBeNull();
+      expect(claim(world, PLACE_EDGE_ID, NOW + 2)?.row.id).toBe(fallbackRow["id"]);
+      // The alarm keeps a waiting fallback row: it needs no machine of runOn.
+      expect(world.engine.deliveries(["s-offline"], { limit: 10 }).map((each) => each.fallback)).toContain(
+        true,
+      );
+    }));
+
+  it("ends a waiting fallback row once its subscription has no fallback, and costs nothing without one", () =>
+    withWorld((world) => {
+      world.online.clear();
+      world.subscribe({ fallback: { when: "all-offline", ...dispatch } }, "s-gone");
+      expect(world.publish({})).toMatchObject({ deliveries: 1 });
+      world.subscribe({ fallback: undefined }, "s-gone");
+      expect(world.engine.subscribed("job.ended")).toBe(true);
+      expect(world.engine.subscribed("site.submitted")).toBe(false);
+      // place-edge no longer looks at the subscription, and the alarm ends its fallback row.
+      expect(claim(world, PLACE_EDGE_ID)).toBeNull();
+      world.engine.tick(NOW + 1, () => loadGraph(world.sql));
+      expect(world.rows().map((row) => [row["state"], row["error"]])).toEqual([
+        ["dead", "The subscription has no fallback op any more."],
+      ]);
+    }));
+
+  it("never leases a row of an untrusted pull request to a machine after the subscription changed, nor after a replay", () =>
+    withWorld((world) => {
+      world.subscribe(
+        {
+          on: "github.pr_synced",
+          runOn: undefined,
+          handler: { kind: "op", ...dispatch },
+          trustedAuthorsOnly: false,
+        },
+        "s-switch",
+      );
+      expect(world.publish(pr(false))).toEqual({ deliveries: 1, skipped: 0 });
+      // The subscriber turns the op into a command on a machine, which takes only trusted pull requests.
+      world.subscribe({ on: "github.pr_synced", trustedAuthorsOnly: undefined }, "s-switch");
+      expect(claim(world, MAC)).toBeNull();
+      const [row] = world.rows();
+      expect([row?.["state"], row?.["error"]]).toEqual(["dead", UNTRUSTED_PULL_REQUEST]);
+      expect(world.engine.replay(String(row?.["id"]), NOW + 1)).toBe(true);
+      expect(claim(world, MAC, NOW + 2)).toBeNull();
+      expect(world.rows()[0]?.["state"]).toBe("dead");
+    }));
+
+  it("keeps the policies of handler rows and fallback rows apart", () =>
+    withWorld((world) => {
+      // Debounce: an untrusted fork never drops the waiting run of a trusted pull request.
+      world.subscribe(
+        {
+          on: "github.pr_synced",
+          debounce: { period: 60_000 },
+          fallback: { when: "untrusted-fork", ...dispatch },
+        },
+        "s-debounce",
+      );
+      // cancel-previous: an untrusted fork never cancels a trusted run.
+      world.subscribe(
+        {
+          on: "github.pr_synced",
+          concurrency: { mode: "cancel-previous" },
+          fallback: { when: "untrusted-fork", ...dispatch },
+        },
+        "s-cancel",
+      );
+      world.publish(pr(true, "pr-trusted"));
+      world.publish(pr(false, "pr-fork"));
+      const states = (id: string) =>
+        world
+          .rows()
+          .filter((row) => row["subscription_id"] === id)
+          .map((row) => [row["event_id"], row["fallback"], row["state"]]);
+      expect(states("s-debounce")).toEqual([
+        ["pr-fork", 1, "pending"],
+        ["pr-trusted", 0, "pending"],
+      ]);
+      expect(states("s-cancel")).toEqual([
+        ["pr-fork", 1, "pending"],
+        ["pr-trusted", 0, "pending"],
+      ]);
+    }));
+
+  it("keeps a waiting untrusted-fork fallback when catchUp keeps the newest trusted event", () =>
+    withWorld((world) => {
+      world.online.clear();
+      world.subscribe(
+        { on: "github.pr_synced", catchUp: true, fallback: { when: "untrusted-fork", ...dispatch } },
+        "s-catch",
+      );
+      world.publish(pr(false, "pr-fork"));
+      world.publish(pr(true, "pr-one"));
+      world.publish(pr(true, "pr-two"));
+      expect(world.rows().map((row) => [row["event_id"], row["fallback"], row["state"]])).toEqual([
+        ["pr-fork", 1, "pending"],
+        ["pr-two", 0, "pending"],
+      ]);
+    }));
+
+  it("refuses a fallback or trustedAuthorsOnly that does not fit the subscription", () => {
+    const command = {
+      on: "github.pr_synced",
+      where: { subject: "app" },
+      runOn: "mac",
+      handler: { kind: "command", run: "make" },
+    } as SubscriptionSpec;
+    expect(specProblem({ ...command, fallback: { when: "untrusted-fork", ...dispatch } })).toBeNull();
+    expect(specProblem({ ...command, fallback: { when: "all-offline", ...dispatch } })).toBeNull();
+    expect(specProblem({ ...command, trustedAuthorsOnly: false })).toContain("only an op handler");
+    expect(specProblem({ ...command, on: "job.ended", trustedAuthorsOnly: true })).toContain(
+      "trustedAuthorsOnly is for github.pr_synced",
+    );
+    expect(
+      specProblem({ ...command, on: "job.ended", fallback: { when: "untrusted-fork", ...dispatch } }),
+    ).toContain("untrusted-fork is for github.pr_synced");
+    expect(
+      specProblem({ ...command, catchUp: true, fallback: { when: "all-offline", ...dispatch } }),
+    ).toContain("choose one");
+    expect(
+      specProblem({ ...command, fallback: { when: "all-offline", op: "wire.set", input: {} } }),
+    ).toContain("A fallback may not run wire.set");
+    const { runOn: _runOn, ...rest } = command;
+    const op = { ...rest, handler: { kind: "op", ...dispatch } } as SubscriptionSpec;
+    expect(specProblem({ ...op, fallback: { when: "all-offline", ...dispatch } })).toContain(
+      "never all-offline",
+    );
+    expect(specProblem({ ...op, trustedAuthorsOnly: false })).toBeNull();
+    expect(
+      specProblem({ ...op, trustedAuthorsOnly: false, fallback: { when: "untrusted-fork", ...dispatch } }),
+    ).toContain("never runs");
+  });
+
+  it("dead-letters an untrusted fallback row if the subscription changes fallback.when to all-offline", () =>
+    withWorld((world) => {
+      world.subscribe(
+        { on: "github.pr_synced", fallback: { when: "untrusted-fork", ...dispatch } },
+        "s-fb-switch",
+      );
+      expect(world.publish(pr(false, "pr-fork"))).toEqual({ deliveries: 1, skipped: 0 });
+      world.subscribe(
+        { on: "github.pr_synced", fallback: { when: "all-offline", ...dispatch } },
+        "s-fb-switch",
+      );
+      expect(claim(world, PLACE_EDGE_ID)).toBeNull();
+      const [row] = world.rows();
+      expect([row?.["state"], row?.["error"]]).toEqual(["dead", UNTRUSTED_PULL_REQUEST]);
+      expect(world.engine.replay(String(row?.["id"]), NOW + 1)).toBe(true);
+      expect(claim(world, PLACE_EDGE_ID, NOW + 2)).toBeNull();
+      expect(world.rows()[0]?.["state"]).toBe("dead");
+    }));
+
+  it("shares debounce and cancel-previous between handler rows and all-offline fallback rows", () =>
+    withWorld((world) => {
+      world.subscribe(
+        { debounce: { period: 60_000 }, fallback: { when: "all-offline", ...dispatch } },
+        "s-off-debounce",
+      );
+      world.subscribe(
+        { concurrency: { mode: "cancel-previous" }, fallback: { when: "all-offline", ...dispatch } },
+        "s-off-cancel",
+      );
+      world.publish({ id: "e-online" }, NOW);
+      world.online.clear();
+      world.publish({ id: "e-offline" }, NOW + 1_000);
+      const bySub = (id: string) =>
+        world
+          .rows()
+          .filter((row) => row["subscription_id"] === id)
+          .map((row) => [row["event_id"], row["fallback"], row["state"]]);
+      expect(bySub("s-off-debounce")).toEqual([
+        ["e-online", 0, "dropped"],
+        ["e-offline", 1, "pending"],
+      ]);
+      expect(bySub("s-off-cancel")).toEqual([
+        ["e-online", 0, "canceled"],
+        ["e-offline", 1, "pending"],
+      ]);
     }));
 });

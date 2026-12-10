@@ -32,6 +32,8 @@ const Text = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(256))
 const Sha = Schema.String.check(Schema.isPattern(/^[0-9a-f]{7,64}$/));
 const Repo = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/));
 const Count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
+/** The numeric id of a GitHub repo: kitshn matches a repo card by it, never by a name that a rename moves (K-819). */
+const RepoId = Schema.String.check(Schema.isPattern(/^[1-9][0-9]{0,19}$/));
 
 /** The built-in events. A plugin event merges in as `<plugin>.<name>`. */
 export const BUILT_IN_EVENTS = {
@@ -80,31 +82,50 @@ export const BUILT_IN_EVENTS = {
     publishedBy: "place",
   }),
   "github.pushed": defineEvent({
-    payload: Schema.Struct({ repo: Repo, ref: Text, sha: Sha, before: Schema.NullOr(Sha), pusher: Text }),
+    payload: Schema.Struct({
+      repo: Repo,
+      repoId: RepoId,
+      ref: Text,
+      branch: Text,
+      sha: Sha,
+      before: Schema.NullOr(Sha),
+      pusher: Text,
+    }),
     level: "view",
     version: 1,
-    description: "Commits were pushed to a branch of the repo card.",
+    description: "Commits were pushed to a branch of the repo card (from the GitHub App webhook).",
     publishedBy: "kernel",
   }),
   "github.pr_synced": defineEvent({
     payload: Schema.Struct({
       repo: Repo,
+      repoId: RepoId,
       pr: Schema.Int.check(Schema.isGreaterThan(0)),
       action: Text,
+      baseRef: Text,
       headRef: Text,
       headSha: Sha,
+      /** The head branch lives in another repo. */
+      fork: Schema.Boolean,
       author: Text,
+      /**
+       * The author passes the trust rules of the repo card (`previewTrust`, `trustedActors`, `blockedActors`): a pull
+       * request of a fork from an author whom they do not trust is `false`. A subscription skips it unless it says
+       * `trustedAuthorsOnly: false` or has a `fallback` for `untrusted-fork`.
+       */
+      trusted: Schema.Boolean,
     }),
     level: "view",
     version: 1,
-    description: "A pull request of the repo card was opened, updated or reopened.",
+    description:
+      "A pull request of the repo card was opened, updated or reopened (from the GitHub App webhook).",
     publishedBy: "kernel",
   }),
   "github.tagged": defineEvent({
-    payload: Schema.Struct({ repo: Repo, tag: Text, sha: Sha }),
+    payload: Schema.Struct({ repo: Repo, repoId: RepoId, tag: Text, sha: Sha }),
     level: "view",
     version: 1,
-    description: "A tag was pushed to the repo card.",
+    description: "A tag was pushed to the repo card (from the GitHub App webhook).",
     publishedBy: "kernel",
   }),
   "site.submitted": defineEvent({

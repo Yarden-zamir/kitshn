@@ -92,6 +92,7 @@ export default defineConfig({
             "test/v3-drops.test.ts",
             "test/v3-events-connect.test.ts",
             "test/v3-scheduled-actions.test.ts",
+            "test/v3-github-webhook.test.ts",
           ],
         },
       },

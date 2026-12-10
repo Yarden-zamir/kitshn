@@ -1,0 +1,188 @@
+// The Events section of a card: the subscriptions about it or its Room, the deliveries of its events with their
+// state, and Replay (the subscriber only), Cancel and Delete through the event ops.
+import { DELIVERY_STATES, OPEN_DELIVERY_STATES } from "@kitshn/core";
+import { buildGraph, type CardId, type DeliveryView, type MemberId } from "@kitshn/core/client";
+import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+import { CardEvents } from "./CardEvents.tsx";
+import { demoGraph } from "./demo.ts";
+import { demoEvents } from "./demo-events.ts";
+import { DELIVERY_BADGE, attemptsText, canCancel, cardEvents, type EventsSource } from "./events.ts";
+
+const NOW = Date.UTC(2026, 11, 10, 12);
+const graph = buildGraph(demoGraph(NOW));
+const card = (id: string) => graph.cards.get(id as CardId)!;
+const noWait = () => Promise.resolve();
+
+function setup(cardId: string, source: EventsSource = demoEvents(noWait, NOW)) {
+  const spied = {
+    list: vi.fn(source.list),
+    deleteSubscription: vi.fn(source.deleteSubscription),
+    replay: vi.fn(source.replay),
+    cancel: vi.fn(source.cancel),
+  };
+  render(
+    <CardEvents card={card(cardId)} graph={graph} viewer={"you" as MemberId} source={spied} refreshKey="" />,
+  );
+  return spied;
+}
+
+const deliveryRows = async () =>
+  within(await screen.findByRole("list", { name: "Deliveries" })).getAllByRole("listitem");
+
+describe("the events of a card", () => {
+  it("names a badge for every delivery state, and cancels exactly the open ones", () => {
+    expect(Object.keys(DELIVERY_BADGE).toSorted()).toEqual([...DELIVERY_STATES].toSorted());
+    for (const state of DELIVERY_STATES)
+      expect(canCancel({ state } as DeliveryView)).toBe(OPEN_DELIVERY_STATES.includes(state));
+    expect(attemptsText({ attempt: 0, snoozes: 0 } as DeliveryView)).toBeNull();
+    expect(attemptsText({ attempt: 6, snoozes: 2 } as DeliveryView)).toBe("4 attempts · 2 snoozes");
+  });
+
+  it("keeps the subscriptions about the card or its Room, with only the events of this card", async () => {
+    const data = await demoEvents(noWait, NOW).list();
+    const room = {
+      ...data.subscriptions[0]!,
+      id: "sub-room",
+      spec: { ...data.subscriptions[0]!.spec, where: { subject: { room: card("riffle-gh").roomId } } },
+    };
+    const shown = cardEvents(graph, card("riffle-gh"), {
+      subscriptions: [...data.subscriptions, room],
+      deliveries: [
+        ...data.deliveries,
+        {
+          ...data.deliveries[0]!,
+          id: "other",
+          subscriptionId: "sub-room",
+          event: { ...data.deliveries[0]!.event, subject: "docs" as CardId },
+        },
+      ],
+    });
+    expect(shown.subscriptions.map((each) => each.id)).toEqual(["sub-ci", "sub-pr", "sub-check", "sub-room"]);
+    expect(shown.deliveries.some((each) => each.id === "other")).toBe(false);
+    expect(shown.deliveries.map((each) => each.createdAt)).toEqual(
+      shown.deliveries.map((each) => each.createdAt).toSorted((a, b) => b - a),
+    );
+  });
+
+  it("shows each subscription with its handler, fallback and subscriber, and each delivery with its state", async () => {
+    setup("riffle-gh");
+    const subscriptions = within(await screen.findByRole("list", { name: "Subscriptions" })).getAllByRole(
+      "listitem",
+    );
+    expect(subscriptions.map((row) => row.getAttribute("aria-label"))).toEqual([
+      "Subscription to github.pushed",
+      "Subscription to github.pr_synced",
+      "Subscription to github.pr_synced",
+    ]);
+    expect(subscriptions[0]!.textContent).toContain("recipe function ci");
+    expect(subscriptions[0]!.textContent).toContain("fallback all-offline");
+    expect(subscriptions[0]!.textContent).toContain("on Docker · by you");
+    expect(subscriptions[1]!.textContent).toContain("bun install && bun test");
+    expect(subscriptions[1]!.textContent).toContain("fallback untrusted-fork");
+    expect(subscriptions[2]!.textContent).toContain("op github.set_check_run");
+    expect(subscriptions[2]!.textContent).toContain("on kitshn · by dana");
+    const rows = await deliveryRows();
+    expect(rows.map((row) => row.getAttribute("aria-label"))).toEqual([
+      "github.pushed running",
+      "github.pr_synced pending",
+      "github.pr_synced succeeded",
+      "github.pr_synced succeeded",
+      "github.pushed failed",
+      "github.pushed succeeded",
+      "github.pr_synced canceled",
+      "github.pushed dropped",
+    ]);
+    expect(rows[2]!.textContent).toContain("fallback");
+    expect(rows[4]!.textContent).toContain("4 attempts · 2 snoozes");
+    expect(rows[4]!.textContent).toContain("Failed after 4 attempts.");
+  });
+
+  it("replays a delivery that ended for its subscriber only, and cancels an open one", async () => {
+    const source = setup("riffle-gh");
+    const rows = await deliveryRows();
+    // Running and pending cancel; a final one of yours replays; one that succeeded does neither.
+    expect(within(rows[0]!).getByRole("button", { name: "Cancel" })).toBeTruthy();
+    expect(within(rows[0]!).queryByRole("button", { name: "Replay" })).toBeNull();
+    expect(within(rows[2]!).queryByRole("button")).toBeNull();
+    await userEvent.click(within(rows[4]!).getByRole("button", { name: "Replay" }));
+    expect(source.replay).toHaveBeenCalledWith("dl-5");
+    expect(await screen.findByRole("status")).toHaveProperty("textContent", "The delivery runs again.");
+    const replayed = await deliveryRows();
+    expect(replayed[4]!.getAttribute("aria-label")).toBe("github.pushed pending");
+    await userEvent.click(within(replayed[0]!).getByRole("button", { name: "Cancel" }));
+    expect(source.cancel).toHaveBeenCalledWith("dl-1");
+    expect((await deliveryRows())[0]!.getAttribute("aria-label")).toBe("github.pushed canceled");
+  });
+
+  it("offers no Replay of a delivery of someone else's subscription", async () => {
+    setup("riffle");
+    const rows = await deliveryRows();
+    const deadOfYours = rows.find((row) => row.getAttribute("aria-label") === "service.crashed dead")!;
+    expect(within(deadOfYours).getByRole("button", { name: "Replay" })).toBeTruthy();
+    expect(deadOfYours.textContent).toContain("depth 4");
+    const danas = rows.find((row) => row.getAttribute("aria-label") === "job.ended succeeded")!;
+    expect(within(danas).queryByRole("button")).toBeNull();
+  });
+
+  it("deletes a subscription and its deliveries after a confirm, and says why when kitshn refuses", async () => {
+    const source = setup("riffle-gh");
+    const subscriptions = within(await screen.findByRole("list", { name: "Subscriptions" })).getAllByRole(
+      "listitem",
+    );
+    await userEvent.click(within(subscriptions[0]!).getByRole("button", { name: "Delete" }));
+    const confirm = screen.getByRole("dialog", { name: "Delete the subscription to github.pushed?" });
+    await userEvent.click(within(confirm).getByRole("button", { name: "Cancel" }));
+    expect(source.deleteSubscription).not.toHaveBeenCalled();
+    await userEvent.click(within(subscriptions[0]!).getByRole("button", { name: "Delete" }));
+    await userEvent.click(
+      within(screen.getByRole("dialog", { name: "Delete the subscription to github.pushed?" })).getByRole(
+        "button",
+        { name: "Delete subscription" },
+      ),
+    );
+    expect(source.deleteSubscription).toHaveBeenCalledWith("sub-ci");
+    expect(await screen.findByText("Deleted the subscription to github.pushed.")).toBeTruthy();
+    expect(
+      (await deliveryRows()).every((row) => !row.getAttribute("aria-label")?.startsWith("github.pushed")),
+    ).toBe(true);
+    source.replay.mockResolvedValueOnce({
+      ok: false,
+      error: { code: "refused", message: "Only its subscriber replays." },
+    });
+    const failed = (await deliveryRows()).find((row) =>
+      within(row).queryByRole("button", { name: "Replay" }),
+    );
+    await userEvent.click(within(failed!).getByRole("button", { name: "Replay" }));
+    expect(await screen.findByText("Only its subscriber replays.")).toBeTruthy();
+  });
+
+  it("shows nothing for a card that no subscription is about, and says why when the list fails", async () => {
+    const { container } = render(
+      <CardEvents
+        card={card("jellyfin")}
+        graph={graph}
+        viewer={"you" as MemberId}
+        source={demoEvents(noWait, NOW)}
+        refreshKey=""
+      />,
+    );
+    await Promise.resolve();
+    expect(container.textContent).toBe("");
+    const failing: EventsSource = {
+      ...demoEvents(noWait, NOW),
+      list: () => Promise.reject(new Error("offline")),
+    };
+    render(
+      <CardEvents
+        card={card("riffle")}
+        graph={graph}
+        viewer={"you" as MemberId}
+        source={failing}
+        refreshKey=""
+      />,
+    );
+    expect(await screen.findByText("Events are hidden: offline")).toBeTruthy();
+  });
+});

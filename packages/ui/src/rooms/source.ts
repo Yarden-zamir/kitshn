@@ -29,6 +29,7 @@ import { httpAppOps, type AppOpsSource } from "./app-ops.ts";
 import { httpDevices, type DevicesSource } from "./devices.ts";
 import { cardFace } from "./face.ts";
 import { decodeLayout, type Layout } from "./grid.ts";
+import { httpEvents, type EventsSource } from "./events.ts";
 import { httpJobs, type JobsSource } from "./jobs.ts";
 import { cardLogs } from "./logs.ts";
 import {
@@ -116,6 +117,8 @@ export interface RoomsSource {
   readonly apps: AppOpsSource;
   /** The Jobs of a card: their rows, their output, Attach and Stop. */
   readonly jobs: JobsSource;
+  /** The subscriptions and deliveries of events (`subscriptions.*`, `deliveries.*`). */
+  readonly events: EventsSource;
   /** Runs an Action of a card (`action.<name>`), detached. */
   readonly runAction: RunAction;
   /** `actions.schedules`: the next and last run of each scheduled Action of a card. */
@@ -243,6 +246,7 @@ export const httpRoomsSource: RoomsSource = {
   logs: (card, opts) => cardLogs(card, undefined, opts),
   apps: httpAppOps,
   jobs: httpJobs,
+  events: httpEvents,
   runAction: httpRunAction,
   actionSchedules: httpActionSchedules,
   stores: httpStores,

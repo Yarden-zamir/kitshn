@@ -31,13 +31,11 @@ describe("the event registry", () => {
   });
 
   it("decodes a payload and refuses one of the wrong shape", () => {
-    expect(decodeEventPayload("github.tagged", { repo: "o/r", tag: "v1", sha: "abcdef1" })).toEqual({
-      repo: "o/r",
-      tag: "v1",
-      sha: "abcdef1",
-    });
-    expect(() => decodeEventPayload("github.tagged", { repo: "o/r", tag: "v1" })).toThrow();
-    expect(eventFields("github.tagged")).toEqual(["repo", "tag", "sha"]);
+    const tagged = { repo: "o/r", repoId: "42", tag: "v1", sha: "abcdef1" };
+    expect(decodeEventPayload("github.tagged", tagged)).toEqual(tagged);
+    expect(() => decodeEventPayload("github.tagged", { repo: "o/r", tag: "v1", sha: "abcdef1" })).toThrow();
+    expect(() => decodeEventPayload("github.tagged", { ...tagged, repoId: "o/r" })).toThrow();
+    expect(eventFields("github.tagged")).toEqual(["repo", "repoId", "tag", "sha"]);
   });
 
   it("gates a subscriber by event:<type> at the level of the event, never by an op namespace", () => {

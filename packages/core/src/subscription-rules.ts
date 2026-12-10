@@ -12,7 +12,9 @@ export interface SubscriptionShape {
   readonly on: EventType;
   readonly where: { readonly match?: Readonly<Record<string, unknown>> };
   readonly handler:
-    { readonly kind: "command" } | { readonly kind: "recipe" } | { readonly kind: "op"; readonly op: string };
+    | { readonly kind: "command" }
+    | { readonly kind: "recipe" }
+    | { readonly kind: "op"; readonly op: string; readonly input?: unknown };
   readonly runOn?: unknown;
   readonly onLost?: unknown;
   readonly catchUp?: unknown;
@@ -22,6 +24,64 @@ export interface SubscriptionShape {
   readonly concurrency?: { readonly key?: string };
   readonly debounce?: { readonly key?: string };
   readonly throttle?: { readonly key?: string };
+  readonly trustedAuthorsOnly?: boolean;
+  readonly fallback?: {
+    readonly when: "all-offline" | "untrusted-fork";
+    readonly op: string;
+    readonly input?: unknown;
+  };
+}
+
+/**
+ * The bounded scalar/identifier payload fields that `{event.<field>}` in a string of an op input may name. Free-form
+ * text such as `headRef`, `author` or `pusher` is refused. Callers must still treat event-supplied identifiers such as
+ * `headSha`, `baseRef` and Active Site `rowId` as untrusted data (for example, never pass an untrusted `headSha` to a
+ * workflow that holds repository secrets or pass `rowId` as an unguarded CLI flag).
+ */
+export const TEMPLATE_FIELDS: ReadonlySet<string> = new Set([
+  "pr",
+  "headSha",
+  "sha",
+  "tag",
+  "baseRef",
+  "repoId",
+  "jobId",
+  "placeId",
+  "collection",
+  "rowId",
+]);
+
+const TEMPLATE = /\{event\.([A-Za-z0-9_]+)\}/g;
+
+/** Every `{event.<field>}` of the strings of an op input, with the path of its string. */
+function templatesOf(value: unknown, path: string): { readonly path: string; readonly field: string }[] {
+  if (typeof value === "string")
+    return [...value.matchAll(TEMPLATE)].map((match) => ({ path, field: match[1]! }));
+  if (Array.isArray(value)) return value.flatMap((each, index) => templatesOf(each, `${path}.${index}`));
+  if (typeof value === "object" && value !== null)
+    return Object.entries(value).flatMap(([key, each]) => templatesOf(each, `${path}.${key}`));
+  return [];
+}
+
+/**
+ * The input of an op handler or fallback for one event: each `{event.<field>}` in a string takes that field of the
+ * payload as text (null as an empty string). The rules allow only `TEMPLATE_FIELDS` that the event has.
+ */
+export function eventInput(input: unknown, data: unknown): Readonly<Record<string, unknown>> {
+  const payload = (typeof data === "object" && data !== null ? data : {}) as Readonly<
+    Record<string, unknown>
+  >;
+  const fill = (value: unknown): unknown =>
+    typeof value === "string"
+      ? value.replace(TEMPLATE, (whole, field: string) =>
+          TEMPLATE_FIELDS.has(field) && Object.hasOwn(payload, field) ? String(payload[field] ?? "") : whole,
+        )
+      : Array.isArray(value)
+        ? value.map(fill)
+        : typeof value === "object" && value !== null
+          ? Object.fromEntries(Object.entries(value).map(([key, each]) => [key, fill(each)]))
+          : value;
+  return fill(input) as Readonly<Record<string, unknown>>;
 }
 
 /** The fields that only a handler on a machine takes. */
@@ -62,6 +122,57 @@ export function subscriptionShapeProblems(
       path: "runOn",
       message: `A ${handler.kind} handler needs runOn: the machines that may run it.`,
     });
+  if (spec.trustedAuthorsOnly !== undefined && spec.on !== "github.pr_synced")
+    problems.push({
+      path: "trustedAuthorsOnly",
+      message: "trustedAuthorsOnly is for github.pr_synced, the only event of a pull request.",
+    });
+  // Fail closed: the code of a pull request whose author the repo card does not trust never runs on a machine.
+  if (spec.trustedAuthorsOnly === false && handler.kind !== "op")
+    problems.push({
+      path: "trustedAuthorsOnly",
+      message: `A ${handler.kind} handler runs on a machine, so it never runs for an untrusted pull request: only an op handler may say trustedAuthorsOnly: false. Use fallback with when: "untrusted-fork" to run an op such as github.dispatch for one.`,
+    });
+  const { fallback } = spec;
+  if (fallback !== undefined) {
+    // The same ops as an op handler, checked again before each run.
+    if (opButtonOpProblem(fallback.op) !== null)
+      problems.push({ path: "fallback.op", message: `A fallback may not run ${fallback.op}.` });
+    if (fallback.when === "all-offline" && handler.kind === "op")
+      problems.push({
+        path: "fallback.when",
+        message: "An op handler runs in kitshn with no machine, so it is never all-offline.",
+      });
+    if (fallback.when === "all-offline" && spec.catchUp === true)
+      problems.push({
+        path: "catchUp",
+        message:
+          "catchUp keeps a run for when a machine comes back, and an all-offline fallback runs an op now: choose one.",
+      });
+    if (fallback.when === "untrusted-fork" && spec.on !== "github.pr_synced")
+      problems.push({
+        path: "fallback.when",
+        message: "untrusted-fork is for github.pr_synced, the only event of a pull request.",
+      });
+    if (fallback.when === "untrusted-fork" && spec.trustedAuthorsOnly === false)
+      problems.push({
+        path: "fallback.when",
+        message:
+          "With trustedAuthorsOnly: false the handler runs for every pull request, so an untrusted-fork fallback never runs.",
+      });
+  }
+  const inputs: [string, unknown][] = [
+    ...(handler.kind === "op" ? [["handler.input", handler.input] as [string, unknown]] : []),
+    ...(spec.fallback === undefined ? [] : [["fallback.input", spec.fallback.input] as [string, unknown]]),
+  ];
+  const offered = fields.filter((each) => TEMPLATE_FIELDS.has(each));
+  for (const [base, input] of inputs)
+    for (const { path, field } of templatesOf(input, base))
+      if (!offered.includes(field))
+        problems.push({
+          path,
+          message: `{event.${field}} is no field that an op input takes: ${spec.on} offers ${offered.join(", ") || "none"}.`,
+        });
   if (spec.offline === true) {
     if (handler.kind !== "command" || EventRegistry[spec.on].local !== true)
       problems.push({

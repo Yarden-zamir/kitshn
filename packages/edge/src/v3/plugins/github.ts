@@ -1,6 +1,7 @@
 // The `github` edge plugin: capability 8 for `repo` leaves from GitHub Actions OIDC tokens with the preview `actor`
 // gate (docs/v3/architecture.md section 2.4), the `repo` capability, and the ops `github.mint_token`,
-// `github.rerun_on_allow`, `github.resolve_repo` and `github.link_repo` (the only writer of `repo`).
+// `github.rerun_on_allow`, `github.resolve_repo`, `github.link_repo` (the only writer of `repo`),
+// `github.set_check_run` and `github.dispatch`.
 import {
   KITSHN_ROOM_ID,
   capabilityConfig,
@@ -13,10 +14,13 @@ import { createRemoteJWKSet, jwtVerify, type JWTVerifyGetKey } from "jose";
 import { Option, Schema } from "effect";
 import {
   NotInstalled,
+  dispatchWorkflow,
   parseRepoName,
   repoToken,
   rerunWorkflowRun,
   resolveRepo,
+  writeCheckRun,
+  type CheckRunRequest,
   type GitHubApp,
   type ResolvedRepo,
 } from "./github-app.ts";
@@ -386,6 +390,15 @@ export interface GitHubAppClient {
   rerun(repo: RepoData, runId: string): Promise<void>;
   /** The repo `owner/name` as GitHub names it now. Throws `NotInstalled` when the App does not hold it. */
   resolveRepo(repo: string): Promise<ResolvedRepo>;
+  /** Creates or changes a Check Run, with a token of Checks: write only. */
+  setCheckRun(repo: RepoData, request: CheckRunRequest): Promise<{ checkRunId: number; url: string }>;
+  /** Starts a workflow with a `workflow_dispatch` trigger, with a token of Actions: write only. */
+  dispatch(
+    repo: RepoData,
+    workflow: string,
+    ref: string | null,
+    inputs: Readonly<Record<string, string>> | undefined,
+  ): Promise<{ repo: string; branch: string; url: string }>;
 }
 
 /** The App client over the GitHub calls of kitshn 2. Known limit: it moves here when the kitshn 2 Worker goes. */
@@ -398,6 +411,8 @@ export const githubAppClient = (app: GitHubApp): GitHubAppClient => ({
     await rerunWorkflowRun(app, repo.repoId, runId);
   },
   resolveRepo: (repo) => resolveRepo(app, repo),
+  setCheckRun: (repo, request) => writeCheckRun(app, repo.repoId, request),
+  dispatch: (repo, workflow, ref, inputs) => dispatchWorkflow(app, repo.repoId, ref, workflow, inputs),
 });
 
 /** Runs that an owner allowed through the preview gate. */
@@ -415,6 +430,8 @@ export interface GithubConfig {
    * Returns the change id.
    */
   readonly linkRepo: (cardId: CardId, repo: RepoData | null, memberId: MemberId) => Promise<string>;
+  /** The map of this kitshn (`https://<host>/`), the default `details_url` of a Check Run; null when unknown. */
+  readonly mapUrl?: string | null;
 }
 
 const Login = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/));
@@ -426,9 +443,48 @@ const TrustedRefs = Schema.Array(
 
 const RunId = Schema.String.check(Schema.isPattern(/^[1-9][0-9]{0,19}$/));
 
+/** GitHub limits `output.summary` and `output.text` of a Check Run to 65,535 characters: 64 KB of Markdown. */
+export const CHECK_RUN_TEXT_MAX = 65_535;
+/** GitHub takes at most 50 annotations in one request. */
+export const CHECK_RUN_ANNOTATIONS_MAX = 50;
+const CHECK_CONCLUSIONS = [
+  "success",
+  "failure",
+  "neutral",
+  "cancelled",
+  "skipped",
+  "timed_out",
+  "action_required",
+] as const;
+const Line = Schema.Int.check(Schema.isGreaterThan(0));
+const CheckAnnotation = Schema.Struct({
+  path: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1024)),
+  startLine: Line,
+  endLine: Line,
+  level: Schema.Literals(["notice", "warning", "failure"]),
+  message: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096)),
+  title: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(255))),
+});
+const HttpsUrl = Schema.String.check(Schema.isMaxLength(2048), Schema.isStartingWith("https://"));
+/** A workflow file of `.github/workflows`, or its numeric id. */
+const Workflow = Schema.String.check(
+  Schema.isPattern(/^(?:[A-Za-z0-9][A-Za-z0-9._-]{0,99}\.ya?ml|[1-9][0-9]{0,19})$/),
+);
+const GitRef = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(255));
+
 export function githubPlugin(config: GithubConfig): Plugin {
-  const repoOf = (cardId: typeof CardIdSchema.Type) =>
-    readCapability(config.cards, cardId, "repo", RepoData).data;
+  const repoOf = (cardId: typeof CardIdSchema.Type) => {
+    try {
+      return readCapability(config.cards, cardId, "repo", RepoData).data;
+    } catch (error) {
+      if (error instanceof PluginError) throw error;
+      // A card that names its repo with no id was never linked by id: no GitHub call names the repo by its name.
+      throw new PluginError(
+        "refused",
+        `The repo card ${cardId} names no GitHub repo id. Link it with github.link_repo.`,
+      );
+    }
+  };
   return {
     kind: "github",
     cards: [{ look: "repo", title: "Repo", icon: "github" }],
@@ -525,6 +581,103 @@ export function githubPlugin(config: GithubConfig): Plugin {
             changeId: await config.linkRepo(input.cardId, data, context.caller.memberId),
             repoId: resolved.repoId,
           };
+        },
+      }),
+      set_check_run: callOp({
+        description:
+          "Create (no checkRunId) or update a GitHub Check Run on a commit of a repo card (control): status queued, in_progress or completed (with a conclusion), a title, a Markdown summary and up to 64 KB of Markdown text (such as a log), and up to 50 annotations on lines of the diff. detailsUrl defaults to the kitshn map.",
+        input: Schema.Struct({
+          cardId: CardIdSchema,
+          checkRunId: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))),
+          name: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(100)),
+          headSha: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[0-9a-f]{40,64}$/))),
+          status: Schema.Literals(["queued", "in_progress", "completed"]),
+          conclusion: Schema.optionalKey(Schema.Literals(CHECK_CONCLUSIONS)),
+          title: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(255))),
+          summary: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(CHECK_RUN_TEXT_MAX))),
+          text: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(CHECK_RUN_TEXT_MAX))),
+          annotations: Schema.optionalKey(
+            Schema.Array(CheckAnnotation).check(Schema.isMaxLength(CHECK_RUN_ANNOTATIONS_MAX)),
+          ),
+          detailsUrl: Schema.optionalKey(HttpsUrl),
+        }),
+        output: Schema.Struct({ checkRunId: Schema.Int, url: Schema.String }),
+        // A Check Run can satisfy a required check of a pull request, as a push could: `control`, as a write token.
+        ...onCard("control"),
+        async run(context, input) {
+          // A pull request run would mark its own commit as passed.
+          if (context.caller.preview)
+            throw new PluginError("refused", "A pull request run writes no Check Run.");
+          if (input.checkRunId === undefined && input.headSha === undefined)
+            throw new PluginError("invalid", "A new Check Run needs the headSha of its commit.");
+          if ((input.status === "completed") !== (input.conclusion !== undefined))
+            throw new PluginError(
+              "invalid",
+              "A completed Check Run needs a conclusion, and only a completed one takes one.",
+            );
+          const annotations = input.annotations ?? [];
+          const bad = annotations.find((each) => each.endLine < each.startLine);
+          if (bad !== undefined)
+            throw new PluginError("invalid", `The annotation of ${bad.path} ends before it starts.`);
+          const described =
+            input.title !== undefined ||
+            input.summary !== undefined ||
+            input.text !== undefined ||
+            annotations.length > 0;
+          const title = input.title ?? input.name;
+          try {
+            return await config.app.setCheckRun(repoOf(input.cardId), {
+              checkRunId: input.checkRunId ?? null,
+              name: input.name,
+              headSha: input.headSha ?? null,
+              status: input.status,
+              ...(input.conclusion === undefined ? {} : { conclusion: input.conclusion }),
+              detailsUrl: input.detailsUrl ?? config.mapUrl ?? null,
+              output: described
+                ? {
+                    title,
+                    summary: input.summary ?? title,
+                    ...(input.text === undefined ? {} : { text: input.text }),
+                    ...(annotations.length === 0 ? {} : { annotations }),
+                  }
+                : null,
+            });
+          } catch (error) {
+            if (error instanceof NotInstalled) throw new PluginError("refused", error.message);
+            throw error;
+          }
+        },
+      }),
+      dispatch: callOp({
+        description:
+          "Start a GitHub Actions workflow (control on the repo card) that has a workflow_dispatch trigger (its file in .github/workflows, or its id) on ref (default: the default branch), with optional string inputs. Runs on GitHub's machines, so it is the fallback of a subscription when every machine is offline or a pull request comes from an untrusted fork.",
+        input: Schema.Struct({
+          cardId: CardIdSchema,
+          workflow: Workflow,
+          ref: Schema.optionalKey(GitRef),
+          inputs: Schema.optionalKey(
+            Schema.Record(Schema.String, Schema.String.check(Schema.isMaxLength(1024))).check(
+              Schema.isMaxProperties(25),
+            ),
+          ),
+        }),
+        output: Schema.Struct({ repo: Schema.String, branch: Schema.String, url: Schema.String }),
+        // A workflow runs with the secrets of the repo: `control`, as a write token.
+        ...onCard("control"),
+        async run(context, input) {
+          if (context.caller.preview)
+            throw new PluginError("refused", "A pull request run starts no workflow.");
+          try {
+            return await config.app.dispatch(
+              repoOf(input.cardId),
+              input.workflow,
+              input.ref ?? null,
+              input.inputs,
+            );
+          } catch (error) {
+            if (error instanceof NotInstalled) throw new PluginError("refused", error.message);
+            throw error;
+          }
         },
       }),
       resolve_repo: callOp({

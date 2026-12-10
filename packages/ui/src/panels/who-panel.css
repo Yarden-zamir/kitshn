@@ -558,3 +558,31 @@
     transition: none;
   }
 }
+
+/* The Auto sets group of the directory: a section label that opens and closes, collapsed by default. */
+.who-auto-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  margin: 4px 0 2px;
+  border: 0;
+  border-radius: var(--r-ctl);
+  background: none;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.who-auto-toggle:hover {
+  background: var(--raised);
+}
+.who-auto-toggle:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px var(--focus);
+}
+.who-auto-note {
+  margin-left: auto;
+  font-weight: 600;
+  text-transform: none;
+  letter-spacing: 0;
+}

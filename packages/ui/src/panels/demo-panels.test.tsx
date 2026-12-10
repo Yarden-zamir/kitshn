@@ -274,7 +274,7 @@ describe("Machines", () => {
       within(sets)
         .getAllByRole("listitem")
         .map((item) => item.textContent),
-    ).toEqual(["agents", "Deploy machines", "Docker", "Linux"]);
+    ).toEqual(["agents", "Deploy machines", "Docker", "Linux", "Machines"]);
     // An automated set changes with the daemon of the machine, and a set of an owner in Who: no edit here.
     expect(within(sets).queryAllByRole("button")).toEqual([]);
   });

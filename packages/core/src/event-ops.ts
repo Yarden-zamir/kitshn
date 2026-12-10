@@ -41,23 +41,36 @@ export const CONCURRENCY_MODES = ["queue", "cancel-previous", "drop"] as const;
  * `subscribe(...)` in the `kitshn.recipe.ts` of a repo card, by its name) run on a machine of `runOn`; `op` is one
  * kitshn op that the kernel runs as the subscriber, with no machine.
  */
+const OpName = Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9-]*\.[a-z][a-z0-9_]*$/));
+const OpInput = Schema.Record(Schema.String, Schema.Json).check(
+  Schema.makeFilter((input: object) => JSON.stringify(input).length <= CAPABILITY_CONFIG_MAX_CHARS, {
+    expected: `an input of at most ${CAPABILITY_CONFIG_MAX_CHARS} characters of JSON`,
+  }),
+);
+
 export const HandlerSchema = Schema.Union([
   Schema.Struct({
     kind: Schema.Literal("command"),
     run: CommandRun,
   }),
   Schema.Struct({ kind: Schema.Literal("recipe"), repo: CardId, export: Field }),
-  Schema.Struct({
-    kind: Schema.Literal("op"),
-    op: Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9-]*\.[a-z][a-z0-9_]*$/)),
-    input: Schema.Record(Schema.String, Schema.Json).check(
-      Schema.makeFilter((input: object) => JSON.stringify(input).length <= CAPABILITY_CONFIG_MAX_CHARS, {
-        expected: `an input of at most ${CAPABILITY_CONFIG_MAX_CHARS} characters of JSON`,
-      }),
-    ),
-  }),
+  Schema.Struct({ kind: Schema.Literal("op"), op: OpName, input: OpInput }),
 ]);
 export type Handler = typeof HandlerSchema.Type;
+
+/**
+ * When a subscription runs its `fallback` op instead of its handler: `all-offline` when no machine of `runOn` that may
+ * run it is online, `untrusted-fork` for a `github.pr_synced` whose author the repo card does not trust.
+ */
+export const FALLBACK_WHEN = ["all-offline", "untrusted-fork"] as const;
+export type FallbackWhen = (typeof FALLBACK_WHEN)[number];
+/** One kitshn op that the kernel runs as the subscriber in place of the handler, under the rules of an `op` handler. */
+export const FallbackSchema = Schema.Struct({
+  when: Schema.Literals(FALLBACK_WHEN),
+  op: OpName,
+  input: OpInput,
+});
+export type Fallback = typeof FallbackSchema.Type;
 
 /** A scalar that `where.match` compares one payload field with. */
 const MatchValue = Schema.Union([Schema.String, Schema.Number, Schema.Boolean, Schema.Null]);
@@ -126,6 +139,13 @@ export const SubscriptionSpecSchema = Schema.Struct({
   /** Who hears of the end of a delivery; default `on-fail`. */
   notify: Schema.optionalKey(Schema.Literals(SUBSCRIPTION_NOTIFY)),
   /**
+   * For `github.pr_synced`: skip a pull request whose author the repo card does not trust (default `true`). Only an
+   * `op` handler may say `false`: code of an untrusted pull request never runs on a machine.
+   */
+  trustedAuthorsOnly: Schema.optionalKey(Schema.Boolean),
+  /** One op that the kernel runs instead of the handler when `when` holds, such as `github.dispatch`. */
+  fallback: Schema.optionalKey(FallbackSchema),
+  /**
    * The recipe that declared it: `kitshn deploy` of the repo card `repo` (or `kitshn apply` on the machine card `repo`,
    * for a recipe with no repo card) keeps the subscription `name` in step.
    */
@@ -156,11 +176,15 @@ const DeliveryView = Schema.Struct({
   subscriptionId: Id,
   event: EventEnvelopeSchema,
   state: Schema.Literals(DELIVERY_STATES),
+  /** The leases so far: the fencing token. A snooze gives its lease back, so `snoozes` of them spent no attempt. */
   attempt: Count,
+  snoozes: Count,
   placeId: Schema.NullOr(CardId),
   nextAt: Schema.NullOr(Time),
   leaseUntil: Schema.NullOr(Time),
   error: Schema.NullOr(Schema.String),
+  /** It runs the subscription's `fallback` op in kitshn, not its handler. */
+  fallback: Schema.Boolean,
   createdAt: Time,
   updatedAt: Time,
 });

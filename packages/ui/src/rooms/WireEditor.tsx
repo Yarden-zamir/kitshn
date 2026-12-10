@@ -5,6 +5,7 @@ import {
   LEVELS,
   canUsePasskey,
   getLeaf,
+  isSelfReportedSet,
   leavesOf,
   type Graph,
   type Level,
@@ -195,7 +196,10 @@ export function WireEditor(props: WireEditorProps) {
   const [asks, setAsks] = useState<MemberId | null>(wire?.asks ?? null);
   const [needsPasskey, setNeedsPasskey] = useState(wire?.needsPasskey ?? false);
 
-  const members = [...graph.members.values()].sort((a, b) => a.name.localeCompare(b.name));
+  // A `place:*` set is for runOn only: the Worker refuses it as the holder or approver of a Wire.
+  const members = [...graph.members.values()]
+    .filter((member) => !isSelfReportedSet(member))
+    .sort((a, b) => a.name.localeCompare(b.name));
   const memberName = (id: MemberId) => graph.members.get(id)?.name ?? id;
   const passkeyOk = who !== null && passkeyHelps(graph, who);
 
