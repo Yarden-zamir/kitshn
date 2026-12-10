@@ -78,7 +78,9 @@ type ProcessSpec = Extract<JobSpec, { kind: "run" | "action" }>;
  * gets its variables only from its `--secrets` stores, and each name passes `actionEnvProblem` first, so no store
  * value changes how `docker` or the host program runs. An Action of a Compose service runs inside that service with
  * `docker compose exec -T`; its variables go by name (`-e NAME`), so their values stay off the argv, and `--` keeps
- * the service name from reading as a flag. Throws when the spec breaks a rule.
+ * the service name from reading as a flag. Every value of the spec's variables (store keys and the caller's own) is
+ * masked in the output (`maskValues`): the daemon cannot tell a secret from a plain value there. Throws when the spec
+ * breaks a rule.
  */
 export function processOf(
   spec: ProcessSpec,
@@ -114,6 +116,7 @@ export function processOf(
       cwd: home,
       env: all,
       stdin: spec.stdin,
+      maskValues: Object.values(spec.env),
       ...(spec.timeoutMs === undefined ? {} : { timeoutMs: spec.timeoutMs }),
     };
   return {
@@ -121,6 +124,7 @@ export function processOf(
     cwd: spec.cwd ?? home,
     env: all,
     stdin: spec.stdin,
+    maskValues: Object.values(spec.env),
     ...(spec.kind === "action" && spec.timeoutMs !== undefined ? { timeoutMs: spec.timeoutMs } : {}),
   };
 }

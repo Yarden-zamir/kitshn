@@ -84,6 +84,20 @@ describe.skipIf(process.platform === "win32")("Jobs and the job-shim", { timeout
     await expect(jobs.start(J("j1"), sh("true"))).rejects.toThrow("already ran");
   });
 
+  it("masks the values of maskValues in the live output and the spool, even split across writes", async () => {
+    const { jobs } = jobsIn();
+    const seen = collect();
+    const script = "printf 'key=s3cr'; sleep 0.2; printf 'et-v4lue\\n'; echo s3cret-v4lue >&2; printf 'end'";
+    const handle = await jobs.start(J("masked"), { ...sh(script), maskValues: ["s3cret-v4lue", "ab"] }, seen.sink);
+    await handle.ended;
+    await until(() => seen.exit() !== null, "the exit of the sink");
+    expect(seen.text).toEqual({ stdout: "key=[secret]\nend", stderr: "[secret]\n" });
+    expect(jobs.output(J("masked"), { out: 0, err: 0 }, 1024)).toMatchObject({
+      out: "key=[secret]\nend",
+      err: "[secret]\n",
+    });
+  });
+
   it("passes stdin through, and a stop ends the whole process group", async () => {
     const { jobs } = jobsIn();
     const seen = collect();

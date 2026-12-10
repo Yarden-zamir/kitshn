@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { createSecretScrubber, expandSecretVariants, ghAddMaskLines, scrubSecrets } from "./secret-mask.ts";
+import {
+  createSecretByteScrubber,
+  createSecretScrubber,
+  expandSecretVariants,
+  ghAddMaskLines,
+  scrubSecrets,
+} from "./secret-mask.ts";
 
 const SECRET = "s3cr3t-T0ken/+=&?";
 
@@ -67,12 +73,13 @@ describe("the streaming scrubber", () => {
     expect(streamed([SECRET], [...text])).toBe(expected);
   });
 
-  it("holds back no more than the longest variant minus one character", () => {
+  it("holds back only a tail that may still grow into a secret", () => {
     const scrubber = createSecretScrubber(["abcdef"]);
-    const longest = expandSecretVariants(["abcdef"])[0]!.length;
-    const out = scrubber.push("x".repeat(100));
-    expect(out.length).toBe(100 - (longest - 1));
-    expect(scrubber.flush()).toBe("x".repeat(longest - 1));
+    expect(scrubber.push("x".repeat(100))).toBe("x".repeat(100));
+    expect(scrubber.push("prompt> abc")).toBe("prompt> ");
+    expect(scrubber.push("x")).toBe("abcx");
+    expect(scrubber.push("token: abcde")).toBe("token: ");
+    expect(scrubber.flush()).toBe("abcde");
   });
 
   it("never splits a surrogate pair between pushes", () => {
@@ -87,6 +94,25 @@ describe("the streaming scrubber", () => {
     const scrubber = createSecretScrubber(["ab"]);
     expect(scrubber.push("ab ab")).toBe("ab ab");
     expect(scrubber.flush()).toBe("");
+  });
+});
+
+describe("the byte scrubber", () => {
+  it("masks UTF-8 secrets split at any byte and keeps bytes that are no UTF-8", () => {
+    const secret = "pässwörd-42";
+    const encoder = new TextEncoder();
+    const input = new Uint8Array([0xff, 0x00, 0x80, ...encoder.encode(` x ${secret} y `), 0xc3]);
+    const expected = new Uint8Array([0xff, 0x00, 0x80, ...encoder.encode(" x [secret] y "), 0xc3]);
+    for (let cut = 0; cut <= input.byteLength; cut += 1) {
+      const scrubber = createSecretByteScrubber([secret]);
+      const parts = [scrubber.push(input.subarray(0, cut)), scrubber.push(input.subarray(cut)), scrubber.flush()];
+      expect(Buffer.concat(parts)).toEqual(Buffer.from(expected));
+    }
+  });
+
+  it("passes chunks through with no secrets", () => {
+    const chunk = new Uint8Array([1, 2, 3]);
+    expect(createSecretByteScrubber([]).push(chunk)).toBe(chunk);
   });
 });
 

@@ -183,6 +183,8 @@ describe("processOf", () => {
     ]);
     expect(process.argv.join(" ")).not.toContain("s3cret");
     expect(process.env).toEqual({ PATH: "/bin", TOKEN: "s3cret" });
+    // The spec's variables are masked in the output; the daemon's own environment is not.
+    expect(process.maskValues).toEqual(["s3cret"]);
     // A blue/green app runs its Action in the slot that serves now.
     const slotted = processOf(action as Extract<JobSpec, { kind: "action" }>, "/home/me", {}, () => "shop-g");
     expect(slotted.argv.slice(0, 4)).toEqual(["docker", "compose", "-p", "shop-g"]);
