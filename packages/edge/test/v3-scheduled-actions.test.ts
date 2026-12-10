@@ -533,6 +533,68 @@ describe("scheduled Actions", () => {
     box.socket?.close(1000);
   });
 
+  it("keeps the health of a scheduled machine Action: failing after 2 failed runs in a row, ok after a pass", async () => {
+    const box = await machine("sched-health");
+    expect((await op("actions.configure", { cardId: box.app, actions: { backup } })).ok).toBe(true);
+    let at = Date.now();
+    const runWith = async (code: number) => {
+      await runSchedules((at += 2 * MINUTE));
+      const jobId = String((await scheduleRow(box.app))?.["lastJobId"]);
+      box.socket?.send(
+        JSON.stringify({ type: "job-report", jobId, event: { kind: "exit", code, signal: null } }),
+      );
+      for (let i = 0; i < 100; i++) {
+        const job = await inDb((sql) => getJob(sql, jobId));
+        if (job !== null && job.state !== "running" && job.state !== "queued") break;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      return scheduleRow(box.app);
+    };
+    expect(await runWith(3)).toMatchObject({ lastStatus: null, consecutiveFailures: 1 });
+    expect(await runWith(3)).toMatchObject({
+      lastStatus: "failing",
+      consecutiveFailures: 2,
+      lastError: "The command ended with exit code 3.",
+    });
+    expect(await runWith(0)).toMatchObject({ lastStatus: "ok", consecutiveFailures: 0, lastError: null });
+    box.socket?.close(1000);
+  });
+
+  it("starts an http Action of a card on no machine from its webhook", async () => {
+    const vault = await secretStore("Hooked keys");
+    const upstream: string[] = [];
+    const before = vi.mocked(globalThis.fetch).getMockImplementation()!;
+    vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (!url.startsWith("https://api.upstream.dev/")) return before(input, init);
+      upstream.push(new Headers(init?.headers).get("authorization") ?? "");
+      return new Response(null, { status: 204 });
+    });
+    const actions = {
+      notify: {
+        kind: "http",
+        title: "Notify",
+        level: "control",
+        url: "https://api.upstream.dev/hook",
+        method: "POST",
+        headers: { authorization: "Bearer {secret:TOKEN}" },
+        trigger: "webhook",
+      },
+    };
+    expect((await op("actions.configure", { cardId: vault, actions })).ok).toBe(true);
+    const issued = await op("actions.webhook_token", { cardId: vault, action: "notify" });
+    const answer = await worker.fetch(
+      new Request(`https://${HOST}${String(issued.data?.["path"])}`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${String(issued.data?.["token"])}` },
+      }),
+      v3Env,
+    );
+    expect(answer.status).toBe(202);
+    expect(upstream).toEqual(["Bearer t"]);
+    expect(await scheduleRow(vault)).toMatchObject({ trigger: "webhook", lastStatus: "ok" });
+  });
+
   it("refuses scheduled Actions on pull-request preview cards and skips overlapping runs", async () => {
     const box = await machine("sched-guard");
     const owner = await ownerId();
