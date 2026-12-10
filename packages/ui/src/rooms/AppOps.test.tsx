@@ -317,6 +317,8 @@ describe("CardOps", () => {
         .map((button) => button.textContent),
     ).toEqual(["Restart web", "Run migration", "Flush cache", "Snapshot media", "Check feed API"]);
     expect(within(actions).queryByRole("button", { name: "Test API token" })).toBeNull();
+    // Hidden scheduled Actions still show their schedule row (without a button).
+    expect(within(actions).getByRole("listitem", { name: "Test API token" })).toBeTruthy();
     await userEvent.click(within(actions).getByRole("button", { name: "Restart web" }));
     expect(runAction).toHaveBeenCalledWith(
       "riffle",

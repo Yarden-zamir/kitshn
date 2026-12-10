@@ -33,7 +33,7 @@ export interface ReservedTargets {
 /** What a run of an `http` Action needs from the Durable Object. */
 export interface HttpActionRuntime {
   /** One key of a card as `memberId` reads it (`secrets.read` or `values.read`). Throws when it cannot. */
-  readonly readKey: (memberId: MemberId, cardId: CardId, ref: KeyRef) => Promise<string>;
+  readonly readKey: (memberId: MemberId, cardId: CardId, ref: KeyRef, preview: boolean) => Promise<string>;
   readonly reserved: () => ReservedTargets;
   /** The `fetch` of the Worker; tests pass their own. */
   readonly fetch?: typeof fetch;
@@ -110,6 +110,7 @@ export async function runHttpCheck(
   memberId: MemberId,
   cardId: CardId,
   action: HttpAction,
+  preview = false,
 ): Promise<HttpCheck> {
   const fail = (message: string, status: number | null = null, authError = false): HttpCheck => ({
     ok: false,
@@ -119,12 +120,13 @@ export async function runHttpCheck(
   });
   const urlProblem = httpActionUrlProblem(action.url, runtime.reserved());
   if (urlProblem !== null) return fail(urlProblem);
+  const parsed = new URL(action.url);
   const values = new Map<string, string>();
   for (const ref of httpActionKeyRefs(action)) {
     try {
-      values.set(`${ref.kind}:${ref.key}`, await runtime.readKey(memberId, cardId, ref));
+      values.set(`${ref.kind}:${ref.key}`, await runtime.readKey(memberId, cardId, ref, preview));
     } catch {
-      return fail(`kitshn could not read {${ref.kind}:${ref.key}} of the card.`);
+      return fail("kitshn could not read a key of the card.");
     }
   }
   // A plain value needs `values.read` too, and `actions.schedules` shows the error at `view`, so it goes as well.
@@ -142,7 +144,7 @@ export async function runHttpCheck(
   const timeoutMs = action.timeoutMs ?? HTTP_ACTION_TIMEOUT_MS;
   let response: Response;
   try {
-    response = await (runtime.fetch ?? fetch)(action.url, {
+    response = await (runtime.fetch ?? fetch)(parsed.href, {
       method,
       headers,
       ...(method === "POST" && action.body !== undefined ? { body: fill(action.body) } : {}),

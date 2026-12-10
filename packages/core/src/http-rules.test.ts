@@ -35,6 +35,8 @@ describe("outsideUrlProblem", () => {
     const at = (url: string) => outsideUrlProblem(new URL(url), ["kit.example.com"], ["example.org"]);
     expect(at("https://api.github.com/user")).toBeNull();
     expect(at("https://KIT.example.com./x")).not.toBeNull();
+    expect(at("https://app.example.org../x")).not.toBeNull();
+    expect(at("https://localhost../")).not.toBeNull();
     expect(at("https://app.example.org/")).not.toBeNull();
     expect(at("https://example.org/")).not.toBeNull();
     expect(at("https://127.0.0.1/")).not.toBeNull();

@@ -841,8 +841,8 @@ export interface HttpActionRun {
 /**
  * Runs an `http` Action as a Job of `caller` on `place-edge`, whose rule (or `grantedBy` check) passed already: a
  * `running` row, the call, then the end with its scrubbed answer as the summary. The broadcast of the end publishes
- * `job.ended`, pushes, and writes the health of the Action (kernel/do.ts). Known limit: an object that restarts during
- * the call leaves its row `running`; revisit if that shows in the Jobs list.
+ * `job.ended`, pushes, and writes the health of the Action (kernel/do.ts). If the Durable Object restarts during the
+ * call, the alarm marks any `place-edge` action Job older than 60 s as `lost`.
  */
 export async function startHttpAction(input: {
   readonly sql: SqlStorage;
@@ -875,7 +875,7 @@ export async function startHttpAction(input: {
   input.publish([jobEvent(job)]);
   let check: HttpActionRun["check"];
   try {
-    check = await runHttpCheck(input.runtime, caller.memberId, input.card.id, input.action);
+    check = await runHttpCheck(input.runtime, caller.memberId, input.card.id, input.action, caller.preview);
   } catch (error) {
     // `runHttpCheck` answers every failure of the call itself; this is a bug, so it names no detail.
     console.error(`v3 http Action ${input.name} of ${input.card.id} failed`, error);

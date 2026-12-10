@@ -49,6 +49,8 @@ export interface CardAction {
   readonly params: Readonly<Record<string, ActionParam>>;
   /** A 5-field UTC cron on which kitshn runs it too; null: it runs only when someone runs it. */
   readonly schedule: string | null;
+  /** What else starts it on its own (`login`, `wake`, `webhook`); null for none. */
+  readonly trigger: string | null;
   /** When a run pushes its caller; null: the default, `never`. */
   readonly notify: ActionNotify | null;
   /** The folder that a host Action runs in; null: the default folder of the machine. */
@@ -111,6 +113,7 @@ export function actionsOf(card: Card): readonly CardAction[] {
         service: typeof value.service === "string" ? value.service : null,
         params: params as Record<string, ActionParam>,
         schedule: typeof value.schedule === "string" ? value.schedule : null,
+        trigger: typeof value.trigger === "string" ? value.trigger : null,
         notify: isNotify(value.notify) ? value.notify : null,
         cwd: typeof value.cwd === "string" ? value.cwd : null,
         secrets: isStringList(value.secrets) ? (value.secrets as CardId[]) : [],

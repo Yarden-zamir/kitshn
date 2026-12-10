@@ -84,30 +84,35 @@ const hostOf = (url: string) => (URL.canParse(url) ? new URL(url).host : url);
 const hasDetails = (action: CardAction) =>
   action.http !== null ||
   action.schedule !== null ||
+  action.trigger !== null ||
   notifyText(action.notify) !== null ||
   action.cwd !== null ||
   action.secrets.length > 0;
 
 /**
- * One button for each Action of the card that the viewer may run, and a row for each that runs on a schedule, notifies,
- * calls a URL, or sets a folder or stores; none when the body has no Actions. A `hidden` Action gets no button: it
- * runs by name, and its Jobs show under Jobs.
+ * One button for each Action of the card that the viewer may run, and a row for each that runs on a schedule, trigger,
+ * notifies, calls a URL, or sets a folder or stores; none when the body has no Actions. A `hidden` Action gets no
+ * button: it runs by name, and its schedule, health and Jobs still show.
  */
 export function CardActions(props: CardActionsProps) {
   const { card, graph, viewer, now, gateOptions, run, schedules, refreshKey, onStarted } = props;
   const [open, setOpen] = useState<CardAction | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [outcome, setOutcome] = useState<Outcome | null>(null);
-  const shown = actionsOf(card)
+  const all = actionsOf(card);
+  const shown = all
     .filter((action) => !action.hidden)
     .map((action) => ({ action, gate: actionGate(graph, viewer, card, action, now, gateOptions) }))
     .filter(({ gate }) => gate.kind !== "deny");
-  const scheduled = shown.some(({ action }) => action.schedule !== null);
+  const hiddenAuto = all.filter(
+    (action) => action.hidden && (action.schedule !== null || action.trigger !== null),
+  );
+  const scheduled = all.some((action) => action.schedule !== null || action.trigger !== null);
   const rows = useLoad(
     async () => (scheduled ? schedules(card.id) : null),
     `${card.id} ${refreshKey} ${scheduled}`,
   );
-  if (shown.length === 0) return null;
+  if (shown.length === 0 && hiddenAuto.length === 0) return null;
 
   const send = async (
     action: CardAction,
@@ -153,7 +158,7 @@ export function CardActions(props: CardActionsProps) {
     <section className="card-ops" aria-label="Actions">
       <div className="label">Actions</div>
       {plain.length > 0 && <div className="card-actions">{plain.map(button)}</div>}
-      {detailed.length > 0 && (
+      {(detailed.length > 0 || hiddenAuto.length > 0) && (
         <ul className="ops-list">
           {detailed.map((each) => (
             <li key={each.action.name} className="ops-item card-action-row" aria-label={each.action.title}>
@@ -163,6 +168,15 @@ export function CardActions(props: CardActionsProps) {
                 view={views?.find((view) => view.actionName === each.action.name) ?? null}
               />
               {button(each)}
+            </li>
+          ))}
+          {hiddenAuto.map((action) => (
+            <li key={action.name} className="ops-item card-action-row" aria-label={action.title}>
+              <ActionDetails
+                action={action}
+                graph={graph}
+                view={views?.find((view) => view.actionName === action.name) ?? null}
+              />
             </li>
           ))}
         </ul>

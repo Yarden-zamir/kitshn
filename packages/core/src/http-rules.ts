@@ -31,6 +31,7 @@ export function urlProblem(url: URL, allowHttp: boolean): string | null {
   const host = url.hostname.endsWith(".") ? url.hostname.slice(0, -1) : url.hostname;
   if (host.startsWith("[")) return "The address is an IP literal.";
   const labels = host.split(".");
+  if (labels.some((label) => label === "")) return "The address has an empty host label.";
   if (isDigits(labels.at(-1) ?? "")) return "The address is an IP literal.";
   if (labels.length < 2) return "The address has no public domain.";
   if (PRIVATE_SUFFIXES.some((suffix) => host === suffix || host.endsWith(`.${suffix}`)))

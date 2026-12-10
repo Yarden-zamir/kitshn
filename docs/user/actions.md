@@ -83,10 +83,10 @@ export default defineApps({
 | Field | What it does |
 | --- | --- |
 | `kind` | `"http"`. |
-| `url` | HTTPS on a public name, at most 2048 characters: no IP address, no private name such as `.local`, no port, no user or password, no fragment, and not kitshn itself or a host in its zones. A query is fine. The URL never holds a key. |
+| `url` | HTTPS on a public name, at most 2048 characters: no IP address, no private name such as `.local`, no port, no user or password, no fragment, and not kitshn itself or a host in its zones. A query is fine. The URL never holds a key and stays plain in the recipe, History, Ask text and map (never put a secret webhook token in the URL; pass credentials in a header with `{secret:KEY}`, or use a machine Action with `secrets`). |
 | `method` | `GET` (default), `POST` or `HEAD`. |
 | `headers` | Up to 16 headers. `Authorization` is allowed. kitshn refuses hop headers, `host`, `cookie`, `origin`, `referer` and headers that start with `cf-`, `x-kitshn-`, `x-forwarded-`, `proxy-` or `sec-`. |
-| `body` | The request body of a `POST`, at most 64 KiB. |
+| `body` | The request body of a `POST`, within the 16 KB `actions` capability config limit (up to 64 KiB schema cap). |
 | `expectStatus` | One status or a list of statuses that pass. Default: 200 to 299. A redirect fails unless you expect it: kitshn never follows one. |
 | `expectJsonPath` | `{ path, equals }`: a dotted path such as `result.status` into the JSON answer, and the string, number or boolean that it must hold. At most 16 parts, and never `__proto__`, `constructor` or `prototype`. |
 | `timeoutMs` | 1 to 30 seconds. Default: 15 seconds. |
@@ -143,7 +143,7 @@ kitshn do nas backup
 kitshn do riffle migrate step=14 --detach
 ```
 
-A manual run checks your own Wires: the level of the Action on the card, `use` on each of its stores, and for an `http` Action the read of each key that it sends. A Wire can grant one Action only, with `ops: ["action.<name>"]`. A hidden Action runs by name like any other.
+A manual run checks your own Wires: the level of the Action on the card, `control` with `secrets.read.*` on each of its stores, and for an `http` Action the read of each key that it sends. A Wire can grant one Action only, with `ops: ["action.<name>"]`. A hidden Action runs by name like any other.
 
 ## How a schedule or a trigger runs
 

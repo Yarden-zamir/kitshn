@@ -392,8 +392,23 @@ describe("scheduled http Actions", () => {
     upstream();
     await inDb(object, (sql) => sql.exec("DELETE FROM wires WHERE id = 'w-bob-full'"));
     await tick(object);
-    expect(await health(object)).toMatchObject({ lastOutcome: "skipped:unauthorized", lastStatus: null });
+    expect(await health(object)).toMatchObject({
+      lastOutcome: "skipped:unauthorized",
+      lastStatus: "failing",
+      consecutiveFailures: 1,
+      lastError: "The Member who defined this Action lost access.",
+    });
     expect(calls).toHaveLength(0);
+    // Entering failing on lost access publishes action.failed once; a second unauthorized tick does not repeat it.
+    await tick(object);
+    const failedEvents = await inDb(object, (sql) =>
+      sql
+        .exec<{ event: string }>("SELECT event FROM deliveries")
+        .toArray()
+        .map((row) => JSON.parse(row.event) as { type: string; data: { authError: boolean } }),
+    );
+    expect(failedEvents.filter((each) => each.type === "action.failed")).toHaveLength(1);
+    expect(failedEvents[0]?.data.authError).toBe(true);
 
     expect((await configure(object, { verify })).ok).toBe(true);
     await inDb(object, (sql) => putMeta(sql, PAUSE_MODE_KEY, "pause"));
@@ -433,5 +448,167 @@ describe("manual runs of http Actions", () => {
       jobId: String(ran.data?.["jobId"]),
     });
     expect(output.data).toMatchObject({ out: "", err: "", done: true });
+  });
+
+  it("enforces allowInPreviews on a preview caller's manual run, refuses CR/LF secrets, allows expected 401, and hides key names from viewers", async () => {
+    const object = await seed();
+    // Turn off allowInPreviews on API_TOKEN on vault.
+    expect(
+      (
+        await op(object, "ana", "card.set_capability", {
+          cardId: "vault",
+          capability: "values_meta",
+          config: { keys: { API_TOKEN: { allowInPreviews: false } } },
+        })
+      ).ok,
+    ).toBe(true);
+    expect((await configure(object, { verify })).ok).toBe(true);
+    upstream(status(200));
+
+    // A viewer without secrets.list sees masked key names in /api/state.
+    const stateRes = await worker.fetch(
+      new Request("https://kit.example.com/api/state", {
+        headers: {
+          [TEST_OBJECT_HEADER]: object,
+          [TEST_IDENTITY_HEADER]: JSON.stringify({
+            verifier: "person",
+            externalId: "bob@example.com",
+            passkeyApp: false,
+          }),
+        },
+      }),
+      testEnv,
+    );
+    const stateJson = (await stateRes.json()) as {
+      cards: {
+        id: string;
+        capabilities: { actions?: { config: Record<string, Record<string, unknown>> } };
+      }[];
+    };
+    const bobVault = stateJson.cards.find((c) => c.id === "vault");
+    expect(bobVault?.capabilities.actions?.config["verify"]?.["headers"]).toEqual({
+      Authorization: "Bearer {secret:[hidden]}",
+    });
+    expect(bobVault?.capabilities.actions?.config["verify"]?.["body"]).toBe('{"account":"{value:[hidden]}"}');
+
+    // A preview caller on its own PR preview card cannot read a secret with allowInPreviews: false (I1).
+    await inDb(object, (sql) => {
+      putCard(sql, {
+        id: "pr42",
+        placeId: null,
+        roomId: "team",
+        name: "PR 42",
+        icon: null,
+        notes: "",
+        capabilities: {
+          values_meta: {
+            version: 1,
+            config: { keys: { API_TOKEN: { allowInPreviews: false } } },
+            grantedBy: null,
+          },
+        },
+        links: [{ relation: "preview_of", toCardId: "vault", config: { pr: 42 } }],
+        tags: [],
+      });
+    });
+    expect(
+      (
+        await op(object, "ana", "secrets.set", {
+          cardId: "pr42",
+          key: "API_TOKEN",
+          value: SECRET,
+          preview: false,
+        })
+      ).ok,
+    ).toBe(true);
+    expect(
+      (
+        await op(object, "ana", "actions.configure", {
+          cardId: "pr42",
+          actions: {
+            check: {
+              kind: "http",
+              title: "Check",
+              level: "control",
+              url: UPSTREAM,
+              headers: { Authorization: "Bearer {secret:API_TOKEN}" },
+            },
+          },
+        })
+      ).ok,
+    ).toBe(true);
+    const previewRes = await worker.fetch(
+      new Request("https://kit.example.com/op/action.check", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          [TEST_OBJECT_HEADER]: object,
+          [TEST_IDENTITY_HEADER]: JSON.stringify({
+            verifier: "person",
+            externalId: "ana@example.com",
+            passkeyApp: false,
+            preview: true,
+            oidcPr: 42,
+          }),
+        },
+        body: JSON.stringify({ cardId: "pr42" }),
+      }),
+      testEnv,
+    );
+    const previewJson = (await previewRes.json()) as OpAnswer;
+    expect(previewJson.data).toMatchObject({
+      kind: "done",
+      exitCode: 1,
+      stderr: "kitshn could not read a key of the card.\n",
+    });
+    expect(calls).toHaveLength(0);
+
+    // An expected 401 passes and is never an auth error.
+    expect(
+      (
+        await configure(object, {
+          probe401: { kind: "http", title: "Probe 401", level: "control", url: UPSTREAM, expectStatus: 401 },
+        })
+      ).ok,
+    ).toBe(true);
+    upstream(status(401));
+    expect((await op(object, "ana", "action.probe401", { cardId: "vault" })).data).toMatchObject({
+      kind: "done",
+      exitCode: 0,
+    });
+
+    // A secret with CR/LF is refused before fetch is called.
+    expect(
+      (
+        await op(object, "ana", "secrets.set", {
+          cardId: "vault",
+          key: "API_TOKEN",
+          value: "bad\r\nheader",
+          preview: false,
+        })
+      ).ok,
+    ).toBe(true);
+    expect((await configure(object, { verify })).ok).toBe(true);
+    upstream();
+    const crlf = await op(object, "ana", "action.verify", { cardId: "vault" });
+    expect(crlf.data).toMatchObject({ kind: "done", exitCode: 1 });
+    expect(calls).toHaveLength(0);
+  });
+
+  it("sweeps stuck place-edge action Jobs older than 60 s as lost on alarm", async () => {
+    const object = await seed();
+    const oldAt = Date.now() - 120_000;
+    await inDb(object, (sql) =>
+      sql.exec(
+        "INSERT INTO jobs (id, place_id, card_id, kind, caller, state, progress, summary, created_at, notify) VALUES (?, ?, ?, 'action', 'ana', 'running', '{}', 'scheduled: Verify', ?, 0)",
+        "stuck-http-job",
+        PLACE_EDGE_ID,
+        "vault",
+        oldAt,
+      ),
+    );
+    await runInDurableObject(stub(object), (instance) => instance.alarm());
+    const job = await inDb(object, (sql) => getJob(sql, "stuck-http-job"));
+    expect(job?.state).toBe("lost");
   });
 });

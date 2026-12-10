@@ -641,7 +641,7 @@ export function jobEndPush(sql: SqlStorage, graph: Graph, job: store.Job, now: n
 
 /**
  * The push of an Action that started failing (`recordHealth`), to the devices of the Member who defined it, unless that
- * Member muted Jobs. It has the tag of the Job that failed, so it takes the place of that Job's own push on a device.
+ * Member muted Jobs. With a `jobId`, it takes the tag of that Job so it replaces that Job's own push on a device.
  * K-1907: the message holds the titles only, never the error, the URL or any output.
  */
 export function actionFailingPush(
@@ -650,14 +650,15 @@ export function actionFailingPush(
   card: Card,
   actionTitle: string,
   owner: MemberId,
-  jobId: string,
+  jobId: string | null,
+  actionName: string,
   now: number,
 ): PushBatch | null {
   if (activeMutes(readMutes(sql, owner), now).job !== undefined) return null;
   const targets = readDevices(sql, owner).map((device) => ({ viewer: owner, device }));
   if (targets.length === 0) return null;
   const on = seesCard(graph, owner, card.id, now) ? ` on ${cardTitle(card)}` : "";
-  const id = `job:${jobId}`;
+  const id = jobId === null ? `action:${card.id}:${actionName}` : `job:${jobId}`;
   return {
     targets,
     message: {

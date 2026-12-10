@@ -465,6 +465,14 @@ export interface ScheduleDeps {
   readonly startTimeoutMs?: number;
   /** K-1817: starts the daily backups; null when backups are off. Answers the cards whose backup started. */
   readonly dailyBackups?: ((now: number) => Promise<readonly CardId[] | null>) | null;
+  /** Announces a health change that happened without a Job (such as `skipped:unauthorized`). */
+  readonly onHealthChange?: (
+    card: Card,
+    actionName: string,
+    action: RecipeAction,
+    change: NonNullable<HealthChange>,
+    authError: boolean,
+  ) => void;
 }
 
 /**
@@ -644,6 +652,18 @@ async function runOne(
   const placeId = placeOf(card);
   if (http === null && placeId === null) return null;
   const grantedBy = action.grantedBy as MemberId | undefined;
+  const unauthorized = (): { readonly outcome: ScheduleOutcome } => {
+    const change = recordHealth(deps.sql, {
+      cardId: card.id,
+      actionName,
+      passed: false,
+      authError: true,
+      error: "The Member who defined this Action lost access.",
+      at: now,
+    });
+    if (change !== null) deps.onHealthChange?.(card, actionName, action, change, true);
+    return { outcome: "skipped:unauthorized" };
+  };
   let requirements: Requirement[];
   try {
     requirements = [
@@ -654,7 +674,7 @@ async function runOne(
     ];
   } catch {
     // A store that went, or that is no store any more.
-    return { outcome: "skipped:unauthorized" };
+    return unauthorized();
   }
   if (
     grantedBy === undefined ||
@@ -662,7 +682,7 @@ async function runOne(
     graph.members.get(grantedBy)?.kind !== "leaf" ||
     evaluateRule(graph, { caller: grantedBy, passkey: false, requirements }, now).verdict !== "run"
   )
-    return { outcome: "skipped:unauthorized" };
+    return unauthorized();
   const previous = lastJobId === null ? null : getJob(deps.sql, lastJobId);
   const busy = previous !== null && (previous.state === "queued" || previous.state === "running");
   const label = `${origin === "schedule" ? "scheduled" : origin}: ${action.title}`;

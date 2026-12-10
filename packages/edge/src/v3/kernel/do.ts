@@ -15,6 +15,7 @@ import {
   isEventOpName,
   principalOf,
   type AskId,
+  type Card,
   type CardId,
   type Graph,
   type MemberId,
@@ -84,7 +85,7 @@ import {
 import { askBindingKey, readSecret, secretOnce, secretsKey, writeSecret } from "./secrets.ts";
 import { CONNECT_PING, CONNECT_PONG } from "../../../../daemon/src/v3/protocol.ts";
 import { ACTIVE_JOB_STATES } from "../db/schema.ts";
-import { actionsOf, deployOf, isExecOp, jobEvent, type ExecRuntime } from "./exec.ts";
+import { actionsOf, deployOf, endJob, isExecOp, jobEvent, type ExecRuntime } from "./exec.ts";
 import { isStatsOp, seesCard } from "./stats.ts";
 import { EventEngine, EventError, LEASE_MS, edgeOpOf, type EndedDelivery } from "./pubsub.ts";
 import { eventInput } from "@kitshn/core/subscription-rules";
@@ -172,6 +173,7 @@ import {
   syncBackupSchedule,
   syncSchedules,
   type Actions,
+  type HealthChange,
   type ScheduleDeps,
 } from "./schedules.ts";
 import type { HttpActionRuntime, ReservedTargets } from "./http-action.ts";
@@ -829,51 +831,82 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       });
       store.putJob(sql, { ...job, progress: { ...progress, health: true } });
       const cause = store.getJobCause(sql, job.id);
-      if (change?.kind === "failed") {
-        this.publishKernelEvent(
-          "action.failed",
-          card.id,
-          crypto.randomUUID(),
-          {
-            action: actionName,
-            kind,
-            consecutiveFailures: change.consecutiveFailures,
-            authError,
-            error: change.error === null ? null : change.error.slice(0, 256),
-          },
-          cause,
-        );
-        const owner = action.grantedBy as MemberId | undefined;
-        if (owner !== undefined)
-          this.pushLater(`the failing Action ${actionName} of ${card.id}`, async () => {
-            const batch = actionFailingPush(
-              sql,
-              loadGraph(sql),
-              card,
-              action.title,
-              owner,
-              job.id,
-              Date.now(),
-            );
-            if (batch !== null)
-              await this.deliverPush(batch.targets, batch.message, {
-                urgency: "normal",
-                event: `job:${job.id}`,
-              });
-          });
-      } else if (change?.kind === "recovered")
-        this.publishKernelEvent(
-          "action.recovered",
-          card.id,
-          crypto.randomUUID(),
-          { action: actionName, kind },
-          cause,
-        );
+      if (change !== null)
+        this.announceActionHealth(card, actionName, action, change, authError, job.id, cause);
       return kind === "http";
     } catch (healthError) {
       console.error(`v3 health of the Action of job ${jobId} not written`, healthError);
       return false;
     }
+  }
+
+  /** Publishes `action.failed` (with an owner push) or `action.recovered` for one health change. */
+  private announceActionHealth(
+    card: Card,
+    actionName: string,
+    action: Actions[string],
+    change: NonNullable<HealthChange>,
+    authError: boolean,
+    jobId: string | null,
+    cause: store.JobCause | null,
+  ): void {
+    const sql = this.ctx.storage.sql;
+    const kind = actionKindOf(action);
+    if (change.kind === "failed") {
+      this.publishKernelEvent(
+        "action.failed",
+        card.id,
+        crypto.randomUUID(),
+        {
+          action: actionName,
+          kind,
+          consecutiveFailures: change.consecutiveFailures,
+          authError,
+          error: change.error === null ? null : change.error.slice(0, 256),
+        },
+        cause,
+      );
+      const owner = action.grantedBy as MemberId | undefined;
+      if (owner !== undefined)
+        this.pushLater(`the failing Action ${actionName} of ${card.id}`, async () => {
+          const batch = actionFailingPush(
+            sql,
+            loadGraph(sql),
+            card,
+            action.title,
+            owner,
+            jobId,
+            actionName,
+            Date.now(),
+          );
+          if (batch !== null)
+            await this.deliverPush(batch.targets, batch.message, {
+              urgency: "normal",
+              event: jobId === null ? `action:${card.id}:${actionName}` : `job:${jobId}`,
+            });
+        });
+    } else if (change.kind === "recovered")
+      this.publishKernelEvent(
+        "action.recovered",
+        card.id,
+        crypto.randomUUID(),
+        { action: actionName, kind },
+        cause,
+      );
+  }
+
+  /** Marks any `place-edge` action Job stuck in `running` after a Durable Object restart (older than 60 s) as `lost`. */
+  private sweepStuckEdgeActionJobs(now: number): void {
+    const sql = this.ctx.storage.sql;
+    const stuck = sql
+      .exec<{ id: string }>(
+        "SELECT id FROM jobs WHERE place_id = ? AND kind = 'action' AND state = 'running' AND created_at <= ?",
+        PLACE_EDGE_ID,
+        now - 60_000,
+      )
+      .toArray();
+    const ended = stuck.flatMap(({ id }) => endJob(sql, id, "lost", now) ?? []);
+    if (ended.length > 0) this.publish(ended.map(jobEvent));
   }
 
   /** Sends `deliveries.wake` to each connected daemon of 4.3 that may have a due delivery. */
@@ -2285,7 +2318,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   /** What an `http` Action needs: the keys of its card, read as the Member who runs it, and kitshn's own hosts. */
   private httpActionRuntime(): HttpActionRuntime {
     return {
-      readKey: (memberId, cardId, ref) => this.readKey(memberId, cardId, ref),
+      readKey: (memberId, cardId, ref, preview) => this.readKey(memberId, cardId, ref, preview),
       reserved: () => this.reservedTargets(),
     };
   }
@@ -2394,6 +2427,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       http: this.httpActionRuntime(),
       publish: (events) => this.publish(events),
       dailyBackups: this.backups() === null ? null : (now) => this.dailyBackups(now),
+      onHealthChange: (card, actionName, action, change, authError) =>
+        this.announceActionHealth(card, actionName, action, change, authError, null, null),
     };
   }
 
@@ -2536,7 +2571,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   /** One key of a card through `secrets.read` or `values.read` as `memberId`; the caller checked the rule. */
-  private async readKey(memberId: MemberId, cardId: CardId, ref: KeyRef): Promise<string> {
+  private async readKey(memberId: MemberId, cardId: CardId, ref: KeyRef, preview = false): Promise<string> {
     const registry = this.registry();
     const op = ref.kind === "secret" ? "secrets.read" : "values.read";
     if (!registry.ops.has(op))
@@ -2546,7 +2581,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       );
     const call = registry.prepare(op, { cardId, key: ref.key });
     const output = (await registry.run(call, {
-      caller: { memberId, preview: false },
+      caller: { memberId, preview },
       now: Date.now(),
       body: null,
     })) as { readonly value: string };
@@ -3548,6 +3583,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         await this.sweepDrops(now);
       } catch (dropError) {
         console.error("v3 stale offline drops not deleted", dropError);
+      }
+      try {
+        this.sweepStuckEdgeActionJobs(now);
+      } catch (sweepError) {
+        console.error("v3 stuck edge action Jobs not swept", sweepError);
       }
       try {
         await this.runActionSchedules(now);
