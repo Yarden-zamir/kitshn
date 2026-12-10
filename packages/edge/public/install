@@ -36,9 +36,39 @@ die() {
   exit 1
 }
 
+# install_hint PACKAGE...: the command that installs the packages with the package manager of this machine.
+install_hint() {
+  sudo=sudo
+  [ "$(id -u 2>/dev/null)" != 0 ] || sudo=""
+  for manager in apt-get dnf yum pacman apk zypper brew; do
+    command -v "$manager" >/dev/null 2>&1 || continue
+    case $manager in
+    apt-get) say "  ${sudo:+$sudo }apt-get update && ${sudo:+$sudo }apt-get install -y $*" ;;
+    dnf | yum) say "  ${sudo:+$sudo }$manager install -y $*" ;;
+    pacman) say "  ${sudo:+$sudo }pacman -S --noconfirm $*" ;;
+    apk) say "  ${sudo:+$sudo }apk add $*" ;;
+    zypper) say "  ${sudo:+$sudo }zypper install -y $*" ;;
+    brew) say "  brew install $*" ;;
+    esac
+    return 0
+  done
+  say "  with the package manager of this system: $*"
+}
+
+missing=""
+packages=""
 for tool in curl jq tar base64; do
-  command -v "$tool" >/dev/null 2>&1 || die "this script needs $tool. Install it and run the script again."
+  command -v "$tool" >/dev/null 2>&1 && continue
+  missing="${missing:+$missing, }$tool"
+  # base64 comes with coreutils; the other tools have packages of their own name.
+  case $tool in base64) package=coreutils ;; *) package=$tool ;; esac
+  packages="${packages:+$packages }$package"
 done
+[ -z "$missing" ] || die "this script needs $missing. Install them, then run the script again:
+$(
+  # shellcheck disable=SC2086 # one word per package
+  install_hint $packages
+)"
 [ -n "${CLOUDFLARE_API_TOKEN:-}" ] || die "set CLOUDFLARE_API_TOKEN. Make a token with this link, and give its Zone permissions all zones of the account: $TOKEN_LINK"
 [ -n "${KITSHN_HOST:-}" ] || die "set KITSHN_HOST to the admin address, for example kitshn.example.com."
 [ -n "${KITSHN_OWNER_EMAILS:-}" ] || die "set KITSHN_OWNER_EMAILS to your email (a comma-separated list for more)."

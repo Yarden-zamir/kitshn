@@ -12,6 +12,8 @@ import {
   sshdConfigChange,
   trustedCaOf,
   sshInstallCommand,
+  sshdNotListening,
+  sshdSetupProblem,
 } from "./ssh.ts";
 import { tempFolder } from "./testkit.ts";
 
@@ -138,6 +140,54 @@ describe("kitshn ssh install", () => {
     );
     expect(sshInstallCommand("darwin", "/opt/homebrew/bin/kitshn")).toBe("sudo kitshn ssh install");
     expect(sshInstallCommand("win32", "C:\\k\\kitshn.exe")).toContain("administrator PowerShell");
+  });
+
+  it("names the commands that install sshd, and on Windows start it once so it writes sshd_config", () => {
+    const linux = (manager: Parameters<typeof sshdSetupProblem>[2]) =>
+      sshdSetupProblem("linux", { sshd: false, config: true }, manager, "sudo kitshn ssh install");
+    expect(linux("apt-get")).toBe(
+      [
+        "this machine has no OpenSSH server (sshd). Install it:",
+        "  sudo apt-get update && sudo apt-get install -y openssh-server",
+        "Then run sudo kitshn ssh install again.",
+      ].join("\n"),
+    );
+    expect(linux("dnf")).toContain("\n  sudo dnf install -y openssh-server\n");
+    expect(linux("yum")).toContain("\n  sudo yum install -y openssh-server\n");
+    expect(linux("pacman")).toContain("\n  sudo pacman -S --noconfirm openssh\n");
+    expect(linux("apk")).toContain("\n  sudo apk add openssh\n");
+    expect(linux("zypper")).toContain("\n  sudo zypper install -y openssh\n");
+    expect(linux(null)).toContain("with the package manager of this system: openssh-server");
+
+    const install = sshInstallCommand("win32");
+    const windows = sshdSetupProblem("win32", { sshd: false, config: false }, null, install);
+    expect(windows).toContain(
+      "\n  Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0\n  Start-Service sshd\n  Set-Service -Name sshd -StartupType Automatic\n",
+    );
+    expect(windows).toContain(`Then run ${install} again.`);
+    const unstarted = sshdSetupProblem("win32", { sshd: true, config: false }, null, install);
+    expect(unstarted).toContain("\n  Start-Service sshd\n");
+    expect(unstarted).not.toContain("Add-WindowsCapability");
+
+    expect(
+      sshdSetupProblem("darwin", { sshd: false, config: true }, null, "sudo kitshn ssh install"),
+    ).toContain("Remote Login");
+    // Only Windows needs sshd_config before the install: elsewhere kitshn writes its line into a new one.
+    expect(sshdSetupProblem("linux", { sshd: true, config: false }, "apt-get", "x")).toBeNull();
+    expect(sshdSetupProblem("win32", { sshd: true, config: true }, null, "x")).toBeNull();
+  });
+
+  it("names the commands that start sshd now and at boot when nothing listens on port 22", () => {
+    expect(sshdNotListening("linux", "apt-get")).toContain("\n  sudo systemctl enable --now ssh");
+    expect(sshdNotListening("linux", "dnf")).toContain("\n  sudo systemctl enable --now sshd");
+    expect(sshdNotListening("linux", "apk")).toContain(
+      "\n  sudo rc-update add sshd && sudo rc-service sshd start",
+    );
+    expect(sshdNotListening("linux", null)).toContain("ssh on Debian and Ubuntu");
+    expect(sshdNotListening("win32", null)).toContain(
+      "\n  Start-Service sshd\n  Set-Service -Name sshd -StartupType Automatic",
+    );
+    expect(sshdNotListening("darwin", null)).toContain("sudo systemsetup -setremotelogin on");
   });
 
   it("knows its own CA file in sshd -T: on Windows with any case and either slash", () => {
