@@ -5774,9 +5774,8 @@ describe("events, subscriptions and deliveries (event ops)", () => {
     expect(own[0]?.spec.handler.run).toBe("restart-and-tell");
     const publish = { type: "service.crashed", subject: "svc", id: "c1", data: { exitCode: 1, restarts: 0 } };
     expect((await op(object, mac, "events.publish", publish)).body.ok).toBe(true);
-    const deliveryId = (
-      (await op(object, "ana", "deliveries.list", {})).body.data?.["deliveries"] as { id: string }[]
-    )[0]!.id;
+    const listedDeliveries = (await op(object, "ana", "deliveries.list", {})).body.data?.["deliveries"] ?? [];
+    const deliveryId = (listedDeliveries as { id: string }[])[0]!.id;
     expect((await op(object, "bob", "deliveries.cancel", { deliveryId })).body.ok).toBe(true);
     const replay = await op(object, "bob", "deliveries.replay", { deliveryId });
     expect(replay.body.error?.code).toBe("refused");
