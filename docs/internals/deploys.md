@@ -43,7 +43,7 @@ An app repo holds a recipe, `kitshn.recipe.ts`, and a workflow file. This file h
 
 ## kitshn 2 rules that v3 still cites
 
-These rules describe kitshn 2. v3 does not follow them. They stay because something still cites them: the importer (`packages/edge/src/v3/migrate/`), a kitshn 2 procedure in `docs/operations/`, `docs/user/passes.md`, or a field that v3 carries over from kitshn 2.
+These rules describe kitshn 2. v3 does not follow them. They stay because something still cites them: a kitshn 2 procedure in `docs/operations/`, `docs/user/passes.md`, or a field that v3 carries over from kitshn 2.
 
 - **K-821** "Roll back…" returns a deployed card to one of its last finished deploys. Rules:
   - A static or Worker card deploys that Cloudflare version again, with its code, files, bindings, vars and secrets. Cloudflare keeps the last 100 versions.
@@ -53,24 +53,11 @@ These rules describe kitshn 2. v3 does not follow them. They stay because someth
   - A rollback writes a new finished deploy row that repeats the old one, so the next rollback, Remove app and Undo see it as current. Rolling forward is a rollback to the newer deploy.
   - Only a member with control on the admin card rolls back, not during the pause and not for a blocked repo. A preview has no rollback.
   - Known limit: kitshn sets no disk limit for kept builds. Revisit when a machine runs low on disk.
-- **K-823** `compose.placement` sets how many copies (instances) of a Compose app run, and where. An instance runs only on a machine that K-610 allows (a machine of Deploy machines that `runsOn` names, automated sets included, K-635), with a Compose-ready daemon (K-818), inside the limit of K-819, and online with a key (K-1708). Rules:
-  - `"one"`, the default: one instance on the first such machine in the owner's order.
-  - `"every"`: one instance on each such machine.
-  - `{ spread: n }`, n from 1 to 10: n instances on the least busy such machines. Busy is the higher of CPU and memory in the newest sample (K-605). A machine without a sample counts as the busiest, and ties go by order.
-  - kitshn refuses a deploy that wants more than 10 instances, because each new instance address costs Cloudflare calls in the plan request, as K-817 counts them.
-  - A preview has one instance, because each instance costs a build, and a preview is temporary.
-  - No load balance: only one instance answers the main address at a time (K-828). One hostname goes to one tunnel, and a balance needs Cloudflare Load Balancer, which costs money.
 - **K-824** Addresses of an `"every"` or spread app. A `"one"` app keeps the addresses of K-817. Rules:
   - Each instance gets an address of its own, `<main name>-<machine name>.<zone>`, so a person or an agent reaches one copy directly. The machine name becomes one DNS label. A name that is too long, or that an address of the card or of this deploy already has, gets a hash of the machine id instead. An instance keeps its address when its machine gets a new name.
   - The main address and the other addresses of the recipe belong to one instance, the primary (K-828).
   - Each instance address joins the card, so it gets its own Access application with the shares of the card, its own DNS record and the check of K-1111.
   - The home instance is the one on the card's machine, the first one that the deploy placed. It keeps the card status, the logs (K-827) and the backup repository of the card.
-- **K-825** Instances stay on their machines. A deploy keeps each instance while its machine still qualifies, and adds instances only to reach the placement. Rules:
-  - The home instance never moves by itself. When its machine loses a label, the deploy refuses, as for `"one"`. Known limit: to move it, the owner removes the card. Revisit when owners take a home machine out of an `"every"` app.
-  - An `"every"` app gets an instance on each machine that qualifies and has none, through a build of the push branch by the GitHub App (K-908). Without the App, the next push adds it. kitshn starts at most one such build per card in 10 minutes.
-  - A machine that no longer qualifies loses its instance: kitshn stops it with `compose-down` and keeps its volumes (K-909). The instance address leaves the card and sends its visitors on (K-1124). Until the stop runs, its live site becomes no card.
-  - An offline machine keeps its instance.
-  - A spread app replaces a lost instance with a build, as above. kitshn never moves a running instance because of load.
 - **K-827** One deploy runs one Compose job for each instance. The deploy is done when every job is done. It failed when one job failed, and the output names the machine of each job. Rules:
   - Each instance has its own status, from the live site of its machine (K-1104). The card status is the status of the home instance.
   - An instance whose job failed or expired is stale: it can run an old build. A stale instance is never the primary (K-828). Its next job that comes up, or the next deploy, clears it.

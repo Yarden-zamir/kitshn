@@ -21,7 +21,7 @@ import {
 import { DURATION_ORDER, type DeployPart } from "../ask/model.ts";
 import { isRedirectResponse } from "./op.ts";
 
-/** The `ui_layout` scope of the Rooms map. It matches `LAYOUT_SCOPE` of packages/edge/src/v3/migrate/import.ts. */
+/** The `ui_layout` scope of the Rooms map. */
 export const LAYOUT_SCOPE = "map";
 
 export interface KernelState {

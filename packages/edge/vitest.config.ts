@@ -22,20 +22,6 @@ export default defineConfig({
         test: { name: "v3-db", include: ["test/v3-db.test.ts", "test/v3-events.test.ts"] },
       },
       {
-        // WP1.4: the in-place v2 to v3 importer, in a SQLite Durable Object that each test fills from the v2 migrations.
-        plugins: [
-          cloudflareTest({
-            main: "./test/v3-migrate-worker.ts",
-            miniflare: {
-              // A copy of the date in wrangler.v3.jsonc: keep the two the same.
-              compatibilityDate: "2026-10-20",
-              durableObjects: { V3_MIGRATE: { className: "V3Migrate", useSQLite: true } },
-            },
-          }),
-        ],
-        test: { name: "v3-migrate", include: ["test/v3-migrate.test.ts"] },
-      },
-      {
         // WP2.1: the v3 kernel (router, Durable Object, alarm, WebSocket) with a stand-in identity verifier.
         plugins: [
           cloudflareTest({
