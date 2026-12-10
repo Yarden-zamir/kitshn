@@ -64,7 +64,7 @@ Each machine runs one `kitshn` daemon. This file holds the rules for machines, j
 
 ## kitshn 2 rules that v3 still cites
 
-These rules describe kitshn 2. v3 does not follow them. They stay because something still cites them: the importer (`packages/edge/src/v3/migrate/`), a kitshn 2 procedure in `docs/operations/`, `docs/user/passes.md`, or a field that v3 carries over from kitshn 2.
+These rules describe kitshn 2. v3 does not follow them. They stay because something still cites them: the importer (`packages/edge/src/v3/migrate/`), a kitshn 2 procedure in `docs/operations/`, or a field that v3 carries over from kitshn 2.
 
 - **K-613** A job for an offline machine waits. It has a delivery rule ("when online" or "when online and idle", `whenIdle`, K-1608) and an expiry: 24 hours by default, 1 hour for a job that a person approved for an agent (K-1776). A job that only the operation gate let run keeps 24 hours, because its delivery checks K-718 again.
 - **K-626** Each machine has the setting "Update daemon automatically", on by default. It needs control on the kitshn admin, as the labels do. An agent needs the right "maintains". Each change is a revision with Undo. Turning it off ends that machine's step and failure in the rollout, so a machine that sleeps or broke never holds the others.

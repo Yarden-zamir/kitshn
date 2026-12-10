@@ -9,9 +9,9 @@ license: MIT
 ## 1. Cutover order (live Worker & daemons)
 
 1. Set `KITSHN_V3_RECONCILE=0` and `KITSHN_V3_DAEMON_UPGRADE=0` as Worker `secret_text` bindings before uploading v3 so the reconciler does not fight un-upgraded daemons.
-2. Set `KITSHN_STORES_KEY` (32+ chars, `secret_text`): the secrets and values of every card (the kitshn 2 `secret-store` cards included) and the kernel's own keys need it. `ACCESS_PASSKEY_AUD` falls back to `ACCESS_FRESH_AUD`.
+2. Set `KITSHN_STORES_KEY` (32+ chars, `secret_text`): the secrets and values of every card (the kitshn 2 `secret-store` cards included) and the kernel's own keys need it. The bootstrap sets `ACCESS_PASSKEY_AUD` and drops the kitshn 2 `ACCESS_FRESH_AUD`, which the Worker no longer reads.
 3. Upload the v3 Worker via `packages/edge/public/install` (or push to `main`).
-   - **Local bundle:** Build with `pnpm --filter @kitshn/edge run build:v3` and pass `KITSHN_BUNDLE=packages/edge/dist/kitshn-v3-edge.tar.gz`. A kitshn 2 bundle of an old release fails on a migrated v3 Durable Object (`no such column: machine_id`).
+   - **Local bundle:** Build with `pnpm --filter @kitshn/edge run build` and pass `KITSHN_BUNDLE=packages/edge/dist/kitshn-v3-edge.tar.gz`. A kitshn 2 bundle of an old release fails on a migrated v3 Durable Object (`no such column: machine_id`).
    - First boot runs `importV2` atomically (`jobs` → `v2_jobs`, Circles → Rooms, `Everyone` → a full-level `view` Wire of the built-in `everyone` Member, preserves Access app IDs/AUDs, VAPID keys, and `tunnel_objects`).
 4. Upgrade every online daemon to the matching v3 release (`kitshn-<os>-<cpu>.gz`):
    - Check the running binary path (`ps -ef | grep "[k]itshn run"`); daemons often run from `~/.local/bin/kitshn`, not `/usr/local/bin/kitshn`. Update every user copy on split-user hosts.

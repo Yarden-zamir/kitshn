@@ -303,6 +303,9 @@ describe("the Wires of everyone in the Access Matrix", () => {
           viewer: "you" as never,
           admin: true,
           layout: EMPTY_LAYOUT,
+          recipeNeeds: {},
+          cardHealth: {},
+          cardAlerts: {},
         }}
         target={roomTarget(games)}
         now={now}

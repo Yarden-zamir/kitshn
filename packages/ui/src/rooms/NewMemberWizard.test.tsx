@@ -30,6 +30,9 @@ function setup(
     viewer: "you" as MemberId,
     admin: true,
     layout: EMPTY_LAYOUT,
+    recipeNeeds: {},
+    cardHealth: {},
+    cardAlerts: {},
   };
   const store = {
     run: vi.fn(async () => ok({ memberId: "new-1", changeId: "c1" })),

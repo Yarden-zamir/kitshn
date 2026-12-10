@@ -34,7 +34,7 @@ A machine is a Member of kitshn: its `place` leaf. An agent on a joined machine 
 
 ## kitshn 2 rules that v3 still cites
 
-These rules describe kitshn 2. v3 does not follow them. They stay because something still cites them: the importer (`packages/edge/src/v3/migrate/`), a kitshn 2 procedure in `docs/operations/`, `docs/user/passes.md`, or a field that v3 carries over from kitshn 2.
+These rules describe kitshn 2. v3 does not follow them. They stay because something still cites them: the importer (`packages/edge/src/v3/migrate/`), a kitshn 2 procedure in `docs/operations/`, or a field that v3 carries over from kitshn 2.
 
 - **K-1716** "Rotate key", "Reset key" and "Remove machine" close the connection, deny every open proposal of the machine, and revoke every GitHub token of the machine that kitshn still holds. The pause does the same for every machine and agent key, and refuses new asks. Setting "reads" or "changes" to off revokes the GitHub tokens that it gave.
 - **K-1717** Asks are events, not revisions: no Undo, kept 30 days, at most 5,000. An event names the machine, the action, the target, the reason, the labels with their vouching provider, and the outcome. A decision writes one revision. The thread title is the snapshot at ask time.
@@ -57,11 +57,7 @@ These rules describe kitshn 2. v3 does not follow them. They stay because someth
 
 ### Passes for outside services
 
-kitshn v3 issues no passes. The claims are the kitshn 2 contract in [passes.md](../user/passes.md).
+kitshn v3 issues no passes. The rules below are what is left of the kitshn 2 contract.
 
-- **K-1770** kitshn is an OpenID issuer, `https://kitshn.<zone>`. The Worker serves exactly `/.well-known/openid-configuration` and `/.well-known/jwks.json` with no login and `max-age=300`. Every other path below `/.well-known/` answers "not found". There is no authorization endpoint, because kitshn gives passes only to machines.
 - **K-1771** The pass key is ES256 (P-256), which AWS and Google Cloud accept. The Durable Object makes it and keeps it in its storage, never in a Worker secret. No read path, export, backup, snapshot or History entry includes the private half, and a test checks that. The JWKS lists a retired key for 6 minutes (pass life plus leeway), at most 5 keys. kitshn's own restore to a time rotates the pass key as its last step. After a restore outside kitshn, the owner rotates it at once. Revisit with RS256 for a verifier that refuses ES256.
-- **K-1772** A pass is a JWT with `iss`, `aud` (one allowed audience), `sub` `machine:<machine id>`, `iat`, `exp` 5 minutes later, and `jti`. Only when the audience allows labels: `act` from an attested `t3.thread.id`, and `kitshn_labels`. `sub` holds ids only, never names. kitshn only adds claims and never renames or removes one.
 - **K-1773** Audiences are a list in Settings, each with its exact address and "labels in passes" (off by default). An agent with "shares" adds one, and removes one that it added at once, because that lowers access. An audience grants nothing by itself: the outside service must also trust kitshn.
-- **K-1774** `kitshn agent pass --audience <address>` asks for a pass. It needs "shares" and an audience in the list. kitshn stores no `jti`: only the outside service checks the pass. Known limit: a pass is a bearer token for 5 minutes that kitshn cannot revoke. Revisit with DPoP (RFC 9449).
-- **K-1775** A pass costs one ask event and reads no row beyond a wake. Discovery and JWKS read no row: the public keys are in memory.

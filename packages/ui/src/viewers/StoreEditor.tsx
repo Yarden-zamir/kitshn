@@ -140,7 +140,7 @@ export function StoreEditor({ card, stores, run, graph, nav, schedules, runActio
     )
       return;
     schedules(card.id).then(
-      (rows) => setTests(rows ?? []),
+      (rows) => setTests(rows),
       () => setTests([]),
     );
   };

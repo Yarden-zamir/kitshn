@@ -1,6 +1,6 @@
 # Circles, shares and resources (kitshn 2)
 
-v3 has no circles and no shares: Rooms, Wires and Members replace them ([architecture.md section 2.1](../v3/architecture.md#21-four-nouns)). These rules describe kitshn 2. v3 does not follow them. They stay because something still cites them: the importer (`packages/edge/src/v3/migrate/`), a kitshn 2 procedure in `docs/operations/`, `docs/user/passes.md`, or a field that v3 carries over from kitshn 2.
+v3 has no circles and no shares: Rooms, Wires and Members replace them ([architecture.md section 2.1](../v3/architecture.md#21-four-nouns)). These rules describe kitshn 2. v3 does not follow them. They stay because something still cites them: the importer (`packages/edge/src/v3/migrate/`), a kitshn 2 procedure in `docs/operations/`, or a field that v3 carries over from kitshn 2.
 
 ## Circles and shares
 

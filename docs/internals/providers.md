@@ -12,7 +12,7 @@ In kitshn 2, a provider was a program on a machine, such as T3 Code, that added 
 
 ## kitshn 2 rules that v3 still cites
 
-These rules describe kitshn 2. v3 does not follow them. They stay because something still cites them: the importer (`packages/edge/src/v3/migrate/`), a kitshn 2 procedure in `docs/operations/`, `docs/user/passes.md`, or a field that v3 carries over from kitshn 2.
+These rules describe kitshn 2. v3 does not follow them. They stay because something still cites them: the importer (`packages/edge/src/v3/migrate/`), a kitshn 2 procedure in `docs/operations/`, or a field that v3 carries over from kitshn 2.
 
 - **K-704** `register` names the protocol (`protocol: 2` and `protocolVersion`, K-724), the provider, its stable `instance`, its kinds, its commands and all its resources. A `register` replaces what an earlier one named, so a provider restart needs no cleanup. Rules:
   - The same instance replaces its old connection. Another live instance of the same provider is refused.

@@ -38,6 +38,9 @@ const snapshot = (): RoomsSnapshot => ({
   pauseMode: "off",
   admin: true,
   layout: EMPTY_LAYOUT,
+  recipeNeeds: {},
+  cardHealth: {},
+  cardAlerts: {},
 });
 const graph = () => buildGraph(snapshot().graph);
 const card = (id: string) => id as CardId;

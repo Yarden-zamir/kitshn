@@ -50,8 +50,6 @@ export interface V3State {
   readonly wires: readonly Wire[];
   /** Each `ui_layout` scope with its body. */
   readonly uiLayout: Readonly<Record<string, store.Json>>;
-  /** `pauseMode !== "off"`, kept for readers that know only Pause. */
-  readonly paused: boolean;
   readonly pauseMode: PauseMode;
   /** The leaf Member of the viewer, so the UI can run the one rule for them before a call. */
   readonly viewer: MemberId;
@@ -284,7 +282,6 @@ export function readState(sql: SqlStorage, graph: Graph, viewer: MemberId, now: 
     ),
     wires,
     uiLayout,
-    paused: pauseMode !== "off",
     pauseMode,
     admin,
     viewer,

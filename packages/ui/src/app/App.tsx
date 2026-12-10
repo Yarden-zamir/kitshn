@@ -1199,7 +1199,7 @@ function CardPanel({
   onClose,
 }: CardPanelProps) {
   const face = cardFace(card);
-  const health = healthOf(snapshot.cardHealth ?? {}, card.id);
+  const health = healthOf(snapshot.cardHealth, card.id);
   const status = effectiveStatus(face.status, health);
   // One stream per card: a new source restarts the viewer. The panel has a `key` per card.
   const logsOf = () => ({

@@ -9,7 +9,7 @@ The map is the main view. The `kitshn-ui` skill is the UI standard, and the UI c
 
 ## kitshn 2 rules that v3 still cites
 
-These rules describe kitshn 2. v3 does not follow them. They stay because something still cites them: the importer (`packages/edge/src/v3/migrate/`), a kitshn 2 procedure in `docs/operations/`, `docs/user/passes.md`, or a field that v3 carries over from kitshn 2.
+These rules describe kitshn 2. v3 does not follow them. They stay because something still cites them: the importer (`packages/edge/src/v3/migrate/`), a kitshn 2 procedure in `docs/operations/`, or a field that v3 carries over from kitshn 2.
 
 - **K-508** Cards stack by group: the environments of one app, the pages of one thread, the files of one upload. A click opens a movable, resizable stack window over the map, and clicking outside closes it. A drag of a stack tile moves all its cards.
 - **K-509** New cards with no circles arrive in the flush Private zone on the canvas, so they start private. Cards that a recipe places and files dropped onto a shared room (K-1101) land directly in that room's circles. A card dragged from Private uses the same drag, drop, refusals and Undo as any room card. A card dropped on Private leaves every circle and its stack.

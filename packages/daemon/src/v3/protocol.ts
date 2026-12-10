@@ -70,9 +70,6 @@ function atLeast(protocol: string, major: number, minor: number): boolean {
   );
 }
 
-/** Whether a daemon that named `protocol` in its `answer` reads `exposure-result` (protocol 3.1 or later). */
-export const speaksExposureResult = (protocol: string) => atLeast(protocol, 3, 1);
-
 /** Whether a peer that named `protocol` speaks `stats`, `card-health` and `card-health-sync` (4.1 or later). */
 export const speaksStats = (protocol: string) => atLeast(protocol, 4, 1);
 
@@ -783,11 +780,8 @@ export const DaemonV3Message = Schema.Union([
   }),
   Schema.Struct({
     type: Schema.Literal("exposures"),
-    /**
-     * The plugin that owns these exposures. Present on every report from this daemon
-     * so the Worker replaces only that plugin's bucket; omitted only by older daemons sending a flat list.
-     */
-    plugin: Schema.optionalKey(PluginName),
+    /** The plugin that owns these exposures, so the Worker replaces only that plugin's bucket. */
+    plugin: PluginName,
     exposures: Schema.Array(Exposure),
   }),
   Schema.Struct({ type: Schema.Literal("result"), id: Text, ok: Schema.Literal(true), data: Unknown }),
