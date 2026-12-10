@@ -309,15 +309,15 @@ describe("moveCards", () => {
 
     let done: Promise<unknown> = Promise.resolve();
     act(() => {
-      done = moveCards(hook.result.current, graph, cards, "games" as RoomId);
+      done = moveCards(hook.result.current, graph, cards, "machines" as RoomId);
     });
     const view = () => hook.result.current.snapshot?.graph;
     const roomOf = (id: string) => view()?.cards.find((card) => card.id === id)?.roomId;
     const before = MOVED.map(roomOf);
-    // In flight: the cards stay where they are, and each move waits as a flight to Games.
-    expect(before).not.toContain("games");
+    // In flight: the cards stay where they are, and each move waits as a flight to Machines.
+    expect(before).not.toContain("machines");
     expect(hook.result.current.flights.map(({ cardId, toRoomId }) => [cardId, toRoomId])).toEqual(
-      MOVED.map((id) => [id, "games"]),
+      MOVED.map((id) => [id, "machines"]),
     );
     // The Folder that the move empties stays until its cards are out.
     expect(view()?.rooms.some((room) => room.id === "previews")).toBe(true);
@@ -333,7 +333,7 @@ describe("moveCards", () => {
       "room.delete",
     ]);
     expect(load).toHaveBeenCalledTimes(1);
-    expect(MOVED.map(roomOf)).toEqual(["games", "games", "games"]);
+    expect(MOVED.map(roomOf)).toEqual(["machines", "machines", "machines"]);
     expect(view()?.rooms.some((room) => room.id === "previews")).toBe(false);
     expect(hook.result.current.flights).toEqual([]);
   });
@@ -352,7 +352,7 @@ describe("moveCards", () => {
     });
     let done: Promise<unknown> = Promise.resolve();
     act(() => {
-      done = moveCards(hook.result.current, graph, [card], "games" as RoomId);
+      done = moveCards(hook.result.current, graph, [card], "machines" as RoomId);
     });
     expect(hook.result.current.flights).toHaveLength(1);
     gate.release();
@@ -386,7 +386,7 @@ describe("moveCards", () => {
       });
     let done: Promise<unknown> = Promise.resolve();
     act(() => {
-      done = moveCards(hook.result.current, graph, [card], "games" as RoomId);
+      done = moveCards(hook.result.current, graph, [card], "machines" as RoomId);
     });
     await waitFor(() => expect(hook.result.current.flights.map((flight) => flight.passkey)).toEqual([true]));
     gate.release();
@@ -395,8 +395,87 @@ describe("moveCards", () => {
     });
     expect(hook.result.current.flights).toEqual([]);
     expect(hook.result.current.snapshot?.graph.cards.find((each) => each.id === "docs")?.roomId).toBe(
-      "games",
+      "machines",
     );
+  });
+
+  it("sends a move that the preview knows needs a passkey through the passkey app from the first call", async () => {
+    const { source, hook } = await mountDemo();
+    const graph = buildGraph(
+      hook.result.current.snapshot?.graph ?? { rooms: [], cards: [], members: [], wires: [] },
+    );
+    const card = graph.cards.get("docs" as CardId);
+    if (!card) throw new Error("no docs card");
+    const gate = held<void>();
+    const send = source.call;
+    const call = vi.spyOn(source, "call").mockImplementationOnce(async (name, input) => {
+      await gate.promise;
+      return send(name, input);
+    });
+    const slot = { col: 2, row: 0, w: 1, h: 1 };
+    let landed = false;
+    let done: Promise<unknown> = Promise.resolve();
+    act(() => {
+      done = moveCards(hook.result.current, graph, [card], "machines" as RoomId, {
+        passkey: true,
+        slots: new Map([[card.id, slot]]),
+        onLanded: () => {
+          landed = true;
+        },
+      });
+    });
+    // No `Moving…` first: the flight waits for the passkey from the start, in the dropped slot.
+    expect(hook.result.current.flights.map((flight) => [flight.passkey, flight.slot])).toEqual([
+      [true, slot],
+    ]);
+    expect(call.mock.calls[0]?.[2]).toEqual({ passkey: true });
+    gate.release();
+    await act(async () => {
+      await done;
+    });
+    expect(call).toHaveBeenCalledTimes(1);
+    expect(landed).toBe(true);
+    expect(hook.result.current.flights).toEqual([]);
+    expect(hook.result.current.snapshot?.graph.cards.find((each) => each.id === "docs")?.roomId).toBe(
+      "machines",
+    );
+  });
+
+  it("keeps a landed move's flight until a snapshot shows it, when a newer load makes its own stale", async () => {
+    const { source, hook } = await mountDemo();
+    const graph = buildGraph(
+      hook.result.current.snapshot?.graph ?? { rooms: [], cards: [], members: [], wires: [] },
+    );
+    const card = graph.cards.get("docs" as CardId);
+    if (!card) throw new Error("no docs card");
+    const load = source.load.bind(source);
+    const slowLoad = held<void>();
+    // The move's own load ends after a newer one started (a live reload), so it is stale.
+    vi.spyOn(source, "load").mockImplementationOnce(async () => {
+      const result = await load();
+      await slowLoad.promise;
+      return result;
+    });
+    let done: Promise<unknown> = Promise.resolve();
+    act(() => {
+      done = moveCards(hook.result.current, graph, [card], "machines" as RoomId);
+    });
+    await waitFor(() => expect(source.load).toHaveBeenCalledTimes(1));
+    let newer: Promise<void> = Promise.resolve();
+    act(() => {
+      newer = hook.result.current.reload();
+    });
+    await act(async () => {
+      await newer;
+    });
+    slowLoad.release();
+    await act(async () => {
+      await done;
+    });
+    expect(hook.result.current.snapshot?.graph.cards.find((each) => each.id === "docs")?.roomId).toBe(
+      "machines",
+    );
+    expect(hook.result.current.flights).toEqual([]);
   });
 
   it("clears a landed batch's flight and updates the snapshot while another batch stays in flight", async () => {
@@ -423,8 +502,8 @@ describe("moveCards", () => {
     let doneA: Promise<unknown> = Promise.resolve();
     let doneB: Promise<unknown> = Promise.resolve();
     act(() => {
-      doneA = moveCards(hook.result.current, graph, [first], "games" as RoomId);
-      doneB = moveCards(hook.result.current, graph, [second], "games" as RoomId);
+      doneA = moveCards(hook.result.current, graph, [first], "machines" as RoomId);
+      doneB = moveCards(hook.result.current, graph, [second], "machines" as RoomId);
     });
     expect(hook.result.current.flights.map((flight) => flight.cardId)).toEqual(["docs", "notes"]);
 
@@ -435,7 +514,7 @@ describe("moveCards", () => {
     // Batch A landed immediately even though Batch B is still in flight.
     expect(hook.result.current.flights.map((flight) => flight.cardId)).toEqual(["notes"]);
     expect(hook.result.current.snapshot?.graph.cards.find((each) => each.id === "docs")?.roomId).toBe(
-      "games",
+      "machines",
     );
 
     gateB.release();
@@ -444,8 +523,53 @@ describe("moveCards", () => {
     });
     expect(hook.result.current.flights).toEqual([]);
     expect(hook.result.current.snapshot?.graph.cards.find((each) => each.id === "notes")?.roomId).toBe(
-      "games",
+      "machines",
     );
+  });
+
+  it("clears a landed flight on a newer snapshot even if a later move redirected the card elsewhere, and lets the demo cancel its own Ask", async () => {
+    const source = demoRoomsSource({ latencyMs: 0, live: false });
+    const hook = renderHook(() => useRooms(source, () => {}));
+    await waitFor(() => expect(hook.result.current.snapshot).not.toBeNull());
+    const graph = buildGraph(hook.result.current.snapshot!.graph);
+    const docs = graph.cards.get("docs" as CardId);
+    if (!docs) throw new Error("missing docs");
+
+    const origLoad = source.load;
+    const slowLoad = held<void>();
+    vi.spyOn(source, "load")
+      .mockImplementationOnce(async () => {
+        await slowLoad.promise;
+        return origLoad();
+      })
+      .mockImplementation(() => origLoad());
+
+    let moveA: Promise<unknown> = Promise.resolve();
+    act(() => {
+      moveA = moveCards(hook.result.current, graph, [docs], "machines" as RoomId);
+    });
+    await waitFor(() => expect(hook.result.current.flights).toHaveLength(1));
+    let moveB: Promise<unknown> = Promise.resolve();
+    act(() => {
+      moveB = moveCards(hook.result.current, graph, [docs], "home-lab" as RoomId);
+    });
+    await act(async () => {
+      await moveB;
+      slowLoad.release();
+      await moveA;
+    });
+    expect(hook.result.current.flights).toEqual([]);
+    expect(hook.result.current.snapshot?.graph.cards.find((each) => each.id === "docs")?.roomId).toBe(
+      "home-lab",
+    );
+
+    // Demo Ask made by moving into Games can be cancelled cleanly.
+    const moved = await source.call("card.move", { cardId: "docs" as CardId, toRoomId: "games" as RoomId });
+    expect(moved.ok).toBe(false);
+    if (moved.ok || !("askId" in moved)) throw new Error("expected askId");
+    const cancelled = await source.call("ask.cancel", { askId: moved.askId });
+    expect(cancelled).toEqual({ ok: true, data: {} });
+    expect((await source.mine()).some((ask) => ask.id === moved.askId)).toBe(false);
   });
 });
 

@@ -1,6 +1,16 @@
 // The Rooms store: the server snapshot, the optimistic view over it (`useOptimistic`), the session Undo stack,
 // and the live socket. Every op reloads the snapshot, so the Worker stays the source of truth.
-import type { Card, CardId, ChangeId, Graph, OpInput, OpName, OpResult, RoomId } from "@kitshn/core/client";
+import type {
+  Card,
+  CardId,
+  ChangeId,
+  Graph,
+  GraphInput,
+  OpInput,
+  OpName,
+  OpResult,
+  RoomId,
+} from "@kitshn/core/client";
 import { startTransition, useEffect, useEffectEvent, useOptimistic, useRef, useState } from "react";
 import { LAYOUT_SCOPE } from "../lib/kernel.ts";
 import { OpTransportError, resultNotice } from "../lib/op.ts";
@@ -66,19 +76,45 @@ export interface Flight {
   /** The batch that sends it, so two moves of the same card stay apart. */
   readonly batch: number;
   readonly passkey: boolean;
+  /** The grid slot of the destination Room that the card was dropped on: its ghost waits there. */
+  readonly slot?: FlightSlot | undefined;
+  /**
+   * The move landed, but the snapshot that shows it has not loaded yet (a newer load is under way). The flight keeps
+   * drawing until a snapshot shows the card in `toRoomId` or comes from a load started after `landedAfterLoad`, so a
+   * later move to another Room never leaves the ghost stuck.
+   */
+  readonly landed?: boolean;
+  readonly landedAfterLoad?: number | undefined;
+}
+
+/** A grid rectangle of a top-level Room, in cells. */
+export interface FlightSlot {
+  readonly col: number;
+  readonly row: number;
+  readonly w: number;
+  readonly h: number;
 }
 
 /** What a batch sends besides its calls. */
 export interface BatchOptions {
   /** The Why of the Ask that a call of the batch may make (`CallOpOptions.intent`). */
   readonly intent?: string | undefined;
+  /** The rule preview already knows the batch needs a passkey: send every call through the passkey app (K-1723). */
+  readonly passkey?: boolean | undefined;
+  /** The dropped slot of each moving card, for its flight. */
+  readonly slots?: ReadonlyMap<CardId, FlightSlot> | undefined;
+  /**
+   * Runs in the same render as the reloaded snapshot, such as saving the dropped slot, so a landed card shows in its
+   * place at once and never jumps from a default slot.
+   */
+  readonly onCommit?: ((results: readonly OpResult<OpName>[]) => void) | undefined;
 }
 
 /** Sends `calls` in order, retrying once through the passkey Access app (K-1723) when a call asks for one. */
 async function sendCalls(
   source: RoomsSource,
   calls: readonly Call[],
-  { intent }: BatchOptions,
+  { intent, passkey = false }: BatchOptions,
   /** The batch retries through the passkey app from here on. */
   onPasskey: () => void,
 ): Promise<OpResult<OpName>[]> {
@@ -91,7 +127,7 @@ async function sendCalls(
     ).catch((error: unknown) => unreached(error));
   };
   const results: OpResult<OpName>[] = [];
-  let usePasskey = false;
+  let usePasskey = passkey;
   for (const call of calls) {
     // `Call` keeps `name` and `input` in step, but TypeScript cannot follow that into the generic.
     let result = await send(call, usePasskey);
@@ -105,6 +141,13 @@ async function sendCalls(
     if (!result.ok) break;
   }
   return results;
+}
+
+/** Whether `graph` shows the move of `flight` done: its card is in the destination, or gone. */
+function shown(graph: GraphInput | null, flight: Flight): boolean {
+  if (graph === null) return false;
+  const card = graph.cards.find((each) => each.id === flight.cardId);
+  return card === undefined || card.roomId === flight.toRoomId;
 }
 
 /** The session Undo stack after `call` answered `result`. */
@@ -147,6 +190,18 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
   );
   /** The card moves under way, which the map draws as pending moves. Each batch clears independently when it ends. */
   const [flights, setFlights] = useState<readonly Flight[]>([]);
+  /** The map of the last full snapshot that loaded, and its load sequence number. */
+  const latestGraph = useRef<GraphInput | null>(null);
+  const latestLoadSeq = useRef(0);
+  /** Ends the landed flights that `graph` shows, or that landed before load `seq` started. */
+  const pruneLanded = (graph: GraphInput, seq: number) => {
+    latestGraph.current = graph;
+    latestLoadSeq.current = seq;
+    const done = (flight: Flight) =>
+      flight.landed === true &&
+      (shown(graph, flight) || (flight.landedAfterLoad !== undefined && seq > flight.landedAfterLoad));
+    setFlights((current) => (current.some(done) ? current.filter((flight) => !done(flight)) : current));
+  };
 
   /** The runs under way. A live event that lands meanwhile waits: the last run to end reloads once. */
   const running = useRef(0);
@@ -172,7 +227,7 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
 
   /** Loads the snapshot. Marks stale when a newer load started meanwhile, so neither answer nor error overwrites it. */
   const loadLatest = async (): Promise<
-    | { readonly status: "ok"; readonly snapshot: RoomsSnapshot }
+    | { readonly status: "ok"; readonly snapshot: RoomsSnapshot; readonly seq: number }
     | { readonly status: "stale" }
     | { readonly status: "error"; readonly error: unknown }
   > => {
@@ -184,7 +239,7 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
     } catch (error) {
       return seq === loadSeq.current ? { status: "error", error } : { status: "stale" };
     }
-    return seq === loadSeq.current ? { status: "ok", snapshot: next } : { status: "stale" };
+    return seq === loadSeq.current ? { status: "ok", snapshot: next, seq } : { status: "stale" };
   };
 
   const reload = async () => {
@@ -196,6 +251,7 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
     }
     startTransition(() => {
       setSnapshot(keepLive(result.snapshot));
+      pruneLanded(result.snapshot.graph, result.seq);
       setLoad({ status: "ready" });
     });
   };
@@ -266,13 +322,35 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
       const batch = (batchSeq.current += 1);
       const batchFlights: readonly Flight[] = calls.flatMap((call) =>
         call.name === "card.move"
-          ? [{ cardId: call.input.cardId, toRoomId: call.input.toRoomId, batch, passkey: false }]
+          ? [
+              {
+                cardId: call.input.cardId,
+                toRoomId: call.input.toRoomId,
+                batch,
+                passkey: options.passkey === true,
+                slot: options.slots?.get(call.input.cardId),
+              },
+            ]
           : [],
       );
       if (batchFlights.length > 0) setFlights((current) => [...current, ...batchFlights]);
-      const clearFlights = () => {
+      /**
+       * Ends the flights of the batch. `landed`: the moves that landed keep drawing until a snapshot shows them or a
+       * load started after `landedAfterLoad` arrives; one that the latest snapshot already shows ends now.
+       */
+      const clearFlights = (landed?: ReadonlySet<CardId>, landedAfterLoad?: number) => {
         if (batchFlights.length > 0)
-          setFlights((current) => current.filter((flight) => flight.batch !== batch));
+          setFlights((current) =>
+            current.flatMap((flight) =>
+              flight.batch !== batch
+                ? [flight]
+                : landed?.has(flight.cardId) === true &&
+                    !shown(latestGraph.current, flight) &&
+                    (landedAfterLoad === undefined || latestLoadSeq.current <= landedAfterLoad)
+                  ? [{ ...flight, landed: true, landedAfterLoad }]
+                  : [],
+            ),
+          );
       };
       // Pure card-move batches (plus their trailing folder deletes) draw via `flights`, not `useOptimistic`. Running
       // them outside `startTransition` prevents React from entangling overlapping moves (e.g. a passkey wait).
@@ -310,6 +388,7 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
           const last = running.current === 1;
           const stale = results.some((result) => result.ok) || (last && missed.current);
           if (last) missed.current = false;
+          const landedSeq = loadSeq.current;
           const loaded = stale ? await loadLatest() : ({ status: "stale" } as const);
           if (loaded.status === "error") {
             for (const id of batchChangeIds) {
@@ -324,13 +403,25 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
           }
           const reloaded =
             loaded.status === "ok"
-              ? { next: loaded.snapshot, failure: null }
+              ? { next: loaded.snapshot, seq: loaded.seq, failure: null }
               : loaded.status === "error"
-                ? { next: null, failure: `Could not reload the map: ${message(loaded.error)}` }
-                : { next: null, failure: null };
+                ? { next: null, seq: null, failure: `Could not reload the map: ${message(loaded.error)}` }
+                : { next: null, seq: null, failure: null };
           const commit = () => {
-            if (reloaded.next !== null) setSnapshot(keepLive(reloaded.next));
-            clearFlights();
+            // The snapshot and the end of the flights land in one render, so a moved card replaces its ghost in place.
+            if (reloaded.next !== null && reloaded.seq !== null) {
+              setSnapshot(keepLive(reloaded.next));
+              pruneLanded(reloaded.next.graph, reloaded.seq);
+            }
+            const landed = new Set(
+              reloaded.next === null && reloaded.failure === null
+                ? calls.flatMap((call, index) =>
+                    call.name === "card.move" && results[index]?.ok === true ? [call.input.cardId] : [],
+                  )
+                : [],
+            );
+            clearFlights(landed, landedSeq);
+            if (reloaded.next !== null) options.onCommit?.(results);
             const lastResult = results.at(-1);
             setNotice(reloaded.failure ?? (lastResult === undefined ? null : resultNotice(lastResult)));
             setUndo((stack) =>
@@ -389,6 +480,11 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
   };
 }
 
+/** What a move sends besides its cards. `onLanded`: runs in the render that shows the landed moves. */
+export interface MoveOptions extends Omit<BatchOptions, "onCommit"> {
+  readonly onLanded?: (() => void) | undefined;
+}
+
 export type RoomsStore = Pick<ReturnType<typeof useRooms>, "run" | "runBatch" | "setNotice">;
 
 /**
@@ -401,7 +497,7 @@ export async function moveCards(
   graph: Graph,
   cards: readonly Card[],
   toRoomId: RoomId,
-  options: BatchOptions = {},
+  { onLanded, ...options }: MoveOptions = {},
 ): Promise<{ readonly ok: boolean; readonly dismantled: readonly RoomId[] }> {
   const folders = emptiedFolders(graph, cards, toRoomId);
   const moves: readonly Call[] = cards
@@ -412,9 +508,15 @@ export async function moveCards(
     name: "room.delete",
     input: { roomId: folder.id },
   }));
-  const results = await store.runBatch([...moves, ...deletes], options);
-  if (results.length < moves.length || results.slice(0, moves.length).some((result) => !result.ok))
-    return { ok: false, dismantled: [] };
+  const movesLanded = (results: readonly OpResult<OpName>[]) =>
+    results.length >= moves.length && results.slice(0, moves.length).every((result) => result.ok);
+  const results = await store.runBatch([...moves, ...deletes], {
+    ...options,
+    onCommit: (done) => {
+      if (movesLanded(done)) onLanded?.();
+    },
+  });
+  if (!movesLanded(results)) return { ok: false, dismantled: [] };
   const gone = folders.filter((_, index) => results[moves.length + index]?.ok === true);
   const names = gone.map((folder) => folder.name).join(", ");
   if (gone.length === 1) store.setNotice(`Folder ${names} was empty, so it is gone. Undo brings it back.`);

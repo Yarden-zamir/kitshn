@@ -1,7 +1,14 @@
 // The `?demo=1` fake of remote execution: the Actions of `riffle` and of the machine `studio` with their schedules, the
 // Jobs of each app card (one of each state, `lost` too), and a Session transport that plays scripted output, so the
 // Session viewer, Attach, Stop and the Action buttons all run with no Worker.
-import type { CardId, JobId, JobView, MemberId, SessionGrant } from "@kitshn/core/client";
+import {
+  PLACE_EDGE_ID,
+  type CardId,
+  type JobId,
+  type JobView,
+  type MemberId,
+  type SessionGrant,
+} from "@kitshn/core/client";
 import type { PluginOpResult } from "../lib/op.ts";
 import type { SessionHandlers } from "../lib/session.ts";
 import type { SessionTransport, StreamLine, StreamSource } from "../lib/stream.ts";
@@ -331,9 +338,39 @@ function nextDaily(now: number, hour: number, minute: number): number {
   return at > now ? at : at + 24 * HOUR;
 }
 
-/** `actions.schedules` of the demo: the last nightly run of each scheduled Action started. */
-export function demoActionSchedules(wait: () => Promise<unknown>): ActionSchedulesSource {
+/** The last run of an Action that the demo started, by `<cardId>:<action>`, for the health of its schedule. */
+export type DemoRuns = ReadonlyMap<string, { readonly jobId: string; readonly at: number }>;
+
+/**
+ * `actions.schedules` of the demo: the last nightly run of each scheduled Action started. A run from the map (`runs`)
+ * moves the health of its row, as the Worker does when the Job of a scheduled Action ends.
+ */
+export function demoActionSchedules(
+  wait: () => Promise<unknown>,
+  runs: DemoRuns = new Map(),
+): ActionSchedulesSource {
   return async (cardId) => {
+    const rows = await nightlyRows(wait, cardId);
+    return rows.map((row) => {
+      const ran = runs.get(`${cardId}:${row.actionName}`);
+      return ran === undefined
+        ? row
+        : {
+            ...row,
+            lastRunAt: ran.at,
+            lastJobId: ran.jobId,
+            lastOutcome: "started",
+            lastStatus: "ok" as const,
+            lastCheckedAt: ran.at,
+            consecutiveFailures: 0,
+            lastError: null,
+          };
+    });
+  };
+}
+
+async function nightlyRows(wait: () => Promise<unknown>, cardId: CardId) {
+  {
     await wait();
     const now = Date.now();
     const row = (actionName: string, schedule: string, hour: number, minute: number) => {
@@ -368,16 +405,23 @@ export function demoActionSchedules(wait: () => Promise<unknown>): ActionSchedul
         row("test_token", RIFFLE_ACTIONS["test_token"].schedule, 0, 0),
       ];
     return [];
-  };
+  }
 }
 
-/** The jobs ops of the demo. A stop ends the Job; an Action run adds a running Job. */
-export function demoJobs(wait: () => Promise<unknown>): JobsSource & { readonly run: RunAction } {
+/**
+ * The jobs ops of the demo. A stop ends the Job; an Action run adds a running Job. An `http` Action runs in the Worker:
+ * its Job is on `place-edge`, ends at once and has no Stop, as `startHttpAction` of the Worker.
+ */
+export function demoJobs(
+  wait: () => Promise<unknown>,
+): JobsSource & { readonly run: RunAction; readonly runs: DemoRuns } {
   const started: JobView[] = [];
+  const runsByAction = new Map<string, { readonly jobId: string; readonly at: number }>();
   const stopped = new Set<string>();
   let runs = 0;
   const ok = <T>(data: T) => ({ ok: true, data }) as const;
   return {
+    runs: runsByAction,
     sessions: demoSessions,
     async list(cardId) {
       await wait();
@@ -406,21 +450,24 @@ export function demoJobs(wait: () => Promise<unknown>): JobsSource & { readonly 
       await wait();
       runs += 1;
       const jobId = `${cardId}-run-${runs}` as JobId;
+      const now = Date.now();
+      const http = action.kind === "http";
       started.unshift({
         jobId,
         kind: "action",
-        state: "running",
+        state: http ? "succeeded" : "running",
         cardId,
-        placeId: "studio" as CardId,
+        placeId: (http ? PLACE_EDGE_ID : "studio") as CardId,
         caller: YOU,
         callerName: "you",
         summary: action.title,
-        exitCode: null,
+        exitCode: http ? 0 : null,
         signal: null,
-        createdAt: Date.now(),
-        endedAt: null,
+        createdAt: now,
+        endedAt: http ? now : null,
       });
-      return ok({ kind: "started", jobId });
+      runsByAction.set(`${cardId}:${action.name}`, { jobId, at: now });
+      return ok(http ? { kind: "done", jobId, exitCode: 0 } : { kind: "started", jobId });
     },
   };
 }

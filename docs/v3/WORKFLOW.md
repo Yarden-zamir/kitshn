@@ -11,7 +11,7 @@ Each section has two parts:
 ## Overview
 
 ```text
-coordinator thread ── briefs ──► one agent per area (own worktree, own branch)
+coordinator thread ── briefs ──► parallel agents (own worktree, own branch)
                                    │ local tests (pnpm run check, workerd, bun, playwright)
                                    ▼
                                  PR targeting main
@@ -26,14 +26,14 @@ coordinator thread ── briefs ──► one agent per area (own worktree, own
 
 **Generic:**
 - A coordinator thread briefs Claude Opus subagents, watches them, judges failures, and owns any live-environment action. Rules and reasons: `.claude/skills/kitshn-coordinate/SKILL.md`.
-- One agent owns one area / work package slice. Two agents never work on features that touch the same files.
+- One PR owns one whole feature, end to end, shared files (`op.ts`, `stores.ts`, `SKILL.md`) included. Agents run in parallel even when their features touch the same files: each merges `origin/main` into its branch to resolve a conflict, and the merge queue and the cross-model review check the result.
 - Each agent saves its progress so a restart loses nothing: commit `PLAN.md` in the first minutes, push, open a draft PR with a checklist, push after each step that builds, and delete `PLAN.md` before the final commit.
 - An agent ends with one message that starts with `FINAL REPORT` naming the PR URL, head SHA, checks state, and any open issues.
 - Knowledge lives in three places only: `AGENTS.md` (which `CLAUDE.md` imports), `.claude/skills/`, and `docs/`. No private coordinator scratch notes.
 
 **kitshn v3:**
 - kitshn v3 is live on **`main`**. All PRs target `main` (`--base main`).
-- Clean area boundaries keep parallel Opus subagents out of each other's files:
+- The areas of the code, which a brief names so that an agent knows where its feature lands:
   - `packages/core/` (pure 4-noun graph, `effectiveAudience`, Access compiler, K-105, `OpRegistry`)
   - `packages/edge/src/v3/db/` (SQLite DO schema, migrations, store)
   - `packages/edge/src/v3/migrate/` (in-place v2 → v3 DO importer & audience diff)

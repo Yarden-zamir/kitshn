@@ -5,6 +5,7 @@
 // `stores.consumers` shows which app reads each key with what rules, which keys apps want here, and checks an edit or
 // a delete against every app that reads the key before it is saved.
 import type { Card, CardId, Graph, JsonObject, KeyMeta } from "@kitshn/core/client";
+import { capabilityConfig } from "@kitshn/core/client";
 import type { StoreConsumers } from "@kitshn/edge/store-env";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { resultNotice } from "../lib/op.ts";
@@ -562,6 +563,7 @@ export function StoreEditor({ card, stores, run, graph, nav, schedules, runActio
                     secret={secret}
                     meta={meta}
                     testName={testNameOf(key)}
+                    actions={capabilityConfig(card, "actions") ?? {}}
                     onSave={(next) =>
                       void setKeyMeta(key, next).then((saved) => {
                         if (saved) setDetails(null);

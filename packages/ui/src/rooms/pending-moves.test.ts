@@ -4,8 +4,8 @@ import type { AskView } from "../ask/model.ts";
 import { demoMoveAsks } from "../ask/demo.ts";
 import { demoGraph } from "./demo.ts";
 import { layoutRoomsFrom } from "./model.ts";
-import { connectorPath, placeMoves } from "./PendingMoves.tsx";
-import { ghostCounts, moveInput, pendingMoves } from "./pending-moves.ts";
+import { connectorPath, itemBox, placeMoves } from "./PendingMoves.tsx";
+import { flightMoves, ghostCounts, moveInput, pendingMoves } from "./pending-moves.ts";
 
 const NOW = Date.UTC(2026, 11, 1, 12, 0, 0);
 const graph = buildGraph(demoGraph(NOW));
@@ -58,7 +58,7 @@ describe("pendingMoves", () => {
       'card.move {"cardId":"docs","toRoomId":"media"}',
     );
     const moves = pendingMoves(graph, [docs, intoMedia], [], NOW);
-    expect([...ghostCounts(moves)]).toEqual([["home-lab" as RoomId, 2]]);
+    expect([...ghostCounts(moves)]).toEqual([["home-lab" as RoomId, { count: 2, bottom: 0 }]]);
   });
 });
 
@@ -79,6 +79,63 @@ describe("placeMoves", () => {
       "docs" as CardId,
       "minecraft" as CardId,
     ]);
+  });
+
+  it("puts a dropped card's ghost in a free dropped slot, falls back below the grid when occupied, and never overlaps unslotted ghosts", () => {
+    const docsCard = graph.cards.get("docs" as CardId);
+    const notesCard = graph.cards.get("notes" as CardId);
+    if (!docsCard || !notesCard) throw new Error("no demo cards");
+    const plain = layoutRoomsFrom(graph, {}, {});
+    const plainHome = plain.find((box) => box.room.id === "home-lab");
+    if (!plainHome) throw new Error("no Home lab");
+    // Find a genuinely free cell inside Home lab's existing grid, and an occupied one.
+    const freeSlot = (() => {
+      for (let row = 0; row < plainHome.rows; row += 1)
+        for (let col = 0; col < plainHome.cols; col += 1)
+          if (
+            !plainHome.items.some(
+              ({ rect }) =>
+                col >= rect.col && col < rect.col + rect.w && row >= rect.row && row < rect.row + rect.h,
+            )
+          )
+            return { col, row, w: 1, h: 1 };
+      throw new Error("no free slot in Home lab");
+    })();
+    const occupiedSlot = { col: plainHome.items[0]!.rect.col, row: plainHome.items[0]!.rect.row, w: 1, h: 1 };
+    const flight = (cardId: CardId, slot?: { col: number; row: number; w: number; h: number }) => ({
+      cardId,
+      toRoomId: "home-lab" as RoomId,
+      batch: 1,
+      passkey: true,
+      slot,
+    });
+    const inside = flightMoves(graph, [flight(docsCard.id, freeSlot)]);
+    const boxes = layoutRoomsFrom(graph, {}, {}, ghostCounts(inside));
+    const home = boxes.find((box) => box.room.id === "home-lab");
+    if (!home) throw new Error("no Home lab");
+    // A free slot inside the grid: no extra row, so the Room does not bounce.
+    expect(home.height).toBe(plainHome.height);
+    const { places, extraRows } = placeMoves(graph, boxes, inside);
+    expect(extraRows.has("home-lab" as RoomId)).toBe(false);
+    expect(places[0]?.ghost).toEqual(itemBox(home, freeSlot));
+
+    // An occupied slot falls back below the grid instead of covering the existing tile.
+    const occupied = flightMoves(graph, [flight(docsCard.id, occupiedSlot)]);
+    const occPlaced = placeMoves(graph, plain, occupied);
+    expect(occPlaced.extraRows.get("home-lab" as RoomId)).toBe(1);
+    expect(occPlaced.places[0]?.ghost.y).toBeGreaterThanOrEqual(
+      itemBox(plainHome, { col: 0, row: plainHome.rows, w: 1, h: 1 }).y,
+    );
+
+    // A slotted ghost below the grid + an unslotted ghost in the same Room must never overlap.
+    const mixed = flightMoves(graph, [
+      flight(docsCard.id, { col: 0, row: plainHome.rows, w: 1, h: 1 }),
+      flight(notesCard.id),
+    ]);
+    const mixedBoxes = layoutRoomsFrom(graph, {}, {}, ghostCounts(mixed));
+    const mixedPlaced = placeMoves(graph, mixedBoxes, mixed);
+    expect(mixedPlaced.extraRows.get("home-lab" as RoomId)).toBe(2);
+    expect(mixedPlaced.places[0]?.ghost).not.toEqual(mixedPlaced.places[1]?.ghost);
   });
 
   it("bends the connector along the axis where the boxes are farther apart", () => {

@@ -4,7 +4,8 @@
 import type { Card, CardId, Graph, Room, RoomId } from "@kitshn/core/client";
 import { statusAt, type AskView } from "../ask/model.ts";
 import { cardFace } from "./face.ts";
-import type { Flight } from "./store.ts";
+import type { GhostNeed } from "./model.ts";
+import type { Flight, FlightSlot } from "./store.ts";
 
 export type MoveSubject =
   { readonly kind: "card"; readonly card: Card } | { readonly kind: "folder"; readonly room: Room };
@@ -109,14 +110,28 @@ export function pendingMoves(
   return moves;
 }
 
-/** The number of ghost cards that each top-level Room shows: a move into a Folder lands in the Folder's Room. */
-export function ghostCounts(moves: readonly MovePath[]): Map<RoomId, number> {
-  const counts = new Map<RoomId, number>();
-  for (const { to } of moves) {
-    const top = to.parentRoomId ?? to.id;
-    counts.set(top, (counts.get(top) ?? 0) + 1);
+/** The dropped slot that the ghost of `move` waits in: only a card move of this tab dropped on a top-level Room has one. */
+export const ghostSlot = (move: MovePath): FlightSlot | null =>
+  "flight" in move && move.to.parentRoomId === null ? ((move as FlightMove).flight.slot ?? null) : null;
+
+/**
+ * The ghost cards that each top-level Room shows: a move into a Folder lands in the Folder's Room. A ghost with a
+ * dropped slot waits in that slot, so it adds no row unless the slot reaches below the grid (`bottom`).
+ */
+export function ghostCounts(moves: readonly MovePath[]): Map<RoomId, GhostNeed> {
+  const needs = new Map<RoomId, GhostNeed>();
+  for (const move of moves) {
+    const top = move.to.parentRoomId ?? move.to.id;
+    const need = needs.get(top) ?? { count: 0, bottom: 0 };
+    const slot = ghostSlot(move);
+    needs.set(
+      top,
+      slot === null
+        ? { ...need, count: need.count + 1 }
+        : { ...need, bottom: Math.max(need.bottom, slot.row + slot.h) },
+    );
   }
-  return counts;
+  return needs;
 }
 
 /** `riffle`, or the Folder name. */

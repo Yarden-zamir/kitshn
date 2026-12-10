@@ -13,17 +13,39 @@ export interface DialogProps {
   readonly headerActions?: ReactNode;
 }
 
-/** A modal on the native `<dialog>` top layer: focus trap and Escape for free, a flat scrim, no blur. */
+/**
+ * A modal on the native `<dialog>` top layer: focus trap and Escape for free, a flat scrim, no blur. Escape closes
+ * only this dialog, never the panel under it, and focus goes back to what opened it, even when the parent unmounts it.
+ */
 export function Dialog({ open, onClose, heading, children, footer, className, headerActions }: DialogProps) {
   const ref = useRef<HTMLDialogElement>(null);
   const headingId = useId();
 
+  /** What had focus when the dialog opened: it gets focus back when the dialog closes or unmounts. */
+  const opener = useRef<HTMLElement | null>(null);
+  const restoreFocus = () => {
+    const element = opener.current;
+    opener.current = null;
+    if (element?.isConnected) element.focus();
+  };
+
   useEffect(() => {
     const dialog = ref.current;
     if (!dialog) return;
-    if (open && !dialog.open) dialog.showModal();
+    if (open && !dialog.open) {
+      opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      dialog.showModal();
+    }
     if (!open && dialog.open) dialog.close();
+    if (!open) restoreFocus();
   }, [open]);
+  // A parent that unmounts the dialog instead of closing it. The node is still in the page on a StrictMode remount.
+  useEffect(
+    () => () => {
+      if (!ref.current?.isConnected) restoreFocus();
+    },
+    [],
+  );
 
   return (
     <dialog
@@ -31,6 +53,10 @@ export function Dialog({ open, onClose, heading, children, footer, className, he
       className={cx("dialog", className)}
       aria-labelledby={headingId}
       onClose={onClose}
+      onKeyDown={(event) => {
+        // The panel under the dialog listens for Escape too: only the topmost layer closes.
+        if (event.key === "Escape") event.stopPropagation();
+      }}
       onClick={(event) => {
         // A click on the dialog element itself is a click on the scrim.
         if (event.target === event.currentTarget) onClose();
