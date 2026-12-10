@@ -23,7 +23,6 @@ import {
   type Card,
   type JsonObject,
 } from "@kitshn/core/client";
-import { isRecord } from "../lib/kernel.ts";
 import { PRIVATE_ROOM_ID } from "./model.ts";
 import type { Call, RoomsSnapshot } from "./source.ts";
 

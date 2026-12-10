@@ -71,7 +71,6 @@ export function MachinesPanel({
                         return result;
                       })
                     }
-                    onChanged={reload}
                   />
                 ))}
               </ul>
@@ -92,7 +91,6 @@ function MachineItem({
   statsRead,
   nav,
   onRemove,
-  onChanged,
 }: {
   readonly source: PanelsSource;
   readonly machine: Machine;
@@ -101,7 +99,6 @@ function MachineItem({
   readonly statsRead: StatsRead;
   readonly nav: EntityNav | undefined;
   readonly onRemove: RemoveMachine | undefined;
-  readonly onChanged: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const card = graph?.cards.get(machine.id);
@@ -137,7 +134,6 @@ function MachineItem({
           plugins={pluginsOf(plugins, machine.id)}
           graph={graph}
           nav={nav}
-          onChanged={onChanged}
           onRemove={onRemove}
         />
       )}

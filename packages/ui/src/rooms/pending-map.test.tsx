@@ -328,7 +328,6 @@ describe("the Wires of everyone in the Access Matrix", () => {
       <PortsReposPanel
         source={demoPanelsSource({
           wait: async () => {},
-          run: vi.fn(),
           graph: () => demoGraph(now),
           changes: () => [],
         })}

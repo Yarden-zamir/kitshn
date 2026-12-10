@@ -7,10 +7,7 @@ import {
   type JobKind,
   type JobView,
   type MemberId,
-  type OpName,
-  type OpResult,
   cardLook,
-  lookConfig,
   isMachineCard,
   type Member,
 } from "@kitshn/core/client";
@@ -26,8 +23,6 @@ import {
   type HistoryItem,
   type HistoryJob,
 } from "@kitshn/core/history";
-import { isRecord } from "../lib/kernel.ts";
-import type { Call } from "../rooms/source.ts";
 import { PluginOpRefused } from "../lib/op.ts";
 import { cardFace } from "../rooms/face.ts";
 import { addressUrl } from "../viewers/AddressPill.tsx";
@@ -53,8 +48,6 @@ export interface DemoPanelsOptions {
   readonly wait: () => Promise<unknown>;
   readonly graph: () => GraphInput;
   readonly changes: (cardId: CardId | null) => readonly Change[];
-  /** Runs a kernel op on the demo map, so an edit shows in History like on the Worker. */
-  readonly run: (call: Call) => OpResult<OpName>;
   /** The map before and after one change, for its detail. */
   readonly changeGraphs?: (
     changeId: string,
@@ -180,9 +173,6 @@ const demoHistoryAsks = (now: number): HistoryAskItem[] => [
 const scopeRooms = (graph: GraphInput, roomId: string) =>
   new Set([roomId, ...graph.rooms.filter((room) => room.parentRoomId === roomId).map((room) => room.id)]);
 
-const isStrings = (value: unknown): value is readonly string[] =>
-  Array.isArray(value) && value.every((each) => typeof each === "string");
-
 /** The names of the sets that hold the place leaf of a machine, sorted, as `/api/machines` answers them. */
 function setsOf(graph: { readonly members: readonly Member[] }, placeId: string): string[] {
   const leaf = graph.members.find(
@@ -246,7 +236,6 @@ export function demoPanelsSource({
   wait,
   graph,
   changes,
-  run,
   changeGraphs = () => null,
   cardJobs = async () => [],
 }: DemoPanelsOptions): PanelsSource {

@@ -46,8 +46,6 @@ export interface MachineDetailProps {
   readonly plugins: Load<MachinePluginsInfo | undefined>;
   readonly graph?: Graph | undefined;
   readonly nav?: EntityNav | undefined;
-  /** The machine changed: read it again. */
-  readonly onChanged: () => void;
   /** Offers Remove when given. */
   readonly onRemove?: RemoveMachine | undefined;
 }
@@ -64,7 +62,6 @@ export function MachineDetail({
   plugins,
   graph,
   nav,
-  onChanged,
   onRemove,
 }: MachineDetailProps) {
   const [confirm, setConfirm] = useState<Confirm>({ status: "idle" });
@@ -280,7 +277,6 @@ function AdminPlaceDetail({ source, place, graph, nav, onRemove, statsRead }: Pl
             plugins={pluginsOf(plugins, machine.id)}
             graph={graph}
             nav={nav}
-            onChanged={reload}
             onRemove={onRemove}
           />
         ) : (

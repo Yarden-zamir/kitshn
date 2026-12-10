@@ -14,7 +14,6 @@ import {
   type Target,
   type WireGrant,
   isPlaceCard,
-  capabilityConfig,
 } from "@kitshn/core";
 import { Schema } from "effect";
 import { expiresInMs, type Suggest } from "../../../../kitshn/src/v3/recipe.ts";

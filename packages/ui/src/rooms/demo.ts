@@ -981,7 +981,6 @@ export function demoRoomsSource({
     },
     panels: demoPanelsSource({
       wait,
-      run,
       changeGraphs: (changeId) => log.find((entry) => entry.id === changeId) ?? null,
       async cardJobs() {
         const lists = await Promise.all(

@@ -10,7 +10,7 @@ import {
 } from "@kitshn/core/history";
 import type { PluginsList } from "@kitshn/edge/reads";
 import { getJson, isRecord } from "../lib/kernel.ts";
-import { callOp, fetchWithAuthRedirect, OpTransportError, pluginData } from "../lib/op.ts";
+import { fetchWithAuthRedirect, OpTransportError, pluginData } from "../lib/op.ts";
 import { callPluginOpWithPasskey } from "../lib/op-passkey.ts";
 
 export interface Change {

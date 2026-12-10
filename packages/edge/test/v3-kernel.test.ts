@@ -5673,9 +5673,8 @@ describe("events, subscriptions and deliveries (event ops)", () => {
       status: "ok",
     });
     const listed = await op(object, "ana", "deliveries.list", {});
-    expect((listed.body.data?.["deliveries"] as { state: string }[]).map((each) => each.state)).toEqual([
-      "succeeded",
-    ]);
+    const deliveries = (listed.body.data?.["deliveries"] ?? []) as { state: string }[];
+    expect(deliveries.map((each) => each.state)).toEqual(["succeeded"]);
     expect((await op(object, "bob", "deliveries.list", {})).body.data).toEqual({ deliveries: [] });
     // The subscriber replays it; bob cannot even see it.
     expect(
