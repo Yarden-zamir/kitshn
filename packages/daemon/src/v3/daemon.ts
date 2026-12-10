@@ -1,5 +1,5 @@
 // Daemon v3 wiring: the tables, the plugin host with the six built-in plugins, the link proxy, the plugin socket, the
-// session endpoint and the Jobs, the backup engine and the `/connect` loop. `main.ts` loads this file after the
+// session endpoint and the Jobs, the backup engine, the events and deliveries, and the `/connect` loop. `main.ts` loads this file after the
 // start gate.
 import type { CardId } from "@kitshn/core/client";
 import { fingerprintOf, parsePrivateKey, type MachinePrivateKey } from "@kitshn/core/machine";
@@ -57,6 +57,15 @@ import { servicePlugin } from "./plugins/service.ts";
 import { METRICS_INTERVAL_MS, Metrics, readHost } from "./metrics.ts";
 import { beamPlugin, desktopNotify, inboxOf, sweepStaleParts } from "./plugins/beam.ts";
 import { dropDrainer } from "./drops.ts";
+import { DeliveryWorker } from "./deliveries.ts";
+import { commandHandler } from "./event-command.ts";
+import { LocalEvents } from "./events.ts";
+import { FACTS_INTERVAL_MS, type Facts, probeFacts } from "./facts.ts";
+import { machineOps } from "./machine-ops.ts";
+import { Outbox } from "./outbox.ts";
+import { PlaceWatch, osProbes } from "./place-events.ts";
+import { recipeHandler } from "./recipe-handler.ts";
+import { Triggers } from "./triggers.ts";
 import { localhostPlugin } from "./plugins/localhost.ts";
 import { sshAgentEnv, sshAgentPlugin } from "./plugins/ssh-agent.ts";
 import { type PublicAddresses, portsPlugin } from "./plugins/ports.ts";
@@ -774,6 +783,40 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
     });
   }, options.probeMs ?? 15_000);
 
+  // Placement facts (`place:docker`, `place:gpu`): probed in the background, so a slow `docker info` never holds the
+  // start; a change sends `status` again.
+  let facts: Facts | null = null;
+  const probeFactsNow = async () => {
+    const next = await probeFacts(runner);
+    const changed = facts === null || next.docker !== facts.docker || next.gpu !== facts.gpu;
+    facts = next;
+    if (changed) current?.refreshStatus();
+  };
+  void probeFactsNow();
+  const factsTimer = setInterval(() => void probeFactsNow(), FACTS_INTERVAL_MS);
+  factsTimer.unref?.();
+
+  // Events (section 1.6): local events with their offline triggers and outbox, and the delivery worker.
+  const ops = machineOps(identity);
+  const triggers = new Triggers(data, log);
+  const localEvents = new LocalEvents({ placeId, outbox: new Outbox(data, log), triggers, ops, log });
+  const placeWatch = new PlaceWatch({
+    data,
+    placeId,
+    probes: osProbes(runner),
+    emit: (event) => localEvents.emit(event),
+    log,
+  });
+  void placeWatch.start().catch((error: unknown) => log(`the place events do not run: ${errorText(error)}`));
+  const deliveries = new DeliveryWorker({
+    ops,
+    handlers: {
+      command: commandHandler(log),
+      recipe: recipeHandler({ data, runner, zone: () => machine.get().zone, log }),
+    },
+    log,
+  });
+
   const stopping = new AbortController();
   metrics.start(options.metricsMs ?? METRICS_INTERVAL_MS);
   void connectLoop(
@@ -803,6 +846,12 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
       sessionProblem: () => problems.session,
       sshProblem: () => problems.ssh,
       drops,
+      facts: () => facts,
+      events: (message) => {
+        triggers.replace(message.triggers);
+        localEvents.online(message.subscribed);
+      },
+      deliveries,
       log,
       onAccepted: (handshake) => {
         accepted = true;
@@ -816,6 +865,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
     (connection) => {
       current = connection;
       if (connection !== null) return;
+      localEvents.offline();
       // A new connection hears every status again.
       lastStatus.clear();
       if (accepted) options.onDropped?.();
@@ -827,6 +877,10 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
     stopping.abort();
     current?.close();
     clearInterval(probe);
+    clearInterval(factsTimer);
+    placeWatch.stop();
+    localEvents.stop();
+    deliveries.stop();
     links.stop();
     mesh?.stop();
     lanDoors.stop();

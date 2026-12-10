@@ -31,6 +31,7 @@ import {
   type StateScope,
   V3_PROTOCOL,
   speaksDrops,
+  speaksEvents,
   speaksStats,
   type WorkerMessage,
   decodeWorkerMessage,
@@ -246,6 +247,12 @@ export interface ConnectionDeps {
   };
   /** Protocol 4.2: pulls the offline drops of this machine (drops.ts). Missing: the daemon pulls none. */
   readonly drops?: { ready(): void };
+  /** The `docker` and `gpu` facts for `status`; null before the first probe ends, so `status` names none. */
+  readonly facts?: () => { readonly docker: boolean; readonly gpu: boolean } | null;
+  /** Protocol 4.3: the `events` message (subscribed types and offline triggers). Missing: the daemon ignores it. */
+  readonly events?: (message: EventsMessage) => void;
+  /** Protocol 4.3: claims deliveries (deliveries.ts), on `deliveries.wake` and on each accept. */
+  readonly deliveries?: { wake(): void };
   readonly log: (text: string) => void;
   /**
    * K-629: kitshn accepted this connection, so a new daemon can start to confirm its update. It names the title of
@@ -260,6 +267,8 @@ export interface ConnectionDeps {
 
 /** The target of a `stats` request of the Worker. */
 export type StatsTarget = Extract<WorkerMessage, { type: "stats" }>["target"];
+/** The `events` message of a Worker of protocol 4.3. */
+export type EventsMessage = Extract<WorkerMessage, { type: "events" }>;
 
 /** Coordinates sequential jobs across WebSocket reconnects so `jobProgress` and `jobResult` are never lost. */
 export class JobHub {
@@ -368,6 +377,7 @@ export class Connection {
 
   #sendStatus() {
     const sshProblem = this.deps.sshProblem?.();
+    const facts = this.deps.facts?.() ?? null;
     this.#send({
       type: "status",
       version: this.deps.version,
@@ -377,10 +387,11 @@ export class Connection {
       ...(this.deps.user === undefined ? {} : { user: this.deps.user }),
       ...(this.deps.sessionProblem === undefined ? {} : { sessionProblem: this.deps.sessionProblem() }),
       ...(sshProblem === undefined ? {} : { sshProblem }),
+      ...(facts === null ? {} : { facts: { docker: facts.docker, gpu: facts.gpu } }),
     });
   }
 
-  /** Sends `status` again, after `sessionProblem` or `sshProblem` changed. */
+  /** Sends `status` again, after `sessionProblem`, `sshProblem` or a fact changed. */
   refreshStatus() {
     if (this.#phase === "accepted") this.#sendStatus();
   }
@@ -435,6 +446,8 @@ export class Connection {
         this.#send({ type: "card-health-sync", cards: this.deps.metrics.health() });
       // An older Worker serves no `/connect/drops`, so the daemon asks only a Worker of 4.2.
       if (speaksDrops(message.protocol)) this.deps.drops?.ready();
+      // A Worker before 4.3 has no deliveries.
+      if (speaksEvents(message.protocol)) this.deps.deliveries?.wake();
       return;
     }
     if (this.#phase !== "accepted") return this.#refuse(`the Worker sent ${message.type} before accepted`);
@@ -491,6 +504,12 @@ export class Connection {
         return;
       case "drops.ready":
         deps.drops?.ready();
+        return;
+      case "events":
+        deps.events?.(message);
+        return;
+      case "deliveries.wake":
+        deps.deliveries?.wake();
         return;
       case "exposure-result":
         // The Worker checks a list only when it gets it. So a bucket with a dropped hostname goes out again with the

@@ -115,6 +115,9 @@ export type Command =
   | { readonly kind: "setup"; readonly name: SetupCommand; readonly args: ReadonlyArray<string> }
   /** The job-shim of one Job (job-shim.ts): the daemon starts it, never a person. */
   | { readonly kind: "job-shim"; readonly folder: string }
+  /** The recipe callback of one delivery in a checkout (event-run.ts): the daemon starts it, never a person. */
+  | { readonly kind: "event-run"; readonly folder: string }
+  | { readonly kind: "job-shim"; readonly folder: string }
   /**
    * `kitshn ssh-shim`: the `kitshn-ssh` of the app CLI in this binary, for `GIT_SSH_COMMAND`, `rsync -e` and the
    * ProxyCommand of `kitshn ssh`.
@@ -194,6 +197,10 @@ export function parseCommand(
     return rest.length === 1 && rest[0] !== ""
       ? { kind: "job-shim", folder: rest[0]! }
       : { kind: "usage", error: "job-shim takes one folder", command: null };
+  if (name === "event-run")
+    return rest.length === 1 && rest[0] !== ""
+      ? { kind: "event-run", folder: rest[0]! }
+      : { kind: "usage", error: "event-run takes one folder", command: null };
   const setup = (isSetupCommand(name) && name !== "ssh") || (name === "ssh" && rest[0] === "install");
   if (setup && isHelp(rest)) return { kind: "help", command: name };
   if (name === "ssh" && rest[0] === "install") return { kind: "setup", name: "ssh", args: rest.slice(1) };
@@ -355,6 +362,10 @@ async function main() {
       return;
     case "job-shim":
       await (await import("./job-shim.ts")).runJobShim(command.folder);
+      process.exit(0);
+      return;
+    case "event-run":
+      await (await import("./event-run.ts")).runEventRun(command.folder);
       process.exit(0);
       return;
     case "fail":
