@@ -191,13 +191,20 @@ export function linkHeaders(
   rawHeaders: readonly string[],
   token: LinkToken | null,
   origin?: string,
+  drop?: (lowerName: string) => boolean,
 ): Array<[string, string]> {
   const headers: Array<[string, string]> = [];
   for (let index = 0; index + 1 < rawHeaders.length; index += 2) {
     const name = rawHeaders[index]!;
     const value = rawHeaders[index + 1]!;
     const lower = name.toLowerCase();
-    if (lower.startsWith("cf-access-") || lower === AUDIT_HEADER || HOP_HEADERS.has(lower)) continue;
+    if (
+      lower.startsWith("cf-access-") ||
+      lower === AUDIT_HEADER ||
+      HOP_HEADERS.has(lower) ||
+      drop?.(lower) === true
+    )
+      continue;
     if (lower === "cookie") {
       const kept = withoutAccessCookie(value);
       if (kept) headers.push([name, kept]);
@@ -225,6 +232,8 @@ export interface LinkOptions {
   readonly audit?: (cardId: CardId, name: string, status: number) => void;
   /** `http` only in tests. */
   readonly scheme?: "https" | "http";
+  /** More request headers that never go on, by their lowercase name (a card's own mesh socket drops `cf-*`). */
+  readonly dropHeader?: (lowerName: string) => boolean;
 }
 
 const isPipe = (path: string) => path.startsWith("\\\\.\\pipe\\");
@@ -297,7 +306,12 @@ export function linkListener(
     response.end(JSON.stringify({ error }));
   };
   const forward = async (request: IncomingMessage, response: ServerResponse) => {
-    const found = resolve(request);
+    let found: ReturnType<LinkResolve>;
+    try {
+      found = resolve(request);
+    } catch {
+      return refuse(response, 400, "malformed request.");
+    }
     if ("reply" in found) {
       response.writeHead(200, { "content-type": "application/json" });
       response.end(JSON.stringify(found.reply));
@@ -309,8 +323,8 @@ export function linkListener(
     if (found.local === undefined && !token) return refuse(response, 503, "the daemon has no machine token.");
     const method = request.method ?? "GET";
     // A call without a valid tool name goes to History under its method and path, never its query.
-    const name =
-      auditName(request.headers[AUDIT_HEADER]) ?? `${method}:${found.target.pathname}`.slice(0, 100);
+    const rawAudit = options.dropHeader?.(AUDIT_HEADER) === true ? undefined : request.headers[AUDIT_HEADER];
+    const name = auditName(rawAudit) ?? `${method}:${found.target.pathname}`.slice(0, 100);
     const audit = (status: number) => {
       if (found.cardId !== null) options.audit?.(found.cardId, name, status);
     };
@@ -322,7 +336,7 @@ export function linkListener(
     try {
       const answer = await fetch(found.target, {
         method,
-        headers: linkHeaders(request.rawHeaders, token, found.origin),
+        headers: linkHeaders(request.rawHeaders, token, found.origin, options.dropHeader),
         redirect: "manual",
         signal: controller.signal,
         // The bytes go on as the peer sends them, so a compressed answer keeps its own encoding header.
@@ -354,7 +368,13 @@ export function linkListener(
   };
   const server = createServer((request, response) => void forward(request, response));
   server.on("upgrade", (request: IncomingMessage, client: Socket, head: Buffer) => {
-    const resolved = resolve(request);
+    let resolved: ReturnType<LinkResolve>;
+    try {
+      resolved = resolve(request);
+    } catch {
+      client.end("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n");
+      return;
+    }
     const found = "reply" in resolved ? { error: "no WebSocket here.", status: 400 } : resolved;
     const token = "error" in found || found.local !== undefined ? null : options.token();
     if ("error" in found || (found.local === undefined && !token)) {
@@ -377,7 +397,7 @@ export function linkListener(
         `Host: ${target.host}`,
         "Connection: Upgrade",
       ];
-      for (const [header, value] of linkHeaders(request.rawHeaders, token, found.origin))
+      for (const [header, value] of linkHeaders(request.rawHeaders, token, found.origin, options.dropHeader))
         lines.push(`${header}: ${value}`);
       upstream.write(`${lines.join("\r\n")}\r\n\r\n`);
       if (head.length > 0) upstream.write(head);
@@ -396,17 +416,24 @@ export function linkListener(
     client.on("close", () => upstream.destroy());
     upstream.on("close", () => client.destroy());
   });
+  const clients = new Set<Socket>();
   const listener = createListener((socket) => {
+    clients.add(socket);
     // A connection that never sends a byte holds a pipe instance for nothing.
     const quiet = setTimeout(() => socket.destroy(), LINK_FIRST_BYTE_MS);
     socket.once("data", () => clearTimeout(quiet));
-    socket.on("close", () => clearTimeout(quiet));
+    socket.on("close", () => {
+      clearTimeout(quiet);
+      clients.delete(socket);
+    });
     socket.on("error", () => socket.destroy());
     server.emit("connection", socket);
   });
   listener.maxConnections = LINK_CONNECTIONS;
   const stop = () => {
-    server.closeIdleConnections?.();
+    for (const socket of clients) socket.destroy();
+    clients.clear();
+    server.closeAllConnections?.();
     server.close();
     listener.close();
   };

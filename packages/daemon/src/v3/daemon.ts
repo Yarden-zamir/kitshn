@@ -47,7 +47,7 @@ import { AccessTable, GrantTable } from "./grants.ts";
 import { LanDoors, wantedDoors } from "./lan-doors.ts";
 import { Jobs } from "./jobs.ts";
 import { ReachTable, serveLinks } from "./link.ts";
-import { type MeshServer, meshPortOf, serveMesh } from "./mesh.ts";
+import { CardMeshSockets, type MeshServer, meshPortOf, serveMesh } from "./mesh.ts";
 import { PluginHost } from "./plugin.ts";
 import { activeProjectOf, composeApps, composePlugin, composePreviewLimits } from "./plugins/compose.ts";
 import { appSocketFolder } from "./apphost.ts";
@@ -504,6 +504,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
   const { identity, data, log } = options;
   // Backups live here, and in default 0600 mode the link and plugin sockets do too; stays 0700 for the daemon user only.
   mkdirSync(data, { recursive: true, mode: 0o700 });
+  if (process.platform !== "win32") chmodSync(data, 0o700);
   const pluginAccess = options.pluginSocketAccess ?? OWNER_ONLY;
   if (process.platform !== "win32") prepareSocketFolder(options.pluginSocket, data, pluginAccess);
   const runner = options.runner ?? bunRunner;
@@ -771,6 +772,10 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
       ? null
       : await serveMesh(meshPort, { ...linkOptions, localTargets: (cardId) => host.localService(cardId) });
   if (mesh?.port != null) log(`the loopback mesh serves http://<card>.kitshn.localhost:${mesh.port}`);
+  // Apart from KITSHN_MESH_PORT: each socket is in the private data folder and reaches only the proxies of its card.
+  const cardMesh = new CardMeshSockets({ ...linkOptions, data, grants });
+  grants.onChange(() => void cardMesh.sync());
+  void cardMesh.sync();
 
   const lastStatus = new Map<CardId, "online" | "offline">();
   const probe = setInterval(() => {
@@ -886,6 +891,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
     deliveries.stop();
     links.stop();
     mesh?.stop();
+    cardMesh.stop();
     lanDoors.stop();
     service.stopAll();
     plugins.stop();

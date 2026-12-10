@@ -8,7 +8,13 @@
 // - a loopback port app: the daemon listens on the recipe port and forwards to the port of the active slot.
 // Each deploy that succeeds keeps a release: its images tagged `kitshn-rel/<cardId>:<release>-<service>` and its Compose
 // settings with `${VAR}` lines left as they are, so no value lands on disk. A rollback starts a kept release again.
-import { APP_SOCKET, appFolderOf } from "../apphost.ts";
+import {
+  APP_SOCKET,
+  MESH_CONTAINER_DIR,
+  MESH_CONTAINER_SOCKET,
+  appFolderOf,
+  prepareMeshFolder,
+} from "../apphost.ts";
 import {
   DEPLOY_SLOTS,
   HEALTHCHECK_LIMITS,
@@ -90,6 +96,28 @@ const pendingFileOf = (data: string, cardId: CardId) => join(appFolderOf(data, c
 const releasesFolderOf = (data: string, cardId: CardId) => join(appFolderOf(data, cardId), "releases");
 export const readRecord = (data: string, cardId: CardId) =>
   readJson<AppRecord | null>(recordFileOf(data, cardId), null);
+
+/**
+ * The settings of `up` (JSON) with the folder of the card's own mesh socket bound read-only into every service at
+ * `/run/kitshn`, so `$KITSHN_MESH_SOCKET` (`/run/kitshn/mesh.sock`) reaches the socket without letting the container
+ * mutate the host folder or learn the host user/path layout. A service that mounts `/run/kitshn` already keeps its own.
+ */
+export function withMeshMount(settings: string, folder: string): string {
+  const config = JSON.parse(settings) as { services?: Record<string, { volumes?: unknown[] }> };
+  if (typeof config.services !== "object" || config.services === null) return settings;
+  const mount = { type: "bind", source: folder, target: MESH_CONTAINER_DIR, read_only: true };
+  for (const service of Object.values(config.services)) {
+    const volumes = Array.isArray(service.volumes) ? service.volumes : [];
+    const taken = volumes.some(
+      (volume) =>
+        typeof volume === "object" &&
+        volume !== null &&
+        (volume as { target?: unknown }).target === MESH_CONTAINER_DIR,
+    );
+    if (!taken) service.volumes = [...volumes, mount];
+  }
+  return JSON.stringify(config);
+}
 
 /** A Compose project name: Docker takes only lowercase, so a card id with uppercase is refused, never folded. */
 export function projectOf(cardId: CardId): string {
@@ -422,9 +450,15 @@ export async function rollout(deps: RolloutDeps, plan: RolloutPlan, source: Sour
   // A blue/green port app listens on a port of its own, behind the proxy on the recipe port. A recreate app listens on
   // the recipe port itself, so the proxy of an earlier blue/green deploy stops before `up` (below).
   const slotPort = plan.port === null ? null : blueGreen ? await freePort() : plan.port;
-  const env = plan.env({ socketDir, port: slotPort });
+  // The card's own mesh socket (mesh.ts): its folder goes read-only into every container at /run/kitshn.
+  const meshFolder = process.platform === "win32" ? null : prepareMeshFolder(data, cardId);
+  const env = {
+    ...plan.env({ socketDir, port: slotPort }),
+    ...(meshFolder === null ? {} : { KITSHN_MESH_SOCKET: MESH_CONTAINER_SOCKET }),
+  };
   const release = source.release ?? newReleaseTag(new Date(), plan.commit);
-  const config = await source.config(project, env);
+  const settings = await source.config(project, env);
+  const config = meshFolder === null ? settings : withMeshMount(settings, meshFolder);
   const kept = await source.keep(project);
   const pendingFile = pendingFileOf(data, cardId);
   if (blueGreen) writeJson(pendingFile, { slot: slot!, fromSlot, release, port: slotPort } satisfies Pending);
