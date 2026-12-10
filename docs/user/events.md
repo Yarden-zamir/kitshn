@@ -11,7 +11,9 @@ An event is a fact about a card: a machine booted, a person logged in, a service
 | `place.wake` | a machine | `control` | when the machine wakes from sleep |
 | `service.crashed` | a service card | `view` | when its process ends on its own |
 | `job.ended` | any card | `view` | when a Job of the card ends |
-| `github.pushed`, `github.pr_synced`, `github.tagged` | a repo card | `view` | from GitHub (coming with the GitHub events) |
+| `github.pushed` | a repo card | `view` | when commits are pushed to a branch |
+| `github.tagged` | a repo card | `view` | when a tag is pushed |
+| `github.pr_synced` | a repo card | `view` | when a pull request is opened, updated or reopened |
 | `site.submitted` | an Active Site | `use` | when a visitor adds a row |
 
 You need the event's level on the card, or a Wire that names `event:<type>` (`event:place.login`, `event:place.*`, `event:*`) in its `ops`. A Wire that needs a passkey does not count: a subscription runs with nobody there to prove one.
@@ -66,6 +68,50 @@ export default defineApp(
 `kitshn deploy` (and `kitshn apply`) keeps the subscriptions of the recipe in step, as the Member who deploys: it adds new names, changes changed ones, and removes the names that the recipe no longer holds. Each name is unique in the recipe, and `where.subject` defaults to the card of the app. Times are `30s`, `10m`, `2h` or `1d`.
 
 The policies: `concurrency` (`queue`, `cancel-previous` or `drop`, with `limit` and a payload `key`), `debounce`, `throttle`, `retry: { maxAttempts }` (default 4), `onLost` (what a machine that drops its run does: `wait-for-place`, `retry-elsewhere` or `fail`), `catchUp` (keep one run while every machine is offline), `startTimeout`, `timeout` (how long one run on a machine may take before the machine stops it and runs it again later: default `15m`, at most `1h`) and `notify` (`on-fail`, the default, pushes your devices when a run fails; `always` or `never`).
+
+## GitHub events
+
+The kitshn GitHub App tells kitshn of each push, tag and pull request of a repo that a repo card links (`github.link_repo`). kitshn matches the repo by its numeric id, so a renamed repo, or a new repo with an old name, reaches no card.
+
+- `github.pushed` carries `repo`, `repoId`, `ref`, `branch`, `sha`, `before` and `pusher`; `github.tagged` carries `repo`, `repoId`, `tag` and `sha`.
+- `github.pr_synced` carries `repo`, `repoId`, `pr`, `action`, `baseRef`, `headRef`, `headSha`, `fork`, `author` and `trusted`. `trusted` follows the trust settings of the repo card, as for a preview: a branch of the repo itself is trusted in `same-repo` mode (the default), and a fork only when its author is the owner, an owner id or in `trustedActors`. `blockedActors` is never trusted.
+- A subscription to `github.pr_synced` skips an untrusted pull request (`trustedAuthorsOnly`, default `true`). Only an op may say `trustedAuthorsOnly: false`: the code of a pull request from an untrusted fork never runs on your machines.
+
+`fallback` runs one op in kitshn instead of the handler, as the subscriber and under the rules of an op handler:
+
+- `when: "untrusted-fork"`: for a `github.pr_synced` that is not trusted.
+- `when: "all-offline"`: when every machine of `runOn` that you may run on is offline. It does not go with `catchUp`.
+
+```ts
+ci: subscribe({
+  on: "github.pr_synced",
+  where: { subject: "repo-1" },
+  runOn: "place:docker",
+  run: async (event, ctx) => ack(),
+  // A fork from a stranger builds on GitHub's machines instead of yours.
+  fallback: { when: "untrusted-fork", op: "github.dispatch", input: { cardId: "repo-1", workflow: "ci.yml" } },
+}),
+```
+
+Two ops of the repo card (`use`) close the loop with GitHub:
+
+- `github.set_check_run` creates (no `checkRunId`) or updates a Check Run on a commit: `status` (`queued`, `in_progress`, `completed` with a `conclusion`), `title`, a Markdown `summary`, up to 64 KB of Markdown `text` such as a log, up to 50 `annotations` on lines of the diff (`path`, `startLine`, `endLine`, `level`, `message`), and `detailsUrl` (default: your kitshn map).
+- `github.dispatch` starts a workflow with a `workflow_dispatch` trigger: `workflow` (its file in `.github/workflows`, or its id), `ref` (default: the default branch) and string `inputs`.
+
+```sh
+kitshn op github.set_check_run '{"cardId":"repo-1","name":"kitshn ci","headSha":"<sha>","status":"completed","conclusion":"failure","text":"## Log\n...","annotations":[{"path":"src/a.ts","startLine":3,"endLine":3,"level":"failure","message":"boom"}]}'
+kitshn op github.dispatch '{"cardId":"repo-1","workflow":"ci.yml","ref":"main","inputs":{"pr":"7"}}'
+```
+
+The App needs the permissions Checks (write) and Actions (write) for these ops, and its webhook set to `https://<your kitshn host>/join/hooks/github` with the events Push and Pull requests and a secret. Give that secret to the install script as `KITSHN_GITHUB_WEBHOOK_SECRET`. Without it, kitshn takes no GitHub webhook.
+
+## Kernel events
+
+kitshn publishes `job.ended` when a Job of a card ends, and `site.submitted` when a visitor, an inbound webhook or `site.rows_mutate` adds a row to an Active Site on the edge. When an op handler starts a Job or adds a row, the event counts one step deeper, so a chain of handlers stops at depth 4.
+
+## In the map
+
+The panel of a card has an Events section: the subscriptions about the card or its Room, what each runs and where, and the deliveries of the card's events with their state (`pending`, `running`, `succeeded`, `failed`, `dead`, `canceled`, `dropped`), attempts and error. A subscriber replays a delivery that ended; you cancel one that is open, and delete a subscription that you made or whose card you control. Only its subscriber sees a command.
 
 ## Offline
 

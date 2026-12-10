@@ -23,7 +23,8 @@ async function sign(secret: string, body: Uint8Array<ArrayBuffer>) {
 }
 
 describe("webhookSignatureValid", () => {
-  const body = new TextEncoder().encode('{"zen":"Keep it logically awesome."}');
+  const bytes = (text: string) => new Uint8Array(new TextEncoder().encode(text));
+  const body = bytes('{"zen":"Keep it logically awesome."}');
 
   it("takes the HMAC-SHA256 of the body under the secret, and nothing else", async () => {
     const header = await sign("s3cret", body);
@@ -32,7 +33,7 @@ describe("webhookSignatureValid", () => {
       await webhookSignatureValid("s3cret", body, header.toUpperCase().replace("SHA256=", "sha256=")),
     ).toBe(true);
     expect(await webhookSignatureValid("other", body, header)).toBe(false);
-    expect(await webhookSignatureValid("s3cret", new TextEncoder().encode("{}"), header)).toBe(false);
+    expect(await webhookSignatureValid("s3cret", bytes("{}"), header)).toBe(false);
     // Fail closed: no secret, no header, the old SHA-1 header, a short or broken hex.
     expect(await webhookSignatureValid("", body, header)).toBe(false);
     expect(await webhookSignatureValid("s3cret", body, null)).toBe(false);

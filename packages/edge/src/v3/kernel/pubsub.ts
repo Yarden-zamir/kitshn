@@ -445,6 +445,11 @@ export class EventEngine {
     return [...this.#subscriptions().values()].flat();
   }
 
+  /** Whether any subscription takes events of `type`: from the cache, so an event that none takes reads nothing. */
+  subscribed(type: EventType): boolean {
+    return this.#subscriptions().get(type)!.length > 0;
+  }
+
   // ── The daily row budget ───────────────────────────────────────────────────
 
   /** The rows that the engine wrote today (UTC). */
@@ -732,6 +737,8 @@ export class EventEngine {
     for (const sub of this.allSubscriptions()) {
       if (onEdge && !runsOnMachine(sub.spec.handler)) opIds.push(sub.id);
       if (!onEdge && !runsOnMachine(sub.spec.handler)) continue;
+      // A machine handler has fallback rows only while it has a fallback; the alarm ends one that lost it.
+      if (onEdge && runsOnMachine(sub.spec.handler) && sub.spec.fallback === undefined) continue;
       if (!onEdge) {
         const resolved = resolveRunOn(graph, sub.spec.runOn, null);
         if (!("places" in resolved) || !resolved.places.includes(placeId)) continue;
@@ -1187,6 +1194,8 @@ export class EventEngine {
         let error: string | null = null;
         if (status !== null && "problem" in status) {
           error = status.problem;
+        } else if (row.fallback === 1 && sub.spec.fallback === undefined) {
+          error = "The subscription has no fallback op any more.";
         } else if (row.place_id !== null && status !== null) {
           const place = row.place_id as CardId;
           if (!current.cards.has(place)) error = `The machine ${place} that it waits for is gone.`;

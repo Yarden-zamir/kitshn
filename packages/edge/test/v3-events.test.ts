@@ -1135,6 +1135,22 @@ describe("pull requests and fallbacks (events PR C)", () => {
       );
     }));
 
+  it("ends a waiting fallback row once its subscription has no fallback, and costs nothing without one", () =>
+    withWorld((world) => {
+      world.online.clear();
+      world.subscribe({ fallback: { when: "all-offline", ...dispatch } }, "s-gone");
+      expect(world.publish({})).toMatchObject({ deliveries: 1 });
+      world.subscribe({ fallback: undefined }, "s-gone");
+      expect(world.engine.subscribed("job.ended")).toBe(true);
+      expect(world.engine.subscribed("site.submitted")).toBe(false);
+      // place-edge no longer looks at the subscription, and the alarm ends its fallback row.
+      expect(claim(world, PLACE_EDGE_ID)).toBeNull();
+      world.engine.tick(NOW + 1, () => loadGraph(world.sql));
+      expect(world.rows().map((row) => [row["state"], row["error"]])).toEqual([
+        ["dead", "The subscription has no fallback op any more."],
+      ]);
+    }));
+
   it("refuses a fallback or trustedAuthorsOnly that does not fit the subscription", () => {
     const command = {
       on: "github.pr_synced",
@@ -1157,7 +1173,8 @@ describe("pull requests and fallbacks (events PR C)", () => {
     expect(
       specProblem({ ...command, fallback: { when: "all-offline", op: "wire.set", input: {} } }),
     ).toContain("A fallback may not run wire.set");
-    const op = { ...command, runOn: undefined, handler: { kind: "op", ...dispatch } } as SubscriptionSpec;
+    const { runOn: _runOn, ...rest } = command;
+    const op = { ...rest, handler: { kind: "op", ...dispatch } } as SubscriptionSpec;
     expect(specProblem({ ...op, fallback: { when: "all-offline", ...dispatch } })).toContain(
       "never all-offline",
     );

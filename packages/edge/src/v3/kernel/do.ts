@@ -596,6 +596,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     cause: store.JobCause | null,
   ): number {
     const now = Date.now();
+    // K-2101: an event that no subscription takes costs no read.
+    if (!this.events().subscribed(type)) return 0;
     try {
       const def = BUILT_IN_EVENTS[type];
       if (def.publishedBy !== "kernel") throw new Error(`${type} is an event that a machine publishes.`);
@@ -638,6 +640,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     deliveryId: string,
     fact: WebhookFact,
   ): { readonly cards: number; readonly deliveries: number } {
+    const type =
+      fact.kind === "pushed"
+        ? "github.pushed"
+        : fact.kind === "tagged"
+          ? "github.tagged"
+          : "github.pr_synced";
+    if (!this.events().subscribed(type)) return { cards: 0, deliveries: 0 };
     const graph = loadGraph(this.ctx.storage.sql);
     const repo = { repo: fact.repo, repoId: fact.repoId };
     let cards = 0;
@@ -705,6 +714,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     rowId: string,
     cause: store.JobCause | null = null,
   ): number {
+    if (!this.events().subscribed("site.submitted")) return 0;
     if (!loadGraph(this.ctx.storage.sql).cards.has(siteId as CardId)) return 0;
     return this.publishKernelEvent(
       "site.submitted",
@@ -717,6 +727,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
 
   /** `job.ended` of a Job that ended, with the delivery of the `op` handler that started it as its cause. */
   private jobEnded(jobId: string): void {
+    if (!this.events().subscribed("job.ended")) return;
     const sql = this.ctx.storage.sql;
     const job = store.getJob(sql, jobId);
     const subject = (job?.cardId ?? job?.placeId ?? null) as CardId | null;

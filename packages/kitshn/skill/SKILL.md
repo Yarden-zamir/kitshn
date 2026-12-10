@@ -204,7 +204,22 @@ subscriptions: {
 
 - A command gets `KITSHN_EVENT_JSON`, `KITSHN_DELIVERY_ID`, `KITSHN_ATTEMPT` and `KITSHN_CHECKPOINT`; exit 0 acks, anything else retries. `secrets` cards are read under your Wires at each run and never written to disk.
 - You need `event:<type>` (or the event's level) on the subject with no passkey, and `exec.run` on a machine of `runOn` for a command or a function.
-- Policies: `concurrency`, `debounce`, `throttle`, `retry: { maxAttempts }`, `onLost`, `catchUp`, `startTimeout`, `timeout` (one run on a machine, default `15m`, at most `1h`), `notify` (`on-fail` default pushes your devices). Check runs with `kitshn op deliveries.list` and `kitshn op deliveries.replay '{"deliveryId":"<id>"}'`.
+- Policies: `concurrency`, `debounce`, `throttle`, `retry: { maxAttempts }`, `onLost`, `catchUp`, `startTimeout`, `timeout` (one run on a machine, default `15m`, at most `1h`), `notify` (`on-fail` default pushes your devices). Check runs with `kitshn op deliveries.list` and `kitshn op deliveries.replay '{"deliveryId":"<id>"}'`, or in the Events section of the card on the map.
+- GitHub events come from the webhook of the kitshn GitHub App, about the repo card by its repo id: `github.pushed` (`branch`, `sha`, ...), `github.tagged` (`tag`, `sha`) and `github.pr_synced` (`pr`, `headSha`, `fork`, `author`, `trusted`). A `github.pr_synced` subscription skips a pull request whose author the repo card does not trust (`trustedAuthorsOnly`, default true; only an op may say false), so a stranger's fork never runs on a machine.
+- `fallback: { when, op, input }` runs one op in kitshn instead: `"untrusted-fork"` for such a pull request, `"all-offline"` when every machine of `runOn` is offline (not with `catchUp`):
+
+```ts
+ci: subscribe({
+  on: "github.pr_synced",
+  where: { subject: "repo-1" },
+  runOn: "place:docker",
+  run: "bun test",
+  fallback: { when: "untrusted-fork", op: "github.dispatch", input: { cardId: "repo-1", workflow: "ci.yml" } },
+}),
+```
+
+- Report back to GitHub with `github.set_check_run` (`use` on the repo card): `kitshn op github.set_check_run '{"cardId":"repo-1","name":"kitshn ci","headSha":"<sha>","status":"completed","conclusion":"success","text":"<markdown log, at most 64 KB>"}'`, with up to 50 `annotations` (`path`, `startLine`, `endLine`, `level`, `message`). `github.dispatch` (`cardId`, `workflow`, `ref?`, `inputs?`) starts a `workflow_dispatch` workflow on GitHub's machines.
+- kitshn publishes `job.ended` and `site.submitted` itself; a Job or a row that an op handler makes counts one step deeper (loop guard at depth 4).
 
 ## Proxy cards: call an outside API without its key
 

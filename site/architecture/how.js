@@ -5,7 +5,7 @@ const PARTS = {
   github: {
     name: "GitHub",
     where: "Your repos",
-    does: "Actions runs kitshn deploy with the run's OIDC token, so you store no deploy keys. The token makes the repo a Member, and Wires decide what it may do. When you approve the Ask of a first deploy, the kitshn GitHub App reruns the waiting run.",
+    does: "Actions runs kitshn deploy with the run's OIDC token, so you store no deploy keys. The token makes the repo a Member, and Wires decide what it may do. When you approve the Ask of a first deploy, the kitshn GitHub App reruns the waiting run. The App's signed webhook tells kitshn of each push, tag and pull request, which subscriptions build on your machines or, for a fork from a stranger or when every machine is off, on GitHub's; kitshn writes the result back as a Check Run.",
   },
   you: {
     name: "You, on the map",
