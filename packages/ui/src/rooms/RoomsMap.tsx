@@ -310,8 +310,11 @@ const GHOST_BEHIND = 3;
 const STEP_X = CELL_W + GAP;
 const STEP_Y = CELL_H + GAP;
 const MAX_WINDOW = 6;
-/** On a phone a room jump puts the room title near the top edge. */
-const PHONE_TOP = 10;
+/**
+ * On a phone a room jump puts the room title near the top edge, below the zoom tools (`.map-tools`: 10px inset and
+ * one 30px row of buttons), so `Fit` never covers the `⋯` of the Room. Change it with the height of `.map-tools`.
+ */
+const PHONE_TOP = 48;
 /**
  * A lifted card or Folder. Its grip trails the pointer by about 20ms, it glides from its slot to rest right of and
  * above the pointer (so the drop slot under the pointer stays in view, like `.ghost` in rooms.css) in about 170ms,

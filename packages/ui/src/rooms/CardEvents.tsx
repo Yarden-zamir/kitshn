@@ -45,7 +45,16 @@ export function CardEvents(props: CardEventsProps) {
   if (loaded.state.status === "failed")
     return <p className="muted card-ops-hint">Events are hidden: {loaded.state.message}</p>;
   const { subscriptions, deliveries } = cardEvents(graph, card, loaded.state.data);
-  if (subscriptions.length === 0) return null;
+  // The last Delete leaves a short notice, so the section does not vanish under the pointer with no word.
+  if (subscriptions.length === 0)
+    return notice === null ? null : (
+      <section className="card-ops card-events" aria-label="Events">
+        <div className="label">Events</div>
+        <p className="muted card-ops-hint" role="status">
+          Last subscription deleted. {notice}
+        </p>
+      </section>
+    );
   const byId = new Map(subscriptions.map((each) => [each.id, each]));
 
   const act = async (key: string, call: () => Promise<PluginOpResult>, done: string) => {

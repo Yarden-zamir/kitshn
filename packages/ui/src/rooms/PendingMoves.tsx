@@ -389,7 +389,8 @@ export function PendingMoveDialog(props: PendingMoveDialogProps) {
         </p>
         {move.mine && (
           <p className="muted">
-            When {ask.approver} approves, move the card again: the approved move runs once.
+            When {ask.approver} approves, move the {move.subject.kind === "folder" ? "Folder" : "card"} again:
+            the approved move runs once.
           </p>
         )}
       </div>
