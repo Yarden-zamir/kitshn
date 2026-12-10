@@ -228,6 +228,32 @@ describe("config drift", () => {
     expect((await bodyOf(object))["configDrift"]).toBeUndefined();
   });
 
+  it("counts the keys of the app card itself and of its secrets vaults (secrets)", async () => {
+    const object = await seed();
+    await data(object, shop, "deploy.recipe_save", {
+      source: { commit: "abc1234", sha256: "f".repeat(64) },
+      inputs: {
+        zone: "example.com",
+        zones: ["example.com"],
+        repo: { owner: "acme", name: "shop", slug: "shop" },
+      },
+      apps: {
+        app: {
+          compose: { file: "compose.yml", hostname: "shop.example.com", strategy: "blue-green" },
+          secrets: ["other"],
+        },
+      },
+      cards: { app: "web" },
+    });
+    await deployed(object);
+    await data(object, ana, "values.set", { cardId: "web", key: "MODE", value: "fast", preview: false });
+    expect((await bodyOf(object))["configDrift"]).toMatchObject({ stores: ["web"] });
+    await deployed(object);
+    expect((await bodyOf(object))["configDrift"]).toBeUndefined();
+    await data(object, ana, "secrets.set", { cardId: "other", key: "API", value: "k", preview: false });
+    expect((await bodyOf(object))["configDrift"]).toMatchObject({ stores: ["other"] });
+  });
+
   it("ignores preview values and stores that the app does not read, and counts a bindings change", async () => {
     const object = await seed();
     await deployed(object);

@@ -663,6 +663,80 @@ export default defineApp(compose({ card: "app-web-1-prod", file: "compose.yml", 
     });
   });
 
+  it("gives a compose app the keys of its secrets vaults and its own card under the params, stores and env", async () => {
+    files({
+      "kitshn.recipe.ts": recipe(
+        `{ web: compose({ card: "app-web-1-prod", file: "compose.yml", hostname: "web", secrets: ["vault"], stores: ["flags"] }) }`,
+      ),
+      "compose.yml": "services: { web: { image: nginx } }\n",
+    });
+    const paramsFile = join(dir, "params.json");
+    writeFileSync(paramsFile, JSON.stringify({ vars: {}, secrets: { KITSHN_SHARED: "from-param" } }));
+    const inject: Record<string, Record<string, string>> = {
+      vault: { FROM_VAULT: "vault", OWN: "vault", SHARED: "vault", FLAG: "vault" },
+      "app-web-1-prod": { OWN: "card", SHARED: "card" },
+      flags: { FLAG: "flags" },
+    };
+    const code = await cli(
+      ["deploy"],
+      (call) =>
+        call.path === "/op/secrets.inject"
+          ? run({ values: inject[(call.input as { cardId: string }).cardId] ?? {} })
+          : run({}),
+      { KITSHN_PARAMS_JSON: paramsFile },
+    );
+    expect(code).toBe(EXIT.ok);
+    expect(
+      server.calls.filter((call) => call.path === "/op/secrets.inject").map((call) => call.input),
+    ).toEqual([
+      { cardId: "vault", keys: null },
+      { cardId: "app-web-1-prod", keys: null },
+      { cardId: "flags", keys: null },
+    ]);
+    expect(op("compose.deploy")?.input).toMatchObject({
+      env: { FROM_VAULT: "vault", OWN: "card", SHARED: "from-param", FLAG: "flags" },
+    });
+  });
+
+  it("gives a preview only the keys of its app card that allow previews or hold a preview value", async () => {
+    files({
+      "kitshn.recipe.ts": recipe(
+        `{ web: cfApp({ card: "app-web-1-prod", main: "worker.js", compatibilityDate: "2026-10-20", hostname: true, secrets: true, previews: true }) }`,
+      ),
+      "worker.js": "export default {};\n",
+    });
+    const eventFile = join(dir, "event.json");
+    writeFileSync(eventFile, JSON.stringify({ action: "opened", pull_request: { number: 42 } }));
+    const code = await cli(
+      ["deploy"],
+      (call) =>
+        call.path === "/op/deploy.preview_ensure"
+          ? run({ cardId: "app-web-1-pr-42", skipped: [] })
+          : call.path === "/op/secrets.list"
+            ? run({
+                keys: [
+                  { key: "PROD_ONLY", secret: true, allowInPreviews: false, previewOverride: false },
+                  { key: "OPEN", secret: true, allowInPreviews: true, previewOverride: false },
+                  { key: "SWAPPED", secret: true, allowInPreviews: false, previewOverride: true },
+                ],
+              })
+            : call.path === "/op/secrets.inject"
+              ? run({ values: { OPEN: "open", SWAPPED: "preview-value" } })
+              : call.path === "/op/cf-app.deploy"
+                ? run({ script: "kitshn-app-web-1-pr-42" })
+                : run({}),
+      { GITHUB_EVENT_NAME: "pull_request", GITHUB_EVENT_PATH: eventFile },
+    );
+    expect(code).toBe(EXIT.ok);
+    // The keys of the production card, read as the preview run, never the production-only one.
+    expect(op("secrets.list")?.input).toEqual({ cardId: "app-web-1-prod" });
+    expect(op("secrets.inject")?.input).toEqual({ cardId: "app-web-1-prod", keys: ["OPEN", "SWAPPED"] });
+    expect(op("cf-app.deploy")?.input).toMatchObject({
+      cardId: "app-web-1-pr-42",
+      secrets: { OPEN: "open", SWAPPED: "preview-value" },
+    });
+  });
+
   it("creates and tears down PR previews on the card that deploy.ensure_card finds, and skips non-matching runs", async () => {
     const prod = (call: Recorded, other: Reply = run({})): Reply =>
       call.path === "/op/deploy.ensure_card"

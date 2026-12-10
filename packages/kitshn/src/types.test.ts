@@ -14,6 +14,7 @@ import {
   type Inputs,
   type Recipe,
 } from "./index.ts";
+import { validateRecipe } from "./v3/recipe.ts";
 
 const inputs: Inputs = {
   zone: "example.com",
@@ -153,6 +154,40 @@ describe("recipe constructors (K-801, K-804)", () => {
       plugin: { kind: "claude-proxy", config: { release: "latest" } },
       card: "0b6f3a3e-1c1f-4a52-9c1b-1d1b3c3e9f00",
     });
+  });
+
+  it("compiles secrets of the app card and of vault cards on compose() and cfApp() as an app field", () => {
+    const compiled = compile(
+      defineApps({
+        app: compose({ secrets: true }),
+        api: cfApp({ main: "w.ts", compatibilityDate: "2026-11-01", secrets: ["vault", "shared"] }),
+        off: compose({ secrets: false }),
+      }),
+    );
+    expect(compiled).toMatchObject({
+      app: { secrets: true, compose: { file: "compose.yml" } },
+      api: { secrets: ["vault", "shared"], "cf-app": { main: "w.ts" } },
+    });
+    expect(JSON.stringify((compiled as Record<string, unknown>)["off"])).not.toContain("secrets");
+    expect(validateRecipe(compiled)).toEqual([]);
+    // A site takes no keys of its card, and a list names at most 10 unique vault cards.
+    expect(validateRecipe({ web: { site: { output: "dist" }, secrets: true } })).toEqual([
+      { path: "web.secrets", message: expect.stringContaining("Only a compose or cf-app app") },
+    ]);
+    const vaults = Array.from({ length: 11 }, (_, index) => `vault-${index}`);
+    expect(
+      validateRecipe({ web: { compose: { file: "c.yml", hostname: "w.example.com" }, secrets: vaults } }),
+    ).not.toEqual([]);
+    // A preview may swap a vault card of secrets like a store.
+    expect(
+      validateRecipe({
+        web: {
+          compose: { file: "c.yml", hostname: "w.example.com" },
+          secrets: ["vault"],
+          previews: { stores: { vault: "vault-previews" } },
+        },
+      }),
+    ).toEqual([]);
   });
 
   it("moves the Active Site fields of site() under active, and leaves a plain site without one", () => {
