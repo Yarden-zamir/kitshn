@@ -97,8 +97,8 @@ describe("httpRoomsSource", () => {
     httpRoomsSource.siteMeta.load("riffle", "riffle.example.com");
     expect(fetch).toHaveBeenCalledTimes(1);
 
-    // A non-object siteMeta field (e.g. null) is tolerated as absent rather than failing the map load.
+    // The Worker always sends siteMeta, so a state without it fails the load.
     vi.stubGlobal("fetch", vi.fn(routeFetch({ "/api/state": { ...base, siteMeta: null } })));
-    await expect(httpRoomsSource.load()).resolves.toMatchObject({ admin: false });
+    await expect(httpRoomsSource.load()).rejects.toThrow("siteMeta is not an object");
   });
 });

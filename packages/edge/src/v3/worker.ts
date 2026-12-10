@@ -1,7 +1,7 @@
 // The production v3 Worker (roadmap WP5.2): the kernel routes behind the identity verifiers, one KitshnV3 Durable
 // Object with the five built-in edge plugins from the bindings, the daemon link, and, on localhost only, a dev
-// identity and the demo map. It replaces the v2 Worker in place: the same script name, the same `KITSHN` binding of the
-// `Kitshn` class, and a Durable Object that imports its v2 state on its first start (`startStorage`).
+// identity and the demo map. It kept the script name and the `KITSHN` binding of the `Kitshn` class of the v2 Worker
+// that it replaced in place.
 import { contentSecurityPolicy } from "./kernel/library.ts";
 import { escapeHtml } from "./kernel/html.ts";
 import { seedDemoV3 } from "./demo/seed.ts";
@@ -10,7 +10,7 @@ import type { AccountApi, CloudflareConfig } from "./kernel/cloudflare.ts";
 import { DEVICE_JOIN_PATH, routeJoin } from "./kernel/join.ts";
 import { placeMachines, type ConnectConfig } from "./kernel/connect.ts";
 import { parseExtraZones } from "./kernel/hosts.ts";
-import { ACCESS_KIND } from "./migrate/import.ts";
+import { ACCESS_KIND } from "./kernel/kinds.ts";
 import { appKey } from "./reconcile/plan.ts";
 import { KitshnV3 } from "./kernel/do.ts";
 import type { BucketLister } from "./kernel/backup.ts";
@@ -100,8 +100,6 @@ export interface V3Env {
   readonly ACCESS_DEVICE_AUD?: string;
   /** K-1723: the passkey Access application in front of `/op/passkey/*`. */
   readonly ACCESS_PASSKEY_AUD?: string;
-  /** The v2 name of the passkey Access application (K-1723), which the bootstrap still sets. */
-  readonly ACCESS_FRESH_AUD?: string;
   /** K-1004: the login Access applications of `pages.<zone>` and `files.<zone>`: `/login`, and `/login/passkey`. */
   readonly PAGES_LOGIN_AUD?: string;
   readonly PAGES_PASSKEY_AUD?: string;
@@ -168,7 +166,6 @@ export const audTags = (...values: ReadonlyArray<string | undefined>): string[] 
 /** The Access settings, or null while no team domain or admin AUD tag is set, as in local development. */
 function accessConfig(env: V3Env): CfAccessConfig | null {
   if (env.ACCESS_TEAM_DOMAIN === "" || audTags(env.ACCESS_ADMIN_AUD).length === 0) return null;
-  const passkey = audTags(env.ACCESS_PASSKEY_AUD);
   return {
     teamDomain: env.ACCESS_TEAM_DOMAIN,
     audiences: audTags(
@@ -177,7 +174,7 @@ function accessConfig(env: V3Env): CfAccessConfig | null {
       env.ACCESS_AGENT_AUD,
       env.ACCESS_DEVICE_AUD,
     ),
-    passkeyAudiences: passkey.length > 0 ? passkey : audTags(env.ACCESS_FRESH_AUD),
+    passkeyAudiences: audTags(env.ACCESS_PASSKEY_AUD),
   };
 }
 

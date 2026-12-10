@@ -213,7 +213,7 @@ function ActionDetails({
 }: {
   readonly action: CardAction;
   readonly graph: Graph;
-  /** The schedule row of the Action; null before it loads, on an older Worker, or for an Action with no schedule. */
+  /** The schedule row of the Action; null before it loads, or for an Action with no schedule. */
   readonly view: ActionSchedule | null;
 }) {
   const notify = notifyText(action.notify);

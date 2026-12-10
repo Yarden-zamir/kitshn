@@ -8,7 +8,6 @@ kitshn v3 runs on `main`. Start here:
 - [Architecture](v3/architecture.md): the source of truth for the model, the plugin contract, the schema, the ops and the UI.
 - [Roadmap](v3/roadmap.md): what shipped and what is open.
 - [Workflow](v3/WORKFLOW.md): agents, worktrees, test tiers and the merge flow.
-- [Migrate from kitshn 2](../.claude/skills/kitshn-migrate-v3/SKILL.md): the `kitshn-migrate-v3` skill for a live Worker, its daemons and its app repos.
 
 ## Using kitshn
 
@@ -21,7 +20,6 @@ kitshn v3 runs on `main`. Start here:
 - [React to events](user/events.md): `subscribe` in a recipe, command, recipe function and op handlers, and offline triggers of a machine (`place.boot`, `place.login`, `place.wake`).
 - [Use kitshn from your terminal](user/local-cli.md): secrets with no `.env` file, git tokens, dev server shares, one MCP server, remote builds, the loopback mesh, and services from a local recipe (`kitshn apply`).
 - [Know who opens your app](user/app-identity.md)
-- [Trust kitshn passes in an outside service](user/passes.md): kitshn 2 only. kitshn v3 issues no passes.
 
 ## Working on kitshn
 
@@ -29,7 +27,7 @@ Start with [AGENTS.md](../AGENTS.md). Its [documentation rules](../AGENTS.md#doc
 
 ### Rules with a `K-` number
 
-`docs/internals/` holds the rules that code, CI, tests and docs cite by number. Each file starts with the rules that hold for v3. Its last section, "kitshn 2 rules that v3 still cites", holds rules that describe kitshn 2 only: the importer, a kitshn 2 procedure or a field that v3 carries over still names them. Where a rule and `docs/v3/` disagree, `docs/v3/` wins.
+`docs/internals/` holds the rules that code, CI, tests and docs cite by number. Each file starts with the rules that hold for v3. Its last section, "kitshn 2 rules that v3 still cites", holds rules that describe kitshn 2 only: a kitshn 2 procedure, `docs/user/passes.md` or a field that v3 carries over still names them. Where a rule and `docs/v3/` disagree, `docs/v3/` wins.
 
 Each rule has a stable `K-` number. A rule `K-<section><nn>` lives in the file of its section:
 
@@ -54,5 +52,4 @@ Each rule has a stable `K-` number. A rule `K-<section><nn>` lives in the file o
 
 ### kitshn 2 maintainer procedures
 
-- [Migration from the machine map](operations/migration.md): the old move from the machine map portal to kitshn 2. For kitshn 2 to v3, use the `kitshn-migrate-v3` skill above.
 - [Host move to `kitshn.<zone>`](operations/host-move.md)

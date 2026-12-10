@@ -243,6 +243,9 @@ describe("one card: Hoist and New Room previews", () => {
       pauseMode: "off" as const,
       admin: true,
       layout: EMPTY_LAYOUT,
+      recipeNeeds: {},
+      cardHealth: {},
+      cardAlerts: {},
     };
   };
 

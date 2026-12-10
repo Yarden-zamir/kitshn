@@ -5,7 +5,6 @@
   "scripts": {
     "dev:v3": "wrangler dev -c wrangler.v3.jsonc",
     "build": "node scripts/bundle-v3.ts",
-    "build:v3": "node scripts/bundle-v3.ts",
     "typecheck": "tsc -p tsconfig.json && tsc -p scripts/tsconfig.e2e.json",
     "test": "vitest run"
   },

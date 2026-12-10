@@ -28,7 +28,6 @@ import {
   hasCapability,
   type JsonObject,
   capabilityConfig,
-  externalCapability,
   runtimeConfig,
   capabilityKeys,
   machinePlace,
@@ -43,7 +42,6 @@ import {
   SESSION_EXPOSURE_PLUGIN,
   V3_PROTOCOL,
   isRelease,
-  speaksExposureResult,
   speaksDrops,
   speaksEvents,
   speaksStats,
@@ -74,7 +72,7 @@ import {
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 import * as store from "../db/store.ts";
-import { ACCESS_KIND } from "../migrate/import.ts";
+import { ACCESS_KIND } from "./kinds.ts";
 import { appKey } from "../reconcile/plan.ts";
 import { CardIdSchema, PluginError, callOp, type Need, type Plugin } from "../plugins/contract.ts";
 import { appendJobOutput, readJobOutputState } from "./deploy.ts";
@@ -113,7 +111,6 @@ import {
   DAEMON_EXPOSURES_KIND,
   claimedHostnames,
   daemonTunnels,
-  decodeTunnels,
   exposureScopeKey,
   type DaemonTunnel,
 } from "./hosts.ts";
@@ -940,18 +937,17 @@ export class ConnectBridge {
   }
 
   /**
-   * Capability 3: keeps the tunnel exposures that the Worker takes from one plugin's bucket (or from a legacy flat
-   * report when `plugin` is omitted), and runs the reconciler when stored exposures changed. When a per-plugin bucket
-   * writes, any matching or dead entries in a pre-bucket flat row for `placeId` are pruned cleanly. A daemon of
-   * protocol 3.1 gets `exposure-result` for each bucket, also for a list that changed nothing, so its plugin learns of
-   * each dropped hostname and of one that is free again. Known limit: the Worker checks a list only when it gets it.
+   * Capability 3: keeps the tunnel exposures that the Worker takes from one plugin's bucket, and runs the reconciler
+   * when stored exposures changed. The daemon gets `exposure-result` for each bucket, also for a list that changed
+   * nothing, so its plugin learns of each dropped hostname and of one that is free again. Known limit: the Worker
+   * checks a list only when it gets it.
    */
   private exposures(
     socket: WebSocket,
     attachment: Attachment,
     reported: readonly ReportedExposure[],
     graph: Graph,
-    plugin?: string,
+    plugin: string,
   ) {
     const { placeId } = attachment;
     const sql = this.ctx.storage.sql;
@@ -982,7 +978,7 @@ export class ConnectBridge {
     const key = exposureScopeKey(placeId, plugin);
     const stored = store.getPluginKv(sql, DAEMON_EXPOSURES_KIND, key);
     const next = JSON.stringify(accepted);
-    let changed = (stored === null ? "[]" : new TextDecoder().decode(stored)) !== next;
+    const changed = (stored === null ? "[]" : new TextDecoder().decode(stored)) !== next;
     if (changed) {
       if (accepted.length === 0) store.deletePluginKv(sql, DAEMON_EXPOSURES_KIND, key);
       else
@@ -993,40 +989,12 @@ export class ConnectBridge {
           new TextEncoder().encode(next).buffer as ArrayBuffer,
         );
     }
-    if (plugin !== undefined) {
-      const legacy = store.getPluginKv(sql, DAEMON_EXPOSURES_KIND, placeId);
-      if (legacy !== null) {
-        const coveredCards = new Set(accepted.map((each) => each.cardId));
-        const coveredHosts = new Set(accepted.map((each) => each.hostname));
-        const oldList = decodeTunnels(JSON.parse(new TextDecoder().decode(legacy)));
-        const kept = oldList.filter((each) => {
-          const card = graph.cards.get(each.cardId);
-          if (card?.placeId !== placeId) return false;
-          if (coveredCards.has(each.cardId) || coveredHosts.has(each.hostname.toLowerCase())) return false;
-          // An immediate `expose([])` from a named plugin clears pre-migration flat-row entries of its own cards.
-          if (plugin !== "legacy" && hasCapability(card, externalCapability(plugin))) return false;
-          return true;
-        });
-        if (kept.length !== oldList.length) {
-          changed = true;
-          if (kept.length === 0) store.deletePluginKv(sql, DAEMON_EXPOSURES_KIND, placeId);
-          else
-            store.putPluginKv(
-              sql,
-              DAEMON_EXPOSURES_KIND,
-              placeId,
-              new TextEncoder().encode(JSON.stringify(kept)).buffer as ArrayBuffer,
-            );
-        }
-      }
-    }
-    if (plugin !== undefined && speaksExposureResult(attachment.protocol ?? "3.0.0"))
-      send(socket, {
-        type: "exposure-result",
-        plugin,
-        accepted: accepted.map(({ cardId, hostname }) => ({ cardId, hostname })),
-        dropped,
-      });
+    send(socket, {
+      type: "exposure-result",
+      plugin,
+      accepted: accepted.map(({ cardId, hostname }) => ({ cardId, hostname })),
+      dropped,
+    });
     if (!changed) return;
     this.exposuresChanged();
   }

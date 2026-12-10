@@ -1,5 +1,5 @@
 {
-  "name": "kitshn-2",
+  "name": "kitshn-workspace",
   "private": true,
   "type": "module",
   "packageManager": "pnpm@12.15.0",

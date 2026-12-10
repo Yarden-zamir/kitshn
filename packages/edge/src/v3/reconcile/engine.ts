@@ -5,7 +5,7 @@ import { cardTarget, inheritanceChain, type Graph } from "@kitshn/core/client";
 import { Option, Schema } from "effect";
 import type { CfObject, Json, Wire } from "../db/store.ts";
 import type { AccessPolicyListing } from "./plan.ts";
-import { ACCESS_KIND as LEGACY_ACCESS_KIND } from "../migrate/import.ts";
+import { ACCESS_KIND as LEGACY_ACCESS_KIND } from "../kernel/kinds.ts";
 import {
   ACCESS_NAME_PREFIX,
   CF_KINDS,

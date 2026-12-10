@@ -514,17 +514,6 @@ describe("scheduled Actions", () => {
     );
   });
 
-  it("keeps the cron and the Run button when an older Worker has no actions.schedules", async () => {
-    const actionSchedules = schedulesOf(async () => null);
-    renderOps({ card: nas, graph: withNas, now: NOW, actionSchedules });
-    const nightly = await screen.findByRole("listitem", { name: "Back up" });
-    await waitFor(() => expect(actionSchedules).toHaveBeenCalled());
-    expect(within(nightly).getByText("0 3 * * * UTC")).toBeTruthy();
-    expect(within(nightly).queryByText(/Next run/)).toBeNull();
-    expect(screen.queryByText(/Next runs are hidden/)).toBeNull();
-    expect(within(nightly).getByRole("button", { name: "Back up" })).toBeTruthy();
-  });
-
   it("says in plain text when the schedules do not load", async () => {
     const actionSchedules = schedulesOf(async () => {
       throw new PluginOpRefused("kitshn is busy.");

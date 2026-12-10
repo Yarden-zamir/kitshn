@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { CardId } from "@kitshn/core/client";
-import { ACCESS_KIND } from "../migrate/import.ts";
+import { ACCESS_KIND } from "../kernel/kinds.ts";
 import {
   BACKOFF_BASE_MS,
   reconcile,

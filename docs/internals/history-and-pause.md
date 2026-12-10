@@ -18,8 +18,5 @@ Every write is a change, Undo reverses a change, and the Pause closes access at 
 
 ## kitshn 2 rules that v3 still cites
 
-These rules describe kitshn 2. v3 does not follow them. They stay because something still cites them: the importer (`packages/edge/src/v3/migrate/`), a kitshn 2 procedure in `docs/operations/`, `docs/user/passes.md`, or a field that v3 carries over from kitshn 2.
+These rules describe kitshn 2. v3 does not follow them. They stay because something still cites them: a kitshn 2 procedure in `docs/operations/`, or a field that v3 carries over from kitshn 2.
 
-- **K-1505** A move joins the revision of the move or drop that started it, when that revision is of the same items, by the same actor, and at most 2 minutes old. Two minutes covers the nudges after a drop. When a move changes a share, the summary is the net summary of the whole revision, because History is the record of who gave access. The server commit does this, so the map, `/api/apply` and agent tools behave the same. An Organize joins nothing. Known limit: any other revision in between starts a new entry. Revisit when drops and their moves split on a busy map.
-- **K-1507** "Undo last change to this card" (or circle) undoes only that item's part of the caller's own newest revision that changed it: `POST /api/undo-item`. The rules of K-1506 hold for the item's part. kitshn refuses it when the rest of the revision depends on the item's part. `GET /api/undo-item` answers with the same rule, so the menu and the undo agree. Only a member with control on the admin card calls it. Agent keys have no undo (K-718).
-- **K-1509** Each whole-revision Undo records where it came from: the toast, History, or the HTTP API. The History row of the undo says it, so an Undo that the owner did not mean shows how it came.

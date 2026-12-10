@@ -57,7 +57,7 @@ jobs:
       - run: pnpm run typecheck
       - run: pnpm run test
       - run: sh -n packages/edge/public/install && sh -n packages/edge/public/join
-      - run: pnpm --filter @kitshn/edge run build:v3
+      - run: pnpm --filter @kitshn/edge run build
       - name: The kitshn types build, and the .d.ts has no imports (K-801)
         working-directory: packages/kitshn
         run: |
@@ -187,10 +187,6 @@ jobs:
             gh release create edge "$out"/* --prerelease --latest=false --target "$KITSHN_SHA" \
               --title "kitshn v3 edge" --notes "kitshn v3 Worker bundle, daemon and CLI from $KITSHN_SHA."
           fi
-          # The rolling edge release must not keep the raw daemons of older releases.
-          for daemon in kitshn-linux-arm64 kitshn-linux-x64 kitshn-darwin-arm64 kitshn-darwin-x64 kitshn-windows-x64.exe; do
-            gh release delete-asset edge "$daemon" --yes 2>/dev/null || true
-          done
 
   deploy:
     if: (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && !inputs.pr)) && github.ref == 'refs/heads/main'

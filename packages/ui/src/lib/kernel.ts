@@ -21,7 +21,7 @@ import {
 import { DURATION_ORDER, type DeployPart } from "../ask/model.ts";
 import { isRedirectResponse } from "./op.ts";
 
-/** The `ui_layout` scope of the Rooms map. It matches `LAYOUT_SCOPE` of packages/edge/src/v3/migrate/import.ts. */
+/** The `ui_layout` scope of the Rooms map. */
 export const LAYOUT_SCOPE = "map";
 
 export interface KernelState {
@@ -31,7 +31,6 @@ export interface KernelState {
   readonly memberEdges: readonly { readonly setId: MemberId; readonly memberId: MemberId }[];
   readonly wires: readonly Wire[];
   readonly uiLayout: Readonly<Record<string, unknown>>;
-  readonly paused: boolean;
   /** `lockdown` also closes public cards behind Access (K-1504). */
   readonly pauseMode: PauseMode;
   /** The leaf Member of the viewer. */
@@ -39,14 +38,14 @@ export interface KernelState {
   /** The viewer reads the whole map through the top Room. Only such a viewer writes the layout. */
   readonly admin: boolean;
   readonly pendingAsksCount: number;
-  /** Optional warm cached site metadata per visible card id (omitted by older Workers). */
-  readonly siteMeta?: Readonly<Record<string, unknown>>;
-  /** The recipe `needs` between visible cards (app card → the cards that it needs). Omitted by older Workers. */
-  readonly recipeNeeds?: Readonly<Record<string, readonly CardId[]>>;
-  /** The Compose cards with a health problem; a missing card is healthy (omitted by older Workers). */
-  readonly cardHealth?: Readonly<Record<string, CardHealth>>;
-  /** The cards with expiring or expired keys or failing checks (`cardAlerts` of `/api/state`). */
-  readonly cardAlerts?: Readonly<Record<string, CardAlerts>>;
+  /** Warm cached site metadata per visible card id. */
+  readonly siteMeta: Readonly<Record<string, unknown>>;
+  /** The recipe `needs` between visible cards (app card → the cards that it needs). */
+  readonly recipeNeeds: Readonly<Record<string, readonly CardId[]>>;
+  /** The Compose cards with a health problem; a missing card is healthy. */
+  readonly cardHealth: Readonly<Record<string, CardHealth>>;
+  /** The cards with expiring or expired keys or failing checks; a missing card has none. */
+  readonly cardAlerts: Readonly<Record<string, CardAlerts>>;
 }
 
 export const ASK_STATES = ["pending", "approved", "denied", "expired"] as const;
@@ -145,10 +144,7 @@ const isPlaceChoice = (value: unknown): value is KernelPlaceChoice =>
   typeof value.online === "boolean" &&
   typeof value.canApprove === "boolean";
 
-/**
- * Checks one Ask of `GET /api/asks/pending` or `GET /api/asks/<askId>`. The machine fields are optional on the
- * wire (an older Worker omits them) and decode to null when absent.
- */
+/** Checks one Ask of `GET /api/asks/pending` or `GET /api/asks/<askId>`. */
 export function decodeAsk(value: unknown): KernelAsk {
   const ok =
     isRecord(value) &&
@@ -172,7 +168,7 @@ export function decodeAsk(value: unknown): KernelAsk {
         isRecord(entry) && isRequirement(entry.requirement) && typeof entry.needsPasskey === "boolean",
     );
   if (!ok) throw new Error("The answer is not a kernel Ask");
-  const { placeRunsOn = null, choices = null, chosenPlaceId = null, deploy = null } = value;
+  const { placeRunsOn, choices, chosenPlaceId, deploy } = value;
   if (!stringOrNull(placeRunsOn)) throw new Error("The Ask placeRunsOn is not a string");
   if (choices !== null && !(Array.isArray(choices) && choices.every(isPlaceChoice)))
     throw new Error("The Ask choices are not machine choices");
@@ -180,5 +176,5 @@ export function decodeAsk(value: unknown): KernelAsk {
   // The outer shape only: the Worker owns the deploy view (`deployView` of kernel/asks.ts).
   if (deploy !== null && !(isRecord(deploy) && Array.isArray(deploy.wires) && Array.isArray(deploy.rooms)))
     throw new Error("The Ask deploy part is not a deploy view");
-  return { ...value, placeRunsOn, choices, chosenPlaceId, deploy } as unknown as KernelAsk;
+  return value as unknown as KernelAsk;
 }

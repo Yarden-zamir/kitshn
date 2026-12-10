@@ -36,7 +36,6 @@ coordinator thread ── briefs ──► parallel agents (own worktree, own br
 - The areas of the code, which a brief names so that an agent knows where its feature lands:
   - `packages/core/` (pure 4-noun graph, `effectiveAudience`, Access compiler, K-105, `OpRegistry`)
   - `packages/edge/src/v3/db/` (SQLite DO schema, migrations, store)
-  - `packages/edge/src/v3/migrate/` (in-place v2 → v3 DO importer & audience diff)
   - `packages/edge/src/v3/kernel/` (HTTP router, `/op`, `/op/passkey/*`, `/mcp`, WS, reconciler, edge plugins)
   - `packages/ui/` (React 19 Rooms map, primitives, standalone `/ask/<askId>` entry)
   - `packages/daemon/` (Bun daemon, `/connect`, local socket, machine plugins)

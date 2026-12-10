@@ -7,8 +7,6 @@ import {
   roomTarget,
   targetKey,
   type Card,
-  type CardAlerts,
-  type CardHealth,
   type CardId,
   type Graph,
   type KernelCall,
@@ -372,9 +370,6 @@ const NO_CARDS: ReadonlySet<CardId> = new Set();
 const NO_ENDS: ReadonlySet<EdgeEnd> = new Set();
 const NO_CHECKS: ReadonlyMap<CardId, AppEnvCheck> = new Map();
 const NO_MOVES: readonly PendingMove[] = [];
-const NO_NEEDS: Readonly<Record<string, readonly CardId[]>> = {};
-const NO_HEALTH: Readonly<Record<string, CardHealth>> = {};
-const NO_ALERTS: Readonly<Record<string, CardAlerts>> = {};
 const NO_ROOMS: ReadonlySet<RoomId> = new Set();
 
 /** `set` with `id` added, or removed when it is there. */
@@ -957,8 +952,7 @@ export function RoomsMap(props: RoomsMapProps) {
     [graph, spotlight, search],
   );
   const [checks, setChecks] = useState<ReadonlyMap<CardId, AppEnvCheck>>(NO_CHECKS);
-  const recipeNeeds = snapshot.recipeNeeds ?? NO_NEEDS;
-  const cardHealth = snapshot.cardHealth ?? NO_HEALTH;
+  const { recipeNeeds, cardHealth } = snapshot;
   const prepared = useMemo(
     () => prepareLens({ graph, now, lens, overlays, override, recipeNeeds, cardHealth, checks, activity }),
     [graph, now, lens, overlays, override, recipeNeeds, cardHealth, checks, activity],
@@ -2634,7 +2628,7 @@ export function RoomsMap(props: RoomsMapProps) {
         landed={landed === item.rect.id}
         activity={activity.get(card.id)}
         health={healthOf(cardHealth, card.id)}
-        alerts={alertsOf(snapshot.cardAlerts ?? NO_ALERTS, card.id)}
+        alerts={alertsOf(snapshot.cardAlerts, card.id)}
         onMenu={onCardMenu}
         display={displayOf(layout, card)}
         siteMeta={store.siteMeta}

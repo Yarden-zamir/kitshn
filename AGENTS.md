@@ -15,7 +15,6 @@ Local skills in `.claude/skills/`:
 - `kitshn-ui`: the UI standard (tick3d neo-brutalism, React 19, pure CSS tokens). Use it for all UI work.
 - `kitshn-pr-flow`: from branch to merged PR (`PLAN.md`, draft PR, `### Decisions`, `pnpm run check`, `scripts/queue-pr.sh`).
 - `kitshn-coordinate`: rules for a coordinator that briefs subagents and protects live Cloudflare and Access state.
-- `kitshn-migrate-v3`: the live kitshn 2 to v3 migration of a Worker, its daemons and its app repos.
 - `kitshn`: a link to `packages/kitshn/skill/SKILL.md`, the skill for app repos.
 
 ## Packages
@@ -23,7 +22,7 @@ Local skills in `.claude/skills/`:
 It is a pnpm workspace. Run `pnpm install`, then `pnpm run check` (format, lint, typecheck, tests) before a push. The daemon tests run on Bun, so `bun` must be on the path.
 
 - `packages/core`: the pure v3 core. It holds the model, the card capabilities, `effectiveAudience`, the rule, the Access compiler, the K-105 guard and the `OpRegistry`. The `./client` export is type-only, so the UI bundle has no `effect`. The `/ask` bundle (15 KB budget) carries every export of a core module that it shares with the map, so keep `model.ts` free of imports from `card.ts`, and keep tables such as `CAPABILITY_RULES` out of `card.ts`.
-- `packages/edge`: the Worker and its Durable Object, in `src/v3/` (`kernel/`, `plugins/`, `reconcile/`, `db/`, `migrate/`, `shared/`). `shared/` holds the modules that the daemon and the UI import through the package exports. `migrate/v2/` holds the kitshn 2 state shapes that only the importer reads. Tests run in workerd (`@cloudflare/vitest-plugin`) and sign Access tokens with a test key, so a route test goes through the real JWT check.
+- `packages/edge`: the Worker and its Durable Object, in `src/v3/` (`kernel/`, `plugins/`, `reconcile/`, `db/`, `shared/`). `shared/` holds the modules that the daemon and the UI import through the package exports. Tests run in workerd (`@cloudflare/vitest-plugin`) and sign Access tokens with a test key, so a route test goes through the real JWT check.
 - `packages/ui`: the React 19 + Vite UI, with three entries: the map (`index.html`), the approval page (`ask.html`) and the device invite page (`join.html`, its own build below `/join/`). The card panel builds one section per capability of a card, so a new capability gets its own section and no code switches on a card type. `/ask` loads `primitives.css` but not `controls.css`: put a new style of a field, menu, dialog or chip in `controls.css`, or the `/ask` bundle grows past its budget.
 - Never call `window.open` after an `await` or outside a click handler: Chrome, Safari and Firefox block the popup. A UI call that meets an Access redirect waits on `subscribeLoginPrompt` (`packages/ui/src/lib/op.ts`), and only the click on that prompt opens the login popup.
 - `packages/kitshn`: the recipe package and the app CLI. The CLI is in `src/v3/`; the top-level files of `src/` are its helpers and the public types (`index.ts`). `src/v3/commands.ts` is the command registry that help, Tab completion and "did you mean" read: a new command or flag goes there and in `OPTIONS` of `cli.ts` (`help.test.ts` checks both ways).
@@ -44,7 +43,7 @@ It is a pnpm workspace. Run `pnpm install`, then `pnpm run check` (format, lint,
 ## Build, release and deploy
 
 - CI is `.github/workflows/edge.yml`. On a push to `main`, it publishes the release `edge-<sha12>` and the rolling release `edge`. Then it deploys the Worker through `packages/edge/public/install` with the `kitshn-edge` GitHub Environment. `build-release` runs the code of the commit with a read-only token; only `publish` holds `contents: write`, and it checks nothing out and runs only `gh release`. Keep every build step out of `publish`.
-- `pnpm --filter @kitshn/edge run build` (or `build:v3`, the same script) writes the Worker bundle `packages/edge/dist/kitshn-v3-edge.tar.gz`. Pass it to the bootstrap with `KITSHN_BUNDLE=<path>`. The release publishes it under the name `kitshn-edge.tar.gz`, which the bootstrap downloads.
+- `pnpm --filter @kitshn/edge run build` writes the Worker bundle `packages/edge/dist/kitshn-v3-edge.tar.gz`. Pass it to the bootstrap with `KITSHN_BUNDLE=<path>`. The release publishes it under the name `kitshn-edge.tar.gz`, which the bootstrap downloads.
 - `packages/edge/public/join` is the machine join script (K-602). `packages/edge/public/install` is the bootstrap script (K-1201).
 
 ## Local development
