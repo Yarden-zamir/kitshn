@@ -36,7 +36,8 @@ interface View {
  * studio in its card panel. `endpoint`: the card panel of the proxy Anthropic API, its addresses and config.
  * `capabilities`: the Capabilities section of riffle. `add-capability`: its `+ Add capability` menu open. `lan-card`:
  * the wiki on the LAN machine attic, with its `LAN · Everyone` badge. `lan-machine`: attic with its ingress control.
- * `edge-card`: the card panel of place-edge.
+ * `edge-card`: the card panel of place-edge. `events`: the Events section of the repo card example/riffle, its
+ * subscriptions and deliveries. `who-auto`: the Who panel with its Auto sets group open on Docker.
  * `drop-over`: a file dragged from the desktop over Games, with its drop frame and pill. `drop-dialog`: the drop dialog
  * of that file once it lands.
  * `deployments`: the release history of riffle. `rollback`: the confirm of a rollback to a kept release. `drift`: the
@@ -60,6 +61,8 @@ type Shot =
   | "history"
   | "history-split"
   | "who"
+  | "who-auto"
+  | "events"
   | "who-lens"
   | "who-group"
   | "wizard"
@@ -108,6 +111,7 @@ const UI_SHOTS = [
   "lan-card",
   "lan-machine",
   "edge-card",
+  "events",
   "endpoint",
   "hoist",
   "flight",
@@ -159,6 +163,7 @@ const VIEWS: readonly View[] = [
       "history",
       "history-split",
       "who",
+      "who-auto",
       "who-lens",
       "who-group",
       "wizard",
@@ -177,6 +182,7 @@ const VIEWS: readonly View[] = [
       ...EXEC_SHOTS,
       "history",
       "who",
+      "who-auto",
       "who-lens",
       "who-group",
       "wizard",
@@ -290,10 +296,17 @@ async function shootHistory(page: Page, split: boolean) {
   }
 }
 
-async function shootWho(page: Page, shot: "who" | "who-lens" | "who-group" | "wizard") {
+async function shootWho(page: Page, shot: "who" | "who-auto" | "who-lens" | "who-group" | "wizard") {
   await page.locator(".topbar").getByRole("button", { name: "Who", exact: true }).click();
   const panel = page.getByRole("dialog", { name: /^Who/ });
   const list = panel.getByRole("listbox", { name: "Members" });
+  if (shot === "who-auto") {
+    await list.getByRole("button", { name: /Auto sets/ }).click();
+    await list.getByRole("group", { name: "Auto sets" }).scrollIntoViewIfNeeded();
+    // A phone shows one pane: picking Docker there would hide the directory.
+    if ((page.viewportSize()?.width ?? 0) > 720) await list.getByRole("option", { name: /^Docker/ }).click();
+    return;
+  }
   if (shot === "wizard") {
     await panel.getByRole("button", { name: "+ Add member" }).click();
     const wizard = page.getByRole("dialog", { name: /^New Member/ });
@@ -434,6 +447,11 @@ async function shootUi(page: Page, shot: (typeof UI_SHOTS)[number]) {
       .evaluate((group) => group.scrollIntoView({ block: "nearest" }));
   } else if (shot === "edge-card") {
     await openCard(page, "Cloudflare edge");
+  } else if (shot === "events") {
+    const panel = await openCard(page, "example/riffle");
+    const events = panel.getByRole("region", { name: "Events" });
+    await events.getByRole("list", { name: "Deliveries" }).waitFor();
+    await events.scrollIntoViewIfNeeded();
   } else if (shot === "machine-card") {
     const panel = await openCard(page, "studio");
     await panel.getByRole("list", { name: "Loaded plugins" }).scrollIntoViewIfNeeded();
@@ -504,7 +522,13 @@ async function shoot(page: Page, shot: Shot) {
     await shootUi(page, shot as (typeof UI_SHOTS)[number]);
     return page.waitForTimeout(400);
   }
-  if (shot === "who" || shot === "who-lens" || shot === "who-group" || shot === "wizard") {
+  if (
+    shot === "who" ||
+    shot === "who-auto" ||
+    shot === "who-lens" ||
+    shot === "who-group" ||
+    shot === "wizard"
+  ) {
     await shootWho(page, shot);
     return page.waitForTimeout(400);
   }
