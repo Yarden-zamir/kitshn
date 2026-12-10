@@ -14,6 +14,8 @@ import {
   type Target,
   type WireGrant,
   isPlaceCard,
+  isSelfReportedSet,
+  SELF_REPORTED_SET_MESSAGE,
 } from "@kitshn/core";
 import { Schema } from "effect";
 import { expiresInMs, type Suggest } from "../../../../kitshn/src/v3/recipe.ts";
@@ -111,7 +113,12 @@ export function resolveSuggest(graph: Graph, suggest: Suggest | null | undefined
           whoKind: "member",
           memberId,
           create: null,
-          skipped: memberId === null ? `no Member named ${who.name}` : null,
+          skipped:
+            memberId === null
+              ? `no Member named ${who.name}`
+              : isSelfReportedSet(graph.members.get(memberId))
+                ? `${who.name} ${SELF_REPORTED_SET_MESSAGE}`
+                : null,
         });
         break;
       }
@@ -190,6 +197,9 @@ export const defaultWires = (wires: readonly SuggestedWireView[]): ApprovedWire[
 export function approvedWireProblem(graph: Graph, wire: ApprovedWire): string | null {
   if ("memberId" in wire.who && !graph.members.has(wire.who.memberId))
     return `No Member ${wire.who.memberId}.`;
+  for (const memberId of ["memberId" in wire.who ? wire.who.memberId : null, wire.asks])
+    if (memberId !== null && isSelfReportedSet(graph.members.get(memberId)))
+      return `${nameOf(graph, memberId)} ${SELF_REPORTED_SET_MESSAGE}.`;
   if ("create" in wire.who) {
     const { verifier, externalId } = wire.who.create;
     if (verifier === "person" && !/^[^\s@]{1,64}@[^\s@]{1,253}$/.test(externalId))

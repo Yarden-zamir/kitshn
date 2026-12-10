@@ -2,6 +2,7 @@
 // input with these schemas; the UI and the CLI import only the types, through `@kitshn/core/client`.
 import { Schema } from "effect";
 import { EVENT_TYPES, EventEnvelopeSchema } from "./events.ts";
+import { CAPABILITY_CONFIG_MAX_CHARS } from "./capability-config.ts";
 import { CardIdSchema as CardId, IdSchema as Id, RunOnTargetSchema, TimeSchema as Time } from "./ops.ts";
 
 const RoomId = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,159}$/));
@@ -42,7 +43,11 @@ export const HandlerSchema = Schema.Union([
   Schema.Struct({
     kind: Schema.Literal("op"),
     op: Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9-]*\.[a-z][a-z0-9_]*$/)),
-    input: Schema.Record(Schema.String, Schema.Json),
+    input: Schema.Record(Schema.String, Schema.Json).check(
+      Schema.makeFilter((input: object) => JSON.stringify(input).length <= CAPABILITY_CONFIG_MAX_CHARS, {
+        expected: `an input of at most ${CAPABILITY_CONFIG_MAX_CHARS} characters of JSON`,
+      }),
+    ),
   }),
 ]);
 export type Handler = typeof HandlerSchema.Type;
@@ -115,11 +120,20 @@ const DeliveryView = Schema.Struct({
   updatedAt: Time,
 });
 
+/** A snooze waits at least 10 s, and one delivery snoozes at most `MAX_SNOOZES` times, so a handler cannot spin. */
+export const MIN_SNOOZE_MS = 10_000;
+export const MAX_SNOOZES = 50;
+/** The subscriptions that one Member may hold. */
+export const MAX_SUBSCRIPTIONS_PER_MEMBER = 100;
+
 /** What a handler reports at its end. `retry` spends an attempt; `snooze` waits without one; `term` dead-letters. */
 export const OutcomeSchema = Schema.Union([
   Schema.Struct({ _tag: Schema.Literal("ack") }),
   Schema.Struct({ _tag: Schema.Literal("retry"), delay: Schema.optionalKey(Duration) }),
-  Schema.Struct({ _tag: Schema.Literal("snooze"), delay: Duration }),
+  Schema.Struct({
+    _tag: Schema.Literal("snooze"),
+    delay: Schema.Int.check(Schema.isBetween({ minimum: MIN_SNOOZE_MS, maximum: 7 * 24 * 60 * MINUTE })),
+  }),
   Schema.Struct({ _tag: Schema.Literal("term"), reason: Schema.String.check(Schema.isMaxLength(1000)) }),
 ]);
 export type Outcome = typeof OutcomeSchema.Type;
@@ -142,6 +156,8 @@ interface EventOpDef<I extends Schema.Top, O extends Schema.Top> {
   readonly read?: true;
   /** The op only takes work away, so it runs during a Pause (K-1504). */
   readonly lowersAccess?: true;
+  /** Only a machine calls it, with its own service token: no agent tool offers it. */
+  readonly machineOnly?: true;
 }
 const defineEventOp = <I extends Schema.Top, O extends Schema.Top>(def: EventOpDef<I, O>) => def;
 
@@ -158,6 +174,7 @@ export const eventOps = {
       causationId: Schema.optionalKey(Id),
     }),
     output: Schema.Struct({ id: Id, deliveries: Count, skipped: Count }),
+    machineOnly: true,
     description:
       "Publish an event about a card. Only the machine that runs the card publishes a machine event; kitshn publishes the rest itself.",
   }),
@@ -221,12 +238,14 @@ export const eventOps = {
         }),
       ),
     }),
+    machineOnly: true,
     description:
       "For a machine: lease the next delivery that it should run, for 2 minutes. Each lease counts a new attempt.",
   }),
   "deliveries.heartbeat": defineEventOp({
     input: Schema.Struct({ ...Lease.fields, checkpoint: Schema.optionalKey(Checkpoint) }),
     output: Schema.Struct({ status: Schema.Literals(["ok", "fenced", "canceled"]) }),
+    machineOnly: true,
     description:
       "For a machine: extend the lease of a running delivery and keep a checkpoint. fenced or canceled: stop the handler.",
   }),
@@ -237,6 +256,7 @@ export const eventOps = {
       checkpoint: Schema.optionalKey(Checkpoint),
     }),
     output: Schema.Struct({ status: Schema.Literals(["ok", "fenced"]) }),
+    machineOnly: true,
     description: "For a machine: end the lease of a delivery with ack, retry, snooze or term.",
   }),
 };

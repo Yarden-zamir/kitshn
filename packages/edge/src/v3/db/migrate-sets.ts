@@ -10,7 +10,6 @@ import {
   PLACE_SETS,
   isJsonObject,
   labelSetId,
-  type AutoSet,
 } from "@kitshn/core/client";
 
 /** The labels of a `place` config as `place.set_labels` wrote them: `machine.labels`, else `labels`. */
@@ -32,12 +31,36 @@ export function setOfLabel(label: string): { readonly id: string; readonly name:
   return { id: labelSetId(label), name: label };
 }
 
-/** Writes an automated set row. A row that already holds its id fails the migration loudly. */
-export const insertAutoSet = (set: AutoSet) =>
-  `INSERT INTO members (id, kind, verifier, external_id, identity, body, managed_by)
-   VALUES ('${set.id}', 'set', NULL, NULL, 0, '${JSON.stringify({ name: set.name })}', '${JSON.stringify(set.managedBy)}')`;
-
-export const AUTO_SET_ROWS = AUTO_SETS.map(insertAutoSet);
+/**
+ * Writes the automated set rows. A plain set that already holds one of their ids becomes that automated set: its
+ * Wires stay, and its old edges go, because its keeper fills it (the kernel triggers, the labels below, each daemon).
+ * A leaf or an identity with such an id fails the migration loudly, as the `everyone` row of schema 4 does.
+ */
+export function insertAutoSets(sql: SqlStorage): void {
+  for (const set of AUTO_SETS) {
+    const [held] = sql
+      .exec<{ kind: string; identity: number }>("SELECT kind, identity FROM members WHERE id = ?", set.id)
+      .toArray();
+    const body = JSON.stringify({ name: set.name });
+    const managedBy = JSON.stringify(set.managedBy);
+    if (held === undefined) {
+      sql.exec(
+        `INSERT INTO members (id, kind, verifier, external_id, identity, body, managed_by)
+         VALUES (?, 'set', NULL, NULL, 0, ?, ?)`,
+        set.id,
+        body,
+        managedBy,
+      );
+      continue;
+    }
+    if (held.kind !== "set" || held.identity === 1)
+      throw new Error(
+        `schema 12 needs the member id ${set.id} for an automated set, and a ${held.kind} holds it`,
+      );
+    sql.exec("UPDATE members SET body = ?, managed_by = ? WHERE id = ?", body, managedBy, set.id);
+    sql.exec("DELETE FROM member_edges WHERE set_id = ?", set.id);
+  }
+}
 
 /** Moves the labels of every `place` card into sets, then drops them from the config. */
 export function migratePlaceLabels(sql: SqlStorage): void {

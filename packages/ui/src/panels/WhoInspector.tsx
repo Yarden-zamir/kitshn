@@ -2,7 +2,9 @@
 // engine), its account and groups or, for an account or a group, its sign-ins or members, and its revoke or delete.
 // Every change shows its matrix diff (`MatrixDiff`) and the local K-105 check before it runs.
 import {
+  DEPLOY_SET_ID,
   EVERYONE_MEMBER_ID,
+  isSelfReportedSet,
   LEVELS,
   KITSHN_ROOM_ID,
   childrenOf,
@@ -157,11 +159,15 @@ export function WhoInspector(props: WhoInspectorProps) {
   const account = member.kind === "identity" ? member : null;
   /** An account or a group: the Inspector edits its children. */
   const holder = account ?? group;
+  /** An automated set (`all:people`, `place:docker`): its keeper holds its members, so nothing here edits it. */
+  const automated = group?.managedBy !== undefined;
+  /** A `place` set holds what each daemon reports of itself: it picks machines and takes no Wire. */
+  const reported = isSelfReportedSet(group ?? undefined);
   const menu: MenuItem[] = [
     ...((leaf !== null || account !== null) && !everyone
       ? [{ id: "join", label: "Add to group…", onSelect: () => setOpen({ kind: "add-group" }) }]
       : []),
-    ...(!everyone
+    ...(!everyone && !automated
       ? [{ id: "edit", label: "Edit identity…", onSelect: () => props.onEditMember(member.id) }]
       : []),
     {
@@ -179,7 +185,11 @@ export function WhoInspector(props: WhoInspectorProps) {
           },
         ]
       : []),
-    ...(!everyone && leaf?.verifier !== "place" && leaf?.verifier !== "token"
+    ...(!everyone &&
+    !automated &&
+    member.id !== DEPLOY_SET_ID &&
+    leaf?.verifier !== "place" &&
+    leaf?.verifier !== "token"
       ? [
           {
             id: "delete",
@@ -193,7 +203,9 @@ export function WhoInspector(props: WhoInspectorProps) {
 
   // `wire.set` needs control on the target, which the composer picks; a Pause refuses it on every target.
   const paused = snapshot.pauseMode !== "off";
-  const grantButton = (
+  const grantButton = reported ? (
+    <span className="muted">{`${member.name} picks machines for runOn and holds no Wire.`}</span>
+  ) : (
     <Button
       size="sm"
       variant="primary"
@@ -407,6 +419,7 @@ export function WhoInspector(props: WhoInspectorProps) {
           snapshot={snapshot}
           now={now}
           group={holder}
+          readOnly={automated}
           sending={sending}
           onSelect={props.onSelect}
           onSave={(call) => send([call])}
@@ -794,7 +807,10 @@ function LeafGroups(props: {
   const { graph, snapshot, now, member, open } = props;
   const groups = memberGroupsOf(graph, member.id);
   const others = [...graph.members.values()]
-    .filter((each): each is SetMember => each.kind === "set" && !each.memberIds.includes(member.id))
+    .filter(
+      (each): each is SetMember =>
+        each.kind === "set" && each.managedBy === undefined && !each.memberIds.includes(member.id),
+    )
     .sort((a, b) => a.name.localeCompare(b.name));
   // A leaf sits in one account at most, so only a leaf with none may join one.
   const accounts =
@@ -845,14 +861,16 @@ function LeafGroups(props: {
         {groups.direct.map((set) => (
           <span key={set.id} className="who-group-chip">
             <MemberChip member={set} nav={{ onHighlightMember: props.onSelect }} />
-            <Button
-              size="sm"
-              icon
-              aria-label={`Remove from ${set.name}`}
-              onClick={() => props.onOpen({ kind: "leave", set })}
-            >
-              ✕
-            </Button>
+            {set.managedBy === undefined && (
+              <Button
+                size="sm"
+                icon
+                aria-label={`Remove from ${set.name}`}
+                onClick={() => props.onOpen({ kind: "leave", set })}
+              >
+                ✕
+              </Button>
+            )}
           </span>
         ))}
         {groups.indirect.map(({ set, via }) => (
@@ -928,6 +946,8 @@ function GroupEditor(props: {
   readonly snapshot: RoomsSnapshot;
   readonly now: number;
   readonly group: HolderMember;
+  /** An automated set: its members show, and only its keeper changes them. */
+  readonly readOnly: boolean;
   readonly sending: boolean;
   readonly onSelect: (memberId: MemberId) => void;
   readonly onSave: (call: Call) => Promise<boolean>;
@@ -953,7 +973,7 @@ function GroupEditor(props: {
         blocked: takenBy === null ? null : `In ${takenBy.name}`,
       }))
     : [...graph.members.values()]
-        .filter((each) => each.id !== group.id)
+        .filter((each) => each.id !== group.id && !isSelfReportedSet(each))
         .sort((a, b) => a.name.localeCompare(b.name))
         .map((each) => ({
           member: each,
@@ -976,9 +996,13 @@ function GroupEditor(props: {
     <section className="who-section" aria-label={title} onKeyDown={onKeyDown}>
       <div className="who-sec-head">
         <span className="label">{`${title} (${draft.length})`}</span>
-        <Button size="sm" pressed={adding} onClick={() => setAdding(!adding)}>
-          {account ? "+ Link a sign-in" : "+ Add a member"}
-        </Button>
+        {props.readOnly ? (
+          <Tag tone="stone">Kept by kitshn</Tag>
+        ) : (
+          <Button size="sm" pressed={adding} onClick={() => setAdding(!adding)}>
+            {account ? "+ Link a sign-in" : "+ Add a member"}
+          </Button>
+        )}
       </div>
       <ul className="who-members">
         {rows.length === 0 && (
@@ -1003,7 +1027,7 @@ function GroupEditor(props: {
                 </span>
               </button>
               {id === EVERYONE_MEMBER_ID && <Tag tone="coral">Public · anyone on the internet</Tag>}
-              {state === "remove" ? (
+              {props.readOnly ? null : state === "remove" ? (
                 <Button size="sm" onClick={() => setDraft([...draft, id])}>
                   Keep
                 </Button>
@@ -1126,6 +1150,16 @@ function DangerZone(props: {
             Managed by <CardChip card={placeCard} nav={props.nav} />. Remove this machine from the Machines
             panel to revoke its identity.
           </span>
+        </p>
+      </section>
+    );
+  if ((member.kind === "set" && member.managedBy !== undefined) || member.id === DEPLOY_SET_ID)
+    return (
+      <section className="who-section who-danger" aria-label="Danger zone">
+        <p className="panel-note">
+          {member.id === DEPLOY_SET_ID
+            ? "Deploys pick their machines from this set, so it stays. Take machines out of it instead."
+            : "kitshn keeps this set, so it stays."}
         </p>
       </section>
     );

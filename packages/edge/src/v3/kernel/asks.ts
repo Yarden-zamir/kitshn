@@ -22,7 +22,8 @@ import {
 import { Schema } from "effect";
 import * as store from "../db/store.ts";
 import { cardTitle, nameOf } from "./graph.ts";
-import { matchingPlaces, runOnText, type PlaceRuntimeInfo } from "./placement.ts";
+import { PluginError } from "../plugins/contract.ts";
+import { matchingPlaces, runOnText, type PlaceCandidate, type PlaceRuntimeInfo } from "./placement.ts";
 import { SuggestedWireView, cardRooms } from "./suggest.ts";
 
 /** A pending Ask expires after a day. */
@@ -244,7 +245,15 @@ export function askView(ask: store.Ask, graph: Graph, now: number, options?: Ask
   let choices: AskPlaceChoice[] | null = null;
   if (spec.placeCriteria !== undefined) {
     const statusOf = options?.machineStatus ?? (() => ({ online: false, version: null, os: null }));
-    const matches = matchingPlaces(graph, spec.placeCriteria.runsOn, statusOf);
+    // A `runsOn` that names no Member now, such as a label of an Ask from before schema 12, offers no machine; the
+    // Approval page then says which sets to add a machine to, and the answer names the problem.
+    let matches: readonly PlaceCandidate[];
+    try {
+      matches = matchingPlaces(graph, spec.placeCriteria.runsOn, statusOf);
+    } catch (error) {
+      if (!(error instanceof PluginError)) throw error;
+      matches = [];
+    }
     choices = matches.map((place) => {
       const canApprove =
         options?.viewer === undefined

@@ -115,13 +115,15 @@ export const statsTools: readonly McpTool[] = statsOpNames.map((name) =>
   tool(name, statsOps[name].input, { description: statsOps[name].description, read: true }),
 );
 
-/** The event ops: subscriptions and deliveries that an agent manages like any tool. */
-export const eventTools: readonly McpTool[] = eventOpNames.map((name) =>
-  tool(name, eventOps[name].input, {
-    description: eventOps[name].description,
-    read: eventOps[name].read === true,
-  }),
-);
+/** The event ops that an agent manages like any tool; the lease ops and `events.publish` are for machines only. */
+export const eventTools: readonly McpTool[] = eventOpNames
+  .filter((name) => !("machineOnly" in eventOps[name]))
+  .map((name) =>
+    tool(name, eventOps[name].input, {
+      description: eventOps[name].description,
+      read: eventOps[name].read === true,
+    }),
+  );
 
 /**
  * The ops of the `compose` machine plugin that an agent runs to keep an app up (#384). A machine op reaches the Worker

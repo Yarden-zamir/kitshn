@@ -911,6 +911,44 @@ describe("migrateV3", () => {
       expect(sql.exec("SELECT count(*) AS n FROM deliveries").one()).toEqual({ n: 0 });
     }));
 
+  it("takes a plain set that holds an automated id into schema 12, and refuses a leaf that holds one", async () => {
+    await withDbAt(11, (sql, storage) => {
+      putMember(sql, set("all:people"));
+      putMember(sql, {
+        id: "ana",
+        kind: "leaf",
+        verifier: "person",
+        externalId: "ana@example.com",
+        body: {},
+      });
+      putMember(sql, { id: "bot", kind: "leaf", verifier: "token", externalId: "bot.access", body: {} });
+      addMemberEdge(sql, "all:people", "bot");
+      putRoom(sql, room("team"));
+      putWire(sql, wire("w-people", { who: "all:people" }));
+      // A place card with labels and no leaf loses its labels and joins no set.
+      putCard(
+        sql,
+        fixture("lone", { roomId: "team", capabilities: { place: { kind: "machine", labels: ["gpu"] } } }),
+      );
+      expect(migrateV3(storage)).toBe(12);
+      expect(getMember(sql, "all:people")).toMatchObject({ managedBy: { plugin: "kernel", key: "people" } });
+      expect([...store.membersOf(sql, "all:people")]).toEqual(["ana"]);
+      expect(getWire(sql, "w-people")).toMatchObject({ who: "all:people" });
+      expect(getCard(sql, "lone")?.capabilities["place"]?.config).toEqual({ kind: "machine" });
+      expect([...store.membersOf(sql, "place:gpu")]).toEqual([]);
+    });
+    await withDbAt(11, (sql, storage) => {
+      putMember(sql, {
+        id: "place:gpu",
+        kind: "leaf",
+        verifier: "person",
+        externalId: "gpu@example.com",
+        body: {},
+      });
+      expect(() => migrateV3(storage)).toThrow("needs the member id place:gpu");
+    });
+  });
+
   it("refuses a schema version newer than the code", () =>
     withDb((sql, storage) => {
       sql.exec("UPDATE meta SET value = ? WHERE key = 'v3_schema_version'", String(V3_SCHEMA_VERSION + 1));

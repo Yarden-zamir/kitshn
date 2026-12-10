@@ -282,6 +282,23 @@ describe("WhoPanel", () => {
     expect(devices.revoke).toHaveBeenCalledWith("claude-laptop");
   });
 
+  it("shows an automated set read-only, and keeps a place set off Wires and Deploy machines from Delete", async () => {
+    const { inspector, open } = setup();
+    await open("Docker");
+    expect(within(inspector).getByText("Kept by kitshn")).toBeTruthy();
+    expect(within(inspector).queryByRole("button", { name: "+ Add a member" })).toBeNull();
+    expect(within(inspector).queryByRole("button", { name: /^Remove / })).toBeNull();
+    expect(within(inspector).queryByRole("button", { name: /Delete group/ })).toBeNull();
+    expect(within(inspector).queryByRole("button", { name: /Edit identity/ })).toBeNull();
+    expect(within(inspector).queryByRole("button", { name: "+ Grant access" })).toBeNull();
+    expect(
+      within(inspector).getAllByText("Docker picks machines for runOn and holds no Wire.").length,
+    ).toBeGreaterThan(0);
+    await open("Deploy machines");
+    expect(within(inspector).getByRole("button", { name: "+ Add a member" })).toBeTruthy();
+    expect(within(inspector).queryByRole("button", { name: /Delete group/ })).toBeNull();
+  });
+
   it("deletes a person through member.delete after its preview", async () => {
     const { inspector, open, store } = setup();
     await open("sam");

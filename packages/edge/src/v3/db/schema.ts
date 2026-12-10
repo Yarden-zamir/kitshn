@@ -18,13 +18,14 @@ import { ACTION_TRIGGERS } from "../../../../kitshn/src/v3/recipe.ts";
 import {
   BUILT_IN_CAPABILITIES,
   CARD_TAGS,
+  DEPLOY_SET_ID,
   EXTERNAL_PREFIX,
   KERNEL_SETS,
   LINK_RELATIONS,
 } from "@kitshn/core/client";
 import { DELIVERY_STATES } from "@kitshn/core";
 import { migrateCardsToCapabilities, migrateHistoryFileToSite } from "./migrate-capabilities.ts";
-import { AUTO_SET_ROWS, migratePlaceLabels } from "./migrate-sets.ts";
+import { insertAutoSets, migratePlaceLabels } from "./migrate-sets.ts";
 
 /**
  * The relational SQLite schema of the v3 Durable Object (docs/v3/architecture.md section 5).
@@ -284,7 +285,8 @@ export const TABLES = {
   // One row per event that one subscription takes (kernel/pubsub.ts). `(subscription_id, event_source, event_id)` is
   // the inbox of the subscriber, so an event reaches it once. `attempt` counts the leases and is the fencing token of
   // every heartbeat and end; `snoozes` counts the leases that a snooze gave back, so `attempt - snoozes` is what the
-  // retries spent. `place_id` is the machine of the lease, or the one that `wait-for-place` waits for. No foreign key
+  // retries spent. `place_id` is the machine of the lease, or the one that `wait-for-place` waits for; `last_place_id`
+  // the machine whose lease ran out under `retry-elsewhere`, which runs it again only when no other machine can. No foreign key
   // on it: the card may go, and the claim checks it again. Out of the state export.
   deliveries: `CREATE TABLE IF NOT EXISTS deliveries (
     id TEXT PRIMARY KEY,
@@ -296,6 +298,7 @@ export const TABLES = {
     attempt INTEGER NOT NULL DEFAULT 0 CHECK (attempt >= 0),
     snoozes INTEGER NOT NULL DEFAULT 0 CHECK (snoozes >= 0 AND snoozes <= attempt),
     place_id TEXT,
+    last_place_id TEXT,
     lease_until INTEGER,
     next_at INTEGER,
     start_by INTEGER,
@@ -495,6 +498,9 @@ const AUTO_SET_TRIGGERS = [
    BEGIN ${fail("an automated set keeps its owner")}; END`,
   `CREATE TRIGGER members_managed_delete BEFORE DELETE ON members WHEN OLD.managed_by IS NOT NULL
    BEGIN ${fail("an automated set stays")}; END`,
+  // K-610: without Deploy machines no first deploy finds a machine, after the Undo window too.
+  `CREATE TRIGGER members_deploy_set_delete BEFORE DELETE ON members WHEN OLD.id = '${DEPLOY_SET_ID}'
+   BEGIN ${fail("the set Deploy machines stays")}; END`,
   `CREATE TRIGGER members_kernel_sets_insert AFTER INSERT ON members WHEN NEW.kind = 'leaf'
    BEGIN ${addToKernelSets} END`,
   `CREATE TRIGGER members_kernel_sets_update AFTER UPDATE OF verifier, external_id ON members
@@ -661,7 +667,7 @@ const MIGRATIONS: ReadonlyArray<ReadonlyArray<string | ((sql: SqlStorage) => voi
   [
     `ALTER TABLE members ADD COLUMN managed_by TEXT
        CHECK (managed_by IS NULL OR (kind = 'set' AND identity = 0 AND json_valid(managed_by)))`,
-    ...AUTO_SET_ROWS,
+    insertAutoSets,
     ...AUTO_SET_TRIGGERS,
     migratePlaceLabels,
     TABLES.event_subscriptions,

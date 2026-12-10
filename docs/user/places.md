@@ -12,11 +12,11 @@ A new `site` or `cf-worker` card with no place runs on `place-edge`. `place-edge
 
 ## Which machine a deploy picks: sets and `runsOn`
 
-Machines have no labels. Member sets group them, and the same set can also hold a Wire.
+Machines have no labels. Member sets group them.
 
-- **Deploy machines** is the set of machines that you offer to the apps of repos. A first deploy lands only on a machine of it. Add a machine to it in the Who panel, as to any set.
-- **Automated sets** follow what each daemon reports when it connects: `place:os-macos`, `place:os-linux`, `place:os-windows`, `place:arch-arm64`, `place:arch-x86_64`, `place:docker` and `place:gpu`. The kernel keeps `all:people`, `all:machines` and `all:repos`. Nobody edits them; wire them, or put them in a set of your own.
-- `runsOn` names a Member by id or by its name in any case: one Member, an ordered list (the first entry with an online machine wins), or `{ allOf: [...] }`.
+- **Deploy machines** is the set of machines that you offer to the apps of repos. A first deploy lands only on a machine of it. Add a machine to it in the Who panel, as to any set. It stays: you cannot delete it.
+- **Automated sets** follow what each daemon reports when it connects: `place:os-macos`, `place:os-linux`, `place:os-windows`, `place:arch-arm64`, `place:arch-x86_64`, `place:docker` and `place:gpu`. A machine reports them about itself, so they only pick machines: they hold no Wire, approve none and sit in no other set. The kernel keeps `all:people`, `all:machines` and `all:repos` from the verified identity of each Member; you may wire those. Nobody edits an automated set.
+- `runsOn` names Members by id (`place:arch-arm64`, `place:os-linux`, `place:docker`, a machine's card id) or by name in any case: one Member, an ordered list (the first entry with an online machine wins), or `{ allOf: [...] }` for the machines in every Member.
 
 ```ts
 compose({ runsOn: "Docker" });                                 // any Deploy machine with Docker
@@ -24,7 +24,7 @@ compose({ runsOn: ["bigmac", "Macs"] });                       // bigmac, else a
 compose({ runsOn: { allOf: ["place:docker", "arm64"] } });     // Docker and arm64
 ```
 
-Your machine labels became sets in place: `deploy` became Deploy machines, a label such as `docker` or `arm64` the automated set of that fact, and every other label (`server`) a set of its own (`label:server`). A recipe that names an old label, such as `runsOn: ["docker", "server"]`, still resolves by name, but a list now means "this one, else that one". Use `{ allOf: [...] }` for "both".
+Your machine labels became sets in place: `deploy` became Deploy machines, a label such as `docker` or `arm64` the automated set of that fact, and every other label (`server`) a set of its own (`label:server`). A list in `runsOn` means "this one, else that one", so write a recipe that needs all of several sets with `{ allOf: [...] }`, such as `{ allOf: ["place:docker", "label:server"] }`. A name that no Member has, or that two Members share, fails the deploy.
 
 ## A site on a machine
 

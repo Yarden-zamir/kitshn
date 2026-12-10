@@ -80,6 +80,9 @@ export const CHANGE_WORDS: Readonly<Record<string, string>> = {
   "member.set": "Updated Member",
   "member.delete": "Deleted Member",
   "pause.set": "Changed pause state",
+  "subscriptions.create": "Subscribed to",
+  "subscriptions.update": "Changed the subscription",
+  "subscriptions.delete": "Deleted the subscription",
   "ask.answer": "Approved a request",
   "change.undo": "Undid a change",
 };

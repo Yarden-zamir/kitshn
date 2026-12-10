@@ -31,6 +31,7 @@ import {
 } from "../src/v3/db/store.ts";
 import {
   AUTO_SETS,
+  MAX_SUBSCRIPTIONS_PER_MEMBER,
   DEPLOY_SET_ID,
   DEPLOY_SET_NAME,
   INTENT_HEADER,
@@ -55,6 +56,7 @@ import { ASK_DURATION_HEADER, INPUT_HEADER } from "../src/v3/kernel/do.ts";
 import { DAEMON_EXPOSURES_KIND } from "../src/v3/kernel/connect.ts";
 import { NO_ASK_HINT, machineZoneRefusal, runOp, type Caller } from "../src/v3/kernel/op.ts";
 import { EventEngine } from "../src/v3/kernel/pubsub.ts";
+import { approvedWireProblem } from "../src/v3/kernel/suggest.ts";
 import { createRegistry } from "../src/v3/plugins/registry.ts";
 import { cleanJoins } from "../src/v3/kernel/join.ts";
 import { claimedHostnames } from "../src/v3/kernel/hosts.ts";
@@ -4339,6 +4341,28 @@ describe("deploy onboarding (Deploy machines, repo leaves, deploy.ensure_card)",
     });
   });
 
+  it("shows an Ask whose runsOn names no Member any more with no machine, and never fails the read", async () => {
+    const object = await seedDeploy();
+    await inDb(object, (sql) => {
+      putMember(sql, { id: "nightly", kind: "set", body: { name: "Nightly" } });
+      addMemberEdge(sql, "nightly", "leaf-m-a");
+    });
+    const asked = await op(object, shop, "deploy.ensure_card", { ...composeInput, runsOn: "Nightly" });
+    expect(asked.status).toBe(202);
+    expect((await askOf(object, "ana", asked.body.askId)).choices?.map((choice) => choice.id)).toEqual([
+      "m-a",
+    ]);
+    // An Ask from before schema 12 names a label that is no Member, as this one does once its set goes.
+    await inDb(object, (sql) => store.deleteMember(sql, "nightly"));
+    const view = await askOf(object, "ana", asked.body.askId);
+    expect([view.placeRunsOn, view.choices]).toEqual(["Nightly", []]);
+    const answered = await op(object, "ana", "ask.answer", approve(asked.body.askId, "m-a"));
+    expect([answered.body.error?.code, answered.body.error?.message]).toEqual([
+      "invalid",
+      expect.stringContaining('named "Nightly"'),
+    ]);
+  });
+
   it("lets an approver choose only a machine that the approver controls (Guardrail 2)", async () => {
     const object = await seedDeploy();
     const asked = await op(object, shop, "deploy.ensure_card", composeInput);
@@ -5676,12 +5700,169 @@ describe("events, subscriptions and deliveries (event ops)", () => {
     const deliveries = (listed.body.data?.["deliveries"] ?? []) as { state: string }[];
     expect(deliveries.map((each) => each.state)).toEqual(["succeeded"]);
     expect((await op(object, "bob", "deliveries.list", {})).body.data).toEqual({ deliveries: [] });
-    // The subscriber replays it; bob cannot even see it.
+    // bob cannot even see it, and a delivery that succeeded runs no more.
     expect(
       (await op(object, "bob", "deliveries.replay", { deliveryId: claimed.deliveryId })).body.error?.code,
     ).toBe("not-found");
-    expect((await op(object, "ana", "deliveries.replay", { deliveryId: claimed.deliveryId })).body.ok).toBe(
-      true,
+    expect(
+      (await op(object, "ana", "deliveries.replay", { deliveryId: claimed.deliveryId })).body.error?.code,
+    ).toBe("invalid");
+  });
+
+  it("records each subscription change in History, refuses an op handler, a new event or subject, and the 101st", async () => {
+    const object = await seedEvents();
+    const created = await op(object, "ana", "subscriptions.create", crashed);
+    const subscriptionId = created.body.data?.["subscriptionId"] as string;
+    const summaries = () =>
+      inDb(object, (sql) => store.recentChanges(sql, 5).map((change) => change.summary));
+    expect((await summaries())[0]).toBe(`subscriptions.create ${subscriptionId} service.crashed card:svc`);
+    expect(
+      (
+        await op(object, "ana", "subscriptions.update", {
+          subscriptionId,
+          spec: { ...crashed, on: "job.ended" },
+        })
+      ).body.error?.code,
+    ).toBe("invalid");
+    expect(
+      (
+        await op(object, "ana", "subscriptions.update", {
+          subscriptionId,
+          spec: { ...crashed, handler: { kind: "command", run: "other" } },
+        })
+      ).body.ok,
+    ).toBe(true);
+    expect((await summaries())[0]).toContain("subscriptions.update");
+    const opHandler = {
+      ...crashed,
+      runOn: undefined,
+      catchUp: undefined,
+      handler: { kind: "op", op: "card.set_data", input: {} },
+    };
+    const refusedOp = await op(object, "ana", "subscriptions.create", opHandler);
+    expect([refusedOp.body.error?.code, refusedOp.body.error?.message]).toEqual([
+      "invalid",
+      expect.stringContaining("runs no op handler yet"),
+    ]);
+    // A fresh object reads the subscriptions that its SQLite holds, as a restarted Durable Object does.
+    const fresh = await seedEvents();
+    await runInDurableObject(stub(fresh), (_, state) => {
+      const engine = new EventEngine(state.storage);
+      for (let each = 0; each < MAX_SUBSCRIPTIONS_PER_MEMBER; each += 1)
+        engine.putSubscription(`s${each}`, "ana" as MemberId, crashed as never, Date.now(), Date.now());
+    });
+    const full = await op(fresh, "ana", "subscriptions.create", crashed);
+    expect([full.body.error?.code, full.body.error?.message]).toEqual([
+      "refused",
+      expect.stringContaining(`at most ${MAX_SUBSCRIPTIONS_PER_MEMBER} subscriptions`),
+    ]);
+    expect((await op(object, "ana", "subscriptions.delete", { subscriptionId })).body.ok).toBe(true);
+    expect((await summaries())[0]).toContain("subscriptions.delete");
+  });
+
+  it("shows a controller of the subject the subscription without its command, and lets only the subscriber replay", async () => {
+    const object = await seedEvents();
+    await inDb(object, (sql) => putWire(sql, wire("w-bob-team", { who: "bob" })));
+    expect((await op(object, "ana", "subscriptions.create", crashed)).body.ok).toBe(true);
+    const listed = (await op(object, "bob", "subscriptions.list", {})).body.data?.["subscriptions"] as {
+      spec: { handler: { run?: string } };
+    }[];
+    expect(listed[0]?.spec.handler.run).toBe("(only its subscriber reads the command)");
+    const own = (await op(object, "ana", "subscriptions.list", {})).body.data?.["subscriptions"] as {
+      spec: { handler: { run?: string } };
+    }[];
+    expect(own[0]?.spec.handler.run).toBe("restart-and-tell");
+    const publish = { type: "service.crashed", subject: "svc", id: "c1", data: { exitCode: 1, restarts: 0 } };
+    expect((await op(object, mac, "events.publish", publish)).body.ok).toBe(true);
+    const deliveryId = (
+      (await op(object, "ana", "deliveries.list", {})).body.data?.["deliveries"] as { id: string }[]
+    )[0]!.id;
+    expect((await op(object, "bob", "deliveries.cancel", { deliveryId })).body.ok).toBe(true);
+    const replay = await op(object, "bob", "deliveries.replay", { deliveryId });
+    expect(replay.body.error?.code).toBe("refused");
+    expect((await op(object, "ana", "deliveries.replay", { deliveryId })).body.ok).toBe(true);
+  });
+
+  it("binds a place event to the machine that publishes it", async () => {
+    const object = await seedEvents();
+    const wake = { type: "place.wake", subject: "mac", id: "w1", data: { placeId: "mac", sleptMs: 10 } };
+    expect((await op(object, mac, "events.publish", wake)).body.ok).toBe(true);
+    expect(
+      (await op(object, mac, "events.publish", { ...wake, id: "w2", data: { placeId: "other", sleptMs: 1 } }))
+        .body.error?.code,
+    ).toBe("refused");
+    expect(
+      (await op(object, mac, "events.publish", { ...wake, id: "w3", subject: "svc" })).body.error?.code,
+    ).toBe("refused");
+  });
+
+  it("keeps place sets off Wires, approvers and other sets, and keeps Deploy machines", async () => {
+    const object = await seedEvents();
+    const onDocker = await op(object, "ana", "wire.set", {
+      wireId: null,
+      targetKind: "room",
+      targetId: "team",
+      who: "place:docker",
+      level: "view",
+      ops: null,
+      needsPasskey: false,
+      asks: null,
+      endsAt: null,
+    });
+    expect([onDocker.body.error?.code, onDocker.body.error?.message]).toEqual([
+      "invalid",
+      expect.stringContaining("for runOn only"),
+    ]);
+    const asksDocker = await op(object, "ana", "wire.set", {
+      wireId: null,
+      targetKind: "room",
+      targetId: "team",
+      who: "bob",
+      level: "view",
+      ops: null,
+      needsPasskey: false,
+      asks: "place:gpu",
+      endsAt: null,
+    });
+    expect(asksDocker.body.error?.code).toBe("invalid");
+    // A kernel set holds verified leaves, so a Wire may name it.
+    const people = await op(object, "ana", "wire.set", {
+      wireId: null,
+      targetKind: "room",
+      targetId: "team",
+      who: "all:people",
+      level: "view",
+      ops: null,
+      needsPasskey: false,
+      asks: null,
+      endsAt: null,
+    });
+    expect(people.body.ok).toBe(true);
+    const nested = await op(object, "ana", "member.set", {
+      memberId: null,
+      kind: "set",
+      name: "Builders",
+      memberIds: ["place:docker"],
+    });
+    expect(nested.body.error?.code).toBe("invalid");
+    const graph = await inDb(object, (sql) => loadGraph(sql));
+    expect(
+      approvedWireProblem(graph, {
+        who: { memberId: "place:docker" as MemberId },
+        level: "view",
+        ops: null,
+        needsPasskey: false,
+        asks: null,
+        expiresIn: null,
+      }),
+    ).toContain("for runOn only");
+    const gone = await op(object, "ana", "member.delete", { memberId: DEPLOY_SET_ID });
+    expect([gone.body.error?.code, gone.body.error?.message]).toEqual([
+      "invalid",
+      expect.stringContaining("K-610"),
+    ]);
+    await expect(inDb(object, (sql) => store.deleteMember(sql, DEPLOY_SET_ID))).rejects.toThrow(
+      "the set Deploy machines stays",
     );
   });
 

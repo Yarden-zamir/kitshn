@@ -8,7 +8,10 @@ import {
   KITSHN_ROOM_ID,
   MissingError,
   PRIVATE_ROOM_ID,
+  DEPLOY_SET_ID,
   DEPLOY_SET_NAME,
+  SELF_REPORTED_SET_MESSAGE,
+  isSelfReportedSet,
   KERNEL_NAMESPACES,
   externalCapability,
   hasCapability,
@@ -514,7 +517,10 @@ async function run(
   const paused = isPaused(sql);
   if (paused && !allowedWhilePaused(call)) throw new OpFailure("paused", PAUSED_MESSAGE);
   // Before the gate too: a Wire that gives more than the caller holds is refused whoever approves it.
-  if (call.op === "wire.set") capWire(graph, caller, call.input, now);
+  if (call.op === "wire.set") {
+    selfReportedRefusal(graph, call.input.who, call.input.asks);
+    capWire(graph, caller, call.input, now);
+  }
 
   // Only the ops that write a capability config read the hostnames that cards hold.
   const claimed =
@@ -2022,6 +2028,9 @@ function memberSet(
         ? { kind: "identity", id: memberId, name: input.name, leafIds: input.leafIds }
         : { kind: "set", id: memberId, name: input.name, memberIds: input.memberIds };
   if (next.kind === "identity") checkIdentityLeaves(graph, next);
+  // A set that holds a `place` set would make its self-reported members a security boundary.
+  const reported = childrenOf(next).find((id) => isSelfReportedSet(graph.members.get(id)));
+  if (reported !== undefined) throw invalid(`${nameOf(graph, reported)} ${SELF_REPORTED_SET_MESSAGE}.`);
   if (
     next.kind === "leaf" &&
     [...graph.members.values()].some(
@@ -2066,6 +2075,13 @@ function checkIdentityLeaves(graph: Graph, identity: IdentityMember): void {
   }
 }
 
+/** Refuses a Wire for, or asked of, a `place` set: what a daemon reports of itself grants nothing (`isSelfReportedSet`). */
+function selfReportedRefusal(graph: Graph, ...memberIds: readonly (MemberId | null)[]): void {
+  for (const memberId of memberIds)
+    if (memberId !== null && isSelfReportedSet(graph.members.get(memberId)))
+      throw invalid(`${nameOf(graph, memberId)} ${SELF_REPORTED_SET_MESSAGE}.`);
+}
+
 /** An automated set takes no edit: its keeper (the kernel or a plugin) holds its members, name and life. */
 const managedSetRefusal = (set: SetMember) =>
   invalid(
@@ -2088,6 +2104,10 @@ function memberDelete(
   if (memberId === EVERYONE_MEMBER_ID) throw invalid("The built-in everyone Member stays.");
   const member = found(graph.members.get(memberId) ?? null, "member", memberId);
   if (member.kind === "set" && member.managedBy !== undefined) throw managedSetRefusal(member);
+  if (memberId === DEPLOY_SET_ID)
+    throw invalid(
+      `${member.name} is the set of the machines that deploys may use (K-610), so it stays. Take machines out of it instead.`,
+    );
   if (member.kind === "leaf" && member.verifier === "place" && graph.cards.has(member.externalId as CardId))
     throw invalid(
       `${member.name} is the identity of the machine ${member.externalId}. Remove the machine instead.`,

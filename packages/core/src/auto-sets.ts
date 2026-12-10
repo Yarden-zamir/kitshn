@@ -14,6 +14,19 @@ const autoSet = (id: string, name: string, plugin: string, key: string): AutoSet
   managedBy: { plugin, key },
 });
 
+/**
+ * A `place` set holds what each daemon reports about its own machine, so it proves nothing about who may reach what:
+ * it picks machines for `runOn`, and never holds a Wire, approves one, or sits in another set (`wire.set`, `member.set`).
+ * The kernel sets (`all:*`) come from the verifier of each leaf, so a Wire may name them.
+ */
+export const isSelfReportedSet = (
+  member: { readonly kind: string; readonly managedBy?: ManagedBy } | undefined,
+) => member?.kind === "set" && member.managedBy?.plugin === "place";
+
+/** Why a `place` set takes no Wire, for every refusal. */
+export const SELF_REPORTED_SET_MESSAGE =
+  "is a set that each daemon reports about its own machine, for runOn only: it holds no Wire, approves none and sits in no set";
+
 /** The kernel keeps these from the leaves of one verifier each (schema 12 triggers). */
 export const KERNEL_SETS = {
   people: autoSet("all:people", "People", "kernel", "people"),

@@ -2,16 +2,17 @@
 // callers that each op takes, around the engine of pubsub.ts.
 import {
   BUILT_IN_EVENTS,
-  EVENT_OP_NAMESPACES,
   EVERYONE_MEMBER_ID,
+  MAX_SUBSCRIPTIONS_PER_MEMBER,
   decodeEventOpInput,
   decodeEventPayload,
   eventOps,
   evaluateRule,
   isEventOpName,
-  isOpName,
   machinePlace,
   type CardId,
+  type ChangeId,
+  type SubscriptionSpec,
   type EventEnvelope,
   type EventOpInput,
   type EventOpName,
@@ -20,7 +21,16 @@ import {
   type SubscriptionView,
 } from "@kitshn/core";
 import { loadGraph } from "./graph.ts";
-import { OpFailure, PAUSED_MESSAGE, pauseModeOf, type Caller, type OpOutcome, type PluginRun } from "./op.ts";
+import { Writer } from "./changes.ts";
+import {
+  OpFailure,
+  PAUSED_MESSAGE,
+  commit,
+  pauseModeOf,
+  type Caller,
+  type OpOutcome,
+  type PluginRun,
+} from "./op.ts";
 import {
   EventEngine,
   EventError,
@@ -111,8 +121,11 @@ export async function runEventOp(
       throw new OpFailure("paused", PAUSED_MESSAGE);
   }
   try {
-    const data = run(graph, runtime, caller, name, input, now, plugins);
-    return done(data);
+    const { data, changeId } = run(storage, graph, runtime, caller, name, input, now);
+    // A change of a subscription is a change of the map: History records it, and every tab hears it at once.
+    return changeId === null
+      ? done(data)
+      : { result: { ok: true, data }, events: [{ event: { type: "graph.changed", changeId }, to: "all" }] };
   } catch (error) {
     if (error instanceof EventError) throw new OpFailure(error.code, error.message);
     throw error;
@@ -121,15 +134,31 @@ export async function runEventOp(
 
 const done = (data: unknown): OpOutcome => ({ result: { ok: true, data }, events: [] });
 
+/** The text of a command handler that only its subscriber reads: a controller of the subject sees what it is not. */
+const HIDDEN_RUN = "(only its subscriber reads the command)";
+
+/** A subscription as `caller` sees it: the whole spec for its subscriber, the spec with no command for anyone else. */
+const viewFor = (caller: Caller, sub: Subscription): SubscriptionView =>
+  sub.owner === caller.memberId || sub.spec.handler.kind !== "command"
+    ? view(sub)
+    : view({ ...sub, spec: { ...sub.spec, handler: { kind: "command", run: HIDDEN_RUN } } });
+
+/** The History summary of a subscription change: the op, the subscription, the event and its subject. */
+const summaryOf = (op: string, id: string, spec: SubscriptionSpec) => {
+  const subject = subjectTarget(spec);
+  return `${op} ${id} ${spec.on} ${subject.targetKind}:${subject.targetId}`;
+};
+
 function run(
+  storage: Pick<DurableObjectStorage, "sql" | "transactionSync">,
   graph: Graph,
   { engine, isOnline }: EventRuntime,
   caller: Caller,
   name: EventOpName,
   rawInput: EventOpInput<EventOpName>,
   now: number,
-  plugins: PluginRun,
-): EventOpOutput<EventOpName> {
+): { readonly data: EventOpOutput<EventOpName>; readonly changeId: ChangeId | null } {
+  const plain = (data: EventOpOutput<EventOpName>) => ({ data, changeId: null });
   switch (name) {
     case "events.publish": {
       const input = rawInput as EventOpInput<"events.publish">;
@@ -141,6 +170,12 @@ function run(
       if (machinePlace(subject) !== placeId)
         throw refused(`${input.subject} runs on another machine, so ${placeId} publishes no event of it.`);
       const data = decodeOr(() => decodeEventPayload(input.type, input.data));
+      // A machine speaks only of itself: its place card is the subject of a `place.*` event and names it.
+      if (
+        input.type.startsWith("place.") &&
+        (input.subject !== placeId || (data as { readonly placeId?: string }).placeId !== placeId)
+      )
+        throw refused(`A ${input.type} event of ${placeId} names ${placeId} as its subject and its placeId.`);
       let depth = 0;
       if (input.causationId !== undefined) {
         const cause = engine.depthOf(input.causationId);
@@ -160,7 +195,7 @@ function run(
         depth,
         data: data as EventEnvelope["data"],
       };
-      return { id: input.id, ...engine.publish(graph, event, now, isOnline) };
+      return plain({ id: input.id, ...engine.publish(graph, event, now, isOnline) });
     }
     case "subscriptions.create":
     case "subscriptions.update": {
@@ -172,35 +207,70 @@ function run(
         throw new OpFailure("not-found", `No subscription ${update.subscriptionId}.`);
       if (old !== null && old.owner !== caller.memberId)
         throw refused("Only its subscriber changes a subscription. Delete it and subscribe as yourself.");
+      // Its open deliveries carry events of one type and subject; another event or subject is a new subscription.
+      if (
+        old !== null &&
+        (old.spec.on !== spec.on ||
+          JSON.stringify(old.spec.where.subject) !== JSON.stringify(spec.where.subject))
+      )
+        throw invalid(
+          "A subscription keeps its event and subject. Subscribe again for another, and delete this one.",
+        );
       const problem = specProblem(spec);
       if (problem !== null) throw invalid(problem);
-      if (spec.handler.kind === "op") {
-        const op = spec.handler.op;
-        if (EVENT_OP_NAMESPACES.has(op.split(".")[0]!))
-          throw invalid(`A handler runs no event op such as ${op}.`);
-        if (!isOpName(op) && !plugins.registry.ops.has(op)) throw invalid(`No op ${op}.`);
-      }
+      // Known limit: the kernel has no runner of op handlers yet, so their deliveries would wait forever. Revisit with
+      // the op runner of events PR B.
+      if (spec.handler.kind === "op")
+        throw invalid("kitshn runs no op handler yet: use a command or recipe handler on a machine (runOn).");
+      if (
+        old === null &&
+        engine.allSubscriptions().filter((sub) => sub.owner === caller.memberId).length >=
+          MAX_SUBSCRIPTIONS_PER_MEMBER
+      )
+        throw refused(
+          `A Member holds at most ${MAX_SUBSCRIPTIONS_PER_MEMBER} subscriptions. Delete one first.`,
+        );
       const lacks = subscriberProblem(graph, caller.memberId, spec, now);
       if (lacks !== null) throw refused(`Refused: ${lacks}`);
       const id = old?.id ?? crypto.randomUUID();
-      engine.putSubscription(id, caller.memberId, spec, now, old?.createdAt ?? now);
-      return update === null ? { subscriptionId: id } : {};
+      const changeId = storage.transactionSync(() => {
+        engine.putSubscription(id, caller.memberId, spec, now, old?.createdAt ?? now);
+        return commit(
+          storage.sql,
+          new Writer(storage.sql),
+          caller.memberId,
+          summaryOf(name, id, spec),
+          now,
+          null,
+        );
+      });
+      return { data: update === null ? { subscriptionId: id } : {}, changeId };
     }
     case "subscriptions.delete": {
       const input = rawInput as EventOpInput<"subscriptions.delete">;
       const sub = engine.subscription(input.subscriptionId);
       if (sub === null || !manages(graph, caller, sub, name, now))
         throw new OpFailure("not-found", `No subscription ${input.subscriptionId} that you manage.`);
-      engine.deleteSubscription(sub.id, now);
-      return {};
+      const changeId = storage.transactionSync(() => {
+        engine.deleteSubscription(sub.id, now);
+        return commit(
+          storage.sql,
+          new Writer(storage.sql),
+          caller.memberId,
+          summaryOf(name, sub.id, sub.spec),
+          now,
+          null,
+        );
+      });
+      return { data: {}, changeId };
     }
     case "subscriptions.list":
-      return {
+      return plain({
         subscriptions: engine
           .allSubscriptions()
           .filter((sub) => manages(graph, caller, sub, name, now))
-          .map(view),
-      };
+          .map((sub) => viewFor(caller, sub)),
+      });
     case "deliveries.list": {
       const input = rawInput as EventOpInput<"deliveries.list">;
       const ids = engine
@@ -211,12 +281,12 @@ function run(
             manages(graph, caller, sub, name, now),
         )
         .map((sub) => sub.id);
-      return {
+      return plain({
         deliveries: engine.deliveries(ids, {
           ...(input.state === undefined ? {} : { state: input.state }),
           limit: input.limit ?? 50,
         }),
-      };
+      });
     }
     case "deliveries.replay":
     case "deliveries.cancel": {
@@ -225,6 +295,9 @@ function run(
       const sub = found === null ? null : engine.subscription(found.row.subscription_id);
       if (found === null || sub === null || !manages(graph, caller, sub, name, now))
         throw new OpFailure("not-found", `No delivery ${input.deliveryId} that you manage.`);
+      // A replay runs the subscriber's handler again under its Wires: only the subscriber starts that.
+      if (name === "deliveries.replay" && sub.owner !== caller.memberId)
+        throw refused("Only its subscriber replays a delivery; a controller of the subject may cancel it.");
       const changed =
         name === "deliveries.replay"
           ? engine.replay(input.deliveryId, now)
@@ -232,16 +305,16 @@ function run(
       if (!changed)
         throw invalid(
           name === "deliveries.replay"
-            ? `Delivery ${input.deliveryId} is ${found.row.state}; only one that ended runs again.`
+            ? `Delivery ${input.deliveryId} is ${found.row.state}; only one that failed, died, was canceled or dropped runs again.`
             : `Delivery ${input.deliveryId} is ${found.row.state}; only an open one cancels.`,
         );
-      return {};
+      return plain({});
     }
     case "deliveries.claim": {
       const placeId = mustBeMachine(graph, caller, name);
       const leased = engine.claim(graph, placeId, now, isOnline);
-      if (leased === null) return { delivery: null };
-      return {
+      if (leased === null) return plain({ delivery: null });
+      return plain({
         delivery: {
           deliveryId: leased.row.id,
           attempt: leased.row.attempt,
@@ -250,15 +323,17 @@ function run(
           handler: leased.sub.spec.handler,
           checkpoint: leased.row.checkpoint === null ? null : (JSON.parse(leased.row.checkpoint) as never),
         },
-      };
+      });
     }
     case "deliveries.heartbeat": {
       const input = rawInput as EventOpInput<"deliveries.heartbeat">;
-      return { status: engine.heartbeat(graph, mustBeMachine(graph, caller, name), input, now) };
+      return plain({ status: engine.heartbeat(graph, mustBeMachine(graph, caller, name), input, now) });
     }
     case "deliveries.complete": {
       const input = rawInput as EventOpInput<"deliveries.complete">;
-      return { status: engine.complete(mustBeMachine(graph, caller, name), input, input.outcome, now) };
+      return plain({
+        status: engine.complete(mustBeMachine(graph, caller, name), input, input.outcome, now),
+      });
     }
   }
 }
