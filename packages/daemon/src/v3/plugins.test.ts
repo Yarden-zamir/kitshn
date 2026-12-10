@@ -109,6 +109,17 @@ describe("compose plugin", () => {
     dump: { service: "db", command: ["sqlite3", "/data/app.db", ".backup /data/dump.db"] },
   };
 
+  it("masks the values of the app env in the output of a failed deploy", async () => {
+    const { runner } = composeRunner((command) =>
+      command.includes(" up ") ? { code: 1, stdout: "token=s3cret\n", stderr: "bad s3cret" } : undefined,
+    );
+    const host = new PluginHost([composePlugin({ data: tempFolder(), runner })]);
+    const failed = await host.call("compose.deploy", at("shop", deployInput)).catch((error: Error) => error);
+    expect(failed).toBeInstanceOf(Error);
+    expect((failed as Error).message).toContain("[secret]");
+    expect((failed as Error).message).not.toContain("s3cret");
+  });
+
   it("deploys on a Unix socket by default, gives every service the app's variables, and exposes it", async () => {
     const data = tempFolder();
     const { runner, calls } = composeRunner();
@@ -321,7 +332,7 @@ describe("compose plugin", () => {
         const stageDir = call.argv[call.argv.indexOf("-C") + 1]!;
         writeFileSync(join(stageDir, "compose.yml"), "services: { app: { build: . } }\n");
       }
-      if (command.includes(" up ")) return { stdout: "Building app...\nStarted\n" };
+      if (command.includes(" up ")) return { stdout: "Building app...\nwith top-secret\nStarted\n" };
     });
     const host = new PluginHost([composePlugin({ data, runner })]);
     let deployed = false;
@@ -365,6 +376,9 @@ describe("compose plugin", () => {
     expect(status).toMatchObject({ code: 0, deploy: { strategy: "recreate" } });
     expect(deployed).toBe(true);
     expect(chunks.join("")).toContain("Building app...");
+    // The values of the app env never reach the client.
+    expect(chunks.join("")).toContain("with [secret]");
+    expect(chunks.join("")).not.toContain("top-secret");
     const up = calls.find((c) => c.argv.includes("up"));
     const stage = up?.options?.cwd ?? "";
     expect(up?.argv).toEqual([

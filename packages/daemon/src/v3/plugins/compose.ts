@@ -2,6 +2,7 @@
 // at `$KITSHN_DEFAULT_SOCKET` (`$KITSHN_SOCKET_DIR/default.sock`), so no host port is taken (K-607); a recipe may name
 // a free loopback port instead. Releases, blue/green slots and rollbacks are in compose-release.ts (#384).
 import { COMMIT_SHA, DEPLOY_STRATEGIES, type CardId } from "@kitshn/core/client";
+import { createSecretScrubber, expandSecretVariants, scrubSecrets } from "@kitshn/core";
 import { Schema } from "effect";
 import {
   closeSync,
@@ -498,8 +499,15 @@ export async function deployComposeSession(
 ): Promise<ExitStatus> {
   const encoder = new TextEncoder();
   let output: Promise<void> = Promise.resolve();
-  const emit = (text: string) => {
-    output = output.then(() => io.write(encoder.encode(text), "stdout"));
+  const write = (text: string) => {
+    if (text !== "") output = output.then(() => io.write(encoder.encode(text), "stdout"));
+  };
+  // The values of the app env show as `[secret]` from the moment the header brings them.
+  let scrubber = createSecretScrubber([]);
+  const emit = (text: string) => write(scrubber.push(text));
+  const end = async () => {
+    write(scrubber.flush());
+    await output;
   };
   try {
     projectOf(cardId);
@@ -510,6 +518,7 @@ export async function deployComposeSession(
       const archiveFile = join(stage, ".kitshn-bundle.tar.gz");
       try {
         const { env, bytes } = await receiveBundle(io.stdin, archiveFile);
+        scrubber = createSecretScrubber(Object.values(env));
         emit(`kitshn: received the source bundle of ${cardId} (${Math.round(bytes / 1024)} KB).\n`);
         // Known limit: the check reads the whole archive (at most MAX_BUNDLE_BYTES) and its tar (at most
         // MAX_BUNDLE_TAR_BYTES) into memory. Revisit if bundles grow past a few hundred MB.
@@ -562,14 +571,23 @@ export async function deployComposeSession(
       }
     });
     emit(`kitshn: ${cardId} runs release ${deploy.releaseTag}.\n`);
-    await output;
+    await end();
     return { code: 0, signal: null, deploy };
   } catch (error) {
     emit(`${errorText(error)}\n`);
-    await output;
+    await end();
     return { code: 1, signal: null };
   }
 }
+
+/** The error of a failed rollout with the tail of its output, with the values of the app env masked. */
+const failedRollout = (error: unknown, output: string, env: Readonly<Record<string, string>>) =>
+  new Error(
+    scrubSecrets(
+      `${errorText(error)}${output.trim() === "" ? "" : `\n${output.trim()}`}`,
+      expandSecretVariants(Object.values(env)),
+    ),
+  );
 
 export interface ComposeOptions {
   readonly data: string;
@@ -652,7 +670,7 @@ export function composePlugin({
                 preview,
               ),
             ).catch((error: unknown) => {
-              throw new Error(`${errorText(error)}${output.trim() === "" ? "" : `\n${output.trim()}`}`);
+              throw failedRollout(error, output, input.env ?? {});
             });
             return {
               service: plan.record.service,
@@ -699,7 +717,7 @@ export function composePlugin({
                 app.preview ?? null,
               ),
             ).catch((error: unknown) => {
-              throw new Error(`${errorText(error)}${output.trim() === "" ? "" : `\n${output.trim()}`}`);
+              throw failedRollout(error, output, input.env ?? {});
             });
             const { releaseTag, previousReleaseTag, commit, imageDigest, strategy, retainedReleases } =
               deploy;

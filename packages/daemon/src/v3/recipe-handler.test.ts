@@ -121,6 +121,23 @@ describe.skipIf(process.platform === "win32")("recipe handler", () => {
     if (process.platform !== "win32") expect(statSync(join(data, "repos")).mode & 0o777).toBe(0o700);
   });
 
+  it("masks the secrets of the delivery in the term reason of the callback", async () => {
+    const repo = source();
+    const handler = recipeHandler({
+      data: tempFolder(),
+      runner: bunRunner,
+      zone: () => "example.com",
+      log: () => {},
+      remoteUrl: () => repo.dir,
+      baseEnv: async () => ({ PATH: process.env["PATH"] ?? "" }),
+      child: async () => ({ _tag: "term", reason: `the API refused s3cret (${btoa("s3cret")})` }),
+    });
+    expect(await handler(run({ type: "job.ended", data: {} }))).toEqual({
+      _tag: "term",
+      reason: "the API refused [secret] ([secret])",
+    });
+  });
+
   it("serves event-run over IPC: start, heartbeats and the outcome", async () => {
     const folder = tempFolder();
     const fixture = join(folder, "child.ts");

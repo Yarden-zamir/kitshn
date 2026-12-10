@@ -3,13 +3,16 @@
 // fetches only branches and tags into it with the short-lived token of `deliveries.credentials`, which goes to git in
 // its environment, never in argv or a file. It picks the commit (`chooseCommit`), checks it out into a new folder,
 // runs `event-run <folder>` of this binary in its own process group, and removes the checkout after. A commit that no
-// branch or tag of the repo holds, such as the head of a pull request from a fork, never runs.
+// branch or tag of the repo holds, such as the head of a pull request from a fork, never runs. The secrets and the token
+// of the delivery show as `[secret]` in what leaves the handler: the `term` reason of the callback and git errors.
 import {
   BUILT_IN_EVENTS,
   type EventEnvelope,
   type Outcome,
   OutcomeSchema,
   decodeEventPayload,
+  expandSecretVariants,
+  scrubSecrets,
 } from "@kitshn/core";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -134,6 +137,7 @@ export function recipeHandler(options: RecipeHandlerOptions): DeliveryHandler {
     if (handler.kind !== "recipe") throw new Error(`the recipe runner got a ${handler.kind} handler`);
     const repo = credentials.repo;
     if (repo === null) return { _tag: "term", reason: "kitshn gave no repo token for this recipe" };
+    const masks = expandSecretVariants([...Object.values(credentials.secrets), repo.token]);
     const fullName = decodeFullName(repo.fullName);
     const zone = options.zone();
     if (zone === null) throw new Error("kitshn has named no zone for this machine yet");
@@ -145,7 +149,8 @@ export function recipeHandler(options: RecipeHandlerOptions): DeliveryHandler {
     ) => runner.run(["git", "--git-dir", mirror, ...args], { env, timeoutMs });
     const ok = async (args: readonly string[], env?: Record<string, string>, timeoutMs?: number) => {
       const ran = await git(args, env, timeoutMs);
-      if (ran.code !== 0) throw new Error(`git ${args[0]} failed: ${ran.stderr.trim().slice(-300)}`);
+      if (ran.code !== 0)
+        throw new Error(scrubSecrets(`git ${args[0]} failed: ${ran.stderr.trim().slice(-300)}`, masks));
       return ran.stdout.trim();
     };
 
@@ -198,7 +203,9 @@ export function recipeHandler(options: RecipeHandlerOptions): DeliveryHandler {
           checkpoint: lease.checkpoint,
         }),
       };
-      return await (options.child ?? spawnEventRun())(folder, start, env, run);
+      const outcome = await (options.child ?? spawnEventRun())(folder, start, env, run);
+      // The reason goes to History and the Events panel, so a secret that the callback put in it never does.
+      return outcome._tag === "term" ? { ...outcome, reason: scrubSecrets(outcome.reason, masks) } : outcome;
     } finally {
       await locked(handler.repo, async () => {
         await git(["worktree", "remove", "--force", folder]);
