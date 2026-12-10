@@ -798,7 +798,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
 
   // Events (section 1.6): local events with their offline triggers and outbox, and the delivery worker.
   const ops = machineOps(identity);
-  const triggers = new Triggers(data, log);
+  const triggers = new Triggers({ data, server: identity.server, placeId, log });
   const localEvents = new LocalEvents({ placeId, outbox: new Outbox(data, log), triggers, ops, log });
   const placeWatch = new PlaceWatch({
     data,
@@ -852,6 +852,8 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
         localEvents.online(message.subscribed);
       },
       deliveries,
+      // A revoked or deleted machine stops its offline triggers at once.
+      refused: () => triggers.clear(),
       log,
       onAccepted: (handshake) => {
         accepted = true;

@@ -251,8 +251,10 @@ export interface ConnectionDeps {
   readonly facts?: () => { readonly docker: boolean; readonly gpu: boolean } | null;
   /** Protocol 4.3: the `events` message (subscribed types and offline triggers). Missing: the daemon ignores it. */
   readonly events?: (message: EventsMessage) => void;
-  /** Protocol 4.3: claims deliveries (deliveries.ts), on `deliveries.wake` and on each accept. */
-  readonly deliveries?: { wake(): void };
+  /** Protocol 4.3: claims deliveries (deliveries.ts) on `deliveries.wake`, and on each accept after a heartbeat. */
+  readonly deliveries?: { wake(): void; accepted(): void };
+  /** `/connect` was refused with this status (`refusedUpgrade`): kitshn or Access refuses this machine itself. */
+  readonly refused?: (status: number) => void;
   readonly log: (text: string) => void;
   /**
    * K-629: kitshn accepted this connection, so a new daemon can start to confirm its update. It names the title of
@@ -447,7 +449,7 @@ export class Connection {
       // An older Worker serves no `/connect/drops`, so the daemon asks only a Worker of 4.2.
       if (speaksDrops(message.protocol)) this.deps.drops?.ready();
       // A Worker before 4.3 has no deliveries.
-      if (speaksEvents(message.protocol)) this.deps.deliveries?.wake();
+      if (speaksEvents(message.protocol)) this.deps.deliveries?.accepted();
       return;
     }
     if (this.#phase !== "accepted") return this.#refuse(`the Worker sent ${message.type} before accepted`);
@@ -805,13 +807,52 @@ export function connect(deps: ConnectionDeps, onOpen?: (connection: Connection) 
     const handshake = setTimeout(() => {
       if (connection.handshaking) drop(`kitshn did not finish the handshake in ${handshakeMs} ms`);
     }, handshakeMs);
-    ws.addEventListener("open", () => onOpen?.(connection));
+    let opened = false;
+    ws.addEventListener("open", () => {
+      opened = true;
+      onOpen?.(connection);
+    });
     ws.addEventListener("message", (event) => {
       const data: unknown = event.data;
       void connection.receive(typeof data === "string" ? data : new Uint8Array(data as ArrayBuffer));
     });
-    ws.addEventListener("close", (event) => finish(event.code));
+    ws.addEventListener("close", (event) => {
+      // A WebSocket hides the status of a refused upgrade, so one plain request asks for it.
+      const { refused } = deps;
+      if (!opened && refused !== undefined)
+        void refusedUpgrade(deps.identity).then((status) => {
+          if (status !== null) refused(status);
+        });
+      finish(event.code);
+    });
   });
+}
+
+/** The statuses of `/connect` that refuse this machine itself: no token, a token of no place, or no such kitshn. */
+const REFUSALS: ReadonlySet<number> = new Set([401, 403, 404]);
+
+/**
+ * The status of a plain request to `/connect` with this machine's token when kitshn or Access refuses the machine
+ * (`REFUSALS`); null for any other answer (a known machine gets 426, an outage 5xx) and when kitshn is unreachable.
+ */
+export async function refusedUpgrade(
+  identity: Pick<MachineIdentity, "server" | "clientId" | "clientSecret">,
+  fetcher: typeof fetch = fetch,
+): Promise<number | null> {
+  try {
+    const response = await fetcher(new URL("/connect", identity.server), {
+      headers: {
+        "CF-Access-Client-Id": identity.clientId,
+        "CF-Access-Client-Secret": identity.clientSecret,
+      },
+      redirect: "manual",
+      signal: AbortSignal.timeout(10_000),
+    });
+    await response.body?.cancel();
+    return REFUSALS.has(response.status) ? response.status : null;
+  } catch {
+    return null;
+  }
 }
 
 /**

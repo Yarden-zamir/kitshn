@@ -1,6 +1,6 @@
 // `kitshn deploy` and `kitshn apply` keep the subscriptions of a recipe in step (docs/v3/architecture.md section 1.6),
-// as the Member who deploys. Each subscription carries `recipe: { repo, name }`, so the next deploy of the same repo
-// finds its own: it creates the missing ones, updates the changed ones, replaces those whose event or subject changed
+// as the Member who deploys. Each subscription carries `recipe: { repo, source, name }`, so the next deploy of the same
+// recipe finds its own, and two recipes applied on one machine never touch each other's: it creates the missing ones, updates the changed ones, replaces those whose event or subject changed
 // (`subscriptions.update` keeps both), and deletes those whose name the recipe no longer holds.
 import { eventOps, type SubscriptionSpec, type SubscriptionView } from "@kitshn/core";
 import { Option, Schema } from "effect";
@@ -39,17 +39,22 @@ const canonical = (value: unknown): string =>
   );
 
 /**
- * The changes that bring the subscriptions of `owner` that the recipe of `repo` declared in step with `wanted`.
+ * The changes that bring the subscriptions of `owner` that the recipe `marker` declared in step with `wanted`.
  * `held` names every subscription of the recipe, also of the apps that this run skips, which it never deletes. Pure.
  */
 export function syncPlan(
   existing: readonly SubscriptionView[],
   owner: string,
-  repo: string,
+  marker: { readonly repo: string; readonly source: string },
   wanted: readonly WantedSubscription[],
   held: ReadonlySet<string>,
 ): SyncStep[] {
-  const mine = existing.filter((each) => each.owner === owner && each.spec.recipe?.repo === repo);
+  const mine = existing.filter(
+    (each) =>
+      each.owner === owner &&
+      each.spec.recipe?.repo === marker.repo &&
+      each.spec.recipe.source === marker.source,
+  );
   const steps: SyncStep[] = [];
   const found = new Map<string, SubscriptionView>();
   for (const each of mine) {
@@ -97,6 +102,12 @@ async function listSubscriptions(client: OpClient): Promise<readonly Subscriptio
 
 export type SyncResult = "ok" | "asked" | "failed";
 
+/** Which recipe syncs: the GitHub repo of its inputs, and `recipeSource` (evaluate.ts). */
+export interface RecipeId {
+  readonly repo: { readonly owner: string; readonly name: string };
+  readonly source: string;
+}
+
 /**
  * Keeps the subscriptions of `apps` in step. `cards`: the card of each app that this run deployed; the subscriptions
  * of the other apps stay as they are. `machine`: the machine card of a local `kitshn apply`, which marks the
@@ -108,12 +119,12 @@ export async function syncSubscriptions(
   io: Pick<CliIo, "out" | "err" | "env">,
   apps: Apps,
   cards: Readonly<Record<string, string>>,
-  repo: { readonly owner: string; readonly name: string },
+  recipe: RecipeId,
   machine: string | null,
 ): Promise<SyncResult> {
   const held = new Set(Object.values(apps).flatMap((app) => Object.keys(app.subscriptions ?? {})));
   try {
-    return await sync(client, io, apps, cards, repo, machine, held);
+    return await sync(client, io, apps, cards, recipe, machine, held);
   } catch (error) {
     if (!(error instanceof CliError)) throw error;
     io.err(`kitshn: ${held.size === 0 ? "warning: " : ""}subscriptions not synced: ${error.message}`);
@@ -126,7 +137,7 @@ async function sync(
   io: Pick<CliIo, "out" | "err" | "env">,
   apps: Apps,
   cards: Readonly<Record<string, string>>,
-  repo: { readonly owner: string; readonly name: string },
+  recipe: RecipeId,
   machine: string | null,
   held: ReadonlySet<string>,
 ): Promise<SyncResult> {
@@ -137,7 +148,7 @@ async function sync(
     if (!listed.some((each) => each.spec.recipe !== undefined)) return "ok";
   }
   const state = await readState(client);
-  const fullName = `${repo.owner}/${repo.name}`;
+  const fullName = `${recipe.repo.owner}/${recipe.repo.name}`;
   const repoCards = repoCardsOf(state.cards, fullName, io.env["GITHUB_REPOSITORY_ID"] ?? null);
   if (repoCards.length > 1) {
     io.err(
@@ -163,7 +174,12 @@ async function sync(
     const appCard = cards[appKey];
     if (appCard === undefined) continue;
     for (const [name, each] of Object.entries(app.subscriptions ?? {})) {
-      const spec = subscriptionSpecOf(name, each, { appCard, repo: key, repoCard: repoCards.length === 1 });
+      const spec = subscriptionSpecOf(name, each, {
+        appCard,
+        repo: key,
+        source: recipe.source,
+        repoCard: repoCards.length === 1,
+      });
       if ("problem" in spec) {
         io.err(`kitshn: subscription ${spec.problem}`);
         result = "failed";
@@ -171,7 +187,7 @@ async function sync(
     }
   }
   listed ??= await listSubscriptions(client);
-  const steps = syncPlan(listed, state.viewerId, key, wanted, held);
+  const steps = syncPlan(listed, state.viewerId, { repo: key, source: recipe.source }, wanted, held);
   // Deletes first, so a full set of subscriptions (100 per Member) makes room for the new ones.
   for (const step of [...steps].sort((a, b) => Number(b.kind === "delete") - Number(a.kind === "delete"))) {
     try {

@@ -5,6 +5,7 @@ import {
   type EventPayload,
   type EventType as CoreEventType,
   type Outcome as CoreOutcome,
+  type SubscriptionSpec,
 } from "@kitshn/core";
 import { describe, expect, it } from "vitest";
 import {
@@ -23,6 +24,7 @@ import {
   type LocalEventType,
   type Outcome,
   type Recipe,
+  type SubscriptionOptions,
 } from "./index.ts";
 import { validateRecipe } from "./v3/recipe.ts";
 
@@ -42,6 +44,11 @@ const sameEnvelope: Equals<
   Loose<Omit<CoreEnvelope, "type" | "data">>
 > = true;
 const sameOutcome: Equals<Outcome, CoreOutcome> = true;
+// Every field of a core spec has its option, but the handler (`run`) and the marker that a deploy sets.
+const sameOptions: Equals<
+  Exclude<keyof SubscriptionOptions<EventType>, "run">,
+  Exclude<keyof SubscriptionSpec, "handler" | "recipe">
+> = true;
 const LOCAL = ["place.login", "place.wake", "place.boot"] as const satisfies readonly LocalEventType[];
 const allLocal: Equals<(typeof LOCAL)[number], LocalEventType> = true;
 
@@ -73,6 +80,7 @@ const recipe = defineApps({
         runOn: ["mac-1", "Docker"],
         debounce: { key: "ref", period: "30s" },
         startTimeout: "1h",
+        timeout: "20m",
         secrets: ["v-1"],
         run: async (event, context) => {
           await context.heartbeat({ sha: event.data.sha });
@@ -91,7 +99,8 @@ const recipe = defineApps({
 
 describe("subscribe (section 1.6)", () => {
   it("keeps the copy of the events equal to the core registry", () => {
-    expect([sameNames, samePayloads, sameEnvelope, sameOutcome, allLocal]).toEqual([
+    expect([sameNames, samePayloads, sameEnvelope, sameOutcome, sameOptions, allLocal]).toEqual([
+      true,
       true,
       true,
       true,
@@ -125,6 +134,7 @@ describe("subscribe (section 1.6)", () => {
             handler: { kind: "recipe", export: "build" },
             debounce: { key: "ref", period: 30_000 },
             startTimeout: 3_600_000,
+            timeout: 1_200_000,
           },
           ping: {
             on: "service.crashed",

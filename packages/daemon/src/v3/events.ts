@@ -180,11 +180,15 @@ export class LocalEvents {
     try {
       for (const trigger of this.options.triggers.taking(kept.event)) {
         const run = await this.#runTrigger(trigger, kept.event);
-        if (run === null) return;
-        this.options.outbox.append({
-          source: this.#source,
-          run: { subscriptionId: trigger.subscriptionId, event: kept.event, ...run, ranAt: this.#now },
-        });
+        if (this.#stopping.signal.aborted) return;
+        if (run === null) continue;
+        this.options.outbox.append(
+          {
+            source: this.#source,
+            run: { subscriptionId: trigger.subscriptionId, event: kept.event, ...run, ranAt: this.#now },
+          },
+          this.#now,
+        );
       }
     } catch (error) {
       this.options.log(`offline runs of ${kept.event.id} not kept: ${errorText(error)}`);
@@ -194,13 +198,16 @@ export class LocalEvents {
     if (this.#subscribed !== null) this.#sync();
   }
 
-  /** Runs one trigger up to its `maxAttempts`; null when the daemon stopped in between. */
+  /**
+   * Runs one trigger up to its `maxAttempts`, each for at most its `timeoutMs`, and no try once its `until` passed.
+   * Null when no try ran or the daemon stopped in between, so there is nothing to report.
+   */
   async #runTrigger(
     trigger: OfflineTrigger,
     event: LocalEvent,
   ): Promise<{ ok: boolean; attempts: number; error?: string } | null> {
     const { log } = this.options;
-    const signal = this.#stopping.signal;
+    const stopping = this.#stopping.signal;
     const runTrigger =
       this.options.runTrigger ??
       ((each, which, attempt, abort) =>
@@ -213,25 +220,32 @@ export class LocalEvents {
           abort,
         ));
     let error = "";
-    for (let attempt = 1; attempt <= trigger.maxAttempts; attempt++) {
+    let attempts = 0;
+    while (attempts < trigger.maxAttempts) {
+      if (trigger.until !== null && this.#now >= trigger.until) {
+        log(`offline trigger ${trigger.subscriptionId} for ${event.id}: its Wire ended, so it runs no more`);
+        break;
+      }
+      attempts += 1;
+      const timeout = AbortSignal.timeout(trigger.timeoutMs);
       try {
-        const code = await runTrigger(trigger, event, attempt, signal);
-        if (signal.aborted) return null;
-        log(
-          `offline trigger ${trigger.subscriptionId} for ${event.id}, attempt ${attempt}: exit ${code ?? "by a signal"}`,
-        );
-        if (code === 0) return { ok: true, attempts: attempt };
-        error = `exit ${code ?? "by a signal"}`;
+        const code = await runTrigger(trigger, event, attempts, AbortSignal.any([stopping, timeout]));
+        if (stopping.aborted) return null;
+        error = timeout.aborted
+          ? `timed out after ${trigger.timeoutMs / 1000} s`
+          : `exit ${code ?? "by a signal"}`;
+        log(`offline trigger ${trigger.subscriptionId} for ${event.id}, attempt ${attempts}: ${error}`);
+        if (code === 0 && !timeout.aborted) return { ok: true, attempts };
       } catch (thrown) {
-        if (signal.aborted) return null;
+        if (stopping.aborted) return null;
         error = errorText(thrown).slice(0, 1000);
         log(`offline trigger ${trigger.subscriptionId} for ${event.id} did not start: ${error}`);
       }
-      if (attempt < trigger.maxAttempts)
+      if (attempts < trigger.maxAttempts)
         await new Promise((resolve) =>
-          setTimeout(resolve, (this.options.retryMs ?? offlineRetryMs)(attempt)),
+          setTimeout(resolve, (this.options.retryMs ?? offlineRetryMs)(attempts)),
         );
     }
-    return { ok: false, attempts: trigger.maxAttempts, error };
+    return attempts === 0 ? null : { ok: false, attempts, error };
   }
 }

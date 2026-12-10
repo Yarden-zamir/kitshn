@@ -1,7 +1,12 @@
 import type { SubscriptionSpec, SubscriptionView } from "@kitshn/core";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { OpClient } from "./client.ts";
+import { recipeSource } from "./evaluate.ts";
 import type { Apps } from "./recipe.ts";
+import { snapshotOf, type LoadedRecipe } from "./recipe-cli.ts";
 import { syncPlan, syncSubscriptions } from "./subscription-sync.ts";
 
 const spec = (name: string, over: object = {}) =>
@@ -10,7 +15,7 @@ const spec = (name: string, over: object = {}) =>
     where: { subject: "repo-1" },
     runOn: "mac-1",
     handler: { kind: "command", run: "make" },
-    recipe: { repo: "repo-1", name },
+    recipe: { repo: "repo-1", source: "o/app", name },
     ...over,
   }) as SubscriptionSpec;
 const view = (id: string, owner: string, each: SubscriptionSpec) =>
@@ -27,7 +32,16 @@ describe("syncPlan", () => {
       view("s-subject", "m-me", spec("subject")),
       view("s-skipped", "m-me", spec("skipped")),
       view("s-other-owner", "m-you", spec("gone")),
-      view("s-other-repo", "m-me", spec("gone", { recipe: { repo: "repo-2", name: "gone" } })),
+      view(
+        "s-other-repo",
+        "m-me",
+        spec("gone", { recipe: { repo: "repo-2", source: "o/app", name: "gone" } }),
+      ),
+      view(
+        "s-other-recipe",
+        "m-me",
+        spec("gone", { recipe: { repo: "repo-1", source: "o/app-qlik", name: "gone" } }),
+      ),
       view("s-by-hand", "m-me", { ...spec("x"), recipe: undefined } as unknown as SubscriptionSpec),
     ];
     const wanted = [
@@ -39,7 +53,7 @@ describe("syncPlan", () => {
     ];
     const held = new Set(["same", "run", "event", "subject", "new", "skipped"]);
     expect(
-      syncPlan(existing, "m-me", "repo-1", wanted, held).map((step) =>
+      syncPlan(existing, "m-me", { repo: "repo-1", source: "o/app" }, wanted, held).map((step) =>
         "id" in step ? `${step.kind} ${step.name} ${step.id}` : `${step.kind} ${step.name}`,
       ),
     ).toEqual([
@@ -50,6 +64,24 @@ describe("syncPlan", () => {
       "replace subject s-subject",
       "create new",
     ]);
+  });
+});
+
+const APP = { repo: { owner: "o", name: "app" }, source: "o/app" };
+const HOME = { repo: { owner: "local", name: "dotfiles" }, source: "local:dotfiles-ba9876543210" };
+
+describe("recipeSource", () => {
+  it("names a GitHub recipe by its repo, and a local one by its folder name and a hash of its path", () => {
+    const base = mkdtempSync(join(tmpdir(), "kitshn-source-"));
+    const one = join(base, "a", "dotfiles");
+    const two = join(base, "b", "dotfiles");
+    for (const folder of [one, two]) mkdirSync(folder, { recursive: true });
+    expect(recipeSource(one, { GITHUB_REPOSITORY: "Yarden-zamir/Dotfiles" })).toBe("yarden-zamir/dotfiles");
+    const [first, second] = [recipeSource(one, {}), recipeSource(two, {})];
+    expect(first).toMatch(/^local:dotfiles-[0-9a-f]{12}$/);
+    expect(second).not.toBe(first);
+    expect(recipeSource(one, {})).toBe(first);
+    rmSync(base, { recursive: true, force: true });
   });
 });
 
@@ -112,9 +144,7 @@ describe("syncSubscriptions", () => {
       [view("s-old", "m-me", spec("old")), view("s-kept", "m-me", spec("kept"))],
     );
     const { lines, io: cliIo } = io();
-    expect(
-      await syncSubscriptions(client, cliIo, apps, { app: "app-card" }, { owner: "o", name: "app" }, null),
-    ).toBe("ok");
+    expect(await syncSubscriptions(client, cliIo, apps, { app: "app-card" }, APP, null)).toBe("ok");
     expect(
       calls.filter(([name]) => name.startsWith("subscriptions.") && name !== "subscriptions.list"),
     ).toEqual([
@@ -126,7 +156,7 @@ describe("syncSubscriptions", () => {
           where: { subject: "app-card" },
           runOn: "mac-1",
           handler: { kind: "recipe", export: "build", repo: "repo-1" },
-          recipe: { repo: "repo-1", name: "build" },
+          recipe: { repo: "repo-1", source: "o/app", name: "build" },
         },
       ],
       [
@@ -136,7 +166,7 @@ describe("syncSubscriptions", () => {
           where: { subject: "app-card" },
           runOn: "mac-1",
           handler: { kind: "command", run: "true" },
-          recipe: { repo: "repo-1", name: "login" },
+          recipe: { repo: "repo-1", source: "o/app", name: "login" },
         },
       ],
     ]);
@@ -150,12 +180,28 @@ describe("syncSubscriptions", () => {
   it("marks a local apply with its machine card, and refuses a function that has no repo card", async () => {
     const { client, calls } = fake([], []);
     const { lines, io: cliIo } = io();
-    expect(
-      await syncSubscriptions(client, cliIo, apps, { app: "svc" }, { owner: "local", name: "home" }, "mac-1"),
-    ).toBe("failed");
+    expect(await syncSubscriptions(client, cliIo, apps, { app: "svc" }, HOME, "mac-1")).toBe("failed");
     expect(lines.err.join("\n")).toContain("build runs a function of the recipe");
     expect(calls.find(([name]) => name === "subscriptions.create")?.[1]).toMatchObject({
-      recipe: { repo: "mac-1", name: "login" },
+      recipe: { repo: "mac-1", source: HOME.source, name: "login" },
+    });
+  });
+
+  it("never touches the subscriptions of another recipe applied on the same machine", async () => {
+    const qlik = {
+      repo: { owner: "local", name: "dotfiles-qlik" },
+      source: "local:dotfiles-qlik-0123456789ab",
+    };
+    const theirs = (name: string) =>
+      view(`s-${name}`, "m-me", spec(name, { recipe: { repo: "mac-1", source: qlik.source, name } }));
+    const { client, calls } = fake([], [theirs("login"), theirs("vpn")]);
+    const only = {
+      app: { service: { command: ["x"] }, subscriptions: { mail: apps["app"]!.subscriptions!["login"] } },
+    } as unknown as Apps;
+    expect(await syncSubscriptions(client, io().io, only, { app: "svc" }, HOME, "mac-1")).toBe("ok");
+    expect(calls.filter(([name]) => name === "subscriptions.delete")).toEqual([]);
+    expect(calls.find(([name]) => name === "subscriptions.create")?.[1]).toMatchObject({
+      recipe: { repo: "mac-1", source: HOME.source, name: "mail" },
     });
   });
 
@@ -164,9 +210,23 @@ describe("syncSubscriptions", () => {
       ["repo-1"],
       [view("s-mine", "m-me", { ...spec("x"), recipe: undefined } as unknown as SubscriptionSpec)],
     );
-    expect(await syncSubscriptions(client, io().io, {} as Apps, {}, { owner: "o", name: "app" }, null)).toBe(
-      "ok",
-    );
+    expect(await syncSubscriptions(client, io().io, {} as Apps, {}, APP, null)).toBe("ok");
     expect(calls.map(([name]) => name)).toEqual(["subscriptions.list"]);
+  });
+});
+
+describe("snapshotOf", () => {
+  it("stores no subscriptions, whose handlers only their subscriber reads", () => {
+    const apps = {
+      app: { service: { command: ["x"] }, subscriptions: { kept: spec("kept") } },
+    } as unknown as Apps;
+    const loaded = {
+      apps,
+      inputs: { zone: "example.com", zones: ["example.com"], repo: { owner: "o", name: "app", slug: "app" } },
+      sha256: "0".repeat(64),
+      source: "o/app",
+    } as LoadedRecipe;
+    expect(snapshotOf(loaded, { app: "svc" }, {}).apps).toEqual({ app: { service: { command: ["x"] } } });
+    expect(apps["app"]!.subscriptions).toBeDefined();
   });
 });

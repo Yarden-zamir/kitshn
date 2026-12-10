@@ -2,6 +2,7 @@ import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import {
+  DEFAULT_HANDLER_TIMEOUT_MS,
   MAX_SNOOZES,
   PLACE_EDGE_ID,
   type CardId,
@@ -24,6 +25,7 @@ import {
   backoffMs,
   specProblem,
   subscriberProblem,
+  triggerUntil,
 } from "../src/v3/kernel/pubsub.ts";
 import { NEEDS_ASK, opHandlerOutcome } from "../src/v3/kernel/event-ops.ts";
 import { NO_ASK_MESSAGE } from "../src/v3/kernel/op.ts";
@@ -468,13 +470,54 @@ describe("offline triggers, reports, the edge runner and notify (events PR B)", 
       world.subscribe(login, "s-no-exec", member(world, "dan", { ops: ["event:place.login"] }));
       const graph = loadGraph(world.sql);
       expect(world.engine.offlineTriggers(graph, MAC, NOW)).toEqual([
-        { subscriptionId: "s-on", on: "place.login", subjects: [MAC], run: "say hi", maxAttempts: 4 },
+        {
+          subscriptionId: "s-on",
+          on: "place.login",
+          subjects: [MAC],
+          run: "say hi",
+          maxAttempts: 4,
+          timeoutMs: DEFAULT_HANDLER_TIMEOUT_MS,
+          until: null,
+        },
       ]);
       // A Room subject names the cards of the machine that it covers; runOn names pi only.
       expect(
         world.engine.offlineTriggers(graph, PI, NOW).map((each) => [each.subscriptionId, each.subjects]),
       ).toEqual([["s-pi", [PI]]]);
     }));
+
+  it("ends an offline trigger when the last Wire that gives it ends, and never pushes one that has ended", () =>
+    withWorld((world) => {
+      const HOUR = 60 * 60_000;
+      // fay holds the trigger through two timed Wires on team: it ends with the later one. A Wire of someone else
+      // that ends sooner changes nothing.
+      const fay = member(world, "fay", { endsAt: NOW + HOUR });
+      store.putWire(world.sql, {
+        id: "w-fay-later",
+        targetKind: "room",
+        targetId: "team",
+        who: fay,
+        level: "control",
+        ops: null,
+        needsPasskey: false,
+        asks: null,
+        endsAt: NOW + 3 * HOUR,
+      });
+      member(world, "gil", { endsAt: NOW + HOUR / 2 });
+      world.subscribe({ ...login, timeout: 60_000 }, "s-fay", fay);
+      const graph = loadGraph(world.sql);
+      expect(world.engine.offlineTriggers(graph, MAC, NOW)).toMatchObject([
+        { subscriptionId: "s-fay", timeoutMs: 60_000, until: NOW + 3 * HOUR },
+      ]);
+      expect(world.engine.offlineTriggers(graph, MAC, NOW + 3 * HOUR)).toEqual([]);
+    }));
+
+  it("checks a bounded number of Wire ends for until, and ends a trigger too early rather than too late", () => {
+    const ends = Array.from({ length: 100 }, (_, index) => NOW + (index + 1) * 1000);
+    expect(triggerUntil(ends, (at) => at >= NOW + 5000)).toBe(NOW + 5000);
+    expect(triggerUntil(ends.slice(0, 10), () => false)).toBeNull();
+    expect(triggerUntil(ends, () => false)).toBe(ends[63]);
+  });
 
   it("records each offline run once, refuses one that is no offline trigger of the caller, and dedupes the publish", () =>
     withWorld((world) => {
@@ -528,12 +571,56 @@ describe("offline triggers, reports, the edge runner and notify (events PR B)", 
       expect(world.publish({ ...event, source: `place:${MAC}` })).toEqual({ deliveries: 1, skipped: 1 });
       // The failed run is noted for a push to its subscriber.
       expect(world.engine.takeEnded()).toEqual([
-        { deliveryId: expect.any(String), owner: ANA, type: "place.login", subject: MAC, state: "failed" },
+        {
+          deliveryId: expect.any(String),
+          subscriptionId: "s-on",
+          owner: ANA,
+          type: "place.login",
+          subject: MAC,
+          state: "failed",
+        },
       ]);
       store.putMeta(world.sql, "event_rows:2026-12-10", String(EVENT_ROWS_PER_DAY));
       expect(() =>
         world.engine.report(graph, MAC, [{ ...run, event: { ...event, id: "later" } }], NOW),
       ).toThrow(EventError);
+    }));
+
+  it("refuses a run that match does not take or whose subscriber lost the Wire, and pushes once per subscription", () =>
+    withWorld((world) => {
+      world.subscribe({ ...login, where: { subject: MAC, match: { bootId: "boot-1" } } }, "s-match");
+      const run = (id: string, bootId: string) => ({
+        subscriptionId: "s-match",
+        event: {
+          id,
+          type: "place.login" as const,
+          subject: MAC,
+          seq: 1,
+          time: NOW,
+          data: { placeId: MAC, bootId },
+        },
+        ok: false,
+        attempts: 1,
+        ranAt: NOW,
+      });
+      const graph = loadGraph(world.sql);
+      expect(
+        world.engine.report(graph, MAC, [run("a", "boot-1"), run("b", "boot-1"), run("c", "boot-2")], NOW),
+      ).toEqual(["recorded", "recorded", "refused"]);
+      expect(world.engine.takeEnded()).toHaveLength(1);
+      store.deleteWire(world.sql, "w-ana");
+      expect(world.engine.report(loadGraph(world.sql), MAC, [run("d", "boot-1")], NOW)).toEqual(["refused"]);
+    }));
+
+  it("fences the credentials of a lease that ran out before the alarm swept it", () =>
+    withWorld((world) => {
+      world.subscribe({}, "s-command");
+      world.publish({});
+      const leased = claim(world, MAC)!;
+      const lease = { deliveryId: leased.row.id, attempt: leased.row.attempt };
+      expect(world.engine.held(MAC, lease, NOW)?.sub.id).toBe("s-command");
+      expect(world.engine.held(MAC, lease, leased.leaseUntil)).toBeNull();
+      expect(world.engine.held(PI, lease, NOW)).toBeNull();
     }));
 
   it("leases an op handler's delivery to place-edge only, and a machine handler's to a machine only", () =>

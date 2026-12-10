@@ -204,7 +204,12 @@ export function osProbes(runner: Runner, platform: NodeJS.Platform = process.pla
     mono: () => performance.now(),
     async bootKey() {
       if (platform === "linux") return readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim() || null;
-      if (platform === "darwin") return (await run(["sysctl", "-n", "kern.boottime"])) || null;
+      if (platform === "darwin") {
+        // A new uuid at each boot. `kern.boottime` moves when NTP steps the clock, so it is only the fallback of a
+        // macOS that has no `kern.bootsessionuuid`.
+        const uuid = await run(["sysctl", "-n", "kern.bootsessionuuid"]).catch(() => "");
+        return uuid || (await run(["sysctl", "-n", "kern.boottime"])) || null;
+      }
       if (platform === "win32")
         return (
           (await powershell(

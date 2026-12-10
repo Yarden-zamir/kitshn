@@ -5,8 +5,9 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { EXIT, runCli } from "./cli.ts";
 import type { OpClient } from "./client.ts";
 import type { CliIo } from "./common.ts";
-import { fakeKitshn, refuse, run, type FakeKitshn, type Recorded, type Reply } from "./testkit.ts";
+import { ask, fakeKitshn, refuse, run, type FakeKitshn, type Recorded, type Reply } from "./testkit.ts";
 import {
+  KeychainUnavailable,
   dpapiKeychain,
   macKeychain,
   memoryKeychain,
@@ -118,8 +119,8 @@ describe("the offline vault cache", () => {
     expect(JSON.parse(readFileSync(join(dir, "env.json"), "utf8"))).toEqual(VALUES);
   });
 
-  it("drops the entry on a refusal or when the card keeps no cache, and never reads it after an answer", async () => {
-    for (const reply of [() => refuse("no Wire", "forbidden"), inject(null)]) {
+  it("drops the entry on a refusal, an Ask or a card that keeps no cache, and never reads it after an answer", async () => {
+    for (const reply of [() => refuse("no Wire", "forbidden"), () => ask("a1"), inject(null)]) {
       answer = inject(HOUR);
       expect(await cli(["vault", "get", "personal", "TOKEN"])).toBe(EXIT.ok);
       expect(cacheFiles()).toHaveLength(1);
@@ -152,14 +153,50 @@ describe("the offline vault cache", () => {
     }
   });
 
-  it("keeps an entry until it ends, and one identity never reads the cache of another", async () => {
+  it("ends each key on its own: a read of some keys never extends another, and a run needs a live full read", async () => {
     const options = { origin: "https://k.example", keychain, dir, warn: () => {} };
     const mine = openVaultCache({ ...options, identity: "login:a@example.com" });
-    await mine.keep({ id: "s-1", title: "Personal" }, { A: "1" }, false, 1000, 0);
-    expect((await mine.find("personal", 999))?.entry.values).toEqual({ A: "1" });
-    expect(await openVaultCache({ ...options, identity: "login:b@example.com" }).find("s-1", 1)).toBeNull();
-    expect(await mine.find("s-1", 1000)).toBeNull();
+    const card = { id: "s-1", title: "Personal" };
+    await mine.keep(card, { A: "1", B: "2" }, true, 1000, 0);
+    await mine.keep(card, { A: "1b" }, false, 1000, 500);
+    expect(await mine.lookup("personal", ["A"], 999)).toEqual({ values: { A: "1b" }, expiresAt: 1500 });
+    expect(await mine.lookup("s-1", null, 999)).toEqual({ values: { A: "1b", B: "2" }, expiresAt: 1000 });
+    expect(
+      await openVaultCache({ ...options, identity: "login:b@example.com" }).lookup("s-1", ["A"], 1),
+    ).toBeNull();
+    expect(await mine.lookup("s-1", ["B"], 1000)).toBeNull();
+    expect(await mine.lookup("s-1", null, 1000)).toBeNull();
+    expect(await mine.lookup("s-1", ["A"], 1000)).toEqual({ values: { A: "1b" }, expiresAt: 1500 });
+    expect(await mine.lookup("s-1", ["A"], 1500)).toBeNull();
     // The ended entry left the disk at that read.
+    expect(readdirSync(dir)).toEqual([]);
+  });
+
+  it("misses and keeps the file while the keychain cannot answer; a key that does not open it deletes it", async () => {
+    let locked = false;
+    const flaky = {
+      ...keychain,
+      get: async (account: string) => {
+        if (locked) throw new KeychainUnavailable("security failed (exit 36)");
+        return keychain.get(account);
+      },
+    };
+    const cache = openVaultCache({
+      origin: "https://k.example",
+      identity: "token:id",
+      keychain: flaky,
+      dir,
+      warn: () => {},
+    });
+    await cache.keep({ id: "s-1", title: "One" }, { A: "1" }, true, HOUR, 0);
+    locked = true;
+    expect(await cache.lookup("s-1", ["A"], 1)).toBeNull();
+    expect(readdirSync(dir)).toHaveLength(1);
+    locked = false;
+    expect((await cache.lookup("s-1", ["A"], 1))?.values).toEqual({ A: "1" });
+    const [account] = [...keychain.secrets.keys()];
+    keychain.secrets.set(account!, "cd".repeat(32));
+    expect(await cache.lookup("s-1", ["A"], 1)).toBeNull();
     expect(readdirSync(dir)).toEqual([]);
   });
 
@@ -193,7 +230,7 @@ describe("the offline vault cache", () => {
       { cardId: "s-2", keys: ["B"] },
     ]);
     expect(Object.keys(await cache.entries(Date.now()))).toEqual(["s-1"]);
-    expect((await cache.find("s-1", Date.now()))?.entry.values).toEqual({ A: "new" });
+    expect((await cache.lookup("s-1", null, Date.now()))?.values).toEqual({ A: "new" });
   });
 
   it("does nothing, with one line, when the keychain tool is missing", async () => {
@@ -208,6 +245,18 @@ describe("the offline vault cache", () => {
 });
 
 describe("the keychain adapters", () => {
+  it("tell a missing item from a keychain that cannot answer", async () => {
+    const answering =
+      (code: number, stderr = ""): ToolRun =>
+      async () => ({ code, stdout: "", stderr });
+    expect(await macKeychain(answering(44)).get("0a1b")).toBeNull();
+    await expect(macKeychain(answering(36)).get("0a1b")).rejects.toBeInstanceOf(KeychainUnavailable);
+    expect(await secretToolKeychain(answering(1)).get("0a1b")).toBeNull();
+    await expect(
+      secretToolKeychain(answering(1, "Cannot autolaunch D-Bus without X11")).get("0a1b"),
+    ).rejects.toBeInstanceOf(KeychainUnavailable);
+  });
+
   const SECRET = "ab".repeat(32);
   const recorder = (stdout = "") => {
     const calls: { command: string; args: readonly string[]; input: string }[] = [];

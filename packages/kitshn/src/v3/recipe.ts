@@ -554,13 +554,18 @@ function subscriptionIssues(
 
 /**
  * The `SubscriptionSpec` of one subscription of a recipe for `subscriptions.create`: the subject defaults to
- * `appCard`, and `repo` (the repo card of the deploy, or the machine card of a local apply) marks the recipe that
- * declared it. A function handler needs a real repo card: without one, the answer says what to do.
+ * `appCard`, and `repo` (the repo card of the deploy, or the machine card of a local apply) with `source` (which
+ * recipe, `recipeSource` of evaluate.ts) marks the recipe that declared it. A function handler needs a real repo card: without one, the answer says what to do.
  */
 export function subscriptionSpecOf(
   name: string,
   each: RecipeSubscription,
-  at: { readonly appCard: string; readonly repo: string; readonly repoCard: boolean },
+  at: {
+    readonly appCard: string;
+    readonly repo: string;
+    readonly source: string;
+    readonly repoCard: boolean;
+  },
 ): SubscriptionSpec | { readonly problem: string } {
   const { handler, where, ...rest } = each;
   if (handler.kind === "recipe" && !at.repoCard)
@@ -571,7 +576,7 @@ export function subscriptionSpecOf(
     ...rest,
     where: { ...where, subject: where.subject ?? at.appCard },
     handler: handler.kind === "recipe" ? { ...handler, repo: at.repo } : handler,
-    recipe: { repo: at.repo, name },
+    recipe: { repo: at.repo, source: at.source, name },
   });
 }
 

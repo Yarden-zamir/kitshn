@@ -4,11 +4,18 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { LocalEvents } from "./events.ts";
 import { machineOps } from "./machine-ops.ts";
-import { OUTBOX_FILE, Outbox, type LocalEvent } from "./outbox.ts";
+import { refusedUpgrade } from "./connect.ts";
+import { MAX_OUTBOX_AGE_MS, MAX_OUTBOX_ENTRIES, OUTBOX_FILE, Outbox, type LocalEvent } from "./outbox.ts";
 import { C, tempFolder } from "./testkit.ts";
 import { TRIGGERS_FILE, Triggers } from "./triggers.ts";
 
 const placeId = C("mac");
+const SERVER = "https://kit.example";
+const table = (data: string, log: (text: string) => void = () => {}, now?: () => number) =>
+  new Triggers({ data, server: SERVER, placeId, log, ...(now === undefined ? {} : { now }) });
+/** An answer of kitshn that refuses the call. */
+const refusal = (status: number, code: string, message: string) =>
+  Response.json({ ok: false, error: { code, message } }, { status });
 
 const wake = (id: string, sleptMs = 120_000): LocalEvent => ({
   id,
@@ -25,6 +32,8 @@ const trigger = (subscriptionId: string, extra: Partial<OfflineTrigger> = {}): O
   subjects: [placeId],
   run: "true",
   maxAttempts: 2,
+  timeoutMs: 60_000,
+  until: null,
   ...extra,
 });
 
@@ -35,7 +44,8 @@ function fakeKitshn(answer: (op: string, input: unknown) => unknown | Promise<un
     const op = new URL(String(url)).pathname.slice("/op/".length);
     const input: unknown = JSON.parse(String(init?.body));
     calls.push({ op, input });
-    return Response.json({ ok: true, data: await answer(op, input) });
+    const data = await answer(op, input);
+    return data instanceof Response ? data : Response.json({ ok: true, data });
   }) as typeof fetch;
   return {
     calls,
@@ -47,15 +57,15 @@ function setup(answer: (op: string, input: unknown) => unknown, triggers: readon
   const data = tempFolder();
   const logs: string[] = [];
   const log = (text: string) => logs.push(text);
-  const table = new Triggers(data, log);
-  table.replace(triggers);
+  const offline = table(data, log);
+  offline.replace(triggers);
   const outbox = new Outbox(data, log);
   const kitshn = fakeKitshn(answer);
   const ran: string[] = [];
   const events = new LocalEvents({
     placeId,
     outbox,
-    triggers: table,
+    triggers: offline,
     ops: kitshn.ops,
     log,
     graceMs: 5,
@@ -65,7 +75,7 @@ function setup(answer: (op: string, input: unknown) => unknown, triggers: readon
       return each.run === "true" ? 0 : 1;
     },
   });
-  return { data, logs, outbox, kitshn, ran, events };
+  return { data, logs, outbox, kitshn, ran, events, offline };
 }
 
 const settle = async (events: LocalEvents, ms = 30) => {
@@ -76,13 +86,13 @@ const settle = async (events: LocalEvents, ms = 30) => {
 describe("triggers.json", () => {
   it("is written 0600 through a rename, read again at the start, and loses a trigger that kitshn drops", () => {
     const data = tempFolder();
-    const table = new Triggers(data, () => {});
-    table.replace([trigger("s1"), trigger("s2")]);
+    const triggers = table(data);
+    triggers.replace([trigger("s1"), trigger("s2")]);
     const file = join(data, TRIGGERS_FILE);
     if (process.platform !== "win32") expect(statSync(file).mode & 0o777).toBe(0o600);
-    expect(new Triggers(data, () => {}).list.map((each) => each.subscriptionId)).toEqual(["s1", "s2"]);
-    table.replace([trigger("s2")]);
-    expect(new Triggers(data, () => {}).list.map((each) => each.subscriptionId)).toEqual(["s2"]);
+    expect(table(data).list.map((each) => each.subscriptionId)).toEqual(["s1", "s2"]);
+    triggers.replace([trigger("s2")]);
+    expect(table(data).list.map((each) => each.subscriptionId)).toEqual(["s2"]);
     expect(readFileSync(file, "utf8")).not.toContain("s1");
   });
 
@@ -90,21 +100,69 @@ describe("triggers.json", () => {
     const data = tempFolder();
     writeFileSync(join(data, TRIGGERS_FILE), JSON.stringify([{ subscriptionId: "s1", on: "nope" }]));
     const logs: string[] = [];
-    expect(new Triggers(data, (text) => logs.push(text)).list).toEqual([]);
+    expect(table(data, (text) => logs.push(text)).list).toEqual([]);
     expect(logs).toHaveLength(1);
   });
 
   it("takes an event only for its type, one of its subjects and every match field", () => {
     const data = tempFolder();
-    const table = new Triggers(data, () => {});
-    table.replace([
+    const triggers = table(data);
+    triggers.replace([
       trigger("any"),
       trigger("long", { match: { sleptMs: 120_000 } }),
       trigger("short", { match: { sleptMs: 5 } }),
       trigger("other", { subjects: [C("pc")] }),
       trigger("login", { on: "place.login" }),
     ]);
-    expect(table.taking(wake("wake-1")).map((each) => each.subscriptionId)).toEqual(["any", "long"]);
+    expect(triggers.taking(wake("wake-1")).map((each) => each.subscriptionId)).toEqual(["any", "long"]);
+  });
+
+  it("never runs a trigger past its until, and drops it from the file", () => {
+    const data = tempFolder();
+    let now = 1000;
+    const triggers = table(
+      data,
+      () => {},
+      () => now,
+    );
+    triggers.replace([trigger("ends", { until: 2000 }), trigger("stays")]);
+    expect(triggers.taking(wake("wake-1")).map((each) => each.subscriptionId)).toEqual(["ends", "stays"]);
+    now = 2000;
+    expect(triggers.taking(wake("wake-2")).map((each) => each.subscriptionId)).toEqual(["stays"]);
+    expect(readFileSync(join(data, TRIGGERS_FILE), "utf8")).not.toContain("ends");
+  });
+
+  it("drops a file of another kitshn or another place, and every trigger when kitshn refuses the machine", () => {
+    const data = tempFolder();
+    table(data).replace([trigger("s1")]);
+    const file = join(data, TRIGGERS_FILE);
+    const other = new Triggers({ data, server: "https://other.example/x", placeId, log: () => {} });
+    expect(other.list).toEqual([]);
+    expect(existsSync(file)).toBe(false);
+
+    table(data).replace([trigger("s1")]);
+    expect(new Triggers({ data, server: SERVER, placeId: C("pc"), log: () => {} }).list).toEqual([]);
+    expect(existsSync(file)).toBe(false);
+
+    const kept = table(data);
+    kept.replace([trigger("s1")]);
+    kept.clear();
+    expect(kept.taking(wake("wake-1"))).toEqual([]);
+    expect(existsSync(file)).toBe(false);
+  });
+
+  it("clears on a 401, 403 or 404 of /connect, never on an outage or a known machine", async () => {
+    const identity = { server: SERVER, clientId: "c", clientSecret: "s" };
+    const answering = (status: number) =>
+      (async () => new Response("x", { status })) as unknown as typeof fetch;
+    for (const status of [401, 403, 404])
+      expect(await refusedUpgrade(identity, answering(status))).toBe(status);
+    for (const status of [426, 500, 502, 302])
+      expect(await refusedUpgrade(identity, answering(status))).toBeNull();
+    const unreachable = (async () => {
+      throw new TypeError("fetch failed");
+    }) as unknown as typeof fetch;
+    expect(await refusedUpgrade(identity, unreachable)).toBeNull();
   });
 });
 
@@ -203,5 +261,88 @@ describe("local events", () => {
     await settle(events);
     expect(kitshn.calls.map((call) => call.op)).toEqual(["deliveries.report"]);
     expect(outbox.read()).toEqual([]);
+  });
+
+  it("records a try that passed its timeout as failed, and kills it", async () => {
+    const outbox = new Outbox(tempFolder(), () => {});
+    const killed: string[] = [];
+    const slow = new LocalEvents({
+      placeId,
+      outbox,
+      triggers: (() => {
+        const triggers = table(tempFolder());
+        triggers.replace([trigger("slow", { maxAttempts: 1, timeoutMs: 20 })]);
+        return triggers;
+      })(),
+      ops: fakeKitshn(() => ({})).ops,
+      log: () => {},
+      graceMs: 5,
+      runTrigger: (_trigger, event, _attempt, signal) =>
+        new Promise((resolve) =>
+          signal.addEventListener("abort", () => {
+            killed.push(event.id);
+            resolve(null);
+          }),
+        ),
+    });
+    slow.emit(wake("wake-1"));
+    await settle(slow, 80);
+    expect(killed).toEqual(["wake-1"]);
+    expect(outbox.read().map((entry) => [entry.run.ok, entry.run.error])).toEqual([
+      [false, "timed out after 0.02 s"],
+    ]);
+  });
+
+  it("drops only the run that kitshn refuses, keeps going, and keeps all on a budget refusal", async () => {
+    let budgetSpent = true;
+    const { events, kitshn, outbox, logs } = setup(
+      (op, input) => {
+        if (op !== "deliveries.report") return { id: "x", deliveries: 0, skipped: 0 };
+        const runs = (input as { runs: { subscriptionId: string }[] }).runs;
+        if (budgetSpent)
+          return refusal(
+            403,
+            "refused",
+            "kitshn wrote its 50000 event rows of today (UTC), so it records no offline run",
+          );
+        if (runs.some((run) => run.subscriptionId === "bad"))
+          return refusal(400, "invalid", "a run of the report does not fit");
+        return { results: runs.map(() => "recorded") };
+      },
+      [trigger("s1"), trigger("bad"), trigger("s3")],
+    );
+    events.emit(wake("wake-1"));
+    await settle(events);
+    events.online(["place.wake"]);
+    await settle(events);
+    expect(outbox.read()).toHaveLength(3);
+    expect(kitshn.calls.map((call) => call.op)).toEqual(["deliveries.report"]);
+
+    budgetSpent = false;
+    events.offline();
+    events.online(["place.wake"]);
+    await settle(events);
+    expect(outbox.read()).toEqual([]);
+    expect(logs.some((line) => line.includes("dropped the offline run of bad"))).toBe(true);
+    // The kept event goes out after the poison run is gone.
+    expect(kitshn.calls.at(-1)!.op).toBe("events.publish");
+  });
+
+  it("keeps at most 500 runs of the last 7 days", () => {
+    const data = tempFolder();
+    const now = Date.now();
+    const line = (index: number, ranAt: number) =>
+      `${JSON.stringify({
+        source: "place:mac",
+        run: { subscriptionId: "s1", event: wake(`wake-${index}`), ok: true, attempts: 1, ranAt },
+      })}\n`;
+    const old = line(0, now - MAX_OUTBOX_AGE_MS - 1);
+    const fresh = Array.from({ length: MAX_OUTBOX_ENTRIES + 1 }, (_, index) => line(index + 1, now)).join("");
+    writeFileSync(join(data, OUTBOX_FILE), old + fresh);
+    const outbox = new Outbox(data, () => {});
+    outbox.cap(now);
+    const ids = outbox.read().map((entry) => entry.run.event.id);
+    expect(ids).toHaveLength(MAX_OUTBOX_ENTRIES);
+    expect(ids[0]).toBe("wake-2");
   });
 });

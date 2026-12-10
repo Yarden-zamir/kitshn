@@ -101,20 +101,16 @@ async function readStore(
     return await readThrough(remote.client, cache, await storeRef(remote, name), keys, Date.now());
   } catch (error) {
     if (cache === null || !isUnreachable(error)) throw error;
-    const found = await cache.find(name, Date.now());
-    const values = found?.entry.values ?? {};
-    const holds =
-      found !== null &&
-      (keys === null ? found.entry.complete : keys.every((key) => Object.hasOwn(values, key)));
+    const found = await cache.lookup(name, keys, Date.now());
     const origin = new URL(remote.client.server).origin;
-    if (!holds)
+    if (found === null)
       return fail(
         `cannot reach ${origin} (${errorText(error)}), and the offline cache holds no live copy of ${name}.`,
       );
     remote.io.err(
-      `kitshn: cannot reach ${origin}, so ${name} comes from the offline cache, which keeps it until ${new Date(found.entry.expiresAt).toISOString()}.`,
+      `kitshn: cannot reach ${origin}, so ${name} comes from the offline cache, which keeps it until ${new Date(found.expiresAt).toISOString()}.`,
     );
-    return keys === null ? { ...values } : Object.fromEntries(keys.map((key) => [key, values[key]!]));
+    return found.values;
   }
 }
 

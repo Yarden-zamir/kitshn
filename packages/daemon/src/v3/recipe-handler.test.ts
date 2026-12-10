@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { HandlerRun, Lease } from "./deliveries.ts";
@@ -99,6 +99,7 @@ describe.skipIf(process.platform === "win32")("recipe handler", () => {
     // Every checkout is gone.
     expect(readdirSync(join(data, "event-runs"))).toEqual([]);
     expect(existsSync(join(data, "repos", "repo1.git", "HEAD"))).toBe(true);
+    if (process.platform !== "win32") expect(statSync(join(data, "repos")).mode & 0o777).toBe(0o700);
   });
 
   it("serves event-run over IPC: start, heartbeats and the outcome", async () => {

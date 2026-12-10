@@ -176,7 +176,7 @@ export default defineApps({
 
 ## Events: react with `subscribe`
 
-An app takes `subscriptions: { <name>: subscribe({...}) }`. `kitshn deploy` and `kitshn apply` keep them in step as the deploying Member (add, change, remove by name; a name is unique in the recipe). `where.subject` defaults to the app's card; `place.*` events name the machine card. Times are `30s`, `10m`, `2h`, `1d`. Guide: [docs/user/events.md](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/events.md).
+An app takes `subscriptions: { <name>: subscribe({...}) }`. `kitshn deploy` and `kitshn apply` keep them in step as the deploying Member (add, change, remove by name; a name is unique in the recipe). Each recipe owns its subscriptions, by its GitHub repo or, for a local `kitshn apply`, by its folder, so two recipes on one machine never touch each other's. The stored recipe (`kitshn check`, the map) never shows subscriptions. `where.subject` defaults to the app's card; `place.*` events name the machine card. Times are `30s`, `10m`, `2h`, `1d`. Guide: [docs/user/events.md](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/events.md).
 
 ```ts
 import { ack, retry, subscribe } from "kitshn";
@@ -190,6 +190,7 @@ subscriptions: {
     where: { subject: "repo-1", match: { ref: "refs/heads/main" } },
     runOn: "place:docker",
     debounce: { key: "ref", period: "30s" },
+    timeout: "20m", // one run; default 15m, at most 1h, not on an op handler
     secrets: ["registry"],
     run: async (event, ctx) => {
       if ((await ctx.heartbeat({ sha: event.data.sha })) !== "ok") return; // fenced or canceled: stop
@@ -203,7 +204,7 @@ subscriptions: {
 
 - A command gets `KITSHN_EVENT_JSON`, `KITSHN_DELIVERY_ID`, `KITSHN_ATTEMPT` and `KITSHN_CHECKPOINT`; exit 0 acks, anything else retries. `secrets` cards are read under your Wires at each run and never written to disk.
 - You need `event:<type>` (or the event's level) on the subject with no passkey, and `exec.run` on a machine of `runOn` for a command or a function.
-- Policies: `concurrency`, `debounce`, `throttle`, `retry: { maxAttempts }`, `onLost`, `catchUp`, `startTimeout`, `notify` (`on-fail` default pushes your devices). Check runs with `kitshn op deliveries.list` and `kitshn op deliveries.replay '{"deliveryId":"<id>"}'`.
+- Policies: `concurrency`, `debounce`, `throttle`, `retry: { maxAttempts }`, `onLost`, `catchUp`, `startTimeout`, `timeout` (one run on a machine, default `15m`, at most `1h`), `notify` (`on-fail` default pushes your devices). Check runs with `kitshn op deliveries.list` and `kitshn op deliveries.replay '{"deliveryId":"<id>"}'`.
 
 ## Proxy cards: call an outside API without its key
 

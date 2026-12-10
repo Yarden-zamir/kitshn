@@ -5,9 +5,10 @@
 // because Windows caps an env var at 32,767 characters and gives a child no fd above 2. The child environment has no
 // credential of the deploy, and the CLI checks the output for the values of its secrets before it sends anything.
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { RECIPE_RUNTIME_SOURCE } from "#recipe-runtime";
 import { fail } from "../cli-error.ts";
@@ -242,6 +243,24 @@ export function repoOf(
     .split("/");
   const [owner, name] = path.slice(-2);
   return owner && name && path.length >= 2 ? { owner, name } : null;
+}
+
+/**
+ * Which recipe this is, for the marker of its subscriptions (`recipe.source`): `owner/name` of its GitHub repo, else
+ * `local:<folder>-<hash>`. The hash of the full path keeps two folders of one name apart, and keeps the path itself
+ * out of kitshn.
+ */
+export function recipeSource(dir: string, env: Readonly<Record<string, string | undefined>>): string {
+  const repo = repoOf(dir, env);
+  if (repo !== null) return `${repo.owner}/${repo.name}`.toLowerCase();
+  let folder = resolve(dir);
+  try {
+    folder = realpathSync(folder);
+  } catch {
+    // A folder that does not resolve keeps its plain absolute path.
+  }
+  const hash = createHash("sha256").update(folder).digest("hex").slice(0, 12);
+  return `local:${(basename(folder) || "root").slice(0, 100)}-${hash}`;
 }
 
 /** The inputs of a recipe run. Outside a repo with a GitHub remote, the repo is the folder name. */

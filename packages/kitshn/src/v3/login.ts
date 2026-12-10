@@ -60,14 +60,15 @@ const SERVICE = "kitshn";
 export interface Tool {
   readonly code: number;
   readonly stdout: string;
+  readonly stderr?: string;
 }
 
 /** Runs a tool with `input` on its stdin; `code` -1 when it is missing. */
 export function tool(command: string, args: readonly string[], input?: string): Promise<Tool> {
   return new Promise((resolve) => {
-    const child = execFile(command, [...args], { encoding: "utf8" }, (error, stdout) => {
+    const child = execFile(command, [...args], { encoding: "utf8" }, (error, stdout, stderr) => {
       const code = error === null ? 0 : typeof error.code === "number" ? error.code : -1;
-      resolve({ code, stdout });
+      resolve({ code, stdout, stderr });
     });
     child.stdin?.end(input ?? "");
   });

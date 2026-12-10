@@ -1,7 +1,7 @@
 // The opt-in offline cache of `kitshn vault get` and `vault run`. A card opts in with `offlineCacheTtl` on its
 // `values_meta`, and `secrets.inject` then answers `offlineCacheTtlMs`. A read always goes online first: what kitshn
-// answers refreshes the cache, a refusal drops it, and only a network failure (kitshn unreachable) reads it, until it
-// ends. The cache of one server and one identity is one file, encrypted with AES-256-GCM under a random key that the
+// answers refreshes the keys that it read, a refusal or an Ask drops the card, and only a network failure (kitshn
+// unreachable) reads it, key by key until each one ends. The cache of one server and one identity is one file, encrypted with AES-256-GCM under a random key that the
 // keychain of the OS keeps: the macOS keychain, the Secret Service, or DPAPI on Windows. The key is short hex, so it
 // fits one line of `security -i` (which cuts lines at 4 KiB), and each tool reads it on stdin, never from argv.
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
@@ -19,6 +19,7 @@ type Env = Readonly<Record<string, string | undefined>>;
 /** A small secret per account in a store of the OS. No adapter puts the secret into the argv of a process. */
 export interface KeychainStore {
   readonly name: string;
+  /** null: no such item. Throws `KeychainUnavailable` when the store cannot answer now, such as a locked keychain. */
   get(account: string): Promise<string | null>;
   /** false: the store did not keep it. */
   set(account: string, secret: string): Promise<boolean>;
@@ -27,6 +28,8 @@ export interface KeychainStore {
 
 /** The tool of a keychain is missing, so the cache does nothing. */
 export class KeychainMissing extends Error {}
+/** The keychain cannot answer now (locked, no Secret Service running): the cache misses and keeps its file. */
+export class KeychainUnavailable extends Error {}
 
 export type ToolRun = (command: string, args: readonly string[], input?: string) => Promise<Tool>;
 
@@ -39,15 +42,21 @@ const present = (done: Tool, command: string): Tool => {
   return done;
 };
 const secretOf = (done: Tool) => (done.code === 0 && done.stdout.trim() !== "" ? done.stdout.trim() : null);
+/** The secret of a lookup, null when `absent` says the item does not exist, else `KeychainUnavailable`. */
+const lookedUp = (done: Tool, command: string, absent: (done: Tool) => boolean): string | null => {
+  present(done, command);
+  if (done.code === 0 || absent(done)) return secretOf(done);
+  throw new KeychainUnavailable(`${command} failed (exit ${done.code})`);
+};
 
 /** macOS: `security`. `-i` reads the command that adds the secret from stdin. */
 export function macKeychain(run: ToolRun = tool): KeychainStore {
+  // Exit 44 is errSecItemNotFound; any other failure, such as a locked keychain, is no answer.
   const get = async (account: string) =>
-    secretOf(
-      present(
-        await run("security", ["find-generic-password", "-s", SERVICE, "-a", account, "-w"]),
-        "security",
-      ),
+    lookedUp(
+      await run("security", ["find-generic-password", "-s", SERVICE, "-a", account, "-w"]),
+      "security",
+      (done) => done.code === 44,
     );
   return {
     name: "the macOS keychain",
@@ -73,7 +82,12 @@ export function secretToolKeychain(run: ToolRun = tool): KeychainStore {
   return {
     name: "the Secret Service keyring",
     async get(account) {
-      return secretOf(present(await run("secret-tool", ["lookup", ...key(account)]), "secret-tool"));
+      // A missing item exits 1 with nothing on stderr; a Secret Service that does not answer says why.
+      return lookedUp(
+        await run("secret-tool", ["lookup", ...key(account)]),
+        "secret-tool",
+        (done) => done.code === 1 && (done.stderr ?? "").trim() === "",
+      );
     },
     async set(account, secret) {
       const done = present(
@@ -108,11 +122,10 @@ export function dpapiKeychain(dir: string, run: ToolRun = tool): KeychainStore {
     name: "Windows DPAPI",
     async get(account) {
       if (!HEX.test(account) || !existsSync(file(account))) return null;
-      return secretOf(
-        present(
-          await run(POWERSHELL, powershell(UNPROTECT), readFileSync(file(account), "utf8")),
-          POWERSHELL,
-        ),
+      return lookedUp(
+        await run(POWERSHELL, powershell(UNPROTECT), readFileSync(file(account), "utf8")),
+        POWERSHELL,
+        () => false,
       );
     },
     async set(account, secret) {
@@ -153,30 +166,40 @@ export function osKeychain(env: Env): KeychainStore | null {
 
 // ── The cache ────────────────────────────────────────────────────────────────
 
+/** One key of a card with its own end: a read of some keys refreshes only those keys. */
+export interface CachedKey {
+  readonly value: string;
+  readonly expiresAt: number;
+}
 export interface VaultCacheEntry {
   /** The title of the card, so an offline `vault get <name>` finds it by name. */
   readonly title: string;
-  readonly values: Readonly<Record<string, string>>;
-  /** `values` holds every key of the card (a `vault run`), not only the keys that `vault get` read. */
-  readonly complete: boolean;
-  readonly cachedAt: number;
-  readonly expiresAt: number;
+  readonly keys: Readonly<Record<string, CachedKey>>;
+  /** Until when `keys` holds every key of the card: the end of its last full read (`vault run`); null for none. */
+  readonly fullUntil: number | null;
 }
 type Entries = Readonly<Record<string, VaultCacheEntry>>;
 
 export interface VaultCache {
   /** Every live entry, by card id. */
   entries(now: number): Promise<Entries>;
-  /** The live entry of a card by its id, or by its title or the slug of its title when one card has it. */
-  find(name: string, now: number): Promise<{ readonly id: string; readonly entry: VaultCacheEntry } | null>;
   /**
-   * Keeps what kitshn answered for a card: `ttlMs` null drops its entry. A `complete` read replaces the values; a read
-   * of some keys adds them to the entry.
+   * The values of `keys` (null: every key) of a card, by its id or by the title or slug of one card, when each of
+   * them is live; every key also needs a live full read. Null on a miss, also when the keychain cannot answer.
+   */
+  lookup(
+    name: string,
+    keys: readonly string[] | null,
+    now: number,
+  ): Promise<{ readonly values: Record<string, string>; readonly expiresAt: number } | null>;
+  /**
+   * Keeps what kitshn answered for a card: `ttlMs` null drops its entry. A `full` read replaces the keys; a read of
+   * some keys refreshes only them.
    */
   keep(
     card: { readonly id: string; readonly title: string },
     values: Readonly<Record<string, string>>,
-    complete: boolean,
+    full: boolean,
     ttlMs: number | null,
     now: number,
   ): Promise<void>;
@@ -211,8 +234,17 @@ const writePrivate = (file: string, text: string) => {
   renameSync(temp, file);
 };
 
+/** The entries with only their live keys, and without an entry that has none. */
 const live = (entries: Entries, now: number): Entries =>
-  Object.fromEntries(Object.entries(entries).filter(([, entry]) => entry.expiresAt > now));
+  Object.fromEntries(
+    Object.entries(entries).flatMap(([id, entry]) => {
+      const keys = Object.fromEntries(Object.entries(entry.keys).filter(([, each]) => each.expiresAt > now));
+      if (Object.keys(keys).length === 0) return [];
+      const fullUntil = entry.fullUntil !== null && entry.fullUntil > now ? entry.fullUntil : null;
+      return [[id, { title: entry.title, keys, fullUntil }]];
+    }),
+  );
+const sameShape = (a: Entries, b: Entries) => JSON.stringify(a) === JSON.stringify(b);
 
 /**
  * The cache of one server `origin` and one `identity`, so one identity never reads the cache of another. A missing
@@ -246,15 +278,27 @@ export function openVaultCache(options: {
     }
   };
 
-  async function read(): Promise<Entries> {
-    if (off || !existsSync(file)) return {};
-    const key = await guarded(() => keychain.get(account), null);
+  /** The secret of the file, null when the keychain has none, or "unavailable" when it cannot answer now. */
+  async function key(): Promise<string | null | "unavailable"> {
     try {
-      if (key === null) throw new Error("no key");
+      return await guarded(() => keychain.get(account), null);
+    } catch (error) {
+      if (error instanceof KeychainUnavailable) return "unavailable";
+      throw error;
+    }
+  }
+
+  /** The entries, or "unavailable": the keychain cannot answer now, and the file stays for a later read. */
+  async function read(): Promise<Entries | "unavailable"> {
+    if (off || !existsSync(file)) return {};
+    const secret = await key();
+    if (secret === "unavailable") return secret;
+    try {
+      if (secret === null) throw new Error("no key");
       const sealed = JSON.parse(readFileSync(file, "utf8")) as { iv: string; tag: string; data: string };
       const decipher = createDecipheriv(
         "aes-256-gcm",
-        Buffer.from(key, "hex"),
+        Buffer.from(secret, "hex"),
         Buffer.from(sealed.iv, "base64"),
       );
       decipher.setAAD(Buffer.from(account));
@@ -263,7 +307,7 @@ export function openVaultCache(options: {
       const entries: unknown = JSON.parse(text.toString("utf8"));
       return isRecord(entries) ? (entries as Entries) : {};
     } catch {
-      // A file that its key no longer opens holds nothing that this identity can use.
+      // A file that its key does not open (no key, or a wrong one) holds nothing that this identity can use.
       if (!off) rmSync(file, { force: true });
       return {};
     }
@@ -276,18 +320,19 @@ export function openVaultCache(options: {
       await guarded(() => keychain.delete(account), undefined);
       return;
     }
-    let key = await guarded(() => keychain.get(account), null);
-    if (off) return;
-    if (key === null || !HEX.test(key) || key.length !== 64) {
-      key = randomBytes(32).toString("hex");
-      if (!(await guarded(() => keychain.set(account, key!), false))) {
+    let secret = await key();
+    if (off || secret === "unavailable") return;
+    if (secret === null || !HEX.test(secret) || secret.length !== 64) {
+      secret = randomBytes(32).toString("hex");
+      const made = secret;
+      if (!(await guarded(() => keychain.set(account, made), false))) {
         if (!off) warn(`kitshn: no offline vault cache: ${keychain.name} did not keep its key.`);
         off = true;
         return;
       }
     }
     const iv = randomBytes(12);
-    const cipher = createCipheriv("aes-256-gcm", Buffer.from(key, "hex"), iv);
+    const cipher = createCipheriv("aes-256-gcm", Buffer.from(secret, "hex"), iv);
     cipher.setAAD(Buffer.from(account));
     const data = Buffer.concat([cipher.update(JSON.stringify(entries), "utf8"), cipher.final()]);
     writePrivate(
@@ -300,8 +345,19 @@ export function openVaultCache(options: {
     );
   }
 
+  /** The live entries; an ended key leaves the disk at this read. */
+  async function liveEntries(now: number): Promise<Entries | "unavailable"> {
+    const all = await read();
+    if (all === "unavailable") return all;
+    const entries = live(all, now);
+    if (!sameShape(entries, all)) await write(entries);
+    return entries;
+  }
+
   async function drop(name: string): Promise<void> {
     const entries = await read();
+    // Fail closed: when the keychain cannot answer, the whole file goes rather than a refused card staying.
+    if (entries === "unavailable") return rmSync(file, { force: true });
     const id = idOf(entries, name);
     if (id === null) return;
     const { [id]: _dropped, ...rest } = entries;
@@ -309,28 +365,39 @@ export function openVaultCache(options: {
   }
 
   return {
-    entries: async (now) => live(await read(), now),
-    drop,
-    async find(name, now) {
-      const all = await read();
-      const entries = live(all, now);
-      // An ended entry leaves the disk at the next read.
-      if (Object.keys(entries).length !== Object.keys(all).length) await write(entries);
-      const id = idOf(entries, name);
-      return id === null ? null : { id, entry: entries[id]! };
+    async entries(now) {
+      const entries = await liveEntries(now);
+      return entries === "unavailable" ? {} : entries;
     },
-    async keep(card, values, complete, ttlMs, now) {
+    drop,
+    async lookup(name, keys, now) {
+      const entries = await liveEntries(now);
+      if (entries === "unavailable") return null;
+      const id = idOf(entries, name);
+      const entry = id === null ? undefined : entries[id];
+      if (entry === undefined || (keys === null && entry.fullUntil === null)) return null;
+      const wanted = keys ?? Object.keys(entry.keys);
+      if (!wanted.every((each) => Object.hasOwn(entry.keys, each))) return null;
+      return {
+        values: Object.fromEntries(wanted.map((each) => [each, entry.keys[each]!.value])),
+        expiresAt: Math.min(...wanted.map((each) => entry.keys[each]!.expiresAt)),
+      };
+    },
+    async keep(card, values, full, ttlMs, now) {
       if (ttlMs === null) return drop(card.id);
-      const entries = live(await read(), now);
-      const before = entries[card.id];
+      const entries = await read();
+      if (entries === "unavailable") return;
+      const current = live(entries, now);
+      const before = current[card.id];
+      const fresh = Object.fromEntries(
+        Object.entries(values).map(([name, value]) => [name, { value, expiresAt: now + ttlMs }]),
+      );
       const entry: VaultCacheEntry = {
         title: card.title,
-        values: complete || before === undefined ? { ...values } : { ...before.values, ...values },
-        complete: complete || (before?.complete ?? false),
-        cachedAt: now,
-        expiresAt: now + ttlMs,
+        keys: full || before === undefined ? fresh : { ...before.keys, ...fresh },
+        fullUntil: full ? now + ttlMs : (before?.fullUntil ?? null),
       };
-      await write({ ...entries, [card.id]: entry });
+      await write({ ...current, [card.id]: entry });
     },
   };
 }
@@ -385,8 +452,8 @@ export function isUnreachable(error: unknown): boolean {
 
 /**
  * `secrets.inject` of `keys` (null: every key) of a card, online, and what it means for the cache: an answer with a
- * TTL keeps the values, an answer without one or a refusal drops them. An Ask changes nothing. A network failure
- * throws as it is, for the caller to read the cache.
+ * TTL keeps the values that it read, and an answer without one, a refusal or an Ask drops the card (K-1782). A network
+ * failure throws as it is, for the caller to read the cache.
  */
 export async function readThrough(
   client: OpClient,
@@ -402,7 +469,7 @@ export async function readThrough(
     if (error instanceof HttpAnswerError) await cache?.drop(card.id);
     throw error;
   }
-  if (!answer.ok && "error" in answer) await cache?.drop(card.id);
+  if (!answer.ok) await cache?.drop(card.id);
   const data = dataOf(client, "secrets.inject", answer);
   if (!isRecord(data) || !isRecord(data["values"])) return fail("secrets.inject answered with no values.");
   const values = Object.fromEntries(
@@ -462,7 +529,7 @@ export async function refreshVaultCache(options: {
         options.client,
         cache,
         { id, title: entry.title },
-        entry.complete ? null : Object.keys(entry.values),
+        entry.fullUntil === null ? Object.keys(entry.keys) : null,
         now(),
       );
       if ((await cache.entries(now()))[id] === undefined) dropped++;
@@ -470,7 +537,7 @@ export async function refreshVaultCache(options: {
     } catch (error) {
       if (isUnreachable(error)) break;
       if (!(error instanceof CliError)) throw error;
-      // An Ask keeps the entry; a refusal already dropped it.
+      // A refusal or an Ask already dropped it.
       if ((await cache.entries(now()))[id] === undefined) dropped++;
     }
   }

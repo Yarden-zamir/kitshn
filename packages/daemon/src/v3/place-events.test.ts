@@ -2,8 +2,15 @@ import { statSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { LocalEvent } from "./outbox.ts";
-import { PLACE_EVENTS_FILE, type LoginProbe, PlaceWatch, WAKE_MIN_MS, sleptMs } from "./place-events.ts";
-import { C, tempFolder } from "./testkit.ts";
+import {
+  PLACE_EVENTS_FILE,
+  type LoginProbe,
+  PlaceWatch,
+  WAKE_MIN_MS,
+  osProbes,
+  sleptMs,
+} from "./place-events.ts";
+import { C, fakeRunner, tempFolder } from "./testkit.ts";
 
 const ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 
@@ -87,5 +94,20 @@ describe("place events", () => {
     expect(
       sleptMs(start, { wall: start.wall + tick + WAKE_MIN_MS - 1, mono: start.mono + tick }, tick),
     ).toBeNull();
+  });
+});
+
+describe("macOS boot id", () => {
+  it("reads kern.bootsessionuuid, which an NTP step never moves, and kern.boottime only without it", async () => {
+    const withUuid = fakeRunner((command) =>
+      command.endsWith("kern.bootsessionuuid") ? { stdout: "86AB6FF8-1C7B\n" } : { stdout: "{ sec = 1 }" },
+    );
+    expect(await osProbes(withUuid.runner, "darwin").bootKey()).toBe("86AB6FF8-1C7B");
+    expect(withUuid.commands()).toEqual(["sysctl -n kern.bootsessionuuid"]);
+
+    const without = fakeRunner((command) =>
+      command.endsWith("kern.bootsessionuuid") ? { code: 1 } : { stdout: "{ sec = 1 }" },
+    );
+    expect(await osProbes(without.runner, "darwin").bootKey()).toBe("{ sec = 1 }");
   });
 });

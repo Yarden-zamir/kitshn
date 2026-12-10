@@ -470,7 +470,8 @@ async function apply(
     io.err("kitshn: the recipe has no service or card-actions app to apply.");
     return EXIT.ok;
   }
-  const synced = await syncSubscriptions(client, io, loaded.apps, cards, loaded.inputs.repo, place.placeId);
+  const recipe = { repo: loaded.inputs.repo, source: loaded.source };
+  const synced = await syncSubscriptions(client, io, loaded.apps, cards, recipe, place.placeId);
   return synced === "ok" ? EXIT.ok : synced === "asked" ? EXIT.asked : EXIT.failed;
 }
 
@@ -1008,7 +1009,14 @@ async function deploy(target: remote.Remote, dir: string, only: string | null): 
   const production = gh.eventName !== "pull_request" && Object.keys(cards).length > 0;
   if (production) await saveRecipe(client, io, loaded, cards);
   const synced = production
-    ? await syncSubscriptions(client, io, apps, cards, loaded.inputs.repo, null)
+    ? await syncSubscriptions(
+        client,
+        io,
+        apps,
+        cards,
+        { repo: loaded.inputs.repo, source: loaded.source },
+        null,
+      )
     : "ok";
   if (failed || synced === "failed") return EXIT.failed;
   return synced === "ok" && [...results.values()].every((result) => result === "done") ? EXIT.ok : EXIT.asked;

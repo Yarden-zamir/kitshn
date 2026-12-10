@@ -624,7 +624,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         throw new Error(`place-edge leased delivery ${lease.deliveryId} of a machine handler.`);
       // Known limit: an op handler runs no event op (`specProblem`), and the kernel publishes no event of its own yet,
       // so no event carries its delivery as `causationId`. Revisit when a kernel event (such as `job.ended`) is published.
-      const outcome = await this.runOpHandler(leased.sub.owner, handler.op, handler.input, lease);
+      // A subscription stored before a rule change must not run an op that an op handler may no longer run.
+      const outcome: Outcome =
+        opButtonOpProblem(handler.op) === null
+          ? await this.runOpHandler(leased.sub.owner, handler.op, handler.input, lease)
+          : { _tag: "term", reason: `An op handler may not run ${handler.op}.` };
       try {
         engine.complete(PLACE_EDGE_ID, lease, outcome, Date.now());
       } catch (completeError) {

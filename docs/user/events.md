@@ -65,11 +65,11 @@ export default defineApp(
 
 `kitshn deploy` (and `kitshn apply`) keeps the subscriptions of the recipe in step, as the Member who deploys: it adds new names, changes changed ones, and removes the names that the recipe no longer holds. Each name is unique in the recipe, and `where.subject` defaults to the card of the app. Times are `30s`, `10m`, `2h` or `1d`.
 
-The policies: `concurrency` (`queue`, `cancel-previous` or `drop`, with `limit` and a payload `key`), `debounce`, `throttle`, `retry: { maxAttempts }` (default 4), `onLost` (what a machine that drops its run does: `wait-for-place`, `retry-elsewhere` or `fail`), `catchUp` (keep one run while every machine is offline), `startTimeout` and `notify` (`on-fail`, the default, pushes your devices when a run fails; `always` or `never`).
+The policies: `concurrency` (`queue`, `cancel-previous` or `drop`, with `limit` and a payload `key`), `debounce`, `throttle`, `retry: { maxAttempts }` (default 4), `onLost` (what a machine that drops its run does: `wait-for-place`, `retry-elsewhere` or `fail`), `catchUp` (keep one run while every machine is offline), `startTimeout`, `timeout` (how long one run on a machine may take before the machine stops it and runs it again later: default `15m`, at most `1h`) and `notify` (`on-fail`, the default, pushes your devices when a run fails; `always` or `never`).
 
 ## Offline
 
-`offline: true` works for a command on `place.boot`, `place.login` or `place.wake`, with no `secrets`. kitshn sends the machine these subscriptions, which it keeps in `triggers.json`. When kitshn does not answer within 30 s of the event, the machine runs the command itself and keeps a record; when it connects again, it reports the run first, so the same subscription does not run twice.
+`offline: true` works for a command on `place.boot`, `place.login` or `place.wake`, with no `secrets`. kitshn sends the machine these subscriptions, which it keeps in `triggers.json`, each until the Wires that give it end. When kitshn does not answer within 30 s of the event, the machine runs the command itself and keeps a record; when it connects again, it reports the run first, so the same subscription does not run twice.
 
 ## From the CLI or an agent
 

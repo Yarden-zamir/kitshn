@@ -15,7 +15,7 @@ import {
   writeSync,
 } from "node:fs";
 import { join } from "node:path";
-import type { MachineOps } from "./machine-ops.ts";
+import { type MachineOps, OpRefused, isTransient } from "./machine-ops.ts";
 import { errorText } from "./run.ts";
 
 export const OUTBOX_FILE = "outbox.jsonl";
@@ -46,6 +46,10 @@ function writeSynced(file: string, text: string, mode: "a" | "w") {
   if (mode === "w") renameSync(target, file);
 }
 
+/** The outbox keeps at most this many runs of at most this age; older ones go first, with a log line. */
+export const MAX_OUTBOX_ENTRIES = 500;
+export const MAX_OUTBOX_AGE_MS = 7 * 24 * 60 * 60_000;
+
 export class Outbox {
   readonly #file: string;
 
@@ -56,8 +60,22 @@ export class Outbox {
     this.#file = join(data, OUTBOX_FILE);
   }
 
-  append(entry: OutboxEntry) {
+  append(entry: OutboxEntry, now = Date.now()) {
     writeSynced(this.#file, `${JSON.stringify(entry)}\n`, "a");
+    this.cap(now);
+  }
+
+  /** Drops the runs past `MAX_OUTBOX_AGE_MS` and the oldest past `MAX_OUTBOX_ENTRIES`. */
+  cap(now = Date.now()) {
+    const entries = this.read();
+    const kept = entries
+      .filter((entry) => entry.run.ranAt >= now - MAX_OUTBOX_AGE_MS)
+      .slice(-MAX_OUTBOX_ENTRIES);
+    if (kept.length === entries.length) return;
+    this.log(
+      `dropped the ${entries.length - kept.length} oldest offline runs: the outbox keeps ${MAX_OUTBOX_ENTRIES} runs of 7 days`,
+    );
+    this.#rewrite(kept);
   }
 
   /** The entries in the order they ran. A line that does not decode, such as one that a crash cut, is skipped. */
@@ -84,17 +102,29 @@ export class Outbox {
   /** Drops the entries of `done` and every line that does not decode. Reads the file again, so a newer line stays. */
   remove(done: readonly OutboxEntry[]) {
     const keys = new Set(done.map(entryKey));
-    const left = this.read().filter((entry) => !keys.has(entryKey(entry)));
-    if (left.length === 0) rmSync(this.#file, { force: true });
-    else writeSynced(this.#file, left.map((entry) => `${JSON.stringify(entry)}\n`).join(""), "w");
+    this.#rewrite(this.read().filter((entry) => !keys.has(entryKey(entry))));
+  }
+
+  #rewrite(entries: readonly OutboxEntry[]) {
+    if (entries.length === 0) rmSync(this.#file, { force: true });
+    else writeSynced(this.#file, entries.map((entry) => `${JSON.stringify(entry)}\n`).join(""), "w");
   }
 }
 
 /**
+ * Whether a failed report keeps its runs for the next connection: kitshn was not reached or answered 5xx, is paused,
+ * or spent its event rows of today (K-2102). Any other refusal (`invalid`, `not-found`, `refused`) is about one run
+ * of the batch, which `flushOutbox` finds and drops.
+ */
+const keepsRuns = (error: unknown) =>
+  isTransient(error) || (error instanceof OpRefused && error.message.includes("event rows of today"));
+
+/**
  * Reports the entries of `source` in batches of `MAX_REPORTED_RUNS`. kitshn answers each run `recorded`, `duplicate`
- * or `refused`, and every answer ends it, so an answered batch leaves the file. A transport failure or an answer of
- * another length keeps the rest for the next connection. Lines of another source go with a log line. True when the
- * outbox is empty.
+ * or `refused`, and every answer ends it, so an answered batch leaves the file. A failure that `keepsRuns` keeps the
+ * rest for the next connection; another refusal splits the batch until the run that kitshn refuses is alone, and
+ * drops that run with a log line, so one bad line never blocks the rest. Lines of another source go with a log line.
+ * True when the outbox is empty.
  */
 export async function flushOutbox(
   outbox: Outbox,
@@ -102,15 +132,15 @@ export async function flushOutbox(
   ops: MachineOps,
   log: (text: string) => void,
 ): Promise<boolean> {
+  outbox.cap();
   const entries = outbox.read();
   const foreign = entries.filter((entry) => entry.source !== source);
   if (foreign.length > 0) {
     log(`dropped ${foreign.length} offline runs of another place than ${source}`);
     outbox.remove(foreign);
   }
-  const mine = entries.filter((entry) => entry.source === source);
-  for (let start = 0; start < mine.length; start += MAX_REPORTED_RUNS) {
-    const batch = mine.slice(start, start + MAX_REPORTED_RUNS);
+  /** Reports one batch; false when the rest must wait for the next connection. */
+  const report = async (batch: readonly OutboxEntry[]): Promise<boolean> => {
     try {
       const { results } = await ops("deliveries.report", { runs: batch.map((entry) => entry.run) });
       if (results.length !== batch.length)
@@ -118,10 +148,24 @@ export async function flushOutbox(
       const refused = results.filter((result) => result === "refused").length;
       if (refused > 0) log(`kitshn refused ${refused} offline runs: their subscription is gone or changed`);
     } catch (error) {
-      log(`offline runs not reported, the next connection tries again: ${errorText(error)}`);
-      return false;
+      if (keepsRuns(error)) {
+        log(`offline runs not reported, the next connection tries again: ${errorText(error)}`);
+        return false;
+      }
+      if (batch.length > 1) {
+        const half = Math.ceil(batch.length / 2);
+        return (await report(batch.slice(0, half))) && report(batch.slice(half));
+      }
+      const [run] = batch;
+      log(
+        `dropped the offline run of ${run!.run.subscriptionId} for ${run!.run.event.id}: ${errorText(error)}`,
+      );
     }
     outbox.remove(batch);
-  }
+    return true;
+  };
+  const mine = entries.filter((entry) => entry.source === source);
+  for (let start = 0; start < mine.length; start += MAX_REPORTED_RUNS)
+    if (!(await report(mine.slice(start, start + MAX_REPORTED_RUNS)))) return false;
   return outbox.read().length === 0;
 }

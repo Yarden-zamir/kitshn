@@ -5,6 +5,7 @@
 // carries the fencing token `attempt`, so a late heartbeat of a lost lease never revives it.
 import {
   BUILT_IN_EVENTS,
+  DEFAULT_HANDLER_TIMEOUT_MS,
   EVENT_TYPES,
   EventRegistry,
   MAX_EVENT_DEPTH,
@@ -116,6 +117,7 @@ export type IsOnline = (placeId: CardId) => boolean;
 /** A delivery that ended in a state that the `notify` of its subscription pushes to the subscriber (`takeEnded`). */
 export interface EndedDelivery {
   readonly deliveryId: string;
+  readonly subscriptionId: string;
   readonly owner: MemberId;
   readonly type: EventType;
   readonly subject: CardId;
@@ -254,6 +256,24 @@ export function subscriberProblem(
   return null;
 }
 
+/** The Wire ends that `triggerUntil` checks at most for one offline trigger. */
+const MAX_UNTIL_CHECKS = 64;
+
+/**
+ * When the subscriber stops holding an offline trigger: the first of `ends` (the end times of Wires after now, sorted)
+ * at which `refuses` holds, or null when no Wire end takes it away. The rule changes only when a Wire ends, so checking
+ * each end in order finds that time. Past `MAX_UNTIL_CHECKS` ends it answers the last one checked: the trigger ends too
+ * early rather than too late, and the push that follows the end of that Wire (the alarm expires it, a graph change)
+ * sends the next `until`.
+ */
+export function triggerUntil(ends: readonly number[], refuses: (at: number) => boolean): number | null {
+  for (const [index, at] of ends.entries()) {
+    if (index === MAX_UNTIL_CHECKS) return ends[index - 1]!;
+    if (refuses(at)) return at;
+  }
+  return null;
+}
+
 /** Why a spec cannot be stored, or null: the shape rules that the schema cannot say. */
 export function specProblem(spec: SubscriptionSpec): string | null {
   return subscriptionShapeProblems(spec)[0]?.message ?? null;
@@ -331,7 +351,14 @@ export class EventEngine {
     const notify = sub.spec.notify ?? "on-fail";
     if (notify === "never" || (state === "succeeded" && notify !== "always")) return;
     const { type, subject } = JSON.parse(event) as EventEnvelope;
-    this.#ended.push({ deliveryId, owner: sub.owner, type, subject: subject as CardId, state });
+    this.#ended.push({
+      deliveryId,
+      subscriptionId: sub.id,
+      owner: sub.owner,
+      type,
+      subject: subject as CardId,
+      state,
+    });
   }
 
   /** The deliveries that ended since the last call, for the pushes to their subscribers. */
@@ -880,13 +907,24 @@ export class EventEngine {
     return changed ? "ok" : "fenced";
   }
 
-  /** The delivery and subscription of a lease that `placeId` holds now, or null: the lease is fenced. */
+  /**
+   * The delivery and subscription of a lease that `placeId` holds at `now`, or null: the lease is fenced, also when it
+   * ran out and the alarm has not swept it yet.
+   */
   held(
     placeId: CardId,
     lease: { readonly deliveryId: string; readonly attempt: number },
+    now: number,
   ): { readonly row: DeliveryRow; readonly sub: Subscription } | null {
     const row = this.#row(lease.deliveryId);
-    if (row === null || row.state !== "leased" || row.attempt !== lease.attempt || row.place_id !== placeId)
+    if (
+      row === null ||
+      row.state !== "leased" ||
+      row.attempt !== lease.attempt ||
+      row.place_id !== placeId ||
+      row.lease_until === null ||
+      row.lease_until <= now
+    )
       return null;
     const sub = this.subscription(row.subscription_id);
     return sub === null ? null : { row, sub };
@@ -897,10 +935,17 @@ export class EventEngine {
   /**
    * The offline triggers of a machine (`events` of `/connect`): each subscription with `offline: true`, a `command`
    * handler and a `local` event, about cards of this machine, whose subscriber holds it now on this machine with no
-   * passkey and no Ask, as the grant table of the machine does. The daemon runs them while kitshn is unreachable.
+   * passkey and no Ask, as the grant table of the machine does. The daemon runs them while kitshn is unreachable,
+   * until the Wires that give the subscriber the trigger end (`until`).
    */
   offlineTriggers(graph: Graph, placeId: CardId, now: number): OfflineTrigger[] {
     const cards = [...graph.cards.values()].filter((card) => machinePlace(card) === placeId);
+    // The times at which a Wire ends, the only times at which the rule of a subscriber can turn to refuse.
+    const ends = [
+      ...new Set([...graph.wires.values()].flatMap((wire) => (wire.endsAt === null ? [] : [wire.endsAt]))),
+    ]
+      .filter((at) => at > now)
+      .toSorted((a, b) => a - b);
     const triggers: OfflineTrigger[] = [];
     for (const sub of this.allSubscriptions()) {
       const { spec } = sub;
@@ -908,6 +953,11 @@ export class EventEngine {
         continue;
       const subjects = cards.filter((card) => isSubject(graph, spec, card.id)).map((card) => card.id);
       if (subjects.length === 0 || subscriberProblem(graph, sub.owner, spec, now, placeId) !== null) continue;
+      const until = triggerUntil(
+        ends,
+        (at) => subscriberProblem(graph, sub.owner, spec, at, placeId) !== null,
+      );
+      if (until !== null && until <= now) continue;
       triggers.push({
         subscriptionId: sub.id,
         on: spec.on,
@@ -915,6 +965,8 @@ export class EventEngine {
         ...(spec.where.match === undefined ? {} : { match: spec.where.match }),
         run: spec.handler.run,
         maxAttempts: spec.retry?.maxAttempts ?? DEFAULT_MAX_ATTEMPTS,
+        timeoutMs: spec.timeout ?? DEFAULT_HANDLER_TIMEOUT_MS,
+        until,
       });
     }
     return triggers;
@@ -924,8 +976,10 @@ export class EventEngine {
    * Records the runs of the offline triggers of `placeId` as final deliveries, once per subscription and event (the
    * inbox), so the publish of the same event that follows the report delivers it no more. A run is `refused` unless it
    * is an offline trigger of this machine now: its subscription takes the event, the event is `local` and about a card
-   * of this machine that the subject covers, and `runOn` still names the machine. Throws `EventError` when the runs
-   * would pass the day's row budget, so the daemon keeps them for later.
+   * of this machine that the subject covers and that `match` takes, `runOn` still names the machine, and the
+   * subscriber still holds it there (a run after its Wire went is not recorded). The failures of one report push each
+   * subscriber once per subscription. Throws `EventError` when the runs would pass the day's row budget, so the daemon
+   * keeps them for later.
    */
   report(graph: Graph, placeId: CardId, runs: readonly ReportedRun[], now: number): ReportResult[] {
     if (this.rowsToday(now) + runs.length * ROWS_PER_DELIVERY > EVENT_ROWS_PER_DAY)
@@ -934,17 +988,26 @@ export class EventEngine {
         `kitshn wrote its ${EVENT_ROWS_PER_DAY} event rows of today (UTC), so it records no offline run until midnight UTC.`,
       );
     const results: ReportResult[] = [];
+    const mark = this.#ended.length;
     this.#atomic(() =>
       this.#write(now, (exec) => {
         for (const run of runs) results.push(this.#record(exec, graph, placeId, run, now));
       }),
     );
+    // A machine that was offline long may report many runs of one trigger: its subscriber hears of them once.
+    const noted = new Set<string>();
+    this.#ended = [
+      ...this.#ended.slice(0, mark),
+      ...this.#ended
+        .slice(mark)
+        .filter((ended) => !noted.has(ended.subscriptionId) && noted.add(ended.subscriptionId)),
+    ];
     return results;
   }
 
   #record(exec: Exec, graph: Graph, placeId: CardId, run: ReportedRun, now: number): ReportResult {
     const sub = this.subscription(run.subscriptionId);
-    if (sub === null || !this.#reportable(graph, placeId, sub, run.event)) return "refused";
+    if (sub === null || !this.#reportable(graph, placeId, sub, run.event, now)) return "refused";
     // A cached subscription whose row a delete trigger took: the insert would break its foreign key.
     if (this.#sql.exec("SELECT 1 FROM event_subscriptions WHERE id = ?", sub.id).toArray().length === 0) {
       this.invalidate();
@@ -984,7 +1047,13 @@ export class EventEngine {
     return "recorded";
   }
 
-  #reportable(graph: Graph, placeId: CardId, sub: Subscription, event: ReportedRun["event"]): boolean {
+  #reportable(
+    graph: Graph,
+    placeId: CardId,
+    sub: Subscription,
+    event: ReportedRun["event"],
+    now: number,
+  ): boolean {
     const { spec } = sub;
     if (spec.offline !== true || spec.handler.kind !== "command" || event.type !== spec.on) return false;
     if (EventRegistry[event.type].local !== true) return false;
@@ -996,9 +1065,11 @@ export class EventEngine {
     } catch {
       return false;
     }
-    if (!speaksOfItself(event.type, subject.id, event.data, placeId)) return false;
+    if (!speaksOfItself(event.type, subject.id, event.data, placeId) || !matches(spec, event.data))
+      return false;
     const resolved = resolveRunOn(graph, spec.runOn, null);
-    return "places" in resolved && resolved.places.includes(placeId);
+    if (!("places" in resolved) || !resolved.places.includes(placeId)) return false;
+    return subscriberProblem(graph, sub.owner, spec, now, placeId) === null;
   }
 
   // ── The alarm ──────────────────────────────────────────────────────────────

@@ -377,6 +377,8 @@ export interface SubscriptionOptions<E extends EventType> {
   readonly catchUp?: boolean;
   /** Drop a delivery that no machine started in this time. */
   readonly startTimeout?: Duration;
+  /** Kill a run of the command or function that takes longer, and retry it: default 15 minutes, at most 1 hour. */
+  readonly timeout?: Duration;
   /** A command of a machine event also runs while the machine is offline, and kitshn hears of it later. */
   readonly offline?: E extends LocalEventType ? boolean : never;
   /** Vault cards whose keys the command or function gets as variables. */
@@ -403,7 +405,7 @@ export const subscribe = <E extends EventType>(options: SubscriptionOptions<E>):
 function compileSubscription(path: string, name: string, each: Subscription): Record<string, unknown> {
   if (typeof each !== "object" || each === null || !(SUBSCRIPTION in each))
     return refuse(`${path} is not made with subscribe().`);
-  const { run, where, debounce, throttle, startTimeout, ...rest } = each[
+  const { run, where, debounce, throttle, startTimeout, timeout, ...rest } = each[
     SUBSCRIPTION
   ] as SubscriptionOptions<EventType>;
   const handler =
@@ -425,6 +427,7 @@ function compileSubscription(path: string, name: string, each: Subscription): Re
       ? {}
       : { throttle: { ...throttle, period: durationMs(throttle.period, `${path}.throttle.period`) } }),
     ...(startTimeout === undefined ? {} : { startTimeout: durationMs(startTimeout, `${path}.startTimeout`) }),
+    ...(timeout === undefined ? {} : { timeout: durationMs(timeout, `${path}.timeout`) }),
   };
 }
 

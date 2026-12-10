@@ -11,8 +11,8 @@ import {
   OutcomeSchema,
   decodeEventPayload,
 } from "@kitshn/core";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { Schema } from "effect";
 import { repoSlug } from "kitshn";
 import type { DeliveryHandler, HandlerRun } from "./deliveries.ts";
@@ -216,6 +216,9 @@ async function fetchMirror(
   ok: (args: readonly string[], env?: Record<string, string>, timeoutMs?: number) => Promise<string>,
 ) {
   const auth = tokenEnv(token);
+  // The mirrors hold private code: only the daemon user reads them, as the data folder.
+  mkdirSync(dirname(mirror), { recursive: true, mode: 0o700 });
+  if (process.platform !== "win32") chmodSync(dirname(mirror), 0o700);
   const init = await runner.run(["git", "init", "--bare", "--quiet", mirror], {
     env: GIT_ENV,
     timeoutMs: GIT_TIMEOUT_MS,

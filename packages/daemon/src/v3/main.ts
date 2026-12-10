@@ -117,7 +117,6 @@ export type Command =
   | { readonly kind: "job-shim"; readonly folder: string }
   /** The recipe callback of one delivery in a checkout (event-run.ts): the daemon starts it, never a person. */
   | { readonly kind: "event-run"; readonly folder: string }
-  | { readonly kind: "job-shim"; readonly folder: string }
   /**
    * `kitshn ssh-shim`: the `kitshn-ssh` of the app CLI in this binary, for `GIT_SSH_COMMAND`, `rsync -e` and the
    * ProxyCommand of `kitshn ssh`.

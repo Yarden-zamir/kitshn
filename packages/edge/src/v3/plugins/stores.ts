@@ -502,6 +502,18 @@ export function valuesPlugins(config: StoresConfig): Plugin[] {
         requires: (input: { readonly cardId: CardId; readonly keys: readonly string[] | null }) =>
           input.keys === null ? [readAllNeed(input.cardId)] : readNeeds(input.cardId, input.keys),
         async run(context, input) {
+          // A keychain cache is read later with no passkey and no Ask, so it may keep only what the caller reads now with
+          // neither: a read that needed a passkey or an approved Ask (a step-up), or a preview read, keeps no cache.
+          const keyless = runsFor(
+            config.graph(),
+            { memberId: context.caller.memberId, passkey: false },
+            context.now,
+          );
+          const needs =
+            input.keys === null ? [readAllNeed(input.cardId)] : readNeeds(input.cardId, input.keys);
+          const cacheable =
+            !context.caller.preview &&
+            needs.every((need) => keyless(need, need.level, need.op ?? "secrets.inject"));
           const values: Record<string, string> = {};
           const blocked: string[] = [];
           for (const key of input.keys ?? keysOf(input.cardId)) {
@@ -520,7 +532,7 @@ export function valuesPlugins(config: StoresConfig): Plugin[] {
               "refused",
               `Not for previews and with no preview value: ${blocked.join(", ")} of ${input.cardId}.`,
             );
-          return { values, offlineCacheTtlMs: offlineCacheTtlMs(metaOf(input.cardId)) };
+          return { values, offlineCacheTtlMs: cacheable ? offlineCacheTtlMs(metaOf(input.cardId)) : null };
         },
       }),
       set: write(true),

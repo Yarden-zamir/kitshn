@@ -31,6 +31,7 @@ import {
 } from "../src/v3/db/store.ts";
 import {
   AUTO_SETS,
+  DEFAULT_HANDLER_TIMEOUT_MS,
   MAX_SUBSCRIPTIONS_PER_MEMBER,
   DEPLOY_SET_ID,
   DEPLOY_SET_NAME,
@@ -5913,6 +5914,30 @@ describe("events, subscriptions and deliveries (event ops)", () => {
     data: { exitCode: 1, restarts: 0 },
   });
 
+  it("ends the delivery of a stored op handler whose op a later rule forbids, without running it", async () => {
+    const object = await seedEvents();
+    // Stored as an older kitshn took it: card.set_data is no op that an op handler may run now.
+    await runInDurableObject(stub(object), (_, state) =>
+      new EventEngine(state.storage).putSubscription(
+        "s-old",
+        "ana" as MemberId,
+        {
+          on: "service.crashed",
+          where: { subject: "svc" as CardId },
+          handler: { kind: "op", op: "card.set_data", input: { cardId: "app", notes: "changed" } },
+        },
+        Date.now(),
+        Date.now(),
+      ),
+    );
+    expect((await op(object, mac, "events.publish", crash("c1"))).body.data).toMatchObject({ deliveries: 1 });
+    await until(async () => (await deliveriesOf(object)).every((each) => each.state !== "pending"));
+    expect((await deliveriesOf(object)).map((each) => [each.state, each.error])).toEqual([
+      ["dead", "An op handler may not run card.set_data."],
+    ]);
+    expect(await inDb(object, (sql) => getCard(sql, "app")?.notes)).not.toBe("changed");
+  });
+
   it("runs an op handler in kitshn as its subscriber, ends one that needs an Ask, and starts none during a Pause", async () => {
     const object = await seedEvents();
     const deleteOld = {
@@ -5958,8 +5983,9 @@ describe("events, subscriptions and deliveries (event ops)", () => {
       deliveryId: string;
       attempt: number;
       credentials: boolean;
+      timeoutMs: number;
     };
-    expect(claimed.credentials).toBe(true);
+    expect([claimed.credentials, claimed.timeoutMs]).toEqual([true, DEFAULT_HANDLER_TIMEOUT_MS]);
     const lease = { deliveryId: claimed.deliveryId, attempt: claimed.attempt };
     expect((await op(object, mac, "deliveries.credentials", lease)).body.data).toEqual({
       secrets: { TOKEN: "s3" },

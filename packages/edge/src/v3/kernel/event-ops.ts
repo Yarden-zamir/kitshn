@@ -2,6 +2,7 @@
 // callers that each op takes, around the engine of pubsub.ts.
 import {
   BUILT_IN_EVENTS,
+  DEFAULT_HANDLER_TIMEOUT_MS,
   EVERYONE_MEMBER_ID,
   MAX_SUBSCRIPTIONS_PER_MEMBER,
   capabilityConfig,
@@ -215,7 +216,7 @@ async function credentials(
   const placeId = mustBeMachine(graph, caller, "deliveries.credentials");
   const fenced = () =>
     refused(`Fenced: ${placeId} holds no lease of delivery ${lease.deliveryId} at attempt ${lease.attempt}.`);
-  const held = engine.held(placeId, lease);
+  const held = engine.held(placeId, lease, now);
   if (held === null) throw fenced();
   const { owner, spec } = held.sub;
   const problem = subscriberProblem(graph, owner, spec, now, placeId);
@@ -243,7 +244,7 @@ async function credentials(
     repo = { fullName, token: token.token, expiresAt: token.expiresAt };
   }
   // The runs above awaited, so the lease may have ended meanwhile: its holder gets the credentials, nobody else.
-  if (engine.held(placeId, lease) === null) throw fenced();
+  if (engine.held(placeId, lease, Date.now()) === null) throw fenced();
   return { secrets, repo };
 }
 
@@ -430,6 +431,7 @@ function run(
           checkpoint: leased.row.checkpoint === null ? null : (JSON.parse(leased.row.checkpoint) as never),
           credentials:
             (leased.sub.spec.secrets?.length ?? 0) > 0 || leased.sub.spec.handler.kind === "recipe",
+          timeoutMs: leased.sub.spec.timeout ?? DEFAULT_HANDLER_TIMEOUT_MS,
         },
       });
     }

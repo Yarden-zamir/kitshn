@@ -15,10 +15,19 @@ export class OpRefused extends Error {
   constructor(
     message: string,
     readonly code: string | null,
+    /** The HTTP status of the answer. */
+    readonly status: number,
   ) {
     super(message);
   }
 }
+
+/**
+ * Whether a failed call may work later as it is: kitshn was not reached, answered 5xx, or is paused (K-2107). Any other
+ * answer refuses this input, and the same call fails again.
+ */
+export const isTransient = (error: unknown): boolean =>
+  !(error instanceof OpRefused) || error.status >= 500 || error.code === "paused";
 
 /** One call waits at most this long for kitshn. */
 const CALL_TIMEOUT_MS = 30_000;
@@ -49,6 +58,10 @@ export function machineOps(
     }
     const error = isRecord(body) && isRecord(body["error"]) ? body["error"] : {};
     const message = typeof error["message"] === "string" ? error["message"] : `HTTP ${response.status}`;
-    throw new OpRefused(`${name}: ${message}`, typeof error["code"] === "string" ? error["code"] : null);
+    throw new OpRefused(
+      `${name}: ${message}`,
+      typeof error["code"] === "string" ? error["code"] : null,
+      response.status,
+    );
   };
 }
