@@ -105,7 +105,11 @@ describe("the byte scrubber", () => {
     const expected = new Uint8Array([0xff, 0x00, 0x80, ...encoder.encode(" x [secret] y "), 0xc3]);
     for (let cut = 0; cut <= input.byteLength; cut += 1) {
       const scrubber = createSecretByteScrubber([secret]);
-      const parts = [scrubber.push(input.subarray(0, cut)), scrubber.push(input.subarray(cut)), scrubber.flush()];
+      const parts = [
+        scrubber.push(input.subarray(0, cut)),
+        scrubber.push(input.subarray(cut)),
+        scrubber.flush(),
+      ];
       expect(Buffer.concat(parts)).toEqual(Buffer.from(expected));
     }
   });

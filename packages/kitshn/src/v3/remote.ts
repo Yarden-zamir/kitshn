@@ -48,7 +48,7 @@ export interface Remote {
 // ── GitHub Actions masks ────────────────────────────────────────────────────
 
 /**
- * In a GitHub Actions run, registers each value and its encoded forms as a mask (`::add-mask::`), so the log of the
+ * K-1835: in a GitHub Actions run, registers each value and its encoded forms as a mask (`::add-mask::`), so the log of the
  * run shows `***` wherever a later step prints one. The commands go to stderr, which the runner reads as well, so a
  * piped stdout (`kitshn vault get ... | tool`) gets only the value.
  */

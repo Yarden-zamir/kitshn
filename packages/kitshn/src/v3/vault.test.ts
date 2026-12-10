@@ -208,7 +208,9 @@ describe("kitshn vault run", () => {
     const secret = "s3cret-v4lue";
     const print = `process.stdout.write("out ${secret.slice(0, 5)}"); setTimeout(() => { process.stdout.write("${secret.slice(5)} ${btoa(secret)}\\n"); console.error("err ${secret}"); }, 50)`;
     const answer = () => run({ values: { TOKEN: secret, SHORT: "abc" } });
-    expect(await cli(["vault", "run", "personal", "--", process.execPath, "-e", print], answer)).toBe(EXIT.ok);
+    expect(await cli(["vault", "run", "personal", "--", process.execPath, "-e", print], answer)).toBe(
+      EXIT.ok,
+    );
     expect(Buffer.concat(bytes).toString()).toBe("out [secret] [secret]\n");
     expect(err).toEqual(["err [secret]"]);
     // A terminal gets the output as it is, and no mask commands outside GitHub Actions.

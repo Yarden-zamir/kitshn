@@ -85,6 +85,7 @@ describe("createRegistry", () => {
           resolveRepo: async () => ({ repo: "", repoId: "", private: false, defaultBranch: "" }),
           setCheckRun: async () => ({ checkRunId: 1, url: "" }),
           dispatch: async () => ({ repo: "", branch: "", url: "" }),
+          deleteRunLogs: async () => "",
         },
         runs: { allow: () => {} },
         linkRepo: async () => "change",

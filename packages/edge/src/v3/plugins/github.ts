@@ -3,6 +3,7 @@
 // `github.rerun_on_allow`, `github.resolve_repo`, `github.link_repo` (the only writer of `repo`),
 // `github.set_check_run` and `github.dispatch`.
 import {
+  EVERYONE_MEMBER_ID,
   KITSHN_ROOM_ID,
   capabilityConfig,
   cardTarget,
@@ -14,6 +15,7 @@ import { createRemoteJWKSet, jwtVerify, type JWTVerifyGetKey } from "jose";
 import { Option, Schema } from "effect";
 import {
   NotInstalled,
+  deleteWorkflowRunLogs,
   dispatchWorkflow,
   parseRepoName,
   repoToken,
@@ -399,6 +401,8 @@ export interface GitHubAppClient {
     ref: string | null,
     inputs: Readonly<Record<string, string>> | undefined,
   ): Promise<{ repo: string; branch: string; url: string }>;
+  /** Deletes the logs of a workflow run, with a token of Actions: write only. Answers the repo `owner/name`. */
+  deleteRunLogs(repo: RepoData, runId: number): Promise<string>;
 }
 
 /** The App client over the GitHub calls of kitshn 2. Known limit: it moves here when the kitshn 2 Worker goes. */
@@ -413,6 +417,7 @@ export const githubAppClient = (app: GitHubApp): GitHubAppClient => ({
   resolveRepo: (repo) => resolveRepo(app, repo),
   setCheckRun: (repo, request) => writeCheckRun(app, repo.repoId, request),
   dispatch: (repo, workflow, ref, inputs) => dispatchWorkflow(app, repo.repoId, ref, workflow, inputs),
+  deleteRunLogs: (repo, runId) => deleteWorkflowRunLogs(app, repo.repoId, runId),
 });
 
 /** Runs that an owner allowed through the preview gate. */
@@ -674,6 +679,30 @@ export function githubPlugin(config: GithubConfig): Plugin {
               input.ref ?? null,
               input.inputs,
             );
+          } catch (error) {
+            if (error instanceof NotInstalled) throw new PluginError("refused", error.message);
+            throw error;
+          }
+        },
+      }),
+      delete_run_logs: callOp({
+        description:
+          "Delete the logs of a GitHub Actions run of a repo card (control), such as a run that printed a secret. Pair it with the rotateAction of the key that leaked.",
+        input: Schema.Struct({ cardId: CardIdSchema, runId: Schema.Int.check(Schema.isGreaterThan(0)) }),
+        output: Schema.Struct({ repo: Schema.String, runId: Schema.Int }),
+        // K-1836: logs are the record of what a run did, so removing them is `control`, as a write token.
+        ...onCard("control"),
+        async run(context, input) {
+          // A pull request run would wipe the trace of what it did.
+          if (context.caller.preview)
+            throw new PluginError("refused", "A pull request run deletes no run logs.");
+          if (context.caller.memberId === EVERYONE_MEMBER_ID)
+            throw new PluginError("refused", "Sign in to delete the logs of a run.");
+          try {
+            return {
+              repo: await config.app.deleteRunLogs(repoOf(input.cardId), input.runId),
+              runId: input.runId,
+            };
           } catch (error) {
             if (error instanceof NotInstalled) throw new PluginError("refused", error.message);
             throw error;

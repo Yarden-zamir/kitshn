@@ -1,5 +1,5 @@
-// Secret log masking: replaces the values of secrets with `[secret]` in output that a log, a Session or a
-// GitHub Actions run shows. Pure TypeScript with WebCrypto-era globals only, so the daemon, the CLI and the
+// Secret log masking (K-1834, K-1835): replaces the values of secrets with `[secret]` in output that a log, a Session
+// or a GitHub Actions run shows. Pure TypeScript with WebCrypto-era globals only, so the daemon, the CLI and the
 // Worker all run it.
 import { base64 } from "./base64.ts";
 

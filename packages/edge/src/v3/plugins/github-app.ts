@@ -97,6 +97,17 @@ export async function rerunWorkflowRun(app: GitHubApp, repoId: string, runId: st
 }
 
 /**
+ * Deletes the logs of a workflow run of the repo with this id (GitHub answers 204), with a token of Actions: write
+ * only, so a run that printed a secret stops showing it. Answers the repo's full name.
+ */
+export async function deleteWorkflowRunLogs(app: GitHubApp, repoId: string, runId: number) {
+  if (!Number.isSafeInteger(runId) || runId <= 0) throw new Error(`${runId} is not a workflow run id.`);
+  const { token, name } = await repoIdToken(app, repoId, ACTIONS);
+  await call(token, "DELETE", `/repos/${name}/actions/runs/${runId}/logs`);
+  return name;
+}
+
+/**
  * #384: starts a workflow of the repo (by default its `kitshn.yml`) on `branch` (null: the default branch), so a
  * redeploy that the machine cannot do by itself runs the workflow with its own secrets, and `github.dispatch` runs one
  * on GitHub's machines. The workflow needs a `workflow_dispatch` trigger.
@@ -188,7 +199,7 @@ export async function writeCheckRun(app: GitHubApp, repoId: string, request: Che
   return { checkRunId: id, url };
 }
 
-/** The permissions of a token that starts or reruns a workflow. */
+/** The permissions of a token that starts or reruns a workflow, or deletes the logs of a run. */
 const ACTIONS = { actions: "write" } as const;
 
 /**

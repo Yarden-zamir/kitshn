@@ -1,6 +1,6 @@
 # Logs, backups and the state export
 
-This file holds the rules for logs (K-180x), backups (K-181x and K-182x), and the export of kitshn's own state (K-183x). Logs are no kernel primitive: a plugin declares `<plugin>.logs` and `<plugin>.logs_live` ([architecture.md section 4](../v3/architecture.md#4-logs-backups-and-jobs)).
+This file holds the rules for logs (K-180x), backups (K-181x and K-182x), the export of kitshn's own state (K-1831 to K-1833), and secret masking (K-1834 to K-1836). Logs are no kernel primitive: a plugin declares `<plugin>.logs` and `<plugin>.logs_live` ([architecture.md section 4](../v3/architecture.md#4-logs-backups-and-jobs)).
 
 ## Logs
 
@@ -11,6 +11,15 @@ This file holds the rules for logs (K-180x), backups (K-181x and K-182x), and th
 - **K-1805** "Live" on a Compose card opens a Session of `compose.logs_live` (section 3 of the architecture): the op answers a Pass, and the browser goes through the relay of the Worker. It stops when the view or the Session closes, and a dropped Session gets a new Pass.
 - **K-1806** A Worker app logs to Workers Logs, which each deploy turns on. Cloudflare keeps the events, and kitshn stores none. Search uses the telemetry query API, which needs "Account > Workers Observability > Edit". Without it, the bootstrap warns, and Live still works.
 - **K-1807** "Live" on a Worker card starts a tail through the API, and the map connects to the tail address itself, so tail events cost no Worker or Durable Object request. Known limit: kitshn does not delete the tail; Cloudflare ends it after a few hours. Revisit when a script hits the limit on open tails.
+
+### Secret masking
+
+- **K-1834** Output of a process that got store values shows each value as `[secret]`, in each form that a log can print it: raw, URL-encoded, base64 (UTF-8) and JSON-escaped, and each line of a multiline value (`secret-mask.ts` of `@kitshn/core`). A value shorter than 4 characters stays, so ordinary words are never cut. The scrubber of a stream holds back only a tail that may still grow into a secret, so a secret split across two writes is masked whole and a prompt is not delayed. It matches bytes, so output that is no UTF-8 passes unchanged.
+  - The job-shim masks the stdout and stderr of a Job before the spool and the Session see them, so `jobs.output`, `wait` and a Session never hold a value. It masks every variable of the Job's spec (store keys and the caller's own `--env`), because the wire does not say which is a secret.
+  - A Compose deploy masks the app env in its Session output and in the error of a failed rollout. A recipe handler masks the secrets and the repo token of its delivery in its `term` reason and in git errors; the output of a `command` or `recipe` handler is never read.
+  - Known limit: `compose.logs` and `compose.logs_live` read Docker logs unmasked, because the daemon keeps no app env after a deploy (pillar 5). Revisit if the daemon gets the env of a running app.
+- **K-1835** In a GitHub Actions run (`GITHUB_ACTIONS=true`), the CLI writes `::add-mask::` for every value that `secrets.read`, `secrets.inject` or `stores.env` hands it, and `kitshn deploy` does the same for the encoded forms of the `KITSHN_*` secrets of the workflow (the runner masks them only as they are), before a recipe or a build runs. The masks go to stderr, which the runner reads too, so a piped stdout (`kitshn vault get ... | tool`) carries only the value. `kitshn vault run` masks the output of its command unless stdout is a terminal. Known limit: those answers do not say which key is a secret, so a plain value is masked too. Revisit when they name their secret keys.
+- **K-1836** `github.delete_run_logs` deletes the logs of a workflow run of a repo card with a token of Actions: write for its repo id. It needs `control` on the card and refuses a pull request run and `everyone`, so a run cannot wipe the trace of what it did. After a leak, delete the logs of the run, then rotate the key (its `rotateAction`).
 
 ## Backups
 

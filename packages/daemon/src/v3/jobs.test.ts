@@ -88,7 +88,11 @@ describe.skipIf(process.platform === "win32")("Jobs and the job-shim", { timeout
     const { jobs } = jobsIn();
     const seen = collect();
     const script = "printf 'key=s3cr'; sleep 0.2; printf 'et-v4lue\\n'; echo s3cret-v4lue >&2; printf 'end'";
-    const handle = await jobs.start(J("masked"), { ...sh(script), maskValues: ["s3cret-v4lue", "ab"] }, seen.sink);
+    const handle = await jobs.start(
+      J("masked"),
+      { ...sh(script), maskValues: ["s3cret-v4lue", "ab"] },
+      seen.sink,
+    );
     await handle.ended;
     await until(() => seen.exit() !== null, "the exit of the sink");
     expect(seen.text).toEqual({ stdout: "key=[secret]\nend", stderr: "[secret]\n" });

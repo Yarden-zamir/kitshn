@@ -1,7 +1,8 @@
-import { KITSHN_ROOM_ID, roomTarget } from "@kitshn/core";
+import { EVERYONE_MEMBER_ID, KITSHN_ROOM_ID, roomTarget, type MemberId } from "@kitshn/core";
 import { exportPKCS8, generateKeyPair, type JWTPayload } from "jose";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { NotInstalled, resolveRepo, type CheckRunRequest } from "./github-app.ts";
+import { NotInstalled, deleteWorkflowRunLogs, resolveRepo, type CheckRunRequest } from "./github-app.ts";
+import { createRegistry } from "./registry.ts";
 import {
   GITHUB_ISSUER,
   githubPlugin,
@@ -321,6 +322,10 @@ describe("github ops", () => {
           calls.push(`dispatch ${repo.repoId} ${workflow} ${ref} ${JSON.stringify(inputs ?? null)}`);
           return { repo: "Ann/Site", branch: ref ?? "main", url: "https://github.com/ann/site/actions" };
         },
+        deleteRunLogs: async (repo, runId) => {
+          calls.push(`delete logs ${repo.repoId} ${runId}`);
+          return "Ann/Site";
+        },
       },
       runs: { allow: (repo, runId) => void allowed.push(`${repo} ${runId}`) },
       linkRepo: async (cardId, repo) => {
@@ -513,6 +518,34 @@ describe("github ops", () => {
     ]);
   });
 
+  it("delete_run_logs deletes the logs of a run by repo id, needs control, and refuses a preview and everyone", async () => {
+    const { github, calls } = await plugin();
+    expect(await callPlugin(github, "github.delete_run_logs", { cardId: "repo1", runId: 123 })).toEqual({
+      repo: "Ann/Site",
+      runId: 123,
+    });
+    expect(calls).toEqual(["delete logs 42 123"]);
+    for (const runId of [0, -1, 1.5, "123"])
+      await expect(
+        callPlugin(github, "github.delete_run_logs", { cardId: "repo1", runId }),
+      ).rejects.toThrow();
+    await expect(
+      callPlugin(github, "github.delete_run_logs", { cardId: "repo1", runId: 1 }, { preview: true }),
+    ).rejects.toMatchObject({ code: "refused" });
+    const registry = createRegistry([github]);
+    await expect(
+      registry.run(registry.prepare("github.delete_run_logs", { cardId: "repo1", runId: 1 }), {
+        caller: { memberId: EVERYONE_MEMBER_ID as MemberId, preview: false },
+        now: Date.now(),
+        body: null,
+      }),
+    ).rejects.toMatchObject({ code: "refused" });
+    expect(calls).toHaveLength(1);
+    expect(github.ops?.["delete_run_logs"]?.requires({ cardId: "repo1" })).toEqual([
+      { targetKind: "card", targetId: "repo1", level: "control" },
+    ]);
+  });
+
   it("refuses a repo card that names its repo with no id, so an op handler ends instead of retrying", async () => {
     const { keys } = await jwtSigner();
     const unlinked = githubPlugin({
@@ -575,10 +608,26 @@ describe("resolveRepo", () => {
         body: typeof init.body === "string" ? JSON.parse(init.body) : null,
       });
       const [status, body] = answers[`${method} ${path}`] ?? [500, { message: "unexpected" }];
-      return new Response(JSON.stringify(body), { status });
+      return new Response(status === 204 ? null : JSON.stringify(body), { status });
     });
     return seen;
   }
+
+  it("deletes the logs of a run with an Actions: write token of the repo id", async () => {
+    const seen = github({
+      "GET /app/installations": [200, [{ id: 5 }]],
+      "POST /app/installations/5/access_tokens": [201, { token: "ghs_actions", expires_at: "x" }],
+      "GET /installation/repositories": [200, { repositories: [{ id: 42, full_name: "Ann/Site" }] }],
+      "DELETE /repos/Ann/Site/actions/runs/123/logs": [204, null],
+    });
+    expect(await deleteWorkflowRunLogs(await app(), "42", 123)).toBe("Ann/Site");
+    expect(seen[1]?.body).toEqual({ repository_ids: [42], permissions: { actions: "write" } });
+    expect(seen.at(-1)).toMatchObject({
+      method: "DELETE",
+      path: "/repos/Ann/Site/actions/runs/123/logs",
+      auth: "Bearer ghs_actions",
+    });
+  });
 
   it("reads the repo with a metadata-only token of its installation", async () => {
     const seen = github({

@@ -44,7 +44,16 @@ kitshn vault run personal -- npm run dev
 kitshn vault run shared,personal -- ./deploy.sh   # a later store wins a key that both give
 ```
 
-`vault run` puts every key of the stores into the command's environment, writes nothing to disk, forwards Ctrl-C and exits with the command's code.
+`vault run` puts every key of the stores into the command's environment, writes nothing to disk, forwards Ctrl-C and exits with the command's code. When its output goes to a pipe, a file or a CI log, each value shows as `[secret]` there, also when the command prints it URL-encoded, in base64 or JSON-escaped. On a terminal the output stays as it is. A value shorter than 4 characters is never masked.
+
+In GitHub Actions, every value that kitshn hands the run (`vault run`, `vault get`, `kitshn op secrets.read`, `kitshn deploy`) is registered with `::add-mask::` first, so the run log shows `***` wherever a later step prints it. The masks go to stderr, so `kitshn vault get ci TOKEN | tool` still pipes only the value.
+
+If a secret still lands in a run log, delete that run's logs and rotate the key:
+
+```sh
+kitshn op github.delete_run_logs '{"cardId":"<repo card>","runId":123456789}'
+kitshn do <card> <rotateAction>
+```
 
 Read, write and remove one key:
 

@@ -4,7 +4,7 @@
 // 1. It reads `ShimSpec` as JSON on stdin, starts the program as the leader of its own process group, writes
 //    `shim.json` and answers one line on stdout: `{"ready":true}` or `{"error":"..."}`. It writes nothing more there.
 // 2. It writes the first `SPOOL_MAX_BYTES` of stdout and stderr to the spool files `out` and `err` (mode 0600), and
-//    the end of the program to `exit.json`, then it exits. Each value of `maskValues` shows as `[secret]` in both
+//    the end of the program to `exit.json`, then it exits. K-1834: each value of `maskValues` shows as `[secret]` in both
 //    files and in every frame, as the shim masks the output before it keeps or sends any of it.
 // 3. Both sides of the socket send Session frames (`session.ts` of `@kitshn/core`), each after its length as a u32. The shim
 //    sends `stdout`, `stderr` and `exit`; the daemon sends `stdin`, `close` (the end of stdin) and `signal`. One
