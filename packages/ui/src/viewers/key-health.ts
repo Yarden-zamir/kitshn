@@ -132,6 +132,40 @@ export function presetAction(draft: PresetDraft, key: string, secret: boolean): 
   return { ...base, ...call, schedule: TEST_SCHEDULE };
 }
 
+const sameJson = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+
+/**
+ * The preset that a saved test Action was made from, so Details opens on the saved test and never resets it to the
+ * Cloudflare preset. An `http` Action that no preset makes exactly reads as Custom HTTPS with its first header. Null
+ * for no Action or another kind of Action.
+ */
+export function presetOf(action: unknown, key: string, secret: boolean): PresetDraft | null {
+  if (!isRecord(action) || action["kind"] !== "http" || typeof action["url"] !== "string") return null;
+  const url = action["url"];
+  const value = `Bearer ${keyRef(key, secret)}`;
+  for (const preset of ["cloudflare", "github", "bearer"] as const) {
+    const draft: PresetDraft = { preset, url, header: "Authorization", value };
+    const made = presetAction(draft, key, secret);
+    if (
+      made["url"] === url &&
+      sameJson(made["headers"], action["headers"]) &&
+      sameJson(made["expectJsonPath"], action["expectJsonPath"])
+    )
+      return draft;
+  }
+  const headers = isRecord(action["headers"]) ? Object.entries(action["headers"]) : [];
+  const first = headers.find((entry): entry is [string, string] => typeof entry[1] === "string");
+  return { preset: "custom", url, header: first?.[0] ?? "Authorization", value: first?.[1] ?? value };
+}
+
+/** The field of a preset that a problem of `presetProblem` is about. */
+export const presetProblemField = (draft: PresetDraft): "url" | "value" =>
+  draft.preset !== "cloudflare" &&
+  draft.preset !== "github" &&
+  (!draft.url.startsWith("https://") || !URL.canParse(draft.url))
+    ? "url"
+    : "value";
+
 /**
  * Why a preset cannot be saved yet, or null. A custom header sends the key by reference (`{secret:KEY}` or
  * `{value:KEY}`), so a pasted key never lands in the Actions of the card. The Worker checks the Action again.

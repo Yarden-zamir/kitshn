@@ -920,6 +920,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
                 source={source.asks}
                 graph={ready}
                 complete={snapshot.admin}
+                graphInput={snapshot.graph}
                 onClose={() => setInboxOpen(false)}
               />
             )}
