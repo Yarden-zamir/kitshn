@@ -131,11 +131,14 @@ export function StoreEditor({ card, stores, run, graph, nav, schedules, runActio
     }
     // A Worker without the env ops (or a viewer who may not see the apps) shows the keys without their readers.
     stores.consumers(card.id).then(setUsage, () => setUsage(null));
-    loadTests();
   };
   /** The health of the test Actions, read only when the card has an Action that starts on its own. */
   const loadTests = () => {
-    if (schedules === undefined || !cardActions.some((action) => action.schedule !== null)) return;
+    if (
+      schedules === undefined ||
+      !cardActions.some((action) => action.schedule !== null || action.trigger !== null)
+    )
+      return;
     schedules(card.id).then(
       (rows) => setTests(rows ?? []),
       () => setTests([]),
@@ -148,6 +151,9 @@ export function StoreEditor({ card, stores, run, graph, nav, schedules, runActio
     };
     // The card panel is keyed by card, so the list loads once per card.
   }, []);
+  // The health loads again when the Actions change, as after "Save test" adds the first one that runs on its own.
+  const actionsKey = JSON.stringify(card.capabilities.actions ?? null);
+  useEffect(() => loadTests(), [actionsKey]);
 
   // The guard of an edit: each app that reads the key, checked as if the typed value were saved.
   const editKey = edit?.key ?? null;

@@ -48,7 +48,7 @@ export const RIFFLE_ACTIONS = {
     secrets: ["secrets"],
     grantedBy: "you",
   },
-  "check-api": {
+  check_api: {
     kind: "http",
     title: "Check feed API",
     level: "use",
@@ -57,7 +57,7 @@ export const RIFFLE_ACTIONS = {
     schedule: "*/30 * * * *",
     grantedBy: "you",
   },
-  "test-token": {
+  test_token: {
     kind: "http",
     title: "Test API token",
     level: "control",
@@ -356,7 +356,7 @@ export function demoActionSchedules(wait: () => Promise<unknown>): ActionSchedul
     if (cardId === "riffle")
       return [
         {
-          ...row("check-api", RIFFLE_ACTIONS["check-api"].schedule, 0, 0),
+          ...row("check_api", RIFFLE_ACTIONS["check_api"].schedule, 0, 0),
           nextRunAt: now + 12 * MINUTE,
           lastRunAt: now - 18 * MINUTE,
           lastStatus: "failing" as const,
@@ -365,7 +365,7 @@ export function demoActionSchedules(wait: () => Promise<unknown>): ActionSchedul
           lastError: "HTTP 502, expected 200 to 299.",
         },
         row("snapshot", RIFFLE_ACTIONS.snapshot.schedule, 2, 30),
-        row("test-token", RIFFLE_ACTIONS["test-token"].schedule, 0, 0),
+        row("test_token", RIFFLE_ACTIONS["test_token"].schedule, 0, 0),
       ];
     return [];
   };

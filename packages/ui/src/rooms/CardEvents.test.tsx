@@ -95,6 +95,8 @@ describe("the events of a card", () => {
       "github.pushed dropped",
     ]);
     expect(rows[2]!.textContent).toContain("fallback");
+    // The machine of a delivery shows by its title on the map, as every card does.
+    expect(rows[2]!.textContent).toContain("on Cloudflare edge");
     expect(rows[4]!.textContent).toContain("4 attempts · 2 snoozes");
     expect(rows[4]!.textContent).toContain("Failed after 4 attempts.");
   });
