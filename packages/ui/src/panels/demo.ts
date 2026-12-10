@@ -12,6 +12,7 @@ import {
   cardLook,
   lookConfig,
   isMachineCard,
+  type Member,
 } from "@kitshn/core/client";
 import {
   categoriesOf,
@@ -182,11 +183,15 @@ const scopeRooms = (graph: GraphInput, roomId: string) =>
 const isStrings = (value: unknown): value is readonly string[] =>
   Array.isArray(value) && value.every((each) => typeof each === "string");
 
-/** The manual labels of a place card body: in `body.machine` when it has one, else in `body` (as the kernel). */
-function labelsOf(body: unknown): readonly string[] {
-  if (!isRecord(body)) return [];
-  const labels = isRecord(body["machine"]) ? body["machine"]["labels"] : body["labels"];
-  return isStrings(labels) ? labels : [];
+/** The names of the sets that hold the place leaf of a machine, sorted, as `/api/machines` answers them. */
+function setsOf(graph: { readonly members: readonly Member[] }, placeId: string): string[] {
+  const leaf = graph.members.find(
+    (member) => member.kind === "leaf" && member.verifier === "place" && member.externalId === placeId,
+  );
+  if (leaf === undefined) return [];
+  return graph.members
+    .flatMap((member) => (member.kind === "set" && member.memberIds.includes(leaf.id) ? [member.name] : []))
+    .toSorted((a, b) => a.localeCompare(b));
 }
 
 const backupJob = (id: string, cardId: string, at: number, extra: Partial<Job> = {}): Job => ({
@@ -412,18 +417,9 @@ export function demoPanelsSource({
             online,
             version: online ? "3.0.0" : null,
             os: online ? "linux/arm64" : null,
-            labels: labelsOf(lookConfig(card)),
-            factLabels: online ? ["os:linux", "arch:arm64"] : [],
+            sets: setsOf(graph(), card.id),
           };
         });
-    },
-    async setMachineLabels(placeId, labels) {
-      await wait();
-      const result = run({ name: "place.set_labels", input: { placeId, labels: [...labels] } });
-      if (!result.ok)
-        throw new PluginOpRefused(
-          "askId" in result ? "This change waits for an approval." : result.error.message,
-        );
     },
     async resetKey(placeId) {
       await wait();

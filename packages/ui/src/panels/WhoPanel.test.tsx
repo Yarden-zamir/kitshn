@@ -86,7 +86,7 @@ describe("WhoPanel", () => {
     ).toEqual(["Public", "Accounts", "Groups", "People", "Devices & Tokens", "Machines", "Repos"]);
     expect(within(list).getByRole("option", { name: /^family/ }).textContent).toContain("dana, sam");
     await userEvent.click(within(panel).getByRole("button", { name: /^Groups/ }));
-    expect(names(list)).toEqual(["agents", "family", "owners"]);
+    expect(names(list)).toEqual(["agents", "Deploy machines", "Docker", "family", "Linux", "owners"]);
     await userEvent.click(within(panel).getByRole("button", { name: /^All/ }));
     await userEvent.type(within(panel).getByRole("searchbox", { name: "Search members" }), "dana@");
     expect(names(list)).toEqual(["dana"]);

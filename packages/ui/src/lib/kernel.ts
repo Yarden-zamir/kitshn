@@ -53,9 +53,8 @@ export interface KernelPlaceChoice {
   readonly id: CardId;
   readonly label: string;
   readonly detail: string;
-  readonly labels: readonly string[];
-  /** Derived from the machine, such as `os:linux` and `arch:arm64`. */
-  readonly factLabels: readonly string[];
+  /** The names of the Member sets that hold the machine. */
+  readonly sets: readonly string[];
   readonly online: boolean;
   /** The viewer has control of this machine for the op. */
   readonly canApprove: boolean;
@@ -84,9 +83,9 @@ export interface KernelAsk {
   readonly roomName: string | null;
   readonly intent: string | null;
   readonly requestedDuration: AskDuration;
-  /** The labels that a deploy machine needs besides `deploy`; null: the Ask does not pick a machine. */
-  readonly placeRunsOn: readonly string[] | null;
-  /** The machines that match `placeRunsOn`; null: the Ask does not pick a machine. */
+  /** The `runsOn` of the deploy as text; null: the Ask does not pick a machine. */
+  readonly placeRunsOn: string | null;
+  /** The machines of Deploy machines that `placeRunsOn` names; null: the Ask does not pick a machine. */
   readonly choices: readonly KernelPlaceChoice[] | null;
   /** The machine that the approver picked; null while pending or with no choices. */
   readonly chosenPlaceId: CardId | null;
@@ -139,8 +138,7 @@ const isStrings = (value: unknown): value is readonly string[] =>
 const isPlaceChoice = (value: unknown): value is KernelPlaceChoice =>
   isRecord(value) &&
   ["id", "label", "detail"].every((key) => typeof value[key] === "string") &&
-  isStrings(value.labels) &&
-  isStrings(value.factLabels) &&
+  isStrings(value.sets) &&
   typeof value.online === "boolean" &&
   typeof value.canApprove === "boolean";
 
@@ -172,7 +170,7 @@ export function decodeAsk(value: unknown): KernelAsk {
     );
   if (!ok) throw new Error("The answer is not a kernel Ask");
   const { placeRunsOn = null, choices = null, chosenPlaceId = null, deploy = null } = value;
-  if (placeRunsOn !== null && !isStrings(placeRunsOn)) throw new Error("The Ask placeRunsOn is not a list");
+  if (!stringOrNull(placeRunsOn)) throw new Error("The Ask placeRunsOn is not a string");
   if (choices !== null && !(Array.isArray(choices) && choices.every(isPlaceChoice)))
     throw new Error("The Ask choices are not machine choices");
   if (!stringOrNull(chosenPlaceId)) throw new Error("The Ask chosenPlaceId is not a string");

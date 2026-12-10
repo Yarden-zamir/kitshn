@@ -8,8 +8,7 @@ const place = (id: string, overrides: Partial<PlaceChoice> = {}): PlaceChoice =>
   id: id as PlaceChoice["id"],
   label: id,
   detail: "linux/arm64",
-  labels: ["deploy", "docker"],
-  factLabels: ["os:linux", "arch:arm64"],
+  sets: ["Deploy machines", "Docker"],
   online: true,
   canApprove: true,
   ...overrides,
@@ -143,7 +142,7 @@ describe("ApprovalCard", () => {
     it("pre-selects the first machine that the viewer may approve and sends the picked one", () => {
       const onAnswer = renderCard(
         makeAsk({
-          placeRunsOn: ["docker"],
+          placeRunsOn: "Docker",
           choices: [place("office", { canApprove: false }), place("studio"), place("nas", { online: false })],
         }),
       );
@@ -164,14 +163,14 @@ describe("ApprovalCard", () => {
     });
 
     it("moves the pick with the arrow keys", () => {
-      renderCard(makeAsk({ placeRunsOn: [], choices: [place("studio"), place("nas")] }));
+      renderCard(makeAsk({ placeRunsOn: null, choices: [place("studio"), place("nas")] }));
       fireEvent.keyDown(screen.getByRole("radiogroup", { name: "Machine" }), { key: "ArrowDown" });
       expect(screen.getByRole("radio", { name: /nas/ }).getAttribute("aria-checked")).toBe("true");
     });
 
     it("blocks Approve on a machine that the viewer may not approve", () => {
       const onAnswer = renderCard(
-        makeAsk({ placeRunsOn: [], choices: [place("office", { canApprove: false })] }),
+        makeAsk({ placeRunsOn: null, choices: [place("office", { canApprove: false })] }),
       );
       expect(screen.getByRole("radio", { name: /office/ }).getAttribute("aria-checked")).toBe("true");
       expect(approveButton()).toHaveProperty("disabled", true);
@@ -179,12 +178,11 @@ describe("ApprovalCard", () => {
       expect(onAnswer).not.toHaveBeenCalled();
     });
 
-    it("names the labels to add and blocks Approve when no machine matches", () => {
-      renderCard(makeAsk({ placeRunsOn: ["docker", "arch:arm64"], choices: [] }));
+    it("names the sets to add a machine to and blocks Approve when no machine matches", () => {
+      renderCard(makeAsk({ placeRunsOn: "Docker and arm64", choices: [] }));
       const note = screen.getByRole("note");
-      expect(note.textContent).toContain("deploy");
-      expect(note.textContent).toContain("docker");
-      expect(note.textContent).toContain("arch:arm64");
+      expect(note.textContent).toContain("Deploy machines");
+      expect(note.textContent).toContain("Docker and arm64");
       expect(screen.queryByRole("radiogroup")).toBeNull();
       expect(approveButton()).toHaveProperty("disabled", true);
     });
@@ -192,15 +190,15 @@ describe("ApprovalCard", () => {
     it("picks a machine again when the live choices change under the card", () => {
       const props = { position: 0, total: 1, now: NOW, busy: false, onRevoke: () => {}, onGo: () => {} };
       const onAnswer = vi.fn();
-      const ask = makeAsk({ placeRunsOn: ["docker"], choices: [] });
+      const ask = makeAsk({ placeRunsOn: "Docker", choices: [] });
       const { rerender } = render(<ApprovalCard ask={ask} onAnswer={onAnswer} {...props} />);
       expect(approveButton()).toHaveProperty("disabled", true);
 
-      // A machine gains the labels: the card picks it with no click.
+      // A machine joins the sets: the card picks it with no click.
       rerender(<ApprovalCard ask={{ ...ask, choices: [place("studio")] }} onAnswer={onAnswer} {...props} />);
       expect(screen.getByRole("radio", { name: /studio/ }).getAttribute("aria-checked")).toBe("true");
 
-      // The picked machine loses a label: the pick moves to one that is still there.
+      // The picked machine leaves a set: the pick moves to one that is still there.
       fireEvent.click(screen.getByRole("radio", { name: /studio/ }));
       rerender(<ApprovalCard ask={{ ...ask, choices: [place("nas")] }} onAnswer={onAnswer} {...props} />);
       fireEvent.click(approveButton());
@@ -208,7 +206,7 @@ describe("ApprovalCard", () => {
     });
 
     it("names the picked machine in the Wire preview", () => {
-      renderCard(makeAsk({ requested: "1h", placeRunsOn: [], choices: [place("oracle-vps")] }));
+      renderCard(makeAsk({ requested: "1h", placeRunsOn: null, choices: [place("oracle-vps")] }));
       expect(preview()).toBe("claude-laptop gets compose.deploy on riffle and oracle-vps for 1h");
       press("Once");
       expect(preview()).toBe("Runs this call only. No Wire.");

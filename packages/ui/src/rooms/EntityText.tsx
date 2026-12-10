@@ -345,14 +345,6 @@ export function parseChangeSummary(summary: string, graph: Graph): Segment[] {
         return keys ? ["Updated ", cardPart(parts[1]!), ` (${keys})`] : ["Updated ", cardPart(parts[1]!)];
       }
       break;
-    case "place.set_labels":
-      if (parts.length === 3) {
-        const labels = parts[2]!.split(",").filter(Boolean).join(", ");
-        return labels
-          ? ["Set labels on ", cardPart(parts[1]!), `: ${labels}`]
-          : ["Cleared labels on ", cardPart(parts[1]!)];
-      }
-      break;
     case "card.set_place":
       if (parts.length === 3) return ["Moved ", cardPart(parts[1]!), " to ", cardPart(parts[2]!)];
       break;

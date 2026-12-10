@@ -2,6 +2,9 @@
 // `applyCall` and K-105 check as the optimistic UI.
 import { capabilityCard, type CardSpec } from "./capability-card.ts";
 import {
+  DEPLOY_SET_ID,
+  DEPLOY_SET_NAME,
+  PLACE_SETS,
   GraphError,
   buildGraph,
   leavesOf,
@@ -153,7 +156,6 @@ export function demoGraph(now: number): GraphInput {
             kind: "machine",
             status: "online",
             address: "studio.example.com",
-            labels: ["deploy", "docker"],
           },
           actions: STUDIO_ACTIONS,
         },
@@ -313,6 +315,13 @@ export function demoGraph(now: number): GraphInput {
       set("agents", "agents", ["claude-laptop", "t3-studio"]),
       // The set of the demo viewer, so `device.invite` with no set has one to pick, as on the Worker.
       set("owners", "owners", ["you"]),
+      // K-610: the machines that the owner offers to deploys, and two automated sets that the daemon of studio keeps.
+      set(DEPLOY_SET_ID, DEPLOY_SET_NAME, ["t3-studio"]),
+      ...[PLACE_SETS.docker, PLACE_SETS["os-linux"]].map((auto): Member => ({
+        kind: "set",
+        ...auto,
+        memberIds: ["t3-studio" as MemberId],
+      })),
     ],
     wires: [
       // K-105: you hold the top Room. A passkey on it, so the demo shows the gates of the one rule (impact.ts) on Rooms
@@ -520,14 +529,6 @@ type DemoChange = Omit<Change, "undoneBy"> & {
 
 /** A kernel-like summary of a call, such as `card.move riffle games`, and the cards that it names. */
 function describe(call: Call): Pick<DemoChange, "summary" | "memberName" | "cards"> {
-  if (call.name === "place.set_labels") {
-    const { placeId, labels } = call.input;
-    return {
-      summary: `place.set_labels ${placeId} ${labels.join(",")}`,
-      memberName: "you",
-      cards: [placeId],
-    };
-  }
   const input = call.input as Readonly<Record<string, unknown>>;
   const words = Object.values(input).filter((value): value is string => typeof value === "string");
   const cards = [input.cardId, input.targetKind === "card" ? input.targetId : null].filter(

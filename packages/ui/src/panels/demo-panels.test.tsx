@@ -264,32 +264,19 @@ describe("Machines", () => {
     expect(screen.queryByLabelText("Join command")).toBeNull();
   });
 
-  it("adds and removes a machine label, and History names the change", async () => {
+  it("shows the sets that hold a machine, read-only", async () => {
     renderApp();
     const panel = await openPanel("Machines");
     const studio = await within(panel).findByRole("listitem", { name: "studio" });
     await userEvent.click(within(studio).getByRole("button", { name: "Details of studio" }));
-    const labels = () =>
-      within(within(studio).getByRole("list", { name: "Labels of studio" }))
-        .queryAllByRole("button")
-        .map((button) => button.getAttribute("aria-label"));
-    expect(labels()).toEqual(["Remove label deploy", "Remove label docker"]);
-
-    await userEvent.type(within(studio).getByLabelText("New label for studio"), "gpu{Enter}");
-    await waitFor(() =>
-      expect(labels()).toEqual(["Remove label deploy", "Remove label docker", "Remove label gpu"]),
-    );
-    // A label that is already there adds nothing.
-    await userEvent.type(within(studio).getByLabelText("New label for studio"), "docker{Enter}");
-    expect(labels()).toHaveLength(3);
-
-    await userEvent.click(within(studio).getByRole("button", { name: "Remove label docker" }));
-    await waitFor(() => expect(labels()).toEqual(["Remove label deploy", "Remove label gpu"]));
-
-    const history = await openPanel("History");
+    const sets = within(studio).getByRole("list", { name: "Sets of studio" });
     expect(
-      await within(history).findByRole("listitem", { name: "Set labels on studio: deploy, gpu" }),
-    ).toBeTruthy();
+      within(sets)
+        .getAllByRole("listitem")
+        .map((item) => item.textContent),
+    ).toEqual(["agents", "Deploy machines", "Docker", "Linux"]);
+    // An automated set changes with the daemon of the machine, and a set of an owner in Who: no edit here.
+    expect(within(sets).queryAllByRole("button")).toEqual([]);
   });
 
   it("resets the key of a machine only after a confirm, and shows the rekey command once", async () => {
@@ -336,7 +323,7 @@ describe("one machine view", () => {
     fireEvent.keyDown(screen.getByRole("button", { name: /^studio/ }), { key: "Enter" });
     const panel = await screen.findByRole("dialog", { name: "studio" });
     const detail = await within(panel).findByRole("group", { name: "Machine studio" });
-    expect(within(detail).getByRole("list", { name: "Labels of studio" })).toBeTruthy();
+    expect(within(detail).getByRole("list", { name: "Sets of studio" })).toBeTruthy();
     expect(await within(detail).findByRole("list", { name: "Loaded plugins" })).toBeTruthy();
     expect(within(detail).getByRole("button", { name: "Reset key…" })).toBeTruthy();
     // The Access Matrix of the card stays under its machine view.

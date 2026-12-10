@@ -44,13 +44,12 @@ describe("toAskView", () => {
       id: "studio",
       label: "studio",
       detail: "linux/arm64",
-      labels: ["deploy", "docker"],
-      factLabels: ["os:linux", "arch:arm64"],
+      sets: ["Deploy machines", "Docker"],
       online: true,
       canApprove: true,
     };
-    const pending = view(askBody({ placeRunsOn: ["docker"], choices: [studio], chosenPlaceId: null }));
-    expect(pending.placeRunsOn).toEqual(["docker"]);
+    const pending = view(askBody({ placeRunsOn: "Docker", choices: [studio], chosenPlaceId: null }));
+    expect(pending.placeRunsOn).toEqual("Docker");
     expect(pending.choices).toEqual([studio]);
     const approved = view(
       askBody({
@@ -58,7 +57,7 @@ describe("toAskView", () => {
         answeredBy: "ana",
         answeredByName: "Ana",
         chosenDuration: "once",
-        placeRunsOn: ["docker"],
+        placeRunsOn: "Docker",
         choices: [studio],
         chosenPlaceId: "studio",
       }),
@@ -181,13 +180,12 @@ describe("httpSource.subscribe", () => {
       id: "studio",
       label: "studio",
       detail: "linux/arm64",
-      labels: ["deploy", "docker"],
-      factLabels: [],
+      sets: ["Deploy machines", "Docker"],
       online: true,
       canApprove: true,
     };
     const routes: Record<string, unknown> = {
-      "/api/asks/pending": { asks: [askBody({ placeRunsOn: ["docker"], choices: [] })] },
+      "/api/asks/pending": { asks: [askBody({ placeRunsOn: "Docker", choices: [] })] },
     };
     const paths = stubFetch(routes);
     vi.stubGlobal("window", { location: { protocol: "https:", host: "kit.example.com" } });
@@ -196,7 +194,7 @@ describe("httpSource.subscribe", () => {
     const unsubscribe = httpSource.subscribe(onAsk);
     expect(FakeSocket.last?.url).toBe("wss://kit.example.com/ws");
 
-    routes["/api/asks/pending"] = { asks: [askBody({ placeRunsOn: ["docker"], choices: [studio] })] };
+    routes["/api/asks/pending"] = { asks: [askBody({ placeRunsOn: "Docker", choices: [studio] })] };
     FakeSocket.last?.send({ type: "graph.changed", changeId: "change-1" });
     await vi.waitFor(() => expect(onAsk).toHaveBeenCalled());
     expect(onAsk.mock.calls.map(([ask]) => [ask.id, ask.choices])).toEqual([["ask-1", [studio]]]);

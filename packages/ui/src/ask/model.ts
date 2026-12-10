@@ -67,8 +67,8 @@ export interface PlaceChoice {
   readonly label: string;
   /** OS and architecture, or the online state when the machine does not report its OS. */
   readonly detail: string;
-  readonly labels: readonly string[];
-  readonly factLabels: readonly string[];
+  /** The names of the Member sets that hold the machine. */
+  readonly sets: readonly string[];
   readonly online: boolean;
   /** The viewer may approve a deploy to this machine. */
   readonly canApprove: boolean;
@@ -146,8 +146,8 @@ export interface AskView {
   readonly needsPasskey: boolean;
   readonly expiresAt: number;
   readonly state: AskState;
-  /** The labels that a deploy machine needs besides `deploy`; null: the Ask does not pick a machine. */
-  readonly placeRunsOn: readonly string[] | null;
+  /** The `runsOn` of the deploy as text, such as `Docker`; null: the Ask does not pick a machine. */
+  readonly placeRunsOn: string | null;
   /** The matching machines; null: the Ask does not pick a machine. An empty list: no machine matches yet. */
   readonly choices: readonly PlaceChoice[] | null;
   /** The machine that the approver picked. */

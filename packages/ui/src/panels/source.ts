@@ -47,14 +47,12 @@ export interface Machine {
   readonly version: string | null;
   /** The OS and architecture that the daemon reports, such as `linux/arm64`; null while it never connected. */
   readonly os: string | null;
-  /** The labels that an admin sets (`place.set_labels`). A deploy picks a machine by them. */
-  readonly labels: readonly string[];
-  /** Read-only labels from the reported OS, such as `os:linux` and `arch:arm64`. */
-  readonly factLabels: readonly string[];
+  /**
+   * The names of the Member sets that hold the machine: the automated ones that its daemon reports (`macOS`, `Docker`)
+   * and those that an owner made (`Deploy machines`). A deploy and an event handler pick machines by them.
+   */
+  readonly sets: readonly string[];
 }
-
-/** The rule of one machine label, as `MachineLabel` of the core ops checks it. */
-export const MACHINE_LABEL = /^[a-z0-9][a-z0-9._:-]{0,39}$/;
 
 export type { PluginsList };
 export type EdgePluginInfo = PluginsList["edgePlugins"][number];
@@ -167,8 +165,6 @@ export interface PanelsSource {
   readonly machines: () => Promise<readonly Machine[]>;
   /** Forgets the key of a machine and closes its connection; the machine waits for `kitshn rekey <code>`. */
   readonly resetKey: (placeId: CardId) => Promise<RekeyCode>;
-  /** Replaces the manual labels of a machine (`place.set_labels`). A refusal throws with its text. */
-  readonly setMachineLabels: (placeId: CardId, labels: readonly string[]) => Promise<void>;
   /** `plugins.list`: the edge plugins, the plugins of each machine and the runtime flags. Admin only. */
   readonly plugins: () => Promise<PluginsList>;
   readonly library: () => Promise<readonly LibraryItem[]>;
@@ -465,29 +461,15 @@ export const httpPanelsSource: PanelsSource = {
       progress: orNull(isRecord),
     }),
   machines: async () =>
-    // An older Worker sends no `os`, `labels` or `factLabels`: they default to null and empty lists.
     listOf<Machine>(await getJson("/api/machines"), "machines", "/api/machines", {
       id: str,
       name: str,
       roomId: str,
       online: bool,
       version: orNull(str),
-      os: (value) => value === undefined || orNull(str)(value),
-      labels: (value) => value === undefined || isStrings(value),
-      factLabels: (value) => value === undefined || isStrings(value),
-    }).map((machine) => ({
-      ...machine,
-      os: machine.os ?? null,
-      labels: machine.labels ?? [],
-      factLabels: machine.factLabels ?? [],
-    })),
-  async setMachineLabels(placeId, labels) {
-    const input = { placeId, labels: [...labels] };
-    const result = await callOp("place.set_labels", input);
-    // When the Wire on the top Room needs a passkey, send the op again through the passkey Access app (K-1723).
-    const passkey = !result.ok && "error" in result && result.error.code === "passkey";
-    pluginData(passkey ? await callOp("place.set_labels", input, { passkey: true }) : result);
-  },
+      os: orNull(str),
+      sets: isStrings,
+    }),
   async resetKey(placeId) {
     const route = `${encodeURIComponent(placeId)}/reset-key`;
     const path = `/api/machines/${route}`;
