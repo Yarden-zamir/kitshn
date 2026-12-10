@@ -425,6 +425,94 @@ describe("Actions", () => {
   });
 });
 
+describe("http Actions", () => {
+  const vault = { "card-actions": {}, card: "cf-token" };
+  const verify = {
+    kind: "http",
+    title: "Test token",
+    level: "control",
+    hidden: true,
+    url: "https://api.cloudflare.com/client/v4/user/tokens/verify?x=1",
+    headers: { Authorization: "Bearer {secret:CF_TOKEN}" },
+    expectStatus: [200, 204],
+    expectJsonPath: { path: "result.status", equals: "active" },
+    schedule: "0 */8 * * *",
+    trigger: "webhook",
+    timeoutMs: 10_000,
+  } as const;
+
+  it("takes an http Action with keys in its headers and body, on any card", () => {
+    expect(validateRecipe({ keys: { ...vault, actions: { verify } } })).toEqual([]);
+    const post = { ...verify, method: "POST", body: '{"account":"{value:ACCOUNT}"}' } as const;
+    expect(validateRecipe({ keys: { ...vault, actions: { post } } })).toEqual([]);
+  });
+
+  it("refuses an unsafe URL, a key in the URL, a body without POST, a bad header and an unsafe JSON path", () => {
+    const issues = issuesOf({
+      keys: {
+        ...vault,
+        actions: {
+          http: { ...verify, url: "http://api.example.com/" },
+          local: { ...verify, url: "https://127.0.0.1/" },
+          creds: { ...verify, url: "https://user:pw@api.example.com/" },
+          fragment: { ...verify, url: "https://api.example.com/#x" },
+          keyed: { ...verify, url: "https://api.example.com/?t={secret:CF_TOKEN}" },
+          getbody: { ...verify, body: "x" },
+          cookie: { ...verify, headers: { Cookie: "a" } },
+          twice: { ...verify, headers: { "X-A": "1", "x-a": "2" } },
+          crlf: { ...verify, headers: { "X-A": "a\r\nb" } },
+          proto: { ...verify, expectJsonPath: { path: "a.__proto__.b", equals: 1 } },
+          empty: { ...verify, expectJsonPath: { path: "a..b", equals: 1 } },
+          slow: { ...verify, timeoutMs: 31_000 },
+          login: { ...verify, trigger: "login" },
+        },
+      },
+    }).sort();
+    expect(issues).toEqual([
+      "keys.actions.cookie.headers.Cookie",
+      "keys.actions.creds.url",
+      "keys.actions.crlf.headers.X-A",
+      "keys.actions.empty.expectJsonPath.path",
+      "keys.actions.fragment.url",
+      "keys.actions.getbody.body",
+      "keys.actions.http.url",
+      "keys.actions.keyed.url",
+      "keys.actions.local.url",
+      "keys.actions.login.trigger",
+      "keys.actions.proto.expectJsonPath.path",
+      "keys.actions.slow.timeoutMs",
+      "keys.actions.twice.headers",
+    ]);
+    // A status out of 100 to 599 fails the schema itself.
+    expect(issuesOf({ keys: { ...vault, actions: { status: { ...verify, expectStatus: 600 } } } })).toEqual([
+      "keys.actions.status.expectStatus",
+    ]);
+  });
+
+  it("keeps the fields of each kind apart", () => {
+    expect(
+      issuesOf({
+        keys: {
+          ...vault,
+          actions: {
+            run: { ...verify, run: ["x"] },
+            stores: { ...verify, secrets: ["vault"] },
+            nourl: { kind: "http", title: "t", level: "use" },
+            url: { title: "t", level: "use", run: ["x"], url: "https://api.example.com/" },
+            norun: { title: "t", level: "use" },
+          },
+        },
+      }).sort(),
+    ).toEqual([
+      "keys.actions.norun.run",
+      "keys.actions.nourl.url",
+      "keys.actions.run.run",
+      "keys.actions.stores.secrets",
+      "keys.actions.url.url",
+    ]);
+  });
+});
+
 describe("Compose deploy strategies (#384)", () => {
   const compose = (fields: Record<string, unknown>) => ({
     web: { card: "web", compose: { file: "compose.yaml", hostname: "web.example.com", ...fields } },

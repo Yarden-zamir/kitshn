@@ -104,7 +104,8 @@ function oracle(input: GraphInput) {
 }
 
 describe("property: every consumer of the audience agrees", () => {
-  it(`holds on ${SEEDS} random graphs`, () => {
+  // 250 graphs take about 5 s on a busy CI runner, near the default timeout of 5 s.
+  it(`holds on ${SEEDS} random graphs`, { timeout: 20_000 }, () => {
     const seen = { run: 0, ask: 0, refuse: 0, k105ok: 0, k105fail: 0, bypass: 0, access: 0, privateRun: 0 };
     // Plain comparisons in the loops: thousands of `expect` calls make the test slow.
     const failures: string[] = [];

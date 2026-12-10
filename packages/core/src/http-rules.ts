@@ -106,27 +106,36 @@ export interface KeyRef {
 
 type KeyRefPart = { readonly text: string } | { readonly ref: KeyRef };
 
-/** The text and key references of a template, in order. Any other `{...}` stays text. */
+/**
+ * The text and key references of a template, in order. Any other `{` stays text, and the search goes on right after
+ * it, so a reference inside JSON braces (`{"token":"{secret:T}"}`) still counts.
+ */
 function keyRefParts(template: string): KeyRefPart[] {
   const parts: KeyRefPart[] = [];
-  let rest = template;
-  for (;;) {
-    const open = rest.indexOf("{");
-    const close = open < 0 ? -1 : rest.indexOf("}", open);
-    if (close < 0) {
-      if (rest !== "") parts.push({ text: rest });
-      return parts;
-    }
-    const inner = rest.slice(open + 1, close);
+  let text = "";
+  let at = 0;
+  while (at < template.length) {
+    const open = template.indexOf("{", at);
+    const close = open < 0 ? -1 : template.indexOf("}", open);
+    if (close < 0) break;
+    const inner = template.slice(open + 1, close);
     const colon = inner.indexOf(":");
     const kind = inner.slice(0, colon);
     const key = inner.slice(colon + 1);
     if (colon > 0 && (kind === "secret" || kind === "value") && SECRET_KEY_PATTERN.test(key)) {
-      if (open > 0) parts.push({ text: rest.slice(0, open) });
+      text += template.slice(at, open);
+      if (text !== "") parts.push({ text });
+      text = "";
       parts.push({ ref: { kind, key } });
-    } else parts.push({ text: rest.slice(0, close + 1) });
-    rest = rest.slice(close + 1);
+      at = close + 1;
+    } else {
+      text += template.slice(at, open + 1);
+      at = open + 1;
+    }
   }
+  text += template.slice(at);
+  if (text !== "") parts.push({ text });
+  return parts;
 }
 
 /** The `{secret:KEY}` and `{value:KEY}` references of a text, once each. */
