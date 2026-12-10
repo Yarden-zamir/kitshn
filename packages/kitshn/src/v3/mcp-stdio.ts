@@ -83,8 +83,32 @@ export const LOCAL_TOOLS = [
 ] as const;
 
 const LABEL = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
-/** The longest text of an answer of `local_mesh_fetch`, so one page never floods the context of an agent. */
+/** The most bytes of an answer of `local_mesh_fetch` that it reads, so one page never floods the context of an agent. */
 const FETCH_TEXT_MAX = 64 * 1024;
+/** The methods that the input schema of `local_mesh_fetch` names. */
+const FETCH_METHODS: readonly string[] = LOCAL_TOOLS[1].inputSchema.properties.method.enum;
+
+/** The text of the first `FETCH_TEXT_MAX` bytes of a body: it reads no more, and cancels the rest. */
+async function headText(body: ReadableStream<Uint8Array> | null): Promise<string> {
+  if (body === null) return "";
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let text = "";
+  let left = FETCH_TEXT_MAX;
+  try {
+    while (left > 0) {
+      const { done, value } = await reader.read();
+      if (done) return text + decoder.decode();
+      const part = value.subarray(0, left);
+      left -= part.byteLength;
+      // A character cut at the limit stays in the decoder and is dropped.
+      text += decoder.decode(part, { stream: true });
+    }
+    return text;
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+}
 
 /** Runs one local tool, as the `result` of `tools/call`. */
 async function callLocal(
@@ -107,14 +131,15 @@ async function callLocal(
   const path = typeof input["path"] === "string" ? input["path"] : "";
   if (!LABEL.test(card)) return text(`${JSON.stringify(input["card"])} is no mesh name.`, true);
   if (!path.startsWith("/")) return text("path starts with /.", true);
-  const method = typeof input["method"] === "string" ? input["method"] : "GET";
+  const method = input["method"] ?? "GET";
+  if (typeof method !== "string" || !FETCH_METHODS.includes(method))
+    return text(`method is one of ${FETCH_METHODS.join(", ")}.`, true);
   const answer = await fetcher(new URL(`http://${card}.kitshn.localhost:${port}${path}`), {
     method,
     signal,
     ...(typeof input["body"] === "string" && method !== "GET" ? { body: input["body"] } : {}),
   });
-  const body = await answer.text();
-  return text(`HTTP ${answer.status}\n${body.slice(0, FETCH_TEXT_MAX)}`, answer.status >= 400);
+  return text(`HTTP ${answer.status}\n${await headText(answer.body)}`, answer.status >= 400);
 }
 
 /** The local tool that a `tools/call` names, or null. */

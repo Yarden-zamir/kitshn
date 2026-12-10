@@ -597,7 +597,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     ],
     examples: [
       "kitshn op state.read",
-      'kitshn op card.move \'{"cardId":"a","roomId":"r"}\'',
+      'kitshn op card.move \'{"cardId":"a","toRoomId":"r"}\'',
       "kitshn op files.publish --input in.json --body site.zip",
     ],
   },
@@ -633,7 +633,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     examples: [
       "kitshn tool list",
       "kitshn tool call state.read",
-      "kitshn tool call card.move --arg cardId=a --arg roomId=r",
+      "kitshn tool call card.move --arg cardId=a --arg toRoomId=r",
     ],
   },
   {

@@ -1,3 +1,4 @@
+import { kernelOps } from "@kitshn/core";
 import { describe, expect, it } from "vitest";
 import { COMMANDS, EXIT, OPTIONS, SERVER_COMMANDS, runCli } from "./cli.ts";
 import { COMMAND_SPECS, flagsOf, specsOf, type FlagSpec } from "./commands.ts";
@@ -168,5 +169,31 @@ describe("errors that name the next command", () => {
     expect(shellLine(["op", "card.move", '{"cardId":"a"}', "$HOME"])).toBe(
       `op card.move '{"cardId":"a"}' '$HOME'`,
     );
+  });
+});
+
+describe("the examples of op and tool call", () => {
+  it("name only input fields of the kernel op that they call", () => {
+    const checked: string[] = [];
+    for (const spec of COMMAND_SPECS)
+      for (const example of spec.examples) {
+        const words = example.split(" ");
+        const isOp = example.startsWith("kitshn op ");
+        const name = isOp ? words[2] : example.startsWith("kitshn tool call ") ? words[3] : undefined;
+        if (name === undefined || !Object.hasOwn(kernelOps, name)) continue;
+        const input = kernelOps[name as keyof typeof kernelOps].input;
+        // An input of several shapes (a Union) has no one field list to check against.
+        if (!("fields" in input)) continue;
+        const fields = Object.keys(input.fields);
+        const start = example.indexOf("'{");
+        const keys = isOp
+          ? start === -1
+            ? []
+            : Object.keys(JSON.parse(example.slice(start + 1, example.lastIndexOf("}") + 1)) as object)
+          : words.flatMap((word, index) => (words[index - 1] === "--arg" ? [word.split("=")[0]!] : []));
+        for (const key of keys) expect(fields, example).toContain(key);
+        checked.push(example);
+      }
+    expect(checked.some((example) => example.includes("card.move"))).toBe(true);
   });
 });

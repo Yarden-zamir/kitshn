@@ -124,7 +124,10 @@ export interface Room {
 /** A resource on the map: its Room, its place, and its capabilities, links and tags (card.ts). It has no kind. */
 export interface Card extends CardParts {
   readonly id: CardId;
-  /** The place card of the machine that runs this card, or null for the edge and for cards with no place. */
+  /**
+   * The place card that runs this card: a machine, or `place-edge` for a site or Worker on Cloudflare. Null for a place
+   * itself and for a card with no place. `machinePlace` reads the machine, null for the edge.
+   */
   readonly placeId: CardId | null;
   readonly roomId: RoomId;
 }
