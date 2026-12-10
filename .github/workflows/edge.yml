@@ -1,8 +1,9 @@
 name: kitshn v3
 
-# Checks the TypeScript code of kitshn. On main, it publishes the v3 Worker bundle, daemons and CLI as edge-<sha12> and
-# the rolling release "edge" (K-1203), then deploys the Worker through packages/edge/public/install using the
-# `kitshn-edge` GitHub Environment.
+# Checks the TypeScript code of kitshn (scripts/ci-check.sh). On main, it publishes the v3 Worker bundle, daemons and
+# CLI as edge-<sha12> and the rolling release "edge" (K-1203), then deploys the Worker through
+# packages/edge/public/install using the `kitshn-edge` GitHub Environment. A pull request from a branch of this repo is
+# checked on a CI Mac (the `ci` subscription of kitshn.recipe.ts, else ci-fallback.yml); here only a fork is.
 on:
   pull_request:
     paths: [packages/**, package.json, pnpm-lock.yaml, pnpm-workspace.yaml, tsconfig.base.json, .bun-version, .github/workflows/edge.yml]
@@ -27,6 +28,7 @@ concurrency:
 
 jobs:
   check:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -44,25 +46,7 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: .bun-version
-      - run: pnpm install --frozen-lockfile
-      # wrangler, @cloudflare/vitest-plugin and miniflare each pin a workerd. Two versions
-      # mean that the tests and `wrangler dev` run different runtimes.
-      - name: workerd lockstep
-        run: |
-          versions="$(grep -E '^  workerd@' pnpm-lock.yaml | sort -u)"
-          echo "$versions"
-          test "$(echo "$versions" | wc -l)" -eq 1
-      - run: pnpm run format:check
-      - run: pnpm run lint
-      - run: pnpm run typecheck
-      - run: pnpm run test
-      - run: sh -n packages/edge/public/install && sh -n packages/edge/public/join
-      - run: pnpm --filter @kitshn/edge run build:v3
-      - name: The kitshn types build, and the .d.ts has no imports (K-801)
-        working-directory: packages/kitshn
-        run: |
-          pnpm exec tsc -p tsconfig.build.json
-          ! grep -q '^import' dist/index.d.ts
+      - run: bash scripts/ci-check.sh
       - uses: actions/upload-artifact@v7
         with:
           name: kitshn-edge

@@ -39,7 +39,7 @@ The workflow overview is in `docs/v3/WORKFLOW.md`. Follow these steps in order.
 
 1. Check the same test on `main`.
 2. If it passes on base, the failure belongs to your PR — fix it.
-3. If it is a genuine flake or CI infrastructure failure in an untouched area, rerun the failed job (`gh run rerun <run id> --failed`) and note it in one line on the PR.
+3. If it is a genuine flake or CI infrastructure failure in an untouched area, rerun the failed job (`gh run rerun <run id> --failed`) and note it in one line on the PR. The Check Run `CI` of a CI Mac has no GitHub run to rerun: push again, or close and reopen the PR, which sends `github.pr_synced` again.
 4. If it also fails on base, stop and report to the coordinator. Do not merge over a broken base.
    - Exception: if the `app-recipes` check fails because a live app repo's recipe is out of date with `main`, fix the recipe in that app repo rather than working around it in kitshn.
 
@@ -51,7 +51,7 @@ The workflow overview is in `docs/v3/WORKFLOW.md`. Follow these steps in order.
 ## CI and build traps
 
 - **The `/ask/<askId>` budget:** `packages/ui/bundle-guard.ts` fails the build when the route-own code of `ask.html` passes 15 KB gzip (JS + CSS). `primitives.css` loads in every entry, so CSS that only the map uses goes in `app/app.css` or a map component file. The Vite runtime modules stay in the `vendor` chunk (`vite.config.ts`), or they count as route-own code. `pnpm run check` does not build the UI, so run `pnpm --filter @kitshn/ui build` when you change UI code or CSS.
-- **`workerd lockstep`:** `wrangler`, `@cloudflare/vitest-plugin` and `miniflare` each pin a `workerd`. The `workerd lockstep` step of `edge.yml` fails when `pnpm-lock.yaml` holds two `workerd` versions. Update the Cloudflare packages together, as the `cloudflare` group of `.github/dependabot.yml` does.
+- **`workerd lockstep`:** `wrangler`, `@cloudflare/vitest-plugin` and `miniflare` each pin a `workerd`. The `workerd lockstep` step of `scripts/ci-check.sh` fails when `pnpm-lock.yaml` holds two `workerd` versions. Update the Cloudflare packages together, as the `cloudflare` group of `.github/dependabot.yml` does.
 - **Young versions:** `pnpm install` refuses a version that is younger than `minimumReleaseAge` (1440 minutes, `pnpm-workspace.yaml`). Dependabot waits 2 days (`cooldown`) to stay clear of it. When you bump a package by hand, pick a version that is older than 1 day.
 - **DO WebSocket `serializeAttachment` 16 KiB limit (`workerd`):** V8 stores non-Latin1 strings as 2 bytes per UTF-16 code unit, so bound attachment payloads conservatively (`JSON.stringify(...).length * 2`) and fall back cleanly instead of throwing before lifecycle hooks (`booted`, `updateV3`).
 - **Compiled daemon binary (`/$bunfs/`):** `packages/daemon` bundles `packages/kitshn` into standalone Bun executables whose `import.meta.url` points into `/$bunfs/`. Never read sibling `.ts` or asset files via relative `readFileSync` without a `#`-import / build-time embed fallback, and verify with `node packages/daemon/scripts/build.ts`.

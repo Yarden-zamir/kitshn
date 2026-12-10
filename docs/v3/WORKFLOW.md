@@ -67,7 +67,7 @@ coordinator thread ── briefs ──► parallel agents (own worktree, own br
 - Steps, failures, and queue traps: `.claude/skills/kitshn-pr-flow/SKILL.md`.
 
 **kitshn v3:**
-- Required local & CI gate: `pnpm run check` (`format:check`, `lint`, `typecheck`, `test` across `workerd` and Bun). CI also runs the `workerd lockstep` step and the UI bundle guard. Their traps are in `.claude/skills/kitshn-pr-flow/SKILL.md`.
+- Required local & CI gate: `pnpm run check` (`format:check`, `lint`, `typecheck`, `test` across `workerd` and Bun). CI runs `scripts/ci-check.sh`, which adds the `workerd lockstep` step and the UI bundle guard, on a CI Mac or GitHub Actions (`AGENTS.md`). Their traps are in `.claude/skills/kitshn-pr-flow/SKILL.md`.
 - A different Claude model reviews every substantive PR before it is queued (`.claude/skills/kitshn-coordinate/SKILL.md`).
 - `scripts/queue-pr.sh <n>` enables auto-merge (and calls GraphQL `enqueuePullRequest` if a merge queue is active and `gh pr merge --auto` stalls).
 
