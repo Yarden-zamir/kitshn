@@ -27,6 +27,8 @@ describe("the event registry", () => {
       "github.pr_synced": ["view", false],
       "github.tagged": ["view", false],
       "site.submitted": ["use", false],
+      "action.failed": ["control", false],
+      "action.recovered": ["control", false],
     });
   });
 

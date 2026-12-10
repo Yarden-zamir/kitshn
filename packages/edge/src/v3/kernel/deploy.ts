@@ -78,6 +78,7 @@ import { deleteCardSiteMeta } from "./site-meta.ts";
 import { trackSiteCard } from "./site-retention.ts";
 import { actionsOf } from "./exec.ts";
 import { checkActions, stampActions } from "./schedules.ts";
+import type { ReservedTargets } from "./http-action.ts";
 import { PAUSED_MESSAGE, canClosedPrTearDown, gateDeployEnsure, pauseModeOf } from "./op.ts";
 import {
   deriveAppCardId,
@@ -203,6 +204,8 @@ function callerOf(graph: Graph, memberId: MemberId) {
 
 export interface DeployPluginConfig {
   readonly sql: SqlStorage;
+  /** The hosts and zones of kitshn itself, which no `http` Action of a deploy calls. */
+  readonly reservedTargets: () => ReservedTargets;
   /** The Durable Object storage, for the One-Rule gate of `deploy.ensure_card` (Asks need `transactionSync`). */
   readonly storage: Pick<DurableObjectStorage, "sql" | "transactionSync">;
   /** K-1714: the key that binds an approval of `deploy.ensure_card` to its call. */
@@ -955,6 +958,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               card,
               input.actions,
               context.now,
+              config.reservedTargets(),
             );
           const op = `${driver}.deploy_bundle`;
           // The preview fields come from the card alone (`previewDeployOf`), never from the caller's bundle.

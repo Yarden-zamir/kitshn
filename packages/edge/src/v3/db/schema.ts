@@ -695,6 +695,15 @@ const MIGRATIONS: ReadonlyArray<ReadonlyArray<string | ((sql: SqlStorage) => voi
     "ALTER TABLE deliveries ADD COLUMN fallback INTEGER NOT NULL DEFAULT 0 CHECK (fallback IN (0, 1))",
     TABLES.job_causes,
   ],
+  // The health of an Action that starts on its own: its last pass or failure, and how many failed in a row. It lives
+  // outside `card_capabilities`, so a run never bumps a capability version or lands in History. An older Worker
+  // ignores the columns.
+  [
+    "ALTER TABLE action_schedules ADD COLUMN last_status TEXT CHECK (last_status IS NULL OR last_status IN ('ok', 'failing'))",
+    "ALTER TABLE action_schedules ADD COLUMN last_checked_at INTEGER",
+    "ALTER TABLE action_schedules ADD COLUMN consecutive_failures INTEGER NOT NULL DEFAULT 0 CHECK (consecutive_failures >= 0)",
+    "ALTER TABLE action_schedules ADD COLUMN last_error TEXT",
+  ],
 ];
 
 export const V3_SCHEMA_VERSION = MIGRATIONS.length;

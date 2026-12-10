@@ -640,6 +640,38 @@ export function jobEndPush(sql: SqlStorage, graph: Graph, job: store.Job, now: n
 }
 
 /**
+ * The push of an Action that started failing (`recordHealth`), to the devices of the Member who defined it, unless that
+ * Member muted Jobs. With a `jobId`, it takes the tag of that Job so it replaces that Job's own push on a device.
+ * K-1907: the message holds the titles only, never the error, the URL or any output.
+ */
+export function actionFailingPush(
+  sql: SqlStorage,
+  graph: Graph,
+  card: Card,
+  actionTitle: string,
+  owner: MemberId,
+  jobId: string | null,
+  actionName: string,
+  now: number,
+): PushBatch | null {
+  if (activeMutes(readMutes(sql, owner), now).job !== undefined) return null;
+  const targets = readDevices(sql, owner).map((device) => ({ viewer: owner, device }));
+  if (targets.length === 0) return null;
+  const on = seesCard(graph, owner, card.id, now) ? ` on ${cardTitle(card)}` : "";
+  const id = jobId === null ? `action:${card.id}:${actionName}` : `job:${jobId}`;
+  return {
+    targets,
+    message: {
+      id,
+      tag: id,
+      title: clip(`The Action ${actionTitle}${on} is failing`, PUSH_TITLE_MAX),
+      body: "",
+      path: "/",
+    },
+  };
+}
+
+/**
  * The push of a delivery that ended, to the devices of its subscriber (`notify` of the subscription), unless the
  * subscriber muted Jobs: a delivery is the run of a handler. The message never holds the command, the input or any
  * output: the event type, how it ended, and the title of the subject card only when the subscriber sees that card.

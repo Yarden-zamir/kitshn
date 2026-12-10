@@ -7,6 +7,7 @@ import {
   cardTarget,
   covers,
   effectiveAudience,
+  fillKeyRefs,
   hasFullControl,
   isJsonObject,
   leavesOf,
@@ -145,14 +146,17 @@ export function visibleGraph(graph: Graph, viewer: MemberId, now: number) {
 }
 
 /**
- * A card as a viewer who does not read the whole map sees it: the key names of its `values_meta` only when the viewer
- * may list them (`secrets.list`), else only the keys that it may read one by one, as `secrets.list` answers. So a
- * Wire for one key never shows the names of its siblings.
+ * A card as a viewer who does not read the whole map sees it: the key names of its `values_meta` and any
+ * `{secret:KEY}` / `{value:KEY}` inside its `http` Actions only when the viewer may list them (`secrets.list`) or read
+ * that key one by one, as `secrets.list` answers. So a viewer or a Wire for one key never learns sibling key names.
  */
 export function shownCard(graph: Graph, viewer: MemberId, card: Card, now: number): Card {
   const meta = card.capabilities.values_meta;
+  const actions = card.capabilities.actions;
   const keys = meta?.config["keys"];
-  if (meta === undefined || !isJsonObject(keys)) return card;
+  const hasMetaKeys = meta !== undefined && isJsonObject(keys);
+  const hasActions = actions !== undefined && isJsonObject(actions.config);
+  if (!hasMetaKeys && !hasActions) return card;
   const leaves = callerLeaves(viewer);
   const grants = effectiveAudience(graph, cardTarget(card.id), now).grants.filter(
     (grant) => leaves.has(grant.leafId) && grant.level === "control" && grant.asks === null,
@@ -160,13 +164,55 @@ export function shownCard(graph: Graph, viewer: MemberId, card: Card, now: numbe
   const runs = (op: string) =>
     grants.some((grant) => grant.ops === null || grant.ops.some((pattern) => opPatternCovers(pattern, op)));
   if (runs("secrets.list")) return card;
-  const shown = Object.fromEntries(
-    Object.entries(keys).filter(([key]) => runs(secretReadOp(key)) || runs(valueReadOp(key))),
-  );
-  return {
-    ...card,
-    capabilities: { ...card.capabilities, values_meta: { ...meta, config: { ...meta.config, keys: shown } } },
-  };
+  const canRead = (kind: "secret" | "value", key: string) =>
+    kind === "secret" ? runs(secretReadOp(key)) : runs(valueReadOp(key));
+  const maskRefs = (text: string) =>
+    fillKeyRefs(text, (ref) =>
+      canRead(ref.kind, ref.key) ? `{${ref.kind}:${ref.key}}` : `{${ref.kind}:[hidden]}`,
+    );
+  let nextCaps = card.capabilities;
+  if (hasMetaKeys) {
+    const shown = Object.fromEntries(
+      Object.entries(keys).filter(([key]) => runs(secretReadOp(key)) || runs(valueReadOp(key))),
+    );
+    nextCaps = { ...nextCaps, values_meta: { ...meta, config: { ...meta.config, keys: shown } } };
+  }
+  if (hasActions) {
+    let changed = false;
+    const maskedActions: Record<string, store.Json> = {};
+    for (const [name, entry] of Object.entries(actions.config)) {
+      if (!isJsonObject(entry) || entry["kind"] !== "http") {
+        maskedActions[name] = entry as store.Json;
+        continue;
+      }
+      let nextEntry: Record<string, store.Json> = entry as Record<string, store.Json>;
+      if (isJsonObject(entry["headers"])) {
+        const headers: Record<string, string> = {};
+        let headersChanged = false;
+        for (const [h, v] of Object.entries(entry["headers"])) {
+          if (typeof v === "string") {
+            const masked = maskRefs(v);
+            if (masked !== v) headersChanged = true;
+            headers[h] = masked;
+          }
+        }
+        if (headersChanged) {
+          nextEntry = { ...nextEntry, headers };
+          changed = true;
+        }
+      }
+      if (typeof entry["body"] === "string") {
+        const masked = maskRefs(entry["body"]);
+        if (masked !== entry["body"]) {
+          nextEntry = { ...nextEntry, body: masked };
+          changed = true;
+        }
+      }
+      maskedActions[name] = nextEntry;
+    }
+    if (changed) nextCaps = { ...nextCaps, actions: { ...actions, config: maskedActions } };
+  }
+  return nextCaps === card.capabilities ? card : { ...card, capabilities: nextCaps };
 }
 
 export function readState(sql: SqlStorage, graph: Graph, viewer: MemberId, now: number): V3State {

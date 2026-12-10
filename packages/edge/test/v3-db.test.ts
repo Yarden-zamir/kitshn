@@ -933,6 +933,44 @@ describe("migrateV3", () => {
     });
   });
 
+  it("takes a version 13 store to version 14: each schedule row keeps its cursor and starts with no health", async () => {
+    await withDbAt(13, (sql, storage) => {
+      sql.exec(
+        `INSERT INTO action_schedules (card_id, action_name, schedule, next_run_at, trigger, last_run_at, last_job_id, last_outcome)
+         VALUES ('nas', 'backup', '0 3 * * *', 5, NULL, 4, 'j1', 'started'), ('nas', 'sync', NULL, NULL, 'webhook', NULL, NULL, NULL)`,
+      );
+      expect(migrateV3(storage)).toBe(V3_SCHEMA_VERSION);
+      expect(
+        sql
+          .exec(
+            "SELECT action_name, next_run_at, last_job_id, last_status, last_checked_at, consecutive_failures, last_error FROM action_schedules ORDER BY action_name",
+          )
+          .toArray(),
+      ).toEqual([
+        {
+          action_name: "backup",
+          next_run_at: 5,
+          last_job_id: "j1",
+          last_status: null,
+          last_checked_at: null,
+          consecutive_failures: 0,
+          last_error: null,
+        },
+        {
+          action_name: "sync",
+          next_run_at: null,
+          last_job_id: null,
+          last_status: null,
+          last_checked_at: null,
+          consecutive_failures: 0,
+          last_error: null,
+        },
+      ]);
+      expect(() => sql.exec("UPDATE action_schedules SET last_status = 'broken'")).toThrow();
+      expect(() => sql.exec("UPDATE action_schedules SET consecutive_failures = -1")).toThrow();
+    });
+  });
+
   it("takes a plain set that holds an automated id into schema 12, and refuses a leaf that holds one", async () => {
     await withDbAt(11, (sql, storage) => {
       putMember(sql, set("all:people"));

@@ -61,6 +61,8 @@ A `site` card with a backend at `/_kitshn/*` ([architecture.md section 1.5](arch
 ## Card Actions
 
 - **Scheduled card Actions: Shipped.** Any card that runs on a machine takes Actions, through `actions.configure` or `cardActions({ card, actions })` in a recipe. An Action with `schedule` runs on a 5-field UTC cron as the Member who defined it, with `notify`, `cwd` and `secrets`, and `actions.schedules` reads its next and last run ([#498](https://github.com/Yarden-zamir/kitshn/pull/498) "scheduled card Actions"). The map shows the schedule of each Action, and the demo machine `studio` has one. Guide: [docs/user/actions.md](../user/actions.md).
+- **HTTP Actions, hidden Actions and Action health: Shipped** ([#515](https://github.com/Yarden-zamir/kitshn/pull/515) "http Actions, hidden Actions and Action health"). An Action with `kind: "http"` is an HTTPS call that the Worker makes with the keys of its card, so any card holds one and no machine is needed. `hidden` keeps an Action off the button bar. Each Action that starts on its own keeps its health with flap protection, and publishes `action.failed` and `action.recovered`. Guide: [docs/user/actions.md](../user/actions.md).
+- **Key metadata and expiry: Open.** Descriptions, `expiresAt`, `testAction` and `rotateAction` of the keys of a card, an expiry sweep with `value.expiring` and `value.expired`, and the badges of the map, built on the Actions above.
 
 ## Devices
 

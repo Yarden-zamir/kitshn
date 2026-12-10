@@ -15,6 +15,8 @@ An event is a fact about a card: a machine booted, a person logged in, a service
 | `github.tagged` | a repo card | `view` | when a tag is pushed |
 | `github.pr_synced` | a repo card | `view` | when a pull request is opened, updated or reopened |
 | `site.submitted` | an Active Site | `use` | when a visitor adds a row |
+| `action.failed` | any card | `control` | when an Action that starts on its own starts failing: at once on `401` or `403` of an `http` Action, else after 2 failed runs in a row ([Actions](actions.md#health-failing-and-recovered)) |
+| `action.recovered` | any card | `control` | when such an Action passes again |
 
 You need the event's level on the card, or a Wire that names `event:<type>` (`event:place.login`, `event:place.*`, `event:*`) in its `ops`. A Wire that needs a passkey does not count: a subscription runs with nobody there to prove one.
 

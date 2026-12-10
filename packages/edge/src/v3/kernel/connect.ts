@@ -1574,7 +1574,10 @@ export class ConnectBridge {
       const graph = loadGraph(sql);
       const target = graph.cards.get(cardId);
       if (target === undefined) throw new PluginError("not-found", `No card ${cardId}.`);
-      checkActions(graph, caller, target, actions, Date.now());
+      checkActions(graph, caller, target, actions, Date.now(), {
+        hosts: [...this.reservedHosts()],
+        zones: [this.config.zone ?? "", ...(this.config.extraZones ?? [])],
+      });
     }
     // K-906: the caller never names the group; the Worker sets it only for a preview card.
     const {

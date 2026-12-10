@@ -132,6 +132,7 @@ import {
   setCapability,
 } from "./capability-hooks.ts";
 import { isExecOp, runExec, type ApprovedRun, type ExecRuntime } from "./exec.ts";
+import type { HttpActionRuntime } from "./http-action.ts";
 import { isStatsOp, runStats, type StatsRuntime } from "./stats.ts";
 import { isEventOp, runEventOp, type EventRuntime } from "./event-ops.ts";
 import { approvedWireProblem, createsMembers, defaultWires, wireGrant } from "./suggest.ts";
@@ -384,6 +385,8 @@ export interface PluginRun {
   readonly host?: string | null;
   /** The daemons, stores and SSH CA of the exec ops (exec.ts). Without it, those ops are unknown. */
   readonly exec?: ExecRuntime;
+  /** What an `http` Action needs (http-action.ts). It runs also without `exec`, on a kitshn with no machines. */
+  readonly httpActions?: HttpActionRuntime;
   /** The daemons of the stats ops (stats.ts). Without it, those ops are unknown. */
   readonly stats?: StatsRuntime;
   /** The event engine of the event ops (event-ops.ts). Without it, those ops are unknown. */

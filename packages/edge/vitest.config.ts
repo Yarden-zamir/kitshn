@@ -54,6 +54,7 @@ export default defineConfig({
             "test/v3-devices.test.ts",
             "test/v3-recipe.test.ts",
             "test/v3-deploys.test.ts",
+            "test/v3-http-actions.test.ts",
           ],
         },
       },

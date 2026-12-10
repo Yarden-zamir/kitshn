@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   action,
+  cardActions,
   cfApp,
   compose,
   defineApp,
@@ -196,6 +197,45 @@ describe("recipe constructors (K-801, K-804)", () => {
     expect(() => compile(defineApp(site({ output: "d", needs: [same] })))).toThrow(
       "needs names no other app",
     );
+  });
+
+  it("compiles an http Action and a hidden Action of a card that the recipe does not deploy", () => {
+    const recipe = defineApps({
+      keys: cardActions({
+        card: "cf-token",
+        actions: {
+          verify: action({
+            kind: "http",
+            title: "Test token",
+            level: "control",
+            hidden: true,
+            url: "https://api.cloudflare.com/client/v4/user/tokens/verify",
+            headers: { authorization: "Bearer {secret:CF_TOKEN}" },
+            expectJsonPath: { path: "result.status", equals: "active" },
+            schedule: "0 */8 * * *",
+          }),
+          rotate: action({ title: "Rotate", level: "control", hidden: true, run: () => ["rotate.sh"] }),
+        },
+      }),
+    });
+    const apps = compile(recipe) as Record<string, Record<string, unknown>>;
+    expect(apps["keys"]!["actions"]).toEqual({
+      verify: {
+        kind: "http",
+        title: "Test token",
+        level: "control",
+        hidden: true,
+        url: "https://api.cloudflare.com/client/v4/user/tokens/verify",
+        headers: { authorization: "Bearer {secret:CF_TOKEN}" },
+        expectJsonPath: { path: "result.status", equals: "active" },
+        schedule: "0 */8 * * *",
+      },
+      rotate: { title: "Rotate", level: "control", hidden: true, run: ["rotate.sh"] },
+    });
+    // @ts-expect-error: an http Action runs on no machine, so login is no trigger of it.
+    action({ kind: "http", title: "t", level: "use", url: "https://a.example.com/", trigger: "login" });
+    // @ts-expect-error: an http Action has no run.
+    action({ kind: "http", title: "t", level: "use", url: "https://a.example.com/", run: () => ["x"] });
   });
 
   it("checks types: one plugin per constructor, static sites without env, and slots without math", () => {

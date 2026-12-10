@@ -3,7 +3,9 @@
 // of a card on a machine has one row in `action_schedules`, which `syncSchedules` rebuilds from the cards after every
 // graph change; the daily backup has one row too (`BACKUP_SCHEDULE`, K-1817). The alarm starts the due rows, and the
 // connection of a machine its `login` and `wake` rows, as detached Jobs of the Member who defined the Actions
-// (`grantedBy`), after it checks that Member's Wires again, so a revoked Wire stops them.
+// (`grantedBy`), after it checks that Member's Wires again, so a revoked Wire stops them. An `http` Action fits any
+// card and runs in the Worker itself (http-action.ts). Each row also keeps the health of its Action (`recordHealth`):
+// its last pass or failure, and the failures in a row that make it `failing`.
 import {
   EVERYONE_MEMBER_ID,
   cardTarget,
@@ -19,13 +21,26 @@ import {
   PLACE_EDGE_ID,
   machinePlace,
 } from "@kitshn/core";
-import { actionProblems, type ActionTrigger, type RecipeAction } from "../../../../kitshn/src/v3/recipe.ts";
+import {
+  actionProblems,
+  isCommandAction,
+  isHttpAction,
+  type ActionKind,
+  type ActionTrigger,
+  type RecipeAction,
+} from "../../../../kitshn/src/v3/recipe.ts";
 import { getJob, putJob, type Json } from "../db/store.ts";
 import { PluginError } from "../plugins/contract.ts";
 import { nextCronTime } from "@kitshn/core/active-site";
 import { readAllNeed } from "../plugins/stores.ts";
 import type { Broadcast } from "./events.ts";
-import { actionsOf, startScheduledAction, type ExecRuntime } from "./exec.ts";
+import { actionsOf, startHttpAction, startScheduledAction, type ExecRuntime } from "./exec.ts";
+import {
+  httpActionGrants,
+  httpActionUrlProblem,
+  type HttpActionRuntime,
+  type ReservedTargets,
+} from "./http-action.ts";
 import { loadGraph } from "./graph.ts";
 
 export type Actions = Readonly<Record<string, RecipeAction>>;
@@ -59,6 +74,9 @@ export const BACKUP_SCHEDULE = {
   schedule: "0 3 * * *",
 } as const;
 
+/** The health of an Action that starts on its own: null until its first run ended. */
+export type HealthStatus = "ok" | "failing";
+
 /** One row of `action_schedules`, as `actions.schedules` answers it. */
 export interface ScheduleView {
   readonly actionName: string;
@@ -68,7 +86,17 @@ export interface ScheduleView {
   readonly lastRunAt: number | null;
   readonly lastJobId: string | null;
   readonly lastOutcome: string | null;
+  readonly lastStatus: HealthStatus | null;
+  readonly lastCheckedAt: number | null;
+  readonly consecutiveFailures: number;
+  /** Why the last run failed, with no secret of the card; null after a pass. */
+  readonly lastError: string | null;
 }
+
+/** Failures in a row that make an Action `failing`: one 401 or 403 of an `http` Action, else 2 (flap protection). */
+export const FAILING_AFTER = 2;
+/** The longest `last_error` that a row keeps. */
+export const LAST_ERROR_MAX = 500;
 
 /** A card as the graph or a store row holds it. */
 type CardRef = Pick<Card, "capabilities" | "links"> & {
@@ -89,7 +117,7 @@ export const placeOf = (
  * `exec.run --secrets` does.
  */
 export function actionGrants(graph: Graph, placeId: CardId, actions: Actions): Requirement[] {
-  const all = Object.values(actions);
+  const all = Object.values(actions).filter((action) => action.kind !== "http");
   const stores = [...new Set(all.flatMap((action) => action.secrets ?? []))];
   return [
     ...(all.some((action) => action.service === undefined)
@@ -104,9 +132,10 @@ export function actionGrants(graph: Graph, placeId: CardId, actions: Actions): R
 }
 
 /**
- * Checks Actions before a write to `card`: each Action keeps the rules of `actionProblems`, and the caller holds
- * `actionGrants` outright, with no Ask. Known limit: a passkey Wire does not count here, as a deploy comes from the CLI
- * or a workflow; revisit if a host Action needs a passkey owner.
+ * Checks Actions before a write to `card`: each Action keeps the rules of `actionProblems`, an `http` Action calls no
+ * host of kitshn (`reserved`), and the caller holds `actionGrants` and `httpActionGrants` outright, with no Ask. Known
+ * limit: a passkey Wire does not count here, as a deploy comes from the CLI or a workflow; revisit if a host Action
+ * needs a passkey owner.
  */
 export function checkActions(
   graph: Graph,
@@ -114,6 +143,7 @@ export function checkActions(
   card: CardRef,
   actions: Actions,
   now: number,
+  reserved: ReservedTargets,
 ): void {
   const entries = Object.entries(actions);
   if (entries.length === 0) return;
@@ -126,17 +156,38 @@ export function checkActions(
     (caller.preview === true || previewOf(card) !== null)
   )
     throw new PluginError("refused", "A pull request preview cannot schedule or trigger Actions.");
-  const placeId = placeOf(card);
-  if (placeId === null)
-    throw new PluginError("invalid", `Card ${card.id} runs on no machine, so it has no Actions.`);
   for (const [name, action] of entries) {
     const [problem] = actionProblems(action, workloadDriver(card) === "compose");
-    if (problem !== undefined) throw new PluginError("invalid", `Action ${name}: ${problem.message}`);
+    if (problem !== undefined)
+      throw new PluginError("invalid", `Action ${name}: ${problem.field}: ${problem.message}`);
+    if (isHttpAction(action)) {
+      const urlProblem = httpActionUrlProblem(action.url, reserved);
+      if (urlProblem !== null) throw new PluginError("invalid", `Action ${name}: url: ${urlProblem}`);
+    }
   }
+  for (const [name, action] of entries) {
+    if (!isHttpAction(action)) continue;
+    for (const requirement of httpActionGrants(card.id as CardId, action)) {
+      const request = { caller: caller.memberId, passkey: caller.passkey, requirements: [requirement] };
+      if (evaluateRule(graph, request, now).verdict !== "run")
+        throw new PluginError(
+          "refused",
+          `The Action ${name} sends a key of ${card.id}, so it needs ${requirement.op} there.`,
+        );
+    }
+  }
+  const commands = entries.filter(([, action]) => !isHttpAction(action));
+  if (commands.length === 0) return;
+  const placeId = placeOf(card);
+  if (placeId === null)
+    throw new PluginError(
+      "invalid",
+      `Card ${card.id} runs on no machine, so its Actions ${commands.map(([name]) => name).join(", ")} need kind: "http".`,
+    );
   for (const requirement of actionGrants(graph, placeId, actions)) {
     const request = { caller: caller.memberId, passkey: caller.passkey, requirements: [requirement] };
     if (evaluateRule(graph, request, now).verdict === "run") continue;
-    const host = entries.filter(([, action]) => action.service === undefined).map(([name]) => name);
+    const host = commands.filter(([, action]) => action.service === undefined).map(([name]) => name);
     throw new PluginError(
       "refused",
       requirement.op === "exec.run"
@@ -184,9 +235,14 @@ interface Wanted {
 function wantedSchedules(graph: Graph): Map<string, Wanted> {
   const wanted = new Map<string, Wanted>();
   for (const card of graph.cards.values()) {
-    if (placeOf(card) === null || previewOf(card) !== null) continue;
+    if (previewOf(card) !== null) continue;
+    const placed = placeOf(card) !== null;
     for (const [actionName, action] of Object.entries(actionsOf(card)))
-      if (action.schedule !== undefined || action.trigger !== undefined)
+      // A command Action of a card that left its machine has nowhere to run; an `http` Action runs in the Worker.
+      if (
+        (placed || action.kind === "http") &&
+        (action.schedule !== undefined || action.trigger !== undefined)
+      )
         wanted.set(keyOf(card.id, actionName), {
           cardId: card.id,
           actionName,
@@ -305,6 +361,10 @@ export function scheduleViews(sql: SqlStorage, cardId: CardId): ScheduleView[] {
       last_run_at: number | null;
       last_job_id: string | null;
       last_outcome: string | null;
+      last_status: HealthStatus | null;
+      last_checked_at: number | null;
+      consecutive_failures: number;
+      last_error: string | null;
     }>("SELECT * FROM action_schedules WHERE card_id = ? ORDER BY action_name", cardId)
     .toArray()
     .map((row) => ({
@@ -315,8 +375,81 @@ export function scheduleViews(sql: SqlStorage, cardId: CardId): ScheduleView[] {
       lastRunAt: row.last_run_at,
       lastJobId: row.last_job_id,
       lastOutcome: row.last_outcome,
+      lastStatus: row.last_status,
+      lastCheckedAt: row.last_checked_at,
+      consecutiveFailures: row.consecutive_failures,
+      lastError: row.last_error,
     }));
 }
+
+/** How one run of an Action ended, for its health. */
+export interface ActionRunEnd {
+  readonly cardId: CardId;
+  readonly actionName: string;
+  readonly passed: boolean;
+  /** An `http` Action got 401 or 403: it fails at once, with no second try. */
+  readonly authError: boolean;
+  /** Why it failed, with no secret of the card. */
+  readonly error: string | null;
+  /** When the run ended. A result older than the one that the row holds changes nothing. */
+  readonly at: number;
+}
+
+/** What a run changed in the health of its Action: it started failing, it recovered, or neither. */
+export type HealthChange =
+  | { readonly kind: "failed"; readonly consecutiveFailures: number; readonly error: string | null }
+  | { readonly kind: "recovered" }
+  | null;
+
+/**
+ * Writes the end of one run into the health of its row, which only an Action that starts on its own has; a run by
+ * hand counts too. A pass makes it `ok` at once. A failure counts, and the Action becomes `failing` only at
+ * `FAILING_AFTER` failures in a row, or at the first auth error, so one network blip never alerts anybody. The row
+ * keeps `failing` until a pass. Returns the change that an event and a push announce.
+ */
+export function recordHealth(sql: SqlStorage, end: ActionRunEnd): HealthChange {
+  const where = [end.cardId, end.actionName] as const;
+  const [row] = sql
+    .exec<{
+      last_status: HealthStatus | null;
+      last_checked_at: number | null;
+      consecutive_failures: number;
+    }>(
+      "SELECT last_status, last_checked_at, consecutive_failures FROM action_schedules WHERE card_id = ? AND action_name = ?",
+      ...where,
+    )
+    .toArray();
+  if (row === undefined || (row.last_checked_at !== null && row.last_checked_at > end.at)) return null;
+  if (end.passed) {
+    sql.exec(
+      "UPDATE action_schedules SET last_status = 'ok', consecutive_failures = 0, last_error = NULL, last_checked_at = ? WHERE card_id = ? AND action_name = ?",
+      end.at,
+      ...where,
+    );
+    return row.last_status === "failing" ? { kind: "recovered" } : null;
+  }
+  const failures = row.consecutive_failures + 1;
+  const starts = row.last_status !== "failing" && failures >= (end.authError ? 1 : FAILING_AFTER);
+  const error = end.error === null ? null : end.error.slice(0, LAST_ERROR_MAX);
+  sql.exec(
+    "UPDATE action_schedules SET last_status = ?, consecutive_failures = ?, last_error = ?, last_checked_at = ? WHERE card_id = ? AND action_name = ?",
+    starts ? "failing" : row.last_status,
+    failures,
+    error,
+    end.at,
+    ...where,
+  );
+  return starts ? { kind: "failed", consecutiveFailures: failures, error } : null;
+}
+
+/** Whether an Action has a row, so its runs keep a health. */
+export const hasScheduleRow = (sql: SqlStorage, cardId: string, actionName: string): boolean =>
+  sql
+    .exec("SELECT 1 FROM action_schedules WHERE card_id = ? AND action_name = ?", cardId, actionName)
+    .toArray().length > 0;
+
+/** The kind of an Action, as its events name it. */
+export const actionKindOf = (action: RecipeAction): ActionKind => action.kind ?? "command";
 
 /** What the alarm step needs from the Durable Object. */
 export interface ScheduleDeps {
@@ -325,11 +458,21 @@ export interface ScheduleDeps {
   readonly isPaused: () => boolean;
   /** Undefined when this kitshn takes no machines. */
   readonly runtime: ExecRuntime | undefined;
+  /** What an `http` Action needs: it runs also on a kitshn with no machines. */
+  readonly http: HttpActionRuntime;
   readonly publish: (events: readonly Broadcast[]) => void;
   /** Override for tests; defaults to `SCHEDULE_START_TIMEOUT_MS`. */
   readonly startTimeoutMs?: number;
   /** K-1817: starts the daily backups; null when backups are off. Answers the cards whose backup started. */
   readonly dailyBackups?: ((now: number) => Promise<readonly CardId[] | null>) | null;
+  /** Announces a health change that happened without a Job (such as `skipped:unauthorized`). */
+  readonly onHealthChange?: (
+    card: Card,
+    actionName: string,
+    action: RecipeAction,
+    change: NonNullable<HealthChange>,
+    authError: boolean,
+  ) => void;
 }
 
 /**
@@ -486,9 +629,10 @@ const startsFrom = (action: RecipeAction, origin: RunOrigin) =>
 
 /**
  * One run that no caller asked for. Null: the card, its machine or the schedule or trigger of the Action went, so the
- * row is stale. The Member who defined the Actions must still hold `control` on the card and `actionGrants` outright:
- * no passkey (no session proves one at fire time), and an Ask counts as no. While the last such run still runs,
- * `concurrency: "forbid"` skips this one and `"replace"` stops the last one first.
+ * row is stale. The Member who defined the Actions must still hold `control` on the card and `actionGrants` (or, for an
+ * `http` Action, `httpActionGrants`) outright: no passkey (no session proves one at fire time), and an Ask counts as
+ * no. While the last such run still runs, `concurrency: "forbid"` skips this one and `"replace"` stops the last one
+ * first; an `http` call cannot be stopped, so `replace` skips it too.
  */
 async function runOne(
   deps: ScheduleDeps,
@@ -503,18 +647,34 @@ async function runOne(
   const card = graph.cards.get(cardId);
   if (card === undefined || previewOf(card) !== null) return null;
   const action = actionsOf(card)[actionName];
+  if (action === undefined || !startsFrom(action, origin)) return null;
+  const http = isHttpAction(action) ? action : null;
   const placeId = placeOf(card);
-  if (action === undefined || !startsFrom(action, origin) || placeId === null) return null;
+  if (http === null && placeId === null) return null;
   const grantedBy = action.grantedBy as MemberId | undefined;
+  const unauthorized = (): { readonly outcome: ScheduleOutcome } => {
+    const change = recordHealth(deps.sql, {
+      cardId: card.id,
+      actionName,
+      passed: false,
+      authError: true,
+      error: "The Member who defined this Action lost access.",
+      at: now,
+    });
+    if (change !== null) deps.onHealthChange?.(card, actionName, action, change, true);
+    return { outcome: "skipped:unauthorized" };
+  };
   let requirements: Requirement[];
   try {
     requirements = [
       { ...cardTarget(card.id), level: "control", op: CONFIGURE_OP },
-      ...actionGrants(graph, placeId, { [actionName]: action }),
+      ...(http !== null
+        ? httpActionGrants(card.id, http)
+        : actionGrants(graph, placeId as CardId, { [actionName]: action })),
     ];
   } catch {
     // A store that went, or that is no store any more.
-    return { outcome: "skipped:unauthorized" };
+    return unauthorized();
   }
   if (
     grantedBy === undefined ||
@@ -522,10 +682,30 @@ async function runOne(
     graph.members.get(grantedBy)?.kind !== "leaf" ||
     evaluateRule(graph, { caller: grantedBy, passkey: false, requirements }, now).verdict !== "run"
   )
-    return { outcome: "skipped:unauthorized" };
-  if (deps.runtime === undefined || !deps.runtime.connected(placeId)) return { outcome: "skipped:offline" };
+    return unauthorized();
   const previous = lastJobId === null ? null : getJob(deps.sql, lastJobId);
-  if (previous !== null && (previous.state === "queued" || previous.state === "running")) {
+  const busy = previous !== null && (previous.state === "queued" || previous.state === "running");
+  const label = `${origin === "schedule" ? "scheduled" : origin}: ${action.title}`;
+  if (http !== null) {
+    if (busy) return { outcome: "skipped:running" };
+    const run = await startHttpAction({
+      sql: deps.sql,
+      card,
+      name: actionName,
+      action: http,
+      caller: { memberId: grantedBy, passkey: false, preview: false },
+      requirements,
+      notify: action.notify ?? "never",
+      summary: label,
+      now,
+      runtime: deps.http,
+      publish: deps.publish,
+    });
+    return { outcome: "started", jobId: run.jobId };
+  }
+  if (!isCommandAction(action) || placeId === null) return null;
+  if (deps.runtime === undefined || !deps.runtime.connected(placeId)) return { outcome: "skipped:offline" };
+  if (previous !== null && busy) {
     if ((action.concurrency ?? "forbid") === "forbid") return { outcome: "skipped:running" };
     // The exit that follows reads as `canceled`, as after `jobs.stop`.
     putJob(deps.sql, {

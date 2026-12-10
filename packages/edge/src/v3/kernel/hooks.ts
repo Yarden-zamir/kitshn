@@ -1,7 +1,7 @@
 // Where an outgoing hook of an Active Site goes, read fresh from the map at each delivery: the address of its target
 // card (never a stored hostname) or the URL in its secret store, and the card's own hook token (K-414). The Member
 // that configured the hook (`grantedBy`) must still use the target card and the stores, so a revoked Wire stops it.
-import { workloadDriver } from "@kitshn/core";
+import { urlProblem, workloadDriver } from "@kitshn/core";
 import type { CardId, Graph, MemberId, PauseMode } from "@kitshn/core";
 import { PluginError } from "../plugins/contract.ts";
 import {
@@ -15,7 +15,7 @@ import {
   type HookResolution,
   type SecretRef,
 } from "@kitshn/core/active-site";
-import { cardAddress, urlProblem } from "./site-meta.ts";
+import { cardAddress } from "./site-meta.ts";
 
 export interface HookResolveDeps {
   readonly graph: Graph;

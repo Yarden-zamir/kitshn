@@ -10,6 +10,8 @@ import {
   type Card,
   type CardId,
   type MemberId,
+  headerNameProblem,
+  headerValueProblem,
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import { hookUrlProblem } from "../kernel/hooks.ts";
@@ -25,46 +27,6 @@ export const PROXY_METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"] a
 export type ProxyMethod = (typeof PROXY_METHODS)[number];
 export const MAX_FIXED_HEADERS = 16;
 const MAX_BASE_URL_CHARS = 2048;
-const MAX_HEADER_VALUE_CHARS = 1024;
-
-/** RFC 9110 token characters, so a name never splits a header line. */
-const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,64}$/;
-/** Headers that belong to one hop, to the caller, or to Cloudflare and kitshn: no config sets them. */
-const FORBIDDEN_HEADERS: ReadonlySet<string> = new Set([
-  "host",
-  "content-length",
-  "transfer-encoding",
-  "connection",
-  "keep-alive",
-  "te",
-  "trailer",
-  "upgrade",
-  "expect",
-  "cookie",
-  "origin",
-  "referer",
-  "forwarded",
-  "x-real-ip",
-  "kitshn-audit-name",
-]);
-const FORBIDDEN_PREFIXES = ["cf-", "x-kitshn-", "x-forwarded-", "proxy-", "sec-"];
-
-/** Why a config may not set this header, or null. */
-export function headerNameProblem(name: string): string | null {
-  if (!HEADER_NAME.test(name)) return `${JSON.stringify(name)} is no HTTP header name.`;
-  const lower = name.toLowerCase();
-  if (FORBIDDEN_HEADERS.has(lower) || FORBIDDEN_PREFIXES.some((prefix) => lower.startsWith(prefix)))
-    return `A proxy does not set the header ${lower}.`;
-  return null;
-}
-
-/** Why a header value cannot go on a request line, or null: no control characters such as CR, LF or NUL. */
-export function headerValueProblem(value: string): string | null {
-  if (value.length > MAX_HEADER_VALUE_CHARS)
-    return `A header value has at most ${MAX_HEADER_VALUE_CHARS} characters.`;
-  return /\p{Cc}/u.test(value) ? "A header value has no control characters." : null;
-}
-
 /**
  * The base URL in the form that kitshn stores (`https://host/path`, no trailing slash), or why it is not one: https on
  * the default port, a public name, no credentials, no query and no fragment (`hookUrlProblem`, the SSRF check of hooks).
