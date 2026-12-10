@@ -12,6 +12,10 @@ const Count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 const MINUTE = 60_000;
 /** A duration in milliseconds, from 1 second to 7 days. */
 const Duration = Schema.Int.check(Schema.isBetween({ minimum: 1000, maximum: 7 * 24 * 60 * MINUTE }));
+/** How long one run of a machine handler may take before its machine kills it: by default 15 minutes, at most 1 hour. */
+export const DEFAULT_HANDLER_TIMEOUT_MS = 15 * MINUTE;
+export const MAX_HANDLER_TIMEOUT_MS = 60 * MINUTE;
+const HandlerTimeout = Schema.Int.check(Schema.isBetween({ minimum: 1000, maximum: MAX_HANDLER_TIMEOUT_MS }));
 
 /** The states of a delivery (`deliveries.state`). `pending` and `leased` are open; the rest are final. */
 export const DELIVERY_STATES = [
@@ -105,6 +109,8 @@ export const SubscriptionSpecSchema = Schema.Struct({
   catchUp: Schema.optionalKey(Schema.Boolean),
   /** A delivery that no machine claimed in this time is dropped. */
   startTimeout: Schema.optionalKey(Duration),
+  /** A run of a `command` or `recipe` handler that takes longer is killed and retried (`DEFAULT_HANDLER_TIMEOUT_MS`). */
+  timeout: Schema.optionalKey(HandlerTimeout),
   /**
    * A `command` handler of a `local` event (`place.*`) also runs on its machine while that machine is offline: the
    * daemon keeps it in its synced triggers and reports the run when it connects again.
@@ -123,7 +129,17 @@ export const SubscriptionSpecSchema = Schema.Struct({
    * The recipe that declared it: `kitshn deploy` of the repo card `repo` (or `kitshn apply` on the machine card `repo`,
    * for a recipe with no repo card) keeps the subscription `name` in step.
    */
-  recipe: Schema.optionalKey(Schema.Struct({ repo: CardId, name: Field })),
+  recipe: Schema.optionalKey(
+    Schema.Struct({
+      repo: CardId,
+      /**
+       * Which recipe of `repo`: `owner/name` of a GitHub repo, or the folder of a local `kitshn apply`. Two recipes
+       * applied on one machine keep each other's subscriptions.
+       */
+      source: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
+      name: Field,
+    }),
+  ),
 });
 export type SubscriptionSpec = typeof SubscriptionSpecSchema.Type;
 
@@ -190,6 +206,13 @@ export const OfflineTriggerSchema = Schema.Struct({
   match: Schema.optionalKey(Match),
   run: CommandRun,
   maxAttempts: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 20 })),
+  /** How long one run may take (the subscription's `timeout`, else `DEFAULT_HANDLER_TIMEOUT_MS`). */
+  timeoutMs: HandlerTimeout,
+  /**
+   * When the subscriber's covering Wire ends (the earliest end among the Wires that give it the event and `exec.run`),
+   * or null for none: from then on the daemon runs the trigger no more, even offline.
+   */
+  until: Schema.NullOr(Time),
 });
 export type OfflineTrigger = typeof OfflineTriggerSchema.Type;
 
@@ -302,6 +325,8 @@ export const eventOps = {
           checkpoint: Schema.NullOr(Schema.Json),
           /** The handler needs `deliveries.credentials`: its subscription names `secrets`, or it is a `recipe`. */
           credentials: Schema.Boolean,
+          /** How long the run may take before the machine kills it (the subscription's `timeout`, else 15 minutes). */
+          timeoutMs: HandlerTimeout,
         }),
       ),
     }),
