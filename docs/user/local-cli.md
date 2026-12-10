@@ -153,7 +153,7 @@ kitshn ssh gpu-box
 kitshn ssh gpu-box -- uptime
 ```
 
-It runs your OpenSSH client with a short-lived certificate, through kitshn, so the machine opens no port. Your computer needs the OpenSSH client (`ssh` and `ssh-keygen`). The machine needs an OpenSSH server that listens on `127.0.0.1:22`, and one run of `sudo kitshn ssh install` (on Windows, `kitshn ssh install` in an administrator PowerShell), which makes sshd trust kitshn. When a part is missing, kitshn prints the command that installs or starts it on that system: the package manager of a Linux machine, PowerShell on Windows, or Remote Login on a Mac.
+It runs your OpenSSH client with a short-lived certificate, through kitshn, so the machine opens no port. Your computer needs the OpenSSH client (`ssh` and `ssh-keygen`). The machine needs an OpenSSH server that listens on `127.0.0.1:22`, and one run of `sudo ~/.local/bin/kitshn ssh install` (or the exact command `kitshn status` prints; on Windows, `kitshn ssh install` in an administrator PowerShell), which makes sshd trust kitshn. When a part is missing, kitshn prints the command that installs or starts it on that system: the package manager of a Linux machine, PowerShell on Windows, or Remote Login on a Mac.
 
 ## Run a named command of a card: `kitshn do`
 
