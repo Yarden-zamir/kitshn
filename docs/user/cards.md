@@ -6,6 +6,8 @@ A card has no type. It has a name, an icon and notes, and it holds capabilities:
 
 Open a card on the map to see its panel. The panel has one section for each capability of the card, so a card shows only what it holds. A section of an external plugin shows the config that the plugin wrote.
 
+The panel starts with the name and notes of the card. With `control` on the card you change them there (`card.set_data`); the card menu on the map has **Rename or edit notes**, which opens the panel. Without `control`, the panel shows the notes only.
+
 ## Add or remove a capability
 
 - `+ Add capability` in the panel lists only what the panel can add to the card now: a workload, once per driver that its place runs, and a vault preview policy. A card with no place takes a site or a Worker, which then runs on `place-edge`. A capability that clashes with what the card holds does not show (a machine card takes no workload), nor one with its own op (Actions, a proxy, a repo, Active Site data) or one that kitshn writes (a place, a zone).

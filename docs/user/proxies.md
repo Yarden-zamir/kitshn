@@ -15,7 +15,7 @@ On the map:
 
 1. Open `+` > New Card, pick `Proxy`, give it a name such as `Anthropic API`, and create it.
 2. In the card panel, fill in the base URL, such as `https://api.anthropic.com`.
-3. Turn on the API key. Pick the card that holds it, the key name, and the header (`x-api-key`, or `authorization` with the prefix `Bearer `).
+3. Turn on the API key. Pick the card that holds it (`This card` keeps it on the proxy card itself), the key name, and the header (`x-api-key`, or `authorization` with the prefix `Bearer `). Saving needs `secrets.read.<KEY>` (or full `control`) on that card.
 4. Clear the methods that callers do not need, add fixed headers such as `anthropic-version: 2023-06-01`, and save.
 
 From the CLI, keep the key on the proxy card itself:
