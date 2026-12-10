@@ -158,18 +158,45 @@ const exitOf = (code: number | null, signal: NodeJS.Signals | null) =>
 export const VAULT_PIPE_GRACE_MS = 1000;
 
 /**
- * Copies a pipe of the child to `sink` with each of `values` masked as `[secret]`. `abandoned` tells a pipe that this
- * side stopped reading (the grace ran out) from a broken one: the first only ends the copy, after its held tail.
+ * Copies a pipe of the child to `sink` with each of `values` masked as `[secret]`. Once the command has exited
+ * (`exited`), the grace timer runs only while waiting to read the next chunk from the pipe (restarting on every chunk),
+ * never while `await sink(...)` waits on a slow downstream consumer — so piped output is never truncated, while an
+ * idle background child holding the pipe ends after `VAULT_PIPE_GRACE_MS` (matching `job-shim.ts`).
  */
-async function maskedCopy(stream: Readable, sink: Sink, values: readonly string[], abandoned: () => boolean) {
+async function maskedCopy(
+  stream: Readable,
+  sink: Sink,
+  values: readonly string[],
+  exited: { readonly isExited: () => boolean; readonly onExit: (listener: () => void) => () => void },
+) {
   const scrubber = createSecretByteScrubber(values);
+  let abandoned = false;
+  const iterator = (stream as AsyncIterable<Uint8Array>)[Symbol.asyncIterator]();
   try {
-    for await (const chunk of stream as AsyncIterable<Uint8Array>) {
-      const out = scrubber.push(chunk);
+    for (;;) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const arm = () => {
+        if (timer !== undefined) return;
+        timer = setTimeout(() => {
+          abandoned = true;
+          stream.destroy();
+        }, VAULT_PIPE_GRACE_MS);
+      };
+      if (exited.isExited()) arm();
+      const off = exited.onExit(arm);
+      let next: IteratorResult<Uint8Array>;
+      try {
+        next = await iterator.next();
+      } finally {
+        off();
+        if (timer !== undefined) clearTimeout(timer);
+      }
+      if (next.done) break;
+      const out = scrubber.push(next.value);
       if (out.byteLength > 0) await sink(out);
     }
   } catch (error) {
-    if (!abandoned()) throw error;
+    if (!abandoned) throw error;
   }
   const tail = scrubber.flush();
   if (tail.byteLength > 0) await sink(tail);
@@ -201,13 +228,27 @@ async function runWith(
     env,
     stdio: masks.length === 0 ? "inherit" : ["inherit", "pipe", "pipe"],
   });
-  let abandoned = false;
+  let childExited = false;
+  const exitListeners = new Set<() => void>();
+  const exited = {
+    isExited: () => childExited,
+    onExit: (listener: () => void) => {
+      exitListeners.add(listener);
+      return () => exitListeners.delete(listener);
+    },
+  };
+  const markExited = () => {
+    if (childExited) return;
+    childExited = true;
+    for (const listener of exitListeners) listener();
+    exitListeners.clear();
+  };
   const copies =
     masks.length === 0
       ? Promise.resolve()
       : Promise.all([
-          maskedCopy(child.stdout!, io.write, masks, () => abandoned),
-          maskedCopy(child.stderr!, stderrOf(io), masks, () => abandoned),
+          maskedCopy(child.stdout!, io.write, masks, exited),
+          maskedCopy(child.stderr!, stderrOf(io), masks, exited),
         ]).catch((error: unknown) => {
           // The local output closed: the command stops, as it would on a broken pipe.
           child.kill("SIGTERM");
@@ -226,23 +267,16 @@ async function runWith(
   try {
     // `exit`, not `close`: a background process that the command started may keep its pipes open long after it ends.
     const code = await new Promise<number>((done, failed) => {
-      child.once("error", (error) => failed(new CliError(`cannot run ${command}: ${errorText(error)}`)));
-      child.once("exit", (code, signal) => done(exitOf(code, signal)));
+      child.once("error", (error) => {
+        markExited();
+        failed(new CliError(`cannot run ${command}: ${errorText(error)}`));
+      });
+      child.once("exit", (code, signal) => {
+        markExited();
+        done(exitOf(code, signal));
+      });
     });
-    let grace: ReturnType<typeof setTimeout> | undefined;
-    await Promise.race([
-      copies,
-      new Promise<void>((done) => {
-        grace = setTimeout(() => {
-          abandoned = true;
-          child.stdout?.destroy();
-          child.stderr?.destroy();
-          done();
-        }, VAULT_PIPE_GRACE_MS);
-      }),
-    ]);
-    clearTimeout(grace);
-    // After the grace the copies end with what they held; a broken local output still fails here.
+    // Wait for every buffered chunk to drain to the sink; idle pipes held by background children stop after the grace.
     await copies;
     return code;
   } finally {

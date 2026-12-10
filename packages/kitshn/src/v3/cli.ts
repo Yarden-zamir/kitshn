@@ -272,7 +272,8 @@ async function appEnv(
     );
   for (const [key, spec] of Object.entries(env))
     if (spec.kind === "secret") secretKeys.add(key);
-    else secretKeys.delete(key);
+    else if (!deployParams.secretNames.has(key) || Object.hasOwn(data.values ?? {}, key))
+      secretKeys.delete(key);
   for (const key of secretKeys) if (!Object.hasOwn(values, key)) secretKeys.delete(key);
   return { values, secretKeys };
 }

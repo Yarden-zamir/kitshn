@@ -2451,7 +2451,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return changeId;
   }
 
-  /** `github.link_repo`: the `repo` capability of a card (null removes it), as a recorded change. */
   /**
    * A History change with an empty patch, for an op that writes no row but must leave a record, such as
    * `github.delete_run_logs` (K-1836). Nothing to undo.
@@ -2465,6 +2464,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return changeId;
   }
 
+  /** `github.link_repo`: the `repo` capability of a card (null removes it), as a recorded change. */
   protected async linkRepo(cardId: CardId, repo: RepoData | null, memberId: MemberId): Promise<string> {
     const sql = this.ctx.storage.sql;
     const changeId = this.ctx.storage.transactionSync(() => {

@@ -260,6 +260,37 @@ describe("kitshn vault run", () => {
     expect(Buffer.concat(bytes).toString()).toBe("started\n");
   });
 
+  it("delivers all output without truncation when the downstream sink is slower than the 1 s pipe grace", async () => {
+    const secret = "s3cret-v4lue";
+    const answer = () => run({ values: { TOKEN: secret }, secretKeys: ["TOKEN"] });
+    const received: Buffer[] = [];
+    let writes = 0;
+    const code = await cli(
+      [
+        "vault",
+        "run",
+        "personal",
+        "--",
+        process.execPath,
+        "-e",
+        "for (let i = 0; i < 200; i++) process.stdout.write('line-' + i + '-' + process.env.TOKEN + '\\n');",
+      ],
+      answer,
+      {
+        write: async (chunk: Uint8Array) => {
+          writes += 1;
+          if (writes === 1) await new Promise((resolve) => setTimeout(resolve, 1200));
+          received.push(Buffer.from(chunk));
+        },
+      },
+    );
+    expect(code).toBe(EXIT.ok);
+    const lines = Buffer.concat(received).toString().trimEnd().split("\n");
+    expect(lines).toHaveLength(200);
+    expect(lines[0]).toBe("line-0-[secret]");
+    expect(lines[199]).toBe("line-199-[secret]");
+  });
+
   it("needs a command, and prints the /ask link and exits 3 when a store waits for approval", async () => {
     expect(await cli(["vault", "run", "personal"], () => run({ values: {} }))).toBe(EXIT.usage);
     expect(await cli(["vault", "run", "personal", "--", "true"], () => ask("a1"))).toBe(EXIT.asked);
