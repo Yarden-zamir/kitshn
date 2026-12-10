@@ -56,6 +56,7 @@ import { ASK_DURATION_HEADER, INPUT_HEADER } from "../src/v3/kernel/do.ts";
 import { DAEMON_EXPOSURES_KIND } from "../src/v3/kernel/connect.ts";
 import { NO_ASK_HINT, machineZoneRefusal, runOp, type Caller } from "../src/v3/kernel/op.ts";
 import { EventEngine } from "../src/v3/kernel/pubsub.ts";
+import { NEEDS_ASK } from "../src/v3/kernel/event-ops.ts";
 import { approvedWireProblem } from "../src/v3/kernel/suggest.ts";
 import { createRegistry } from "../src/v3/plugins/registry.ts";
 import { cleanJoins } from "../src/v3/kernel/join.ts";
@@ -3730,7 +3731,7 @@ describe("deploy previews and OIDC isolation", () => {
     const pr42 = { ...people.ci, preview: true, oidcPr: 42 };
     expect((await op(object, pr42, "secrets.inject", { cardId: "vault", keys: null })).body).toEqual({
       ok: true,
-      data: { values: { TOKEN: "pr-value" } },
+      data: { values: { TOKEN: "pr-value" }, offlineCacheTtlMs: null },
     });
     // The read gives no control: a pull request run still controls only its own preview card,
     // and cannot bind a vault secret via proxy.configure either.
@@ -5709,7 +5710,7 @@ describe("events, subscriptions and deliveries (event ops)", () => {
     ).toBe("invalid");
   });
 
-  it("records each subscription change in History, refuses an op handler, a new event or subject, and the 101st", async () => {
+  it("records each subscription change in History, refuses a forbidden op handler, a new event or subject, and the 101st", async () => {
     const object = await seedEvents();
     const created = await op(object, "ana", "subscriptions.create", crashed);
     const subscriptionId = created.body.data?.["subscriptionId"] as string;
@@ -5742,7 +5743,7 @@ describe("events, subscriptions and deliveries (event ops)", () => {
     const refusedOp = await op(object, "ana", "subscriptions.create", opHandler);
     expect([refusedOp.body.error?.code, refusedOp.body.error?.message]).toEqual([
       "invalid",
-      expect.stringContaining("runs no op handler yet"),
+      expect.stringContaining("An op handler may not run card.set_data"),
     ]);
     // A fresh object reads the subscriptions that its SQLite holds, as a restarted Durable Object does.
     const fresh = await seedEvents();
@@ -5900,5 +5901,150 @@ describe("events, subscriptions and deliveries (event ops)", () => {
       }),
     );
     expect(refused.result).toMatchObject({ ok: false, error: { code: "refused" } });
+  });
+
+  type DeliveryRow = { subscriptionId: string; state: string; error: string | null };
+  const deliveriesOf = async (object: string) =>
+    ((await op(object, "ana", "deliveries.list", {})).body.data?.["deliveries"] ?? []) as DeliveryRow[];
+  const crash = (id: string) => ({
+    type: "service.crashed",
+    subject: "svc",
+    id,
+    data: { exitCode: 1, restarts: 0 },
+  });
+
+  it("runs an op handler in kitshn as its subscriber, ends one that needs an Ask, and starts none during a Pause", async () => {
+    const object = await seedEvents();
+    const deleteOld = {
+      on: "service.crashed",
+      where: { subject: "svc" },
+      handler: { kind: "op", op: "files.delete", input: { cardId: "app", path: null } },
+    };
+    const own = (await op(object, "ana", "subscriptions.create", deleteOld)).body.data?.["subscriptionId"];
+    // bob takes the event, but changes the file only after ana approves: nobody approves a subscription's run.
+    await inDb(object, (sql) => {
+      putWire(sql, wire("w-bob-svc", { who: "bob", targetKind: "card", targetId: "svc", level: "view" }));
+      putWire(sql, wire("w-bob-app", { who: "bob", targetKind: "card", targetId: "app", asks: "ana" }));
+    });
+    const bobs = (await op(object, "bob", "subscriptions.create", deleteOld)).body.data?.["subscriptionId"];
+    expect([typeof own, typeof bobs]).toEqual(["string", "string"]);
+    expect((await op(object, mac, "events.publish", crash("c1"))).body.data).toMatchObject({ deliveries: 2 });
+    await until(async () => (await deliveriesOf(object)).every((each) => each.state !== "pending"));
+    const ended = (await deliveriesOf(object)).map((each) => [each.subscriptionId, each.state, each.error]);
+    expect(ended.toSorted((a, b) => (a[0] === own ? -1 : b[0] === own ? 1 : 0))).toEqual([
+      [own, "succeeded", null],
+      [bobs, "dead", NEEDS_ASK],
+    ]);
+    expect(await inDb(object, (sql) => sql.exec("SELECT count(*) AS n FROM asks").one()["n"])).toBe(0);
+
+    // A Pause keeps the delivery; the Resume runs it.
+    expect((await op(object, "ana", "pause.set", { paused: true })).body.ok).toBe(true);
+    expect((await op(object, mac, "events.publish", crash("c2"))).body.ok).toBe(true);
+    expect((await deliveriesOf(object)).filter((each) => each.state === "pending")).toHaveLength(2);
+    expect((await op(object, "ana", "pause.set", { paused: false })).body.ok).toBe(true);
+    await until(async () => (await deliveriesOf(object)).every((each) => each.state !== "pending"));
+  });
+
+  it("gives the credentials of a lease to its holder only, read as the subscriber, all or nothing", async () => {
+    const object = await seedEvents();
+    expect(
+      (await op(object, "ana", "secrets.set", { cardId: "vault", key: "TOKEN", value: "s3", preview: false }))
+        .body.ok,
+    ).toBe(true);
+    const withSecrets = { ...crashed, secrets: ["vault"] };
+    const created = await op(object, "ana", "subscriptions.create", withSecrets);
+    await op(object, mac, "events.publish", crash("c1"));
+    const claimed = (await op(object, mac, "deliveries.claim", {})).body.data?.["delivery"] as {
+      deliveryId: string;
+      attempt: number;
+      credentials: boolean;
+    };
+    expect(claimed.credentials).toBe(true);
+    const lease = { deliveryId: claimed.deliveryId, attempt: claimed.attempt };
+    expect((await op(object, mac, "deliveries.credentials", lease)).body.data).toEqual({
+      secrets: { TOKEN: "s3" },
+      repo: null,
+    });
+    expect(
+      (await op(object, mac, "deliveries.credentials", { ...lease, attempt: 2 })).body.error,
+    ).toMatchObject({
+      code: "refused",
+      message: expect.stringContaining("Fenced"),
+    });
+    expect((await op(object, "ana", "deliveries.credentials", lease)).body.error?.code).toBe("refused");
+    await op(object, mac, "deliveries.complete", { ...lease, outcome: { _tag: "ack" } });
+    expect((await op(object, mac, "deliveries.credentials", lease)).body.error?.code).toBe("refused");
+    await op(object, "ana", "subscriptions.delete", {
+      subscriptionId: created.body.data?.["subscriptionId"],
+    });
+
+    // bob runs on mac and takes the event, but reads nothing of the vault.
+    await inDb(object, (sql) => {
+      putWire(sql, wire("w-bob-mac", { who: "bob", targetKind: "card", targetId: "mac", ops: ["exec.run"] }));
+      putWire(sql, wire("w-bob-svc", { who: "bob", targetKind: "card", targetId: "svc", level: "view" }));
+    });
+    expect((await op(object, "bob", "subscriptions.create", withSecrets)).body.ok).toBe(true);
+    await op(object, mac, "events.publish", crash("c2"));
+    const bobs = (await op(object, mac, "deliveries.claim", {})).body.data?.["delivery"] as {
+      deliveryId: string;
+      attempt: number;
+    };
+    const refused = await op(object, mac, "deliveries.credentials", {
+      deliveryId: bobs.deliveryId,
+      attempt: bobs.attempt,
+    });
+    expect(refused.body.error).toMatchObject({
+      code: "refused",
+      message: expect.stringContaining("secrets.inject on vault"),
+    });
+  });
+
+  it("records the offline runs of a machine during a Pause, and pushes a failure unless notify is never", async () => {
+    const object = await seedEvents();
+    const jwk = await generateVapidJwk();
+    await inDb(object, (sql) => {
+      putMeta(sql, VAPID_META_KEY, jwk);
+      writeDevices(sql, "ana", [
+        {
+          id: "ana-phone",
+          endpoint: "https://push.example.com/ana-phone",
+          keys: { p256dh: "p-key", auth: "a-key" },
+          label: null,
+          createdAt: 1,
+        },
+      ]);
+    });
+    const login = {
+      on: "place.login",
+      where: { subject: "mac" },
+      runOn: "mac",
+      handler: { kind: "command", run: "say-hi" },
+      offline: true,
+    };
+    const loud = (await op(object, "ana", "subscriptions.create", login)).body.data?.["subscriptionId"];
+    const quiet = (await op(object, "ana", "subscriptions.create", { ...login, notify: "never" })).body
+      .data?.["subscriptionId"];
+    await inDb(object, (sql) => putMeta(sql, "pause_mode", "pause"));
+    const event = {
+      id: "boot-1-login",
+      type: "place.login",
+      subject: "mac",
+      seq: 1,
+      time: Date.now() - 1000,
+      data: { placeId: "mac", bootId: "boot-1" },
+    };
+    const run = { event, ok: false, error: "exit 1", attempts: 1, ranAt: Date.now() - 900 };
+    const runs = [loud, quiet].map((subscriptionId) => ({ ...run, subscriptionId }));
+    expect((await op(object, mac, "deliveries.report", { runs })).body.data).toEqual({
+      results: ["recorded", "recorded"],
+    });
+    expect((await op(object, "ana", "deliveries.report", { runs })).body.error?.code).toBe("refused");
+    const titles = () =>
+      runInDurableObject(stub(object), (instance) =>
+        instance.pushes.map(({ message }) => (message as { title: string }).title),
+      );
+    await until(async () => (await titles()).length > 0);
+    await deliveriesOf(object);
+    expect(await titles()).toEqual(["place.login handler failed on mac"]);
   });
 });

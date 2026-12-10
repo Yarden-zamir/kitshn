@@ -213,13 +213,14 @@ describe("universal secrets and values", () => {
     ).rejects.toMatchObject({ code: "refused" });
   });
 
-  it("inject gives every key, or refuses the whole preview call when one key is blocked", async () => {
-    const { set, call } = setup({ keys: { PROD: { allowInPreviews: false } } });
+  it("inject gives every key with the keychain cache time of the card, or refuses the whole preview call when one key is blocked", async () => {
+    const { set, call } = setup({ keys: { PROD: { allowInPreviews: false } }, offlineCacheTtl: "2h" });
     await set("A", "1");
     await set("PROD", "2");
     await set("PLAIN", "3", false);
     expect(await call("secrets.inject", { cardId: "app", keys: null })).toEqual({
       values: { A: "1", PROD: "2", PLAIN: "3" },
+      offlineCacheTtlMs: 2 * 60 * 60_000,
     });
     await expect(
       call("secrets.inject", { cardId: "app", keys: null }, { preview: true }),

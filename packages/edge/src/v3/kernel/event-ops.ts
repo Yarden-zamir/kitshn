@@ -4,6 +4,7 @@ import {
   BUILT_IN_EVENTS,
   EVERYONE_MEMBER_ID,
   MAX_SUBSCRIPTIONS_PER_MEMBER,
+  capabilityConfig,
   decodeEventOpInput,
   decodeEventPayload,
   eventOps,
@@ -18,15 +19,20 @@ import {
   type EventOpName,
   type EventOpOutput,
   type Graph,
+  type MemberId,
+  type Outcome,
   type SubscriptionView,
 } from "@kitshn/core";
 import { loadGraph } from "./graph.ts";
 import { Writer } from "./changes.ts";
 import {
+  NO_ASK_HINT,
+  NO_ASK_MESSAGE,
   OpFailure,
   PAUSED_MESSAGE,
   commit,
   pauseModeOf,
+  type AnyOpResult,
   type Caller,
   type OpOutcome,
   type PluginRun,
@@ -35,6 +41,7 @@ import {
   EventEngine,
   EventError,
   specProblem,
+  speaksOfItself,
   subjectTarget,
   subscriberProblem,
   type IsOnline,
@@ -45,6 +52,42 @@ import {
 export interface EventRuntime {
   readonly engine: EventEngine;
   readonly isOnline: IsOnline;
+  /** Runs one op as another Member (`subscriberCaller`), for `deliveries.credentials`. Without it, that op refuses. */
+  readonly runAs?: (memberId: MemberId, op: string, input: unknown) => Promise<OpOutcome>;
+}
+
+/**
+ * A delivery runs as its subscriber, under its own Wires: with no passkey (no session proves one), no Ask (nobody waits
+ * to approve it), never as a pull request run and never as an Active Site button.
+ */
+export const subscriberCaller = (memberId: MemberId): Caller => ({
+  memberId,
+  passkey: false,
+  preview: false,
+  ask: { ...NO_ASK_HINT, noAsk: true },
+  plugin: null,
+});
+
+/** Why a run as the subscriber ended with no Ask: nobody approves one for a subscription. */
+export const NEEDS_ASK = "needs an Ask; a subscription runs with no approver";
+
+/**
+ * The end of a delivery of an `op` handler from the answer of its op: done is `ack`; an Ask, a refusal, bad input or a
+ * missing card is `term` (another try gets the same answer); anything else, such as a machine that is offline, is a
+ * `retry` with backoff.
+ */
+export function opHandlerOutcome(result: AnyOpResult): Outcome {
+  if (result.ok) return { _tag: "ack" };
+  if ("askId" in result || result.error.message === NO_ASK_MESSAGE)
+    return { _tag: "term", reason: NEEDS_ASK };
+  const { code, message } = result.error;
+  return code === "invalid" ||
+    code === "refused" ||
+    code === "not-found" ||
+    code === "passkey" ||
+    code === "k105"
+    ? { _tag: "term", reason: message.slice(0, 1000) }
+    : { _tag: "retry" };
 }
 
 export const isEventOp = (name: string): name is EventOpName => isEventOpName(name);
@@ -117,10 +160,20 @@ export async function runEventOp(
   if (paused && eventOps[name].read === undefined && eventOps[name].lowersAccess === undefined) {
     // A Pause halts dispatch: a machine claims nothing, and pending deliveries stay for after Resume.
     if (name === "deliveries.claim") return done({ delivery: null });
-    if (name !== "events.publish" && name !== "deliveries.heartbeat" && name !== "deliveries.complete")
+    // A run that already happened (an offline run, a lease that ends) is recorded; nothing new starts.
+    if (
+      name !== "events.publish" &&
+      name !== "deliveries.heartbeat" &&
+      name !== "deliveries.complete" &&
+      name !== "deliveries.report"
+    )
       throw new OpFailure("paused", PAUSED_MESSAGE);
   }
   try {
+    if (name === "deliveries.credentials")
+      return done(
+        await credentials(sql, graph, runtime, caller, input as EventOpInput<"deliveries.credentials">, now),
+      );
     const { data, changeId } = run(storage, graph, runtime, caller, name, input, now);
     // A change of a subscription is a change of the map: History records it, and every tab hears it at once.
     return changeId === null
@@ -133,6 +186,66 @@ export async function runEventOp(
 }
 
 const done = (data: unknown): OpOutcome => ({ result: { ok: true, data }, events: [] });
+
+/** The output of an op that `credentials` runs as the subscriber, or a refusal that names the op and the card. */
+async function asSubscriber(
+  runAs: NonNullable<EventRuntime["runAs"]>,
+  owner: MemberId,
+  op: string,
+  input: Readonly<Record<string, unknown>> & { readonly cardId: CardId },
+): Promise<unknown> {
+  const { result } = await runAs(owner, op, input);
+  if (result.ok) return result.data;
+  const why = "askId" in result || result.error.message === NO_ASK_MESSAGE ? NEEDS_ASK : result.error.message;
+  throw refused(`The subscriber cannot run ${op} on ${input.cardId}: ${why}`);
+}
+
+/**
+ * `deliveries.credentials`: the secrets and the repo token of a delivery, read as its subscriber at this lease, for the
+ * machine that holds the lease only. They go to the daemon in the answer and nowhere else.
+ */
+async function credentials(
+  sql: SqlStorage,
+  graph: Graph,
+  { engine, runAs }: EventRuntime,
+  caller: Caller,
+  lease: EventOpInput<"deliveries.credentials">,
+  now: number,
+): Promise<EventOpOutput<"deliveries.credentials">> {
+  const placeId = mustBeMachine(graph, caller, "deliveries.credentials");
+  const fenced = () =>
+    refused(`Fenced: ${placeId} holds no lease of delivery ${lease.deliveryId} at attempt ${lease.attempt}.`);
+  const held = engine.held(placeId, lease);
+  if (held === null) throw fenced();
+  const { owner, spec } = held.sub;
+  const problem = subscriberProblem(graph, owner, spec, now, placeId);
+  if (problem !== null) throw refused(`Refused: ${problem}`);
+  if (runAs === undefined)
+    throw new OpFailure("not-found", "This kitshn reads no credentials of deliveries.");
+  const secrets: Record<string, string> = {};
+  // In order: a later card wins a key that two give.
+  for (const cardId of spec.secrets ?? []) {
+    const data = (await asSubscriber(runAs, owner, "secrets.inject", { cardId, keys: null })) as {
+      readonly values: Readonly<Record<string, string>>;
+    };
+    Object.assign(secrets, data.values);
+  }
+  let repo: EventOpOutput<"deliveries.credentials">["repo"] = null;
+  if (spec.handler.kind === "recipe") {
+    const cardId = spec.handler.repo as CardId;
+    const token = (await asSubscriber(runAs, owner, "github.mint_token", { cardId, permission: "read" })) as {
+      readonly token: string;
+      readonly expiresAt: string;
+    };
+    const card = loadGraph(sql).cards.get(cardId);
+    const fullName = card === undefined ? undefined : capabilityConfig(card, "repo")?.["repo"];
+    if (typeof fullName !== "string") throw refused(`The repo card ${cardId} names no GitHub repo.`);
+    repo = { fullName, token: token.token, expiresAt: token.expiresAt };
+  }
+  // The runs above awaited, so the lease may have ended meanwhile: its holder gets the credentials, nobody else.
+  if (engine.held(placeId, lease) === null) throw fenced();
+  return { secrets, repo };
+}
 
 /** The text of a command handler that only its subscriber reads: a controller of the subject sees what it is not. */
 const HIDDEN_RUN = "(only its subscriber reads the command)";
@@ -171,10 +284,7 @@ function run(
         throw refused(`${input.subject} runs on another machine, so ${placeId} publishes no event of it.`);
       const data = decodeOr(() => decodeEventPayload(input.type, input.data));
       // A machine speaks only of itself: its place card is the subject of a `place.*` event and names it.
-      if (
-        input.type.startsWith("place.") &&
-        (input.subject !== placeId || (data as { readonly placeId?: string }).placeId !== placeId)
-      )
+      if (!speaksOfItself(input.type, input.subject as CardId, data, placeId))
         throw refused(`A ${input.type} event of ${placeId} names ${placeId} as its subject and its placeId.`);
       let depth = 0;
       if (input.causationId !== undefined) {
@@ -218,10 +328,6 @@ function run(
         );
       const problem = specProblem(spec);
       if (problem !== null) throw invalid(problem);
-      // Known limit: the kernel has no runner of op handlers yet, so their deliveries would wait forever. Revisit with
-      // the op runner of events PR B.
-      if (spec.handler.kind === "op")
-        throw invalid("kitshn runs no op handler yet: use a command or recipe handler on a machine (runOn).");
       if (
         old === null &&
         engine.allSubscriptions().filter((sub) => sub.owner === caller.memberId).length >=
@@ -322,9 +428,17 @@ function run(
           event: JSON.parse(leased.row.event) as EventEnvelope,
           handler: leased.sub.spec.handler,
           checkpoint: leased.row.checkpoint === null ? null : (JSON.parse(leased.row.checkpoint) as never),
+          credentials:
+            (leased.sub.spec.secrets?.length ?? 0) > 0 || leased.sub.spec.handler.kind === "recipe",
         },
       });
     }
+    case "deliveries.report": {
+      const input = rawInput as EventOpInput<"deliveries.report">;
+      return plain({ results: engine.report(graph, mustBeMachine(graph, caller, name), input.runs, now) });
+    }
+    case "deliveries.credentials":
+      throw new Error("deliveries.credentials awaits, so runEventOp runs it before this switch.");
     case "deliveries.heartbeat": {
       const input = rawInput as EventOpInput<"deliveries.heartbeat">;
       return plain({ status: engine.heartbeat(graph, mustBeMachine(graph, caller, name), input, now) });

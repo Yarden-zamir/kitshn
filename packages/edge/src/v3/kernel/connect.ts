@@ -41,6 +41,7 @@ import {
   isRelease,
   speaksExposureResult,
   speaksDrops,
+  speaksEvents,
   speaksStats,
   decodeDaemonMessage,
   decodeUpgradeMessage,
@@ -110,6 +111,7 @@ import {
 import { pluginServesCard } from "./plugin-capabilities.ts";
 import { writeDeployedCapability } from "./capability-hooks.ts";
 import { syncPlaceSets } from "./place-sets.ts";
+import type { EventEngine } from "./pubsub.ts";
 import { PROXY_CALL_OP, proxyConfigOf, proxyPath, proxySlug } from "../plugins/proxy.ts";
 
 export { DAEMON_EXPOSURES_KIND, daemonTunnels, type DaemonTunnel };
@@ -373,9 +375,12 @@ interface Attachment {
   readonly user?: string | null;
   readonly plugins: readonly PluginReport[];
   readonly grantsHash: string | null;
-  /** The hashes of the last `access` and `reach` pushes. Missing on a socket that hibernated before they came. */
+  /**
+   * The hashes of the last `access`, `reach` and `events` pushes. Missing on a socket that hibernated before they came.
+   */
   readonly accessHash?: string | null;
   readonly reachHash?: string | null;
+  readonly eventsHash?: string | null;
   /**
    * K-627: the release of the last `update` job on this socket. `true` is the shape of a socket that hibernated before
    * the release was kept; it is not equal to any release, so the next Worker release sends its `update` job again.
@@ -532,6 +537,8 @@ export class ConnectBridge {
     private readonly cameOnline: (placeId: CardId) => void = () => {},
     /** A daemon of the place reported a boot id that kitshn has not heard: its daemon started (a boot or a login). */
     private readonly startedDaemon: (placeId: CardId) => void = () => {},
+    /** The event engine, for the `events` push of protocol 4.3; null pushes none. */
+    private readonly events: EventEngine | null = null,
   ) {}
 
   /** The hosts of kitshn itself, in lowercase: no daemon exposure and no address of the direct path may name one. */
@@ -1216,12 +1223,24 @@ export class ConnectBridge {
       adminHost: this.config.hosts[0]?.toLowerCase() ?? null,
     });
     await this.pushOnce(socket, "reachHash", peers, (hash) => ({ type: "reach", peers, hash }));
+    // Protocol 4.3. A daemon before it refuses a message that it cannot read, which would drop its link.
+    if (this.events !== null && speaksEvents(attachment.protocol ?? "3.0.0")) {
+      const subscribed = this.events.subscribedEvents(graph, placeId);
+      // K-1504: a Pause halts every delivery, so a machine runs no offline trigger during one either.
+      const triggers = pauseMode === "off" ? this.events.offlineTriggers(graph, placeId, now) : [];
+      await this.pushOnce(socket, "eventsHash", { subscribed, triggers }, (hash) => ({
+        type: "events",
+        subscribed,
+        triggers,
+        hash,
+      }));
+    }
   }
 
   /** Sends `message` unless the socket got the same content last time. */
   private async pushOnce(
     socket: WebSocket,
-    field: "grantsHash" | "accessHash" | "reachHash",
+    field: "grantsHash" | "accessHash" | "reachHash" | "eventsHash",
     content: unknown,
     message: (hash: string) => WorkerMessage,
   ) {
@@ -1621,6 +1640,17 @@ export class ConnectBridge {
     const connected = this.socketOf(placeId);
     if (connected === null || !speaksDrops(connected.attachment.protocol ?? "3.0.0")) return false;
     send(connected.socket, { type: "drops.ready" });
+    return true;
+  }
+
+  /**
+   * Protocol 4.3: tells the daemon of a place that a delivery that it may run is due, so it claims now. False when it is
+   * not connected, or is older and claims nothing.
+   */
+  wakeDeliveries(placeId: CardId): boolean {
+    const connected = this.socketOf(placeId);
+    if (connected === null || !speaksEvents(connected.attachment.protocol ?? "3.0.0")) return false;
+    send(connected.socket, { type: "deliveries.wake" });
     return true;
   }
 
