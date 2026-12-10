@@ -40,6 +40,8 @@ Status marks: **Shipped**, **Partial** (the part that is open follows the mark),
 
 - **WP5.1 CLI and recipe: Shipped.** `check`, `deploy`, `logs`, `share`, `try`, `op`, and the machine commands `run`, `do`, `ssh`, `forward`, `connect`, `cp`, `jobs`, `asks` and `login`. Full app deploys for `compose`, `cf-app`, `site`, `file`, `ports` and `plugin`, with PR previews.
 - **Zero-ID onboarding: Shipped.** A `compose` or `"cf-app"` app needs no card id. Its first deploy asks the owner (`deploy.ensure_card`), and the approver picks a live machine on the `/ask` page.
+- **Card-owned deploy secrets: Shipped.** `secrets: true | ["vault", ...]` on `compose()` and `cfApp()` gives the app the keys of its own card and of vault cards, under the deployer's Wires and the preview rules, below `KITSHN_<KEY>` params.
+- **Move to a site: Shipped.** A `cf-worker` or `compose` card whose recipe changes to `site()` becomes a site on its next production deploy, after one Ask on `/ask`; kitshn retires the old Worker script or Compose project.
 - **WP5.2 Cutover and rollout: Shipped.** The cutover, the shared `kitshn-deploy.yml` workflow and CI auto-deploy shipped. The kitshn 2 code, its packages and its deploy workflow are gone, and so are the v2 `/agent` bridge, the v2 sites shim and the logs bridge ([#389](https://github.com/Yarden-zamir/kitshn/issues/389)). `docs/internals/` now holds only the `K-` rules that something still cites: each file marks the rules that describe kitshn 2 only.
 
 ## Active Sites

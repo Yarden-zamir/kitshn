@@ -8,9 +8,10 @@ import type { PlaceRuntimeInfo } from "../src/v3/kernel/placement.ts";
 import type { Fetcher } from "../src/v3/kernel/site-meta.ts";
 import { routeJoin } from "../src/v3/kernel/join.ts";
 import { cfAppPlugin, type CloudflareApi } from "../src/v3/plugins/cf-app.ts";
-import type { Plugin } from "../src/v3/plugins/contract.ts";
+import { PluginError, type Plugin } from "../src/v3/plugins/contract.ts";
+import type { DeployPluginConfig } from "../src/v3/kernel/deploy.ts";
 import { filesPlugin, type Bucket } from "../src/v3/plugins/files.ts";
-import { sqlCards } from "../src/v3/plugins/sql.ts";
+import { sqlCards, sqlWorkerScriptOwners } from "../src/v3/plugins/sql.ts";
 import { valuesPlugins } from "../src/v3/plugins/stores.ts";
 import { FakeCloudflare } from "../src/v3/reconcile/testkit.ts";
 import type { PushResult, PushTarget } from "../src/v3/kernel/push.ts";
@@ -130,6 +131,26 @@ export class TestKitshnV3 extends KitshnV3 {
   readonly online = new Set<string>();
   /** The Cloudflare Tunnel of each place; a place with none has no tunnel. */
   readonly tunnels = new Map<string, string>();
+  /** `<method> <path>` of each call of `cf-app` to the Workers API that is no read. */
+  readonly workerCalls: string[] = [];
+  /** `<placeId> <cardId> <op> <input>` of each daemon call of a deploy op; a place that is not `online` refuses it. */
+  readonly machineCalls: string[] = [];
+  /** Runs inside each daemon call of a deploy op, as another op that lands while the call waits. */
+  duringMachineCall: (() => void) | null = null;
+
+  protected override deployBridge(): DeployPluginConfig["bridge"] {
+    const real = super.deployBridge();
+    return {
+      sendJob: (...args) => real!.sendJob(...args),
+      sessionOp: (...args) => real!.sessionOp(...args),
+      machineCall: async (placeId, cardId, op, _memberId, input) => {
+        this.machineCalls.push(`${placeId} ${cardId} ${op} ${JSON.stringify(input)}`);
+        this.duringMachineCall?.();
+        if (!this.online.has(placeId)) throw new PluginError("offline", `${placeId} is offline.`);
+        return {};
+      },
+    };
+  }
 
   protected override masterKey(): string {
     return TEST_MASTER_KEY;
@@ -205,8 +226,15 @@ export class TestKitshnV3 extends KitshnV3 {
       filesPlugin({ bucket: this.bucket, cards }),
       cfAppPlugin({
         accountId: "acct",
-        api: workersApi,
+        api: {
+          ...workersApi,
+          call: (method, path, body) => {
+            if (method !== "GET") this.workerCalls.push(`${method} ${path}`);
+            return workersApi.call(method, path, body);
+          },
+        },
         cards,
+        scriptOwners: sqlWorkerScriptOwners(sql),
         onDeploy: (cardId, deployed) => this.deployCardUpdated(cardId, deployed),
       }),
     ];

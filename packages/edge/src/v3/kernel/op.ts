@@ -128,6 +128,7 @@ import { claimedHostnames, configHostnames } from "./hosts.ts";
 import {
   CapabilityError,
   checkNewCard,
+  checkWorkerScriptClaim,
   checkWorkloadPlace,
   removeCapability,
   setCapability,
@@ -1211,9 +1212,19 @@ export async function gateDeployEnsure(
     readonly askable?: readonly Requirement[];
     /** `NO_ASK_HEADER` (`x-kitshn-no-ask: 1`): refuse instead of making an Ask or spending a waiting approval. */
     readonly noAsk?: boolean;
+    /**
+     * Leave a waiting approval unused and answer its id: the caller spends it with `spendApproval` in the transaction
+     * that writes, after a long wait (a move to a site that stops a Compose app first), so a failure before the write
+     * keeps the approval for the next try.
+     */
+    readonly deferUse?: boolean;
     readonly now: number;
   },
-): Promise<{ readonly chosenPlaceId: CardId | null; readonly answer: AskSpec["answer"] }> {
+): Promise<{
+  readonly chosenPlaceId: CardId | null;
+  readonly answer: AskSpec["answer"];
+  readonly approvalId?: AskId;
+}> {
   const hash = await askBinding(options.askKey, options.text, options.bind ?? {});
   const sql = storage.sql;
   const graph = loadGraph(sql);
@@ -1231,9 +1242,13 @@ export async function gateDeployEnsure(
   const approval = unusedApproval(sql, { caller: memberId, op: options.op, argsHash: hash }, options.now);
   if (approval !== null) {
     const spec = decodeSpec(approval.spec);
-    storage.transactionSync(() => markUsed(sql, approval.id as AskId, options.now));
+    if (!options.deferUse) storage.transactionSync(() => markUsed(sql, approval.id as AskId, options.now));
     const choice = spec.answer?.choice ?? null;
-    return { chosenPlaceId: choice === null ? null : (choice as CardId), answer: spec.answer };
+    return {
+      chosenPlaceId: choice === null ? null : (choice as CardId),
+      answer: spec.answer,
+      ...(options.deferUse ? { approvalId: approval.id as AskId } : {}),
+    };
   }
   if (verdict.verdict === "run") return { chosenPlaceId: null, answer: null };
   if (paused) throw new OpFailure("paused", PAUSED_ASK_MESSAGE);
@@ -1254,6 +1269,14 @@ export async function gateDeployEnsure(
     options.now,
   );
   throw new AskPendingSignal(outcome);
+}
+
+/** Spends an approval that `gateDeployEnsure` left unused (`deferUse`), inside the caller's write transaction. */
+export function spendApproval(sql: SqlStorage, approvalId: AskId, now: number): void {
+  const ask = store.getAsk(sql, approvalId);
+  if (ask === null || ask.state !== "approved" || decodeSpec(ask.spec).usedAt != null)
+    throw new OpFailure("refused", "The approval of this call was used meanwhile. Run it again.");
+  markUsed(sql, approvalId, now);
 }
 
 /**
@@ -1345,6 +1368,15 @@ async function answer(
   if ((input.room !== undefined || input.wires !== undefined) && spec.deploy === undefined)
     throw new OpFailure("invalid", "Only the Ask of a first deploy takes room and wires.");
   const deploy = spec.deploy;
+  // A move to a site keeps the card in its Room, adds no Wire and runs once: the approver holds that Room or cannot approve.
+  if (deploy?.transition !== undefined) {
+    if (input.duration !== "once")
+      throw new OpFailure("invalid", "A move to a site runs once: approve it once.");
+    if (input.room !== undefined && !("roomId" in input.room && input.room.roomId === deploy.roomId))
+      throw new OpFailure("invalid", `A move to a site keeps the card in its Room ${deploy.roomId}.`);
+    if (input.wires !== undefined && input.wires.length > 0)
+      throw new OpFailure("invalid", "A move to a site adds no Wires.");
+  }
   const approvedRoom: ApprovedRoom | undefined =
     input.room ?? (deploy?.missingRoom == null ? undefined : { create: deploy.missingRoom });
   let roomRequirement: Requirement | null = null;
@@ -1648,11 +1680,27 @@ function undoRequirements(
           add(roomTarget(parent === null ? KITSHN_ROOM_ID : (parent as RoomId)));
         }
         break;
-      case "cards":
+      case "cards": {
         add(cardTarget(entry.id as CardId));
         if (entry.before !== null && !graph.cards.has(entry.id as CardId))
           add(roomTarget(entry.before.roomId as RoomId));
+        // Restoring a `uses` link to a proxy card requires `use` (`proxy.call`) on that proxy card.
+        if (entry.before !== null) {
+          const currentCard = graph.cards.get(entry.id as CardId);
+          const currentUses = new Set(
+            currentCard === undefined
+              ? []
+              : currentCard.links.filter((link) => link.relation === "uses").map((link) => link.toCardId),
+          );
+          for (const link of entry.before.links) {
+            if (link.relation !== "uses" || currentUses.has(link.toCardId)) continue;
+            const target = graph.cards.get(link.toCardId as CardId);
+            if (target !== undefined && target.capabilities.proxy !== undefined)
+              again.push({ ...cardTarget(target.id), level: "use", op: "proxy.call" });
+          }
+        }
         break;
+      }
       case "card_capabilities":
         add(cardTarget(entry.cardId as CardId));
         // An undoable capability comes back as if the caller set it now: `card.set_capability` at its level.
@@ -1900,6 +1948,7 @@ function execute(
       if (placeId !== null && !isPlaceCard(getCard(graph, placeId)))
         throw invalid(`Card ${placeId} is not a place.`);
       checkNewCard(placeId, capabilities, rulesFor);
+      checkWorkerScriptClaim(sql, null, capabilities["workload"]);
       if (capabilities["values_meta"] !== undefined)
         validateValuesMetaActions(null, capabilities["values_meta"]);
       const cardId = crypto.randomUUID() as CardId;

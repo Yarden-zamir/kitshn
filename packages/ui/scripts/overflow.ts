@@ -75,6 +75,7 @@ const ASKS = [
   "ask-move-docs",
   "ask-first-deploy",
   "ask-first-deploy-sites",
+  "ask-move-to-site",
 ];
 
 /** Opens the card panel of `title`, as capture.ts does. */

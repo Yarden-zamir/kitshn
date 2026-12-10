@@ -111,7 +111,7 @@ export function nodeTryDeps(): TryDeps {
 /**
  * The env of the app from local sources: `.env.local`, then each `--env`, checked against the `env` of the recipe with
  * the rules of a deploy, and each `value.*` default for a key that neither gives. Every missing or wrong key fails
- * before Docker or wrangler starts. With `stores` bags, every other local value goes to the app too. Known limit: one
+ * before Docker or wrangler starts. With `stores` bags or `secrets`, every other local value goes to the app too. Known limit: one
  * flat file for all stores, so `previews.stores` has no effect here. Revisit when a store needs its own file.
  */
 export function localEnv(
@@ -121,7 +121,7 @@ export function localEnv(
   flags: readonly string[],
 ): Record<string, string> {
   const env = app.env ?? {};
-  const bags = (app.stores ?? []).length > 0;
+  const bags = (app.stores ?? []).length > 0 || app.secrets !== undefined;
   if (!bags && Object.keys(env).length === 0) {
     if (flags.length > 0) fail(`${key} has no env, so it takes no --env.`);
     return {};

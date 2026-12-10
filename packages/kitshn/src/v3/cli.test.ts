@@ -462,6 +462,7 @@ describe("kitshn deploy", () => {
       port: null,
       dump: { service: "app", command: ["sqlite3", "/data/app.db", ".backup /data/dump.db"] },
       actions: {},
+      proxies: [],
     });
     const published = server.calls.filter((call) => call.path === "/op/files.publish");
     expect(published.map((call) => call.input)).toEqual([
@@ -665,6 +666,72 @@ export default defineApp(compose({ card: "app-web-1-prod", file: "compose.yml", 
     });
   });
 
+  it("gives a compose app the keys of its secrets vaults and its own card under the params, stores and env", async () => {
+    files({
+      "kitshn.recipe.ts": recipe(
+        `{ web: compose({ card: "app-web-1-prod", file: "compose.yml", hostname: "web", secrets: ["vault"], stores: ["flags"] }) }`,
+      ),
+      "compose.yml": "services: { web: { image: nginx } }\n",
+    });
+    const paramsFile = join(dir, "params.json");
+    writeFileSync(paramsFile, JSON.stringify({ vars: {}, secrets: { KITSHN_SHARED: "from-param" } }));
+    const inject: Record<string, Record<string, string>> = {
+      vault: { FROM_VAULT: "vault", OWN: "vault", SHARED: "vault", FLAG: "vault" },
+      "app-web-1-prod": { OWN: "card", SHARED: "card" },
+      flags: { FLAG: "flags" },
+    };
+    const code = await cli(
+      ["deploy"],
+      (call) =>
+        call.path === "/op/secrets.inject"
+          ? run({ values: inject[(call.input as { cardId: string }).cardId] ?? {} })
+          : run({}),
+      { KITSHN_PARAMS_JSON: paramsFile },
+    );
+    expect(code).toBe(EXIT.ok);
+    expect(
+      server.calls.filter((call) => call.path === "/op/secrets.inject").map((call) => call.input),
+    ).toEqual([
+      { cardId: "vault", keys: null },
+      { cardId: "app-web-1-prod", keys: null },
+      { cardId: "flags", keys: null },
+    ]);
+    expect(op("compose.deploy")?.input).toMatchObject({
+      env: { FROM_VAULT: "vault", OWN: "card", SHARED: "from-param", FLAG: "flags" },
+    });
+  });
+
+  it("asks the server to leave out the keys that a preview may not read", async () => {
+    files({
+      "kitshn.recipe.ts": recipe(
+        `{ web: cfApp({ card: "app-web-1-prod", main: "worker.js", compatibilityDate: "2026-10-20", hostname: true, secrets: true, previews: true }) }`,
+      ),
+      "worker.js": "export default {};\n",
+    });
+    const eventFile = join(dir, "event.json");
+    writeFileSync(eventFile, JSON.stringify({ action: "opened", pull_request: { number: 42 } }));
+    const code = await cli(
+      ["deploy"],
+      (call) =>
+        call.path === "/op/deploy.preview_ensure"
+          ? run({ cardId: "app-web-1-pr-42", skipped: [] })
+          : call.path === "/op/secrets.inject"
+            ? run({ values: { OPEN: "open", SWAPPED: "preview-value" } })
+            : call.path === "/op/cf-app.deploy"
+              ? run({ script: "kitshn-app-web-1-pr-42" })
+              : run({}),
+      { GITHUB_EVENT_NAME: "pull_request", GITHUB_EVENT_PATH: eventFile },
+    );
+    expect(code).toBe(EXIT.ok);
+    // The keys of the production card, read as the preview run; the server leaves out the production-only ones.
+    expect(op("secrets.list")).toBeUndefined();
+    expect(op("secrets.inject")?.input).toEqual({ cardId: "app-web-1-prod", keys: null, skipBlocked: true });
+    expect(op("cf-app.deploy")?.input).toMatchObject({
+      cardId: "app-web-1-pr-42",
+      secrets: { OPEN: "open", SWAPPED: "preview-value" },
+    });
+  });
+
   it("creates and tears down PR previews on the card that deploy.ensure_card finds, and skips non-matching runs", async () => {
     const prod = (call: Recorded, other: Reply = run({})): Reply =>
       call.path === "/op/deploy.ensure_card"
@@ -801,6 +868,58 @@ export default defineApp(compose({ card: "app-web-1-prod", file: "compose.yml", 
     ).toBe(EXIT.ok);
     expect(op("files.delete")?.input).toEqual({ cardId: "app-web-1-pr-7", path: null });
     expect(op("deploy.preview_remove")?.input).toEqual({ cardId: "app-web-1-prod", pr: 7 });
+  });
+
+  it("moves a Worker card to a site only after the site builds, and skips the preview of the pull request that moves it", async () => {
+    const eventFile = join(dir, "event.json");
+    const pending = (call: Recorded) =>
+      call.path === "/op/deploy.ensure_card"
+        ? run({
+            cardId: "app-web-1-prod",
+            created: false,
+            placeId: "place-edge",
+            roomId: null,
+            skipped: [],
+            pendingMove: { from: "cf-worker", note: "app-web-1-prod still runs a cf-worker app" },
+          })
+        : run({});
+
+    // 1. A failed build stops the deploy before deploy.ensure_card can retire the Worker.
+    files({
+      "kitshn.recipe.ts": recipe(`{ web: site({ output: "dist", build: "exit 7", hostname: "web" }) }`),
+    });
+    writeFileSync(eventFile, JSON.stringify({ repository: { default_branch: "main" } }));
+    await expect(
+      cli(["deploy"], () => run({}), {
+        GITHUB_EVENT_NAME: "push",
+        GITHUB_REF: "refs/heads/main",
+        GITHUB_EVENT_PATH: eventFile,
+      }),
+    ).rejects.toThrow("exit 7");
+    expect(op("deploy.ensure_card")).toBeUndefined();
+
+    // 2. The pull request that switches the recipe to site() skips its preview with the note, and its check stays green.
+    files({
+      "kitshn.recipe.ts": recipe(
+        `{ web: site({ output: "dist", build: "mkdir -p dist && echo built > dist/index.html", hostname: "web", previews: true }) }`,
+      ),
+    });
+    writeFileSync(eventFile, JSON.stringify({ action: "opened", pull_request: { number: 8 } }));
+    expect(
+      await cli(["deploy"], pending, { GITHUB_EVENT_NAME: "pull_request", GITHUB_EVENT_PATH: eventFile }),
+    ).toBe(EXIT.ok);
+    expect(out.join("\n")).toContain("skipped (app-web-1-prod still runs a cf-worker app)");
+    expect(op("deploy.preview_ensure")).toBeUndefined();
+    expect(op("files.publish")).toBeUndefined();
+
+    // 3. Its close removes a preview that the old recipe made, with the ops of the Worker it still runs.
+    writeFileSync(eventFile, JSON.stringify({ action: "closed", pull_request: { number: 8 } }));
+    expect(
+      await cli(["deploy"], pending, { GITHUB_EVENT_NAME: "pull_request", GITHUB_EVENT_PATH: eventFile }),
+    ).toBe(EXIT.ok);
+    expect(op("cf-app.teardown")?.input).toEqual({ cardId: "app-web-1-pr-8" });
+    expect(op("files.delete")).toBeUndefined();
+    expect(op("deploy.preview_remove")?.input).toEqual({ cardId: "app-web-1-prod", pr: 8 });
   });
 
   it("strips production KITSHN_<KEY> params from previews for preview:false and optional preview:override keys", async () => {

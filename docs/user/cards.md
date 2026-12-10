@@ -46,10 +46,15 @@ kitshn op card.set_capability '{"cardId":"cloudflare-keys","capability":"values_
 
 `card.set_capability` replaces the whole config, so send the other keys and fields (such as `offlineCacheTtl`) too.
 
+### Keys of an app card in its deploy
+
+A `compose()` or `cfApp()` app with `secrets: true` gets every key of its own card at each deploy. With `secrets: ["vault"]`, it gets the keys of the vault cards first, then those of its own card. Set the keys on the card, and the next deploy takes them. A `KITSHN_<KEY>` GitHub secret or variable, a `stores` card and the `env` of the recipe win a key over them. A pull request preview gets only the keys that allow previews, or their preview values. A change to one of these keys marks the app "Out of date" until its next deploy.
+
 ## Places on the map
 
 - `place-edge` is always online. Its card has no machine stats, no shell and no command runner, because no daemon runs there.
 - **Change place** in the Workload section moves a workload to another place that runs its driver (`card.set_place`): a `site` moves between `place-edge` and any machine, a Compose app between machines. The panel asks first: the workload stops serving at its old place now, and the new place serves it after its next deploy there. Undo moves it back. A site that holds Active Site data stays where it runs: kitshn refuses to move it either way until its data is copied out and removed.
+- A Worker or Compose card whose recipe changes to `site()` moves on its next production deploy, after the Owner approves on `/ask` (see [Move an app to a site](places.md#move-an-app-to-a-site)).
 - A machine card has an ingress control: `Tunnel` (the default, through Cloudflare) or `LAN` (`place.set_ingress`).
 - A card on a `LAN` machine that `everyone` can view shows a `LAN · Everyone` badge with its `lanPort` in its panel, and a `LAN` pill on its tile: that port is open to the network of the machine. Lockdown closes it.
 
