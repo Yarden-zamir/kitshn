@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { demoGraph, demoRoomsSource } from "../rooms/demo.ts";
 import { DEMO_KEY_ACTIONS } from "../rooms/demo-keys.ts";
 import type { RunAction } from "../rooms/actions.ts";
+import { presetAction, presetOf, type PresetDraft } from "./key-health.ts";
 import { StoreEditor } from "./StoreEditor.tsx";
 
 beforeEach(() => localStorage.clear());
@@ -274,6 +275,21 @@ describe("The health of each key", () => {
     );
   });
 
+  it("opens Details on the saved test, and offers the Actions of the card", async () => {
+    renderStore("secrets");
+    const gh = await key("GITHUB_TOKEN");
+    await userEvent.click(within(gh).getByRole("button", { name: "Details" }));
+    const preset = within(gh).getByRole("group", { name: "One-click test of GITHUB_TOKEN" });
+    expect(within(preset).getByRole("button", { name: "GitHub token" }).getAttribute("aria-pressed")).toBe(
+      "true",
+    );
+    await userEvent.click(within(gh).getByRole("button", { name: "Rotate Action from card" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "rotate_github_token" }));
+    expect((within(gh).getByLabelText("Rotate Action") as HTMLInputElement).value).toBe(
+      "rotate_github_token",
+    );
+  });
+
   it("refuses a custom test whose header holds no reference to the key", async () => {
     const { configureActions } = renderStore("secrets");
     const db = await key("DATABASE_URL");
@@ -297,7 +313,12 @@ describe("The health of each key", () => {
     await userEvent.click(within(session).getByRole("button", { name: "Details" }));
     const details = within(session).getByRole("group", { name: "Details of SESSION_KEY" });
     await userEvent.type(within(details).getByLabelText("Rotate URL"), "http://example.com");
-    expect(within(details).getByRole("alert").textContent).toContain("https://");
+    // The problem shows next to its field.
+    const rotateUrl = within(details).getByLabelText("Rotate URL");
+    expect(rotateUrl.getAttribute("aria-invalid")).toBe("true");
+    expect(document.getElementById(rotateUrl.getAttribute("aria-describedby") ?? "")?.textContent).toContain(
+      "https://",
+    );
     expect(
       (within(details).getByRole("button", { name: "Save details" }) as HTMLButtonElement).disabled,
     ).toBe(true);
@@ -320,5 +341,23 @@ describe("The health of each key", () => {
         }),
       ),
     );
+  });
+});
+
+describe("presetOf", () => {
+  it("reads back every preset that a one-click test saves, with its URL and header", () => {
+    const drafts: PresetDraft[] = [
+      { preset: "cloudflare", url: "", header: "Authorization", value: "" },
+      { preset: "github", url: "", header: "Authorization", value: "" },
+      { preset: "bearer", url: "https://api.example.com/me", header: "Authorization", value: "" },
+      { preset: "custom", url: "https://api.example.com/v1", header: "X-Api-Key", value: "{secret:API_KEY}" },
+    ];
+    for (const draft of drafts) {
+      const read = presetOf(presetAction(draft, "API_KEY", true), "API_KEY", true);
+      expect(read?.preset).toBe(draft.preset);
+      if (draft.preset === "bearer" || draft.preset === "custom") expect(read?.url).toBe(draft.url);
+      if (draft.preset === "custom") expect([read?.header, read?.value]).toEqual([draft.header, draft.value]);
+    }
+    expect(presetOf({ kind: "command", run: "true" }, "API_KEY", true)).toBeNull();
   });
 });

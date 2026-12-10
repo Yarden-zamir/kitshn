@@ -176,7 +176,12 @@ export function OverlayPanel({
       style={width !== null ? ({ "--overlay-width": `${width}px` } as CSSProperties) : undefined}
       data-resizing={drag ? "true" : undefined}
       onKeyDown={(event) => {
-        if (event.key === "Escape") onClose();
+        // Escape in a dialog, menu or portal over the panel closes that layer only.
+        const inside =
+          event.target instanceof Node &&
+          event.currentTarget.contains(event.target) &&
+          !(event.target instanceof Element && event.target.closest("dialog") !== null);
+        if (event.key === "Escape" && inside && !event.defaultPrevented) onClose();
       }}
     >
       <header className="panel-head">

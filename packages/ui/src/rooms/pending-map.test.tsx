@@ -122,7 +122,8 @@ describe("pending moves on the map", () => {
     await userEvent.click(within(dialog).getByRole("button", { name: "Approve · once" }));
 
     await waitFor(() => expect(screen.queryByRole("button", { name: /^docs waits to move/ })).toBeNull());
-    expect(within(home).getByRole("button", { name: /^docs/ })).toBeTruthy();
+    // The demo agent retries the approved move once the answer lands.
+    expect(await within(home).findByRole("button", { name: /^docs/ })).toBeTruthy();
   });
 
   it("opens your own move from the connector or the origin sticker, and Cancel request withdraws it", async () => {

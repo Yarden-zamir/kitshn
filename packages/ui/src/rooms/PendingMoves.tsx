@@ -22,8 +22,8 @@ import { CELL_H, CELL_W, HEAD, PAD, cellOrigin, spanPx, type Box } from "./grid.
 import { endsIn } from "./Impact.tsx";
 import { folderMoveDiff, moveDiff } from "./impact.ts";
 import { MatrixDiff, MoveHeadline } from "./MatrixDiff.tsx";
-import type { RoomBox } from "./model.ts";
-import { subjectName, type FlightMove, type MovePath, type PendingMove } from "./pending-moves.ts";
+import { extraGhostRows, type GhostNeed, type RoomBox } from "./model.ts";
+import { ghostSlot, subjectName, type FlightMove, type MovePath, type PendingMove } from "./pending-moves.ts";
 
 /** One pending move on the world plane: where it starts, where its ghost sits, and the connector between them. */
 export interface MovePlace<M extends MovePath = PendingMove> {
@@ -66,9 +66,16 @@ export const itemBox = (box: RoomBox, rect: { col: number; row: number; w: numbe
   };
 };
 
+const overlapsRect = (
+  a: { readonly col: number; readonly row: number; readonly w: number; readonly h: number },
+  b: { readonly col: number; readonly row: number; readonly w: number; readonly h: number },
+) => a.col < b.col + b.w && b.col < a.col + a.w && a.row < b.row + b.h && b.row < a.row + a.h;
+
 /**
  * Where each pending move draws, and the extra rows that each top-level Room takes for its incoming ghosts. A card in
- * a Folder starts at the Folder tile; a move into a Folder lands its ghost in the Folder's Room.
+ * a Folder starts at the Folder tile; a move into a Folder lands its ghost in the Folder's Room. A card dropped on a
+ * free slot waits in that slot, so the Room grows only when the slot reaches below its grid; an occupied slot or
+ * unslotted ghost waits below both the grid and any slotted ghost so no two tiles overlap.
  */
 export function placeMoves<M extends MovePath>(
   graph: Graph,
@@ -77,8 +84,23 @@ export function placeMoves<M extends MovePath>(
 ): { readonly places: MovePlace<M>[]; readonly extraRows: ReadonlyMap<RoomId, number> } {
   const topOf = (roomId: RoomId) => graph.rooms.get(roomId)?.parentRoomId ?? roomId;
   const boxOf = (roomId: RoomId) => boxes.find((each) => each.room.id === topOf(roomId));
-  const incoming = new Map<RoomId, number>();
-  const places: MovePlace<M>[] = [];
+  const incoming = new Map<RoomId, GhostNeed>();
+  const usedSlots = new Map<
+    RoomId,
+    { readonly col: number; readonly row: number; readonly w: number; readonly h: number }[]
+  >();
+  const resolved: {
+    readonly move: M;
+    readonly fromBox: RoomBox;
+    readonly toBox: RoomBox;
+    readonly origin: Box;
+    readonly slot: {
+      readonly col: number;
+      readonly row: number;
+      readonly w: number;
+      readonly h: number;
+    } | null;
+  }[] = [];
   for (const move of moves) {
     const { subject } = move;
     const fromBox = boxOf(move.from.id);
@@ -93,22 +115,44 @@ export function placeMoves<M extends MovePath>(
           : targetKey(roomTarget(move.from.id));
     const item = fromBox.items.find((each) => each.rect.id === key);
     if (!item) continue;
-    const index = incoming.get(toBox.room.id) ?? 0;
-    incoming.set(toBox.room.id, index + 1);
+    const rawSlot = ghostSlot(move);
+    const claimed = usedSlots.get(toBox.room.id) ?? [];
+    const slot =
+      rawSlot !== null &&
+      !toBox.items.some((each) => overlapsRect(each.rect, rawSlot)) &&
+      !claimed.some((each) => overlapsRect(each, rawSlot))
+        ? rawSlot
+        : null;
+    const need = incoming.get(toBox.room.id) ?? { count: 0, bottom: 0 };
+    if (slot === null) {
+      incoming.set(toBox.room.id, { ...need, count: need.count + 1 });
+    } else {
+      claimed.push(slot);
+      usedSlots.set(toBox.room.id, claimed);
+      incoming.set(toBox.room.id, { ...need, bottom: Math.max(need.bottom, slot.row + slot.h) });
+    }
+    resolved.push({ move, fromBox, toBox, origin: itemBox(fromBox, item.rect), slot });
+  }
+  const unslottedIndex = new Map<RoomId, number>();
+  const places: MovePlace<M>[] = [];
+  for (const { move, toBox, origin, slot } of resolved) {
     const cols = Math.max(1, toBox.cols);
-    const origin = itemBox(fromBox, item.rect);
-    const ghost = itemBox(toBox, {
-      col: index % cols,
-      row: toBox.rows + Math.floor(index / cols),
-      w: 1,
-      h: 1,
-    });
+    let ghost: Box;
+    if (slot !== null) {
+      ghost = itemBox(toBox, slot);
+    } else {
+      const index = unslottedIndex.get(toBox.room.id) ?? 0;
+      unslottedIndex.set(toBox.room.id, index + 1);
+      const startRow = Math.max(toBox.rows, incoming.get(toBox.room.id)?.bottom ?? 0);
+      ghost = itemBox(toBox, { col: index % cols, row: startRow + Math.floor(index / cols), w: 1, h: 1 });
+    }
     places.push({ move, origin, ghost, path: connectorPath(origin, ghost) });
   }
   const extraRows = new Map<RoomId, number>();
-  for (const [roomId, count] of incoming) {
-    const cols = Math.max(1, boxes.find((each) => each.room.id === roomId)?.cols ?? 1);
-    extraRows.set(roomId, Math.ceil(count / cols));
+  for (const [roomId, need] of incoming) {
+    const box = boxes.find((each) => each.room.id === roomId);
+    const rows = extraGhostRows(need, box?.rows ?? 0, box?.cols ?? 1);
+    if (rows > 0) extraRows.set(roomId, rows);
   }
   return { places, extraRows };
 }
@@ -382,7 +426,8 @@ export function PendingMoveDialog(props: PendingMoveDialogProps) {
         </p>
         {move.mine && (
           <p className="muted">
-            When {ask.approver} approves, move the card again: the approved move runs once.
+            When {ask.approver} approves, move the {move.subject.kind === "folder" ? "Folder" : "card"} again:
+            the approved move runs once.
           </p>
         )}
       </div>

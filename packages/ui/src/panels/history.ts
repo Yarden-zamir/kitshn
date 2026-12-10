@@ -25,6 +25,18 @@ const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 
+/**
+ * The approval page of an Ask. In `?demo=1` the link keeps the demo, so `/ask` reads the demo queue and never calls the
+ * Worker.
+ */
+export function askHref(
+  askId: string,
+  search = typeof window === "undefined" ? "" : window.location.search,
+): string {
+  const demo = new URLSearchParams(search).get("demo") === "1";
+  return `/ask/${encodeURIComponent(askId)}${demo ? "?demo=1" : ""}`;
+}
+
 export interface DayGroup {
   readonly label: string;
   readonly items: readonly HistoryItem[];

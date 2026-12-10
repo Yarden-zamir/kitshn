@@ -1,6 +1,6 @@
 ---
 name: kitshn-coordinate
-description: Coordinator procedures for kitshn v3. Brief and watch Claude Opus subagents, enforce non-overlapping ownership, judge failures and merges, protect live Cloudflare/Access state, and prune merged worktrees. Use when coordinating kitshn v3 work packages.
+description: Coordinator procedures for kitshn v3. Brief and watch Claude Opus subagents, give each PR a whole feature, judge failures and merges, protect live Cloudflare/Access state, and prune merged worktrees. Use when coordinating kitshn v3 work packages.
 ---
 
 # Coordinate (kitshn v3)
@@ -16,12 +16,11 @@ The whole workflow: `docs/v3/WORKFLOW.md`. Each rule below carries its `Reason:`
 ## Brief the agents
 
 - **Use Claude Opus 5.5** (`providerInstanceId: "claudeAgent"`, `model: "claude-opus-5-5"`, `options: { effort: "high" }`) via `delegate_task` with `isolation: "worktree"` for implementation tasks.
-- **One agent per area / slice — never serialize independent work.** Never start two agents on tasks that edit the same files, and never queue independent tracks behind each other when their file footprints do not overlap (e.g., `packages/kitshn/**` alongside `packages/core` + `packages/edge` + `packages/ui`). **Reason:** parallel edits of one file cause merge conflicts, while serializing disjoint work wastes hours.
-- **Respect a file freeze.** When a sibling thread has a large cross-cutting PR open, its files are frozen until it merges. List all of them with `gh api repos/{owner}/{repo}/pulls/<n>/files --paginate --jq '.[].filename'` (`gh pr view --json files` caps at 100 files). Give parallel briefs only files outside that list, and name the freeze in the brief. **Reason:** a large PR that must merge `main` again and again stalls, and its conflicts land on the agent with the most context to lose.
+- **One PR owns one whole feature, end to end — never serialize independent work.** A brief gives the agent everything its feature needs, including shared files such as `op.ts`, `stores.ts` or `SKILL.md`. Run agents in parallel even when their features touch the same files. Each agent resolves conflicts with `git merge origin/main` (merge, never rebase) in its own worktree, the merge queue checks the merged result, and the cross-model review reads the resolution. Name in the brief the open sibling PRs that touch the same files, so the agent expects the merge. **Reason:** a strict file freeze split features into half-PRs and queued independent work for hours, while a clean merge of a shared file costs minutes.
 - **Point every implementation brief to `.claude/skills/kitshn-pr-flow/SKILL.md`** (and `.claude/skills/kitshn-ui/SKILL.md` for any UI work) instead of repeating the workflow steps.
 - **Disambiguate upfront:** when a requirement has two readings, write `"I read this as: ..."` in the reply that starts the agent. **Reason:** an ambiguous brief caused an agent to build the wrong feature.
 - **Spec numbers:** if an agent adds a `K-` requirement, assign its number block in the brief (`node scripts/next-k.ts <block>`). **Reason:** parallel branches otherwise pick the same next number.
-- **Keep briefs concrete:** include **Context** (base branch `main`, exact files/dirs owned, docs to read), **Do** (numbered deliverables + tests), **Rules** (no live CF changes, `PLAN.md` self-save, `### Decisions` in PR, `pnpm run check` green), and **Report** (ending with `FINAL REPORT`, PR URL, head SHA, checks state).
+- **Keep briefs concrete:** include **Context** (base branch `main`, the feature it owns end to end and the files it will likely touch, the open sibling PRs on those files, docs to read), **Do** (numbered deliverables + tests), **Rules** (no live CF changes, `PLAN.md` self-save, `### Decisions` in PR, `pnpm run check` green), and **Report** (ending with `FINAL REPORT`, PR URL, head SHA, checks state).
 
 ## Stability first
 

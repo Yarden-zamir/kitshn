@@ -11,7 +11,7 @@ import {
 import { describe, expect, it } from "vitest";
 import { demoGraph } from "../rooms/demo.ts";
 import { formatChangeText } from "../rooms/EntityText.tsx";
-import { changeDiff, dayLabel, duration, groupByDay } from "./history.ts";
+import { askHref, changeDiff, dayLabel, duration, groupByDay } from "./history.ts";
 
 const NOW = new Date(2026, 11, 6, 0, 30).getTime();
 const graph = buildGraph(demoGraph(NOW));
@@ -186,5 +186,12 @@ describe("CHANGE_WORDS", () => {
       const first = formatChangeText(summary, graph).split(" ")[0] ?? "";
       expect(CHANGE_WORDS[op]?.split(" "), op).toContain(first);
     }
+  });
+});
+
+describe("askHref", () => {
+  it("keeps ?demo=1 on the approval link, so the demo never calls the Worker", () => {
+    expect(askHref("ask 1", "?demo=1")).toBe("/ask/ask%201?demo=1");
+    expect(askHref("ask-1", "")).toBe("/ask/ask-1");
   });
 });

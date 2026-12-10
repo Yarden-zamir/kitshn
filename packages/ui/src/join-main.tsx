@@ -11,6 +11,10 @@ const root = document.getElementById("root");
 if (!root) throw new Error("join.html has no #root");
 createRoot(root).render(
   <StrictMode>
-    <JoinPage origin={window.location.origin} hash={window.location.hash} />
+    <JoinPage
+      origin={window.location.origin}
+      hash={window.location.hash}
+      demo={new URLSearchParams(window.location.search).get("demo") === "1"}
+    />
   </StrictMode>,
 );
