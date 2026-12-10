@@ -319,3 +319,4 @@ deliveries    -- id, subscription_id, event_source, event_id (UNIQUE together), 
    - New Worker keeps a **minimal old-daemon `/connect` path** (`challenge`, `status`, `update` job only) until every machine reports the new release.
    - New daemon keeps a thin, temporary local-socket shim for old T3 / `claude-proxy` binaries (if cheap) so they can upgrade right after cutover.
 5. **Post-cutover:** Remove temporary shims; ship the remote HTTPS plugin runner and extra SSO verifiers.
+6. **Importer removed:** every kitshn 2 Durable Object is migrated, so the importer and the start step that closed untagged v2 sockets are gone. A Durable Object starts with `migrateV3` only, and v3 cannot open one that still holds kitshn 2 tables.

@@ -41,7 +41,6 @@ kitshn has no login code. Cloudflare Access logs people in, and the reconciler c
 
 ## kitshn 2 rules that v3 still cites
 
-These rules describe kitshn 2. v3 does not follow them. They stay because something still cites them: the importer (`packages/edge/src/v3/migrate/`), a kitshn 2 procedure in `docs/operations/`, `docs/user/passes.md`, or a field that v3 carries over from kitshn 2.
+These rules describe kitshn 2. v3 does not follow them. They stay because something still cites them: a kitshn 2 procedure in `docs/operations/`, `docs/user/passes.md`, or a field that v3 carries over from kitshn 2.
 
-- **K-106** A token proves a call with an Access service token. Each token is a credential of one actor (K-1778): the phone or desktop app of a person, or a script with its own name.
 - **K-113** A person in a passkey circle must reach the App Launcher, because Access enrolls a passkey there. kitshn keeps one policy "kitshn passkey enrollment" on the App Launcher application, from the emails and domains of the passkey circles with "any" match. A circle with "all must match" is left out, because its rules joined with "or" let in more people than the circle does. kitshn never changes another App Launcher policy.
