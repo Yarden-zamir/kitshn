@@ -218,7 +218,7 @@ export const kernelOps = {
     input: Schema.Struct({ cardId: CardId, capability: CapabilityKeySchema, config: CapabilityConfig }),
     output: Changed,
     description:
-      "Attach a capability to a card or replace its config, such as a workload or the preview policy of values_meta. Capabilities with their own op (actions, data, proxy, place, repo, zone) change only through that op.",
+      "Attach a capability to a card or replace its config, such as a workload, or the preview policy and the key metadata of values_meta (description, expiresAt, warnBeforeDays, rotateUrl, testAction, rotateAction per key). Capabilities with their own op (actions, data, proxy, place, repo, zone) change only through that op.",
     ask: { text: "set the {capability} capability of the card {cardId} to {config}" },
   }),
   "card.remove_capability": defineOp({
