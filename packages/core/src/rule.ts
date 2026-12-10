@@ -208,8 +208,17 @@ export function evaluateAnswer(graph: Graph, request: AnswerRequest, now: number
   return { verdict: "run" };
 }
 
-/** Kernel ops that the graph alone gates. The kernel gates the others with records outside the graph. */
-export type GraphGatedOp = Exclude<OpName, "ask.answer" | "ask.cancel" | "ask.read" | "change.undo">;
+/** Kernel ops that the kernel gates with records outside the graph (an Ask, a change). */
+export const RECORD_GATED_OPS = [
+  "ask.answer",
+  "ask.cancel",
+  "ask.read",
+  "change.undo",
+] as const satisfies readonly OpName[];
+/** Kernel ops that the graph alone gates. */
+export type GraphGatedOp = Exclude<OpName, (typeof RECORD_GATED_OPS)[number]>;
+export const isGraphGated = (op: OpName): op is GraphGatedOp =>
+  !(RECORD_GATED_OPS as readonly OpName[]).includes(op);
 export type KernelCall = {
   [K in GraphGatedOp]: { readonly op: K; readonly input: OpInput<K> };
 }[GraphGatedOp];

@@ -23,7 +23,15 @@ import { endsIn } from "./Impact.tsx";
 import { folderMoveDiff, moveDiff } from "./impact.ts";
 import { MatrixDiff, MoveHeadline } from "./MatrixDiff.tsx";
 import { extraGhostRows, type GhostNeed, type RoomBox } from "./model.ts";
-import { ghostSlot, subjectName, type FlightMove, type MovePath, type PendingMove } from "./pending-moves.ts";
+import type { FlightSlot } from "./pending-actions.ts";
+import {
+  ghostSlot,
+  subjectName,
+  type Arrival,
+  type FlightMove,
+  type MovePath,
+  type PendingMove,
+} from "./pending-moves.ts";
 
 /** One pending move on the world plane: where it starts, where its ghost sits, and the connector between them. */
 export interface MovePlace<M extends MovePath = PendingMove> {
@@ -71,51 +79,31 @@ const overlapsRect = (
   b: { readonly col: number; readonly row: number; readonly w: number; readonly h: number },
 ) => a.col < b.col + b.w && b.col < a.col + a.w && a.row < b.row + b.h && b.row < a.row + a.h;
 
+type Rect = { readonly col: number; readonly row: number; readonly w: number; readonly h: number };
+
 /**
  * Where each pending move draws, and the extra rows that each top-level Room takes for its incoming ghosts. A card in
  * a Folder starts at the Folder tile; a move into a Folder lands its ghost in the Folder's Room. A card dropped on a
  * free slot waits in that slot, so the Room grows only when the slot reaches below its grid; an occupied slot or
- * unslotted ghost waits below both the grid and any slotted ghost so no two tiles overlap.
+ * unslotted ghost waits below both the grid and any slotted ghost so no two tiles overlap. `arrivals` (new cards and
+ * Folders) share the same slots, so a ghost never covers another.
  */
 export function placeMoves<M extends MovePath>(
   graph: Graph,
   boxes: readonly RoomBox[],
   moves: readonly M[],
-): { readonly places: MovePlace<M>[]; readonly extraRows: ReadonlyMap<RoomId, number> } {
+  arrivals: readonly Arrival[] = [],
+): {
+  readonly places: MovePlace<M>[];
+  readonly arrivals: ReadonlyMap<string, Box>;
+  readonly extraRows: ReadonlyMap<RoomId, number>;
+} {
   const topOf = (roomId: RoomId) => graph.rooms.get(roomId)?.parentRoomId ?? roomId;
   const boxOf = (roomId: RoomId) => boxes.find((each) => each.room.id === topOf(roomId));
   const incoming = new Map<RoomId, GhostNeed>();
-  const usedSlots = new Map<
-    RoomId,
-    { readonly col: number; readonly row: number; readonly w: number; readonly h: number }[]
-  >();
-  const resolved: {
-    readonly move: M;
-    readonly fromBox: RoomBox;
-    readonly toBox: RoomBox;
-    readonly origin: Box;
-    readonly slot: {
-      readonly col: number;
-      readonly row: number;
-      readonly w: number;
-      readonly h: number;
-    } | null;
-  }[] = [];
-  for (const move of moves) {
-    const { subject } = move;
-    const fromBox = boxOf(move.from.id);
-    const toBox = boxOf(move.to.id);
-    if (!fromBox || !toBox) continue;
-    // The tile that stands for the subject: the card, its Folder, or the Folder that moves.
-    const key =
-      subject.kind === "folder"
-        ? targetKey(roomTarget(subject.room.id))
-        : move.from.parentRoomId === null
-          ? targetKey(cardTarget(subject.card.id))
-          : targetKey(roomTarget(move.from.id));
-    const item = fromBox.items.find((each) => each.rect.id === key);
-    if (!item) continue;
-    const rawSlot = ghostSlot(move);
+  const usedSlots = new Map<RoomId, Rect[]>();
+  /** Claims the dropped slot of a ghost in `toBox` when it is free, else counts it below the grid. */
+  const claim = (toBox: RoomBox, rawSlot: FlightSlot | null): Rect | null => {
     const claimed = usedSlots.get(toBox.room.id) ?? [];
     const slot =
       rawSlot !== null &&
@@ -131,30 +119,55 @@ export function placeMoves<M extends MovePath>(
       usedSlots.set(toBox.room.id, claimed);
       incoming.set(toBox.room.id, { ...need, bottom: Math.max(need.bottom, slot.row + slot.h) });
     }
-    resolved.push({ move, fromBox, toBox, origin: itemBox(fromBox, item.rect), slot });
+    return slot;
+  };
+  const resolved: {
+    readonly move: M;
+    readonly toBox: RoomBox;
+    readonly origin: Box;
+    readonly slot: Rect | null;
+  }[] = [];
+  for (const move of moves) {
+    const { subject } = move;
+    const fromBox = boxOf(move.from.id);
+    const toBox = boxOf(move.to.id);
+    if (!fromBox || !toBox) continue;
+    // The tile that stands for the subject: the card, its Folder, or the Folder that moves.
+    const key =
+      subject.kind === "folder"
+        ? targetKey(roomTarget(subject.room.id))
+        : move.from.parentRoomId === null
+          ? targetKey(cardTarget(subject.card.id))
+          : targetKey(roomTarget(move.from.id));
+    const item = fromBox.items.find((each) => each.rect.id === key);
+    if (!item) continue;
+    resolved.push({ move, toBox, origin: itemBox(fromBox, item.rect), slot: claim(toBox, ghostSlot(move)) });
   }
+  const landing = arrivals.flatMap((arrival) => {
+    const toBox = boxOf(arrival.to.id);
+    return toBox ? [{ arrival, toBox, slot: claim(toBox, ghostSlot(arrival)) }] : [];
+  });
   const unslottedIndex = new Map<RoomId, number>();
-  const places: MovePlace<M>[] = [];
-  for (const { move, toBox, origin, slot } of resolved) {
+  const ghostAt = (toBox: RoomBox, slot: Rect | null): Box => {
+    if (slot !== null) return itemBox(toBox, slot);
     const cols = Math.max(1, toBox.cols);
-    let ghost: Box;
-    if (slot !== null) {
-      ghost = itemBox(toBox, slot);
-    } else {
-      const index = unslottedIndex.get(toBox.room.id) ?? 0;
-      unslottedIndex.set(toBox.room.id, index + 1);
-      const startRow = Math.max(toBox.rows, incoming.get(toBox.room.id)?.bottom ?? 0);
-      ghost = itemBox(toBox, { col: index % cols, row: startRow + Math.floor(index / cols), w: 1, h: 1 });
-    }
-    places.push({ move, origin, ghost, path: connectorPath(origin, ghost) });
-  }
+    const index = unslottedIndex.get(toBox.room.id) ?? 0;
+    unslottedIndex.set(toBox.room.id, index + 1);
+    const startRow = Math.max(toBox.rows, incoming.get(toBox.room.id)?.bottom ?? 0);
+    return itemBox(toBox, { col: index % cols, row: startRow + Math.floor(index / cols), w: 1, h: 1 });
+  };
+  const places: MovePlace<M>[] = resolved.map(({ move, toBox, origin, slot }) => {
+    const ghost = ghostAt(toBox, slot);
+    return { move, origin, ghost, path: connectorPath(origin, ghost) };
+  });
+  const arrived = new Map(landing.map(({ arrival, toBox, slot }) => [arrival.key, ghostAt(toBox, slot)]));
   const extraRows = new Map<RoomId, number>();
   for (const [roomId, need] of incoming) {
     const box = boxes.find((each) => each.room.id === roomId);
     const rows = extraGhostRows(need, box?.rows ?? 0, box?.cols ?? 1);
     if (rows > 0) extraRows.set(roomId, rows);
   }
-  return { places, extraRows };
+  return { places, arrivals: arrived, extraRows };
 }
 
 const at = (box: Box): CSSProperties => ({ left: box.x, top: box.y, width: box.width, height: box.height });
@@ -267,7 +280,7 @@ export function FlightMoveLayer({ places }: { readonly places: readonly MovePlac
           </marker>
         </defs>
         {places.map(({ move, path }) => (
-          <g key={`${move.flight.batch}-${move.flight.cardId}`} className="pending-link mine flight">
+          <g key={move.flight.key} className="pending-link mine flight">
             <path d={path} className="pending-case" />
             <path d={path} className="pending-line" markerEnd="url(#flight-arrow)" />
           </g>
@@ -278,7 +291,7 @@ export function FlightMoveLayer({ places }: { readonly places: readonly MovePlac
         const waits = move.flight.passkey ? "waits for your passkey" : "is moving";
         return (
           <div
-            key={`${move.flight.batch}-${move.flight.cardId}`}
+            key={move.flight.key}
             role="status"
             className="pending-ghost mine flight"
             style={at(ghost)}

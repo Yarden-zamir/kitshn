@@ -69,6 +69,7 @@ import {
 } from "./model.ts";
 import { RequiresRow } from "./Impact.tsx";
 import { RoomLine, RoomPicker, movePreview } from "./MoveTo.tsx";
+import type { PendingAction } from "./pending-actions.ts";
 import type { Call, RoomsSnapshot } from "./source.ts";
 import type { RoomsStore, useRooms } from "./store.ts";
 import { WireEditor } from "./WireEditor.tsx";
@@ -213,6 +214,11 @@ export interface AccessMatrixProps {
   readonly onNewMember?: ((target: Target, level: Level) => void) | undefined;
   readonly style?: CSSProperties;
   readonly ref?: Ref<HTMLDivElement>;
+  /**
+   * A change of the Wires of `target` under way (`accessPending`): the matrix says that it waits, and shows the Wires
+   * as they are until the Worker answers.
+   */
+  readonly pending?: PendingAction | null | undefined;
 }
 
 export const AccessMatrix = memo(function AccessMatrix({
@@ -231,6 +237,7 @@ export const AccessMatrix = memo(function AccessMatrix({
   onNewMember,
   style,
   ref,
+  pending,
 }: AccessMatrixProps) {
   const [selected, setSelected] = useState<Wire["id"] | null>(null);
   const [adding, setAdding] = useState<Level | null>(null);
@@ -287,6 +294,7 @@ export const AccessMatrix = memo(function AccessMatrix({
 
   /** Sends one call after the local checks. Resolves true when the Worker took it. */
   const send = async (call: Call) => {
+    if (pending) return false;
     const refusal = localRefusal(snapshot, call, Date.now());
     if (refusal !== null) {
       setAlert(refusal);
@@ -299,7 +307,7 @@ export const AccessMatrix = memo(function AccessMatrix({
   };
   /** Hoist to Room: the calls run as one batch (or in order when `runBatch` is omitted) and stop at the first refusal. */
   const hoist = async (shared: Hoist) => {
-    if (!room) return;
+    if (pending || !room) return;
     const calls = hoistCalls(graph, room.id, shared);
     if (runBatch) {
       const at = Date.now();
@@ -762,7 +770,8 @@ export const AccessMatrix = memo(function AccessMatrix({
         if (typeof ref === "function") ref(element);
         else if (ref) ref.current = element;
       }}
-      className={cx("matrix", draggedWire && "wire-dragging", shown && "previewing")}
+      className={cx("matrix", draggedWire && "wire-dragging", shown && "previewing", pending && "pending")}
+      aria-busy={Boolean(pending)}
       role="dialog"
       aria-label={`Access for ${name}`}
       style={style}
@@ -790,6 +799,11 @@ export const AccessMatrix = memo(function AccessMatrix({
           </Button>
         )}
       </header>
+      {pending && (
+        <p className="matrix-pending" role="status">
+          {pending.passkey ? "🔑 Updating access: waits for your passkey…" : "⏳ Updating access…"}
+        </p>
+      )}
 
       {maybeLook(card) === "zone" && (
         <p className="matrix-note" role="note">

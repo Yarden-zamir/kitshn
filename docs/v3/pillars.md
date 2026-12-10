@@ -52,7 +52,7 @@ kitshn is a personal-to-team self-hosted cloud on the Cloudflare free plan and y
 
 ## 7. Immediate, visible, undoable
 
-- User actions run at once with optimistic UI updates, Undo (`changes`), and visible live progress (`jobs` + Live Stream Viewer).
+- User actions start at once and show as pending where they land (a ghost, a mark, a connector) until the Worker answers, with Undo (`changes`) and visible live progress (`jobs` + Live Stream Viewer). The map never shows a move, create, delete, rename or access change as done before it is, because a passkey or an Ask can still stop it.
 - Mobile approvals (`/ask/<askId>`) load as a tiny standalone bundle (< 2s, 2 taps) and let the approver approve once or grant a timed/permanent Wire in one tap.
 
 ## 8. Map-first UI in tick3d style

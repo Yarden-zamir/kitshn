@@ -84,7 +84,8 @@ import { NewCardDialog } from "../rooms/NewCardDialog.tsx";
 import { NewRoomDialog } from "../rooms/NewRoomDialog.tsx";
 import { memberIcon } from "../rooms/MatrixDiff.tsx";
 import { glyph } from "../rooms/RoomCard.tsx";
-import { publicCalls } from "../rooms/apply.ts";
+import { pauseModeOf, publicCalls } from "../rooms/apply.ts";
+import { accessPending, topbarPending } from "../rooms/pending-actions.ts";
 import { publicGate } from "../rooms/impact.ts";
 import { RoomsMap, type RoomsMapHandle } from "../rooms/RoomsMap.tsx";
 import type { TakenDrop } from "../rooms/drop/take.ts";
@@ -345,12 +346,20 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
     applyTheme(next);
     setTheme(next);
   };
-  /** `pause.set` outside the optimistic view: its answer may ask for the passkey route, which the dialog offers. */
-  const setPause: SetPause = async (input, passkey) => {
-    const result = await source.call("pause.set", input, { passkey });
-    if (result.ok) await store.reload();
-    return result;
-  };
+  /**
+   * `pause.set` outside the store's batches: its answer may ask for the passkey route, which the dialog offers. The
+   * topbar shows it as pending until the reload after it lands.
+   */
+  const setPause: SetPause = (input, passkey) =>
+    store.trackAction(
+      [{ kind: "pause", mode: pauseModeOf(input) }],
+      async () => {
+        const result = await source.call("pause.set", input, { passkey });
+        if (result.ok) await store.reload();
+        return result;
+      },
+      { passkey },
+    );
   /** One overlay at a time on the right: a panel, the Inbox, a card or a selection. */
   const openPanel = (name: PanelName) => {
     setInboxOpen(false);
@@ -420,6 +429,8 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
   const graph = useMemo(() => (snapshot === null ? null : graphOf(snapshot.graph)), [snapshot]);
   const status = demo ? { dot: "unknown" as const, text: "Demo" } : LIVE[store.live];
   const pauseMode = snapshot?.pauseMode ?? "off";
+  /** An Undo or a pause change under way: the topbar button says so until it lands. */
+  const topPending = topbarPending(store.actions);
   const shownPanels = PANEL_NAMES.filter((name) => !PANELS[name].admin || snapshot?.admin === true);
   const ready = graph === null || graph instanceof GraphError ? null : graph;
   const card = openCard === null ? undefined : ready?.cards.get(openCard);
@@ -746,12 +757,22 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
             </Button>
           </Tooltip>
           <Tooltip content="Undo your last change on the map.">
-            <Button size="sm" disabled={!store.canUndo} onClick={store.undo}>
-              Undo
+            <Button
+              size="sm"
+              disabled={!store.canUndo || topPending.undo !== null}
+              aria-busy={topPending.undo !== null}
+              onClick={store.undo}
+            >
+              {topPending.undo === null ? "Undo" : `${topPending.undo.passkey ? "🔑" : "⏳"} Undoing…`}
             </Button>
           </Tooltip>
           <Tooltip content="Pause stops changes and new Asks. Lockdown also closes public sites.">
-            <BigRedButton mode={pauseMode} disabled={snapshot === null} onOpen={() => setPauseOpen(true)} />
+            <BigRedButton
+              mode={pauseMode}
+              pending={topPending.pause}
+              disabled={snapshot === null}
+              onOpen={() => setPauseOpen(true)}
+            />
           </Tooltip>
           <Tooltip content="Panels & settings">
             <Button
@@ -800,7 +821,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
               spotlight={spotlight}
               now={now}
               store={store}
-              flights={store.flights}
+              actions={store.actions}
               activity={cardActivity}
               selection={selection}
               onSelect={selectCards}
@@ -827,6 +848,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
                 snapshot={snapshot}
                 now={now}
                 store={store}
+                actions={store.actions}
                 devices={source.devices}
                 asks={whoAsks}
                 initialMemberId={whoInit.memberId}
@@ -896,11 +918,14 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
                 source={source.panels}
                 graph={ready}
                 nav={entityNav}
-                setPublic={async (card, open) =>
-                  (await store.runBatch(publicCalls(ready, cardTarget(card.id), open))).find(
-                    (result) => !result.ok,
-                  ) ?? null
-                }
+                setPublic={async (card, open) => {
+                  if (accessPending(store.actions, cardTarget(card.id)) !== null) return null;
+                  return (
+                    (await store.runBatch(publicCalls(ready, cardTarget(card.id), open))).find(
+                      (result) => !result.ok,
+                    ) ?? null
+                  );
+                }}
                 gateOf={(card, open) =>
                   publicGate(ready, snapshot.viewer, [card], open, now, {
                     complete: snapshot.admin,
@@ -970,7 +995,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
           </main>
         )}
 
-        {ready && snapshot && newRoom && <NewRoomDialog run={store.run} onClose={() => setNewRoom(false)} />}
+        {ready && snapshot && newRoom && <NewRoomDialog store={store} onClose={() => setNewRoom(false)} />}
         {ready && dropChoice && (
           <Suspense fallback={null}>
             <DropDialog
@@ -1343,6 +1368,7 @@ function CardPanel({
           store={store}
           onMove={(toRoomId, intent) => void moveCards(store, graph, [card], toRoomId, { intent })}
           onNewMember={onNewMember}
+          pending={accessPending(store.actions, cardTarget(card.id))}
           dropTier={null}
           highlight={null}
           nav={nav}

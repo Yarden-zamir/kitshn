@@ -114,7 +114,11 @@ describe("Rooms map", () => {
     fireEvent.keyDown(tile(/^notes\.html/), { key: "Enter" });
     const moveTo = await openMove();
     await userEvent.click(within(moveTo).getByRole("button", { name: /^Games/ }));
-    expect(call).toHaveBeenCalledWith("card.move", { cardId: "notes-page", toRoomId: "games" });
+    expect(call).toHaveBeenCalledWith(
+      "card.move",
+      { cardId: "notes-page", toRoomId: "games" },
+      { passkey: true },
+    );
     const moved = await within(await room("Games")).findByRole("button", { name: /^notes\.html/ });
     expect(moved.classList.contains("lit")).toBe(true);
     // Undo turns on once the Worker answers with the change id.
@@ -264,7 +268,11 @@ describe("Rooms map", () => {
     expect(ghostPill()).toBe("Nest as folder in Machines");
     expect(machines.classList.contains("over-combine")).toBe(true);
     release();
-    expect(call).toHaveBeenCalledWith("room.move", { roomId: "games", toParentRoomId: "machines" });
+    expect(call).toHaveBeenCalledWith(
+      "room.move",
+      { roomId: "games", toParentRoomId: "machines" },
+      { passkey: true },
+    );
     expect(await within(await room("Machines")).findByRole("button", { name: /^Folder Games/ })).toBeTruthy();
   });
 

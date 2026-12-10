@@ -304,23 +304,34 @@ export function cardsInRect(grids: readonly PlacedGrid[], rect: WorldRect): Card
 
 const plural = (count: number, one: string, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
 
-/** Grants `fields` on each card as a new direct Wire. */
-export async function grantAll(store: RoomsStore, cardIds: readonly CardId[], fields: WireFields) {
-  for (const cardId of cardIds) {
-    const set = await store.run("wire.set", wireSetInput(cardTarget(cardId), null, fields));
-    if (!set.ok) return false;
-  }
-  store.setNotice(`Granted the Wire on ${plural(cardIds.length, "card")}.`);
-  return true;
+/** Grants `fields` on each card as a new direct Wire: one pending access change on every card until the last lands. */
+export function grantAll(store: RoomsStore, cardIds: readonly CardId[], fields: WireFields) {
+  const steps = cardIds.map(
+    (cardId) => ({ kind: "access", target: cardTarget(cardId), who: fields.who }) as const,
+  );
+  return store.trackAction(steps, async (tracked) => {
+    for (const cardId of cardIds) {
+      const set = await tracked.run("wire.set", wireSetInput(cardTarget(cardId), null, fields));
+      if (!set.ok) return false;
+    }
+    tracked.setNotice(`Granted the Wire on ${plural(cardIds.length, "card")}.`);
+    return true;
+  });
 }
 
-/** Revokes every Wire of a shared grant. */
-export async function revokeAll(store: RoomsStore, wires: readonly Wire[]) {
-  for (const wire of wires) {
-    const deleted = await store.run("wire.delete", { wireId: wire.id });
-    if (!deleted.ok) return false;
-  }
-  return true;
+const targetOf = (wire: Wire): Target =>
+  wire.targetKind === "room" ? roomTarget(wire.targetId as RoomId) : cardTarget(wire.targetId as CardId);
+
+/** Revokes every Wire of a shared grant: one pending access change on every target until the last lands. */
+export function revokeAll(store: RoomsStore, wires: readonly Wire[]) {
+  const steps = wires.map((wire) => ({ kind: "access", target: targetOf(wire), who: wire.who }) as const);
+  return store.trackAction(steps, async (tracked) => {
+    for (const wire of wires) {
+      const deleted = await tracked.run("wire.delete", { wireId: wire.id });
+      if (!deleted.ok) return false;
+    }
+    return true;
+  });
 }
 
 /** The Wires that a new Room starts with: the shared direct Wires of its cards, then the taken ones, once each. */
@@ -336,13 +347,32 @@ function newRoomWires(grants: readonly SharedWire[], taken: readonly WireFields[
  * Wires go onto the Room first and their per-card copies go last, so no card loses a grant on the way. `taken`: more
  * Wires for the new Room, such as copies of the Wires of the Room that the cards leave.
  */
-export async function extractToRoom(
+export function extractToRoom(
   store: RoomsStore,
   graph: Graph,
   plan: RoomPlan,
   name: string,
   withWires: boolean,
   taken: readonly WireFields[] = [],
+): Promise<RoomId | null> {
+  // One pending action from the new Room to the last Wire that leaves a card: the map shows the ghost Room and the
+  // cards on their way with no gap between the ops.
+  const step = {
+    kind: "create-room",
+    name,
+    parentRoomId: null,
+    cardIds: plan.cards.map((card) => card.id),
+  } as const;
+  return store.trackAction([step], (tracked) => extractRun(tracked, graph, plan, name, withWires, taken));
+}
+
+async function extractRun(
+  store: RoomsStore,
+  graph: Graph,
+  plan: RoomPlan,
+  name: string,
+  withWires: boolean,
+  taken: readonly WireFields[],
 ): Promise<RoomId | null> {
   const created = await store.run("room.create", { name, parentRoomId: null });
   if (!created.ok) return null;
@@ -446,8 +476,11 @@ export async function hoistToParent(
   return false;
 }
 
-/** Group into Folder: a new Folder in the Room that holds every card, then the cards move in. */
-export async function groupIntoFolder(
+/**
+ * Group into Folder: a new Folder in the Room that holds every card, then the cards move in. One pending action draws
+ * the ghost Folder and the cards on their way from the first op to the last.
+ */
+export function groupIntoFolder(
   store: RoomsStore,
   graph: Graph,
   cards: readonly Card[],
@@ -455,12 +488,20 @@ export async function groupIntoFolder(
 ): Promise<RoomId | null> {
   const room = commonRoom(graph, cards);
   if (room === null) throw new Error("groupIntoFolder: the cards are not in one top-level Room");
-  const created = await store.run("room.create", { name, parentRoomId: room.id });
-  if (!created.ok) return null;
-  const folderId = created.data.roomId;
-  if ((await moveCards(store, graph, cards, folderId)).ok)
-    store.setNotice(`Grouped ${plural(cards.length, "card")} into ${name}.`);
-  return folderId;
+  const step = {
+    kind: "create-room",
+    name,
+    parentRoomId: room.id,
+    cardIds: cards.map((card) => card.id),
+  } as const;
+  return store.trackAction([step], async (tracked) => {
+    const created = await tracked.run("room.create", { name, parentRoomId: room.id });
+    if (!created.ok) return null;
+    const folderId = created.data.roomId;
+    if ((await moveCards(tracked, graph, cards, folderId)).ok)
+      tracked.setNotice(`Grouped ${plural(cards.length, "card")} into ${name}.`);
+    return folderId;
+  });
 }
 
 /** "Make public" or "Turn public off" (`publicCalls`) on each card, in one batch. */

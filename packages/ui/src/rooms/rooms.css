@@ -2689,6 +2689,115 @@ button.chip:hover .chip-tag {
   translate: none;
   box-shadow: none;
 }
+/* Changes of this tab under way (pending-actions.ts): a mark on the tile or Room that changes in place, a dashed
+   ghost where a new card, Folder or Room lands (PendingActions.tsx). Blue is your own change, coral a delete, yellow a
+   Folder that turns into a Room. A delete and the cards that a flow moves dim where they are until the Worker answers. */
+.tile.pending-mark,
+.room.pending-mark {
+  outline: 2px dashed var(--ink);
+  outline-offset: 2px;
+}
+.room.pending-mark {
+  outline-offset: 4px;
+}
+:is(.tile, .room).pending-mark.mark-delete {
+  outline-color: var(--coral);
+}
+:is(.tile, .room).pending-mark.mark-access {
+  outline-color: var(--info);
+}
+.tile.pending-mark:is(.mark-delete, .mark-source)::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  border-radius: inherit;
+  background: color-mix(in srgb, var(--canvas) 50%, transparent);
+  pointer-events: none;
+}
+.room.pending-mark.mark-delete > .room-grid {
+  opacity: 0.45;
+}
+.pending-sticker.mark {
+  cursor: default;
+  background: var(--info);
+}
+.pending-sticker.mark-delete {
+  background: var(--coral);
+}
+.pending-sticker.mark-promote {
+  background: var(--accent);
+}
+.room-head .pending-sticker.mark {
+  flex: none;
+  max-width: 12rem;
+  height: 22px;
+}
+.pending-room {
+  position: absolute;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px 12px;
+  color: var(--ink);
+  border: 2px dashed var(--ink);
+  border-radius: var(--r-room);
+  background: color-mix(in srgb, var(--info) 14%, var(--surface));
+}
+.pending-room-tab {
+  max-width: 100%;
+  margin-top: -24px;
+  padding: 2px 10px;
+  font-size: 0.85rem;
+  font-weight: 800;
+  line-height: 24px;
+  letter-spacing: -0.01em;
+  background: var(--surface);
+  border: var(--bw) dashed var(--border);
+  border-radius: var(--r-ctl);
+}
+.pending-room .pending-tag {
+  max-width: 100%;
+  margin-top: auto;
+  background: var(--info);
+  color: #19191b;
+}
+.pending-minis {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  max-width: 100%;
+  min-width: 0;
+}
+/* A ghost Folder is one tile: its cards stay on one row, so they never cover its name or its tag. */
+.pending-ghost .pending-minis {
+  flex-wrap: nowrap;
+  overflow: hidden;
+}
+.pending-mini {
+  max-width: 100%;
+  padding: 0 4px;
+  font-size: 0.68rem;
+  font-weight: 700;
+  line-height: 1.5;
+  background: var(--surface);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-tag);
+}
+.pending-mini.more {
+  color: var(--muted);
+}
+.matrix-pending {
+  margin: 8px 10px 0;
+  padding: 4px 8px;
+  font-size: 0.74rem;
+  font-weight: 700;
+  border: var(--bw) dashed var(--border);
+  border-radius: var(--r-ctl);
+  background: color-mix(in srgb, var(--info) 18%, var(--surface));
+}
 .pending-detail {
   display: grid;
   grid-template-columns: minmax(0, 1fr);

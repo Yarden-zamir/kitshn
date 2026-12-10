@@ -689,7 +689,9 @@ describe("selection", () => {
     );
     await userEvent.click(within(group).getByRole("button", { name: "Add Wire" }));
     await waitFor(() =>
-      expect(call).toHaveBeenCalledWith("wire.set", expect.objectContaining({ targetId: "pi", who: "sam" })),
+      expect(call).toHaveBeenCalledWith("wire.set", expect.objectContaining({ targetId: "pi", who: "sam" }), {
+        passkey: true,
+      }),
     );
     click(map());
 

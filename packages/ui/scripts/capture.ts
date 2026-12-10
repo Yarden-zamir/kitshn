@@ -29,7 +29,9 @@ interface View {
  * diff of it. `wizard`: the New Member wizard on step 3, a person with a draft Wire on Games and its diff.
  * `create`: the topbar `+` menu. `new-card`: the New Card dialog. `palette`: the `⌘K` palette. `machines`: the
  * Machines panel with studio open. `machine-card`: the card panel of studio. `hoist`: the Confirm bar of a clicked
- * Hoist on minecraft. `flight`: a card move that waits for the Worker, drawn as a pending move. `public-full` and
+ * Hoist on minecraft. `flight`: a card move that waits for the Worker, drawn as a pending move. `pending`: changes
+ * that wait for the Worker at once (wiki and handbook grouped into a new Folder, config deleted, the Folder Media
+ * turned into a Room, a new Room Garden). `public-full` and
  * `public-overview`: the map at each detail level after an Everyone `view` Wire on Games. `join`: the Add machine
  * dialog with its Room picker. `zone`: the Access Matrix of the zone card. `new-room`: New Room with Public on.
  * `stats`: the metrics of the preview pr-88, with its shared cap and its OOM kill. `machine-stats`: the metrics of
@@ -81,6 +83,7 @@ type Shot =
   | "endpoint"
   | "hoist"
   | "flight"
+  | "pending"
   | "public-full"
   | "public-overview"
   | "join"
@@ -119,6 +122,7 @@ const UI_SHOTS = [
   "endpoint",
   "hoist",
   "flight",
+  "pending",
   "join",
   "join-command",
   "join-live",
@@ -372,6 +376,14 @@ async function dragFileOverGames(page: Page, drop: boolean) {
   if (drop) await page.getByRole("dialog", { name: "Drop on the map" }).waitFor();
 }
 
+/** Holds the demo Worker's answers (its 220 ms latency timer), so every change stays under way for the shot. */
+const holdWorker = (page: Page) =>
+  page.evaluate(() => {
+    const later = window.setTimeout.bind(window);
+    window.setTimeout = ((handler: TimerHandler, ms?: number, ...rest: unknown[]) =>
+      later(handler, ms === 220 ? 1e9 : ms, ...rest)) as typeof window.setTimeout;
+  });
+
 async function shootUi(page: Page, shot: (typeof UI_SHOTS)[number]) {
   if (shot === "drop-over" || shot === "drop-dialog") {
     await dragFileOverGames(page, shot === "drop-dialog");
@@ -485,21 +497,49 @@ async function shootUi(page: Page, shot: (typeof UI_SHOTS)[number]) {
     const panel = await openCard(page, "minecraft");
     await panel.getByRole("button", { name: /Hoist to Games/ }).click();
     await panel.getByRole("group", { name: "Confirm hoist" }).scrollIntoViewIfNeeded();
+  } else if (shot === "pending") {
+    await holdWorker(page);
+    const menu = async (selector: string, item: string) => {
+      // A dispatched event: a connector of a demo Ask may cross the tile.
+      await page
+        .locator(selector)
+        .first()
+        .dispatchEvent("contextmenu", { bubbles: true, clientX: 200, clientY: 200 });
+      await page.getByRole("menuitem", { name: item }).dispatchEvent("click");
+    };
+    await page
+      .getByRole("button", { name: /^wiki/ })
+      .first()
+      .click({ modifiers: ["Shift"] });
+    await page
+      .getByRole("button", { name: /^handbook/ })
+      .first()
+      .click({ modifiers: ["ControlOrMeta"] });
+    const group = page.getByRole("dialog", { name: "2 cards selected" });
+    await group.getByRole("button", { name: "Group into Folder" }).click();
+    await group.getByRole("button", { name: "Close" }).click();
+    await menu('[data-card="config"]', "Delete card");
+    await menu('[data-folder="media"]', "Turn into Room");
+    await page.getByRole("button", { name: "New" }).click();
+    await page.getByRole("menuitem", { name: "New Room" }).click();
+    const dialog = page.getByRole("dialog", { name: "New Room" });
+    await dialog.getByLabel("Name").fill("Garden");
+    await dialog.getByRole("button", { name: "Create Room" }).click();
+    await page.getByRole("button", { name: "Fit", exact: true }).click();
+    await page.getByRole("status", { name: /^New Room Garden/ }).waitFor();
   } else {
     const panel = await openCard(page, "notes.html");
-    // Hold the demo Worker's answer (its 220 ms latency timer), so the move stays under way for the shot.
-    await page.evaluate(() => {
-      const later = window.setTimeout.bind(window);
-      window.setTimeout = ((handler: TimerHandler, ms?: number, ...rest: unknown[]) =>
-        later(handler, ms === 220 ? 1e9 : ms, ...rest)) as typeof window.setTimeout;
-    });
+    // Hold the demo Worker's answer, so the move stays under way for the shot.
+    await holdWorker(page);
     await panel.getByRole("button", { name: "Move ▾" }).click();
     await panel
       .getByRole("group", { name: "Move to" })
       .getByRole("button", { name: /^Games/ })
       .click();
     await panel.getByRole("button", { name: "Close" }).click();
-    await page.getByRole("status", { name: "notes.html is moving into Games" }).waitFor();
+    await page
+      .getByRole("status", { name: /^notes\.html (is moving|waits for your passkey) into Games$/ })
+      .waitFor();
   }
 }
 

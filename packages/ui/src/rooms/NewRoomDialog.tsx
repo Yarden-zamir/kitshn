@@ -1,54 +1,42 @@
 // `+ New Room`: a top-level Room with a name (`room.create`), and with Public on, a full-level `view` Wire of `everyone`.
+// The dialog closes at once: the map draws the new Room as a ghost until the Worker answers, and a refusal shows as the
+// map notice.
 import { roomTarget } from "@kitshn/core/client";
 import { useState } from "react";
-import { resultNotice } from "../lib/op.ts";
 import { Button } from "../primitives/Button.tsx";
 import { Dialog } from "../primitives/Dialog.tsx";
 import { Field } from "../primitives/Field.tsx";
 import { Switch } from "../primitives/Toggle.tsx";
 import { newWireCall } from "./apply.ts";
 import { EVERYONE_MEMBER_ID } from "./model.ts";
-import type { useRooms } from "./store.ts";
+import type { RoomsStore } from "./store.ts";
 
 const MAX_NAME = 80;
 const FORM_ID = "new-room-form";
 
 export interface NewRoomDialogProps {
-  readonly run: ReturnType<typeof useRooms>["run"];
+  readonly store: Pick<RoomsStore, "trackAction">;
   readonly onClose: () => void;
 }
 
-export function NewRoomDialog({ run, onClose }: NewRoomDialogProps) {
+export function NewRoomDialog({ store, onClose }: NewRoomDialogProps) {
   const [name, setName] = useState("");
   const [isPublic, setPublic] = useState(false);
-  const [alert, setAlert] = useState<string | null>(null);
-  const [sending, setSending] = useState(false);
-  const ready = name.trim() !== "" && !sending;
+  const ready = name.trim() !== "";
 
-  const create = async () => {
-    setSending(true);
-    setAlert(null);
-    try {
-      const created = await run("room.create", { name: name.trim(), parentRoomId: null });
-      if (created.ok) {
-        const share = isPublic
-          ? newWireCall(roomTarget(created.data.roomId), EVERYONE_MEMBER_ID, "view")
-          : null;
-        if (share?.name === "wire.set") await run(share.name, share.input);
-        // The Room exists now, so the dialog closes either way: the store shows a refused or asked Wire as its notice,
-        // and a second click would make a second Room.
-        onClose();
-      } else if ("askId" in created) {
-        // The store already shows the Ask notice; close so a second click cannot open a duplicate Ask.
-        onClose();
-      } else {
-        setAlert(resultNotice(created));
-      }
-    } catch (error) {
-      setAlert(String(error));
-    } finally {
-      setSending(false);
-    }
+  const create = () => {
+    const title = name.trim();
+    onClose();
+    // One pending action for the Room and its Public Wire, so the ghost stays until both land.
+    void store.trackAction(
+      [{ kind: "create-room", name: title, parentRoomId: null, cardIds: [] }],
+      async (tracked) => {
+        const created = await tracked.run("room.create", { name: title, parentRoomId: null });
+        if (!created.ok || !isPublic) return;
+        const share = newWireCall(roomTarget(created.data.roomId), EVERYONE_MEMBER_ID, "view");
+        if (share.name === "wire.set") await tracked.run(share.name, share.input);
+      },
+    );
   };
 
   return (
@@ -70,7 +58,7 @@ export function NewRoomDialog({ run, onClose }: NewRoomDialogProps) {
         className="form"
         onSubmit={(event) => {
           event.preventDefault();
-          if (ready) void create();
+          if (ready) create();
         }}
       >
         <Field
@@ -90,11 +78,6 @@ export function NewRoomDialog({ run, onClose }: NewRoomDialogProps) {
             ? "It starts with a view Wire for Everyone: anyone on the internet sees it and every card in it. Only owners and you can change it."
             : "Only owners and you reach a new Room. Drag a Member onto it to give access."}
         </p>
-        {alert !== null && (
-          <p className="matrix-alert" role="alert">
-            {alert}
-          </p>
-        )}
       </form>
     </Dialog>
   );

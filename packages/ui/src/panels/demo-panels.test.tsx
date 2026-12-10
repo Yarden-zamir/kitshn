@@ -130,7 +130,8 @@ describe("History", () => {
     await userEvent.click(within(panel).getByRole("button", { name: "Confirm Undo" }));
     expect(call).toHaveBeenCalledWith("change.undo", { changeId: "change-seed-2" });
     expect(await within(panel).findByRole("listitem", { name: "Undid a change" })).toBeTruthy();
-    const undone = within(panel).getByRole("listitem", { name: "Granted Everyone VIEW on trek-site" });
+    // Once the map reloads, the undone Wire is gone, so the entry names the access change in general.
+    const undone = await within(panel).findByRole("listitem", { name: "Updated access on trek-site" });
     expect(within(undone).getAllByText("UNDONE").length).toBeGreaterThan(0);
     expect(
       within(undone).queryByRole("button", { name: "Undo Granted Everyone VIEW on trek-site" }),
