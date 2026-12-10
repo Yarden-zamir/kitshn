@@ -661,7 +661,8 @@ export async function runRetest(
   const { sql } = deps;
   const where = [cardId, actionName] as const;
   const card = loadGraph(sql).cards.get(cardId);
-  const action = card === undefined ? undefined : actionsOf(card)[actionName];
+  const actions = card === undefined ? {} : actionsOf(card);
+  const action = Object.hasOwn(actions, actionName) ? actions[actionName] : undefined;
   if (action === undefined) return null;
   if (isHttpAction(action)) {
     const reads = new Set(httpActionGrants(cardId, action).map((requirement) => requirement.op));
@@ -757,7 +758,8 @@ async function runOne(
   const graph = loadGraph(deps.sql);
   const card = graph.cards.get(cardId);
   if (card === undefined || previewOf(card) !== null) return null;
-  const action = actionsOf(card)[actionName];
+  const actions = actionsOf(card);
+  const action = Object.hasOwn(actions, actionName) ? actions[actionName] : undefined;
   if (action === undefined || !startsFrom(action, origin)) return null;
   const http = isHttpAction(action) ? action : null;
   const placeId = placeOf(card);

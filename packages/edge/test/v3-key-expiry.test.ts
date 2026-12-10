@@ -685,4 +685,86 @@ describe("writes of key metadata", () => {
     expect(await delivered(object)).toEqual([]);
     expect((await state(object, "ana")).cardAlerts["vault"]).toBeUndefined();
   });
+
+  it("enforces Action link and key-visibility checks on change.undo, card.remove_capability, card.create and prototype names", async () => {
+    const object = await seed();
+    expect((await op(object, "ana", "actions.configure", { cardId: "vault", actions: { verify } })).ok).toBe(
+      true,
+    );
+
+    // Minor 3: prototype property names like "constructor" are not Actions.
+    const proto = await setKeys(object, { API_TOKEN: { testAction: "constructor" } });
+    expect(proto.error?.code).toBe("invalid");
+
+    // Minor 4: card.create with values_meta testAction is refused (new card has no Actions).
+    const created = await op(object, "ana", "card.create", {
+      roomId: "team",
+      name: "Fresh",
+      capabilities: { values_meta: { keys: { API_TOKEN: { testAction: "verify" } } } },
+    });
+    expect(created.error?.code).toBe("invalid");
+
+    // Minor 1: an unauthorized caller gets `refused` before Action existence is checked (no oracle).
+    const probe = await op(object, "dan", "card.set_capability", {
+      cardId: "vault",
+      capability: "values_meta",
+      config: { keys: { API_TOKEN: { testAction: "nope" } } },
+    });
+    expect(probe.error?.code).toBe("refused");
+
+    // I-A (I1 bypass via Undo): dan lacks action.verify, so he cannot Undo ana's removal of testAction.
+    expect(
+      (await setKeys(object, { API_TOKEN: { testAction: "verify" }, ACCOUNT: { expiresAt: 111 } })).ok,
+    ).toBe(true);
+    const removedLink = await setKeys(object, { API_TOKEN: {}, ACCOUNT: { expiresAt: 111 } });
+    expect(removedLink.ok).toBe(true);
+    await inDb(object, (sql) =>
+      putWire(
+        sql,
+        wire("w-dan-undo", {
+          who: "dan",
+          ops: ["card.set_capability", "change.undo", "secrets.read.API_TOKEN"],
+        }),
+      ),
+    );
+    const undoLink = await op(object, "dan", "change.undo", {
+      changeId: String(removedLink.data?.["changeId"]),
+    });
+    expect(undoLink.error?.code).toBe("refused");
+
+    // I-A (I2 bypass via Undo): erin reads only API_TOKEN, so she cannot Undo a change that altered ACCOUNT.
+    const changedAccount = await setKeys(object, { API_TOKEN: {}, ACCOUNT: { expiresAt: 222 } });
+    expect(changedAccount.ok).toBe(true);
+    await inDb(object, (sql) =>
+      putWire(
+        sql,
+        wire("w-erin-undo", {
+          who: "erin",
+          ops: ["card.set_capability", "card.remove_capability", "change.undo"],
+        }),
+      ),
+    );
+    const undoHidden = await op(object, "erin", "change.undo", {
+      changeId: String(changedAccount.data?.["changeId"]),
+    });
+    expect(undoHidden.error?.code).toBe("refused");
+
+    // Minor 2: erin cannot remove values_meta while it holds a hidden key (ACCOUNT).
+    const removeHidden = await op(object, "erin", "card.remove_capability", {
+      cardId: "vault",
+      capability: "values_meta",
+    });
+    expect(removeHidden.error?.code).toBe("refused");
+
+    // Whole-capability Undo by dan (who sees no ACCOUNT) is refused after ana removes values_meta.
+    const removedCap = await op(object, "ana", "card.remove_capability", {
+      cardId: "vault",
+      capability: "values_meta",
+    });
+    expect(removedCap.ok).toBe(true);
+    const undoCap = await op(object, "dan", "change.undo", {
+      changeId: String(removedCap.data?.["changeId"]),
+    });
+    expect(undoCap.error?.code).toBe("refused");
+  });
 });

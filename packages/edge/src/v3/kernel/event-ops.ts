@@ -389,7 +389,8 @@ function run(
           // K-2119: `control` on the subject (even narrowed to this op) does not name its keys.
           .filter(
             (sub) =>
-              manages(graph, caller, sub, name, now) && showsSubscription(graph, caller.memberId, sub, now),
+              manages(graph, caller, sub, name, now) &&
+              showsSubscription(graph, caller.memberId, sub, now, caller.passkey),
           )
           .map((sub) => viewFor(caller, sub)),
       });
@@ -411,7 +412,10 @@ function run(
             ...(input.state === undefined ? {} : { state: input.state }),
             limit: input.limit ?? 50,
           })
-          .filter((delivery) => keyNameProblem(graph, caller.memberId, delivery.event, now) === null),
+          .filter(
+            (delivery) =>
+              keyNameProblem(graph, caller.memberId, delivery.event, now, caller.passkey) === null,
+          ),
       });
     }
     case "deliveries.replay":

@@ -198,6 +198,7 @@ export function keyNameProblem(
   owner: MemberId,
   event: Pick<EventEnvelope, "type" | "subject" | "data">,
   now: number,
+  passkey = false,
 ): string | null {
   if (!isEventType(event.type) || BUILT_IN_EVENTS[event.type].namesKey !== true) return null;
   const key =
@@ -205,17 +206,24 @@ export function keyNameProblem(
       ? (event.data as Record<string, unknown>)["key"]
       : undefined;
   if (typeof key !== "string") return KEY_NAME_HIDDEN;
-  return mayNameKey(graph, owner, cardTarget(event.subject), key, now) ? null : KEY_NAME_HIDDEN;
+  return mayNameKey(graph, owner, cardTarget(event.subject), key, now, passkey) ? null : KEY_NAME_HIDDEN;
 }
 
 /** Whether `member` runs `control` ops on `target` outright that name its keys: `secrets.list`, or the read of `key`. */
-function mayNameKey(graph: Graph, member: MemberId, target: Target, key: string | null, now: number) {
+function mayNameKey(
+  graph: Graph,
+  member: MemberId,
+  target: Target,
+  key: string | null,
+  now: number,
+  passkey = false,
+) {
   const ops = key === null ? ["secrets.list"] : ["secrets.list", secretReadOp(key), valueReadOp(key)];
   return ops.some(
     (op) =>
       evaluateRule(
         graph,
-        { caller: member, passkey: false, requirements: [{ ...target, level: "control", op }] },
+        { caller: member, passkey, requirements: [{ ...target, level: "control", op }] },
         now,
       ).verdict === "run",
   );
@@ -250,10 +258,16 @@ export function keySubscriptionProblem(
  * K-2119: whether a subscription may be listed to `member`. A subscription to an event that names keys and matches one
  * key holds that key name, so only its subscriber, who wrote it, and a Member who may name the key see it.
  */
-export function showsSubscription(graph: Graph, member: MemberId, sub: Subscription, now: number): boolean {
+export function showsSubscription(
+  graph: Graph,
+  member: MemberId,
+  sub: Subscription,
+  now: number,
+  passkey = false,
+): boolean {
   if (sub.owner === member || BUILT_IN_EVENTS[sub.spec.on].namesKey !== true) return true;
   const key = matchedKey(sub.spec);
-  return key === null || mayNameKey(graph, member, subjectTarget(sub.spec), key, now);
+  return key === null || mayNameKey(graph, member, subjectTarget(sub.spec), key, now, passkey);
 }
 
 /** The value of one payload field as a key of `concurrency`, `debounce` or `throttle`; one key for every event without it. */
