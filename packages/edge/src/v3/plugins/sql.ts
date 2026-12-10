@@ -28,7 +28,9 @@ export const sqlWorkerScriptOwners =
          FROM cards c LEFT JOIN card_capabilities w ON w.card_id = c.id AND w.capability = 'workload'`,
       )
       .toArray()
-      .filter((row) => (row.driver === "cf-worker" && row.script === script) || defaultNameOf(row.id) === script)
+      .filter(
+        (row) => (row.driver === "cf-worker" && row.script === script) || defaultNameOf(row.id) === script,
+      )
       .map((row) => row.id as CardId);
 
 const defaultNameOf = (cardId: string) => {

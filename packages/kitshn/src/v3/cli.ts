@@ -758,7 +758,8 @@ async function deployApp(
       // A preview made before the recipe moved to a site still runs the driver of the production card.
       const from = prod.pendingMove?.from;
       const runs = from === undefined ? field : PLUGIN_FIELDS.find((each) => ensuredDriverOf(each) === from);
-      if (runs === "compose" || runs === "cf-app" || runs === "site") await removePreview(client, previewId, runs);
+      if (runs === "compose" || runs === "cf-app" || runs === "site")
+        await removePreview(client, previewId, runs);
       await callData(client, "deploy.preview_remove", { cardId: prodCardId, pr });
       return done([`removed preview pr-${pr} (${previewId})`]);
     }

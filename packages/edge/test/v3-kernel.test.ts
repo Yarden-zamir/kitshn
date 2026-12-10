@@ -3718,14 +3718,19 @@ describe("deploy previews and OIDC isolation", () => {
   it("keeps a production-only plain value out of secrets.list and secrets.inject in a pull request run", async () => {
     const object = await seed();
     await inDb(object, (sql) =>
-      putWire(sql, wire("w-ci-vault", { targetKind: "card", targetId: "vault", who: "ci", level: "control" })),
+      putWire(
+        sql,
+        wire("w-ci-vault", { targetKind: "card", targetId: "vault", who: "ci", level: "control" }),
+      ),
     );
     for (const [key, value, preview] of [
       ["PROD_URL", "https://prod.example.com", false],
       ["PUBLIC", "shown", false],
       ["PUBLIC", "shown-in-pr", true],
     ] as const)
-      expect((await op(object, "ana", "values.set", { cardId: "vault", key, value, preview })).body.ok).toBe(true);
+      expect((await op(object, "ana", "values.set", { cardId: "vault", key, value, preview })).body.ok).toBe(
+        true,
+      );
     const meta = await op(object, "ana", "card.set_capability", {
       cardId: "vault",
       capability: "values_meta",
@@ -3750,7 +3755,11 @@ describe("deploy previews and OIDC isolation", () => {
     expect((await op(object, pr42, "secrets.inject", { cardId: "vault", keys: null })).body.error?.code).toBe(
       "refused",
     );
-    const skipped = await op(object, pr42, "secrets.inject", { cardId: "vault", keys: null, skipBlocked: true });
+    const skipped = await op(object, pr42, "secrets.inject", {
+      cardId: "vault",
+      keys: null,
+      skipBlocked: true,
+    });
     expect(skipped.body.data?.["values"]).toEqual(expect.objectContaining({ PUBLIC: "shown-in-pr" }));
     expect(skipped.body.data?.["values"]).not.toHaveProperty("PROD_URL");
   });

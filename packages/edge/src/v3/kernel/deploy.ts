@@ -489,7 +489,10 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
     const workload = capabilityConfig(card, "workload") ?? {};
     // A repo moves only the cards that it deployed, whatever Wires it holds on another repo's card.
     if (callerRepo(graph, caller.memberId) !== null && workload["repoId"] !== caller.oidcRepoId)
-      throw new PluginError("refused", `${cardId} is not a card that this repo deployed, so it cannot move it.`);
+      throw new PluginError(
+        "refused",
+        `${cardId} is not a card that this repo deployed, so it cannot move it.`,
+      );
     const previews = [...graph.cards.values()].filter((each) => previewOf(each) === cardId);
     if (previews.length > 0)
       throw new PluginError(
@@ -1238,7 +1241,9 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           /** K-906: the shared cap of the previews of the app. Only a preview card forwards it. */
           previewLimits: Schema.optionalKey(RecipePreviewLimits),
           /** A Compose app: the proxy cards of its mesh socket (`syncProxyLinks`). Missing leaves the links alone. */
-          proxies: Schema.optionalKey(Schema.Array(CardIdSchema).check(Schema.isMaxLength(COMPOSE_PROXIES_MAX))),
+          proxies: Schema.optionalKey(
+            Schema.Array(CardIdSchema).check(Schema.isMaxLength(COMPOSE_PROXIES_MAX)),
+          ),
         }),
         output: Schema.Unknown,
         ...onCard("control"),

@@ -883,7 +883,9 @@ export default defineApp(compose({ card: "app-web-1-prod", file: "compose.yml", 
         : run({});
 
     // 1. A failed build stops the deploy before deploy.ensure_card can retire the Worker.
-    files({ "kitshn.recipe.ts": recipe(`{ web: site({ output: "dist", build: "exit 7", hostname: "web" }) }`) });
+    files({
+      "kitshn.recipe.ts": recipe(`{ web: site({ output: "dist", build: "exit 7", hostname: "web" }) }`),
+    });
     writeFileSync(eventFile, JSON.stringify({ repository: { default_branch: "main" } }));
     await expect(
       cli(["deploy"], () => run({}), {

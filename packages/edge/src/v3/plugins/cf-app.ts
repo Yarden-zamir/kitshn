@@ -239,7 +239,10 @@ export function cfAppPlugin(config: CfAppConfig): Plugin {
     return { ...found, script: validateWorkerScript(cardId, found.script, config.scriptOwners) };
   }
 
-  function unsafeScriptOf(cardId: CardId): { readonly script: string; readonly hostnames: readonly string[] } {
+  function unsafeScriptOf(cardId: CardId): {
+    readonly script: string;
+    readonly hostnames: readonly string[];
+  } {
     const card = config.cards.get(cardId);
     if (card === null) throw new PluginError("not-found", `No card ${cardId}.`);
     if (isLegacyStatic(card)) return { script: defaultScriptName(cardId), hostnames: cardHostnames(card) };

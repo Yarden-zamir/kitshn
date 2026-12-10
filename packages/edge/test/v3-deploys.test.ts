@@ -343,7 +343,11 @@ describe("deploy.redeploy", () => {
     await data(object, ana, "secrets.set", { cardId: "web", key: "TOKEN", value: "card", preview: false });
     const recipe = (params: readonly string[]) => ({
       source: { commit: "abc1234", sha256: "f".repeat(64) },
-      inputs: { zone: "example.com", zones: ["example.com"], repo: { owner: "acme", name: "shop", slug: "shop" } },
+      inputs: {
+        zone: "example.com",
+        zones: ["example.com"],
+        repo: { owner: "acme", name: "shop", slug: "shop" },
+      },
       apps: {
         app: {
           compose: { file: "compose.yml", hostname: "shop.example.com", strategy: "blue-green" },
@@ -419,7 +423,13 @@ describe("the proxies of a Compose app (syncProxyLinks)", () => {
   }
   const sync = (object: string, cardId: string, proxies: readonly string[], memberId = "repo:acme/shop") =>
     runInDurableObject(stub(object), (_, state) =>
-      syncProxyLinks(state.storage, cardId as CardId, proxies, { memberId: memberId as MemberId, passkey: false }, Date.now()),
+      syncProxyLinks(
+        state.storage,
+        cardId as CardId,
+        proxies,
+        { memberId: memberId as MemberId, passkey: false },
+        Date.now(),
+      ),
     );
   const usesOf = async (object: string, cardId: string) =>
     (await inDb(object, (sql) => getCard(sql, cardId)))!.links

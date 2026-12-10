@@ -1986,7 +1986,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         cloudflareApiConfigured: this.accountApi() !== null,
       }),
     });
-    const bridge = this.bridge();
     const publish = (events: readonly Broadcast[]) => this.publish(events);
     const deploy = deployPlugin({
       sql,

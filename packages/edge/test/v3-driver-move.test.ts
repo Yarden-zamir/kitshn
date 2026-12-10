@@ -345,7 +345,13 @@ describe("moving a card to a site (deploy.ensure_card)", () => {
   it("keeps a site with runsOn on the machine of its Compose app", async () => {
     const object = await seed();
     await inDb(object, (sql) => {
-      putMember(sql, { id: "leaf-box", kind: "leaf", verifier: "place", externalId: "box", body: { name: "box" } });
+      putMember(sql, {
+        id: "leaf-box",
+        kind: "leaf",
+        verifier: "place",
+        externalId: "box",
+        body: { name: "box" },
+      });
       addMemberEdge(sql, DEPLOY_SET_ID, "leaf-box");
     });
     const moved = await op(object, ana, "deploy.ensure_card", {
@@ -362,11 +368,15 @@ describe("moving a card to a site (deploy.ensure_card)", () => {
     await runInDurableObject(stub(object), (kitshn, state) => {
       kitshn.online.add("box");
       // The stop is where the move waits; a rename lands meanwhile.
-      kitshn.duringMachineCall = () => putCard(state.storage.sql, { ...getCard(state.storage.sql, "api")!, name: "renamed" });
+      kitshn.duringMachineCall = () =>
+        putCard(state.storage.sql, { ...getCard(state.storage.sql, "api")!, name: "renamed" });
     });
     const moved = await op(object, ana, "deploy.ensure_card", toSite("api", ["api.example.com"]));
     expect(moved.body.ok).toBe(true);
-    expect(await inDb(object, (sql) => getCard(sql, "api"))).toMatchObject({ name: "renamed", placeId: PLACE_EDGE_ID });
+    expect(await inDb(object, (sql) => getCard(sql, "api"))).toMatchObject({
+      name: "renamed",
+      placeId: PLACE_EDGE_ID,
+    });
   });
 });
 
@@ -384,7 +394,10 @@ describe("what the move refuses", () => {
     }
     // `kitshn-api` is the default script of the card `api`.
     const taken = await op(object, ana, "card.set_capability", workload("kitshn-api"));
-    expect(taken.body.error).toMatchObject({ code: "invalid", message: expect.stringContaining("belongs to card api") });
+    expect(taken.body.error).toMatchObject({
+      code: "invalid",
+      message: expect.stringContaining("belongs to card api"),
+    });
     const created = await op(object, ana, "card.create", {
       name: "evil",
       roomId: "deployments",
@@ -411,7 +424,10 @@ describe("what the move refuses", () => {
     const object = await seed();
     await inDb(object, (sql) => {
       for (const id of ["w-shop-room", "w-shop-web", "w-shop-api"]) deleteWire(sql, id);
-      putWire(sql, wire("w-shop-op", { targetId: "deployments", who: "repo:acme/shop", ops: ["deploy.ensure_card"] }));
+      putWire(
+        sql,
+        wire("w-shop-op", { targetId: "deployments", who: "repo:acme/shop", ops: ["deploy.ensure_card"] }),
+      );
     });
     const scoped = await op(object, shop, "deploy.ensure_card", toSite("web", ["web.example.com"]));
     expect(scoped.body.error?.code).toBe("refused");
@@ -429,14 +445,25 @@ describe("what the move refuses", () => {
     const object = await seed();
     const asked = await op(object, shop, "deploy.ensure_card", toSite("web", ["web.example.com"]));
     expect(asked.status).toBe(202);
-    const answer = { askId: asked.body.askId, answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
+    const answer = {
+      askId: asked.body.askId,
+      answer: "approve",
+      duration: "once",
+      targetScope: "card",
+      opScope: "op",
+    };
     const room = await op(object, ana, "ask.answer", { ...answer, room: { roomId: "elsewhere" } });
-    expect(room.body.error).toMatchObject({ code: "invalid", message: expect.stringContaining("keeps the card in its Room") });
+    expect(room.body.error).toMatchObject({
+      code: "invalid",
+      message: expect.stringContaining("keeps the card in its Room"),
+    });
     const created = await op(object, ana, "ask.answer", { ...answer, room: { create: "New" } });
     expect(created.body.error?.code).toBe("invalid");
     const wires = await op(object, ana, "ask.answer", {
       ...answer,
-      wires: [{ who: { memberId: "ana" }, level: "view", ops: null, asks: null, needsPasskey: false, endsAt: null }],
+      wires: [
+        { who: { memberId: "ana" }, level: "view", ops: null, asks: null, needsPasskey: false, endsAt: null },
+      ],
     });
     expect(wires.body.error?.code).toBe("invalid");
     expect(await driverOf(object, "web")).toBe("cf-worker");
@@ -456,8 +483,10 @@ describe("what the move refuses", () => {
       ),
     );
     const moved = await op(object, ana, "deploy.ensure_card", toSite("web", ["web.example.com"]));
-    expect(moved.body.error).toMatchObject({ code: "invalid", message: expect.stringContaining("open previews (web-pr-7)") });
+    expect(moved.body.error).toMatchObject({
+      code: "invalid",
+      message: expect.stringContaining("open previews (web-pr-7)"),
+    });
     expect(await deletes(object)).toEqual([]);
   });
 });
-

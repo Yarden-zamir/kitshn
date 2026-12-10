@@ -81,11 +81,7 @@ import { appendJobOutput, readJobOutputState } from "./deploy.ts";
 import { sha256Hex } from "./asks.ts";
 import { previewDeployOf, syncProxyLinks } from "./deploy.ts";
 import { checkActions, definerHolds, stampActions } from "./schedules.ts";
-import {
-  COMPOSE_PROXIES_MAX,
-  RecipeActions,
-  RecipePreviewLimits,
-} from "../../../../kitshn/src/v3/recipe.ts";
+import { COMPOSE_PROXIES_MAX, RecipeActions, RecipePreviewLimits } from "../../../../kitshn/src/v3/recipe.ts";
 
 /**
  * What the Worker reads of a `compose.deploy` input; the daemon decodes the rest. Its own schema, not a spread of

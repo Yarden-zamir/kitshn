@@ -61,12 +61,15 @@ export function checkNewCard(
  * A `cf-worker` workload names no Worker script that another card claims, so `cf-app.teardown` or a move to a site can
  * never delete the Worker of another card. The name itself is the schema's check (`workerScriptProblem`).
  */
-export function checkWorkerScriptClaim(sql: SqlStorage, cardId: CardId | null, config: JsonObject | undefined): void {
+export function checkWorkerScriptClaim(
+  sql: SqlStorage,
+  cardId: CardId | null,
+  config: JsonObject | undefined,
+): void {
   const script = config?.["driver"] === "cf-worker" ? config["script"] : undefined;
   if (typeof script !== "string") return;
   const other = sqlWorkerScriptOwners(sql)(script).find((owner) => owner !== cardId);
-  if (other !== undefined)
-    throw new CapabilityError(`The Worker script ${script} belongs to card ${other}.`);
+  if (other !== undefined) throw new CapabilityError(`The Worker script ${script} belongs to card ${other}.`);
 }
 
 /** A workload runs only where its driver can run (`workloadPlaceProblem`). */
