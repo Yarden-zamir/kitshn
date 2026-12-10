@@ -50,6 +50,17 @@ describe("ApprovalCard", () => {
     expect(screen.getByRole("region", { name: "Who and where" }).textContent).toContain("claude-laptop");
   });
 
+  it("keeps who gets what in the sticky bar, and marks a public caller", () => {
+    renderCard(
+      makeAsk({
+        caller: { id: "everyone" as AskView["caller"]["id"], name: "everyone", verifier: "everyone" },
+      }),
+    );
+    const sum = screen.getByTestId("ask-sum");
+    expect(sum.textContent).toContain("Public");
+    expect(sum.textContent).toContain(preview() ?? "");
+  });
+
   it("says that no Why was given", () => {
     renderCard(makeAsk({ intent: null }));
     expect(screen.getByRole("region", { name: "They say" }).textContent).toContain("No Why given.");

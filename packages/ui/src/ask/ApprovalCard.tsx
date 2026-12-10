@@ -351,6 +351,13 @@ export function ApprovalCard({
       </div>
 
       <footer className="ask-bar">
+        {open && (
+          // The strips scroll away on a phone: the bar keeps who gets what, and says so when it is anyone on the internet.
+          <p className="ask-sum" data-testid="ask-sum">
+            {ask.caller.verifier === "everyone" && <Tag tone="coral">Public</Tag>}
+            <span className="clip">{wirePreview(ask, choice)}</span>
+          </p>
+        )}
         {state.status === "approved" && state.byYou && state.wire.kind === "active" ? (
           <Button variant="danger" className="ask-revoke" disabled={busy} onClick={onRevoke}>
             {busy ? "Revoking…" : "Revoke now"}

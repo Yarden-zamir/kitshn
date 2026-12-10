@@ -254,6 +254,7 @@ body {
   position: sticky;
   bottom: 0;
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   margin: 0 -12px;
   padding: 10px 12px calc(10px + env(safe-area-inset-bottom));
@@ -263,6 +264,21 @@ body {
 .ask-bar .btn {
   min-height: 3.1rem;
   font-size: 1rem;
+}
+.ask-sum {
+  display: flex;
+  flex: 1 0 100%;
+  gap: 6px;
+  align-items: center;
+  min-width: 0;
+  margin: 0;
+  font-size: 0.8rem;
+}
+/* Phone hit targets of at least 36px: the queue arrows and the scope chips. */
+.ask-head .btn.icon,
+.ask-scope .seg button {
+  min-width: 36px;
+  min-height: 36px;
 }
 .ask-deny {
   flex: 35 1 0;
