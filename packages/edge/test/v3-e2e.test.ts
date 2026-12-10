@@ -1299,11 +1299,13 @@ describe("/connect/backups: restic REST over R2 (K-1813, K-1814)", () => {
         416,
       );
       expect(await bodyOf(await restic("machine", "GET", "/config"))).toBe("config-bytes");
-      // An empty file has no byte 0: a range of it is not satisfiable, and a read with no range answers it.
+      // Like Go's http.ServeContent (restic rest-server), an empty file with a Range header answers 200 (never 206 bytes 0-0/0).
       expect((await upload("machine", `/locks/${ID("0")}`, "")).status).toBe(200);
       const empty = await restic("machine", "GET", `/locks/${ID("0")}`, { headers: { range: "bytes=0-" } });
-      expect([empty.status, empty.headers.get("content-range")]).toEqual([416, "bytes */0"]);
-      await bodyOf(empty);
+      expect([empty.status, empty.headers.get("content-length"), empty.headers.get("content-range")]).toEqual(
+        [200, "0", null],
+      );
+      expect(await bodyOf(empty)).toBe("");
       expect(await bodyOf(await restic("machine", "GET", `/locks/${ID("0")}`))).toBe("");
       expect((await restic("machine", "DELETE", `/locks/${ID("0")}`)).status).toBe(200);
 

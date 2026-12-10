@@ -637,7 +637,11 @@ describe("writes of key metadata", () => {
       expect.stringContaining("secrets.list"),
     ]);
     expect(await storedMeta(object)).toEqual({ API_TOKEN: visible, ACCOUNT: hidden });
-    // A hidden key in a write is refused even with its stored metadata, so a guess never tells whether it was right.
+    // A hidden key in a write is refused identically whether a guessed testAction matches the stored one or not.
+    const guessRight = await write({ API_TOKEN: visible, ACCOUNT: { testAction: "check_account" } });
+    const guessWrong = await write({ API_TOKEN: visible, ACCOUNT: { testAction: "verify" } });
+    expect(guessRight.error).toEqual(guessWrong.error);
+    expect(guessRight.error?.code).toBe("refused");
     const guess = await write({ API_TOKEN: visible, ACCOUNT: hidden });
     expect(guess.error?.code).toBe("refused");
   });

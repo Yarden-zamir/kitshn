@@ -1,7 +1,7 @@
 // Backups: the backup and restore runs of `GET /api/jobs`, by card, with Back up now (`backup.run`) and Restore
 // (`backup.restore`). Every card that runs on a machine shows, so a card with no backup yet can start its first.
 // While backups are off on the Worker (K-1815), the actions wait and the panel says how to turn them on.
-import { machinePlace, type CardId, type Graph } from "@kitshn/core/client";
+import { isMachineCard, machinePlace, type CardId, type Graph } from "@kitshn/core/client";
 import { useState } from "react";
 import { Button } from "../primitives/Button.tsx";
 import { OverlayPanel } from "../primitives/OverlayPanel.tsx";
@@ -64,9 +64,10 @@ export function BackupsPanel({ source, graph, nav, onClose }: BackupsPanelProps)
           {(jobs) => {
             const runs = jobs.filter((job) => BACKUP_KINDS.has(job.kind) && job.cardId !== null);
             const byCard = Map.groupBy(runs, (job) => job.cardId ?? "");
-            // A card on a machine can back up even before its first run; place-edge has no daemon, so no backup.
+            // A workload card on a machine can back up even before its first run; place-edge and machines themselves do not.
             for (const card of graph.cards.values())
-              if (machinePlace(card) !== null && !byCard.has(card.id)) byCard.set(card.id, []);
+              if (!isMachineCard(card) && machinePlace(card) !== null && !byCard.has(card.id))
+                byCard.set(card.id, []);
             if (byCard.size === 0) return <p className="muted">No card runs on a machine yet.</p>;
             return [...byCard].map(([cardId, list]) => {
               const card = graph.cards.get(cardId as CardId);

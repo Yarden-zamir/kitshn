@@ -177,7 +177,7 @@ export function StoreEditor({ card, stores, run, graph, nav, schedules, runActio
     };
   }, [editKey, editValue, usage]);
 
-  /** Runs one store change, then lists the keys again. A refusal shows its reason. */
+  /** Runs one store change, then lists the keys and refreshes key test health. A refusal shows its reason. */
   const change = async (action: () => Promise<void>) => {
     setNotice(null);
     try {
@@ -186,6 +186,7 @@ export function StoreEditor({ card, stores, run, graph, nav, schedules, runActio
       setNotice(errorText(error));
     }
     await reload();
+    loadTests();
   };
   const offerUndo = (text: string, restore: () => Promise<void>) => {
     setUndo({ text, restore });

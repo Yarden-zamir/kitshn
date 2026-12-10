@@ -554,7 +554,7 @@ async function run(
       : [
           ...kernelRequirements(graph, call),
           ...hostRequirements(graph, claimed, call),
-          ...keyActionRequirements(graph, call),
+          ...keyActionRequirements(graph, caller, call, now),
         ];
   const gated =
     caller.plugin !== null
@@ -606,11 +606,17 @@ function hostRequirements(graph: Graph, claimed: ReadonlyMap<string, CardId>, ca
  * currently exist on the card. Missing Action names are checked after the gate (`validateValuesMetaActions`) so an
  * unauthorized caller cannot probe Action names before the rule. A link that stays as it was needs nothing new.
  */
-function valuesMetaActionRequirements(graph: Graph, card: Card, nextConfig: JsonObject): Requirement[] {
+function valuesMetaActionRequirements(
+  graph: Graph,
+  card: Card,
+  nextConfig: JsonObject,
+  visible?: (key: string) => boolean,
+): Requirement[] {
   const before = keyMetas(capabilityConfig(card, "values_meta"));
   const actions = actionsOf(card);
   const requirements: Requirement[] = [];
-  for (const [key, meta] of Object.entries(keyMetas(nextConfig)))
+  for (const [key, meta] of Object.entries(keyMetas(nextConfig))) {
+    if (visible !== undefined && !visible(key)) continue;
     for (const field of ["testAction", "rotateAction"] as const) {
       const name = meta[field];
       if (name === undefined || name === before[key]?.[field]) continue;
@@ -618,6 +624,7 @@ function valuesMetaActionRequirements(graph: Graph, card: Card, nextConfig: Json
       const action = actions[name];
       if (action !== undefined) requirements.push(...actionRunNeeds(graph, card, name, action));
     }
+  }
   return requirements;
 }
 
@@ -638,11 +645,13 @@ function validateValuesMetaActions(card: Card | null, nextConfig: JsonObject): v
     }
 }
 
-function keyActionRequirements(graph: Graph, call: AnyCall): Requirement[] {
+function keyActionRequirements(graph: Graph, caller: Caller, call: AnyCall, now: number): Requirement[] {
   if (call.op !== "card.set_capability" || call.input.capability !== "values_meta") return [];
   const card = graph.cards.get(call.input.cardId);
   if (card === undefined) return [];
-  return valuesMetaActionRequirements(graph, card, call.input.config);
+  return valuesMetaActionRequirements(graph, card, call.input.config, (key) =>
+    seesKey(graph, caller.memberId, card.id, key, now, caller.passkey),
+  );
 }
 
 /**

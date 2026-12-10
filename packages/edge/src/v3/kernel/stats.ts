@@ -6,6 +6,7 @@
 //   no Undo and no reconcile. A write happens only when the stored map changes.
 import {
   CardHealthSchema,
+  EVERYONE_MEMBER_ID,
   STATS_WINDOWS,
   cardTarget,
   decodeStatsOpInput,
@@ -114,6 +115,8 @@ export async function runStats(
   const runtime = plugins.stats;
   if (runtime === undefined)
     throw new OpFailure("not-found", `No op ${name}: this kitshn takes no machines.`);
+  if (caller.memberId === EVERYONE_MEMBER_ID)
+    throw new OpFailure("refused", "Only a signed-in Member reads stats.");
   const input = decodeOr(() => decodeStatsOpInput(name, rawInput));
   const sql = storage.sql;
   const requirements = [{ ...cardTarget(input.cardId), level: "view" as const, op: name }];

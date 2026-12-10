@@ -86,7 +86,10 @@ const LABEL = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
 /** The most bytes of an answer of `local_mesh_fetch` that it reads, so one page never floods the context of an agent. */
 const FETCH_TEXT_MAX = 64 * 1024;
 /** The methods that the input schema of `local_mesh_fetch` names. */
-const FETCH_METHODS: readonly string[] = LOCAL_TOOLS[1].inputSchema.properties.method.enum;
+const FETCH_METHODS: readonly string[] = (() => {
+  const tool = LOCAL_TOOLS.find((each) => each.name === "local_mesh_fetch");
+  return tool && "method" in tool.inputSchema.properties ? tool.inputSchema.properties.method.enum : [];
+})();
 
 /** The text of the first `FETCH_TEXT_MAX` bytes of a body: it reads no more, and cancels the rest. */
 async function headText(body: ReadableStream<Uint8Array> | null): Promise<string> {
