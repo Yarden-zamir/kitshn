@@ -26,7 +26,19 @@ import {
   cardLook,
   type JsonObject,
 } from "@kitshn/core/client";
-import { DEMO_VIEWER, demoAsks, demoMoveAsks, demoSource } from "../ask/demo.ts";
+import { DEMO_VIEWER, demoMoveAsks, demoSource } from "../ask/demo.ts";
+import {
+  addDemoAsk,
+  answerDemoAsk,
+  isDemoQueueEvent,
+  readDemoQueue,
+  resetDemoQueue,
+  unanswered,
+  type DemoAnswer,
+} from "../ask/demo-queue.ts";
+import { statusAt } from "../ask/model.ts";
+import { actionOp, type RunAction } from "./actions.ts";
+import { cardOpGate, moveGate } from "./impact.ts";
 import type { AskView } from "../ask/model.ts";
 import { PluginOpRefused, resultNotice } from "../lib/op.ts";
 import { demoPanelsSource } from "../panels/demo.ts";
@@ -558,7 +570,37 @@ function describe(call: Call): Pick<DemoChange, "summary" | "memberName" | "card
   return { summary: [call.name, ...words].join(" "), memberName: "you", cards };
 }
 
-/** Three changes from before the demo opened. Their Undo restores the opening map. */
+/**
+ * The map after undoing one change whose map went from `before` to `after`, with every later change kept: what it added
+ * goes, what it deleted comes back, and what it changed goes back to `before`. A row that a later change also touched
+ * goes back to `before` too.
+ */
+export function revertChange(current: GraphInput, before: GraphInput, after: GraphInput): GraphInput {
+  const revert = <T extends { readonly id: string }>(
+    now: readonly T[],
+    was: readonly T[],
+    then: readonly T[],
+  ) => {
+    const wasById = new Map(was.map((row) => [row.id, row]));
+    const thenById = new Map(then.map((row) => [row.id, row]));
+    const kept = now.flatMap((row) => {
+      const old = wasById.get(row.id);
+      if (old === undefined) return thenById.has(row.id) ? [] : [row];
+      return [JSON.stringify(old) === JSON.stringify(thenById.get(row.id)) ? row : old];
+    });
+    const present = new Set(kept.map((row) => row.id));
+    const back = was.filter((row) => !thenById.has(row.id) && !present.has(row.id));
+    return [...kept, ...back];
+  };
+  return {
+    rooms: revert(current.rooms, before.rooms, after.rooms),
+    cards: revert(current.cards, before.cards, after.cards),
+    wires: revert(current.wires, before.wires, after.wires),
+    members: revert(current.members, before.members, after.members),
+  };
+}
+
+/** Three changes from before the demo opened. Their Undo reverts each of them on the map as it is now. */
 const seedLog = (now: number, opening: GraphInput): DemoChange[] => {
   const without = (patch: Partial<Pick<GraphInput, "rooms" | "wires">>): GraphInput => ({
     ...opening,
@@ -689,10 +731,11 @@ export function demoRoomsSource({
   };
   const paused = () => snapshot.pauseMode !== "off";
   let layout = readDemoLayout();
-  const history = new Map<ChangeId, RoomsSnapshot>();
+  /** The changes that Undo may still revert. */
+  const undoable = new Set<ChangeId>();
   /** What the History panel lists, newest last. */
   const log: DemoChange[] = seedLog(Date.now(), snapshot.graph);
-  for (const entry of log) history.set(entry.id as ChangeId, snapshot);
+  for (const entry of log) undoable.add(entry.id as ChangeId);
   const listeners = new Set<(event: LiveEvent) => void>();
   let ids = 0;
   let joinCodes = 0;
@@ -707,7 +750,7 @@ export function demoRoomsSource({
   ): ChangeId => {
     ids += 1;
     const changeId = `change-${ids}` as ChangeId;
-    history.set(changeId, snapshot);
+    undoable.add(changeId);
     log.push({ ...entry, id: changeId, at: Date.now(), undoes, before: snapshot.graph, after: next.graph });
     snapshot = next;
     emit({ type: "graph.changed", changeId });
@@ -936,21 +979,124 @@ export function demoRoomsSource({
     const at = list.findIndex((ask) => ask.id === askId);
     return at < 0 ? null : (list.splice(at, 1)[0] ?? null);
   };
-  const askSource = demoSource();
+  // A new demo map starts a new Ask queue, which `/ask/<askId>?demo=1` shares (demo-queue.ts).
+  resetDemoQueue();
+  const askSource = demoSource({ moves: withMoves });
   const jobs = demoJobs(wait);
+  /** What an approved Ask of this map runs, as the caller retries it once the Ask is approved. */
+  const onApproved = new Map<string, () => void>();
+  /** The Asks of the queue whose answer this map has acted on. */
+  const settled = new Set<string>();
+  let asked = 0;
 
-  const run = (call: Call): OpResult<OpName> => {
+  /** An Ask that the demo viewer makes: it waits in the shared queue until someone answers it. */
+  const makeAsk = (
+    op: string,
+    level: AskView["level"],
+    command: string,
+    target: { readonly cardId: CardId; readonly roomId: RoomId },
+    approver: string,
+    intent: string | null,
+    retry: () => void,
+  ): OpResult<OpName> => {
+    asked += 1;
+    const card = snapshot.graph.cards.find((each) => each.id === target.cardId);
+    const room = snapshot.graph.rooms.find((each) => each.id === target.roomId);
+    const askId = `ask-demo-${asked}` as AskView["id"];
+    addDemoAsk({
+      id: askId,
+      caller: { id: DEMO_VIEWER, name: "you", verifier: "person" },
+      approver,
+      card: card === undefined ? null : { id: card.id, name: cardFace(card).title },
+      room: room === undefined ? null : { id: room.id, name: room.name },
+      op,
+      level,
+      command,
+      intent,
+      requested: "once",
+      needsPasskey: false,
+      expiresAt: Date.now() + HOUR,
+      state: { status: "pending" },
+      placeRunsOn: null,
+      choices: null,
+      chosenPlaceId: null,
+      deploy: null,
+    });
+    onApproved.set(askId, retry);
+    emit({ type: "ask.created", askId });
+    return { ok: false, askId };
+  };
+
+  /** Acts on an answer of the queue: an approved Ask runs its call once, and the map hears that it is answered. */
+  const settle = (askId: string, answer: DemoAnswer) => {
+    if (settled.has(askId)) return;
+    settled.add(askId);
+    const queued =
+      drop(moves.toAnswer, askId) ?? readDemoQueue().made.find((ask) => ask.id === askId) ?? null;
+    // The demo agent retries an approved move at once, as an agent does after `ask.read` says approved.
+    const move = queued === null ? null : moveInput(queued);
+    if (answer === "approved" && !onApproved.has(askId) && move?.kind === "card")
+      run({ name: "card.move", input: { cardId: move.id, toRoomId: move.to } }, true);
+    if (answer === "approved") onApproved.get(askId)?.();
+    onApproved.delete(askId);
+    emit({ type: "ask.answered", askId: askId as AskView["id"], state: answer });
+  };
+
+  /** A demo Action asks first when the one rule says so, as `action.<name>` does on the Worker. */
+  const runAction: RunAction = async (cardId, action, params, opts) => {
+    const graph = buildGraph(snapshot.graph);
+    const card = graph.cards.get(cardId);
+    const options = { complete: true, pauseMode: snapshot.pauseMode };
+    const op = actionOp(action.name);
+    if (
+      card !== undefined &&
+      cardOpGate(graph, DEMO_VIEWER, card, action.level, op, Date.now(), options).kind === "ask"
+    ) {
+      await wait();
+      const gate = cardOpGate(graph, DEMO_VIEWER, card, action.level, op, Date.now(), options);
+      return makeAsk(
+        op,
+        action.level,
+        `${op} ${JSON.stringify({ cardId, params })}`,
+        { cardId, roomId: card.roomId },
+        (gate.kind === "ask" ? gate.approverName : undefined) ?? "an owner",
+        opts.intent ?? null,
+        () => void jobs.run(cardId, action, params, opts),
+      );
+    }
+    return jobs.run(cardId, action, params, opts);
+  };
+
+  /** `approved`: the caller retries a call whose Ask was approved, so it runs with no second Ask. */
+  const run = (call: Call, approved = false): OpResult<OpName> => {
     if (call.name === "ask.cancel") {
-      if (drop(moves.mine, call.input.askId) === null)
+      const queue = readDemoQueue();
+      const inQueue =
+        queue.made.some((ask) => ask.id === call.input.askId) &&
+        queue.answers[call.input.askId] === undefined;
+      if (drop(moves.mine, call.input.askId) === null && !inQueue)
         return refuse("not-found", `No Ask ${call.input.askId}.`);
+      if (inQueue) {
+        settled.add(call.input.askId);
+        onApproved.delete(call.input.askId);
+        answerDemoAsk(call.input.askId, "denied");
+      }
       emit({ type: "ask.answered", askId: call.input.askId, state: "denied" });
       return { ok: true, data: {} };
     }
     if (call.name === "change.undo") {
-      const before = history.get(call.input.changeId);
-      if (!before) return refuse("not-found", `No change ${call.input.changeId}.`);
-      history.delete(call.input.changeId);
-      return { ok: true, data: { changeId: commit({ ...before, pauseMode: snapshot.pauseMode }, call) } };
+      const entry = log.find((each) => each.id === call.input.changeId);
+      if (!entry || !undoable.has(call.input.changeId))
+        return refuse("not-found", `No change ${call.input.changeId}.`);
+      // Undo reverts this change only: the changes after it stay.
+      const graph = revertChange(snapshot.graph, entry.before, entry.after);
+      try {
+        buildGraph(graph);
+      } catch {
+        return refuse("refused", "A later change depends on this one, so it cannot be undone alone.");
+      }
+      undoable.delete(call.input.changeId);
+      return { ok: true, data: { changeId: commit({ ...snapshot, graph }, call) } };
     }
     if (call.name === "pause.set") {
       snapshot = { ...snapshot, pauseMode: pauseModeOf(call.input) };
@@ -979,6 +1125,30 @@ export function demoRoomsSource({
     if (deleteRefusal !== null) return refuse("invalid", deleteRefusal);
     const k105 = k105Refusal(snapshot, call, Date.now());
     if (k105 !== null) return refuse("k105", k105);
+    // As the Worker: a move that the one rule answers with an Ask waits for its answer, and changes nothing yet.
+    if (call.name === "card.move" && !approved) {
+      const graph = buildGraph(snapshot.graph);
+      const card = graph.cards.get(call.input.cardId);
+      const gate =
+        card === undefined
+          ? null
+          : moveGate(graph, DEMO_VIEWER, [card], call.input.toRoomId, Date.now(), {
+              complete: true,
+              pauseMode: snapshot.pauseMode,
+            });
+      if (card !== undefined && gate?.kind === "ask") {
+        const input = { cardId: call.input.cardId, toRoomId: call.input.toRoomId };
+        return makeAsk(
+          "card.move",
+          "control",
+          `card.move ${JSON.stringify(input)}`,
+          { cardId: card.id, roomId: card.roomId },
+          gate.approverName ?? "an owner",
+          null,
+          () => void run({ name: "card.move", input }, true),
+        );
+      }
+    }
     ids += 1;
     const newId = `demo-${ids}`;
     const next = applyCall(snapshot, call, newId);
@@ -1008,12 +1178,23 @@ export function demoRoomsSource({
     subscribe(onEvent, onStatus) {
       listeners.add(onEvent);
       onStatus("open");
-      if (!live) return () => listeners.delete(onEvent);
+      // An answer on `/ask/<askId>?demo=1` in another tab lands here.
+      const onStorage = (event: StorageEvent) => {
+        if (!isDemoQueueEvent(event)) return;
+        for (const [askId, answer] of Object.entries(readDemoQueue().answers)) settle(askId, answer);
+      };
+      window.addEventListener("storage", onStorage);
+      if (!live)
+        return () => {
+          listeners.delete(onEvent);
+          window.removeEventListener("storage", onStorage);
+        };
       const ask = setTimeout(() => onEvent({ type: "ask.created", askId: "ask-deploy" }), DEMO_ASK_DELAY_MS);
       let stopJob = () => {};
       const job = setTimeout(() => (stopJob = demoJob(onEvent)), DEMO_JOB_DELAY_MS);
       return () => {
         listeners.delete(onEvent);
+        window.removeEventListener("storage", onStorage);
         clearTimeout(ask);
         clearTimeout(job);
         stopJob();
@@ -1021,20 +1202,9 @@ export function demoRoomsSource({
     },
     asks: {
       ...askSource,
-      load: async (askId) => [...(await askSource.load(askId)), ...moves.toAnswer],
       async answer(input, options) {
-        const answered = drop(moves.toAnswer, input.askId);
-        // The demo agent retries an approved move at once, as an agent does after `ask.read` says approved.
-        const move = answered === null ? null : moveInput(answered);
-        if (input.answer === "approve" && move?.kind === "card")
-          run({ name: "card.move", input: { cardId: move.id, toRoomId: move.to } });
         const result = await askSource.answer(input, options);
-        if (answered !== null)
-          emit({
-            type: "ask.answered",
-            askId: input.askId,
-            state: input.answer === "approve" ? "approved" : "denied",
-          });
+        settle(input.askId, input.answer === "approve" ? "approved" : "denied");
         return result;
       },
     },
@@ -1060,18 +1230,23 @@ export function demoRoomsSource({
           }))
           .reverse(),
     }),
-    inbox: async () => [
-      ...demoAsks(Date.now()).filter((ask) => ask.state.status === "pending"),
-      ...moves.toAnswer,
+    // The Inbox and `/ask` read one queue. The Inbox holds the Asks that wait for you; the Asks that you made wait for
+    // their approver, whom `/ask/<askId>?demo=1` plays.
+    inbox: async () =>
+      (await askSource.load(null as never)).filter(
+        (ask) => ask.caller.id !== DEMO_VIEWER && statusAt(ask, Date.now()) === "pending",
+      ),
+    mine: async () => [
+      ...moves.mine,
+      ...unanswered(readDemoQueue().made).filter((ask) => ask.caller.id === DEMO_VIEWER),
     ],
-    mine: async () => [...moves.mine],
     // The demo plays live logs on each app card, as the Worker serves logs only there (K-1802).
     logs: (card) => (appKindOf(cardLook(card)) === null ? null : demoLogs(card.id)),
     apps: demoAppOps(wait, () => snapshot.graph),
     jobs,
-    runAction: jobs.run,
-    actionSchedules: demoActionSchedules(wait),
-    events: demoEvents(wait),
+    runAction,
+    actionSchedules: demoActionSchedules(wait, jobs.runs),
+    events: demoEvents(wait, Date.now(), paused),
     stores,
     recipes: demoRecipes(wait),
     devices,

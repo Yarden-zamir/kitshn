@@ -9,6 +9,7 @@ import type {
   HookDelivery,
   KvEntry,
   Json,
+  QueryResult,
   SiteRow,
   SitesSource,
 } from "../viewers/active-site.ts";
@@ -194,16 +195,10 @@ export function demoSites({ wait, graph, paused, configure }: DemoSitesOptions):
       site(cardId);
       rows = rows.filter((each) => !(each.collection === collection && each.id === id));
     },
-    async sql(cardId) {
+    async sql(cardId, sql) {
       await wait();
       site(cardId);
-      // The demo runs no SQLite: every query answers the row count of each collection.
-      const counts = new Map<string, number>();
-      for (const each of rows) counts.set(each.collection, (counts.get(each.collection) ?? 0) + 1);
-      return {
-        rows: [...counts].map(([collection, count]) => ({ collection, rows: count })),
-        truncated: false,
-      };
+      return demoSql(rows, sql);
     },
     async uploadStats(cardId) {
       await wait();
@@ -265,5 +260,45 @@ export function demoSites({ wait, graph, paused, configure }: DemoSitesOptions):
         else state.set(cardId, imported);
       return { kv: snapshot.kv?.length ?? 0, rows: snapshot.rows?.length ?? 0 };
     },
+  };
+}
+
+/**
+ * The demo runs no SQLite. It answers two simple queries from its rows: the count by collection, and
+ * `SELECT * FROM rows [WHERE collection = '<name>'] [LIMIT <n>]`. Any other query answers one row that says so, so a
+ * sample never passes for the result of the query.
+ */
+export function demoSql(rows: readonly SiteRow[], sql: string): QueryResult {
+  const text = sql.toLowerCase().split(" ").filter(Boolean).join(" ");
+  if (text.includes("count(") && text.includes("group by collection")) {
+    const counts = new Map<string, number>();
+    for (const each of rows) counts.set(each.collection, (counts.get(each.collection) ?? 0) + 1);
+    return {
+      rows: [...counts].map(([collection, count]) => ({ collection, rows: count })),
+      truncated: false,
+    };
+  }
+  if (text.startsWith("select * from rows")) {
+    const quoted = text.split("collection = '")[1];
+    const collection = quoted === undefined ? null : quoted.slice(0, quoted.indexOf("'"));
+    const limit = Number(text.split(" limit ")[1] ?? "500");
+    const found = rows.filter((each) => collection === null || each.collection === collection);
+    const shown = found.slice(0, Number.isInteger(limit) && limit >= 0 ? Math.min(limit, 500) : 500);
+    return {
+      rows: shown.map((each) => ({
+        id: each.id,
+        collection: each.collection,
+        data: JSON.stringify(each.data),
+      })),
+      truncated: shown.length < found.length && shown.length === 500,
+    };
+  }
+  return {
+    rows: [
+      {
+        demo: "The demo runs no SQLite, so this is no result of your query. Try SELECT * FROM rows WHERE collection = 'guestbook' LIMIT 10.",
+      },
+    ],
+    truncated: false,
   };
 }

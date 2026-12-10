@@ -63,6 +63,7 @@ import {
   type Activity,
 } from "../rooms/activity.ts";
 import { AccessMatrix } from "../rooms/AccessMatrix.tsx";
+import { CardAbout } from "../rooms/CardAbout.tsx";
 import { CardCapabilities } from "../rooms/CardCapabilities.tsx";
 import { CardOps } from "../rooms/AppOps.tsx";
 import { CardEvents } from "../rooms/CardEvents.tsx";
@@ -929,6 +930,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
                 source={source.asks}
                 graph={ready}
                 complete={snapshot.admin}
+                graphInput={snapshot.graph}
                 onClose={() => setInboxOpen(false)}
               />
             )}
@@ -1322,6 +1324,14 @@ function CardPanel({
             read={statsRead(graph, snapshot.viewer, card.id, "compose.stats", now)}
           />
         )}
+        <CardAbout
+          card={card}
+          graph={graph}
+          viewer={snapshot.viewer}
+          now={now}
+          gateOptions={gateOpts}
+          store={store}
+        />
         <CardCapabilities card={card} graph={graph} viewer={snapshot.viewer} now={now} store={store} />
         <AccessMatrix
           graph={graph}

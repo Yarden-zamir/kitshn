@@ -384,7 +384,7 @@ describe("Inbox", () => {
 });
 
 describe("card menu", () => {
-  it("opens on right-click with Open, Access Matrix, Move to… and Copy address, and no public shortcut", async () => {
+  it("opens on right-click with Open, Rename, Access Matrix, Move to… and Copy address, and no public shortcut", async () => {
     const { call } = renderApp();
     await room("Games");
     fireEvent.contextMenu(tile(/^riffle/), { clientX: 40, clientY: 40 });
@@ -393,7 +393,15 @@ describe("card menu", () => {
       within(menu)
         .getAllByRole("menuitem")
         .map((item) => item.textContent),
-    ).toEqual(["Open", "Access Matrix", "Move to…", "View history", "Copy address", "Delete card"]);
+    ).toEqual([
+      "Open",
+      "Rename or edit notes",
+      "Access Matrix",
+      "Move to…",
+      "View history",
+      "Copy address",
+      "Delete card",
+    ]);
     await userEvent.keyboard("{Escape}");
 
     await userEvent.click(screen.getByRole("button", { name: "Actions for riffle" }));
@@ -406,8 +414,10 @@ describe("card menu", () => {
     // Games asks dana: an empty Why sends the move with no intent.
     await userEvent.click(within(await dialog("Ask dana")).getByRole("button", { name: "Send Ask" }));
     expect(call).toHaveBeenCalledWith("card.move", { cardId: "riffle", toRoomId: "games" });
+    // The move waits for dana as a pending Ask: its ghost shows in Games and the card stays.
+    expect(await screen.findByRole("button", { name: /^riffle waits to move into Games/ })).toBeTruthy();
 
-    fireEvent.contextMenu(tile(/^riffle/), { clientX: 40, clientY: 40 });
+    fireEvent.contextMenu(tile(/^riffle, /), { clientX: 40, clientY: 40 });
     await userEvent.click(screen.getByRole("menuitem", { name: "Access Matrix" }));
     expect(await dialog("Access for riffle")).toBeTruthy();
   });
@@ -584,6 +594,20 @@ describe("⌘K palette", () => {
     ).toEqual(["New Room"]);
     await userEvent.keyboard("{Enter}");
     expect(await dialog("New Room")).toBeTruthy();
+  });
+
+  it("ranks a panel whose name is the query above one that only lists it as a keyword", async () => {
+    renderApp();
+    await room("Games");
+    fireEvent.keyDown(window, { key: "k", metaKey: true });
+    const palette = await dialog("Command palette");
+    await userEvent.type(within(palette).getByRole("combobox"), "Machines");
+    const options = within(palette)
+      .getAllByRole("option")
+      .map((option) => option.textContent);
+    expect(options[0]).toBe("Open Machines");
+    expect(options).toContain("Open Who");
+    expect(within(palette).getAllByRole("option")[0]?.getAttribute("aria-selected")).toBe("true");
   });
 
   it("opens the Plugins panel with Open Plugins", async () => {

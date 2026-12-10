@@ -72,7 +72,7 @@ import {
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 import * as store from "../db/store.ts";
-import { ACCESS_KIND } from "../migrate/import.ts";
+import { ACCESS_KIND } from "./kinds.ts";
 import { appKey } from "../reconcile/plan.ts";
 import { CardIdSchema, PluginError, callOp, type Need, type Plugin } from "../plugins/contract.ts";
 import { appendJobOutput, readJobOutputState } from "./deploy.ts";

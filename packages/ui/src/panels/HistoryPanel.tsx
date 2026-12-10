@@ -43,7 +43,17 @@ import { cardFace } from "../rooms/face.ts";
 import type { GateOptions } from "../rooms/impact.ts";
 import { hasOutput, jobGate, outputOp, type JobsSource } from "../rooms/jobs.ts";
 import { HistoryDetail } from "./HistoryDetail.tsx";
-import { ago, duration, fullTime, groupByDay, jobDuration, matches, statusTag, tileOf } from "./history.ts";
+import {
+  ago,
+  askHref,
+  duration,
+  fullTime,
+  groupByDay,
+  jobDuration,
+  matches,
+  statusTag,
+  tileOf,
+} from "./history.ts";
 import { messageOf } from "./load.tsx";
 import type { HistoryResponse, PanelsSource } from "./source.ts";
 import "./history.css";
@@ -859,7 +869,7 @@ function QuickAction({ item, label, graph, viewer, now, gateOptions, onToggle }:
     ) : null;
   if (item.kind === "ask")
     return item.state === "pending" && item.readable ? (
-      <a className="btn sm" href={`/ask/${encodeURIComponent(item.askId)}`} target="_blank" rel="noreferrer">
+      <a className="btn sm" href={askHref(item.askId)} target="_blank" rel="noreferrer">
         Review ↗
       </a>
     ) : null;

@@ -1,8 +1,9 @@
 // The Inbox overlay embeds the same Approval flow as the mobile `/ask/<askId>` route (ApprovalCard, Undo
-// window, auto-advance, revoke), and the bottom-right toast announces a new Ask on desktop.
-import type { Graph } from "@kitshn/core/client";
+// window, auto-advance, revoke, the first-deploy review), and the bottom-right toast announces a new Ask on desktop.
+import type { Graph, GraphInput } from "@kitshn/core/client";
 import { createPortal } from "react-dom";
 import { AskApp } from "../ask/AskApp.tsx";
+import DeployAsk from "../ask/DeployAsk.tsx";
 import { targetName, type AskView } from "../ask/model.ts";
 import type { AskSource } from "../ask/source.ts";
 import { OverlayPanel } from "../primitives/OverlayPanel.tsx";
@@ -17,11 +18,14 @@ export interface InboxPanelProps {
   readonly graph: Graph;
   /** Whether `graph` is the whole map (`snapshot.admin`). */
   readonly complete: boolean;
+  /** The map as the snapshot holds it, for the access diff of a first deploy. */
+  readonly graphInput: GraphInput;
   readonly onClose: () => void;
 }
 
-export function InboxPanel({ asks, source, graph, complete, onClose }: InboxPanelProps) {
+export function InboxPanel({ asks, source, graph, complete, graphInput, onClose }: InboxPanelProps) {
   const first = asks[0];
+  const loadMap = async () => ({ graph: graphInput, complete });
   return (
     <OverlayPanel heading="Inbox" onClose={onClose}>
       {first ? (
@@ -29,6 +33,8 @@ export function InboxPanel({ asks, source, graph, complete, onClose }: InboxPane
           <AskApp
             askId={first.id}
             source={source}
+            // The same Room, Wires, access diff and env review as `/ask/<askId>`.
+            deployOf={(props) => <DeployAsk {...props} loadMap={loadMap} />}
             moveOf={(ask, now) => {
               const move = moveOfAsk(graph, ask, false);
               return move && <PendingMoveDiff graph={graph} complete={complete} move={move} now={now} />;

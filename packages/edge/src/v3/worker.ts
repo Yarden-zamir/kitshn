@@ -1,7 +1,7 @@
 // The production v3 Worker (roadmap WP5.2): the kernel routes behind the identity verifiers, one KitshnV3 Durable
 // Object with the five built-in edge plugins from the bindings, the daemon link, and, on localhost only, a dev
-// identity and the demo map. It replaces the v2 Worker in place: the same script name, the same `KITSHN` binding of the
-// `Kitshn` class, and a Durable Object that imports its v2 state on its first start (`startStorage`).
+// identity and the demo map. It kept the script name and the `KITSHN` binding of the `Kitshn` class of the v2 Worker
+// that it replaced in place.
 import { contentSecurityPolicy } from "./kernel/library.ts";
 import { escapeHtml } from "./kernel/html.ts";
 import { seedDemoV3 } from "./demo/seed.ts";
@@ -10,7 +10,7 @@ import type { AccountApi, CloudflareConfig } from "./kernel/cloudflare.ts";
 import { DEVICE_JOIN_PATH, routeJoin } from "./kernel/join.ts";
 import { placeMachines, type ConnectConfig } from "./kernel/connect.ts";
 import { parseExtraZones } from "./kernel/hosts.ts";
-import { ACCESS_KIND } from "./migrate/import.ts";
+import { ACCESS_KIND } from "./kernel/kinds.ts";
 import { appKey } from "./reconcile/plan.ts";
 import { KitshnV3 } from "./kernel/do.ts";
 import type { BucketLister } from "./kernel/backup.ts";

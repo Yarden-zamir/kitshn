@@ -54,9 +54,8 @@ import {
   type AttestPayload,
 } from "@kitshn/core/attest";
 import { Option, Schema } from "effect";
-import { V3_VERSION_KEY, migrateV3 } from "../db/schema.ts";
+import { migrateV3 } from "../db/schema.ts";
 import * as store from "../db/store.ts";
-import { ACCESS_KIND, importV2, upgradeImportedV2 } from "../migrate/import.ts";
 import { SITE_RETENTION_MS, deletedSites, forgetDeletedSite, nextSitePurge } from "./site-retention.ts";
 import type { ContentAudiences, ContentLogin } from "../plugins/cf-access.ts";
 import { PluginError, isPluginOff, type Plugin, type PluginOff } from "../plugins/contract.ts";
@@ -450,81 +449,6 @@ const anonymousAnswer = (outcome: OpOutcome) =>
     ? error(403, "refused", "Everyone holds no such call. Sign in and call /op instead.")
     : answer(outcome);
 
-const count = (sql: SqlStorage, query: string, ...bindings: SqlStorageValue[]) =>
-  sql.exec<{ n: number }>(query, ...bindings).one().n;
-
-/**
- * Cutover (docs/v3/architecture.md section 7): the first start of v3 code on the live v2 Durable Object imports the v2
- * state in place, before `migrateV3` meets the v2 tables of the same names (such as `jobs`). A failed import throws and
- * rolls back, so the object never serves half of the v2 state.
- */
-export function startStorage(storage: DurableObjectStorage, now: number): void {
-  const sql = storage.sql;
-  const tables = new Set(
-    sql
-      .exec<{ name: string }>(
-        "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('meta', 'resources')",
-      )
-      .toArray()
-      .map((row) => row.name),
-  );
-  const isV3 = tables.has("meta") && store.getMeta(sql, V3_VERSION_KEY) !== null;
-  if (!isV3 && tables.has("resources")) {
-    const report = importV2(storage, now);
-    if (report.status !== "imported")
-      throw new Error(`The Durable Object has v2 tables, but the v2 import says ${report.status}.`);
-    console.log(
-      JSON.stringify({
-        event: "v3-import",
-        v2SchemaVersion: report.v2SchemaVersion,
-        rooms: count(sql, "SELECT count(*) AS n FROM rooms"),
-        cards: count(sql, "SELECT count(*) AS n FROM cards"),
-        members: count(sql, "SELECT count(*) AS n FROM members"),
-        wires: count(sql, "SELECT count(*) AS n FROM wires"),
-        adopted: count(sql, "SELECT count(*) AS n FROM cf_objects WHERE kind = ?", ACCESS_KIND),
-        unmapped: report.unmapped.length,
-      }),
-    );
-  }
-  migrateV3(storage);
-  // A failed upgrade rolls back and leaves the older import, which serves as before; the next start tries again.
-  try {
-    const upgrade = upgradeImportedV2(storage, now);
-    if (upgrade.status === "upgraded")
-      console.log(
-        JSON.stringify({
-          event: "v3-native-upgrade",
-          written: upgrade.written,
-          removedWires: upgrade.removedWires,
-          kept: upgrade.kept,
-          cards: count(sql, "SELECT count(*) AS n FROM cards"),
-          wires: count(sql, "SELECT count(*) AS n FROM wires"),
-        }),
-      );
-  } catch (upgradeError) {
-    console.error(
-      JSON.stringify({
-        event: "v3-native-upgrade-failed",
-        error: upgradeError instanceof Error ? upgradeError.message : String(upgradeError),
-      }),
-    );
-  }
-}
-
-/**
- * Cutover: a v2 Hibernatable WebSocket that was open before the v3 code start carries neither `DAEMON_TAG` nor
- * `TAB_TAG`. The auto response answers its pings without waking the object, so it would stay open, and its daemon
- * offline, for good. 1012 makes the daemon connect again at once, onto v3, where it takes its update (K-627).
- * It goes with the v2 importer.
- */
-export function closeUntagged(ctx: DurableObjectState): void {
-  for (const socket of ctx.getWebSockets()) {
-    const tags = ctx.getTags(socket);
-    if (!tags.includes(DAEMON_TAG) && !tags.includes(TAB_TAG))
-      socket.close(1012, "Reconnecting after v3 upgrade.");
-  }
-}
-
 /** The answer of `actionWebhook`: a started Job, or why none started. */
 export type WebhookAnswer = {
   readonly status: number;
@@ -556,12 +480,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     // Synchronous, so it ends before the object takes any event; no blockConcurrencyWhile is needed.
-    startStorage(ctx.storage, Date.now());
+    migrateV3(ctx.storage);
     // The zones come from the Worker settings, which change only with a deploy, and a deploy starts a new object.
     syncZoneCards(ctx.storage.sql, this.zones());
     // A daemon's keepalive on `/connect` gets its answer without waking the object. Tabs send none.
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair(CONNECT_PING, CONNECT_PONG));
-    closeUntagged(ctx);
     // A deploy restarts the object and may drop an alarm that was set. Arm it again before the first event; the await
     // lets a subclass set its fields first, since `scheduleAlarm` reads its settings.
     void ctx.blockConcurrencyWhile(async () => {

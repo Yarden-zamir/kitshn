@@ -645,7 +645,7 @@ export const WorkerMessage = Schema.Union([
   }),
   Schema.Struct({ type: Schema.Literal("request-answer"), requestId: Text, error: Schema.NullOr(Text) }),
   /**
-   * Capability 3, protocol 3.1: the answer to each `exposures` report that names a plugin. `accepted` holds the tunnel
+   * The answer to each `exposures` report. `accepted` holds the tunnel
    * hostnames that the Worker keeps for the reconciler. `dropped` holds each one that it refused, and why. Hostnames
    * are lowercase.
    */
@@ -1138,7 +1138,7 @@ export type DaemonToPlugin =
   /**
    * What kitshn did with the last `expose` list of this plugin: the hostnames that it keeps, and each one that it
    * dropped with the reason (such as a hostname that another card holds). It comes after `register` when the daemon
-   * knows an outcome, and each time the outcome changes. A Worker older than protocol 3.1 sends none.
+   * knows an outcome, and each time the outcome changes.
    */
   | ({ readonly type: "exposures-changed" } & ExposureOutcome)
   | {

@@ -15,7 +15,7 @@ export const PROXY_METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"] a
 export type ProxyMethod = (typeof PROXY_METHODS)[number];
 /** `MAX_FIXED_HEADERS`. */
 export const MAX_FIXED_HEADERS = 16;
-/** `MESH_PORT` of packages/daemon/src/v3/mesh.ts: the port of the loopback mesh with `KITSHN_MESH_PORT=on`. */
+/** `MESH_PORT` of packages/daemon/src/v3/mesh.ts: the default port of the loopback mesh. */
 export const MESH_PORT = 4783;
 
 export interface EndpointAuth {

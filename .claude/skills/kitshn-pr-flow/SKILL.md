@@ -8,7 +8,7 @@ description: Take a kitshn v3 change from its branch to a merged PR. Self-save w
 The workflow overview is in `docs/v3/WORKFLOW.md`. Follow these steps in order.
 
 1. **Start in your isolated worktree** branched from `origin/main`.
-2. **Self-save early:** in the first minutes, commit a short `PLAN.md` (your steps + files you own), push, and open a **draft PR** targeting `main` (`--base main`) with a task checklist. Push after each step that builds and tick its checklist item. **Delete `PLAN.md` before your final commit.**
+2. **Self-save early:** in the first minutes, commit a short `PLAN.md` (your steps + the files you expect to touch), push, and open a **draft PR** targeting `main` (`--base main`) with a task checklist. Push after each step that builds and tick its checklist item. **Delete `PLAN.md` before your final commit.**
    - If you are a restarted agent, read your branch, `PLAN.md`, and PR checklist first.
 3. **Follow the specs & skills:**
    - Architecture & pillars: `docs/v3/pillars.md`, `docs/v3/architecture.md`, `docs/v3/roadmap.md`.

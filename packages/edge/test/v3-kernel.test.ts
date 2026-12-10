@@ -50,7 +50,6 @@ import { seedDemoV3, DEMO_OWNER_EMAIL } from "../src/v3/demo/seed.ts";
 import { fingerprintOf, newMachineKey, openJoin } from "@kitshn/core/machine";
 import { findLeaf, loadGraph } from "../src/v3/kernel/graph.ts";
 import * as store from "../src/v3/db/store.ts";
-import { readV3GraphInput } from "../src/v3/migrate/graph.ts";
 import { generateVapidJwk, vapidKey } from "../src/v3/kernel/push.ts";
 import type { AskView } from "../src/v3/kernel/asks.ts";
 import { ASK_DURATION_HEADER, INPUT_HEADER } from "../src/v3/kernel/do.ts";
@@ -5154,19 +5153,19 @@ describe("the top Room with the live Wire shapes", () => {
 
   it("loads a map that still holds the old admin card, and deletes the card with its Wires", async () => {
     const object = await seedLive();
-    const input = await inDb(object, (sql) => readV3GraphInput(sql));
-    expect(validateGraph(input)).toEqual([]);
-    expect(checkK105(buildGraph(input), Date.now())).toMatchObject({ ok: true, owners: ["ana", "zoe"] });
+    // `loadGraph` throws on a graph that does not validate.
+    const graph = await inDb(object, (sql) => loadGraph(sql));
+    expect(checkK105(graph, Date.now())).toMatchObject({ ok: true, owners: ["ana", "zoe"] });
     const before = (await (await request(object, "ana", "/api/state")).json()) as V3State;
     expect(before.cards.map((card) => card.id)).toContain(OLD_ADMIN);
 
     // The old card is a plain card now: a holder of `ops: ["*"]` deletes it, as the owner does in manual step 2.
     const deleted = await op(object, callers.Phone, "card.delete", { cardId: OLD_ADMIN });
     expect(deleted.body).toMatchObject({ ok: true });
-    const after = await inDb(object, (sql) => readV3GraphInput(sql));
-    expect(after.cards.map((card) => card.id)).not.toContain(OLD_ADMIN);
-    expect(after.wires.filter((each) => each.targetId === OLD_ADMIN)).toEqual([]);
-    expect(checkK105(buildGraph(after), Date.now())).toMatchObject({ ok: true });
+    const after = await inDb(object, (sql) => loadGraph(sql));
+    expect([...after.cards.keys()]).not.toContain(OLD_ADMIN);
+    expect([...after.wires.values()].filter((each) => each.targetId === OLD_ADMIN)).toEqual([]);
+    expect(checkK105(after, Date.now())).toMatchObject({ ok: true });
     for (const name of names)
       expect((await op(object, callers[name], "plugins.list", {})).body.ok, name).toBe(true);
     // K-105 still guards the top Room: the last full Wire of a person on it stays.

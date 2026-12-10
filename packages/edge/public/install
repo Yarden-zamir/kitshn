@@ -544,8 +544,8 @@ case "$migration_tag" in
 esac
 # binding_type NAME: the type of the binding NAME of the running Worker, or nothing.
 binding_type() { printf '%s' "$settings" | jq -r --arg n "$1" '[.bindings[]? | select(.name == $n) | .type][0] // empty'; }
-# The upload keeps the secret_text bindings, and an operator may set the variables below as secrets
-# (the `kitshn-migrate-v3` skill). A plain_text binding of the same name would clash, so bind updates such a secret instead.
+# The upload keeps the secret_text bindings, and an operator may set the variables below as secrets.
+# A plain_text binding of the same name would clash, so bind updates such a secret instead.
 PLAIN='[]'
 SECRET_UPDATES='[]'
 # bind NAME VALUE: the variable NAME of the Worker, as plain_text or as an update of its secret.
@@ -572,8 +572,8 @@ switch() {
     fi
   fi
 }
-# A new install turns the reconciler on. A Worker of an older run without the variable keeps it off, because
-# the `kitshn-migrate-v3` skill turns it on only after every daemon runs v3.
+# A new install turns the reconciler on. An existing Worker without the variable keeps it off so an operator can
+# turn it on explicitly.
 reconcile_default=""
 [ "$settings" != "{}" ] || reconcile_default=1
 switch KITSHN_V3_RECONCILE "${KITSHN_V3_RECONCILE+set}" "${KITSHN_V3_RECONCILE:-}" "$reconcile_default"

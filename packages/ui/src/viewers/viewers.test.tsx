@@ -1,7 +1,9 @@
 import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
+import { demoDeployAsks } from "../ask/demo-deploy.ts";
 import { fakeSource, makeAsk } from "../ask/fixture.ts";
+import { demoGraph } from "../rooms/demo.ts";
 import { buildGraph, type AskId } from "@kitshn/core/client";
 import type { StreamEnd, StreamHandlers, StreamLine, StreamSource } from "../lib/stream.ts";
 import { AddressPill, addressUrl } from "./AddressPill.tsx";
@@ -250,13 +252,23 @@ describe("AddressPill with an address that is no web URL", () => {
   });
 });
 
-const EMPTY_GRAPH = buildGraph({ rooms: [], cards: [], wires: [], members: [] });
+const EMPTY_INPUT = { rooms: [], cards: [], wires: [], members: [] };
+const EMPTY_GRAPH = buildGraph(EMPTY_INPUT);
 
 describe("Inbox", () => {
   it("embeds the Approval card for the queue", async () => {
     const asks = [makeAsk(), makeAsk({ id: "ask-2" as AskId })];
     const { source } = fakeSource(asks);
-    render(<InboxPanel asks={asks} source={source} graph={EMPTY_GRAPH} complete onClose={() => {}} />);
+    render(
+      <InboxPanel
+        asks={asks}
+        source={source}
+        graph={EMPTY_GRAPH}
+        complete
+        graphInput={EMPTY_INPUT}
+        onClose={() => {}}
+      />,
+    );
     expect(screen.getByRole("dialog", { name: "Inbox" })).toBeTruthy();
     expect(await screen.findByText("ASK 1 OF 2")).toBeTruthy();
     expect(screen.getByRole("button", { name: /Approve/ })).toBeTruthy();
@@ -264,8 +276,35 @@ describe("Inbox", () => {
 
   it("says when no Ask waits", () => {
     render(
-      <InboxPanel asks={[]} source={fakeSource([]).source} graph={EMPTY_GRAPH} complete onClose={() => {}} />,
+      <InboxPanel
+        asks={[]}
+        source={fakeSource([]).source}
+        graph={EMPTY_GRAPH}
+        complete
+        graphInput={EMPTY_INPUT}
+        onClose={() => {}}
+      />,
     );
     expect(screen.getByText("No asks wait for you.")).toBeTruthy();
+  });
+
+  it("reviews a first deploy as /ask does: Room, Wires, access diff and Approve · Create", async () => {
+    const asks = demoDeployAsks(Date.now()).slice(0, 1);
+    const { source } = fakeSource(asks);
+    const graph = demoGraph(Date.now());
+    render(
+      <InboxPanel
+        asks={asks}
+        source={source}
+        graph={buildGraph(graph)}
+        complete
+        graphInput={graph}
+        onClose={() => {}}
+      />,
+    );
+    expect(await screen.findByRole("button", { name: "Room: Create new Room Homelab" })).toBeTruthy();
+    expect(screen.getByRole("list", { name: "Wires of the new card" })).toBeTruthy();
+    expect(await screen.findByRole("group", { name: "Access after the change" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^Approve · Create/ })).toBeTruthy();
   });
 });

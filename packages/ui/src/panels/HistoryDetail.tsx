@@ -28,7 +28,7 @@ import {
   type JobsSource,
 } from "../rooms/jobs.ts";
 import { MatrixDiff } from "../rooms/MatrixDiff.tsx";
-import { changeDiff, duration, fieldChanges, fullTime, jobDuration, statusTag } from "./history.ts";
+import { askHref, changeDiff, duration, fieldChanges, fullTime, jobDuration, statusTag } from "./history.ts";
 import { messageOf } from "./load.tsx";
 import { restorePointOf, type PanelsSource } from "./source.ts";
 
@@ -481,12 +481,7 @@ function AskView({ item, graph, nav }: HistoryDetailProps & { item: HistoryAskIt
       </dl>
       {item.state === "pending" && item.readable && (
         <div className="history-actions">
-          <a
-            className="btn sm primary"
-            href={`/ask/${encodeURIComponent(item.askId)}`}
-            target="_blank"
-            rel="noreferrer"
-          >
+          <a className="btn sm primary" href={askHref(item.askId)} target="_blank" rel="noreferrer">
             Open Approval ↗
           </a>
         </div>

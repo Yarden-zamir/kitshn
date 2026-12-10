@@ -16,6 +16,7 @@ import {
   putMember,
   putCfObject,
   putPluginKv,
+  putRoom,
   putWire,
   removeMemberEdge,
   type Json,
@@ -38,7 +39,6 @@ import { createRegistry } from "../src/v3/plugins/registry.ts";
 import { BACKOFF_BASE_MS } from "../src/v3/reconcile/engine.ts";
 import type { AccessAppListing } from "../src/v3/reconcile/plan.ts";
 import { FakeCloudflare } from "../src/v3/reconcile/testkit.ts";
-import type { Machine } from "@kitshn/core/machine";
 import { backupPassword } from "../src/v3/kernel/backup.ts";
 import { secretsKey, writeSecret } from "../src/v3/kernel/secrets.ts";
 import { redeemPass } from "../src/v3/kernel/passes.ts";
@@ -49,24 +49,14 @@ import type { V3State } from "../src/v3/kernel/state.ts";
 import type { PluginsList, StateSummary } from "../src/v3/shared/reads.ts";
 import { routeKernel } from "../src/v3/kernel/router.ts";
 import worker, { ProductionKitshnV3, type V3Env, v3Verifier } from "../src/v3/worker.ts";
-import {
-  ADMIN_RESOURCE_ID,
-  type Actor,
-  type Circle,
-  type Resource,
-  actorIdOf,
-} from "../src/v3/migrate/v2/model.ts";
-import { seed } from "../src/v3/migrate/v2/seed.ts";
 import { getMeta, putMeta, stateRows } from "../src/v3/db/store.ts";
 import { SIGNED_OUT_KEY } from "../src/v3/kernel/content.ts";
-import { INPUT_HEADER, TAB_TAG } from "../src/v3/kernel/do.ts";
+import { INPUT_HEADER } from "../src/v3/kernel/do.ts";
 import { MACHINE_OFFLINE_GRACE_MS, OFFLINE_SINCE_KEY } from "../src/v3/kernel/parity.ts";
 import { findLeaf, loadGraph } from "../src/v3/kernel/graph.ts";
 import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
 import { BACKUP_ACCESS_MS, backupAccess } from "../src/v3/kernel/backup.ts";
-import { IMPORTED_KEY, NATIVE_UPGRADE_KEY } from "../src/v3/migrate/import.ts";
 import { adminHosts, serveHost } from "../src/v3/worker.ts";
-import { migrate } from "../src/v3/migrate/v2/migrations.ts";
 import { accessToken, stubAccessCerts, devEnv } from "./access.ts";
 import { legacyCard, legacyOpInput, withCapability } from "../src/v3/db/testkit.ts";
 import type { JsonObject } from "@kitshn/core";
@@ -138,8 +128,8 @@ async function until(check: () => boolean, what: string) {
 }
 
 /**
- * Seeds the demo map through a localhost request, then gives the place `vps-1` the machine of the in-place importer:
- * its service token and a new key. Returns the private key, as the daemon keeps it.
+ * Seeds the demo map through a localhost request, then gives the place `vps-1` a machine: its service token and a new
+ * key. Returns the private key, as the daemon keeps it.
  */
 async function seedWithMachine() {
   await state("dev");
@@ -769,23 +759,6 @@ describe("K-627 legacy daemon update", () => {
       expect(daemon.messages.some((message) => message.type === "job")).toBe(false);
       expect(await updatesSent()).toEqual([false]);
       daemon.socket.close();
-    });
-  });
-
-  it("closes v2 sockets with no v3 tag when the object starts, so their daemons connect again", async () => {
-    await runInDurableObject(v3Env.KITSHN.getByName("kitshn"), (_, durable) => {
-      // The client ends stay unaccepted, so no close answer comes back into this object.
-      const open = (tags?: string[]) => {
-        const [, server] = Object.values(new WebSocketPair()) as [WebSocket, WebSocket];
-        durable.acceptWebSocket(server, tags);
-        return server;
-      };
-      const v2 = open();
-      const tab = open([TAB_TAG, "owner"]);
-      new ProductionKitshnV3(durable, v3Env);
-      expect(v2.readyState).toBe(WebSocket.CLOSING);
-      expect(tab.readyState).toBe(WebSocket.OPEN);
-      tab.close(1000, "done");
     });
   });
 });
@@ -1876,152 +1849,7 @@ describe("the Access tokens of a person (K-110, H2)", () => {
   });
 });
 
-describe("production cutover", () => {
-  const PUBLIC_PAGE = "abcdefghjkmnpqrstuvw";
-  const PRIVATE_PAGE = "bcdefghjkmnpqrstuvwx";
-  const page = (id: string, name: string): Resource => ({
-    id,
-    kind: "page",
-    name,
-    addresses: [`pages.example.com/${name}`],
-    status: "running",
-    group: null,
-    machine: null,
-  });
-
-  /** The live v2 Durable Object: the real v2 migrations, owner and Everyone circles, two pages, a job, an Access app. */
-  function seedV2(sql: SqlStorage) {
-    migrate((query) => void sql.exec(query), 0);
-    const initial = seed(["owner@example.com"], HOST);
-    const body = (table: string, id: string, value: unknown) =>
-      sql.exec(`INSERT INTO ${table} (id, body) VALUES (?, ?)`, id, JSON.stringify(value));
-    for (const actor of initial.actors) body("actors", actor.id, actor);
-    for (const circle of initial.circles) body("circles", circle.id, circle);
-    // The Everyone circle (at x 760) makes `hello` public; `notes` stays in Owner.
-    const cards: Array<[Resource, { x: number; y: number }]> = [
-      [initial.resources[0]!, initial.places[0]![1]],
-      [page(PUBLIC_PAGE, "hello"), { x: 760, y: 0 }],
-      [page(PRIVATE_PAGE, "notes"), { x: 0, y: -100 }],
-    ];
-    for (const [card, point] of cards) {
-      body("resources", card.id, card);
-      sql.exec("INSERT INTO places (id, x, y) VALUES (?, ?, ?)", card.id, point.x, point.y);
-      if (card.kind !== "page") continue;
-      sql.exec(
-        "INSERT INTO library (id, kind, title, size, content_type, created_at) VALUES (?, 'page', ?, 5, 'text/html', 0)",
-        card.id,
-        card.name,
-      );
-      sql.exec(
-        "INSERT INTO library_addresses (kind, name, item_id) VALUES ('page', ?, ?)",
-        card.name,
-        card.id,
-      );
-    }
-    sql.exec(
-      "INSERT INTO access_objects (key, cf_id, aud, body, tried, error) VALUES (?, 'app-1', 'aud-1', ?, '', NULL)",
-      `app:${ADMIN_RESOURCE_ID}:${HOST}`,
-      JSON.stringify({ name: "kitshn admin" }),
-    );
-    sql.exec(
-      `INSERT INTO jobs (machine_id, labels, command, state, created_at, expires_at, actor, visitor, output)
-       VALUES ('m1', '[]', '{}', 'done', 0, 0, '{}', '{}', '')`,
-    );
-  }
-
-  /** A Durable Object that holds the v2 state of `seedV2` (and `more`) only, restarted, so its next start imports it. */
-  async function liveV2Object(more: (sql: SqlStorage) => void = () => undefined) {
-    const name = crypto.randomUUID();
-    const first = v3Env.KITSHN.getByName(name);
-    // The first access starts v3 on an empty store; drop those tables, so the object holds v2 state only, then restart.
-    await runInDurableObject(first, async (_, durable) => {
-      await durable.storage.deleteAll();
-      seedV2(durable.storage.sql);
-      more(durable.storage.sql);
-    });
-    await runInDurableObject(first, (_, durable) => durable.abort("restart")).catch(() => undefined);
-    // A stub of an aborted object stays broken, so the Worker of the cutover gets a new one.
-    return v3Env.KITSHN.getByName(name);
-  }
-
-  it("imports the live v2 Durable Object on its first start and serves its sites, pages and offline page", async () => {
-    const object = await liveV2Object();
-
-    // The first request starts the new instance, which imports the v2 state in place.
-    const routed = await routeKernel(await request("owner", "/api/state"), object, v3Verifier(v3Env));
-    expect(routed?.status).toBe(200);
-    const owner = (await routed!.json()) as V3State;
-    expect(owner.rooms.map((room) => room.id).sort()).toEqual(
-      ["circle:everyone", "circle:owner", KITSHN_ROOM_ID, PRIVATE_ROOM_ID].sort(),
-    );
-    expect(owner.cards.map((card) => card.id).sort()).toEqual(
-      // The Worker makes the zone card of KITSHN_ZONE on its first start too, and place-edge is built in.
-      [ADMIN_RESOURCE_ID, PRIVATE_PAGE, PUBLIC_PAGE, "place-edge", "zone-example_com"].sort(),
-    );
-    expect(owner.wires.length).toBeGreaterThan(0);
-    await runInDurableObject(object, (_, durable) => {
-      const sql = durable.storage.sql;
-      expect(getMeta(sql, IMPORTED_KEY)).not.toBeNull();
-      // The v2 jobs stay next to the v3 ones.
-      expect(sql.exec("SELECT count(*) AS n FROM v2_jobs").one()["n"]).toBe(1);
-      expect(sql.exec("SELECT count(*) AS n FROM jobs").one()["n"]).toBe(0);
-      // A site card that the files plugin published after the cutover.
-      putCard(
-        sql,
-        legacyCard({
-          id: "docs",
-          kind: "site",
-          placeId: null,
-          roomId: PRIVATE_ROOM_ID,
-          body: { hostname: "docs.example.com" },
-        }),
-      );
-      putWire(sql, shareWire("docs"));
-    });
-
-    const bucket = v3Env.BUCKET!;
-    await bucket.put("files/docs/index.html", "<h1>docs</h1>", {
-      httpMetadata: { contentType: "text/html" },
-    });
-    await bucket.put("files/docs/guide/index.html", "<h1>guide</h1>", {
-      httpMetadata: { contentType: "text/html" },
-    });
-    await bucket.put(`pages/${PUBLIC_PAGE}.html`, "<h1>hello</h1>");
-    await bucket.put(`pages/${PRIVATE_PAGE}.html`, "<h1>notes</h1>");
-    const assets = { fetch: async (input: Request) => new Response(new URL(input.url).pathname) } as Fetcher;
-    const env: V3Env = { ...v3Env, ASSETS: assets };
-    const get = async (url: string) => {
-      const response = await serveHost(new Request(url), env, object);
-      return {
-        status: response.status,
-        type: response.headers.get("content-type"),
-        text: await response.text(),
-      };
-    };
-
-    expect(await get("https://docs.example.com/")).toEqual({
-      status: 200,
-      type: "text/html",
-      text: "<h1>docs</h1>",
-    });
-    expect((await get("https://docs.example.com/guide")).text).toBe("<h1>guide</h1>");
-    expect((await get("https://docs.example.com/missing.css")).status).toBe(404);
-    // v2 pages keep their address; a private one stays closed to an anonymous visitor.
-    expect(await get("https://pages.example.com/hello")).toEqual({
-      status: 200,
-      type: "text/html; charset=utf-8",
-      text: "<h1>hello</h1>",
-    });
-    expect((await get(`https://pages.example.com/${PUBLIC_PAGE}`)).text).toBe("<h1>hello</h1>");
-    expect((await get("https://pages.example.com/notes")).status).toBe(403);
-    expect((await get("http://pages.example.com/hello")).status).toBe(308);
-    // A live site without a card goes to its origin; the stubbed fetch fails, as a down tunnel does.
-    expect(await get("https://shop.example.com/")).toMatchObject({ status: 503, text: "/offline.html" });
-
-    // The Approval page of the admin host.
-    const ask = await worker.fetch(await request("owner", "/ask/ask-1"), env);
-    expect(await ask.text()).toBe("/ask.html");
-  });
+describe("hosts of the production Worker", () => {
   it("keeps a private card answer out of shared caches, and answers 503 for a hostname that two cards claim", async () => {
     await state("dev");
     const object = v3Env.KITSHN.getByName("kitshn");
@@ -2088,195 +1916,119 @@ describe("production cutover", () => {
     expect(await broken.text()).not.toContain("family-copy");
   });
 
-  it("upgrades an older import on its next start: native app cards with their logs, static sites on their origin", async () => {
-    const AGENT_CLIENT_ID = "deploy-agent.access";
-    const deployer: Actor = {
-      id: "a-deploy",
-      name: "deploy",
-      credentials: [{ _tag: "token", tokenId: "tok-deploy", clientId: AGENT_CLIENT_ID, name: "deploy" }],
-    };
-    const agents: Circle = {
-      id: "agents",
-      name: "Agents",
-      color: "#000000",
-      level: "control",
-      members: [{ _tag: "actor", actorId: deployer.id }],
-      match: "any",
-      needsPasskey: false,
-      endsAt: null,
-      x: 3000,
-      y: 0,
-      r: 200,
-    };
-    const machine: Machine = {
-      id: "m1",
-      name: "box",
-      labels: [],
-      order: 0,
-      serviceTokenId: "st-m1",
-      clientId: "cid-m1",
-      tunnelId: "tun-m1",
-    };
-    const app = (id: string, kind: Resource["kind"], at: number): [Resource, number] => [
-      {
-        id,
-        kind,
-        name: id,
-        addresses: [`${id}.example.com`],
-        status: "running",
-        group: null,
-        machine: kind === "site.compose" ? machine.id : null,
-      },
-      at,
-    ];
-    const object = await liveV2Object((sql) => {
-      const body = (table: string, id: string, value: unknown) =>
-        sql.exec(`INSERT INTO ${table} (id, body) VALUES (?, ?)`, id, JSON.stringify(value));
-      body("actors", deployer.id, deployer);
-      body("circles", agents.id, agents);
-      body("machines", machine.id, machine);
-      // `app` and `api` sit in Agents; `blog` sits in Everyone (x 760).
-      for (const [resource, x] of [
-        app("app", "site.compose", 3000),
-        app("api", "site.worker", 3050),
-        app("blog", "site.static", 760),
-      ]) {
-        body("resources", resource.id, resource);
-        sql.exec("INSERT INTO places (id, x, y) VALUES (?, 0, 0)", resource.id);
-        sql.exec("UPDATE places SET x = ? WHERE id = ?", x, resource.id);
-      }
-      sql.exec(
-        `INSERT INTO deploys (id, repo, environment, resource_id, address, script, kind, sha, state, expires_at, app)
-         VALUES ('d1', 'o/api', 'prod', 'api', 'api.example.com', 'kitshn-api', 'deploy', 'a', 'done', 1, 'worker')`,
-      );
-    });
-    expect((await routeKernel(await request("owner", "/api/state"), object, v3Verifier(v3Env)))?.status).toBe(
-      200,
-    );
-    // Turn the fresh import into the one that an older importer left: v2 kinds, and Agents clamped to `view`.
-    await runInDurableObject(object, (_, durable) => {
-      const sql = durable.storage.sql;
-      sql.exec("DELETE FROM meta WHERE key = ?", NATIVE_UPGRADE_KEY);
-      for (const [id, kind] of [
-        ["app", "site.compose"],
-        ["api", "site.worker"],
-      ] as const) {
-        putCard(
-          sql,
-          legacyCard({
-            ...getCard(sql, id)!,
-            kind,
-            roomId: PRIVATE_ROOM_ID,
-            body: { name: id, v2: { kind } },
-          }),
-        );
-        putWire(sql, {
-          id: `w:${id}:agents`,
-          targetKind: "card",
-          targetId: id,
-          who: "circle:agents",
-          level: "view",
-          ops: null,
-          needsPasskey: false,
-          asks: null,
-          endsAt: null,
-        });
-      }
-    });
-    await runInDurableObject(object, (_, durable) => durable.abort("restart")).catch(() => undefined);
-    const restarted = v3Env.KITSHN.get(object.id);
-
-    // The next start upgrades the store.
-    await runInDurableObject(restarted, (_, durable) => {
-      const sql = durable.storage.sql;
-      expect(getMeta(sql, NATIVE_UPGRADE_KEY)).not.toBeNull();
-      expect(getCard(sql, "app")).toMatchObject({
-        capabilities: { workload: { config: { driver: "compose" } } },
-        roomId: "circle:agents",
-        placeId: "m1",
-      });
-      expect(getCard(sql, "api")).toMatchObject({
-        capabilities: { workload: { config: { driver: "cf-worker", script: "kitshn-api" } } },
-      });
-      expect(sql.exec("SELECT count(*) AS n FROM wires WHERE target_id IN ('app', 'api')").one()["n"]).toBe(
-        0,
-      );
-    });
-
-    // A static site keeps its kind, so its address goes to its origin, never to R2 objects of the same card id.
-    await v3Env.BUCKET!.put("files/blog/index.html", "<h1>from r2</h1>");
-    const assets = { fetch: async (input: Request) => new Response(new URL(input.url).pathname) } as Fetcher;
-    const blog = await serveHost(
-      new Request("https://blog.example.com/"),
-      { ...v3Env, ASSETS: assets },
-      restarted,
-    );
-    expect({ status: blog.status, text: await blog.text() }).toEqual({ status: 503, text: "/offline.html" });
-  });
-
-  it("opens private v2 pages and files to the people who hold them, by their v2 memberships (K-1004)", async () => {
+  it("serves migrated v2 library pages and files with Access, sign-out, pause, HTTP redirect and offline page (K-1004, K-110, K-1108)", async () => {
+    const PUBLIC_PAGE = "abcdefghjkmnpqrstuvw";
+    const PRIVATE_PAGE = "bcdefghjkmnpqrstuvwx";
     const PLANS_PAGE = "cdefghjkmnpqrstuvwxy";
     const PLAN_FILE = "defghjkmnpqrstuvwxyz";
-    const partner: Actor = {
-      id: actorIdOf({ _tag: "login", email: "partner@example.com" }),
-      name: "partner@example.com",
-      credentials: [{ _tag: "login", email: "partner@example.com" }],
-    };
-    const friends: Circle = {
-      id: "friends",
-      name: "Friends",
-      color: "#FFD43B",
-      level: "view",
-      members: [{ _tag: "actor", actorId: partner.id }],
-      match: "any",
-      needsPasskey: false,
-      endsAt: null,
-      x: 2000,
-      y: 0,
-      r: 100,
-    };
-    const object = await liveV2Object((sql) => {
-      const body = (table: string, id: string, value: unknown) =>
-        sql.exec(`INSERT INTO ${table} (id, body) VALUES (?, ?)`, id, JSON.stringify(value));
-      body("actors", partner.id, partner);
-      body("circles", friends.id, friends);
-      body("resources", PLANS_PAGE, page(PLANS_PAGE, "plans"));
-      const file: Resource = {
-        ...page(PLAN_FILE, "plan"),
-        kind: "file",
-        addresses: ["files.example.com/plan"],
-      };
-      body("resources", PLAN_FILE, file);
+    const object = v3Env.KITSHN.getByName(`v3-library-${crypto.randomUUID()}`);
+    await object.fetch("https://kitshn.internal/state");
+    await runInDurableObject(object, (_, durable) => {
+      const sql = durable.storage.sql;
+      sql.exec(
+        `CREATE TABLE IF NOT EXISTS library (id TEXT PRIMARY KEY, kind TEXT NOT NULL, title TEXT NOT NULL,
+          file_name TEXT, thread TEXT, machine TEXT, size INTEGER NOT NULL, content_type TEXT NOT NULL,
+          created_at INTEGER NOT NULL, current_slot INTEGER NOT NULL DEFAULT 0, source TEXT UNIQUE)`,
+      );
+      sql.exec(
+        `CREATE TABLE IF NOT EXISTS library_addresses (kind TEXT NOT NULL, name TEXT NOT NULL,
+          item_id TEXT NOT NULL, PRIMARY KEY (kind, name))`,
+      );
+      putMember(sql, {
+        id: "lib-owner",
+        kind: "leaf",
+        verifier: "person",
+        externalId: "lib-owner@example.com",
+        body: { name: "lib-owner@example.com" },
+      });
+      putMember(sql, {
+        id: "lib-partner",
+        kind: "leaf",
+        verifier: "person",
+        externalId: "lib-partner@example.com",
+        body: { name: "lib-partner@example.com" },
+      });
+      putRoom(sql, { id: "public", parentRoomId: null, name: "Public" });
+      putRoom(sql, { id: "owner-room", parentRoomId: null, name: "Owner" });
+      putRoom(sql, { id: "friends", parentRoomId: null, name: "Friends" });
+      putWire(sql, {
+        id: "w-public",
+        targetKind: "room",
+        targetId: "public",
+        who: "everyone",
+        level: "view",
+        ops: null,
+        needsPasskey: false,
+        asks: null,
+        endsAt: null,
+      });
+      putWire(sql, {
+        id: "w-owner",
+        targetKind: "room",
+        targetId: "owner-room",
+        who: "lib-owner",
+        level: "control",
+        ops: null,
+        needsPasskey: true,
+        asks: null,
+        endsAt: null,
+      });
+      putWire(sql, {
+        id: "w-friends",
+        targetKind: "room",
+        targetId: "friends",
+        who: "lib-partner",
+        level: "view",
+        ops: null,
+        needsPasskey: false,
+        asks: null,
+        endsAt: null,
+      });
+      const addCard = (id: string, roomId: string, name: string) =>
+        putCard(sql, {
+          id,
+          roomId,
+          placeId: null,
+          name,
+          icon: null,
+          notes: "",
+          links: [],
+          tags: [],
+          capabilities: { "external:kitshn2": { version: 1, config: { kind: "page" }, grantedBy: null } },
+        });
+      addCard(PUBLIC_PAGE, "public", "hello");
+      addCard(PRIVATE_PAGE, "owner-room", "notes");
+      addCard(PLANS_PAGE, "friends", "plans");
+      addCard(PLAN_FILE, "friends", "plan");
       sql.exec(
         `INSERT INTO library (id, kind, title, file_name, size, content_type, created_at)
-         VALUES (?, 'page', 'plans', NULL, 5, 'text/html', 0), (?, 'file', 'plan', 'plan.txt', 5, 'text/plain', 0)`,
+         VALUES (?, 'page', 'hello', NULL, 14, 'text/html', 0),
+                (?, 'page', 'notes', NULL, 14, 'text/html', 0),
+                (?, 'page', 'plans', NULL, 14, 'text/html', 0),
+                (?, 'file', 'plan', 'plan.txt', 4, 'text/plain', 0)`,
+        PUBLIC_PAGE,
+        PRIVATE_PAGE,
         PLANS_PAGE,
         PLAN_FILE,
       );
       sql.exec(
-        "INSERT INTO library_addresses (kind, name, item_id) VALUES ('page', 'plans', ?), ('file', 'plan', ?)",
+        `INSERT INTO library_addresses (kind, name, item_id)
+         VALUES ('page', 'hello', ?), ('page', 'notes', ?), ('page', 'plans', ?), ('file', 'plan', ?)`,
+        PUBLIC_PAGE,
+        PRIVATE_PAGE,
         PLANS_PAGE,
         PLAN_FILE,
       );
-      // Migration 50 of kitshn 2: explicit memberships. `notes` sits inside Everyone, but its membership is Owner.
-      sql.exec("UPDATE places SET x = 760, y = 0 WHERE id = ?", PRIVATE_PAGE);
-      sql.exec("CREATE TABLE IF NOT EXISTS memberships (id TEXT PRIMARY KEY, body TEXT NOT NULL)");
-      const memberships: Array<[string, string[]]> = [
-        [ADMIN_RESOURCE_ID, ["owner"]],
-        [PUBLIC_PAGE, ["everyone"]],
-        [PRIVATE_PAGE, ["owner"]],
-        [PLANS_PAGE, ["friends"]],
-        [PLAN_FILE, ["friends"]],
-      ];
-      for (const [id, circles] of memberships) body("memberships", id, circles);
     });
     const bucket = v3Env.BUCKET!;
     await bucket.put(`pages/${PUBLIC_PAGE}.html`, "<h1>hello</h1>");
     await bucket.put(`pages/${PRIVATE_PAGE}.html`, "<h1>notes</h1>");
     await bucket.put(`pages/${PLANS_PAGE}.html`, "<h1>plans</h1>");
     await bucket.put(`files/${PLAN_FILE}/plan.txt`, "plan");
+    const assets = { fetch: async (input: Request) => new Response(new URL(input.url).pathname) } as Fetcher;
     const env: V3Env = {
       ...v3Env,
+      ASSETS: assets,
       PAGES_LOGIN_AUD: "pages-login-aud",
       PAGES_PASSKEY_AUD: "pages-passkey-aud",
       FILES_LOGIN_AUD: "files-login-aud",
@@ -2297,11 +2049,23 @@ describe("production cutover", () => {
       const response = await serveHost(new Request(url, { headers }), env, object);
       return { status: response.status, text: await response.text() };
     };
-    const ownerPasskey = { aud: "pages-passkey-aud", email: "OWNER@example.com" };
+    const ownerPasskey = { aud: "pages-passkey-aud", email: "LIB-OWNER@example.com" };
 
-    // The import read the memberships: `notes` is private although it sits inside Everyone.
+    // HTTP redirects to HTTPS with 308.
+    const redirected = await serveHost(new Request("http://pages.example.com/hello"), env, object);
+    expect(redirected.status).toBe(308);
+    expect(redirected.headers.get("location")).toBe("https://pages.example.com/hello");
+
+    // Public page opens by name and by id; unknown host shows the offline page (K-1108).
+    expect(await get("https://pages.example.com/hello")).toEqual({ status: 200, text: "<h1>hello</h1>" });
+    expect(await get(`https://pages.example.com/${PUBLIC_PAGE}`)).toEqual({
+      status: 200,
+      text: "<h1>hello</h1>",
+    });
+    expect(await get("https://missing.example.com/")).toEqual({ status: 503, text: "/offline.html" });
+
+    // Private passkey page refuses anonymous, plain login, wrong user, and files-app token.
     expect((await get("https://pages.example.com/notes")).status).toBe(403);
-    // The Owner circle needs a passkey: a plain login does not open `notes`, the passkey login does.
     expect(
       (await get("https://pages.example.com/notes", { ...ownerPasskey, aud: "pages-login-aud" })).status,
     ).toBe(403);
@@ -2320,16 +2084,16 @@ describe("production cutover", () => {
         })
       ).status,
     ).toBe(200);
-    // A person who holds nothing, and a token of an app that does not cover the host, stay out.
     expect(
-      (await get("https://pages.example.com/notes", { ...ownerPasskey, email: "partner@example.com" }))
+      (await get("https://pages.example.com/notes", { ...ownerPasskey, email: "lib-partner@example.com" }))
         .status,
     ).toBe(403);
     expect(
       (await get("https://pages.example.com/notes", { ...ownerPasskey, aud: "files-passkey-aud" })).status,
     ).toBe(403);
-    // Friends needs no passkey: a plain login opens its page and its file.
-    const partner1 = { aud: "pages-login-aud", email: "partner@example.com" };
+
+    // Friends plain login opens its page and file; anonymous is refused on the file.
+    const partner1 = { aud: "pages-login-aud", email: "lib-partner@example.com" };
     expect(await get("https://pages.example.com/plans", partner1)).toEqual({
       status: 200,
       text: "<h1>plans</h1>",
@@ -2340,7 +2104,7 @@ describe("production cutover", () => {
     });
     expect((await get("https://files.example.com/plan")).status).toBe(403);
 
-    // K-110: a login from before "Sign out everywhere" counts as anonymous.
+    // K-110: a login from before "Sign out everywhere" counts as anonymous; a fresh cookie still wins.
     const now = Math.floor(Date.now() / 1000);
     await runInDurableObject(object, (_, durable) =>
       putMeta(durable.storage.sql, SIGNED_OUT_KEY, String((now - 60) * 1000)),
@@ -2349,16 +2113,14 @@ describe("production cutover", () => {
       403,
     );
     expect((await get("https://pages.example.com/plans", partner1)).status).toBe(200);
-    // A stale cookie from before the sign-out never hides a fresh login of the same request.
     const stale = await accessToken(
       "pages-login-aud",
-      { email: "partner@example.com" },
+      { email: "lib-partner@example.com" },
       { issuedAt: now - 120 },
     );
-    const fresh = await accessToken("pages-login-aud", { email: "partner@example.com" });
+    const fresh = await accessToken("pages-login-aud", { email: "lib-partner@example.com" });
     const both = await serveHost(
       new Request("https://pages.example.com/plans", {
-        // The header comes first, so the stale token is the one that the request names first.
         headers: { "cf-access-jwt-assertion": stale, cookie: `CF_Authorization=${fresh}` },
       }),
       env,
@@ -2367,7 +2129,7 @@ describe("production cutover", () => {
     expect(both.status).toBe(200);
     await both.body?.cancel();
 
-    // A pause closes private content; lockdown closes public content too.
+    // Pause closes private content; lockdown closes public content too.
     await runInDurableObject(object, (_, durable) => putMeta(durable.storage.sql, PAUSE_MODE_KEY, "pause"));
     expect((await get("https://pages.example.com/notes", ownerPasskey)).status).toBe(403);
     expect((await get("https://pages.example.com/hello")).status).toBe(200);

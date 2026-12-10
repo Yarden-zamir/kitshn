@@ -47,7 +47,7 @@ The restic-to-R2 engine of kitshn 2 runs in daemon v3 through the backup hook of
 
 ## kitshn 2 rules that v3 still cites
 
-These rules describe kitshn 2. v3 does not follow them. They stay because something still cites them: the importer (`packages/edge/src/v3/migrate/`), a kitshn 2 procedure in `docs/operations/`, or a field that v3 carries over from kitshn 2.
+These rules describe kitshn 2. v3 does not follow them. They stay because something still cites them: a kitshn 2 procedure in `docs/operations/`, or a field that v3 carries over from kitshn 2.
 
 - **K-1808** "Deploy runs" lists the newest 20 deploys of the card with their state, reason and run link. A Compose deploy shows its job output. The output of a static or Worker deploy stays in GitHub Actions.
 - **K-1822** "Restore kitshn to a time…" needs a fresh passkey (K-1504) and a confirm that names what goes out of step. It rewinds everything in the Durable Object, but not Cloudflare. The next alarm makes Cloudflare match the restored state (K-408). The restart loses writes after the restore point, so the restore keeps its finish in R2 (`state/restore-pending.json`). The finish sets the job ids past the old highest one, so a late daemon result finds no other job. It records the restore with an undo bookmark and rotates the pass key (K-1771) as its last step, because the restored storage can hold a retired key.

@@ -153,6 +153,7 @@ import {
   savedSpan,
   searchReach,
   sumWires,
+  type GhostNeed,
   type GridItem,
   type Highlight,
   type RoomBox,
@@ -162,7 +163,7 @@ import { FolderFace, FolderTile, GhostTile, RoomCard } from "./RoomCard.tsx";
 import { addressUrl } from "../viewers/AddressPill.tsx";
 import { cardFace } from "./face.ts";
 import type { RoomsSnapshot } from "./source.ts";
-import { moveCards, type Flight, type useRooms } from "./store.ts";
+import { moveCards, type Flight, type MoveOptions, type useRooms } from "./store.ts";
 import {
   FlightMoveLayer,
   PendingMoveDialog,
@@ -307,8 +308,11 @@ const GHOST_BEHIND = 3;
 const STEP_X = CELL_W + GAP;
 const STEP_Y = CELL_H + GAP;
 const MAX_WINDOW = 6;
-/** On a phone a room jump puts the room title near the top edge. */
-const PHONE_TOP = 10;
+/**
+ * On a phone a room jump puts the room title near the top edge, below the zoom tools (`.map-tools`: 10px inset and
+ * one 30px row of buttons), so `Fit` never covers the `⋯` of the Room. Change it with the height of `.map-tools`.
+ */
+const PHONE_TOP = 48;
 /**
  * A lifted card or Folder. Its grip trails the pointer by about 20ms, it glides from its slot to rest right of and
  * above the pointer (so the drop slot under the pointer stays in view, like `.ghost` in rooms.css) in about 170ms,
@@ -851,7 +855,12 @@ export function RoomsMap(props: RoomsMapProps) {
   const ghostKey = JSON.stringify([...ghostCounts(allMoves)]);
   const boxes = useMemo(
     () =>
-      layoutRoomsFrom(graph, layout.rooms, layout.slots, new Map(JSON.parse(ghostKey) as [RoomId, number][])),
+      layoutRoomsFrom(
+        graph,
+        layout.rooms,
+        layout.slots,
+        new Map(JSON.parse(ghostKey) as [RoomId, GhostNeed][]),
+      ),
     [graph, layout.rooms, layout.slots, ghostKey],
   );
   const pendingPlan = useMemo(() => {
@@ -1346,6 +1355,7 @@ export function RoomsMap(props: RoomsMapProps) {
   }, []);
 
   // --- ops -------------------------------------------------------------------------------------------------
+  const gateOpts = { complete: snapshot.admin, pauseMode: snapshot.pauseMode };
 
   const land = (target: Target) => {
     const key = targetKey(target);
@@ -1362,9 +1372,23 @@ export function RoomsMap(props: RoomsMapProps) {
   const canSum = (from: RoomId, to: RoomId) =>
     from !== to && from !== PRIVATE_ROOM_ID && to !== PRIVATE_ROOM_ID;
 
-  /** Moves cards; a Folder that they leave empty goes, and its window closes. */
-  const moveAll = async (cards: readonly Card[], toRoomId: RoomId, intent?: string) => {
-    const { ok, dismantled } = await moveCards(store, graph, cards, toRoomId, { intent });
+  /**
+   * Moves cards; a Folder that they leave empty goes, and its window closes. When the rule preview already says the
+   * move needs a passkey, the first call goes through the passkey app, so the move never shows `Moving…` first.
+   */
+  const moveAll = async (
+    cards: readonly Card[],
+    toRoomId: RoomId,
+    intent?: string,
+    options: Omit<MoveOptions, "intent" | "passkey"> = {},
+  ) => {
+    const passkey =
+      moveGate(graph, snapshot.viewer, cards, toRoomId, Date.now(), gateOpts).kind === "passkey";
+    const { ok, dismantled } = await moveCards(store, graph, cards, toRoomId, {
+      ...options,
+      intent,
+      passkey,
+    });
     if (dismantled.length > 0) setOpenFolder((id) => (id !== null && dismantled.includes(id) ? null : id));
     return ok;
   };
@@ -1442,9 +1466,12 @@ export function RoomsMap(props: RoomsMapProps) {
           commitSlot(intent);
           return;
         }
-        // Save the destination slot only after the move lands so the origin tile stays put while in flight.
-        void moveAll([card], intent.roomId).then((ok) => {
-          if (ok) commitSlot(intent);
+        // Save the destination slot as the move lands, in the same render as the snapshot, so the origin tile stays
+        // put in flight and the card replaces its ghost in place. When the drop pushes an existing tile out of the
+        // way, wait below the grid instead of covering that tile while in flight.
+        void moveAll([card], intent.roomId, undefined, {
+          slots: intent.pushed.size === 0 ? new Map([[card.id, intent.slot]]) : undefined,
+          onLanded: () => commitSlot(intent),
         });
         return;
       }
@@ -1484,8 +1511,14 @@ export function RoomsMap(props: RoomsMapProps) {
           return;
         }
         landRooms([intent.roomId]);
-        void moveAll(leaving, intent.roomId).then((ok) => {
-          if (ok) onLayout((current) => commitGroupSlots(current, grid, intent, placed, rest));
+        // Limit: only the lead card's ghost waits in its dropped slot (when free); the rest of the selection waits
+        // below the grid. Revisit if group drops need every ghost in place.
+        void moveAll(leaving, intent.roomId, undefined, {
+          slots:
+            leaving.includes(card) && intent.pushed.size === 0
+              ? new Map([[card.id, intent.slot]])
+              : undefined,
+          onLanded: () => onLayout((current) => commitGroupSlots(current, grid, intent, placed, rest)),
         });
         return;
       }
@@ -2636,7 +2669,6 @@ export function RoomsMap(props: RoomsMapProps) {
       (error: unknown) => store.setNotice(`Could not copy ${url}: ${String(error)}`),
     );
   };
-  const gateOpts = { complete: snapshot.admin, pauseMode: snapshot.pauseMode };
   /** A drag from outside the page directly over the map (not a portaled menu or dialog): no kitshn drag runs. */
   const fromOutside = (event: ReactDragEvent) =>
     !insideDrag.current &&
@@ -2686,6 +2718,8 @@ export function RoomsMap(props: RoomsMapProps) {
     const address = cardFace(card).address;
     return [
       { id: "open", label: "Open", onSelect: () => onOpenCard(card.id) },
+      // The card panel holds the name and notes (`CardAbout`).
+      { id: "rename", label: "Rename or edit notes", onSelect: () => onOpenCard(card.id) },
       { id: "access", label: "Access Matrix", onSelect: () => setMatrix(cardTarget(card.id)) },
       { id: "move", label: "Move to…", onSelect: () => setMoving(card.id) },
       ...historyItem({ cardId: card.id }),

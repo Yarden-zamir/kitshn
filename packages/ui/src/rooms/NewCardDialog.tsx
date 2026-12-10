@@ -13,7 +13,7 @@ import { kernelCall } from "./apply.ts";
 import { RoomSwatch } from "./EntityText.tsx";
 import { cardFace, lookName } from "./face.ts";
 import { kernelGate } from "./impact.ts";
-import { PRIVATE_ROOM_ID, mapRooms } from "./model.ts";
+import { PRIVATE_ROOM_ID, mapRooms, publicRoomIds } from "./model.ts";
 import { roomLabel } from "./MoveTo.tsx";
 import { glyph } from "./RoomCard.tsx";
 import type { RoomsSnapshot } from "./source.ts";
@@ -208,6 +208,11 @@ export function NewCardDialog({ graph, snapshot, now, run, onCreated, onClose }:
             ? "A card in Private has no Wires: only owners reach it until you move it or give it a Wire."
             : "The card takes the Wires of its Room."}
         </p>
+        {publicRoomIds(graph, now).has(roomId) && (
+          <p className="everyone-danger" role="note">
+            Everyone gains view: anyone on the internet sees this card, because its Room is public.
+          </p>
+        )}
         {gate.kind !== "allow" && <GateTag gate={gate} />}
         {alert !== null && (
           <p className="matrix-alert" role="alert">
