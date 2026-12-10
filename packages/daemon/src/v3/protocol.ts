@@ -165,6 +165,11 @@ export const CardGrants = Schema.Struct({
       needsPasskey: Schema.Boolean,
     }),
   ),
+  /**
+   * A `compose` card only: the `proxy` cards that its own mesh socket (`$KITSHN_MESH_SOCKET`, `CardMeshSockets` of
+   * mesh.ts) reaches. Absent: the card gets no socket. A daemon before this field ignores it.
+   */
+  meshProxies: Schema.optionalKey(Schema.Array(CardId)),
   /** A `site` card with `data`: the daemon serves its Active Site (`plugins/site.ts`). */
   activeSite: Schema.optionalKey(
     Schema.Struct({
