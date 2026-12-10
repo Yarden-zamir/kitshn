@@ -129,18 +129,21 @@ const INFRASTRUCTURE = new Set([
 interface DeployParams {
   /** `KITSHN_<NAME>` as `<NAME>`; a secret overrides a variable with the same name. */
   readonly values: Record<string, string>;
+  /** The names of `values` that come from GitHub secrets, whose values a machine masks (K-1834). */
+  readonly secretNames: ReadonlySet<string>;
   /** The raw secrets, which the compiled recipe must not hold. */
   readonly secrets: Record<string, string>;
 }
 
 /**
  * Reads `KITSHN_<NAME>` GitHub secrets and variables from `$KITSHN_PARAMS_JSON` (written by the workflow) and removes
- * the file before the recipe or any build command runs.
+ * the file before the recipe or any build command runs. The runner masks the secrets as they are; their encoded forms
+ * get masks here (`githubMask`).
  */
-function readDeployParams(env: Readonly<Record<string, string | undefined>>): DeployParams {
-  const file = env["KITSHN_PARAMS_JSON"];
+function readDeployParams(io: CliIo): DeployParams {
+  const file = io.env["KITSHN_PARAMS_JSON"];
   delete process.env["KITSHN_PARAMS_JSON"];
-  if (!file) return { values: {}, secrets: {} };
+  if (!file) return { values: {}, secretNames: new Set(), secrets: {} };
   if (!existsSync(file)) fail(`the params file ${file} is missing; the workflow and the CLI do not match.`);
   const text = readFileSync(file, "utf8");
   rmSync(file, { force: true });
@@ -149,18 +152,24 @@ function readDeployParams(env: Readonly<Record<string, string | undefined>>): De
     vars?: Record<string, unknown>;
   };
   const values: Record<string, string> = {};
+  const secretNames = new Set<string>();
   const secrets: Record<string, string> = {};
   for (const [key, value] of Object.entries(parsed.secrets ?? {}))
     if (typeof value === "string") secrets[key] = value;
-  for (const source of [parsed.vars ?? {}, parsed.secrets ?? {}]) {
+  for (const [source, secret] of [
+    [parsed.vars ?? {}, false],
+    [parsed.secrets ?? {}, true],
+  ] as const) {
     for (const [key, value] of Object.entries(source)) {
       if (!key.startsWith("KITSHN_") || typeof value !== "string") continue;
       const name = key.slice("KITSHN_".length);
       if (name === "" || !/^[A-Z0-9_]+$/.test(name) || INFRASTRUCTURE.has(name)) continue;
       values[name] = value;
+      if (secret) secretNames.add(name);
     }
   }
-  return { values, secrets };
+  remote.githubMask(io, Object.values(secrets));
+  return { values, secretNames, secrets };
 }
 
 interface GithubRunContext {
@@ -202,7 +211,11 @@ function previewCardIdOf(prodCardId: string, pr: number): string {
 interface AppEnv {
   /** Every variable of the app: params, store bags, then the typed env. */
   readonly values: Record<string, string>;
-  /** The keys of `values` that are secrets, which a Worker gets as secret bindings. */
+  /**
+   * The keys of `values` that are secrets: a typed `secret` key, a key of an encrypted row of a `stores` bag, or a
+   * GitHub secret param. A Worker gets them as secret bindings (a typed key of `value` kind stays a plain var), and a
+   * machine masks their values in the output of a deploy (K-1834).
+   */
   readonly secretKeys: ReadonlySet<string>;
 }
 
@@ -217,13 +230,23 @@ async function appEnv(
   app: App,
   cardId: string,
   preview: boolean,
-  params: Readonly<Record<string, string>>,
+  deployParams: DeployParams,
   ownCardId: string = cardId,
 ): Promise<AppEnv> {
   const own = await cardSecrets(client, app, ownCardId, preview);
+  const params = deployParams.values;
   const bags = await storeValues(client, app, preview);
+  // Whether a key is a secret follows the source that wins it: `secrets` cards, params, bags, then the typed env.
+  const secretKeys = new Set(own.secretKeys);
+  for (const key of Object.keys(params))
+    if (deployParams.secretNames.has(key)) secretKeys.add(key);
+    else secretKeys.delete(key);
+  for (const key of Object.keys(bags.values))
+    if (bags.secretKeys.has(key)) secretKeys.add(key);
+    else secretKeys.delete(key);
   const env = app.env ?? {};
-  if (Object.keys(env).length === 0) return { values: { ...own, ...params, ...bags }, secretKeys: new Set() };
+  if (Object.keys(env).length === 0)
+    return { values: { ...own.values, ...params, ...bags.values }, secretKeys };
   const data = (await callData(client, "stores.env", {
     cardId,
     env,
@@ -233,7 +256,7 @@ async function appEnv(
     missing?: string[];
     problems?: { key: string; message: string }[];
   };
-  const values: Record<string, string> = { ...own, ...params, ...bags, ...data.values };
+  const values: Record<string, string> = { ...own.values, ...params, ...bags.values, ...data.values };
   const problems = (data.problems ?? []).map((each) => `${each.key} ${each.message}`);
   for (const key of data.missing ?? []) {
     const spec = env[key];
@@ -256,25 +279,29 @@ async function appEnv(
     return fail(
       `the env of ${cardId} is not ready: ${problems.join("; ")}. Set the keys in a store bound to the card, or as KITSHN_<KEY> secrets.`,
     );
-  const secretKeys = new Set(
-    Object.entries(env).flatMap(([key, spec]) => (spec.kind === "secret" ? [key] : [])),
-  );
+  for (const [key, spec] of Object.entries(env))
+    if (spec.kind === "secret") secretKeys.add(key);
+    else if (!deployParams.secretNames.has(key) || Object.hasOwn(data.values ?? {}, key))
+      secretKeys.delete(key);
+  for (const key of secretKeys) if (!Object.hasOwn(values, key)) secretKeys.delete(key);
   return { values, secretKeys };
 }
 
 /**
- * The keys of the `secrets` cards of a compose or cf-app app: each vault card, then the app's own card, the later
- * winning a key. In a pull request run, `previews.stores` swaps or drops a vault card, and `secrets.inject` leaves out
- * the keys that do not allow previews and hold no preview value (`skipBlocked`), so a production-only key never
- * reaches a preview and the preview still starts.
+ * The keys of the `secrets` cards of a compose or cf-app app, and which of them are secrets (encrypted): each vault
+ * card, then the app's own card, the later winning a key. In a pull request run, `previews.stores` swaps or drops a
+ * vault card, and `secrets.inject` leaves out the keys that do not allow previews and hold no preview value
+ * (`skipBlocked`), so a production-only key never reaches a preview and the preview still starts.
  */
 async function cardSecrets(
   client: OpClient,
   app: App,
   ownCardId: string,
   preview: boolean,
-): Promise<Record<string, string>> {
-  if (app.secrets === undefined) return {};
+): Promise<{ readonly values: Record<string, string>; readonly secretKeys: ReadonlySet<string> }> {
+  const values: Record<string, string> = {};
+  const secretKeys = new Set<string>();
+  if (app.secrets === undefined) return { values, secretKeys };
   const swap = app.previews?.stores ?? {};
   const cards = [
     ...secretsCardsOf(app).flatMap((store) => {
@@ -283,7 +310,6 @@ async function cardSecrets(
     }),
     ownCardId,
   ];
-  const values: Record<string, string> = {};
   for (const cardId of cards) {
     const data = await callData(client, "secrets.inject", {
       cardId,
@@ -291,14 +317,29 @@ async function cardSecrets(
       ...(preview ? { skipBlocked: true } : {}),
     });
     if (!isRecord(data) || !isRecord(data["values"])) return fail("secrets.inject answered with no values.");
-    for (const [key, value] of Object.entries(data["values"])) values[key] = String(value);
+    // Fail closed: an answer that names no secret keys masks every value.
+    const named = data["secretKeys"];
+    const masked = new Set((Array.isArray(named) ? named : Object.keys(data["values"])).map(String));
+    for (const [key, value] of Object.entries(data["values"])) {
+      values[key] = String(value);
+      if (masked.has(key)) secretKeys.add(key);
+      else secretKeys.delete(key);
+    }
   }
-  return values;
+  return { values, secretKeys };
 }
 
-/** Every key of the `stores` bags of an app. In a pull request run, `previews.stores` swaps or drops a store. */
-async function storeValues(client: OpClient, app: App, preview: boolean): Promise<Record<string, string>> {
+/**
+ * Every key of the `stores` bags of an app, and which of them are secrets (encrypted). In a pull request run,
+ * `previews.stores` swaps or drops a store.
+ */
+async function storeValues(
+  client: OpClient,
+  app: App,
+  preview: boolean,
+): Promise<{ readonly values: Record<string, string>; readonly secretKeys: ReadonlySet<string> }> {
   const values: Record<string, string> = {};
+  const secretKeys = new Set<string>();
   const from = new Map<string, string>();
   for (const store of app.stores ?? []) {
     const swap = app.previews?.stores ?? {};
@@ -306,6 +347,10 @@ async function storeValues(client: OpClient, app: App, preview: boolean): Promis
     if (cardId === null) continue;
     const data = await callData(client, "secrets.inject", { cardId, keys: null });
     if (!isRecord(data) || !isRecord(data["values"])) return fail("secrets.inject answered with no values.");
+    // Fail closed: an answer that names no secret keys masks every value.
+    const named = data["secretKeys"];
+    for (const secretKey of Array.isArray(named) ? named : Object.keys(data["values"]))
+      secretKeys.add(String(secretKey));
     for (const [key, value] of Object.entries(data["values"])) {
       // Two stores with one key would leave the app with whichever came last.
       if (from.has(key)) return fail(`The stores ${from.get(key)} and ${cardId} both give ${key}.`);
@@ -313,7 +358,7 @@ async function storeValues(client: OpClient, app: App, preview: boolean): Promis
       values[key] = String(value);
     }
   }
-  return values;
+  return { values, secretKeys };
 }
 
 /** The files of a site folder, without dot files (K-805), as paths relative to the folder with `/`. */
@@ -409,7 +454,7 @@ async function deployComposeBundle(
   environment: string,
   compose: NonNullable<App["compose"]>,
   hostnames: readonly string[],
-  env: Record<string, string>,
+  env: AppEnv,
   dump: { readonly service: string; readonly command: readonly string[] } | null,
   actions: NonNullable<App["actions"]>,
   previewLimits: PreviewLimitsField,
@@ -449,7 +494,7 @@ async function apply(
   machine: string | undefined,
 ): Promise<number> {
   const { client, io } = target;
-  const params = readDeployParams(io.env);
+  const params = readDeployParams(io);
   const loaded = loadRecipe(dir, io, contextZones(await deployContext(client), io), params.secrets);
   if (only !== null && !Object.hasOwn(loaded.apps, only)) return usage(`No app has the key ${only}.`);
   const place = await applyMachine(target, machine);
@@ -491,7 +536,7 @@ async function apply(
       state = await remote.readState(client);
     }
     if (field === "service") {
-      const env = (await appEnv(client, app, cardId, false, params.values)).values;
+      const env = (await appEnv(client, app, cardId, false, params)).values;
       await callData(
         client,
         FIELD_TARGETS.service.deploy,
@@ -558,7 +603,7 @@ async function streamBundle(
     hostnames: [...start.hostnames],
     bundle: start.bundle,
   });
-  await openBundleSession(target, cardId, folder, started, sessionKey, {});
+  await openBundleSession(target, cardId, folder, started, sessionKey, { values: {}, secretKeys: new Set() });
 }
 
 /**
@@ -571,7 +616,7 @@ async function openBundleSession(
   folder: string,
   started: unknown,
   sessionKey: Awaited<ReturnType<typeof newSessionKey>>,
-  env: Readonly<Record<string, string>>,
+  env: AppEnv,
 ) {
   const machine =
     typeof started === "object" && started !== null ? (started as { machine?: unknown }).machine : null;
@@ -592,7 +637,9 @@ async function openBundleSession(
     tar.once("close", (code: number | null) => done(code ?? 1));
   });
   async function* bundle(): AsyncIterable<Uint8Array> {
-    yield new TextEncoder().encode(`${JSON.stringify({ env })}\n`);
+    yield new TextEncoder().encode(
+      `${JSON.stringify({ env: env.values, secretKeys: [...env.secretKeys] })}\n`,
+    );
     for await (const chunk of tar.stdout!) yield chunk as Uint8Array;
     if ((await tarDone) !== 0) throw new Error("tar could not pack the bundle.");
   }
@@ -702,7 +749,7 @@ async function deployApp(
   label: string,
   app: App,
   gh: GithubRunContext,
-  deployParams: Readonly<Record<string, string>>,
+  deployParams: DeployParams,
   artifact: Artifact | null,
   io: CliIo,
 ): Promise<{ readonly cardId: string; readonly prodCardId: string; readonly lines: string[] } | null> {
@@ -780,7 +827,7 @@ async function deployApp(
   switch (field) {
     case "compose": {
       const compose = app.compose!;
-      const env = (await appEnv(client, app, targetCardId, preview, deployParams, prodCardId)).values;
+      const env = await appEnv(client, app, targetCardId, preview, deployParams, prodCardId);
       const hostnames = previewHostname !== null ? [previewHostname] : hostnamesOf(compose.hostname);
       const dump = backup?.dump && backup.service ? { service: backup.service, command: backup.dump } : null;
       // Always sent, so an Action that the recipe drops leaves the card body too.
@@ -812,7 +859,8 @@ async function deployApp(
       const deployed = await callData(client, FIELD_TARGETS.compose.deploy, {
         cardId: targetCardId,
         compose: text,
-        env,
+        env: env.values,
+        secretKeys: [...env.secretKeys],
         recipeKey: key,
         environment,
         hostname: hostnames[0]!,
@@ -1037,7 +1085,7 @@ async function deployApp(
 async function deploy(target: remote.Remote, dir: string, only: string | null): Promise<number> {
   const { client, io } = target;
   // Before the recipe runs: the params file leaves the disk, so no repo code reads it.
-  const deployParams = readDeployParams(io.env);
+  const deployParams = readDeployParams(io);
   const context = await deployContext(client);
   const loaded = loadRecipe(dir, io, contextZones(context, io), deployParams.secrets);
   const apps = loaded.apps;
@@ -1073,7 +1121,7 @@ async function deploy(target: remote.Remote, dir: string, only: string | null): 
         label,
         app,
         gh,
-        deployParams.values,
+        deployParams,
         artifacts.get(key) ?? null,
         io,
       );
@@ -1234,17 +1282,17 @@ async function rollback(
   cardId: string,
   release: string | undefined,
 ) {
-  let env: Record<string, string> | undefined;
+  let env: AppEnv | undefined;
   if (existsSync(join(dir, RECIPE_FILE))) {
-    const deployParams = readDeployParams(io.env);
+    const deployParams = readDeployParams(io);
     const loaded = loadRecipe(dir, io, contextZones(await deployContext(client), io), deployParams.secrets);
     const app = Object.entries(loaded.apps).find(([key, each]) => cardOf(key, each) === cardId)?.[1];
-    if (app !== undefined) env = (await appEnv(client, app, cardId, false, deployParams.values)).values;
+    if (app !== undefined) env = await appEnv(client, app, cardId, false, deployParams);
   }
   const data = (await callData(client, "compose.rollback", {
     cardId,
     ...(release === undefined ? {} : { releaseTag: release }),
-    ...(env === undefined ? {} : { env }),
+    ...(env === undefined ? {} : { env: env.values, secretKeys: [...env.secretKeys] }),
   })) as ComposeOpOutput<"compose.rollback">;
   io.out(
     `kitshn: ${cardId} runs release ${data.releaseTag}${data.commit === null ? "" : ` (commit ${data.commit.slice(0, 7)})`}, after ${data.previousReleaseTag ?? "none"}. Kept: ${data.retainedReleases.join(", ")}.`,
@@ -1434,7 +1482,7 @@ function serverOf(serverFlag: string | undefined, io: CliIo, call: CallOptions) 
   const store = io.login ?? systemStore(io.env);
   const auth = io.credentials ?? credentials(server, io.env, fetcher, store);
   const target: remote.Remote = {
-    client: opClient(server, auth, fetcher, call),
+    client: remote.githubMasked(opClient(server, auth, fetcher, call), io),
     io,
     fetch: fetcher,
     login: store,

@@ -71,6 +71,29 @@ export function actionEnv(env: Readonly<Record<string, string>>): Readonly<Recor
   return env;
 }
 
+/** The store values that a process gets, and the keys among them that are secrets (encrypted rows). */
+export interface StoreEnv {
+  readonly values: Readonly<Record<string, string>>;
+  readonly secretKeys: readonly string[];
+}
+
+/**
+ * The env of a process from its store values: an Action gets only store keys (A2), and a command's own variables win
+ * over store keys of the same name. `secretKeys` names the keys that still hold a store secret, which the job-shim
+ * masks in the output (K-1834); a key that the caller set itself is no secret of a store.
+ */
+export function processEnv(
+  spec: { readonly kind: "run" | "action"; readonly env: Readonly<Record<string, string>> },
+  injected: StoreEnv,
+): { readonly env: Readonly<Record<string, string>>; readonly secretKeys: readonly string[] } {
+  const env = spec.kind === "action" ? actionEnv(injected.values) : { ...injected.values, ...spec.env };
+  const own = spec.kind === "action" ? {} : spec.env;
+  return {
+    env,
+    secretKeys: injected.secretKeys.filter((key) => Object.hasOwn(env, key) && !Object.hasOwn(own, key)),
+  };
+}
+
 /** Where clients open Sessions: the zone of the session hosts and the admin host of the relay. */
 export interface SessionHosts {
   readonly zone: string | null;
@@ -165,7 +188,7 @@ export interface RedeemDeps {
   readonly inject: (
     caller: { readonly memberId: MemberId; readonly preview: boolean },
     stores: readonly CardId[],
-  ) => Promise<Readonly<Record<string, string>>>;
+  ) => Promise<StoreEnv>;
 }
 
 export type RedeemResult =
@@ -214,16 +237,14 @@ export async function redeemPass(
   const early = check(loadGraph(sql));
   if (typeof early === "string") return refuse(early);
   // The store values come before the use of the Pass, so a refusal never leaves a used Pass with a queued Job.
-  let env: Readonly<Record<string, string>> | null = null;
-  if (context.stores.length > 0 && "env" in spec) {
+  let env: ReturnType<typeof processEnv> | null = null;
+  if (context.stores.length > 0 && (spec.kind === "run" || spec.kind === "action")) {
     try {
-      const values = await deps.inject(
+      const injected = await deps.inject(
         { memberId: context.caller as MemberId, preview: context.preview },
         context.stores as CardId[],
       );
-      // A2: an Action gets only store keys, and none that steers the host. A command's own variables win over store
-      // keys of the same name.
-      env = spec.kind === "action" ? actionEnv(values) : { ...values, ...spec.env };
+      env = processEnv(spec, injected);
     } catch (storeError) {
       if (storeError instanceof OpFailure || storeError instanceof PluginError)
         return refuse(storeError.message);
@@ -254,7 +275,10 @@ export async function redeemPass(
   if (!used) return refuse("The Pass was used.");
   return {
     ok: true,
-    job: { jobId: pass.jobId as JobId, spec: env === null || !("env" in spec) ? spec : { ...spec, env } },
+    job: {
+      jobId: pass.jobId as JobId,
+      spec: env === null || !("env" in spec) ? spec : { ...spec, env: env.env, secretKeys: env.secretKeys },
+    },
   };
 }
 

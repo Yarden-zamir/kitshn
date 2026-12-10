@@ -39,7 +39,7 @@ function fakeOps(leases: Lease[], answers: Partial<Record<string, Answer>> = {})
   const defaults: Record<string, Answer> = {
     "deliveries.claim": () => ({ delivery: queue.shift() ?? null }),
     "deliveries.heartbeat": () => ({ status: "ok" }),
-    "deliveries.credentials": () => ({ secrets: { API_KEY: "s3cret" }, repo: null }),
+    "deliveries.credentials": () => ({ secrets: { API_KEY: "s3cret" }, secretKeys: ["API_KEY"], repo: null }),
     "deliveries.complete": () => ({ status: "ok" }),
   };
   const ops = (async (op: string, input: Record<string, unknown>) => {

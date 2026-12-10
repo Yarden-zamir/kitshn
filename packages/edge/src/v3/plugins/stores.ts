@@ -271,6 +271,8 @@ function valueAccess(config: StoresConfig) {
     runs: Runs,
   ): Promise<{
     readonly values: Record<string, string>;
+    /** The keys of `values` that come from encrypted rows: what a process masks in its output (K-1834). */
+    readonly secretKeys: readonly string[];
     readonly required: readonly string[];
     readonly problems: readonly string[];
     readonly denied: boolean;
@@ -282,6 +284,7 @@ function valueAccess(config: StoresConfig) {
     if (apps === undefined || stored === null || bindings === null) return null;
     const stores = view(runs);
     const values: Record<string, string> = {};
+    const secretKeys = new Set<string>();
     const problems: string[] = [];
     let denied = false;
     // Lowest first, as the CLI orders them: the `secrets` cards, the params (which kitshn does not hold), the `stores`
@@ -298,14 +301,19 @@ function valueAccess(config: StoresConfig) {
       for (const key of keysOf(bag)) {
         values[key] = (await plain(bag, key)) ?? "";
         if (isBag) fromBags.add(key);
+        if (secretOf(bag, key) === true) secretKeys.add(key);
+        else secretKeys.delete(key);
       }
     }
     const resolved = await envValues({ cardId, env: stored.env, bindings, previewSwap: {} }, stores, false);
     Object.assign(values, resolved.values);
-    // A key that a param gave and no store bag or typed key gives now has its value only in the workflow, so a
-    // redeploy goes back there instead of starting the app without it or with a `secrets` card's value.
+    for (const key of Object.keys(resolved.values))
+      if (stored.env[key]?.kind === "secret") secretKeys.add(key);
+      else secretKeys.delete(key);
+    // A key that a param gave and no store bag or resolved typed key gives now has its value only in the workflow,
+    // so a redeploy goes back there instead of starting the app without it or with a `secrets` card's value.
     const fromParams = (stored.params ?? []).filter(
-      (key) => !fromBags.has(key) && !Object.hasOwn(resolved.values, key) && stored.env[key] === undefined,
+      (key) => !fromBags.has(key) && !Object.hasOwn(resolved.values, key),
     );
     problems.push(...resolved.problems.map((each) => `${each.key} ${each.message}`));
     denied ||= resolved.problems.some((each) => each.denied);
@@ -313,14 +321,17 @@ function valueAccess(config: StoresConfig) {
     for (const key of resolved.missing) {
       const spec = stored.env[key];
       if (spec === undefined || spec.kind === "literal") continue;
-      if (spec.kind === "value" && spec.default !== undefined) values[key] = spec.default;
-      else if (spec.optional !== true) required.push(key);
+      if (spec.kind === "value" && spec.default !== undefined) {
+        values[key] = spec.default;
+        secretKeys.delete(key);
+      } else if (spec.optional !== true) required.push(key);
     }
     for (const key of fromParams) {
       delete values[key];
+      secretKeys.delete(key);
       required.push(key);
     }
-    return { values, required, problems, denied, bindings };
+    return { values, secretKeys: [...secretKeys], required, problems, denied, bindings };
   }
 
   const exists = (cardId: string) => cards.get(cardId as CardId) !== null;
@@ -561,6 +572,8 @@ export function valuesPlugins(config: StoresConfig): Plugin[] {
         }),
         output: Schema.Struct({
           values: Schema.Record(Schema.String, Schema.String),
+          /** The keys of `values` that are secrets (encrypted): only their values are masked in output (K-1834). */
+          secretKeys: Schema.Array(Schema.String),
           /** How long `kitshn vault` may keep the values in a keychain (`values_meta`); null keeps none. */
           offlineCacheTtlMs: Schema.NullOr(Schema.Number),
         }),
@@ -582,12 +595,14 @@ export function valuesPlugins(config: StoresConfig): Plugin[] {
             !context.caller.preview &&
             needs.every((need) => keyless(need, need.level, need.op ?? "secrets.inject"));
           const values: Record<string, string> = {};
+          const secretKeys: string[] = [];
           const blocked: string[] = [];
           for (const key of input.keys ?? keysOf(input.cardId)) {
             try {
               const secret = secretOf(input.cardId, key);
               if (secret === null) throw new PluginError("not-found", `${input.cardId} has no key ${key}.`);
               values[key] = await valueFor(context, input.cardId, key, secret);
+              if (secret) secretKeys.push(key);
             } catch (error) {
               if (!(error instanceof PluginError && error.code === "refused")) throw error;
               blocked.push(key);
@@ -600,7 +615,11 @@ export function valuesPlugins(config: StoresConfig): Plugin[] {
               "refused",
               `Not for previews and with no preview value: ${blocked.join(", ")} of ${input.cardId}.`,
             );
-          return { values, offlineCacheTtlMs: cacheable ? offlineCacheTtlMs(metaOf(input.cardId)) : null };
+          return {
+            values,
+            secretKeys,
+            offlineCacheTtlMs: cacheable ? offlineCacheTtlMs(metaOf(input.cardId)) : null,
+          };
         },
       }),
       set: write(true),
@@ -687,6 +706,8 @@ function envPlugin(config: StoresConfig, apps: StoreApps, access: ReturnType<typ
         }),
         output: Schema.Struct({
           values: Schema.Record(Schema.String, Schema.String),
+          /** The keys of `values` of `secret` kind, which only encrypted rows give: what a deploy masks (K-1834). */
+          secretKeys: Schema.Array(Schema.String),
           missing: Schema.Array(Schema.String),
           problems: Schema.Array(Schema.Struct({ key: Schema.String, message: Schema.String })),
         }),
@@ -700,7 +721,12 @@ function envPlugin(config: StoresConfig, apps: StoreApps, access: ReturnType<typ
             viewFor(context),
             context.caller.preview,
           );
-          return { values, missing, problems: problems.map(({ key, message }) => ({ key, message })) };
+          return {
+            values,
+            secretKeys: Object.keys(values).filter((key) => input.env[key]?.kind === "secret"),
+            missing,
+            problems: problems.map(({ key, message }) => ({ key, message })),
+          };
         },
       }),
       /** `control` on the app card: the cards wired to it, its pins, aliases and convention opt-out. */

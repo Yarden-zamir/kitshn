@@ -51,7 +51,8 @@ const run = (event: { type: string; data: unknown }): HandlerRun =>
       credentials: true,
     } as unknown as Lease,
     credentials: {
-      secrets: { API_KEY: "s3cret" },
+      secrets: { API_KEY: "s3cret", MODE: "production" },
+      secretKeys: ["API_KEY"],
       repo: { fullName: "acme/app", token: "t0k", expiresAt: "x" },
     },
     signal: new AbortController().signal,
@@ -119,6 +120,26 @@ describe.skipIf(process.platform === "win32")("recipe handler", () => {
     expect(readdirSync(join(data, "event-runs"))).toEqual([]);
     expect(existsSync(join(data, "repos", "repo1.git", "HEAD"))).toBe(true);
     if (process.platform !== "win32") expect(statSync(join(data, "repos")).mode & 0o777).toBe(0o700);
+  });
+
+  it("masks the secrets of the delivery in the term reason of the callback, and no plain value", async () => {
+    const repo = source();
+    const handler = recipeHandler({
+      data: tempFolder(),
+      runner: bunRunner,
+      zone: () => "example.com",
+      log: () => {},
+      remoteUrl: () => repo.dir,
+      baseEnv: async () => ({ PATH: process.env["PATH"] ?? "" }),
+      child: async () => ({
+        _tag: "term",
+        reason: `the API refused s3cret (${btoa("s3cret")}) in production`,
+      }),
+    });
+    expect(await handler(run({ type: "job.ended", data: {} }))).toEqual({
+      _tag: "term",
+      reason: "the API refused [secret] ([secret]) in production",
+    });
   });
 
   it("serves event-run over IPC: start, heartbeats and the outcome", async () => {

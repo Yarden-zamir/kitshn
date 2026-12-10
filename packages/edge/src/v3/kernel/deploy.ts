@@ -94,6 +94,7 @@ import { trackSiteCard } from "./site-retention.ts";
 import { actionsOf } from "./exec.ts";
 import { checkActions, definerHolds, stampActions } from "./schedules.ts";
 import type { ReservedTargets } from "./http-action.ts";
+import type { StoreEnv } from "./passes.ts";
 import { PAUSED_MESSAGE, canClosedPrTearDown, gateDeployEnsure, pauseModeOf, spendApproval } from "./op.ts";
 import {
   deriveAppCardId,
@@ -347,13 +348,16 @@ export interface DeployPluginConfig {
   readonly machinePlugins?: (placeId: CardId) => readonly PluginReport[];
   /** #384: what `deploy.redeploy` uses. Missing: every redeploy answers the CLI command. */
   readonly redeploy?: {
-    /** The production env that the caller may read from the stores, or null when kitshn cannot give every key. */
+    /**
+     * The production env that the caller may read from the stores and its secret keys, or null when kitshn cannot give
+     * every key.
+     */
     readonly env: (
       cardId: CardId,
       caller: { readonly memberId: MemberId; readonly passkey: boolean },
-    ) => Promise<Record<string, string> | null>;
+    ) => Promise<StoreEnv | null>;
     /**
-     * Starts the active release again on the machine with `env` (a `rollback` Job). `cause`: the event delivery that
+     * Starts the active release again on the machine with the env (a `rollback` Job). `cause`: the event delivery that
      * led to the call, which the Job keeps for the loop guard (K-2106).
      */
     readonly machine: (
@@ -364,7 +368,7 @@ export interface DeployPluginConfig {
         readonly passkey: boolean;
         readonly cause?: { readonly deliveryId: string; readonly depth: number };
       },
-      input: { readonly releaseTag: string; readonly env: Record<string, string> },
+      input: { readonly releaseTag: string } & StoreEnv,
     ) => Promise<{ jobId: string; releaseTag: string }>;
     /** Starts the repo's workflow; null when no GitHub App is configured. */
     readonly dispatch: (
@@ -969,10 +973,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             throw new PluginError("invalid", `The chosen machine ${placeId} is not a machine.`);
           config.validateHostnames?.(cardId, hostnames);
           const script = input.driver === "cf-worker" ? defaultScriptName(cardId) : null;
-          if (script !== null) {
-            const problem = validateWorkerScript(cardId, script, sqlWorkerScriptOwners(sql));
-            if (problem !== null) throw new PluginError("invalid", problem);
-          }
+          if (script !== null) validateWorkerScript(cardId, script, sqlWorkerScriptOwners(sql));
           const repoName = repo === null ? null : (repo.split("/")[1] ?? repo);
           const title =
             repoName === null ? input.key : input.key === "app" ? repoName : `${repoName} ${input.key}`;
@@ -1124,10 +1125,8 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             // hostnames, env bindings or addresses.
             const type = legacyStatic ? undefined : capabilityConfig(parent, runtime)?.["type"];
             const previewScript = driver === "cf-worker" ? defaultScriptName(previewId) : null;
-            if (previewScript !== null) {
-              const problem = validateWorkerScript(previewId, previewScript, sqlWorkerScriptOwners(sql));
-              if (problem !== null) throw new PluginError("invalid", problem);
-            }
+            if (previewScript !== null)
+              validateWorkerScript(previewId, previewScript, sqlWorkerScriptOwners(sql));
             const config: JsonObject = {
               ...(previous ?? (typeof type === "string" ? { type } : {})),
               ...(driver === null ? {} : { driver }),
@@ -1452,7 +1451,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                 { ...caller, ...(context.caller.cause === undefined ? {} : { cause: context.caller.cause }) },
                 {
                   releaseTag: active.value.activeRelease,
-                  env,
+                  ...env,
                 },
               );
               return { mode: "machine" as const, ...started };

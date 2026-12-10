@@ -30,7 +30,7 @@ export function pkcs8Pem(pem: string): string {
 const API = "https://api.github.com";
 
 /** A GitHub answer that is not 2xx, with its status, so a caller can tell a refusal from a fault. */
-class GitHubError extends Error {
+export class GitHubError extends Error {
   constructor(
     readonly status: number,
     message: string,
@@ -93,6 +93,17 @@ export async function rerunWorkflowRun(app: GitHubApp, repoId: string, runId: st
     throw new Error(`${runId} is not a workflow run id.`);
   const { token, name } = await repoIdToken(app, repoId, ACTIONS);
   await call(token, "POST", `/repos/${name}/actions/runs/${runId}/rerun`);
+  return name;
+}
+
+/**
+ * Deletes the logs of a workflow run of the repo with this id (GitHub answers 204), with a token of Actions: write
+ * only, so a run that printed a secret stops showing it. Answers the repo's full name.
+ */
+export async function deleteWorkflowRunLogs(app: GitHubApp, repoId: string, runId: number) {
+  if (!Number.isSafeInteger(runId) || runId <= 0) throw new Error(`${runId} is not a workflow run id.`);
+  const { token, name } = await repoIdToken(app, repoId, ACTIONS);
+  await call(token, "DELETE", `/repos/${name}/actions/runs/${runId}/logs`);
   return name;
 }
 
@@ -188,7 +199,7 @@ export async function writeCheckRun(app: GitHubApp, repoId: string, request: Che
   return { checkRunId: id, url };
 }
 
-/** The permissions of a token that starts or reruns a workflow. */
+/** The permissions of a token that starts or reruns a workflow, or deletes the logs of a run. */
 const ACTIONS = { actions: "write" } as const;
 
 /**

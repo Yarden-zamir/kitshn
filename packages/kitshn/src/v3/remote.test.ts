@@ -7,10 +7,19 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { EXIT, runCli } from "./cli.ts";
-import { credentials } from "./client.ts";
+import { credentials, type OpClient } from "./client.ts";
 import type { CliIo, LocalSignal } from "./common.ts";
 import type { LoginStore, LoginTokens } from "./login.ts";
-import { SSH_PROXY_FLAG, askIdOf, cpEnd, exitCodeOf, sshArgs, tarCreate, tarExtract } from "./remote.ts";
+import {
+  SSH_PROXY_FLAG,
+  askIdOf,
+  cpEnd,
+  exitCodeOf,
+  githubMasked,
+  sshArgs,
+  tarCreate,
+  tarExtract,
+} from "./remote.ts";
 import { Session, dialOf, sessionKey } from "./session.ts";
 import { runSshShim, sshShimArgs } from "./ssh-shim.ts";
 import {
@@ -1259,5 +1268,40 @@ describe("kitshn stats", () => {
     expect(await cli(["stats", "db"], answer, null)).toBe(EXIT.usage);
     expect(await cli(["stats", "web", "--window", "7d"], answer, null)).toBe(EXIT.usage);
     expect(await cli(["stats", "web", "--kind", "port"], answer, null)).toBe(EXIT.usage);
+  });
+});
+
+describe("githubMasked", () => {
+  const masked = (env: Record<string, string>, data: unknown) => {
+    const err: string[] = [];
+    const io = { env, cwd: "/", out: () => {}, err: (line: string) => err.push(line), write: async () => {} };
+    const client = githubMasked(
+      { server: "https://k.example", call: async () => ({ ok: true as const, data }) } as OpClient,
+      io,
+    );
+    return { err, call: (name: string) => client.call(name, {}) };
+  };
+
+  it("masks only the secrets of an answer, and the token of github.mint_token, once each", async () => {
+    const values = {
+      values: { TOKEN: "s3cret-v4lue", PORT: "8080", MODE: "production" },
+      secretKeys: ["TOKEN"],
+    };
+    const { err, call } = masked({ GITHUB_ACTIONS: "true" }, values);
+    await call("secrets.inject");
+    await call("stores.env");
+    expect(err.filter((line) => line === "::add-mask::s3cret-v4lue")).toHaveLength(1);
+    expect(err.join("\n")).not.toContain("production");
+    const minted = masked({ GITHUB_ACTIONS: "true" }, { token: "ghs_t0ken", expiresAt: "x" });
+    await minted.call("github.mint_token");
+    expect(minted.err).toContain("::add-mask::ghs_t0ken");
+  });
+
+  it("writes nothing outside GitHub Actions or with KITSHN_NO_GH_MASK=1", async () => {
+    for (const env of [{}, { GITHUB_ACTIONS: "true", KITSHN_NO_GH_MASK: "1" }]) {
+      const { err, call } = masked(env, { value: "s3cret-v4lue" });
+      await call("secrets.read");
+      expect(err).toEqual([]);
+    }
   });
 });

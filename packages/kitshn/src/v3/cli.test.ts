@@ -417,7 +417,7 @@ describe("kitshn deploy", () => {
   };
 
   const answer = (call: Recorded): Reply => {
-    if (call.path === "/op/secrets.inject") return run({ values: { BETA: "1" } });
+    if (call.path === "/op/secrets.inject") return run({ values: { BETA: "1" }, secretKeys: [] });
     if (call.path === "/op/stores.env")
       return run({ values: { DB: "pw", BUILT: "now" }, missing: ["LOG"], problems: [] });
     if (call.path === "/op/files.publish") return run({ key: "files/docs/x" });
@@ -454,6 +454,8 @@ describe("kitshn deploy", () => {
       cardId: "app-web-1-prod",
       compose: "services: {}\n",
       env: { BETA: "1", DB: "pw", BUILT: "now", LOG: "info" },
+      // Only the secret: the daemon masks no plain value of a store bag or the recipe (K-1834).
+      secretKeys: ["DB"],
       recipeKey: "web",
       environment: "prod",
       hostname: "web.example.com",
@@ -1020,6 +1022,7 @@ describe("kitshn restart, rollback and redeploy (#384)", () => {
       cardId: "web",
       releaseTag: rolled.releaseTag,
       env: { DB: "pw" },
+      secretKeys: ["DB"],
     });
     expect(out.at(-1)).toContain("web runs release 20261206000000-aaaaaaa-0001 (commit aaaaaaa)");
   });

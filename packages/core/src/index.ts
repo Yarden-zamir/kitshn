@@ -8,3 +8,4 @@ export * from "./compose-ops.ts";
 export * from "./events.ts";
 export * from "./event-ops.ts";
 export * from "./namespaces.ts";
+export * from "./secret-mask.ts";

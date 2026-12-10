@@ -258,6 +258,11 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
               app: githubAppClient({ id: env.GITHUB_APP_ID, key: env.GITHUB_APP_KEY }),
               runs,
               linkRepo: (cardId, repo, memberId) => this.linkRepo(cardId, repo, memberId),
+              verifierOf: (memberId) => {
+                const member = loadGraph(sql).members.get(memberId);
+                return member?.kind === "leaf" ? member.verifier : null;
+              },
+              recordChange: (memberId, summary) => this.recordChange(memberId, summary),
               mapUrl: env.KITSHN_HOST === "" ? null : `https://${env.KITSHN_HOST}/`,
             }),
       ...((stores) =>

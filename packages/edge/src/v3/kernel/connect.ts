@@ -105,6 +105,7 @@ import {
   sessionUrls,
   storePass,
   type RedeemResult,
+  type StoreEnv,
 } from "./passes.ts";
 import { jobAudience, type Broadcast } from "./events.ts";
 import { cardTitle, findLeaf, loadGraph } from "./graph.ts";
@@ -540,7 +541,7 @@ export class ConnectBridge {
     private readonly appEnv: (
       cardId: CardId,
       caller: { readonly memberId: MemberId; readonly passkey: boolean; readonly preview?: boolean },
-    ) => Promise<Record<string, string>> = async () => ({}),
+    ) => Promise<StoreEnv> = async () => ({ values: {}, secretKeys: [] }),
     /** A daemon of the place passed its challenge (or connected keyless): the machine is online again. */
     private readonly cameOnline: (placeId: CardId) => void = () => {},
     /** A daemon of the place reported a boot id that kitshn has not heard: its daemon started (a boot or a login). */
@@ -1441,7 +1442,7 @@ export class ConnectBridge {
                 });
                 return this.call(placeId, {
                   ...message(context.caller.memberId),
-                  input: { ...rawInput, env },
+                  input: { ...rawInput, env: env.values, secretKeys: env.secretKeys },
                 });
               }
               return !plugin.external && name === COMPOSE_DEPLOY_OP
