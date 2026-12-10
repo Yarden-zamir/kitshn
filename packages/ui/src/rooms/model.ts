@@ -299,19 +299,32 @@ export function roomColors(graph: Graph): ReadonlyMap<RoomId, string> {
 /** Shelf width of the automatic room flow, in world units. */
 const SHELF = 1400;
 
+/**
+ * The ghost cards of pending moves into one top-level Room. `count`: ghosts that wait in new rows below the grid.
+ * `bottom`: the lowest row edge of a ghost that waits in its dropped slot.
+ */
+export interface GhostNeed {
+  readonly count: number;
+  readonly bottom: number;
+}
+
+/** The rows that a Room of `rows` and `cols` adds for its ghosts: a dropped slot inside the grid adds none. */
+export const extraGhostRows = (need: GhostNeed | undefined, rows: number, cols: number) =>
+  need === undefined ? 0 : Math.max(Math.ceil(need.count / Math.max(1, cols)), need.bottom - rows, 0);
+
 /** Every top-level room on the canvas from `roomsLayout` and `slots` alone, ignoring window and display edits. */
 export function layoutRoomsFrom(
   graph: Graph,
   roomsLayout: Layout["rooms"],
   slots: Layout["slots"],
-  /** The ghost cards that each top-level room shows below its grid (pending moves): its frame grows for them. */
-  ghosts?: ReadonlyMap<RoomId, number>,
+  /** The ghost cards that each top-level room shows (pending moves): its frame grows for them. */
+  ghosts?: ReadonlyMap<RoomId, GhostNeed>,
 ): RoomBox[] {
   const rooms = topRooms(graph);
   const sized = rooms.map((room) => {
     const saved = roomsLayout[room.id];
     const packed = packRoomSlots(graph, room, slots, saved?.cols ?? null);
-    const ghostRows = Math.ceil((ghosts?.get(room.id) ?? 0) / Math.max(1, packed.cols));
+    const ghostRows = extraGhostRows(ghosts?.get(room.id), packed.rows, packed.cols);
     return {
       room,
       saved,

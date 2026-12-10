@@ -169,7 +169,11 @@ describe("Rooms map", () => {
     expect(impactHead()).toBe("minecraft · Games → Machines");
     expect(machines.classList.contains("sum")).toBe(false);
     release();
-    expect(call).toHaveBeenCalledWith("card.move", { cardId: "minecraft", toRoomId: "machines" });
+    expect(call).toHaveBeenCalledWith(
+      "card.move",
+      { cardId: "minecraft", toRoomId: "machines" },
+      { passkey: true },
+    );
     expect(call).not.toHaveBeenCalledWith("room.create", expect.anything());
   });
 

@@ -275,9 +275,17 @@ describe("selection", () => {
     expect(tile(/^docs/).classList.contains("lifted")).toBe(true);
     release();
     await waitFor(() =>
-      expect(call).toHaveBeenCalledWith("card.move", { cardId: "docs", toRoomId: "machines" }),
+      expect(call).toHaveBeenCalledWith(
+        "card.move",
+        { cardId: "docs", toRoomId: "machines" },
+        { passkey: true },
+      ),
     );
-    expect(call).toHaveBeenCalledWith("card.move", { cardId: "minecraft", toRoomId: "machines" });
+    expect(call).toHaveBeenCalledWith(
+      "card.move",
+      { cardId: "minecraft", toRoomId: "machines" },
+      { passkey: true },
+    );
     expect(await within(await room("Machines")).findByRole("button", { name: /^docs/ })).toBeTruthy();
   });
 
@@ -331,7 +339,11 @@ describe("selection", () => {
       );
     release();
     await waitFor(() =>
-      expect(call).toHaveBeenCalledWith("card.move", { cardId: "config", toRoomId: "machines" }),
+      expect(call).toHaveBeenCalledWith(
+        "card.move",
+        { cardId: "config", toRoomId: "machines" },
+        { passkey: true },
+      ),
     );
     // Every card lands on the slot that its ghost showed.
     for (const [name, slot] of slots) {

@@ -4,8 +4,8 @@ import type { AskView } from "../ask/model.ts";
 import { demoMoveAsks } from "../ask/demo.ts";
 import { demoGraph } from "./demo.ts";
 import { layoutRoomsFrom } from "./model.ts";
-import { connectorPath, placeMoves } from "./PendingMoves.tsx";
-import { ghostCounts, moveInput, pendingMoves } from "./pending-moves.ts";
+import { connectorPath, itemBox, placeMoves } from "./PendingMoves.tsx";
+import { flightMoves, ghostCounts, moveInput, pendingMoves } from "./pending-moves.ts";
 
 const NOW = Date.UTC(2026, 11, 1, 12, 0, 0);
 const graph = buildGraph(demoGraph(NOW));
@@ -58,7 +58,7 @@ describe("pendingMoves", () => {
       'card.move {"cardId":"docs","toRoomId":"media"}',
     );
     const moves = pendingMoves(graph, [docs, intoMedia], [], NOW);
-    expect([...ghostCounts(moves)]).toEqual([["home-lab" as RoomId, 2]]);
+    expect([...ghostCounts(moves)]).toEqual([["home-lab" as RoomId, { count: 2, bottom: 0 }]]);
   });
 });
 
@@ -79,6 +79,32 @@ describe("placeMoves", () => {
       "docs" as CardId,
       "minecraft" as CardId,
     ]);
+  });
+
+  it("puts a dropped card's ghost in its dropped slot, and grows the Room only when the slot is below the grid", () => {
+    const docsCard = graph.cards.get("docs" as CardId);
+    if (!docsCard) throw new Error("no docs card");
+    const flight = (row: number) => ({
+      cardId: docsCard.id,
+      toRoomId: "home-lab" as RoomId,
+      batch: 1,
+      passkey: true,
+      slot: { col: 1, row, w: 1, h: 1 },
+    });
+    const inside = flightMoves(graph, [flight(0)]);
+    expect(ghostCounts(inside).get("home-lab" as RoomId)).toEqual({ count: 0, bottom: 1 });
+    const boxes = layoutRoomsFrom(graph, {}, {}, ghostCounts(inside));
+    const plain = layoutRoomsFrom(graph, {}, {});
+    const home = boxes.find((box) => box.room.id === "home-lab");
+    if (!home) throw new Error("no Home lab");
+    // A slot inside the grid: no extra row, so the Room does not bounce.
+    expect(home.height).toBe(plain.find((box) => box.room.id === "home-lab")?.height);
+    const { places, extraRows } = placeMoves(graph, boxes, inside);
+    expect(extraRows.has("home-lab" as RoomId)).toBe(false);
+    expect(places[0]?.ghost).toEqual(itemBox(home, { col: 1, row: 0, w: 1, h: 1 }));
+
+    const below = flightMoves(graph, [flight(home.rows + 1)]);
+    expect(placeMoves(graph, boxes, below).extraRows.get("home-lab" as RoomId)).toBe(2);
   });
 
   it("bends the connector along the axis where the boxes are farther apart", () => {

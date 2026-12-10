@@ -155,6 +155,7 @@ import {
   savedSpan,
   searchReach,
   sumWires,
+  type GhostNeed,
   type GridItem,
   type Highlight,
   type RoomBox,
@@ -164,7 +165,7 @@ import { FolderFace, FolderTile, GhostTile, RoomCard } from "./RoomCard.tsx";
 import { addressUrl } from "../viewers/AddressPill.tsx";
 import { cardFace } from "./face.ts";
 import type { RoomsSnapshot } from "./source.ts";
-import { moveCards, type Flight, type useRooms } from "./store.ts";
+import { moveCards, type Flight, type MoveOptions, type useRooms } from "./store.ts";
 import {
   FlightMoveLayer,
   PendingMoveDialog,
@@ -856,7 +857,12 @@ export function RoomsMap(props: RoomsMapProps) {
   const ghostKey = JSON.stringify([...ghostCounts(allMoves)]);
   const boxes = useMemo(
     () =>
-      layoutRoomsFrom(graph, layout.rooms, layout.slots, new Map(JSON.parse(ghostKey) as [RoomId, number][])),
+      layoutRoomsFrom(
+        graph,
+        layout.rooms,
+        layout.slots,
+        new Map(JSON.parse(ghostKey) as [RoomId, GhostNeed][]),
+      ),
     [graph, layout.rooms, layout.slots, ghostKey],
   );
   const pendingPlan = useMemo(() => {
@@ -1352,6 +1358,7 @@ export function RoomsMap(props: RoomsMapProps) {
   }, []);
 
   // --- ops -------------------------------------------------------------------------------------------------
+  const gateOpts = { complete: snapshot.admin, pauseMode: snapshot.pauseMode };
 
   const land = (target: Target) => {
     const key = targetKey(target);
@@ -1368,9 +1375,23 @@ export function RoomsMap(props: RoomsMapProps) {
   const canSum = (from: RoomId, to: RoomId) =>
     from !== to && from !== PRIVATE_ROOM_ID && to !== PRIVATE_ROOM_ID;
 
-  /** Moves cards; a Folder that they leave empty goes, and its window closes. */
-  const moveAll = async (cards: readonly Card[], toRoomId: RoomId, intent?: string) => {
-    const { ok, dismantled } = await moveCards(store, graph, cards, toRoomId, { intent });
+  /**
+   * Moves cards; a Folder that they leave empty goes, and its window closes. When the rule preview already says the
+   * move needs a passkey, the first call goes through the passkey app, so the move never shows `Moving…` first.
+   */
+  const moveAll = async (
+    cards: readonly Card[],
+    toRoomId: RoomId,
+    intent?: string,
+    options: Omit<MoveOptions, "intent" | "passkey"> = {},
+  ) => {
+    const passkey =
+      moveGate(graph, snapshot.viewer, cards, toRoomId, Date.now(), gateOpts).kind === "passkey";
+    const { ok, dismantled } = await moveCards(store, graph, cards, toRoomId, {
+      ...options,
+      intent,
+      passkey,
+    });
     if (dismantled.length > 0) setOpenFolder((id) => (id !== null && dismantled.includes(id) ? null : id));
     return ok;
   };
@@ -1448,9 +1469,11 @@ export function RoomsMap(props: RoomsMapProps) {
           commitSlot(intent);
           return;
         }
-        // Save the destination slot only after the move lands so the origin tile stays put while in flight.
-        void moveAll([card], intent.roomId).then((ok) => {
-          if (ok) commitSlot(intent);
+        // Save the destination slot as the move lands, in the same render as the snapshot, so the origin tile stays
+        // put in flight and the card replaces its ghost in place.
+        void moveAll([card], intent.roomId, undefined, {
+          slots: new Map([[card.id, intent.slot]]),
+          onLanded: () => commitSlot(intent),
         });
         return;
       }
@@ -1490,8 +1513,11 @@ export function RoomsMap(props: RoomsMapProps) {
           return;
         }
         landRooms([intent.roomId]);
-        void moveAll(leaving, intent.roomId).then((ok) => {
-          if (ok) onLayout((current) => commitGroupSlots(current, grid, intent, placed, rest));
+        // Limit: only the lead card's ghost waits in its dropped slot; the rest of the selection waits below the
+        // grid. Revisit if group drops need every ghost in place.
+        void moveAll(leaving, intent.roomId, undefined, {
+          slots: leaving.includes(card) ? new Map([[card.id, intent.slot]]) : undefined,
+          onLanded: () => onLayout((current) => commitGroupSlots(current, grid, intent, placed, rest)),
         });
         return;
       }
@@ -2642,7 +2668,6 @@ export function RoomsMap(props: RoomsMapProps) {
       (error: unknown) => store.setNotice(`Could not copy ${url}: ${String(error)}`),
     );
   };
-  const gateOpts = { complete: snapshot.admin, pauseMode: snapshot.pauseMode };
   /** A drag from outside the page directly over the map (not a portaled menu or dialog): no kitshn drag runs. */
   const fromOutside = (event: ReactDragEvent) =>
     !insideDrag.current &&

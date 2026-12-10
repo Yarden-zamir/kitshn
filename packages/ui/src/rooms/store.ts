@@ -66,19 +66,43 @@ export interface Flight {
   /** The batch that sends it, so two moves of the same card stay apart. */
   readonly batch: number;
   readonly passkey: boolean;
+  /** The grid slot of the destination Room that the card was dropped on: its ghost waits there. */
+  readonly slot?: FlightSlot | undefined;
+  /**
+   * The move landed, but the snapshot that shows it has not loaded yet (a newer load is under way). The flight keeps
+   * drawing until the snapshot shows the card in `toRoomId`, so the card never jumps back to its origin meanwhile.
+   */
+  readonly landed?: boolean;
+}
+
+/** A grid rectangle of a top-level Room, in cells. */
+export interface FlightSlot {
+  readonly col: number;
+  readonly row: number;
+  readonly w: number;
+  readonly h: number;
 }
 
 /** What a batch sends besides its calls. */
 export interface BatchOptions {
   /** The Why of the Ask that a call of the batch may make (`CallOpOptions.intent`). */
   readonly intent?: string | undefined;
+  /** The rule preview already knows the batch needs a passkey: send every call through the passkey app (K-1723). */
+  readonly passkey?: boolean | undefined;
+  /** The dropped slot of each moving card, for its flight. */
+  readonly slots?: ReadonlyMap<CardId, FlightSlot> | undefined;
+  /**
+   * Runs in the same render as the reloaded snapshot, such as saving the dropped slot, so a landed card shows in its
+   * place at once and never jumps from a default slot.
+   */
+  readonly onCommit?: ((results: readonly OpResult<OpName>[]) => void) | undefined;
 }
 
 /** Sends `calls` in order, retrying once through the passkey Access app (K-1723) when a call asks for one. */
 async function sendCalls(
   source: RoomsSource,
   calls: readonly Call[],
-  { intent }: BatchOptions,
+  { intent, passkey = false }: BatchOptions,
   /** The batch retries through the passkey app from here on. */
   onPasskey: () => void,
 ): Promise<OpResult<OpName>[]> {
@@ -91,7 +115,7 @@ async function sendCalls(
     ).catch((error: unknown) => unreached(error));
   };
   const results: OpResult<OpName>[] = [];
-  let usePasskey = false;
+  let usePasskey = passkey;
   for (const call of calls) {
     // `Call` keeps `name` and `input` in step, but TypeScript cannot follow that into the generic.
     let result = await send(call, usePasskey);
@@ -240,6 +264,23 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
     onEvent(event);
   });
 
+  // A landed flight ends once a snapshot shows its card in the destination, or the card is gone.
+  // Limit: another tab that moves the card elsewhere before this tab's reload lands keeps the ghost until the card
+  // reaches the destination again or goes. Revisit if that shows up in use.
+  useEffect(() => {
+    if (snapshot === null) return;
+    setFlights((current) => {
+      if (!current.some((flight) => flight.landed === true)) return current;
+      const roomOf = new Map(snapshot.graph.cards.map((card) => [card.id, card.roomId]));
+      const next = current.filter((flight) => {
+        if (flight.landed !== true) return true;
+        const roomId = roomOf.get(flight.cardId);
+        return roomId !== undefined && roomId !== flight.toRoomId;
+      });
+      return next.length === current.length ? current : next;
+    });
+  }, [snapshot, flights]);
+
   useEffect(() => {
     seenChanges.current.clear();
     void reload();
@@ -266,13 +307,30 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
       const batch = (batchSeq.current += 1);
       const batchFlights: readonly Flight[] = calls.flatMap((call) =>
         call.name === "card.move"
-          ? [{ cardId: call.input.cardId, toRoomId: call.input.toRoomId, batch, passkey: false }]
+          ? [
+              {
+                cardId: call.input.cardId,
+                toRoomId: call.input.toRoomId,
+                batch,
+                passkey: options.passkey === true,
+                slot: options.slots?.get(call.input.cardId),
+              },
+            ]
           : [],
       );
       if (batchFlights.length > 0) setFlights((current) => [...current, ...batchFlights]);
-      const clearFlights = () => {
+      /** Ends the flights of the batch. `landed`: the moves that landed keep drawing until a snapshot shows them. */
+      const clearFlights = (landed?: ReadonlySet<CardId>) => {
         if (batchFlights.length > 0)
-          setFlights((current) => current.filter((flight) => flight.batch !== batch));
+          setFlights((current) =>
+            current.flatMap((flight) =>
+              flight.batch !== batch
+                ? [flight]
+                : landed?.has(flight.cardId) === true
+                  ? [{ ...flight, landed: true }]
+                  : [],
+            ),
+          );
       };
       // Pure card-move batches (plus their trailing folder deletes) draw via `flights`, not `useOptimistic`. Running
       // them outside `startTransition` prevents React from entangling overlapping moves (e.g. a passkey wait).
@@ -329,8 +387,17 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
                 ? { next: null, failure: `Could not reload the map: ${message(loaded.error)}` }
                 : { next: null, failure: null };
           const commit = () => {
+            // The snapshot and the end of the flights land in one render, so a moved card replaces its ghost in place.
             if (reloaded.next !== null) setSnapshot(keepLive(reloaded.next));
-            clearFlights();
+            const landed = new Set(
+              reloaded.next === null && reloaded.failure === null
+                ? calls.flatMap((call, index) =>
+                    call.name === "card.move" && results[index]?.ok === true ? [call.input.cardId] : [],
+                  )
+                : [],
+            );
+            clearFlights(landed);
+            options.onCommit?.(results);
             const lastResult = results.at(-1);
             setNotice(reloaded.failure ?? (lastResult === undefined ? null : resultNotice(lastResult)));
             setUndo((stack) =>
@@ -389,6 +456,11 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
   };
 }
 
+/** What a move sends besides its cards. `onLanded`: runs in the render that shows the landed moves. */
+export interface MoveOptions extends Omit<BatchOptions, "onCommit"> {
+  readonly onLanded?: (() => void) | undefined;
+}
+
 export type RoomsStore = Pick<ReturnType<typeof useRooms>, "run" | "runBatch" | "setNotice">;
 
 /**
@@ -401,7 +473,7 @@ export async function moveCards(
   graph: Graph,
   cards: readonly Card[],
   toRoomId: RoomId,
-  options: BatchOptions = {},
+  { onLanded, ...options }: MoveOptions = {},
 ): Promise<{ readonly ok: boolean; readonly dismantled: readonly RoomId[] }> {
   const folders = emptiedFolders(graph, cards, toRoomId);
   const moves: readonly Call[] = cards
@@ -412,9 +484,15 @@ export async function moveCards(
     name: "room.delete",
     input: { roomId: folder.id },
   }));
-  const results = await store.runBatch([...moves, ...deletes], options);
-  if (results.length < moves.length || results.slice(0, moves.length).some((result) => !result.ok))
-    return { ok: false, dismantled: [] };
+  const movesLanded = (results: readonly OpResult<OpName>[]) =>
+    results.length >= moves.length && results.slice(0, moves.length).every((result) => result.ok);
+  const results = await store.runBatch([...moves, ...deletes], {
+    ...options,
+    onCommit: (done) => {
+      if (movesLanded(done)) onLanded?.();
+    },
+  });
+  if (!movesLanded(results)) return { ok: false, dismantled: [] };
   const gone = folders.filter((_, index) => results[moves.length + index]?.ok === true);
   const names = gone.map((folder) => folder.name).join(", ");
   if (gone.length === 1) store.setNotice(`Folder ${names} was empty, so it is gone. Undo brings it back.`);
