@@ -88,16 +88,17 @@ ci: subscribe({
   where: { subject: "repo-1" },
   runOn: "place:docker",
   run: async (event, ctx) => ack(),
-  // A fork from a stranger builds on GitHub's machines instead of yours, for its own number and commit.
+  // A fork from a stranger builds in a dedicated secretless workflow (permissions: {}) on GitHub's machines.
+  // Never check out an untrusted {event.headSha} inside a workflow that has repository secrets or write tokens.
   fallback: {
     when: "untrusted-fork",
     op: "github.dispatch",
-    input: { cardId: "repo-1", workflow: "pr.yml", inputs: { pr: "{event.pr}", sha: "{event.headSha}" } },
+    input: { cardId: "repo-1", workflow: "pr-untrusted.yml", inputs: { pr: "{event.pr}", sha: "{event.headSha}" } },
   },
 }),
 ```
 
-A string of an op input or a fallback input may name `{event.<field>}`: kitshn puts that field of the event in its place, as text, at each run. Only fields that nobody outside picks qualify: `pr`, `headSha`, `sha`, `tag`, `baseRef`, `repoId`, `jobId`, `placeId`, `cardId`, `collection` and `rowId`. A branch name of a pull request (`headRef`) or an author does not, since a stranger chooses them.
+A string of an op input or a fallback input may name `{event.<field>}`: kitshn puts that field of the event in its place, as text, at each run. Only bounded scalar/identifier fields qualify: `pr`, `headSha`, `sha`, `tag`, `baseRef`, `repoId`, `jobId`, `placeId`, `collection` and `rowId` (never free-form fields like `headRef` or `author`). Treat event-supplied identifiers such as `headSha`, `baseRef` and Active Site `rowId` as untrusted data: do not pass `headSha` into a workflow that holds secrets, and guard `rowId` (e.g. `--`) if passed to a command.
 
 Two ops of the repo card close the loop with GitHub. Each needs `control` on it, as a write token does: a Check Run can pass a required check, and a workflow runs with the repo's secrets. A Wire with `ops: ["github.dispatch"]` gives only that one.
 

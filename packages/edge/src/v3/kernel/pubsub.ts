@@ -578,17 +578,18 @@ export class EventEngine {
     // A subscriber that lost the event gets nothing, and costs no row.
     if (eventProblem(graph, sub.owner, spec, now) !== null) return false;
     let fallback = false;
-    // The policies see only the rows of the same kind: a fallback of an untrusted pull request never debounces,
-    // cancels, throttles or replaces a delivery of the handler, nor the other way round.
+    const untrusted = untrustedPullRequest(spec, event);
+    // Policies separate untrusted pull requests from trusted events so a stranger's fork never debounces, cancels or
+    // throttles trusted runs, while an `all-offline` fallback (trusted) still shares policies with its handler.
     const open = (where: string, ...bindings: unknown[]) =>
       this.#sql
         .exec<DeliveryRow>(
-          `SELECT * FROM deliveries WHERE subscription_id = ? AND fallback = ? AND ${where} ORDER BY created_at`,
+          `SELECT * FROM deliveries WHERE subscription_id = ? AND ${where} ORDER BY created_at`,
           sub.id,
-          fallback ? 1 : 0,
           ...bindings,
         )
-        .toArray();
+        .toArray()
+        .filter((row) => untrustedPullRequest(spec, JSON.parse(row.event) as EventEnvelope) === untrusted);
     const insert = (state: DeliveryState, nextAt: number | null, error: string | null) => {
       const id = crypto.randomUUID();
       const json = JSON.stringify(event);
@@ -646,7 +647,7 @@ export class EventEngine {
       else if (!authorized.places.some((place) => isOnline(place))) {
         // Every machine is offline: skip, or keep one run, of the newest event, for when one comes back.
         if (spec.catchUp !== true) return false;
-        const [kept] = open("state = 'pending' AND attempt = 0");
+        const [kept] = open("fallback = 0 AND state = 'pending' AND attempt = 0");
         if (kept !== undefined)
           return (
             exec(
@@ -813,9 +814,11 @@ export class EventEngine {
           continue;
         }
         if (!machines.places.includes(placeId)) continue;
-        // Fail closed again at the lease: a row of an untrusted pull request that a subscription took while it said
-        // `trustedAuthorsOnly: false` never runs once the subscription changed (an update, then a replay).
-        if (row.fallback === 0 && untrustedPullRequest(sub.spec, JSON.parse(row.event) as EventEnvelope)) {
+        // Fail closed again at the lease: a row of an untrusted pull request never runs on a machine, nor runs a
+        // fallback whose `when` changed away from `untrusted-fork` (an update, then a lease or replay).
+        const rowEvent = JSON.parse(row.event) as EventEnvelope;
+        const rowUntrusted = untrustedPullRequest(sub.spec, rowEvent);
+        if (rowUntrusted && (row.fallback === 0 || sub.spec.fallback?.when !== "untrusted-fork")) {
           this.#end(row, "dead", UNTRUSTED_PULL_REQUEST, now);
           continue;
         }
@@ -826,15 +829,18 @@ export class EventEngine {
         }
         const limit = sub.spec.concurrency?.mode === "queue" ? (sub.spec.concurrency.limit ?? 1) : null;
         if (limit !== null) {
-          const [busy] = this.#sql
-            .exec<{ n: number }>(
-              "SELECT count(*) AS n FROM deliveries WHERE subscription_id = ? AND state = 'leased' AND fallback = ? AND concurrency_key IS ?",
+          const leasedRows = this.#sql
+            .exec<{ event: string }>(
+              "SELECT event FROM deliveries WHERE subscription_id = ? AND state = 'leased' AND concurrency_key IS ?",
               sub.id,
-              row.fallback,
               row.concurrency_key,
             )
             .toArray();
-          if ((busy?.n ?? 0) >= limit) continue;
+          const busy = leasedRows.filter(
+            (each) =>
+              untrustedPullRequest(sub.spec, JSON.parse(each.event) as EventEnvelope) === rowUntrusted,
+          ).length;
+          if (busy >= limit) continue;
         }
         const leaseUntil = now + LEASE_MS;
         let leased: DeliveryRow | undefined;

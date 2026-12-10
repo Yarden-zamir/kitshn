@@ -214,8 +214,9 @@ ci: subscribe({
   where: { subject: "repo-1" },
   runOn: "place:docker",
   run: "bun test",
-  // {event.<field>} fills a safe field of the event at each run: pr, headSha, sha, tag, baseRef, repoId, jobId, placeId, collection, rowId.
-  fallback: { when: "untrusted-fork", op: "github.dispatch", input: { cardId: "repo-1", workflow: "pr.yml", inputs: { pr: "{event.pr}", sha: "{event.headSha}" } } },
+  // {event.<field>} fills a bounded scalar/identifier field at each run: pr, headSha, sha, tag, baseRef, repoId, jobId, placeId, collection, rowId.
+  // Warning: for untrusted forks, dispatch only a secretless workflow (permissions: {}) — never check out untrusted {event.headSha} with repo secrets.
+  fallback: { when: "untrusted-fork", op: "github.dispatch", input: { cardId: "repo-1", workflow: "pr-untrusted.yml", inputs: { pr: "{event.pr}", sha: "{event.headSha}" } } },
 }),
 ```
 

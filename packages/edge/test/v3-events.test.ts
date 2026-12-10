@@ -1259,4 +1259,51 @@ describe("pull requests and fallbacks (events PR C)", () => {
       specProblem({ ...op, trustedAuthorsOnly: false, fallback: { when: "untrusted-fork", ...dispatch } }),
     ).toContain("never runs");
   });
+
+  it("dead-letters an untrusted fallback row if the subscription changes fallback.when to all-offline", () =>
+    withWorld((world) => {
+      world.subscribe(
+        { on: "github.pr_synced", fallback: { when: "untrusted-fork", ...dispatch } },
+        "s-fb-switch",
+      );
+      expect(world.publish(pr(false, "pr-fork"))).toEqual({ deliveries: 1, skipped: 0 });
+      world.subscribe(
+        { on: "github.pr_synced", fallback: { when: "all-offline", ...dispatch } },
+        "s-fb-switch",
+      );
+      expect(claim(world, PLACE_EDGE_ID)).toBeNull();
+      const [row] = world.rows();
+      expect([row?.["state"], row?.["error"]]).toEqual(["dead", UNTRUSTED_PULL_REQUEST]);
+      expect(world.engine.replay(String(row?.["id"]), NOW + 1)).toBe(true);
+      expect(claim(world, PLACE_EDGE_ID, NOW + 2)).toBeNull();
+      expect(world.rows()[0]?.["state"]).toBe("dead");
+    }));
+
+  it("shares debounce and cancel-previous between handler rows and all-offline fallback rows", () =>
+    withWorld((world) => {
+      world.subscribe(
+        { debounce: { period: 60_000 }, fallback: { when: "all-offline", ...dispatch } },
+        "s-off-debounce",
+      );
+      world.subscribe(
+        { concurrency: { mode: "cancel-previous" }, fallback: { when: "all-offline", ...dispatch } },
+        "s-off-cancel",
+      );
+      world.publish({ id: "e-online" }, NOW);
+      world.online.clear();
+      world.publish({ id: "e-offline" }, NOW + 1_000);
+      const bySub = (id: string) =>
+        world
+          .rows()
+          .filter((row) => row["subscription_id"] === id)
+          .map((row) => [row["event_id"], row["fallback"], row["state"]]);
+      expect(bySub("s-off-debounce")).toEqual([
+        ["e-online", 0, "dropped"],
+        ["e-offline", 1, "pending"],
+      ]);
+      expect(bySub("s-off-cancel")).toEqual([
+        ["e-online", 0, "canceled"],
+        ["e-offline", 1, "pending"],
+      ]);
+    }));
 });

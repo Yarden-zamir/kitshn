@@ -131,8 +131,8 @@ export function CardEvents(props: CardEventsProps) {
         }
       >
         <p>
-          Its open deliveries are canceled, and no later event runs it. A recipe that declares it adds it
-          again at its next deploy.
+          Its deliveries are removed, and no later event runs it. A recipe that declares it adds it again at
+          its next deploy.
         </p>
       </Dialog>
     </section>
