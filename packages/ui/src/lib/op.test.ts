@@ -2,8 +2,8 @@
 import type { AskId, CardId, RoomId } from "@kitshn/core/client";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { callOp, callPluginOp, OpTransportError } from "./op.ts";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { callOp, callPluginOp, OpTransportError, subscribeLoginPrompt, type PendingLogin } from "./op.ts";
 
 function mockFetch(body: unknown, status = 200) {
   const fetch = vi.fn(
@@ -31,129 +31,6 @@ describe("callOp", () => {
     await callOp("ask.answer", { askId: "a1" as AskId, answer: "deny" }, { passkey: true });
     expect(fetch.mock.calls[0]![0]).toBe("/op/passkey/ask.answer");
     expect(fetch.mock.calls[0]![1].redirect).toBe("manual");
-  });
-
-  it("throws a clear session-expired error on an opaque redirect for non-passkey ops with no popup", async () => {
-    vi.stubGlobal("fetch", async () => ({ type: "opaqueredirect", status: 0 }) as Response);
-    await expect(callOp("pause.set", { paused: true })).rejects.toMatchObject({
-      status: 401,
-      message: "Your login session expired. Reload the page to sign in again.",
-    });
-  });
-
-  /** A window whose popup posts `ready` (or closes with no message when null) right after it opens. */
-  function popupWindow(ready: string | null) {
-    const listeners = new Set<(event: MessageEvent) => void>();
-    const popup = { closed: false, close: vi.fn() };
-    const open = vi.fn(() => {
-      queueMicrotask(() => {
-        if (ready === null) popup.closed = true;
-        else
-          for (const listener of listeners)
-            listener({ origin: "https://kit.example.com", data: { type: ready } } as MessageEvent);
-      });
-      return popup;
-    });
-    vi.stubGlobal("window", {
-      location: { origin: "https://kit.example.com" },
-      open,
-      addEventListener: (_type: string, fn: (event: MessageEvent) => void) => listeners.add(fn),
-      removeEventListener: (_type: string, fn: (event: MessageEvent) => void) => listeners.delete(fn),
-    });
-    return open;
-  }
-
-  it("renews an expired plain session in the /api/auth/start popup and retries once", async () => {
-    const open = popupWindow("kitshn:auth-ready");
-    const fetch = vi
-      .fn()
-      .mockResolvedValueOnce({ type: "opaqueredirect", status: 0 } as Response)
-      .mockResolvedValueOnce(new Response(JSON.stringify({ ok: true, data: { changeId: "c3" } })));
-    vi.stubGlobal("fetch", fetch);
-    expect(await callOp("pause.set", { paused: true })).toEqual({ ok: true, data: { changeId: "c3" } });
-    expect(open).toHaveBeenCalledWith("/api/auth/start?popup=1", "kitshn-auth", "popup,width=520,height=680");
-    expect(fetch.mock.calls.map(([url]) => url)).toEqual(["/op/pause.set", "/op/pause.set"]);
-  });
-
-  it("says the session expired when the login popup is blocked, or closes and the retry still redirects", async () => {
-    const expired = { status: 401, message: "Your login session expired. Reload the page to sign in again." };
-    const fetch = vi.fn(async () => ({ type: "opaqueredirect", status: 0 }) as Response);
-    vi.stubGlobal("fetch", fetch);
-    vi.stubGlobal("window", { location: { origin: "https://kit.example.com" }, open: vi.fn(() => null) });
-    await expect(callOp("pause.set", { paused: true })).rejects.toMatchObject(expired);
-    expect(fetch).toHaveBeenCalledTimes(1);
-
-    popupWindow(null);
-    await expect(callOp("pause.set", { paused: true })).rejects.toMatchObject(expired);
-    expect(fetch).toHaveBeenCalledTimes(3);
-  });
-
-  it("does not open a plain login popup when no user gesture is active (passive reads)", async () => {
-    const open = vi.fn(() => ({ closed: false, close: vi.fn() }));
-    vi.stubGlobal("window", { location: { origin: "https://kit.example.com" }, open });
-    vi.stubGlobal("navigator", { userActivation: { isActive: false } });
-    const fetch = vi.fn(async () => ({ type: "opaqueredirect", status: 0 }) as Response);
-    vi.stubGlobal("fetch", fetch);
-    await expect(callOp("pause.set", { paused: true })).rejects.toMatchObject({
-      status: 401,
-      message: "Your login session expired. Reload the page to sign in again.",
-    });
-    expect(open).not.toHaveBeenCalled();
-    expect(fetch).toHaveBeenCalledTimes(1);
-  });
-
-  it("opens the passkey popup and retries once when a passkey op gets an opaque redirect", async () => {
-    const listeners = new Set<(event: MessageEvent) => void>();
-    const fakePopup = { closed: false, close: vi.fn() };
-    const open = vi.fn(() => {
-      queueMicrotask(() => {
-        for (const listener of listeners) {
-          listener({
-            origin: "https://kit.example.com",
-            data: { type: "kitshn:passkey-ready" },
-          } as MessageEvent);
-        }
-      });
-      return fakePopup;
-    });
-    vi.stubGlobal("window", {
-      location: { origin: "https://kit.example.com" },
-      open,
-      addEventListener: (_type: string, fn: (event: MessageEvent) => void) => listeners.add(fn),
-      removeEventListener: (_type: string, fn: (event: MessageEvent) => void) => listeners.delete(fn),
-    });
-    const fetch = vi
-      .fn()
-      .mockResolvedValueOnce({ type: "opaqueredirect", status: 0 } as Response)
-      .mockResolvedValueOnce(
-        new Response(JSON.stringify({ ok: true, data: { changeId: "c2" } }), { status: 200 }),
-      );
-    vi.stubGlobal("fetch", fetch);
-
-    const result = await callOp(
-      "card.move",
-      { cardId: "riffle" as CardId, toRoomId: "home" as RoomId },
-      { passkey: true },
-    );
-    expect(result).toEqual({ ok: true, data: { changeId: "c2" } });
-    expect(open).toHaveBeenCalledWith(
-      "/op/passkey/start?popup=1",
-      "kitshn-passkey",
-      "popup,width=520,height=680",
-    );
-    expect(fetch).toHaveBeenCalledTimes(2);
-  });
-
-  it("returns an actionable message when the passkey popup is blocked", async () => {
-    vi.stubGlobal("window", {
-      location: { origin: "https://kit.example.com" },
-      open: vi.fn(() => null),
-    });
-    vi.stubGlobal("fetch", async () => ({ type: "opaqueredirect", status: 0 }) as Response);
-    await expect(callOp("pause.set", { paused: true }, { passkey: true })).rejects.toMatchObject({
-      status: 401,
-      message: expect.stringContaining("/op/passkey/start"),
-    });
   });
 
   it("returns an Ask or a refusal as data, also on an HTTP error status", async () => {
@@ -192,6 +69,198 @@ describe("callOp", () => {
     });
     expect(run.stderr).toBe("");
     expect(run.status).toBe(0);
+  });
+});
+
+describe("login prompts", () => {
+  const SESSION = { status: 401, message: "Your login session expired. Reload the page to sign in again." };
+  const redirect = () => ({ type: "opaqueredirect", status: 0 }) as Response;
+  const move = { cardId: "riffle" as CardId, toRoomId: "home" as RoomId };
+
+  /** A page that shows the prompts: it records each one, like `useLoginPrompt`. */
+  function page() {
+    let current: PendingLogin | null = null;
+    onTestFinished(subscribeLoginPrompt((prompt) => (current = prompt)));
+    return { prompt: () => current };
+  }
+
+  /** A window whose popup posts `ready` (or closes with no message when null) right after it opens. */
+  function popupWindow(ready: string | null) {
+    const listeners = new Set<(event: MessageEvent) => void>();
+    const popup = { closed: false, close: vi.fn() };
+    const open = vi.fn(() => {
+      queueMicrotask(() => {
+        if (ready === null) popup.closed = true;
+        else
+          for (const listener of listeners)
+            listener({ origin: "https://kit.example.com", data: { type: ready } } as MessageEvent);
+      });
+      return popup;
+    });
+    vi.stubGlobal("window", {
+      location: { origin: "https://kit.example.com" },
+      open,
+      addEventListener: (_type: string, fn: (event: MessageEvent) => void) => listeners.add(fn),
+      removeEventListener: (_type: string, fn: (event: MessageEvent) => void) => listeners.delete(fn),
+    });
+    return { open, popup };
+  }
+
+  /** A fetch that redirects the first `redirects` calls, then answers ok. */
+  function redirectingFetch(redirects: number) {
+    const fetch = vi.fn(async (_url: string, _init: RequestInit) =>
+      fetch.mock.calls.length <= redirects
+        ? redirect()
+        : new Response(JSON.stringify({ ok: true, data: { changeId: "c1" } })),
+    );
+    vi.stubGlobal("fetch", fetch);
+    return fetch;
+  }
+
+  it("fails at once with no page to show a prompt, and never opens a popup", async () => {
+    const { open } = popupWindow("kitshn:passkey-ready");
+    const fetch = redirectingFetch(Infinity);
+    await expect(callOp("pause.set", { paused: true })).rejects.toMatchObject(SESSION);
+    await expect(callOp("pause.set", { paused: true }, { passkey: true })).rejects.toMatchObject({
+      status: 401,
+      message: expect.stringContaining("/op/passkey/start"),
+    });
+    expect(open).not.toHaveBeenCalled();
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("opens the passkey popup only on open(), then retries every waiting request once", async () => {
+    const { prompt } = page();
+    const { open } = popupWindow("kitshn:passkey-ready");
+    const fetch = redirectingFetch(2);
+    const calls = [
+      callOp("card.move", move, { passkey: true }),
+      callOp("card.move", move, { passkey: true }),
+    ];
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+    expect(prompt()).toMatchObject({ kind: "passkey", startPath: "/op/passkey/start", status: "ready" });
+    expect(open).not.toHaveBeenCalled();
+
+    prompt()!.open();
+    // On the stack of the click, or the browser blocks it.
+    expect(open).toHaveBeenCalledExactlyOnceWith(
+      "/op/passkey/start?popup=1",
+      "kitshn-passkey",
+      "popup,width=520,height=680",
+    );
+    expect(prompt()?.status).toBe("waiting");
+    expect(await Promise.all(calls)).toEqual([
+      { ok: true, data: { changeId: "c1" } },
+      { ok: true, data: { changeId: "c1" } },
+    ]);
+    expect(prompt()).toBeNull();
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual(Array(4).fill("/op/passkey/card.move"));
+  });
+
+  it("renews an expired plain session in the /api/auth/start popup and retries once", async () => {
+    const { prompt } = page();
+    const { open } = popupWindow("kitshn:auth-ready");
+    const fetch = redirectingFetch(1);
+    const call = callOp("pause.set", { paused: true });
+    await vi.waitFor(() => expect(prompt()?.kind).toBe("session"));
+    prompt()!.open();
+    expect(await call).toEqual({ ok: true, data: { changeId: "c1" } });
+    expect(open).toHaveBeenCalledWith("/api/auth/start?popup=1", "kitshn-auth", "popup,width=520,height=680");
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual(["/op/pause.set", "/op/pause.set"]);
+  });
+
+  it("shows one prompt at a time, and cancel fails its requests without a popup", async () => {
+    const { prompt } = page();
+    const { open } = popupWindow("kitshn:passkey-ready");
+    const fetch = redirectingFetch(Infinity);
+    const passkey = callOp("card.move", move, { passkey: true });
+    await vi.waitFor(() => expect(prompt()?.kind).toBe("passkey"));
+    const session = callOp("pause.set", { paused: true });
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+    await Promise.resolve();
+    expect(prompt()?.kind).toBe("passkey");
+    prompt()!.cancel();
+    await expect(passkey).rejects.toMatchObject({ status: 401, message: "Passkey confirmation cancelled." });
+    await vi.waitFor(() => expect(prompt()?.kind).toBe("session"));
+    prompt()!.cancel();
+    await expect(session).rejects.toMatchObject(SESSION);
+    expect(prompt()).toBeNull();
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it("fails with the passkey page path when the popup is blocked, and the session error when it closes and the retry still redirects", async () => {
+    const { prompt } = page();
+    vi.stubGlobal("window", { location: { origin: "https://kit.example.com" }, open: vi.fn(() => null) });
+    const fetch = redirectingFetch(Infinity);
+    const passkey = callOp("pause.set", { paused: true }, { passkey: true });
+    await vi.waitFor(() => expect(prompt()?.kind).toBe("passkey"));
+    prompt()!.open();
+    await expect(passkey).rejects.toMatchObject({
+      status: 401,
+      message: expect.stringContaining("allow popups or open /op/passkey/start"),
+    });
+    expect(prompt()).toBeNull();
+
+    popupWindow(null);
+    const session = callOp("pause.set", { paused: true });
+    await vi.waitFor(() => expect(prompt()?.kind).toBe("session"));
+    prompt()!.open();
+    await expect(session).rejects.toMatchObject(SESSION);
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
+
+  it("aborts a waiting call via AbortSignal, clearing the prompt when the last waiter aborts", async () => {
+    const { prompt } = page();
+    redirectingFetch(Infinity);
+    const first = new AbortController();
+    const second = new AbortController();
+    const call1 = callOp("pause.set", { paused: true }, { passkey: true, signal: first.signal });
+    const call2 = callOp("pause.set", { paused: true }, { passkey: true, signal: second.signal });
+    await vi.waitFor(() => expect(prompt()?.kind).toBe("passkey"));
+
+    first.abort(new Error("user left"));
+    await expect(call1).rejects.toThrow("user left");
+    expect(prompt()?.kind).toBe("passkey");
+
+    second.abort(new Error("second left"));
+    await expect(call2).rejects.toThrow("second left");
+    expect(prompt()).toBeNull();
+  });
+
+  it("times out an unclicked prompt after five minutes", async () => {
+    vi.useFakeTimers();
+    try {
+      const { prompt } = page();
+      redirectingFetch(Infinity);
+      const timed = callOp("pause.set", { paused: true }, { passkey: true });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(prompt()?.kind).toBe("passkey");
+      const settled = expect(timed).rejects.toMatchObject({
+        status: 401,
+        message: "Passkey confirmation timed out. Try again.",
+      });
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      await settled;
+      expect(prompt()).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("clears waiting prompts when the last subscriber unsubscribes", async () => {
+    let current: PendingLogin | null = null;
+    const stop = subscribeLoginPrompt((next) => {
+      current = next;
+    });
+    redirectingFetch(Infinity);
+    const pending = callOp("pause.set", { paused: true }, { passkey: true });
+    await vi.waitFor(() => expect(current?.kind).toBe("passkey"));
+    stop();
+    await expect(pending).rejects.toMatchObject({
+      status: 401,
+      message: expect.stringContaining("/op/passkey/start"),
+    });
   });
 });
 

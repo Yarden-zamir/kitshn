@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { demoRoomsSource } from "../rooms/demo.ts";
 import type { LiveEvent, RoomsSource } from "../rooms/source.ts";
+import { callOp, SESSION_EXPIRED } from "../lib/op.ts";
 import { App } from "./App.tsx";
 
 beforeEach(() => localStorage.clear());
@@ -709,6 +710,76 @@ describe("live jobs and passkey toasts", () => {
     });
     await userEvent.click(within(toast).getByRole("button", { name: "Confirm passkey" }));
     expect(await within(toast).findByText("Passkey confirmed — retry your change.")).toBeTruthy();
+  });
+});
+
+describe("login prompts", () => {
+  /** A fetch of `path` that redirects to Access once, then answers ok. Every other path goes to the real fetch. */
+  function redirectOnce(path: string) {
+    const real = globalThis.fetch;
+    let redirected = false;
+    return vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      if (input !== path) return real(input, init);
+      if (redirected) return new Response(JSON.stringify({ ok: true, data: {} }));
+      redirected = true;
+      return { type: "opaqueredirect", status: 0 } as Response;
+    });
+  }
+  const ready = (type: string) =>
+    window.dispatchEvent(new MessageEvent("message", { origin: window.location.origin, data: { type } }));
+
+  it("opens the passkey popup only on Confirm passkey, then retries the waiting request", async () => {
+    renderApp();
+    await room("Games");
+    const fetch = redirectOnce("/op/passkey/pause.set");
+    const open = vi
+      .spyOn(window, "open")
+      .mockReturnValue({ closed: false, close: vi.fn() } as unknown as Window);
+    const call = callOp("pause.set", { paused: true }, { passkey: true });
+    const prompt = await dialog("Confirm your passkey");
+    expect(
+      within(prompt).getByText("Your passkey confirmation is needed to finish this action."),
+    ).toBeTruthy();
+    expect(document.activeElement).toBe(within(prompt).getByRole("button", { name: "Confirm passkey" }));
+    expect(open).not.toHaveBeenCalled();
+
+    await userEvent.click(within(prompt).getByRole("button", { name: "Confirm passkey" }));
+    expect(open).toHaveBeenCalledExactlyOnceWith(
+      "/op/passkey/start?popup=1",
+      "kitshn-passkey",
+      "popup,width=520,height=680",
+    );
+    expect(within(prompt).getByRole("link", { name: "Open passkey page" })).toBeTruthy();
+    act(() => ready("kitshn:passkey-ready"));
+    expect(await call).toEqual({ ok: true, data: {} });
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Confirm your passkey" })).toBeNull());
+    expect(fetch.mock.calls.filter(([url]) => url === "/op/passkey/pause.set")).toHaveLength(2);
+  });
+
+  it("shows an expired session as a Sign in dialog above an open modal, and Cancel or close fails the request with no popup", async () => {
+    renderApp();
+    await room("Games");
+    await openCreate("New Room");
+    await dialog("New Room");
+    redirectOnce("/op/pause.set");
+    const open = vi.spyOn(window, "open");
+    const call = callOp("pause.set", { paused: true }).catch((error: unknown) => error);
+    const prompt = await dialog("Sign in again");
+    expect(
+      within(prompt).getByText("Your login session expired. Sign in to finish this action."),
+    ).toBeTruthy();
+    expect(within(prompt).getByRole("button", { name: "Sign in" })).toBeTruthy();
+    await userEvent.click(within(prompt).getByRole("button", { name: "Cancel" }));
+    expect(await call).toMatchObject({ status: 401, message: SESSION_EXPIRED });
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Sign in again" })).toBeNull());
+    expect(open).not.toHaveBeenCalled();
+
+    redirectOnce("/op/passkey/pause.set");
+    const closed = callOp("pause.set", { paused: true }, { passkey: true }).catch((error: unknown) => error);
+    const passkey = await dialog("Confirm your passkey");
+    fireEvent(passkey, new Event("close"));
+    expect(await closed).toMatchObject({ status: 401, message: "Passkey confirmation cancelled." });
+    expect(open).not.toHaveBeenCalled();
   });
 });
 
