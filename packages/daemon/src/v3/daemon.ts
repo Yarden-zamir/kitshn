@@ -60,6 +60,7 @@ import { dropDrainer } from "./drops.ts";
 import { DeliveryWorker } from "./deliveries.ts";
 import { commandHandler } from "./event-command.ts";
 import { LocalEvents } from "./events.ts";
+import { AppEvents } from "./app-events.ts";
 import { FACTS_INTERVAL_MS, type Facts, probeFacts } from "./facts.ts";
 import { machineOps } from "./machine-ops.ts";
 import { Outbox } from "./outbox.ts";
@@ -772,10 +773,6 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
       ? null
       : await serveMesh(meshPort, { ...linkOptions, localTargets: (cardId) => host.localService(cardId) });
   if (mesh?.port != null) log(`the loopback mesh serves http://<card>.kitshn.localhost:${mesh.port}`);
-  // Apart from KITSHN_MESH_PORT: each socket is in the private data folder and reaches only the proxies of its card.
-  const cardMesh = new CardMeshSockets({ ...linkOptions, data, grants });
-  grants.onChange(() => void cardMesh.sync());
-  void cardMesh.sync();
 
   const lastStatus = new Map<CardId, "online" | "offline">();
   const probe = setInterval(() => {
@@ -805,6 +802,12 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
   const ops = machineOps(identity);
   const triggers = new Triggers({ data, server: identity.server, placeId, log });
   const localEvents = new LocalEvents({ placeId, outbox: new Outbox(data, log), triggers, ops, log });
+  // Apart from KITSHN_MESH_PORT: each socket is in the private data folder, reaches only the proxies of its card, and
+  // sends the signals of its app as events of that card.
+  const appEvents = new AppEvents({ ops, takes: () => localEvents.takes("app.event"), log });
+  const cardMesh = new CardMeshSockets({ ...linkOptions, data, grants, appEvents });
+  grants.onChange(() => void cardMesh.sync());
+  void cardMesh.sync();
   const placeWatch = new PlaceWatch({
     data,
     placeId,

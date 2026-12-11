@@ -288,7 +288,14 @@ export const requestUrl = (request: IncomingMessage) => new URL(request.url ?? "
  * Where one request goes: a target to forward to, a refusal, or a `reply` that the listener answers itself with
  * HTTP 200 and JSON (a WebSocket upgrade gets a refusal in its place).
  */
-export type LinkResolve = (request: IncomingMessage) => LinkFound | LinkRefusal | { readonly reply: unknown };
+/** A request that the daemon answers itself, such as a signal of an app on its card's mesh socket (app-events.ts). */
+export interface LinkHandled {
+  readonly handle: (request: IncomingMessage, response: ServerResponse) => Promise<void>;
+}
+
+export type LinkResolve = (
+  request: IncomingMessage,
+) => LinkFound | LinkRefusal | LinkHandled | { readonly reply: unknown };
 
 /**
  * The listener of the link proxy: `serveLinks` and the loopback mesh (mesh.ts) differ only in where they listen and
@@ -318,6 +325,16 @@ export function linkListener(
       return;
     }
     if ("error" in found) return refuse(response, found.status, found.error);
+    if ("handle" in found) {
+      try {
+        await found.handle(request, response);
+      } catch (error) {
+        options.log(`link: ${request.url ?? "/"} failed: ${errorText(error)}`);
+        if (response.headersSent) response.destroy();
+        else refuse(response, 500, "the daemon failed to answer.");
+      }
+      return;
+    }
     // A card of this machine gets no machine token: it needs no Access login, and a local app must never read it.
     const token = found.local === undefined ? options.token() : null;
     if (found.local === undefined && !token) return refuse(response, 503, "the daemon has no machine token.");
@@ -375,7 +392,8 @@ export function linkListener(
       client.end("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n");
       return;
     }
-    const found = "reply" in resolved ? { error: "no WebSocket here.", status: 400 } : resolved;
+    const found =
+      "reply" in resolved || "handle" in resolved ? { error: "no WebSocket here.", status: 400 } : resolved;
     const token = "error" in found || found.local !== undefined ? null : options.token();
     if ("error" in found || (found.local === undefined && !token)) {
       client.end(`HTTP/1.1 ${"error" in found ? found.status : 503} Refused\r\nConnection: close\r\n\r\n`);
