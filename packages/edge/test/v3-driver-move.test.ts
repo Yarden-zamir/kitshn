@@ -489,4 +489,44 @@ describe("what the move refuses", () => {
     });
     expect(await deletes(object)).toEqual([]);
   });
+
+  it("lets a repo move a migrated card without workload.repoId when its deterministic card id matches, and stamps repoId", async () => {
+    const object = await seed();
+    const migratedId = "app-shop-777-prod";
+    await inDb(object, (sql) =>
+      putCard(
+        sql,
+        card(migratedId, {
+          roomId: "deployments",
+          placeId: PLACE_EDGE_ID,
+          capabilities: {
+            workload: {
+              driver: "cf-worker",
+              status: "online",
+              script: `kitshn-${migratedId}`,
+              hostnames: ["shop.example.com"],
+            },
+          },
+        }),
+      ),
+    );
+    const foreign = await op(object, other, "deploy.ensure_card", toSite(migratedId, ["shop.example.com"]));
+    expect(foreign.body.error?.code).toBe("refused");
+
+    const asked = await op(object, shop, "deploy.ensure_card", toSite(migratedId, ["shop.example.com"]));
+    expect(asked.status).toBe(202);
+    const approved = await op(object, ana, "ask.answer", {
+      askId: asked.body.askId,
+      answer: "approve",
+      duration: "once",
+      targetScope: "card",
+      opScope: "op",
+    });
+    expect(approved.status).toBe(200);
+    const moved = await op(object, shop, "deploy.ensure_card", toSite(migratedId, ["shop.example.com"]));
+    expect(moved.status).toBe(200);
+    expect(await driverOf(object, migratedId)).toBe("site");
+    const workload = await inDb(object, (sql) => getCard(sql, migratedId)?.capabilities.workload?.config);
+    expect(workload?.["repoId"]).toBe("777");
+  });
 });
