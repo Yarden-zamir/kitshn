@@ -19,7 +19,7 @@ import { COMMIT_SHA, NO_ASK_HEADER, type ComposeOpOutput, type RunOnTarget } fro
 import { Option, Schema } from "effect";
 import { type Artifact, artifactFolder, artifactsByApp } from "../artifacts.ts";
 import { type AssetSession, uploadAssets } from "../assets.ts";
-import { bundleWorker, insideRepo, runBuild } from "../build.ts";
+import { bundleWorker, insideRepo, runBuild, workerNeedsBundle } from "../build.ts";
 import { CliError, errorText, fail } from "../cli-error.ts";
 import { contentType } from "../media.ts";
 import { isHiddenName } from "../names.ts";
@@ -883,16 +883,8 @@ async function deployApp(
       if (cfApp.assets !== undefined) {
         prepareArtifact(dir, key, label, cfApp.assets.folder, Boolean(cfApp.build), artifact, io.env, io);
       }
-      const shouldBundle =
-        cfApp.main.endsWith(".ts") ||
-        cfApp.main.endsWith(".tsx") ||
-        cfApp.main.endsWith(".mts") ||
-        cfApp.build !== undefined ||
-        cfApp.assets !== undefined ||
-        cfApp.durableObjects !== undefined ||
-        cfApp.kv !== undefined;
       let moduleCode: string;
-      if (shouldBundle) {
+      if (workerNeedsBundle(cfApp)) {
         const work = mkdtempSync(join(tmpdir(), "kitshn-worker-"));
         try {
           moduleCode = bundleWorker(
@@ -1404,6 +1396,7 @@ export const OPTIONS = {
   port: { type: "string" },
   env: { type: "string", multiple: true },
   check: { type: "boolean" },
+  "no-build": { type: "boolean" },
   cwd: { type: "string" },
   secrets: { type: "string", multiple: true },
   "no-stdin": { type: "boolean", short: "n" },
@@ -1619,7 +1612,14 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
       if (client !== null) await warnUntrusted(dir, io, await deployContext(client));
       const ok = await tryApp(
         loadRecipe(dir, io, ["localhost"]).apps,
-        { dir, app: values.app ?? null, port, env: values.env ?? [], check: values.check ?? false },
+        {
+          dir,
+          app: values.app ?? null,
+          port,
+          env: values.env ?? [],
+          check: values.check ?? false,
+          build: !(values["no-build"] ?? false),
+        },
         io,
         io.tryDeps ?? nodeTryDeps(),
       );

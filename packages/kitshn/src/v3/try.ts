@@ -1,12 +1,14 @@
-// `kitshn try` of v3: builds nothing and calls no kitshn server or Cloudflare (K-815). It runs one compose, cf-app or
-// site app of `kitshn.recipe.ts` on 127.0.0.1, with local env values, and removes what it made on every exit.
+// `kitshn try` of v3 calls no kitshn server or Cloudflare (K-815). It runs the `build` of one cf-app or site app of
+// `kitshn.recipe.ts`, bundles a Worker as `kitshn deploy` does, runs the app on 127.0.0.1 with local env values, and
+// removes what it made on every exit.
 import { spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseEnv } from "node:util";
-import { childEnv, insideRepo } from "../build.ts";
+import { ESBUILD, childEnv, esbuildArgv, insideRepo, readBundle, workerNeedsBundle } from "../build.ts";
 import { CliError, errorText, fail } from "../cli-error.ts";
+import { WORKER_ASSETS } from "../recipe.ts";
 import { SOCAT_IMAGE, WRANGLER, freePort, pickApp } from "../try.ts";
 import { Schema } from "effect";
 import { ActiveConfigSchema, hasActiveFeatures } from "@kitshn/core/active-site";
@@ -58,6 +60,8 @@ export interface TryOptions {
   readonly env: readonly string[];
   /** `--check`: stop after the route check, for agents and CI. */
   readonly check: boolean;
+  /** False with `--no-build`: skip the `build` command of a site or cf-app. */
+  readonly build: boolean;
 }
 
 export interface TryIo {
@@ -162,13 +166,69 @@ export const siteConfig = (output: string) => ({
   assets: { directory: output },
 });
 
-/** The wrangler config of a cf-app: its built module as is, as `cf-app.deploy` takes it. */
-export const workerConfig = (main: string, compatibilityDate: string) => ({
-  name: "kitshn-try",
-  main,
-  no_bundle: true,
-  compatibility_date: compatibilityDate,
-});
+type CfApp = NonNullable<App["cf-app"]>;
+
+/**
+ * The wrangler config of a cf-app with the bindings of its deploy (K-806): `main` is the module that `try` bundled with
+ * the esbuild of `kitshn deploy`, or the plain module as is; the assets folder is `ASSETS`; each KV namespace and Durable
+ * Object class gets local storage, the classes on SQLite as on Cloudflare. The env values go in `.dev.vars`.
+ * Known limits: the storage lives in the temporary folder of the run, so no data stays between runs; crons do not fire;
+ * and no Access stands in front, so the Worker gets no `KITSHN_ACCESS_*` values (K-822). Revisit when an app needs one.
+ */
+export function workerConfig(cf: CfApp, main: string, assets: string | null) {
+  const durableObjects = Object.entries(cf.durableObjects ?? {});
+  const runWorkerFirst = cf.assets?.runWorkerFirst;
+  return {
+    name: "kitshn-try",
+    main,
+    no_bundle: true,
+    compatibility_date: cf.compatibilityDate,
+    ...(cf.compatibilityFlags === undefined ? {} : { compatibility_flags: [...cf.compatibilityFlags] }),
+    ...(assets === null
+      ? {}
+      : {
+          assets: {
+            directory: assets,
+            binding: "ASSETS",
+            ...WORKER_ASSETS,
+            ...(runWorkerFirst === undefined
+              ? {}
+              : {
+                  run_worker_first:
+                    typeof runWorkerFirst === "boolean" ? runWorkerFirst : [...runWorkerFirst],
+                }),
+          },
+        }),
+    ...(cf.kv === undefined ? {} : { kv_namespaces: cf.kv.map((binding) => ({ binding, id: binding })) }),
+    ...(durableObjects.length === 0
+      ? {}
+      : {
+          durable_objects: { bindings: durableObjects.map(([name, class_name]) => ({ name, class_name })) },
+          migrations: [
+            { tag: "v1", new_sqlite_classes: [...new Set(durableObjects.map(([, name]) => name))].sort() },
+          ],
+        }),
+  };
+}
+
+/**
+ * The `.dev.vars` file of wrangler with every env value of a cf-app: wrangler prints the `vars` of its config but hides
+ * these. wrangler reads the file with dotenv and no `${}` expansion. A quote that the value holds would end it, and
+ * double quotes turn `\n` into a newline, so each value takes the first quote that keeps it as it is.
+ */
+export function devVars(values: Readonly<Record<string, string>>): string {
+  return Object.entries(values)
+    .map(([name, value]) => {
+      const quote = ["'", "`", '"'].find(
+        (each) =>
+          !value.includes(each) && (each !== '"' || (!value.includes("\\n") && !value.includes("\\r"))),
+      );
+      if (quote === undefined)
+        return fail(`the value of ${name} holds ', \` and ", so kitshn try cannot pass it to wrangler.`);
+      return `${name}=${quote}${value}${quote}\n`;
+    })
+    .join("");
+}
 
 type Cleanup = () => Promise<void>;
 
@@ -201,11 +261,16 @@ async function step(
   run: Run,
   title: string,
   argv: Argv,
-  options: { readonly quiet?: boolean; readonly stoppable?: boolean; readonly env?: Env } = {},
+  options: {
+    readonly quiet?: boolean;
+    readonly stoppable?: boolean;
+    readonly env?: Env;
+    readonly cwd?: string;
+  } = {},
 ) {
-  const { stoppable = true, quiet = false, env = childEnv() } = options;
+  const { stoppable = true, quiet = false, env = childEnv(), cwd = run.dir } = options;
   if (stoppable && run.stopping.aborted) throw new CliError(`${title} did not start: try stops.`);
-  const proc = run.deps.start(argv, { cwd: run.dir, env, quiet });
+  const proc = run.deps.start(argv, { cwd, env, quiet });
   const end = () => void stop(proc, run.hurry);
   if (stoppable) run.stopping.addEventListener("abort", end, { once: true });
   const code = await proc.exited;
@@ -286,10 +351,29 @@ async function startCompose(run: Run, key: string, app: App, port: number, value
   return background(run, [...base, "logs", "--follow"], { cwd: run.dir, env });
 }
 
-/** A site or a cf-app in `wrangler dev`, with local storage in the temporary folder. */
-function startWrangler(run: Run, config: object, port: number) {
+/**
+ * The Worker module of a cf-app: bundled into the temporary folder with the esbuild and the checks of `kitshn deploy`,
+ * or the plain module as is when a deploy sends it as is.
+ */
+async function workerModule(run: Run, io: TryIo, cf: CfApp): Promise<string> {
+  if (!workerNeedsBundle(cf)) return insideRepo(run.dir, cf.main, "the Worker module");
+  const main = insideRepo(run.dir, cf.main, "the entry module");
+  const work = join(run.root, "worker");
+  mkdirSync(work);
+  const { argv, file, metafile } = esbuildArgv(main, work);
+  io.err(`kitshn: bundling ${cf.main} with ${ESBUILD}`);
+  await step(run, "esbuild", argv, { cwd: work });
+  readBundle(cf, file, metafile);
+  return file;
+}
+
+/** A site or a cf-app in `wrangler dev`, with local storage in the temporary folder and `vars` in `.dev.vars`. */
+function startWrangler(run: Run, config: object, port: number, vars: Readonly<Record<string, string>> = {}) {
   const configFile = join(run.root, "wrangler.json");
   writeFileSync(configFile, JSON.stringify(config, null, 2));
+  // wrangler reads `.dev.vars` next to its config.
+  if (Object.keys(vars).length > 0)
+    writeFileSync(join(run.root, ".dev.vars"), devVars(vars), { mode: 0o600 });
   return background(
     run,
     [
@@ -387,6 +471,17 @@ export async function tryApp(apps: Apps, options: TryOptions, io: TryIo, deps: T
     hurry: hurry.signal,
   };
   try {
+    const build = !options.build
+      ? undefined
+      : field === "site"
+        ? app.site!.build
+        : field === "cf-app"
+          ? app["cf-app"]!.build
+          : undefined;
+    if (build !== undefined) {
+      io.err(`kitshn: building with: ${build}`);
+      await step(run, "the build", ["sh", "-c", build]);
+    }
     const port =
       (field === "compose" ? app.compose!.port : undefined) ?? options.port ?? (await deps.freePort());
     // An Active Site: kitshn answers /_kitshn/* on the port of try and passes the rest to wrangler on a port of its own.
@@ -406,19 +501,28 @@ export async function tryApp(apps: Apps, options: TryOptions, io: TryIo, deps: T
         `kitshn: ${key} answers /_kitshn/ here with local data, as ${LOCAL_CALLER.name} with control; hooks, op buttons and notifications print instead of going out.`,
       );
     }
+    const cf = app["cf-app"];
     const proc =
       field === "compose"
         ? await startCompose(run, key, app, port, values)
-        : startWrangler(
-            run,
-            field === "site"
-              ? siteConfig(insideRepo(options.dir, app.site!.output, "the site folder"))
-              : workerConfig(
-                  insideRepo(options.dir, app["cf-app"]!.main, "the Worker module"),
-                  app["cf-app"]!.compatibilityDate,
-                ),
-            wranglerPort,
-          );
+        : cf === undefined
+          ? startWrangler(
+              run,
+              siteConfig(insideRepo(options.dir, app.site!.output, "the site folder")),
+              wranglerPort,
+            )
+          : startWrangler(
+              run,
+              workerConfig(
+                cf,
+                await workerModule(run, io, cf),
+                cf.assets === undefined
+                  ? null
+                  : insideRepo(options.dir, cf.assets.folder, "the assets folder"),
+              ),
+              wranglerPort,
+              values,
+            );
     const address = `http://127.0.0.1:${port}/`;
     const answer = await firstAnswer(deps, address, Promise.race([proc.exited, stopped]));
     if (answer === null) {
