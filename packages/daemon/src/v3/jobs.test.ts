@@ -174,6 +174,55 @@ describe.skipIf(process.platform === "win32")("Jobs and the job-shim", { timeout
     expect(existsSync(join(data, "jobs"))).toBe(true);
   });
 
+  it("fails a start at once with the exit code and stderr of a shim that died before it answered", async () => {
+    const reports: Array<{ jobId: string; event: JobEvent }> = [];
+    const jobs = new Jobs({
+      data: tempFolder(),
+      shimCommand: async () => ["sh", "-c", "echo boom >&2; exit 4"],
+      log: () => {},
+      report: (jobId, event) => reports.push({ jobId, event }) > 0,
+    });
+    const started = Date.now();
+    await expect(jobs.start(J("dead"), sh("true"))).rejects.toThrow(
+      "the job-shim did not start: it exited with code 4: boom",
+    );
+    expect(Date.now() - started).toBeLessThan(1500);
+    expect(JSON.parse(readFileSync(join(jobs.folder("dead"), JOB_FILES.exit), "utf8"))).toMatchObject({
+      code: null,
+      error: "the job-shim did not start: it exited with code 4: boom",
+    });
+    expect(reports).toEqual([{ jobId: "dead", event: { kind: "exit", code: null, signal: null } }]);
+  });
+
+  it("answers why it cannot start, rather than exiting with no answer", async () => {
+    const answerOf = async (folder: string, stdin: string) => {
+      const shim = Bun.spawn([...selfCommand(), "job-shim", folder], {
+        stdin: "pipe",
+        stdout: "pipe",
+        stderr: "ignore",
+      });
+      shim.stdin.write(stdin);
+      await shim.stdin.end();
+      const [out, code] = await Promise.all([new Response(shim.stdout).text(), shim.exited]);
+      return { answer: JSON.parse(out) as unknown, code };
+    };
+    expect(await answerOf(tempFolder(), "")).toEqual({
+      answer: { error: "the job-shim got no Job on stdin" },
+      code: 0,
+    });
+    expect(await answerOf(tempFolder(), "{not json")).toMatchObject({
+      answer: { error: expect.any(String) },
+      code: 0,
+    });
+    // A folder that is gone: no spool, and no end to write there.
+    const gone = join(tempFolder(), "gone");
+    const spec: ShimSpec = { jobId: "gone", ...sh("true") };
+    expect(await answerOf(gone, JSON.stringify(spec))).toMatchObject({
+      answer: { error: expect.stringContaining("ENOENT") },
+      code: 0,
+    });
+  });
+
   it("hands all the output to a daemon that connects after the program wrote it, and drains past the pipe grace", async () => {
     // A busy daemon connects late. Bun reads the pipe ahead of the shim, so the program writes all of its output and
     // ends first, and the shim then reads megabytes at once.
