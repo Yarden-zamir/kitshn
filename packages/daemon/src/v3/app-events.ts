@@ -11,11 +11,14 @@ import { errorText } from "./run.ts";
 
 /** The path of the socket that takes a signal. */
 export const APP_EVENT_PATH = "/_kitshn/event";
-/** The most bytes of a request body: the `data` cap plus room for the name and the JSON around them. */
-export const APP_EVENT_BODY_MAX_BYTES = APP_EVENT_DATA_MAX_CHARS + 1024;
 /**
- * Each card may send this many signals at once, and gets one more each `APP_EVENT_REFILL_MS`: at most about 1,500 a
- * day, so one app in a loop cannot spend the event row budget of kitshn (`EVENT_ROWS_PER_DAY` of the Worker). The
+ * The most bytes of a request body: 3 bytes per character of `APP_EVENT_DATA_MAX_CHARS` (UTF-8 BMP worst case, e.g.
+ * CJK/Hebrew) plus room for the name and the JSON around them.
+ */
+export const APP_EVENT_BODY_MAX_BYTES = APP_EVENT_DATA_MAX_CHARS * 3 + 1024;
+/**
+ * Each card may send this many signals at once, and gets one more each `APP_EVENT_REFILL_MS`: at most ~1,460 a day per
+ * card (~8,760 estimated delivery rows per matching subscription against `EVENT_ROWS_PER_DAY` = 50,000, K-2120). The
  * bucket lives in memory, so a daemon restart fills it again.
  */
 export const APP_EVENT_BURST = 20;
@@ -83,16 +86,16 @@ export class AppEvents {
     }
     const payload = appEventPayload(cardId, body);
     if ("status" in payload) return payload;
+    const takes = this.options.takes();
+    if (takes === null) return refusal(503, "kitshn is unreachable now: send it again later.");
+    // K-2112: an event that no subscription takes costs no call or rate-limit token.
+    if (!takes) return { status: 202, body: { deliveries: 0 } };
     const wait = this.#take(cardId);
     if (wait > 0)
       return {
         ...refusal(429, `${cardId} sends at most ${APP_EVENT_BURST} signals at once and 1 more each minute.`),
-        retryAfterS: Math.ceil(wait / 1000),
+        retryAfterS: Math.max(1, Math.ceil(wait / 1000)),
       };
-    const takes = this.options.takes();
-    if (takes === null) return refusal(503, "kitshn is unreachable now: send it again later.");
-    // K-2101: an event that no subscription takes costs no call.
-    if (!takes) return { status: 202, body: { deliveries: 0 } };
     const id = `app-${randomUUID()}`;
     try {
       const { deliveries } = await this.options.ops("events.publish", {
@@ -105,7 +108,7 @@ export class AppEvents {
     } catch (error) {
       this.options.log(`app.event ${payload.name} of ${cardId} not published: ${errorText(error)}`);
       if (isTransient(error)) return refusal(503, `kitshn did not take it now: ${errorText(error)}`);
-      return refusal(error instanceof OpRefused ? error.status : 403, errorText(error));
+      return refusal(error instanceof OpRefused ? error.status : 500, errorText(error));
     }
   }
 
@@ -113,13 +116,15 @@ export class AppEvents {
   #take(cardId: CardId): number {
     const now = this.#now;
     const bucket = this.#buckets.get(cardId) ?? { tokens: APP_EVENT_BURST, at: now };
+    if (now < bucket.at) bucket.at = now;
     const earned = Math.floor((now - bucket.at) / APP_EVENT_REFILL_MS);
     if (earned > 0) {
       bucket.tokens = Math.min(APP_EVENT_BURST, bucket.tokens + earned);
       bucket.at = bucket.tokens === APP_EVENT_BURST ? now : bucket.at + earned * APP_EVENT_REFILL_MS;
     }
     this.#buckets.set(cardId, bucket);
-    if (bucket.tokens === 0) return bucket.at + APP_EVENT_REFILL_MS - now;
+    if (bucket.tokens === 0)
+      return Math.min(APP_EVENT_REFILL_MS, Math.max(1, bucket.at + APP_EVENT_REFILL_MS - now));
     bucket.tokens -= 1;
     return 0;
   }

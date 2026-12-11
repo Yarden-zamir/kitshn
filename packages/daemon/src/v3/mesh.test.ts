@@ -2,7 +2,7 @@ import { existsSync, statSync } from "node:fs";
 import { createServer } from "node:net";
 import { request } from "node:http";
 import { describe, expect, it, onTestFinished } from "vitest";
-import { APP_EVENT_BURST, APP_EVENT_REFILL_MS, AppEvents } from "./app-events.ts";
+import { APP_EVENT_BODY_MAX_BYTES, APP_EVENT_BURST, APP_EVENT_REFILL_MS, AppEvents } from "./app-events.ts";
 import { meshSocketOf } from "./apphost.ts";
 import { GrantTable, type PlacedGrants } from "./grants.ts";
 import { ReachTable, peerTarget } from "./link.ts";
@@ -638,8 +638,9 @@ describe("the own mesh socket of a card", () => {
   it("refuses a bad signal before it costs a call", async () => {
     const { appEvents, published } = appEventsOf();
     const { socket } = await world(appEvents);
-    const huge = { name: "big", data: { text: "x".repeat(6000) } };
+    const huge = { name: "big", data: { text: "x".repeat(APP_EVENT_BODY_MAX_BYTES + 1) } };
     const tooMuchData = { name: "big", data: { text: "x".repeat(4500) } };
+    const cjk = { name: "utf8", data: { text: "漢".repeat(2000) } };
     for (const [answer, status] of [
       [await sendUnix(socket, "unix", "/_kitshn/event"), 405],
       [await signal(socket, { name: "ok" }, { "content-type": "text/plain" }), 415],
@@ -653,6 +654,9 @@ describe("the own mesh socket of a card", () => {
     ] as const)
       expect(answer.status, answer.body).toBe(status);
     expect(published).toEqual([]);
+    // Non-ASCII UTF-8 JSON within the 4096-character data cap fits under the byte cap.
+    expect((await signal(socket, cjk)).status).toBe(202);
+    expect(published).toHaveLength(1);
   });
 
   it("limits each card to a burst of signals and one more per refill", async () => {
