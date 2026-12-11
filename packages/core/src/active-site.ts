@@ -1537,6 +1537,55 @@ export function downloadsOnly(contentType: string): boolean {
   return true;
 }
 
+/** What an upload answer serves (RFC 9110 section 14): the whole file, one slice of it, or 416. */
+export type ByteRange =
+  | { readonly status: 200 }
+  | { readonly status: 206; readonly offset: number; readonly length: number }
+  | { readonly status: 416 };
+
+const digits = (text: string) =>
+  text !== "" && [...text].every((char) => char >= "0" && char <= "9") ? Number(text) : null;
+
+/**
+ * The slice of a file of `size` bytes that a request asks for: `bytes=<first>-<last>`, `bytes=<first>-` or
+ * `bytes=-<suffix>`. A missing, malformed or multi-part `Range`, or any `If-Range` (uploads send no validator to match),
+ * gets the whole file. An empty file is whole for any range, as Go's `http.ServeContent` and `restic.ts` answer it.
+ */
+export function byteRange(headers: Headers, size: number): ByteRange {
+  const header = headers.get("range");
+  if (header === null || headers.has("if-range") || size === 0) return { status: 200 };
+  const [unit = "", spec = ""] = header.split("=", 2);
+  if (unit.trim().toLowerCase() !== "bytes" || spec.includes(",")) return { status: 200 };
+  const parts = spec.trim().split("-");
+  if (parts.length !== 2) return { status: 200 };
+  const [firstText = "", lastText = ""] = parts;
+  if (firstText === "") {
+    const suffix = digits(lastText);
+    if (suffix === null) return { status: 200 };
+    if (suffix === 0) return { status: 416 };
+    const offset = Math.max(0, size - suffix);
+    return { status: 206, offset, length: size - offset };
+  }
+  const first = digits(firstText);
+  const last = lastText === "" ? size - 1 : digits(lastText);
+  if (first === null || last === null) return { status: 200 };
+  if (first >= size || last < first) return { status: 416 };
+  return { status: 206, offset: first, length: Math.min(last, size - 1) - first + 1 };
+}
+
+/** The length headers of an answer of `range`: `Accept-Ranges` always, and `Content-Range` on 206 and 416. */
+export function byteRangeHeaders(range: ByteRange, size: number): Record<string, string> {
+  if (range.status === 416)
+    return { "accept-ranges": "bytes", "content-range": `bytes */${size}`, "content-length": "0" };
+  if (range.status === 200) return { "accept-ranges": "bytes", "content-length": String(size) };
+  const { offset, length } = range;
+  return {
+    "accept-ranges": "bytes",
+    "content-length": String(length),
+    "content-range": `bytes ${offset}-${offset + length - 1}/${size}`,
+  };
+}
+
 // ── Export and import ────────────────────────────────────────────────────────
 
 export const SNAPSHOT_VERSION = 1;

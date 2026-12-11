@@ -629,7 +629,9 @@ const libraryHosts = (zone: string) => LIBRARIES.map((library) => libraryHost(li
 const r2UploadBucket = (bucket: R2Bucket): UploadBucket => ({
   put: (key, body, { contentType, length }) =>
     bucket.put(key, body.pipeThrough(new FixedLengthStream(length)), { httpMetadata: { contentType } }),
-  get: (key) => bucket.get(key),
+  // R2 streams only the slice of a range, so a seek in a large video never reads the whole object.
+  get: (key, range) =>
+    bucket.get(key, range === undefined ? {} : { range: { offset: range.offset, length: range.length } }),
   delete: (key) => bucket.delete(key),
 });
 

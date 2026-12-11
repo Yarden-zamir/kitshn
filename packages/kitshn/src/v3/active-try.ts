@@ -44,6 +44,8 @@ import {
   SHARED_SCOPE,
   STATE_KEY,
   TURNSTILE_HEADER,
+  byteRange,
+  byteRangeHeaders,
   compileQuery,
   downloadsOnly,
   encodeValue,
@@ -856,7 +858,7 @@ export class ActiveTrySite {
     if (config?.enabled !== true)
       return fail(404, "not-found", "This site does not turn on uploads (site.configure).");
     const method = request.method;
-    const allowed = rest === "" ? ["POST"] : ["GET", "DELETE"];
+    const allowed = rest === "" ? ["POST"] : ["GET", "HEAD", "DELETE"];
     if (!allowed.includes(method)) return fail(405, "invalid", `Use ${allowed.join(", ")}.`);
     if (rest !== "" && !ROW_ID_PATTERN.test(rest)) return fail(404, "not-found", "No such upload.");
     if (MUTATING.has(method)) {
@@ -871,15 +873,22 @@ export class ActiveTrySite {
         return fail(403, "refused", "The rules of this site do not let you delete this upload.");
       return noContent();
     }
-    if (method === "GET") {
+    if (method === "GET" || method === "HEAD") {
       const record = this.site.getUpload(rest);
       if (record === null) return fail(404, "not-found", "No such upload.");
       const file = join(this.site.uploadsDir, record.r2Key);
+      const size = statSync(file).size;
+      const range = byteRange(request.headers, size);
+      if (range.status === 416)
+        return new Response(null, { status: 416, headers: { ...HEADERS, ...byteRangeHeaders(range, size) } });
       const disposition = downloadsOnly(record.contentType) ? "attachment" : "inline";
-      return new Response(Readable.toWeb(createReadStream(file)) as ReadableStream<Uint8Array>, {
+      const slice = range.status === 206 ? { start: range.offset, end: range.offset + range.length - 1 } : {};
+      const body = method === "HEAD" ? null : Readable.toWeb(createReadStream(file, slice));
+      return new Response(body as ReadableStream<Uint8Array> | null, {
+        status: range.status,
         headers: {
+          ...byteRangeHeaders(range, size),
           "content-type": record.contentType,
-          "content-length": String(statSync(file).size),
           "content-disposition": `${disposition}; filename="${record.filename}"`,
           "content-security-policy": "default-src 'none'; sandbox",
           "x-content-type-options": "nosniff",
