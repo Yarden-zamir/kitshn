@@ -2,21 +2,24 @@
 // rules cannot break a live app unnoticed.
 //   node scripts/check-app-recipes.ts [owner]
 // The owner defaults to GITHUB_REPOSITORY_OWNER, then to the owner of the origin remote. It lists the owner's public
-// repos with the GitHub API (with GITHUB_TOKEN or GH_TOKEN when set), skips archived repos, and reads the recipe from
-// each default branch (or the local checkout for the current repo). An app repo is a repo with a recipe. It prints one
-// line per app repo and exits 1 when a recipe fails, or when it finds no app repo, so an API failure never passes.
-import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+// repos with the GitHub API (with GITHUB_TOKEN or GH_TOKEN when set) and skips archived repos. An app repo is a repo
+// with a recipe on its default branch, found with one cheap read per repo; each app repo is then checked in a shallow
+// clone of that branch (or the local checkout for the current repo), so a recipe may import local modules and read
+// repo files. It prints one line per app repo and exits 1 when a recipe fails, or when it finds no app repo, so an API
+// failure never passes.
+import { execFile, execFileSync } from "node:child_process";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { promisify } from "node:util";
 import { runCli, type CliIo } from "../packages/kitshn/src/v3/cli.ts";
 
 /** The Recipe v4 file that `kitshn check` evaluates and checks. */
 const RECIPE = "kitshn.recipe.ts";
 /** The legacy recipe file; repos that still have only this fail so migrations are not missed. */
 const LEGACY_RECIPE = "kitshn.config.ts";
-/** Compose files that `compose()` auto-detects when `file` is omitted. */
-const COMPOSE_FILES = ["compose.yaml", "compose.yml"] as const;
+/** How many app repos are cloned and checked at once. */
+const CONCURRENCY = 6;
 
 interface Repo {
   readonly name: string;
@@ -64,36 +67,47 @@ async function publicRepos(): Promise<Repo[]> {
   return repos.filter((repo) => !repo.private && !repo.archived);
 }
 
-/** A file of the repo's default branch (or the local checkout when this repo is being checked), or null when absent. */
-async function fileOf(repo: Repo, path: string): Promise<string | null> {
-  if (currentRepo && repo.full_name.toLowerCase() === currentRepo.toLowerCase()) {
-    return existsSync(path) ? readFileSync(path, "utf8") : null;
-  }
-  // raw.githubusercontent.com, not the contents API: it serves public files without spending the API rate limit.
-  const url = `https://raw.githubusercontent.com/${repo.full_name}/HEAD/${path}`;
-  const response = await fetch(url);
-  if (response.status === 404) return null;
-  if (!response.ok) throw new Error(`GET ${url} answered ${response.status}: ${await response.text()}`);
-  return response.text();
+function isCurrent(repo: Repo): boolean {
+  return currentRepo !== undefined && repo.full_name.toLowerCase() === currentRepo.toLowerCase();
 }
 
+/** Whether the repo's default branch (or the local checkout when this repo is being checked) has the file. */
+async function hasFile(repo: Repo, path: string): Promise<boolean> {
+  if (isCurrent(repo)) return existsSync(path);
+  // raw.githubusercontent.com, not the contents API: it serves public files without spending the API rate limit.
+  const url = `https://raw.githubusercontent.com/${repo.full_name}/HEAD/${path}`;
+  const response = await fetch(url, { method: "HEAD" });
+  if (response.status === 404) return false;
+  if (!response.ok) throw new Error(`HEAD ${url} answered ${response.status}`);
+  return true;
+}
+
+// A clone runs no user git config or hooks (the global core.hooksPath included) and never waits on a password prompt.
+const gitEnv = {
+  ...process.env,
+  GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_CONFIG_NOSYSTEM: "1",
+  GIT_TERMINAL_PROMPT: "0",
+};
+
 /**
- * The output of `kitshn check` on one recipe, and whether it passed.
- * Known limit: remote repos are checked with `kitshn.recipe.ts` plus any root `compose.yaml`/`compose.yml` fetched
- * from raw.githubusercontent.com (avoiding slow full clones of large repos in CI); revisit with a shallow sparse
- * checkout if a public app recipe imports a local helper module.
+ * The output of `kitshn check` in a shallow clone of the repo's default branch (or this checkout), and whether it passed.
+ * Known limit: the clone takes every file, so the largest app repo sets the run time (about half a minute for a repo of
+ * 650 MB); revisit with a blob-filtered or sparse clone if the job nears its timeout.
  */
-async function check(
-  repo: Repo,
-  source: string,
-  composeFiles: Readonly<Record<string, string>>,
-): Promise<{ readonly ok: boolean; readonly lines: string[] }> {
-  const isCurrent = currentRepo !== undefined && repo.full_name.toLowerCase() === currentRepo.toLowerCase();
-  const dir = isCurrent ? process.cwd() : mkdtempSync(join(tmpdir(), "kitshn-recipe-"));
+async function check(repo: Repo): Promise<{ readonly ok: boolean; readonly lines: string[] }> {
+  const current = isCurrent(repo);
+  const dir = current ? process.cwd() : mkdtempSync(join(tmpdir(), "kitshn-recipe-"));
   try {
-    if (!isCurrent) {
-      writeFileSync(join(dir, RECIPE), source);
-      for (const [name, content] of Object.entries(composeFiles)) writeFileSync(join(dir, name), content);
+    if (!current) {
+      const url = `https://github.com/${repo.full_name}.git`;
+      await promisify(execFile)(
+        "git",
+        ["clone", "--quiet", "--depth", "1", "--single-branch", "--no-tags", url, dir],
+        {
+          env: gitEnv,
+        },
+      );
     }
     const lines: string[] = [];
     const io: CliIo = {
@@ -105,7 +119,7 @@ async function check(
     };
     return { ok: (await runCli(["check", "--dir", dir], io)) === 0, lines };
   } finally {
-    if (!isCurrent) rmSync(dir, { recursive: true, force: true });
+    if (!current) rmSync(dir, { recursive: true, force: true });
   }
 }
 
@@ -115,29 +129,39 @@ interface Result {
   readonly lines: string[];
 }
 
-/** The check of one repo, or null when it is no app repo. */
-async function resultOf(repo: Repo): Promise<Result | null> {
-  const [recipe, legacy] = await Promise.all([fileOf(repo, RECIPE), fileOf(repo, LEGACY_RECIPE)]);
-  if (recipe === null) {
-    if (legacy === null) return null;
-    return {
-      repo,
-      status: "fail",
-      lines: [`${LEGACY_RECIPE} was replaced by ${RECIPE}; migrate this repo.`],
-    };
-  }
-  const composeEntries = await Promise.all(
-    COMPOSE_FILES.map(async (name) => [name, await fileOf(repo, name)] as const),
-  );
-  const composeFiles = Object.fromEntries(
-    composeEntries.filter((entry): entry is readonly [string, string] => entry[1] !== null),
-  );
-  const { ok, lines } = await check(repo, recipe, composeFiles);
-  return { repo, status: ok ? "ok" : "fail", lines };
+/** Whether the repo is an app repo: null when it has no recipe, the failure when it has only the legacy one. */
+async function appRepoOf(repo: Repo): Promise<Repo | Result | null> {
+  const [recipe, legacy] = await Promise.all([hasFile(repo, RECIPE), hasFile(repo, LEGACY_RECIPE)]);
+  if (recipe) return repo;
+  if (!legacy) return null;
+  return { repo, status: "fail", lines: [`${LEGACY_RECIPE} was replaced by ${RECIPE}; migrate this repo.`] };
+}
+
+/** `fn` on every item with at most `limit` calls running at once, results in item order. */
+async function mapLimited<T, R>(
+  items: readonly T[],
+  limit: number,
+  fn: (item: T) => Promise<R>,
+): Promise<R[]> {
+  const results: R[] = [];
+  let next = 0;
+  const worker = async (): Promise<void> => {
+    while (next < items.length) {
+      const index = next++;
+      results[index] = await fn(items[index]!);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return results;
 }
 
 const repos = await publicRepos();
-const results = (await Promise.all(repos.map(resultOf))).filter((result) => result !== null);
+const found = (await Promise.all(repos.map(appRepoOf))).filter((entry) => entry !== null);
+const results = await mapLimited(found, CONCURRENCY, async (entry): Promise<Result> => {
+  if ("status" in entry) return entry;
+  const { ok, lines } = await check(entry);
+  return { repo: entry, status: ok ? "ok" : "fail", lines };
+});
 for (const result of results) {
   console.log(`${result.repo.full_name}: ${result.status === "ok" ? "ok" : "FAIL"}`);
   for (const line of result.lines) for (const part of line.split("\n")) console.log(`  ${part}`);
