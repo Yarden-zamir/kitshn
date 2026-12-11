@@ -422,4 +422,35 @@ describe("kitshn try: the CLI", () => {
       await runCli(["try", "--port", "0"], { env: {}, cwd: dir, ...io, write: () => {}, tryDeps: fake.deps }),
     ).toBe(EXIT.usage);
   });
+
+  it("refuses .dev.vars values that dotenv would corrupt before starting any build, and double-quotes when ' and ` appear", async () => {
+    files({ "worker.js": "export default { fetch: () => new Response('ok') };\n" });
+    const fake = fakeDeps();
+    const app = {
+      app: {
+        "cf-app": {
+          main: "worker.js",
+          compatibilityDate: "2026-10-01",
+          build: "echo should-not-run",
+        },
+        secrets: true as const,
+      },
+    };
+    await expect(tryApp(app, options({ env: ["DIR=C:\\data\\"] }), io, fake.deps)).rejects.toThrow(
+      "ends in \\",
+    );
+    await expect(tryApp(app, options({ env: ["CR=a\rb"] }), io, fake.deps)).rejects.toThrow(
+      "carriage return",
+    );
+    expect(fake.started).toEqual([]);
+
+    expect(
+      await tryApp(
+        { app: { ...app.app, "cf-app": { main: "worker.js", compatibilityDate: "2026-10-01" } } },
+        options({ env: ["MIX=it's `ok`"] }),
+        io,
+        fake.deps,
+      ),
+    ).toBe(true);
+  });
 });

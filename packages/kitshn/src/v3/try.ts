@@ -101,11 +101,11 @@ export function nodeTryDeps(): TryDeps {
     },
     fetch: (url, init) => fetch(url, init),
     onSignal(handler) {
-      process.on("SIGINT", handler);
-      process.on("SIGTERM", handler);
+      const signals: readonly NodeJS.Signals[] =
+        process.platform === "win32" ? ["SIGINT", "SIGTERM"] : ["SIGINT", "SIGTERM", "SIGHUP"];
+      for (const signal of signals) process.on(signal, handler);
       return () => {
-        process.off("SIGINT", handler);
-        process.off("SIGTERM", handler);
+        for (const signal of signals) process.off(signal, handler);
       };
     },
     freePort,
@@ -213,18 +213,25 @@ export function workerConfig(cf: CfApp, main: string, assets: string | null) {
 
 /**
  * The `.dev.vars` file of wrangler with every env value of a cf-app: wrangler prints the `vars` of its config but hides
- * these. wrangler reads the file with dotenv and no `${}` expansion. A quote that the value holds would end it, and
- * double quotes turn `\n` into a newline, so each value takes the first quote that keeps it as it is.
+ * these. wrangler reads the file with dotenv and no `${}` expansion. A trailing `\` escapes the closing quote in dotenv
+ * 16.3 and swallows the next key, `\r` is normalized to `\n`, a quote that the value holds would end it, and double
+ * quotes turn `\n` into a newline, so reject unsafe values and pick the first quote that keeps the value exact.
  */
 export function devVars(values: Readonly<Record<string, string>>): string {
   return Object.entries(values)
     .map(([name, value]) => {
+      if (value.endsWith("\\") || value.includes("\r"))
+        return fail(
+          `the value of ${name} ends in \\ or holds a carriage return, which wrangler's .dev.vars parser would corrupt.`,
+        );
       const quote = ["'", "`", '"'].find(
         (each) =>
           !value.includes(each) && (each !== '"' || (!value.includes("\\n") && !value.includes("\\r"))),
       );
       if (quote === undefined)
-        return fail(`the value of ${name} holds ', \` and ", so kitshn try cannot pass it to wrangler.`);
+        return fail(
+          `the value of ${name} cannot be quoted safely in wrangler's .dev.vars (conflicting ', \`, ", or \\n).`,
+        );
       return `${name}=${quote}${value}${quote}\n`;
     })
     .join("");
@@ -367,13 +374,12 @@ async function workerModule(run: Run, io: TryIo, cf: CfApp): Promise<string> {
   return file;
 }
 
-/** A site or a cf-app in `wrangler dev`, with local storage in the temporary folder and `vars` in `.dev.vars`. */
-function startWrangler(run: Run, config: object, port: number, vars: Readonly<Record<string, string>> = {}) {
+/** A site or a cf-app in `wrangler dev`, with local storage in the temporary folder and optional `.dev.vars`. */
+function startWrangler(run: Run, config: object, port: number, varsText = "") {
   const configFile = join(run.root, "wrangler.json");
   writeFileSync(configFile, JSON.stringify(config, null, 2));
   // wrangler reads `.dev.vars` next to its config.
-  if (Object.keys(vars).length > 0)
-    writeFileSync(join(run.root, ".dev.vars"), devVars(vars), { mode: 0o600 });
+  if (varsText !== "") writeFileSync(join(run.root, ".dev.vars"), varsText, { mode: 0o600 });
   return background(
     run,
     [
@@ -446,6 +452,8 @@ export async function tryApp(apps: Apps, options: TryOptions, io: TryIo, deps: T
   const active = hasActiveFeatures(decoded) ? decoded : null;
   const values =
     active === null ? localEnv(key, app, envText, options.env) : localValues(envText, options.env);
+  // Check `.dev.vars` quoting before running any build or esbuild step (K-815).
+  const varsText = field === "cf-app" ? devVars(values) : "";
   const needed = app.needs?.apps ?? [];
   if (needed.length > 0)
     io.err(`kitshn: try runs ${key} alone; it does not start ${needed.join(", ")}, which ${key} needs.`);
@@ -521,7 +529,7 @@ export async function tryApp(apps: Apps, options: TryOptions, io: TryIo, deps: T
                   : insideRepo(options.dir, cf.assets.folder, "the assets folder"),
               ),
               wranglerPort,
-              values,
+              varsText,
             );
     const address = `http://127.0.0.1:${port}/`;
     const answer = await firstAnswer(deps, address, Promise.race([proc.exited, stopped]));
