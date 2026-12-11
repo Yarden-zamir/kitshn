@@ -6,7 +6,8 @@ import type { Card, CardId, Graph, MemberId } from "@kitshn/core/client";
 import { ALLOW, cardOpGate, worstGate, type Gate, type GateOptions } from "./impact.ts";
 import { isRecord } from "../lib/kernel.ts";
 import { appKindOf } from "./app-ops.ts";
-import { callPluginOp, type CallOpOptions, type PluginOpName, type PluginOpResult } from "../lib/op.ts";
+import type { CallOpOptions, PluginOpName, PluginOpResult } from "../lib/op.ts";
+import { callPluginOp } from "../lib/plugin-op.ts";
 import {
   httpSessions,
   lineSplitter,

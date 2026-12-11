@@ -16,7 +16,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../app/App.tsx";
-import { PluginOpRefused } from "../lib/op.ts";
+import { PluginOpRefused } from "../lib/plugin-op.ts";
 import type { SessionTransport } from "../lib/stream.ts";
 import type { ActionSchedule, ActionSchedulesSource, RunAction } from "./actions.ts";
 import type { AppOpsSource, CardDiagnostics } from "./app-ops.ts";

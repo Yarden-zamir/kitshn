@@ -4,7 +4,8 @@ import { cardLook } from "@kitshn/core/client";
 // The delete dialog of an app card warns that `card.delete` alone leaves the app running.
 import type { Card, CardId, ExecOpOutput, Graph, JobId, JobView, MemberId } from "@kitshn/core/client";
 import { useState } from "react";
-import { pluginData, resultNotice, type PluginOpResult } from "../lib/op.ts";
+import type { PluginOpResult } from "../lib/op.ts";
+import { pluginData, resultNotice } from "../lib/plugin-op.ts";
 import { messageOf, useLoad, when } from "../panels/load.tsx";
 import { Button } from "../primitives/Button.tsx";
 import { Dialog } from "../primitives/Dialog.tsx";

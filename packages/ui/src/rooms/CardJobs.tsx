@@ -4,7 +4,8 @@
 // too) and exit code, its output in the Session viewer, and Attach and Stop where the viewer may use them.
 import type { Card, CardId, Graph, JobId, JobView, MemberId } from "@kitshn/core/client";
 import { useState, type ReactNode } from "react";
-import { resultNotice, type PluginOpResult } from "../lib/op.ts";
+import type { PluginOpResult } from "../lib/op.ts";
+import { resultNotice } from "../lib/plugin-op.ts";
 import { grantOf, type StreamSource } from "../lib/stream.ts";
 import { messageOf, useLoad, when } from "../panels/load.tsx";
 import { Button } from "../primitives/Button.tsx";

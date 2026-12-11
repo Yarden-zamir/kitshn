@@ -3,7 +3,8 @@ import type { AskId, CardId, RoomId } from "@kitshn/core/client";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { callOp, callPluginOp, OpTransportError, subscribeLoginPrompt, type PendingLogin } from "./op.ts";
+import { callOp, OpTransportError, subscribeLoginPrompt, type PendingLogin } from "./op.ts";
+import { callPluginOp } from "./plugin-op.ts";
 
 function mockFetch(body: unknown, status = 200) {
   const fetch = vi.fn(

@@ -8,7 +8,7 @@ import type { Card, CardId, Graph, JsonObject, KeyMeta } from "@kitshn/core/clie
 import { capabilityConfig } from "@kitshn/core/client";
 import type { StoreConsumers } from "@kitshn/edge/store-env";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { resultNotice } from "../lib/op.ts";
+import { resultNotice } from "../lib/plugin-op.ts";
 import { Button } from "../primitives/Button.tsx";
 import { Dialog } from "../primitives/Dialog.tsx";
 import { Field } from "../primitives/Field.tsx";

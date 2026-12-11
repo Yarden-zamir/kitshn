@@ -2,7 +2,7 @@
 // change them reads the notes only.
 import type { Card, Graph, MemberId } from "@kitshn/core/client";
 import { useState } from "react";
-import { resultNotice } from "../lib/op.ts";
+import { resultNotice } from "../lib/plugin-op.ts";
 import { Button } from "../primitives/Button.tsx";
 import { Field } from "../primitives/Field.tsx";
 import { TextArea } from "../viewers/ActiveSiteParts.tsx";

@@ -26,7 +26,7 @@ import type {
   SiteSnapshot,
 } from "@kitshn/core/active-site";
 import { isRecord } from "../lib/kernel.ts";
-import { pluginData } from "../lib/op.ts";
+import { pluginData } from "../lib/plugin-op.ts";
 import { callPluginOpWithPasskey } from "../lib/op-passkey.ts";
 
 export type {

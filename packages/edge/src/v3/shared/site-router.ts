@@ -37,6 +37,8 @@ import {
   SHARED_SCOPE,
   STATE_KEY,
   TURNSTILE_HEADER,
+  byteRange,
+  byteRangeHeaders,
   downloadsOnly,
   etagOf,
   hookBody,
@@ -337,7 +339,11 @@ export interface UploadBucket {
     body: ReadableStream<Uint8Array>,
     options: { readonly contentType: string; readonly length: number },
   ): Promise<unknown>;
-  get(key: string): Promise<{ readonly body: ReadableStream<Uint8Array>; readonly size: number } | null>;
+  /** The bytes of `key`, or only the `length` bytes from `offset` (a `Range` request). */
+  get(
+    key: string,
+    range?: { readonly offset: number; readonly length: number },
+  ): Promise<{ readonly body: ReadableStream<Uint8Array> } | null>;
   delete(key: string): Promise<void>;
 }
 
@@ -801,7 +807,7 @@ async function upload(
   return json(uploadView(record), 201);
 }
 
-/** `/_kitshn/uploads` (POST) and `/_kitshn/uploads/<id>` (GET, DELETE). */
+/** `/_kitshn/uploads` (POST) and `/_kitshn/uploads/<id>` (GET, HEAD, DELETE). */
 async function uploads(
   request: Request,
   url: URL,
@@ -813,7 +819,7 @@ async function uploads(
   if (config?.enabled !== true)
     return fail(404, "not-found", "This site does not turn on uploads (site.configure).");
   const method = request.method;
-  const allowed = rest === "" ? ["POST"] : ["GET", "DELETE"];
+  const allowed = rest === "" ? ["POST"] : ["GET", "HEAD", "DELETE"];
   if (!allowed.includes(method)) return fail(405, "invalid", `Use ${allowed.join(", ")}.`);
   if (rest !== "" && !UPLOAD_ID_PATTERN.test(rest)) return fail(404, "not-found", "No such upload.");
   if (MUTATING.has(method)) {
@@ -840,15 +846,25 @@ async function uploads(
   }
   if (!can(site.caller.level, rules.read)) return refuse(site, rules.read);
   const record = await backend.getUpload(rest);
-  const object = record === null ? null : await bucket.get(record.r2Key);
-  if (record === null || object === null) return fail(404, "not-found", "No such upload.");
+  if (record === null) return fail(404, "not-found", "No such upload.");
+  // A browser seeks a video with `Range`, and Safari plays no video without it. The size is that of the row, which
+  // the upload wrote after the bucket took exactly that many bytes.
+  const size = record.sizeBytes;
+  const range = byteRange(request.headers, size);
+  if (range.status === 416)
+    return new Response(null, { status: 416, headers: { ...HEADERS, ...byteRangeHeaders(range, size) } });
+  // A HEAD answers from the row alone: the row exists only while its object does.
+  const object =
+    method === "HEAD" ? null : await bucket.get(record.r2Key, range.status === 206 ? range : undefined);
+  if (method === "GET" && object === null) return fail(404, "not-found", "No such upload.");
   // The file is served on the site's own origin, so it may never run there: no scripts, no plugins, no frames.
   const publicRead = can(site.everyoneLevel, rules.read);
   const disposition = downloadsOnly(record.contentType) ? "attachment" : "inline";
-  return new Response(object.body, {
+  return new Response(object?.body ?? null, {
+    status: range.status,
     headers: {
+      ...byteRangeHeaders(range, size),
       "content-type": record.contentType,
-      "content-length": String(object.size),
       "content-disposition": `${disposition}; filename="${record.filename}"`,
       "content-security-policy": "default-src 'none'; sandbox",
       "x-content-type-options": "nosniff",

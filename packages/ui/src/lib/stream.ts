@@ -2,7 +2,8 @@
 // (a Session, the spool of a Job, a Cloudflare tail) and ends once, with the reason. `sessionStream` gets a Pass from
 // an op, opens its Session, and gets a new Pass when the connection drops.
 import type { SessionGrant } from "@kitshn/core/client";
-import type { PluginOpRefusal, PluginOpResult } from "./op.ts";
+import type { PluginOpResult } from "./op.ts";
+import type { PluginOpRefusal } from "./plugin-op.ts";
 import { isRecord } from "./kernel.ts";
 import { openSession, sessionKey, type CloseWhy, type SessionEnd, type SessionHandlers } from "./session.ts";
 

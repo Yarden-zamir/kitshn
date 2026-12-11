@@ -2,6 +2,9 @@
 // Pure: no I/O. The `effect` import is type-only, so the UI bundle stays free of `effect`.
 import type { Brand } from "effect";
 import type { CardParts } from "./card.ts";
+import type { Level, Verifier } from "./levels.ts";
+
+export { LEVELS, VERIFIERS, atLeast, higherLevel, type Level, type Verifier } from "./levels.ts";
 
 export type RoomId = string & Brand.Brand<"RoomId">;
 export type CardId = string & Brand.Brand<"CardId">;
@@ -11,15 +14,9 @@ export type AskId = string & Brand.Brand<"AskId">;
 export type ChangeId = string & Brand.Brand<"ChangeId">;
 export type JobId = string & Brand.Brand<"JobId">;
 
-export const LEVELS = ["view", "use", "control"] as const;
-export type Level = (typeof LEVELS)[number];
-
 /** The states of an Ask. A cancelled Ask reads as `denied` with no answer. */
 export const ASK_STATES = ["pending", "approved", "denied", "expired"] as const;
 export type AskState = (typeof ASK_STATES)[number];
-
-export const atLeast = (have: Level, need: Level) => LEVELS.indexOf(have) >= LEVELS.indexOf(need);
-export const higherLevel = (a: Level, b: Level): Level => (atLeast(a, b) ? a : b);
 
 /** The longest zone name whose card id fits a `CardId` (64 characters). */
 const ZONE_NAME_MAX = 64 - "zone-".length;
@@ -148,10 +145,6 @@ export type Wire = Target & {
   /** Epoch ms. null: permanent. */
   readonly endsAt: number | null;
 };
-
-/** Future SSO verifiers extend this union. `everyone` proves nothing: only the built-in `everyone` Member has it. */
-export const VERIFIERS = ["person", "token", "repo", "place", "everyone"] as const;
-export type Verifier = (typeof VERIFIERS)[number];
 
 /**
  * The built-in leaf Member that stands for anyone, signed in or not. Every caller holds its grants too, and a request

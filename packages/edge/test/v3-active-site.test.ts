@@ -1339,6 +1339,48 @@ describe("Active Site uploads", () => {
     expect((await visit(host, "/_kitshn/uploads/nope", null)).status).toBe(404);
   });
 
+  it("serves byte ranges of an upload from R2, so a browser can seek a video", async () => {
+    const { host, emails } = await board("uploads-range", { uploads: { enabled: true } });
+    const upload = (await (
+      await send(host, emails.ana, bytesOf("0123456789"), { "content-type": "video/mp4" })
+    ).json()) as Record<string, unknown>;
+    const get = (range: string | null, method = "GET") =>
+      visit(host, String(upload["url"]), null, { method, headers: range === null ? {} : { range } });
+    const textOf = async (answer: Response) => new TextDecoder().decode(await answer.arrayBuffer());
+
+    const whole = await get(null);
+    expect(whole.status).toBe(200);
+    expect(whole.headers.get("accept-ranges")).toBe("bytes");
+    expect(await textOf(whole)).toBe("0123456789");
+    for (const [range, body, contentRange] of [
+      ["bytes=0-1", "01", "bytes 0-1/10"],
+      ["bytes=7-", "789", "bytes 7-9/10"],
+      ["bytes=-4", "6789", "bytes 6-9/10"],
+      ["bytes=8-99", "89", "bytes 8-9/10"],
+    ]) {
+      const part = await get(range!);
+      expect(part.status, range).toBe(206);
+      expect(part.headers.get("content-range"), range).toBe(contentRange);
+      expect(part.headers.get("content-length"), range).toBe(String(body!.length));
+      expect(part.headers.get("content-security-policy")).toBe("default-src 'none'; sandbox");
+      expect(await textOf(part), range).toBe(body);
+    }
+    const past = await get("bytes=10-");
+    expect(past.status).toBe(416);
+    expect(past.headers.get("content-range")).toBe("bytes */10");
+    const multi = await get("bytes=0-1,4-5");
+    expect(multi.status).toBe(200);
+    expect(await textOf(multi)).toBe("0123456789");
+
+    const head = await get(null, "HEAD");
+    expect(head.status).toBe(200);
+    expect(head.headers.get("content-length")).toBe("10");
+    expect(head.headers.get("accept-ranges")).toBe("bytes");
+    expect(head.headers.get("content-type")).toBe("video/mp4");
+    expect(await textOf(head)).toBe("");
+    expect((await get("bytes=0-1", "HEAD")).headers.get("content-range")).toBe("bytes 0-1/10");
+  });
+
   it("serves the files of a private upload rule to its level only, never from a shared cache", async () => {
     const { host, emails } = await board("uploads-private", { uploads: { enabled: true, read: "use" } });
     const upload = (await (await send(host, emails.bob, bytesOf("x"))).json()) as Record<string, unknown>;
