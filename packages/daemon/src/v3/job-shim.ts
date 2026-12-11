@@ -200,9 +200,21 @@ export function readShimSpec(text: string): ShimSpec {
 /** The `job-shim <folder>` mode of the binary. Resolves when the program ended and the shim wrote its end. */
 export async function runJobShim(folder: string): Promise<void> {
   // The answer is the only line on stdout. It waits until the pipe took it, as the binary exits right after a
-  // failed start.
+  // failed start. If the daemon already closed the pipe (EPIPE), swallow it so a live Job keeps running and still
+  // writes exit.json for the next daemon start.
   const answer = (line: object) =>
-    new Promise<void>((resolve) => process.stdout.write(`${JSON.stringify(line)}\n`, () => resolve()));
+    new Promise<void>((resolve) => {
+      const done = () => {
+        process.stdout.off("error", done);
+        resolve();
+      };
+      process.stdout.once("error", done);
+      try {
+        process.stdout.write(`${JSON.stringify(line)}\n`, done);
+      } catch {
+        done();
+      }
+    });
   const posix = process.platform !== "win32";
   /** What a start that failed half-way leaves to clean up. */
   const known: { spec?: ShimSpec; child?: Bun.Subprocess } = {};
@@ -233,8 +245,9 @@ export async function runJobShim(folder: string): Promise<void> {
   };
   let started;
   try {
-    // K-641: a synchronous read. In the compiled Windows binary, `await Bun.stdin.text()` here never settles, so the
-    // shim exits 0 with no answer. The daemon ends stdin right after the spec, so this read ends at once.
+    // K-641: a synchronous read (assumes Bun gives the child a blocking stdin pipe, which holds on macOS/Linux/Windows).
+    // In the compiled Windows binary, `await Bun.stdin.text()` here never settles, so the shim exits 0 with no answer.
+    // The daemon ends stdin right after the spec, so this read ends at once.
     const spec = (known.spec = readShimSpec(readFileSync(0, "utf8")));
     const spool = {
       out: openSync(join(folder, JOB_FILES.out), "w", 0o600),
