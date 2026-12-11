@@ -1,6 +1,6 @@
 # Use kitshn from your terminal
 
-The `kitshn` CLI does more than deploy. It keeps secrets off your disk, gives git a GitHub token, shares a dev server, calls kitshn tools, runs a build on another machine, moves files and text between your devices and lets local tools reach your cards. Each command calls an op under the same rule as the map: a Wire allows it, or an Ask waits for your approval (exit code `3` and an `/ask` link).
+The `kitshn` CLI does more than deploy. It runs an app of your recipe locally, keeps secrets off your disk, gives git a GitHub token, shares a dev server, calls kitshn tools, runs a build on another machine, moves files and text between your devices and lets local tools reach your cards. Each command calls an op under the same rule as the map: a Wire allows it, or an Ask waits for your approval (exit code `3` and an `/ask` link).
 
 ## Before you start
 
@@ -81,6 +81,22 @@ git config --global credential.https://github.com.useHttpPath true
 ```
 
 `useHttpPath` makes git send the repo path, so kitshn can find the card. The helper above gives read access. To push, use `'!kitshn git-cred --write'`, which needs `control` on the `repo` card. A remote with no `repo` card gets no answer, so git falls through to its next helper. If an earlier helper (such as `osxkeychain`) already holds a GitHub token, clear it first or reset the list with an empty `credential.https://github.com.helper` entry before adding `!kitshn git-cred`.
+
+## Run an app on this computer: `kitshn try`
+
+```sh
+kitshn try                          # the only app of kitshn.recipe.ts, on a free port
+kitshn try --app api --port 8787    # one app of several
+kitshn try --check --no-build       # skip the build, stop after the route check
+```
+
+`kitshn try` runs one `compose`, `cfApp` or `site` app on `127.0.0.1`. It calls no kitshn server and no Cloudflare, and it removes what it made when it stops. Env values come from `.env.local` and `--env KEY=VALUE`.
+
+- A `site` or `cfApp` with `build` runs that command first. The run stops if the command fails. `--no-build` skips it.
+- A `cfApp` runs in `wrangler dev`. When a deploy bundles the Worker (a `.ts` entry, a `build`, `assets`, `kv` or `durableObjects`), `try` bundles it with the same esbuild and checks. So TypeScript and npm imports work as in production.
+- The Worker gets the bindings of its deploy: `ASSETS` for the assets folder (with `runWorkerFirst`), each `kv` namespace, and each Durable Object class on SQLite. Every env value is a secret binding, so wrangler does not print it.
+
+Known limits of a `cfApp` in `try`: KV and Durable Object data goes when `try` stops. Crons do not fire. No Access stands in front, so the Worker gets no `KITSHN_ACCESS_*` values. An env value that holds all of `'`, `` ` `` and `"` fails, because wrangler cannot read it.
 
 ## Share a dev server for a while: `kitshn share <port>`
 
