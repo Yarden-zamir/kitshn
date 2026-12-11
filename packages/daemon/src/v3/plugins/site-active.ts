@@ -70,9 +70,12 @@ function folderBucket(folder: string, cardId: CardId): UploadBucket {
         throw error;
       }
     },
-    async get(key) {
+    async get(key, range) {
       const file = Bun.file(pathOf(key));
-      return (await file.exists()) ? { body: file.stream(), size: file.size } : null;
+      if (!(await file.exists())) return null;
+      return {
+        body: (range === undefined ? file : file.slice(range.offset, range.offset + range.length)).stream(),
+      };
     },
     async delete(key) {
       // An upload is `<id>/<filename>`: its own folder goes, never the uploads folder itself.

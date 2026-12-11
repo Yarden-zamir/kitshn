@@ -261,6 +261,30 @@ describe("the site plugin (a site on a machine)", () => {
       unix: siteSocketOf(data, C("board")),
     } as RequestInit);
     expect(await file.text()).toBe("hello");
+    expect(file.headers.get("accept-ranges")).toBe("bytes");
+    // Byte ranges come from a slice of the file, and HEAD answers its length with no body.
+    const fileWith = (headers: Record<string, string>, method = "GET") =>
+      fetch(`http://site/_kitshn/uploads/${id}`, {
+        method,
+        headers: { ...site, ...headers },
+        unix: siteSocketOf(data, C("board")),
+      } as RequestInit);
+    const part = await fileWith({ range: "bytes=1-2" });
+    expect([part.status, part.headers.get("content-range"), await part.text()]).toEqual([
+      206,
+      "bytes 1-2/5",
+      "el",
+    ]);
+    const suffix = await fileWith({ range: "bytes=-2" });
+    expect([suffix.status, await suffix.text()]).toEqual([206, "lo"]);
+    const past = await fileWith({ range: "bytes=5-" });
+    expect([past.status, past.headers.get("content-range")]).toEqual([416, "bytes */5"]);
+    const head = await fileWith({}, "HEAD");
+    expect([head.status, head.headers.get("content-length"), head.headers.get("accept-ranges")]).toEqual([
+      200,
+      "5",
+      "bytes",
+    ]);
     expect(readdirSync(join(siteFolderOf(data, C("board")), "data", "uploads"))).toEqual([id]);
     // The backup takes the data folder beside the release.
     expect((await host.backupHook(C("board"))).paths.map((path) => path.name)).toEqual(["site", "data"]);

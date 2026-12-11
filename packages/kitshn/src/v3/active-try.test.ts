@@ -169,6 +169,28 @@ describe("kitshn try: the Active Site runtime", () => {
     expect(await file.text()).toBe("png-bytes");
     expect(file.headers.get("content-security-policy")).toBe("default-src 'none'; sandbox");
     expect(file.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(file.headers.get("accept-ranges")).toBe("bytes");
+    // Byte ranges read a slice of the file on disk, and HEAD answers its length with no body.
+    const part = await fetch(`${base}${upload.url}`, { headers: { range: "bytes=4-" } });
+    expect([part.status, part.headers.get("content-range"), await part.text()]).toEqual([
+      206,
+      "bytes 4-8/9",
+      "bytes",
+    ]);
+    const first = await fetch(`${base}${upload.url}`, { headers: { range: "bytes=0-2" } });
+    expect([first.status, first.headers.get("content-length"), await first.text()]).toEqual([
+      206,
+      "3",
+      "png",
+    ]);
+    const past = await fetch(`${base}${upload.url}`, { headers: { range: "bytes=9-" } });
+    expect([past.status, past.headers.get("content-range")]).toEqual([416, "bytes */9"]);
+    const head = await fetch(`${base}${upload.url}`, { method: "HEAD" });
+    expect([head.status, head.headers.get("content-length"), head.headers.get("accept-ranges")]).toEqual([
+      200,
+      "9",
+      "bytes",
+    ]);
     const big = await fetch(`${base}/_kitshn/uploads`, {
       method: "POST",
       headers: { "x-kitshn-requested": "1", origin: base },
