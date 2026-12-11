@@ -4,7 +4,8 @@ import { cardLook } from "@kitshn/core/client";
 // machine keeps rolls back in one click, after a confirm (or the "Why?" step of an Ask).
 import type { Card, Graph, JobId, JobView, MemberId } from "@kitshn/core/client";
 import { useState } from "react";
-import { resultNotice, type PluginOpResult } from "../lib/op.ts";
+import type { PluginOpResult } from "../lib/op.ts";
+import { resultNotice } from "../lib/plugin-op.ts";
 import { messageOf, when } from "../panels/load.tsx";
 import { Button } from "../primitives/Button.tsx";
 import { CopyButton } from "../primitives/CopyButton.tsx";

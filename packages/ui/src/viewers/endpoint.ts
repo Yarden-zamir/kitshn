@@ -4,7 +4,7 @@
 // `endpoint.contract.test.ts` checks each against the plugin.
 import { capabilityConfig, cardLook, linksOf, type Card, type CardId } from "@kitshn/core/client";
 import { isRecord } from "../lib/kernel.ts";
-import { pluginData } from "../lib/op.ts";
+import { pluginData } from "../lib/plugin-op.ts";
 import { callPluginOpWithPasskey } from "../lib/op-passkey.ts";
 
 /** `PROXY_CALL_OP`: the op that a Wire with an op list names to let a caller through the proxy. */

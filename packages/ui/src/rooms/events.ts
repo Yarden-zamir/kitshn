@@ -12,7 +12,8 @@ import type {
   RoomId,
   SubscriptionView,
 } from "@kitshn/core/client";
-import { callPluginOp, pluginData, type PluginOpResult } from "../lib/op.ts";
+import type { PluginOpResult } from "../lib/op.ts";
+import { callPluginOp, pluginData } from "../lib/plugin-op.ts";
 import type { TagTone } from "../primitives/Tag.tsx";
 import { cardFace } from "./face.ts";
 

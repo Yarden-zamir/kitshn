@@ -40,7 +40,7 @@ import { statusAt } from "../ask/model.ts";
 import { actionOp, type RunAction } from "./actions.ts";
 import { cardOpGate, moveGate } from "./impact.ts";
 import type { AskView } from "../ask/model.ts";
-import { PluginOpRefused, resultNotice } from "../lib/op.ts";
+import { PluginOpRefused, resultNotice } from "../lib/plugin-op.ts";
 import { demoPanelsSource } from "../panels/demo.ts";
 import type { Change } from "../panels/source.ts";
 import { allowsPreview, decodeStoreList, storeData, type StoresSource } from "../viewers/stores.ts";

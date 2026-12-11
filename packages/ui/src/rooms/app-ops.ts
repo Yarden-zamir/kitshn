@@ -3,7 +3,8 @@
 import type { CardId, ComposeOpOutput } from "@kitshn/core/client";
 import type { Diagnostics } from "@kitshn/edge/reads";
 import { isRecord } from "../lib/kernel.ts";
-import { callPluginOp, pluginData, type CallOpOptions, type PluginOpResult } from "../lib/op.ts";
+import type { CallOpOptions, PluginOpResult } from "../lib/op.ts";
+import { callPluginOp, pluginData } from "../lib/plugin-op.ts";
 
 export type CardDiagnostics = Extract<Diagnostics, { readonly scope: "card" }>;
 export type CfObject = CardDiagnostics["cloudflare"][number];
