@@ -26,7 +26,7 @@ Put the features on `site()` next to `output`. Every field is optional.
 | `live: true` | `/_kitshn/live` | A WebSocket with `kv`, `row`, `hook` and `presence` events. |
 | `collections` | `/_kitshn/data/<name>` | JSON rows with row rules, filters, sorts and pages. |
 | `queries` | `/_kitshn/query/<name>` | Named read-only SQL over the tables `rows`, `kv` and `uploads`. |
-| `uploads` | `/_kitshn/uploads` | Files in R2, served with a sandbox CSP. |
+| `uploads` | `/_kitshn/uploads` | Files in R2, served with a sandbox CSP and byte ranges. |
 | `hooks` | `/_kitshn/hook/<name>` | Calls to a card or an external URL, now (`sync`) or through a retry queue (`queue`). |
 | `ops` | `/_kitshn/op/<name>` | Buttons that run one op on one card as the caller. |
 | `inbound` | `/_kitshn/in/<name>` | Webhooks from servers that write a row or a shared key. |
@@ -276,6 +276,7 @@ export default defineApp(
 
 - A file holds at most `maxBytes` (and at most 100 MiB, the limit of a Cloudflare request). All files together hold at most `maxTotalBytes`: 250 MiB when you set none, 1 GiB at most.
 - kitshn serves a file with `Content-Security-Policy: default-src 'none'; sandbox` and `X-Content-Type-Options: nosniff`, so a file never runs code on the site. Only raster images (PNG, JPEG, GIF, WebP, AVIF), PDF, plain text, audio and video open inline in the browser; every other type (including HTML, XML, SVG and JS) downloads.
+- A file answers `HEAD` and a single byte range (`Range: bytes=0-99`, `bytes=100-` or `bytes=-100`) with `206 Partial Content`, so `<video>` and `<audio>` can seek, and Safari plays video. A range past the end gets `416`; a multi-part or malformed `Range` gets the whole file.
 - `deleteUpload` removes the file. Remove its row too: a row and a file are separate.
 
 ### 5. Live tracker with inbound webhooks, crons and notifications

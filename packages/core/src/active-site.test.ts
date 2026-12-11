@@ -2,6 +2,8 @@ import type { JsonObject } from "./card.ts";
 import { Schema } from "effect";
 import { describe, expect, it } from "vitest";
 import {
+  byteRange,
+  byteRangeHeaders,
   machineDataProblem,
   DEFAULT_PUBLIC_RATE_LIMIT,
   MAX_HOOKS,
@@ -338,6 +340,50 @@ describe("collection, query and upload configs", () => {
         downloadsOnly,
       ),
     ).toBe(false);
+  });
+
+  it("reads one byte range of a Range header, and falls back to the whole file", () => {
+    const of = (range: string | null, size = 10, ifRange?: string) =>
+      byteRange(
+        new Headers({
+          ...(range === null ? {} : { range }),
+          ...(ifRange === undefined ? {} : { "if-range": ifRange }),
+        }),
+        size,
+      );
+    expect(of("bytes=0-1")).toEqual({ status: 206, offset: 0, length: 2 });
+    expect(of("bytes=4-")).toEqual({ status: 206, offset: 4, length: 6 });
+    expect(of("bytes=-3")).toEqual({ status: 206, offset: 7, length: 3 });
+    expect(of("bytes=-30")).toEqual({ status: 206, offset: 0, length: 10 });
+    expect(of("bytes=8-99")).toEqual({ status: 206, offset: 8, length: 2 });
+    expect(of("Bytes = 9-9")).toEqual({ status: 206, offset: 9, length: 1 });
+    for (const unsatisfiable of ["bytes=10-", "bytes=10-12", "bytes=5-4", "bytes=-0"])
+      expect(of(unsatisfiable), unsatisfiable).toEqual({ status: 416 });
+    for (const whole of [
+      null,
+      "bytes=0-1,4-5",
+      "items=0-1",
+      "bytes=a-1",
+      "bytes=1e1-",
+      "bytes=0x1-",
+      "bytes=1-2-3",
+      "bytes=",
+    ])
+      expect(of(whole), String(whole)).toEqual({ status: 200 });
+    expect(of("bytes=0-1", 10, '"etag"')).toEqual({ status: 200 });
+    // An empty file is whole for any range, as restic.ts answers it.
+    expect(of("bytes=0-", 0)).toEqual({ status: 200 });
+    expect(of("bytes=-1", 0)).toEqual({ status: 200 });
+    expect(byteRangeHeaders({ status: 206, offset: 7, length: 3 }, 10)).toEqual({
+      "accept-ranges": "bytes",
+      "content-length": "3",
+      "content-range": "bytes 7-9/10",
+    });
+    expect(byteRangeHeaders({ status: 416 }, 10)).toMatchObject({ "content-range": "bytes */10" });
+    expect(byteRangeHeaders({ status: 200 }, 10)).toEqual({
+      "accept-ranges": "bytes",
+      "content-length": "10",
+    });
   });
 
   it("checks the bounds of an import", () => {
