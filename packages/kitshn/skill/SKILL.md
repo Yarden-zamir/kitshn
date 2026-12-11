@@ -82,6 +82,11 @@ export default defineApps(({ repo }) => {
   // in the container:
   // curl --unix-socket "$KITSHN_MESH_SOCKET" http://unix/anthropic-api-7f3a1b/v1/messages -d @request.json
   ```
+- Every Compose app can push a signal to kitshn on `$KITSHN_MESH_SOCKET` with no key and no polling: `POST /_kitshn/event` with `{"name":"inbox.ready","data":{...}}` publishes `app.event` about its own card (`name` is 1 to 64 of `a-z 0-9 . _ -`, `data` an optional object of at most 4096 characters of JSON, never a secret). It answers `202` with `deliveries`, `429` past 20 at once and 1 a minute per card, `503` while kitshn is unreachable or paused (send again). Subscribe with `subscribe({ on: "app.event", where: { match: { name: "inbox.ready" } }, run: ... })`, as in [Events](#events-react-with-subscribe).
+
+  ```sh
+  curl --unix-socket "$KITSHN_MESH_SOCKET" http://unix/_kitshn/event -H "content-type: application/json" -d '{"name":"inbox.ready","data":{"items":3}}'
+  ```
 - Compose services get `KITSHN_RECIPE`, `KITSHN_ENVIRONMENT`, `KITSHN_DEPLOYMENT`, `KITSHN_DEFAULT_SOCKET`, `KITSHN_SOCKET_DIR`, `KITSHN_DATA_DIR`, `KITSHN_LOG_DIR`, `KITSHN_PARAMS_FILE`, `KITSHN_ACCESS_TEAM_DOMAIN`, `KITSHN_ACCESS_AUDIENCES`, `KITSHN_MESH_SOCKET` and the env. Without `port`, the app serves HTTP on `$KITSHN_DEFAULT_SOCKET`. With `build:` in the Compose file, kitshn uploads a source tar.gz (with `.git`, without `./node_modules`) and builds on the machine.
 - `strategy` (`compose` only): `"recreate"` (default) runs `docker compose up` in place. `"blue-green"` starts the release in a second project (`<card>-b` / `<card>-g`), waits for `healthcheck: { path?, timeoutMs?, intervalMs? }` (an HTTP path that answers 200 to 399, else a connection; default 30 s, every 500 ms), then switches traffic with no downtime and stops the old one. A failed check leaves the running release as it was and fails the deploy with the new release's last log lines. Mount `${KITSHN_SOCKET_DIR}` (not a fixed path): each slot gets its own. With `port`, listen on `${KITSHN_PORT}`, and the daemon forwards the recipe port to the active slot. Named volumes are shared by both slots; a fixed `container_name` breaks blue-green.
 - Each Compose deploy keeps a release on the machine (its images tagged `kitshn-rel/<card>:<release>-<service>`, its settings with `${VAR}` lines and no values), the last 5 by default (`KITSHN_KEEP_RELEASES` on the daemon, 1 to 20). `kitshn rollback <card>` starts the one before the active release with no rebuild; the map shows them under Deployments.
@@ -265,6 +270,7 @@ ci: subscribe({
 ```
 
 - Report back to GitHub with `github.set_check_run` (`control` on the repo card, or a Wire with `ops: ["github.set_check_run"]`): `kitshn op github.set_check_run '{"cardId":"repo-1","name":"kitshn ci","headSha":"<sha>","status":"completed","conclusion":"success","text":"<markdown log, at most 64 KB>"}'`, with up to 50 `annotations` (`path`, `startLine`, `endLine`, `level`, `message`). `github.dispatch` (`cardId`, `workflow`, `ref?`, `inputs?`; `control` too) starts a `workflow_dispatch` workflow on GitHub's machines.
+- A Compose app publishes `app.event` (`cardId`, `name`, `data`) on its own mesh socket: `subscribe({ on: "app.event", where: { match: { name: "inbox.ready" } }, run: { op: "action.run", input: { cardId: "groceries", action: "sync", detach: true } } })` in its recipe reacts to `curl --unix-socket "$KITSHN_MESH_SOCKET" http://unix/_kitshn/event -H "content-type: application/json" -d '{"name":"inbox.ready"}'` in its container.
 - kitshn publishes `job.ended` and `site.submitted` itself; a Job or a row that an op handler makes counts one step deeper (loop guard at depth 4).
 
 ## Proxy cards: call an outside API without its key

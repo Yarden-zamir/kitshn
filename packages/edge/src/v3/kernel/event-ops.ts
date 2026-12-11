@@ -19,6 +19,7 @@ import {
   type EventOpInput,
   type EventOpName,
   type EventOpOutput,
+  type EventPayload,
   type Graph,
   type MemberId,
   type Outcome,
@@ -302,6 +303,13 @@ function run(
       // A machine speaks only of itself: its place card is the subject of a `place.*` event and names it.
       if (!speaksOfItself(input.type, input.subject as CardId, data, placeId))
         throw refused(`A ${input.type} event of ${placeId} names ${placeId} as its subject and its placeId.`);
+      if (input.type === "app.event") {
+        // An app speaks only of its own card (the daemon stamps it from the card's mesh socket), and a Pause or a
+        // Lockdown stops it: unlike a run that already happened, an app signal is new work.
+        if ((data as EventPayload<"app.event">).cardId !== input.subject)
+          throw refused(`An app.event of ${input.subject} names ${input.subject} as its cardId.`);
+        if (pauseModeOf(storage.sql) !== "off") throw new OpFailure("paused", PAUSED_MESSAGE);
+      }
       let depth = 0;
       if (input.causationId !== undefined) {
         const cause = engine.depthOf(input.causationId);
