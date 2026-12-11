@@ -21,7 +21,16 @@ import {
 import { createSecretByteScrubber } from "@kitshn/core";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, closeSync, openSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
+import {
+  chmodSync,
+  closeSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+  writeSync,
+} from "node:fs";
 import { type Server, type Socket, createServer } from "node:net";
 import { join } from "node:path";
 import { KILL_GRACE_MS, errorText } from "./run.ts";
@@ -179,18 +188,72 @@ function listen(server: Server, path: string) {
   });
 }
 
+/** The spec on the stdin of a shim; throws with a reason a person reads when it is none. */
+export function readShimSpec(text: string): ShimSpec {
+  if (text.trim() === "") throw new Error("the job-shim got no Job on stdin");
+  const spec = JSON.parse(text) as Partial<ShimSpec> | null;
+  if (typeof spec?.jobId !== "string" || !Array.isArray(spec.argv) || spec.argv.length === 0)
+    throw new Error("the job-shim got no Job on stdin");
+  return spec as ShimSpec;
+}
+
 /** The `job-shim <folder>` mode of the binary. Resolves when the program ended and the shim wrote its end. */
 export async function runJobShim(folder: string): Promise<void> {
-  const answer = (line: object) => process.stdout.write(`${JSON.stringify(line)}\n`);
-  const spec = JSON.parse(await Bun.stdin.text()) as ShimSpec;
+  // The answer is the only line on stdout. It waits until the pipe took it, as the binary exits right after a
+  // failed start. If the daemon already closed the pipe (EPIPE), swallow it so a live Job keeps running and still
+  // writes exit.json for the next daemon start.
+  const answer = (line: object) =>
+    new Promise<void>((resolve) => {
+      const done = () => {
+        process.stdout.off("error", done);
+        resolve();
+      };
+      process.stdout.once("error", done);
+      try {
+        process.stdout.write(`${JSON.stringify(line)}\n`, done);
+      } catch {
+        done();
+      }
+    });
   const posix = process.platform !== "win32";
-  const spool = {
-    out: openSync(join(folder, JOB_FILES.out), "w", 0o600),
-    err: openSync(join(folder, JOB_FILES.err), "w", 0o600),
+  /** What a start that failed half-way leaves to clean up. */
+  const known: { spec?: ShimSpec; child?: Bun.Subprocess } = {};
+  /**
+   * A shim that cannot start answers why, so the daemon never fails a Job with no reason. It ends the program that it
+   * started, and records the end when it knows the Job.
+   */
+  const fail = async (error: unknown) => {
+    const text = errorText(error);
+    if (known.child !== undefined) {
+      signalGroup(known.child.pid, "KILL");
+      await known.child.exited;
+    }
+    if (known.spec !== undefined)
+      try {
+        const exit: ShimExit = {
+          jobId: known.spec.jobId,
+          code: null,
+          signal: null,
+          error: text,
+          endedAt: Date.now(),
+        };
+        writeJsonFile(join(folder, JOB_FILES.exit), exit);
+      } catch {
+        // The folder is gone: the daemon records the end from the answer.
+      }
+    await answer({ error: text });
   };
-  let child: Bun.Subprocess<"pipe" | "ignore", "pipe", "pipe">;
+  let started;
   try {
-    child = Bun.spawn([...spec.argv], {
+    // K-641: a synchronous read (assumes Bun gives the child a blocking stdin pipe, which holds on macOS/Linux/Windows).
+    // In the compiled Windows binary, `await Bun.stdin.text()` here never settles, so the shim exits 0 with no answer.
+    // The daemon ends stdin right after the spec, so this read ends at once.
+    const spec = (known.spec = readShimSpec(readFileSync(0, "utf8")));
+    const spool = {
+      out: openSync(join(folder, JOB_FILES.out), "w", 0o600),
+      err: openSync(join(folder, JOB_FILES.err), "w", 0o600),
+    };
+    const child = Bun.spawn([...spec.argv], {
       cwd: spec.cwd,
       env: { ...spec.env },
       stdin: spec.stdin ? "pipe" : "ignore",
@@ -199,26 +262,20 @@ export async function runJobShim(folder: string): Promise<void> {
       detached: posix,
       windowsHide: true,
     });
-  } catch (error) {
-    const exit: ShimExit = {
+    known.child = child;
+    const info: ShimInfo = {
+      v: 1,
       jobId: spec.jobId,
-      code: null,
-      signal: null,
-      error: errorText(error),
-      endedAt: Date.now(),
+      shimPid: process.pid,
+      childPid: child.pid,
+      startedAt: Date.now(),
     };
-    writeJsonFile(join(folder, JOB_FILES.exit), exit);
-    answer({ error: exit.error });
-    return;
+    writeJsonFile(join(folder, JOB_FILES.info), info);
+    started = { spec, spool, child };
+  } catch (error) {
+    return fail(error);
   }
-  const info: ShimInfo = {
-    v: 1,
-    jobId: spec.jobId,
-    shimPid: process.pid,
-    childPid: child.pid,
-    startedAt: Date.now(),
-  };
-  writeJsonFile(join(folder, JOB_FILES.info), info);
+  const { spec, spool, child } = started;
 
   let current: Socket | null = null;
   let ended: ShimExit | null = null;
@@ -306,8 +363,12 @@ export async function runJobShim(folder: string): Promise<void> {
     });
   });
   const socketPath = shimSocket(folder);
-  await listen(server, socketPath);
-  answer({ ready: true });
+  try {
+    await listen(server, socketPath);
+  } catch (error) {
+    return fail(error);
+  }
+  await answer({ ready: true });
 
   const kept = { out: 0, err: 0 };
   /**

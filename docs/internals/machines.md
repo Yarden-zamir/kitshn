@@ -52,6 +52,9 @@ Each machine runs one `kitshn` daemon. This file holds the rules for machines, j
   - The install refuses an elevated window, because its tasks carry an access list that the user's normal token cannot use.
   - The task output goes nowhere, so the daemon also writes `daemon.log` in its data folder.
 - **K-623** On Windows the config, the key, the tokens and cloudflared live in `%LOCALAPPDATA%\kitshn`. The join gives that folder access only to the user and SYSTEM, because Windows ignores the file modes of K-602.
+- **K-641** The daemon starts a job-shim with `detached: true` on Windows too, and the shim reads its spec with a synchronous `readFileSync(0)`. Both were measured on a Windows runner. Traps:
+  - Without `detached`, Bun puts the child in a Job Object that ends it with its parent, so every running Job would end with the daemon.
+  - In the compiled Windows binary, `await Bun.stdin.text()` in the shim never settles and the process exits with code 0 and no output. A shim that fails to start therefore says why on stdout, and the daemon puts the shim's exit code and the end of its stderr in the error of the Job.
 - **K-624** Windows has no server scan (K-619) and no shared pipe for other local users.
 - **K-625** "Add machine" also prints the join for Windows PowerShell. Its script sits below the public Access path `/join`, so the bootstrap needs no new application. It stops in an elevated window before it changes anything (K-622).
 

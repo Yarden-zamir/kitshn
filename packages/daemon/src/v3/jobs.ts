@@ -39,6 +39,10 @@ export type JobEvent = Extract<DaemonV3Message, { type: "job-report" }>["event"]
 
 /** A new shim answers this fast, or its Job fails to start. */
 const SHIM_START_MS = 15_000;
+/** A shim that gave no answer gets this long to show its exit and the end of its stderr. */
+const SHIM_EXIT_WAIT_MS = 500;
+/** The end of the stderr of a shim that did not start, for its error. */
+const SHIM_STDERR_BYTES = 16 * 1024;
 /**
  * K-639: an end sent this long before a connection dropped can be lost with it: the daemon notices a dead link only at a
  * missed ping (two `KEEPALIVE_MS`), so the next accepted connection gets the ends of this window again.
@@ -307,28 +311,48 @@ export class Jobs {
       stdout: "pipe",
       stderr: "pipe",
       // Its own session (POSIX) or no console (Windows), so the end of the daemon's process group, terminal or
-      // console never reaches the Job. Known limits, untested on a machine: Task Scheduler can end a shim with the
-      // daemon task when it holds the task in a Job Object (revisit with CREATE_BREAKAWAY_FROM_JOB if Windows Jobs
-      // show up `lost` after a restart), and launchd ends only the process group of the daemon, which a shim left
-      // (revisit if macOS Jobs show up `lost` after an update).
+      // console never reaches the Job. K-641: on Windows it also keeps the shim out of the kill-on-close Job Object
+      // that Bun puts every other child in, so the shim outlives the daemon. Known limits, untested on a machine:
+      // Task Scheduler can end a shim with the daemon task when it holds the task in a Job Object (revisit with
+      // CREATE_BREAKAWAY_FROM_JOB if Windows Jobs show up `lost` after a restart), and launchd ends only the process
+      // group of the daemon, which a shim left (revisit if macOS Jobs show up `lost` after an update).
       detached: true,
       windowsHide: true,
     });
-    shim.stdin.write(JSON.stringify(spec));
-    await shim.stdin.end();
+    // Read from the start, so a shim that dies before it answers leaves its reason.
+    const stderr = tailOf(shim.stderr, SHIM_STDERR_BYTES);
+    try {
+      shim.stdin.write(JSON.stringify(spec));
+      await shim.stdin.end();
+    } catch {
+      // The shim is gone: its exit and stderr say why.
+    }
     const answer = await firstLine(shim.stdout, SHIM_START_MS);
-    // A shim that hangs before it answers never gets its Job: it and any program it started go.
-    if (answer === null) killShim(shim, folder);
+    let problem = "";
+    if (answer === null) {
+      // The stdout of a shim that died ends before its exit is known.
+      await Promise.race([shim.exited, sleep(SHIM_EXIT_WAIT_MS)]);
+      const end =
+        shim.exitCode !== null
+          ? `it exited with code ${shim.exitCode}`
+          : shim.signalCode !== null
+            ? `it ended with ${shim.signalCode}`
+            : `it gave no answer in ${SHIM_START_MS / 1000} s`;
+      // A shim that hangs before it answers never gets its Job: it and any program it started go.
+      killShim(shim, folder);
+      await Promise.race([stderr.done, sleep(SHIM_EXIT_WAIT_MS)]);
+      const text = stderr.text().trim();
+      problem = text === "" ? end : `${end}: ${text.slice(-500)}`;
+    }
     // The shim says nothing more; it keeps running after the daemon.
     void shim.stdout.cancel().catch(() => {});
-    const problem = answer === null ? (await textOf(shim.stderr, 2000)).trim() : null;
-    void shim.stderr.cancel().catch(() => {});
+    stderr.stop();
     shim.unref();
     const ready = answer !== null && readAnswer(answer);
     if (ready === false || ready.ready !== true) {
       const error =
         ready === false
-          ? `the job-shim did not start${problem ? `: ${problem.slice(-500)}` : ""}`
+          ? `the job-shim did not start: ${problem}`
           : (ready.error ?? "the job-shim answered no ready");
       if (!existsSync(join(folder, JOB_FILES.exit)))
         writeJsonFile(join(folder, JOB_FILES.exit), {
@@ -563,9 +587,29 @@ async function firstLine(stream: ReadableStream<Uint8Array>, timeoutMs: number):
   }
 }
 
-async function textOf(stream: ReadableStream<Uint8Array>, timeoutMs: number): Promise<string> {
-  return Promise.race([
-    new Response(stream).text(),
-    new Promise<string>((resolve) => setTimeout(() => resolve(""), timeoutMs)),
-  ]).catch(() => "");
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/** Keeps the last `maxBytes` of a stream as it comes. `done` resolves when it ends or `stop` cancels it. */
+function tailOf(stream: ReadableStream<Uint8Array>, maxBytes: number) {
+  const reader = stream.getReader();
+  let kept = new Uint8Array(0);
+  const done = (async () => {
+    try {
+      for (;;) {
+        const read = await reader.read();
+        if (read.done) return;
+        const both = new Uint8Array(kept.byteLength + read.value.byteLength);
+        both.set(kept);
+        both.set(read.value, kept.byteLength);
+        kept = both.subarray(Math.max(0, both.byteLength - maxBytes));
+      }
+    } catch {
+      // The pipe broke or `stop` cancelled it.
+    }
+  })();
+  return {
+    done,
+    text: () => new TextDecoder().decode(kept),
+    stop: () => void reader.cancel().catch(() => {}),
+  };
 }
