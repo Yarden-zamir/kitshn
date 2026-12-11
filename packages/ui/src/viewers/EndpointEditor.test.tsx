@@ -3,7 +3,7 @@ import { buildGraph, type CardId, type GraphInput, type MemberId } from "@kitshn
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
-import { PluginOpRefused } from "../lib/op.ts";
+import { PluginOpRefused } from "../lib/plugin-op.ts";
 import { demoGraph } from "../rooms/demo.ts";
 import { EndpointEditor } from "./EndpointEditor.tsx";
 import type { EndpointsSource } from "./endpoint.ts";

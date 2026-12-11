@@ -5888,6 +5888,57 @@ describe("events, subscriptions and deliveries (event ops)", () => {
     ).toBe("refused");
   });
 
+  it("publishes an app.event of a card only from its machine, about that card, and never during a Pause", async () => {
+    const object = await seedEvents();
+    await inDb(object, (sql) => {
+      putCard(
+        sql,
+        legacyCard({ id: "pc", kind: "place", placeId: null, roomId: "team", body: { name: "pc" } }),
+      );
+      putMember(sql, {
+        id: "leaf-pc",
+        kind: "leaf",
+        verifier: "place",
+        externalId: "pc",
+        body: { name: "pc" },
+      });
+    });
+    const signals = {
+      on: "app.event",
+      where: { subject: "svc", match: { name: "inbox.ready" } },
+      handler: { kind: "op", op: "files.delete", input: { cardId: "app", path: null } },
+    };
+    // A subscriber needs event:app.event at view on the card.
+    expect((await op(object, "bob", "subscriptions.create", signals)).body.error?.code).toBe("refused");
+    expect((await op(object, "ana", "subscriptions.create", signals)).body.ok).toBe(true);
+    const signal = {
+      type: "app.event",
+      subject: "svc",
+      id: "app-1",
+      data: { cardId: "svc", name: "inbox.ready", data: { items: 2 } },
+    };
+    const code = async (caller: Who, input: object) =>
+      (await op(object, caller, "events.publish", input)).body.error?.code;
+    expect(await code({ verifier: "place", externalId: "pc" }, signal)).toBe("refused");
+    expect(await code("ana", signal)).toBe("refused");
+    expect(await code(mac, { ...signal, data: { ...signal.data, cardId: "app" } })).toBe("refused");
+    expect(await code(mac, { ...signal, data: { ...signal.data, name: "Inbox Ready" } })).toBe("invalid");
+    const big = { ...signal, data: { ...signal.data, data: { text: "x".repeat(5000) } } };
+    expect(await code(mac, big)).toBe("invalid");
+    for (const mode of ["pause", "lockdown"]) {
+      await inDb(object, (sql) => putMeta(sql, "pause_mode", mode));
+      expect(await code(mac, signal), mode).toBe("paused");
+    }
+    await inDb(object, (sql) => putMeta(sql, "pause_mode", "off"));
+    expect((await op(object, mac, "events.publish", signal)).body.data).toEqual({
+      id: "app-1",
+      deliveries: 1,
+      skipped: 0,
+    });
+    const other = { ...signal, id: "app-2", data: { cardId: "svc", name: "other" } };
+    expect((await op(object, mac, "events.publish", other)).body.data).toMatchObject({ deliveries: 0 });
+  });
+
   it("keeps place sets off Wires, approvers and other sets, and keeps Deploy machines", async () => {
     const object = await seedEvents();
     const onDocker = await op(object, "ana", "wire.set", {

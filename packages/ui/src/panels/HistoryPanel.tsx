@@ -20,7 +20,7 @@ import {
   type HistoryStatus,
 } from "@kitshn/core/history";
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode, type RefObject } from "react";
-import { resultNotice } from "../lib/op.ts";
+import { resultNotice } from "../lib/plugin-op.ts";
 import { Button } from "../primitives/Button.tsx";
 import { CopyButton } from "../primitives/CopyButton.tsx";
 import { cx } from "../primitives/cx.ts";

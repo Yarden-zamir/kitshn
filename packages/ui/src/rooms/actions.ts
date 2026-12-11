@@ -13,7 +13,8 @@ import {
   valueReadOp,
 } from "@kitshn/core/client";
 import { isRecord } from "../lib/kernel.ts";
-import { callPluginOp, pluginData, type CallOpOptions, type PluginOpResult } from "../lib/op.ts";
+import type { CallOpOptions, PluginOpResult } from "../lib/op.ts";
+import { callPluginOp, pluginData } from "../lib/plugin-op.ts";
 import { gateOf, type Gate, type GateOptions } from "./impact.ts";
 
 /** A param of an Action: `ActionParam` of packages/kitshn/src/v3/recipe.ts, which imports `effect`. */

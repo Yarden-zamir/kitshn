@@ -2,9 +2,11 @@ import { existsSync, statSync } from "node:fs";
 import { createServer } from "node:net";
 import { request } from "node:http";
 import { describe, expect, it, onTestFinished } from "vitest";
+import { APP_EVENT_BODY_MAX_BYTES, APP_EVENT_BURST, APP_EVENT_REFILL_MS, AppEvents } from "./app-events.ts";
 import { meshSocketOf } from "./apphost.ts";
 import { GrantTable, type PlacedGrants } from "./grants.ts";
 import { ReachTable, peerTarget } from "./link.ts";
+import { OpRefused } from "./machine-ops.ts";
 import { CardMeshSockets, meshPortOf, meshRoutes, resolveMeshHost, serveMesh } from "./mesh.ts";
 import type { Peer } from "./protocol.ts";
 import { C, tempFolder } from "./testkit.ts";
@@ -451,7 +453,7 @@ describe("the own mesh socket of a card", () => {
    * kitshn on loopback: it records each call. The reach list holds the proxies llm and other, the peer grocer and the
    * local card db; the card app names llm, grocer, db and a proxy that the reach list lacks.
    */
-  async function world() {
+  async function world(appEvents?: AppEvents) {
     const seen: Array<{ path: string; body: string; headers: Headers }> = [];
     const upstream = Bun.serve({
       port: 0,
@@ -477,7 +479,7 @@ describe("the own mesh socket of a card", () => {
       { ...peer("db", "db"), local: true, capabilities: ["proxy"] },
     );
     const grants = new GrantTable();
-    grants.replace([table("app", ["llm", "grocer", "db", "ghost"]), table("web")], "h1");
+    grants.replace([table("app", ["llm", "grocer", "db", "ghost"]), table("web"), table("bare", [])], "h1");
     const data = tempFolder();
     const sockets = new CardMeshSockets({
       data,
@@ -486,6 +488,7 @@ describe("the own mesh socket of a card", () => {
       token: () => ({ clientId: "machine-id", clientSecret: "machine-secret" }),
       log: () => {},
       scheme: "http",
+      ...(appEvents === undefined ? {} : { appEvents }),
     });
     onTestFinished(() => sockets.stop());
     await sockets.sync();
@@ -572,11 +575,153 @@ describe("the own mesh socket of a card", () => {
 
   it("serves a socket only for a card with meshProxies, and deletes it when the card leaves the grant table", async () => {
     const { grants, sockets, data, socket } = await world();
-    expect(sockets.cards()).toEqual([C("app")]);
+    expect(sockets.cards()).toEqual([C("app"), C("bare")]);
     expect(existsSync(meshSocketOf(data, C("web")))).toBe(false);
     grants.replace([table("web")], "h2");
     await sockets.sync();
     expect(sockets.cards()).toEqual([]);
     expect(existsSync(socket)).toBe(false);
+  });
+  /** The daemon's side of `app.event`: what it publishes, and whether some subscription takes the event. */
+  function appEventsOf(init: { takes?: boolean | null; fail?: unknown } = {}) {
+    const published: unknown[] = [];
+    let now = 1_000_000;
+    let takes = init.takes === undefined ? true : init.takes;
+    const appEvents = new AppEvents({
+      ops: (async (name: string, input: unknown) => {
+        published.push({ name, input });
+        if (init.fail !== undefined) throw init.fail;
+        return { id: (input as { id: string }).id, deliveries: 1, skipped: 0 };
+      }) as never,
+      takes: () => takes,
+      log: () => {},
+      now: () => now,
+    });
+    return {
+      appEvents,
+      published,
+      tick: (ms: number) => (now += ms),
+      setTakes: (next: boolean | null) => (takes = next),
+    };
+  }
+  const json = { "content-type": "application/json" };
+  const signal = (socket: string, body: unknown, headers: Record<string, string> = json) =>
+    sendUnix(socket, "unix", "/_kitshn/event", { method: "POST", body: JSON.stringify(body), headers });
+
+  it("sends a signal of the app as an app.event of the card that the socket names, never another card", async () => {
+    const { appEvents, published } = appEventsOf();
+    const { seen, data } = await world(appEvents);
+    // A card with no proxy has its socket too: its proxy routes stay refused, and its signals go out.
+    const bare = meshSocketOf(data, C("bare"));
+    const answer = await signal(bare, { name: "inbox.ready", data: { items: 3 } });
+    expect(answer.status).toBe(202);
+    expect(JSON.parse(answer.body)).toMatchObject({ deliveries: 1 });
+    expect(published).toEqual([
+      {
+        name: "events.publish",
+        input: {
+          id: expect.stringMatching(/^app-/),
+          type: "app.event",
+          subject: "bare",
+          data: { cardId: "bare", name: "inbox.ready", data: { items: 3 } },
+        },
+      },
+    ]);
+    // The app cannot name a card: the body takes only name and data.
+    expect((await signal(bare, { name: "x", cardId: "app" })).status).toBe(400);
+    expect((await sendUnix(bare, "unix", "/anthropic-api/v1/models")).status).toBe(403);
+    expect((await sendUnix(bare, "anthropic-api.kitshn.localhost", "/_kitshn/event")).status).toBe(403);
+    expect(published).toHaveLength(1);
+    expect(seen).toEqual([]);
+  });
+
+  it("refuses a bad signal before it costs a call", async () => {
+    const { appEvents, published } = appEventsOf();
+    const { socket } = await world(appEvents);
+    const huge = { name: "big", data: { text: "x".repeat(APP_EVENT_BODY_MAX_BYTES + 1) } };
+    const tooMuchData = { name: "big", data: { text: "x".repeat(4500) } };
+    const cjk = { name: "utf8", data: { text: "漢".repeat(2000) } };
+    for (const [answer, status] of [
+      [await sendUnix(socket, "unix", "/_kitshn/event"), 405],
+      [await signal(socket, { name: "ok" }, { "content-type": "text/plain" }), 415],
+      [await signal(socket, huge), 413],
+      [await signal(socket, tooMuchData), 400],
+      [await signal(socket, { name: "Bad Name" }), 400],
+      [await signal(socket, { name: "ok", data: [1, 2] }), 400],
+      [await signal(socket, ["ok"]), 400],
+      [await sendUnix(socket, "unix", "/_kitshn/event", { method: "POST", body: "{", headers: json }), 400],
+      [await sendUnix(socket, "unix", "/_kitshn/other", { method: "POST", body: "{}", headers: json }), 404],
+    ] as const)
+      expect(answer.status, answer.body).toBe(status);
+    expect(published).toEqual([]);
+    // Non-ASCII UTF-8 JSON within the 4096-character data cap fits under the byte cap.
+    expect((await signal(socket, cjk)).status).toBe(202);
+    expect(published).toHaveLength(1);
+  });
+
+  it("limits each card to a burst of signals and one more per refill", async () => {
+    const { appEvents, published, tick } = appEventsOf();
+    const { socket, data } = await world(appEvents);
+    for (let sent = 0; sent < APP_EVENT_BURST; sent += 1)
+      expect((await signal(socket, { name: "tick" })).status).toBe(202);
+    const limited = await signal(socket, { name: "tick" });
+    expect(limited.status).toBe(429);
+    // Another card has its own bucket.
+    expect((await signal(meshSocketOf(data, C("bare")), { name: "tick" })).status).toBe(202);
+    tick(APP_EVENT_REFILL_MS);
+    expect((await signal(socket, { name: "tick" })).status).toBe(202);
+    expect((await signal(socket, { name: "tick" })).status).toBe(429);
+    expect(published).toHaveLength(APP_EVENT_BURST + 2);
+  });
+
+  it("costs no call when no subscription takes app.event, and tells the app when kitshn does not take it", async () => {
+    const quiet = appEventsOf({ takes: false });
+    const { socket } = await world(quiet.appEvents);
+    expect(JSON.parse((await signal(socket, { name: "a" })).body)).toEqual({ deliveries: 0 });
+    quiet.setTakes(null);
+    expect((await signal(socket, { name: "a" })).status).toBe(503);
+    expect(quiet.published).toEqual([]);
+
+    const paused = appEventsOf({ fail: new OpRefused("kitshn is paused.", "paused", 409) });
+    const pausedWorld = await world(paused.appEvents);
+    expect((await signal(pausedWorld.socket, { name: "a" })).status).toBe(503);
+    const refused = appEventsOf({ fail: new OpRefused("not your card.", "refused", 403) });
+    const refusedWorld = await world(refused.appEvents);
+    expect(await signal(refusedWorld.socket, { name: "a" })).toEqual({
+      status: 403,
+      body: JSON.stringify({ error: "not your card." }),
+    });
+  });
+
+  it("refuses /_kitshn/event without app events, and on the loopback mesh port", async () => {
+    const { socket } = await world();
+    expect((await signal(socket, { name: "a" })).status).toBe(404);
+    const mesh = await serveMesh(0, {
+      reach: reachOf(),
+      token: () => ({ clientId: "machine-id", clientSecret: "machine-secret" }),
+      log: () => {},
+      scheme: "http",
+    });
+    onTestFinished(() => mesh.stop());
+    const post = (host: string) =>
+      new Promise<number>((resolve, reject) => {
+        const call = request(
+          {
+            host: "127.0.0.1",
+            port: mesh.port!,
+            path: "/_kitshn/event",
+            method: "POST",
+            headers: { host, ...json },
+          },
+          (response) => {
+            response.resume();
+            resolve(response.statusCode ?? 0);
+          },
+        );
+        call.on("error", reject);
+        call.end('{"name":"a"}');
+      });
+    expect(await post("kitshn.localhost")).toBe(404);
+    expect(await post("app.kitshn.localhost")).toBe(403);
   });
 });

@@ -15,6 +15,7 @@ An event is a fact about a card: a machine booted, a person logged in, a service
 | `github.tagged` | a repo card | `view` | when a tag is pushed |
 | `github.pr_synced` | a repo card | `view` | when a pull request is opened, updated or reopened |
 | `site.submitted` | an Active Site | `use` | when a visitor adds a row |
+| `app.event` | a Compose card | `view` | when its app sends a signal on its own mesh socket ([below](#signals-from-a-compose-app)) |
 | `action.failed` | any card | `control` | when an Action that starts on its own starts failing: at once on `401` or `403` of an `http` Action, else after 2 failed runs in a row ([Actions](actions.md#health-failing-and-recovered)) |
 | `action.recovered` | any card | `control` | when such an Action passes again |
 | `value.expiring` | any card | `control` | when a key with an `expiresAt` enters its warning time, and again with 24 hours left ([key details](cards.md#key-details-expiry-and-tests)) |
@@ -119,6 +120,38 @@ The App needs the permissions Checks (write) and Actions (write) for these ops, 
 ## Kernel events
 
 kitshn publishes `job.ended` when a Job of a card ends, and `site.submitted` when a visitor, an inbound webhook or `site.rows_mutate` adds a row to an Active Site on the edge. When an op handler starts a Job or adds a row, the event counts one step deeper, so a chain of handlers stops at depth 4.
+
+## Signals from a Compose app
+
+A Compose app tells kitshn that something happened, such as "a new item is in the inbox", with no key and no polling: it POSTs to its own mesh socket, `$KITSHN_MESH_SOCKET` (`/run/kitshn/mesh.sock` in every container, see [proxy cards](proxies.md#call-it-from-a-compose-container)).
+
+```sh
+curl --unix-socket "$KITSHN_MESH_SOCKET" http://unix/_kitshn/event \
+  -H "content-type: application/json" -d '{"name":"inbox.ready","data":{"items":3}}'
+```
+
+kitshn publishes it as `app.event` about the app's card, with `cardId`, `name` and `data`. The socket names the card, so an app never speaks for another card, and a `cardId` in the body is refused.
+
+- `name`: 1 to 64 of `a-z`, `0-9`, `.`, `_` and `-`. `data`: an optional JSON object of at most 4096 characters. Never put a secret in it: every subscriber with `view` on the card reads it.
+- The answer is `202` with `deliveries`, the number of subscriptions that took it. `400`, `405`, `413` and `415` refuse a bad request, `429` (with `Retry-After`) a card that sends more than 20 signals at once and more than 1 a minute after that, `503` while kitshn is unreachable or paused. kitshn keeps no signal to send later: send it again, or let the next one say the same thing.
+- Only the card's own socket takes a signal. The loopback mesh port (`4783`) never does, because any user of the machine can call it.
+
+Subscribe with `match` on the name. In the recipe of the app, `where.subject` is the app's card:
+
+```ts
+export default defineApp(
+  compose({
+    subscriptions: {
+      // An op with no machine: run the sync Action of the app each time its inbox is ready.
+      sync: subscribe({
+        on: "app.event",
+        where: { match: { name: "inbox.ready" } },
+        run: { op: "action.run", input: { cardId: "groceries", action: "sync", detach: true } },
+      }),
+    },
+  }),
+);
+```
 
 ## In the map
 

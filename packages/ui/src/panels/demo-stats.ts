@@ -12,7 +12,7 @@ import type {
   StatsWindow,
 } from "@kitshn/core/client";
 import { STATS_WINDOWS } from "@kitshn/core/client";
-import { PluginOpRefused } from "../lib/op.ts";
+import { PluginOpRefused } from "../lib/plugin-op.ts";
 import type { StatsSource } from "./source.ts";
 
 const MIB = 1024 * 1024;

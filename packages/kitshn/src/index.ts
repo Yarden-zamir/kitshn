@@ -291,6 +291,13 @@ export function action(
 
 // ── Events: subscribe (docs/v3/architecture.md section 1.6) ──────────────────
 
+/** A JSON value, as `JSON.parse` returns it. */
+export type Json = null | number | boolean | string | JsonArray | JsonObject;
+export interface JsonArray extends ReadonlyArray<Json> {}
+export interface JsonObject {
+  readonly [x: string]: Json;
+}
+
 /**
  * The payload of each built-in event: thin ids and metadata, never a secret. A copy of `BUILT_IN_EVENTS` of
  * `@kitshn/core`, because this module imports nothing; `subscribe.test.ts` proves that the two stay equal.
@@ -337,6 +344,13 @@ export interface EventPayloads {
     readonly sha: string;
   };
   readonly "site.submitted": { readonly collection: string; readonly rowId: string };
+  /** The app of a Compose card sent a named signal on its own mesh socket (`POST /_kitshn/event`). */
+  readonly "app.event": {
+    /** The card whose app sent it, stamped by kitshn: an app never names another card. */
+    readonly cardId: string;
+    readonly name: string;
+    readonly data?: JsonObject;
+  };
   readonly "action.failed": {
     readonly action: string;
     readonly kind: "command" | "http";

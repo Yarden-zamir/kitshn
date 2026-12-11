@@ -16,7 +16,7 @@ import {
 import type { StoreConsumers } from "@kitshn/edge/reads";
 import type { AppEnvCheck, EnvBindings, EnvSchema } from "@kitshn/edge/store-env";
 import { isRecord } from "../lib/kernel.ts";
-import { callPluginOp, pluginData } from "../lib/op.ts";
+import { callPluginOp, pluginData } from "../lib/plugin-op.ts";
 import { callPluginOpWithPasskey } from "../lib/op-passkey.ts";
 import { canRunPassive } from "../lib/passive.ts";
 

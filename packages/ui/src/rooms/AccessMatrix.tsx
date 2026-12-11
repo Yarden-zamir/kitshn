@@ -35,7 +35,7 @@ import { Button } from "../primitives/Button.tsx";
 import { cx } from "../primitives/cx.ts";
 import { Icon } from "../primitives/Icons.tsx";
 import { Tooltip } from "../primitives/Tooltip.tsx";
-import { resultNotice } from "../lib/op.ts";
+import { resultNotice } from "../lib/plugin-op.ts";
 import { kernelCall, localRefusal, wireSetInput } from "./apply.ts";
 import { MenuPopover, type MenuAnchor, type MenuItem } from "../primitives/Menu.tsx";
 import { GATE_GLYPH, GateTag, gateSentence } from "./ActionGate.tsx";

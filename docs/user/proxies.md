@@ -93,6 +93,7 @@ curl --unix-socket "$KITSHN_MESH_SOCKET" http://anthropic-api-7f3a1b.kitshn.loca
 - A proxy that the card does not link, or that the machine cannot call, answers `403`.
 - When the `uses` link or the machine's Wire goes, the next call answers `403`. The container keeps running.
 - The daemon drops the `cf-*` and `x-kitshn-*` headers of the container and adds the machine's token.
+- `POST /_kitshn/event` sends a signal of the app as an event of its card ([events](events.md#signals-from-a-compose-app)). Every Compose app has the socket for this, also with no proxy.
 - Known limit: the socket is a Unix socket on the machine, so Docker Desktop on macOS and Windows may not pass it into a container.
 
 ## What keeps the key safe

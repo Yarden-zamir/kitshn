@@ -28,6 +28,7 @@ function files(entries: Record<string, string>) {
 
 interface Started {
   readonly argv: readonly string[];
+  readonly cwd: string;
   readonly env: Readonly<Record<string, string | undefined>>;
   readonly signals: string[];
   /** Ends the program as if it exited by itself. */
@@ -35,19 +36,35 @@ interface Started {
 }
 
 /**
- * A fake machine. A one-shot step exits 0 at once. A long-running program (`logs --follow`, `wrangler dev`) runs until
- * a signal; a stubborn one ignores SIGTERM. `onOut` sees each result line, so a test can press Ctrl-C at a moment.
+ * A fake machine. A one-shot step exits 0 at once, or 1 when `fails` says so. esbuild writes a bundle that exports
+ * `exports`. A long-running program (`logs --follow`, `wrangler dev`) runs until a signal; a stubborn one ignores SIGTERM.
+ * `onOut` sees each result line, so a test can press Ctrl-C at a moment.
  */
-function fakeDeps(options: { stubborn?: boolean; status?: number } = {}) {
+function fakeDeps(
+  options: {
+    stubborn?: boolean;
+    status?: number;
+    fails?: (argv: readonly string[]) => boolean;
+    exports?: readonly string[];
+  } = {},
+) {
   const started: Started[] = [];
   let handler: (() => void) | null = null;
   const deps: TryDeps = {
-    start(argv, { env }) {
+    start(argv, { env, cwd }) {
       const signals: string[] = [];
       const { promise, resolve } = Promise.withResolvers<number | null>();
-      started.push({ argv, env, signals, exit: () => resolve(1) });
+      started.push({ argv, cwd, env, signals, exit: () => resolve(1) });
+      const flag = (name: string) =>
+        argv.find((word) => word.startsWith(`--${name}=`))?.slice(name.length + 3);
+      const outfile = flag("outfile");
+      if (outfile !== undefined) {
+        writeFileSync(outfile, "export default {}");
+        const exports = ["default", ...(options.exports ?? [])];
+        writeFileSync(flag("metafile")!, JSON.stringify({ outputs: { [outfile]: { exports } } }));
+      }
       const long = argv.includes("--follow") || argv.includes("dev");
-      if (!long) resolve(0);
+      if (!long) resolve(options.fails?.(argv) ? 1 : 0);
       const proc: Proc = {
         exited: promise,
         signal(name) {
@@ -78,6 +95,7 @@ const options = (rest: Partial<TryOptions> = {}): TryOptions => ({
   port: null,
   env: [],
   check: true,
+  build: true,
   ...rest,
 });
 
@@ -149,6 +167,110 @@ describe("kitshn try: which app runs how", () => {
         compatibility_date: "2026-11-01",
       }),
     ]);
+  });
+
+  /** Runs `app` with the wrangler config and `.dev.vars` that try writes, which go with the temporary folder. */
+  async function wranglerOf(app: App, rest: Partial<TryOptions> = {}, fake = fakeDeps()) {
+    let config: Record<string, unknown> = {};
+    let vars: string | null = null;
+    const deps: TryDeps = {
+      ...fake.deps,
+      start(argv, opts) {
+        if (argv.includes("dev")) {
+          const file = argv[argv.indexOf("--config") + 1]!;
+          config = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
+          const devVars = join(dirname(file), ".dev.vars");
+          vars = existsSync(devVars) ? readFileSync(devVars, "utf8") : null;
+        }
+        return fake.deps.start(argv, opts);
+      },
+    };
+    const ok = await tryApp({ app }, options(rest), io, deps);
+    return { ok, config, vars, started: fake.started };
+  }
+
+  it("runs the build of a site before it serves the folder, unless --no-build", async () => {
+    files({ "dist/index.html": "x" });
+    const app: App = { site: { output: "dist", build: "npm run build" } };
+    const built = await wranglerOf(app);
+    expect(built.ok).toBe(true);
+    expect(built.started.map((proc) => proc.argv.slice(0, 3))).toEqual([
+      ["sh", "-c", "npm run build"],
+      ["npx", "--yes", "--registry=https://registry.npmjs.org"],
+    ]);
+    expect(built.started[0]!.cwd).toBe(dir);
+    expect(err).toContain("kitshn: building with: npm run build");
+    const skipped = await wranglerOf(app, { build: false });
+    expect(skipped.started.some((proc) => proc.argv[0] === "sh")).toBe(false);
+  });
+
+  it("stops at a build that fails and starts no wrangler", async () => {
+    const fake = fakeDeps({ fails: (argv) => argv[0] === "sh" });
+    const app: App = { site: { output: "dist", build: "exit 1" } };
+    await expect(wranglerOf(app, {}, fake)).rejects.toThrow("the build failed with exit code 1.");
+    expect(fake.started).toHaveLength(1);
+  });
+
+  it("bundles a TypeScript Worker with the esbuild of deploy and gives it its bindings and env", async () => {
+    files({
+      "src/worker.ts": "export default {}",
+      "public/index.html": "x",
+      ".env.local": "TOKEN=it's secret\nMODE=dev\n",
+    });
+    const app: App = {
+      "cf-app": {
+        main: "src/worker.ts",
+        compatibilityDate: "2026-11-01",
+        compatibilityFlags: ["nodejs_compat"],
+        build: "make",
+        assets: { folder: "public", runWorkerFirst: ["/api/*"] },
+        kv: ["CACHE"],
+        durableObjects: { ROOMS: "Room", LOBBY: "Room" },
+      },
+      env: { TOKEN: { kind: "secret" }, MODE: { kind: "value", type: "oneOf", values: ["dev", "prod"] } },
+    };
+    const run = await wranglerOf(app, {}, fakeDeps({ exports: ["Room"] }));
+    expect(run.ok).toBe(true);
+    expect(run.started.map((proc) => proc.argv[0] === "sh" || proc.argv[3])).toEqual([
+      true,
+      "esbuild@0.28.2",
+      "wrangler@4.158.0",
+    ]);
+    const esbuild = run.started[1]!;
+    expect(esbuild.argv).toContain(join(dir, "src/worker.ts"));
+    expect(run.config).toEqual({
+      name: "kitshn-try",
+      main: join(esbuild.cwd, "worker.js"),
+      no_bundle: true,
+      compatibility_date: "2026-11-01",
+      compatibility_flags: ["nodejs_compat"],
+      assets: {
+        directory: join(dir, "public"),
+        binding: "ASSETS",
+        html_handling: "auto-trailing-slash",
+        run_worker_first: ["/api/*"],
+      },
+      kv_namespaces: [{ binding: "CACHE", id: "CACHE" }],
+      durable_objects: {
+        bindings: [
+          { name: "ROOMS", class_name: "Room" },
+          { name: "LOBBY", class_name: "Room" },
+        ],
+      },
+      migrations: [{ tag: "v1", new_sqlite_classes: ["Room"] }],
+    });
+    // Every env value goes in .dev.vars, which wrangler does not print; a value with ' takes backticks.
+    expect(run.vars).toBe("TOKEN=`it's secret`\nMODE='dev'\n");
+  });
+
+  it("fails before wrangler when the bundle lacks a Durable Object class", async () => {
+    files({ "worker.ts": "export default {}" });
+    const app: App = {
+      "cf-app": { main: "worker.ts", compatibilityDate: "2026-11-01", durableObjects: { ROOMS: "Room" } },
+    };
+    const fake = fakeDeps();
+    await expect(wranglerOf(app, {}, fake)).rejects.toThrow("worker.ts exports no class Room");
+    expect(fake.started.some((proc) => proc.argv.includes("dev"))).toBe(false);
   });
 
   it("refuses apps that it cannot run, and fails on a 5xx", async () => {
@@ -299,5 +421,36 @@ describe("kitshn try: the CLI", () => {
     expect(
       await runCli(["try", "--port", "0"], { env: {}, cwd: dir, ...io, write: () => {}, tryDeps: fake.deps }),
     ).toBe(EXIT.usage);
+  });
+
+  it("refuses .dev.vars values that dotenv would corrupt before starting any build, and double-quotes when ' and ` appear", async () => {
+    files({ "worker.js": "export default { fetch: () => new Response('ok') };\n" });
+    const fake = fakeDeps();
+    const app = {
+      app: {
+        "cf-app": {
+          main: "worker.js",
+          compatibilityDate: "2026-10-01",
+          build: "echo should-not-run",
+        },
+        secrets: true as const,
+      },
+    };
+    await expect(tryApp(app, options({ env: ["DIR=C:\\data\\"] }), io, fake.deps)).rejects.toThrow(
+      "ends in \\",
+    );
+    await expect(tryApp(app, options({ env: ["CR=a\rb"] }), io, fake.deps)).rejects.toThrow(
+      "carriage return",
+    );
+    expect(fake.started).toEqual([]);
+
+    expect(
+      await tryApp(
+        { app: { ...app.app, "cf-app": { main: "worker.js", compatibilityDate: "2026-10-01" } } },
+        options({ env: ["MIX=it's `ok`"] }),
+        io,
+        fake.deps,
+      ),
+    ).toBe(true);
   });
 });

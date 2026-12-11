@@ -105,6 +105,11 @@ export class LocalEvents {
     this.#sync();
   }
 
+  /** Whether some subscription takes `type` now, from the `events` message of this connection; null while offline. */
+  takes(type: EventType): boolean | null {
+    return this.#subscribed === null ? null : this.#subscribed.has(type);
+  }
+
   /** The connection closed. */
   offline() {
     this.#subscribed = null;
