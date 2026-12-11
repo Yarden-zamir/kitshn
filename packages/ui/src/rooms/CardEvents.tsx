@@ -4,7 +4,8 @@
 // decides each of them again.
 import type { Card, DeliveryView, Graph, MemberId, SubscriptionView } from "@kitshn/core/client";
 import { useState } from "react";
-import { resultNotice, type PluginOpResult } from "../lib/op.ts";
+import type { PluginOpResult } from "../lib/op.ts";
+import { resultNotice } from "../lib/plugin-op.ts";
 import { messageOf, useLoad, when } from "../panels/load.tsx";
 import { Button } from "../primitives/Button.tsx";
 import { Dialog } from "../primitives/Dialog.tsx";

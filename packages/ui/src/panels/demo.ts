@@ -23,7 +23,7 @@ import {
   type HistoryItem,
   type HistoryJob,
 } from "@kitshn/core/history";
-import { PluginOpRefused } from "../lib/op.ts";
+import { PluginOpRefused } from "../lib/plugin-op.ts";
 import { cardFace } from "../rooms/face.ts";
 import { addressUrl } from "../viewers/AddressPill.tsx";
 import { demoStats } from "./demo-stats.ts";

@@ -13,7 +13,8 @@ import {
   type JobView,
   type MemberId,
 } from "@kitshn/core/client";
-import { callExecOp, type CallOpOptions, type ExecOpResult } from "../lib/op.ts";
+import type { CallOpOptions } from "../lib/op.ts";
+import { callExecOp, type ExecOpResult } from "../lib/plugin-op.ts";
 import {
   httpSessions,
   lineSplitter,

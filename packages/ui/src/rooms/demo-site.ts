@@ -2,7 +2,7 @@ import { maybeLook } from "./face.ts";
 // The `site` plugin ops of `?demo=1`: the Active Site config of `trek-site` and its data, held in memory, so the Active
 // Site tab shows rows, state, deliveries and a SQL answer with no Worker.
 import type { CardId, GraphInput } from "@kitshn/core/client";
-import { PluginOpRefused } from "../lib/op.ts";
+import { PluginOpRefused } from "../lib/plugin-op.ts";
 import type {
   ActiveConfig,
   EntryView,

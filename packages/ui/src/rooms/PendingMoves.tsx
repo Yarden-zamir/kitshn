@@ -13,7 +13,7 @@ import { useState, type CSSProperties } from "react";
 import { AskDoes, AskSays, AskWho } from "../ask/AskParts.tsx";
 import { approveInput, defaultChoice } from "../ask/model.ts";
 import type { AskSource } from "../ask/source.ts";
-import { resultNotice } from "../lib/op.ts";
+import { resultNotice } from "../lib/plugin-op.ts";
 import { Button } from "../primitives/Button.tsx";
 import { cx } from "../primitives/cx.ts";
 import { Dialog } from "../primitives/Dialog.tsx";

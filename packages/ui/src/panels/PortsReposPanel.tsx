@@ -2,7 +2,7 @@
 // the gate (`github.rerun_on_allow`) or leave them blocked.
 import { cardTarget, type Card, type Graph, type OpName, type OpResult, cardLook } from "@kitshn/core/client";
 import { useState } from "react";
-import { resultNotice } from "../lib/op.ts";
+import { resultNotice } from "../lib/plugin-op.ts";
 import { Button } from "../primitives/Button.tsx";
 import { Dot } from "../primitives/Dot.tsx";
 import { OverlayPanel } from "../primitives/OverlayPanel.tsx";

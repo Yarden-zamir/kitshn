@@ -3,7 +3,7 @@
 // the join live (join-progress.ts) until the machine is online, with an optional SSH step after.
 import type { CardId, Graph, OpInput, PlaceLive, RoomId } from "@kitshn/core/client";
 import { type ReactNode, useEffect, useState } from "react";
-import { resultNotice } from "../lib/op.ts";
+import { resultNotice } from "../lib/plugin-op.ts";
 import { Button } from "../primitives/Button.tsx";
 import { CopyButton } from "../primitives/CopyButton.tsx";
 import { cx } from "../primitives/cx.ts";

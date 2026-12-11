@@ -9,7 +9,7 @@ import type {
   HistoryJobItem,
 } from "@kitshn/core/history";
 import { useEffect, useState, type ReactNode } from "react";
-import { resultNotice } from "../lib/op.ts";
+import { resultNotice } from "../lib/plugin-op.ts";
 import { Button } from "../primitives/Button.tsx";
 import { CopyButton } from "../primitives/CopyButton.tsx";
 import { Tag } from "../primitives/Tag.tsx";

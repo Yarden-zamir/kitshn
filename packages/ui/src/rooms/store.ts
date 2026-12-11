@@ -15,7 +15,8 @@ import {
 } from "@kitshn/core/client";
 import { startTransition, useEffect, useEffectEvent, useMemo, useOptimistic, useRef, useState } from "react";
 import { LAYOUT_SCOPE } from "../lib/kernel.ts";
-import { OpTransportError, resultNotice } from "../lib/op.ts";
+import { OpTransportError } from "../lib/op.ts";
+import { resultNotice } from "../lib/plugin-op.ts";
 import type { LiveStatus } from "../lib/ws.ts";
 import { applyCall, kernelCall } from "./apply.ts";
 import { kernelGate, worstGate } from "./impact.ts";
