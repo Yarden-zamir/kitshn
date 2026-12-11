@@ -515,11 +515,17 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
       throw new PluginError("refused", `Sign in to move ${cardId} to a site.`);
     if (pauseModeOf(sql) !== "off") throw new PluginError("paused", PAUSED_MESSAGE);
     const workload = capabilityConfig(card, "workload") ?? {};
-    // A repo moves only the cards that it deployed, whatever Wires it holds on another repo's card.
-    if (
-      callerRepo(graph, caller.memberId) !== null &&
-      (typeof caller.oidcRepoId !== "string" || workload["repoId"] !== caller.oidcRepoId)
-    )
+    // A repo moves only the cards that it deployed, whatever Wires it holds on another repo's card. Migrated kitshn 2
+    // cards carry no `workload.repoId` yet, so a repo also matches a card without `repoId` whose deterministic id is
+    // its own (`deriveAppCardId`).
+    const repo = callerRepo(graph, caller.memberId);
+    const ownsCard =
+      typeof caller.oidcRepoId === "string" &&
+      (workload["repoId"] === caller.oidcRepoId ||
+        (workload["repoId"] === undefined &&
+          repo !== null &&
+          deriveAppCardId(caller.oidcRepoId, repo, input.key) === cardId));
+    if (repo !== null && !ownsCard)
       throw new PluginError(
         "refused",
         `${cardId} is not a card that this repo deployed, so it cannot move it.`,
@@ -649,13 +655,19 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
     // capability that changed meanwhile stays.
     const before = current();
     config.validateHostnames?.(cardId, hostnames);
+    const nextRepoId =
+      typeof workload["repoId"] === "string"
+        ? workload["repoId"]
+        : typeof caller.oidcRepoId === "string"
+          ? caller.oidcRepoId
+          : undefined;
     const next: JsonObject = {
       driver: "site",
       status: "online",
       appKey: typeof workload["appKey"] === "string" ? workload["appKey"] : input.key,
       hostnames,
       ...(hostnames[0] === undefined ? {} : { address: hostnames[0] }),
-      ...(typeof workload["repoId"] === "string" ? { repoId: workload["repoId"] } : {}),
+      ...(nextRepoId === undefined ? {} : { repoId: nextRepoId }),
     };
     storage.transactionSync(() => {
       if (gate.approvalId !== undefined) spendApproval(sql, gate.approvalId, now);
