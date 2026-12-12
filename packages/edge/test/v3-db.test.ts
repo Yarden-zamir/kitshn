@@ -160,19 +160,27 @@ it("reads a graph in a fixed number of queries as the map grows", () =>
   withDb((sql) => {
     const measure = () => {
       let reads = 0;
-      const graph = loadGraph(
-        new Proxy(sql, {
-          get(target, key) {
-            if (key === "exec")
-              return (statement: string, ...args: SqlStorageValue[]) => {
-                reads++;
-                return target.exec(statement, ...args);
-              };
-            return Reflect.get(target, key, target);
-          },
-        }),
-      );
-      return { reads, graph };
+      const cursors: SqlStorageCursor<Record<string, SqlStorageValue>>[] = [];
+      const tracked = new Proxy(sql, {
+        get(target, key) {
+          if (key === "exec")
+            return (statement: string, ...args: SqlStorageValue[]) => {
+              reads++;
+              const cursor = target.exec(statement, ...args);
+              cursors.push(cursor);
+              return cursor;
+            };
+          return Reflect.get(target, key, target);
+        },
+      });
+      const graph = loadGraph(tracked);
+      const coldReads = reads;
+      const rows = () => cursors.reduce((sum, c) => sum + c.rowsRead, 0);
+      const coldRows = rows();
+      for (let i = 0; i < 100; i++) expect(loadGraph(tracked)).toBe(graph);
+      const hotRows = rows() - coldRows;
+      expect(hotRows).toBeLessThanOrEqual(200);
+      return { reads: coldReads, graph, coldRows, hotRows };
     };
     const before = measure();
     for (let i = 0; i < 40; i++) {
@@ -192,6 +200,35 @@ it("reads a graph in a fixed number of queries as the map grows", () =>
     expect(after.graph.cards.size).toBe(before.graph.cards.size + 40);
     expect(after.graph.wires.size).toBe(before.graph.wires.size + 40);
     expect(after.reads).toBe(before.reads);
+    expect(after.hotRows).toBe(before.hotRows);
+    expect(after.coldRows).toBeGreaterThanOrEqual(160);
+    expect(after.hotRows).toBe(100);
+  }));
+
+it("reuses the graph without retaining a rolled-back grant or skipping a cascade", () =>
+  withDb((sql, storage) => {
+    putRoom(sql, room("team"));
+    putMember(sql, { id: "ana", kind: "leaf", verifier: "person", externalId: "ana", body: {} });
+    const before = loadGraph(sql);
+    expect(loadGraph(sql)).toBe(before);
+    let temporary = "";
+    expect(() =>
+      storage.transactionSync(() => {
+        putWire(sql, wire("aborted"));
+        temporary = getMeta(sql, "graph_revision")!;
+        expect(loadGraph(sql).wires.size).toBe(before.wires.size + 1);
+        throw new Error("rollback");
+      }),
+    ).toThrow("rollback");
+    putWire(sql, wire("committed"));
+    expect(getMeta(sql, "graph_revision")).not.toBe(temporary);
+    expect([...loadGraph(sql).wires.values()].map((w) => w.id)).toContain("committed");
+    expect([...loadGraph(sql).wires.values()].map((w) => w.id)).not.toContain("aborted");
+    deleteRoom(sql, "team");
+    expect(loadGraph(sql).wires.size).toBe(before.wires.size);
+    const committed = loadGraph(sql);
+    store.putMeta(sql, "unrelated", "1");
+    expect(loadGraph(sql)).toBe(committed);
   }));
 
 describe("migrateV3", () => {
@@ -355,7 +392,7 @@ describe("migrateV3", () => {
           .map((row) => row.name)
           .filter((name) => !name.startsWith("sqlite_"))
           .toSorted(),
-      ).toEqual(["jobs_created_at", "jobs_place_state"]);
+      ).toEqual(["jobs_created_at", "jobs_place_state", "live_session_jobs"]);
       // A second start does nothing.
       expect(migrateV3(storage)).toBe(V3_SCHEMA_VERSION);
       expect(getJob(sql, "j2")?.state).toBe("lost");
@@ -573,7 +610,7 @@ describe("migrateV3", () => {
           .map((row) => row.name)
           .filter((name) => !name.startsWith("sqlite_"))
           .toSorted(),
-      ).toEqual(["jobs_created_at", "jobs_place_state"]);
+      ).toEqual(["jobs_created_at", "jobs_place_state", "live_session_jobs"]);
     }));
 
   it("takes a version 5 store to version 6: members keep every row and take the identity flag", () =>

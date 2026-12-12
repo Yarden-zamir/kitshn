@@ -1,10 +1,15 @@
 # History, Undo and the Pause
 
-Every write is a change, Undo reverses a change, and the Pause closes access at once. This file holds those rules (K-15xx).
+A command can change the graph, start work elsewhere or do both. History records reversible graph changes. A receipt identifies the accepted command. A Job or release reports the external outcome.
+
+## Receipts
+
+- **commands/one-commit** A retry can arrive after the first change deleted its own source. Resolve it before planning and again after any asynchronous proof. Write the result in the transaction that consumes approval and changes the graph. Keep only keyed bindings and safe results. See [command recovery](../../packages/edge/test/v3-kernel.test.ts) and [Room organization](../../packages/edge/test/v3-organize.test.ts).
+- **recovery/irreversible-purge** Once the kernel claims an expired Site, deletion can be partial. Block Undo through retries even if the target loses its reply. See [Site retention tests](../../packages/edge/test/v3-active-site.test.ts).
 
 ## History and Undo
 
-- **K-1502** Every kernel write goes through a Writer, which records the state of each row before the write as the patch of one change. "Undo" makes a new change that puts those rows back. Store values leave no patch.
+- **K-1502** Every reversible graph write goes through a Writer, which records the state of each row before the write as the patch of one change. "Undo" makes a new change that puts those rows back. Store values leave no patch.
 - **K-1503** kitshn deletes changes older than 90 days and beyond the newest 5,000.
 - **K-1506** A later change that touches a row of a change blocks its undo, so an undo never reverts newer work.
 

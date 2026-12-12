@@ -94,19 +94,22 @@ export const toMember = (row: store.Member, memberIds: readonly string[]): Membe
   };
 };
 
-/**
- * Every room, card, member, member edge and Wire as a Graph that `buildGraph` validated. A bad stored graph
- * throws a `GraphError`. Known limit: it reads the whole graph on each call, which suits a personal-to-team map.
- * Revisit when a map holds thousands of cards, with a graph cache that every write invalidates.
- */
+// Cache only validated facts. Policy checks still use the request's identity, proof and current time.
+// The SQLite revision changes inside the writer's transaction, so neither rollback nor awaits leak a stale grant.
+const snapshots = new WeakMap<SqlStorage, { revision: string; graph: Graph }>();
 export function loadGraph(sql: SqlStorage): Graph {
+  const revision = store.getMeta(sql, "graph_revision");
+  const previous = snapshots.get(sql);
+  if (previous && previous.revision === revision) return previous.graph;
   const { rooms, cards, members, edges, wires } = store.graphRows(sql);
-  return buildGraph({
+  const graph = buildGraph({
     rooms: rooms.map(toRoom),
     cards: cards.map(toCard),
     wires: wires.map(toWire),
     members: members.map((row) => toMember(row, edges.get(row.id)?.map((edge) => edge.member_id) ?? [])),
   });
+  if (revision !== null) snapshots.set(sql, { revision, graph });
+  return graph;
 }
 
 /** The leaf that a verifier proved, or null when no Member holds that identity. */

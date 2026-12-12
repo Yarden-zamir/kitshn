@@ -555,6 +555,26 @@ const SUBSCRIPTION_TRIGGERS = [
    BEGIN DELETE FROM event_subscriptions WHERE subject_kind = 'room' AND subject_id = OLD.id; END`,
 ];
 
+// Invalidate every graph projection, including changes made by cascades and set-maintenance triggers.
+// A counter would let a different transaction reuse the revision of a rolled-back write.
+const graphTables = [
+  "rooms",
+  "cards",
+  "card_capabilities",
+  "card_links",
+  "card_tags",
+  "members",
+  "member_edges",
+  "wires",
+] as const satisfies readonly TableName[];
+const graphInvalidation = graphTables.flatMap((table) =>
+  ["INSERT", "UPDATE", "DELETE"].map(
+    (action) =>
+      `CREATE TRIGGER IF NOT EXISTS graph_${table}_${action} AFTER ${action} ON ${table}
+   BEGIN UPDATE meta SET value=hex(randomblob(16)) WHERE key='graph_revision'; END`,
+  ),
+);
+
 /**
  * Each schema version as its statements. Append a version; never edit a shipped one.
  * The key `v3_schema_version` differs from the v2 `schema_version`, so the in-place importer (WP1.4) can run
@@ -727,6 +747,10 @@ const MIGRATIONS: ReadonlyArray<ReadonlyArray<string | ((sql: SqlStorage) => voi
   // The expiry stage that the alarm last announced for each key with an `expiresAt`. An older Worker ignores it.
   [TABLES.value_expiry_state],
   [
+    ...graphInvalidation,
+    // Every machine renewal checks open Session gates. Completed Jobs never contribute to this scan.
+    "CREATE INDEX IF NOT EXISTS live_session_jobs ON jobs (place_id,id) WHERE state IN ('queued','running') AND place_id IS NOT NULL AND json_type(progress, '$.sessions')='array'",
+    "INSERT OR REPLACE INTO meta(key,value) VALUES ('graph_revision',hex(randomblob(16)))",
     TABLES.command_receipts,
     "CREATE INDEX IF NOT EXISTS receipt_age ON command_receipts (accepted_at)",
     "ALTER TABLE capability_sync ADD COLUMN generation TEXT NOT NULL DEFAULT ''",

@@ -6,6 +6,8 @@ kitshn runs apps, sites, files and machines on Cloudflare, and decides who may o
 
 - **authorization/one-audience** Divergent permission projections can allow access that the map denies. Compare generated graphs against an independent [policy oracle](../../packages/core/src/property.test.ts). Test propagation and offline expiry separately.
 
+- **authorization/graph-revision** Reuse a validated graph only while its SQLite revision matches. A trigger on each source relation changes the revision in the same transaction. A random revision prevents an aborted grant from reappearing when another transaction commits. Evaluate time, proof, Pause and eligibility on every call. The [workerd test](../../packages/edge/test/v3-db.test.ts) checks a rollback, a cascade and the row cost of repeated reads.
+
 ## Core rules
 
 - **K-001** The app and what it needs to deploy live in its repo. The places (machines, the Cloudflare account, domains, who may open what) live in kitshn, never in the repo.
