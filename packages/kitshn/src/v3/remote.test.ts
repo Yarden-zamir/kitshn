@@ -1,4 +1,4 @@
-import { INITIAL_CREDIT_BYTES, STREAM_WINDOW_EXTRA, type SessionGrant } from "@kitshn/core/client";
+import { INITIAL_CREDIT_BYTES, SESSION_CLOSE, STREAM_WINDOW_EXTRA, type SessionGrant } from "@kitshn/core/client";
 import { randomBytes } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -1277,6 +1277,23 @@ describe("Session", () => {
       signal: null,
     });
     expect(fake!.frames[2]).toEqual({ channel: "credit", stream: 0, bytes: STREAM_WINDOW_EXTRA });
+  });
+
+  it("fails the Job and closes the Session, with no close of stdin, when the stdin source fails", async () => {
+    // The machine waits for the rest of the bundle, as `receiveBundle` does.
+    const machine = fakeMachine(() => ({}));
+    const session = await openOn(machine);
+    const [fake] = machine.sessions;
+    async function* bundle(): AsyncIterable<Uint8Array> {
+      yield new TextEncoder().encode('{"env":{}}\n');
+      throw new Error("tar could not pack the bundle.");
+    }
+    await expect(pumpJob(session, { stdout: () => {}, stderr: () => {}, stdin: bundle() })).rejects.toThrow(
+      "tar could not pack the bundle.",
+    );
+    expect(await session.ended).toEqual({ code: SESSION_CLOSE.ended, reason: "the local input failed" });
+    expect(fake!.frames.some((frame) => frame.channel === "stdin")).toBe(true);
+    expect(fake!.frames.some((frame) => frame.channel === "close" && frame.stream === 0)).toBe(false);
   });
 
   it("keeps a credit that comes before its stream has a handler, and never sends past the credit", async () => {

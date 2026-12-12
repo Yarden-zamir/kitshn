@@ -440,13 +440,20 @@ export function validateTarGz(
 const BUNDLE_HEADER_MAX_BYTES = 1024 * 1024;
 
 /**
+ * How long `receiveBundle` waits for the next chunk. A client that stops sending without closing its Session (a dead
+ * network) would else hold the card lock of the deploy for good.
+ */
+export const BUNDLE_IDLE_MS = 60_000;
+
+/**
  * Takes the stdin of `compose.deploy_bundle`: its first line is the JSON header (the env of the app), and the rest the
  * tar.gz bundle, which goes to `archiveFile` as it comes. Answers the env, its secret keys and the size of the bundle.
+ * It fails, and deletes `archiveFile`, when no chunk comes for `idleMs`.
  */
 export async function receiveBundle(
   stdin: AsyncIterable<Uint8Array>,
   archiveFile: string,
-  maxBytes = MAX_BUNDLE_BYTES,
+  { maxBytes = MAX_BUNDLE_BYTES, idleMs = BUNDLE_IDLE_MS }: { maxBytes?: number; idleMs?: number } = {},
 ): Promise<{
   readonly env: Readonly<Record<string, string>>;
   readonly secretKeys: readonly string[];
@@ -455,14 +462,31 @@ export async function receiveBundle(
   let head = new Uint8Array(0);
   let header: typeof BundleHeader.Type | null = null;
   let bytes = 0;
+  let received = false;
   const file = openSync(archiveFile, "w", 0o600);
+  const chunks = stdin[Symbol.asyncIterator]();
+  const nextChunk = async () => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const idle = new Promise<never>((_, failed) => {
+      timer = setTimeout(
+        () => failed(new Error(`the client sent no bundle bytes for ${Math.round(idleMs / 1000)} s.`)),
+        idleMs,
+      );
+    });
+    try {
+      return await Promise.race([chunks.next(), idle]);
+    } finally {
+      clearTimeout(timer);
+    }
+  };
   try {
     const take = (chunk: Uint8Array) => {
       bytes += chunk.byteLength;
       if (bytes > maxBytes) throw new Error(`the bundle is larger than ${maxBytes} bytes.`);
       writeSync(file, chunk);
     };
-    for await (const chunk of stdin) {
+    for (let next = await nextChunk(); next.done !== true; next = await nextChunk()) {
+      const chunk = next.value;
       if (header !== null) {
         take(chunk);
         continue;
@@ -479,12 +503,15 @@ export async function receiveBundle(
       header = decode(BundleHeader, JSON.parse(new TextDecoder().decode(joined.subarray(0, newline))));
       take(joined.subarray(newline + 1));
     }
+    if (header === null) throw new Error("the Session ended before the bundle header.");
+    if (bytes === 0) throw new Error("the Session sent no bundle.");
+    received = true;
+    return { env: header.env, secretKeys: header.secretKeys ?? [], bytes };
   } finally {
+    // Closed before the delete, which Windows refuses for an open file.
     closeSync(file);
+    if (!received) rmSync(archiveFile, { force: true });
   }
-  if (header === null) throw new Error("the Session ended before the bundle header.");
-  if (bytes === 0) throw new Error("the Session sent no bundle.");
-  return { env: header.env, secretKeys: header.secretKeys ?? [], bytes };
 }
 
 /**
