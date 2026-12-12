@@ -4,6 +4,9 @@
 import {
   MissingError,
   evaluateRule,
+  evaluateAnswer,
+  canonicalJson,
+  type AskId,
   type CardId,
   type Graph,
   type JobId,
@@ -24,7 +27,7 @@ import {
   verifySessionProof,
 } from "@kitshn/core";
 import { ACTIVE_JOB_STATES } from "../db/schema.ts";
-import { RequirementSchema } from "./asks.ts";
+import { RequirementSchema, decodeSpec } from "./asks.ts";
 import { loadGraph } from "./graph.ts";
 import { PluginError } from "../plugins/contract.ts";
 import { OpFailure, pauseModeOf } from "./op.ts";
@@ -37,6 +40,14 @@ const SessionGate = Schema.Struct({
   caller: Schema.String,
   requirements: Schema.Array(RequirementSchema),
   passkey: Schema.Boolean,
+  approval: Schema.optionalKey(
+    Schema.Struct({
+      by: Schema.String,
+      approver: Schema.String,
+      passkey: Schema.Boolean,
+      pending: Schema.Array(RequirementSchema),
+    }),
+  ),
 });
 type SessionGate = typeof SessionGate.Type;
 
@@ -154,10 +165,34 @@ export function storePass(
     readonly op: string;
     readonly keyThumbprint: string;
     readonly context: PassContext;
+    readonly approvalId?: AskId;
   },
   urls: { readonly direct: string; readonly relay: string },
   now: number,
 ): { readonly grant: SessionGrant; readonly ended: readonly store.Job[] } {
+  let context = claims.context;
+  if (claims.approvalId) {
+    const ask = store.getAsk(sql, claims.approvalId);
+    if (!ask || ask.caller !== context.caller || ask.state !== "approved")
+      throw new OpFailure("refused", "The Session approval changed.");
+    const spec = decodeSpec(ask.spec);
+    if (
+      !spec.answer ||
+      spec.revoked ||
+      spec.superseded ||
+      canonicalJson(spec.requirements) !== canonicalJson(context.requirements)
+    )
+      throw new OpFailure("refused", "The Session requirements changed.");
+    context = {
+      ...context,
+      approval: {
+        by: spec.answer.by,
+        approver: ask.approver,
+        passkey: spec.answer.passkey === true,
+        pending: spec.pending.map((p) => p.requirement),
+      },
+    };
+  }
   const ended = prunePasses(sql, now);
   const expiresAt = now + PASS_TTL_MS;
   store.putPass(sql, {
@@ -169,7 +204,7 @@ export function storePass(
     keyThumbprint: claims.keyThumbprint,
     spec: prepared.spec as store.Json,
     specHash: prepared.specHash,
-    context: Schema.encodeSync(PassContext)(claims.context) as store.Json,
+    context: Schema.encodeSync(PassContext)(context) as store.Json,
     expiresAt,
   });
   const grant = {
@@ -260,6 +295,7 @@ export async function redeemPass(
       caller: context.caller,
       requirements: context.requirements,
       passkey: context.passkey,
+      ...(context.approval ? { approval: context.approval } : {}),
     };
     const sessions = sessionsOf(job.progress);
     if (!sessions.some((each) => JSON.stringify(each) === JSON.stringify(gate)))
@@ -290,16 +326,38 @@ export function gatePasses(graph: Graph, gate: SessionGate, now: number): boolea
   if (!graph.members.has(gate.caller as MemberId)) return false;
   if (gate.requirements.length === 0) return true;
   try {
+    const request = {
+      caller: gate.caller as MemberId,
+      passkey: gate.passkey,
+      requirements: gate.requirements as readonly Requirement[],
+    };
+    const verdict = evaluateRule(graph, request, now);
+    if (verdict.verdict !== "ask") return verdict.verdict === "run";
+    const approval = gate.approval;
+    if (
+      !approval ||
+      !verdict.pending.every(
+        ({ requirement, approvers }) =>
+          approvers.includes(approval.approver as MemberId) &&
+          approval.pending.some((need) => canonicalJson(need) === canonicalJson(requirement)),
+      )
+    )
+      return false;
     return (
-      evaluateRule(
+      evaluateAnswer(
         graph,
         {
-          caller: gate.caller as MemberId,
-          passkey: gate.passkey,
-          requirements: gate.requirements as readonly Requirement[],
+          approver: approval.by as MemberId,
+          passkey: approval.passkey,
+          ask: {
+            caller: request.caller,
+            approverId: approval.approver as MemberId,
+            requirements: request.requirements,
+          },
+          grant: null,
         },
         now,
-      ).verdict !== "refuse"
+      ).verdict === "run"
     );
   } catch (error) {
     if (error instanceof MissingError) return false;

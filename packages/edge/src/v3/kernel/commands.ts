@@ -12,6 +12,7 @@ import {
   execOps,
   type OpError,
 } from "@kitshn/core";
+import { loadGraph } from "./graph.ts";
 import type { Caller, OpOutcome, PluginRun } from "./op.ts";
 
 export class CommandError extends Error {
@@ -35,10 +36,12 @@ type Receipt = {
 const read = (sql: SqlStorage, scope: string) =>
   sql.exec<Receipt>("SELECT * FROM command_receipts WHERE scope = ?", scope).toArray()[0];
 
-function scopeOf(key: Uint8Array<ArrayBuffer>, caller: Caller, requestId: string) {
+function scopeOf(sql: SqlStorage, key: Uint8Array<ArrayBuffer>, caller: Caller, requestId: string) {
   if (!REQUEST_ID.test(requestId)) throw new CommandError("invalid", "Invalid command request id.");
   // A preview, a site button and a bare plugin must never recover the user's own result.
+  const principal = loadGraph(sql).members.get(caller.memberId);
   return askBinding(key, "command.scope", {
+    identity: principal?.kind === "leaf" ? [principal.verifier, principal.externalId] : null,
     member: caller.memberId,
     plugin: caller.plugin,
     preview: caller.preview,
@@ -58,7 +61,7 @@ export async function commandStatus(
 ): Promise<OpOutcome> {
   if (caller.memberId === EVERYONE_MEMBER_ID || caller.siteButton || caller.plugin)
     throw new CommandError("refused", "Sign in to recover your own commands.");
-  const row = read(sql, await scopeOf(key, caller, requestId));
+  const row = read(sql, await scopeOf(sql, key, caller, requestId));
   if (!row)
     throw new CommandError("not-found", "No receipt for this request. Check the target before retrying.");
   const data = {
@@ -73,7 +76,7 @@ export async function commandStatus(
 
 // Reads, lease traffic and deliveries already fenced by their own attempt ids need no receipt.
 // Release steps own an immutable manifest and a recoverable state machine.
-function tracks(name: string, plugins: PluginRun) {
+export function tracks(name: string, plugins: Pick<PluginRun, "registry">) {
   if (isOpName(name)) return kernelOps[name].read === undefined;
   if (isExecOpName(name)) return !execOps[name].read;
   if (name.startsWith("action.")) return true;
@@ -83,6 +86,19 @@ function tracks(name: string, plugins: PluginRun) {
       !eventOps[name].read &&
       (!name.startsWith("deliveries.") || name === "deliveries.cancel" || name === "deliveries.replay")
     );
+  // Some reads still require a Wire, approval and an unpaused authority.
+  if (
+    [
+      "values.read",
+      "secrets.read",
+      "secrets.inject",
+      "clipboard.read",
+      "cf-app.logs",
+      "cf-app.logs_live",
+      "deploy.job_status",
+    ].includes(name)
+  )
+    return false;
   const op = plugins.registry.ops.get(name)?.op;
   return op !== undefined && op.read === undefined && !name.startsWith("release.");
 }
@@ -178,7 +194,7 @@ export async function prepareCommand(
   const id =
     caller.memberId === EVERYONE_MEMBER_ID ? crypto.randomUUID() : requestIdOf(name, input, supplied);
   const [scope, binding] = await Promise.all([
-    scopeOf(plugins.askKey, caller, id),
+    scopeOf(sql, plugins.askKey, caller, id),
     askBinding(plugins.askKey, "command.input", { name, input }),
   ]);
   return new Command(sql, scope, name, binding, now);

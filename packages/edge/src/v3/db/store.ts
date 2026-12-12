@@ -687,15 +687,19 @@ type ChangeRow = {
 const change = (row: ChangeRow): Change => ({ ...row, patch: parse(row.patch) });
 
 /** Returns the id of the new change. */
-export const addChange = (sql: SqlStorage, value: Omit<Change, "id">): number => {
+export const addChange = (
+  sql: SqlStorage,
+  value: Omit<Change, "id"> & { undoBlocked?: string | null },
+): number => {
   const row = sql
     .exec<{ id: number }>(
-      "INSERT INTO changes (at, member, summary, patch, undoes) VALUES (?, ?, ?, ?, ?) RETURNING id",
+      "INSERT INTO changes (at, member, summary, patch, undoes,undo_blocked) VALUES (?, ?, ?, ?, ?,?) RETURNING id",
       value.at,
       value.member,
       value.summary,
       JSON.stringify(value.patch),
       value.undoes,
+      value.undoBlocked ?? null,
     )
     .one();
   return row.id;
@@ -703,7 +707,10 @@ export const addChange = (sql: SqlStorage, value: Omit<Change, "id">): number =>
 
 /** The newest changes first. */
 export const recentChanges = (sql: SqlStorage, limit: number): ReadonlyArray<Change> =>
-  sql.exec<ChangeRow>("SELECT * FROM changes ORDER BY id DESC LIMIT ?", limit).toArray().map(change);
+  sql
+    .exec<ChangeRow>("SELECT id,at,member,summary,patch,undoes FROM changes ORDER BY id DESC LIMIT ?", limit)
+    .toArray()
+    .map(change);
 
 /** K-1503: deletes changes older than 90 days and beyond the newest 5,000; returns how many went. */
 export const pruneChanges = (sql: SqlStorage, now: number): number =>

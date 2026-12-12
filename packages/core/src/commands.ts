@@ -1,3 +1,6 @@
+import { receiptOperations } from "./receipts.generated.ts";
+export const hasCommandReceipt = (name: string) => name.startsWith("action.") || receiptOperations.has(name);
+
 /** Reuse the same id only when recovering the same intention. */
 export const REQUEST_HEADER = "x-kitshn-request-id";
 export const REQUEST_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;

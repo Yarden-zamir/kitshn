@@ -3,6 +3,7 @@
 import {
   INTENT_HEADER,
   REQUEST_HEADER,
+  hasCommandReceipt,
   requestIdOf,
   recoverCommand,
   type OpError,
@@ -15,7 +16,7 @@ import { ACCESS_TOKEN_HEADER, loginTokens, liveToken, type LoginStore } from "./
 /** The answer of one op: its output, an Ask to wait on, or an error. Bytes flow in Sessions (session.ts). */
 export type OpAnswer<T = unknown> =
   | { readonly ok: true; readonly data: T }
-  | { readonly ok: false; readonly askId: string }
+  | { readonly ok: false; readonly askId: string; readonly continuation?: string }
   | { readonly ok: false; readonly error: OpError };
 
 export interface CallOptions {
@@ -78,7 +79,12 @@ function toAnswer(value: unknown): OpAnswer | null {
   if (!isRecord(value)) return null;
   if (value["ok"] === true) return "data" in value ? { ok: true, data: value["data"] } : null;
   if (value["ok"] !== false) return null;
-  if (typeof value["askId"] === "string") return { ok: false, askId: value["askId"] };
+  if (typeof value["askId"] === "string")
+    return {
+      ok: false,
+      askId: value["askId"],
+      ...(typeof value["continuation"] === "string" ? { continuation: value["continuation"] } : {}),
+    };
   const error = value["error"];
   if (isRecord(error) && typeof error["code"] === "string" && typeof error["message"] === "string")
     return { ok: false, error: error as unknown as OpError };
@@ -131,7 +137,12 @@ export function opClient(
         throw new HttpAnswerError(`${name}: the answer is not an op result (HTTP ${response.status}).`);
       return answer;
     } catch (error) {
-      if (name === "command.status" || options.signal?.aborted) throw error;
+      if (
+        !hasCommandReceipt(name) ||
+        options.signal?.aborted ||
+        (error instanceof CliError && !(error instanceof HttpAnswerError))
+      )
+        throw error;
       const recovered = await recoverCommand(name, requestId, () =>
         call("command.status", { requestId }, options.signal ? { signal: options.signal } : {}),
       );

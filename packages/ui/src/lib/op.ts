@@ -3,6 +3,7 @@
 import {
   INTENT_HEADER,
   REQUEST_HEADER,
+  hasCommandReceipt,
   requestIdOf,
   recoverCommand,
   type OpInput,
@@ -397,7 +398,7 @@ export async function postOp(name: string, init: RequestInit, opts: CallOpOption
     return await resultOf(name, await send(name, init, { ...opts, requestId }));
   } catch (error) {
     if (
-      name === "command.status" ||
+      !hasCommandReceipt(name) ||
       opts.signal?.aborted ||
       (error instanceof OpTransportError && error.status < 500)
     )

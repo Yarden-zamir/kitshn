@@ -24,6 +24,7 @@ import {
   statsOps,
 } from "@kitshn/core";
 import { EDGE_BUILT_IN_PLUGINS } from "@kitshn/core/plugin-names";
+import { tracks } from "../src/v3/kernel/commands.ts";
 import { backups } from "../src/v3/kernel/backup.ts";
 import { releasePlugin } from "../src/v3/kernel/release.ts";
 import { deployPlugin } from "../src/v3/kernel/deploy.ts";
@@ -116,6 +117,12 @@ await emit(
   "packages/core/src/recipe-fields.generated.ts",
   `// ${origin}
 export const APP_FIELDS:readonly string[]=${JSON.stringify(APP_FIELD_NAMES)};
+`,
+);
+await emit(
+  "packages/core/src/receipts.generated.ts",
+  `// ${origin}
+export const receiptOperations: ReadonlySet<string> = new Set(${JSON.stringify(entries.map(([name]) => name).filter((name) => tracks(name, { registry })))});
 `,
 );
 const operations = types(

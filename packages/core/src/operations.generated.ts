@@ -2756,7 +2756,7 @@ export type BuiltinOperations = {
         readonly managedBy: { readonly plugin: string; readonly key: string } | null;
       }>;
       readonly asksToAnswer: globalThis.ReadonlyArray<{
-        readonly effects: globalThis.ReadonlyArray<string>;
+        readonly effects?: globalThis.ReadonlyArray<string>;
         readonly id: string;
         readonly callerName: string;
         readonly approverName: string;
@@ -2769,7 +2769,7 @@ export type BuiltinOperations = {
         readonly expiresAt: number;
       }>;
       readonly myAsks: globalThis.ReadonlyArray<{
-        readonly effects: globalThis.ReadonlyArray<string>;
+        readonly effects?: globalThis.ReadonlyArray<string>;
         readonly id: string;
         readonly callerName: string;
         readonly approverName: string;

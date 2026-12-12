@@ -2933,7 +2933,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       const tools = mcpTools(this.registry());
       const reply = await handleMcp(mcpBody, tools, {
         call: (name, input, hint) =>
-          this.op({ ...caller, ask: { ...hint, labels, noAsk: false } }, name, input),
+          this.op({ ...caller, ask: { ...hint, labels, noAsk: false } }, name, input, null, hint.requestId),
         askUrl: (askId) => askUrl(this.adminHost(url), askId),
       });
       return reply === null ? new Response(null, { status: 202 }) : Response.json(reply);

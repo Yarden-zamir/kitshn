@@ -761,6 +761,7 @@ const MIGRATIONS: ReadonlyArray<ReadonlyArray<string | ((sql: SqlStorage) => voi
   // The expiry stage that the alarm last announced for each key with an `expiresAt`. An older Worker ignores it.
   [TABLES.value_expiry_state],
   [
+    "ALTER TABLE changes ADD COLUMN undo_blocked TEXT",
     TABLES.site_heads,
     TABLES.site_releases,
     "CREATE UNIQUE INDEX IF NOT EXISTS site_current ON site_releases(card_id) WHERE current=1",

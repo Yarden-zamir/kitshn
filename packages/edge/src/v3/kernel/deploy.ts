@@ -1161,6 +1161,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               memberId: caller.memberId,
               preview: caller.preview,
               passkey: caller.passkey ?? false,
+              ...(caller.approvalId ? { approvalId: caller.approvalId } : {}),
               requirements: [{ ...cardTarget(input.cardId), level: "control", op: `${DEPLOY_PLUGIN}.start` }],
               spec: {
                 kind: "op",

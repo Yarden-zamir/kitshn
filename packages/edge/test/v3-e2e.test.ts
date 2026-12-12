@@ -1,3 +1,6 @@
+import { wire as testWire, world as testWorld } from "../src/v3/reconcile/testkit.ts";
+import { cardTarget, machinePolicy } from "@kitshn/core";
+import { gatePasses } from "../src/v3/kernel/passes.ts";
 import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -5541,4 +5544,22 @@ describe("machine metrics and Compose health (protocol 4.1)", () => {
       daemon.socket.close();
     }
   });
+});
+
+it("ends direct Sessions at the transition to approval-only access and rechecks an actual approver", () => {
+  const requirement = { ...cardTarget("mac" as CardId), op: "exec.run", level: "control" } as const;
+  const gate = { caller: "alice", passkey: false, requirements: [requirement] };
+  const temporary = testWire("temporary", { card: "mac" }, "alice", { level: "control", endsAt: 60000 });
+  const ask = testWire("ask", { card: "mac" }, "alice", { level: "control", asks: "bob" });
+  const authority = testWire("authority", { card: "mac" }, "bob", { level: "control", endsAt: 90000 });
+  const graph = testWorld([temporary, ask, authority]);
+  const snapshot = (session: Parameters<typeof gatePasses>[1]) =>
+    machinePolicy(graph, 1, 120001, (t) => gatePasses(graph, session, t));
+  expect(snapshot(gate)).toMatchObject({ current: true, transitions: [{ at: 60000, value: false }] });
+  const approval = { by: "bob", approver: "bob", passkey: false, pending: [requirement] };
+  expect(snapshot({ ...gate, approval })).toMatchObject({
+    current: true,
+    transitions: [{ at: 90000, value: false }],
+  });
+  expect(gatePasses(graph, { ...gate, approval: { ...approval, pending: [] } }, 70000)).toBe(false);
 });

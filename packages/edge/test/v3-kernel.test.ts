@@ -655,6 +655,12 @@ describe("Asks", () => {
           },
         },
       });
+      const changeId = await inDb(object, (sql) =>
+        String(
+          sql.exec<{ id: number }>("SELECT id FROM changes WHERE summary=?", "ask.revoke " + askId).one().id,
+        ),
+      );
+      expect((await op(object, "ana", "change.undo", { changeId })).status).toBe(403);
       expect(await inDb(object, (sql) => getWire(sql, lab!))).toBeNull();
       expect(await inDb(object, (sql) => getWire(sql, app!)?.level ?? null)).toBe(edited ? "view" : null);
       expect((await op(object, "ana", "ask.answer", revoke)).body).toEqual(result.body);
@@ -1513,6 +1519,22 @@ describe("/mcp", () => {
     expect(byName.get("state.read")?.annotations.readOnlyHint).toBe(true);
     expect(byName.get("card.delete")?.annotations).toEqual({ readOnlyHint: false, destructiveHint: true });
     expect(byName.get("secrets.set")?.annotations.readOnlyHint).toBe(false);
+  });
+
+  it("recovers a tool command through HTTP and rejects a changed intention", async () => {
+    const object = await seed();
+    const create = (name: string) =>
+      rpc(object, "ana", {
+        id: 3,
+        method: "tools/call",
+        params: { name: "room.create", arguments: { name, parentRoomId: "team", _requestId: "mcp-create" } },
+      });
+    const first = await create("Research");
+    expect(first.result?.["isError"]).toBe(false);
+    expect((await create("Research")).result).toEqual(first.result);
+    const status = await op(object, "ana", "command.status", { requestId: "mcp-create" });
+    expect(status.body.data).toMatchObject({ op: "room.create", outcome: "confirmed" });
+    expect((await create("Other")).result).toMatchObject({ isError: true });
   });
 
   it("answers an Ask with its link and passes _intent and _duration to the approver", async () => {

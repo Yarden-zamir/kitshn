@@ -1590,6 +1590,7 @@ export class ConnectBridge {
                   )
                 : this.sessionOp(placeId, cardId, name, rawInput, {
                     memberId: context.caller.memberId,
+                    ...(context.caller.approvalId ? { approvalId: context.caller.approvalId } : {}),
                     preview: context.caller.preview,
                     passkey: context.caller.passkey ?? false,
                     requirements: [{ ...cardTarget(cardId), level: spec.level, op: name }],
@@ -1620,6 +1621,7 @@ export class ConnectBridge {
       readonly spec: JobSpec;
       /** The kind of its Job: `session` for a plugin op, `deploy` for `deploy.start`. */
       readonly jobKind?: Extract<JobKind, "session" | "deploy">;
+      readonly approvalId?: import("@kitshn/core").AskId;
       readonly commandId?: string;
       /** The delivery of an `op` handler that makes the call: its Job keeps it for `job.ended` (K-2106). */
       readonly cause?: store.JobCause;
@@ -1666,6 +1668,7 @@ export class ConnectBridge {
           placeId,
           op: name,
           keyThumbprint: key,
+          ...(call.approvalId ? { approvalId: call.approvalId } : {}),
           context: {
             caller: call.memberId,
             requirements: call.requirements,

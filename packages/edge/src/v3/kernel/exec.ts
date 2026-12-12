@@ -397,7 +397,7 @@ interface Plan {
   /** Checks after the rule, before any write: the machine is connected, the SSH user is the daemon's. */
   readonly check: () => void;
   /** The writes of the call, in the transaction that uses its approval. */
-  readonly write: (pass: PreparedPass | null, approved?: boolean) => void;
+  readonly write: (pass: PreparedPass | null, approved?: boolean, approvalId?: AskId) => void;
   /** After the write: what the call answers. It may wait for the daemon. */
   readonly finish: () => Promise<unknown>;
 }
@@ -488,7 +488,7 @@ export async function runExec(
   storage.transactionSync(() => {
     if (approval !== null) markUsed(sql, approval.id as AskId, now);
     command?.dispatch();
-    plan.write(pass, approval !== null || approved !== null);
+    plan.write(pass, approval !== null || approved !== null, approval?.id as AskId | undefined);
   });
   try {
     return { result: { ok: true, data: await plan.finish() }, events: [] };
@@ -1427,7 +1427,7 @@ function sessionPlan(input: SessionInput): Plan {
       if (!runtime.connected(placeId)) throw offline(placeId);
       input.check();
     },
-    write: (pass) => {
+    write: (pass, _approved, approvalId) => {
       if (pass === null) throw new Error("A session call needs its prepared Pass");
       if (input.job === null) {
         store.putJob(sql, job);
@@ -1441,6 +1441,7 @@ function sessionPlan(input: SessionInput): Plan {
           placeId,
           op: input.op,
           keyThumbprint: input.keyThumbprint,
+          ...(approvalId ? { approvalId } : {}),
           context: {
             caller: caller.memberId,
             // A caller with no Wire (the owner of a Job) has no requirement; the Pass then rides on the Job itself.

@@ -320,12 +320,18 @@ export interface StoredChange {
  * One change with its decoded patch, or null. Known limit: the store has no read of one change, so this reads
  * the `changes` table itself. Revisit when `store.ts` gains `getChange`.
  */
-export function readChange(sql: SqlStorage, id: number): StoredChange | null {
+export function readChange(
+  sql: SqlStorage,
+  id: number,
+): (StoredChange & { undoBlocked: string | null }) | null {
   const [row] = sql
-    .exec<{ id: number; patch: string }>("SELECT id, patch FROM changes WHERE id = ?", id)
+    .exec<{ id: number; patch: string; undo_blocked: string | null }>(
+      "SELECT id, patch,undo_blocked FROM changes WHERE id = ?",
+      id,
+    )
     .toArray();
   if (row === undefined) return null;
-  return { id: row.id, patch: decodePatch(row.patch) };
+  return { id: row.id, patch: decodePatch(row.patch), undoBlocked: row.undo_blocked };
 }
 
 /** The patch of a stored `changes` row. A row that does not decode throws. */

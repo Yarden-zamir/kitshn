@@ -147,7 +147,7 @@ const MemberView = Schema.Struct({
   managedBy: Schema.NullOr(Schema.Struct({ plugin: Schema.String, key: Schema.String })),
 });
 export const AskSummary = Schema.Struct({
-  effects: Schema.Array(Schema.String),
+  effects: Schema.optionalKey(Schema.Array(Schema.String)),
   id: Schema.String,
   callerName: Schema.String,
   approverName: Schema.String,

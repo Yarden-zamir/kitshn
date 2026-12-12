@@ -692,11 +692,13 @@ describe("migrateV3", () => {
           who: "carol",
         }),
       );
-      addChange(sql, {
-        at: NOW,
-        member: "ana",
-        summary: "card.set_data app",
-        patch: [
+      // Seed the historical changes shape, before release recovery metadata.
+      sql.exec(
+        "INSERT INTO changes(at,member,summary,patch,undoes) VALUES (?,?,?,?,NULL)",
+        NOW,
+        "ana",
+        "card.set_data app",
+        JSON.stringify([
           {
             table: "cards",
             id: "app",
@@ -708,9 +710,8 @@ describe("migrateV3", () => {
               body: { title: "Before" },
             },
           },
-        ],
-        undoes: null,
-      });
+        ]),
+      );
 
       expect(migrateV3(storage, 11)).toBe(11);
       // The cards table has no kind and no body any more.

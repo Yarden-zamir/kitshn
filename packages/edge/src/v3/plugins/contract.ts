@@ -130,6 +130,7 @@ export function readWorkload<T>(
 
 /** The caller of a plugin op: the leaf that a verifier proved and that the one rule checked. */
 export interface PluginCaller {
+  readonly approvalId?: import("@kitshn/core").AskId;
   readonly commandId?: string;
   readonly memberId: MemberId;
   readonly preview: boolean;

@@ -1082,6 +1082,7 @@ async function runPlugin(
     });
   const context: OpContext = {
     caller: {
+      ...(used ? { approvalId: used.id as AskId } : {}),
       memberId: caller.memberId,
       preview: caller.preview,
       passkey: caller.passkey,
@@ -1325,7 +1326,7 @@ function createAsk(
   };
   const effects = [...proposedEffects(graph, base, now), ...(ask.effects ?? [])];
   if (
-    (op === "room.create" || op === "organize.createRoomAndMove") &&
+    op === "room.create" &&
     ask.requirements.some((need) => need.targetKind === "room" && need.targetId === KITSHN_ROOM_ID)
   ) {
     const extra = creatorWire(graph, caller, KITSHN_ROOM_ID, now);
@@ -1704,7 +1705,17 @@ function revokeApproval(
     const writer = new Writer(sql);
     for (const id of owned) writer.wire(id, null);
     sql.exec("UPDATE asks SET spec=json_set(spec, '$.revoked', json('true')) WHERE id=?", askId);
-    return owned.length ? commit(sql, writer, caller.memberId, `ask.revoke ${askId}`, now, null) : null;
+    return owned.length
+      ? commit(
+          sql,
+          writer,
+          caller.memberId,
+          `ask.revoke ${askId}`,
+          now,
+          null,
+          "Grant access again with a new Wire. Undo cannot restore withdrawn consent.",
+        )
+      : null;
   });
   const grants = grantStatus(loadGraph(sql), { ...spec, revoked: true }, now);
   return {
@@ -2142,6 +2153,7 @@ function undoRequirements(
 ): Requirement[] {
   const change = readChange(sql, changeNumber(changeId));
   if (change === null) throw new OpFailure("not-found", `No change ${changeId}.`);
+  if (change.undoBlocked) throw new OpFailure("refused", change.undoBlocked);
   const targets = new Map<string, Target>();
   const again: Requirement[] = [];
   // A row that no longer exists has no target to check; the rows that still exist carry the checks.
@@ -2279,6 +2291,7 @@ export function commit(
   summary: string,
   now: number,
   undoes: number | null,
+  undoBlocked: string | null = null,
 ): ChangeId {
   const k105 = checkK105(loadGraph(sql), now);
   if (!k105.ok) throw new OpFailure("k105", `K-105: this change locks the owner out (${k105.reason}).`);
@@ -2287,6 +2300,7 @@ export function commit(
     member: caller,
     summary,
     patch: encodePatch(writer.patch),
+    undoBlocked,
     undoes,
   });
   return String(id) as ChangeId;

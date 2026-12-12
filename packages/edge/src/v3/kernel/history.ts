@@ -205,6 +205,7 @@ function inScope(scope: Scope, actorId: string, touches: Touches, text: string):
 // ── Changes ─────────────────────────────────────────────────────────────────
 
 type ChangeRow = {
+  undo_blocked: string | null;
   id: number;
   at: number;
   member: string;
@@ -214,7 +215,7 @@ type ChangeRow = {
   patch: string;
 };
 
-const CHANGE_COLUMNS = `c.id, c.at, c.member, c.summary, c.undoes, c.patch,
+const CHANGE_COLUMNS = `c.id, c.at, c.member, c.summary, c.undoes, c.patch,c.undo_blocked,
   (SELECT u.id FROM changes u WHERE u.undoes = c.id ORDER BY u.id LIMIT 1) AS undone_by`;
 
 /** The cards and Rooms that a patch touches: its rows, and the targets of its Wires before and now. */
@@ -352,7 +353,11 @@ function changeItems(
         summary: row.summary,
         undoes: row.undoes === null ? null : String(row.undoes),
         undoneBy: row.undone_by === null ? null : String(row.undone_by),
-        undoable: row.undone_by === null && patch.length > 0 && !touched({ id: row.id, patch }),
+        undoable:
+          row.undo_blocked === null &&
+          row.undone_by === null &&
+          patch.length > 0 &&
+          !touched({ id: row.id, patch }),
         linkedAsk,
       };
     },
@@ -701,7 +706,8 @@ export function changeDetail(
   });
   const undoneBy = row.undone_by === null ? null : String(row.undone_by);
   const reason =
-    undoneBy !== null
+    row.undo_blocked ??
+    (undoneBy !== null
       ? `Already undone by change #${undoneBy}.`
       : patch.length === 0
         ? "This change wrote no rows."
@@ -709,7 +715,7 @@ export function changeDetail(
           ? "A later change modified the same rows."
           : patch.some((entry) => entry.before === null && hasDependents(graph, entry))
             ? "Later changes depend on rows this change created."
-            : undoBlocked(undoProblem(sql, patch, context.capabilityRules));
+            : undoBlocked(undoProblem(sql, patch, context.capabilityRules)));
   const detail: ChangeDetail = {
     id: String(row.id),
     at: row.at,

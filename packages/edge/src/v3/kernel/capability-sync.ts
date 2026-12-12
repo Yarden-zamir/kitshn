@@ -10,7 +10,7 @@ import {
   type CardId,
 } from "@kitshn/core";
 import * as store from "../db/store.ts";
-import { toCard } from "./graph.ts";
+import { loadGraph } from "./graph.ts";
 
 /** The reconciler that applies the effects of a capability outside the Durable Object. */
 export type Applier = "schedules" | "cloudflare" | "daemon";
@@ -27,10 +27,10 @@ export function applierOf(card: Card, key: CapabilityKey): Applier | null {
 
 /** Capture before dispatch. A capability can return to version 1 after removal, so the version alone cannot fence a reply. */
 export function captureCapabilitySync(sql: SqlStorage, applier: Applier, placeId?: CardId) {
+  const graph = loadGraph(sql);
   return store.pendingCapabilitySync(sql).flatMap((row) => {
-    const stored = store.getCard(sql, row.cardId);
-    if (stored === null) return [];
-    const card = toCard(stored);
+    const card = graph.cards.get(row.cardId as CardId);
+    if (!card) return [];
     const target = machinePlace(card);
     if (placeId !== undefined && target !== placeId) return [];
     const key = row.capability as CapabilityKey;
@@ -47,10 +47,12 @@ function observe(
   dispatched: CapabilityDispatch,
   failure?: { error: string; retryAt: number | null },
 ) {
+  if (!dispatched.length) return 0;
+  const graph = loadGraph(sql);
   let settled = 0;
   for (const row of dispatched) {
-    const stored = store.getCard(sql, row.cardId);
-    if (stored === null || machinePlace(toCard(stored)) !== row.target) continue;
+    const card = graph.cards.get(row.cardId as CardId);
+    if (!card || machinePlace(card) !== row.target) continue;
     const where =
       "WHERE card_id=? AND capability=? AND generation=? AND desired_version IS ? AND (desired_version IS NULL OR applied_version IS NOT desired_version)";
     const params = [row.cardId, row.capability, row.generation, row.desiredVersion];

@@ -327,7 +327,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin {
           graph,
           {
             approver: spec.answer.by as MemberId,
-            passkey: true,
+            passkey: spec.answer.passkey === true,
             ask: {
               caller: caller.memberId,
               approverId: ask.approver as MemberId,
@@ -633,7 +633,15 @@ export function releasePlugin(config: ReleaseConfig): Plugin {
       const summary = plan.retire
         ? `${OP} ${card.id}: moved from ${plan.retire.kind} to site`
         : `${OP} ${card.id} ${row.revision}`;
-      if (writer.patch.length) commit(sql, writer, caller.memberId, summary, now, null);
+      commit(
+        sql,
+        writer,
+        caller.memberId,
+        summary,
+        now,
+        null,
+        "Deploy the previous files as a new release. Undo cannot restore a retired workload.",
+      );
       const after = loadGraph(sql);
       const activated = routeEvidence(after, card.id, now);
       sql.exec("INSERT OR REPLACE INTO site_heads(card_id,revision) VALUES (?,?)", card.id, row.revision);
@@ -755,7 +763,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin {
         async run({ caller }, input) {
           const digest = await jobSpecHash(input.manifest);
           const row = stage(caller, input);
-          const { placeId, hostnames, requirements, previousMachineSite } = planOf(row);
+          const { placeId, hostnames, requirements, previousMachineSite, approvalId } = planOf(row);
           if (!bridge || placeId === PLACE_EDGE_ID || digest !== row.manifest) changed();
           if ((await machineSite(placeId, input.cardId, caller)).current !== previousMachineSite) changed();
           stage(caller, input);
@@ -772,6 +780,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin {
               passkey: caller.passkey ?? false,
               preview: caller.preview,
               jobKind: "deploy",
+              ...(approvalId ? { approvalId } : {}),
               requirements,
               spec: {
                 kind: "op",

@@ -3,6 +3,7 @@
 // (pillar 2).
 import {
   ASK_DURATIONS,
+  REQUEST_ID,
   COMPOSE_MACHINE_OPS,
   composeOps,
   execOps,
@@ -55,6 +56,12 @@ interface ToolMeta {
 }
 
 const hintProperties = {
+  _requestId: {
+    type: "string",
+    pattern: REQUEST_ID.source,
+    description:
+      "Unique id for command recovery. Use command.status with this requestId after a lost reply. Use requestId on organize and release commands.",
+  },
   [INTENT_ARG]: {
     type: "string",
     maxLength: INTENT_MAX_CHARS,
@@ -151,6 +158,7 @@ export const isToolCall = (body: unknown) =>
 
 /** What a tool call tells a new Ask: the `_intent` and `_duration` arguments. */
 export interface McpAskHint {
+  readonly requestId?: string;
   readonly intent: string | null;
   readonly requestedDuration: AskDuration;
 }
@@ -168,7 +176,9 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 /** The op input without the Ask arguments, and the hint they give; or what is wrong with them. */
 function splitArguments(args: unknown): { readonly input: unknown; readonly hint: McpAskHint } | string {
   if (!isRecord(args)) return { input: args, hint: { intent: null, requestedDuration: "once" } };
-  const { [INTENT_ARG]: rawIntent, [DURATION_ARG]: rawDuration, ...input } = args;
+  const { _requestId: requestId, [INTENT_ARG]: rawIntent, [DURATION_ARG]: rawDuration, ...input } = args;
+  if (requestId !== undefined && (typeof requestId !== "string" || !REQUEST_ID.test(requestId)))
+    return "Invalid command request id.";
   if (rawIntent !== undefined && typeof rawIntent !== "string") return `${INTENT_ARG} is text.`;
   const intent = rawIntent?.trim() || null;
   if (intent !== null && intent.length > INTENT_MAX_CHARS)
@@ -176,7 +186,7 @@ function splitArguments(args: unknown): { readonly input: unknown; readonly hint
   const requestedDuration =
     rawDuration === undefined ? "once" : ASK_DURATIONS.find((each) => each === rawDuration);
   if (requestedDuration === undefined) return `${DURATION_ARG} is one of ${ASK_DURATIONS.join(", ")}.`;
-  return { input, hint: { intent, requestedDuration } };
+  return { input, hint: { intent, requestedDuration, ...(requestId === undefined ? {} : { requestId }) } };
 }
 
 /** The tool result of an op result. An Ask is no error: the call waits, and the agent gets what to do next. */
