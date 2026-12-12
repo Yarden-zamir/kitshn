@@ -12,6 +12,8 @@ import {
   type CardId,
 } from "@kitshn/core/client";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
+import { cardAccess } from "../src/v3/kernel/connect.ts";
+import { MachinePasskeys } from "../src/v3/kernel/machine-passkey.ts";
 import { visibleReleases } from "../src/v3/kernel/state.ts";
 import { TABLES, V3_SCHEMA_VERSION, migrateV3 } from "../src/v3/db/schema.ts";
 import {
@@ -1394,3 +1396,91 @@ describe("state export", () => {
       expect(getCard(sql, "store")).toEqual(card("store", "team"));
     }));
 });
+
+it("requires both the exact Cloudflare policy and an exclusively passkey-gated machine card", () =>
+  withDb(async (sql) => {
+    putMember(sql, { id: "ana", kind: "leaf", verifier: "person", externalId: "ana@example.com", body: {} });
+    putCard(sql, fixture("host", { capabilities: { place: { kind: "machine" } } }));
+    putCard(sql, fixture("local", { placeId: "host", capabilities: { workload: { driver: "local-port" } } }));
+    const who = wire("private", { targetKind: "card", targetId: "local", needsPasskey: true });
+    putWire(sql, who);
+    const domain = "local.example.com";
+    const applied = { id: "app", aud: "aud", revoke: false, body: { domain, policies: [{ id: "policy" }] } };
+    const row = {
+      kind: "access_app",
+      key: "local:" + domain,
+      desired: { policyKeys: ["local:people-passkey"] },
+      applied,
+      error: null,
+      retryAt: null,
+    };
+    store.putCfObject(sql, row);
+    const policy = {
+      id: "policy",
+      name: "kitshn local people-passkey",
+      decision: "allow",
+      updated_at: new Date(NOW - 3000).toISOString(),
+      mfa_config: { mfa_disabled: false, allowed_authenticators: ["security_key"] },
+    };
+    const app = {
+      id: "app",
+      aud: "aud",
+      domain,
+      name: "kitshn " + domain,
+      updated_at: new Date(NOW - 5000).toISOString(),
+      policies: [policy],
+    };
+    let live: unknown = app;
+    let calls = 0;
+    let pending: Promise<boolean> | undefined;
+    const proofs = new MachinePasskeys(
+      async () => {
+        calls++;
+        return [live];
+      },
+      (read) => {
+        pending = read;
+      },
+    );
+    const read = () => cardAccess(sql, loadGraph(sql), "host" as CardId, NOW, proofs)[0]!.audiences;
+    const plain = [{ aud: "aud", passkey: false }];
+    expect(read()).toEqual(plain);
+    expect(read()).toEqual(plain);
+    expect(calls).toBe(1);
+    await pending;
+    expect(read()).toEqual([{ ...plain[0], passkeyAfter: NOW / 1000 - 3 }]);
+    putWire(sql, { ...who, needsPasskey: false });
+    expect(read()).toEqual(plain);
+    putWire(sql, who);
+    store.putCfObject(sql, { ...row, applied: { ...applied, revoke: true } });
+    expect(read()).toEqual(plain);
+    store.putCfObject(sql, { ...row, error: "waiting" });
+    expect(read()).toEqual(plain);
+    store.putCfObject(sql, row);
+    for (const current of [
+      { ...app, policies: [policy, { decision: "allow" }] },
+      { ...app, policies: [{ ...policy, decision: "bypass" }] },
+      { ...app, policies: [{ ...policy, id: "other" }] },
+      { ...app, policies: [{ ...policy, mfa_config: { ...policy.mfa_config, mfa_disabled: true } }] },
+      {
+        ...app,
+        policies: [{ ...policy, mfa_config: { mfa_disabled: false, allowed_authenticators: ["otp"] } }],
+      },
+      { ...app, updated_at: "unknown" },
+      { ...app, id: "other" },
+      { ...app, aud: "other" },
+      { ...app, domain: "other.example.com" },
+    ]) {
+      live = current;
+      proofs.invalidate();
+      read();
+      await pending;
+      expect(read()).toEqual(plain);
+    }
+    live = app;
+    proofs.invalidate();
+    read();
+    proofs.invalidate();
+    await pending;
+    expect(read()).toEqual(plain);
+  }));

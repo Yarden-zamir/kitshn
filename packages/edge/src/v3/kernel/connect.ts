@@ -10,6 +10,7 @@ import { RELEASE_CALLS } from "../../../../daemon/src/v3/driver-contracts.ts";
 import {
   LEASE_MS,
   machinePolicy,
+  compileAccess,
   cardTarget,
   daemonGrants,
   evaluateRule,
@@ -78,6 +79,7 @@ import {
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 import * as store from "../db/store.ts";
+import { MachinePasskeys } from "./machine-passkey.ts";
 import { ACCESS_KIND } from "./kinds.ts";
 import { appKey } from "../reconcile/plan.ts";
 import { CardIdSchema, PluginError, callOp, type Need, type Plugin } from "../plugins/contract.ts";
@@ -143,6 +145,7 @@ export interface ConnectConfig {
   readonly upgradeLegacy?: boolean;
   /** The Access team of the `access` push (K-1723). Missing or empty: daemons get no `access` push. */
   readonly teamDomain?: string;
+  readonly listAccessApps?: () => Promise<readonly unknown[]>;
   /** The DNS zone of tunnel exposures that daemons report. Missing or empty: the Worker takes none (fails closed). */
   readonly zone?: string;
   /** K-1111, K-817: further DNS zones from `KITSHN_ZONES` whose apex and subdomains cards may expose. */
@@ -528,6 +531,8 @@ export class ConnectBridge {
     { revision: number; dispatch: CapabilityDispatch; revoked: readonly JobId[] }
   >();
   private readonly calls = new Map<string, PendingCall>();
+  private readonly passkeys: MachinePasskeys | undefined;
+  private accessGraph: Graph | undefined;
 
   constructor(
     private readonly ctx: DurableObjectState,
@@ -555,7 +560,16 @@ export class ConnectBridge {
     private readonly startedDaemon: (placeId: CardId) => void = () => {},
     /** The event engine, for the `events` push of protocol 4.3; null pushes none. */
     private readonly events: EventEngine | null = null,
-  ) {}
+  ) {
+    if (config.listAccessApps)
+      this.passkeys = new MachinePasskeys(config.listAccessApps, (read) => {
+        this.ctx.waitUntil(
+          read.then((changed) => {
+            if (changed) return this.pushGrants(loadGraph(this.ctx.storage.sql), Date.now());
+          }),
+        );
+      });
+  }
 
   /** The hosts of kitshn itself, in lowercase: no daemon exposure and no address of the direct path may name one. */
   private reservedHosts(): ReadonlySet<string> {
@@ -1260,7 +1274,7 @@ export class ConnectBridge {
     }));
     const teamDomain = this.config.teamDomain ?? "";
     if (teamDomain !== "") {
-      const cards = cardAccess(this.ctx.storage.sql, graph, placeId);
+      const cards = cardAccess(this.ctx.storage.sql, graph, placeId, now);
       await this.pushOnce(socket, "accessHash", { teamDomain, cards }, (hash) => ({
         type: "access",
         teamDomain,
@@ -1296,7 +1310,11 @@ export class ConnectBridge {
     const mode = pauseModeOf(sql);
     const adminHost = this.config.hosts[0]?.toLowerCase() ?? null;
     const teamDomain = this.config.teamDomain || null;
-    const cards = teamDomain === null ? [] : cardAccess(sql, graph, placeId);
+    if (this.accessGraph !== graph) {
+      this.passkeys?.invalidate();
+      this.accessGraph = graph;
+    }
+    const cards = teamDomain === null ? [] : cardAccess(sql, graph, placeId, now, this.passkeys);
     const tunnels = new Map(daemonTunnels(sql, graph).map((t) => [t.cardId, t.hostname]));
     const rules = {
       zone: this.config.zone?.toLowerCase() || null,
@@ -1939,15 +1957,31 @@ const textField = (body: unknown, key: string) => {
   return typeof value === "string" && value !== "" ? value : null;
 };
 
-/**
- * K-1723: the Access applications of each card of the place, from `cf_objects`: the reconciler's `access_app` rows
- * and the adopted v2 rows (`app:<cardId>:<host>`). Known limit: v3 puts passkey policies in the card's own app, so no
- * app proves a passkey and `passkey` is false. Revisit when the reconciler makes a passkey app per card.
- */
-function cardAccess(sql: SqlStorage, graph: Graph, placeId: CardId): CardAccess[] {
+/** Keep adopted and mixed audiences plain. Only the current host app can attest a passkey. */
+export function cardAccess(
+  sql: SqlStorage,
+  graph: Graph,
+  placeId: CardId,
+  now: number,
+  proofs?: MachinePasskeys,
+): CardAccess[] {
   const rows = sql
-    .exec<{ kind: string; key: string; aud: string }>(
-      `SELECT kind, key, json_extract(applied, '$.aud') AS aud FROM cf_objects
+    .exec<{
+      kind: string;
+      key: string;
+      aud: string;
+      id: string | null;
+      domain: string | null;
+      policy: string | null;
+      role: string | null;
+    }>(
+      `SELECT kind, key, json_extract(applied, '$.aud') AS aud, json_extract(applied,'$.id') AS id,
+          json_extract(applied,'$.body.domain') AS domain,
+          CASE WHEN error IS NULL AND retry_at IS NULL AND json_extract(applied,'$.revoke')=0
+            AND json_array_length(applied,'$.body.policies')=1 AND json_array_length(desired,'$.policyKeys')=1
+            THEN json_extract(applied,'$.body.policies[0].id') END AS policy,
+          json_extract(desired,'$.policyKeys[0]') AS role
+       FROM cf_objects
        WHERE kind IN (?, 'access_app') AND json_type(applied, '$.aud') = 'text' AND json_extract(applied, '$.aud') != ''`,
       ACCESS_KIND,
     )
@@ -1956,11 +1990,36 @@ function cardAccess(sql: SqlStorage, graph: Graph, placeId: CardId): CardAccess[
   for (const card of graph.cards.values()) {
     if (ownerPlace(card) !== placeId) continue;
     const prefix = (kind: string) => (kind === ACCESS_KIND ? `app:${card.id}:` : appKey(card.id, ""));
-    const auds = [
-      ...new Set(rows.filter((row) => row.key.startsWith(prefix(row.kind))).map((row) => row.aud)),
-    ];
-    if (auds.length > 0)
-      cards.push({ cardId: card.id, audiences: auds.sort().map((aud) => ({ aud, passkey: false })) });
+    const matches = rows.filter((row) => row.key.startsWith(prefix(row.kind)));
+    if (!matches.length) continue;
+    const audiences = [...new Set(matches.map((row) => row.aud))].sort().map((aud) => {
+      const plain = { aud, passkey: false };
+      const row = matches.find((r) => r.aud === aud)!;
+      if (
+        !proofs ||
+        row.kind !== "access_app" ||
+        !row.domain ||
+        !row.id ||
+        !row.policy ||
+        row.key !== appKey(card.id, row.domain) ||
+        row.role !== card.id + ":people-passkey" ||
+        rows.some((other) => other !== row && other.aud === aud)
+      )
+        return plain;
+      const access = compileAccess(graph, card.id, now);
+      if (
+        access.bypass ||
+        !access.allow.length ||
+        !access.allow.every((entry) => entry.verifier === "person" && entry.needsPasskey)
+      )
+        return plain;
+      const after = proofs.after(
+        { cardId: card.id, domain: row.domain, id: row.id, aud, policyId: row.policy },
+        now,
+      );
+      return after === undefined ? plain : { ...plain, passkeyAfter: after };
+    });
+    cards.push({ cardId: card.id, audiences });
   }
   return cards.sort((a, b) => (a.cardId < b.cardId ? -1 : 1));
 }
