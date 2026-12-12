@@ -437,7 +437,7 @@ describe("Settings", () => {
     await userEvent.click(within(display).getByRole("button", { name: "Hand" }));
     await userEvent.click(
       within(within(display).getByRole("group", { name: "Overview mode below" })).getByRole("button", {
-        name: "65%",
+        name: "55%",
       }),
     );
     await userEvent.click(
@@ -450,7 +450,7 @@ describe("Settings", () => {
       livePreviews: true,
       tooltips: true,
       defaultPanMode: "hand",
-      overviewBelow: 0.65,
+      overviewBelow: 0.55,
       livePreviewsAbove: 1,
       pendingOnMap: true,
       envAlerts: true,
@@ -463,7 +463,7 @@ describe("Settings", () => {
     expect(JSON.parse(localStorage.getItem("kitshn.ui.prefs") ?? "null")).toMatchObject({
       favicons: true,
       defaultPanMode: "select",
-      overviewBelow: 0.55,
+      overviewBelow: 0.65,
       livePreviewsAbove: 0.65,
     });
     await userEvent.click(favicons);

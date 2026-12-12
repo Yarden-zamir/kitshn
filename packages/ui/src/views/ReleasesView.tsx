@@ -109,7 +109,7 @@ export function ReleasesView(props: ReleasesViewProps) {
         <div className="view-list">
           {rows.length === 0 ? (
             <p className="muted view-empty">
-              No app on this map yet. Deploy one with <code>kitshn deploy</code>, or drop a repo on a Room.
+              Deploy an app with <code>kitshn deploy</code> or drop a repo on a Room.
             </p>
           ) : (
             <ul className="view-rows" aria-label="Apps">

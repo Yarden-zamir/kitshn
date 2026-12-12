@@ -22,7 +22,7 @@ it("renders the caller, target, Room, approver and reason with no read of /api/s
   render(<AskApp askId={"ask-1" as AskId} source={httpSource} />);
   expect(await screen.findByText("claude-laptop")).toBeTruthy();
   expect(screen.getByText("Riffle")).toBeTruthy();
-  expect(screen.getByText("in Room Home lab · asks Family")).toBeTruthy();
+  expect(screen.getByText("Home lab · Approver · Family")).toBeTruthy();
   expect(screen.getByText("“Ship the feed fix.”")).toBeTruthy();
   expect(screen.getByRole("button", { name: /^Approve · 1h/ })).toBeTruthy();
   // The Ask needs a passkey, so the page also checks the passkey login before the click.

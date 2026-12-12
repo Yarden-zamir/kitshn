@@ -138,7 +138,16 @@ export function demoDeployAsks(now: number): AskView[] {
     {
       ...base,
       id: "ask-move-to-site" as AskId,
-      caller: { id: "blog-repo" as MemberId, name: "example/blog", verifier: "repo" },
+      needsPasskey: true,
+      oneUse: true,
+      effects: [
+        "Retire Worker script kitshn-blog",
+        "Permanently delete KV namespace CACHE",
+        "Permanently delete any Durable Object data of the Worker",
+        "control on blog · deploy.ensure_card",
+        "control on Sites · deploy.ensure_card",
+      ],
+      caller: { id: "blog-repo" as MemberId, name: "example/team-with-a-long-name/blog", verifier: "repo" },
       card: { id: "blog" as CardId, name: "blog" },
       room: { id: "sites" as RoomId, name: "Sites" },
       command:

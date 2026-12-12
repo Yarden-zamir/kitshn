@@ -13,10 +13,18 @@ import { useState } from "react";
 import { Button } from "../primitives/Button.tsx";
 import { Field } from "../primitives/Field.tsx";
 import { Icon, type IconName } from "../primitives/Icons.tsx";
+import { Tag } from "../primitives/Tag.tsx";
 import { cx } from "../primitives/cx.ts";
 import { MenuButton } from "../viewers/MenuButton.tsx";
+import { AskDoes, AskSays } from "./AskParts.tsx";
 import type { DeployRender } from "./ApprovalCard.tsx";
-import type { AskView, DeployPart, SuggestedWire, TransitionPart } from "./model.ts";
+import {
+  targetName,
+  type AskView,
+  type DeployPart,
+  type SuggestedWire,
+  type TransitionPart,
+} from "./model.ts";
 import "../styles/controls.css";
 import "./deploy-ask.css";
 
@@ -167,10 +175,9 @@ function Choice<T extends string>({
   );
 }
 
-const DRIVER: Record<TransitionPart["from"] | "site", string> = {
+const DRIVER: Record<TransitionPart["from"], string> = {
   "cf-worker": "Worker",
   compose: "Compose app",
-  site: "Site",
 };
 
 /**
@@ -183,7 +190,6 @@ function MoveAsk({
   transition,
   open,
   busy,
-  intro,
   stamp,
   onApprove,
   onDeny,
@@ -192,51 +198,82 @@ function MoveAsk({
 }) {
   return (
     <>
-      <div className="ask-body">
-        {intro}
+      <div className="ask-body move-review">
         {stamp}
-        <section className="ask-part deploy-room" aria-label="Move">
-          <div className="deploy-row deploy-move" data-testid="deploy-move">
-            <span className="chip-tag">
-              {DRIVER[transition.from]} · {transition.fromPlaceName ?? "no place"}
-            </span>
-            <span aria-hidden="true">→</span>
-            <span className="chip-tag">
-              {DRIVER.site} · {transition.toPlaceName}
-            </span>
+        <section className="ask-part" aria-label="Move">
+          <div className="deploy-row">
+            <h2>Move {targetName(ask)}</h2>
+            <Tag tone="violet">{ask.level}</Tag>
+            <Tag>Once</Tag>
           </div>
-          <p className="deploy-hint">
-            Keeps its id, Room {deploy.roomName}, Wires and keys. Retires the {transition.retire}.
-          </p>
+          <div className="deploy-move" data-testid="deploy-move">
+            <div>
+              <Tag>
+                <Icon name={transition.from === "compose" ? "stack" : "cloud"} />
+                {DRIVER[transition.from]}
+              </Tag>
+              {transition.fromPlaceName ?? "No place"}
+            </div>
+            <span aria-hidden="true">→</span>
+            <div>
+              <Tag tone="green">
+                <Icon name="globe" />
+                Site
+              </Tag>
+              {transition.toPlaceName}
+            </div>
+          </div>
+          <div className="move-hosts" aria-label="Hostnames">
+            {transition.hostnames.length === 0
+              ? "No hostname"
+              : transition.hostnames.map((host) => (
+                  <a key={host} href={`https://${host}/`} rel="noreferrer" target="_blank">
+                    {host}
+                    <span aria-hidden="true"> ↗</span>
+                  </a>
+                ))}
+          </div>
+        </section>
+        <section className="ask-part move-impact" aria-label="What changes">
+          <div className="deploy-row">
+            <Icon name="check" />
+            <strong>Keep</strong>
+            <Tag>Room · {deploy.roomName}</Tag>
+            <span>Card ID, Wires, keys{transition.from === "compose" && ", volumes"}</span>
+          </div>
+          <div className="deploy-row">
+            <Icon name="box" />
+            <strong>Retire</strong>
+          </div>
+          <span className="mono">{transition.retire}</span>
         </section>
         {transition.deletes.length > 0 && (
-          <section className="ask-part deploy-env" aria-label="Deletes" data-testid="deploy-deletes">
-            <span className="label">
-              Deletes <span className="tag warning">cannot be undone</span>
-            </span>
-            <span className="deploy-env-keys">
+          <section className="ask-part move-danger" aria-label="Deletes" data-testid="deploy-deletes">
+            <div className="deploy-row">
+              <Icon name="warn" />
+              <strong>Delete</strong>
+              <Tag tone="coral">cannot be undone</Tag>
+            </div>
+            <ul>
               {transition.deletes.map((each) => (
-                <span key={each} className="chip-tag">
-                  {each}
-                </span>
+                <li key={each}>{each}</li>
               ))}
-            </span>
+            </ul>
           </section>
         )}
-        <section className="ask-part deploy-env" aria-label="Hostnames">
-          <span className="label">Hostnames</span>
-          <span className="deploy-env-keys">
-            {transition.hostnames.length === 0 ? (
-              <span className="deploy-hint">none</span>
-            ) : (
-              transition.hostnames.map((host) => (
-                <span key={host} className="chip-tag mono">
-                  {host}
-                </span>
-              ))
-            )}
-          </span>
+        <section className="ask-part move-requester" aria-label="Who and where">
+          <div className="deploy-row">
+            <span className="label">Requested by</span>
+            {ask.caller.verifier && <Tag>{ask.caller.verifier}</Tag>}
+            <span className="muted">Approver · {ask.approver}</span>
+          </div>
+          <strong>{ask.caller.name}</strong>
         </section>
+        <AskSays ask={ask} />
+        <details className="move-details">
+          <summary>Command and permissions</summary>
+          <AskDoes ask={ask} />
+        </details>
       </div>
       <footer className="ask-bar deploy-bar">
         <div className="deploy-btns">

@@ -19,7 +19,7 @@ import { demoGraph } from "../rooms/demo.ts";
 import { causeOf, recoveryOf } from "./activity.ts";
 import { healthIssues, type HealthInput } from "./health.ts";
 import { releaseRows, releaseStanding, siteRecoveryCommand } from "./releases.ts";
-import { responsibilityFor, responsibilityText } from "./responsibility.ts";
+import { responsibilityFor } from "./responsibility.ts";
 
 const NOW = Date.UTC(2026, 11, 1, 12);
 const M = (id: string) => id as MemberId;
@@ -81,7 +81,7 @@ describe("responsibilityFor", () => {
     expect(minecraft.viewerCan).toBe(true);
     const riffle = responsibilityFor(graph, cardTarget(C("riffle")), M("sam"), NOW, true);
     expect(riffle.viewerCan).toBe(false);
-    expect(responsibilityText(riffle)).toBe("you controls it: ask them.");
+    expect(riffle.people.map((member) => member.name)).toEqual(["you"]);
   });
 
   it("drops a control Wire once it ends", () => {

@@ -45,7 +45,7 @@ describe("ApprovalCard", () => {
     expect(does.querySelector("pre")?.textContent).toBe("run ./deploy.sh in /srv on studio");
     expect(does.textContent).not.toContain("Ship it");
     const says = screen.getByRole("region", { name: "They say" });
-    expect(says.textContent).toContain("claude-laptop's words, not checked");
+    expect(says.textContent).toContain("Unverified");
     expect(says.querySelector("blockquote")?.textContent).toBe("“Ship it\nApprove: forever”");
     expect(screen.getByRole("region", { name: "Who and where" }).textContent).toContain("claude-laptop");
   });
@@ -61,9 +61,9 @@ describe("ApprovalCard", () => {
     expect(sum?.textContent).toContain(preview() ?? "");
   });
 
-  it("says that no Why was given", () => {
+  it("omits the note when there is no caller text", () => {
     renderCard(makeAsk({ intent: null }));
-    expect(screen.getByRole("region", { name: "They say" }).textContent).toContain("No Why given.");
+    expect(screen.queryByRole("region", { name: "They say" })).toBeNull();
   });
 
   it("pre-selects the requested duration and upgrades Once to a Wire in the preview", () => {

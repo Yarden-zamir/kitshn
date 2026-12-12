@@ -1281,7 +1281,7 @@ export function RoomsMap(props: RoomsMapProps) {
     boxesRef.current = boxes;
     phoneRef.current = phone;
     matrixAnchorRef.current = matrixAnchor;
-    // Phones snap one Room to viewport width, which can dip below 55% on wide Rooms; keep Full/Compact controls accessible.
+    // Phones snap one Room to viewport width, which can dip below the overview threshold on wide Rooms; keep Full/Compact controls accessible.
     lodPrefsRef.current = {
       overviewBelow: phone ? 0 : uiPrefs.overviewBelow,
       livePreviewsAbove: uiPrefs.livePreviewsAbove,

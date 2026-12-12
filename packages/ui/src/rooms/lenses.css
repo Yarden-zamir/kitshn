@@ -176,7 +176,7 @@
   display: inline-flex;
   gap: 1px;
   padding: 0 3px;
-  font-size: 10px;
+  font-size: 11px;
   line-height: 1.45;
   background: var(--surface);
   border: var(--bw) solid var(--border);

@@ -35,7 +35,7 @@ export const DEFAULT_UI_PREFS: UiPrefs = {
   livePreviews: true,
   tooltips: true,
   defaultPanMode: "select",
-  overviewBelow: 0.55,
+  overviewBelow: 0.65,
   livePreviewsAbove: 0.65,
   pendingOnMap: true,
   envAlerts: true,

@@ -148,11 +148,46 @@ describe("first-deploy Ask", () => {
 });
 
 describe("move-to-site Ask", () => {
+  it("shows retained volumes and omits the deletion warning for a Compose move", () => {
+    const deploy = moveToSite.deploy!;
+    renderDeploy({
+      ...moveToSite,
+      deploy: {
+        ...deploy,
+        transition: {
+          ...deploy.transition!,
+          from: "compose",
+          retire: "Compose app blog",
+          deletes: [],
+          hostnames: [],
+        },
+      },
+    });
+    expect(screen.getByText("Compose app")).toBeTruthy();
+    expect(screen.getByText(/Wires, keys, volumes/)).toBeTruthy();
+    expect(screen.getByText("No hostname")).toBeTruthy();
+    expect(screen.queryByTestId("deploy-deletes")).toBeNull();
+  });
+
   it("shows the driver and place before and after, what kitshn retires and the hostnames, and approves once", async () => {
     const onAnswer = renderDeploy(moveToSite);
-    expect(screen.getByTestId("deploy-move").textContent).toBe("Worker · place-edge→Site · place-edge");
-    expect(screen.getByText(/Retires the Worker script kitshn-blog/)).toBeTruthy();
-    expect(screen.getByText("blog.example.com")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Move blog" })).toBeTruthy();
+    const move = within(screen.getByTestId("deploy-move"));
+    expect(move.getByText("Worker")).toBeTruthy();
+    expect(move.getByText("Site")).toBeTruthy();
+    expect(move.getAllByText("place-edge")).toHaveLength(2);
+    expect(screen.getByText("Worker script kitshn-blog")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "blog.example.com" }).getAttribute("href")).toBe(
+      "https://blog.example.com/",
+    );
+    const toggle = screen.getByText("Command and permissions");
+    expect(toggle.closest("details")?.open).toBe(false);
+    expect(screen.getByTestId("deploy-deletes").closest("details")).toBeNull();
+    await userEvent.click(toggle);
+    expect(toggle.closest("details")?.open).toBe(true);
+    expect(screen.getByText(moveToSite.command)).toBeTruthy();
+    expect(screen.getByText("control on Sites · deploy.ensure_card")).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Approve · Move.*Passkey/ })).toBeTruthy();
     // The data that the move deletes for good, named before the approval.
     const deletes = screen.getByTestId("deploy-deletes").textContent;
     expect(deletes).toContain("cannot be undone");
