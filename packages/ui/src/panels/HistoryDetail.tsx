@@ -24,6 +24,7 @@ import {
   hasOutput,
   isActiveJob,
   jobGate,
+  jobMachine,
   outputOp,
   type JobsSource,
 } from "../rooms/jobs.ts";
@@ -308,6 +309,7 @@ function JobView(props: HistoryDetailProps & { item: HistoryJobItem }) {
   const card = job.cardId === null ? undefined : graph.cards.get(job.cardId);
   const [note, setNote] = useState<string | null>(null);
   const exit = exitText(job);
+  const machine = jobMachine(job);
   const ran = jobDuration(item, now);
   const point = restorePointOf({ ...job, id: job.jobId });
   const outputGate =
@@ -347,9 +349,9 @@ function JobView(props: HistoryDetailProps & { item: HistoryJobItem }) {
         <Fact label="Target">
           <CardRef graph={graph} id={job.cardId} nav={nav} />
         </Fact>
-        {job.placeId !== null && job.placeId !== job.cardId && (
+        {machine !== null && machine !== job.cardId && (
           <Fact label="Machine">
-            <CardRef graph={graph} id={job.placeId} nav={nav} />
+            <CardRef graph={graph} id={machine} nav={nav} />
           </Fact>
         )}
         <Fact label="Caller">
