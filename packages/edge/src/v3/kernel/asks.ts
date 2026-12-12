@@ -144,6 +144,7 @@ const AskSpec = Schema.Struct({
   answer: Schema.NullOr(
     Schema.Struct({
       by: Schema.String,
+      passkey: Schema.optionalKey(Schema.Boolean),
       duration: Schema.NullOr(Schema.Literals(ASK_DURATIONS)),
       choice: Schema.optionalKey(Schema.NullOr(Schema.String)),
       /** A first deploy: the Room and the exact Wires that the approver picked. */

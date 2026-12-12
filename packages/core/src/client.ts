@@ -7,6 +7,7 @@ export * from "./capability-rules.ts";
 export * from "./build.ts";
 export * from "./audience.ts";
 export * from "./rule.ts";
+export * from "./organize.ts";
 export * from "./compile.ts";
 export * from "./k105.ts";
 export * from "./ask.ts";

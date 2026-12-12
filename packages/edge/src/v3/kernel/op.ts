@@ -25,6 +25,12 @@ import {
   isJsonObject,
   capabilityConfig,
   canonicalJson,
+  OrganizeError,
+  organizeEffects,
+  organizeText,
+  organizeApprover,
+  organizeGrants,
+  type OrganizeEffects,
   keyMetas,
   PAUSE_MODES,
   EVERY_OP,
@@ -92,6 +98,7 @@ import { Schema } from "effect";
 import { BARE_PLUGIN_OPS } from "@kitshn/core/attest";
 import { pluginNameProblem } from "@kitshn/core/plugin-names";
 import * as store from "../db/store.ts";
+import { organizeBinding, writeOrganization } from "./organize.ts";
 import { PluginError, type OpContext, type PluginOff, type PluginOp } from "../plugins/contract.ts";
 import type { PreparedCall, Registry } from "../plugins/registry.ts";
 import {
@@ -448,7 +455,8 @@ const allowedWhilePaused = (call: AnyCall) =>
 function toOpError(error: unknown): OpError {
   if (error instanceof OpFailure || error instanceof PluginError || error instanceof CommandError)
     return { code: error.code, message: error.message };
-  if (error instanceof CapabilityError) return { code: "invalid", message: error.message };
+  if (error instanceof OrganizeError || error instanceof CapabilityError)
+    return { code: "invalid", message: error.message };
   if (error instanceof MissingError) return { code: "not-found", message: error.message };
   if (error instanceof GraphError) return { code: "invalid", message: error.message };
   console.error("kernel op failed", error);
@@ -555,11 +563,20 @@ async function run(
     throw new OpFailure("refused", "A machine joins only for a signed-in Member.");
   if (call.op === "machine.join" && plugins.joinsMachines !== true)
     throw new OpFailure("internal", "kitshn has no Cloudflare API token here, so no machine joins.");
-  const text = renderText(kernelOps[call.op].ask ?? { text: call.op }, call.input, {});
+  let binding = null;
+  if (call.op === "organize.createRoomAndMove") {
+    const before = loadGraph(storage.sql);
+    binding = organizeBinding(before, organizeEffects(before, call.input, now));
+  }
+  const planned = binding?.plan ?? null;
+  const text =
+    planned === null
+      ? renderText(kernelOps[call.op].ask ?? { text: call.op }, call.input, {})
+      : organizeText(planned);
   // The only await. Everything after it is synchronous, so no other request of the Durable Object interleaves
   // between the rule and the write. A join code is made here because hashing it awaits too.
   const [hash, joinCode] = await Promise.all([
-    askBinding(plugins.askKey, text, call.input),
+    askBinding(plugins.askKey, text, binding === null ? call.input : { input: call.input, binding }),
     call.op === "machine.join" ? newJoinCode() : null,
   ]);
   const replay = plugins.command?.replay();
@@ -568,6 +585,14 @@ async function run(
   const graph = loadGraph(sql);
   const paused = isPaused(sql);
   if (paused && !allowedWhilePaused(call)) throw new OpFailure("paused", PAUSED_MESSAGE);
+  if (call.op === "organize.createRoomAndMove") {
+    if (
+      canonicalJson(binding) !==
+      canonicalJson(organizeBinding(graph, organizeEffects(graph, call.input, now)))
+    )
+      throw invalid("Access changed. Check the map again.");
+    for (const wire of organizeGrants(call.input)) capWire(graph, caller, wire, now, call.op);
+  }
   // Before the gate too: a Wire that gives more than the caller holds is refused whoever approves it.
   if (call.op === "wire.set") {
     selfReportedRefusal(graph, call.input.who, call.input.asks);
@@ -630,7 +655,7 @@ async function run(
   }
   const data = storage.transactionSync(() => {
     if (used !== null) markUsed(sql, used.id as AskId, now);
-    const result = execute(sql, graph, caller, call, now, plugins.capabilityRules ?? rulesOf);
+    const result = execute(sql, graph, caller, call, now, plugins.capabilityRules ?? rulesOf, planned);
     plugins.command?.confirm(result);
     return result;
   });
@@ -868,6 +893,8 @@ export function gate(
   );
   if (verdict.verdict === "refuse") throw refusal(graph, caller.memberId, verdict, call.op, now);
   if (verdict.verdict === "run") return { kind: "run", approval: null };
+  if (call.op === "organize.createRoomAndMove" && !organizeApprover(verdict.pending))
+    throw new OpFailure("refused", "No approver covers every part of this change.");
   // Before the approval lookup: a call with no Ask allowed must not spend the approval of the real call.
   if (caller.ask.noAsk) throw new OpFailure("refused", NO_ASK_MESSAGE);
   // K-1714: the re-send of an approved call runs once. The rule above checked it again: still an Ask, not a Refuse.
@@ -878,6 +905,26 @@ export function gate(
     { caller: caller.memberId, op: call.op, argsHash: call.hash },
     now,
   );
+  if (approval !== null && call.op === "organize.createRoomAndMove") {
+    const answer = decodeSpec(approval.spec).answer;
+    const approverId = approval.approver as MemberId;
+    // The binding includes the original grants, proof requirements and membership of each approver set.
+    if (
+      !answer ||
+      !verdict.pending.every((entry) => entry.approvers.includes(approverId)) ||
+      answerVerdict(
+        graph,
+        {
+          approver: answer.by as MemberId,
+          passkey: answer.passkey === true,
+          ask: { caller: caller.memberId, approverId, requirements: call.requirements },
+        },
+        [],
+        now,
+      ).verdict !== "run"
+    )
+      throw new OpFailure("refused", "The approval no longer covers this change.");
+  }
   if (approval !== null) return { kind: "run", approval };
   if (paused) throw new OpFailure("paused", PAUSED_ASK_MESSAGE);
   // Any Ask of a GitHub Actions run reruns that run once approved, not only `deploy.ensure_card`.
@@ -898,11 +945,17 @@ export function gate(
  * Plan decision (b): `wire.set` refuses a Wire that gives more than the caller holds on its target, so a holder of
  * `ops: ["*"]` cannot give itself or another Member a full Wire or an `exec.*` Wire.
  */
-function capWire(graph: Graph, caller: Caller, wire: OpInput<"wire.set">, now: number): void {
+function capWire(
+  graph: Graph,
+  caller: Caller,
+  wire: OpInput<"wire.set">,
+  now: number,
+  op: "wire.set" | "organize.createRoomAndMove" = "wire.set",
+): void {
   const request = { caller: caller.memberId, passkey: caller.passkey, wire };
   if (evaluateWireSet(graph, request, now).verdict === "run") return;
   if (!caller.passkey && evaluateWireSet(graph, { ...request, passkey: true }, now).verdict === "run")
-    throw new OpFailure("passkey", "This Wire needs a passkey: retry on /op/passkey/wire.set.");
+    throw new OpFailure("passkey", `This Wire needs a passkey. Retry on /op/passkey/${op}.`);
   throw new OpFailure(
     "refused",
     `Refused: the Wire gives more than you hold on ${targetKey(asTarget(wire))} (its level, ops, approver, passkey or end).`,
@@ -1577,6 +1630,7 @@ async function answer(
     if (run !== undefined) markUsed(sql, askId, now);
     recordAnswer(sql, askId, {
       by: caller.memberId,
+      ...(spec.op === "organize.createRoomAndMove" ? { passkey: caller.passkey } : {}),
       duration: input.duration,
       ...(chosenPlaceId === null ? {} : { choice: chosenPlaceId }),
       ...(approvedRoom === undefined ? {} : { room: approvedRoom }),
@@ -1976,11 +2030,22 @@ function execute(
   call: AnyCall,
   now: number,
   rulesFor: (key: CapabilityKey) => CapabilityRules,
+  planned: OrganizeEffects | null,
 ): OpOutput<OpName> {
   const caller = callerSession.memberId;
   const writer = new Writer(sql);
   const done = (summary: string) => commit(sql, writer, caller, summary, now, null);
   switch (call.op) {
+    case "organize.createRoomAndMove": {
+      if (planned === null) throw new Error("Missing organization plan.");
+      const roomId = writeOrganization(graph, writer, planned);
+      return {
+        roomId,
+        changeId: done(
+          `organize.createRoomAndMove ${roomId} ${planned.cards.length} ${planned.wires.length}`,
+        ),
+      };
+    }
     case "card.move": {
       const { cardId, toRoomId } = call.input;
       writer.card(cardId, { ...found(store.getCard(sql, cardId), "card", cardId), roomId: toRoomId });

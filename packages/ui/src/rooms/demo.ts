@@ -72,6 +72,7 @@ import type { DevicesSource } from "./devices.ts";
 import { cardFace } from "./face.ts";
 import { EMPTY_LAYOUT, decodeLayout, type Layout } from "./grid.ts";
 import { EVERYONE_MEMBER_ID, KITSHN_ROOM_ID, PRIVATE_ROOM_ID } from "./model.ts";
+import { demoOrganizer } from "./organize-demo.ts";
 import { moveInput } from "./pending-moves.ts";
 import { DEMO_ACTIVE, demoSites } from "./demo-site.ts";
 import { DEMO_PROXY, demoEndpoints } from "./demo-endpoint.ts";
@@ -994,7 +995,7 @@ export function demoRoomsSource({
     op: string,
     level: AskView["level"],
     command: string,
-    target: { readonly cardId: CardId; readonly roomId: RoomId },
+    target: { readonly cardId: CardId | undefined; readonly roomId: RoomId | null },
     approver: string,
     intent: string | null,
     retry: () => void,
@@ -1068,7 +1069,12 @@ export function demoRoomsSource({
   };
 
   /** `approved`: the caller retries a call whose Ask was approved, so it runs with no second Ask. */
-  const run = (call: Call, approved = false): OpResult<OpName> => {
+  const organize = demoOrganizer();
+  const run = (
+    call: Call,
+    approved = false,
+    options?: Parameters<RoomsSource["call"]>[2],
+  ): OpResult<OpName> => {
     if (call.name === "ask.cancel") {
       const queue = readDemoQueue();
       const inQueue =
@@ -1104,6 +1110,34 @@ export function demoRoomsSource({
       return { ok: true, data: { paused: paused() } };
     }
     if (paused()) return refuse("paused", "kitshn is paused. Resume to change the map.");
+    if (call.name === "organize.createRoomAndMove") {
+      const { cards, parentRoomId, wires } = call.input;
+      return organize(
+        snapshot,
+        call,
+        options?.passkey === true,
+        (text, approver, approve) =>
+          makeAsk(
+            call.name,
+            "control",
+            text,
+            { cardId: cards[0]?.cardId, roomId: parentRoomId },
+            approver,
+            options?.intent ?? null,
+            approve,
+          ) as OpResult<typeof call.name>,
+        (next, roomId) =>
+          record(
+            next,
+            {
+              summary: `${call.name} ${roomId} ${cards.length} ${wires.length}`,
+              memberName: "you",
+              cards: cards.map((c) => c.cardId),
+            },
+            null,
+          ),
+      );
+    }
     if (call.name === "machine.join") {
       // As the Worker: a one-time code, and no change until the machine joins.
       const roomId = call.input.roomId ?? PRIVATE_ROOM_ID;
@@ -1171,9 +1205,9 @@ export function demoRoomsSource({
         // A full or blocked storage only loses the arrangement, which is visual.
       }
     },
-    async call(name, input) {
+    async call(name, input, options) {
       await wait();
-      return run({ name, input } as Call) as OpResult<typeof name>;
+      return run({ name, input } as Call, false, options) as OpResult<typeof name>;
     },
     subscribe(onEvent, onStatus) {
       listeners.add(onEvent);

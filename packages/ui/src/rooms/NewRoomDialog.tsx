@@ -1,21 +1,20 @@
-// `+ New Room`: a top-level Room with a name (`room.create`), and with Public on, a full-level `view` Wire of `everyone`.
+// `+ New Room`: a top-level Room, created together with its Everyone Wire when Public is on.
 // The dialog closes at once: the map draws the new Room as a ghost until the Worker answers, and a refusal shows as the
 // map notice.
-import { roomTarget } from "@kitshn/core/client";
 import { useState } from "react";
 import { Button } from "../primitives/Button.tsx";
 import { Dialog } from "../primitives/Dialog.tsx";
 import { Field } from "../primitives/Field.tsx";
 import { Switch } from "../primitives/Toggle.tsx";
-import { newWireCall } from "./apply.ts";
 import { EVERYONE_MEMBER_ID } from "./model.ts";
+import { organize } from "./organize.ts";
 import type { RoomsStore } from "./store.ts";
 
 const MAX_NAME = 80;
 const FORM_ID = "new-room-form";
 
 export interface NewRoomDialogProps {
-  readonly store: Pick<RoomsStore, "trackAction">;
+  readonly store: Pick<RoomsStore, "runBatch" | "setNotice">;
   readonly onClose: () => void;
 }
 
@@ -27,16 +26,27 @@ export function NewRoomDialog({ store, onClose }: NewRoomDialogProps) {
   const create = () => {
     const title = name.trim();
     onClose();
-    // One pending action for the Room and its Public Wire, so the ghost stays until both land.
-    void store.trackAction(
-      [{ kind: "create-room", name: title, parentRoomId: null, cardIds: [] }],
-      async (tracked) => {
-        const created = await tracked.run("room.create", { name: title, parentRoomId: null });
-        if (!created.ok || !isPublic) return;
-        const share = newWireCall(roomTarget(created.data.roomId), EVERYONE_MEMBER_ID, "view");
-        if (share.name === "wire.set") await tracked.run(share.name, share.input);
-      },
-    );
+    if (isPublic) {
+      void organize(store, {
+        name: title,
+        parentRoomId: null,
+        cards: [],
+        promoteWireIds: [],
+        wires: [
+          {
+            who: EVERYONE_MEMBER_ID,
+            level: "view",
+            ops: null,
+            asks: null,
+            endsAt: null,
+            needsPasskey: false,
+          },
+        ],
+      });
+    } else
+      void store.runBatch([{ name: "room.create", input: { name: title, parentRoomId: null } }], {
+        click: true,
+      });
   };
 
   return (
@@ -75,7 +85,7 @@ export function NewRoomDialog({ store, onClose }: NewRoomDialogProps) {
         />
         <p className="matrix-note">
           {isPublic
-            ? "It starts with a view Wire for Everyone: anyone on the internet sees it and every card in it. Only owners and you can change it."
+            ? "Anyone on the internet can view this Room and every card in it. Creating it gives you no extra access."
             : "Only owners and you reach a new Room. Drag a Member onto it to give access."}
         </p>
       </form>

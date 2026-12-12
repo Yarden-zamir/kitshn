@@ -71,6 +71,7 @@ export const CHANGE_WORDS: Readonly<Record<string, string>> = {
   "card.set_data": "Updated",
   "place.set_ingress": "Set ingress",
   "room.create": "Created Room",
+  "organize.createRoomAndMove": "Created Room Folder",
   "room.rename": "Renamed",
   "room.delete": "Deleted Room",
   "room.move": "Moved",

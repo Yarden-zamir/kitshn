@@ -112,6 +112,17 @@ describe(command, () => {
     const { roomId, changeId } = result.data;
     const after = await snapshot();
     expect(after.changes).toHaveLength(1);
+    // A lost reply must be recoverable even though the source Folder has already gone.
+    expect(await op(command, input)).toEqual(result);
+    expect(await op(command, { ...input, name: "Other" })).toMatchObject({
+      ok: false,
+      error: { code: "invalid" },
+    });
+    expect(await op("command.status", { requestId: input.requestId })).toMatchObject({
+      ok: true,
+      data: { result: result.data },
+    });
+    expect(await snapshot()).toEqual(after);
     expect(after.changes[0]).toMatchObject({ id: Number(changeId), summary: `${command} ${roomId} 2 1` });
     expect(after.rooms.some((room) => room.id === "old")).toBe(false);
     expect(after.cards.filter((card) => card.roomId === roomId).map((card) => card.id)).toEqual([

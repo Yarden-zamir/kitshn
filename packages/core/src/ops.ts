@@ -164,6 +164,22 @@ const AskStatus = Schema.Struct({
 });
 
 export const kernelOps = {
+  "organize.createRoomAndMove": defineOp({
+    input: Schema.Struct({
+      requestId: Id,
+      name: Name,
+      parentRoomId: Schema.NullOr(RoomId),
+      cards: Schema.Array(Schema.Struct({ cardId: CardId, fromRoomId: RoomId })),
+      wires: Schema.Array(Schema.Struct(wireFields)),
+      promoteWireIds: Schema.Array(WireId).check(Schema.isUnique()),
+    }),
+    output: Schema.Struct({ roomId: RoomId, changeId: ChangeId }),
+    description:
+      "Create a Room or Folder with Wires and move cards into it. Promote matching direct card Wires and remove empty source Folders in the same change.",
+    ask: {
+      text: "create {name} in {parentRoomId} and move {cards} with Wires {wires} and promote {promoteWireIds}",
+    },
+  }),
   "card.move": defineOp({
     input: Schema.Struct({ cardId: CardId, toRoomId: RoomId }),
     output: Changed,

@@ -49,21 +49,16 @@ describe("New Room and Room controls", () => {
     await userEvent.click(within(form).getByRole("switch", { name: /Public/ }));
     await userEvent.click(within(form).getByRole("button", { name: "Create Room" }));
     // The demo owner's Wire on the top Room needs a passkey, so the map sends it through the passkey app at once.
-    expect(call).toHaveBeenCalledWith(
-      "room.create",
-      { name: "Garden", parentRoomId: null },
-      { passkey: true },
-    );
-    // Public is a full-level view Wire of everyone on the new Room.
-    expect(call).toHaveBeenCalledWith(
-      "wire.set",
-      expect.objectContaining({
-        targetKind: "room",
-        who: "everyone",
-        level: "view",
-        ops: null,
-        endsAt: null,
-      }),
+    expect(call).toHaveBeenCalledExactlyOnceWith(
+      "organize.createRoomAndMove",
+      {
+        name: "Garden",
+        parentRoomId: null,
+        cards: [],
+        promoteWireIds: [],
+        requestId: expect.any(String),
+        wires: [{ who: "everyone", level: "view", ops: null, endsAt: null, needsPasskey: false, asks: null }],
+      },
       { passkey: true },
     );
     expect(await room("Garden")).toBeTruthy();

@@ -166,6 +166,7 @@ describe("CHANGE_WORDS", () => {
       "place.set_ingress": "place.set_ingress studio lan",
       "card.set_place": "card.set_place app place-edge",
       "room.create": "room.create Games",
+      "organize.createRoomAndMove": "organize.createRoomAndMove games 2 1",
       "room.rename": "room.rename games",
       "room.delete": "room.delete Old games",
       "room.move": "room.move media into sites",

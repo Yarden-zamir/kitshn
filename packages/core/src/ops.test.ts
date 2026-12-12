@@ -6,6 +6,14 @@ import { decodeOpInput, isOpName, kernelOps, opNames, type OpInput, type OpName 
 
 /** One valid input per kernel op. A new op fails to compile here until it has a sample. */
 const samples = {
+  "organize.createRoomAndMove": {
+    requestId: "first",
+    name: "Games",
+    parentRoomId: null,
+    cards: [{ cardId: "c1", fromRoomId: "r1" }],
+    wires: [],
+    promoteWireIds: [],
+  },
   "card.move": { cardId: "c1", toRoomId: "r1" },
   "card.set_place": { cardId: "c1", placeId: "place-edge" },
   "card.create": { name: "Keys", roomId: "r1", placeId: null, capabilities: { values_meta: {} } },
