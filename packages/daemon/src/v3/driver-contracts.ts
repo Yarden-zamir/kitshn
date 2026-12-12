@@ -24,6 +24,7 @@ export const ApplyInput = Schema.Struct({
   /** A folder of the app folder (`data` by default), or an absolute path on the machine. */
   cwd: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1024))),
   env: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
+  secretKeys: Schema.optionalKey(Schema.Array(Schema.String)),
   restart: Schema.optionalKey(Schema.Literals(RESTART_POLICIES)),
   /** The loopback port that the service listens on, which its hostnames and the mesh reach. */
   port: Schema.optionalKey(Port),
@@ -111,13 +112,9 @@ const status = Schema.Struct({
 });
 const service = Schema.Struct({
   cardId: Schema.String,
-  command: Command,
-  cwd: Schema.NullOr(Schema.String),
   restart: Schema.Literals(RESTART_POLICIES),
   port: Schema.NullOr(Port),
   hostnames: Schema.Array(Hostname),
-  recipeKey: Schema.NullOr(Schema.String),
-  environment: Schema.NullOr(Schema.String),
   running: Schema.Boolean,
   hasEnv: Schema.Boolean,
 });

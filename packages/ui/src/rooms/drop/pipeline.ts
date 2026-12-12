@@ -1,6 +1,6 @@
 // The drop code that App.tsx loads with `import()` on the first drop on the map, so neither the first load of the map
 // nor the `/ask` page pays for the matchers, the executors and the tar packer.
-import { cardLook, type CardId, type Graph, type RoomId, isMachineCard } from "@kitshn/core/client";
+import { isZoneCard, type CardId, type Graph, type RoomId, isMachineCard } from "@kitshn/core/client";
 import type { PluginsList } from "@kitshn/edge/reads";
 import { cardFace } from "../face.ts";
 import { DropFailed } from "./deploy.ts";
@@ -40,7 +40,7 @@ export function matchContextOf(graph: Graph, roomId: RoomId, plugins: PluginsLis
     const face = cardFace(card);
     return { id: card.id, name: face.title, online: face.status === "online" };
   });
-  const zones = cards.flatMap((card) => (cardLook(card) === "zone" ? [card.name] : []));
+  const zones = cards.flatMap((card) => (isZoneCard(card) ? [card.name] : []));
   return {
     roomId,
     machines: dropMachinesOf(plugins, places),

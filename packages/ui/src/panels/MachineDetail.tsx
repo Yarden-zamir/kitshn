@@ -208,7 +208,9 @@ function MachinePlugins({
       </span>
       {info.plugins.map((plugin) => (
         <span key={plugin.name} role="listitem" className="machine-fact">
-          <Tag tone={plugin.scope === "external" ? "violet" : "plain"}>{plugin.name}</Tag>
+          <Tag tone={plugin.scope === "external" ? "violet" : "plain"}>
+            {plugin.presentation?.label ?? plugin.name}
+          </Tag>
         </span>
       ))}
     </div>

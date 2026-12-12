@@ -26,6 +26,7 @@ import type { ExitStatus, MachinePlugin, SessionIo } from "../plugin.ts";
 import type { DeployReport, Exposure } from "../protocol.ts";
 import { type Runner, errorText, must } from "../run.ts";
 import { Hostname, cardOf, decode, readJson, writeJson } from "./common.ts";
+import { SiteRollbackInput as RollbackInput } from "../driver-contracts.ts";
 import { newReleaseTag } from "./compose-release.ts";
 import { receiveBundle, validateTarGz } from "./compose.ts";
 import { readFileSync } from "node:fs";
@@ -80,8 +81,6 @@ export const SiteBundleInput = Schema.Struct({
   commit: Schema.optionalKey(Schema.String),
 });
 export type SiteBundleInput = typeof SiteBundleInput.Type;
-
-const RollbackInput = Schema.Struct({ release: Schema.optionalKey(Schema.String) });
 
 /** What a site keeps beside its releases: how it serves them. */
 export interface SiteRecord {

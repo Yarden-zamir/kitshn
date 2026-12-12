@@ -15,7 +15,6 @@ import {
   type Room,
   type RoomId,
   type Target,
-  cardLook,
   isMachineCard,
 } from "@kitshn/core/client";
 import {
@@ -1008,9 +1007,7 @@ export function RoomsMap(props: RoomsMapProps) {
   const checkable = useMemo(
     () =>
       [...graph.cards.values()]
-        .filter(
-          (card) => appKindOf(cardLook(card)) !== null && canCheckEnv(graph, snapshot.viewer, card.id, now),
-        )
+        .filter((card) => appKindOf(card) !== null && canCheckEnv(graph, snapshot.viewer, card.id, now))
         .map((card) => card.id)
         .join("\0"),
     [graph, snapshot.viewer, now],
@@ -1049,10 +1046,7 @@ export function RoomsMap(props: RoomsMapProps) {
   }, [graph, envCheck, checkable, wantChecks]);
   const envCount =
     checks.size === 0 ? null : [...checks.values()].filter((each) => each.blocksDeploy.length > 0).length;
-  const hasApps = useMemo(
-    () => [...graph.cards.values()].some((card) => appKindOf(cardLook(card)) !== null),
-    [graph],
-  );
+  const hasApps = useMemo(() => [...graph.cards.values()].some((card) => appKindOf(card) !== null), [graph]);
   /** The highlighted Member, which the highlight pill names with the top-level Rooms it reaches. */
   const activeMember = who === null ? undefined : graph.members.get(who);
   // From the Member's own reach, not `highlight`: a search that takes over the highlight leaves the pill count alone.
@@ -2878,7 +2872,7 @@ export function RoomsMap(props: RoomsMapProps) {
         ...cardDeleteBlock(graph, card),
         onSelect: () => {
           // `card.delete` alone leaves an app running, so an app card asks first.
-          if (appKindOf(cardLook(card)) !== null && !removedApps.has(card.id)) setDeleting(card.id);
+          if (appKindOf(card) !== null && !removedApps.has(card.id)) setDeleting(card.id);
           else void deleteCard(card);
         },
       },
@@ -3018,7 +3012,7 @@ export function RoomsMap(props: RoomsMapProps) {
   })();
   const movingCard = moving === null ? undefined : graph.cards.get(moving);
   const deletingCard = deleting === null ? undefined : graph.cards.get(deleting);
-  const deletingApp = deletingCard === undefined ? null : appKindOf(cardLook(deletingCard));
+  const deletingApp = deletingCard === undefined ? null : appKindOf(deletingCard);
 
   /** What a drop of several cards does, in words, for the pill under the drag ghost. */
   const groupGhostText = (cards: readonly Card[], intent: DropIntent | null) => {

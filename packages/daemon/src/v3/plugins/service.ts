@@ -9,7 +9,6 @@
 // Revisit with a KeepAlive job-shim if a service must outlive its daemon.
 import { createSecretByteScrubber, expandSecretVariants, secretValuesOf } from "@kitshn/core";
 import type { CardId } from "@kitshn/core/client";
-import { Schema } from "effect";
 import {
   closeSync,
   existsSync,
@@ -29,9 +28,10 @@ import type { Exposure } from "../protocol.ts";
 import { PIPE_GRACE_MS } from "../job-shim.ts";
 import { KILL_GRACE_MS } from "../run.ts";
 import { withCardLock } from "./compose-release.ts";
-import { Command, Hostname, Port, cardOf, decode, readJson, writeJson } from "./common.ts";
+import { cardOf, decode, readJson, writeJson } from "./common.ts";
 
-export const RESTART_POLICIES = ["always", "on-failure", "never"] as const;
+import { RESTART_POLICIES, ApplyInput, ServiceLogsInput as LogsInput } from "../driver-contracts.ts";
+export { RESTART_POLICIES } from "../driver-contracts.ts";
 export type RestartPolicy = (typeof RESTART_POLICIES)[number];
 
 /** The first wait before a restart; each restart in a row doubles it, up to `MAX_BACKOFF_MS`. */
@@ -44,24 +44,7 @@ const SPOOL_KEEP_BYTES = 1024 * 1024;
 // The old service.log can hold raw output. Never append to it or return it from service.logs.
 const LOG_FILE = "service.masked.log";
 
-const ApplyInput = Schema.Struct({
-  command: Command,
-  /** A folder of the app folder (`data` by default), or an absolute path on the machine. */
-  cwd: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1024))),
-  env: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
-  secretKeys: Schema.optionalKey(Schema.Array(Schema.String)),
-  restart: Schema.optionalKey(Schema.Literals(RESTART_POLICIES)),
-  /** The loopback port that the service listens on, which its hostnames and the mesh reach. */
-  port: Schema.optionalKey(Port),
-  hostnames: Schema.optionalKey(Schema.Array(Hostname).check(Schema.isMaxLength(5))),
-  recipeKey: Schema.optionalKey(Schema.String),
-  environment: Schema.optionalKey(Schema.String),
-});
 type ApplyInput = typeof ApplyInput.Type;
-
-const LogsInput = Schema.Struct({
-  lines: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 5000 }))),
-});
 
 /** What a service keeps on disk (`apps/<cardId>/service.json`). The env and its masks stay in memory. */
 export interface ServiceRecord {

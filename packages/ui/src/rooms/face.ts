@@ -1,3 +1,4 @@
+import { integrationLooks } from "@kitshn/core/plugin-names";
 // The face of a card (plugin capability 1). Its own module, so the ask route reads card titles without the map code.
 import { PLACE_EDGE_ID, cardLook, externalPluginOf, lookConfig, type Card } from "@kitshn/core/client";
 import { DOT_STATES, type DotState } from "../primitives/Dot.tsx";
@@ -16,8 +17,7 @@ export interface CardFace {
 
 /**
  * The icon and spoken label of each card look (`cardLook`), and of the kitshn 2 types that an imported card keeps in
- * its `external:kitshn2` capability. A plugin card names its own icon in its config. Limit: no plugin or registry gives
- * labels to the browser, so this table holds them. Revisit when `plugins.list` reaches every viewer of the map.
+ * its `external:kitshn2` capability. A plugin card names its own icon in its config.
  */
 const LOOKS: Partial<Record<string, { readonly icon: IconName; readonly label: string }>> = {
   place: { icon: "machine", label: "Machine" },
@@ -41,13 +41,7 @@ const LOOKS: Partial<Record<string, { readonly icon: IconName; readonly label: s
   "site.static": { icon: "globe", label: "Static site" },
   "site.live": { icon: "plug", label: "Live site" },
   "repo.group": { icon: "branch", label: "Repository group" },
-  "external:t3": { icon: "bot", label: "T3 Code" },
-  "external:t3code": { icon: "bot", label: "T3 Code" },
-  "t3.app": { icon: "bot", label: "T3 Code app" },
-  "t3-app": { icon: "bot", label: "T3 Code app" },
-  "t3.agents": { icon: "bot", label: "T3 Code agents" },
-  "claude-proxy.endpoint": { icon: "plug", label: "Claude proxy" },
-  "claude-proxy-endpoint": { icon: "plug", label: "Claude proxy" },
+  ...integrationLooks,
 };
 
 /** What a card is, for its icon and label: its look, place-edge, or the kitshn 2 type of an imported card. */

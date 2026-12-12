@@ -2,7 +2,6 @@
 // records as a `dns` exposure, and keeps per-person nftables doors (K-2005): a public card needs no door; otherwise a
 // person with reach opens a door for their address, which the kernel's nftables set times out on its own.
 import type { CardId } from "@kitshn/core/client";
-import { Schema } from "effect";
 import { isIP } from "node:net";
 import { join } from "node:path";
 import type { BackupHook } from "../backup.ts";
@@ -10,37 +9,18 @@ import type { GrantTable } from "../grants.ts";
 import type { MachinePlugin } from "../plugin.ts";
 import type { DnsRecord, Exposure } from "../protocol.ts";
 import { type Argv, type Runner, must } from "../run.ts";
-import { Command, Hostname, Port, Text, cardOf, decode, readJson, writeJson } from "./common.ts";
+import { cardOf, decode, readJson, writeJson } from "./common.ts";
+import { SetInput, DoorInput } from "../driver-contracts.ts";
 
 /** The nftables table of the doors. kitshn changes no other table. */
 export const DOORS_TABLE = "kitshn_doors";
 /** A door stays open this long after a person opened it. */
 export const DOOR_SECONDS = 12 * 3600;
 
-const SetInput = Schema.Struct({
-  hostname: Hostname,
-  port: Port,
-  protocol: Schema.Literals(["tcp", "udp"]),
-  /** The SRV service name, such as `minecraft`; null for no SRV record. */
-  srv: Schema.NullOr(Schema.String.check(Schema.isPattern(/^[a-z0-9-]{1,32}$/))),
-  /** Capability 7: a world folder and optional commands, such as `rcon save-off` and `save-on`. */
-  backup: Schema.NullOr(
-    Schema.Struct({
-      folder: Text,
-      dump: Schema.NullOr(Command),
-      quiesce: Schema.NullOr(Command),
-      resume: Schema.NullOr(Command),
-      stop: Schema.NullOr(Command),
-      start: Schema.NullOr(Command),
-    }),
-  ),
-});
 type PortCard = typeof SetInput.Type & {
   readonly cardId: CardId;
   readonly addresses: { readonly v4: string | null; readonly v6: string | null };
 };
-
-const DoorInput = Schema.Struct({ ip: Text });
 
 export interface PublicAddresses {
   readonly v4: string | null;

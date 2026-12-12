@@ -363,6 +363,16 @@ export type BuiltinOperations = {
       readonly slot: "principal" | "card";
     };
   };
+  readonly "command.status": {
+    readonly input: { readonly requestId: string };
+    readonly output: {
+      readonly id: string;
+      readonly op: string;
+      readonly acceptedAt: number;
+      readonly outcome: "unknown" | "committed" | "confirmed";
+      readonly result: unknown;
+    };
+  };
   readonly "compose.deploy": {
     readonly input: {
       readonly cardId: string;
@@ -899,7 +909,16 @@ export type BuiltinOperations = {
       readonly previewLimits?: { readonly cpus?: number; readonly memory?: string };
       readonly proxies?: globalThis.ReadonlyArray<string>;
     };
-    readonly output: unknown;
+    readonly output: {
+      readonly kind: "session";
+      readonly jobId: string;
+      readonly placeId: string;
+      readonly pass: string;
+      readonly expiresAt: number;
+      readonly direct: string;
+      readonly relay: string;
+      readonly machine: string;
+    };
   };
   readonly "device.invite": {
     readonly input: { readonly name: string; readonly memberSetId?: string; readonly identityId?: string };
@@ -1498,6 +1517,24 @@ export type BuiltinOperations = {
         };
     readonly output: { readonly memberId: string; readonly changeId: string };
   };
+  readonly "organize.createRoomAndMove": {
+    readonly input: {
+      readonly requestId: string;
+      readonly name: string;
+      readonly parentRoomId: string | null;
+      readonly cards: globalThis.ReadonlyArray<{ readonly cardId: string; readonly fromRoomId: string }>;
+      readonly wires: globalThis.ReadonlyArray<{
+        readonly who: string;
+        readonly level: "view" | "use" | "control";
+        readonly ops: globalThis.ReadonlyArray<string> | null;
+        readonly needsPasskey: boolean;
+        readonly asks: string | null;
+        readonly endsAt: number | null;
+      }>;
+      readonly promoteWireIds: globalThis.ReadonlyArray<string>;
+    };
+    readonly output: { readonly roomId: string; readonly changeId: string };
+  };
   readonly "pause.set": {
     readonly input: { readonly paused: boolean; readonly lockdown?: boolean };
     readonly output: { readonly paused: boolean };
@@ -1678,6 +1715,7 @@ export type BuiltinOperations = {
       readonly values: { readonly [x: string]: string };
       readonly secretKeys: globalThis.ReadonlyArray<string>;
       readonly offlineCacheTtlMs: number | null;
+      readonly offlineCacheUntil?: { readonly [x: string]: number };
     };
   };
   readonly "secrets.list": {
@@ -1712,6 +1750,7 @@ export type BuiltinOperations = {
       readonly command: globalThis.ReadonlyArray<string>;
       readonly cwd?: string;
       readonly env?: { readonly [x: string]: string };
+      readonly secretKeys?: globalThis.ReadonlyArray<string>;
       readonly restart?: "always" | "on-failure" | "never";
       readonly port?: number;
       readonly hostnames?: globalThis.ReadonlyArray<string>;
@@ -1757,13 +1796,9 @@ export type BuiltinOperations = {
       };
       readonly service: {
         readonly cardId: string;
-        readonly command: globalThis.ReadonlyArray<string>;
-        readonly cwd: string | null;
         readonly restart: "always" | "on-failure" | "never";
         readonly port: number | null;
         readonly hostnames: globalThis.ReadonlyArray<string>;
-        readonly recipeKey: string | null;
-        readonly environment: string | null;
         readonly running: boolean;
         readonly hasEnv: boolean;
       } | null;

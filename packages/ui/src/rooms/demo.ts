@@ -23,7 +23,7 @@ import {
   type Wire,
   type WireId,
   PLACE_EDGE_ID,
-  cardLook,
+  resourceLogs,
   type JsonObject,
 } from "@kitshn/core/client";
 import { DEMO_VIEWER, demoMoveAsks, demoSource } from "../ask/demo.ts";
@@ -420,7 +420,7 @@ export function demoAppOps(wait: () => Promise<unknown>, graph: () => GraphInput
         createdAt: now - ago,
       });
       const jobs =
-        appKindOf(cardLook(card)) === null
+        appKindOf(card) === null
           ? []
           : [
               job(
@@ -1275,7 +1275,7 @@ export function demoRoomsSource({
       ...unanswered(readDemoQueue().made).filter((ask) => ask.caller.id === DEMO_VIEWER),
     ],
     // The demo plays live logs on each app card, as the Worker serves logs only there (K-1802).
-    logs: (card) => (appKindOf(cardLook(card)) === null ? null : demoLogs(card.id)),
+    logs: (card) => (resourceLogs(card) === null ? null : demoLogs(card.id)),
     apps: demoAppOps(wait, () => snapshot.graph),
     jobs,
     runAction,

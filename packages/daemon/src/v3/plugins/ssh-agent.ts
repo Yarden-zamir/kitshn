@@ -2,7 +2,6 @@
 // machine, which runs `kitshn ssh-agent --target <this machine>` and holds no private key. Keys come only from sources
 // that the owner turned on: the managed key of `kitshn ssh-agent init`, and an upstream agent socket named by
 // `KITSHN_SSH_AGENT_UPSTREAM`. The `SSH_AUTH_SOCK` of the desktop is never read on its own.
-import { Schema } from "effect";
 import { realpathSync } from "node:fs";
 import { createConnection } from "node:net";
 import { basename, dirname, resolve } from "node:path";
@@ -30,21 +29,13 @@ import { readManagedKey, signEd25519 } from "kitshn/ssh-key";
 import type { MachinePlugin } from "../plugin.ts";
 import { errorText } from "../run.ts";
 import { decode } from "./common.ts";
+import { SignInput } from "../driver-contracts.ts";
 
 /** An upstream agent that answers nothing for this long fails the call. */
 export const UPSTREAM_TIMEOUT_MS = 15_000;
 
 const NO_KEYS =
   "this machine offers no SSH key: run kitshn ssh-agent init on it, or set KITSHN_SSH_AGENT_UPSTREAM for its daemon";
-
-const SignInput = Schema.Struct({
-  fingerprint: Schema.String,
-  keyBlob: Schema.String,
-  data: Schema.String,
-  flags: Schema.optionalKey(Schema.Number),
-  purpose: Schema.Literals(["ssh-auth", "sshsig", "raw"]),
-  summary: Schema.String,
-});
 
 export interface SshAgentOptions {
   /** The data folder of the daemon, which holds the managed key (`kitshn/ssh-key`). */

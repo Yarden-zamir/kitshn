@@ -1,3 +1,4 @@
+import { builtinClient, workloadDriver, type Card } from "@kitshn/core/client";
 // The operations of one app card: `diagnostics.read` for its Cloudflare problems and its jobs, and the lifecycle ops
 // that stop the app but keep the card (`compose.remove` on its machine, `cf-app.teardown` on Cloudflare).
 import type { CardId, ComposeOpOutput } from "@kitshn/core/client";
@@ -30,14 +31,11 @@ export type GateCall = Pick<CallOpOptions, "passkey" | "intent">;
 export type RedeployOutput = ComposeOpOutput<"deploy.redeploy">;
 
 export type AppKind = "compose" | "worker";
-/**
- * The looks of the app cards (`cardLook`): a `compose` or a `cf-worker` workload.
- */
-const APP_KINDS: Readonly<Record<string, AppKind>> = { compose: "compose", "cf-worker": "worker" };
-
-/** The app of a card kind, or null for a kind that runs no app. */
-export const appKindOf = (kind: string): AppKind | null =>
-  Object.hasOwn(APP_KINDS, kind) ? APP_KINDS[kind]! : null;
+/** The lifecycle controls match the running workload even on a Card with several capabilities. */
+export function appKindOf(card: Card): AppKind | null {
+  const driver = workloadDriver(card);
+  return driver === "compose" ? "compose" : driver === "cf-worker" ? "worker" : null;
+}
 
 /** The rows that failed or wait for a retry: the Problems of a card. */
 export const problemsOf = (rows: readonly CfObject[]) =>
@@ -55,13 +53,14 @@ export function cardDiagnostics(data: unknown): CardDiagnostics {
   return data as unknown as CardDiagnostics;
 }
 
+const appClient = (opts?: GateCall) =>
+  builtinClient<Blob>((name, input, body) => callPluginOp(name, input, body, opts));
 export const httpAppOps: AppOpsSource = {
   diagnostics: async (cardId) =>
-    cardDiagnostics(pluginData(await callPluginOp("diagnostics.read", { cardId }))),
-  remove: (cardId, volumes) => callPluginOp("compose.remove", { cardId, volumes }),
-  teardown: (cardId) => callPluginOp("cf-app.teardown", { cardId }),
-  restart: (cardId, opts) => callPluginOp("compose.restart", { cardId }, null, opts),
-  rollback: (cardId, releaseTag, opts) =>
-    callPluginOp("compose.rollback", { cardId, releaseTag }, null, opts),
-  redeploy: (cardId, opts) => callPluginOp("deploy.redeploy", { cardId }, null, opts),
+    cardDiagnostics(pluginData(await appClient()("diagnostics.read", { cardId }))),
+  remove: (cardId, volumes) => appClient()("compose.remove", { cardId, volumes }),
+  teardown: (cardId) => appClient()("cf-app.teardown", { cardId }),
+  restart: (cardId, opts) => appClient(opts)("compose.restart", { cardId }),
+  rollback: (cardId, releaseTag, opts) => appClient(opts)("compose.rollback", { cardId, releaseTag }),
+  redeploy: (cardId, opts) => appClient(opts)("deploy.redeploy", { cardId }),
 };

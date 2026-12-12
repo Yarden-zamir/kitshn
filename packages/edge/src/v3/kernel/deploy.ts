@@ -37,6 +37,7 @@ import {
   type WireGrant,
   CardDeployStateSchema,
   composeOps,
+  execOps,
   redeployCommand,
   isPlaceCard,
   machinePlace,
@@ -1311,7 +1312,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             Schema.Array(CardIdSchema).check(Schema.isMaxLength(COMPOSE_PROXIES_MAX)),
           ),
         }),
-        output: Schema.Unknown,
+        output: Schema.Struct({ ...execOps["exec.forward"].output.fields, machine: Schema.String }),
         ...onCard("control"),
         // The bundle input names the env keys of the app, never their values: those go over the Session.
         unbound: ["key"],
@@ -1428,7 +1429,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           }
           const placeCard = loadGraph(sql).cards.get(placeId);
           return {
-            ...(grant as Record<string, unknown>),
+            ...grant,
             machine: placeCard ? cardTitle(placeCard) : placeId,
           };
         },

@@ -75,6 +75,7 @@ export const CALL_ATTEST_TTL_MS = 5 * 60 * 1000;
 const FORWARD_HEADERS: ReadonlySet<string> = new Set([
   "content-type",
   "x-kitshn-input",
+  "x-kitshn-request-id",
   INTENT_HEADER,
   "x-kitshn-ask-duration",
   NO_ASK_HEADER,

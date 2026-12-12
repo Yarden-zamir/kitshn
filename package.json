@@ -7,7 +7,8 @@
     "node": ">=24"
   },
   "scripts": {
-    "check": "node scripts/check-decisions.ts && node scripts/generate-app-skill.ts --check && pnpm run format:check && pnpm run lint && pnpm run typecheck && pnpm run test",
+    "contracts": "bun packages/edge/scripts/generate-contracts.ts",
+    "check": "pnpm run contracts --check && node scripts/check-decisions.ts && node scripts/generate-app-skill.ts --check && pnpm run format:check && pnpm run lint && pnpm run typecheck && pnpm run test",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "lint": "oxlint --deny-warnings packages",

@@ -84,20 +84,7 @@ import { appendJobOutput, readJobOutputState } from "./deploy.ts";
 import { sha256Hex } from "./asks.ts";
 import { previewDeployOf, syncProxyLinks } from "./deploy.ts";
 import { checkActions, definerHolds, stampActions } from "./schedules.ts";
-import { COMPOSE_PROXIES_MAX, RecipeActions, RecipePreviewLimits } from "../../../../kitshn/src/v3/recipe.ts";
-
-/**
- * What the Worker reads of a `compose.deploy` input; the daemon decodes the rest. Its own schema, not a spread of
- * `DeployActions`: deploy.ts imports this module, so its exports are not set yet when this one loads.
- */
-const ComposeDeployFields = Schema.Struct({
-  actions: Schema.optionalKey(RecipeActions),
-  previewLimits: Schema.optionalKey(RecipePreviewLimits),
-  /** The proxy cards that the app calls on its mesh socket (`compose({ proxies })`); missing leaves the links alone. */
-  proxies: Schema.optionalKey(
-    Schema.Array(Schema.String.check(Schema.isMinLength(1))).check(Schema.isMaxLength(COMPOSE_PROXIES_MAX)),
-  ),
-});
+import { ComposeDeployFields } from "../plugins/machine-contracts.ts";
 import { actionsOf, endJob, jobEvent, startedJob } from "./exec.ts";
 import { STATS_TIMEOUT_MS, applyCardHealth, applyCardHealthSync, type StatsRuntime } from "./stats.ts";
 import { machineZoneRefusal, pauseModeOf } from "./op.ts";
@@ -1625,7 +1612,7 @@ export class ConnectBridge {
       /** The delivery of an `op` handler that makes the call: its Job keeps it for `job.ended` (K-2106). */
       readonly cause?: store.JobCause;
     },
-  ): Promise<unknown> {
+  ): Promise<import("@kitshn/core").SessionGrant> {
     const key =
       typeof rawInput === "object" && rawInput !== null
         ? (rawInput as Record<string, unknown>)["key"]

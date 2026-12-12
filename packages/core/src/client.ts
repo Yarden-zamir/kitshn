@@ -79,3 +79,6 @@ export type {
   SubscriptionView,
 } from "./event-ops.ts";
 export * from "./auto-sets.ts";
+
+export * from "./builtin-client.ts";
+export * from "./drivers.ts";

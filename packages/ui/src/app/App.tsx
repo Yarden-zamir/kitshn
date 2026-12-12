@@ -17,7 +17,9 @@ import {
   daemonGrants,
   hasCapability,
   isMachineCard,
+  siteFile,
   workloadDriver,
+  resourceLogs,
 } from "@kitshn/core/client";
 import {
   Suspense,
@@ -1232,12 +1234,12 @@ function CardPanel({
   const logsOf = () => ({
     source,
     id: card.id,
-    kind: cardLook(card),
+    driver: workloadDriver(card),
     stream: source.logs(card),
     passkeyStream: source.logs(card, { passkey: true }),
   });
   const [logsEntry, setLogsEntry] = useState(logsOf);
-  if (logsEntry.source !== source || logsEntry.id !== card.id || logsEntry.kind !== cardLook(card)) {
+  if (logsEntry.source !== source || logsEntry.id !== card.id || logsEntry.driver !== workloadDriver(card)) {
     setLogsEntry(logsOf());
   }
   const logs = logsEntry.stream;
@@ -1245,11 +1247,11 @@ function CardPanel({
   const logsGated = logs === null ? null : logsGate(graph, snapshot.viewer, card, now, gateOpts);
   const host = card.placeId === null ? undefined : graph.cards.get(card.placeId);
   const [tab, setTab] = useState<AppTab>("overview");
-  const app = appKindOf(cardLook(card)) !== null;
+  const app = appKindOf(card) !== null;
   const machine = isMachineCard(card);
   const driver = workloadDriver(card);
   // A site of many files has the Active Site tab; a site in single-file mode (`kitshn share`) has none.
-  const site = cardLook(card) === "site";
+  const site = driver === "site" && siteFile(card) === null;
   const endpoint = hasCapability(card, "proxy");
   const vault = hasCapability(card, "values_meta");
   const lanPort = daemonGrants(graph, card.id, now, snapshot.pauseMode).lanPort;
@@ -1428,7 +1430,7 @@ function CardPanel({
             askSource={(intent) => source.logs(card, { intent }) ?? logs}
             gate={logsGated ?? undefined}
             label={`Logs of ${face.title}`}
-            startLabel="Open live logs"
+            startLabel={resourceLogs(card)?.transport === "snapshot" ? "Read recent logs" : "Open live logs"}
           />
         )}
         {driver === "site" && card.placeId === PLACE_EDGE_ID && (
