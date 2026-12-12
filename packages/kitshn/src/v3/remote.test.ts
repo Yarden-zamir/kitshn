@@ -1438,7 +1438,7 @@ describe("Sessions of a GitHub Actions run", () => {
         },
         "place-1",
       ),
-    ).toBe("kit.example.com does not answer (connection reset).");
+    ).toBe("kit.example.com does not answer (Error: connection reset).");
     // A drop after `nonce` already upgraded, so the CLI does not probe a spent Pass.
     const dropAfterNonce = (): FakeMachine => {
       const machine = fakeMachine(echoJob(0));
