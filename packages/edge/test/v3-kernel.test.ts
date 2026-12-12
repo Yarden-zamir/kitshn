@@ -3,6 +3,14 @@ import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import type { JsonObject } from "@kitshn/core";
 import {
+  HISTORY_CATEGORIES,
+  HISTORY_STATUSES,
+  hasStatus,
+  historySearch,
+  inCategory,
+  type HistoryResponse,
+} from "@kitshn/core/history";
+import {
   PENDING_ASKS_PER_CALLER,
   addMemberEdge,
   cfObjectsOfKind,
@@ -51,6 +59,7 @@ import {
 import { seedDemoV3, DEMO_OWNER_EMAIL } from "../src/v3/demo/seed.ts";
 import { fingerprintOf, newMachineKey, openJoin } from "@kitshn/core/machine";
 import { findLeaf, loadGraph } from "../src/v3/kernel/graph.ts";
+import { history } from "../src/v3/kernel/history.ts";
 import * as store from "../src/v3/db/store.ts";
 import { generateVapidJwk, vapidKey } from "../src/v3/kernel/push.ts";
 import type { AskView } from "../src/v3/kernel/asks.ts";
@@ -2999,6 +3008,130 @@ describe("parity routes", () => {
       expect((await request(object, "ana", `/api/history${query}`)).status, query).toBe(400);
   });
 
+  it("GET /api/history: empty filtered feeds avoid per-entry reads", async () => {
+    const object = await seed();
+    await inDb(object, async (sql) => {
+      const size = 200;
+      for (let i = 0; i < size; i++) {
+        putJob(sql, { ...job(String(i), "app", "succeeded", i), kind: "exec.run" });
+        sql.exec(
+          "INSERT INTO changes (at, member, summary, patch) VALUES (?, 'ana', 'card.move app', '[]')",
+          i,
+        );
+      }
+      const graph = loadGraph(sql);
+      for (const query of ["status=failed", "category=deploys"]) {
+        const cursors: SqlStorageCursor<Record<string, SqlStorageValue>>[] = [];
+        const tracked = new Proxy(sql, {
+          get(target, key) {
+            if (key !== "exec") return Reflect.get(target, key, target);
+            return (statement: string, ...args: SqlStorageValue[]) => {
+              const cursor = target.exec(statement, ...args);
+              cursors.push(cursor);
+              return cursor;
+            };
+          },
+        });
+        const response = history(new Request(`https://kit.example.com/api/history?${query}&counts=false`), {
+          sql: tracked,
+          graph,
+          viewer: "ana" as MemberId,
+          now: Date.now(),
+          includeChanges: true,
+          readsMap: true,
+          reach: [],
+        });
+        expect(await response.json(), query).toEqual({
+          items: [],
+          next: null,
+          includeChanges: true,
+          counts: null,
+        });
+        // Allow one scan each of Jobs and changes plus fixed SQLite overhead.
+        const reads = cursors.reduce((sum, cursor) => sum + cursor.rowsRead, 0);
+        expect(reads, query).toBeLessThan(size * 3);
+        expect(cursors.length, query).toBeLessThan(10);
+      }
+    });
+  });
+
+  it("GET /api/history: counts are optional on the first page only", async () => {
+    const { object } = await seedHistory();
+    expect(historySearch({ counts: false })).toBe("?counts=false");
+    expect(historySearch({ counts: true })).toBe("");
+    const first = await historyOf(object, "ana", "?limit=1");
+    expect(await historyOf(object, "ana", "?limit=1&counts=false")).toEqual({ ...first, counts: null });
+    expect(await historyOf(object, "ana", "?limit=1&counts=true")).toEqual(first);
+    const later = await historyOf(
+      object,
+      "ana",
+      `?counts=true&before=${encodeURIComponent(String(first.next))}`,
+    );
+    expect(later.counts).toBeNull();
+    expect((await request(object, "ana", "/api/history?counts=nope")).status).toBe(400);
+  });
+
+  it("GET /api/history: SQL filters agree with the visible feed across categories and statuses", async () => {
+    const { object, c1, c2, askId } = await seedHistory();
+    await inDb(object, (sql) => {
+      putJob(sql, { ...job("j-lost", "site", "lost", 3000), kind: "exec.run" });
+      putJob(sql, { ...job("j-active", "app", "queued", 3000), kind: "restart" });
+      sql.exec("UPDATE changes SET summary = 'release.deploy' WHERE id = ?", Number(c1));
+      sql.exec("UPDATE changes SET summary = 'release.deploy worker' WHERE id = ?", Number(c2));
+      sql.exec(
+        "INSERT INTO changes (at, member, summary, patch) VALUES (3000, 'ana', 'release.deploy_old', '[]')",
+      );
+      sql.exec(
+        "UPDATE asks SET created_at = 3000, spec = json_set(spec, '$.op', 'deploy.start') WHERE id = ?",
+        askId,
+      );
+    });
+    const { items, counts } = (await getJson<HistoryResponse>(object, "ana", "/api/history")).body;
+    expect(counts).toEqual({ running: 2, failed: 2 });
+    for (const category of HISTORY_CATEGORIES) {
+      for (const status of HISTORY_STATUSES) {
+        const query = historySearch({ category, status, counts: false });
+        const expected = items.filter((item) => inCategory(item, category) && hasStatus(item, status));
+        expect(await keysOf(object, "ana", query), query).toEqual(expected.map((item) => item.key));
+      }
+    }
+    const query = "?category=deploys&limit=1&counts=false";
+    const walked: string[] = [];
+    let before = "";
+    for (let i = 0; i <= items.length; i++) {
+      const page = await historyOf(object, "ana", query + before);
+      walked.push(...page.items.map((item) => item.key));
+      if (page.next === null) break;
+      before = `&before=${encodeURIComponent(page.next)}`;
+    }
+    expect(walked).toEqual([
+      "job:j-app",
+      "job:j-active",
+      `ask:${askId}`,
+      `change:${c2}`,
+      "job:j-site",
+      `change:${c1}`,
+    ]);
+    expect(await keysOf(object, "bob", "?category=deploys&counts=false")).toEqual(["job:j-site"]);
+    expect(await keysOf(object, "bob", "?status=failed&counts=false")).toEqual(["job:j-lost", "job:j-site"]);
+  });
+
+  it("GET /api/history: Undo checks later IDs even across filtered rows and out-of-order times", async () => {
+    const { object, c1, c2 } = await seedHistory();
+    await op(object, "ana", "card.set_data", { cardId: "app", notes: "new" });
+    await inDb(object, (sql) => {
+      sql.exec("UPDATE changes SET at = 4000, summary = 'release.deploy app' WHERE id = ?", Number(c1));
+      sql.exec("UPDATE changes SET summary = 'release.deploy worker' WHERE id = ?", Number(c2));
+    });
+    const page = await historyOf(object, "ana", "?category=deploys&counts=false");
+    expect(
+      page.items.filter((item) => item.kind === "change").map((item) => [item.key, item.undoable]),
+    ).toEqual([
+      [`change:${c1}`, false],
+      [`change:${c2}`, true],
+    ]);
+  });
+
   it("GET /api/history: filters by card, Room, actor, category, status and search", async () => {
     const { object, c1, c2, askId } = await seedHistory();
     expect(await keysOf(object, "ana", "?cardId=app")).toEqual(["job:j-app", `ask:${askId}`, `change:${c1}`]);
@@ -3052,6 +3185,11 @@ describe("parity routes", () => {
     expect([entry(denied)?.state, entry(denied)?.canceled]).toEqual(["denied", false]);
     expect([entry(canceled)?.state, entry(canceled)?.canceled]).toEqual(["denied", true]);
     expect(entry(expired)?.state).toBe("expired");
+    const failures = await historyOf(object, "ana", "?status=failed");
+    expect(failures.counts).toEqual({ running: 0, failed: 2 });
+    expect(failures.items.map((item) => item.key).sort()).toEqual([`ask:${denied}`, `ask:${expired}`].sort());
+    expect(await keysOf(object, "ana", "?status=running")).toEqual([]);
+    expect(await keysOf(object, "ana", "?category=executions")).not.toContain(`ask:${timed}`);
     // The caller reads no changes, so it sees its timed approval as an Ask.
     const mine = (await historyOf(object, "agent")).items;
     expect(mine.find((item) => item.key === `ask:${timed}`)?.state).toBe("approved");

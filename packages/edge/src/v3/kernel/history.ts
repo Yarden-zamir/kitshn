@@ -3,17 +3,21 @@
 import type { CapabilityKey, CapabilityRules } from "@kitshn/core";
 import {
   EVERYONE_MEMBER_ID,
-  JOB_STATES,
+  ACTIVE_JOB_STATES,
   jobExecution,
   type CardId,
   type Graph,
-  type JobState,
   type MemberId,
   type RoomId,
 } from "@kitshn/core";
 import * as store from "../db/store.ts";
+import { sqlList } from "../db/schema.ts";
 import {
   CHANGE_WORDS,
+  DEPLOY_CHANGE_OP,
+  DEPLOY_JOB_KINDS,
+  FAILED_ASK_STATES,
+  FAILED_JOB_STATES,
   HISTORY_CATEGORIES,
   HISTORY_QUERY_MAX,
   HISTORY_STATUSES,
@@ -114,19 +118,22 @@ function boundFor(source: Source, cursor: Cursor | null): Bound | null {
 }
 
 /** The SQL condition of a bound on the time column `at` and the id column `id`, and its arguments. */
-const boundSql = (at: string, id: string, bound: Bound | null): [string, unknown[]] =>
-  bound === null
-    ? ["1", []]
-    : [
-        `(${at} < ? OR (${at} = ? AND (? = 1 OR ${id} < ?)))`,
-        [bound.at, bound.at, bound.sameAt ? 1 : 0, bound.id],
-      ];
+function boundSql(at: string, id: string, bound: Bound | null): [string, unknown[]] {
+  if (bound === null) return ["1", []];
+  if (bound.id === null) return [`${at} ${bound.sameAt ? "<=" : "<"} ?`, [bound.at]];
+  return [`(${at}, ${id}) < (?, ?)`, [bound.at, bound.id]];
+}
 
-/** Reads one source page by page until `need` rows pass `keep`, or the rows run out. */
+interface Filter {
+  readonly category: HistoryCategory;
+  readonly status: HistoryStatus;
+}
+
+/** Reads one source page by page until `need` rows pass the filter, or the rows run out. */
 function scan<R extends { readonly at: number; readonly id: string | number }>(
   read: (bound: Bound | null) => R[],
   toItem: (row: R) => HistoryItem | null,
-  keep: (item: HistoryItem) => boolean,
+  filter: Filter,
   need: number,
   first: Bound | null,
 ): HistoryItem[] {
@@ -136,7 +143,8 @@ function scan<R extends { readonly at: number; readonly id: string | number }>(
     const rows = read(bound);
     for (const row of rows) {
       const item = toItem(row);
-      if (item !== null && keep(item)) out.push(item);
+      if (item !== null && inCategory(item, filter.category) && hasStatus(item, filter.status))
+        out.push(item);
       if (out.length >= need) return out;
     }
     const last = rows.at(-1);
@@ -153,6 +161,7 @@ interface Scope {
   readonly rooms: ReadonlySet<string> | null;
   readonly actor: string | null;
   readonly q: string | null;
+  readonly shownAsChange: (askId: string) => boolean;
 }
 
 function scopeRooms(graph: Graph, roomId: string | null): ReadonlySet<string> | null {
@@ -261,12 +270,11 @@ function laterTouches(sql: SqlStorage) {
   let low: number | null = null;
   return (change: StoredChange): boolean => {
     if (low !== null && change.id > low) return touchedLater(sql, change);
-    for (const row of sql.exec<{ patch: string }>(
-      "SELECT patch FROM changes WHERE id > ? AND (? IS NULL OR id <= ?)",
-      change.id,
-      low,
-      low,
-    ))
+    const later =
+      low === null
+        ? sql.exec<{ patch: string }>("SELECT patch FROM changes WHERE id > ?", change.id)
+        : sql.exec<{ patch: string }>("SELECT patch FROM changes WHERE id > ? AND id <= ?", change.id, low);
+    for (const row of later)
       for (const entry of safely(() => decodePatch(row.patch), [], "a later change")) keys.add(rowKey(entry));
     low = change.id;
     return change.patch.some((entry) => keys.has(rowKey(entry)));
@@ -308,20 +316,24 @@ function linkedAskOf({ sql, graph, viewer, now }: HistoryContext, summary: strin
 function changeItems(
   context: HistoryContext,
   scope: Scope,
-  keep: (item: HistoryItem) => boolean,
+  filter: Filter,
   need: number,
   cursor: Cursor | null,
 ) {
   const { sql, graph } = context;
   const touched = laterTouches(sql);
+  // Match changeOp even when an old summary has no text after the op.
+  const deploys = filter.category === "deploys";
   return scan<ChangeRow>(
     (bound) => {
       const [where, args] = boundSql("c.at", "c.id", bound);
       return sql
         .exec<ChangeRow>(
           `SELECT ${CHANGE_COLUMNS} FROM changes c WHERE ${where}
+           ${deploys ? "AND (c.summary = ? OR c.summary GLOB ?)" : ""}
            ORDER BY c.at DESC, c.id DESC LIMIT ?`,
           ...args,
+          ...(deploys ? [DEPLOY_CHANGE_OP, `${DEPLOY_CHANGE_OP} *`] : []),
           CHUNK,
         )
         .toArray();
@@ -361,7 +373,7 @@ function changeItems(
         linkedAsk,
       };
     },
-    keep,
+    filter,
     need,
     boundFor("change", cursor),
   );
@@ -372,12 +384,21 @@ function changeItems(
 function jobItems(
   context: HistoryContext,
   scope: Scope,
-  keep: (item: HistoryItem) => boolean,
+  filter: Filter,
   need: number,
   cursor: Cursor | null,
-  states: readonly JobState[] = JOB_STATES,
 ) {
   const { sql, graph, viewer, readsMap } = context;
+  const states =
+    filter.status === "failed"
+      ? [...FAILED_JOB_STATES]
+      : filter.status === "running"
+        ? ACTIVE_JOB_STATES
+        : null;
+  const kind =
+    filter.category === "deploys" || filter.category === "executions"
+      ? `AND kind ${filter.category === "deploys" ? "IN" : "NOT IN"} (${sqlList([...DEPLOY_JOB_KINDS])})`
+      : "";
   const reach = JSON.stringify(context.reach);
   const reachSet = new Set<string>(context.reach);
   const sees = (cardId: string) => readsMap || reachSet.has(cardId);
@@ -390,14 +411,14 @@ function jobItems(
           `SELECT id, created_at AS at FROM jobs
            WHERE (? = 1 OR card_id IN (SELECT value FROM json_each(?))
                   OR place_id IN (SELECT value FROM json_each(?)) OR caller = ?)
-             AND state IN (SELECT value FROM json_each(?))
+             ${states === null ? "" : `AND state IN (${sqlList(states)})`}
+             ${kind}
              AND ${where}
            ORDER BY created_at DESC, id DESC LIMIT ?`,
           readsMap ? 1 : 0,
           reach,
           reach,
           viewer,
-          JSON.stringify(states),
           ...args,
           CHUNK,
         )
@@ -449,7 +470,7 @@ function jobItems(
         },
       };
     },
-    keep,
+    filter,
     need,
     boundFor("job", cursor),
   );
@@ -469,28 +490,33 @@ const answeredByChange = (sql: SqlStorage): ReadonlySet<string> =>
 function askItems(
   context: HistoryContext,
   scope: Scope,
-  keep: (item: HistoryItem) => boolean,
+  filter: Filter,
   need: number,
   cursor: Cursor | null,
-  states: readonly store.Ask["state"][] = ["pending", "approved", "denied", "expired"],
 ) {
   const { sql, graph, viewer, now, includeChanges } = context;
-  const shownAsChange = includeChanges ? answeredByChange(sql) : new Set<string>();
+  // askState can turn a pending Ask into an expired one before the sweep.
+  const states =
+    filter.status === "failed"
+      ? ["pending", ...FAILED_ASK_STATES]
+      : filter.status === "running"
+        ? ["pending"]
+        : null;
   return scan<{ id: string; at: number }>(
     (bound) => {
       const [where, args] = boundSql("created_at", "id", bound);
       return sql
         .exec<{ id: string; at: number }>(
-          `SELECT id, created_at AS at FROM asks WHERE state IN (SELECT value FROM json_each(?)) AND ${where}
+          `SELECT id, created_at AS at FROM asks WHERE ${where}
+           ${states === null ? "" : `AND state IN (${sqlList(states)})`}
            ORDER BY created_at DESC, id DESC LIMIT ?`,
-          JSON.stringify(states),
           ...args,
           CHUNK,
         )
         .toArray();
     },
     (row): HistoryAskItem | null => {
-      if (shownAsChange.has(row.id)) return null;
+      if (scope.shownAsChange(row.id)) return null;
       const ask = store.getAsk(sql, row.id);
       if (ask === null) return null;
       // The rule of `GET /api/asks/<askId>`: the caller and those who answer it; an admin reads every Ask.
@@ -538,7 +564,7 @@ function askItems(
         expiresAt: ask.expiresAt,
       };
     },
-    keep,
+    filter,
     need,
     boundFor("ask", cursor),
   );
@@ -559,6 +585,7 @@ export function history(request: Request, context: HistoryContext): Response {
   const limit = rawLimit === null ? PAGE_DEFAULT : Number(rawLimit);
   const category = oneOf<HistoryCategory>(HISTORY_CATEGORIES, param("category"), "all");
   const status = oneOf<HistoryStatus>(HISTORY_STATUSES, param("status"), "all");
+  const counts = oneOf(["true", "false"], param("counts"), "true");
   const before = param("before");
   const cursor = before === null ? null : parseCursor(before);
   const q = param("q");
@@ -568,6 +595,7 @@ export function history(request: Request, context: HistoryContext): Response {
     limit > PAGE_MAX ||
     category === null ||
     status === null ||
+    counts === null ||
     (before !== null && cursor === null) ||
     (q !== null && q.length > HISTORY_QUERY_MAX)
   )
@@ -575,45 +603,50 @@ export function history(request: Request, context: HistoryContext): Response {
       400,
       "invalid",
       `limit is 1 to ${PAGE_MAX}; category is one of ${HISTORY_CATEGORIES.join(", ")}; status is one of ` +
-        `${HISTORY_STATUSES.join(", ")}; before is the next cursor of a page; q is at most ${HISTORY_QUERY_MAX} characters.`,
+        `${HISTORY_STATUSES.join(", ")}; counts is true or false; before is the next cursor of a page; q is at most ${HISTORY_QUERY_MAX} characters.`,
     );
+  // Share one lazy lookup across the page and both counts. Even a filtered-out change replaces its Ask.
+  let answered: ReadonlySet<string> | undefined;
   const scope: Scope = {
     cardId: param("cardId"),
     rooms: scopeRooms(context.graph, param("roomId")),
     actor: param("actor"),
     q: q === null ? null : q.toLowerCase(),
+    shownAsChange: (id) => context.includeChanges && (answered ??= answeredByChange(context.sql)).has(id),
   };
-  const keep = (item: HistoryItem) => inCategory(item, category) && hasStatus(item, status);
+  const filter: Filter = {
+    category,
+    status: category === "failures" && status === "all" ? "failed" : status,
+  };
+  const changes =
+    context.includeChanges &&
+    (status === "all" || status === "undoable") &&
+    category !== "executions" &&
+    category !== "failures";
+  const jobsOrAsks =
+    status !== "undoable" && category !== "map" && !(category === "failures" && status === "running");
   const need = limit + 1;
   const merged = [
-    ...(context.includeChanges ? changeItems(context, scope, keep, need, cursor) : []),
-    ...jobItems(context, scope, keep, need, cursor),
-    ...askItems(context, scope, keep, need, cursor),
+    ...(changes ? changeItems(context, scope, filter, need, cursor) : []),
+    ...(jobsOrAsks && category !== "access" ? jobItems(context, scope, filter, need, cursor) : []),
+    ...(jobsOrAsks ? askItems(context, scope, filter, need, cursor) : []),
   ].sort(compare);
   const items = merged.slice(0, limit);
   const last = items.at(-1);
-  const all = () => true;
+  const count = (status: "running" | "failed") => {
+    const filter = { category: "all", status } as const;
+    return (
+      jobItems(context, scope, filter, Infinity, null).length +
+      askItems(context, scope, filter, Infinity, null).length
+    );
+  };
   const answer: HistoryResponse = {
     items,
     next: merged.length > limit && last !== undefined ? cursorOf(last) : null,
     includeChanges: context.includeChanges,
     // The counts cover the whole scope, so a later page (`before`) leaves them to the first page.
     counts:
-      cursor !== null
-        ? null
-        : {
-            running:
-              jobItems(context, scope, all, Infinity, null, ["queued", "running"]).length +
-              askItems(context, scope, (item) => hasStatus(item, "running"), Infinity, null, ["pending"])
-                .length,
-            failed:
-              jobItems(context, scope, all, Infinity, null, ["failed", "lost"]).length +
-              askItems(context, scope, (item) => hasStatus(item, "failed"), Infinity, null, [
-                "pending",
-                "denied",
-                "expired",
-              ]).length,
-          },
+      cursor !== null || counts === "false" ? null : { running: count("running"), failed: count("failed") },
   };
   return Response.json(answer);
 }
