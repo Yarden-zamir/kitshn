@@ -74,6 +74,7 @@ describe("toAskView", () => {
         callerName: "bo",
         callerVerifier: null,
         pending: [{ requirement: room, needsPasskey: false }],
+        needsPasskey: false,
         cardId: null,
         cardName: null,
         roomId: "attic",

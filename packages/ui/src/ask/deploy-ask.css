@@ -108,7 +108,9 @@
   margin: 0;
   font-size: 0.8rem;
   font-weight: 700;
-  overflow-wrap: anywhere;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .deploy-btns {
   display: flex;

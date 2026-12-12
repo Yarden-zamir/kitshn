@@ -639,6 +639,7 @@ describe("plugins.list and state.read on the production Worker", () => {
       connected: true,
       protocol: "v3",
       version: "3.0.0",
+      os: "linux",
       plugins: [
         {
           name: "compose",

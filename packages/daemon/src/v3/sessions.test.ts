@@ -2,6 +2,8 @@ import type { JobId } from "@kitshn/core/client";
 import {
   INITIAL_CREDIT_BYTES,
   SESSION_CLOSE,
+  STREAM_WINDOW_BYTES,
+  STREAM_WINDOW_EXTRA,
   type SessionFrame,
   decodeFrame,
   encodeFrame,
@@ -281,6 +283,32 @@ describe("the session endpoint", () => {
   );
 
   it.skipIf(process.platform === "win32")(
+    "widens the stdin window of a process to STREAM_WINDOW_BYTES at the first stdin, never before it",
+    async () => {
+      const { port } = endpoint(() => ({ jobId: J("wide"), spec: run("wc -c", true) }));
+      const c = await client(port);
+      await c.ready();
+      // An older CLI drops a credit of a stream that it does not read yet, so none comes before stdin.
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(c.frames.filter((frame) => frame.channel === "credit")).toEqual([]);
+      // The first frame takes one byte of the first window and opens the rest, so the whole window fits at once, in
+      // a frame longer than the shim socket takes.
+      c.send({ channel: "stdin", stream: 0, bytes: new Uint8Array(1) });
+      c.send({ channel: "stdin", stream: 0, bytes: new Uint8Array(STREAM_WINDOW_BYTES - 1) });
+      c.send({ channel: "close", stream: 0 });
+      await c.ended;
+      expect(c.frames.find((frame) => frame.channel === "credit")).toEqual({
+        channel: "credit",
+        stream: 0,
+        bytes: STREAM_WINDOW_EXTRA,
+      });
+      expect(c.text("stdout").trim()).toBe(String(STREAM_WINDOW_BYTES));
+      expect(c.frames.find((frame) => frame.channel === "exit")).toMatchObject({ code: 0 });
+    },
+    SHIM.timeout,
+  );
+
+  it.skipIf(process.platform === "win32")(
     "closes with 4400 when the client sends more stdin than its credit",
     async () => {
       const { port } = endpoint(() => ({ jobId: J("cat"), spec: run("cat", true) }));
@@ -326,6 +354,12 @@ describe("the session endpoint", () => {
     c.send({ channel: "dial", stream: 1, port: echoPort });
     c.send({ channel: "stdin", stream: 1, bytes: new TextEncoder().encode("ping") });
     await until(() => c.text("stdout", 1) === "ping", "the echo");
+    // The daemon opened the window of the new stream before it took any of it.
+    expect(c.frames.find((frame) => frame.channel === "credit")).toEqual({
+      channel: "credit",
+      stream: 1,
+      bytes: STREAM_WINDOW_EXTRA,
+    });
     // The close of the client ends its direction; the echo ends too, and the daemon says so.
     c.send({ channel: "close", stream: 1 });
     await until(() => ended === 1, "the end of the TCP connection");
@@ -380,6 +414,7 @@ describe("the session endpoint", () => {
     await until(() => c.frames.some((frame) => frame.channel === "close" && frame.stream === 1), "the close");
     const frames = c.frames.filter((frame) => frame.stream === 1);
     expect(frames).toEqual([
+      { channel: "credit", stream: 1, bytes: STREAM_WINDOW_EXTRA },
       {
         channel: "exit",
         stream: 1,

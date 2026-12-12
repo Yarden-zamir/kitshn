@@ -13,7 +13,7 @@ class IdleSocket extends EventTarget {
   close() {}
 }
 
-it("renders the caller, target, Room, approver and reason with no read of /api/state", async () => {
+it("renders the caller, target, Room, approver and reason with no read of /api/state, and checks the passkey login", async () => {
   const fetch = vi.fn(
     routeFetch({ "/api/asks/pending": { asks: [askBody()] }, "/api/asks/ask-1": askBody() }),
   );
@@ -27,5 +27,8 @@ it("renders the caller, target, Room, approver and reason with no read of /api/s
   expect(screen.getByRole("button", { name: /^Approve · 1h/ })).toBeTruthy();
   const paths = fetch.mock.calls.map(([url]) => String(url));
   expect(paths).not.toContain("/api/state");
-  expect(new Set(paths)).toEqual(new Set(["/api/asks/pending", "/api/asks/ask-1"]));
+  // The Ask needs a passkey, so the page also checks the passkey login before the click.
+  expect(new Set(paths)).toEqual(
+    new Set(["/api/asks/pending", "/api/asks/ask-1", "/op/passkey/start?popup=1"]),
+  );
 });

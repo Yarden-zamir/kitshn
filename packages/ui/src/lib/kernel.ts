@@ -77,6 +77,8 @@ export interface KernelAsk {
   readonly requirements: readonly Requirement[];
   /** The requirements that only an `asks` Wire covers. */
   readonly pending: readonly { readonly requirement: Requirement; readonly needsPasskey: boolean }[];
+  /** The viewer's approval goes through the passkey route (K-1723): its own Wires or the pending ones need one. */
+  readonly needsPasskey: boolean;
   /** null: the Ask acts on a whole Room. */
   readonly cardId: string | null;
   readonly cardName: string | null;
@@ -159,6 +161,7 @@ export function decodeAsk(value: unknown): KernelAsk {
     (value.chosenDuration === null || isDuration(value.chosenDuration)) &&
     typeof value.createdAt === "number" &&
     typeof value.expiresAt === "number" &&
+    typeof value.needsPasskey === "boolean" &&
     ASK_STATES.some((state) => state === value.state) &&
     Array.isArray(value.requirements) &&
     value.requirements.every(isRequirement) &&
