@@ -172,7 +172,8 @@
   position: fixed;
   z-index: 95;
   left: 50%;
-  bottom: 16px;
+  /* The map raises it above its pick bar and phone pager (rooms.css). */
+  bottom: var(--toast-bottom, 16px);
   translate: -50% 0;
   display: grid;
   gap: 8px;
