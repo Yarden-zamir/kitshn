@@ -2,9 +2,10 @@ import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../app/App.tsx";
-import { buildGraph, type RoomId } from "@kitshn/core/client";
+import { buildGraph, cardTarget, targetKey, type Card, type RoomId } from "@kitshn/core/client";
 import { demoGraph, demoRoomsSource } from "./demo.ts";
 import { FolderFace, RESIZE_TIP, folderSlots } from "./RoomCard.tsx";
+import { createSiteMetaStore } from "./site-meta.ts";
 
 beforeEach(() => localStorage.clear());
 
@@ -120,10 +121,13 @@ describe("Folder face", () => {
   const g = buildGraph(demoGraph(Date.UTC(2026, 11, 1)));
   const folder = g.rooms.get("previews" as RoomId)!;
   const cards = [...g.cards.values()].slice(0, 5);
+  const emptySiteMeta = () => createSiteMetaStore(() => new Promise(() => {}));
 
   it("fills the density slots of its footprint, and the last slot counts the cards that do not fit", () => {
     expect([1, 2, 3].map(folderSlots)).toEqual([1, 3, 4]);
-    const { container } = render(<FolderFace room={folder} cards={cards} w={2} h={1} />);
+    const { container } = render(
+      <FolderFace room={folder} cards={cards} w={2} h={1} siteMeta={emptySiteMeta()} display={{}} />,
+    );
     const slots = [...container.querySelectorAll<HTMLElement>(".folder-slot")];
     expect(slots.map((slot) => slot.dataset.folderCard ?? slot.textContent)).toEqual([
       cards[0]!.id,
@@ -133,10 +137,108 @@ describe("Folder face", () => {
   });
 
   it("shows the 2×2 preview and the count at 1×1", () => {
-    const { container } = render(<FolderFace room={folder} cards={cards} w={1} h={1} />);
+    const { container } = render(
+      <FolderFace room={folder} cards={cards} w={1} h={1} siteMeta={emptySiteMeta()} display={{}} />,
+    );
     expect(container.querySelector(".folder-slots")).toBeNull();
     expect(container.querySelector(".folder-mini")).toBeTruthy();
     expect(container.querySelector(".folder-count")?.textContent).toBe("5");
+  });
+
+  it("renders site favicons in 1×1 previews, larger slots and overflow previews, and respects iconMode: type", () => {
+    const siteCards: Card[] = [
+      g.cards.get("trek-site" as Card["id"])!,
+      g.cards.get("riffle" as Card["id"])!,
+      g.cards.get("docs" as Card["id"])!,
+      g.cards.get("studio" as Card["id"])!,
+    ];
+    const fetchMeta = vi.fn(() => new Promise<never>(() => {}));
+    const siteMeta = createSiteMetaStore(fetchMeta);
+    siteMeta.seed([
+      {
+        cardId: "trek-site",
+        address: "trek.example.com",
+        meta: {
+          cardId: "trek-site",
+          url: "https://trek.example.com/",
+          title: "Trek",
+          description: null,
+          ogImage: null,
+          faviconUrl: "https://trek.example.com/favicon.ico",
+          frameable: true,
+          frameReason: null,
+          checkedAt: 1,
+        },
+      },
+      {
+        cardId: "riffle",
+        address: "riffle.example.com",
+        meta: {
+          cardId: "riffle",
+          url: "https://riffle.example.com/",
+          title: "Riffle",
+          description: null,
+          ogImage: null,
+          faviconUrl: "https://riffle.example.com/favicon.ico",
+          frameable: true,
+          frameReason: null,
+          checkedAt: 1,
+        },
+      },
+      {
+        cardId: "docs",
+        address: "docs.example.com",
+        meta: {
+          cardId: "docs",
+          url: "https://docs.example.com/",
+          title: "Docs",
+          description: null,
+          ogImage: null,
+          faviconUrl: "https://docs.example.com/favicon.ico",
+          frameable: false,
+          frameReason: null,
+          checkedAt: 1,
+        },
+      },
+    ]);
+
+    const display = {
+      [targetKey(cardTarget("riffle" as Card["id"]))]: { iconMode: "type" as const },
+    };
+
+    // 1×1 mini 2×2 grid: trek-site and docs show favicons, riffle uses its type glyph (iconMode: "type").
+    const mini = render(
+      <FolderFace room={folder} cards={siteCards} w={1} h={1} siteMeta={siteMeta} display={display} />,
+    );
+    const miniFavicons = [...mini.container.querySelectorAll<HTMLImageElement>(".folder-mini img.favicon")];
+    expect(miniFavicons.map((img) => img.src)).toEqual([
+      "https://trek.example.com/favicon.ico",
+      "https://docs.example.com/favicon.ico",
+    ]);
+    mini.unmount();
+
+    // 2×1 folder (capacity 3 -> 2 direct slots + 1 overflow mini for docs & studio):
+    // trek-site shows its favicon in its slot, riffle obeys iconMode: "type", and docs shows its favicon in "+2".
+    const wide = render(
+      <FolderFace room={folder} cards={siteCards} w={2} h={1} siteMeta={siteMeta} display={display} />,
+    );
+    const trekSlot = wide.container.querySelector('[data-folder-card="trek-site"]');
+    const riffleSlot = wide.container.querySelector('[data-folder-card="riffle"]');
+    const moreSlot = wide.container.querySelector(".folder-slot.more");
+    expect(trekSlot?.querySelector<HTMLImageElement>("img.favicon")?.src).toBe(
+      "https://trek.example.com/favicon.ico",
+    );
+    expect(riffleSlot?.querySelector("img.favicon")).toBeNull();
+    expect(moreSlot?.querySelector<HTMLImageElement>(".folder-mini img.favicon")?.src).toBe(
+      "https://docs.example.com/favicon.ico",
+    );
+
+    // A broken favicon inside a Folder falls back to the type glyph.
+    const trekFavicon = trekSlot?.querySelector<HTMLImageElement>("img.favicon");
+    expect(trekFavicon).toBeTruthy();
+    fireEvent.error(trekFavicon!);
+    expect(trekSlot?.querySelector("img.favicon")).toBeNull();
+    expect(trekSlot?.querySelector(".tile-icon svg")).toBeTruthy();
   });
 });
 

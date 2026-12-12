@@ -41,6 +41,7 @@ const LOOKS: Partial<Record<string, { readonly icon: IconName; readonly label: s
   "site.static": { icon: "globe", label: "Static site" },
   "site.live": { icon: "plug", label: "Live site" },
   "repo.group": { icon: "branch", label: "Repository group" },
+  "external:t3": { icon: "bot", label: "T3 Code" },
   "external:t3code": { icon: "bot", label: "T3 Code" },
   "t3.app": { icon: "bot", label: "T3 Code app" },
   "t3-app": { icon: "bot", label: "T3 Code app" },
