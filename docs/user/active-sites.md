@@ -13,6 +13,8 @@ An Active Site is a `site` card with a small backend at `/_kitshn/*` on its own 
   - `everyone` with `use`: anyone writes. An anonymous visitor has no principal, so `author` rules and personal keys (`kv/me/*`) never match them.
   - No `everyone` Wire: the whole host is private behind Access.
 - `kitshn deploy` publishes the files, then sends the Active Site fields of the recipe with `site.configure`. A recipe with no Active Site field leaves the config of the card as it is.
+- On the edge, a new collection row and its `site.submitted` event share one transaction. A successful write confirms the row. [Event handlers](events.md) run separately.
+- If delivery to the kernel stops, the site retries with the original event ID and time. If the event budget runs out, the site resumes at midnight UTC. Machine sites and local previews publish no `site.submitted` events.
 - `kitshn try` runs the same routes on your computer with local data. See [Try it locally](#try-it-locally).
 
 ## The recipe
@@ -380,15 +382,29 @@ kitshn.kv("status").subscribe(({ value }) => {
 
 ## Try it locally
 
-`kitshn try` runs an Active Site on `127.0.0.1` with no kitshn server and no Cloudflare call:
+Run `kitshn try` with Node 22.13 or later. It serves your site on `127.0.0.1` without a kitshn server or a Cloudflare account.
 
 ```sh
 kitshn try --port 8787
 ```
 
-- kitshn answers `/_kitshn/*` itself, with the same routes, checks and answers as the Worker. `wrangler dev` serves the files behind it.
-- The data lives in a SQLite file with the tables of `SiteDO`, so named queries run as they do on Cloudflare. The data goes when `try` stops.
-- You are one signed-in person, `local-dev` ("Local Dev"), with `control`.
-- A hook, an op button or a notification prints what it would send and answers as the Worker does. A `queue` hook answers `202 { deliveryId, status: "queued" }`, then sends a live `hook` event with `delivered`. Crons run on their schedule.
-- An inbound webhook with `secretStore` compares the token with the value of its key in `.env.local` or `--env KEY=VALUE`.
-- `try` does not check Access, Wires, rate limits, Turnstile or a Pause. It needs Node 22.13 or later (`node:sqlite`).
+The default test Member has `use`. To check another permission, stop the preview and set `KITSHN_TRY_AS` when you start it again.
+
+```sh
+KITSHN_TRY_AS=view kitshn try --port 8787
+```
+
+| `KITSHN_TRY_AS` | What the site sees |
+| --- | --- |
+| `anonymous` | An anonymous visitor with `view` and no personal keys. |
+| `view` | A signed-in Member with read access. |
+| `use` | A signed-in Member who can write subject to the row and upload rules. |
+| `owner` | A Member with `control`. A rule of `none` still denies access. |
+| `expired` | A signed-in Member whose grant expired, with no other access. |
+| `paused` | A Member with `use` on a public site during a Pause. Reads work and writes return 503. |
+
+The preview uses the same routes, CSRF checks, rate limits and data rules as the edge. It uses local SQLite and files. When you stop it, kitshn removes the data. Each identity represents the result of a permission check. The preview reads no live Wires.
+
+For an inbound webhook with `secretStore`, set its key in `.env.local` or pass `--env KEY=VALUE`. A webhook with `auth: "wire"` uses the test Member.
+
+Test Access login and logout, outgoing hooks, Turnstile, op buttons, Asks and Web Push on the edge. After local checks pass, these routes return `501 unsupported`. The preview warns about crons at startup and skips them.

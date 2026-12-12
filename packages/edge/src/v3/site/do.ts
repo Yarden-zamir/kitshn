@@ -6,7 +6,6 @@ import {
   MAX_CRONS,
   nextCronTime,
   retryDelayMs,
-  type ActiveSiteBackend,
   type CronFire,
   type CronSchedule,
   type DeliveryOutcome,
@@ -32,6 +31,16 @@ import {
   type SqlParam,
   type UploadDeleteResult,
 } from "@kitshn/core/active-site";
+import type { JobCause } from "../db/store.ts";
+import {
+  OUTBOX_SCHEMA,
+  drainSubmissions,
+  nextSubmission,
+  recordSubmission,
+  type EdgeSiteBackend,
+  type SiteSubmission,
+  type SubmissionReply,
+} from "./submissions.ts";
 import type { Level } from "@kitshn/core";
 import { DELIVERY_ID_HEADER, deliver, type Fetch } from "../shared/site-hooks.ts";
 import { SiteData, type LiveSocket } from "../shared/site-data.ts";
@@ -130,6 +139,7 @@ const deliveryOf = (row: Omit<DeliveryRow, "payload_json">): HookDelivery => ({
 
 /** The kernel calls of the alarm: where a hook goes now, and what a cron sends now, read fresh from the map. */
 interface HookResolver {
+  publishSiteSubmission(event: SiteSubmission): Promise<SubmissionReply>;
   resolveHook(siteId: string, hook: string, withTurnstile: boolean): Promise<HookResolution>;
   resolveCron(siteId: string, name: string, scheduledAt: number): Promise<CronFire | "paused" | null>;
 }
@@ -137,8 +147,6 @@ interface HookResolver {
 /** A socket attachment stays far below the 16 KiB limit: V8 may keep a string at 2 bytes per UTF-16 unit. */
 const ATTACHMENT_MAX_BYTES = 8 * 1024;
 const NAME_MAX_CHARS = 80;
-/** A client message is a small command; anything larger is ignored. */
-const MESSAGE_MAX_CHARS = 1024;
 
 const LEVELS: readonly unknown[] = ["view", "use", "control"] satisfies Level[];
 const levelOf = (value: unknown): Level | null => (LEVELS.includes(value) ? (value as Level) : null);
@@ -185,6 +193,7 @@ export class SiteDO extends DurableObject {
   constructor(ctx: DurableObjectState, env: unknown) {
     super(ctx, env as never);
     ctx.storage.sql.exec(CRON_SCHEMA);
+    ctx.storage.sql.exec(OUTBOX_SCHEMA);
     this.data = new SiteData(
       {
         all: (text, ...params) => ctx.storage.sql.exec(text, ...params).toArray() as never,
@@ -213,8 +222,21 @@ export class SiteDO extends DurableObject {
     return this.data.listRows(query);
   }
 
-  async writeRow(write: RowWrite): Promise<RowWriteResult> {
-    return this.data.writeRow(write);
+  async writeRow(write: RowWrite, siteId: string, cause: JobCause | null): Promise<RowWriteResult> {
+    if (write.change.kind !== "create") return this.data.writeRow(write);
+    const storage = this.ctx.storage;
+    // SQLite-backed storage includes SQL and the alarm in the same transaction. A failed wake rolls back both rows.
+    const result = await storage.transaction(async () => {
+      const written = this.data.writeRow(write, (row) => recordSubmission(storage.sql, siteId, row, cause));
+      if (!written.ok) return written;
+      const current = await storage.getAlarm();
+      const due = nextSubmission(storage.sql);
+      if (due === null) throw new Error("Missing site submission.");
+      if (current === null || current > due) await storage.setAlarm(due);
+      return written;
+    });
+    if (result.ok && result.row !== null) this.data.rowCreated(result.row, write.guard.read);
+    return result;
   }
 
   async runQuery(
@@ -266,6 +288,7 @@ export class SiteDO extends DurableObject {
     this.inflight.clear();
     this.data.reset();
     this.ctx.storage.sql.exec(CRON_SCHEMA);
+    this.ctx.storage.sql.exec(OUTBOX_SCHEMA);
   }
 
   // ── Hooks ──────────────────────────────────────────────────────────────────
@@ -498,7 +521,7 @@ export class SiteDO extends DurableObject {
     if (!outcome.ok) console.warn(`v3 site cron ${row.name} got ${outcome.status ?? outcome.error}`);
   }
 
-  /** The alarm tries every due call (at most `ATTEMPTS_PER_RUN`) and runs every due cron, then plans the next one. */
+  /** Share one alarm between bounded batches of hook calls and submissions, and all due crons. */
   override async alarm(): Promise<void> {
     const now = Date.now();
     const due = this.ctx.storage.sql
@@ -510,16 +533,28 @@ export class SiteDO extends DurableObject {
       .toArray()
       .filter((row) => !this.inflight.has(row.id))
       .slice(0, ATTEMPTS_PER_RUN);
-    await Promise.all([...due.map((row) => this.attempt(row)), this.runCrons(now)]);
-    await this.schedule();
+    const sql = this.ctx.storage.sql;
+    const pending = nextSubmission(sql);
+    const safety = pending !== null && pending <= now ? now + SAFETY_ALARM_MS : null;
+    if (safety !== null) await this.ctx.storage.setAlarm(safety);
+    try {
+      await Promise.all([
+        ...due.map((row) => this.attempt(row)),
+        this.runCrons(now),
+        drainSubmissions(sql, (event) => this.resolver().publishSiteSubmission(event), ATTEMPTS_PER_RUN),
+      ]);
+    } finally {
+      await this.schedule(safety);
+    }
   }
 
   /**
-   * K-1302: one alarm, for the next due call that no attempt holds or the next cron run, whichever comes first. A call
+   * K-1302: one alarm for the next due hook, submission or cron. A call
    * under way keeps its due time, so a restart in the middle of an attempt tries it again (at least once, never lost);
    * while one runs, a safety alarm stays.
    */
-  private async schedule(): Promise<void> {
+  private async schedule(replaceSafety: number | null = null): Promise<void> {
+    const current = await this.ctx.storage.getAlarm();
     const waiting = this.ctx.storage.sql
       .exec<{ id: string; next_retry_at: number | null }>(
         `SELECT id, next_retry_at FROM hook_deliveries WHERE ${PENDING}`,
@@ -534,14 +569,16 @@ export class SiteDO extends DurableObject {
     const [cron] = this.ctx.storage.sql
       .exec<{ next: number | null }>("SELECT MIN(next_run_at) AS next FROM cron_state")
       .toArray();
-    const times = [waiting, safety, cron?.next ?? null].filter((time): time is number => time !== null);
+    const times = [waiting, safety, cron?.next ?? null, nextSubmission(this.ctx.storage.sql)].filter(
+      (time): time is number => time !== null,
+    );
     const next = times.length === 0 ? null : Math.min(...times);
-    const current = await this.ctx.storage.getAlarm();
     if (next === null) {
       if (current !== null) await this.ctx.storage.deleteAlarm();
       return;
     }
-    if (current === null || next < current) await this.ctx.storage.setAlarm(next);
+    if (current === null || next < current || current === replaceSafety)
+      await this.ctx.storage.setAlarm(next);
   }
 
   /**
@@ -675,14 +712,7 @@ export class SiteDO extends DurableObject {
 
   /** `{"type":"ping"}` answers the sender with the presence; nothing else from a client counts. */
   override async webSocketMessage(socket: WebSocket, data: string | ArrayBuffer): Promise<void> {
-    if (typeof data !== "string" || data.length > MESSAGE_MAX_CHARS) return;
-    let type: unknown;
-    try {
-      type = (JSON.parse(data) as { type?: unknown }).type;
-    } catch {
-      return;
-    }
-    if (type === "ping") this.data.sendPresence(undefined, [liveSocket(socket)]);
+    this.data.message(liveSocket(socket), data);
   }
 
   override async webSocketClose(socket: WebSocket): Promise<void> {
@@ -721,7 +751,7 @@ const liveSocket = (socket: WebSocket): LiveSocket => ({
 export function cloudflareSiteBackend(
   namespace: DurableObjectNamespace<SiteDO>,
   cardId: string,
-): ActiveSiteBackend {
+): EdgeSiteBackend {
   // The RPC stub types recurse through `Json`, which TypeScript cannot follow; the methods of `SiteDO` are the contract.
   const stub = namespace.getByName(cardId) as unknown as Pick<
     SiteDO,
@@ -752,7 +782,7 @@ export function cloudflareSiteBackend(
     replay: (id) => stub.replay(id),
     getRow: (collection, id) => stub.getRow(collection, id),
     listRows: (query) => stub.listRows(query),
-    writeRow: (write) => stub.writeRow(write),
+    writeRow: (write, cause = null) => stub.writeRow(write, cardId, cause),
     runQuery: (sql, params) => stub.runQuery(sql, params),
     recordUpload: (upload, maxTotalBytes) => stub.recordUpload(upload, maxTotalBytes),
     getUpload: (id) => stub.getUpload(id),

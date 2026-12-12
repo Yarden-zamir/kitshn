@@ -10,6 +10,7 @@ import {
   type Level,
   type MemberId,
 } from "@kitshn/core";
+import type { EdgeSiteBackend } from "../site/submissions.ts";
 import { Schema } from "effect";
 import { secretReadOp } from "@kitshn/core";
 import {
@@ -59,7 +60,7 @@ import {
 
 export interface SiteConfig {
   readonly cards: CardReader;
-  readonly backend: (cardId: CardId) => ActiveSiteBackend;
+  readonly backend: (cardId: CardId) => EdgeSiteBackend;
   /** The principal id that a write records for a caller leaf (`principalOf`); null for `everyone`. */
   readonly principalOf: (memberId: MemberId) => string | null;
   /** The highest full level of a caller leaf on a card (as `/_kitshn/me` shows it), or null with none. */
@@ -68,13 +69,6 @@ export interface SiteConfig {
   readonly memberExists: (memberId: string) => boolean;
   /** Writes `active` into the card body as a recorded change, and runs the reconciler for the split login app. */
   readonly configure: (cardId: CardId, active: ActiveConfig, memberId: MemberId) => Promise<string>;
-  /** A row was added (`site.submitted`); `cause` is the delivery of an `op` handler that added it. */
-  readonly submitted?: (
-    cardId: CardId,
-    collection: string,
-    rowId: string,
-    cause: { readonly deliveryId: string; readonly depth: number } | null,
-  ) => void;
 }
 
 /** `state` is the document of `/_kitshn/state`; any other key is a shared KV key. */
@@ -249,7 +243,7 @@ export function sitePlugin(config: SiteConfig): Plugin {
    * The `SiteDO` of a site on place-edge. Known limit: the data of a site on a machine lives in its `site.db`, which
    * only its `/_kitshn/*` routes and its backups reach, so these ops refuse it. Revisit when an owner needs them there.
    */
-  function backendOf(cardId: CardId): ActiveSiteBackend {
+  function backendOf(cardId: CardId): EdgeSiteBackend {
     const { card } = readWorkload(config.cards, cardId, ["site"], Schema.Unknown);
     if (card.placeId !== PLACE_EDGE_ID)
       throw new PluginError(
@@ -506,18 +500,17 @@ export function sitePlugin(config: SiteConfig): Plugin {
           const allow =
             input.action === "create" ? rules.create : input.action === "patch" ? rules.update : rules.delete;
           const ifVersion = input.action === "create" ? undefined : input.ifVersion;
-          const result = await backendOf(input.cardId).writeRow({
-            collection: input.collection,
-            change,
-            ifMatch: ifMatchOf(ifVersion),
-            guard: { caller: ruleCaller(context, input.cardId, "use"), allow, read: rules.read },
-            indexes,
-          });
-          if (result.ok) {
-            if (input.action === "create" && result.row !== null)
-              config.submitted?.(input.cardId, input.collection, result.row.id, context.caller.cause ?? null);
-            return { row: result.row };
-          }
+          const result = await backendOf(input.cardId).writeRow(
+            {
+              collection: input.collection,
+              change,
+              ifMatch: ifMatchOf(ifVersion),
+              guard: { caller: ruleCaller(context, input.cardId, "use"), allow, read: rules.read },
+              indexes,
+            },
+            context.caller.cause ?? null,
+          );
+          if (result.ok) return { row: result.row };
           switch (result.reason) {
             case "refused":
               throw new PluginError(

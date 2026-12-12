@@ -19,6 +19,7 @@ import {
   rowData,
   ruleAllows,
   viewOf,
+  type ActiveSiteBackend,
   type Json,
   type KvEntry,
   type KvWrite,
@@ -221,11 +222,13 @@ export class SiteData {
   /** The fields whose expression index this instance made already, so a read costs no `CREATE INDEX`. */
   readonly #indexed = new Set<string>();
 
-  /** `sockets` lists the open live sockets of the site each time an event goes out. */
-  constructor(
-    readonly sql: SiteSql,
-    private readonly sockets: () => readonly LiveSocket[],
-  ) {
+  readonly sql: SiteSql;
+  /** Open live sockets at the time of each event. */
+  private readonly sockets: () => readonly LiveSocket[];
+
+  constructor(sql: SiteSql, sockets: () => readonly LiveSocket[]) {
+    this.sql = sql;
+    this.sockets = sockets;
     for (const schema of DATA_SCHEMAS) sql.all(schema);
   }
 
@@ -371,8 +374,20 @@ export class SiteData {
     return { rows, cursor: more ? encodeCursor(offset + rows.length) : null };
   }
 
-  /** One row write. The guard, the precondition and the write run with no await between them. */
-  writeRow(write: RowWrite): RowWriteResult {
+  /** Notify readers once the site transaction commits. */
+  rowCreated(row: SiteRow, read: RowRule): void {
+    this.#broadcastRow(
+      { type: "row", collection: row.collection, id: row.id, action: "create", row },
+      read,
+      row.createdBy,
+    );
+  }
+
+  /** The edge records a submission in its transaction and defers the live event until it commits. */
+  writeRow(
+    write: RowWrite,
+    onCreate: (row: SiteRow) => void = (row) => this.rowCreated(row, write.guard.read),
+  ): RowWriteResult {
     const { collection, change, ifMatch, guard } = write;
     this.#ensureIndexes(write.indexes);
     const now = Date.now();
@@ -393,6 +408,15 @@ export class SiteData {
         };
       const data = rowData(change.data);
       if ("problem" in data) return { ok: false, reason: data.reason, message: data.problem };
+      const row: SiteRow = {
+        collection,
+        id,
+        data: data.data,
+        version: 1,
+        createdBy: by,
+        createdAt: now,
+        updatedAt: now,
+      };
       this.sql.all(
         `INSERT INTO rows (collection, id, data_json, version, created_by, created_at, updated_at)
          VALUES (?, ?, ?, 1, ?, ?, ?)`,
@@ -403,8 +427,7 @@ export class SiteData {
         now,
         now,
       );
-      const row = this.getRow(collection, id) as SiteRow;
-      this.#broadcastRow({ type: "row", collection, id, action: "create", row }, guard.read, row.createdBy);
+      onCreate(row);
       return { ok: true, row };
     }
     const current = this.getRow(collection, change.id);
@@ -670,6 +693,19 @@ export class SiteData {
 
   // ── Live ───────────────────────────────────────────────────────────────────
 
+  /** Plain pings keep the connection open. A JSON ping asks for the current presence. */
+  message(socket: LiveSocket, message: unknown): void {
+    if (typeof message !== "string" || message.length > 1024) return;
+    if (message === "ping") return socket.send("pong");
+    let type: unknown;
+    try {
+      type = (JSON.parse(message) as { type?: unknown }).type;
+    } catch {
+      return;
+    }
+    if (type === "ping") this.sendPresence(undefined, [socket]);
+  }
+
   /** Why a new socket of `viewer` may not open now (a 429 text), or null. */
   admitProblem(viewer: LiveViewer): string | null {
     const open = this.sockets();
@@ -750,4 +786,30 @@ export class SiteData {
     const text = JSON.stringify(message);
     for (const socket of this.sockets()) if (receives(socket.viewer, message.scope)) send(socket, text);
   }
+}
+
+/** Node and Bun both serve local SQLite. Each transport finishes its own WebSocket upgrade. */
+export abstract class DiskSiteBackend implements ActiveSiteBackend {
+  abstract readonly data: SiteData;
+  abstract readonly live: ActiveSiteBackend["live"];
+  read = async (scope: string, key: string) => this.data.read(scope, key);
+  write: ActiveSiteBackend["write"] = async (write) => this.data.write(write);
+  rateLimit: ActiveSiteBackend["rateLimit"] = async (buckets, windowSec) =>
+    this.data.rateLimit(buckets, windowSec);
+  getRow: ActiveSiteBackend["getRow"] = async (collection, id) => this.data.getRow(collection, id);
+  listRows: ActiveSiteBackend["listRows"] = async (query) => this.data.listRows(query);
+  writeRow: ActiveSiteBackend["writeRow"] = async (write) => this.data.writeRow(write);
+  runQuery: ActiveSiteBackend["runQuery"] = async (sql, params) => this.data.runQuery(sql, params);
+  recordUpload: ActiveSiteBackend["recordUpload"] = async (upload, maxTotalBytes) =>
+    this.data.recordUpload(upload, maxTotalBytes);
+  getUpload: ActiveSiteBackend["getUpload"] = async (id) => this.data.getUpload(id);
+  deleteUpload: ActiveSiteBackend["deleteUpload"] = async (id, rule, caller) =>
+    this.data.deleteUpload(id, rule, caller);
+  uploadStats: ActiveSiteBackend["uploadStats"] = async () => this.data.uploadStats();
+  exportSite: ActiveSiteBackend["exportSite"] = async () => this.data.exportSite();
+  importSite: ActiveSiteBackend["importSite"] = async (snapshot) => this.data.importSite(snapshot);
+  // Disk backends have no hook delivery service.
+  enqueue: ActiveSiteBackend["enqueue"] = async () => null;
+  deliveries: ActiveSiteBackend["deliveries"] = async () => [];
+  replay: ActiveSiteBackend["replay"] = async () => null;
 }

@@ -12,7 +12,7 @@ import { WORKER_ASSETS } from "../recipe.ts";
 import { SOCAT_IMAGE, WRANGLER, freePort, pickApp } from "../try.ts";
 import { Schema } from "effect";
 import { ActiveConfigSchema, hasActiveFeatures } from "@kitshn/core/active-site";
-import { LOCAL_CALLER, startActiveTry } from "./active-try.ts";
+import { startActiveTry } from "./active-try.ts";
 import { localEnvValue } from "./env.ts";
 import { pluginFieldOf, type App, type Apps } from "./recipe.ts";
 
@@ -497,6 +497,7 @@ export async function tryApp(apps: Apps, options: TryOptions, io: TryIo, deps: T
     if (active !== null) {
       const front = await startActiveTry({
         config: active,
+        identity: process.env.KITSHN_TRY_AS ?? "use",
         cardId: app.card ?? key,
         dataDir: join(root, "site"),
         secrets: values,
@@ -506,7 +507,7 @@ export async function tryApp(apps: Apps, options: TryOptions, io: TryIo, deps: T
       });
       run.cleanups.push(front.close);
       io.out(
-        `kitshn: ${key} answers /_kitshn/ here with local data, as ${LOCAL_CALLER.name} with control; hooks, op buttons and notifications print instead of going out.`,
+        `kitshn: ${key} answers /_kitshn/ here with local data, as ${front.site.visit.caller.leafId} (${front.site.visit.caller.level ?? "no grant"}). Hooks, op buttons and notifications need place-edge.`,
       );
     }
     const cf = app["cf-app"];
