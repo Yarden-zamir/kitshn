@@ -41,3 +41,20 @@ export const DEPLOY_REDEPLOY_ASK = {
 /** The command that a person runs when kitshn cannot redeploy an app by itself. */
 export const redeployCommand = (appKey: string | null) =>
   appKey === null ? "kitshn deploy" : `kitshn deploy --app ${appKey}`;
+
+/** A Site artifact identifies the bytes at each visible path. Machine tar headers vary between builds. */
+export interface SiteArtifactFile {
+  readonly path: string;
+  readonly sha256: string;
+}
+
+export const SITE_RELEASE_STATES = ["staging", "activating", "routing", "cleanup", "confirmed"] as const;
+export type SiteReleaseState = (typeof SITE_RELEASE_STATES)[number];
+
+export interface SiteRelease {
+  readonly revision: string;
+  readonly state: SiteReleaseState;
+  readonly placeId: string;
+  readonly manifestDigest: string;
+  readonly artifactDigest: string;
+}

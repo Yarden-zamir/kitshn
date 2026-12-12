@@ -1,3 +1,4 @@
+import { skillText } from "../skill.ts";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -63,6 +64,15 @@ async function cli(
 ) {
   server = await fakeKitshn((call) => {
     const reply = answer(call);
+    if (
+      (reply.json as { ok?: boolean })?.ok &&
+      (call.path === "/op/release.deploy" || call.path === "/op/release.activate")
+    )
+      return run({
+        revision: "rev-1",
+        placeId: "place-edge",
+        state: call.path === "/op/release.deploy" ? "staging" : "confirmed",
+      });
     const data = (reply.json as { data?: { zones?: unknown } })?.data;
     if (call.path === "/op/subscriptions.list" && !Object.hasOwn(data ?? {}, "subscriptions"))
       return run({ subscriptions: [] });
@@ -83,12 +93,17 @@ async function cli(
 
 const op = (name: string) => server.calls.find((call) => call.path === `/op/${name}`);
 
+it("writes the exact bundled skill without contacting a server", async () => {
+  expect(await cli(["skill", "show"], () => run(null))).toBe(EXIT.ok);
+  expect(bytes).toEqual(skillText());
+  expect(server.calls).toHaveLength(0);
+});
 describe("kitshn check", () => {
   it("runs the recipe and prints each app's plugin and card, with no server", async () => {
     files({ "kitshn.recipe.ts": recipe(`{ web: site({ output: "dist" }) }`) });
     expect(await cli(["check"], () => run(null))).toBe(EXIT.ok);
     // A site with no card is found or made by its first deploy, as a compose or cf-app app.
-    expect(out).toEqual(["web: files → (found or created on deploy)"]);
+    expect(out).toEqual(["web: release → (found or created on deploy)"]);
     expect(server.calls).toHaveLength(0);
   });
 
@@ -310,9 +325,9 @@ export const badMatch = subscribe({ on: "github.pushed", where: { match: { nope:
 describe("kitshn apply", () => {
   it("puts a service and the Actions of a card on this machine, making the cards that are missing", async () => {
     files({
-      "kitshn.recipe.ts": `import { defineApps, service, cardActions, action, site } from "kitshn";
+      "kitshn.recipe.ts": `import { defineApps, service, cardActions, action, site, secret } from "kitshn";
 export default defineApps({
-  sync: service({ command: ["rclone", "sync", "a", "b"], restart: "always", env: { MODE: "fast" } }),
+  sync: service({ command: ["rclone", "sync", "a", "b"], restart: "always", env: { MODE: "fast", TOKEN: secret.string() } }),
   chores: cardActions({ actions: { tidy: action({ title: "Tidy", level: "control", run: () => ["tidy.sh"], trigger: "login" }) } }),
   docs: site({ output: "dist" }),
 });
@@ -329,7 +344,8 @@ export default defineApps({
           asksToAnswer: [],
         });
       if (call.path === "/op/card.create") return run({ cardId: `new-${++made}` });
-      if (call.path === "/op/stores.env") return run({ values: { MODE: "fast" }, missing: [], problems: [] });
+      if (call.path === "/op/stores.env")
+        return run({ values: { MODE: "fast", TOKEN: "fixture" }, missing: [], problems: [] });
       return run({});
     };
     const code = await cli(["apply", "--machine", "box"], answer, { GITHUB_REPOSITORY: "" });
@@ -344,7 +360,8 @@ export default defineApps({
       cardId: "new-1",
       command: ["rclone", "sync", "a", "b"],
       restart: "always",
-      env: { MODE: "fast" },
+      env: { MODE: "fast", TOKEN: "fixture" },
+      secretKeys: ["TOKEN"],
       recipeKey: "sync",
       environment: "prod",
     });
@@ -420,11 +437,26 @@ describe("kitshn deploy", () => {
     if (call.path === "/op/secrets.inject") return run({ values: { BETA: "1" }, secretKeys: [] });
     if (call.path === "/op/stores.env")
       return run({ values: { DB: "pw", BUILT: "now" }, missing: ["LOG"], problems: [] });
-    if (call.path === "/op/files.publish") return run({ key: "files/docs/x" });
+    if (call.path === "/op/release.upload") return run({ key: "files/docs/x" });
     if (call.path === "/op/deploy.ensure_card")
       return run({ cardId: "app-web-1-prod", created: false, placeId: null, roomId: null, skipped: [] });
     return run({});
   };
+
+  it("keeps the secret names beside the service environment on deploy", async () => {
+    files({
+      "kitshn.recipe.ts":
+        'import { defineApps, service, secret } from "kitshn"; export default defineApps({ sync: service({ card: "sync", command: ["sync"], env: { TOKEN: secret.string() } }) });',
+    });
+    expect(
+      await cli(["deploy"], (call) =>
+        call.path === "/op/stores.env"
+          ? run({ values: { TOKEN: "fixture" }, missing: [], problems: [] })
+          : run({}),
+      ),
+    ).toBe(EXIT.ok);
+    expect(op("service.apply")?.input).toMatchObject({ env: { TOKEN: "fixture" }, secretKeys: ["TOKEN"] });
+  });
 
   it("dispatches each app to its plugin's deploy op, with its typed env, and stores the recipe", async () => {
     files(repo);
@@ -464,10 +496,10 @@ describe("kitshn deploy", () => {
       actions: {},
       proxies: [],
     });
-    const published = server.calls.filter((call) => call.path === "/op/files.publish");
+    const published = server.calls.filter((call) => call.path === "/op/release.upload");
     expect(published.map((call) => call.input)).toEqual([
-      { cardId: "docs", path: "css/site.css", contentType: "text/css; charset=utf-8" },
-      { cardId: "docs", path: "index.html", contentType: "text/html; charset=utf-8" },
+      { cardId: "docs", path: "css/site.css", revision: "rev-1" },
+      { cardId: "docs", path: "index.html", revision: "rev-1" },
     ]);
     expect(published[1]?.body.toString()).toBe("<h1>hi</h1>");
     expect(op("ports.set")?.input).toMatchObject({
@@ -507,7 +539,7 @@ describe("kitshn deploy", () => {
     expect(op("compose.deploy")).toBeUndefined();
   });
 
-  it("sends the Active Site config with site.configure after the files, and only when the recipe has one", async () => {
+  it("binds the Active Site config before upload and preserves omitted settings", async () => {
     const active = `state: true, live: true, collections: { todos: {} }`;
     files({
       "kitshn.recipe.ts": recipe(
@@ -516,14 +548,21 @@ describe("kitshn deploy", () => {
       "dist/index.html": "<h1>hi</h1>",
     });
     const answer = (call: Recorded): Reply =>
-      call.path === "/op/files.publish" ? run({ key: "files/x" }) : run({ changeId: "c1" });
+      call.path === "/op/release.upload" ? run({ key: "files/x" }) : run({ changeId: "c1" });
     expect(await cli(["deploy"], answer)).toBe(EXIT.ok);
-    const configures = server.calls.filter((call) => call.path === "/op/site.configure");
-    expect(configures.map((call) => call.input)).toEqual([
-      { cardId: "board", active: { state: true, live: true, collections: { todos: {} } } },
-    ]);
-    const paths = server.calls.map((call) => call.path);
-    expect(paths.indexOf("/op/site.configure")).toBeGreaterThan(paths.indexOf("/op/files.publish"));
+    const requests = server.calls.filter((call) => call.path === "/op/release.deploy");
+    expect(requests[0]?.input).toMatchObject({
+      cardId: "board",
+      manifest: {
+        active: { state: true, live: true, collections: { todos: {} } },
+        files: [{ path: "index.html", sha256: expect.stringMatching(/^[0-9a-f]{64}$/) }],
+      },
+    });
+    expect(requests[1]?.input).not.toHaveProperty("manifest.active");
+    expect(
+      server.calls.filter((call) => call.path.startsWith("/op/release.")).map((call) => call.path),
+    ).toEqual(Array(2).fill(["/op/release.deploy", "/op/release.upload", "/op/release.activate"]).flat());
+    expect(op("site.configure")).toBeUndefined();
   });
 
   it("checks and deploys the scheduled Actions of a machine card with actions.configure", async () => {
@@ -568,19 +607,33 @@ export default defineApps({
     });
   });
 
-  it("exits 3 when site.configure waits for approval, with the files published", async () => {
+  it("stops before activation when a Site upload fails", async () => {
+    files({
+      "kitshn.recipe.ts": recipe('{ docs: site({ card: "docs", output: "dist" }) }'),
+      "dist/index.html": "ok",
+    });
+    expect(
+      await cli(["deploy"], (call) =>
+        call.path === "/op/release.upload" ? refuse("upload failed", "invalid") : run({}),
+      ),
+    ).toBe(EXIT.failed);
+    expect(op("release.upload")).toBeDefined();
+    expect(op("release.activate")).toBeUndefined();
+  });
+
+  it("exits 3 when release.deploy waits for approval before upload", async () => {
     files({
       "kitshn.recipe.ts": recipe(`{ board: site({ card: "board", output: "dist", kv: true }) }`),
       "dist/index.html": "<h1>hi</h1>",
     });
     const code = await cli(["deploy"], (call) =>
-      call.path === "/op/site.configure" ? ask("ask-site") : run({ key: "files/x" }),
+      call.path === "/op/release.deploy" ? ask("ask-site") : run({ key: "files/x" }),
     );
     expect(code).toBe(EXIT.asked);
     expect(err.join("\n")).toContain(
-      `site.configure waits for approval. Approve it here: ${server.url}/ask/ask-site`,
+      `release.deploy waits for approval. Approve it here: ${server.url}/ask/ask-site`,
     );
-    expect(op("files.publish")).toBeDefined();
+    expect(op("release.upload")).toBeUndefined();
   });
 
   it("asks for the first deploy of an app without card", async () => {
@@ -836,9 +889,9 @@ export default defineApp(compose({ card: "app-web-1-prod", file: "compose.yml", 
       suggest: { room: "Sites" },
     });
     expect(op("deploy.ensure_card")?.input).not.toHaveProperty("runsOn");
-    const published = server.calls.filter((call) => call.path === "/op/files.publish");
+    const published = server.calls.filter((call) => call.path === "/op/release.upload");
     expect(published.map((call) => call.input)).toEqual([
-      { cardId: "app-web-1-prod", path: "index.html", contentType: "text/html; charset=utf-8" },
+      { cardId: "app-web-1-prod", path: "index.html", revision: "rev-1" },
     ]);
     expect(published[0]?.body.toString()).toBe("built\n");
 
@@ -859,14 +912,14 @@ export default defineApp(compose({ card: "app-web-1-prod", file: "compose.yml", 
       pr: 7,
       hostname: "kitshn-v3-web-pr-7.example.com",
     });
-    expect(op("files.publish")?.input).toMatchObject({ cardId: "app-web-1-pr-7", path: "index.html" });
+    expect(op("release.upload")?.input).toMatchObject({ cardId: "app-web-1-pr-7", path: "index.html" });
 
-    // 3. A closed PR deletes the files of the preview card on place-edge, then removes the card.
+    // 3. A closed PR removes the preview card. Its files follow the retention policy.
     writeFileSync(eventFile, JSON.stringify({ action: "closed", pull_request: { number: 7 } }));
     expect(
       await cli(["deploy"], prod, { GITHUB_EVENT_NAME: "pull_request", GITHUB_EVENT_PATH: eventFile }),
     ).toBe(EXIT.ok);
-    expect(op("files.delete")?.input).toEqual({ cardId: "app-web-1-pr-7", path: null });
+    expect(op("files.delete")).toBeUndefined();
     expect(op("deploy.preview_remove")?.input).toEqual({ cardId: "app-web-1-prod", pr: 7 });
   });
 

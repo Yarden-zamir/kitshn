@@ -827,3 +827,44 @@ export function planDesired({
     conflicts,
   };
 }
+
+/** Only a settled plan for this exact Site proves the route. A held tunnel keeps serving its previous target. */
+export function routesSite(
+  plan: Plan,
+  cardId: CardId,
+  hostnames: readonly string[],
+  edgeScript: string,
+  socket: string | null,
+): boolean {
+  if (!hostnames.length || plan.missingTokens.length) return false;
+  return hostnames.every((host) => {
+    if (plan.keptHostnames.includes(host) || plan.conflicts.some((item) => item.hostname === host))
+      return false;
+    const access = plan.objects.some(
+      (item) => item.kind === "access_app" && item.key === appKey(cardId, host) && item.body.domain === host,
+    );
+    if (!access) return false;
+    const route = plan.objects.find((item) => item.kind === "worker_route" && item.key === host);
+    const dns = plan.objects.find((item) => item.kind === "dns" && item.key === host);
+    if (dns?.kind !== "dns" || !dns.body.proxied) return false;
+    if (socket === null)
+      return (
+        dns.body.type === "AAAA" &&
+        route?.kind === "worker_route" &&
+        route.body.script === edgeScript &&
+        route.body.pattern === host + "/*"
+      );
+    return (
+      route === undefined &&
+      plan.objects.some(
+        (item) =>
+          item.kind === "tunnel_ingress" &&
+          !plan.heldTunnels.some((t) => t.tunnelId === item.body.tunnelId) &&
+          dns.body.content === item.body.tunnelId + ".cfargotunnel.com" &&
+          item.body.ingress.some(
+            (rule) => rule.hostname === host && rule.path === undefined && rule.service === "unix:" + socket,
+          ),
+      )
+    );
+  });
+}

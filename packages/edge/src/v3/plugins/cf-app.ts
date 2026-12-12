@@ -113,6 +113,7 @@ export interface CfKvStore {
   put(cardId: CardId, name: string, namespaceId: string): void;
   list(cardId: CardId): ReadonlyArray<{ readonly name: string; readonly namespaceId: string }>;
   removeAll(cardId: CardId): void;
+  removeExact?(cardId: CardId, name: string, namespaceId: string): void;
 }
 
 export interface CfAppConfig {
@@ -178,7 +179,7 @@ const DEFAULT_COMPATIBILITY_DATE = "2026-10-20";
 
 const DeployInput = Schema.Struct({
   cardId: CardIdSchema,
-  /** The module of the custom Worker. A site of static files alone is a `site` card (`files.publish`). */
+  /** The module of the custom Worker. A site of static files alone is a `site` card (`release.deploy`). */
   module: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(MAX_MODULE_CHARS)),
   /** Missing: `DEFAULT_COMPATIBILITY_DATE` (a single-module drop from the map names none). */
   compatibilityDate: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^\d{4}-\d{2}-\d{2}$/))),
@@ -571,8 +572,8 @@ async function deleteScript(api: Pick<CloudflareApi, "call">, accountId: string,
 }
 
 /**
- * Deletes the Worker script of a card and its KV namespaces: `cf-app.teardown`, and a card that `deploy.ensure_card`
- * moves to a site. A script or namespace that is gone already counts as deleted.
+ * Explicit `cf-app.teardown` snapshots its namespaces before deleting the script. Site moves instead persist
+ * the approved identities before staging and call `retireApprovedWorker`.
  */
 export async function retireWorker(
   api: Pick<CloudflareApi, "call">,
@@ -581,13 +582,81 @@ export async function retireWorker(
   cardId: CardId,
   script: string,
 ): Promise<void> {
+  const namespaces = kv?.list(cardId) ?? [];
   await deleteScript(api, accountId, script);
-  for (const { namespaceId } of kv?.list(cardId) ?? []) {
+  for (const { name, namespaceId } of namespaces) {
+    if (kv?.get(cardId, name) !== namespaceId) continue;
     try {
       await api.call("DELETE", `/accounts/${accountId}/storage/kv/namespaces/${namespaceId}`);
     } catch (error) {
       if (!(error instanceof CloudflareError && error.status === 404)) throw error;
     }
   }
-  kv?.removeAll(cardId);
+  if (
+    kv &&
+    namespaces.length === kv.list(cardId).length &&
+    namespaces.every(({ name, namespaceId }) => kv.get(cardId, name) === namespaceId)
+  )
+    kv.removeAll(cardId);
+}
+
+export type ReleaseAccount = Pick<CloudflareApi, "call"> & { readonly accountId: string };
+export interface RetiredWorker {
+  readonly kind: "cf-worker";
+  readonly script: string;
+  readonly accountId: string;
+  readonly deployment: string;
+  readonly namespaces: ReturnType<CfKvStore["list"]>;
+}
+
+/** A script name can be reused. The latest deployment id identifies the version that the owner saw. */
+export async function workerDeployment(api: ReleaseAccount, script: string): Promise<string | null> {
+  try {
+    const result = await api.call<{ deployments: readonly { id: string }[] }>(
+      "GET",
+      `/accounts/${api.accountId}/workers/scripts/${script}/deployments`,
+    );
+    const id = result.deployments[0]?.id;
+    if (!id || typeof id !== "string") throw new Error("Cloudflare did not identify the Worker deployment.");
+    return id;
+  } catch (error) {
+    if (error instanceof CloudflareError && error.status === 404) return null;
+    throw error;
+  }
+}
+
+/** Delete only the approved resources. Recheck ownership after every wait, even after a lost reply. */
+export async function retireApprovedWorker(
+  api: ReleaseAccount,
+  kv: CfKvStore,
+  cardId: CardId,
+  worker: RetiredWorker,
+  check: () => void,
+) {
+  if (api.accountId !== worker.accountId || !kv.removeExact)
+    throw new Error("Worker account or storage changed.");
+  check();
+  for (const { name, namespaceId } of worker.namespaces) {
+    const actual = kv.get(cardId, name);
+    if (actual !== null && actual !== namespaceId) throw new Error("Worker storage changed.");
+  }
+  const current = await workerDeployment(api, worker.script);
+  if (current !== null) {
+    if (current !== worker.deployment) throw new Error("The Worker deployment changed.");
+    check();
+    await deleteScript(api, api.accountId, worker.script);
+  }
+  for (const { name, namespaceId } of worker.namespaces) {
+    check();
+    const actual = kv.get(cardId, name);
+    if (actual === null) continue;
+    if (actual !== namespaceId || !/^[a-zA-Z0-9_-]+$/.test(namespaceId))
+      throw new Error("Worker storage changed.");
+    try {
+      await api.call("DELETE", `/accounts/${api.accountId}/storage/kv/namespaces/${namespaceId}`);
+    } catch (error) {
+      if (!(error instanceof CloudflareError && error.status === 404)) throw error;
+    }
+    kv.removeExact(cardId, name, namespaceId);
+  }
 }

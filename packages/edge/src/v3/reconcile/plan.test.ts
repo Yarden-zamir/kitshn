@@ -6,6 +6,7 @@ import {
   SESSIONS_APP_KEY,
   SESSION_STEP_MS,
   planDesired,
+  routesSite,
   type AccessAppListing,
   type DesiredCfObject,
   type Exposure,
@@ -18,6 +19,28 @@ const ofKind = <K extends DesiredCfObject["kind"]>(objects: readonly DesiredCfOb
   objects.filter((object): object is Extract<DesiredCfObject, { kind: K }> => object.kind === kind);
 
 describe("planDesired", () => {
+  it("verifies each Site route against its Access app, script or exact unheld socket", () => {
+    const graph = world([wire("a", { card: "site" }, "alice")]);
+    const site = exposure({ kind: "r2" });
+    const edge = plan(graph, [site]);
+    const verify = (p: typeof edge, socket: string | null = null) =>
+      routesSite(p, site.cardId, [site.hostname], EDGE_SCRIPT, socket);
+    expect(verify(edge)).toBe(true);
+    expect(verify({ ...edge, objects: edge.objects.filter((item) => item.kind !== "access_app") })).toBe(
+      false,
+    );
+    expect(verify({ ...edge, keptHostnames: [site.hostname] })).toBe(false);
+    expect(verify(plan(graph, [exposure({ kind: "worker", script: "old" })]))).toBe(false);
+    const machine = plan(graph, [
+      exposure({ kind: "tunnel", tunnelId: "tun-1", service: "unix:/site", offline: false }),
+    ]);
+    expect(verify(machine, "/site")).toBe(true);
+    expect(verify(machine, "/compose")).toBe(false);
+    expect(verify({ ...machine, heldTunnels: [{ tunnelId: "tun-1", reason: "offline" }] }, "/site")).toBe(
+      false,
+    );
+  });
+
   it("guards every session host with the one kitshn sessions app, which admits each member, and no card app", () => {
     const session = exposure(
       { kind: "tunnel", tunnelId: "tun-1", service: "unix:/run/kitshn/session.sock", offline: false },

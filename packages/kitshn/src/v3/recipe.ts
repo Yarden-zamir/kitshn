@@ -557,8 +557,8 @@ const pluginFields = {
   }),
   /**
    * Every file under `output`, except dot files (K-805), to a `site` card. On place-edge each file goes to R2
-   * (`files.publish`) and `active` (the Active Site config, sent with `site.configure` after the files) runs in its
-   * `SiteDO`. On a machine the folder goes over a Session as one release (`deploy.start`), served at `hostname` with
+   * under an immutable prefix. The Site configuration switches with the revision. Data stays in its
+   * `SiteDO`. On a machine the folder goes over a Session as one release (`release.bundle`), served at `hostname` with
    * `spa`, `autoindex` and `headers`.
    */
   site: Schema.Struct({
@@ -628,7 +628,7 @@ export const FIELD_TARGETS: Record<
 > = {
   compose: { kind: "compose", deploy: "compose.deploy", env: true, backup: true, driver: "compose" },
   "cf-app": { kind: "cf-app", deploy: "cf-app.deploy", env: true, backup: false, driver: "cf-worker" },
-  site: { kind: "files", deploy: "files.publish", env: false, backup: false, driver: "site" },
+  site: { kind: "release", deploy: "release.deploy", env: false, backup: false, driver: "site" },
   file: { kind: "files", deploy: "files.publish", env: false, backup: false, driver: null },
   ports: { kind: "ports", deploy: "ports.set", env: false, backup: true, driver: null },
   service: { kind: "service", deploy: "service.apply", env: true, backup: true, driver: null },

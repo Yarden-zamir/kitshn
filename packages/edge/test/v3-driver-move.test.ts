@@ -1,8 +1,10 @@
-// A recipe that moves an existing `cf-worker` or `compose` card to `site()` (`deploy.ensure_card`): skipped for a pull
+// A recipe that moves an existing `cf-worker` or `compose` card to `site()` (`release.deploy`): skipped for a pull
 // request run, refused for everyone, for a Wire of only `deploy.ensure_card`, for another repo, for a bad or foreign
 // Worker script and while previews run; an Ask on the Room of the card that names the move and what it deletes, an
 // approver held to that Room, and after approval the same card as a site, with its Room, Wires and keys, and the old
 // Worker script, its KV namespaces or the Compose project retired.
+import { DAEMON_EXPOSURES_KIND } from "../src/v3/kernel/hosts.ts";
+import { resolveContent } from "../src/v3/kernel/content.ts";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { DEPLOY_SET_ID, KITSHN_ROOM_ID, PLACE_EDGE_ID } from "@kitshn/core";
@@ -13,6 +15,7 @@ import {
   getCard,
   putCard,
   putMember,
+  putPluginKv,
   putRoom,
   putWire,
   recentChanges,
@@ -51,6 +54,7 @@ async function call(object: string, who: Identity | null, path: string, init: Re
     new Request(`https://kit.example.com${path}`, {
       ...init,
       headers: {
+        ...init.headers,
         [TEST_OBJECT_HEADER]: object,
         ...(who === null ? {} : { [TEST_IDENTITY_HEADER]: JSON.stringify({ ...who, passkeyApp: false }) }),
       },
@@ -171,6 +175,7 @@ async function seed() {
             appKey: "api",
             repoId: "777",
             project: "api",
+            deploy: { activeRelease: "v1", slot: null },
             hostnames: ["api.example.com"],
           },
         },
@@ -199,27 +204,74 @@ async function seed() {
   return object;
 }
 
-const toSite = (cardId: string, hostnames: readonly string[]) => ({
+const discover = (cardId: string, hostnames: readonly string[]) => ({
   key: "app",
   driver: "site",
   hostnames,
   cardId,
 });
 
-describe("moving a card to a site (deploy.ensure_card)", () => {
+const toSite = (cardId: string, hostnames: string[]) => ({
+  cardId,
+  requestId: "example",
+  manifest: {
+    key: "app",
+    move: true,
+    hostnames,
+    files: [
+      {
+        path: "index.html",
+        contentType: "text/html",
+        sha256: "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
+      },
+    ],
+  },
+});
+async function upload(object: string, who: Identity, cardId: string, revision: unknown, body = "hello") {
+  return call(object, who, "/op/release.upload", {
+    method: "POST",
+    headers: {
+      "x-kitshn-input": JSON.stringify({ cardId, revision, path: "index.html" }),
+      "content-type": "application/octet-stream",
+    },
+    body,
+  });
+}
+async function publish(object: string, who: Identity, input: ReturnType<typeof toSite>) {
+  const result = await op(object, who, "release.deploy", input);
+  expect(result.body).toMatchObject({ ok: true, data: { state: "staging" } });
+  const ref = { cardId: input.cardId, revision: result.body.data!["revision"] };
+  expect((await upload(object, who, ref.cardId, ref.revision)).status).toBe(200);
+  const activated = await op(object, who, "release.activate", { ...ref, manifest: input.manifest });
+  expect(activated.body).toMatchObject({ ok: true, data: { state: "routing" } });
+  return ref;
+}
+async function routed(object: string, id: string) {
+  await until(() =>
+    inDb(
+      object,
+      (sql) =>
+        sql
+          .exec("SELECT 1 FROM site_releases WHERE card_id=? AND current=1 AND routed_at IS NOT NULL", id)
+          .toArray().length === 1,
+    ),
+  );
+}
+
+describe("moving a card to a site (release.deploy)", () => {
   it("skips a pull request run with a note, refuses a caller with no login, and leaves the card as it is", async () => {
     const object = await seed();
     const preview = await op(
       object,
       { ...shop, preview: true, oidcPr: 7 },
       "deploy.ensure_card",
-      toSite("web", ["web.example.com"]),
+      discover("web", ["web.example.com"]),
     );
     expect(preview.body.data).toMatchObject({
       cardId: "web",
       pendingMove: { from: "cf-worker", note: expect.stringContaining("after the merge") },
     });
-    const everyone = await op(object, null, "deploy.ensure_card", toSite("web", ["web.example.com"]));
+    const everyone = await op(object, null, "deploy.ensure_card", discover("web", ["web.example.com"]));
     expect(everyone.body.ok).toBe(false);
     const web = await inDb(object, (sql) => getCard(sql, "web"));
     expect(web?.capabilities.workload?.config["driver"]).toBe("cf-worker");
@@ -232,7 +284,7 @@ describe("moving a card to a site (deploy.ensure_card)", () => {
     await until(async () => (await routeScript(object, "web.example.com")) === "kitshn-web");
 
     const input = toSite("web", ["web.example.com"]);
-    const asked = await op(object, shop, "deploy.ensure_card", input);
+    const asked = await op(object, shop, "release.deploy", input);
     expect(asked.status).toBe(202);
     const view = (await (await call(object, ana, `/api/asks/${asked.body.askId}`)).json()) as AskView;
     expect(view.text).toContain("move from cf-worker");
@@ -245,8 +297,8 @@ describe("moving a card to a site (deploy.ensure_card)", () => {
         from: "cf-worker",
         fromPlaceId: PLACE_EDGE_ID,
         toPlaceId: PLACE_EDGE_ID,
-        retire: "Worker script kitshn-web",
-        deletes: ["KV namespace CACHE", "any Durable Object data of the Worker"],
+        retire: "Worker script kitshn-web (deployment-one)",
+        deletes: ["KV namespace CACHE (ns-cache)", "any Durable Object data of the Worker"],
         hostnames: ["web.example.com"],
       },
     });
@@ -268,18 +320,19 @@ describe("moving a card to a site (deploy.ensure_card)", () => {
       (await runInDurableObject(stub(object), (instance) => instance.reruns)).includes("777 9001"),
     );
 
-    const moved = await op(object, shop, "deploy.ensure_card", input);
-    expect(moved.body).toEqual({
-      ok: true,
-      data: {
-        cardId: "web",
-        created: false,
-        placeId: PLACE_EDGE_ID,
-        roomId: null,
-        skipped: [],
-        moved: ["deleted the Worker script kitshn-web and KV namespace CACHE"],
-      },
-    });
+    for (const manifest of [
+      { ...input.manifest, active: { kv: true } },
+      { ...input.manifest, files: [{ ...input.manifest.files[0], sha256: "a".repeat(64) }] },
+    ]) {
+      const changed = await op(object, shop, "release.deploy", { ...input, manifest });
+      expect(changed.status).toBe(202);
+      expect(changed.body.askId).not.toBe(asked.body.askId);
+    }
+    const ref = await publish(object, shop, input);
+    expect(await deletes(object)).toEqual([]);
+    await routed(object, "web");
+    expect((await op(object, shop, "release.activate", ref)).body.data?.["state"]).toBe("confirmed");
+    expect((await op(object, shop, "release.activate", ref)).body.data?.["state"]).toBe("confirmed");
     const web = await inDb(object, (sql) => getCard(sql, "web"));
     expect(web).toMatchObject({ roomId: "deployments", placeId: PLACE_EDGE_ID });
     expect(web?.capabilities.workload?.config).toEqual({
@@ -291,13 +344,17 @@ describe("moving a card to a site (deploy.ensure_card)", () => {
       repoId: "777",
     });
     expect(await inDb(object, (sql) => recentChanges(sql, 1)[0]?.summary)).toBe(
-      "deploy.ensure_card web: moved from cf-worker to site",
+      "release.deploy web: moved from cf-worker to site",
     );
     // The Wire of the repo and the key of the card stay.
     const keys = await op(object, ana, "secrets.list", { cardId: "web" });
     expect(keys.body.data?.["keys"]).toEqual([expect.objectContaining({ key: "TOKEN", secret: true })]);
-    const again = await op(object, shop, "deploy.ensure_card", input);
-    expect(again.body.data).toMatchObject({ cardId: "web", created: false, placeId: PLACE_EDGE_ID });
+    const again = await op(object, shop, "release.deploy", input);
+    expect(again.body.data).toMatchObject({
+      revision: ref.revision,
+      state: "confirmed",
+      placeId: PLACE_EDGE_ID,
+    });
     expect(again.body.data?.["moved"]).toBeUndefined();
     expect(await deletes(object)).toEqual([
       "DELETE /accounts/acct/workers/scripts/kitshn-web?force=true",
@@ -313,37 +370,67 @@ describe("moving a card to a site (deploy.ensure_card)", () => {
     await until(async () => (await routeScript(object, "web.example.com")) === "kitshn");
   });
 
-  it("moves a Compose app to place-edge for its owner without an Ask, says what may still run, and refuses a runsOn of another machine", async () => {
+  it("stops stale cleanup after a namespace replacement, without forgetting new bindings", async () => {
     const object = await seed();
-    const elsewhere = await op(object, ana, "deploy.ensure_card", {
-      ...toSite("api", ["api.example.com"]),
-      runsOn: "Deploy machines",
+    const input = toSite("web", ["web.example.com"]);
+    const ref = await publish(object, ana, input);
+    await routed(object, "web");
+    await inDb(object, (sql) => {
+      sqlCfKv(sql).put("web" as never, "CACHE", "new-id");
+      sqlCfKv(sql).put("web" as never, "LATER", "later-id");
     });
-    expect(elsewhere.body.error?.code).toBe("invalid");
-    expect((await inDb(object, (sql) => getCard(sql, "api")))?.placeId).toBe("box");
-
-    const moved = await op(object, ana, "deploy.ensure_card", toSite("api", ["api.example.com"]));
-    expect(moved.body.data).toMatchObject({ cardId: "api", placeId: PLACE_EDGE_ID });
-    expect(moved.body.data?.["moved"]).toEqual([
-      expect.stringContaining("the Compose project api may still run on box"),
+    expect((await op(object, ana, "release.activate", ref)).body.data?.["state"]).toBe("cleanup");
+    expect(await deletes(object)).toEqual([]);
+    expect(await inDb(object, (sql) => sqlCfKv(sql).list("web" as never))).toEqual([
+      { name: "CACHE", namespaceId: "new-id" },
+      { name: "LATER", namespaceId: "later-id" },
     ]);
-    const api = await inDb(object, (sql) => getCard(sql, "api"));
-    expect(api).toMatchObject({ roomId: "deployments", placeId: PLACE_EDGE_ID });
-    expect(api?.capabilities.workload?.config).toMatchObject({ driver: "site", appKey: "api" });
-    expect(api?.capabilities.workload?.config["project"]).toBeUndefined();
   });
 
-  it("stops the Compose project of an online machine and keeps its volumes", async () => {
+  it("refuses authority revoked after the upload", async () => {
     const object = await seed();
-    await runInDurableObject(stub(object), (kitshn) => kitshn.online.add("box"));
-    const moved = await op(object, ana, "deploy.ensure_card", toSite("api", ["api.example.com"]));
-    expect(moved.body.data?.["moved"]).toEqual(["stopped the Compose project api on box; its volumes stay"]);
-    expect((await instance(object)).machineCalls).toEqual(['box api compose.remove {"volumes":false}']);
+    const input = toSite("web", ["web.example.com"]);
+    const started = await op(object, ana, "release.deploy", input);
+    const revision = started.body.data!["revision"];
+    expect((await upload(object, ana, "web", revision)).ok).toBe(true);
+    await inDb(object, (sql) => deleteWire(sql, "w-owner"));
+    expect(
+      (await op(object, ana, "release.activate", { cardId: "web", revision, manifest: input.manifest })).body
+        .ok,
+    ).toBe(false);
+    expect(await driverOf(object, "web")).toBe("cf-worker");
+    expect(await deletes(object)).toEqual([]);
+  });
+  it("keeps Compose through upload failure, activation and lost replies, then resumes exact cleanup", async () => {
+    const object = await seed();
+    const input = toSite("api", ["api.example.com"]);
+    const first = await op(object, ana, "release.deploy", input);
+    expect(first.body).toMatchObject({ ok: true, data: { state: "staging" } });
+    const ref = { cardId: "api", revision: first.body.data!["revision"] };
+    expect((await op(object, ana, "release.deploy", input)).body).toEqual(first.body);
+    expect((await upload(object, ana, "api", ref.revision, "wrong")).ok).toBe(false);
+    expect((await op(object, ana, "release.activate", { ...ref, manifest: input.manifest })).body.ok).toBe(
+      false,
+    );
+    expect(await driverOf(object, "api")).toBe("compose");
+    expect((await instance(object)).machineCalls).toEqual([]);
+    expect(await publish(object, ana, input)).toEqual(ref);
     expect(await driverOf(object, "api")).toBe("site");
+    expect((await instance(object)).machineCalls).toEqual([]);
+    await routed(object, "api");
+    expect((await op(object, ana, "release.activate", ref)).body.data?.["state"]).toBe("cleanup");
+    await runInDurableObject(stub(object), (kitshn) => kitshn.online.add("box"));
+    expect((await op(object, ana, "release.activate", ref)).body.data?.["state"]).toBe("confirmed");
+    expect((await instance(object)).machineCalls).toEqual(
+      Array(2).fill('box api compose.retire_release {"project":"api","release":"v1"}'),
+    );
   });
 
-  it("keeps a site with runsOn on the machine of its Compose app", async () => {
+  it("keeps machine placement on the original Compose machine, and refuses a different one", async () => {
     const object = await seed();
+    const input = toSite("api", ["api.example.com"]);
+    const request = { ...input, manifest: { ...input.manifest, runsOn: "leaf-box" } };
+    expect((await op(object, ana, "release.deploy", request)).body.error?.code).toBe("invalid");
     await inDb(object, (sql) => {
       putMember(sql, {
         id: "leaf-box",
@@ -354,29 +441,127 @@ describe("moving a card to a site (deploy.ensure_card)", () => {
       });
       addMemberEdge(sql, DEPLOY_SET_ID, "leaf-box");
     });
-    const moved = await op(object, ana, "deploy.ensure_card", {
-      ...toSite("api", ["api.example.com"]),
-      runsOn: "leaf-box",
-    });
-    expect(moved.body.data).toMatchObject({ cardId: "api", placeId: "box" });
-    expect((await inDb(object, (sql) => getCard(sql, "api")))?.placeId).toBe("box");
-    expect(await driverOf(object, "api")).toBe("site");
+    expect((await op(object, ana, "release.deploy", request)).body.error?.code).toBe("offline");
+    await runInDurableObject(stub(object), (machine) => machine.online.add("box"));
+    const plan = await op(object, ana, "release.deploy", request);
+    expect(plan.body.data).toMatchObject({ placeId: "box", state: "staging" });
+    expect(await driverOf(object, "api")).toBe("compose");
   });
 
-  it("writes only the place and workload, so a rename made during the Compose stop stays", async () => {
+  it("recovers a lost machine activation and waits for the Site socket before retiring Compose", async () => {
     const object = await seed();
-    await runInDurableObject(stub(object), (kitshn, state) => {
-      kitshn.online.add("box");
-      // The stop is where the move waits; a rename lands meanwhile.
-      kitshn.duringMachineCall = () =>
-        putCard(state.storage.sql, { ...getCard(state.storage.sql, "api")!, name: "renamed" });
+    await runInDurableObject(stub(object), (machine, state) => {
+      machine.online.add("box");
+      machine.tunnels.set("box", "tunnel-1");
+      machine.loseActivationReply = true;
+      const sql = state.storage.sql;
+      putMember(sql, {
+        id: "leaf-box",
+        kind: "leaf",
+        verifier: "place",
+        externalId: "box",
+        body: { name: "box" },
+      });
+      addMemberEdge(sql, DEPLOY_SET_ID, "leaf-box");
+      for (const plugin of ["compose", "site"]) {
+        const report = [
+          {
+            cardId: "api",
+            hostname: "api.example.com",
+            service: { kind: "unix", path: "/" + plugin + ".sock" },
+          },
+        ];
+        putPluginKv(
+          sql,
+          DAEMON_EXPOSURES_KIND,
+          "box/" + plugin,
+          new TextEncoder().encode(JSON.stringify(report)).buffer as ArrayBuffer,
+        );
+      }
     });
-    const moved = await op(object, ana, "deploy.ensure_card", toSite("api", ["api.example.com"]));
-    expect(moved.body.ok).toBe(true);
-    expect(await inDb(object, (sql) => getCard(sql, "api"))).toMatchObject({
-      name: "renamed",
-      placeId: PLACE_EDGE_ID,
-    });
+    const basic = toSite("api", ["api.example.com"]);
+    const request = { ...basic, manifest: { ...basic.manifest, runsOn: "leaf-box" } };
+    const planned = await op(object, ana, "release.deploy", request);
+    expect(planned.body.data).toMatchObject({ placeId: "box", state: "staging" });
+    const ref = { cardId: "api", revision: planned.body.data?.["revision"] };
+    const activate = () => op(object, ana, "release.activate", { ...ref, manifest: request.manifest });
+    expect((await activate()).body.error?.code).toBe("offline");
+    expect(await driverOf(object, "api")).toBe("compose");
+    expect((await op(object, ana, "release.deploy", request)).body.data?.["state"]).toBe("activating");
+    expect((await activate()).body.data?.["state"]).toBe("routing");
+    expect((await instance(object)).machineCalls.join(" ")).not.toContain("compose.retire_release");
+    await routed(object, "api");
+    expect((await op(object, ana, "release.activate", ref)).body.data?.["state"]).toBe("confirmed");
+    const calls = (await instance(object)).machineCalls.map((each) => each.split(" ")[2]);
+    expect(calls).toEqual([
+      "compose.release_identity",
+      "site.releases",
+      "site.release_ready",
+      "site.activate_release",
+      "site.activate_release",
+      "site.releases",
+      "compose.retire_release",
+    ]);
+  });
+
+  it("resumes an interrupted local deployment and treats publishing A after B as a new release", async () => {
+    const object = await seed();
+    const input = toSite("web", ["web.example.com"]);
+    const first = await publish(object, ana, input);
+    await routed(object, "web");
+    expect((await op(object, ana, "release.activate", first)).body.data?.["state"]).toBe("confirmed");
+    const local = { cardId: "web", manifest: input.manifest };
+    const a = await op(object, ana, "release.deploy", local);
+    const ref = { cardId: "web", revision: a.body.data?.["revision"] };
+    expect((await op(object, ana, "release.deploy", local)).body).toEqual(a.body);
+    expect((await upload(object, ana, "web", ref.revision)).ok).toBe(true);
+    expect((await op(object, ana, "release.activate", { ...ref, manifest: input.manifest })).body.ok).toBe(
+      true,
+    );
+    expect((await op(object, ana, "release.deploy", local)).body.data?.["revision"]).toBe(ref.revision);
+    await publish(object, ana, { ...input, requestId: "B", manifest: { ...input.manifest, key: "new" } });
+    const next = await op(object, ana, "release.deploy", local);
+    expect(next.body.data?.["state"]).toBe("staging");
+    expect(next.body.data?.["revision"]).not.toBe(ref.revision);
+  });
+  it("never serves staged bytes or an old path after the pointer changes", async () => {
+    const object = await seed();
+    const input = toSite("web", ["web.example.com"]);
+    const ref = await publish(object, ana, input);
+    const read = () =>
+      inDb(object, (sql) =>
+        resolveContent(
+          sql,
+          { kind: "host", hostname: "web.example.com", pathname: "/index.html" },
+          {
+            login: {
+              email: "ana@example.com",
+              token: "fixture",
+              expiresAt: Math.floor(Date.now() / 1000) + 300,
+              issuedAt: Math.floor(Date.now() / 1000),
+              passkey: false,
+            },
+            now: Date.now(),
+          },
+        ),
+      );
+    expect(await read()).toMatchObject({ keys: ["site-releases/web/" + ref.revision + "/index.html"] });
+    const next = { ...input, requestId: "next", manifest: { ...input.manifest, active: { kv: true } } };
+    const plan = await op(object, ana, "release.deploy", next);
+    const revision = plan.body.data?.["revision"];
+    expect((await upload(object, ana, "web", revision)).ok).toBe(true);
+    expect(await read()).toMatchObject({ keys: ["site-releases/web/" + ref.revision + "/index.html"] });
+    expect(
+      (await op(object, ana, "release.activate", { cardId: "web", revision, manifest: input.manifest })).body
+        .ok,
+    ).toBe(false);
+    expect(
+      (await op(object, ana, "release.activate", { cardId: "web", revision, manifest: next.manifest })).body
+        .ok,
+    ).toBe(true);
+    expect(await read()).toMatchObject({ keys: ["site-releases/web/" + revision + "/index.html"] });
+    expect((await op(object, ana, "release.activate", ref)).body.ok).toBe(false);
+    expect(await deletes(object)).toEqual([]);
   });
 });
 
@@ -411,7 +596,7 @@ describe("what the move refuses", () => {
     for (const script of ["../../access/apps/victim", "kitshn", "kitshn-api"]) {
       const object = await seed();
       await plantScript(object, script);
-      const moved = await op(object, ana, "deploy.ensure_card", toSite("web", ["web.example.com"]));
+      const moved = await op(object, ana, "release.deploy", toSite("web", ["web.example.com"]));
       expect(moved.body.error?.code, script).toBe("invalid");
       const teardown = await op(object, ana, "cf-app.teardown", { cardId: "web" });
       expect(teardown.body.ok, script).toBe(false);
@@ -429,10 +614,10 @@ describe("what the move refuses", () => {
         wire("w-shop-op", { targetId: "deployments", who: "repo:acme/shop", ops: ["deploy.ensure_card"] }),
       );
     });
-    const scoped = await op(object, shop, "deploy.ensure_card", toSite("web", ["web.example.com"]));
+    const scoped = await op(object, shop, "release.deploy", toSite("web", ["web.example.com"]));
     expect(scoped.body.error?.code).toBe("refused");
     expect(scoped.body.askId).toBeUndefined();
-    const foreign = await op(object, other, "deploy.ensure_card", toSite("web", ["web.example.com"]));
+    const foreign = await op(object, other, "release.deploy", toSite("web", ["web.example.com"]));
     expect(foreign.body.error).toMatchObject({
       code: "refused",
       message: expect.stringContaining("not a card that this repo deployed"),
@@ -443,7 +628,7 @@ describe("what the move refuses", () => {
 
   it("holds the approver to the Room of the card and to no Wires", async () => {
     const object = await seed();
-    const asked = await op(object, shop, "deploy.ensure_card", toSite("web", ["web.example.com"]));
+    const asked = await op(object, shop, "release.deploy", toSite("web", ["web.example.com"]));
     expect(asked.status).toBe(202);
     const answer = {
       askId: asked.body.askId,
@@ -482,10 +667,10 @@ describe("what the move refuses", () => {
         }),
       ),
     );
-    const moved = await op(object, ana, "deploy.ensure_card", toSite("web", ["web.example.com"]));
+    const moved = await op(object, ana, "release.deploy", toSite("web", ["web.example.com"]));
     expect(moved.body.error).toMatchObject({
       code: "invalid",
-      message: expect.stringContaining("open previews (web-pr-7)"),
+      message: expect.stringContaining("open previews"),
     });
     expect(await deletes(object)).toEqual([]);
   });
@@ -510,10 +695,10 @@ describe("what the move refuses", () => {
         }),
       ),
     );
-    const foreign = await op(object, other, "deploy.ensure_card", toSite(migratedId, ["shop.example.com"]));
+    const foreign = await op(object, other, "release.deploy", toSite(migratedId, ["shop.example.com"]));
     expect(foreign.body.error?.code).toBe("refused");
 
-    const asked = await op(object, shop, "deploy.ensure_card", toSite(migratedId, ["shop.example.com"]));
+    const asked = await op(object, shop, "release.deploy", toSite(migratedId, ["shop.example.com"]));
     expect(asked.status).toBe(202);
     const approved = await op(object, ana, "ask.answer", {
       askId: asked.body.askId,
@@ -523,8 +708,7 @@ describe("what the move refuses", () => {
       opScope: "op",
     });
     expect(approved.status).toBe(200);
-    const moved = await op(object, shop, "deploy.ensure_card", toSite(migratedId, ["shop.example.com"]));
-    expect(moved.status).toBe(200);
+    await publish(object, shop, toSite(migratedId, ["shop.example.com"]));
     expect(await driverOf(object, migratedId)).toBe("site");
     const workload = await inDb(object, (sql) => getCard(sql, migratedId)?.capabilities.workload?.config);
     expect(workload?.["repoId"]).toBe("777");
