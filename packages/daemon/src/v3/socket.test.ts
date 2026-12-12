@@ -222,6 +222,26 @@ describe("local plugin socket", () => {
     expect(await client.reply("check")).toMatchObject({ ok: true, data: { allowed: false, visitor: null } });
   });
 
+  it("tells a plugin to recheck its own visitors when only the Access cutoff changes", async () => {
+    const { path, grants, access } = await setup();
+    const cardId = C("app");
+    grants.replace([{ cardId, capabilities: ["external:t3code"], public: false, rows: [] }], "h");
+    const apply = (passkeyAfter: number) =>
+      access.replace(
+        "team.example.com",
+        [cardId, C("foreign")].map((id) => ({
+          cardId: id,
+          audiences: [{ aud: id, passkey: false, passkeyAfter }],
+        })),
+      );
+    apply(1);
+    const client = pluginClient(path);
+    client.send(t3);
+    await client.reply("1");
+    apply(2);
+    expect(await client.next("grants-changed")).toEqual({ type: "grants-changed", cardIds: ["app"] });
+  });
+
   it("checks visitors from their Access token and pushes grants-changed", async () => {
     const { path, grants, access, token } = await setup();
     access.replace("team.example.com", [

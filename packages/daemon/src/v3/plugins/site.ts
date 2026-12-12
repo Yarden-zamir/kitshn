@@ -281,6 +281,9 @@ export function sitePlugin({
     backends.get(cardId)?.close();
     backends.delete(cardId);
   };
+  access.onChange((changed) => {
+    for (const cardId of changed) backends.get(cardId)?.closeSockets();
+  });
   // A grant change can revoke a viewer of a live socket, so its sockets close and the pages connect again, as the
   // Worker does on every change of the map. A site that lost its data closes its database; the file stays.
   grants.onChange((changed) => {

@@ -188,7 +188,14 @@ void _grantsMatchCore;
 /** K-1723: the Access applications of one card. A passkey application proves a passkey login. */
 export const CardAccess = Schema.Struct({
   cardId: CardId,
-  audiences: Schema.Array(Schema.Struct({ aud: Text, passkey: Schema.Boolean })),
+  audiences: Schema.Array(
+    Schema.Struct({
+      aud: Text,
+      passkey: Schema.Boolean,
+      /** Only tokens issued after this UTC epoch second prove the application's exclusive MFA policy. */
+      passkeyAfter: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+    }),
+  ),
 });
 export type CardAccess = typeof CardAccess.Type;
 

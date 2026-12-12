@@ -880,7 +880,12 @@ it("reports application only once the whole lease lands, and ignores stale or sp
       issuedAt,
       expiresAt: issuedAt + 120000,
       teamDomain: "team.example",
-      cards: [{ cardId: "app", audiences: [{ aud: "app", passkey: false }] }],
+      cards: [
+        {
+          cardId: "app",
+          audiences: [{ aud: "app", passkey: false, passkeyAfter: Math.floor(issuedAt / 1000) }],
+        },
+      ],
       peers: [{ cardId: "peer", address: "peer.example", machineId: "m" }],
       transitions: [],
       revoked: [],

@@ -10,10 +10,11 @@ import {
 } from "@kitshn/core/client";
 import { SignJWT, exportJWK, generateKeyPair, createLocalJWKSet } from "jose";
 import { Schema } from "effect";
-import { describe, expect, it } from "vitest";
-import { AccessTable, GrantTable, verifyVisitor } from "./grants.ts";
-import { CardGrants } from "./protocol.ts";
+import { describe, expect, it, onTestFinished } from "vitest";
+import { ACCESS_TOKEN_HEADER, AccessTable, GrantTable, verifyVisitor } from "./grants.ts";
+import { CardAccess, CardGrants } from "./protocol.ts";
 import { C } from "./testkit.ts";
+import { tunnelGate } from "./tunnel-gate.ts";
 
 const M = (id: string) => id as MemberId;
 const row = (externalId: string, level: "view" | "use" | "control", needsPasskey = false) => ({
@@ -120,22 +121,22 @@ describe("grant table (K-706)", () => {
 describe("visitor check from the Access token", async () => {
   const { privateKey, publicKey } = await generateKeyPair("RS256");
   const jwks = createLocalJWKSet({ keys: [{ ...(await exportJWK(publicKey)), kid: "k1", alg: "RS256" }] });
+  const team = "team.cloudflareaccess.com";
+  const now = Math.floor(Date.now() / 1000);
+  const fresh = { email: "Ann@X.io", iat: now - 1 };
+  const mfa = { aud: "aud-mfa", passkey: false, passkeyAfter: now - 2 };
   const access = new AccessTable();
-  access.replace("team.cloudflareaccess.com", [
+  access.replace(team, [
     {
       cardId: C("app"),
-      audiences: [
-        { aud: "aud-app", passkey: false },
-        { aud: "aud-passkey", passkey: true },
-      ],
+      audiences: [{ aud: "aud-app", passkey: false }, { aud: "aud-passkey", passkey: true }, mfa],
     },
   ]);
-  const sign = (claims: Record<string, unknown>, aud: string, issuer = "https://team.cloudflareaccess.com") =>
-    new SignJWT(claims)
+  const sign = (claims: Record<string, unknown>, aud: string | string[], issuer = `https://${team}`) =>
+    new SignJWT({ exp: now + 300, ...claims })
       .setProtectedHeader({ alg: "RS256", kid: "k1" })
       .setIssuer(issuer)
       .setAudience(aud)
-      .setExpirationTime("5m")
       .sign(privateKey);
   const verify = async (token: string) =>
     verifyVisitor(access, C("app"), { "Cf-Access-Jwt-Assertion": token }, () => jwks);
@@ -148,6 +149,120 @@ describe("visitor check from the Access token", async () => {
       externalId: "client-1",
       passkey: false,
     });
+  });
+
+  it("accepts only whole epoch seconds for the optional Access policy cutoff", () => {
+    const decode = (passkeyAfter: unknown) =>
+      Schema.decodeUnknownSync(CardAccess)({ cardId: "app", audiences: [{ ...mfa, passkeyAfter }] });
+    expect(decode(mfa.passkeyAfter).audiences).toEqual([mfa]);
+    for (const invalid of [-1, 0.5, "1", null]) expect(() => decode(invalid)).toThrow();
+  });
+
+  it("requires an unambiguous person and a current token issued strictly after the cutoff", async () => {
+    expect(await verify(await sign(fresh, [mfa.aud]))).toEqual(person("ann@x.io", true));
+    expect(await verify(await sign(fresh, "aud-app"))).toEqual(person("ann@x.io"));
+    for (const claims of [
+      { iat: undefined },
+      { iat: mfa.passkeyAfter - 1 },
+      { iat: mfa.passkeyAfter },
+      { iat: now - 0.5 },
+      { iat: now + 60 },
+      { exp: undefined },
+      { exp: now + 300.5 },
+    ]) {
+      expect(await verify(await sign({ ...fresh, ...claims }, mfa.aud))).toEqual(person("ann@x.io"));
+    }
+    expect(await verify(await sign({ ...fresh, exp: now }, mfa.aud))).toBeNull();
+    expect(await verify(await sign({ ...fresh, email: "" }, mfa.aud))).toBeNull();
+    expect(await verify(await sign({ ...fresh, email: "bad" }, mfa.aud))).toEqual(person("bad"));
+    expect(await verify(await sign({ common_name: "service", iat: fresh.iat }, mfa.aud))).toEqual({
+      verifier: "token",
+      externalId: "service",
+      passkey: false,
+    });
+    expect(await verify(await sign({ ...fresh, common_name: "service" }, mfa.aud))).toEqual(
+      person("ann@x.io"),
+    );
+    for (const other of ["aud-app", "aud-other", "aud-passkey"])
+      expect(await verify(await sign(fresh, [mfa.aud, other]))).toEqual(person("ann@x.io"));
+  });
+
+  it("rejects conflicting rules and an Access change during verification", async () => {
+    const current = new AccessTable();
+    const headers = { [ACCESS_TOKEN_HEADER]: await sign(fresh, mfa.aud) };
+    current.replace(team, [{ cardId: C("app"), audiences: [mfa, { aud: mfa.aud, passkey: false }] }]);
+    expect(await verifyVisitor(current, C("app"), headers, () => jwks)).toEqual(person("ann@x.io"));
+    const cards = [{ cardId: C("app"), audiences: [mfa] }];
+    current.replace(team, [{ cardId: C("app"), audiences: [] }, ...cards]);
+    expect(await verifyVisitor(current, C("app"), headers, () => jwks)).toBeNull();
+    current.replace(team, cards);
+    const beforeCutoffChange = verifyVisitor(current, C("app"), headers, () => jwks);
+    current.replace(team, [{ cardId: C("app"), audiences: [{ ...mfa, passkeyAfter: now }] }]);
+    expect(await beforeCutoffChange).toBeNull();
+    current.replace(team, cards);
+    const pending = verifyVisitor(current, C("app"), headers, () => jwks);
+    current.replace("other.example.com", cards);
+    expect(await pending).toBeNull();
+  });
+
+  it("gates private HTTP and ends an upgraded stream when only the cutoff advances", async () => {
+    const grants = new GrantTable();
+    const current = new AccessTable();
+    const cardId = C("app");
+    const apply = (passkeyAfter: number) =>
+      current.replace(team, [{ cardId, audiences: [{ ...mfa, passkeyAfter }] }]);
+    grants.replace([{ ...table("app", [row("ann@x.io", "view", true)]), tunnelHosts: ["127.0.0.1"] }], "h");
+    apply(mfa.passkeyAfter);
+    const origin = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: (req, server) => (server.upgrade(req) ? undefined : new Response("private")),
+      websocket: {
+        open(ws) {
+          ws.send("ok");
+        },
+        message() {},
+      },
+    });
+    onTestFinished(() => void origin.stop(true));
+    const gate = await tunnelGate(
+      grants,
+      current,
+      () => [
+        {
+          kind: "tunnel",
+          cardId,
+          hostname: "127.0.0.1",
+          service: { kind: "port", port: origin.port! },
+        },
+      ],
+      0,
+      () => jwks,
+    );
+    onTestFinished(() => gate.stop());
+    const host = "127.0.0.1:" + gate.port;
+    const headers = { [ACCESS_TOKEN_HEADER]: await sign(fresh, mfa.aud) };
+    const request = (token = headers[ACCESS_TOKEN_HEADER]) =>
+      fetch("http://" + host, { headers: { [ACCESS_TOKEN_HEADER]: token }, keepalive: false });
+    const [header, payload] = headers[ACCESS_TOKEN_HEADER].split(".");
+    expect((await request(`${header}.${payload}.invalid`)).status).toBe(403);
+    expect((await request(await sign({ ...fresh, iat: mfa.passkeyAfter }, mfa.aud))).status).toBe(403);
+    expect((await request(await sign(fresh, ["aud-app", mfa.aud]))).status).toBe(403);
+    expect((await request(await sign({ ...fresh, email: "bob@x.io" }, mfa.aud))).status).toBe(403);
+    const response = await request();
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe("private");
+    const ws = new WebSocket("ws://" + host, { headers } as never);
+    onTestFinished(() => ws.close());
+    const closed = new Promise<void>((resolve) => (ws.onclose = () => resolve()));
+    const message = await new Promise<unknown>((resolve, reject) => {
+      ws.onmessage = (event) => resolve(event.data);
+      ws.onerror = () => reject(new Error("upgrade failed"));
+    });
+    expect(message).toBe("ok");
+    apply(fresh.iat);
+    await closed;
+    expect((await request()).status).toBe(403);
   });
 
   it("refuses a token of another application or issuer, and a missing token", async () => {

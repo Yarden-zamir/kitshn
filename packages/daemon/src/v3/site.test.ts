@@ -327,7 +327,11 @@ describe("the site plugin (a site on a machine)", () => {
     expect(await put("/_kitshn/kv/greeting", "hi", { ...write, ...ann })).toMatchObject({ status: 200 });
     expect(await call("/_kitshn/kv/greeting", { headers: site })).toMatchObject({ body: { value: "hi" } });
     expect(await seen("kv")).toMatchObject({ scope: "shared", key: "state", value: { n: 1 } });
-    socket.close();
+    const closed = new Promise<number>((resolve) => (socket.onclose = (event) => resolve(event.code)));
+    access.replace(team, [
+      { cardId: C("board"), audiences: [{ aud: "aud-board", passkey: false, passkeyAfter: 1 }] },
+    ]);
+    expect(await closed).toBe(1008);
 
     // Uploads: the bytes land in the uploads folder of the site, and read back.
     const uploaded = await call("/_kitshn/uploads?filename=note.txt", {
