@@ -1193,7 +1193,8 @@ function grantShape(
  */
 export async function gateDeployEnsure(
   storage: Storage,
-  memberId: MemberId,
+  /** `passkey`: the call came through `/op/passkey/*` (K-1723), so a Wire that needs a passkey covers it. */
+  { memberId, passkey }: { readonly memberId: MemberId; readonly passkey: boolean },
   options: {
     readonly askKey: Uint8Array<ArrayBuffer>;
     readonly op: string;
@@ -1231,12 +1232,12 @@ export async function gateDeployEnsure(
   const paused = isPaused(sql);
   const caller: Caller = {
     memberId,
-    passkey: false,
+    passkey,
     preview: false,
     ask: options.noAsk ? { ...NO_ASK_HINT, noAsk: true } : NO_ASK_HINT,
     plugin: null,
   };
-  const verdict = askableVerdict(graph, memberId, options.requirements, options.askable ?? [], options.now);
+  const verdict = askableVerdict(graph, { caller: memberId, passkey }, options.requirements, options.askable ?? [], options.now);
   if (verdict.verdict === "refuse") throw refusal(graph, memberId, verdict, options.op, options.now);
   if (options.noAsk && verdict.verdict === "ask") throw new OpFailure("refused", NO_ASK_MESSAGE);
   const approval = unusedApproval(sql, { caller: memberId, op: options.op, argsHash: hash }, options.now);
@@ -1286,18 +1287,18 @@ export function spendApproval(sql: SqlStorage, approvalId: AskId, now: number): 
  */
 function askableVerdict(
   graph: Graph,
-  caller: MemberId,
+  { caller, passkey }: { readonly caller: MemberId; readonly passkey: boolean },
   requirements: readonly Requirement[],
   askable: readonly Requirement[],
   now: number,
 ): Run | AskVerdict | Refuse {
-  const verdict = evaluateRule(graph, { caller, passkey: false, requirements }, now);
+  const verdict = evaluateRule(graph, { caller, passkey, requirements }, now);
   if (verdict.verdict !== "refuse" || verdict.reason !== "missing" || askable.length === 0) return verdict;
   if (!verdict.missing.every(({ requirement }) => askable.includes(requirement))) return verdict;
   const lacking = verdict.missing.map(({ requirement }) => requirement);
   const rest = requirements.filter((requirement) => !lacking.includes(requirement));
   const others =
-    rest.length === 0 ? null : evaluateRule(graph, { caller, passkey: false, requirements: rest }, now);
+    rest.length === 0 ? null : evaluateRule(graph, { caller, passkey, requirements: rest }, now);
   if (others?.verdict !== "ask") return verdict;
   const approvers = [...new Set(others.pending.flatMap((entry) => entry.approvers))];
   return {
