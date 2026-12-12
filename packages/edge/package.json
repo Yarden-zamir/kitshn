@@ -10,8 +10,8 @@
   },
   "dependencies": {
     "@kitshn/core": "workspace:*",
-    "effect": "4.2.0",
-    "jose": "6.2.19",
+    "effect": "4.2.1",
+    "jose": "6.3.1",
     "kitshn": "workspace:*"
   },
   "devDependencies": {
