@@ -30,6 +30,7 @@ import {
   routeKernel,
   toForwardedCaller,
   type Verify,
+  type VerifyScope,
 } from "./kernel/router.ts";
 import {
   accessKeys,
@@ -76,7 +77,7 @@ import {
 import { sqlAllowedRuns, sqlCards, sqlCfKv, sqlWorkerScriptOwners } from "./plugins/sql.ts";
 import { valuesPlugins } from "./plugins/stores.ts";
 import { cloudflareClient, tokenApi } from "./reconcile/client.ts";
-import { PASS_PARAM, SESSION_PATH } from "@kitshn/core";
+import { DEPLOY_SESSION_PATH, PASS_PARAM, SESSION_PATH } from "@kitshn/core";
 
 export interface V3Env {
   /** The binding of the v2 Worker, so the cutover keeps the live Durable Object (`public/install`). */
@@ -835,7 +836,10 @@ async function handleMachineDrops(
   });
 }
 
-/** The headers of a WebSocket upgrade that the relay passes on. Every other header stays behind, the Access cookie too. */
+/**
+ * The headers of a WebSocket upgrade that the relay passes on. Every other header stays behind: the Access cookie, and
+ * the `Authorization` of a GitHub Actions run.
+ */
 const UPGRADE_HEADERS = [
   "upgrade",
   "sec-websocket-key",
@@ -848,28 +852,46 @@ const UPGRADE_HEADERS = [
  * The session relay (section 3): a browser opens `wss://<admin host>/session?pass=<pass>`, and the Worker
  * passes the WebSocket on to the session host of the machine that the stored Pass names, with the relay's own Access
  * service token. The Worker never reads the frames: the client proves its key to the daemon, which redeems the Pass.
+ * `deploy`: `/deploy/session`, where Access bypasses and only a GitHub Actions OIDC token acts (K-811), as on
+ * `/deploy/op`.
  */
 export async function relaySession(
   request: Request,
-  stub: DurableObjectStub<ProductionKitshnV3>,
+  stub: Pick<DurableObjectStub<ProductionKitshnV3>, "sessionRelay">,
   verify: Verify,
+  scope: VerifyScope = "any",
 ): Promise<Response> {
   const refuse = (status: number, message: string) =>
     Response.json(
       { ok: false, error: { code: status === 503 ? "offline" : "refused", message } },
       { status },
     );
-  if (request.headers.get("upgrade")?.toLowerCase() !== "websocket")
-    return refuse(426, "Expected a WebSocket.");
   const url = new URL(request.url);
   // The Pass is the secret, but the admin login is a cookie of the whole host: another site never opens a Session.
   if (fromOtherSite(request, url.origin)) return refuse(403, "kitshn opens no Session for another site.");
   const pass = url.searchParams.get(PASS_PARAM);
   if (pass === null || pass === "") return refuse(400, `Send the Pass in ?${PASS_PARAM}=.`);
-  const identity = await verify(request);
-  if (identity === null) return refuse(401, "Sign in first.");
+  const identity = await verify(request, scope);
+  if (identity === null) {
+    const hasAuth = request.headers.get("authorization") !== null;
+    return refuse(
+      401,
+      scope === "deploy"
+        ? hasAuth
+          ? "GitHub Actions OIDC token was refused (check audience, expiry, and repo owner)."
+          : "Send the GitHub Actions OIDC token of this run as a Bearer token."
+        : "Sign in first.",
+    );
+  }
+  // H2: Access bypasses `/deploy`, so only a repo token acts there, never an Access login.
+  if (scope === "deploy" && identity.verifier !== "repo")
+    return refuse(403, `${DEPLOY_SESSION_PATH} takes a GitHub Actions OIDC token only.`);
   const target = await stub.sessionRelay(toForwardedCaller(identity, false), pass);
   if (!target.ok) return refuse(target.status, target.message);
+  // Last, so a plain GET learns why the relay refuses a dial; Node names no status when a WebSocket fails (the CLI's
+  // `relayProblem`). The read above consumes no Pass and dials nothing.
+  if (request.headers.get("upgrade")?.toLowerCase() !== "websocket")
+    return refuse(426, "Expected a WebSocket.");
   const headers = new Headers();
   for (const name of UPGRADE_HEADERS) {
     const value = request.headers.get(name);
@@ -1001,6 +1023,7 @@ export default {
     if (url.pathname === DROPS_PATH || url.pathname.startsWith(`${DROPS_PATH}/`))
       return handleMachineDrops(request, env, stub, verify, url.pathname.slice(DROPS_PATH.length + 1));
     if (url.pathname === SESSION_PATH) return relaySession(request, stub, verify);
+    if (url.pathname === DEPLOY_SESSION_PATH) return relaySession(request, stub, verify, "deploy");
     if (url.pathname.startsWith(PROXY_ROUTE)) {
       return serveProxy(request, {
         verify,
