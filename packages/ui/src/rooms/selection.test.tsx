@@ -366,9 +366,16 @@ describe("selection", () => {
       );
 
     await userEvent.click(within(group).getByRole("button", { name: "Group into Folder" }));
-    expect(call).toHaveBeenCalledWith("room.create", {
+    expect(call).toHaveBeenCalledWith("organize.createRoomAndMove", {
       name: "New folder",
       parentRoomId: "sites",
+      requestId: expect.any(String),
+      cards: [
+        { cardId: "docs", fromRoomId: "sites" },
+        { cardId: "config", fromRoomId: "sites" },
+      ],
+      wires: [],
+      promoteWireIds: [],
     });
     expect(
       await within(await room("Sites")).findByRole("button", { name: /^Folder New folder, 2 cards/ }),
@@ -419,22 +426,19 @@ describe("selection", () => {
 
     const newRoom = within(group).getByRole("group", { name: "New Room" });
     expect(await within(newRoom).findByText("Grants on the Room")).toBeTruthy();
-    expect(within(newRoom).getByText(/Leaves Sites: its 2 Wires stop reaching these cards/)).toBeTruthy();
+    expect(within(newRoom).getByText(/Leaves Sites. Its 2 Wires stop reaching these cards/)).toBeTruthy();
     const name = within(newRoom).getByLabelText("New Room name");
     await userEvent.clear(name);
     await userEvent.type(name, "Docs");
     call.mockClear();
-    await userEvent.click(within(newRoom).getByRole("button", { name: "Promote Wires → Room" }));
-    await waitFor(() => expect(names(call)).toHaveLength(6));
-    expect(names(call)).toEqual([
-      "room.create",
-      "wire.set",
-      "card.move",
-      "card.move",
-      "wire.delete",
-      "wire.delete",
-    ]);
-    expect(call.mock.calls[1]?.[1]).toMatchObject({ targetKind: "room", who: "sam", level: "view" });
+    await userEvent.click(within(newRoom).getByRole("button", { name: /^Promote Wires → Room/ }));
+    expect(names(call)).toEqual(["organize.createRoomAndMove"]);
+    expect(call.mock.calls[0]?.[1]).toMatchObject({
+      name: "Docs",
+      cards: [{ cardId: "docs" }, { cardId: "config" }],
+      wires: [{ who: "sam", level: "view" }],
+      promoteWireIds: [expect.any(String), expect.any(String)],
+    });
     expect(await room("Docs")).toBeTruthy();
   });
 
@@ -487,10 +491,13 @@ describe("selection", () => {
     await userEvent.click(newRoom);
     expect(call).not.toHaveBeenCalled();
     await confirm(panel, "Confirm new Room");
-    await waitFor(() => expect(names(call)).toEqual(["room.create", "wire.set", "card.move", "wire.delete"]));
-    expect(call.mock.calls[0]?.[1]).toEqual({ name: "trip.mp4", parentRoomId: null });
-    expect(call.mock.calls[1]?.[1]).toMatchObject({ targetKind: "room", who: "dana", level: "view" });
-    expect(call.mock.calls[3]?.[1]).toEqual({ wireId: "w-video-dana" });
+    expect(names(call)).toEqual(["organize.createRoomAndMove"]);
+    expect(call.mock.calls[0]?.[1]).toMatchObject({
+      name: "trip.mp4",
+      parentRoomId: null,
+      wires: [{ who: "dana", level: "view" }],
+      promoteWireIds: ["w-video-dana"],
+    });
     expect(await within(await room("trip.mp4")).findByRole("button", { name: /^trip\.mp4,/ })).toBeTruthy();
   });
 
@@ -516,13 +523,10 @@ describe("selection", () => {
 
     await userEvent.click(within(panel).getByRole("button", { name: NEW_ROOM }));
     await confirm(panel, "Confirm new Room");
-    await waitFor(() => expect(names(call)).toContain("card.move"));
-    const onRoom = call.mock.calls.filter(([name]) => name === "wire.set").map(([, input]) => input);
-    expect(onRoom.map((input) => (input as { who: string }).who).toSorted()).toEqual([
-      "family",
-      "sam",
-      "you",
-    ]);
+    expect(names(call)).toEqual(["organize.createRoomAndMove"]);
+    const input = call.mock.calls[0]![1];
+    if (!("wires" in input)) throw new Error("Missing Room Wires");
+    expect(input.wires.map((wire) => wire.who).sort()).toEqual(["family", "sam", "you"]);
   });
 
   it("hoists one Wire of a card with ↑, and asks for a Confirm when the hoist widens access", async () => {

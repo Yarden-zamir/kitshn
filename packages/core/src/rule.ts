@@ -25,6 +25,7 @@ import {
 } from "./model.ts";
 import type { OpInput, OpName } from "./ops.ts";
 import { rulesOf } from "./capability-rules.ts";
+import { organizeRequirements } from "./organize.ts";
 
 /** One `(target, level, op)` that a call needs. `op: null` asks for the full level, so only `ops: null` Wires cover it. */
 export type Requirement = Target & { readonly level: Level; readonly op: string | null };
@@ -231,6 +232,8 @@ export function kernelRequirements(graph: Graph, call: KernelCall): Requirement[
   const admin = () => control(roomTarget(KITSHN_ROOM_ID));
   const room = (roomId: RoomId) => control(roomTarget(roomId));
   switch (call.op) {
+    case "organize.createRoomAndMove":
+      return organizeRequirements(graph, call.input);
     case "card.create":
       return call.input.placeId === null
         ? [room(call.input.roomId)]

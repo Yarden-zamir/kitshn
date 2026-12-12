@@ -95,6 +95,7 @@ export interface BatchOptions {
   readonly click?: boolean | undefined;
   /** The dropped slot of each moving card, for its flight. */
   readonly slots?: ReadonlyMap<CardId, FlightSlot> | undefined;
+  readonly folderSlot?: FlightSlot | undefined;
   /**
    * The flow (`trackAction`) that this batch belongs to: the flow draws the pending state, so the batch adds none.
    * `onEnd` hears whether the reload after the batch was stale, with the load number that it waits past.
@@ -131,11 +132,29 @@ async function sendCalls(
   }
   const send = (call: Call, passkey: boolean): Promise<OpResult<OpName>> => {
     const options = { ...(passkey && { passkey: true }), ...(intent && { intent }) };
-    return (
+    const transmit = () =>
       Object.keys(options).length === 0
         ? source.call(call.name, call.input as never)
-        : source.call(call.name, call.input as never, options)
-    ).catch((error: unknown) => unreached(error));
+        : source.call(call.name, call.input as never, options);
+    return transmit().catch(async (error: unknown) => {
+      if (
+        call.name !== "organize.createRoomAndMove" ||
+        (error instanceof OpTransportError && error.status === 401)
+      )
+        return unreached(error);
+      // A lost response can follow a commit. Recover its receipt once with the same request id.
+      try {
+        return await transmit();
+      } catch {
+        return {
+          ok: false,
+          error: {
+            code: "internal",
+            message: "The change is unconfirmed. Check History before you try again.",
+          },
+        } as const;
+      }
+    });
   };
   const results: OpResult<OpName>[] = [];
   let usePasskey = passkey;
@@ -167,7 +186,7 @@ function undoAfter(
     return stack.filter((changeId) => changeId !== undone);
   }
   const changeId = changeIdOf(result.data);
-  return changeId === null ? stack : [...stack, changeId];
+  return changeId === null || stack.includes(changeId) ? stack : [...stack, changeId];
 }
 
 export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => void) {
@@ -289,7 +308,15 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
       setLoad({ status: "ready" });
     });
   };
+  // An approval allows one retry of this exact command, including its request id.
+  const waiting = useRef(new Map<string, { call: Call; options: BatchOptions }>());
   const handle = useEffectEvent((event: LiveEvent) => {
+    if (event.type === "ask.answered") {
+      const pending = waiting.current.get(event.askId);
+      waiting.current.delete(event.askId);
+      if (pending && event.state === "approved")
+        void runBatch([pending.call], { ...pending.options, click: false });
+    }
     // A badge changes no access and no layout, so it patches the snapshot with no reload.
     if (event.type === "card.health") {
       setSnapshot((current) =>
@@ -332,6 +359,7 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
 
   useEffect(() => {
     seenChanges.current.clear();
+    waiting.current.clear();
     void reload();
     return source.subscribe(handle, setLive);
     // `reload` reads only `source`, so the effect depends on `source` alone.
@@ -360,7 +388,7 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
       const batch = (batchSeq.current += 1);
       const { within } = options;
       // A batch of a flow draws nothing of its own: the flow shows the whole change from its start.
-      const steps = within === undefined ? stepsOf(calls, graphNow, options.slots) : [];
+      const steps = within === undefined ? stepsOf(calls, graphNow, options.slots, options.folderSlot) : [];
       const owner = within?.id ?? batch;
       if (steps.length > 0) setActions((current) => [...current, { id: batch, steps, passkey, created: [] }]);
       else if (passkey && within !== undefined) markPasskey(within.id);
@@ -370,7 +398,7 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
        */
       const endAction = (landed: readonly Call[] = [], landedAfterLoad?: number) => {
         if (steps.length === 0) return;
-        const kept = stepsOf(landed, graphNow, options.slots);
+        const kept = stepsOf(landed, graphNow, options.slots, options.folderSlot);
         setActions((current) =>
           current.flatMap((action) =>
             action.id !== batch
@@ -401,6 +429,11 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
           const results = await sendCalls(source, calls, { ...options, passkey }, login, () =>
             markPasskey(owner),
           );
+          const first = calls[0];
+          const answer = results[0];
+          if (first?.name === "organize.createRoomAndMove" && answer && !answer.ok && "askId" in answer) {
+            waiting.current.set(answer.askId, { call: first, options });
+          }
           const batchChangeIds: string[] = [];
           for (const result of results) {
             if (!result.ok) continue;
@@ -484,7 +517,7 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
   };
 
   /**
-   * Runs a change of several batches as one pending action, such as a new Folder and the moves of its cards: the map
+   * Runs a change of several batches as one pending action, such as a grant on several cards: the map
    * draws `steps` from the start to the end, with no gap between the batches. `work` sends its ops through the store
    * that it gets, whose batches add no pending state of their own. A Room that a batch makes joins `created` in the
    * render that shows it, so the map marks the real Room in place of its ghost.

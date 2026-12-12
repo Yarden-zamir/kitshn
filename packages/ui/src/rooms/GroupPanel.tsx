@@ -11,7 +11,7 @@ import { Checkbox, Switch } from "../primitives/Toggle.tsx";
 import { memberIcon, timeLeft } from "./MatrixDiff.tsx";
 import {
   commonRoom,
-  extractToRoom,
+  extraction,
   grantAll,
   groupIntoFolder,
   hoistToParent,
@@ -23,6 +23,7 @@ import {
   type HoistOption,
   type WireFields,
 } from "./batch.ts";
+import { organize, organizeGate } from "./organize.ts";
 import { cardFace } from "./face.ts";
 import { LEVEL_MARK, opsLabel } from "./model.ts";
 import { MoveTo, RoomLine, roomLabel } from "./MoveTo.tsx";
@@ -61,6 +62,7 @@ function WireChip({
 }
 
 interface RoomFromCardsProps {
+  readonly snapshot: RoomsSnapshot;
   readonly graph: Graph;
   readonly now: number;
   readonly store: RoomsStore;
@@ -71,22 +73,30 @@ interface RoomFromCardsProps {
 }
 
 /** A new Room made from cards, with a preview of every change before it runs. */
-export function RoomFromCards({ graph, now, store, cardIds, promote, defaultName }: RoomFromCardsProps) {
+export function RoomFromCards({
+  graph,
+  snapshot,
+  now,
+  store,
+  cardIds,
+  promote,
+  defaultName,
+}: RoomFromCardsProps) {
   const plan = roomPlan(graph, cardIds, now);
   const [name, setName] = useState(defaultName);
   const [withWires, setWithWires] = useState(true);
   const [sending, setSending] = useState(false);
   const moving = plan.grants.length > 0 && (promote || withWires);
   const trimmed = name.trim();
-  const run = async () => {
+  const input = extraction(plan, trimmed, moving);
+  const gate = organizeGate(graph, snapshot, input, now);
+  const run = async (intent?: string) => {
     setSending(true);
     try {
-      await extractToRoom(store, graph, plan, trimmed, moving);
-    } catch (error) {
+      await organize(store, input, { gate, intent });
+    } finally {
       setSending(false);
-      throw error;
     }
-    setSending(false);
   };
   return (
     <div className="room-from" role="group" aria-label={promote ? "Promote Wires to a Room" : "New Room"}>
@@ -121,13 +131,19 @@ export function RoomFromCards({ graph, now, store, cardIds, promote, defaultName
         )}
         {plan.leaves.map(({ room, wires }) => (
           <li key={room.id} className="plan-warn">
-            Leaves {roomLabel(graph, room)}: its {plural(wires.length, "Wire")} stop reaching these cards.
+            Leaves {roomLabel(graph, room)}. Its {plural(wires.length, "Wire")}{" "}
+            {wires.length === 1 ? "stops" : "stop"} reaching these cards.
           </li>
         ))}
       </ul>
-      <Button variant="primary" disabled={trimmed === "" || sending} onClick={() => void run()}>
+      <ActionGate
+        variant="primary"
+        gate={gate}
+        disabled={trimmed === "" || sending}
+        onRun={(_, intent) => void run(intent)}
+      >
         {moving ? "Promote Wires → Room" : "Extract into new Room"}
-      </Button>
+      </ActionGate>
     </div>
   );
 }
@@ -358,6 +374,7 @@ export function GroupPanel({ graph, snapshot, now, store, cards, onDeselect, onC
 
         <div className="label">New Room</div>
         <RoomFromCards
+          snapshot={snapshot}
           graph={graph}
           now={now}
           store={store}

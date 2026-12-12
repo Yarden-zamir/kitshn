@@ -1,4 +1,3 @@
-import { kernelCall } from "./apply.ts";
 import {
   EVERYONE_MEMBER_ID,
   buildGraph,
@@ -32,7 +31,6 @@ import type { Call } from "./source.ts";
 import type { BatchOptions, RoomsStore } from "./store.ts";
 import { demoGraph } from "./demo.ts";
 import { EMPTY_LAYOUT, HEAD, PAD } from "./grid.ts";
-import { kernelGate } from "./impact.ts";
 import { layoutRooms } from "./model.ts";
 
 const NOW = Date.UTC(2026, 11, 1, 12);
@@ -386,10 +384,8 @@ describe("one card: Hoist and New Room previews", () => {
     const snapshot = snapshotOf();
     const g = buildGraph(snapshot.graph);
     const made = (id: string) => cardRoom(snapshot, g, g.cards.get(card(id))!, id, new Set(), NOW);
-    const create = made("minecraft").calls[0]!;
-    // `room.create` alone needs the passkey of the top Room. The move of minecraft waits on an Ask of dana.
-    expect(kernelGate(g, snapshot.viewer, kernelCall(create), NOW).kind).toBe("passkey");
-    expect(cardRoomGate(snapshot, g, made("minecraft"), NOW).kind).toBe("ask");
+    // One session covers the entire command. The passkey Wire on kitshn covers the move too.
+    expect(cardRoomGate(snapshot, g, made("minecraft"), NOW).kind).toBe("passkey");
     expect(cardRoomGate(snapshot, g, made("trip-video"), NOW).kind).toBe("passkey");
     expect(cardRoomGate(snapshot, g, made("trip-video"), NOW, { pauseMode: "pause" })).toMatchObject({
       kind: "deny",
@@ -418,7 +414,10 @@ describe("Group into Folder", () => {
         batches.push({ calls, options });
         return calls.map((call) => ({
           ok: true as const,
-          data: call.name === "room.create" ? { roomId: "folder-1", changeId: "c" } : { changeId: "c" },
+          data:
+            call.name === "organize.createRoomAndMove"
+              ? { roomId: "folder-1", changeId: "c" }
+              : { changeId: "c" },
         })) as never;
       },
       run: async (name, input) => (await store.runBatch([{ name, input } as Call]))[0] as never,
@@ -430,16 +429,25 @@ describe("Group into Folder", () => {
   const cardsOf = (g: ReturnType<typeof graph>, ids: readonly string[]) =>
     ids.map((id) => g.cards.get(card(id))!);
 
-  it("makes no Folder when a move into it would wait for an approval, so no empty Folder stays", async () => {
+  it("sends one command even when the move needs an Ask", async () => {
     const g = buildGraph(snapshot.graph);
-    const { store, batches, notices } = recorder();
-    // A Folder in Games inherits its Wires: a move into it waits for dana.
+    const { store, batches } = recorder();
     const games = [...g.cards.values()].filter((each) => each.roomId === "games").slice(0, 2);
-    expect(await groupIntoFolder(store, snapshot, g, games, "Pair", NOW, { complete: true })).toBeNull();
-    expect(batches).toEqual([]);
-    expect(notices.at(-1)).toMatch(
-      /^Asks dana.* A new Folder would wait empty for that approval, so none was made\.$/,
-    );
+    await groupIntoFolder(store, snapshot, g, games, "Pair", NOW, { complete: true });
+    expect(batches).toHaveLength(1);
+    expect(batches[0]?.calls).toEqual([
+      {
+        name: "organize.createRoomAndMove",
+        input: {
+          requestId: expect.any(String),
+          name: "Pair",
+          parentRoomId: "games",
+          cards: games.map((card) => ({ cardId: card.id, fromRoomId: "games" })),
+          wires: [],
+          promoteWireIds: [],
+        },
+      },
+    ]);
   });
 
   it("runs every call of a Folder that needs the passkey through the passkey app, from the click on", async () => {
@@ -458,13 +466,9 @@ describe("Group into Folder", () => {
     // Machines asks for your passkey, so a Folder in it does from its first call.
     const machines = [...g.cards.values()].filter((each) => each.roomId === "machines").slice(0, 2);
     expect(machines).toHaveLength(2);
-    expect(await run(machines)).toEqual([
-      [["room.create"], true, true],
-      [["card.move", "card.move"], true, undefined],
-    ]);
+    expect(await run(machines)).toEqual([[["organize.createRoomAndMove"], true, true]]);
     expect(await run(cardsOf(g, ["docs", "config"]))).toEqual([
-      [["room.create"], false, true],
-      [["card.move", "card.move"], false, undefined],
+      [["organize.createRoomAndMove"], false, true],
     ]);
   });
 });

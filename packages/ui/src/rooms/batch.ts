@@ -10,23 +10,16 @@ import {
   type Card,
   type CardId,
   type Graph,
+  type Organization,
   type Room,
   type RoomId,
   type Target,
   type Wire,
   type WireId,
 } from "@kitshn/core/client";
-import { applyCall, kernelCall, localRefusal, publicCalls, wireSetInput } from "./apply.ts";
+import { applyCall, localRefusal, publicCalls, wireSetInput } from "./apply.ts";
 import { CELL_H, CELL_W, HEAD, cellOrigin, spanPx } from "./grid.ts";
-import {
-  diffWidens,
-  kernelGate,
-  tierDiff,
-  worstGate,
-  type Gate,
-  type GateOptions,
-  type TierDiff,
-} from "./impact.ts";
+import { diffWidens, tierDiff, type Gate, type GateOptions, type TierDiff } from "./impact.ts";
 import {
   PRIVATE_ROOM_ID,
   cardsInside,
@@ -36,7 +29,8 @@ import {
   type RoomBox,
 } from "./model.ts";
 import type { Call, RoomsSnapshot } from "./source.ts";
-import { moveCalls, moveCards, type RoomsStore } from "./store.ts";
+import type { RoomsStore } from "./store.ts";
+import { movesOf, organize, organizeGate, organizedGraph } from "./organize.ts";
 
 export type WireFields = Omit<Wire, "id" | "targetKind" | "targetId">;
 
@@ -369,62 +363,20 @@ function newRoomWires(grants: readonly SharedWire[], taken: readonly WireFields[
   return [...byKey.values()];
 }
 
-/**
- * Extract: a new top-level Room, then every card moves in. With `withWires` (Promote Wires → Room) the shared direct
- * Wires go onto the Room first and their per-card copies go last, so no card loses a grant on the way. `taken`: more
- * Wires for the new Room, such as copies of the Wires of the Room that the cards leave.
- */
-export function extractToRoom(
-  store: RoomsStore,
-  graph: Graph,
+export function extraction(
   plan: RoomPlan,
   name: string,
   withWires: boolean,
   taken: readonly WireFields[] = [],
-): Promise<RoomId | null> {
-  // One pending action from the new Room to the last Wire that leaves a card: the map shows the ghost Room and the
-  // cards on their way with no gap between the ops.
-  const step = {
-    kind: "create-room",
+): Organization {
+  const grants = withWires ? plan.grants : [];
+  return {
     name,
     parentRoomId: null,
-    cardIds: plan.cards.map((card) => card.id),
-  } as const;
-  return store.trackAction([step], (tracked) => extractRun(tracked, graph, plan, name, withWires, taken));
-}
-
-async function extractRun(
-  store: RoomsStore,
-  graph: Graph,
-  plan: RoomPlan,
-  name: string,
-  withWires: boolean,
-  taken: readonly WireFields[],
-): Promise<RoomId | null> {
-  const created = await store.run("room.create", { name, parentRoomId: null });
-  if (!created.ok) return null;
-  const roomId = created.data.roomId;
-  const grants = withWires ? plan.grants : [];
-  for (const fields of newRoomWires(grants, taken)) {
-    const set = await store.run("wire.set", wireSetInput(roomTarget(roomId), null, fields));
-    if (!set.ok) return roomId;
-  }
-  const moved = await moveCards(store, graph, plan.cards, roomId);
-  if (!moved.ok) return roomId;
-  if (
-    !(await revokeAll(
-      store,
-      grants.flatMap((group) => group.wires),
-    ))
-  )
-    return roomId;
-  store.setNotice(
-    `Made ${name} with ${plural(plan.cards.length, "card")}` +
-      (grants.length + taken.length > 0
-        ? ` and ${plural(newRoomWires(grants, taken).length, "Wire")} on the Room.`
-        : "."),
-  );
-  return roomId;
+    cards: movesOf(plan.cards),
+    wires: newRoomWires(grants, taken),
+    promoteWireIds: grants.flatMap((group) => group.wires.map((wire) => wire.id)),
+  };
 }
 
 /**
@@ -503,10 +455,6 @@ export async function hoistToParent(
   return false;
 }
 
-/**
- * Group into Folder: a new Folder in the Room that holds every card, then the cards move in. One pending action draws
- * the ghost Folder and the cards on their way from the first op to the last.
- */
 export async function groupIntoFolder(
   store: RoomsStore,
   snapshot: RoomsSnapshot,
@@ -518,39 +466,8 @@ export async function groupIntoFolder(
 ): Promise<RoomId | null> {
   const room = commonRoom(graph, cards);
   if (room === null) throw new Error("groupIntoFolder: the cards are not in one top-level Room");
-  const create: Call = { name: "room.create", input: { name, parentRoomId: room.id } };
-  const gate = newRoomGate(
-    snapshot,
-    graph,
-    [create, ...moveCalls(cards, PREVIEW_ROOM)],
-    PREVIEW_ROOM,
-    now,
-    options,
-  );
-  const refusal = newRoomRefusal(gate, "Folder");
-  if (refusal !== null) {
-    store.setNotice(refusal);
-    return null;
-  }
-  const passkey = gate.kind === "passkey";
-  const step = {
-    kind: "create-room",
-    name,
-    parentRoomId: room.id,
-    cardIds: cards.map((card) => card.id),
-  } as const;
-  return store.trackAction(
-    [step],
-    async (tracked) => {
-      const [created] = await tracked.runBatch([create], { passkey, click: true });
-      if (created?.ok !== true || !("roomId" in created.data)) return null;
-      const folderId = created.data.roomId;
-      if ((await moveCards(tracked, graph, cards, folderId, { passkey })).ok)
-        tracked.setNotice(`Grouped ${plural(cards.length, "card")} into ${name}.`);
-      return folderId;
-    },
-    { passkey },
-  );
+  const input = { name, parentRoomId: room.id, cards: movesOf(cards), wires: [], promoteWireIds: [] };
+  return organize(store, input, { gate: organizeGate(graph, snapshot, input, now, options) });
 }
 
 /** "Make public" or "Turn public off" (`publicCalls`) on each card, in one batch. */
@@ -624,8 +541,7 @@ export interface CardRoom {
   readonly taken: readonly WireFields[];
   /** The new Room as the preview shows it. */
   readonly room: Room;
-  /** The calls in the order that they run: the Room, its Wires, the move, then the Wires that leave the card. */
-  readonly calls: readonly Call[];
+  readonly input: Organization;
   /** The matrix of the card after the new Room. */
   readonly diff: TierDiff;
 }
@@ -645,58 +561,17 @@ export function cardRoom(
   );
   const taken = takeable.filter((wire) => takenIds.has(wire.id)).map(fieldsOf);
   const room: Room = { id: PREVIEW_ROOM, parentRoomId: null, name };
-  const calls: Call[] = [
-    { name: "room.create", input: { name, parentRoomId: null } },
-    ...newRoomWires(plan.grants, taken).map((fields): Call => ({
-      name: "wire.set",
-      input: wireSetInput(roomTarget(room.id), null, fields),
-    })),
-    { name: "card.move", input: { cardId: card.id, toRoomId: room.id } },
-    ...plan.grants.flatMap((group) =>
-      group.wires.map((wire): Call => ({ name: "wire.delete", input: { wireId: wire.id } })),
-    ),
-  ];
-  const after = graphAfter(snapshot, calls, (index) => (index === 0 ? room.id : `preview-wire-${index}`));
-  return { plan, takeable, taken, room, calls, diff: tierDiff(graph, after, [card], now) };
+  const input = extraction(plan, name, true, taken);
+  const after = buildGraph(
+    organizedGraph(snapshot.graph, { ...input, folders: [], remove: input.promoteWireIds }, room.id),
+  );
+  return { plan, takeable, taken, room, input, diff: tierDiff(graph, after, [card], now) };
 }
 
-/**
- * The gate of a run that makes a Room and then acts on it: the worst gate of all its calls, so a run never stops
- * halfway and leaves an empty Room. `calls` starts with the `room.create`; the calls after it name the new Room
- * `roomId` and are checked on the map that holds it.
- */
-export function newRoomGate(
-  snapshot: RoomsSnapshot,
-  graph: Graph,
-  calls: readonly Call[],
-  roomId: RoomId,
-  now: number,
-  options?: GateOptions,
-): Gate {
-  const [create, ...rest] = calls;
-  if (create?.name !== "room.create") throw new Error("newRoomGate: the run does not start with room.create");
-  const withRoom = buildGraph(applyCall(snapshot, create, roomId).graph);
-  const gate = (on: Graph, call: Call) => kernelGate(on, snapshot.viewer, kernelCall(call), now, options);
-  return worstGate([gate(graph, create), ...rest.map((call) => gate(withRoom, call))]);
-}
-
-/**
- * Why a run that makes a Room first must not start (`newRoomGate`): a later step would be refused, or would wait for
- * an approval with the new Room empty meanwhile. null when every step runs now; a passkey step runs through the
- * passkey app from the first call, so a dismissed passkey stops the run before the Room exists.
- */
-export function newRoomRefusal(gate: Gate, made: "Folder" | "Room"): string | null {
-  if (gate.kind === "deny") return `${gate.reason} So no new ${made} was made.`;
-  if (gate.kind === "ask")
-    return `${gate.reason} A new ${made} would wait empty for that approval, so none was made.`;
-  return null;
-}
-
-/** The gate of a new Room from one card (`newRoomGate`). */
 export const cardRoomGate = (
   snapshot: RoomsSnapshot,
   graph: Graph,
   made: CardRoom,
   now: number,
   options?: GateOptions,
-): Gate => newRoomGate(snapshot, graph, made.calls, made.room.id, now, options);
+): Gate => organizeGate(graph, snapshot, made.input, now, options);
