@@ -3,7 +3,7 @@ import { env } from "cloudflare:workers";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { signAttestation, signPluginCall } from "@kitshn/core/attest";
 import { connectText, fingerprintOf, newMachineKey, signText } from "@kitshn/core/machine";
-import { KITSHN_ROOM_ID, PRIVATE_ROOM_ID, cardLook } from "@kitshn/core/client";
+import { KITSHN_ROOM_ID, PLACE_EDGE_ID, PRIVATE_ROOM_ID, cardLook } from "@kitshn/core/client";
 import {
   deleteCard,
   deleteMember,
@@ -1914,6 +1914,94 @@ describe("hosts of the production Worker", () => {
     expect(broken.status).toBe(503);
     // The reason names cards, so the visitor does not get it.
     expect(await broken.text()).not.toContain("family-copy");
+  });
+
+  it("serves edge sites deployed with hostnames arrays and leaves machine-hosted sites to their origin", async () => {
+    const object = v3Env.KITSHN.getByName(`v3-hostnames-${crypto.randomUUID()}`);
+    await object.fetch("https://kitshn.internal/state");
+    await runInDurableObject(object, (_, durable) => {
+      const sql = durable.storage.sql;
+      putRoom(sql, { id: "family", parentRoomId: null, name: "Family" });
+      putCard(sql, {
+        id: "ensured-site",
+        placeId: PLACE_EDGE_ID,
+        roomId: "family",
+        name: "Ensured site",
+        icon: null,
+        notes: "",
+        links: [],
+        tags: [],
+        capabilities: {
+          workload: {
+            version: 1,
+            config: {
+              driver: "site",
+              status: "online",
+              appKey: "demo",
+              hostname: "stale.example.com",
+              hostnames: ["ensured-a.example.com", "ensured-b.example.com"],
+              address: "ensured-a.example.com",
+            },
+            grantedBy: null,
+          },
+          data: { version: 2, config: { kv: true }, grantedBy: null },
+        },
+      });
+      putWire(sql, shareWire("ensured-site"));
+      putCard(sql, {
+        id: "machine-site-place",
+        placeId: null,
+        roomId: PRIVATE_ROOM_ID,
+        name: "Machine",
+        icon: null,
+        notes: "",
+        links: [],
+        tags: [],
+        capabilities: { place: { version: 1, config: {}, grantedBy: null } },
+      });
+      putCard(sql, {
+        id: "machine-site",
+        placeId: "machine-site-place",
+        roomId: "family",
+        name: "Machine site",
+        icon: null,
+        notes: "",
+        links: [],
+        tags: [],
+        capabilities: {
+          workload: {
+            version: 1,
+            config: { driver: "site", status: "online", hostnames: ["on-machine.example.com"] },
+            grantedBy: null,
+          },
+          data: { version: 2, config: { kv: true }, grantedBy: null },
+        },
+      });
+      putWire(sql, shareWire("machine-site"));
+    });
+    await v3Env.BUCKET!.put("files/ensured-site/index.html", "<h1>demo ok</h1>", {
+      httpMetadata: { contentType: "text/html" },
+    });
+    await v3Env.BUCKET!.put("files/machine-site/index.html", "<h1>wrong place</h1>", {
+      httpMetadata: { contentType: "text/html" },
+    });
+    for (const host of ["ensured-a.example.com", "Ensured-B.example.com"]) {
+      const page = await serveHost(new Request(`https://${host}/`), v3Env, object);
+      expect(page.status, host).toBe(200);
+      expect(await page.text()).toBe("<h1>demo ok</h1>");
+      const me = await serveHost(new Request(`https://${host}/_kitshn/me`), v3Env, object);
+      expect(me.status, host).toBe(200);
+      expect(await me.json()).toMatchObject({ signedIn: false, level: "view" });
+    }
+    // `hostnames` takes precedence over a stale singular `hostname`, matching `siteHostnames` in files.ts.
+    expect(
+      await object.content({ kind: "host", hostname: "stale.example.com", pathname: "/" }, null),
+    ).toEqual({ kind: "none" });
+    // A site placed on a machine serves from its daemon over the tunnel, never from R2 or edge SiteDO.
+    expect(
+      await object.content({ kind: "host", hostname: "on-machine.example.com", pathname: "/" }, null),
+    ).toEqual({ kind: "none" });
+    expect(await object.activeSite("on-machine.example.com", null, null)).toEqual({ kind: "none" });
   });
 
   it("serves migrated v2 library pages and files with Access, sign-out, pause, HTTP redirect and offline page (K-1004, K-110, K-1108)", async () => {
