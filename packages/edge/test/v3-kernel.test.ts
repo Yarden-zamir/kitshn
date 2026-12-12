@@ -2519,6 +2519,52 @@ describe("rich askView", () => {
     });
     expect(badDuration.status).toBe(400);
   });
+
+  it("says when the approver's own answer needs a passkey, though the caller's Wire does not", async () => {
+    const object = await seed();
+    const asked = await op(object, "agent", "card.delete", { cardId: "app" });
+    const askId = String(asked.body.askId);
+    const needsPasskey = async () =>
+      ((await (await request(object, "ana", `/api/asks/${askId}`)).json()) as AskView).needsPasskey;
+    expect(await needsPasskey()).toBe(false);
+    // ana's Wires on `team` and the top Room now need a passkey; the agent's pending Wire still does not.
+    await inDb(object, (sql) => {
+      putWire(sql, wire("w-owner", { targetId: KITSHN_ROOM_ID, needsPasskey: true }));
+      putWire(sql, wire("w-team", { needsPasskey: true }));
+    });
+    expect(await needsPasskey()).toBe(true);
+    const once = { askId, answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
+    expect((await op(object, "ana", "ask.answer", once)).body.error?.code).toBe("passkey");
+    const viaPasskey = await op(object, "ana", "ask.answer", once, { passkeyRoute: true, passkeyApp: true });
+    expect(viaPasskey.body.ok).toBe(true);
+  });
+
+  it("keeps pending Asks readable when their target card was deleted", async () => {
+    const object = await seed();
+    const deleteAsk = await op(object, "agent", "card.delete", { cardId: "app" });
+    const editAsk = await op(object, "agent", "card.set_data", { cardId: "app", notes: "stale" });
+    const editAskId = String(editAsk.body.askId);
+    expect(
+      (
+        await op(object, "ana", "ask.answer", {
+          askId: String(deleteAsk.body.askId),
+          answer: "approve",
+          duration: "once",
+          targetScope: "card",
+          opScope: "op",
+        })
+      ).body.ok,
+    ).toBe(true);
+    const pendingRes = await request(object, "ana", "/api/asks/pending");
+    expect(pendingRes.status).toBe(200);
+    const { asks: pending } = (await pendingRes.json()) as { asks: AskView[] };
+    const stale = pending.find((entry) => entry.id === editAskId);
+    expect(stale?.needsPasskey).toBe(false);
+    expect(stale?.cardName).toBe("app.txt");
+    const singleRes = await request(object, "ana", `/api/asks/${editAskId}`);
+    expect(singleRes.status).toBe(200);
+    expect(((await singleRes.json()) as AskView).needsPasskey).toBe(false);
+  });
 });
 
 describe("parity routes", () => {
