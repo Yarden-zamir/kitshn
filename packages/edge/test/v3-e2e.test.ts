@@ -3,7 +3,7 @@ import { env } from "cloudflare:workers";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { signAttestation, signPluginCall } from "@kitshn/core/attest";
 import { connectText, fingerprintOf, newMachineKey, signText } from "@kitshn/core/machine";
-import { KITSHN_ROOM_ID, PLACE_EDGE_ID, PRIVATE_ROOM_ID, cardLook } from "@kitshn/core/client";
+import { type CardId, KITSHN_ROOM_ID, PLACE_EDGE_ID, PRIVATE_ROOM_ID, cardLook } from "@kitshn/core/client";
 import {
   deleteCard,
   deleteMember,
@@ -3441,6 +3441,7 @@ describe("tunnel rules of placed cards (#348)", () => {
     });
     expect(cf.calls.filter((call) => call.op === "put" && call.kind === "tunnel_ingress")).toEqual([]);
     expect(result).toMatchObject({ settled: false, nextRetryAt: T + BACKOFF_BASE_MS });
+    expect(result.heldCards.has("money" as CardId)).toBe(true);
   });
 
   it("keeps per-plugin exposure buckets independent and exposes extra KITSHN_ZONES hostnames on the card's tunnel", async () => {
@@ -4774,13 +4775,8 @@ describe("exec ops, Passes and Sessions (#401)", () => {
       // A store that goes away closes the Session of its Job, and the push to the daemons still runs.
       const stored = await open(["tmp-store"], "s1");
       const seen = daemon.messages.length;
-      await inObject((sql) => {
-        sql.exec("DELETE FROM wires WHERE id = 'w-partner-tmp'");
-        sql.exec("DELETE FROM cards WHERE id = 'tmp-store'");
-      });
-      expect((await op("owner", "room.rename", { roomId: "databases", name: "Databases!" })).status).toBe(
-        200,
-      );
+      // Exercise the actual deletion. A later unrelated rename no longer invalidates the machine policy.
+      expect((await op("owner", "card.delete", { cardId: "tmp-store" })).status).toBe(200);
       expect(await daemon.next("sessions-close", seen)).toEqual({
         type: "sessions-close",
         jobIds: [stored.jobId],

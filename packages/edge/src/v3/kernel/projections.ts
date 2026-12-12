@@ -7,6 +7,7 @@ export function projectionImpact(sql: SqlStorage, changeId: string | null) {
   const patch = changeId === null ? null : readChange(sql, Number(changeId))?.patch;
   if (!patch?.length) return null;
   const sites = new Set<CardId>();
+  const previouslyLive = new Set<CardId>();
   let schedules = false;
   let grants = false;
   for (const entry of patch) {
@@ -36,11 +37,13 @@ export function projectionImpact(sql: SqlStorage, changeId: string | null) {
       }
       case "card_capabilities":
         if (entry.capability === "place") return null;
+        if (entry.capability === "data" && entry.before?.config["live"] === true)
+          previouslyLive.add(entry.cardId as CardId);
         grants = true;
         if (entry.capability === "data" || entry.capability === "workload") sites.add(entry.cardId as CardId);
         if (entry.capability === "actions" || entry.capability === "workload") schedules = true;
         break;
     }
   }
-  return { sites, grants, schedules };
+  return { sites, previouslyLive, grants, schedules };
 }

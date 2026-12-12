@@ -576,7 +576,7 @@ export async function reconcileCloudflare(input: {
   readonly relayTokenId?: string | null;
   /** K-414: the hook token id of each card that has one made (`hookTokenName`). */
   readonly hookTokenIds?: ReadonlyMap<string, string>;
-}): Promise<ReconcileResult> {
+}): Promise<ReconcileResult & { heldCards: ReadonlyMap<CardId, string> }> {
   const { sql, graph, registry, config, now, expired } = input;
   const exposures = exposuresOf(graph, registry, config, daemonTunnels(sql, graph));
   const tunnels = placedTunnels(sql, graph, config);
@@ -630,10 +630,13 @@ export async function reconcileCloudflare(input: {
   const admin = await reconcileAdmin(sql, graph, config, now);
   // K-1623: no daemon report changes the Access list, so the alarm reads it again. Known limit: a fixed delay with no
   // doubling, so a long Cloudflare outage costs one list call each minute. Revisit if that costs too many subrequests.
-  if (freshPasskey && admin && (accessApps !== null || plan.heldTunnels.length === 0)) return result;
+  const heldCards = plan.heldCards;
+  if (freshPasskey && admin && (accessApps !== null || plan.heldTunnels.length === 0))
+    return { ...result, heldCards };
   const retryAt = now + BACKOFF_BASE_MS;
   return {
     ...result,
+    heldCards,
     settled: false,
     nextRetryAt: result.nextRetryAt === null ? retryAt : Math.min(result.nextRetryAt, retryAt),
   };

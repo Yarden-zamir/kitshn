@@ -287,6 +287,8 @@ export interface Plan {
   readonly objects: readonly DesiredCfObject[];
   /** `token:<client id>` and `place:<place id>` entries with no service token id. They get no rule, so they fail closed. */
   readonly missingTokens: readonly string[];
+  /** Only these cards need to wait when unrelated Cloudflare objects settled. */
+  readonly heldCards: ReadonlyMap<CardId, string>;
   /** #348: tunnels whose ingress the engine must neither write nor delete in this run, and why. */
   readonly heldTunnels: ReadonlyArray<{ readonly tunnelId: string; readonly reason: string }>;
   /**
@@ -402,6 +404,7 @@ function policiesOf(
   access: AccessPolicy,
   serviceTokenId: PlanInput["serviceTokenId"],
   missingTokens: Set<string>,
+  heldCards: Map<CardId, string>,
   /** A role prefix for a second app of the card (`login-`), so its policies never share a key with the host app. */
   scope = "",
   /** Service token ids that no Member gives, such as the hook token of a hook target. */
@@ -427,8 +430,10 @@ function policiesOf(
       throw new Error(`The ${entry.verifier} ${entry.leafId} holds a passkey grant (guardrail 1)`);
     else {
       const tokenId = serviceTokenId({ verifier: entry.verifier, externalId: entry.externalId });
-      if (tokenId === null) missingTokens.add(`${entry.verifier}:${entry.externalId}`);
-      else tokens.push(tokenId);
+      if (tokenId === null) {
+        missingTokens.add(`${entry.verifier}:${entry.externalId}`);
+        heldCards.set(cardId, "A service token is missing.");
+      } else tokens.push(tokenId);
     }
   }
   const emails = (list: string[]) => unique(list).map((email) => ({ email: { email } }));
@@ -578,6 +583,7 @@ export function planDesired({
   const sessionHosts = new Set(sessions?.hostnames.map((host) => host.toLowerCase()) ?? []);
   const lanCards = lanCardsOf(graph);
   const missingTokens = new Set<string>();
+  const heldCards = new Map<CardId, string>();
   const hookTargets = new Set<CardId>(hookTokenCards(graph, now, pauseMode));
   const accessOf = new Map<CardId, { access: AccessPolicy; policyKeys: string[] }>();
   const loginPolicyKeys = new Map<string, string[]>();
@@ -593,7 +599,7 @@ export function planDesired({
       const access = compileAccess(graph, cardId, now, pauseMode);
       const hookTokenId = hookTargets.has(cardId) ? hookTokenIds.get(cardId) : undefined;
       const hookToken = hookTokenId === undefined ? [] : [hookTokenId];
-      const policies = policiesOf(cardId, access, serviceTokenId, missingTokens, "", hookToken);
+      const policies = policiesOf(cardId, access, serviceTokenId, missingTokens, heldCards, "", hookToken);
       objects.push(...policies);
       compiled = { access, policyKeys: policies.map((policy) => policy.key) };
       accessOf.set(cardId, compiled);
@@ -622,7 +628,7 @@ export function planDesired({
       const cacheKey = `${cardId}:${scope}`;
       let keys = loginPolicyKeys.get(cacheKey);
       if (keys === undefined) {
-        const policies = policiesOf(cardId, access, serviceTokenId, missingTokens, scope);
+        const policies = policiesOf(cardId, access, serviceTokenId, missingTokens, heldCards, scope);
         // K-1723: the Worker reads the passkey app's AUD as a passkey proof, so the app never gets a plain policy.
         if (path === LOGIN_PASSKEY_PATH && policies.some((policy) => policy.body.mfa_config === undefined))
           throw new Error(`The passkey login app of ${cardId} would admit a login without a passkey`);
@@ -738,12 +744,16 @@ export function planDesired({
         continue;
       }
       placedClaims.add(hostname);
+      heldCards.set(cardId, "Waiting for the machine to report the hostname.");
       keptHostnames.add(hostname);
       keptAccess.set(hostname, guard(cardId, hostname));
     }
     /** #348: a held tunnel keeps the DNS records of every hostname that it serves now or that its cards name. */
     const hold = (reason: string) => {
       heldTunnels.push({ tunnelId, reason });
+      for (const cardId of placedTunnel?.placed.values() ?? []) heldCards.set(cardId, reason);
+      for (const { cardId, target } of exposures)
+        if (target.kind === "tunnel" && target.tunnelId === tunnelId) heldCards.set(cardId, reason);
       for (const hostname of [
         ...(applied ?? []).map((rule) => rule.hostname.toLowerCase()),
         ...[...(placedTunnel?.placed ?? [])].flatMap(([host, cardId]) =>
@@ -807,8 +817,10 @@ export function planDesired({
   }
 
   objects.sort((a, b) => PHASE[a.kind] - PHASE[b.kind] || byText(a.key, b.key));
+  for (const { cardId, reason } of conflicts) heldCards.set(cardId, reason);
   return {
     objects,
+    heldCards,
     missingTokens: [...missingTokens].sort(byText),
     heldTunnels,
     keptHostnames: unique([...keptHostnames]),

@@ -54,7 +54,15 @@ export function deletedSites(sql: SqlStorage): DeletedSite[] {
       DELETED_SITES_KIND,
     )
     .toArray()
-    .map((row) => decode(row.scope_key, row.blob));
+    .flatMap((row) => {
+      try {
+        return [decode(row.scope_key, row.blob)];
+      } catch {
+        // Quarantine this marker. Neither a purge nor Undo can assume that deletion has not started.
+        console.error("Invalid site deletion marker", row.scope_key);
+        return [];
+      }
+    });
 }
 
 function marker(sql: SqlStorage, cardId: string) {
@@ -63,7 +71,11 @@ function marker(sql: SqlStorage, cardId: string) {
 }
 
 export function canRestoreSite(sql: SqlStorage, cardId: string): boolean {
-  return marker(sql, cardId)?.retryAt === null;
+  try {
+    return marker(sql, cardId)?.retryAt === null;
+  } catch {
+    return false;
+  }
 }
 
 export function nextSitePurge(sql: SqlStorage): number | null {

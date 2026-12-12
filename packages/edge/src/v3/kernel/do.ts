@@ -2277,26 +2277,18 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   protected async configureSite(cardId: CardId, active: ActiveConfig, memberId: MemberId): Promise<string> {
     const sql = this.ctx.storage.sql;
     const now = Date.now();
-    let hadLive = false;
     let hadCrons = false;
     const changeId = this.ctx.storage.transactionSync(() => {
       const card = store.getCard(sql, cardId);
       if (card === null) throw new PluginError("not-found", `No card ${cardId}.`);
       const before = activeConfigOf(card);
-      hadLive = before?.live === true;
       hadCrons = Object.keys(before?.crons ?? {}).length > 0;
       const writer = new Writer(sql);
       // Each hook and button of the config names the Member whose grant it spends, checked at each delivery.
       setCapability(sql, writer, cardId, "data", { config: active as JsonObject, grantedBy: null });
       return commit(sql, writer, memberId, `site.configure ${cardId}`, now, null);
     });
-    if (hadLive && active.live !== true) {
-      this.ctx.waitUntil(
-        this.closeSiteSockets(cardId, false).catch((error: unknown) => {
-          console.error(`v3 site ${cardId} socket close failed`, error);
-        }),
-      );
-    }
+    this.publish([{ event: { type: "graph.changed", changeId }, to: "all" }]);
     // Known limit: a change.undo of site.configure does not reach SiteDO; each cron run reads the map again
     // (`resolveCron`), so a removed cron stops, but a cron that an Undo brings back waits for the next configure.
     const crons = Object.entries(active.crons ?? {}).map(([name, cron]) => ({
@@ -2307,7 +2299,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       await this.syncSiteCrons(cardId, crons).catch((error: unknown) => {
         console.error(`v3 site ${cardId} crons not synced`, error);
       });
-    this.publish([{ event: { type: "graph.changed", changeId }, to: "all" }]);
     await this.reconcileSoon();
     return changeId;
   }
@@ -3362,7 +3353,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       if (!impact || impact.grants || impact.schedules) {
         const snapshot = loadGraph(sql);
         if (!impact || impact.grants) this.pushGrants(snapshot);
-        if (!impact || impact.sites.size) this.disconnectActiveSites(snapshot, impact?.sites);
+        if (!impact || impact.sites.size)
+          this.disconnectActiveSites(snapshot, impact?.sites, impact?.previouslyLive);
         if (!impact || impact.schedules) this.syncActionSchedules(snapshot);
       }
     }
@@ -3465,9 +3457,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * Disconnects open `/_kitshn/live` sockets on active `site` cards after a graph or pause change so Lockdown and
    * Wire revocations take effect immediately. Only touches cards with `live: true`, keeping plain sites lazy.
    */
-  private disconnectActiveSites(graph: Graph, affected?: ReadonlySet<CardId>): void {
+  private disconnectActiveSites(
+    graph: Graph,
+    affected?: ReadonlySet<CardId>,
+    previouslyLive?: ReadonlySet<CardId>,
+  ): void {
     const sql = this.ctx.storage.sql;
-    const ids = new Set<CardId>();
+    const ids = new Set<CardId>(previouslyLive);
     for (const card of graph.cards.values())
       if (
         (!affected || affected.has(card.id)) &&

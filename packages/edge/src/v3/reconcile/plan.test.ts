@@ -158,6 +158,7 @@ describe("planDesired", () => {
       tunnels: new Map(),
     });
     expect(unknown.missingTokens).toEqual(["token:client-ci"]);
+    expect([...unknown.heldCards.keys()]).toEqual(["site"]);
     expect(ofKind(unknown.objects, "access_policy").map((policy) => policy.key)).not.toContain("site:tokens");
   });
 
@@ -414,6 +415,8 @@ describe("planDesired tunnel ingress (K-603, K-1105, K-1623, #348)", () => {
     expect(ingressOf(unknown.objects)).toEqual([]);
     expect(unknown.heldTunnels.map((held) => held.tunnelId)).toEqual(["tun-1"]);
     expect(unknown.heldTunnels[0]?.reason).toContain("money.example.com");
+    expect(unknown.heldCards.get("money" as CardId)).toBe(unknown.heldTunnels[0]?.reason);
+    expect(unknown.heldCards.has(exposures[1]!.cardId)).toBe(true);
 
     // A placed card that is reported needs nothing from the tunnel.
     const reported = plan(graph, exposures, T0, "off", {
