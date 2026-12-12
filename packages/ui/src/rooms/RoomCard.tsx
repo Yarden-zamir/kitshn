@@ -1,4 +1,4 @@
-import { cardLook } from "@kitshn/core/client";
+import { cardLook, cardTarget, targetKey } from "@kitshn/core/client";
 import type { Card, CardAlerts, CardHealth, CardId, Level, Room, RoomId } from "@kitshn/core/client";
 import {
   memo,
@@ -671,14 +671,54 @@ const FOLDER_DENSITY = 1.5;
 /** The card slots on an axis that spans `cells` cells: 1 → 1, 2 → 3, 3 → 4. */
 export const folderSlots = (cells: number) => Math.max(cells, Math.floor(cells * FOLDER_DENSITY));
 
+const ONE_BY_ONE: Span = { w: 1, h: 1 };
+
+/** The icon of a card inside a Folder tile: its site favicon when enabled and ready, else its type glyph. */
+function FolderCardIcon({
+  card,
+  face,
+  siteMeta,
+  display,
+}: {
+  readonly card: Card;
+  readonly face: CardFace;
+  readonly siteMeta: SiteMetaStore;
+  readonly display: CardDisplay | undefined;
+}) {
+  const site = useTileSite(card.id, face.address, ONE_BY_ONE, display, siteMeta, false);
+  return <TileGlyph icon={face.icon} favicon={site.look.favicon} />;
+}
+
+const folderCardGlyph = (
+  card: Card,
+  face: CardFace,
+  siteMeta: SiteMetaStore,
+  display: Readonly<Record<string, CardDisplay>>,
+) => (
+  <FolderCardIcon
+    card={card}
+    face={face}
+    siteMeta={siteMeta}
+    display={display[targetKey(cardTarget(card.id))]}
+  />
+);
+
 /** The 2×2 preview of the first cards of a Folder. */
-const folderMini = (cards: readonly Card[]) => {
-  const icons = cards.slice(0, 4).map((card) => cardFace(card).icon);
+const folderMini = (
+  cards: readonly Card[],
+  siteMeta: SiteMetaStore,
+  display: Readonly<Record<string, CardDisplay>>,
+) => {
+  const first = cards.slice(0, 4);
   return (
     <span className="folder-mini" aria-hidden="true">
       {[0, 1, 2, 3].map((index) => {
-        const icon = icons[index];
-        return <span key={index}>{icon && glyph(icon)}</span>;
+        const card = first[index];
+        return (
+          <span key={card ? `c:${card.id}` : `e:${index}`}>
+            {card && folderCardGlyph(card, cardFace(card), siteMeta, display)}
+          </span>
+        );
       })}
     </span>
   );
@@ -689,6 +729,8 @@ export interface FolderFaceProps {
   readonly cards: readonly Card[];
   readonly w: number;
   readonly h: number;
+  readonly siteMeta: SiteMetaStore;
+  readonly display: Readonly<Record<string, CardDisplay>>;
   /** Tier and Wire marks. The drag ghost shows none. */
   readonly marks?: ReactNode;
   /** The card that drags out of this Folder now: its slot leaves a gap. */
@@ -702,14 +744,24 @@ export interface FolderFaceProps {
  * its cards in `folderSlots` slots on each axis over a title bar, and when they do not all fit, the last slot previews
  * the rest and opens the Folder like the tile does. The drag ghost shows the same face.
  */
-export function FolderFace({ room, cards, w, h, marks, liftedCard, onCardDown }: FolderFaceProps) {
+export function FolderFace({
+  room,
+  cards,
+  w,
+  h,
+  siteMeta,
+  display,
+  marks,
+  liftedCard,
+  onCardDown,
+}: FolderFaceProps) {
   const count = <span className="folder-count">{cards.length}</span>;
   if (w === 1 && h === 1)
     return (
       <>
         <span className="tile-badges start">{marks}</span>
         <span className="tile-badges">{count}</span>
-        {folderMini(cards)}
+        {folderMini(cards, siteMeta, display)}
         <span className="tile-name">{room.name}</span>
       </>
     );
@@ -735,7 +787,7 @@ export function FolderFace({ room, cards, w, h, marks, liftedCard, onCardDown }:
               data-folder-card={card.id}
               onPointerDown={onCardDown && ((event) => onCardDown(card, event))}
             >
-              <span className="tile-icon">{glyph(face.icon)}</span>
+              <span className="tile-icon">{folderCardGlyph(card, face, siteMeta, display)}</span>
               <Dot state={face.status} />
               <span className="folder-slot-name clip">{face.title}</span>
             </span>
@@ -743,7 +795,7 @@ export function FolderFace({ room, cards, w, h, marks, liftedCard, onCardDown }:
         })}
         {rest.length > 0 && (
           <span className="folder-slot more">
-            {folderMini(rest)}
+            {folderMini(rest, siteMeta, display)}
             <span className="folder-slot-name">+{rest.length}</span>
           </span>
         )}
@@ -767,6 +819,8 @@ export interface FolderTileProps extends TileProps {
   readonly roomId: RoomId;
   readonly room: Room;
   readonly cards: readonly Card[];
+  readonly siteMeta: SiteMetaStore;
+  readonly display: Readonly<Record<string, CardDisplay>>;
   readonly open: boolean;
   readonly lifted: boolean;
   readonly landed: boolean;
@@ -818,6 +872,8 @@ export const FolderTile = memo(function FolderTile(props: FolderTileProps) {
         cards={cards}
         w={rect.w}
         h={rect.h}
+        siteMeta={props.siteMeta}
+        display={props.display}
         liftedCard={props.liftedCard}
         onCardDown={props.onCardPointerDown}
         marks={
