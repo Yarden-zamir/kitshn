@@ -260,7 +260,7 @@ export interface Runtime {
   /** K-629: false when the previous daemon comes back, so this start ends. */
   readonly gate: (config: DaemonConfig) => Promise<boolean>;
   /** Starts the daemon and returns its stop function. */
-  readonly start: (config: DaemonConfig) => Promise<() => void>;
+  readonly start: (config: DaemonConfig) => Promise<() => void | Promise<void>>;
   readonly onSignal: (signal: NodeJS.Signals, handler: () => void) => void;
   readonly exit: (code: number) => void;
   readonly log: (text: string) => void;
@@ -272,11 +272,17 @@ export async function runDaemon(config: DaemonConfig, runtime: Runtime): Promise
   const stop = await runtime.start(config);
   let stopping = false;
   for (const signal of ["SIGINT", "SIGTERM"] as const)
-    runtime.onSignal(signal, () => {
+    runtime.onSignal(signal, async () => {
       if (stopping) return;
       stopping = true;
       runtime.log(`${signal}: the daemon stops`);
-      stop();
+      try {
+        await stop();
+      } catch {
+        runtime.log("The daemon could not finish shutdown.");
+        runtime.exit(1);
+        return;
+      }
       runtime.exit(0);
     });
 }

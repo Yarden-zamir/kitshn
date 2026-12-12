@@ -289,7 +289,7 @@ describe("the start of a daemon v3", () => {
       gate: async () => (calls.push("gate"), gate),
       start: async (started: DaemonConfig) => {
         calls.push(`start ${started.data}`);
-        return () => calls.push("stop");
+        return () => void calls.push("stop");
       },
       onSignal: (signal, handler) => void handlers.set(signal, handler),
       exit: (code) => void calls.push(`exit ${code}`),
@@ -304,7 +304,24 @@ describe("the start of a daemon v3", () => {
     expect(r.calls).toEqual(["gate", "start /h/.local/share/kitshn"]);
     r.handlers.get("SIGTERM")?.();
     r.handlers.get("SIGINT")?.();
+    await Promise.resolve();
     expect(r.calls).toEqual(["gate", "start /h/.local/share/kitshn", "stop", "exit 0"]);
+  });
+
+  it("waits for both service streams to drain and reports shutdown failure", async () => {
+    for (const success of [true, false]) {
+      const r = runtime(true);
+      const drain = Promise.withResolvers<void>();
+      await runDaemon(config.config, { ...r.value, start: async () => () => drain.promise });
+      r.handlers.get("SIGTERM")?.();
+      r.handlers.get("SIGINT")?.();
+      await Promise.resolve();
+      expect(r.calls).toEqual(["gate"]);
+      if (success) drain.resolve();
+      else drain.reject(new Error("stream"));
+      await Promise.resolve();
+      expect(r.calls).toEqual(["gate", success ? "exit 0" : "exit 1"]);
+    }
   });
 
   it("does not start the daemon when the gate brings the previous one back", async () => {
