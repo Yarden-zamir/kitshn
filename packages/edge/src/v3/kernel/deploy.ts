@@ -430,12 +430,13 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
     memberId: MemberId,
     target: ReturnType<typeof cardTarget> | ReturnType<typeof roomTarget>,
     now: number,
+    passkey = false,
   ) =>
     evaluateRule(
       graph,
       {
         caller: memberId,
-        passkey: false,
+        passkey,
         requirements: [{ ...target, level: "view", op: "deploy.context" }],
       },
       now,
@@ -449,10 +450,11 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
     memberId: MemberId,
     stored: StoredRecipe,
     now: number,
+    passkey = false,
   ): StoredRecipe | null => {
     if (memberId === EVERYONE_MEMBER_ID) return null;
     const seen = (cardId: string) =>
-      graph.cards.has(cardId as CardId) && sees(graph, memberId, cardTarget(cardId as CardId), now);
+      graph.cards.has(cardId as CardId) && sees(graph, memberId, cardTarget(cardId as CardId), now, passkey);
     const trim = (snapshot: RecipeSnapshot): RecipeSnapshot => {
       const cards = Object.fromEntries(Object.entries(snapshot.cards).filter(([, cardId]) => seen(cardId)));
       const apps = Object.fromEntries(
@@ -1534,14 +1536,15 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             throw new PluginError("refused", "Sign in to read what a recipe may use on this kitshn.");
           const graph = loadGraph(sql);
           const facts = config.context?.() ?? { zone: null, zones: [], trustedOwners: [] };
+          const passkey = context.caller.passkey;
           const rooms = cardRooms(graph)
-            .filter((room) => sees(graph, memberId, roomTarget(room.id), context.now))
+            .filter((room) => sees(graph, memberId, roomTarget(room.id), context.now, passkey))
             .map((room) => ({ id: room.id, name: room.name }));
           // The names of the identities and Member sets are part of the map, so a caller that does not see the Room
           // kitshn gets only everyone.
           const members = [
             { id: EVERYONE_MEMBER_ID, name: "everyone" },
-            ...(sees(graph, memberId, roomTarget(KITSHN_ROOM_ID), context.now)
+            ...(sees(graph, memberId, roomTarget(KITSHN_ROOM_ID), context.now, passkey)
               ? [...graph.members.values()]
                   .filter((member) => member.kind !== "leaf")
                   .map((member) => ({ id: member.id, name: member.name ?? member.id }))
@@ -1551,7 +1554,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           const stores: Record<string, { title: string; secrets: string[]; values: string[] }> = {};
           const plugins: Record<string, { schema: unknown; env: boolean; backup: boolean }> = {};
           for (const card of graph.cards.values()) {
-            if (!sees(graph, memberId, cardTarget(card.id), context.now)) continue;
+            if (!sees(graph, memberId, cardTarget(card.id), context.now, passkey)) continue;
             const keys = values.keys(card.id).filter((key) => !key.startsWith("preview:"));
             if (keys.length > 0)
               stores[card.id] = {
@@ -1651,7 +1654,9 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                 : recipeByRepo(sql, input.repo);
           // A recipe that the caller may not read answers as one that does not exist.
           const visible =
-            stored === null ? null : recipeFor(graph, context.caller.memberId, stored, context.now);
+            stored === null
+              ? null
+              : recipeFor(graph, context.caller.memberId, stored, context.now, context.caller.passkey);
           if (visible === null) throw new PluginError("not-found", "No stored recipe.");
           return visible;
         },
@@ -1671,7 +1676,9 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             .flatMap((row) => {
               const stored = recipeByRepoId(sql, row.scope_key);
               const visible =
-                stored === null ? null : recipeFor(graph, context.caller.memberId, stored, context.now);
+                stored === null
+                  ? null
+                  : recipeFor(graph, context.caller.memberId, stored, context.now, context.caller.passkey);
               return visible === null ? [] : [visible];
             })
             .map((stored) => ({

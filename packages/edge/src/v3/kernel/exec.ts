@@ -708,7 +708,24 @@ function planOf(
         },
         finish: async () => {
           if (op === "jobs.stop") {
-            await fromDaemon(() => runtime.stopJob(placeId, jobId));
+            try {
+              await fromDaemon(() => runtime.stopJob(placeId, jobId));
+            } catch (error) {
+              const current = store.getJob(sql, jobId);
+              if (
+                current !== null &&
+                (current.state === "queued" || current.state === "running") &&
+                isRecord(current.progress) &&
+                current.progress["stopped"] === true
+              ) {
+                const { stopped: _stopped, ...rest } = current.progress;
+                store.putJob(sql, {
+                  ...current,
+                  progress: Object.keys(rest).length === 0 ? null : rest,
+                });
+              }
+              throw error;
+            }
             return {};
           }
           const from = (input as ExecOpInput<"jobs.output">).from;

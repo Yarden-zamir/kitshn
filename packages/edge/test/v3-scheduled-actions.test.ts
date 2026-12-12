@@ -111,8 +111,8 @@ const ownerId = () => inDb((sql) => findLeaf(loadGraph(sql), "person", "owner@ex
 
 type Message = Record<string, unknown> & { type: string };
 
-/** When the test daemon answers a `job-start` or `job-stop`: at once by default. */
-type Ack = (message: Message) => Promise<void>;
+/** When the test daemon answers a `job-start` or `job-stop`: at once by default; returning a string fails it. */
+type Ack = (message: Message) => Promise<void | string>;
 const atOnce: Ack = async () => {};
 
 /** The machine `id` with a connected daemon of protocol 4 that starts every Job, and a card placed on it. */
@@ -162,8 +162,12 @@ async function dial(
     const message = JSON.parse(event.data) as Message;
     messages.push(message);
     if (message.type === "job-start" || message.type === "job-stop")
-      void ack(message).then(() =>
-        socket.send(JSON.stringify({ type: "result", id: message["id"], ok: true, data: {} })),
+      void ack(message).then((error) =>
+        socket.send(
+          typeof error === "string"
+            ? JSON.stringify({ type: "result", id: message["id"], ok: false, error })
+            : JSON.stringify({ type: "result", id: message["id"], ok: true, data: {} }),
+        ),
       );
   });
   const next = async (type: string) => {
@@ -675,8 +679,8 @@ describe("overlapping runs of one Action", () => {
     const ack: Ack = (message) => (message.type === type ? released : Promise.resolve());
     return { ack, release };
   };
-  const until = async (check: () => boolean) => {
-    for (let i = 0; i < 300 && !check(); i++) await new Promise((resolve) => setTimeout(resolve, 10));
+  const until = async (check: () => boolean | Promise<boolean>) => {
+    for (let i = 0; i < 300 && !(await check()); i++) await new Promise((resolve) => setTimeout(resolve, 10));
   };
   const count = (messages: Message[], type: string) =>
     messages.filter((message) => message.type === type).length;
@@ -717,6 +721,55 @@ describe("overlapping runs of one Action", () => {
     await replacing;
     expect([count(box.messages, "job-start"), count(box.messages, "job-stop")]).toEqual([2, 1]);
     expect((await scheduleRow(box.app))?.["lastJobId"]).not.toBe(firstJob);
+    box.socket?.close(1000);
+  });
+
+  it("replace: a failed stop clears the stopping flag so the next tick retries and starts a new run", async () => {
+    let stops = 0;
+    const failOnce: Ack = async (message) => {
+      if (message.type === "job-stop" && ++stops === 1) return "no Job runs on this machine";
+    };
+    const box = await machine("overlap-replace-retry", true, failOnce);
+    const sync = { ...backup, concurrency: "replace" } as const;
+    expect((await op("actions.configure", { cardId: box.app, actions: { sync } })).ok).toBe(true);
+    const now = Date.now();
+    await runSchedules(now + 2 * MINUTE);
+    const firstJob = String((await scheduleRow(box.app))?.["lastJobId"]);
+    // First replace hits a failing stop: it skips and clears `stopped` so the Action is not wedged.
+    await runSchedules(now + 4 * MINUTE);
+    expect(await scheduleRow(box.app)).toMatchObject({ lastOutcome: "skipped:running", lastJobId: firstJob });
+    expect(await inDb((sql) => getJob(sql, firstJob)?.progress)).not.toMatchObject({ stopped: true });
+    // Next tick retries the stop, succeeds, and starts the replacement Job.
+    await runSchedules(now + 6 * MINUTE);
+    expect([count(box.messages, "job-start"), count(box.messages, "job-stop")]).toEqual([2, 2]);
+    expect(await scheduleRow(box.app)).toMatchObject({ lastOutcome: "started" });
+    expect((await scheduleRow(box.app))?.["lastJobId"]).not.toBe(firstJob);
+    box.socket?.close(1000);
+  });
+
+  it("replace: skips if the old Job ends and another run starts while stop waits", async () => {
+    const hold = holding("job-stop");
+    const box = await machine("overlap-replace-reread", true, hold.ack);
+    const sync = { ...backup, concurrency: "replace" } as const;
+    expect((await op("actions.configure", { cardId: box.app, actions: { sync } })).ok).toBe(true);
+    const now = Date.now();
+    await runSchedules(now + 2 * MINUTE);
+    const firstJob = String((await scheduleRow(box.app))?.["lastJobId"]);
+    const replacing = runSchedules(now + 4 * MINUTE);
+    await until(() => count(box.messages, "job-stop") === 1);
+    // The old Job exits before the stop ack returns, and a newer tick starts Job 2.
+    box.socket?.send(
+      JSON.stringify({ type: "job-report", jobId: firstJob, event: { kind: "exit", code: 0, signal: null } }),
+    );
+    await until(async () => (await inDb((sql) => getJob(sql, firstJob)?.state)) === "canceled");
+    await runSchedules(now + 6 * MINUTE);
+    const secondJob = String((await scheduleRow(box.app))?.["lastJobId"]);
+    expect(secondJob).not.toBe(firstJob);
+    // Releasing the stale stop ack must not start a third overlapping Job.
+    hold.release();
+    await replacing;
+    expect(count(box.messages, "job-start")).toBe(2);
+    expect((await scheduleRow(box.app))?.["lastJobId"]).toBe(secondJob);
     box.socket?.close(1000);
   });
 });

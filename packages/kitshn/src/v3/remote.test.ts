@@ -894,6 +894,43 @@ describe("kitshn logs --live", () => {
     expect(lines.join("\n")).toContain("opening a Session needs KITSHN_TOKEN");
     expect(op("compose.logs_live")).toBeUndefined();
   });
+
+  it("lets cf-app logs --live run without a Session route", async () => {
+    const claims = { exp: Math.floor(Date.now() / 1000) + 3600, email: "me@example.com" };
+    const token = `h.${Buffer.from(JSON.stringify(claims)).toString("base64url")}.s`;
+    const login = {
+      read: async () => ({ kitshn: token, sessions: null, passkey: null }),
+      write: async () => "memory",
+    };
+    const seen: string[] = [];
+    const saved = globalThis.WebSocket;
+    class TailSocket extends EventTarget {
+      constructor(url: string) {
+        super();
+        seen.push(url);
+        queueMicrotask(() => {
+          this.dispatchEvent(new MessageEvent("message", { data: "edge line" }));
+          this.dispatchEvent(new Event("close"));
+        });
+      }
+      close() {}
+    }
+    globalThis.WebSocket = TailSocket as unknown as typeof WebSocket;
+    try {
+      const code = await cli(
+        ["logs", "web", "--plugin", "cf-app", "--live"],
+        () => run({ url: "wss://tail.example.com/1" }),
+        null,
+        { env: { KITSHN_TOKEN: "" }, login },
+      );
+      expect(code).toBe(EXIT.ok);
+      expect(op("cf-app.logs_live")?.input).toMatchObject({ cardId: "web" });
+      expect(seen).toEqual(["wss://tail.example.com/1"]);
+      expect(lines).toContain("edge line");
+    } finally {
+      globalThis.WebSocket = saved;
+    }
+  });
 });
 
 describe("kitshn jobs and asks", () => {

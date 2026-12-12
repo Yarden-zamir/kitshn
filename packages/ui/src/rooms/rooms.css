@@ -1528,7 +1528,8 @@ body:has(.pick-bar) {
   .pick-bar {
     bottom: calc(62px + env(safe-area-inset-bottom));
   }
-  body:has(.pick-bar) {
+  body:has(.pick-bar),
+  body:has(.who-dock) {
     --toast-bottom: calc(120px + env(safe-area-inset-bottom));
   }
   /* Dock above the pager so the pill gets the full phone width and stays clear of the snapped Room tab and zoom tools. */

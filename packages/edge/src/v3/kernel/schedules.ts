@@ -779,14 +779,7 @@ async function runOne(
   )
     return unauthorized();
   // Read here, after the rule and before any wait, so a run that started meanwhile counts.
-  const lastJobId =
-    deps.sql
-      .exec<{ last_job_id: string | null }>(
-        "SELECT last_job_id FROM action_schedules WHERE card_id = ? AND action_name = ?",
-        cardId,
-        actionName,
-      )
-      .toArray()[0]?.last_job_id ?? null;
+  const lastJobId = currentLastJob(deps.sql, cardId, actionName);
   const previous = lastJobId === null ? null : getJob(deps.sql, lastJobId);
   const busy = previous !== null && (previous.state === "queued" || previous.state === "running");
   const onJob = (jobId: JobId) =>
@@ -822,16 +815,20 @@ async function runOne(
     if ((action.concurrency ?? "forbid") === "forbid" || stopping(previous))
       return { outcome: "skipped:running" };
     // The exit that follows reads as `canceled`, as after `jobs.stop`.
+    const prevId = previous.id as JobId;
     putJob(deps.sql, {
       ...previous,
       progress: { ...(isObject(previous.progress) ? previous.progress : {}), stopped: true },
     });
     try {
-      await deps.runtime.stopJob(placeId, previous.id as JobId);
+      await deps.runtime.stopJob(placeId, prevId);
     } catch (error) {
+      clearStopped(deps.sql, prevId);
       console.warn(`v3 ${origin} run of ${actionName} of ${cardId} could not stop its last run`, error);
       return { outcome: "skipped:running" };
     }
+    // Re-read after the stop wait: if the old Job ended and another trigger already started a newer one, skip.
+    if (currentLastJob(deps.sql, cardId, actionName) !== prevId) return { outcome: "skipped:running" };
   }
   options.onStart?.();
   try {
@@ -861,6 +858,24 @@ async function runOne(
 /** A Job that `replace` or `jobs.stop` stops already: its exit reads as `canceled`. */
 const stopping = (job: { readonly progress: Json | null }) =>
   isObject(job.progress) && job.progress["stopped"] === true;
+
+const currentLastJob = (sql: SqlStorage, cardId: CardId, actionName: string): string | null =>
+  sql
+    .exec<{ last_job_id: string | null }>(
+      "SELECT last_job_id FROM action_schedules WHERE card_id = ? AND action_name = ?",
+      cardId,
+      actionName,
+    )
+    .toArray()[0]?.last_job_id ?? null;
+
+/** Undo `stopped: true` when a stop did not reach the daemon, so later ticks retry and a real error stays `failed`. */
+const clearStopped = (sql: SqlStorage, jobId: JobId) => {
+  const current = getJob(sql, jobId);
+  if (current === null || (current.state !== "queued" && current.state !== "running")) return;
+  if (!stopping(current)) return;
+  const { stopped: _stopped, ...rest } = current.progress as Record<string, Json>;
+  putJob(sql, { ...current, progress: Object.keys(rest).length === 0 ? null : rest });
+};
 
 /** The `cause` field of a Job caller, which a run with no cause leaves out. */
 const causeOf = (cause: JobCause | null | undefined) =>
