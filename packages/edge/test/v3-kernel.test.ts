@@ -3611,7 +3611,15 @@ describe("introspection ops (plugins.list, state.read, diagnostics.read)", () =>
       mode: "call",
     });
     expect(data.machines).toEqual([
-      { placeId: "vps", name: "vps", connected: false, protocol: "offline", version: null, plugins: [] },
+      {
+        placeId: "vps",
+        name: "vps",
+        connected: false,
+        protocol: "offline",
+        version: null,
+        os: null,
+        plugins: [],
+      },
     ]);
     expect(data.runtime).toEqual({
       version: "3.0.0-test",

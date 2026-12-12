@@ -104,6 +104,7 @@ function machineInfo(card: Card, report: MachineReport): typeof MachineInfo.Type
     connected: report.protocol !== "offline",
     protocol: report.protocol,
     version: report.version,
+    os: report.os,
     plugins: report.plugins.map((plugin) => ({
       name: plugin.plugin,
       version: plugin.version,

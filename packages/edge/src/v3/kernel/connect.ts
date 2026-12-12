@@ -341,6 +341,8 @@ export function placeOfClient(
 export interface MachineReport {
   readonly protocol: "v3" | "legacy" | "offline";
   readonly version: string | null;
+  /** The platform and architecture that the daemon reported, such as `win32 x64`. */
+  readonly os: string | null;
   readonly plugins: readonly PluginReport[];
 }
 
@@ -362,7 +364,7 @@ export function fitAttachment(plugins: readonly PluginReport[]): readonly Plugin
   return stripAccepts(plugins);
 }
 
-export const OFFLINE: MachineReport = { protocol: "offline", version: null, plugins: [] };
+export const OFFLINE: MachineReport = { protocol: "offline", version: null, os: null, plugins: [] };
 
 /** What a daemon socket keeps across hibernation. */
 interface Attachment {
@@ -587,8 +589,13 @@ export class ConnectBridge {
       const attachment = attachmentOf(socket);
       if (attachment === null || attachment.phase === "challenged") continue;
       return attachment.phase === "v3"
-        ? { protocol: "v3", version: attachment.version, plugins: attachment.plugins }
-        : { protocol: "legacy", version: attachment.version, plugins: [] };
+        ? {
+            protocol: "v3",
+            version: attachment.version,
+            os: attachment.os ?? null,
+            plugins: attachment.plugins,
+          }
+        : { protocol: "legacy", version: attachment.version, os: attachment.os ?? null, plugins: [] };
     }
     return OFFLINE;
   }

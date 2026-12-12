@@ -8,6 +8,7 @@ import {
   INITIAL_CREDIT_BYTES,
   KEEPALIVE_MS,
   SESSION_CLOSE,
+  STREAM_WINDOW_EXTRA,
   SessionFrameError,
   decodeFrame,
   encodeFrame,
@@ -111,7 +112,7 @@ export function closeText(code: number, reason: string): string {
 export class SessionError extends CliError {}
 
 /** The longest stdin frame. A smaller frame leaves room for other streams between the frames of a large write. */
-const FRAME_BYTES = 32 * 1024;
+const FRAME_BYTES = 64 * 1024;
 
 type Handler = (frame: SessionFrame) => void;
 
@@ -282,8 +283,8 @@ export class Session {
     }
     if (frame.channel === "keepalive") return;
     if (frame.channel === "credit") {
-      // A stream that ended here takes no more credit.
-      if (!this.#streams.has(frame.stream)) return;
+      // A stream that ended here takes no more credit. One that has no handler yet keeps it for its first write.
+      if (this.#known.has(frame.stream) && !this.#streams.has(frame.stream)) return;
       const credit = this.#credit.get(frame.stream) ?? INITIAL_CREDIT_BYTES;
       this.#credit.set(frame.stream, credit + frame.bytes);
       return this.#wake();
@@ -389,6 +390,8 @@ export async function pumpJob(session: Session, io: JobIo): Promise<JobExit> {
         });
     });
   });
+  // The machine may send `STREAM_WINDOW_BYTES` ahead, not only `INITIAL_CREDIT_BYTES`.
+  session.grant(0, STREAM_WINDOW_EXTRA);
   const stop = new AbortController();
   if (io.stdin !== null) void sendStdin(session, io.stdin, stop.signal);
   try {
@@ -484,6 +487,8 @@ export function bridgeDial(
     }
   });
   session.send({ channel: "dial", stream, port });
+  // After the `dial`, which starts the credit of the stream afresh on the machine.
+  session.grant(stream, STREAM_WINDOW_EXTRA);
   socket.on("data", (bytes) => {
     socket.pause();
     writes = writes

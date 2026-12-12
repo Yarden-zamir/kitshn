@@ -12,8 +12,18 @@ import type { CardId, JobId, MemberId } from "./model.ts";
 
 /** K-1779: a Pass lives this long. It opens one Session, so the client uses it at once. */
 export const PASS_TTL_MS = 60_000;
-/** The bytes that a sender may send on one stream before the receiver grants more (`credit`). */
+/**
+ * The bytes that a sender may send on one stream before the receiver grants more (`credit`). It stays 64 KiB, as
+ * every peer counts from it: a receiver widens its window with a `credit` frame (`STREAM_WINDOW_EXTRA`) instead.
+ */
 export const INITIAL_CREDIT_BYTES = 64 * 1024;
+/**
+ * The window that a CLI and a daemon of this version keep open per stream. 64 KiB over a tunnel with a 150 ms round
+ * trip carries about 430 KiB/s; 1 MiB lets a copy run at the speed of the link.
+ */
+export const STREAM_WINDOW_BYTES = 1024 * 1024;
+/** The `credit` that a receiver grants at the start of a stream to widen it from `INITIAL_CREDIT_BYTES` to `STREAM_WINDOW_BYTES`. */
+export const STREAM_WINDOW_EXTRA = STREAM_WINDOW_BYTES - INITIAL_CREDIT_BYTES;
 /** Each side sends a `keepalive` frame this often, because Cloudflare drops a connection that is idle for 100 s. */
 export const KEEPALIVE_MS = 30_000;
 /** The daemon closes its interactive Sessions when it hears nothing from kitshn for this long. */

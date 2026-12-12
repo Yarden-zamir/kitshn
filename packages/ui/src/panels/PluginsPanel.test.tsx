@@ -36,6 +36,7 @@ const LIST: PluginsList = {
       connected: true,
       protocol: "v3",
       version: "3.0.1",
+      os: "linux x64",
       plugins: [
         {
           name: "compose",
@@ -51,8 +52,24 @@ const LIST: PluginsList = {
         },
       ],
     },
-    { placeId: "pi", name: "pi", connected: false, protocol: "offline", version: null, plugins: [] },
-    { placeId: "nas", name: "nas", connected: true, protocol: "legacy", version: "2.4.0", plugins: [] },
+    {
+      placeId: "pi",
+      name: "pi",
+      connected: false,
+      protocol: "offline",
+      version: null,
+      os: null,
+      plugins: [],
+    },
+    {
+      placeId: "nas",
+      name: "nas",
+      connected: true,
+      protocol: "legacy",
+      version: "2.4.0",
+      os: "linux arm64",
+      plugins: [],
+    },
   ],
   runtime: {
     version: "3.0.1",

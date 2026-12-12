@@ -1,4 +1,4 @@
-import { INITIAL_CREDIT_BYTES, type SessionGrant } from "@kitshn/core/client";
+import { INITIAL_CREDIT_BYTES, STREAM_WINDOW_EXTRA, type SessionGrant } from "@kitshn/core/client";
 import { randomBytes } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -20,7 +20,7 @@ import {
   tarCreate,
   tarExtract,
 } from "./remote.ts";
-import { Session, dialOf, sessionKey } from "./session.ts";
+import { Session, bridgeDial, dialOf, pumpJob, sessionKey } from "./session.ts";
 import { runSshShim, sshShimArgs } from "./ssh-shim.ts";
 import {
   ask,
@@ -159,7 +159,9 @@ describe("kitshn run", () => {
     expect(session?.headers).toEqual({ "cf-access-client-id": "id", "cf-access-client-secret": "secret" });
     // The client gave back the credit of every stdout byte, and ended stdin with `close` on stream 0.
     const credit = session!.frames.flatMap((frame) => (frame.channel === "credit" ? [frame.bytes] : []));
-    expect(credit.reduce((sum, bytes) => sum + bytes, 0)).toBe(input.byteLength + "bye\n".length);
+    expect(credit.reduce((sum, bytes) => sum + bytes, 0)).toBe(
+      STREAM_WINDOW_EXTRA + input.byteLength + "bye\n".length,
+    );
     const frames = session!.frames.map((frame) => frame.channel);
     expect(frames.indexOf("close")).toBeGreaterThan(frames.lastIndexOf("stdin"));
   });
@@ -273,7 +275,7 @@ describe("kitshn run", () => {
       },
     }));
     expect(await cli(["run", "box", "-n", "--", "nope"], (call) => machine.grant(call), machine)).toBe(127);
-    expect(lines).toContain("kitshn: the command did not start: spawn nope ENOENT");
+    expect(lines).toContain("kitshn: the command failed: spawn nope ENOENT");
   });
 
   it("refuses --timeout without --json, which only a wait on kitshn reads", async () => {
@@ -673,13 +675,83 @@ describe("kitshn cp", () => {
     expect(cpEnd("C:\\data", "/home").kind).toBe("local");
     expect(cpEnd("./a:b", "/home").kind).toBe("local");
     expect(tarCreate("/srv/data")).toEqual(["tar", "-cf", "-", "-C", "/srv", "data"]);
-    expect(tarExtract("/tmp/x y")).toEqual([
-      "sh",
-      "-c",
-      'mkdir -p -- "$1" && exec tar -xf - -C "$1"',
-      "kitshn-cp",
-      "/tmp/x y",
+    expect(tarCreate("/")).toEqual(["tar", "-cf", "-", "-C", "/", "."]);
+    expect(tarExtract("/tmp/x y")).toEqual({
+      argv: ["sh", "-c", 'mkdir -p -- "$1" && exec tar -xf - -C "$1"', "kitshn-cp", "/tmp/x y"],
+    });
+  });
+
+  it("packs and unpacks Windows paths with Windows rules: spaces, backslashes and drive roots", () => {
+    const dll = "C:\\Program Files (x86)\\Halfling\\Bin\\HalflingCore.dll";
+    const bin = "C:\\Program Files (x86)\\Halfling\\Bin";
+    expect(tarCreate(dll)).toEqual(["tar", "-cf", "-", "-C", bin, "HalflingCore.dll"]);
+    expect(tarCreate("C:\\")).toEqual(["tar", "-cf", "-", "-C", "C:\\", "."]);
+    expect(tarCreate("\\\\server\\share")).toEqual(["tar", "-cf", "-", "-C", "\\\\server\\share", "."]);
+    expect(tarCreate("\\\\server\\share\\file")).toEqual([
+      "tar",
+      "-cf",
+      "-",
+      "-C",
+      "\\\\server\\share\\",
+      "file",
     ]);
+    expect(tarCreate("D:/games/save")).toEqual(["tar", "-cf", "-", "-C", "D:/games", "save"]);
+    // A relative path holds no sign of Windows: the os of the machine says it.
+    expect(tarCreate("logs\\today.txt", false)).toEqual(["tar", "-cf", "-", "-C", ".", "logs\\today.txt"]);
+    expect(tarCreate("logs\\today.txt", true)).toEqual(["tar", "-cf", "-", "-C", "logs", "today.txt"]);
+    const cmd = {
+      argv: [
+        "cmd.exe",
+        "/d",
+        "/s",
+        "/e:on",
+        "/v:on",
+        "/c",
+        "mkdir !KITSHN_CP_DIR! 2>nul & tar -xf - -C !KITSHN_CP_DIR!",
+      ],
+    };
+    const into = (folder: string) => ({ ...cmd, env: { KITSHN_CP_DIR: folder } });
+    expect(tarExtract("C:\\Users\\me\\hc cp")).toEqual(into('"C:\\Users\\me\\hc cp"'));
+    expect(tarExtract("C:/Users/me/")).toEqual(into('"C:\\Users\\me\\."'));
+    expect(tarExtract("out", true)).toEqual(into('"out"'));
+    expect(() => tarExtract('C:\\bad"dir', true)).toThrow("quotes or line breaks");
+  });
+
+  it("unpacks on a Windows machine with cmd, by the os that its daemon reports, and packs by Windows rules", async () => {
+    state = { ...STATE, places: [STATE.places[0], { placeId: "place-2", name: "win", os: "win32 x64" }] };
+    const machine = fakeMachine((input) => ({
+      ready: (session) => {
+        if ((input["argv"] as string[])[0] !== "tar") return;
+        session.send({ channel: "stdout", stream: 0, bytes: new Uint8Array(10) });
+        session.send({ channel: "exit", stream: 0, code: 0, signal: null });
+      },
+      frame: (session, frame) => {
+        if (frame.channel === "close") session.send({ channel: "exit", stream: 0, code: 0, signal: null });
+      },
+    }));
+    const copy = (from: string, to: string) => cli(["cp", from, to], (call) => machine.grant(call), machine);
+    const runs = () => server!.calls.filter((call) => call.path === "/op/exec.run").map((call) => call.input);
+    const key = expect.any(String);
+    expect(await copy("box:/srv/a", "win:incoming")).toBe(EXIT.ok);
+    expect(runs()).toEqual([
+      { cardId: "place-1", argv: tarCreate("/srv/a"), stdin: false, key },
+      { cardId: "place-2", ...tarExtract("incoming", true), stdin: true, key },
+    ]);
+    await server?.close();
+    expect(await copy("win:saves\\slot 1", "box:/srv")).toBe(EXIT.ok);
+    expect(runs()).toEqual([
+      { cardId: "place-2", argv: tarCreate("saves\\slot 1", true), stdin: false, key },
+      { cardId: "place-1", ...tarExtract("/srv"), stdin: true, key },
+    ]);
+  });
+
+  it("says why a machine side failed, rather than exiting with no word", async () => {
+    const machine = fakeMachine(() => ({
+      ready: (session) =>
+        session.send({ channel: "exit", stream: 0, code: null, signal: null, error: "spawn sh ENOENT" }),
+    }));
+    expect(await cli(["cp", "box:/srv/a", "Pi:/srv"], (call) => machine.grant(call), machine)).toBe(127);
+    expect(lines).toContain("kitshn: the command failed: spawn sh ENOENT");
   });
 
   it("copies from one machine to another through this client, with credit on both Sessions", async () => {
@@ -711,7 +783,7 @@ describe("kitshn cp", () => {
     const calls = server!.calls.filter((call) => call.path === "/op/exec.run").map((call) => call.input);
     expect(calls).toMatchObject([
       { cardId: "place-1", argv: tarCreate("/srv/data"), stdin: false },
-      { cardId: "place-2", argv: tarExtract("/backup"), stdin: true },
+      { cardId: "place-2", ...tarExtract("/backup"), stdin: true },
     ]);
   });
 });
@@ -738,7 +810,7 @@ describe("kitshn cp from this machine", () => {
     expect(readFileSync(join(out, "site/css/a.css"), "utf8")).toBe("h1{}");
     expect(op("exec.run")?.input).toMatchObject({
       cardId: "place-1",
-      argv: tarExtract("/srv/www"),
+      ...tarExtract("/srv/www"),
       stdin: true,
     });
   });
@@ -1178,12 +1250,58 @@ describe("kitshn login", () => {
 });
 
 describe("Session", () => {
-  it("rejects a write that waits for credit once its stream ends here", async () => {
-    const machine = fakeMachine(() => ({}));
+  async function openOn(machine: FakeMachine) {
     const key = await sessionKey();
     const reply = machine.grant({ input: { cardId: "place-1", key: key.thumbprint } } as unknown as Recorded);
     const grant = (reply.json as { data: SessionGrant }).data;
-    const session = await Session.open(grant, key, { kind: "direct", headers: {} }, machine.open);
+    return Session.open(grant, key, { kind: "direct", headers: {} }, machine.open);
+  }
+
+  it("widens stream 0 and each dial stream to STREAM_WINDOW_BYTES with one credit, after the dial", async () => {
+    const machine = fakeMachine(() => ({
+      frame(session, frame) {
+        if (frame.channel === "credit" && frame.stream === 0)
+          session.send({ channel: "exit", stream: 0, code: 0, signal: null });
+      },
+    }));
+    const session = await openOn(machine);
+    const [fake] = machine.sessions;
+    const socket = { write() {}, end() {}, destroy() {}, pause() {}, resume() {}, on() {} };
+    const stream = bridgeDial(session, socket, 22, () => {});
+    expect(fake!.frames.slice(0, 2)).toEqual([
+      { channel: "dial", stream, port: 22 },
+      { channel: "credit", stream, bytes: STREAM_WINDOW_EXTRA },
+    ]);
+    expect(await pumpJob(session, { stdout: () => {}, stderr: () => {}, stdin: null })).toEqual({
+      code: 0,
+      signal: null,
+    });
+    expect(fake!.frames[2]).toEqual({ channel: "credit", stream: 0, bytes: STREAM_WINDOW_EXTRA });
+  });
+
+  it("keeps a credit that comes before its stream has a handler, and never sends past the credit", async () => {
+    const machine = fakeMachine(() => ({
+      ready: (session) => session.send({ channel: "credit", stream: 0, bytes: 10 }),
+    }));
+    const session = await openOn(machine);
+    const [fake] = machine.sessions;
+    // The machine sends its credit a moment after ready, before this client reads stream 0.
+    await new Promise((done) => setTimeout(done, 20));
+    session.on(0, () => {});
+    // The first window and the early credit go out at once; one byte more waits for credit.
+    const writing = session.write(0, new Uint8Array(INITIAL_CREDIT_BYTES + 11));
+    const sent = () =>
+      fake!.frames.reduce((sum, frame) => sum + (frame.channel === "stdin" ? frame.bytes.byteLength : 0), 0);
+    await until(() => (sent() === INITIAL_CREDIT_BYTES + 10 ? true : null), "the stdin");
+    await new Promise((done) => setTimeout(done, 20));
+    expect(sent()).toBe(INITIAL_CREDIT_BYTES + 10);
+    session.close();
+    await expect(writing).rejects.toThrow("the Session closed");
+  });
+
+  it("rejects a write that waits for credit once its stream ends here", async () => {
+    const machine = fakeMachine(() => ({}));
+    const session = await openOn(machine);
     session.on(1, () => {});
     const writing = session.write(1, new Uint8Array(INITIAL_CREDIT_BYTES + 1));
     session.off(1);
