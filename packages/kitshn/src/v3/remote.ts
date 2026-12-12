@@ -9,7 +9,7 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import { constants, tmpdir } from "node:os";
-import { basename, dirname, join, posix, resolve } from "node:path";
+import { basename, dirname, join, posix, resolve, win32 } from "node:path";
 import type { Writable } from "node:stream";
 import { CliError, errorText, fail } from "../cli-error.ts";
 import { hasOidc, opClient, serviceToken, type CallOptions, type Fetch, type OpClient } from "./client.ts";
@@ -117,6 +117,8 @@ export interface Place {
   readonly name: string;
   readonly connected: boolean;
   readonly protocol: string;
+  /** The platform and architecture of the connected daemon (`win32 x64`). An older Worker sends none. */
+  readonly os?: string | null;
 }
 export interface CardRef {
   readonly id: string;
@@ -171,6 +173,7 @@ export async function readState(client: OpClient) {
       name: text(place["name"]),
       connected: place["connected"] === true,
       protocol: text(place["protocol"]),
+      os: typeof place["os"] === "string" ? place["os"] : null,
     })),
     rooms: list(state["rooms"]).map((room): RoomRef => ({ id: text(room["id"]), name: text(room["name"]) })),
     cards: list(state["cards"]).map((card): CardRef => ({
@@ -322,10 +325,20 @@ export function exitCodeOf(exit: Pick<JobExit, "code" | "signal">): number {
   return number === undefined ? EXIT.remote : 128 + number;
 }
 
-/** A command that could not start (for example a missing program), as a shell answers it. */
+/**
+ * A command that could not start (for example a missing program), or whose end is unknown: the code that a shell gives
+ * a missing program.
+ */
 const NOT_STARTED = 127;
 /** A command that the caller ended with a second Ctrl-C, as a shell answers SIGINT. */
 const INTERRUPTED = 130;
+
+/** The exit code of a Job Session; a Job that did not start, or whose output broke off, says why on stderr. */
+function jobCode(io: CliIo, exit: JobExit): number {
+  if (exit.error === undefined) return exitCodeOf(exit);
+  io.err(`kitshn: the command failed: ${exit.error}`);
+  return NOT_STARTED;
+}
 
 /**
  * Streams a Job Session to this process: stdout, stderr, stdin (this process's when `true`, or the given bytes), and
@@ -350,9 +363,7 @@ export async function runJobSession(
       stderr: stderrOf(io),
       stdin: stdin === true ? (io.input?.() ?? null) : stdin === false ? null : stdin,
     });
-    if (exit.error === undefined) return exitCodeOf(exit);
-    io.err(`kitshn: the command did not start: ${exit.error}`);
-    return NOT_STARTED;
+    return jobCode(io, exit);
   } catch (error) {
     if (interrupts > 1 && error instanceof SessionError) return INTERRUPTED;
     throw error;
@@ -794,23 +805,51 @@ export function cpEnd(arg: string, cwd: string): CpEnd {
   return { kind: "local", path: resolve(cwd, arg) };
 }
 
+/** A path that only Windows reads: it starts with a drive (`C:`) or holds a backslash. */
+export const isWindowsPath = (path: string) => /^[A-Za-z]:/.test(path) || path.includes("\\");
+
+/** Whether a machine runs Windows, from the `os` that its daemon reported, or else from the form of the path. */
+const onWindows = (place: Place, path: string) => place.os?.startsWith("win32") ?? isWindowsPath(path);
+
 /** The remote argv that writes `path` (a file or a folder) as a tar stream on stdout. */
-export const tarCreate = (path: string) => [
-  "tar",
-  "-cf",
-  "-",
-  "-C",
-  posix.dirname(path),
-  posix.basename(path),
-];
-/** The remote argv that unpacks a tar stream from stdin into the folder `dir`, which it makes when missing. */
-export const tarExtract = (dir: string) => [
-  "sh",
-  "-c",
-  'mkdir -p -- "$1" && exec tar -xf - -C "$1"',
-  "kitshn-cp",
-  dir,
-];
+export function tarCreate(path: string, windows = isWindowsPath(path)): string[] {
+  const paths = windows ? win32 : posix;
+  const name = paths.basename(path);
+  // A root (`/`, `C:\`) has no name: tar packs the whole folder.
+  return ["tar", "-cf", "-", "-C", paths.dirname(path), name === "" ? "." : name];
+}
+
+/** A remote command, and the variables that it reads. */
+export interface RemoteCommand {
+  readonly argv: readonly [string, ...string[]];
+  readonly env?: Readonly<Record<string, string>>;
+}
+
+/**
+ * The remote command that unpacks a tar stream from stdin into the folder `dir`, which it makes when missing. Windows
+ * has no `sh`, so it runs in `cmd`. The folder goes in a variable, already in quotes: the job-shim quotes each
+ * argument as a C program reads it, so a `"` in the script would reach `cmd` as `\"`. `cmd` expands `!...!` after it
+ * read the line, so no character of the folder (`&`, `%`, `^`, `!`) changes the command. `mkdir` fails quietly on a
+ * folder that exists, and `tar -C` then says why a folder is missing.
+ */
+export function tarExtract(dir: string, windows = isWindowsPath(dir)): RemoteCommand {
+  if (!windows) return { argv: ["sh", "-c", 'mkdir -p -- "$1" && exec tar -xf - -C "$1"', "kitshn-cp", dir] };
+  const folder = dir.replaceAll("/", "\\");
+  // A `\` before the closing quote would escape it for tar: `C:\dir\` becomes `C:\dir\.`.
+  const quoted = `"${folder.endsWith("\\") ? `${folder}.` : folder}"`;
+  return {
+    argv: [
+      "cmd.exe",
+      "/d",
+      "/s",
+      "/e:on",
+      "/v:on",
+      "/c",
+      "mkdir !KITSHN_CP_DIR! 2>nul & tar -xf - -C !KITSHN_CP_DIR!",
+    ],
+    env: { KITSHN_CP_DIR: quoted },
+  };
+}
 
 /**
  * Bytes that one side pushes and the other reads, one chunk at a time: a push resolves when the chunk is taken. A
@@ -903,14 +942,24 @@ export async function cp(remote: Remote, from: string, to: string) {
     return usage("kitshn cp copies to or from a machine: name one side as <machine>:<path>.");
   const route = await sessionRoute(remote);
   // Both calls first, so an Ask of either opens no Session; both Passes then open within their 60 s.
-  const start = async (target: string, argv: readonly string[], stdin: boolean) => {
-    const cardId = await placeOf(remote.client, target);
+  const start = async (end: Extract<CpEnd, { kind: "remote" }>, stdin: boolean) => {
+    const place = await machineOf(remote.client, end.target);
+    const windows = onWindows(place, end.path);
+    const { argv, env } = stdin
+      ? tarExtract(end.path, windows)
+      : { argv: tarCreate(end.path, windows), env: undefined };
     const key = await sessionKey();
-    const input = { cardId, argv, stdin, key: key.thumbprint };
+    const input = {
+      cardId: place.placeId,
+      argv,
+      ...(env === undefined ? {} : { env }),
+      stdin,
+      key: key.thumbprint,
+    };
     return { key, grant: grantOf("exec.run", await callData(remote.client, "exec.run", input)) };
   };
-  const reading = source.kind === "remote" ? await start(source.target, tarCreate(source.path), false) : null;
-  const writing = sink.kind === "remote" ? await start(sink.target, tarExtract(sink.path), true) : null;
+  const reading = source.kind === "remote" ? await start(source, false) : null;
+  const writing = sink.kind === "remote" ? await start(sink, true) : null;
   const stderr = stderrOf(remote.io);
   const missingTar = "kitshn cp needs tar on this machine.";
 
@@ -940,7 +989,7 @@ export async function cp(remote: Remote, from: string, to: string) {
         .finally(bytes.end);
     } else {
       produced = pumpJob(readSession, { stdout: bytes.push, stderr, stdin: null })
-        .then(exitCodeOf)
+        .then((exit) => jobCode(remote.io, exit))
         .finally(bytes.end);
       stopReading = () => readSession.close(SESSION_CLOSE.ended, "the copy stopped");
     }
@@ -954,7 +1003,9 @@ export async function cp(remote: Remote, from: string, to: string) {
       written.catch(() => {});
       consumed = exitOf(tar, missingTar).then((code) => (code === 0 ? written.then(() => code) : code));
     } else
-      consumed = pumpJob(writeSession, { stdout: remote.io.write, stderr, stdin: bytes }).then(exitCodeOf);
+      consumed = pumpJob(writeSession, { stdout: remote.io.write, stderr, stdin: bytes }).then((exit) =>
+        jobCode(remote.io, exit),
+      );
     let cut = false;
     const [read, written] = await Promise.allSettled([
       produced,

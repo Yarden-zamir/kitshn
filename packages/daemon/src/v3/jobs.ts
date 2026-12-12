@@ -41,6 +41,8 @@ export type JobEvent = Extract<DaemonV3Message, { type: "job-report" }>["event"]
 const SHIM_START_MS = 15_000;
 /** A shim that gave no answer gets this long to show its exit and the end of its stderr. */
 const SHIM_EXIT_WAIT_MS = 500;
+/** The longest stdin frame on the shim socket, well below the longest frame that the shim reads. */
+const STDIN_FRAME_BYTES = 64 * 1024;
 /** The end of the stderr of a shim that did not start, for its error. */
 const SHIM_STDERR_BYTES = 16 * 1024;
 /**
@@ -180,6 +182,7 @@ export class JobHandle {
   #read(socket: Socket) {
     const reader = new WireReader();
     let queue: Promise<void> = Promise.resolve();
+    let sawExit = false;
     socket.on("data", (chunk: Buffer) => {
       let frames;
       try {
@@ -195,8 +198,12 @@ export class JobHandle {
         for (const frame of frames) {
           if (frame.channel === "stdout" || frame.channel === "stderr")
             await this.#sink?.output(frame.bytes, frame.channel).catch(() => {});
-          else if (frame.channel === "exit")
+          else if (frame.channel === "exit") {
+            sawExit = true;
             this.#end({ jobId: this.jobId, code: frame.code, signal: frame.signal, endedAt: Date.now() });
+            // The shim waits for this close before it exits, so it never cuts output that the daemon has not read.
+            socket.end();
+          }
         }
         socket.resume();
       });
@@ -204,7 +211,22 @@ export class JobHandle {
     socket.on("error", () => socket.destroy());
     socket.on("close", () => {
       if (this.#socket === socket) this.#socket = null;
-      void queue.then(() => this.recheck());
+      void queue.then(() => {
+        // The output stream broke before its `exit`, so the Session may have missed output: it ends with an error and
+        // never with the code of `exit.json`. The Job itself still settles from `exit.json` below.
+        if (!sawExit && this.#ended === null && this.#sink !== null) {
+          const sink = this.#sink;
+          this.#sink = null;
+          sink.exit({
+            jobId: this.jobId,
+            code: null,
+            signal: null,
+            error: "the output stream ended before the Job finished",
+            endedAt: Date.now(),
+          });
+        }
+        return this.recheck();
+      });
     });
   }
 
@@ -250,9 +272,18 @@ export class JobHandle {
     return new Promise((resolve) => socket.write(wireFrame(frame), () => resolve()));
   }
 
-  /** Writes stdin. Resolves when the shim socket took it, which is when the client gets credit again. */
-  stdin(bytes: Uint8Array): Promise<void> {
-    return this.#write({ channel: "stdin", stream: 0, bytes });
+  /**
+   * Writes stdin. Resolves when the shim socket took it, which is when the client gets credit again. A frame of the
+   * client can be as long as its window (`STREAM_WINDOW_BYTES`), which the shim socket refuses, so it goes in pieces.
+   */
+  async stdin(bytes: Uint8Array): Promise<void> {
+    // Every piece goes on the socket now, so a later `close` or `signal` never passes one of them.
+    const writes: Promise<void>[] = [];
+    for (let start = 0; start < bytes.byteLength; start += STDIN_FRAME_BYTES)
+      writes.push(
+        this.#write({ channel: "stdin", stream: 0, bytes: bytes.subarray(start, start + STDIN_FRAME_BYTES) }),
+      );
+    await Promise.all(writes);
   }
 
   endStdin(): Promise<void> {

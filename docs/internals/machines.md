@@ -55,6 +55,7 @@ Each machine runs one `kitshn` daemon. This file holds the rules for machines, j
 - **K-641** The daemon starts a job-shim with `detached: true` on Windows too, and the shim reads its spec with a synchronous `readFileSync(0)`. Both were measured on a Windows runner. Traps:
   - Without `detached`, Bun puts the child in a Job Object that ends it with its parent, so every running Job would end with the daemon.
   - In the compiled Windows binary, `await Bun.stdin.text()` in the shim never settles and the process exits with code 0 and no output. A shim that fails to start therefore says why on stdout, and the daemon puts the shim's exit code and the end of its stderr in the error of the Job.
+  - A named pipe holds megabytes of output that the daemon has not read yet, as the daemon reads only as fast as the Session takes it. After the program ends, the shim sends `exit` and waits until the daemon closes the socket, which it does once it read `exit`; a timer there cut the output, and the Session ended with code 0. A shim socket that closes before `exit` ends a live Session with an error, while the Job still ends with the code of `exit.json`.
 - **K-624** Windows has no server scan (K-619) and no shared pipe for other local users.
 - **K-625** "Add machine" also prints the join for Windows PowerShell. Its script sits below the public Access path `/join`, so the bootstrap needs no new application. It stops in an elevated window before it changes anything (K-622).
 

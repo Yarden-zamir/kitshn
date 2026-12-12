@@ -431,11 +431,12 @@ export async function runJobShim(folder: string): Promise<void> {
   writeJsonFile(join(folder, JOB_FILES.exit), ended);
   const last = current as Socket | null;
   if (last !== null && !last.destroyed) {
+    // K-641: the output can still sit in the socket (megabytes in a Windows named pipe) while the daemon waits for
+    // the credit of a slow Session. The shim waits until the daemon closes the socket after `exit`, or goes away:
+    // a timer here cut that output and the Session still ended with code 0.
+    const closed = new Promise((resolve) => last.once("close", resolve));
     last.end(exitFrame(ended));
-    await new Promise((resolve) => {
-      last.once("close", resolve);
-      setTimeout(resolve, 2000);
-    });
+    await closed;
   }
   server.close();
   if (posix) rmSync(socketPath, { force: true });

@@ -6,8 +6,9 @@
 //    Session with `SESSION_CLOSE.pass`. No work starts before that answer.
 // 3. The endpoint sends `ready` and runs the spec: a process in a job-shim (`run`, `action`), the output of a running
 //    Job (`attach`), TCP streams to loopback ports (`ssh`, `forward`, `connect`), or a plugin op (`op`).
-// Each sender keeps to the credit of the receiver (64 KiB per stream to start), and both sides send a keepalive every
-// 30 s. The client never names an argv or a port: both come from the spec that the Worker stored with the Pass.
+// Each sender keeps to the credit of the receiver (64 KiB per stream to start, which a `credit` frame widens to
+// `STREAM_WINDOW_BYTES`), and both sides send a keepalive every 30 s. The client never names an argv or a port: both
+// come from the spec that the Worker stored with the Pass.
 import type { CardId, JobId } from "@kitshn/core/client";
 import {
   CHANNELS,
@@ -16,6 +17,7 @@ import {
   PASS_PARAM,
   SESSION_CLOSE,
   SESSION_PATH,
+  STREAM_WINDOW_EXTRA,
   type SessionFrame,
   type SessionProof,
   decodeFrame,
@@ -46,7 +48,7 @@ import { errorText } from "./run.ts";
 /** A client that sends no proof in this time gets closed. */
 const HANDSHAKE_MS = 10_000;
 /** The largest stdout, stderr or stream payload in one frame. */
-const CHUNK_BYTES = 32 * 1024;
+const CHUNK_BYTES = 64 * 1024;
 /** A Session opens at most this many TCP streams at once. */
 const MAX_STREAMS = 64;
 /** A Pass id: 32 random bytes in base64url (`newPassId`). */
@@ -404,12 +406,19 @@ function processSession(
       return null;
     },
   );
+  let widened = false;
   return {
     frame(frame) {
       if (frame.stream !== 0)
         return session.close(SESSION_CLOSE.protocol, "the Session of a process has stream 0 only");
       switch (frame.channel) {
         case "stdin": {
+          // At the first stdin, as a client that sends it surely reads stream 0 by now: an older CLI drops the
+          // credit of a stream that it does not read yet.
+          if (!widened) {
+            widened = true;
+            session.grant(0, STREAM_WINDOW_EXTRA);
+          }
           const size = frame.bytes.byteLength;
           void handle.then((job) => job?.stdin(frame.bytes)).then(() => session.grant(0, size));
           return;
@@ -493,6 +502,8 @@ function dialSession(session: Session, ports: readonly number[]): SessionKind {
           };
           streams.set(stream, entry);
           session.openStream(stream);
+          // The client reads the stream since before its `dial`.
+          session.grant(stream, STREAM_WINDOW_EXTRA);
           const sendClose = () => {
             if (entry.sentClose || !current(stream, entry)) return;
             entry.sentClose = true;

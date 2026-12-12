@@ -55,6 +55,7 @@ const pluginsBody = {
       connected: true,
       protocol: "v3",
       version: "3.0.1",
+      os: "linux x64",
       plugins: [{ name: "compose", version: "3.0.1", scope: "builtin", ops: [] }],
     },
   ],

@@ -430,6 +430,7 @@ export function demoPanelsSource({
             connected,
             protocol: connected ? "v3" : "offline",
             version: connected ? "3.0.0" : null,
+            os: connected ? "linux x64" : null,
             plugins: connected ? daemonPlugins(card.id === "studio") : [],
           };
         });

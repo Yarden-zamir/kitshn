@@ -223,18 +223,14 @@ describe.skipIf(process.platform === "win32")("Jobs and the job-shim", { timeout
     });
   });
 
-  it("hands all the output to a daemon that connects after the program wrote it, and drains past the pipe grace", async () => {
-    // A busy daemon connects late. Bun reads the pipe ahead of the shim, so the program writes all of its output and
-    // ends first, and the shim then reads megabytes at once.
-    const folder = tempFolder();
-    const written = join(folder, "written");
+  /** Starts a real shim with no daemon, and waits for its `ready`. */
+  async function readyShim(folder: string, spec: ShimSpec) {
     const shim = Bun.spawn([...selfCommand(), "job-shim", folder], {
       stdin: "pipe",
       stdout: "pipe",
       stderr: "ignore",
     });
     onTestFinished(() => void shim.kill());
-    const spec: ShimSpec = { jobId: "late", ...sh(`head -c 2000000 /dev/zero; touch ${written}`) };
     shim.stdin.write(JSON.stringify(spec));
     await shim.stdin.end();
     const answer = shim.stdout.getReader();
@@ -245,6 +241,15 @@ describe.skipIf(process.platform === "win32")("Jobs and the job-shim", { timeout
       line += new TextDecoder().decode(read.value);
     }
     expect(JSON.parse(line)).toEqual({ ready: true });
+    return shim;
+  }
+
+  it("hands all the output to a daemon that connects after the program wrote it, and drains past the pipe grace", async () => {
+    // A busy daemon connects late. Bun reads the pipe ahead of the shim, so the program writes all of its output and
+    // ends first, and the shim then reads megabytes at once.
+    const folder = tempFolder();
+    const written = join(folder, "written");
+    await readyShim(folder, { jobId: "late", ...sh(`head -c 2000000 /dev/zero; touch ${written}`) });
     await until(() => existsSync(written), "the end of the output", SHIM.waitMs);
 
     let size = 0;
@@ -268,6 +273,42 @@ describe.skipIf(process.platform === "win32")("Jobs and the job-shim", { timeout
     expect(await handle.ended).toMatchObject({ code: 0 });
     expect(logs).toEqual([]);
     expect(size).toBe(2_000_000);
+  });
+
+  it("stays until the daemon read the last output, however long a slow Session takes after the program ended", async () => {
+    // K-641: on Windows a named pipe holds megabytes that the daemon has not read when the program ends. The shim
+    // waits for the daemon to close the socket, so a Session that takes its time still gets every byte and the code.
+    const folder = tempFolder();
+    const shim = await readyShim(folder, { jobId: "slow", ...sh("head -c 3000000 /dev/zero") });
+    let size = 0;
+    let stalled = false;
+    let aliveAfterStall = false;
+    const seen: ShimExit[] = [];
+    const sink: JobSink = {
+      async output(bytes) {
+        // Once the program ended and the shim wrote its end, the Session stops taking output for longer than any
+        // grace that the shim could have.
+        if (!stalled && existsSync(join(folder, JOB_FILES.exit))) {
+          stalled = true;
+          await new Promise((resolve) => setTimeout(resolve, 2500));
+          aliveAfterStall = shim.exitCode === null;
+        }
+        size += bytes.byteLength;
+      },
+      exit: (end) => void seen.push(end),
+      replaced() {},
+    };
+    const handle = new JobHandle(J("slow"), folder, () => {});
+    handle.attach(sink);
+    expect(await handle.connect()).toBe(true);
+    expect(await handle.ended).toMatchObject({ code: 0 });
+    expect(stalled).toBe(true);
+    expect(aliveAfterStall).toBe(true);
+    expect(size).toBe(3_000_000);
+    expect(seen).toEqual([expect.objectContaining({ code: 0 })]);
+    expect(seen[0]!.error).toBeUndefined();
+    // The daemon closed the socket after `exit`, so the shim goes.
+    await shim.exited;
   });
 
   it("ends a Job a moment after its program, when a program that it left running holds the pipes", async () => {
@@ -297,6 +338,25 @@ describe.skipIf(process.platform === "win32")("Jobs and the job-shim", { timeout
     await jobs.recover();
     await until(() => reports.length === 1, "the end of the Job");
     expect(reports).toEqual([{ jobId: "busy", event: { kind: "exit", code: 9, signal: null } }]);
+  });
+
+  it("ends a live Session with an error when the shim socket closes before exit, and the Job with exit.json", async () => {
+    const folder = tempFolder();
+    mkdirSync(folder, { recursive: true });
+    // The shim wrote a clean end, but the stream broke before its `exit` frame: the Session may have missed output.
+    writeJsonFile(join(folder, JOB_FILES.exit), { jobId: "cut", code: 0, signal: null, endedAt: 2 });
+    const shim = createServer((socket) => {
+      socket.write(wireFrame({ channel: "stdout", stream: 0, bytes: new TextEncoder().encode("part") }));
+      socket.destroy();
+    });
+    onTestFinished(() => void shim.close());
+    await new Promise<void>((resolve) => shim.listen(shimSocket(folder), resolve));
+    const seen = collect();
+    const handle = new JobHandle(J("cut"), folder, () => {});
+    handle.attach(seen.sink);
+    expect(await handle.connect()).toBe(true);
+    expect(await handle.ended).toMatchObject({ code: 0, signal: null });
+    expect(seen.exit()).toMatchObject({ code: null, error: expect.stringContaining("output stream ended") });
   });
 
   it("reports a start that failed while the daemon had no connection, once it has one", async () => {
