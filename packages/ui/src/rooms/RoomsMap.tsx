@@ -47,7 +47,7 @@ import { Segmented } from "../primitives/Segmented.tsx";
 import { Tooltip } from "../primitives/Tooltip.tsx";
 import type { Activity } from "./activity.ts";
 import { AccessMatrix, tierCounts } from "./AccessMatrix.tsx";
-import { newWireCall } from "./apply.ts";
+import { newWireCall, wireSetInput } from "./apply.ts";
 import { appKindOf } from "./app-ops.ts";
 import { AppDeleteDialog } from "./AppOps.tsx";
 import type { AppEnvCheck } from "@kitshn/edge/store-env";
@@ -72,12 +72,22 @@ import {
 import { LensMenu } from "./LensMenu.tsx";
 import { LensOverlay, useFocusLens, useHoverEnd } from "./LensOverlay.tsx";
 import { useArrivals } from "./arrivals.ts";
-import { cardsInRect, fullRoomHoists, roomsInRect, type PlacedGrid } from "./batch.ts";
+import {
+  cardsInRect,
+  fullRoomHoists,
+  newRoomGate,
+  newRoomRefusal,
+  PREVIEW_ROOM,
+  roomsInRect,
+  type PlacedGrid,
+  type WorldRect,
+} from "./batch.ts";
 import {
   commitGroupSlots,
   commitSlots,
   parseDrop,
   planGroupSlots,
+  rebaseSlot,
   resolveCardDrop,
   resolveSlotDrop,
   roomDrop,
@@ -162,8 +172,8 @@ import { FOLDER_SIZE_PRESETS, displayOf, resizeTile, sizeKey, tileSpan } from ".
 import { FolderFace, FolderTile, GhostTile, RoomCard } from "./RoomCard.tsx";
 import { addressUrl } from "../viewers/AddressPill.tsx";
 import { cardFace } from "./face.ts";
-import type { RoomsSnapshot } from "./source.ts";
-import { moveCards, type MoveOptions, type RoomsStore, type useRooms } from "./store.ts";
+import type { Call, RoomsSnapshot } from "./source.ts";
+import { moveCalls, moveCards, type MoveOptions, type RoomsStore, type useRooms } from "./store.ts";
 import {
   accessPending,
   markText,
@@ -349,6 +359,11 @@ const ROOM_BODY: BodyConfig = {
 const PUBLIC_ROOM_TIP = "Includes Everyone: every card in this Room is public.";
 /** A touch press that stays this long on a card enters selection mode instead of a drag. Its menu is on `⋯`. */
 const LONG_PRESS_MS = 400;
+/**
+ * How long after a touch long-press its `contextmenu` still opens nothing: Android fires it for the same press, at
+ * about its own long-press timeout, and its menu would cover the selection that the press started.
+ */
+const LONG_PRESS_MENU_MS = 800;
 /** The one transition of a jump (Fit, a room focus, the zoom buttons). Matches `.world.glide` in rooms.css. */
 const GLIDE_MS = 320;
 /** How long `.world` keeps its compositor layer after a pan pause vs. a scale change (zoom drops fast for crisp text). */
@@ -778,6 +793,13 @@ export function RoomsMap(props: RoomsMapProps) {
   /** The Room or Folder that an outside drop frames, while the drop can make cards there. */
   const dropRoom = outsideDrag !== null && !outsideDrag.blocked ? outsideDrag.roomId : null;
   const longPress = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** When the last touch long-press entered selection mode (`performance.now()`). */
+  const longPressAt = useRef(Number.NEGATIVE_INFINITY);
+  /**
+   * Puts back the Rooms and Folder windows that a Room or window drag moved or resized, for a cancel (Escape, a lost
+   * button, `pointercancel`). Set on the first move of such a drag; a drop that ends it clears it.
+   */
+  const undoDragLayout = useRef<(() => void) | null>(null);
   const [lensSlot, setLensSlot] = useState<LensSlot>(() => ({ lens: readLens(), beforeWho: null }));
   const lens = useMemo(() => liveLens(lensSlot.lens, graph), [lensSlot.lens, graph]);
   useEffect(() => writeLens(lensSlot.lens), [lensSlot.lens]);
@@ -1084,6 +1106,11 @@ export function RoomsMap(props: RoomsMapProps) {
       map.set(folder.id, { room: folder, cols: folderPack.cols, items: folderPack.items });
     return map;
   }, [boxes, folder, folderPack]);
+  /** The grids of the last render, for a drop that lands after other drops changed its room (`rebaseSlot`). */
+  const gridsRef = useRef(grids);
+  useLayoutEffect(() => {
+    gridsRef.current = grids;
+  }, [grids]);
 
   const matrixValid =
     matrix !== null &&
@@ -1417,7 +1444,7 @@ export function RoomsMap(props: RoomsMapProps) {
     cards: readonly Card[],
     toRoomId: RoomId,
     intent?: string,
-    options: Omit<MoveOptions, "intent" | "passkey"> = {},
+    options: Omit<MoveOptions, "intent"> = {},
     on: RoomsStore = store,
   ) => {
     const { ok, dismantled } = await moveCards(on, graph, cards, toRoomId, { ...options, intent });
@@ -1431,25 +1458,41 @@ export function RoomsMap(props: RoomsMapProps) {
    */
   const sum = (card: Card, to: RoomId) => {
     const from = card.roomId;
-    const wires = sumWires(graph, from, to, Date.now());
+    const now = Date.now();
+    const wires = sumWires(graph, from, to, now);
     const name = `${roomName(from)} + ${roomName(to)}`.slice(0, 80);
+    const create: Call = { name: "room.create", input: { name, parentRoomId: null } };
+    const wireCalls = (roomId: RoomId): Call[] =>
+      wires.map((wire) => ({ name: "wire.set", input: wireSetInput(roomTarget(roomId), null, wire) }));
+    // Every step is checked before the Room exists, so a refused step never leaves an empty Room with copied Wires.
+    const gate = newRoomGate(
+      snapshot,
+      graph,
+      [create, ...wireCalls(PREVIEW_ROOM), ...moveCalls([card], PREVIEW_ROOM)],
+      PREVIEW_ROOM,
+      now,
+      gateOpts,
+    );
+    const refusal = newRoomRefusal(gate, "Room");
+    if (refusal !== null) {
+      store.setNotice(refusal);
+      return;
+    }
+    const passkey = gate.kind === "passkey";
     const step = { kind: "create-room", name, parentRoomId: null, cardIds: [card.id] } as const;
-    return store.trackAction([step], async (tracked) => {
-      const created = await tracked.run("room.create", { name, parentRoomId: null });
-      if (!created.ok) return;
-      const roomId = created.data.roomId;
-      for (const wire of wires) {
-        const set = await tracked.run("wire.set", {
-          ...wire,
-          wireId: null,
-          targetKind: "room",
-          targetId: roomId,
-        });
-        if (!set.ok) return;
-      }
-      if (await moveAll([card], roomId, undefined, {}, tracked))
-        store.setNotice(`Made ${name} with ${wires.length} Wires and moved ${cardFace(card).title} in.`);
-    });
+    return store.trackAction(
+      [step],
+      async (tracked) => {
+        const [created] = await tracked.runBatch([create], { passkey, click: true });
+        if (created?.ok !== true || !("roomId" in created.data)) return;
+        const roomId = created.data.roomId;
+        const set = await tracked.runBatch(wireCalls(roomId), { passkey });
+        if (set.length < wires.length || !set.every((result) => result.ok)) return;
+        if (await moveAll([card], roomId, undefined, { passkey }, tracked))
+          store.setNotice(`Made ${name} with ${wires.length} Wires and moved ${cardFace(card).title} in.`);
+      },
+      { passkey },
+    );
   };
 
   /**
@@ -1460,6 +1503,22 @@ export function RoomsMap(props: RoomsMapProps) {
     const all = [intent.target, ...cards];
     const { col, row } = intent.slot;
     const slot = { col, row, w: 1, h: 1 } as const;
+    const create: Call = { name: "room.create", input: { name: "New folder", parentRoomId: intent.roomId } };
+    // Every move is checked before the Folder exists, so a refused move never leaves an empty Folder behind.
+    const gate = newRoomGate(
+      snapshot,
+      graph,
+      [create, ...moveCalls(all, PREVIEW_ROOM)],
+      PREVIEW_ROOM,
+      Date.now(),
+      gateOpts,
+    );
+    const refusal = newRoomRefusal(gate, "Folder");
+    if (refusal !== null) {
+      store.setNotice(refusal);
+      return;
+    }
+    const passkey = gate.kind === "passkey";
     const step = {
       kind: "create-room",
       name: "New folder",
@@ -1467,22 +1526,25 @@ export function RoomsMap(props: RoomsMapProps) {
       cardIds: all.map((card) => card.id),
       slot,
     } as const;
-    return store.trackAction([step], async (tracked) => {
-      const [created] = await tracked.runBatch(
-        [{ name: "room.create", input: { name: "New folder", parentRoomId: intent.roomId } }],
-        {
+    return store.trackAction(
+      [step],
+      async (tracked) => {
+        const [created] = await tracked.runBatch([create], {
+          passkey,
+          click: true,
           // The slot saves in the render that shows the new Folder, so it lands where its ghost waited.
           onCommit: ([result]) => {
             if (result?.ok !== true || !("roomId" in result.data)) return;
             const slotKey = targetKey(roomTarget(result.data.roomId));
             onLayout((current) => ({ ...current, slots: { ...current.slots, [slotKey]: slot } }));
           },
-        },
-      );
-      if (created?.ok !== true || !("roomId" in created.data)) return;
-      const folderId = created.data.roomId;
-      if (await moveAll(all, folderId, undefined, {}, tracked)) setOpenFolder(folderId);
-    });
+        });
+        if (created?.ok !== true || !("roomId" in created.data)) return;
+        const folderId = created.data.roomId;
+        if (await moveAll(all, folderId, undefined, { passkey }, tracked)) setOpenFolder(folderId);
+      },
+      { passkey },
+    );
   };
 
   /** Says that the Room under a drop is gone: another tab deleted it while the drag ran. */
@@ -1497,6 +1559,17 @@ export function RoomsMap(props: RoomsMapProps) {
     }
     onLayout((current) => commitSlots(current, grid.items, intent));
     return true;
+  };
+
+  /**
+   * Saves the room of a slot drop once its move landed, against the room as it shows then: other drops may have
+   * changed it while the move waited for the Worker (`rebaseSlot`).
+   */
+  const landSlot = (intent: SlotIntent) => {
+    const grid = gridsRef.current.get(intent.roomId);
+    if (!grid) return;
+    const landed = rebaseSlot(grid, intent);
+    onLayout((current) => commitSlots(current, grid.items, landed));
   };
 
   const dropCard = (card: Card, intent: DropIntent, summing: boolean) => {
@@ -1525,8 +1598,9 @@ export function RoomsMap(props: RoomsMapProps) {
         // put in flight and the card replaces its ghost in place. When the drop pushes an existing tile out of the
         // way, wait below the grid instead of covering that tile while in flight.
         void moveAll([card], intent.roomId, undefined, {
+          click: true,
           slots: intent.pushed.size === 0 ? new Map([[card.id, intent.slot]]) : undefined,
-          onLanded: () => commitSlot(intent),
+          onLanded: () => landSlot(intent),
         });
         return;
       }
@@ -1534,7 +1608,8 @@ export function RoomsMap(props: RoomsMapProps) {
         void makeFolder([card], intent);
         return;
       case "into-folder":
-        if (card.roomId !== intent.folder.id) void moveAll([card], intent.folder.id);
+        if (card.roomId !== intent.folder.id)
+          void moveAll([card], intent.folder.id, undefined, { click: true });
     }
   };
 
@@ -1568,12 +1643,20 @@ export function RoomsMap(props: RoomsMapProps) {
         landRooms([intent.roomId]);
         // Limit: only the lead card's ghost waits in its dropped slot (when free); the rest of the selection waits
         // below the grid. Revisit if group drops need every ghost in place.
+        const carried = new Set(all.map((each) => targetKey(cardTarget(each.id))));
         void moveAll(leaving, intent.roomId, undefined, {
+          click: true,
           slots:
             leaving.includes(card) && intent.pushed.size === 0
               ? new Map([[card.id, intent.slot]])
               : undefined,
-          onLanded: () => onLayout((current) => commitGroupSlots(current, grid, intent, placed, rest)),
+          // Against the room as it shows when the moves land, not the room of the drop (`landSlot`).
+          onLanded: () => {
+            const landing = gridsRef.current.get(intent.roomId);
+            if (!landing) return;
+            const landed = rebaseSlot(landing, intent, carried);
+            onLayout((current) => commitGroupSlots(current, landing, landed, placed, rest));
+          },
         });
         return;
       }
@@ -1584,6 +1667,8 @@ export function RoomsMap(props: RoomsMapProps) {
         void moveAll(
           all.filter((each) => each.roomId !== intent.folder.id),
           intent.folder.id,
+          undefined,
+          { click: true },
         );
     }
   };
@@ -1591,9 +1676,26 @@ export function RoomsMap(props: RoomsMapProps) {
   /** A Folder drop: a new slot in its Room, or a slot in another top-level Room that it moves into. */
   const dropFolder = (folder: Room, intent: SlotIntent) => {
     land(roomTarget(folder.id));
-    if (!commitSlot(intent) || intent.roomId === folder.parentRoomId) return;
+    if (intent.roomId === folder.parentRoomId) {
+      commitSlot(intent);
+      return;
+    }
+    if (!grids.has(intent.roomId)) {
+      roomGone(intent.roomId);
+      return;
+    }
     landRooms([intent.roomId]);
-    void store.run("room.move", { roomId: folder.id, toParentRoomId: intent.roomId });
+    // Like a card drop, the slot saves once `room.move` lands: a refused move, an Ask or a dismissed passkey leaves the
+    // Folder in its Room and the target Room as it was.
+    void store.runBatch(
+      [{ name: "room.move", input: { roomId: folder.id, toParentRoomId: intent.roomId } }],
+      {
+        click: true,
+        onCommit: ([moved]) => {
+          if (moved?.ok === true) landSlot(intent);
+        },
+      },
+    );
   };
 
   /** A drop of a Member from the Who panel: a full Wire for the Member, `everyone` too, never on the Private room. */
@@ -1606,7 +1708,7 @@ export function RoomsMap(props: RoomsMapProps) {
       return card ? cardFace(card).title : target.targetId;
     };
     const at = (target: Target, level: Level) =>
-      void store.runCall(newWireCall(target, who, level)).then((result) => {
+      void store.runCall(newWireCall(target, who, level), { click: true }).then((result) => {
         if (result.ok)
           store.setNotice(`${memberName} now has ${level} on ${targetName(target)}. Undo reverts it.`);
       });
@@ -1704,17 +1806,21 @@ export function RoomsMap(props: RoomsMapProps) {
     window.removeEventListener("selectstart", stableDragListeners.selectStart);
   }, [stableDragListeners]);
 
+  /** Ends the drag with no drop: a Room or window that it moved or resized goes back to where it was. */
   const cancelDrag = useCallback(() => {
     cancelLongPress();
     detachDragListeners();
     viewport.current?.classList.remove("pan-active", "drag-active");
     clearRoomTilts(dragRef.current);
     commitDragState(null);
+    undoDragLayout.current?.();
+    undoDragLayout.current = null;
   }, [clearRoomTilts, commitDragState, detachDragListeners]);
 
   /** Starts a drag in `dragRef` without forcing a React render on press; visual drag state commits only once moved. */
   const beginDrag = (next: Drag) => {
     measureViewport();
+    undoDragLayout.current = null;
     dragRef.current = next;
     attachDragListeners();
   };
@@ -1734,6 +1840,7 @@ export function RoomsMap(props: RoomsMapProps) {
     longPress.current = setTimeout(() => {
       longPress.current = null;
       if (dragRef.current?.moved) return;
+      longPressAt.current = performance.now();
       detachDragListeners();
       commitDragState(null);
       setPicking(new Set([cardId]));
@@ -1835,12 +1942,24 @@ export function RoomsMap(props: RoomsMapProps) {
               y: windowPlace.y + WIN_HEAD + PAD,
               items: folderPack.items,
               roomId: folderParent.room.id,
+              onTop: true,
             },
           ]
         : []),
     ],
     [boxes, windowPlace, folderPack, folderParent],
   );
+  /** The open Folder window on the canvas, in world units. `rows`: the rows that a drop preview grows it to. */
+  const folderWindowRect = (rows = 0): WorldRect | null => {
+    if (!folder || !windowPlace || !folderPack) return null;
+    const height = WIN_HEAD + PAD * 2 + gridHeight(Math.max(folderPack.rows, windowPlace.rows, rows));
+    return {
+      left: windowPlace.x,
+      top: windowPlace.y,
+      right: windowPlace.x + PAD * 2 + gridWidth(windowPlace.cols),
+      bottom: windowPlace.y + height,
+    };
+  };
   const toWorld = (point: Point, rect: CachedRect) => ({
     x: (point.x - rect.left - viewRef.current.x) / viewRef.current.s,
     y: (point.y - rect.top - viewRef.current.y) / viewRef.current.s,
@@ -1857,13 +1976,16 @@ export function RoomsMap(props: RoomsMapProps) {
       right: Math.max(a.x, b.x),
       bottom: Math.max(a.y, b.y),
     };
-    const roomHits = roomsInRect(boxes, box);
+    // The open Folder window hides what lies under it, so a marquee never selects a card out of sight.
+    const cover = folderWindowRect();
+    const roomHits = roomsInRect(boxes, box, cover);
     const rooms = current.additive
       ? roomHits.reduce<ReadonlySet<RoomId>>(toggled, current.baseRooms)
       : new Set(roomHits);
     const cardHits = cardsInRect(
       placed.filter((grid) => !rooms.has(grid.roomId)),
       box,
+      cover,
     );
     const cards = current.additive
       ? cardHits.reduce<ReadonlySet<CardId>>(toggled, current.base)
@@ -1974,23 +2096,23 @@ export function RoomsMap(props: RoomsMapProps) {
     const rect = viewportRectRef.current;
     if (rect !== null && rect.width > 0 && rect.height > 0) {
       const world = toWorld(point, rect);
-      if (!topOnly && folder && windowPlace && folderPack && folder.id !== except) {
-        const folderPreviewRows = activePreview?.roomId === folder.id ? activePreview.preview.rows : 0;
-        const winW = PAD * 2 + gridWidth(windowPlace.cols);
-        const winH =
-          WIN_HEAD + PAD * 2 + gridHeight(Math.max(folderPack.rows, windowPlace.rows, folderPreviewRows));
-        if (
-          world.x >= windowPlace.x &&
-          world.x <= windowPlace.x + winW &&
-          world.y >= windowPlace.y &&
-          world.y <= windowPlace.y + winH
-        ) {
-          return {
-            roomId: folder.id,
-            lx: world.x - (windowPlace.x + PAD),
-            ly: world.y - (windowPlace.y + WIN_HEAD + PAD),
-          };
-        }
+      const win =
+        topOnly || !folder || folder.id === except
+          ? null
+          : folderWindowRect(activePreview?.roomId === folder.id ? activePreview.preview.rows : 0);
+      if (
+        folder &&
+        win &&
+        world.x >= win.left &&
+        world.x <= win.right &&
+        world.y >= win.top &&
+        world.y <= win.bottom
+      ) {
+        return {
+          roomId: folder.id,
+          lx: world.x - (win.left + PAD),
+          ly: world.y - (win.top + WIN_HEAD + PAD),
+        };
       }
       for (const box of boxes) {
         if (box.room.id === except) continue;
@@ -2082,6 +2204,17 @@ export function RoomsMap(props: RoomsMapProps) {
     const dx = sx / viewRef.current.s;
     const dy = sy / viewRef.current.s;
     const moved = { pointer, moved: true } as const;
+    if (
+      firstMove &&
+      (current.kind === "room" ||
+        current.kind === "room-size" ||
+        current.kind === "window" ||
+        current.kind === "window-size")
+    ) {
+      // Before the first change of the layout, so a cancel puts the Rooms and windows back as they were.
+      const { rooms, windows } = layout;
+      undoDragLayout.current = () => onLayout((currentLayout) => ({ ...currentLayout, rooms, windows }));
+    }
     // The first move of a room freezes every room in place, so the automatic flow cannot reshuffle them.
     if (firstMove && (current.kind === "room" || current.kind === "room-size"))
       onLayout((currentLayout) => freezeRooms(currentLayout, boxes));
@@ -2241,6 +2374,18 @@ export function RoomsMap(props: RoomsMapProps) {
   });
 
   const onUp = useEffectEvent((event: PointerEvent) => {
+    const cancelled = dragRef.current;
+    // The browser took the pointer (a system gesture, a scroll): a drag drops nothing, and a press clicks nothing. A
+    // pan or a pinch that already moves the map just ends where it is.
+    if (
+      event.type === "pointercancel" &&
+      cancelled !== null &&
+      !(cancelled.moved && (cancelled.kind === "pan" || cancelled.kind === "pinch"))
+    ) {
+      cancelDrag();
+      return;
+    }
+    undoDragLayout.current = null;
     cancelLongPress();
     detachDragListeners();
     viewport.current?.classList.remove("pan-active", "drag-active");
@@ -2296,7 +2441,12 @@ export function RoomsMap(props: RoomsMapProps) {
         const target = nestTarget(current);
         if (target !== null && nestRefusal(current.roomId, target) === null) {
           landRooms([target]);
-          void store.run("room.move", { roomId: current.roomId, toParentRoomId: target });
+          void store.runBatch(
+            [{ name: "room.move", input: { roomId: current.roomId, toParentRoomId: target } }],
+            {
+              click: true,
+            },
+          );
         } else landRooms([current.roomId, ...current.group.map((each) => each.roomId)]);
         scheduleRetilt();
         return;
@@ -2310,8 +2460,7 @@ export function RoomsMap(props: RoomsMapProps) {
         scheduleRetilt();
         return;
       case "who":
-        // A cancel (a touch that the browser takes for a scroll of the Who list) wires nothing.
-        if (current.over && event.type !== "pointercancel") wireWho(current.who, current.over);
+        if (current.over) wireWho(current.who, current.over);
         return;
       case "tile-size": {
         const grid = grids.get(current.roomId);
@@ -3218,6 +3367,18 @@ export function RoomsMap(props: RoomsMapProps) {
           }
           // The DataTransfer is empty once this handler returns: take it now, before any await.
           onDrop(verdict.roomId, takeDataTransfer(event.dataTransfer));
+        }}
+        onContextMenuCapture={(event) => {
+          // A touch long-press selects cards (`press`): the menu that Android opens for the same press opens nothing.
+          const native = event.nativeEvent;
+          const mouse = "pointerType" in native && native.pointerType === "mouse";
+          const holding =
+            picking !== null ||
+            longPress.current !== null ||
+            performance.now() - longPressAt.current < LONG_PRESS_MENU_MS;
+          if (mouse || !holding) return;
+          event.preventDefault();
+          event.stopPropagation();
         }}
         onContextMenu={onMapContextMenu}
         onDoubleClick={(event) => {

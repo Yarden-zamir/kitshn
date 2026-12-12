@@ -451,17 +451,21 @@ export function PendingMoveDialog(props: PendingMoveDialogProps) {
 /** The `ask.answer` input of the quick Approve: the window and scopes that the caller asked for. */
 export const quickApprove = (move: PendingMove) => approveInput(move.ask, defaultChoice(move.ask));
 
-/** Approves or denies the Ask of `move` from the map, and returns the notice for people. */
+/**
+ * Approves or denies the Ask of `move` from the map, and returns the notice for people. Call it on the stack of the
+ * click: an approval that needs a passkey opens the login popup at once when the page knows it is missing.
+ */
 export async function answerMove(source: AskSource, move: PendingMove, approve: boolean): Promise<string> {
   const input = approve ? quickApprove(move) : { askId: move.ask.id, answer: "deny" as const };
+  const passkey = approve && move.ask.needsPasskey;
+  // Before the first `await`: the browser blocks a popup that opens later.
+  const login = passkey ? (source.preparePasskey?.() ?? null) : null;
   try {
-    const result = await source.answer(input, {
-      passkey: approve && move.ask.needsPasskey,
-      keepalive: false,
-    });
+    await login;
+    const result = await source.answer(input, { passkey, keepalive: false });
     if (!result.ok) return resultNotice(result) ?? "The Ask was not answered.";
   } catch (error) {
-    return `Could not answer the Ask: ${String(error)}`;
+    return `Could not answer the Ask: ${error instanceof Error ? error.message : String(error)}`;
   }
   return `${approve ? "Approved" : "Denied"} the move of ${subjectName(move.subject)}.`;
 }
