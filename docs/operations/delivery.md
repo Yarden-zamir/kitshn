@@ -38,4 +38,15 @@ After each request, the helper reads GitHub again. A failed read gives no confir
 
 Only a push or manual dispatch on the default branch can publish. A manual dispatch with a pull request number resolves its head once and publishes only a provider prerelease. The job with write access handles files and tags without a checkout.
 
-Compare the version tag and the rolling tag with the checked revision. The rolling tag accepts only fast-forward updates. If a stale rerun fails, check the newer release before you retry. Check the live Worker separately at `/deploy/version`. It returns the first twelve characters of the deployed revision.
+Compare both `edge-<version>` and `edge` with the full checked revision. The rolling tag accepts only fast-forward updates.
+
+| Release state | Publication | Deployment |
+| --- | --- | --- |
+| New version | Publish the checked files under both tags. | Install the Worker from publication. |
+| Same version and revision | Verify the original files against their `SHA256SUMS` and check the bundled version. Use those files for `edge`, even if the rebuild differs. | Install the original Worker by its publication artifact ID. |
+| Wrong version tag, incomplete files or invalid checksums | Stop before promotion. Investigate the original release. | Stop. |
+| Newer rolling tag | Refuse the stale update. | Refuse the stale retry. |
+
+If the rolling upload fails, retry publication for the same revision after you check both tags. Do not replace files under a version tag. Before each install attempt, the deploy job checks both tags again. If either lookup fails or returns another revision, inspect the current release before you retry.
+
+Check the live Worker separately at `/deploy/version`. It returns the first twelve characters of the deployed revision.

@@ -167,6 +167,8 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write
+    outputs:
+      worker: ${{ steps.worker.outputs.artifact-id }}
     steps:
       - uses: actions/download-artifact@v8
         with:
@@ -198,10 +200,12 @@ jobs:
           esac
           test "${#KITSHN_SHA}" -eq 40
           version="${KITSHN_SHA:0:12}"
-          out="$PWD/release"
-          # Never follow paths from the build's checksum file with a write token.
-          (cd "$out" && sha256sum -- kitshn* | cmp - SHA256SUMS)
-          files=("$out"/kitshn* "$out/SHA256SUMS")
+          cd release
+          test -f kitshn-edge.tar.gz
+          # Use the build's file names. Never follow paths from either checksum file with a write token.
+          assets=(kitshn*)
+          sha256sum -- "${assets[@]}" | cmp - SHA256SUMS
+          files=("${assets[@]}" SHA256SUMS)
           # K-723: a provider build gets its own prerelease.
           tag="edge-$version"
           title="kitshn v3 $version"
@@ -211,17 +215,25 @@ jobs:
             title="kitshn v3 provider test build $version"
             notes="Provider test build for https://github.com/$GH_REPO/pull/$PR at $KITSHN_SHA. Do not deploy it."
           fi
-          if ! gh release view "$tag" >/dev/null 2>&1; then
-            gh release create "$tag" "${files[@]}" --prerelease --latest=false --target "$KITSHN_SHA" \
-              --title "$title" --notes "$notes"
-          fi
           verify_tag() {
             local actual
             actual=$(gh api "repos/$GH_REPO/git/ref/tags/$1" --jq .object.sha)
             test "$actual" = "$KITSHN_SHA"
           }
+          if ! gh release view "$tag" >/dev/null 2>&1; then
+            gh release create "$tag" "${files[@]}" --prerelease --latest=false --target "$KITSHN_SHA" \
+              --title "$title" --notes "$notes"
+          elif [ -z "$PR" ]; then
+            verify_tag "$tag"
+            # A rebuild can differ. Promote only the original bytes, with no fallback to local files.
+            gh release download "$tag" --dir ../published -p 'kitshn*' -p SHA256SUMS
+            cd ../published
+            sha256sum -- "${assets[@]}" | cmp - SHA256SUMS
+          fi
           verify_tag "$tag"
           if [ -n "$PR" ]; then exit 0; fi
+          bundled=$(tar -xOf kitshn-edge.tar.gz ./version)
+          test "$bundled" = "$version"
 
           if gh release view edge >/dev/null 2>&1; then
             # Editing release metadata leaves the Git tag in place. Refuse a stale rerun before it replaces assets.
@@ -233,6 +245,14 @@ jobs:
               --title "kitshn v3 edge" --notes "$notes"
           fi
           verify_tag edge
+          cp kitshn-edge.tar.gz ../kitshn-edge.tar.gz
+      - id: worker
+        if: ${{ !inputs.pr }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: kitshn-published-worker-${{ github.run_attempt }}
+          path: kitshn-edge.tar.gz
+          if-no-files-found: error
 
   deploy:
     if: >-
@@ -251,10 +271,14 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
-          artifact-ids: ${{ needs.check.outputs.worker || 'missing' }}
+          artifact-ids: ${{ needs.publish.outputs.worker || 'missing' }}
           merge-multiple: true
       - name: Deploy v3 Worker via bootstrap
+        shell: bash
         env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           KITSHN_SHA: ${{ needs.check.outputs.sha }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           KITSHN_OWNER_EMAILS: ${{ secrets.KITSHN_OWNER_EMAILS }}
@@ -265,9 +289,19 @@ jobs:
             echo "kitshn-edge environment secrets/vars are not set; skipping deploy."
             exit 0
           fi
+          test "$GITHUB_REF" = "refs/heads/$DEFAULT_BRANCH"
+          test "$KITSHN_SHA" = "$GITHUB_SHA"
           expected="${KITSHN_SHA:0:12}"
+          # Pass credentials only to the command that needs them.
+          export -n GH_TOKEN CLOUDFLARE_API_TOKEN KITSHN_OWNER_EMAILS
           for try in 1 2; do
-            if KITSHN_BUNDLE="$PWD/kitshn-v3-edge.tar.gz" sh packages/edge/public/install; then
+            # A deploy-only retry skips publication. Check the rolling tag last on every attempt.
+            for tag in "edge-$expected" edge; do
+              actual=$(GH_TOKEN="$GH_TOKEN" gh api "repos/$GH_REPO/git/ref/tags/$tag" --jq .object.sha)
+              test "$actual" = "$KITSHN_SHA"
+            done
+            if CLOUDFLARE_API_TOKEN="$CLOUDFLARE_API_TOKEN" KITSHN_OWNER_EMAILS="$KITSHN_OWNER_EMAILS" \
+              KITSHN_BUNDLE="$PWD/kitshn-edge.tar.gz" sh packages/edge/public/install; then
               break
             fi
             if [ "$try" = 2 ]; then

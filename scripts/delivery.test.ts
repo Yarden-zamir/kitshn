@@ -160,7 +160,9 @@ function workflow(name: string) {
       string,
       {
         permissions?: { contents: string };
+        outputs?: Record<string, string>;
         steps: {
+          id?: string;
           uses?: string;
           run?: string;
           with?: Record<string, unknown>;
@@ -172,6 +174,32 @@ function workflow(name: string) {
 }
 const edge = workflow("edge");
 const publish = edge.jobs.publish!;
+const deploy = edge.jobs.deploy!;
+const publishStep = publish.steps.find((step) => step.env?.GH_TOKEN)!;
+const deployStep = deploy.steps.find((step) => step.env?.CLOUDFLARE_API_TOKEN)!;
+const deliveryEnv = {
+  DEFAULT_BRANCH: "trunk",
+  GITHUB_REF: "refs/heads/trunk",
+  GITHUB_SHA: sha,
+  GITHUB_EVENT_NAME: "workflow_dispatch",
+  GH_REPO: "fixtures/example",
+  KITSHN_SHA: sha,
+  PR: "",
+};
+const worker = "kitshn-edge.tar.gz";
+
+function bundle(dir: string, contents: string, revision = sha) {
+  mkdirSync(dir);
+  writeFileSync(join(dir, "version"), revision.slice(0, 12));
+  writeFileSync(join(dir, "worker.js"), contents);
+  writeFileSync(join(dir, "kitshn.mjs"), contents);
+  const pack = shell(
+    dir,
+    ["-c", `tar -czf ${worker} ./version ./worker.js && sha256sum kitshn* > SHA256SUMS`],
+    {},
+  );
+  expect(pack.status, pack.output).toBe(0);
+}
 
 test("the combined revision gets the same offline checks and only publication can write", () => {
   expect(edge.on.pull_request).toBeNull();
@@ -190,10 +218,9 @@ test("the combined revision gets the same offline checks and only publication ca
 });
 
 test("publication rejects other refs, a different revision and corrupt artifacts", () => {
-  const step = publish.steps.find((step) => step.env?.GH_TOKEN)!;
-  expect(step.env?.KITSHN_SHA).toBe("${{ needs.check.outputs.sha }}");
+  expect(publishStep.env?.KITSHN_SHA).toBe("${{ needs.check.outputs.sha }}");
   sandbox(
-    `echo "$*" >> calls
+    `echo "$*" >> "$WORK/calls"
     case "$*" in
       "release view edge") [[ -n "$EXISTING" ]] ;;
       "release view "*) exit 1 ;;
@@ -201,21 +228,14 @@ test("publication rejects other refs, a different revision and corrupt artifacts
       "api "*) echo "$TAG_SHA" ;;
     esac`,
     (dir) => {
-      mkdirSync(join(dir, "release"));
+      bundle(join(dir, "release"), "fixture");
       const file = join(dir, "release/kitshn.mjs");
-      writeFileSync(file, "fixture");
-      expect(shell(dir, ["-c", "cd release && sha256sum kitshn* > SHA256SUMS"], {}).status).toBe(0);
       function run(env: Record<string, string>) {
-        return shell(dir, ["-c", step.run!], {
-          DEFAULT_BRANCH: "trunk",
-          GITHUB_REF: "refs/heads/trunk",
-          GITHUB_SHA: sha,
-          GITHUB_EVENT_NAME: "workflow_dispatch",
-          GH_REPO: "fixtures/example",
+        return shell(dir, ["-c", publishStep.run!], {
+          ...deliveryEnv,
+          WORK: dir,
           EXISTING: "",
           TAG_SHA: sha,
-          KITSHN_SHA: sha,
-          PR: "",
           ...env,
         });
       }
@@ -243,6 +263,7 @@ test("publication rejects other refs, a different revision and corrupt artifacts
       expect(release.status, release.output).toBe(0);
       expect(release.calls).toContain("create edge-" + sha.slice(0, 12));
       expect(release.calls).toContain("create edge ");
+      expect(readFileSync(join(dir, worker))).toEqual(readFileSync(join(dir, "release", worker)));
       expect(run({ TAG_SHA: other }).status).not.toBe(0);
       const stale = run({ EXISTING: "stale" });
       expect(stale.status).not.toBe(0);
@@ -253,4 +274,130 @@ test("publication rejects other refs, a different revision and corrupt artifacts
       expect(update.calls).toContain("upload edge");
     },
   );
+});
+
+function install(dir: string, env: Record<string, string> = {}) {
+  mkdirSync(join(dir, "packages/edge/public"), { recursive: true });
+  writeFileSync(
+    join(dir, "packages/edge/public/install"),
+    `
+    set -e
+    test -z "$GH_TOKEN"
+    test "$CLOUDFLARE_API_TOKEN" = fixture
+    test "$KITSHN_OWNER_EMAILS" = fixture
+    echo install >> calls
+    cp "$KITSHN_BUNDLE" installed
+    test -z "$FAIL_INSTALL"
+  `,
+  );
+  writeFileSync(join(dir, "curl"), "#!/bin/bash\ntar -xOf installed ./version\n", { mode: 0o755 });
+  writeFileSync(join(dir, "sleep"), "#!/bin/bash\nexit 0\n", { mode: 0o755 });
+  return shell(dir, ["-c", deployStep.run!], {
+    ...deliveryEnv,
+    WORK: dir,
+    GH_TOKEN: "read-only",
+    CLOUDFLARE_API_TOKEN: "fixture",
+    KITSHN_HOST: "fixture.invalid",
+    KITSHN_OWNER_EMAILS: "fixture",
+    ...env,
+  });
+}
+
+const immutableTransport = `echo "$*" >> "$WORK/calls"
+  case "$*" in
+    "release view edge") [[ "$ROLLING" == yes ]] ;;
+    "release view edge-"*) exit 0 ;;
+    "release download edge-"*)
+      [[ "$4" == --dir ]]
+      mkdir "$5"
+      cp "$WORK/original"/kitshn* "$WORK/original/SHA256SUMS" "$5/" ;;
+    "release upload edge "*|"release create edge "*)
+      shift 3
+      while [[ "$1" != --* ]]; do cp "$1" "$WORK/rolling/"; shift; done ;;
+    "api --method PATCH "*|"release edit edge "*) exit 0 ;;
+    "api repos/fixtures/example/git/ref/tags/edge-"*)
+      if [[ -e "$WORK/published" && -n "\${AFTER_DOWNLOAD:-}" ]]; then echo "$AFTER_DOWNLOAD"; else echo "$TAG_SHA"; fi ;;
+    "api repos/fixtures/example/git/ref/tags/edge "*) echo "$KITSHN_SHA" ;;
+    *) exit 1 ;;
+  esac`;
+
+test("the rolling release and deployment use the verified immutable files even after a different rebuild", () => {
+  const upload = publish.steps.find((step) => step.id === "worker")!;
+  expect(upload.uses).toStartWith("actions/upload-artifact@");
+  expect(upload.with?.path).toBe(worker);
+  expect(publish.outputs?.worker).toBe("${{ steps.worker.outputs.artifact-id }}");
+  const download = deploy.steps.find((step) => step.uses?.startsWith("actions/download-artifact@"))!;
+  expect(download.with?.["artifact-ids"]).toBe("${{ needs.publish.outputs.worker || 'missing' }}");
+  for (const rolling of ["yes", "no"]) {
+    sandbox(immutableTransport, (dir) => {
+      bundle(join(dir, "release"), "rebuild");
+      bundle(join(dir, "original"), "original");
+      mkdirSync(join(dir, "rolling"));
+      const result = shell(dir, ["-c", publishStep.run!], {
+        ...deliveryEnv,
+        WORK: dir,
+        ROLLING: rolling,
+        TAG_SHA: sha,
+      });
+      expect(result.status, result.output).toBe(0);
+      expect(result.calls).toContain("release download edge-" + sha.slice(0, 12));
+      for (const name of [worker, "kitshn.mjs", "SHA256SUMS"])
+        expect(readFileSync(join(dir, "rolling", name))).toEqual(readFileSync(join(dir, "original", name)));
+      const deployed = install(dir, { TAG_SHA: sha });
+      expect(deployed.status, deployed.output).toBe(0);
+      expect(readFileSync(join(dir, "installed"))).toEqual(readFileSync(join(dir, "original", worker)));
+    });
+  }
+});
+
+test("an invalid immutable release stops before any rolling change", () => {
+  for (const fault of ["tag", "moved", "version", "corrupt", "missing"]) {
+    sandbox(immutableTransport, (dir) => {
+      bundle(join(dir, "release"), "rebuild");
+      const original = join(dir, "original");
+      bundle(original, "original", fault === "version" ? other : sha);
+      if (fault === "corrupt") writeFileSync(join(original, "kitshn.mjs"), "tampered");
+      if (fault === "missing") rmSync(join(original, worker));
+      const result = shell(dir, ["-c", publishStep.run!], {
+        ...deliveryEnv,
+        WORK: dir,
+        ROLLING: "yes",
+        TAG_SHA: fault === "tag" ? other : sha,
+        AFTER_DOWNLOAD: fault === "moved" ? other : "",
+      });
+      expect(result.status, fault).not.toBe(0);
+      expect(result.calls).not.toContain("PATCH");
+      expect(result.calls).not.toContain("release upload");
+      expect(existsSync(join(dir, worker))).toBe(false);
+    });
+  }
+});
+
+test("deploy-only retries recheck both tags immediately before each installation", () => {
+  expect(deployStep.env?.GH_TOKEN).toBe("${{ github.token }}");
+  expect(deployStep.env?.KITSHN_SHA).toBe("${{ needs.check.outputs.sha }}");
+  for (const fault of ["version", "rolling", "unavailable", "between attempts"]) {
+    sandbox(
+      `
+      test "$GH_TOKEN" = read-only
+      test -z "\${CLOUDFLARE_API_TOKEN:-}\${KITSHN_OWNER_EMAILS:-}"
+      case "$*" in
+        "api repos/fixtures/example/git/ref/tags/edge-${sha.slice(0, 12)} --jq .object.sha")
+          echo version >> calls
+          if [[ "$FAULT" == version ]]; then echo "$OTHER"; else echo "$KITSHN_SHA"; fi ;;
+        "api repos/fixtures/example/git/ref/tags/edge --jq .object.sha")
+          echo rolling >> calls
+          [[ "$FAULT" != unavailable ]] || exit 1
+          if [[ "$FAULT" == rolling || -e installed ]]; then echo "$OTHER"; else echo "$KITSHN_SHA"; fi ;;
+        *) exit 1 ;;
+      esac`,
+      (dir) => {
+        writeFileSync(join(dir, worker), "candidate");
+        const result = install(dir, { OTHER: other, FAULT: fault, FAIL_INSTALL: "yes" });
+        expect(result.status, fault).not.toBe(0);
+        const calls = fault === "version" ? "version\n" : "version\nrolling\n";
+        expect(result.calls).toBe(fault === "between attempts" ? calls + "install\n" + calls : calls);
+      },
+    );
+  }
 });
