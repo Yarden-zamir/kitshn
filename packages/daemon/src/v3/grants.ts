@@ -30,6 +30,8 @@ export type PlacedGrants = DaemonGrants & {
 
 export class GrantTable {
   authority = () => true;
+  /** Read deadlines on the same clock that advances machine policy. */
+  policyTime = () => Date.now();
   validUntil = Infinity;
   #tables = new Map<CardId, PlacedGrants>();
   /** The place of each machine's Access service token client id, as the Worker pushed it. */

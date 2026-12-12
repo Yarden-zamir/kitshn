@@ -33,6 +33,11 @@ export class MachinePolicy {
     if (!Number.isSafeInteger(this.#revision)) throw new Error("Invalid saved policy revision.");
     const check = () => this.fresh();
     targets.grants.authority = check;
+    targets.grants.policyTime = () => {
+      this.fresh();
+      // Kernel timeouts take whole milliseconds. Round the remaining lifetime down.
+      return Math.ceil(this.#now());
+    };
     targets.reach.authority = check;
   }
 

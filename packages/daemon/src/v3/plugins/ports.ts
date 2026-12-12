@@ -132,7 +132,7 @@ export function portsPlugin(options: PortsOptions): MachinePlugin & { syncDoors:
   const live = (entries: readonly Door[], now: number) =>
     entries.filter((door) => door.expiresAt > now && grants.validUntil > now && authorized(door));
   const apply = async (nextCards: readonly PortCard[], nextDoors: readonly Door[]) => {
-    const now = Date.now();
+    const now = grants.policyTime();
     const until = Math.min(grants.validUntil, now + DOOR_SECONDS * 1000);
     await must(runner, "nft", doorsCommand, {
       stdin: doorsScript(nextCards, live(nextDoors, now), isPublic, until, now),
@@ -152,7 +152,7 @@ export function portsPlugin(options: PortsOptions): MachinePlugin & { syncDoors:
       const all = cards();
       if (all.length === 0) return;
       const before = doors();
-      const next = live(before, Date.now());
+      const next = live(before, grants.policyTime());
       await apply(all, next);
       if (next.length !== before.length) writeJson(doorsFile, next);
     });
@@ -204,7 +204,7 @@ export function portsPlugin(options: PortsOptions): MachinePlugin & { syncDoors:
             cardId,
             ip,
             externalId: context.caller.externalId,
-            expiresAt: Date.now() + DOOR_SECONDS * 1000,
+            expiresAt: grants.policyTime() + DOOR_SECONDS * 1000,
           };
           await serialize(async () => {
             find(cardId);

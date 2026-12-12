@@ -4,7 +4,10 @@ import { MachinePolicy } from "./policy.ts";
 import { GrantTable, AccessTable } from "./grants.ts";
 import { ReachTable, linkTarget } from "./link.ts";
 import type { Policy, PolicyView } from "./protocol.ts";
-import { C, owner } from "./testkit.ts";
+import { C, fakeRunner, owner, tempFolder } from "./testkit.ts";
+import { join } from "node:path";
+import { writeJsonFile } from "./job-shim.ts";
+import { portsPlugin } from "./plugins/ports.ts";
 import { tunnelGate } from "./tunnel-gate.ts";
 const cardId = C("app");
 const job = "attached" as JobId;
@@ -99,6 +102,58 @@ describe("machine policy", () => {
     clock.now -= LEASE_MS;
     clock.elapsed += LEASE_MS;
     expect(policy.fresh()).toBe(false);
+  });
+  it("limits public and personal nft rules to the next policy change even if the daemon exits", async () => {
+    const { policy, initial, snapshot, clock, grants } = setup();
+    const privateId = C("private");
+    const both = {
+      ...initial,
+      tables: [...initial.tables, { ...initial.tables[0]!, cardId: privateId, public: false }],
+    };
+    const transition = snapshot.transitions[0]!.at;
+    await policy.apply({ ...snapshot, transitions: [{ at: transition, value: both }] }, both);
+    const data = tempFolder();
+    const { runner, calls } = fakeRunner();
+    const ports = portsPlugin({
+      data,
+      runner,
+      grants,
+      publicAddresses: async () => ({ v4: null, v6: null }),
+      log: () => {},
+    });
+    writeJsonFile(join(data, "ports.json"), [
+      { cardId, port: 1234, protocol: "tcp" },
+      { cardId: privateId, port: 4321, protocol: "udp" },
+    ]);
+    writeJsonFile(join(data, "doors.json"), [
+      {
+        cardId: privateId,
+        ip: "198.51.100.1",
+        externalId: owner.externalId,
+        expiresAt: snapshot.expiresAt + 1,
+      },
+      { cardId: privateId, ip: "2001:db8::1", externalId: owner.externalId, expiresAt: transition - 1000 },
+    ]);
+    const script = async () => {
+      await ports.syncDoors();
+      return calls.at(-1)!.options!.stdin!;
+    };
+    clock.now -= 3600_000;
+    clock.elapsed = transition - snapshot.issuedAt - 20000;
+    const before = await script();
+    expect(before).toContain("1234 timeout 20000ms");
+    expect(before).toContain("198.51.100.1 timeout 20000ms");
+    expect(before).toContain("2001:db8::1 timeout 19000ms");
+    clock.elapsed = snapshot.expiresAt - snapshot.issuedAt - 20000 + 0.1;
+    const after = await script();
+    expect(after).toContain("1234 timeout 19999ms");
+    expect(after).toContain("198.51.100.1 timeout 19999ms");
+    expect(after).not.toContain("2001:db8::1");
+    clock.now = snapshot.expiresAt;
+    const expired = await script();
+    expect(expired).not.toContain(" timeout ");
+    expect(expired).toContain("tcp dport 1234 drop");
+    expect(expired).toContain("udp dport 4321 drop");
   });
   it("rejects a pre-restart revision and closes on an ambiguous projection", async () => {
     const { grants, access, reach, initial, snapshot } = setup();
