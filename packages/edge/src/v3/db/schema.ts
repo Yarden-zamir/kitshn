@@ -24,6 +24,7 @@ import {
   LINK_RELATIONS,
 } from "@kitshn/core/client";
 import { DELIVERY_STATES, EXPIRY_STAGES } from "@kitshn/core";
+import { migrateExecutions } from "../kernel/execution-schema.ts";
 import { migrateCardsToCapabilities, migrateHistoryFileToSite } from "./migrate-capabilities.ts";
 import { insertAutoSets, migratePlaceLabels } from "./migrate-sets.ts";
 
@@ -747,6 +748,7 @@ const MIGRATIONS: ReadonlyArray<ReadonlyArray<string | ((sql: SqlStorage) => voi
   // The expiry stage that the alarm last announced for each key with an `expiresAt`. An older Worker ignores it.
   [TABLES.value_expiry_state],
   [
+    migrateExecutions,
     ...graphInvalidation,
     // Every machine renewal checks open Session gates. Completed Jobs never contribute to this scan.
     "CREATE INDEX IF NOT EXISTS live_session_jobs ON jobs (place_id,id) WHERE state IN ('queued','running') AND place_id IS NOT NULL AND json_type(progress, '$.sessions')='array'",

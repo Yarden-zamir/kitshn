@@ -127,7 +127,7 @@ import {
   touchedLater,
   undoProblem,
 } from "./changes.ts";
-import { jobAudience, type Broadcast } from "./events.ts";
+import { executionContext, type ExecutionCause, jobAudience, type Broadcast } from "./events.ts";
 import { matchingPlaces, runOnText, type PlaceRuntimeInfo } from "./placement.ts";
 import { cardTitle, findLeaf, loadGraph, madeByInvite, nameOf, serviceTokenIdOf } from "./graph.ts";
 import { READ_MAP, holdsTopRoom, seesKey } from "./state.ts";
@@ -188,7 +188,7 @@ export interface Caller {
    * The delivery of an `op` handler that makes this call (K-2106): a Job that it starts and an event that it publishes
    * carry the delivery as `causationId` at `depth + 1`, so the loop guard stops a chain of handlers.
    */
-  readonly cause?: store.JobCause;
+  readonly cause?: store.JobCause & Partial<ExecutionCause>;
 }
 
 /**
@@ -1021,6 +1021,7 @@ async function runPlugin(
       ...(caller.oidcEvent === undefined ? {} : { oidcEvent: caller.oidcEvent }),
       ...(caller.oidcRepoId === undefined ? {} : { oidcRepoId: caller.oidcRepoId }),
       ...(caller.oidcRunId === undefined ? {} : { oidcRunId: caller.oidcRunId }),
+      ...(caller.commandId === undefined ? {} : { commandId: caller.commandId }),
       ...(caller.cause === undefined ? {} : { cause: caller.cause }),
     },
     now,
@@ -1048,6 +1049,7 @@ async function withJob(
   if (kind === undefined) return run();
   const need = call.requirements.find((requirement) => requirement.targetKind === "card");
   const cardId = need?.targetKind === "card" ? need.targetId : null;
+  const context = executionContext(storage.sql, caller);
   const job: store.Job = {
     id: crypto.randomUUID(),
     placeId: cardId === null ? null : (graph.cards.get(cardId)?.placeId ?? null),
@@ -1055,7 +1057,7 @@ async function withJob(
     kind,
     caller: caller.memberId,
     state: "running",
-    progress: null,
+    progress: context,
     summary: null,
     createdAt: now,
   };
@@ -1075,7 +1077,7 @@ async function withJob(
   } catch (error) {
     // Only an expected refusal tells its reason; a bug or an API answer stays in the Worker log.
     const summary = error instanceof PluginError ? error.message : "The op failed inside kitshn.";
-    save({ ...job, state: "failed", summary });
+    save({ ...job, state: "failed", summary, endedAt: Date.now() });
     throw error;
   }
   // A Compose deploy, rollback or restart answers the release that runs now (`DeployMeta`), which the Job keeps.
@@ -1086,7 +1088,8 @@ async function withJob(
   const done: store.Job = {
     ...job,
     state: "succeeded",
-    ...(deploy === undefined ? {} : { progress: { deploy } }),
+    endedAt: Date.now(),
+    ...(deploy === undefined ? {} : { progress: { ...context, deploy } }),
   };
   save(done);
   await onJobDone?.(done);

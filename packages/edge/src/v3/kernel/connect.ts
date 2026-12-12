@@ -85,7 +85,7 @@ import { sha256Hex } from "./asks.ts";
 import { previewDeployOf, syncProxyLinks } from "./deploy.ts";
 import { checkActions, definerHolds, stampActions } from "./schedules.ts";
 import { ComposeDeployFields } from "../plugins/machine-contracts.ts";
-import { actionsOf, endJob, jobEvent, startedJob } from "./exec.ts";
+import { actionsOf, endJob, jobEvent, startedJob, UnconfirmedJobRequest } from "./exec.ts";
 import { STATS_TIMEOUT_MS, applyCardHealth, applyCardHealthSync, type StatsRuntime } from "./stats.ts";
 import { machineZoneRefusal, pauseModeOf } from "./op.ts";
 import {
@@ -97,7 +97,7 @@ import {
   type RedeemResult,
   type StoreEnv,
 } from "./passes.ts";
-import { jobAudience, type Broadcast } from "./events.ts";
+import { executionContext, jobAudience, type Broadcast } from "./events.ts";
 import { cardTitle, findLeaf, loadGraph } from "./graph.ts";
 import {
   DAEMON_EXPOSURES_KIND,
@@ -468,6 +468,7 @@ const jobOf = (short: string): JobKind | undefined =>
   Object.hasOwn(MACHINE_CALL_JOBS, short) ? MACHINE_CALL_JOBS[short] : undefined;
 
 interface PendingCall {
+  readonly unanswered: (reason: string) => void;
   readonly placeId: CardId;
   readonly resolve: (data: unknown) => void;
   readonly reject: (error: Error) => void;
@@ -1169,7 +1170,7 @@ export class ConnectBridge {
       if (pending.placeId === attachment.placeId) {
         this.calls.delete(id);
         clearTimeout(pending.timer);
-        pending.reject(new PluginError("internal", gone.message));
+        pending.unanswered(gone.message);
       }
   }
 
@@ -1586,6 +1587,9 @@ export class ConnectBridge {
                     passkey: context.caller.passkey ?? false,
                     requirements: [{ ...cardTarget(cardId), level: spec.level, op: name }],
                     spec: { kind: "op", ...message(context.caller.memberId) },
+                    ...(context.caller.commandId === undefined
+                      ? {}
+                      : { commandId: context.caller.commandId }),
                     ...(context.caller.cause === undefined ? {} : { cause: context.caller.cause }),
                   }),
           });
@@ -1609,6 +1613,7 @@ export class ConnectBridge {
       readonly spec: JobSpec;
       /** The kind of its Job: `session` for a plugin op, `deploy` for `deploy.start`. */
       readonly jobKind?: Extract<JobKind, "session" | "deploy">;
+      readonly commandId?: string;
       /** The delivery of an `op` handler that makes the call: its Job keeps it for `job.ended` (K-2106). */
       readonly cause?: store.JobCause;
     },
@@ -1635,7 +1640,10 @@ export class ConnectBridge {
       kind: call.jobKind ?? "session",
       caller: call.memberId,
       state: "queued",
-      progress: { requirements: call.requirements as unknown as store.Json },
+      progress: {
+        ...executionContext(this.ctx.storage.sql, call),
+        requirements: call.requirements as unknown as store.Json,
+      },
       summary: name,
       createdAt: now,
     };
@@ -1848,11 +1856,17 @@ export class ConnectBridge {
       return Promise.reject(new PluginError("offline", `The machine ${placeId} is not connected.`));
     const id = crypto.randomUUID();
     return new Promise<unknown>((resolve, reject) => {
+      const unanswered = (reason: string) =>
+        reject(
+          what === "job-start" || what === "job-stop"
+            ? new UnconfirmedJobRequest(reason)
+            : new PluginError("internal", reason),
+        );
       const timer = setTimeout(() => {
         this.calls.delete(id);
-        reject(new PluginError("internal", `${placeId} did not answer ${what} in time.`));
+        unanswered(`${placeId} did not answer ${what} in time.`);
       }, timeoutMs);
-      this.calls.set(id, { placeId, resolve, reject, timer });
+      this.calls.set(id, { placeId, resolve, reject, timer, unanswered });
       try {
         send(connected.socket, build(id));
       } catch (sendError) {

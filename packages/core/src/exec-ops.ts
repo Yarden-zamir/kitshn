@@ -2,6 +2,7 @@
 // `ports.connect` and `jobs.*`. All are `call` ops. An op that moves bytes answers a Pass (`SessionGrant`), and the
 // client opens a Session with it (`session.ts` of `@kitshn/core`). The Worker decodes the input with these schemas, the MCP
 // server lists them as static tools, and the CLI and the UI import the types through `@kitshn/core/client`.
+import { ExecutionSchema } from "./event-ops.ts";
 import { Effect, Schema } from "effect";
 import type { AskTemplate } from "./ask.ts";
 import { ACTION_NAME } from "./card.ts";
@@ -118,6 +119,7 @@ const RunOutput = Schema.Union([SessionGrant, Done, Started]);
 
 /** One `jobs` row as a reader sees it. Never the argv, the environment or the output. */
 const JobView = Schema.Struct({
+  execution: ExecutionSchema,
   jobId: JobId,
   kind: Schema.Literals(JOB_KINDS),
   state: Schema.Literals(JOB_STATES),

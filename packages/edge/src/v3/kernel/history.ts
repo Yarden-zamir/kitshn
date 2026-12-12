@@ -4,6 +4,7 @@ import type { CapabilityKey, CapabilityRules } from "@kitshn/core";
 import {
   EVERYONE_MEMBER_ID,
   JOB_STATES,
+  jobExecution,
   type CardId,
   type Graph,
   type JobState,
@@ -422,6 +423,7 @@ function jobItems(
         cardId: job.cardId,
         roomId: card?.roomId ?? null,
         job: {
+          execution: jobExecution(job),
           jobId: job.id as never,
           kind: job.kind,
           state: job.state,

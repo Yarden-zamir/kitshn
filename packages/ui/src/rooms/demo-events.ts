@@ -29,6 +29,7 @@ const subscription = (
   owner: string = DEMO_VIEWER,
   at = 0,
 ): SubscriptionView => ({
+  version: 1,
   id,
   owner,
   spec: { where: { subject: "riffle-gh" as CardId }, ...spec } as SubscriptionSpec,
@@ -42,7 +43,7 @@ function seed(now: number): { subscriptions: SubscriptionView[]; deliveries: Del
       on: "github.pushed",
       where: { subject: "riffle-gh" as CardId, match: { branch: "main" } },
       runOn: "place:docker" as MemberId,
-      handler: { kind: "recipe", repo: "riffle-gh" as CardId, export: "ci" },
+      handler: { kind: "recipe", repo: "riffle-gh" as CardId, export: "ci", revision: SHA },
       debounce: { key: "branch", period: 30_000 },
       fallback: { when: "all-offline", ...dispatch("ci.yml") },
     }),
@@ -105,6 +106,13 @@ function seed(now: number): { subscriptions: SubscriptionView[]; deliveries: Del
     return {
       id: `dl-${seq}`,
       subscriptionId,
+      subscriptionVersion: 1,
+      executions: [],
+      target: more.fallback
+        ? "edge-fallback"
+        : subscriptions.find((each) => each.id === subscriptionId)?.spec.handler.kind === "op"
+          ? "edge-op"
+          : "machine",
       event: {
         id: `ev-${seq}`,
         source: subject === "studio" ? "place:studio" : "kitshn",

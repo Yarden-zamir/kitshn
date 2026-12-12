@@ -1,5 +1,6 @@
 // The `?demo=1` fake of the panel routes. Machines and the Library come from the demo graph; jobs, push devices,
 // notifications and waiting runs are local fixtures that the actions change.
+import { demoJob } from "../rooms/demo-exec.ts";
 import {
   EVERYONE_MEMBER_ID,
   type CardId,
@@ -274,21 +275,22 @@ export function demoPanelsSource({
     cardId === null ? null : ((cards().find((card) => card.id === cardId)?.placeId ?? null) as CardId | null);
   const roomOf = (cardId: string | null) =>
     cardId === null ? null : (cards().find((card) => card.id === cardId)?.roomId ?? null);
-  const historyJob = (job: Job): HistoryJob => ({
-    jobId: job.id as HistoryJob["jobId"],
-    kind: job.kind as JobKind,
-    state: job.state as HistoryJob["state"],
-    cardId: job.cardId as CardId | null,
-    placeId: placeOf(job.cardId),
-    caller: (job.callerName === "you" ? "you" : "kitshn-schedule") as MemberId,
-    callerName: job.callerName,
-    summary: job.summary,
-    exitCode: job.state === "succeeded" ? 0 : null,
-    signal: null,
-    createdAt: job.createdAt,
-    endedAt: job.state === "running" ? null : job.createdAt + 42_000,
-    progress: job.progress,
-  });
+  const historyJob = (job: Job): HistoryJob =>
+    demoJob({
+      jobId: job.id as HistoryJob["jobId"],
+      kind: job.kind as JobKind,
+      state: job.state as HistoryJob["state"],
+      cardId: job.cardId as CardId | null,
+      placeId: placeOf(job.cardId),
+      caller: (job.callerName === "you" ? "you" : "kitshn-schedule") as MemberId,
+      callerName: job.callerName,
+      summary: job.summary,
+      exitCode: job.state === "succeeded" ? 0 : null,
+      signal: null,
+      createdAt: job.createdAt,
+      endedAt: job.state === "running" ? null : job.createdAt + 42_000,
+      progress: job.progress,
+    });
   const historyItems = async (): Promise<HistoryItem[]> => {
     const runs = await cardJobs();
     const jobItems = [

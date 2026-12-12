@@ -9,7 +9,7 @@ import { JOB_STATES } from "../db/schema.ts";
 import * as store from "../db/store.ts";
 import { CardIdSchema, PluginError, callOp, onCard, type Plugin } from "../plugins/contract.ts";
 import { placeOfClient, type ConnectBridge } from "./connect.ts";
-import { jobAudience, type Broadcast } from "./events.ts";
+import { executionContext, jobAudience, type Broadcast } from "./events.ts";
 import { pauseModeOf } from "./op.ts";
 
 export const BACKUP_PLUGIN = "backup";
@@ -211,6 +211,7 @@ export function backups(config: BackupConfig): Backups {
   async function dispatch(
     caller: string,
     cause: store.JobCause | undefined,
+    commandId: string | undefined,
     now: number,
     cardId: CardId,
     kind: "backup" | "restore",
@@ -239,7 +240,17 @@ export function backups(config: BackupConfig): Backups {
       kind,
       caller,
       state: "running",
-      progress: runs,
+      progress: {
+        ...runs,
+        ...executionContext(
+          sql,
+          {
+            ...(cause === undefined ? {} : { cause }),
+            ...(commandId === undefined ? {} : { commandId }),
+          },
+          caller === DAILY_BACKUP_CALLER ? "schedule" : undefined,
+        ),
+      },
       summary: null,
       createdAt: now,
     };
@@ -255,9 +266,15 @@ export function backups(config: BackupConfig): Backups {
     return job.id;
   }
 
-  async function backup(caller: string, cause: store.JobCause | undefined, now: number, cardId: CardId) {
+  async function backup(
+    caller: string,
+    cause: store.JobCause | undefined,
+    now: number,
+    cardId: CardId,
+    commandId?: string,
+  ) {
     const runId = crypto.randomUUID() as CardId;
-    const jobId = await dispatch(caller, cause, now, cardId, "backup", { runId }, (password) => ({
+    const jobId = await dispatch(caller, cause, commandId, now, cardId, "backup", { runId }, (password) => ({
       kind: "backup",
       cardId,
       runId,
@@ -305,7 +322,13 @@ export function backups(config: BackupConfig): Backups {
         output: Started,
         ...onCard("control"),
         run: (context, input) =>
-          backup(context.caller.memberId, context.caller.cause, context.now, input.cardId),
+          backup(
+            context.caller.memberId,
+            context.caller.cause,
+            context.now,
+            input.cardId,
+            context.caller.commandId,
+          ),
       }),
       restore: callOp({
         description:
@@ -324,6 +347,7 @@ export function backups(config: BackupConfig): Backups {
           const jobId = await dispatch(
             context.caller.memberId,
             context.caller.cause,
+            context.caller.commandId,
             context.now,
             input.cardId,
             "restore",

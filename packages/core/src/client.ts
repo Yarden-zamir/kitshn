@@ -66,6 +66,8 @@ export type { EventDef, EventEnvelope, EventPayload, EventType } from "./events.
 export type {
   DeliveryState,
   DeliveryView,
+  Execution,
+  MachineHandler,
   EventOpInput,
   EventOpName,
   EventOpOutput,

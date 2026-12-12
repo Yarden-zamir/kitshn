@@ -40,7 +40,6 @@ import {
   type SubscriptionSpec,
   type Target,
 } from "@kitshn/core";
-import { migrateExecutions } from "./execution-schema.ts";
 import { deliveryCause, deliveryExecutionId, jobCause, type ExecutionCause } from "./events.ts";
 import {
   deliveryTarget,
@@ -498,7 +497,6 @@ export class EventEngine {
 
   constructor(storage: Pick<DurableObjectStorage, "sql" | "transactionSync">) {
     this.#storage = storage;
-    storage.transactionSync(() => migrateExecutions(storage.sql));
   }
 
   get #sql() {

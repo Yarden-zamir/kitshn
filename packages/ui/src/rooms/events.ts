@@ -80,7 +80,10 @@ const REPLAYABLE: ReadonlySet<DeliveryState> = new Set(["failed", "dead", "cance
 
 /** Replay runs the handler again under the subscriber's Wires, so only the subscriber replays (K-2111). */
 export const canReplay = (delivery: DeliveryView, subscription: SubscriptionView, viewer: MemberId) =>
-  REPLAYABLE.has(delivery.state) && subscription.owner === viewer;
+  REPLAYABLE.has(delivery.state) &&
+  subscription.owner === viewer &&
+  delivery.subscriptionVersion === subscription.version &&
+  delivery.executions.at(-1)?.state !== "stopping";
 
 /** A delivery that is open cancels; a running handler learns it at its next heartbeat. */
 export const canCancel = (delivery: DeliveryView) =>

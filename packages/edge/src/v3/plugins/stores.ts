@@ -155,6 +155,7 @@ export interface StoresConfig {
    * whether the key came or went (not an overwrite). `cause`: the delivery of an `op` handler behind the write (K-2106).
    */
   readonly onKeyWritten?: (change: {
+    readonly commandId?: string;
     readonly storeId: CardId;
     readonly key: string;
     readonly deleted: boolean;
@@ -436,6 +437,7 @@ export function valuesPlugins(config: StoresConfig): Plugin[] {
             key: input.key,
             deleted: false,
             created: held === null,
+            ...(context.caller.commandId === undefined ? {} : { commandId: context.caller.commandId }),
             cause: context.caller.cause ?? null,
           });
         }
@@ -471,6 +473,7 @@ export function valuesPlugins(config: StoresConfig): Plugin[] {
             key: input.key,
             deleted: true,
             created: false,
+            ...(context.caller.commandId === undefined ? {} : { commandId: context.caller.commandId }),
             cause: context.caller.cause ?? null,
           });
         }

@@ -130,6 +130,7 @@ export function readWorkload<T>(
 
 /** The caller of a plugin op: the leaf that a verifier proved and that the one rule checked. */
 export interface PluginCaller {
+  readonly commandId?: string;
   readonly memberId: MemberId;
   readonly preview: boolean;
   /** The call came through `/op/passkey/*` (K-1723). A Session of the call needs the same proof when it opens. */

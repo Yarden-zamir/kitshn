@@ -1,5 +1,6 @@
 // The pure rules of the History panel: day groups, durations, the categories shared with the Worker, and the access
 // diff of one change that MatrixDiff shows.
+import { demoJob } from "../rooms/demo-exec.ts";
 import { buildGraph, type Card, type CardId, type Wire, type WireId } from "@kitshn/core/client";
 import {
   CHANGE_WORDS,
@@ -41,7 +42,7 @@ const job = (
   actorName: "you",
   cardId: null,
   roomId: null,
-  job: {
+  job: demoJob({
     jobId: state as never,
     kind,
     state,
@@ -55,7 +56,7 @@ const job = (
     createdAt: NOW,
     endedAt: null,
     progress: null,
-  },
+  }),
 });
 
 describe("days and durations", () => {

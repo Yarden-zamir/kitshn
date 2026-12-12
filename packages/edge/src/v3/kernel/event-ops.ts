@@ -157,7 +157,7 @@ export async function runEventOp(
   name: EventOpName,
   rawInput: unknown,
   now: number,
-  plugins: Pick<PluginRun, "events">,
+  plugins: Pick<PluginRun, "events" | "command">,
 ): Promise<OpOutcome> {
   const runtime = plugins.events;
   if (runtime === undefined) throw new OpFailure("not-found", `No op ${name}: this kitshn has no events.`);

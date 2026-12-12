@@ -555,7 +555,7 @@ async function apply(
     io.err("kitshn: the recipe has no service or card-actions app to apply.");
     return EXIT.ok;
   }
-  const recipe = { repo: loaded.inputs.repo, source: loaded.source };
+  const recipe = { repo: loaded.inputs.repo, source: loaded.source, revision: commitOf(dir, io.env) };
   const synced = await syncSubscriptions(client, io, loaded.apps, cards, recipe, place.placeId);
   return synced === "ok" ? EXIT.ok : synced === "asked" ? EXIT.asked : EXIT.failed;
 }
@@ -1139,7 +1139,7 @@ async function deploy(target: remote.Remote, dir: string, only: string | null): 
         io,
         apps,
         cards,
-        { repo: loaded.inputs.repo, source: loaded.source },
+        { repo: loaded.inputs.repo, source: loaded.source, revision: commitOf(dir, io.env) },
         null,
       )
     : "ok";

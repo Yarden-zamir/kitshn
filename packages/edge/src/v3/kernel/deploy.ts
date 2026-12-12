@@ -368,6 +368,7 @@ export interface DeployPluginConfig {
       caller: {
         readonly memberId: MemberId;
         readonly passkey: boolean;
+        readonly commandId?: string;
         readonly cause?: { readonly deliveryId: string; readonly depth: number };
       },
       input: { readonly releaseTag: string } & StoreEnv,
@@ -1387,6 +1388,8 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                 },
               },
               jobKind: "deploy",
+              ...(caller.commandId === undefined ? {} : { commandId: caller.commandId }),
+              ...(caller.cause === undefined ? {} : { cause: caller.cause }),
             },
           );
           // After the Session opened (the machine is online), before the app starts: its mesh socket finds them.
@@ -1473,7 +1476,11 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               const started = await redeploy.machine(
                 input.cardId,
                 card.placeId as CardId,
-                { ...caller, ...(context.caller.cause === undefined ? {} : { cause: context.caller.cause }) },
+                {
+                  ...caller,
+                  ...(context.caller.commandId === undefined ? {} : { commandId: context.caller.commandId }),
+                  ...(context.caller.cause === undefined ? {} : { cause: context.caller.cause }),
+                },
                 {
                   releaseTag: active.value.activeRelease,
                   ...env,

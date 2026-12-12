@@ -540,7 +540,7 @@ export type BuiltinOperations = {
   };
   readonly "deliveries.cancel": { readonly input: { readonly deliveryId: string }; readonly output: {} };
   readonly "deliveries.claim": {
-    readonly input: {};
+    readonly input: { readonly pinnedRecipes?: boolean };
     readonly output: {
       readonly delivery: {
         readonly deliveryId: string;
@@ -574,12 +574,37 @@ export type BuiltinOperations = {
         };
         readonly handler:
           | { readonly kind: "command"; readonly run: string }
-          | { readonly kind: "recipe"; readonly repo: string; readonly export: string }
           | {
-              readonly kind: "op";
-              readonly op: string;
-              readonly input: { readonly [x: string]: Schema.Json };
+              readonly kind: "recipe";
+              readonly repo: string;
+              readonly export: string;
+              readonly revision: string;
             };
+        readonly execution: {
+          readonly id: string;
+          readonly attempt: number;
+          readonly owner: string | null;
+          readonly authority: string;
+          readonly revision: string | null;
+          readonly target: "machine" | "edge-op" | "edge-fallback";
+          readonly commandId: string | null;
+          readonly parentExecutionId: string | null;
+          readonly origin: "request" | "schedule" | "wake" | "login" | "webhook" | "retest" | "event";
+          readonly state:
+            | "queued"
+            | "running"
+            | "succeeded"
+            | "failed"
+            | "canceled"
+            | "lost"
+            | "retry"
+            | "snooze"
+            | "stopping"
+            | "unconfirmed";
+          readonly log: "jobs.output" | "summary" | "delivery";
+          readonly startedAt: number;
+          readonly endedAt: number | null;
+        };
         readonly checkpoint: Schema.Json | null;
         readonly credentials: boolean;
         readonly timeoutMs: number;
@@ -623,6 +648,33 @@ export type BuiltinOperations = {
     };
     readonly output: {
       readonly deliveries: globalThis.ReadonlyArray<{
+        readonly subscriptionVersion: number;
+        readonly target: "machine" | "edge-op" | "edge-fallback";
+        readonly executions: globalThis.ReadonlyArray<{
+          readonly id: string;
+          readonly attempt: number;
+          readonly owner: string | null;
+          readonly authority: string;
+          readonly revision: string | null;
+          readonly target: "machine" | "edge-op" | "edge-fallback";
+          readonly commandId: string | null;
+          readonly parentExecutionId: string | null;
+          readonly origin: "request" | "schedule" | "wake" | "login" | "webhook" | "retest" | "event";
+          readonly state:
+            | "queued"
+            | "running"
+            | "succeeded"
+            | "failed"
+            | "canceled"
+            | "lost"
+            | "retry"
+            | "snooze"
+            | "stopping"
+            | "unconfirmed";
+          readonly log: "jobs.output" | "summary" | "delivery";
+          readonly startedAt: number;
+          readonly endedAt: number | null;
+        }>;
         readonly id: string;
         readonly subscriptionId: string;
         readonly event: {
@@ -698,6 +750,10 @@ export type BuiltinOperations = {
       }>;
     };
     readonly output: { readonly results: globalThis.ReadonlyArray<"recorded" | "duplicate" | "refused"> };
+  };
+  readonly "deliveries.stopped": {
+    readonly input: { readonly deliveryId: string; readonly attempt: number };
+    readonly output: { readonly status: "ok" | "fenced" };
   };
   readonly "deploy.context": {
     readonly input: {};
@@ -1383,6 +1439,31 @@ export type BuiltinOperations = {
   readonly "jobs.get": {
     readonly input: { readonly cardId: string; readonly jobId: string };
     readonly output: {
+      readonly execution: {
+        readonly id: string;
+        readonly attempt: number;
+        readonly owner: string | null;
+        readonly authority: string;
+        readonly revision: string | null;
+        readonly target: "machine" | "edge-op" | "edge-fallback";
+        readonly commandId: string | null;
+        readonly parentExecutionId: string | null;
+        readonly origin: "request" | "schedule" | "wake" | "login" | "webhook" | "retest" | "event";
+        readonly state:
+          | "queued"
+          | "running"
+          | "succeeded"
+          | "failed"
+          | "canceled"
+          | "lost"
+          | "retry"
+          | "snooze"
+          | "stopping"
+          | "unconfirmed";
+        readonly log: "jobs.output" | "summary" | "delivery";
+        readonly startedAt: number;
+        readonly endedAt: number | null;
+      };
       readonly jobId: string;
       readonly kind:
         | "deploy"
@@ -1422,6 +1503,31 @@ export type BuiltinOperations = {
     readonly input: { readonly cardId: string };
     readonly output: {
       readonly jobs: globalThis.ReadonlyArray<{
+        readonly execution: {
+          readonly id: string;
+          readonly attempt: number;
+          readonly owner: string | null;
+          readonly authority: string;
+          readonly revision: string | null;
+          readonly target: "machine" | "edge-op" | "edge-fallback";
+          readonly commandId: string | null;
+          readonly parentExecutionId: string | null;
+          readonly origin: "request" | "schedule" | "wake" | "login" | "webhook" | "retest" | "event";
+          readonly state:
+            | "queued"
+            | "running"
+            | "succeeded"
+            | "failed"
+            | "canceled"
+            | "lost"
+            | "retry"
+            | "snooze"
+            | "stopping"
+            | "unconfirmed";
+          readonly log: "jobs.output" | "summary" | "delivery";
+          readonly startedAt: number;
+          readonly endedAt: number | null;
+        };
         readonly jobId: string;
         readonly kind:
           | "deploy"
@@ -2518,7 +2624,12 @@ export type BuiltinOperations = {
         string | globalThis.ReadonlyArray<string> | { readonly allOf: globalThis.ReadonlyArray<string> };
       readonly handler:
         | { readonly kind: "command"; readonly run: string }
-        | { readonly kind: "recipe"; readonly repo: string; readonly export: string }
+        | {
+            readonly kind: "recipe";
+            readonly repo: string;
+            readonly export: string;
+            readonly revision?: string;
+          }
         | { readonly kind: "op"; readonly op: string; readonly input: { readonly [x: string]: Schema.Json } };
       readonly concurrency?: {
         readonly mode: "queue" | "cancel-previous" | "drop";
@@ -2553,6 +2664,7 @@ export type BuiltinOperations = {
     readonly input: {};
     readonly output: {
       readonly subscriptions: globalThis.ReadonlyArray<{
+        readonly version: number;
         readonly id: string;
         readonly owner: string;
         readonly spec: {
@@ -2579,7 +2691,12 @@ export type BuiltinOperations = {
             string | globalThis.ReadonlyArray<string> | { readonly allOf: globalThis.ReadonlyArray<string> };
           readonly handler:
             | { readonly kind: "command"; readonly run: string }
-            | { readonly kind: "recipe"; readonly repo: string; readonly export: string }
+            | {
+                readonly kind: "recipe";
+                readonly repo: string;
+                readonly export: string;
+                readonly revision?: string;
+              }
             | {
                 readonly kind: "op";
                 readonly op: string;
@@ -2613,6 +2730,73 @@ export type BuiltinOperations = {
       }>;
     };
   };
+  readonly "subscriptions.replace": {
+    readonly input: {
+      readonly repo: string;
+      readonly source: string;
+      readonly expected: globalThis.ReadonlyArray<{ readonly id: string; readonly version: number }>;
+      readonly keep: globalThis.ReadonlyArray<string>;
+      readonly specs: globalThis.ReadonlyArray<{
+        readonly on:
+          | "place.login"
+          | "place.wake"
+          | "place.boot"
+          | "job.ended"
+          | "service.crashed"
+          | "github.pushed"
+          | "github.pr_synced"
+          | "github.tagged"
+          | "site.submitted"
+          | "app.event"
+          | "action.failed"
+          | "action.recovered"
+          | "value.expiring"
+          | "value.expired";
+        readonly where: {
+          readonly subject: string | { readonly room: string };
+          readonly match?: { readonly [x: string]: string | number | boolean | null };
+        };
+        readonly runOn?:
+          string | globalThis.ReadonlyArray<string> | { readonly allOf: globalThis.ReadonlyArray<string> };
+        readonly handler:
+          | { readonly kind: "command"; readonly run: string }
+          | {
+              readonly kind: "recipe";
+              readonly repo: string;
+              readonly export: string;
+              readonly revision?: string;
+            }
+          | {
+              readonly kind: "op";
+              readonly op: string;
+              readonly input: { readonly [x: string]: Schema.Json };
+            };
+        readonly concurrency?: {
+          readonly mode: "queue" | "cancel-previous" | "drop";
+          readonly limit?: number;
+          readonly key?: string;
+        };
+        readonly debounce?: { readonly key?: string; readonly period: number };
+        readonly throttle?: { readonly key?: string; readonly limit: number; readonly period: number };
+        readonly retry?: { readonly maxAttempts?: number };
+        readonly onLost?: "wait-for-place" | "retry-elsewhere" | "fail";
+        readonly catchUp?: boolean;
+        readonly startTimeout?: number;
+        readonly timeout?: number;
+        readonly offline?: boolean;
+        readonly secrets?: globalThis.ReadonlyArray<string>;
+        readonly notify?: "on-fail" | "always" | "never";
+        readonly trustedAuthorsOnly?: boolean;
+        readonly fallback?: {
+          readonly when: "all-offline" | "untrusted-fork";
+          readonly op: string;
+          readonly input: { readonly [x: string]: Schema.Json };
+        };
+        readonly recipe?: { readonly repo: string; readonly source: string; readonly name: string };
+      }>;
+    };
+    readonly output: { readonly changed: number };
+  };
   readonly "subscriptions.update": {
     readonly input: {
       readonly subscriptionId: string;
@@ -2640,7 +2824,12 @@ export type BuiltinOperations = {
           string | globalThis.ReadonlyArray<string> | { readonly allOf: globalThis.ReadonlyArray<string> };
         readonly handler:
           | { readonly kind: "command"; readonly run: string }
-          | { readonly kind: "recipe"; readonly repo: string; readonly export: string }
+          | {
+              readonly kind: "recipe";
+              readonly repo: string;
+              readonly export: string;
+              readonly revision?: string;
+            }
           | {
               readonly kind: "op";
               readonly op: string;

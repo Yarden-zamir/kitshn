@@ -207,7 +207,14 @@ import {
   tunnelHostProblem,
   type ConnectConfig,
 } from "./connect.ts";
-import { jobAudience, type Broadcast, type LiveEvent } from "./events.ts";
+import {
+  executionContext,
+  jobCause,
+  type ExecutionCause,
+  jobAudience,
+  type Broadcast,
+  type LiveEvent,
+} from "./events.ts";
 import { cardTitle, findLeaf, loadGraph, nameOf } from "./graph.ts";
 import { introspectionPlugins, type Deployment } from "./introspect.ts";
 import type { PlaceRuntimeInfo } from "./placement.ts";
@@ -536,7 +543,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     subject: CardId,
     id: string,
     data: EventPayload<E>,
-    cause: store.JobCause | null,
+    cause: (store.JobCause & Partial<ExecutionCause>) | null,
+    origin?: ExecutionCause,
     eventTime?: number,
   ): number | "budget" {
     const now = Date.now();
@@ -563,6 +571,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         event,
         now,
         (placeId) => this.machineStatus(placeId).online,
+        origin ??
+          (cause?.parentExecutionId
+            ? { parentExecutionId: cause.parentExecutionId, commandId: cause.commandId ?? null }
+            : undefined),
       );
       this.notifyEnded();
       if (deliveries > 0) {
@@ -676,6 +688,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       id,
       { collection, rowId },
       cause,
+      undefined,
       time,
     );
     return result === "budget" ? "budget" : "ack";
@@ -701,6 +714,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           placeId: (job.placeId ?? null) as CardId | null,
         },
         store.getJobCause(sql, job.id),
+        jobCause(job),
       );
     } catch (readError) {
       // `publish` calls it for every Job that ends: an event that it cannot read must never stop the broadcast.
@@ -777,6 +791,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   ): void {
     const sql = this.ctx.storage.sql;
     const kind = actionKindOf(action);
+    const job = jobId === null ? null : store.getJob(sql, jobId);
+    const origin = job ? jobCause(job) : undefined;
     if (change.kind === "failed") {
       this.publishKernelEvent(
         "action.failed",
@@ -790,6 +806,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           error: change.error === null ? null : change.error.slice(0, 256),
         },
         cause,
+        origin,
       );
       const owner = action.grantedBy as MemberId | undefined;
       if (owner !== undefined)
@@ -817,6 +834,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         crypto.randomUUID(),
         { action: actionName, kind },
         cause,
+        origin,
       );
     this.publish([{ event: { type: "card.alerts", cardId: card.id }, to: { card: card.id } }]);
   }
@@ -886,7 +904,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         (place) => place === PLACE_EDGE_ID,
       );
       if (leased === null) return runs;
-      const lease = { deliveryId: leased.row.id, attempt: leased.row.attempt };
+      const lease = {
+        deliveryId: leased.row.id,
+        attempt: leased.row.attempt,
+        parentExecutionId: leased.execution.id,
+        commandId: leased.execution.commandId,
+      };
       // The `op` handler, or the `fallback` op of a fallback row (an untrusted pull request, every machine offline).
       const run = edgeOpOf(leased.row, leased.sub.spec);
       // The op runs with the delivery as its cause, so a Job that it starts or an event that it publishes carries the
@@ -908,7 +931,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       try {
         engine.complete(PLACE_EDGE_ID, lease, outcome, Date.now());
       } catch (completeError) {
-        // A spent row budget takes no retry: the lease runs out, and the alarm hands it back.
         if (!(completeError instanceof EventError)) throw completeError;
         console.warn(`v3 delivery ${lease.deliveryId} not ended: ${completeError.message}`);
       }
@@ -922,7 +944,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     owner: MemberId,
     op: string,
     input: unknown,
-    lease: { readonly deliveryId: string; readonly attempt: number },
+    lease: { readonly deliveryId: string; readonly attempt: number } & ExecutionCause,
     depth: number,
   ): Promise<Outcome> {
     const sql = this.ctx.storage.sql;
@@ -934,7 +956,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       }
     }, LEASE_MS / 4);
     try {
-      const cause = { deliveryId: lease.deliveryId, depth };
+      const cause = { ...lease, depth };
       return opHandlerOutcome((await this.op(subscriberCaller(owner, cause), op, input)).result);
     } catch (opError) {
       console.error(`v3 op handler of delivery ${lease.deliveryId} failed`, opError);
@@ -998,6 +1020,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * Pause, an offline machine or a failure never fails the write.
    */
   private keyWritten(change: {
+    readonly commandId?: string;
     readonly storeId: CardId;
     readonly key: string;
     readonly deleted: boolean;
@@ -1018,7 +1041,15 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const testAction = meta.testAction;
     if (change.deleted || testAction === undefined) return;
     this.ctx.waitUntil(
-      runRetest(this.scheduleDeps(), change.storeId, change.key, testAction, Date.now(), change.cause)
+      runRetest(
+        this.scheduleDeps(),
+        change.storeId,
+        change.key,
+        testAction,
+        Date.now(),
+        change.cause,
+        change.commandId,
+      )
         .then(() => this.scheduleAlarm(null))
         .catch((retestError: unknown) => {
           console.error(`v3 retest ${testAction} of ${change.storeId} not started`, retestError);
@@ -1604,7 +1635,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private async machineRedeploy(
     cardId: CardId,
     placeId: CardId,
-    caller: { readonly memberId: MemberId; readonly passkey: boolean; readonly cause?: store.JobCause },
+    caller: {
+      readonly memberId: MemberId;
+      readonly passkey: boolean;
+      readonly commandId?: string;
+      readonly cause?: store.JobCause;
+    },
     input: { readonly releaseTag: string } & StoreEnv,
   ): Promise<{ jobId: string; releaseTag: string }> {
     const bridge = this.bridge();
@@ -1617,6 +1653,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         { event: { type: "job.updated", jobId, state, cardId, kind, progress: null }, to: jobAudience(job) },
       ]);
     };
+    const context = executionContext(sql, caller);
     const job: store.Job = {
       id: crypto.randomUUID(),
       placeId,
@@ -1624,7 +1661,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       kind: "rollback",
       caller: caller.memberId,
       state: "running",
-      progress: null,
+      progress: context,
       summary: "redeploy with the current store values",
       createdAt: Date.now(),
     };
@@ -1642,6 +1679,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       save({
         ...job,
         state: "failed",
+        endedAt: Date.now(),
         summary: error instanceof Error ? error.message : "The redeploy failed.",
       });
       throw error;
@@ -1654,7 +1692,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const done: store.Job = {
       ...job,
       state: "succeeded",
-      progress: { deploy: deploy as unknown as store.Json },
+      endedAt: Date.now(),
+      progress: { ...context, deploy: deploy as unknown as store.Json },
     };
     save(done);
     await this.jobDone(done);
@@ -2527,7 +2566,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           status: 409,
           body: {
             ok: false,
-            error: { code: run.outcome, message: `The Action did not start: ${run.outcome}.` },
+            error: {
+              code: run.outcome,
+              message:
+                run.outcome === "unconfirmed"
+                  ? "The machine did not confirm the Action. Check its Job before retrying."
+                  : `The Action did not start: ${run.outcome}.`,
+            },
           },
         };
   }
