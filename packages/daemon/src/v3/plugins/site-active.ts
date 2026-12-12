@@ -173,8 +173,7 @@ export function activeConfigOfGrants(grants: GrantTable, cardId: CardId): Active
 /**
  * The visit of a `/_kitshn/*` request, as `resolveActiveSite` of the Worker makes it from the map. Known limits: the
  * principal is the leaf (no identity groups its leaves), the name is the email, and `sets` is empty, since the grant
- * table holds only leaves; a passkey grant never counts, since the daemon gets no passkey audience. Revisit when the
- * grant table carries identities and passkey apps.
+ * table holds only leaves. Revisit when the grant table carries identities.
  */
 export async function visitOf(
   grants: GrantTable,
@@ -193,6 +192,7 @@ export async function visitOf(
   const visitor = grants.resolve(
     token === null ? null : await verifyVisitor(access, cardId, { [ACCESS_TOKEN_HEADER]: token }, keys),
   );
+  if (grants.get(cardId) !== table) return null;
   const rows =
     visitor === null
       ? []

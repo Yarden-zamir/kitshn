@@ -400,6 +400,10 @@ class PluginSession {
     );
     this.#cleanups.push(
       () => this.deps.host.unregisterExternal(name),
+      this.deps.access.onChange((changed) => {
+        const cardIds = changed.filter((id) => own.has(id));
+        if (cardIds.length > 0) this.#send({ type: "grants-changed", cardIds });
+      }),
       this.deps.grants.onChange((changed) => {
         // Include removals once, so the integration can terminate access after revocation.
         const cardIds = changed.filter((id) => {

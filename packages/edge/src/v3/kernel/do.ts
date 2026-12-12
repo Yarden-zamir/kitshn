@@ -2087,7 +2087,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           ? null
           : new ConnectBridge(
               this.ctx,
-              config,
+              {
+                ...config,
+                listAccessApps: () => this.cloudflare()?.client.listAccessApps() ?? Promise.resolve([]),
+              },
               (events) => this.publish(events),
               () =>
                 void this.exposuresChanged().catch((scheduleError: unknown) => {
@@ -2997,6 +3000,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (site !== null) return this.site(request, graph, memberId, site, now);
     if (isParityPath(path))
       return parityRoute(request, path, {
+        signedOut: () => this.pushGrants(),
         sql,
         graph,
         viewer: memberId,

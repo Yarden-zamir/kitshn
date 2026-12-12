@@ -880,7 +880,19 @@ it("reports application only once the whole lease lands, and ignores stale or sp
       issuedAt,
       expiresAt: issuedAt + 120000,
       teamDomain: "team.example",
-      cards: [{ cardId: "app", audiences: [{ aud: "app", passkey: false }] }],
+      cards: [
+        {
+          cardId: "app",
+          audiences: [
+            {
+              aud: "app",
+              passkey: false,
+              passkeyAfter: Math.floor(issuedAt / 1000) - 20,
+              passkeyBefore: Math.floor(issuedAt / 1000),
+            },
+          ],
+        },
+      ],
       peers: [{ cardId: "peer", address: "peer.example", machineId: "m" }],
       transitions: [],
       revoked: [],
@@ -889,6 +901,8 @@ it("reports application only once the whole lease lands, and ignores stale or sp
   worker.send(snapshot);
   await until(() => grants.hash === "7", "the local policy");
   expect(worker.texts.filter((m) => m.type === "policy-applied")).toEqual([]);
+  access.requestCheck?.();
+  expect(await worker.next("policy-refresh")).toEqual({ type: "policy-refresh", checkAccess: true });
   wait.resolve();
   expect(await worker.next("policy-applied")).toEqual({ type: "policy-applied", revision: 7 });
   worker.send({ ...snapshot, tables: [], policy: { ...snapshot.policy, revision: 6 } });
