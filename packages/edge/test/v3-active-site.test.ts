@@ -1,7 +1,7 @@
 import { EVENT_ROWS_PER_DAY } from "../src/v3/kernel/pubsub.ts";
 import { drainSubmissions, nextSubmission, type SiteSubmission } from "../src/v3/site/submissions.ts";
 import type { RowWrite } from "@kitshn/core/active-site";
-import { testConfig, scenarios, checkSite } from "../src/v3/shared/site-conformance.ts";
+import { testConfig, scenarios, checkSite } from "./site-conformance.ts";
 import { listDurableObjectIds, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { PRIVATE_ROOM_ID } from "@kitshn/core/client";

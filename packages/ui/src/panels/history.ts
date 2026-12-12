@@ -334,3 +334,18 @@ export function fieldChanges(
     return { label: `${ROW_NOUN[entry.table]} ${entry.id} ${verb}`, fields };
   });
 }
+
+export const JOB_VERB: Readonly<Record<string, string>> = {
+  "exec.run": "Ran a command on",
+  action: "Ran an Action on",
+  deploy: "Deployed",
+  rollback: "Rolled back",
+  restart: "Restarted",
+  teardown: "Tore down",
+  backup: "Backed up",
+  restore: "Restored",
+  "exec.ssh": "Opened SSH on",
+  "exec.forward": "Forwarded a port on",
+  "ports.connect": "Connected to",
+  session: "Opened a Session on",
+};

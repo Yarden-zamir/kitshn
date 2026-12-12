@@ -1,3 +1,4 @@
+import { staticRules } from "./static-rules.ts";
 // The production v3 Worker (roadmap WP5.2): the kernel routes behind the identity verifiers, one KitshnV3 Durable
 // Object with the five built-in edge plugins from the bindings, the daemon link, and, on localhost only, a dev
 // identity and the demo map. It kept the script name and the `KITSHN` binding of the `Kitshn` class of the v2 Worker
@@ -608,6 +609,8 @@ async function fromBucket(
   if (request.method !== "GET" && request.method !== "HEAD") return text("Use GET.", 405);
   if (env.BUCKET === undefined)
     return text("R2 is off for this kitshn. Run the bootstrap again after R2 is on.", 503);
+  const rules = staticRules(new URL(request.url).pathname, answer);
+  if (rules instanceof Response) return rules;
   for (const key of answer.keys) {
     const object = request.method === "HEAD" ? await env.BUCKET.head(key) : await env.BUCKET.get(key);
     if (object === null) continue;
@@ -618,6 +621,7 @@ async function fromBucket(
       "x-content-type-options": "nosniff",
       "cache-control": "no-cache",
     });
+    rules.forEach((value, key) => headers.set(key, value));
     if (answer.fileName !== null)
       headers.set("content-disposition", `inline; filename*=UTF-8''${encodeURIComponent(answer.fileName)}`);
     // K-1004: a v2 page or file keeps its sandbox and stays out of shared caches, as the v2 Worker served it.

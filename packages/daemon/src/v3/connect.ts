@@ -480,7 +480,13 @@ export class Connection {
           return exposure;
         // Keep Host for routing. The gate restores any localhost override at the origin.
         const { httpHostHeader: _header, ...rest } = exposure;
-        return { ...rest, service: { kind: "port" as const, port } };
+        return {
+          ...rest,
+          service: { kind: "port" as const, port },
+          ...(plugin === "site" && exposure.service.kind === "unix"
+            ? { siteSocket: exposure.service.path }
+            : {}),
+        };
       });
       const encoded = JSON.stringify(reported);
       if (!all && this.#sentExposures.get(plugin) === encoded) continue;

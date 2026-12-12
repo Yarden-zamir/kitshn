@@ -808,6 +808,23 @@ describe("connectLoop retry delays", () => {
   });
 });
 
+it("reports both the Site origin and the gate that fronts it", async () => {
+  const origin = {
+    kind: "tunnel" as const,
+    cardId: C("app"),
+    hostname: "app.example.com",
+    service: { kind: "unix" as const, path: "/app/site.sock" },
+  };
+  const host = new PluginHost([
+    { ...demo, name: "site", capability: { workload: ["site"] }, ops: {}, exposures: () => [origin] },
+  ]);
+  const { worker } = await setup({ host, extra: { tunnelPort: 4000 } });
+  await handshake(worker);
+  expect((await worker.next("exposures")).exposures).toEqual([
+    { ...origin, service: { kind: "port", port: 4000 }, siteSocket: origin.service.path },
+  ]);
+});
+
 it("points managed tunnel traffic at the lease gate and keeps Sessions at their proof endpoint", async () => {
   const route = {
     kind: "tunnel" as const,

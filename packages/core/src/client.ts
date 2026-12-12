@@ -46,7 +46,6 @@ export type {
   CardConfigDrift,
   CardDeployState,
   ComposeOpName,
-  ComposeOpOutput,
   ComposeOpRequest,
   DeployMeta,
   HealthcheckSpec,

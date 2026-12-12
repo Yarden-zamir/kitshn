@@ -35,7 +35,7 @@ export const AREA_LABEL: Readonly<Record<HealthArea, string>> = {
 };
 
 /** `critical`: something is down, exposed or failing now. `warning`: it will be, or it needs a person soon. */
-export type Severity = "critical" | "warning";
+type Severity = "critical" | "warning";
 
 /** The next step of an issue; the view turns it into a button. */
 export type Fix =
@@ -75,7 +75,7 @@ export interface HealthInput {
 }
 
 /** A temporary Wire that ends within this window is a warning, so its holder can renew it in time. */
-export const ENDS_SOON_MS = 24 * 60 * 60_000;
+const ENDS_SOON_MS = 24 * 60 * 60_000;
 
 const title = (graph: Graph, cardId: string) => {
   const card = graph.cards.get(cardId as CardId);

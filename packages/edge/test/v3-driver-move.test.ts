@@ -230,11 +230,18 @@ const toSite = (cardId: string, hostnames: string[]) => ({
     ],
   },
 });
-async function upload(object: string, who: Identity, cardId: string, revision: unknown, body = "hello") {
+async function upload(
+  object: string,
+  who: Identity,
+  cardId: string,
+  revision: unknown,
+  body = "hello",
+  path = "index.html",
+) {
   return call(object, who, "/op/release.upload", {
     method: "POST",
     headers: {
-      "x-kitshn-input": JSON.stringify({ cardId, revision, path: "index.html" }),
+      "x-kitshn-input": JSON.stringify({ cardId, revision, path }),
       "content-type": "application/octet-stream",
     },
     body,
@@ -469,7 +476,8 @@ describe("moving a card to a site (release.deploy)", () => {
           {
             cardId: "api",
             hostname: "api.example.com",
-            service: { kind: "unix", path: "/" + plugin + ".sock" },
+            service: { kind: "port", port: 4000 },
+            ...(plugin === "site" ? { siteSocket: "/site.sock" } : {}),
           },
         ];
         putPluginKv(
@@ -504,7 +512,7 @@ describe("moving a card to a site (release.deploy)", () => {
     expect(await driverOf(object, "api")).toBe("compose");
   });
 
-  it.each(["ingress", "tunnel", "service", "eligibility"])(
+  it.each(["ingress", "tunnel", "service", "gate", "eligibility"])(
     "keeps Compose after a change to %s",
     async (change) => {
       const object = await seed();
@@ -519,7 +527,7 @@ describe("moving a card to a site (release.deploy)", () => {
         await runInDurableObject(stub(object), (machine) => {
           machine.tunnels.set("box", "tunnel-2");
         });
-      } else if (change === "service") {
+      } else if (change === "service" || change === "gate") {
         await inDb(object, (sql) =>
           putPluginKv(
             sql,
@@ -530,7 +538,8 @@ describe("moving a card to a site (release.deploy)", () => {
                 {
                   cardId: "api",
                   hostname: "api.example.com",
-                  service: { kind: "unix", path: "/another.sock" },
+                  service: { kind: "port", port: change === "gate" ? 4567 : 4000 },
+                  siteSocket: change === "gate" ? "/site.sock" : "/another.sock",
                 },
               ]),
             ).buffer as ArrayBuffer,
@@ -637,10 +646,20 @@ describe("moving a card to a site (release.deploy)", () => {
         ),
       );
     expect(await read()).toMatchObject({ keys: ["site-releases/web/" + ref.revision + "/index.html"] });
-    const next = { ...input, requestId: "next", manifest: { ...input.manifest, active: { kv: true } } };
+    const next = {
+      ...input,
+      requestId: "next",
+      manifest: {
+        ...input.manifest,
+        files: [{ ...input.manifest.files[0]!, path: "_redirects" }, ...input.manifest.files],
+        active: { kv: true },
+      },
+    };
     const plan = await op(object, ana, "release.deploy", next);
     const revision = plan.body.data?.["revision"];
     expect((await upload(object, ana, "web", revision)).ok).toBe(true);
+    expect((await upload(object, ana, "web", revision, "hello", "_redirects")).ok).toBe(true);
+    expect(await read()).not.toHaveProperty("redirectsFile");
     expect(await read()).toMatchObject({ keys: ["site-releases/web/" + ref.revision + "/index.html"] });
     expect(
       (await op(object, ana, "release.activate", { cardId: "web", revision, manifest: input.manifest })).body
@@ -650,7 +669,10 @@ describe("moving a card to a site (release.deploy)", () => {
       (await op(object, ana, "release.activate", { cardId: "web", revision, manifest: next.manifest })).body
         .ok,
     ).toBe(true);
-    expect(await read()).toMatchObject({ keys: ["site-releases/web/" + revision + "/index.html"] });
+    expect(await read()).toMatchObject({
+      keys: ["site-releases/web/" + revision + "/index.html"],
+      redirectsFile: "hello",
+    });
     expect((await op(object, ana, "release.activate", ref)).body.ok).toBe(false);
     expect(await deletes(object)).toEqual(retired);
   });

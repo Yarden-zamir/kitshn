@@ -34,11 +34,11 @@ describe("planDesired", () => {
     const machine = plan(graph, [
       exposure({ kind: "tunnel", tunnelId: "tun-1", service: "unix:/site", offline: false }),
     ]);
-    expect(verify(machine, "/site")).toBe(true);
-    expect(verify(machine, "/compose")).toBe(false);
-    expect(verify({ ...machine, heldTunnels: [{ tunnelId: "tun-1", reason: "offline" }] }, "/site")).toBe(
-      false,
-    );
+    expect(verify(machine, "unix:/site")).toBe(true);
+    expect(verify(machine, "unix:/compose")).toBe(false);
+    expect(
+      verify({ ...machine, heldTunnels: [{ tunnelId: "tun-1", reason: "offline" }] }, "unix:/site"),
+    ).toBe(false);
   });
 
   it("guards every session host with the one kitshn sessions app, which admits each member, and no card app", () => {

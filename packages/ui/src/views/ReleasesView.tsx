@@ -43,7 +43,7 @@ import { ViewFrame } from "./ViewFrame.tsx";
 /** The deploy feed that the list reads: enough for the newest deploy of each app on an ordinary map. */
 const DEPLOY_FEED = 120;
 
-export interface ReleasesViewProps {
+interface ReleasesViewProps {
   readonly panels: PanelsSource;
   readonly apps: AppOpsSource;
   readonly jobs: JobsSource;

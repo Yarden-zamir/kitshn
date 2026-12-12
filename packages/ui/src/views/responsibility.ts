@@ -9,7 +9,7 @@ import {
   type Target,
 } from "@kitshn/core/client";
 
-export interface Responsibility {
+interface Responsibility {
   /** The people who control the target in full, each once (an account in place of its leaves), sorted by name. */
   readonly people: readonly Member[];
   /** The viewer holds full `control` on the target. A passkey or an Ask can still stand before an op. */

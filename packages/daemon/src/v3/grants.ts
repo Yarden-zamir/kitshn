@@ -25,6 +25,7 @@ export type GrantsListener = (changed: readonly CardId[]) => void;
 /** The grant table of a card with what only the daemon reads: `meshProxies` (`CardGrants` of protocol.ts). */
 export type PlacedGrants = DaemonGrants & {
   readonly meshProxies?: readonly CardId[];
+  readonly siteRoute?: boolean;
   readonly tunnelHosts?: readonly string[];
 };
 

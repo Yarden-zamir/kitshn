@@ -1,7 +1,7 @@
 import { builtinClient, workloadDriver, type Card } from "@kitshn/core/client";
 // The operations of one app card: `diagnostics.read` for its Cloudflare problems and its jobs, and the lifecycle ops
 // that stop the app but keep the card (`compose.remove` on its machine, `cf-app.teardown` on Cloudflare).
-import type { CardId, ComposeOpOutput } from "@kitshn/core/client";
+import type { CardId, BuiltinOutput } from "@kitshn/core/client";
 import type { Diagnostics } from "@kitshn/edge/reads";
 import { isRecord } from "../lib/kernel.ts";
 import type { CallOpOptions, PluginOpResult } from "../lib/op.ts";
@@ -28,7 +28,7 @@ export interface AppOpsSource {
 
 /** How a gated control sends its op: through the passkey route, and with the Why of an Ask. */
 export type GateCall = Pick<CallOpOptions, "passkey" | "intent">;
-export type RedeployOutput = ComposeOpOutput<"deploy.redeploy">;
+export type RedeployOutput = BuiltinOutput<"deploy.redeploy">;
 
 export type AppKind = "compose" | "worker";
 /** The lifecycle controls match the running workload even on a Card with several capabilities. */

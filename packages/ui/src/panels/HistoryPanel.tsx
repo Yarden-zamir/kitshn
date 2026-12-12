@@ -12,15 +12,13 @@ import {
 import {
   HISTORY_CATEGORIES,
   categoriesOf,
-  type ChangeDetail,
   type HistoryCategory,
-  type HistoryChangeItem,
   type HistoryItem,
   type HistoryQuery,
   type HistoryStatus,
 } from "@kitshn/core/history";
-import { useCallback, useEffect, useId, useRef, useState, type ReactNode, type RefObject } from "react";
-import { resultNotice } from "../lib/plugin-op.ts";
+import { useEffect, useId, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useHistoryFeed } from "./useHistoryFeed.ts";
 import { Button } from "../primitives/Button.tsx";
 import { CopyButton } from "../primitives/CopyButton.tsx";
 import { cx } from "../primitives/cx.ts";
@@ -44,6 +42,7 @@ import type { GateOptions } from "../rooms/impact.ts";
 import { hasOutput, jobGate, jobMachine, outputOp, type JobsSource } from "../rooms/jobs.ts";
 import { HistoryDetail } from "./HistoryDetail.tsx";
 import {
+  JOB_VERB,
   ago,
   askHref,
   duration,
@@ -54,8 +53,8 @@ import {
   statusTag,
   tileOf,
 } from "./history.ts";
-import { messageOf } from "./load.tsx";
-import type { HistoryResponse, PanelsSource } from "./source.ts";
+
+import type { PanelsSource } from "./source.ts";
 import "./history.css";
 
 /** Where a deep link opens the History: on one card, Room or Member. */
@@ -101,21 +100,6 @@ const CATEGORY_LABEL: Record<HistoryCategory, string> = {
   failures: "Failures",
 };
 
-const JOB_VERB: Record<string, string> = {
-  "exec.run": "Ran a command on",
-  action: "Ran an Action on",
-  deploy: "Deployed",
-  rollback: "Rolled back",
-  restart: "Restarted",
-  teardown: "Tore down",
-  backup: "Backed up",
-  restore: "Restored",
-  "exec.ssh": "Opened SSH on",
-  "exec.forward": "Forwarded a port on",
-  "ports.connect": "Connected to",
-  session: "Opened a Session on",
-};
-
 interface Filter {
   readonly category: HistoryCategory;
   readonly status: HistoryStatus;
@@ -123,17 +107,6 @@ interface Filter {
   readonly roomId: RoomId | null;
   readonly actor: MemberId | null;
 }
-
-type Feed =
-  | { readonly status: "loading" }
-  | { readonly status: "failed"; readonly message: string }
-  | {
-      readonly status: "ready";
-      readonly page: HistoryResponse;
-      /** The search query that `page` answered, so typing never flashes the previous page unfiltered. */
-      readonly query: string;
-      readonly more: "idle" | "loading";
-    };
 
 const isTyping = (target: EventTarget | null) =>
   target instanceof HTMLElement &&
@@ -199,13 +172,11 @@ export function HistoryPanel(props: HistoryPanelProps) {
   });
   const [query, setQuery] = useState("");
   const [serverQuery, setServerQuery] = useState("");
-  const [feed, setFeed] = useState<Feed>({ status: "loading" });
-  const [version, setVersion] = useState(0);
-  const [stale, setStale] = useState(false);
+
   const [openKey, setOpenKey] = useState<string | null>(null);
   /** The detail opens on the output of a job, or on the undo of a change. */
   const [openWith, setOpenWith] = useState<"output" | "undo" | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+
   const [menu, setMenu] = useState<{
     readonly which: "target" | "actor";
     readonly anchor: MenuAnchor;
@@ -218,7 +189,7 @@ export function HistoryPanel(props: HistoryPanelProps) {
   const targetButton = useRef<HTMLButtonElement>(null);
   const actorButton = useRef<HTMLButtonElement>(null);
   const rowButtons = useRef(new Map<string, HTMLButtonElement>());
-  const details = useRef(new Map<string, Promise<ChangeDetail>>());
+
   const detailId = useId();
 
   useEffect(() => {
@@ -235,33 +206,11 @@ export function HistoryPanel(props: HistoryPanelProps) {
     actor: filter.actor,
     q: serverQuery,
   };
-  const queryKey = JSON.stringify(baseQuery);
-
-  /** The number of the newest first-page read: an answer of an older read (another filter) is dropped. */
-  const reads = useRef(0);
-  useEffect(() => {
-    const read = ++reads.current;
-    const loadedQuery = baseQuery.q ?? "";
-    setFeed((before) => (before.status === "ready" ? before : { status: "loading" }));
-    source.history(baseQuery).then(
-      (page) => {
-        if (read !== reads.current) return;
-        setFeed({ status: "ready", page, query: loadedQuery, more: "idle" });
-        setStale(false);
-      },
-      (error: unknown) => read === reads.current && setFeed({ status: "failed", message: messageOf(error) }),
-    );
-    return () => {
-      // A filter change or an unmount makes this read stale.
-      if (read === reads.current) reads.current += 1;
-    };
-    // `baseQuery` is a new object each render; its JSON is the key.
-  }, [queryKey, version, source]);
-
-  const reload = () => {
-    details.current.clear();
-    setVersion((each) => each + 1);
-  };
+  const { feed, stale, setStale, notice, setNotice, reload, loadMore, loadChange, undoOne } = useHistoryFeed(
+    source,
+    baseQuery,
+    undo,
+  );
 
   // New activity: refresh at once when the viewer reads the top, else offer a refresh without moving rows.
   const firstTick = useRef(liveTick);
@@ -273,53 +222,6 @@ export function HistoryPanel(props: HistoryPanelProps) {
     if (atTop && openKey === null) reload();
     else setStale(true);
   }, [liveTick]);
-
-  const loadMore = async (page: HistoryResponse, loadedQuery: string) => {
-    if (page.next === null) return;
-    const read = reads.current;
-    setFeed({ status: "ready", page, query: loadedQuery, more: "loading" });
-    try {
-      const next = await source.history({ ...baseQuery, before: page.next });
-      // The filter changed while the page loaded: the new first page wins.
-      if (read !== reads.current) return;
-      setFeed({
-        status: "ready",
-        // A later page carries no counts: the first page's stay.
-        page: { ...next, counts: page.counts, items: [...page.items, ...next.items] },
-        query: loadedQuery,
-        more: "idle",
-      });
-    } catch (error) {
-      if (read !== reads.current) return;
-      setFeed({ status: "ready", page, query: loadedQuery, more: "idle" });
-      setNotice(`Could not load more: ${messageOf(error)}`);
-    }
-  };
-
-  const loadChange = useCallback(
-    (changeId: string) => {
-      const cached = details.current.get(changeId);
-      if (cached) return cached;
-      const read = source.changeDetail(changeId);
-      details.current.set(changeId, read);
-      read.catch(() => details.current.delete(changeId));
-      return read;
-    },
-    [source],
-  );
-
-  const undoOne = async (item: HistoryChangeItem) => {
-    try {
-      const result = await undo(item.changeId);
-      setNotice(resultNotice(result) ?? (result.ok ? "Undid the change." : "kitshn refused the Undo."));
-      if (result.ok) {
-        setOpenWith(null);
-        reload();
-      }
-    } catch (error) {
-      setNotice(messageOf(error));
-    }
-  };
 
   const page = feed.status === "ready" ? feed.page : null;
   const includeChanges = page?.includeChanges ?? admin;
@@ -460,7 +362,7 @@ export function HistoryPanel(props: HistoryPanelProps) {
       loadChange={loadChange}
       startOutput={openWith === "output"}
       confirmUndo={openWith === "undo"}
-      onUndo={(change) => void undoOne(change)}
+      onUndo={(change) => void undoOne(change, () => setOpenWith(null))}
       onSelectChange={(changeId) => {
         const key = `change:${changeId}`;
         if (shown.some((each) => each.key === key)) setOpenKey(key);
@@ -670,7 +572,7 @@ export function HistoryPanel(props: HistoryPanelProps) {
               <Button
                 size="sm"
                 disabled={feed.status === "ready" && feed.more === "loading"}
-                onClick={() => feed.status === "ready" && void loadMore(page, feed.query)}
+                onClick={() => void loadMore()}
               >
                 {feed.status === "ready" && feed.more === "loading" ? "Loading…" : "Load more"}
               </Button>

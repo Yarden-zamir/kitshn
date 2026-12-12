@@ -1,7 +1,7 @@
 // The `recipe` handler of a delivery: the `async run(event, ctx)` of a `subscribe(...)` in the `kitshn.recipe.ts` of a
 // repo card. The daemon keeps a warm bare mirror of the repo at `repos/<repoCardId>.git` in its data folder, and
 // fetches only branches and tags into it with the short-lived token of `deliveries.credentials`, which goes to git in
-// its environment, never in argv or a file. It picks the commit (`chooseCommit`), checks it out into a new folder,
+// its environment, never in argv or a file. It verifies the pinned commit, checks it out into a new folder,
 // runs `event-run <folder>` of this binary in its own process group, and removes the checkout after. A commit that no
 // branch or tag of the repo holds, such as the head of a pull request from a fork, never runs. The secrets and the token
 // of the delivery show as `[secret]` in what leaves the handler: the `term` reason of the callback and git errors.
@@ -45,30 +45,6 @@ export function tokenEnv(token: string): Record<string, string> {
 
 /** `owner/name` as GitHub spells a repo: the same rule as the `repo` field of the GitHub events. */
 const decodeFullName = Schema.decodeUnknownSync(BUILT_IN_EVENTS["github.pushed"].payload.fields.repo);
-
-/** The git calls that `chooseCommit` needs of a mirror. */
-export interface MirrorQuery {
-  /** The full commit id of `rev`, or null when the mirror holds no such commit. */
-  resolve(rev: string): Promise<string | null>;
-  /** Whether a branch or tag still holds the exact deployed revision. */
-  holds(sha: string): Promise<boolean>;
-}
-
-export type CommitChoice =
-  { readonly kind: "run"; readonly sha: string } | { readonly kind: "term"; readonly reason: string };
-
-/** The deployed revision selects the code. An event is input only, even for pushes to the same repo. */
-export async function chooseCommit(revision: string, mirror: MirrorQuery): Promise<CommitChoice> {
-  if (!CALLBACK_REVISION.test(revision))
-    return { kind: "term", reason: "the callback has no immutable revision" };
-  const sha = await mirror.resolve(revision);
-  if (sha !== revision || !(await mirror.holds(sha)))
-    return {
-      kind: "term",
-      reason: `commit ${revision} is on no branch or tag of the repo, so it does not run`,
-    };
-  return { kind: "run", sha };
-}
 
 /** Runs the callback in a checkout and resolves with its outcome. */
 export type ChildRunner = (
@@ -140,22 +116,24 @@ export function recipeHandler(options: RecipeHandlerOptions): DeliveryHandler {
       if (run.signal.aborted) return { kind: "aborted" as const };
       await fetchMirror(runner, mirror, remoteUrl(fullName), repo.token, ok);
       if (run.signal.aborted) return { kind: "aborted" as const };
-      const choice = await chooseCommit(handler.revision, {
-        async resolve(rev) {
-          const ran = await git(["rev-parse", "--verify", "--quiet", `${rev}^{commit}`]);
-          return ran.code === 0 ? ran.stdout.trim() : null;
-        },
-        async holds(sha) {
-          return (
-            (await ok(["for-each-ref", "--count=1", "--contains", sha, "refs/heads/", "refs/tags/"])) !== ""
-          );
-        },
-      });
-      if (choice.kind === "term") return choice;
+      // The deployed revision selects the code. The event is input only, including a push to this repo.
+      const { revision } = handler;
+      if (!CALLBACK_REVISION.test(revision))
+        return { kind: "term" as const, reason: "the callback has no immutable revision" };
+      const resolved = await git(["rev-parse", "--verify", "--quiet", revision + "^{commit}"]);
+      if (
+        resolved.code !== 0 ||
+        resolved.stdout.trim() !== revision ||
+        !(await ok(["for-each-ref", "--count=1", "--contains", revision, "refs/heads/", "refs/tags/"]))
+      )
+        return {
+          kind: "term" as const,
+          reason: "commit " + revision + " is on no branch or tag of the repo, so it does not run",
+        };
       if (run.signal.aborted) return { kind: "aborted" as const };
       mkdirSync(join(data, "event-runs"), { recursive: true, mode: 0o700 });
       const folder = mkdtempSync(join(data, "event-runs", "r-"));
-      await ok(["worktree", "add", "--detach", "--force", folder, choice.sha]);
+      await ok(["worktree", "add", "--detach", "--force", folder, revision]);
       return { kind: "checkout" as const, folder };
     });
     if (picked.kind === "aborted") return { _tag: "retry" };

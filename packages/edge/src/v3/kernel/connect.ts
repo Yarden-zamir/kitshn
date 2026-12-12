@@ -256,7 +256,13 @@ export function acceptExposures(
       continue;
     }
     taken.add(hostname);
-    accepted.push({ cardId, hostname, service, ...(httpHostHeader === undefined ? {} : { httpHostHeader }) });
+    accepted.push({
+      cardId,
+      hostname,
+      service,
+      ...(plugin === "site" && exposure.siteSocket ? { siteSocket: exposure.siteSocket } : {}),
+      ...(httpHostHeader === undefined ? {} : { httpHostHeader }),
+    });
   }
   const order = (tunnel: DaemonTunnel) => `${tunnel.cardId} ${tunnel.hostname}`;
   return {
@@ -1321,6 +1327,7 @@ export class ConnectBridge {
           placeId,
           [...placeGrantTable(graph, placeId, at, mode).values()].map((table) => ({
             ...table,
+            ...(workloadDriver(graph.cards.get(table.cardId)!) === "site" ? { siteRoute: true } : {}),
             tunnelHosts: hosts.get(table.cardId) ?? [],
           })),
           at,
