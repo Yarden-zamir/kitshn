@@ -3011,6 +3011,8 @@ describe("parity routes", () => {
 
   it("GET /api/history: empty filtered feeds avoid per-entry reads", async () => {
     const object = await seed();
+    const pending = await op(object, "agent", "room.create", { name: "waiting", parentRoomId: "team" });
+    expect(pending.body.askId).toBeTypeOf("string");
     await inDb(object, async (sql) => {
       const size = 200;
       for (let i = 0; i < size; i++) {

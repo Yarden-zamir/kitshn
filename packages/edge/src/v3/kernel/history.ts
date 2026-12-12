@@ -518,9 +518,8 @@ function askItems(
         .toArray();
     },
     (row): HistoryAskItem | null => {
-      if (scope.shownAsChange(row.id)) return null;
       const ask = store.getAsk(sql, row.id);
-      if (ask === null) return null;
+      if (ask === null || (ask.state === "approved" && scope.shownAsChange(row.id))) return null;
       // The rule of `GET /api/asks/<askId>`: the caller and those who answer it; an admin reads every Ask.
       const own = ask.caller === viewer && viewer !== EVERYONE_MEMBER_ID;
       const readable = own || answersAsk(graph, ask, viewer, now);

@@ -66,6 +66,7 @@ interface ReleasesViewProps {
 
 export function ReleasesView(props: ReleasesViewProps) {
   const { panels, graph, cardHealth, cardId, onCard, liveTick, now } = props;
+  const [refresh, setRefresh] = useState(0);
   const feed = useLoad(
     async () => (await panels.history({ category: "deploys", limit: DEPLOY_FEED, counts: false })).items,
     "",
@@ -90,6 +91,7 @@ export function ReleasesView(props: ReleasesViewProps) {
           <Button
             size="sm"
             onClick={() => {
+              setRefresh((version) => version + 1);
               props.onRefresh();
               feed.reload();
             }}
@@ -132,7 +134,7 @@ export function ReleasesView(props: ReleasesViewProps) {
           {open === null ? (
             <p className="muted view-empty">Select an app to see its releases, roll back or redeploy.</p>
           ) : (
-            <ReleaseDetail key={open.card.id} {...props} row={open} />
+            <ReleaseDetail key={open.card.id} {...props} row={open} refresh={refresh} />
           )}
         </section>
       </div>
@@ -234,7 +236,9 @@ function SiteDetail({ cardId, site }: { readonly cardId: CardId; readonly site: 
   );
 }
 
-function ReleaseDetail(props: ReleasesViewProps & { readonly row: ReleaseRow }) {
+type ReleaseDetailProps = ReleasesViewProps & { readonly row: ReleaseRow; readonly refresh: number };
+
+function ReleaseDetail(props: ReleaseDetailProps) {
   const { row, graph, viewer, now, admin, nav, onCard, onOpenActivity, onOpenInbox } = props;
   const card = row.card;
   const standing = releaseStanding(row, viewer);
@@ -305,7 +309,7 @@ function ReleaseDetail(props: ReleasesViewProps & { readonly row: ReleaseRow }) 
   );
 }
 
-function AppDeployments(props: ReleasesViewProps & { readonly row: ReleaseRow }) {
+function AppDeployments(props: ReleaseDetailProps) {
   const {
     row: { card },
     graph,
@@ -316,7 +320,7 @@ function AppDeployments(props: ReleasesViewProps & { readonly row: ReleaseRow })
   } = props;
   const jobs = useLoad(
     async () => pluginData(await props.jobs.list(card.id)) as ExecOpOutput<"jobs.list">,
-    card.id,
+    JSON.stringify([card.id, props.refresh]),
     props.jobsTick,
   );
   const [output, setOutput] = useState<JobId | null>(null);

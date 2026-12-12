@@ -105,9 +105,9 @@ it("refreshes the deploy list once for a burst and only reads jobs for the affec
   await push(job("failed"));
   await advance(500);
   expect(jobs).toHaveBeenCalledTimes(2);
-  await push(job("succeeded"));
   fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
   expect(history).toHaveBeenCalledTimes(4);
+  expect(jobs).toHaveBeenCalledTimes(3);
   await advance(500);
   expect(history).toHaveBeenCalledTimes(4);
 });
@@ -148,6 +148,31 @@ it("clears Activity immediately when a partial map loses a card", async () => {
   expect(screen.getByText("Loading activity…")).toBeTruthy();
   await act(async () =>
     next.resolve({ ...page, items: [], includeChanges: false, counts: { running: 0, failed: 0 } }),
+  );
+  expect(screen.getByText("0 failed")).toBeTruthy();
+});
+
+it("drops old Activity results when change.read is withdrawn without hiding any cards", async () => {
+  const { snapshot, history, page, push, load } = await openView("activity");
+  const held = Promise.withResolvers<HistoryResponse>();
+  history.mockReturnValueOnce(held.promise);
+  await push(job("running"));
+  await advance(300);
+  load.mockResolvedValue({
+    ...snapshot,
+    graph: {
+      ...snapshot.graph,
+      wires: snapshot.graph.wires.map((w) => (w.id === "w-owner" ? { ...w, ops: ["state.read"] } : w)),
+    },
+  });
+  const fresh = Promise.withResolvers<HistoryResponse>();
+  history.mockReturnValueOnce(fresh.promise);
+  await push({ type: "graph.changed", changeId: null });
+  await act(async () => held.resolve({ ...page, counts: { running: 0, failed: 7 } }));
+  expect(screen.queryByText("7 failed")).toBeNull();
+  expect(history).toHaveBeenCalledTimes(3);
+  await act(async () =>
+    fresh.resolve({ ...page, items: [], includeChanges: false, counts: { running: 0, failed: 0 } }),
   );
   expect(screen.getByText("0 failed")).toBeTruthy();
 });

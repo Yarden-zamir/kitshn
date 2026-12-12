@@ -4,6 +4,7 @@ import {
   GraphError,
   buildGraph,
   cardTarget,
+  childrenOf,
   type Card,
   type CardId,
   type ChangeId,
@@ -470,13 +471,20 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
   };
 
   const snapshot = store.snapshot;
-  // A partial map can lose access to a card without a change of viewer or owner status.
-  // Drop the old view and its pending reads as soon as its audience changes.
-  const viewKey = JSON.stringify([
-    snapshot?.viewer,
-    snapshot?.admin,
-    snapshot?.admin === false ? snapshot.graph.cards.map((card) => card.id).sort() : null,
-  ]);
+  // History, diagnostics and Job logs have independent grants. Changing a Wire or membership
+  // can remove one without changing map access. Discard both cached and pending reads immediately.
+  const viewKey = useMemo(() => {
+    if (!snapshot) return "";
+    const { cards, rooms, members, wires } = snapshot.graph;
+    return JSON.stringify([
+      snapshot.viewer,
+      snapshot.admin,
+      wires.filter((wire) => wire.endsAt === null || wire.endsAt > now),
+      members.map((member) => [member.id, childrenOf(member)]),
+      rooms.map((room) => [room.id, room.parentRoomId]),
+      cards.map((card) => [card.id, card.roomId, card.placeId]),
+    ]);
+  }, [snapshot, now]);
   const graph = useMemo(() => (snapshot === null ? null : graphOf(snapshot.graph)), [snapshot]);
   /** Opens a view from the nav or the palette. A view covers the map, so the panels over the map close. */
   const selectView = (view: ViewId) => {
@@ -1008,7 +1016,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
             {panel === "history" && (
               <HistoryPanel
                 // A new deep link starts the panel fresh with its filter.
-                key={JSON.stringify(historyInit)}
+                key={viewKey + JSON.stringify(historyInit)}
                 source={source.panels}
                 jobs={source.jobs}
                 graph={ready}
