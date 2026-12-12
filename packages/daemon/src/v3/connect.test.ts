@@ -14,6 +14,7 @@ import {
   type ConnectionDeps,
   type ExecPort,
   JobHub,
+  recoveryFiles,
   type JobRunner,
   type MachineIdentity,
   DEAD_LINK,
@@ -891,9 +892,12 @@ it("reports application only once the whole lease lands, and ignores stale or sp
   worker.send({ ...snapshot, policy: { ...snapshot.policy, revision: 9 } });
   expect(await worker.next("policy-applied", from)).toEqual({ type: "policy-applied", revision: 9 });
 });
-it("persists the result alone through restart and stops resends on a durable receipt", async () => {
+it("isolates policy revisions and results across joins and recovers the original identity", async () => {
   const data = tempFolder();
-  const first = await setup({ extra: { jobHub: new JobHub(data) } });
+  const identity = { server: "https://kit.example", machineId: "m1" };
+  const files = recoveryFiles(data, identity);
+  files.cursor.write(3000000);
+  const first = await setup({ extra: { jobHub: new JobHub(files) } });
   await handshake(first.worker);
   first.worker.send({
     type: "job",
@@ -909,11 +913,72 @@ it("persists the result alone through restart and stops resends on a durable rec
   });
   const result = await first.worker.next("jobResult");
   first.connection().close();
-  const file = join(data, "job-results.json");
-  expect(readFileSync(file, "utf8")).not.toContain("not-persisted");
-  const next = await setup({ extra: { jobHub: new JobHub(data) } });
+  expect(readFileSync(files.results, "utf8")).not.toContain("not-persisted");
+  for (const other of [
+    { ...identity, machineId: "m2" },
+    { ...identity, server: "https://other.example" },
+  ]) {
+    const foreign = recoveryFiles(data, other);
+    expect(foreign.cursor.read()).toBe(0);
+    foreign.cursor.write(1);
+    const joined = await setup({ extra: { jobHub: new JobHub(foreign) } });
+    await handshake(joined.worker);
+    expect(joined.worker.texts.filter((message) => message.type === "jobResult")).toEqual([]);
+    joined.connection().close();
+  }
+  const recovered = recoveryFiles(data, { ...identity, server: "https://KIT.example:443/" });
+  expect(recovered.cursor.read()).toBe(3000000);
+  const next = await setup({ extra: { jobHub: new JobHub(recovered) } });
   await handshake(next.worker);
   expect(await next.worker.next("jobResult")).toEqual(result);
   next.worker.send({ type: "result-ack", id: 2 });
-  await until(() => readFileSync(file, "utf8") === "[]", "the receipt");
+  await until(() => readFileSync(files.results, "utf8") === "[]", "the receipt");
+});
+
+it("replays an offline update failure before status until acknowledged, but never replays a swap", async () => {
+  const files = recoveryFiles(tempFolder(), { server: "https://kit.example", machineId: "m1" });
+  const jobHub = new JobHub(files);
+  const started = Promise.withResolvers<void>();
+  const done = Promise.withResolvers<{ ok: boolean; output: string }>();
+  const first = await setup({
+    extra: { jobHub },
+    jobs: {
+      run: async () => {
+        started.resolve();
+        return done.promise;
+      },
+    },
+  });
+  const command = { kind: "update", version: "123456789abc" };
+  await handshake(first.worker);
+  first.worker.send({ type: "job", id: 42, command });
+  await started.promise;
+  first.connection().close();
+  await first.closed;
+  const result = { ok: false, output: "download failed" };
+  done.resolve(result);
+  await until(() => existsSync(files.results), "the offline failure");
+  const failure = { type: "jobResult", id: 42, result, updateVersion: command.version };
+  expect(JSON.parse(readFileSync(files.results, "utf8"))).toEqual([failure]);
+  const reconnect = await setup({ extra: { jobHub } });
+  await handshake(reconnect.worker);
+  const messages = reconnect.worker.texts;
+  expect(messages.indexOf(await reconnect.worker.next("jobResult"))).toBeLessThan(
+    messages.indexOf(await reconnect.worker.next("status")),
+  );
+  expect(await reconnect.worker.next("jobResult")).toEqual(failure);
+  reconnect.connection().close();
+  const restarted = await setup({ extra: { jobHub: new JobHub(files) } });
+  await handshake(restarted.worker);
+  expect(await restarted.worker.next("jobResult")).toEqual(failure);
+  restarted.worker.send({ type: "result-ack", id: 42 });
+  await until(() => readFileSync(files.results, "utf8") === "[]", "the update receipt");
+  const from = restarted.worker.texts.length;
+  restarted.worker.send({ type: "job", id: 43, command });
+  expect(await restarted.worker.next("jobResult", from)).toEqual({
+    type: "jobResult",
+    id: 43,
+    result: { ok: true, output: "done" },
+  });
+  expect(readFileSync(files.results, "utf8")).toBe("[]");
 });

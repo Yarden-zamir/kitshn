@@ -3,7 +3,6 @@
 // start gate.
 import type { CardId } from "@kitshn/core/client";
 import { fingerprintOf, parsePrivateKey, type MachinePrivateKey } from "@kitshn/core/machine";
-import { writeJsonFile } from "./job-shim.ts";
 import { MachinePolicy } from "./policy.ts";
 import { tunnelGate } from "./tunnel-gate.ts";
 import { SESSION_CLOSE, sessionHostname } from "@kitshn/core/client";
@@ -37,6 +36,7 @@ import { type BackupEnv, backup, finishRestores, restore, resumeQuiesced, startP
 import {
   type Connection,
   JobHub,
+  recoveryFiles,
   type JobRunner,
   type MachineIdentity,
   ExposureOutcomes,
@@ -601,8 +601,9 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
   /** Whether kitshn accepted the current connection. */
   let accepted = false;
   const health = new LinkHealth();
+  const recovery = recoveryFiles(data, identity);
   const jobs = new Jobs({
-    data,
+    data: recovery.folder,
     shimCommand: options.shimCommand ?? shimLauncher(log),
     log,
     report: (jobId, event) => current?.reportJob(jobId, event) ?? false,
@@ -835,16 +836,12 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
     oldPort,
   );
   writeFileSync(gateFile, String(gate.port), { mode: 0o600 });
-  const cursorFile = join(data, "policy-revision");
   policy = new MachinePolicy({
     grants,
     reach,
     access,
     log,
-    cursor: {
-      read: () => (existsSync(cursorFile) ? Number(readFileSync(cursorFile, "utf8")) : 0),
-      write: (revision) => writeJsonFile(cursorFile, revision),
-    },
+    cursor: recovery.cursor,
     close: (ids, expired) =>
       sessions.close(
         ids,
@@ -898,7 +895,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
       states,
       exposures,
       jobs: jobRunner(host, env, options.update),
-      jobHub: new JobHub(data, log),
+      jobHub: new JobHub(recovery, log),
       acknowledge: (id) => jobs.acknowledge(id),
       policy,
       tunnelPort: gate.port,

@@ -851,6 +851,8 @@ export const DaemonV3Message = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("jobResult"),
     id: Schema.Int,
+    /** A failed self-update needs a receipt even after the Worker clears or replaces its guard. */
+    updateVersion: Schema.optionalKey(Text),
     result: Schema.Struct({
       ok: Schema.Boolean,
       output: Schema.String,

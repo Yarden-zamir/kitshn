@@ -10,6 +10,8 @@
 import { connectText, fingerprintOf, signText, type MachinePrivateKey } from "@kitshn/core/machine";
 import type { CardHealth, CardId, DaemonGrants, JobId } from "@kitshn/core/client";
 import type { MachinePolicy } from "./policy.ts";
+import { createHash } from "node:crypto";
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { readJson } from "./plugins/common.ts";
 import { writeJsonFile } from "./job-shim.ts";
@@ -40,6 +42,7 @@ import {
   speaksPolicy,
   speaksStats,
   type WorkerMessage,
+  decodeDaemonMessage,
   decodeWorkerMessage,
 } from "./protocol.ts";
 import { errorText } from "./run.ts";
@@ -281,29 +284,49 @@ export type StatsTarget = Extract<WorkerMessage, { type: "stats" }>["target"];
 /** The `events` message of a Worker of protocol 4.3. */
 export type EventsMessage = Extract<WorkerMessage, { type: "events" }>;
 
+/** Rejoining must not mix revisions, pending results or Job spools. Key rotation keeps the same place. */
+export function recoveryFiles(data: string, identity: Pick<MachineIdentity, "server" | "machineId">) {
+  const key = JSON.stringify([new URL(identity.server).origin, identity.machineId]);
+  // Like the Job id hash, keep this short enough for the shim's Unix socket.
+  const folder = join(data, createHash("sha256").update(key).digest("hex").slice(0, 16));
+  mkdirSync(folder, { recursive: true, mode: 0o700 });
+  const cursor = join(folder, "policy-revision");
+  return {
+    folder,
+    results: join(folder, "job-results.json"),
+    cursor: {
+      read: () => readJson<number>(cursor, 0),
+      write: (revision: number) => writeJsonFile(cursor, revision),
+    },
+  };
+}
+
+type ResultMessage = Extract<DaemonV3Message, { type: "jobResult" }>;
+
 /** Serializes disk jobs. Progress is live, and their terminal results survive a restart. */
 export class JobHub {
   #active: Connection | null = null;
   #queue: Promise<void> = Promise.resolve();
-  readonly #pendingResults: Map<number, JobOutcome>;
+  readonly #pendingResults = new Map<number, ResultMessage>();
   readonly #queued = new Set<number>();
-  readonly #file: string | null;
-
   #dirty = false;
+
   constructor(
-    data?: string,
+    private readonly files?: ReturnType<typeof recoveryFiles>,
     private readonly log?: (line: string) => void,
   ) {
-    this.#file = data === undefined ? null : join(data, "job-results.json");
-    this.#pendingResults = new Map(
-      this.#file === null ? [] : readJson<[number, JobOutcome][]>(this.#file, []),
-    );
+    if (!files) return;
+    for (const saved of readJson<unknown[]>(files.results, [])) {
+      const message = decodeDaemonMessage(saved);
+      if (message.type !== "jobResult") throw new Error("Invalid pending Job result.");
+      this.#pendingResults.set(message.id, message);
+    }
   }
 
   #save() {
-    if (this.#file === null) return;
+    if (!this.files) return;
     try {
-      writeJsonFile(this.#file, [...this.#pendingResults]);
+      writeJsonFile(this.files.results, [...this.#pendingResults.values()]);
       this.#dirty = false;
     } catch {
       // Continue reporting from memory and retry persistence on the next resend.
@@ -319,8 +342,7 @@ export class JobHub {
   attach(connection: Connection) {
     this.#active = connection;
     if (this.#dirty) this.#save();
-    for (const [id, result] of this.#pendingResults)
-      connection.sendJobMessage({ type: "jobResult", id, result });
+    for (const message of this.#pendingResults.values()) connection.sendJobMessage(message);
   }
 
   detach(connection: Connection) {
@@ -348,12 +370,18 @@ export class JobHub {
         result = { ok: false, output: errorText(error) };
       }
       this.#queued.delete(id);
-      // Self-update has a separate installation guard. Its process can exit before a result.
-      if (command.kind !== "update") {
-        this.#pendingResults.set(id, result);
+      const message: ResultMessage = {
+        type: "jobResult",
+        id,
+        result,
+        ...(command.kind === "update" && !result.ok ? { updateVersion: command.version } : {}),
+      };
+      // A successful swap leaves the installation guard in place, even after a rollback.
+      if (command.kind !== "update" || !result.ok) {
+        this.#pendingResults.set(id, message);
         this.#save();
       }
-      this.#active?.sendJobMessage({ type: "jobResult", id, result });
+      this.#active?.sendJobMessage(message);
     });
   }
 }
@@ -387,13 +415,14 @@ export class Connection {
   /** A keepalive ping went out and nothing came back since. */
   #awaitingPong = false;
   readonly #unsubscribe: () => void;
-  #jobs: Promise<void> = Promise.resolve();
+  readonly #jobHub: JobHub;
   #nextRequest = 1;
 
   constructor(
     private readonly deps: ConnectionDeps,
     private readonly transport: Transport,
   ) {
+    this.#jobHub = deps.jobHub ?? new JobHub();
     this.#unsubscribe = deps.host.onChange((change) => {
       if (this.#phase !== "accepted") return;
       if (change === "plugins") this.#sendStatus();
@@ -495,11 +524,11 @@ export class Connection {
         zone: message.zone ?? null,
         sshCaPublicKey: message.sshCaPublicKey ?? null,
       });
-      // Deliver saved exits before boot recovery classifies in-process Jobs as lost.
+      // Replay exits and failed installs before status marks Jobs lost or checks the update guard.
       this.deps.exec?.accepted();
+      this.#jobHub.attach(this);
       this.#sendStatus();
       this.#sendExposures(true);
-      this.deps.jobHub?.attach(this);
       // Healthy cards are left out, so a reconnect of a healthy machine sends an empty map and the Worker writes nothing.
       if (this.#workerStats && this.deps.metrics !== undefined)
         this.#send({ type: "card-health-sync", cards: this.deps.metrics.health() });
@@ -553,7 +582,7 @@ export class Connection {
         deps.acknowledge?.(message.jobId);
         return;
       case "result-ack":
-        deps.jobHub?.acknowledge(message.id);
+        this.#jobHub.acknowledge(message.id);
         return;
       case "grants":
         if (deps.policy) {
@@ -611,8 +640,7 @@ export class Connection {
         return;
       case "job":
         // Jobs run one after another, as in kitshn 2, so two backups never compete for the disk.
-        if (deps.jobHub) deps.jobHub.enqueue(deps.jobs, message.id, message.command);
-        else this.#jobs = this.#jobs.then(() => this.#job(message));
+        this.#jobHub.enqueue(deps.jobs, message.id, message.command);
         return;
       case "job-start":
         return void this.#respond(message.id, () =>
@@ -677,7 +705,7 @@ export class Connection {
     if (this.#leased && Date.now() >= this.#retryReportsAt) {
       this.#retryReportsAt = Date.now() + POLICY_REFRESH_MS;
       this.deps.exec?.accepted();
-      this.deps.jobHub?.attach(this);
+      this.#jobHub.attach(this);
     }
     this.#awaitingPong = true;
     this.transport.send(CONNECT_PING);
@@ -743,21 +771,6 @@ export class Connection {
     }
   }
 
-  async #job(message: Extract<WorkerMessage, { type: "job" }>) {
-    let result: JobOutcome;
-    const progress = (chunk: string) => {
-      if (chunk === "" || this.#phase !== "accepted") return;
-      for (let start = 0; start < chunk.length; start += 16_384)
-        this.#send({ type: "jobProgress", id: message.id, chunk: chunk.slice(start, start + 16_384) });
-    };
-    try {
-      result = await this.deps.jobs.run(message.command, progress);
-    } catch (error) {
-      result = { ok: false, output: errorText(error) };
-    }
-    this.#send({ type: "jobResult", id: message.id, result });
-  }
-
   /**
    * Capability 5: asks the Worker to store a plugin's opaque state of this machine, or the shared one of every machine.
    * Resolves when the Worker answers. With `expectedRev`, the Worker refuses the write when the stored revision is
@@ -818,7 +831,7 @@ export class Connection {
   closed() {
     if (this.#phase === "closed") return;
     this.#phase = "closed";
-    this.deps.jobHub?.detach(this);
+    this.#jobHub.detach(this);
     this.#unsubscribe();
     for (const controller of this.#calls) controller.abort();
     this.#calls.clear();
