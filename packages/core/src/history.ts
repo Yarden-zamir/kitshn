@@ -28,6 +28,7 @@ const DEPLOY_JOB_KINDS: ReadonlySet<JobKind> = new Set(["deploy", "teardown", "r
  * limit: a new deploy op of a plugin lands in executions until it joins this list.
  */
 const DEPLOY_ASK_OPS: ReadonlySet<string> = new Set([
+  "release.deploy",
   "compose.deploy",
   "compose.rollback",
   "compose.restart",
@@ -109,7 +110,13 @@ export function categoriesOf(item: HistoryItem): ReadonlySet<HistoryCategory> {
   const out = new Set<HistoryCategory>();
   switch (item.kind) {
     case "change":
-      out.add(ACCESS_CHANGE_OPS.has(item.op) ? "access" : "map");
+      out.add(
+        item.op === "release.deploy"
+          ? "deploys"
+          : ACCESS_CHANGE_OPS.has(item.op) || item.op === "ask.revoke"
+            ? "access"
+            : "map",
+      );
       break;
     case "job":
       out.add(DEPLOY_JOB_KINDS.has(item.job.kind) ? "deploys" : "executions");

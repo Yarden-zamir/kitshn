@@ -12,6 +12,7 @@ import {
   type CardId,
 } from "@kitshn/core/client";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
+import { visibleReleases } from "../src/v3/kernel/state.ts";
 import { TABLES, V3_SCHEMA_VERSION, migrateV3 } from "../src/v3/db/schema.ts";
 import {
   CHANGES_KEPT_COUNT,
@@ -1341,6 +1342,27 @@ describe("pruning", () => {
 });
 
 describe("state export", () => {
+  it("shows the staging and active revisions only to viewers of the Card", () =>
+    withDb((sql) => {
+      putRoom(sql, room("team"));
+      putCard(sql, card("web", "team"));
+      sql.exec("INSERT INTO site_heads VALUES ('web','first')");
+      for (const [revision, state, current] of [
+        ["first", "confirmed", 1],
+        ["second", "staging", 0],
+      ] as const)
+        sql.exec(
+          "INSERT INTO site_releases(revision,card_id,caller,request_id,manifest,state,current,plan) VALUES (?,'web','person',?,'secret',?,?,'private')",
+          revision,
+          revision,
+          state,
+          current,
+        );
+      expect(visibleReleases(sql, [])).toEqual({});
+      expect(visibleReleases(sql, [{ id: "web" as import("@kitshn/core").CardId }])).toEqual({
+        web: { revision: "second", state: "staging", active: "first" },
+      });
+    }));
   it("excludes private values and operational state, including pending releases", () =>
     withDb((sql) => {
       putRoom(sql, room("team"));

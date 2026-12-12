@@ -764,6 +764,7 @@ const MIGRATIONS: ReadonlyArray<ReadonlyArray<string | ((sql: SqlStorage) => voi
     "ALTER TABLE changes ADD COLUMN undo_blocked TEXT",
     TABLES.site_heads,
     TABLES.site_releases,
+    "CREATE INDEX site_visible ON site_releases(card_id,revision DESC) WHERE current=1 OR state IN ('staging','activating')",
     "CREATE UNIQUE INDEX IF NOT EXISTS site_current ON site_releases(card_id) WHERE current=1",
     migrateExecutions,
     ...graphInvalidation,
