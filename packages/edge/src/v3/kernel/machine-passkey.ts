@@ -83,8 +83,9 @@ export class MachinePasskeys {
     private readonly publish: (read: Promise<boolean>) => void,
   ) {}
 
-  invalidate() {
-    this.proofs.clear();
+  graphChanged() {
+    // These intervals prove past logins only. Recheck the provider, but let cardAccess
+    // decide immediately which exact applications still qualify under the new graph.
     this.checkedAt = -Infinity;
   }
 

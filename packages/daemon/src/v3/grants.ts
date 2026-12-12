@@ -126,6 +126,23 @@ export class GrantTable {
   }
 }
 
+// A newer observation can admit newer logins without invalidating existing ones.
+function preservesAccess(before: CardAccess["audiences"], after: CardAccess["audiences"]) {
+  return (
+    before === after ||
+    (before.length === after.length &&
+      before.every((old, i) => {
+        const next = after[i]!;
+        return (
+          old.aud === next.aud &&
+          old.passkey === next.passkey &&
+          old.passkeyAfter === next.passkeyAfter &&
+          (old.passkeyBefore ?? 0) <= (next.passkeyBefore ?? 0)
+        );
+      }))
+  );
+}
+
 /** The Access settings of this machine's cards, as the Worker pushes them. */
 export class AccessTable {
   teamDomain: string | null = null;
@@ -167,25 +184,10 @@ export class AccessTable {
     for (const { cardId, audiences } of cards) next.set(cardId, next.has(cardId) ? [] : audiences);
     const changed = changedCards(this.#cards, next, teamDomain !== this.teamDomain);
     if (teamDomain === this.teamDomain && changed.length === 0) return;
-    // An advancing observation permits newer logins. Existing visitors keep exactly their authority.
     const removed = changed.filter((id) => {
       const before = this.#cards.get(id);
       const after = next.get(id);
-      return (
-        teamDomain !== this.teamDomain ||
-        !before ||
-        !after ||
-        before.length !== after.length ||
-        before.some((old, i) => {
-          const entry = after[i]!;
-          return (
-            old.aud !== entry.aud ||
-            old.passkey !== entry.passkey ||
-            old.passkeyAfter !== entry.passkeyAfter ||
-            (old.passkeyBefore ?? 0) > (entry.passkeyBefore ?? 0)
-          );
-        })
-      );
+      return teamDomain !== this.teamDomain || !before || !after || !preservesAccess(before, after);
     });
     this.teamDomain = teamDomain;
     this.#cards = next;
@@ -259,11 +261,14 @@ export async function verifyVisitor(
   } catch {
     return null;
   }
-  if (access.teamDomain !== team || access.audiences(cardId) !== audiences) return null;
+  const stillValid = () => access.teamDomain === team && preservesAccess(audiences, access.audiences(cardId));
+  if (!stillValid()) return null;
   const email = payload["email"];
   if (typeof email === "string" && email !== "") {
     const tags = typeof payload.aud === "string" ? [payload.aud] : payload.aud;
-    const entry = tags?.length === 1 ? audiences.find((a) => a.aud === tags[0]) : undefined;
+    const observed = () =>
+      tags?.length === 1 ? access.audiences(cardId).find((a) => a.aud === tags[0]) : undefined;
+    const entry = observed();
     if (
       entry?.passkeyBefore !== undefined &&
       entry.passkeyAfter !== undefined &&
@@ -275,13 +280,16 @@ export async function verifyVisitor(
       payload.iat <= Math.floor(Date.now() / 1000) &&
       !payload["common_name"]
     ) {
-      await access.recheck(payload.iat);
-      if (
-        payload.exp <= Date.now() / 1000 ||
-        access.teamDomain !== team ||
-        !access.audiences(cardId).some((a) => a.aud === entry.aud && a.passkeyAfter === entry.passkeyAfter)
-      )
-        return null;
+      // A concurrent login may have joined a check started in its issuance second.
+      // Retry once only if the observation advanced but still stopped short of this token.
+      let before = entry.passkeyBefore;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        await access.recheck(payload.iat);
+        if (payload.exp <= Date.now() / 1000 || !stillValid()) return null;
+        const latest = observed()?.passkeyBefore;
+        if (latest === undefined || latest <= before || latest > payload.iat) break;
+        before = latest;
+      }
     }
     return {
       verifier: "person",

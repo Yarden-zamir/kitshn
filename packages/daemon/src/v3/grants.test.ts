@@ -215,6 +215,34 @@ describe("visitor check from the Access token", async () => {
     expect(closed).toEqual([cardId, cardId]);
   });
 
+  it("checks again when another login joined an earlier observation", async () => {
+    const current = new AccessTable();
+    const cardId = C("app");
+    let before = now - 4;
+    const apply = () =>
+      current.replace(team, [
+        { cardId, audiences: [{ ...mfa, passkeyAfter: now - 6, passkeyBefore: before }] },
+      ]);
+    apply();
+    let calls = 0;
+    current.requestCheck = () => {
+      before = ++calls === 1 ? now - 2 : now;
+      apply();
+    };
+    const check = async (iat: number) =>
+      verifyVisitor(
+        current,
+        cardId,
+        { [ACCESS_TOKEN_HEADER]: await sign({ ...fresh, iat }, mfa.aud) },
+        () => jwks,
+      );
+    expect(await Promise.all([check(now - 3), check(now - 1)])).toEqual([
+      person("ann@x.io", true),
+      person("ann@x.io", true),
+    ]);
+    expect(calls).toBe(2);
+  });
+
   it("rejects conflicting rules and an Access change during verification", async () => {
     const current = new AccessTable();
     const headers = { [ACCESS_TOKEN_HEADER]: await sign(fresh, mfa.aud) };

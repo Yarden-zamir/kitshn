@@ -1451,6 +1451,10 @@ it("requires both the exact Cloudflare policy and an exclusively passkey-gated m
     expect(calls).toBe(1);
     await pending;
     expect(read()).toEqual([{ ...plain[0], passkeyAfter: NOW / 1000 - 3, passkeyBefore: NOW / 1000 }]);
+    putCard(sql, fixture("unrelated"));
+    proofs.graphChanged();
+    expect(read()[0]).toMatchObject({ passkeyBefore: NOW / 1000 });
+    await pending;
     store.putMeta(sql, SIGNED_OUT_KEY, String(NOW - 1000));
     expect(read()[0]).toMatchObject({ passkeyAfter: NOW / 1000 - 1 });
     // A refresh cannot extend the old observation, even when the provider has drifted.
@@ -1461,7 +1465,7 @@ it("requires both the exact Cloudflare policy and an exclusively passkey-gated m
     await pending;
     expect(read(NOW + 2000)).toEqual(plain);
     live = app;
-    proofs.invalidate();
+    proofs.graphChanged();
     read();
     await pending;
     putWire(sql, { ...who, needsPasskey: false });
@@ -1487,21 +1491,21 @@ it("requires both the exact Cloudflare policy and an exclusively passkey-gated m
       { ...app, domain: "other.example.com" },
     ]) {
       live = current;
-      proofs.invalidate();
+      proofs.graphChanged();
       read();
       await pending;
       expect(read()).toEqual(plain);
     }
     live = app;
     duplicate = true;
-    proofs.invalidate();
+    proofs.graphChanged();
     read();
     await pending;
     expect(read()).toEqual(plain);
     duplicate = false;
-    proofs.invalidate();
+    proofs.graphChanged();
     read();
-    proofs.invalidate();
+    proofs.graphChanged();
     await pending;
     expect(read()).toEqual(plain);
   }));

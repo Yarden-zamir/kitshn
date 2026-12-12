@@ -1310,7 +1310,7 @@ export class ConnectBridge {
   private policyCards(graph: Graph, placeId: CardId, now: number) {
     if (!this.config.teamDomain) return [];
     if (this.accessGraph !== graph) {
-      this.passkeys?.invalidate();
+      this.passkeys?.graphChanged();
       this.accessGraph = graph;
     }
     return cardAccess(this.ctx.storage.sql, graph, placeId, now, this.passkeys);
