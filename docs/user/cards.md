@@ -2,6 +2,14 @@
 
 A card has no type. It has a name, an icon and notes, and it holds capabilities: a workload that runs (a site, a Compose app, a service, a Worker, a shared port), a place (a machine, or the built-in `place-edge`), a proxy, a repo, a zone, Actions, an Active Site (`data`), or the capability of an external plugin such as T3 Code. The map draws each card from its capabilities. Any card can also hold secrets and values.
 
+## Find a change
+
+- Use **Map** to see relationships and permissions. Create a Room or Folder with its selected cards and Wires in one change. If a step fails, the map stays as it was. One Undo covers the whole change.
+- Use **Inbox** to review requests. Check who gains or loses access and what cannot be recovered. Wait for confirmation after you answer.
+- Use **Activity** to trace a change to its request, check Job output and find recovery options. Undo cannot reverse an external action.
+- Use **Releases** to compare the requested release with the target’s report. Check the route before you retire an old app.
+- Use **Health** to find problems with machines, apps, keys, permissions and integrations. An unavailable check leaves a gap in the report.
+
 ## The card panel
 
 Open a card on the map to see its panel. The panel has one section for each capability of the card, so a card shows only what it holds. A section of an external plugin shows the config that the plugin wrote.

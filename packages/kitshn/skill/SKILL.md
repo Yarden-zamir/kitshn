@@ -122,6 +122,7 @@ jobs:
 - If a key fails validation, check its source and preview policy. After a store change, `kitshn redeploy web-prod` refreshes the values. A GitHub parameter can require another workflow dispatch.
 - For a machine build, check that the daemon is online. Read `kitshn logs web-prod --tail 50` and `kitshn stats web-prod`. A failed blue-green health check leaves the old slot active. Check the route and `healthcheck.timeoutMs`.
 - To restart Compose without a rebuild, use `kitshn restart web-prod`. To restore the previous release, use `kitshn rollback web-prod`. Verify the app again. For a machine site use `kitshn op site.rollback '{"cardId":"docs-card"}'`.
+- For a Site, check **Releases** after activation. A route can still await verification. If cleanup fails, keep the new Site active and retry the printed `release.activate` command with the same identity. Finish cleanup before another release.
 - Before you [move a Worker or Compose app to a site](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/places.md#move-an-app-to-a-site), export data and close previews. Keep the app key and omit `card`. The move can permanently delete Worker KV and Durable Object data.
 
 ## [Use kitshn from your terminal](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/local-cli.md)
@@ -151,16 +152,18 @@ kitshn asks wait ask-123 --timeout 300
 ```
 
 - Use `--input -` for JSON on stdin. Explain the purpose with `--intent`. A refusal or failure exits 1. Bad arguments exit 2.
-- If the CLI prints an `/ask/<askId>` link and exits 3, share that link with the approver. `asks wait` exits 3 while pending, 1 on denial or expiry, and 0 on approval. After approval, check for an automatic workflow retry. If none started, repeat the identical call once. Verify the actual effect.
-- For HTTP, POST JSON to `/op/<name>`. With a service token, supply `cf-access-client-id` and `cf-access-client-secret`. Use `x-kitshn-no-ask: 1` for background reads. For approval, send URI-encoded `x-kitshn-intent` and request a short window with `x-kitshn-ask-duration`. On `{ ok: false, askId }`, check `ask.read` before you retry.
+- If the CLI prints an `/ask/<askId>` link and exits 3, share that link with the approver. `asks wait` exits 3 while pending, 1 on denial or expiry, and 0 on approval. After approval, read `ask.read` and follow its next instruction. A workflow or detached Job can start automatically. Check its outcome before you repeat any call.
+- For HTTP, POST JSON to `/op/<name>`. With a service token, supply `cf-access-client-id` and `cf-access-client-secret`. Use `x-kitshn-no-ask: 1` for background reads. For approval, send URI-encoded `x-kitshn-intent` and request a short window with `x-kitshn-ask-duration`. On `{ ok: false, askId }`, check `ask.read` before you retry. If the reply includes `continuation`, keep it private. Send it as `_continuation` with the same input after approval. An anonymous approval works once.
 - For a JSON change over HTTP, send a unique `x-kitshn-request-id` such as a UUID. The map and CLI set it for you. If the reply is lost, check `kitshn op command.status '{"requestId":"your-request-id"}'` as the same Member. A confirmed map change includes its original result. A committed command can still have work in progress. Check the Job or release for the target's report. A missing or unknown result can mean the target ran. Verify it before acting again. Receipts last at least seven days and never contain credentials.
-- For MCP, use `kitshn mcp` over stdio or POST JSON-RPC to `/mcp`. Call `tools/list` and `tools/call`. Use `_intent` and `_duration` to explain a change and request a window such as `once`. Inspect `askUrl` even when `isError` is false. Use the CLI for raw files and Sessions. For a passkey, a person uses the map or `kitshn login --passkey` and `kitshn op ... --passkey`.
+- For MCP, use `kitshn mcp` over stdio or POST JSON-RPC to `/mcp`. Call `tools/list` and `tools/call`. Use `_intent` and `_duration` to explain a change and request a window such as `once`. Pass a unique `_requestId` for command recovery. Use the operation’s own `requestId` for organization and Site releases. Inspect `askUrl` even when `isError` is false. Use the CLI for raw files and Sessions. For a passkey, a person uses the map or `kitshn login --passkey` and `kitshn op ... --passkey`.
+
+A timed decision grants access beyond the immediate request. Check its targets, operations and expiry. Revoke the grant from the decision to withdraw its Wires together. A separate Wire can still grant access. Revocation cannot recall data that a process already read.
 
 ### On a joined machine
 
 Use `kitshn state` for the map, `kitshn inspect box` for diagnostics, `kitshn plugins` and `kitshn ops` for discovery, and `kitshn status` for the daemon. `kitshn mesh` lists local URLs such as `http://photos.kitshn.localhost:4783/`. Every local user can borrow the machine’s access. On shared machines, set `KITSHN_MESH_PORT=off` in the daemon service and restart it.
 
-On a joined machine, `kitshn skill install` installs the global skill. Inside a Git repo, `kitshn skill install --repo` writes a copy in `.claude/skills/kitshn`. Use `kitshn skill check` to compare versions.
+Use `kitshn skill show` to read the bundled guide offline. On a joined machine, `kitshn skill install` installs the global skill. Inside a Git repo, `kitshn skill install --repo` writes a copy in `.claude/skills/kitshn`. Use `kitshn skill check` to compare versions.
 
 ### Keep secrets off your disk: `kitshn vault`
 
