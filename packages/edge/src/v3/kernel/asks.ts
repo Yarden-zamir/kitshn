@@ -6,6 +6,7 @@ import {
   ASK_DURATIONS,
   EVERYONE_MEMBER_ID,
   LEVELS,
+  MissingError,
   RunOnTargetSchema,
   canUsePasskey,
   cardTarget,
@@ -326,27 +327,32 @@ export function askView(ask: store.Ask, graph: Graph, now: number, options?: Ask
       };
     });
   }
-  // Known limit: this checks a one-shot approval of the Ask's own requirements. A picked machine or Room, or the Wire
-  // of a timed approval, can still need a passkey at answer time; the page then retries on the passkey route in one
-  // click. Revisit if the page should follow each change of the strips.
+  // Known limit: this checks a one-shot approval of the Ask's own requirements. A picked machine or Room, the defaults
+  // of a first deploy (new Room, new Members, approved Wires), or the Wire of a timed approval can still need a passkey
+  // at answer time; the page then retries on the passkey route in one click. Revisit if the page should follow each
+  // change of the strips.
   const viewer = options?.viewer;
-  const approverNeedsPasskey =
-    viewer !== undefined &&
-    ask.state === "pending" &&
-    graph.members.get(viewer)?.kind === "leaf" &&
-    answerNeedsPasskey(
-      graph,
-      {
-        approver: viewer,
-        ask: {
-          caller: ask.caller as MemberId,
-          approverId: ask.approver as MemberId,
-          requirements: spec.requirements,
+  let approverNeedsPasskey = false;
+  if (viewer !== undefined && ask.state === "pending" && graph.members.get(viewer)?.kind === "leaf") {
+    try {
+      approverNeedsPasskey = answerNeedsPasskey(
+        graph,
+        {
+          approver: viewer,
+          ask: {
+            caller: ask.caller as MemberId,
+            approverId: ask.approver as MemberId,
+            requirements: spec.requirements,
+          },
         },
-      },
-      [],
-      now,
-    );
+        [],
+        now,
+      );
+    } catch (error) {
+      // A pending Ask whose card or Room was deleted stays readable in the queue (its card shows as an id).
+      if (!(error instanceof MissingError)) throw error;
+    }
+  }
   return {
     id: ask.id,
     caller: ask.caller,

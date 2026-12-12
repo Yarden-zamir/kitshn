@@ -8,6 +8,7 @@ import {
   OpTransportError,
   preparePasskeyOnClick,
   probePasskeySession,
+  resetPasskeySession,
   subscribeLoginPrompt,
   type PendingLogin,
 } from "./op.ts";
@@ -21,7 +22,10 @@ function mockFetch(body: unknown, status = 200) {
   return fetch;
 }
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  resetPasskeySession();
+  vi.unstubAllGlobals();
+});
 
 describe("callOp", () => {
   it("posts the input as JSON to /op/<name>", async () => {
@@ -202,6 +206,28 @@ describe("login prompts", () => {
     await probePasskeySession();
     expect(preparePasskeyOnClick()).toBeNull();
     expect(open).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not mark passkey login fresh when the popup closes without confirming, and resets on a blocked popup", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => redirect()),
+    );
+    await probePasskeySession();
+    const { open } = popupWindow(null);
+    await preparePasskeyOnClick();
+    expect(open).toHaveBeenCalledTimes(1);
+    // Closing without the ready message leaves state missing so a retry still opens the popup on click.
+    await preparePasskeyOnClick();
+    expect(open).toHaveBeenCalledTimes(2);
+
+    // If the popup is blocked, the state resets to unknown so the next click tries the op directly (e.g. after tab login).
+    vi.stubGlobal("window", { location: { origin: "https://kit.example.com" }, open: vi.fn(() => null) });
+    await expect(preparePasskeyOnClick()).rejects.toMatchObject({
+      status: 401,
+      message: expect.stringContaining("allow popups or open /op/passkey/start"),
+    });
+    expect(preparePasskeyOnClick()).toBeNull();
   });
 
   it("renews an expired plain session in the /api/auth/start popup and retries once", async () => {

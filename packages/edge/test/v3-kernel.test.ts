@@ -2538,6 +2538,33 @@ describe("rich askView", () => {
     const viaPasskey = await op(object, "ana", "ask.answer", once, { passkeyRoute: true, passkeyApp: true });
     expect(viaPasskey.body.ok).toBe(true);
   });
+
+  it("keeps pending Asks readable when their target card was deleted", async () => {
+    const object = await seed();
+    const deleteAsk = await op(object, "agent", "card.delete", { cardId: "app" });
+    const editAsk = await op(object, "agent", "card.set_data", { cardId: "app", notes: "stale" });
+    const editAskId = String(editAsk.body.askId);
+    expect(
+      (
+        await op(object, "ana", "ask.answer", {
+          askId: String(deleteAsk.body.askId),
+          answer: "approve",
+          duration: "once",
+          targetScope: "card",
+          opScope: "op",
+        })
+      ).body.ok,
+    ).toBe(true);
+    const pendingRes = await request(object, "ana", "/api/asks/pending");
+    expect(pendingRes.status).toBe(200);
+    const { asks: pending } = (await pendingRes.json()) as { asks: AskView[] };
+    const stale = pending.find((entry) => entry.id === editAskId);
+    expect(stale?.needsPasskey).toBe(false);
+    expect(stale?.cardName).toBe("app.txt");
+    const singleRes = await request(object, "ana", `/api/asks/${editAskId}`);
+    expect(singleRes.status).toBe(200);
+    expect(((await singleRes.json()) as AskView).needsPasskey).toBe(false);
+  });
 });
 
 describe("parity routes", () => {

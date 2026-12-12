@@ -21,7 +21,11 @@ import type { AskSource } from "./source.ts";
 export const UNDO_MS = 5_000;
 
 type Decision = "undo" | "commit" | "flush";
-type UndoWindow = { readonly askId: AskId; readonly decide: (decision: Decision) => void };
+type UndoWindow = {
+  readonly askId: AskId;
+  readonly decide: (decision: Decision) => void;
+  readonly setPaused: (paused: boolean) => void;
+};
 /** The open Undo window's toast. A notice never replaces it, so a failure of one Ask keeps the Undo of another. */
 type UndoToast = { readonly text: string; readonly askId: AskId } | null;
 /** A result or failure. `passkeyRetry`: retry the answer over the passkey route. */
@@ -181,16 +185,38 @@ export function AskApp({ askId, source, moveOf, deployOf }: AskAppProps) {
     startTransition(async () => {
       addOptimistic(optimistic);
       const decision = await new Promise<Decision>((resolve) => {
-        const timer = setTimeout(() => resolve("commit"), UNDO_MS);
+        let remaining = UNDO_MS;
+        let startedAt = Date.now();
+        let paused = loginPrompt !== null;
+        let done = false;
+        let timer: ReturnType<typeof setTimeout> | null = paused
+          ? null
+          : setTimeout(() => finish("commit"), remaining);
+        const finish = (value: Decision) => {
+          if (done) return;
+          done = true;
+          if (timer !== null) clearTimeout(timer);
+          timer = null;
+          resolve(value);
+        };
         undo.current = {
           askId: input.askId,
-          decide: (value) => {
-            clearTimeout(timer);
-            resolve(value);
+          decide: finish,
+          setPaused: (next) => {
+            if (done || paused === next) return;
+            paused = next;
+            if (next) {
+              if (timer !== null) clearTimeout(timer);
+              timer = null;
+              remaining = Math.max(0, remaining - (Date.now() - startedAt));
+            } else {
+              startedAt = Date.now();
+              timer = setTimeout(() => finish("commit"), remaining);
+            }
           },
         };
       });
-      undo.current = null;
+      if (undo.current?.askId === input.askId) undo.current = null;
       // Not a transition: one would wait for the send below, and keep a dead Undo next to a login prompt.
       setUndoToast((current) => (current?.askId === input.askId ? null : current));
       if (decision !== "undo") await send(input, false, decision === "flush");
@@ -213,14 +239,34 @@ export function AskApp({ askId, source, moveOf, deployOf }: AskAppProps) {
     });
   };
 
-  // The login prompt owns the toasts while it shows: no Undo competes with it, and the window commits as usual.
+  // Hold the Undo window open while a login prompt hides its toast, so the user never loses the chance to undo.
+  useEffect(() => {
+    undo.current?.setPaused(loginPrompt !== null);
+  }, [loginPrompt]);
   const shownUndo = loginPrompt === null ? undoToast : null;
   const ask = asks[queue.index];
-  // Check the passkey login before the click, so one click on a passkey answer opens the popup when it must.
+  const serverAsk = queue.asks[queue.index];
+  const busyRef = useRef(false);
+  busyRef.current = busy;
+  // Check the passkey login before the click, and again on tab return, so one click opens the popup when it must.
+  // Read `serverAsk` (not optimistic `ask`) and skip while busy so clicking Approve never re-probes mid-flight.
   const wantsPasskey =
-    (ask?.state.status === "pending" && ask.needsPasskey) || notice?.passkeyRetry !== undefined;
+    (serverAsk?.state.status === "pending" && serverAsk.needsPasskey) || notice?.passkeyRetry !== undefined;
   useEffect(() => {
-    if (wantsPasskey) source.probePasskey?.();
+    if (!wantsPasskey) return;
+    const probe = () => {
+      if (!busyRef.current) source.probePasskey?.();
+    };
+    probe();
+    const onVisible = () => {
+      if (document.visibilityState === "visible") probe();
+    };
+    window.addEventListener("focus", probe);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      window.removeEventListener("focus", probe);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
   }, [wantsPasskey, source]);
   const body =
     load.status === "loading" ? (

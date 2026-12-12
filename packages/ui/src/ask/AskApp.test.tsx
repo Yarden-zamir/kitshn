@@ -1,7 +1,7 @@
 import type { AskId, WireId } from "@kitshn/core/client";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { callOp, preparePasskeyOnClick, probePasskeySession } from "../lib/op.ts";
+import { callOp, preparePasskeyOnClick, probePasskeySession, resetPasskeySession } from "../lib/op.ts";
 import { AskApp, UNDO_MS } from "./AskApp.tsx";
 import { fakeSource, makeAsk, NOW } from "./fixture.ts";
 import type { AskView } from "./model.ts";
@@ -12,6 +12,7 @@ beforeEach(() => {
   vi.setSystemTime(NOW);
 });
 afterEach(() => {
+  resetPasskeySession();
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -308,15 +309,54 @@ describe("AskApp", () => {
     expect(screen.getByText("This answer needs a passkey.")).toBeTruthy();
     expect(screen.getAllByRole("button", { name: "Undo" })).toHaveLength(1);
 
-    // The passkey retry of Ask 1 waits on the login prompt, which hides the Undo of Ask 2.
+    // The passkey retry of Ask 1 waits on the login prompt, which hides and pauses the Undo of Ask 2.
     await press("Confirm with passkey");
     expect(screen.getByText("Your passkey confirmation is needed to finish this action.")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
+    // While the login prompt is open, Ask 2's Undo window stays paused instead of committing behind the prompt.
+    await wait(UNDO_MS);
+    expect(source.answer).toHaveBeenCalledTimes(2);
+    // Dismissing the prompt brings Ask 2's Undo back so the user can still undo or let it commit.
+    await press("Dismiss");
+    expect(screen.getByRole("button", { name: "Undo" })).toBeTruthy();
     await wait(UNDO_MS);
     expect(source.answer).toHaveBeenLastCalledWith(expect.objectContaining({ askId: "ask-2" }), {
       passkey: false,
       keepalive: false,
     });
+  });
+
+  it("recovers cleanly after a blocked popup, and re-probes on focus when a passkey Ask stays open", async () => {
+    const fetch = vi.fn(async () => redirect());
+    vi.stubGlobal("fetch", fetch);
+    const open = vi.spyOn(window, "open").mockReturnValue(null);
+    const { source } = await mount([makeAsk({ needsPasskey: true })], true);
+    expect(fetch).toHaveBeenCalledTimes(1);
+
+    // Blocked popup shows the new-tab advice and leaves the Ask pending.
+    await press(/^Approve/);
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(screen.getByText(/allow popups or open \/op\/passkey\/start/)).toBeTruthy();
+    expect(source.answer).not.toHaveBeenCalled();
+
+    // After signing in in another tab, the very next Approve sends the answer directly without failing a second time.
+    await press(/^Approve/);
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(source.answer).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ answer: "approve" }), {
+      passkey: true,
+      keepalive: false,
+    });
+    expect(status()).toBe("APPROVED");
+
+    // Re-probing on window focus refreshes a stale cookie for the next passkey Ask.
+    const second = makeAsk({ id: "ask-2" as AskId, needsPasskey: true });
+    fetch.mockClear();
+    await mount([second], true);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    expect(fetch).toHaveBeenCalledTimes(2);
   });
 
   it("renders no native title and no <select>", async () => {

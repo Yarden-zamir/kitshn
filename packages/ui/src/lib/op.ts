@@ -74,11 +74,16 @@ const LOGINS = {
  */
 function openLoginPopup(kind: LoginPromptKind, onOpen?: (close: () => void) => void): Promise<void> {
   const spec = LOGINS[kind];
+  let confirmed = false;
   return new Promise<void>((resolve, reject) => {
     const fail = (message: string) => reject(new OpTransportError(401, message));
     if (typeof window === "undefined" || typeof window.open !== "function") return fail(spec.unavailable);
     const popup = window.open(`${spec.startPath}?popup=1`, spec.channel, "popup,width=520,height=680");
-    if (popup === null) return fail(spec.blocked);
+    if (popup === null) {
+      // A blocked popup leaves the user to sign in via a new tab, so let the next click try the op directly.
+      if (kind === "passkey") passkeyLogin = "unknown";
+      return fail(spec.blocked);
+    }
     let settled = false;
     let closeGrace: ReturnType<typeof setTimeout> | null = null;
     // Also listen over same-origin BroadcastChannel so the handshake still completes if an IdP sets COOP and severs window.opener.
@@ -108,10 +113,14 @@ function openLoginPopup(kind: LoginPromptKind, onOpen?: (close: () => void) => v
       finish(message);
     };
     const isReady = (data: unknown) => isRecord(data) && data["type"] === spec.readyMessage;
-    const onMessage = (event: MessageEvent) => {
-      if (event.origin === window.location.origin && isReady(event.data)) finish();
+    const ready = () => {
+      confirmed = true;
+      finish();
     };
-    if (channel !== null) channel.onmessage = (event: MessageEvent) => isReady(event.data) && finish();
+    const onMessage = (event: MessageEvent) => {
+      if (event.origin === window.location.origin && isReady(event.data)) ready();
+    };
+    if (channel !== null) channel.onmessage = (event: MessageEvent) => isReady(event.data) && ready();
     window.addEventListener("message", onMessage);
     const poll = setInterval(() => {
       if (popup.closed && closeGrace === null) {
@@ -123,7 +132,7 @@ function openLoginPopup(kind: LoginPromptKind, onOpen?: (close: () => void) => v
     onOpen?.(() => shut(spec.cancelled));
   }).then(
     () => {
-      if (kind === "passkey") passkeyLogin = "fresh";
+      if (kind === "passkey" && confirmed) passkeyLogin = "fresh";
       settleWaiting(kind, null);
     },
     (error: Error) => {
@@ -141,6 +150,11 @@ export const promptPasskeyLogin = () => openLoginPopup("passkey");
  * to the passkey login), or `unknown`. Only `preparePasskeyOnClick` reads it.
  */
 let passkeyLogin: "fresh" | "missing" | "unknown" = "unknown";
+
+/** Clears the cached passkey check state (tests). */
+export const resetPasskeySession = () => {
+  passkeyLogin = "unknown";
+};
 
 /**
  * Checks the passkey Access cookie in the background, so the next click on a passkey action knows whether it needs
@@ -310,6 +324,7 @@ export async function fetchWithAuthRedirect(
   if (!isRedirectResponse(first)) return first;
   await waitForLogin(passkey ? "passkey" : "session", requestInit.signal);
   const second = await fetch(url, requestInit);
+  if (passkey) passkeyLogin = isRedirectResponse(second) ? "missing" : "fresh";
   if (isRedirectResponse(second)) {
     throw new OpTransportError(
       401,
