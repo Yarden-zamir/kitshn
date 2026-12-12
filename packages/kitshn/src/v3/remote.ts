@@ -9,7 +9,7 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import { constants, tmpdir } from "node:os";
-import { basename, dirname, join, posix, resolve, win32 } from "node:path";
+import { dirname, join, posix, resolve, win32 } from "node:path";
 import type { Writable } from "node:stream";
 import { CliError, errorText, fail } from "../cli-error.ts";
 import { hasOidc, opClient, serviceToken, type CallOptions, type Fetch, type OpClient } from "./client.ts";
@@ -814,9 +814,10 @@ const onWindows = (place: Place, path: string) => place.os?.startsWith("win32") 
 /** The remote argv that writes `path` (a file or a folder) as a tar stream on stdout. */
 export function tarCreate(path: string, windows = isWindowsPath(path)): string[] {
   const paths = windows ? win32 : posix;
-  const name = paths.basename(path);
-  // A root (`/`, `C:\`) has no name: tar packs the whole folder.
-  return ["tar", "-cf", "-", "-C", paths.dirname(path), name === "" ? "." : name];
+  // `parse` handles POSIX roots (`/`), Windows drive roots (`C:\`, `C:`) and UNC share roots (`\\server\share`):
+  // all have an empty `base`, so tar packs the whole folder with `.`.
+  const { dir, base } = paths.parse(path);
+  return ["tar", "-cf", "-", "-C", dir || ".", base || "."];
 }
 
 /** A remote command, and the variables that it reads. */
@@ -834,6 +835,7 @@ export interface RemoteCommand {
  */
 export function tarExtract(dir: string, windows = isWindowsPath(dir)): RemoteCommand {
   if (!windows) return { argv: ["sh", "-c", 'mkdir -p -- "$1" && exec tar -xf - -C "$1"', "kitshn-cp", dir] };
+  if (/["\0\r\n]/.test(dir)) throw new CliError("a Windows folder path cannot hold quotes or line breaks.");
   const folder = dir.replaceAll("/", "\\");
   // A `\` before the closing quote would escape it for tar: `C:\dir\` becomes `C:\dir\.`.
   const quoted = `"${folder.endsWith("\\") ? `${folder}.` : folder}"`;
@@ -977,7 +979,8 @@ export async function cp(remote: Remote, from: string, to: string) {
     let produced: Promise<number>;
     let stopReading: () => void;
     if (readSession === null) {
-      const tar = spawn("tar", ["-cf", "-", "-C", dirname(source.path), basename(source.path)], {
+      const [, ...tarArgs] = tarCreate(source.path, process.platform === "win32");
+      const tar = spawn("tar", tarArgs, {
         stdio: ["ignore", "pipe", "inherit"],
       });
       produced = exitOf(tar, missingTar);

@@ -275,21 +275,24 @@ describe.skipIf(process.platform === "win32")("Jobs and the job-shim", { timeout
     expect(size).toBe(2_000_000);
   });
 
-  it("stays until the daemon read the last output, however long a slow Session takes after the program ended", async () => {
+  it("stays until the daemon handles exit, however long a slow Session stalls after exit.json", async () => {
     // K-641: on Windows a named pipe holds megabytes that the daemon has not read when the program ends. The shim
-    // waits for the daemon to close the socket, so a Session that takes its time still gets every byte and the code.
+    // writes `exit` without closing and waits for the daemon to close the socket after handling `exit`.
+    // 10 KiB fits in one frame so the program always finishes and writes `exit.json` while the first chunk is stalled,
+    // proving deterministically on macOS and Linux that the shim stays alive past any 2 s grace.
     const folder = tempFolder();
-    const shim = await readyShim(folder, { jobId: "slow", ...sh("head -c 3000000 /dev/zero") });
+    const shim = await readyShim(folder, { jobId: "slow-small", ...sh("head -c 10000 /dev/zero") });
     let size = 0;
-    let stalled = false;
     let aliveAfterStall = false;
     const seen: ShimExit[] = [];
-    const sink: JobSink = {
+    const handle = new JobHandle(J("slow-small"), folder, () => {});
+    handle.attach({
       async output(bytes) {
-        // Once the program ended and the shim wrote its end, the Session stops taking output for longer than any
-        // grace that the shim could have.
-        if (!stalled && existsSync(join(folder, JOB_FILES.exit))) {
-          stalled = true;
+        if (size === 0) {
+          const deadline = Date.now() + 2000;
+          while (!existsSync(join(folder, JOB_FILES.exit)) && Date.now() < deadline)
+            await new Promise((resolve) => setTimeout(resolve, 20));
+          expect(existsSync(join(folder, JOB_FILES.exit))).toBe(true);
           await new Promise((resolve) => setTimeout(resolve, 2500));
           aliveAfterStall = shim.exitCode === null;
         }
@@ -297,17 +300,40 @@ describe.skipIf(process.platform === "win32")("Jobs and the job-shim", { timeout
       },
       exit: (end) => void seen.push(end),
       replaced() {},
-    };
+    });
+    expect(await handle.connect()).toBe(true);
+    expect(await handle.ended).toMatchObject({ code: 0 });
+    expect(aliveAfterStall).toBe(true);
+    expect(size).toBe(10_000);
+    expect(seen).toEqual([expect.objectContaining({ code: 0 })]);
+    expect(seen[0]!.error).toBeUndefined();
+    await shim.exited;
+  });
+
+  it("drains multi-megabyte output through a stalled Session with code 0 and no error", async () => {
+    const folder = tempFolder();
+    const shim = await readyShim(folder, { jobId: "slow", ...sh("head -c 3000000 /dev/zero") });
+    let size = 0;
+    let stalled = false;
+    const seen: ShimExit[] = [];
     const handle = new JobHandle(J("slow"), folder, () => {});
-    handle.attach(sink);
+    handle.attach({
+      async output(bytes) {
+        if (!stalled) {
+          stalled = true;
+          await new Promise((resolve) => setTimeout(resolve, 1000));
+        }
+        size += bytes.byteLength;
+      },
+      exit: (end) => void seen.push(end),
+      replaced() {},
+    });
     expect(await handle.connect()).toBe(true);
     expect(await handle.ended).toMatchObject({ code: 0 });
     expect(stalled).toBe(true);
-    expect(aliveAfterStall).toBe(true);
     expect(size).toBe(3_000_000);
     expect(seen).toEqual([expect.objectContaining({ code: 0 })]);
     expect(seen[0]!.error).toBeUndefined();
-    // The daemon closed the socket after `exit`, so the shim goes.
     await shim.exited;
   });
 

@@ -686,6 +686,15 @@ describe("kitshn cp", () => {
     const bin = "C:\\Program Files (x86)\\Halfling\\Bin";
     expect(tarCreate(dll)).toEqual(["tar", "-cf", "-", "-C", bin, "HalflingCore.dll"]);
     expect(tarCreate("C:\\")).toEqual(["tar", "-cf", "-", "-C", "C:\\", "."]);
+    expect(tarCreate("\\\\server\\share")).toEqual(["tar", "-cf", "-", "-C", "\\\\server\\share", "."]);
+    expect(tarCreate("\\\\server\\share\\file")).toEqual([
+      "tar",
+      "-cf",
+      "-",
+      "-C",
+      "\\\\server\\share\\",
+      "file",
+    ]);
     expect(tarCreate("D:/games/save")).toEqual(["tar", "-cf", "-", "-C", "D:/games", "save"]);
     // A relative path holds no sign of Windows: the os of the machine says it.
     expect(tarCreate("logs\\today.txt", false)).toEqual(["tar", "-cf", "-", "-C", ".", "logs\\today.txt"]);
@@ -705,6 +714,7 @@ describe("kitshn cp", () => {
     expect(tarExtract("C:\\Users\\me\\hc cp")).toEqual(into('"C:\\Users\\me\\hc cp"'));
     expect(tarExtract("C:/Users/me/")).toEqual(into('"C:\\Users\\me\\."'));
     expect(tarExtract("out", true)).toEqual(into('"out"'));
+    expect(() => tarExtract('C:\\bad"dir', true)).toThrow("quotes or line breaks");
   });
 
   it("unpacks on a Windows machine with cmd, by the os that its daemon reports, and packs by Windows rules", async () => {

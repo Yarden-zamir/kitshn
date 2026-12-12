@@ -432,10 +432,11 @@ export async function runJobShim(folder: string): Promise<void> {
   const last = current as Socket | null;
   if (last !== null && !last.destroyed) {
     // K-641: the output can still sit in the socket (megabytes in a Windows named pipe) while the daemon waits for
-    // the credit of a slow Session. The shim waits until the daemon closes the socket after `exit`, or goes away:
-    // a timer here cut that output and the Session still ended with code 0.
+    // the credit of a slow Session. Write `exit` without closing so the daemon's socket does not auto-close on FIN
+    // while its read queue is paused; wait until the daemon closes the socket after handling `exit` (or goes away).
     const closed = new Promise((resolve) => last.once("close", resolve));
-    last.end(exitFrame(ended));
+    last.resume();
+    last.write(exitFrame(ended));
     await closed;
   }
   server.close();

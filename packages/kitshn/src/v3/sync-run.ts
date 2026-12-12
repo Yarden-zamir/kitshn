@@ -269,6 +269,10 @@ async function copyBack(
       tar.stdin!.end();
     }
     const unpackCode = await unpacked;
+    if (exit.error !== undefined) {
+      io.err(`kitshn: the machine could not pack --out: ${exit.error}`);
+      return EXIT.remote;
+    }
     const packCode = exitCodeOf(exit);
     if (packCode !== 0) {
       io.err(`kitshn: the machine could not pack --out (exit ${packCode}).`);

@@ -150,6 +150,7 @@ export class JobHandle {
   #socket: Socket | null = null;
   #sink: JobSink | null = null;
   #ended: ShimExit | null = null;
+  #pendingSignal: SignalName | null = null;
   #settle: (exit: ShimExit) => void = () => {};
   /** The end of the process. */
   readonly ended: Promise<ShimExit>;
@@ -173,6 +174,11 @@ export class JobHandle {
       socket.once("error", () => resolve(false));
       socket.once("connect", () => {
         this.#socket = socket;
+        const pending = this.#pendingSignal;
+        if (pending !== null) {
+          this.#pendingSignal = null;
+          void this.#write({ channel: "signal", stream: 0, name: pending });
+        }
         resolve(true);
         this.#read(socket);
       });
@@ -291,6 +297,13 @@ export class JobHandle {
   }
 
   signal(name: SignalName): Promise<void> {
+    if (this.#ended !== null) return Promise.resolve();
+    if (this.#socket === null || this.#socket.destroyed) {
+      // If the shim socket broke while the program is still running, keep the signal so `recheck()` delivers it on
+      // reconnect instead of letting an orphaned program run on after its Session ended.
+      this.#pendingSignal = name;
+      return Promise.resolve();
+    }
     return this.#write({ channel: "signal", stream: 0, name });
   }
 

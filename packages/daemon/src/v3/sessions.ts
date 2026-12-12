@@ -640,6 +640,8 @@ function opSession(session: Session, host: PluginHost, spec: Extract<JobSpec, { 
   };
   if (route.kind === "builtIn") {
     const input = sessionInput(session);
+    // Widen built-in op stdin (such as `kitshn send`) to 1 MiB too; older clients treat the credit as any other grant.
+    session.grant(0, STREAM_WINDOW_EXTRA);
     route
       .open(context, {
         write: (bytes, output) => session.write(0, output, bytes),
