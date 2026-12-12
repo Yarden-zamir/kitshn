@@ -2,13 +2,25 @@
 import { createServer, request, type IncomingMessage, type ServerResponse } from "node:http";
 import { connect, type Socket } from "node:net";
 import type { CardId } from "@kitshn/core/client";
-import { type AccessTable, type GrantTable, verifyVisitor, ACCESS_TOKEN_HEADER } from "./grants.ts";
+import {
+  type AccessTable,
+  type GrantTable,
+  accessKeys,
+  verifyVisitor,
+  ACCESS_TOKEN_HEADER,
+} from "./grants.ts";
 import type { Exposure } from "./protocol.ts";
 
 type Route = Extract<Exposure, { kind: "tunnel" }>;
 type Routes = () => readonly Route[];
 
-export async function tunnelGate(grants: GrantTable, access: AccessTable, routes: Routes, port: number) {
+export async function tunnelGate(
+  grants: GrantTable,
+  access: AccessTable,
+  routes: Routes,
+  port: number,
+  keys = accessKeys,
+) {
   const active = new Map<Socket, Set<CardId>>();
   const authorize = async (req: IncomingMessage) => {
     const hostname = req.headers.host?.split(":")[0]?.toLowerCase();
@@ -21,7 +33,7 @@ export async function tunnelGate(grants: GrantTable, access: AccessTable, routes
     const token = req.headers[ACCESS_TOKEN_HEADER];
     const visitor =
       typeof token === "string"
-        ? await verifyVisitor(access, cardId, { [ACCESS_TOKEN_HEADER]: token })
+        ? await verifyVisitor(access, cardId, { [ACCESS_TOKEN_HEADER]: token }, keys)
         : null;
     if (!grants.check(cardId, grants.resolve(visitor), "view").allowed) return null;
     if (!grants.get(cardId)?.tunnelHosts?.includes(hostname)) return null;
@@ -97,12 +109,11 @@ export async function tunnelGate(grants: GrantTable, access: AccessTable, routes
   });
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("No port for tunnel access checks.");
-  const offAccess = access.onChange(() => {
-    for (const socket of active.keys()) socket.destroy();
-  });
-  const off = grants.onChange((changed) => {
+  const closeChanged = (changed: readonly CardId[]) => {
     for (const [socket, cards] of active) if (changed.some((id) => cards.has(id))) socket.destroy();
-  });
+  };
+  const offAccess = access.onChange(closeChanged);
+  const off = grants.onChange(closeChanged);
   return {
     port: address.port,
     stop() {

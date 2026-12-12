@@ -594,6 +594,7 @@ export class Connection {
         if (deps.policy) {
           const { policy, tables, places } = message;
           if (!policy || !places || !this.#leased) return;
+          deps.access.requestCheck = () => this.#send({ type: "policy-refresh", checkAccess: true });
           this.#refreshAt = Math.min(Date.now() + POLICY_REFRESH_MS, policy.expiresAt - KEEPALIVE_MS);
           void deps.policy
             .apply(policy, { tables, places, peers: policy.peers, revoked: policy.revoked })
