@@ -20,7 +20,7 @@ import {
   tarCreate,
   tarExtract,
 } from "./remote.ts";
-import { Session, dialOf, sessionKey } from "./session.ts";
+import { Session, dialOf, relayProblem, sessionKey } from "./session.ts";
 import { runSshShim, sshShimArgs } from "./ssh-shim.ts";
 import {
   ask,
@@ -1294,6 +1294,50 @@ describe("Sessions of a GitHub Actions run", () => {
     expect(lines.at(-1)).toContain(
       "kitshn refused the Session relay (HTTP 403): A pull request run waits for an owner.",
     );
+    await server?.close();
+    const spent = {
+      json: { ok: false, error: { code: "refused", message: "No such Pass for you." } },
+      status: 404,
+    };
+    expect(await inActions(["run", "box", "--", "ls"], failing(), spent)).toBe(EXIT.remote);
+    expect(lines.at(-1)).toContain("A Pass lives 60 s and opens one Session");
+    await server?.close();
+    // An older Worker without `/deploy/session` answers a non-JSON HTML 404 or redirect, or the probe fails to connect.
+    expect(
+      await relayProblem(
+        "wss://kit.example.com/deploy/session?pass=p",
+        { authorization: "Bearer gh-jwt" },
+        async () => new Response("<html>not found</html>", { status: 404 }),
+        "place-1",
+      ),
+    ).toContain("has no Session relay for GitHub Actions (HTTP 404)");
+    expect(
+      await relayProblem(
+        "wss://kit.example.com/deploy/session?pass=p",
+        { authorization: "Bearer gh-jwt" },
+        async () => {
+          throw new Error("connection reset");
+        },
+        "place-1",
+      ),
+    ).toBe("kit.example.com does not answer (connection reset).");
+    // A drop after `nonce` already upgraded, so the CLI does not probe a spent Pass.
+    const dropAfterNonce = (): FakeMachine => {
+      const machine = fakeMachine(echoJob(0));
+      return {
+        ...machine,
+        open: (_url, _headers, events) => {
+          setImmediate(() => {
+            events.text(JSON.stringify({ type: "nonce", nonce: "n1" }));
+            events.closed(1006, "");
+          });
+          return { send: () => {}, close: () => {} };
+        },
+      };
+    };
+    expect(await inActions(["run", "box", "--", "ls"], dropAfterNonce(), spent)).toBe(EXIT.remote);
+    expect(server!.calls.some((call) => call.path === "/deploy/session")).toBe(false);
+    expect(lines.at(-1)).toContain("the Session closed (1006).");
   });
 });
 

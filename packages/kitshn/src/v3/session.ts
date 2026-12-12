@@ -213,8 +213,9 @@ export class Session {
         failed: (message) => (failure = message),
         closed: (code, reason) => {
           if (phase === "open") return session!.#closed(code, reason);
-          // 1006: the dial failed (no HTTP 101). Any other code is the endpoint closing the Session.
-          if (code !== 1006) return reject(new SessionError(closeText(code, reason)));
+          // 1006 before the nonce: the dial failed (no HTTP 101). After `nonce` (phase `ready`), the socket already
+          // upgraded and the daemon may have redeemed the Pass, so probing the relay would only see a spent Pass.
+          if (code !== 1006 || phase !== "nonce") return reject(new SessionError(closeText(code, reason)));
           void problem(failure).then(
             (text) => reject(new SessionError(text)),
             (error: unknown) => reject(new SessionError(errorText(error))),
@@ -384,6 +385,8 @@ export async function relayProblem(
   const message = isRecord(error) && typeof error["message"] === "string" ? error["message"] : null;
   if (message === null)
     return `the kitshn at ${probe.host} has no Session relay for GitHub Actions (HTTP ${response.status}). Update kitshn, so its Worker serves ${probe.pathname}.`;
+  if (response.status === 404)
+    return `kitshn refused the Session relay (HTTP 404): ${message} A Pass lives 60 s and opens one Session, so the dial may have timed out or already reached ${placeId}.`;
   return `kitshn refused the Session relay (HTTP ${response.status}): ${message}`;
 }
 

@@ -872,20 +872,24 @@ export async function relaySession(
   const pass = url.searchParams.get(PASS_PARAM);
   if (pass === null || pass === "") return refuse(400, `Send the Pass in ?${PASS_PARAM}=.`);
   const identity = await verify(request, scope);
-  if (identity === null)
+  if (identity === null) {
+    const hasAuth = request.headers.get("authorization") !== null;
     return refuse(
       401,
       scope === "deploy"
-        ? "Send the GitHub Actions OIDC token of this run as a Bearer token."
+        ? hasAuth
+          ? "GitHub Actions OIDC token was refused (check audience, expiry, and repo owner)."
+          : "Send the GitHub Actions OIDC token of this run as a Bearer token."
         : "Sign in first.",
     );
+  }
   // H2: Access bypasses `/deploy`, so only a repo token acts there, never an Access login.
   if (scope === "deploy" && identity.verifier !== "repo")
     return refuse(403, `${DEPLOY_SESSION_PATH} takes a GitHub Actions OIDC token only.`);
   const target = await stub.sessionRelay(toForwardedCaller(identity, false), pass);
   if (!target.ok) return refuse(target.status, target.message);
   // Last, so a plain GET learns why the relay refuses a dial; Node names no status when a WebSocket fails (the CLI's
-  // `relayProblem`). The read above changes nothing.
+  // `relayProblem`). The read above consumes no Pass and dials nothing.
   if (request.headers.get("upgrade")?.toLowerCase() !== "websocket")
     return refuse(426, "Expected a WebSocket.");
   const headers = new Headers();
