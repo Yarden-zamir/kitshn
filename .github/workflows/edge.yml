@@ -126,6 +126,7 @@ jobs:
         run: |
           pnpm run build
           pnpm pack --out dist/kitshn.tgz
+      - run: node scripts/check-app-skill-package.ts
       - uses: actions/download-artifact@v8
         with:
           artifact-ids: ${{ needs.check.outputs.worker || 'missing' }}

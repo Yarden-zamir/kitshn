@@ -12,6 +12,7 @@ kitshn v3 runs on `main`. Start here:
 ## Using kitshn
 
 - Add kitshn to an app repo: the agent skill [packages/kitshn/skill/SKILL.md](../packages/kitshn/skill/SKILL.md). On a joined machine, `kitshn skill install` installs it for coding agents.
+- [Deploy an app from a repo](user/deploy-app.md)
 - [Cards and their capabilities](user/cards.md): the card panel, adding and removing capabilities, the secrets and values of any card, and places on the map.
 - [Active Sites](user/active-sites.md): shared state, rows, SQL, uploads, live updates, hooks and op buttons on a `site` card, with no server. Five copy-paste apps.
 - [Proxy cards](user/proxies.md): call an outside API, such as the Anthropic API, with a key that stays a secret of a card. Machines reach it on the loopback mesh.
