@@ -385,7 +385,7 @@ A machine is a `place` card. Name it by its machine name or its card id. Each co
 
 - `run`, `ssh` and `cp` exit with the remote exit code; a failure of kitshn itself exits 255, as ssh does. An Ask still exits 3.
 - The first Ctrl-C sends INT to the command; a second one closes the Session, which stops it.
-- Bytes flow in a Session: one WebSocket straight to the machine's session host (`kitshn-s-<placeId>.<zone>`). It needs `KITSHN_TOKEN` or a `kitshn login`; an attested agent on a joined machine goes through its daemon. A GitHub Actions run has no Session: use `kitshn run --json`. When the dial fails, the CLI says why (no session host yet, Access refused, the tunnel is down).
+- Bytes flow in a Session: one WebSocket straight to the machine's session host (`kitshn-s-<placeId>.<zone>`). It needs `KITSHN_TOKEN` or a `kitshn login`; an attested agent on a joined machine goes through its daemon. A GitHub Actions run (`permissions: id-token: write`) opens its Sessions through `/deploy/session` of its `--server` with its OIDC token, so a deploy with a build and `kitshn run` work there too. When the dial fails, the CLI says why (no session host yet, Access or kitshn refused, the tunnel or the daemon is down).
 
 ### Approvals: `/ask/<askId>` and exit code 3
 

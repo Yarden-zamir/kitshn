@@ -43,12 +43,20 @@ import { backupPassword } from "../src/v3/kernel/backup.ts";
 import { secretsKey, writeSecret } from "../src/v3/kernel/secrets.ts";
 import { redeemPass } from "../src/v3/kernel/passes.ts";
 import { CONNECT_PING, V3_PROTOCOL } from "../../daemon/src/v3/protocol.ts";
-import { exportSessionJwk, jwkThumbprint, newSessionKey, proveSession, type MemberId } from "@kitshn/core";
+import {
+  exportSessionJwk,
+  jwkThumbprint,
+  newSessionKey,
+  passHash,
+  proveSession,
+  type MemberId,
+} from "@kitshn/core";
 import { subscriberCaller } from "../src/v3/kernel/event-ops.ts";
 import type { V3State } from "../src/v3/kernel/state.ts";
 import type { PluginsList, StateSummary } from "../src/v3/shared/reads.ts";
-import { routeKernel } from "../src/v3/kernel/router.ts";
-import worker, { ProductionKitshnV3, type V3Env, v3Verifier } from "../src/v3/worker.ts";
+import { routeKernel, type Verify } from "../src/v3/kernel/router.ts";
+import type { VerifiedIdentity } from "../src/v3/plugins/contract.ts";
+import worker, { ProductionKitshnV3, type V3Env, relaySession, v3Verifier } from "../src/v3/worker.ts";
 import { getMeta, putMeta, stateRows } from "../src/v3/db/store.ts";
 import { SIGNED_OUT_KEY } from "../src/v3/kernel/content.ts";
 import { INPUT_HEADER } from "../src/v3/kernel/do.ts";
@@ -4450,6 +4458,100 @@ describe("exec ops, Passes and Sessions (#401)", () => {
     } finally {
       spy.mockRestore();
       await inObject((sql) => sql.exec("DELETE FROM secrets WHERE name = 'session-relay-token'"));
+      daemon.socket.close();
+    }
+  });
+
+  it("relays the Session of a GitHub Actions run on /deploy/session, with its OIDC token only", async () => {
+    const daemon = await execDaemon();
+    const relayed: Request[] = [];
+    const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      relayed.push(new Request(input, init));
+      return new Response("relayed");
+    });
+    const shop: VerifiedIdentity = {
+      verifier: "repo",
+      externalId: "acme/shop",
+      passkeyApp: false,
+      preview: false,
+    };
+    try {
+      await inObject(async (sql) => {
+        writeSecret(
+          sql,
+          await secretsKey(String(v3Env.KITSHN_STORES_KEY)),
+          "session-relay-token",
+          JSON.stringify({ id: "st-relay", clientId: "relay.access", clientSecret: "relay-secret" }),
+        );
+        putMember(sql, {
+          id: "repo:acme/shop",
+          kind: "leaf",
+          verifier: "repo",
+          externalId: "acme/shop",
+          body: { name: "acme/shop" },
+        });
+      });
+      const { thumbprint } = await sessionKey();
+      const grant = (
+        await op("owner", "exec.run", { cardId: "vps-1", argv: ["sh"], stdin: true, key: thumbprint })
+      ).body.data as { pass: string };
+      // The Pass of a deploy: `deploy.start` answers one to the repo that called it.
+      const hash = await passHash(grant.pass);
+      await inObject((sql) => sql.exec("UPDATE passes SET caller = 'repo:acme/shop' WHERE hash = ?", hash));
+      const path = `/deploy/session?pass=${encodeURIComponent(grant.pass)}`;
+      const upgrade = {
+        upgrade: "websocket",
+        "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==",
+        authorization: "Bearer gh-jwt",
+        cookie: "CF_Authorization=x",
+      };
+      // Access bypasses `/deploy`: a person's token or the dev identity never acts there.
+      const githubEnv = { ...v3Env, DEPLOY_OWNER_IDS: "7" };
+      expect((await worker.fetch(await request("owner", path, { headers: upgrade }), githubEnv)).status).toBe(
+        401,
+      );
+      expect((await send("dev", path, { headers: upgrade })).status).toBe(401);
+      const scopes: unknown[] = [];
+      const as =
+        (identity: VerifiedIdentity | null): Verify =>
+        async (_, scope) => {
+          scopes.push(scope);
+          return identity;
+        };
+      const stub = v3Env.KITSHN.getByName("kitshn");
+      const relay = (verify: Verify, headers: Record<string, string> = upgrade) =>
+        relaySession(new Request(`https://${HOST}${path}`, { headers }), stub, verify, "deploy");
+      expect((await relay(as(null))).status).toBe(401);
+      // H2, also for a verifier that would take a login on a deploy path.
+      expect((await relay(as({ ...shop, verifier: "person", externalId: "owner@example.com" }))).status).toBe(
+        403,
+      );
+      // Only the repo that holds the Pass gets the relay.
+      expect((await relay(as({ ...shop, externalId: "acme/other" }))).status).toBe(404);
+      expect((await relay(as(shop), { ...upgrade, origin: "https://evil.example" })).status).toBe(403);
+      // A plain GET tells the CLI why a dial would fail: here it would pass.
+      const { upgrade: _, ...plain } = upgrade;
+      expect((await relay(as(shop), plain)).status).toBe(426);
+      expect(relayed).toEqual([]);
+      expect(await (await relay(as(shop))).text()).toBe("relayed");
+      expect(scopes.every((scope) => scope === "deploy")).toBe(true);
+      const [out] = relayed;
+      expect(out?.url).toBe(
+        `https://kitshn-s-vps-1.example.com/session?pass=${encodeURIComponent(grant.pass)}`,
+      );
+      // The OIDC token and the cookie stay behind; the daemon sees the relay's own service token.
+      expect(Object.fromEntries(out!.headers)).toEqual({
+        upgrade: "websocket",
+        "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==",
+        "cf-access-client-id": "relay.access",
+        "cf-access-client-secret": "relay-secret",
+      });
+    } finally {
+      spy.mockRestore();
+      await inObject((sql) => {
+        sql.exec("DELETE FROM secrets WHERE name = 'session-relay-token'");
+        deleteMember(sql, "repo:acme/shop");
+      });
       daemon.socket.close();
     }
   });

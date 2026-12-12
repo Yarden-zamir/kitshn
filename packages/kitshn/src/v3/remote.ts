@@ -12,7 +12,15 @@ import { constants, tmpdir } from "node:os";
 import { basename, dirname, join, posix, resolve } from "node:path";
 import type { Writable } from "node:stream";
 import { CliError, errorText, fail } from "../cli-error.ts";
-import { hasOidc, opClient, serviceToken, type CallOptions, type Fetch, type OpClient } from "./client.ts";
+import {
+  credentials,
+  hasOidc,
+  opClient,
+  serviceToken,
+  type CallOptions,
+  type Fetch,
+  type OpClient,
+} from "./client.ts";
 import { EXIT, callData, isRecord, usage, type CliIo, type LocalSignal } from "./common.ts";
 import { linuxPackageManager, onPath, opensshClientMissing } from "./install-hint.ts";
 import {
@@ -29,8 +37,10 @@ import {
   SessionError,
   bridgeDial,
   closeText,
+  dialOf,
   directProblem,
   pumpJob,
+  relayProblem,
   sessionKey,
   webSocket,
   type JobExit,
@@ -254,7 +264,11 @@ async function cardOf(client: OpClient, target: string): Promise<string> {
 
 // ── Sessions ────────────────────────────────────────────────────────────────
 
-/** How this caller reaches a session host: the link socket of the daemon, a service token, or a person's login. */
+/**
+ * How this caller reaches a session host: the link socket of the daemon, a service token, the `/deploy/session` relay
+ * for a GitHub Actions run, or a person's login. Neither Access app of a session host or of `/session` takes a GitHub
+ * token, so a run dials the relay with the OIDC token of the same `--server` origin that its ops use (K-811, K-1209).
+ */
 export async function sessionRoute(remote: Remote): Promise<SessionRoute> {
   const { io } = remote;
   if (io.linkSocket !== undefined) return { kind: "link", socket: io.linkSocket };
@@ -264,13 +278,16 @@ export async function sessionRoute(remote: Remote): Promise<SessionRoute> {
     return fail(
       "an attested caller opens Sessions through the link socket of its daemon, and this daemon names none. Update kitshn on this machine.",
     );
+  // The ops of this run went out with its OIDC token before any login (`credentials`), so the Pass is the repo's.
+  if (hasOidc(io.env))
+    return {
+      kind: "relay",
+      server: remote.client.server,
+      credentials: credentials(remote.client.server, io.env, remote.fetch),
+    };
   const origin = new URL(remote.client.server).origin;
   const sessions = liveToken((await remote.login.read(origin))?.sessions ?? null);
   if (sessions !== null) return { kind: "direct", headers: { [ACCESS_TOKEN_HEADER]: sessions } };
-  if (hasOidc(io.env))
-    return fail(
-      "a GitHub Actions run has no route to the session host of a machine. Use kitshn run --json, which waits on kitshn and needs no Session.",
-    );
   return fail(`opening a Session needs KITSHN_TOKEN, or kitshn login as a person to ${origin}.`);
 }
 
@@ -291,13 +308,19 @@ export function openSession(
   key: SessionKey,
   route: SessionRoute,
 ): Promise<Session> {
-  return Session.open(grant, key, route, remote.io.openSocket ?? webSocket, (failure) =>
-    route.kind === "direct"
-      ? directProblem(grant.direct, route.headers, remote.fetch, grant.placeId)
-      : Promise.resolve(
-          `the link proxy of the daemon did not open the Session${failure === null ? "" : ` (${failure})`}. This machine may not reach ${grant.placeId}.`,
-        ),
-  );
+  return Session.open(grant, key, route, remote.io.openSocket ?? webSocket, async (failure) => {
+    switch (route.kind) {
+      case "direct":
+        return directProblem(grant.direct, route.headers, remote.fetch, grant.placeId);
+      case "relay": {
+        // The probe asks the relay with the credentials of the dial, so it hears the same refusal.
+        const { url, headers } = await dialOf(grant, route);
+        return relayProblem(url, headers, remote.fetch, grant.placeId);
+      }
+      case "link":
+        return `the link proxy of the daemon did not open the Session${failure === null ? "" : ` (${failure})`}. This machine may not reach ${grant.placeId}.`;
+    }
+  });
 }
 
 const decoder = () => new TextDecoder();

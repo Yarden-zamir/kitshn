@@ -224,9 +224,9 @@ Bytes between a caller and a machine never pass through the Durable Object or `/
 
 | | Direct | Relay |
 | --- | --- | --- |
-| **For** | The CLI, machines and agents | Browsers: live logs and Job output on the map |
-| **Route** | The session host of the machine (`kitshn-s-<placeId>.<zone>`, K-637) through its tunnel. A caller with no credential of its own dials through the link proxy of its daemon (`link.sock`, K-1609), which also carries the HTTP of a local plugin such as T3 to the cards that its machine reaches | `/session` on the admin host. The Worker takes the session host from the stored Pass, never from the browser, adds its own service token and passes the socket through, so a Worker deploy does not close it |
-| **Access** | The app `kitshn sessions` admits every kitshn member (section 2.2); the Pass decides | The caller's login on the admin host |
+| **For** | The CLI, machines and agents | Browsers: live logs and Job output on the map. GitHub Actions runs: a deploy with a bundle (K-812) and `kitshn run` |
+| **Route** | The session host of the machine (`kitshn-s-<placeId>.<zone>`, K-637) through its tunnel. A caller with no credential of its own dials through the link proxy of its daemon (`link.sock`, K-1609), which also carries the HTTP of a local plugin such as T3 to the cards that its machine reaches | `/session` on the admin host, or `/deploy/session` for a GitHub Actions run. The Worker takes the session host from the stored Pass, never from the client, adds its own service token and passes the socket through, so a Worker deploy does not close it |
+| **Access** | The app `kitshn sessions` admits every kitshn member (section 2.2); the Pass decides | The caller's login on the admin host. `/deploy/session` sits on the Access bypass of `/deploy` and takes a GitHub OIDC token only, as `/deploy/op` does (K-811) |
 | **Stored** | A `jobs` row and the hash of the Pass; the output stays in the spool of the machine (K-639) | The same |
 
 There is no relay through the Durable Object: when the direct path fails (for example a blocked port 7844), the daemon says why in `status.sessionProblem`, which `kitshn status` and the map show. Both ends of a Session send a keepalive every 30 s, because Cloudflare drops a connection that is idle for 100 s. A daemon that hears nothing from kitshn for 2 minutes (the lease) closes its interactive Sessions, and a Wire that goes away closes the Sessions that need it.
