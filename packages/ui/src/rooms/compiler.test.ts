@@ -21,6 +21,10 @@ const HOT_FILES = [
   "src/primitives/Tag.tsx",
   "src/primitives/Field.tsx",
   "src/panels/SettingsPanel.tsx",
+  "src/app/ViewNav.tsx",
+  "src/views/ActivityView.tsx",
+  "src/views/ReleasesView.tsx",
+  "src/views/HealthView.tsx",
 ] as const;
 
 interface CompilerEvent {

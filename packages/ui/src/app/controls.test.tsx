@@ -646,7 +646,7 @@ describe("⌘K palette", () => {
       .getAllByRole("group")
       .map((group) => group.getAttribute("aria-label"));
     // An empty query shows at most 50 entries, so the last heading may fall past the cut.
-    expect(groups.slice(0, 4)).toEqual(["Quick actions", "Panels", "Rooms", "Cards"]);
+    expect(groups.slice(0, 5)).toEqual(["Quick actions", "Views", "Panels", "Rooms", "Cards"]);
     for (const option of within(palette).getAllByRole("option"))
       expect(option.querySelector(".palette-icon")?.firstElementChild).toBeTruthy();
     await userEvent.type(within(palette).getByRole("combobox"), "sam");

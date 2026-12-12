@@ -50,6 +50,9 @@ interface View {
  * peer links, popover shut, with the machine pi under the pointer (its Room arrow to Home lab). `lens-access`: the
  * Access overview. `lens-access-member`: the Access lens on sam. `lens-placement`: the Placement lens filtered to
  * studio. `panels-menu`: the hamburger Panels menu at the right end of the topbar.
+ * `activity`: the Activity view with the failed backfill of riffle in the inspector, its recovery and who can fix it.
+ * `activity-recovery`: its Needs recovery lane. `releases`: the Releases view with riffle open, its drift and release
+ * history. `health`: the Health view of the demo map.
  */
 type Shot =
   | "fit"
@@ -106,7 +109,11 @@ type Shot =
   | "drop-over"
   | "drop-dialog"
   | "keys"
-  | "key-details";
+  | "key-details"
+  | "activity"
+  | "activity-recovery"
+  | "releases"
+  | "health";
 const UI_SHOTS = [
   "create",
   "new-card",
@@ -148,6 +155,7 @@ const EXEC_SHOTS = [
   "rollback",
   "drift",
 ] as const satisfies readonly Shot[];
+const VIEW_SHOTS = ["activity", "activity-recovery", "releases", "health"] as const satisfies readonly Shot[];
 const LENS_SHOTS = [
   "lens-links",
   "lens-peers",
@@ -179,6 +187,7 @@ const VIEWS: readonly View[] = [
       "wizard",
       ...UI_SHOTS,
       ...LENS_SHOTS,
+      ...VIEW_SHOTS,
     ],
   },
   {
@@ -198,6 +207,7 @@ const VIEWS: readonly View[] = [
       "wizard",
       ...UI_SHOTS,
       ...LENS_SHOTS,
+      ...VIEW_SHOTS,
     ],
   },
 ];
@@ -579,7 +589,43 @@ async function shootLens(page: Page, shot: (typeof LENS_SHOTS)[number]) {
   }
 }
 
+/** Opens a view from the view nav of the topbar, as a person does. */
+async function shootView(page: Page, shot: (typeof VIEW_SHOTS)[number]) {
+  const nav = page.getByRole("navigation", { name: "Views" });
+  if (shot === "health") {
+    await nav.getByRole("button", { name: /^Health/ }).click();
+    await page.getByRole("region", { name: "Machines", exact: true }).waitFor();
+    await page
+      .getByText(/critical|Nothing needs attention/)
+      .first()
+      .waitFor();
+    return;
+  }
+  if (shot === "releases") {
+    await nav.getByRole("button", { name: "Releases" }).click();
+    await page.getByRole("button", { name: "Releases of riffle" }).click();
+    await page.getByRole("region", { name: "Release detail" }).getByText("Active release").waitFor();
+    return;
+  }
+  await nav.getByRole("button", { name: "Activity" }).click();
+  const list = page.getByRole("list", { name: "Activity" });
+  await list.getByRole("listitem").first().waitFor();
+  if (shot === "activity-recovery") {
+    await page.getByRole("button", { name: /^Needs recovery/ }).click();
+    await page.locator('.view-list[aria-busy="false"]').waitFor();
+    await list.getByRole("listitem").first().waitFor();
+    return;
+  }
+  const failed = list.locator(".view-row.failed").first();
+  await failed.getByRole("button", { name: /^Inspect/ }).click();
+  await page.getByRole("region", { name: "Recovery" }).waitFor();
+}
+
 async function shoot(page: Page, shot: Shot) {
+  if ((VIEW_SHOTS as readonly Shot[]).includes(shot)) {
+    await shootView(page, shot as (typeof VIEW_SHOTS)[number]);
+    return page.waitForTimeout(400);
+  }
   if ((LENS_SHOTS as readonly Shot[]).includes(shot)) {
     await shootLens(page, shot as (typeof LENS_SHOTS)[number]);
     return page.waitForTimeout(400);

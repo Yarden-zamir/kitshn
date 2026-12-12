@@ -4,11 +4,12 @@ import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Dialog } from "../primitives/Dialog.tsx";
 
 /** The groups in the order the palette shows them. */
-export const PALETTE_GROUPS = ["Action", "Panel", "Room", "Card", "Member"] as const;
+export const PALETTE_GROUPS = ["Action", "View", "Panel", "Room", "Card", "Member"] as const;
 export type PaletteGroup = (typeof PALETTE_GROUPS)[number];
 
 const GROUP_HEADING: Record<PaletteGroup, string> = {
   Action: "Quick actions",
+  View: "Views",
   Panel: "Panels",
   Room: "Rooms",
   Card: "Cards",
