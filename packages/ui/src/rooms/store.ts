@@ -124,7 +124,9 @@ async function sendCalls(
     try {
       await login;
     } catch (error) {
-      return [unreached(error)];
+      // A blocked gesture popup (for instance a drag's pointerup on iOS Safari) falls through to the normal send so
+      // the in-page passkey prompt takes over instead of failing the drop.
+      if (!(error instanceof OpTransportError && error.popupBlocked)) return [unreached(error)];
     }
   }
   const send = (call: Call, passkey: boolean): Promise<OpResult<OpName>> => {

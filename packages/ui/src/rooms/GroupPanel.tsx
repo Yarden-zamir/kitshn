@@ -382,7 +382,7 @@ export function GroupPanel({ graph, snapshot, now, store, cards, onDeselect, onC
           <Button
             disabled={home === null || folderName.trim() === ""}
             onClick={() =>
-              void groupIntoFolder(store, snapshot, graph, cards, folderName.trim(), Date.now(), {
+              void groupIntoFolder(store, snapshot, graph, cards, folderName.trim(), now, {
                 complete: snapshot.admin,
                 pauseMode: snapshot.pauseMode,
               })

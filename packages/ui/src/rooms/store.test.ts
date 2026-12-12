@@ -583,6 +583,16 @@ describe("moveCards", () => {
     expect(preparePasskey).toHaveBeenCalledTimes(1);
     expect(call).toHaveBeenCalledTimes(2);
 
+    // A blocked gesture popup falls through to the normal send so the in-page prompt can take over.
+    preparePasskey.mockReturnValueOnce(
+      Promise.reject(new OpTransportError(401, "Confirm your passkey first: allow popups.", true)),
+    );
+    await act(async () => {
+      await hook.result.current.runBatch([move], { passkey: true, click: true });
+    });
+    expect(call).toHaveBeenCalledTimes(3);
+    expect(call).toHaveBeenLastCalledWith("card.move", move.input, { passkey: true });
+
     // A login that completes lets the batch run through the passkey app.
     preparePasskey.mockReturnValueOnce(login.promise);
     const back = {
@@ -592,7 +602,7 @@ describe("moveCards", () => {
     act(() => {
       done = hook.result.current.runBatch([back], { passkey: true, click: true });
     });
-    expect(call).toHaveBeenCalledTimes(2);
+    expect(call).toHaveBeenCalledTimes(3);
     login.release();
     await act(async () => {
       await done;

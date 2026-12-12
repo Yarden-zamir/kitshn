@@ -2000,6 +2000,7 @@ export function RoomsMap(props: RoomsMapProps) {
     if (!a || !b || !rect) return;
     cancelLongPress();
     stopMotion();
+    undoDragLayout.current = null;
     clearRoomTilts(dragRef.current);
     viewport.current?.classList.remove("drag-active");
     commitDragState(null);
@@ -3381,11 +3382,12 @@ export function RoomsMap(props: RoomsMapProps) {
           // A touch long-press selects cards (`press`): the menu that Android opens for the same press opens nothing.
           const native = event.nativeEvent;
           const mouse = "pointerType" in native && native.pointerType === "mouse";
+          const onCard = event.target instanceof Element && event.target.closest("[data-card]") !== null;
           const holding =
             picking !== null ||
             longPress.current !== null ||
             performance.now() - longPressAt.current < LONG_PRESS_MENU_MS;
-          if (mouse || !holding) return;
+          if (mouse || !onCard || !holding) return;
           event.preventDefault();
           event.stopPropagation();
         }}

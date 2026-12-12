@@ -18,9 +18,11 @@ export interface CallOpOptions {
 /** The answer of the Worker did not have the `OpResult` shape. This is a bug or a broken network path. */
 export class OpTransportError extends Error {
   readonly status: number;
-  constructor(status: number, message: string) {
+  readonly popupBlocked?: boolean;
+  constructor(status: number, message: string, popupBlocked?: boolean) {
     super(message);
     this.status = status;
+    if (popupBlocked) this.popupBlocked = true;
   }
 }
 
@@ -76,13 +78,14 @@ function openLoginPopup(kind: LoginPromptKind, onOpen?: (close: () => void) => v
   const spec = LOGINS[kind];
   let confirmed = false;
   return new Promise<void>((resolve, reject) => {
-    const fail = (message: string) => reject(new OpTransportError(401, message));
+    const fail = (message: string, popupBlocked?: boolean) =>
+      reject(new OpTransportError(401, message, popupBlocked));
     if (typeof window === "undefined" || typeof window.open !== "function") return fail(spec.unavailable);
     const popup = window.open(`${spec.startPath}?popup=1`, spec.channel, "popup,width=520,height=680");
     if (popup === null) {
       // A blocked popup leaves the user to sign in via a new tab, so let the next click try the op directly.
       if (kind === "passkey") passkeyLogin = "unknown";
-      return fail(spec.blocked);
+      return fail(spec.blocked, true);
     }
     let settled = false;
     let closeGrace: ReturnType<typeof setTimeout> | null = null;
