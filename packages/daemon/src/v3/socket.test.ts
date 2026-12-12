@@ -6,6 +6,8 @@ import { existsSync, mkdirSync, statSync, symlinkSync } from "node:fs";
 import { connect as connectSocket } from "node:net";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
+import { opClient } from "kitshn/v3";
+import { daemonFetch } from "./daemon-fetch.ts";
 import { ExposureOutcomes, MachineInfo, PluginStates, type Connection } from "./connect.ts";
 import { linkSocketPath } from "./daemon.ts";
 import { AccessTable, GrantTable } from "./grants.ts";
@@ -1099,6 +1101,19 @@ describe("plugin socket: forward of the CLI of a user that cannot read machine.j
       .join("");
     expect(text).toBe("line 1\nline 2\n");
     expect(received.at(-1)).toEqual({ type: "forward-end", error: null });
+  });
+
+  it("preserves the CLI request id through the attested daemon socket", async () => {
+    const s = await setup(null);
+    const { token } = await signAttestation(s.key!, claim, NOW);
+    const server = "https://kit.example";
+    const client = opClient(server, async () => ({}), daemonFetch(s.path, server, token));
+    expect(await client.call("room.create", {}, { requestId: "create-room" })).toEqual({
+      ok: true,
+      data: { cardId: "new" },
+    });
+    expect(s.calls).toHaveLength(1);
+    expect(s.calls[0]!.headers.get("x-kitshn-request-id")).toBe("create-room");
   });
 
   it("forwards x-kitshn-no-ask, x-kitshn-intent and x-kitshn-ask-duration without letting caller headers override auth", async () => {

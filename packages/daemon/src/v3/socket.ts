@@ -17,6 +17,7 @@
 import {
   INTENT_HEADER,
   NO_ASK_HEADER,
+  REQUEST_HEADER,
   externalCapability,
   type CardId,
   type DaemonGrants,
@@ -69,13 +70,13 @@ export const DEFAULT_ALLOWED_PLUGINS: readonly string[] = ["t3", "claude-proxy"]
 export const CALL_ATTEST_TTL_MS = 5 * 60 * 1000;
 
 /**
- * The headers of the CLI that a `forward` passes on: the type, the `INPUT_HEADER` of the Worker (kernel/do.ts), and the
+ * The headers of the CLI that a `forward` passes on: the type, request id, `INPUT_HEADER` of the Worker, and the
  * Ask headers of an `/op` call (why it asks, its window, and `NO_ASK_HEADER` of Tab completion).
  */
 const FORWARD_HEADERS: ReadonlySet<string> = new Set([
   "content-type",
   "x-kitshn-input",
-  "x-kitshn-request-id",
+  REQUEST_HEADER,
   INTENT_HEADER,
   "x-kitshn-ask-duration",
   NO_ASK_HEADER,
