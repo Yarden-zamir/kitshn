@@ -2716,6 +2716,8 @@ export function RoomsMap(props: RoomsMapProps) {
           item={item}
           room={item.room}
           cards={item.cards}
+          siteMeta={store.siteMeta}
+          display={layout.display}
           roomId={roomId}
           rect={sized ?? item.rect}
           pushedTo={sized ? undefined : pushedTo}
@@ -3169,7 +3171,14 @@ export function RoomsMap(props: RoomsMapProps) {
             className={cx("tile ghost-card lead folder", `s${span.w}x${span.h}`)}
             style={{ width: spanPx(span.w, CELL_W), height: spanPx(span.h, CELL_H) }}
           >
-            <FolderFace room={room} cards={cards} w={span.w} h={span.h} />
+            <FolderFace
+              room={room}
+              cards={cards}
+              w={span.w}
+              h={span.h}
+              siteMeta={store.siteMeta}
+              display={layout.display}
+            />
           </div>
         ),
         behind: [],
