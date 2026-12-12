@@ -11,8 +11,3 @@ This file holds the rules of notifications and Web Push (K-19xx).
   - A lock screen shows the title of a push to anyone near the phone, so a push names a card, an Action or a Job, never a key. The expiry push of a key goes to the people who may list the keys of the card or read that key and who did not mute Jobs, and its title names the card only (`A key on <card> expires soon`); its tag holds the key, so the next stage of the same key replaces it.
 - **K-1908** App events. When a Compose job carries a notify token, each service of the app gets `KITSHN_NOTIFY_URL` and the token. The token reaches the services through the environment of `docker compose up`, so it stays in no file that the daemon writes. Known limit: the v3 Worker sends no notify token and serves no `/notify` route. Revisit when apps send their own events again.
 - **K-1910** A machine pushes "offline" only when it stays offline for 15 minutes, so a daemon that restarts or connects again pushes nothing.
-
-## kitshn 2 rules that v3 still cites
-
-These rules describe kitshn 2. v3 does not follow them. They stay because something still cites them: a kitshn 2 procedure in `docs/operations/`, or a field that v3 carries over from kitshn 2.
-

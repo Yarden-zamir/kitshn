@@ -1,6 +1,6 @@
 # Overview
 
-kitshn runs apps, sites, files and machines on Cloudflare, and decides who may open each one. [docs/v3/architecture.md](../v3/architecture.md) is the source of truth for the design, and [docs/v3/pillars.md](../v3/pillars.md) holds the values. This file holds the core rules that code and docs cite by number.
+The [pillars](../v3/pillars.md) set design goals. The [architecture](../v3/architecture.md) identifies who enforces each boundary. These decisions explain why policy stays consistent across components.
 
 ## Authorization
 
@@ -10,9 +10,9 @@ kitshn runs apps, sites, files and machines on Cloudflare, and decides who may o
 
 ## Core rules
 
-- **K-001** The app and what it needs to deploy live in its repo. The places (machines, the Cloudflare account, domains, who may open what) live in kitshn, never in the repo.
-- **K-002** "Create a repo, push, and it deploys" stays true. A new app repo needs a recipe and a workflow file, and nothing else: no per-repo secret, no setup step in kitshn. The one exception is the first deploy of an app, which waits for one answer of the owner (K-819).
+- **K-001** The repo owns the recipe and build. A recipe can suggest placement, hostnames and access. The kitshn graph determines which resources and grants the caller can use.
+- **K-002** A workflow in an allowed repository can deploy with GitHub OIDC. It needs no long-lived kitshn credential. The first deploy checks the destination and can ask for approval (K-819).
 - **K-003** One SQLite Durable Object owns policy in the Cloudflare Worker. Each Active Site on the edge has its own data object. Machines do only machine work: tunnels, local sites, Compose deploys, commands and builds.
-- **K-004** kitshn fits the Cloudflare free plan. A paid plan only raises limits, and no feature needs it.
-- **K-005** kitshn knows nothing about T3 Code. T3 Code and other programs are external plugins on the plugin socket of the daemon, and each adds only its own capability `external:<plugin>` ([architecture.md section 1.4](../v3/architecture.md#14-the-local-plugin-socket)).
+- **K-004** A personal installation must fit the Cloudflare free plan. [Check account usage](bootstrap-and-budget.md#free-plan-budget) before claiming that a workload fits.
+- **K-005** Programs such as T3 Code integrate through the [local plugin socket](../v3/architecture.md#14-the-local-plugin-socket). Each integration owns its own `external:<plugin>` capability.
 - **K-006** Every unexpected state fails closed: a request that kitshn cannot decide gets no access, and the error says why.

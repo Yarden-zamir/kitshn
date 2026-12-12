@@ -1,11 +1,11 @@
 # Logs, backups and the state export
 
-This file holds the rules for logs (K-180x), backups (K-181x and K-182x), the export of kitshn's own state (K-1831 to K-1833), and secret masking (K-1834 to K-1836). Logs are no kernel primitive: a plugin declares `<plugin>.logs` and `<plugin>.logs_live` ([architecture.md section 4](../v3/architecture.md#4-logs-backups-and-jobs)).
+The [workload driver](../v3/architecture.md#4-logs-backups-and-jobs) selects the log transport. The daemon owns local spools and backups. The state export rules at the end describe kitshn 2.
 
 ## Logs
 
 - **K-1801** A log search takes a text and a time range, and shows at most the newest 500 matching lines (`LOG_LINES`). The answer also counts every line that matched. "Live" follows new lines.
-- **K-1802** Only a workload whose plugin has a `logs` op has logs: `compose`, `service` and `cf-worker`. Sites and local ports have none, because kitshn runs no code of theirs. A log read needs `use` on the card. A public card gives only `view`, so it never gives logs, because logs can hold data that the page does not show.
+- **K-1802** [Driver contracts](../../packages/core/src/drivers.ts) declare log operations. A Card's appearance cannot enable a log viewer or change its source. Logs can reveal private data, so a read needs `use` on the Card. Public `view` alone grants no logs.
 - **K-1803** A Compose app keeps its logs on its machine, in Docker. No log line goes into the Durable Object or R2.
 - **K-1804** A Compose search goes to the daemon of the card's machine, which reads the Docker logs of that project and sends the newest matches and the count. The daemon stops a search at its time limit and says that it was cut, so the newest lines of the range may be missing. A search writes no row.
 - **K-1805** "Live" on a Compose card opens a Session of `compose.logs_live` (section 3 of the architecture): the op answers a Pass, and the browser goes through the relay of the Worker. It stops when the view or the Session closes, and a dropped Session gets a new Pass.
