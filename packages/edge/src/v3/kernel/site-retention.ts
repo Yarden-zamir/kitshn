@@ -2,11 +2,23 @@
 // `SITE_RETENTION_MS`, so `change.undo` brings the card back with all its rows, keys and files. A marker in
 // `plugin_kv` (kind `deleted-sites`, one row per card) holds when the card went; the kernel alarm purges after that.
 import { activeConfigOf } from "@kitshn/core/active-site";
-import { workloadDriver } from "@kitshn/core/client";
+import { machinePlace, workloadDriver } from "@kitshn/core/client";
 import * as store from "../db/store.ts";
+import { activeSiteRevision } from "./release-store.ts";
 
 export const DELETED_SITES_KIND = "deleted-sites";
+// The edge purge cannot erase site.db or the release directory on a machine.
+const MACHINE_SITE_IDS = "machine-site-ids";
 export const SITE_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** All drivers share the card id. Only Undo can reclaim one that still owns Site data. */
+export function reservedSiteId(sql: SqlStorage, id: string) {
+  return (
+    activeSiteRevision(sql, id) !== null ||
+    store.getPluginKv(sql, DELETED_SITES_KIND, id) !== null ||
+    store.getPluginKv(sql, MACHINE_SITE_IDS, id) !== null
+  );
+}
 
 export interface DeletedSite {
   readonly cardId: string;
@@ -27,7 +39,8 @@ export function trackSiteCard(
   next: store.Card | null,
   now: number,
 ): void {
-  if (before !== null && next === null && workloadDriver(before) === "site")
+  if (before !== null && next === null && workloadDriver(before) === "site") {
+    if (machinePlace(before)) store.putPluginKv(sql, MACHINE_SITE_IDS, cardId, new ArrayBuffer(0));
     store.putPluginKv(
       sql,
       DELETED_SITES_KIND,
@@ -36,7 +49,7 @@ export function trackSiteCard(
         JSON.stringify({ deletedAt: now, hadLive: activeConfigOf(before)?.live === true }),
       ).buffer as ArrayBuffer,
     );
-  else if (before === null && next !== null && store.getPluginKv(sql, DELETED_SITES_KIND, cardId) !== null)
+  } else if (before === null && next !== null && store.getPluginKv(sql, DELETED_SITES_KIND, cardId) !== null)
     store.deletePluginKv(sql, DELETED_SITES_KIND, cardId);
 }
 

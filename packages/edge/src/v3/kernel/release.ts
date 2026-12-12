@@ -14,6 +14,7 @@ import {
   getLeaf,
   jobSpecHash,
   machinePlace,
+  placeIngress,
   previewLink,
   previewOf,
   roomTarget,
@@ -57,10 +58,16 @@ import { setCapability } from "./capability-hooks.ts";
 import { Writer } from "./changes.ts";
 import type { DeployPluginConfig } from "./deploy.ts";
 import { loadGraph } from "./graph.ts";
-import { configHostnames } from "./hosts.ts";
+import { configHostnames, daemonTunnels } from "./hosts.ts";
 import { commit, gateDeployEnsure, PAUSED_MESSAGE, pauseModeOf, spendApproval } from "./op.ts";
 import { deriveAppCardId, matchingPlaces } from "./placement.ts";
-import { routeEvidence, activeSiteRevision, revisionPrefix, type ReleaseRow } from "./release-store.ts";
+import {
+  routeEvidence,
+  activeSiteRevision,
+  hasPendingRetirement,
+  revisionPrefix,
+  type ReleaseRow,
+} from "./release-store.ts";
 
 const Digest = Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/));
 const File = Schema.Struct({
@@ -95,10 +102,11 @@ type Manifest = typeof Manifest.Type;
 const ref = { cardId: CardIdSchema, revision: Schema.String.check(Schema.isPattern(RELEASE_TAG)) };
 type Ref = typeof Ref.Type;
 const Ref = Schema.Struct(ref);
-type Retirement =
-  RetiredWorker | { kind: "compose"; placeId: CardId; project: string; release: string | null };
+type Retirement = RetiredWorker | { kind: "compose"; placeId: CardId; project: string; release: string };
 interface Plan {
   placeId: CardId;
+  tunnelId: string | null;
+  runsOn?: Manifest["runsOn"];
   hostnames: string[];
   roomId: string;
   artifactDigest: string;
@@ -112,6 +120,7 @@ interface Plan {
   repoId: string | null;
 }
 export interface ReleaseConfig extends DeployPluginConfig {
+  readonly tunnelOf: (placeId: CardId) => string | null;
   readonly account: () => ReleaseAccount | null;
   readonly bucket: Pick<R2Bucket, "put" | "list"> | null;
   readonly applyData: (id: CardId, active: ActiveConfig) => Promise<void>;
@@ -239,6 +248,11 @@ async function predecessor(
       project = identity.project;
       tag = identity.release;
     }
+    if (!tag || !RELEASE_TAG.test(tag))
+      throw new PluginError(
+        "refused",
+        "Connect the machine to identify the Compose release before the move.",
+      );
     return { kind: "compose", placeId: placeId as CardId, project, release: tag };
   }
   return null;
@@ -246,6 +260,20 @@ async function predecessor(
 
 export function releasePlugin(config: ReleaseConfig): Plugin {
   const { sql, storage, bridge, bucket } = config;
+  const notify = () => config.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
+  function requireNoRetirement(id: CardId) {
+    if (hasPendingRetirement(sql, id))
+      throw new PluginError(
+        "refused",
+        "Finish the current Site move with release.activate before another release.",
+      );
+  }
+  function tunnelOf(graph: Graph, placeId: CardId) {
+    if (placeId === PLACE_EDGE_ID) return null;
+    const place = graph.cards.get(placeId);
+    if (!place?.capabilities.place) changed();
+    return placeIngress(place) === "lan" ? null : config.tunnelOf(placeId);
+  }
   const grants = siteGrants({
     cards: sqlCards(sql),
     memberExists: (id) => store.getMember(sql, id) !== null,
@@ -283,8 +311,10 @@ export function releasePlugin(config: ReleaseConfig): Plugin {
     return { graph, card };
   }
   function snapshot(graph: Graph, card: Card) {
+    const machine = machinePlace(card);
     return canonicalJson({
       place: card.placeId,
+      ingress: machine ? placeIngress(graph.cards.get(machine)!) : null,
       room: card.roomId,
       workload: card.capabilities.workload,
       data: card.capabilities.data,
@@ -304,6 +334,11 @@ export function releasePlugin(config: ReleaseConfig): Plugin {
       row.caller !== caller.memberId ||
       caller.preview !== plan.preview ||
       (caller.oidcRepoId ?? null) !== plan.repoId ||
+      tunnelOf(graph, plan.placeId) !== plan.tunnelId ||
+      (plan.runsOn !== undefined &&
+        !matchingPlaces(graph, plan.runsOn, config.machineStatus).some(
+          (place) => place.id === plan.placeId,
+        )) ||
       card.roomId !== plan.roomId
     )
       changed();
@@ -321,6 +356,8 @@ export function releasePlugin(config: ReleaseConfig): Plugin {
       const spec = decodeSpec(ask.spec);
       if (
         !spec.answer ||
+        spec.revoked ||
+        spec.superseded ||
         (verdict.verdict === "ask" &&
           verdict.pending.some((p) => !p.approvers.includes(ask.approver as MemberId))) ||
         evaluateAnswer(
@@ -364,9 +401,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin {
   async function deploy(caller: PluginCaller, cardId: CardId, id: string | undefined, manifest: Manifest) {
     validateFiles(manifest.files);
     const digest = await jobSpecHash(manifest);
-    // A local retry resumes this artifact against the same head. Publishing A after B is a new intent.
     const head = activeSiteRevision(sql, cardId);
-    const requestId = id ?? "local-" + digest + "-" + (head ?? "");
     if (!id && head) {
       const active = findRow(cardId, head);
       if (
@@ -380,14 +415,16 @@ export function releasePlugin(config: ReleaseConfig): Plugin {
         return outcome(active);
       }
     }
-    const prior = sql
-      .exec<ReleaseRow>(
-        "SELECT * FROM site_releases WHERE caller=? AND card_id=? AND request_id=?",
-        caller.memberId,
-        cardId,
-        requestId,
-      )
-      .toArray()[0];
+    const prior =
+      id &&
+      sql
+        .exec<ReleaseRow>(
+          "SELECT * FROM site_releases WHERE caller=? AND card_id=? AND request_id=?",
+          caller.memberId,
+          cardId,
+          id,
+        )
+        .toArray()[0];
     if (prior) {
       if (prior.manifest !== digest)
         throw new PluginError("invalid", "This request id already names another release.");
@@ -405,6 +442,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin {
       ).verdict === "refuse"
     )
       changed();
+    requireNoRetirement(cardId);
     const placeId = target(config, graph, card, caller, manifest);
     const body = capabilityConfig(card, "workload");
     const hostnames = [
@@ -434,6 +472,24 @@ export function releasePlugin(config: ReleaseConfig): Plugin {
     }
     if (caller.preview && requirements.some((n) => n.level === "control" && n.targetId !== cardId)) changed();
     const before = snapshot(graph, card);
+    const beforeDigest = await jobSpecHash(before);
+    // A lost machine reply can leave the daemon ahead of the graph. Resume the dispatched
+    // revision before asking the daemon for a new predecessor.
+    if (!id && placeId !== PLACE_EDGE_ID) {
+      const dispatched = sql
+        .exec<ReleaseRow>(
+          "SELECT * FROM site_releases WHERE caller=? AND card_id=? AND manifest=? AND state='activating' AND request_id LIKE 'local-%' AND json_extract(plan, '$.before')=?",
+          caller.memberId,
+          cardId,
+          digest,
+          beforeDigest,
+        )
+        .toArray()[0];
+      if (dispatched) {
+        verify(caller, dispatched);
+        return outcome(dispatched);
+      }
+    }
     const retire = await predecessor(config, card, caller);
     if (retire) {
       requirements.push(
@@ -448,7 +504,9 @@ export function releasePlugin(config: ReleaseConfig): Plugin {
       managesData: manifest.active !== undefined,
       previousMachineSite:
         placeId === PLACE_EDGE_ID ? null : ((await machineSite(placeId, cardId, caller)).current ?? null),
-      before: await jobSpecHash(before),
+      before: beforeDigest,
+      tunnelId: tunnelOf(graph, placeId),
+      ...(retire && manifest.runsOn !== undefined ? { runsOn: manifest.runsOn } : {}),
       hostnames,
       placeId,
       retire,
@@ -466,7 +524,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin {
       hostnames,
       retire:
         retire.kind === "compose"
-          ? `Compose project ${retire.project} (${retire.release ?? "unverified"})`
+          ? `Compose project ${retire.project} (${retire.release})`
           : `Worker script ${retire.script} (${retire.deployment})`,
       deletes:
         retire.kind === "compose"
@@ -487,7 +545,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin {
         now: Date.now(),
         deferUse: true,
         text: `${OP} ${cardId} in Room ${card.roomId}. ${transition ? `move from ${transition.from} on ${card.placeId} to site on ${placeId}, retire ${transition.retire}. ${transition.deletes.length ? "Delete " + transition.deletes.join(", ") + " (cannot be undone)." : "Keep volumes."}` : "Publish Site on " + placeId}. Hosts ${hostnames.join(", ")}. ${manifest.files.length} files, ${manifest.active ? "replace Active Site config" : "keep Active Site config"}. Manifest ${digest}. Artifact ${artifactDigest}.`,
-        bind: { plan, digest, requestId },
+        bind: { plan, digest, requestId: id ?? null },
         ...(repoRun ? { repoRun } : {}),
         ...(caller.noAsk ? { noAsk: true } : {}),
         ...(transition
@@ -495,14 +553,17 @@ export function releasePlugin(config: ReleaseConfig): Plugin {
           : {}),
       },
     );
+    // A new approval after expiry must not resume the old approval's staging row.
+    plan.approvalId = gateResult.approvalId ?? null;
+    const requestId = id ?? "local-" + (await jobSpecHash({ digest, plan }));
     const fresh = getCard(caller, cardId);
     if (snapshot(fresh.graph, fresh.card) !== before) changed();
-    plan.approvalId = gateResult.approvalId ?? null;
+    requireNoRetirement(cardId);
     const revision =
       new Date().toISOString().replaceAll(/[^0-9]/g, "") +
       "-" +
       crypto.randomUUID().replaceAll("-", "").slice(0, 22);
-    return storage.transactionSync(() => {
+    const staged = storage.transactionSync(() => {
       sql.exec(
         "INSERT INTO site_releases(revision,card_id,caller,request_id,manifest,state,plan,files) VALUES (?,?,?,?,?,'staging',?,?) ON CONFLICT(caller,card_id,request_id) DO NOTHING",
         revision,
@@ -525,6 +586,8 @@ export function releasePlugin(config: ReleaseConfig): Plugin {
       verify(caller, row);
       return outcome(row);
     });
+    if (staged.revision === revision) notify();
+    return staged;
   }
 
   async function ready(row: ReleaseRow, manifest: Manifest) {
@@ -540,14 +603,17 @@ export function releasePlugin(config: ReleaseConfig): Plugin {
     if (missing.size) throw new PluginError("invalid", `The release still needs ${missing.size} files.`);
   }
   async function activate(caller: PluginCaller, input: Ref, manifest: Manifest) {
-    const row = owned(caller, input);
+    const row = rowOf(input);
     const { graph, card, plan } = verify(caller, row);
     if ((await jobSpecHash(manifest)) !== row.manifest) changed();
     const before = snapshot(graph, card);
     if ((await jobSpecHash(before)) !== plan.before) changed();
     const { placeId, hostnames } = plan;
     const check = () => {
-      const fresh = verify(caller, row);
+      const current = rowOf(input);
+      if (current.state !== "staging" && current.state !== "activating") changed();
+      const fresh = verify(caller, current);
+      requireNoRetirement(card.id);
       if (
         snapshot(fresh.graph, fresh.card) !== before ||
         target(config, fresh.graph, fresh.card, caller, manifest) !== placeId
@@ -556,6 +622,8 @@ export function releasePlugin(config: ReleaseConfig): Plugin {
       config.validateHostnames?.(card.id, hostnames);
       return fresh.card;
     };
+    let socket: string | null = null;
+    if (placeId === PLACE_EDGE_ID) await ready(row, manifest);
     if (plan.retire?.kind === "cf-worker") {
       const api = config.account();
       if (
@@ -565,10 +633,11 @@ export function releasePlugin(config: ReleaseConfig): Plugin {
       )
         changed();
     }
-    let socket: string | null = null;
-    if (placeId === PLACE_EDGE_ID) await ready(row, manifest);
-    else {
+    if (placeId !== PLACE_EDGE_ID) {
       if (!bridge) throw new PluginError("offline", "The machine cannot activate this release.");
+      if (plan.retire && !plan.tunnelId)
+        throw new PluginError("refused", "A move to a machine Site needs a tunnel to verify its route.");
+      check();
       if (row.state === "staging") {
         const ready = (await bridge.machineCall(
           placeId,
@@ -580,10 +649,13 @@ export function releasePlugin(config: ReleaseConfig): Plugin {
         if (ready?.ready !== row.revision) throw new PluginError("invalid", "The Site bundle is not ready.");
       }
       check();
-      sql.exec(
-        "UPDATE site_releases SET state='activating' WHERE revision=? AND state='staging'",
-        row.revision,
-      );
+      if (
+        sql.exec(
+          "UPDATE site_releases SET state='activating' WHERE revision=? AND state='staging'",
+          row.revision,
+        ).rowsWritten
+      )
+        notify();
       const reply = (await bridge.machineCall(
         placeId,
         card.id,
@@ -604,8 +676,6 @@ export function releasePlugin(config: ReleaseConfig): Plugin {
     storage.transactionSync(() => {
       const fresh = check();
       const old = capabilityConfig(fresh, "workload") ?? {};
-      const current = rowOf(input);
-      if (current.state !== "staging" && current.state !== "activating") changed();
       const active = manifest.active && grants(card.id, manifest.active, caller.memberId);
       const next: Record<string, JsonObject[string]> = {
         ...(plan.retire ? {} : old),
@@ -653,7 +723,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin {
         row.revision,
       );
     });
-    config.publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
+    notify();
   }
 
   async function resume(caller: PluginCaller, input: Ref, manifest?: Manifest) {
@@ -680,10 +750,28 @@ export function releasePlugin(config: ReleaseConfig): Plugin {
       return { ...outcome(row), state: "routing" };
     }
     const check = () => {
-      const live = owned(caller, input);
+      const live = rowOf(input);
+      const { graph } = verify(caller, live);
       if (!live.current || !routed(live) || live.state === "confirmed") changed();
-      if (plan.retire?.kind === "cf-worker")
+      config.validateHostnames?.(card.id, plan.hostnames);
+      if (plan.retire?.kind === "cf-worker") {
+        if (config.account()?.accountId !== plan.retire.accountId) changed();
         validateWorkerScript(card.id, plan.retire.script, sqlWorkerScriptOwners(sql));
+      }
+      if (live.socket && plan.tunnelId) {
+        const reports = daemonTunnels(sql, graph).filter((item) => item.cardId === card.id);
+        for (const host of plan.hostnames) {
+          // Extra hostnames use the first service reported for the card, as in exposuresOf.
+          const report = reports.find((item) => item.hostname === host) ?? reports[0];
+          if (
+            !report ||
+            report.placeId !== plan.placeId ||
+            report.service.kind !== "unix" ||
+            report.service.path !== live.socket
+          )
+            changed();
+        }
+      }
     };
     if (row.socket !== null) {
       const status = await machineSite(plan.placeId, card.id, caller);
@@ -694,7 +782,13 @@ export function releasePlugin(config: ReleaseConfig): Plugin {
     }
     check();
     if (plan.retire) {
-      sql.exec("UPDATE site_releases SET state='cleanup' WHERE revision=? AND state='routing'", row.revision);
+      if (
+        sql.exec(
+          "UPDATE site_releases SET state='cleanup' WHERE revision=? AND state='routing'",
+          row.revision,
+        ).rowsWritten
+      )
+        notify();
       const old = plan.retire;
       try {
         if (old.kind === "cf-worker") {
@@ -703,6 +797,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin {
           await retireApprovedWorker(api, sqlCfKv(sql), card.id, old, check);
         } else {
           if (!bridge || !old.release) return outcome(rowOf(input));
+          check();
           const result = (await bridge.machineCall(
             old.placeId,
             card.id,
@@ -711,12 +806,19 @@ export function releasePlugin(config: ReleaseConfig): Plugin {
             { project: old.project, release: old.release },
           )) as { retired?: unknown };
           if (result?.retired !== old.release) return outcome(rowOf(input));
+          check();
         }
       } catch {
         return outcome(rowOf(input));
       }
     }
-    sql.exec("UPDATE site_releases SET state='confirmed' WHERE revision=? AND current=1", row.revision);
+    if (
+      sql.exec(
+        "UPDATE site_releases SET state='confirmed' WHERE revision=? AND current=1 AND state IN ('routing','cleanup')",
+        row.revision,
+      ).rowsWritten
+    )
+      notify();
     return outcome(rowOf(input));
   }
 
@@ -763,12 +865,20 @@ export function releasePlugin(config: ReleaseConfig): Plugin {
         async run({ caller }, input) {
           const digest = await jobSpecHash(input.manifest);
           const row = stage(caller, input);
-          const { placeId, hostnames, requirements, previousMachineSite, approvalId } = planOf(row);
+          const { placeId, hostnames, requirements, previousMachineSite, approvalId, before } = planOf(row);
           if (!bridge || placeId === PLACE_EDGE_ID || digest !== row.manifest) changed();
           if ((await machineSite(placeId, input.cardId, caller)).current !== previousMachineSite) changed();
-          stage(caller, input);
+          const { graph, card } = getCard(caller, input.cardId);
+          const snapshotBefore = snapshot(graph, card);
+          if ((await jobSpecHash(snapshotBefore)) !== before) changed();
+          const current = rowOf(input);
+          if (current.state !== "staging") changed();
+          const fresh = verify(caller, current);
+          if (snapshot(fresh.graph, fresh.card) !== snapshotBefore) changed();
+          requireNoRetirement(card.id);
+          config.validateHostnames?.(card.id, hostnames);
           const { spa, autoindex, headers, commit } = input.manifest;
-          const leaf = getLeaf(loadGraph(sql), caller.memberId);
+          const leaf = getLeaf(fresh.graph, caller.memberId);
           const op = "site.deploy_bundle";
           const grant = await bridge.sessionOp(
             placeId,

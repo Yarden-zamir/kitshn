@@ -635,28 +635,37 @@ export async function retireApprovedWorker(
 ) {
   if (api.accountId !== worker.accountId || !kv.removeExact)
     throw new Error("Worker account or storage changed.");
-  check();
-  for (const { name, namespaceId } of worker.namespaces) {
-    const actual = kv.get(cardId, name);
-    if (actual !== null && actual !== namespaceId) throw new Error("Worker storage changed.");
+  // A missing binding can be a completed step of an earlier attempt. A live script
+  // still needs every approved binding, and none can change across a provider wait.
+  const pending = new Set(worker.namespaces.filter(({ name }) => kv.get(cardId, name) !== null));
+  function checkBindings() {
+    check();
+    for (const ns of worker.namespaces) {
+      if (
+        kv.get(cardId, ns.name) !== (pending.has(ns) ? ns.namespaceId : null) ||
+        !/^[a-zA-Z0-9_-]+$/.test(ns.namespaceId)
+      )
+        throw new Error("Worker storage changed.");
+    }
   }
+  checkBindings();
   const current = await workerDeployment(api, worker.script);
   if (current !== null) {
     if (current !== worker.deployment) throw new Error("The Worker deployment changed.");
-    check();
+    if (pending.size !== worker.namespaces.length) throw new Error("Worker storage changed.");
+    checkBindings();
     await deleteScript(api, api.accountId, worker.script);
   }
-  for (const { name, namespaceId } of worker.namespaces) {
-    check();
-    const actual = kv.get(cardId, name);
-    if (actual === null) continue;
-    if (actual !== namespaceId || !/^[a-zA-Z0-9_-]+$/.test(namespaceId))
-      throw new Error("Worker storage changed.");
+  for (const ns of pending) {
+    checkBindings();
+    const { name, namespaceId } = ns;
     try {
       await api.call("DELETE", `/accounts/${api.accountId}/storage/kv/namespaces/${namespaceId}`);
     } catch (error) {
       if (!(error instanceof CloudflareError && error.status === 404)) throw error;
     }
     kv.removeExact(cardId, name, namespaceId);
+    pending.delete(ns);
   }
+  checkBindings();
 }

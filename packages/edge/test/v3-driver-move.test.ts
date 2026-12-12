@@ -5,9 +5,11 @@
 // Worker script, its KV namespaces or the Compose project retired.
 import { DAEMON_EXPOSURES_KIND } from "../src/v3/kernel/hosts.ts";
 import { resolveContent } from "../src/v3/kernel/content.ts";
+import { activeSiteRevision } from "../src/v3/kernel/release-store.ts";
+import { claimSitePurge, SITE_RETENTION_MS } from "../src/v3/kernel/site-retention.ts";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { DEPLOY_SET_ID, KITSHN_ROOM_ID, PLACE_EDGE_ID } from "@kitshn/core";
+import { DEPLOY_SET_ID, DEPLOY_SET_NAME, KITSHN_ROOM_ID, PLACE_EDGE_ID } from "@kitshn/core";
 import { describe, expect, it } from "vitest";
 import {
   addMemberEdge,
@@ -19,6 +21,7 @@ import {
   putRoom,
   putWire,
   recentChanges,
+  removeMemberEdge,
   type Wire,
 } from "../src/v3/db/store.ts";
 import { sqlCfKv } from "../src/v3/plugins/sql.ts";
@@ -448,12 +451,10 @@ describe("moving a card to a site (release.deploy)", () => {
     expect(await driverOf(object, "api")).toBe("compose");
   });
 
-  it("recovers a lost machine activation and waits for the Site socket before retiring Compose", async () => {
-    const object = await seed();
+  async function stageMachineMove(object: string) {
     await runInDurableObject(stub(object), (machine, state) => {
       machine.online.add("box");
       machine.tunnels.set("box", "tunnel-1");
-      machine.loseActivationReply = true;
       const sql = state.storage.sql;
       putMember(sql, {
         id: "leaf-box",
@@ -480,11 +481,96 @@ describe("moving a card to a site (release.deploy)", () => {
       }
     });
     const basic = toSite("api", ["api.example.com"]);
-    const request = { ...basic, manifest: { ...basic.manifest, runsOn: "leaf-box" } };
+    const request = { cardId: basic.cardId, manifest: { ...basic.manifest, runsOn: "leaf-box" } };
     const planned = await op(object, ana, "release.deploy", request);
     expect(planned.body.data).toMatchObject({ placeId: "box", state: "staging" });
     const ref = { cardId: "api", revision: planned.body.data?.["revision"] };
     const activate = () => op(object, ana, "release.activate", { ...ref, manifest: request.manifest });
+    return { activate, request, ref };
+  }
+
+  it("rechecks eligibility after readiness and before the machine switches revisions", async () => {
+    const object = await seed();
+    const { activate } = await stageMachineMove(object);
+    await runInDurableObject(stub(object), (machine, state) => {
+      machine.duringMachineCall = () => removeMemberEdge(state.storage.sql, DEPLOY_SET_ID, "leaf-box");
+    });
+    expect((await activate()).body.error?.code).toBe("refused");
+    expect((await instance(object)).machineCalls.map((call) => call.split(" ")[2])).toEqual([
+      "compose.release_identity",
+      "site.releases",
+      "site.release_ready",
+    ]);
+    expect(await driverOf(object, "api")).toBe("compose");
+  });
+
+  it.each(["ingress", "tunnel", "service", "eligibility"])(
+    "keeps Compose after a change to %s",
+    async (change) => {
+      const object = await seed();
+      const { activate, ref } = await stageMachineMove(object);
+      expect((await activate()).body.data?.["state"]).toBe("routing");
+      await routed(object, "api");
+      if (change === "ingress") {
+        expect((await op(object, ana, "place.set_ingress", { placeId: "box", ingress: "lan" })).body.ok).toBe(
+          true,
+        );
+      } else if (change === "tunnel") {
+        await runInDurableObject(stub(object), (machine) => {
+          machine.tunnels.set("box", "tunnel-2");
+        });
+      } else if (change === "service") {
+        await inDb(object, (sql) =>
+          putPluginKv(
+            sql,
+            DAEMON_EXPOSURES_KIND,
+            "box/site",
+            new TextEncoder().encode(
+              JSON.stringify([
+                {
+                  cardId: "api",
+                  hostname: "api.example.com",
+                  service: { kind: "unix", path: "/another.sock" },
+                },
+              ]),
+            ).buffer as ArrayBuffer,
+          ),
+        );
+      } else {
+        expect(
+          (
+            await op(object, ana, "member.set", {
+              memberId: DEPLOY_SET_ID,
+              kind: "set",
+              name: DEPLOY_SET_NAME,
+              memberIds: [],
+            })
+          ).body.ok,
+        ).toBe(true);
+      }
+      expect((await op(object, ana, "release.activate", ref)).body.error?.code).toBe("refused");
+      expect((await instance(object)).machineCalls.join(" ")).not.toContain("compose.retire_release");
+    },
+  );
+
+  it("recovers a lost machine activation and waits for the Site socket before retiring Compose", async () => {
+    const object = await seed();
+    const states: string[] = [];
+    await runInDurableObject(stub(object), (machine, state) => {
+      machine.loseActivationReply = true;
+      const publish = machine.publish.bind(machine);
+      machine.publish = (events) => {
+        for (const { event } of events)
+          if (event.type === "graph.changed")
+            states.push(
+              state.storage.sql
+                .exec<{ state: string }>("SELECT state FROM site_releases WHERE card_id='api'")
+                .one().state,
+            );
+        publish(events);
+      };
+    });
+    const { activate, request, ref } = await stageMachineMove(object);
     expect((await activate()).body.error?.code).toBe("offline");
     expect(await driverOf(object, "api")).toBe("compose");
     expect((await op(object, ana, "release.deploy", request)).body.data?.["state"]).toBe("activating");
@@ -492,6 +578,8 @@ describe("moving a card to a site (release.deploy)", () => {
     expect((await instance(object)).machineCalls.join(" ")).not.toContain("compose.retire_release");
     await routed(object, "api");
     expect((await op(object, ana, "release.activate", ref)).body.data?.["state"]).toBe("confirmed");
+    expect((await op(object, ana, "release.activate", ref)).body.data?.["state"]).toBe("confirmed");
+    expect(states).toEqual(["staging", "activating", "routing", "cleanup", "confirmed"]);
     const calls = (await instance(object)).machineCalls.map((each) => each.split(" ")[2]);
     expect(calls).toEqual([
       "compose.release_identity",
@@ -528,6 +616,9 @@ describe("moving a card to a site (release.deploy)", () => {
     const object = await seed();
     const input = toSite("web", ["web.example.com"]);
     const ref = await publish(object, ana, input);
+    await routed(object, "web");
+    expect((await op(object, ana, "release.activate", ref)).body.data?.["state"]).toBe("confirmed");
+    const retired = await deletes(object);
     const read = () =>
       inDb(object, (sql) =>
         resolveContent(
@@ -561,7 +652,7 @@ describe("moving a card to a site (release.deploy)", () => {
     ).toBe(true);
     expect(await read()).toMatchObject({ keys: ["site-releases/web/" + revision + "/index.html"] });
     expect((await op(object, ana, "release.activate", ref)).body.ok).toBe(false);
-    expect(await deletes(object)).toEqual([]);
+    expect(await deletes(object)).toEqual(retired);
   });
 });
 
@@ -712,5 +803,202 @@ describe("what the move refuses", () => {
     expect(await driverOf(object, migratedId)).toBe("site");
     const workload = await inDb(object, (sql) => getCard(sql, migratedId)?.capabilities.workload?.config);
     expect(workload?.["repoId"]).toBe("777");
+  });
+});
+
+describe("Site release recovery", () => {
+  it("keeps the current revision until routing and failed retirement both finish", async () => {
+    const object = await seed();
+    const input = toSite("web", ["web.example.com"]);
+    const first = await publish(object, ana, input);
+    const next = () => op(object, ana, "release.deploy", { ...input, requestId: "next" });
+    expect((await next()).body.error?.code).toBe("refused");
+    await routed(object, "web");
+    await runInDurableObject(stub(object), (machine) => {
+      machine.account.fail = "namespaces/ns-cache";
+    });
+    expect((await op(object, ana, "release.activate", first)).body.data?.["state"]).toBe("cleanup");
+    expect((await next()).body.error?.code).toBe("refused");
+    expect((await op(object, ana, "release.deploy", input)).body.data).toMatchObject({
+      revision: first.revision,
+      state: "cleanup",
+    });
+    await runInDurableObject(stub(object), (machine) => {
+      machine.account.fail = null;
+    });
+    expect((await op(object, ana, "release.activate", first)).body.data?.["state"]).toBe("confirmed");
+    expect(await inDb(object, (sql) => sqlCfKv(sql).list("web" as never))).toEqual([]);
+    expect((await next()).body.data?.["state"]).toBe("staging");
+  });
+
+  it("checks the original passkey proof again before retirement", async () => {
+    const object = await seed();
+    const input = toSite("web", ["web.example.com"]);
+    const ops = ["release.deploy", "cf-app.teardown"];
+    await inDb(object, (sql) => {
+      putMember(sql, {
+        id: "owner",
+        kind: "leaf",
+        verifier: "person",
+        externalId: "owner@example.com",
+        body: { name: "owner" },
+      });
+      putWire(sql, wire("other-owner", { who: "owner" }));
+      putWire(sql, wire("w-owner", { ops }));
+    });
+    const asked = await op(object, shop, "release.deploy", input);
+    const answered = await op(object, ana, "ask.answer", {
+      askId: asked.body.askId,
+      answer: "approve",
+      duration: "once",
+      targetScope: "card",
+      opScope: "op",
+    });
+    expect(answered.body.ok).toBe(true);
+    const ref = await publish(object, shop, input);
+    await routed(object, "web");
+    await inDb(object, (sql) => putWire(sql, wire("w-owner", { ops, needsPasskey: true })));
+    expect((await op(object, shop, "release.activate", ref)).body.error?.code).toBe("refused");
+    expect(await deletes(object)).toEqual([]);
+  });
+
+  it("only Undo restores the deleted Site and its Active Site data", async () => {
+    const object = await seed();
+    const base = toSite("web", ["web.example.com"]);
+    const input = { ...base, manifest: { ...base.manifest, active: { kv: true } } };
+    const ref = await publish(object, ana, input);
+    await routed(object, "web");
+    expect((await op(object, ana, "release.activate", ref)).body.data?.["state"]).toBe("confirmed");
+    expect(
+      (await op(object, ana, "secrets.delete", { cardId: "web", key: "TOKEN", preview: false })).body.ok,
+    ).toBe(true);
+    const deleted = await op(object, ana, "card.delete", { cardId: "web" });
+    expect(deleted.body.ok).toBe(true);
+    const create = (extra: Record<string, unknown>) =>
+      op(object, other, "deploy.ensure_card", {
+        ...discover("web", ["other.example.com"]),
+        suggest: { wires: [{ who: { kind: "everyone" }, level: "view" }] },
+        ...extra,
+      });
+    for (const options of [{}, { releaseDigest: "a".repeat(64) }, { driver: "cf-worker" }]) {
+      expect((await create(options)).body.error?.code).toBe("refused");
+    }
+    expect(await inDb(object, (sql) => getCard(sql, "web"))).toBeNull();
+    expect(
+      await inDb(object, (sql) =>
+        resolveContent(
+          sql,
+          { kind: "host", hostname: "other.example.com", pathname: "/index.html" },
+          { login: null, now: Date.now() },
+        ),
+      ),
+    ).toEqual({ kind: "none" });
+    expect(
+      (await op(object, ana, "change.undo", { changeId: deleted.body.data?.["changeId"] })).body.ok,
+    ).toBe(true);
+    expect(await inDb(object, (sql) => activeSiteRevision(sql, "web"))).toBe(ref.revision);
+    expect(await inDb(object, (sql) => getCard(sql, "web")?.capabilities.data?.config)).toMatchObject({
+      kv: true,
+    });
+  });
+
+  it("blocks preview recreation during retention and while the purge owns the data", async () => {
+    const object = await seed();
+    const input = { cardId: "web", pr: 7, hostname: "preview.example.com" };
+    await inDb(object, (sql) =>
+      putCard(
+        sql,
+        card("web-pr-7", {
+          roomId: "deployments",
+          placeId: PLACE_EDGE_ID,
+          links: [{ relation: "preview_of", toCardId: "web", config: { pr: 7 } }],
+          capabilities: { workload: { driver: "site", hostnames: [input.hostname] }, data: { kv: true } },
+        }),
+      ),
+    );
+    expect((await op(object, ana, "deploy.preview_remove", input)).body.ok).toBe(true);
+    const recreate = () => op(object, ana, "deploy.preview_ensure", input);
+    expect((await recreate()).body.error?.code).toBe("refused");
+    expect(
+      await inDb(object, (sql) => claimSitePurge(sql, "web-pr-7", Date.now() + SITE_RETENTION_MS + 1)),
+    ).toBe(true);
+    expect((await recreate()).body.error?.code).toBe("refused");
+  });
+
+  it.each([PLACE_EDGE_ID, "box"])(
+    "reuses a deleted id only after its storage on %s is purged",
+    async (placeId) => {
+      const object = await seed();
+      await inDb(object, (sql) =>
+        putCard(
+          sql,
+          card("legacy", {
+            roomId: "deployments",
+            placeId,
+            capabilities: { workload: { driver: "site" }, data: { kv: true } },
+          }),
+        ),
+      );
+      expect((await op(object, ana, "card.delete", { cardId: "legacy" })).body.ok).toBe(true);
+      const create = () => op(object, other, "deploy.ensure_card", discover("legacy", ["new.example.com"]));
+      expect((await create()).body.error?.code).toBe("refused");
+      expect(
+        await runInDurableObject(stub(object), (machine) =>
+          machine.purgeDeletedSites(Date.now() + SITE_RETENTION_MS + 1),
+        ),
+      ).toEqual(["legacy"]);
+      const result = await create();
+      if (placeId === PLACE_EDGE_ID) {
+        expect(result.body.data?.["created"]).toBe(true);
+        expect(await inDb(object, (sql) => activeSiteRevision(sql, "legacy"))).toBe("");
+      } else {
+        expect(result.body.error?.code).toBe("refused");
+      }
+    },
+  );
+
+  it("refuses a KV replacement during the Worker deployment lookup before any delete", async () => {
+    const object = await seed();
+    const ref = await publish(object, ana, toSite("web", ["web.example.com"]));
+    await routed(object, "web");
+    await runInDurableObject(stub(object), (kitshn, state) => {
+      const original = kitshn.account.call;
+      Object.assign(kitshn.account, {
+        call: (...args: Parameters<typeof original>) => {
+          if (args[0] === "GET" && args[1].endsWith("/deployments"))
+            sqlCfKv(state.storage.sql).put("web" as never, "CACHE", "new-id");
+          return original(...args);
+        },
+      });
+    });
+    expect((await op(object, ana, "release.activate", ref)).body.data?.["state"]).toBe("cleanup");
+    expect(await deletes(object)).toEqual([]);
+    expect(await inDb(object, (sql) => sqlCfKv(sql).get("web" as never, "CACHE"))).toBe("new-id");
+  });
+
+  it("replans an unchanged local artifact after the audience changes", async () => {
+    const object = await seed();
+    const { cardId, manifest } = toSite("web", ["web.example.com"]);
+    const plan = () => op(object, ana, "release.deploy", { cardId, manifest });
+    const first = (await plan()).body.data!;
+    const ref = { cardId, revision: first["revision"] };
+    expect((await upload(object, ana, cardId, ref.revision)).ok).toBe(true);
+    await inDb(object, (sql) =>
+      putWire(
+        sql,
+        wire("new-reader", { who: "repo:acme/other", targetKind: "card", targetId: cardId, level: "view" }),
+      ),
+    );
+    expect((await op(object, ana, "release.activate", { ...ref, manifest })).body.error?.code).toBe(
+      "refused",
+    );
+    const fresh = (await plan()).body.data!;
+    expect(fresh["revision"]).not.toBe(ref.revision);
+    expect((await plan()).body.data).toEqual(fresh);
+    expect((await upload(object, ana, cardId, fresh["revision"])).ok).toBe(true);
+    expect(
+      (await op(object, ana, "release.activate", { cardId, revision: fresh["revision"], manifest })).body
+        .data?.["state"],
+    ).toBe("routing");
   });
 });

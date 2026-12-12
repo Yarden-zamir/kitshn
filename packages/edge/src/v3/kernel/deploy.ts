@@ -89,8 +89,8 @@ import { cardTitle, loadGraph } from "./graph.ts";
 import type { ConnectBridge } from "./connect.ts";
 import type { Broadcast } from "./events.ts";
 import { deleteCardSiteMeta } from "./site-meta.ts";
-import { reserveSite } from "./release-store.ts";
-import { trackSiteCard } from "./site-retention.ts";
+import { hasPendingRetirement, reserveSite } from "./release-store.ts";
+import { reservedSiteId, trackSiteCard } from "./site-retention.ts";
 import { actionsOf } from "./exec.ts";
 import { checkActions, definerHolds, stampActions } from "./schedules.ts";
 import type { ReservedTargets } from "./http-action.ts";
@@ -400,6 +400,13 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
   }
 
   const ENSURE_OP = `${DEPLOY_PLUGIN}.ensure_card`;
+  function requireFreeId(id: CardId) {
+    if (reservedSiteId(sql, id))
+      throw new PluginError(
+        "refused",
+        `Card ${id} still owns Site data. Use Undo if available or choose another id.`,
+      );
+  }
   // The passkey of the call counts (K-1723): a Wire that needs one covers a call through `/op/passkey/*`.
   const gateCaller = (caller: PluginCaller) => ({
     memberId: caller.memberId,
@@ -594,6 +601,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             if (pauseModeOf(sql) !== "off") throw new PluginError("paused", PAUSED_MESSAGE);
           };
           refusePaused();
+          requireFreeId(cardId);
           config.validateHostnames?.(cardId, input.hostnames);
           // A suggested Room that does not exist yet never fails the deploy: the Ask offers to create it, and the gate
           // runs on the default Room meanwhile.
@@ -699,6 +707,23 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           const current = loadGraph(sql);
           if (current.cards.has(cardId))
             throw new PluginError("invalid", `Card ${cardId} was made meanwhile. Run the deploy again.`);
+          requireFreeId(cardId);
+          const writeTime = Date.now();
+          if (
+            !onEdge &&
+            !matchingPlaces(current, runsOn, config.machineStatus).some((place) => place.id === placeId)
+          )
+            throw new PluginError(
+              "refused",
+              `Machine ${placeId} no longer matches ${DEPLOY_SET_NAME} and runsOn.`,
+            );
+          // spendApproval checks the approver's exact Room, machine and grants in the transaction.
+          if (!approvalId) {
+            const needs = [roomNeed, ...zoneNeeds];
+            if (!onEdge) needs.push(control(cardTarget(placeId)));
+            if (needs.some((need) => runs(current, caller, need, writeTime).verdict !== "run"))
+              throw new PluginError("refused", "Deploy authority changed. Run the deploy again.");
+          }
           if (
             answer?.room === undefined &&
             (resolveSuggest(current, input.suggest).roomId ?? defaultRoom(current)) !== roomId
@@ -719,8 +744,8 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             room = answer.room ?? null;
             wires = answer.wires === undefined ? defaultWires(suggestion.wires) : [...answer.wires];
           } else {
-            const createsRoom = holdsTopRoom(current, caller.memberId, "room.create", now);
-            const createsMember = holdsTopRoom(current, caller.memberId, "member.set", now);
+            const createsRoom = holdsTopRoom(current, caller.memberId, "room.create", writeTime);
+            const createsMember = holdsTopRoom(current, caller.memberId, "member.set", writeTime);
             room = suggestion.missingRoom !== null && createsRoom ? { create: suggestion.missingRoom } : null;
             if (suggestion.missingRoom !== null && !createsRoom)
               skipped.push(
@@ -754,8 +779,8 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                   current,
                   caller.memberId,
                   caller.passkey ?? false,
-                  wireGrant(landsIn, wire, now),
-                  now,
+                  wireGrant(landsIn, wire, writeTime),
+                  writeTime,
                 )
               ) {
                 skipped.push(`the Wire for ${view.label}: it gives more than the deploy holds there`);
@@ -795,7 +820,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           };
           // One transaction: the new Room, the new Members, the card and its Wires land together, or none does.
           const finalRoomId = storage.transactionSync(() => {
-            if (approvalId) spendApproval(sql, approvalId, now);
+            if (approvalId) spendApproval(sql, approvalId, writeTime);
             const writer = new Writer(sql);
             const placed = writeRoom(writer, current, room, roomId);
             writer.card(cardId, {
@@ -809,7 +834,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               tags: [],
               capabilities: { workload: { version: 1, config: workload, grantedBy: null } },
             });
-            if (input.driver === "site" && input.releaseDigest) reserveSite(sql, cardId);
+            if (input.driver === "site") reserveSite(sql, cardId);
             // The deployer controls its new card, so later deploys pass the one rule with no Ask.
             const deployerWire = previewWireId(cardId, caller.memberId);
             writer.wire(deployerWire, {
@@ -823,9 +848,9 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               asks: null,
               endsAt: null,
             });
-            skipped.push(...writeWires(sql, writer, current, { cardId, wires, now }));
-            if (approvalId) recordApprovalGrants(sql, approvalId, writer, now);
-            commit(sql, writer, caller.memberId, `${ENSURE_OP} ${cardId}`, now, null);
+            skipped.push(...writeWires(sql, writer, current, { cardId, wires, now: writeTime }));
+            if (approvalId) recordApprovalGrants(sql, approvalId, writer, writeTime);
+            commit(sql, writer, caller.memberId, `${ENSURE_OP} ${cardId}`, writeTime, null);
             return placed;
           });
           publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
@@ -857,6 +882,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             throw new PluginError("invalid", `Card ${input.cardId} runs nothing to preview.`);
           const driver = legacyStatic ? "cf-worker" : workloadDriver(parent);
           const existing = store.getCard(sql, previewId);
+          if (existing === null) requireFreeId(previewId);
           if (existing !== null) {
             const existingParent = previewOf(existing);
             if (existingParent !== input.cardId)
@@ -1065,6 +1091,8 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           if (existing === null) return { removed: false, cardId: previewId };
           if (previewId === input.cardId || previewOf(existing) !== input.cardId)
             throw new PluginError("refused", `${previewId} is not a preview of ${input.cardId}.`);
+          if (hasPendingRetirement(sql, previewId))
+            throw new PluginError("refused", "Finish the previous Site move before removing this preview.");
           // Delete every Wire targeting the preview card before deleting the card so loadGraph never sees a dangling Wire.
           const graph = loadGraph(sql);
           for (const wire of graph.wiresOn.get(targetKey(cardTarget(previewId))) ?? [])
