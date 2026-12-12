@@ -32,12 +32,21 @@ import {
   type ActionTrigger,
   type RecipeAction,
 } from "../../../../kitshn/src/v3/recipe.ts";
-import { getJob, putJob, type Json, type JobCause } from "../db/store.ts";
+import { getJob, type JobCause } from "../db/store.ts";
 import { PluginError } from "../plugins/contract.ts";
 import { nextCronTime } from "@kitshn/core/active-site";
 import { readAllNeed } from "../plugins/stores.ts";
 import type { Broadcast } from "./events.ts";
-import { actionsOf, startHttpAction, startScheduledAction, type ExecRuntime } from "./exec.ts";
+import {
+  actionsOf,
+  requestJobStop,
+  clearJobStop,
+  observedExit,
+  UnconfirmedJobRequest,
+  startHttpAction,
+  startScheduledAction,
+  type ExecRuntime,
+} from "./exec.ts";
 import {
   httpActionGrants,
   httpActionUrlProblem,
@@ -57,6 +66,7 @@ export const SCHEDULE_START_TIMEOUT_MS = 15_000;
 
 export type ScheduleOutcome =
   | "started"
+  | "unconfirmed"
   | "failed"
   | "skipped:paused"
   | "skipped:unauthorized"
@@ -646,6 +656,7 @@ export async function runRetest(
   actionName: string,
   now: number,
   cause: JobCause | null,
+  commandId?: string,
 ): Promise<{ readonly outcome: ScheduleOutcome; readonly jobId?: string } | null> {
   const { sql } = deps;
   const where = [cardId, actionName] as const;
@@ -662,6 +673,7 @@ export async function runRetest(
     .toArray();
   const run = await runOne(deps, cardId, actionName, now, "retest", {
     cause,
+    ...(commandId === undefined ? {} : { commandId }),
     onStart: () =>
       sql.exec(
         "UPDATE action_schedules SET consecutive_failures = 0, last_error = NULL WHERE card_id = ? AND action_name = ?",
@@ -686,7 +698,7 @@ function record(
     sql.exec("DELETE FROM action_schedules WHERE card_id = ? AND action_name = ?", ...where);
     return;
   }
-  if (run.outcome === "started" || run.outcome === "failed")
+  if (run.outcome === "started" || run.outcome === "unconfirmed" || run.outcome === "failed")
     sql.exec(
       "UPDATE action_schedules SET last_run_at = ?, last_outcome = ? WHERE card_id = ? AND action_name = ?",
       now,
@@ -739,7 +751,11 @@ async function runOne(
   now: number,
   origin: RunOrigin,
   /** `cause`: the delivery behind the run (K-2106). `onStart`: runs once, just before the Job starts. */
-  options: { readonly cause?: JobCause | null; readonly onStart?: () => void } = {},
+  options: {
+    readonly cause?: JobCause | null;
+    readonly commandId?: string;
+    readonly onStart?: () => void;
+  } = {},
 ): Promise<{ readonly outcome: ScheduleOutcome; readonly jobId?: string } | null> {
   if (deps.isPaused()) return { outcome: "skipped:paused" };
   const graph = loadGraph(deps.sql);
@@ -798,7 +814,8 @@ async function runOne(
       card,
       name: actionName,
       action: http,
-      caller: { memberId: grantedBy, passkey: false, preview: false, ...causeOf(options.cause) },
+      origin,
+      caller: { memberId: grantedBy, passkey: false, preview: false, ...causeOf(options) },
       requirements,
       notify: action.notify ?? "never",
       summary: label,
@@ -812,23 +829,30 @@ async function runOne(
   if (!isCommandAction(action) || placeId === null) return null;
   if (deps.runtime === undefined || !deps.runtime.connected(placeId)) return { outcome: "skipped:offline" };
   if (previous !== null && busy) {
-    if ((action.concurrency ?? "forbid") === "forbid" || stopping(previous))
-      return { outcome: "skipped:running" };
-    // The exit that follows reads as `canceled`, as after `jobs.stop`.
     const prevId = previous.id as JobId;
-    putJob(deps.sql, {
-      ...previous,
-      progress: { ...(isObject(previous.progress) ? previous.progress : {}), stopped: true },
-    });
+    if (
+      (action.concurrency ?? "forbid") === "forbid" ||
+      previous.placeId !== placeId ||
+      !requestJobStop(deps.sql, prevId)
+    )
+      return { outcome: "skipped:running" };
     try {
       await deps.runtime.stopJob(placeId, prevId);
     } catch (error) {
-      clearStopped(deps.sql, prevId);
+      if (!(error instanceof UnconfirmedJobRequest)) clearJobStop(deps.sql, prevId);
       console.warn(`v3 ${origin} run of ${actionName} of ${cardId} could not stop its last run`, error);
       return { outcome: "skipped:running" };
     }
-    // Re-read after the stop wait: if the old Job ended and another trigger already started a newer one, skip.
-    if (currentLastJob(deps.sql, cardId, actionName) !== prevId) return { outcome: "skipped:running" };
+    // A signal acknowledgement says nothing about process exit. Recheck the owner and rule after both waits.
+    if (
+      !(await observedExit(deps.sql, prevId, deps.startTimeoutMs ?? SCHEDULE_START_TIMEOUT_MS)) ||
+      currentLastJob(deps.sql, cardId, actionName) !== prevId
+    )
+      return { outcome: "skipped:running" };
+    const fresh = loadGraph(deps.sql).cards.get(cardId);
+    if (!fresh || canonicalJson(actionsOf(fresh)[actionName]) !== canonicalJson(action))
+      return { outcome: "skipped:running" };
+    return runOne(deps, cardId, actionName, Math.max(Date.now(), now), origin, options);
   }
   options.onStart?.();
   try {
@@ -839,7 +863,7 @@ async function runOne(
       action,
       origin,
       grantedBy,
-      ...causeOf(options.cause),
+      ...causeOf(options),
       requirements,
       now,
       runtime: deps.runtime,
@@ -849,15 +873,12 @@ async function runOne(
     });
     return { outcome: "started", jobId };
   } catch (error) {
+    if (error instanceof UnconfirmedJobRequest) return { outcome: "unconfirmed" };
     // The Job row (when there is one) ended as failed, which pushes like any failed Job.
     console.warn(`v3 ${origin} run of Action ${actionName} of ${cardId} did not start`, error);
     return { outcome: "failed" };
   }
 }
-
-/** A Job that `replace` or `jobs.stop` stops already: its exit reads as `canceled`. */
-const stopping = (job: { readonly progress: Json | null }) =>
-  isObject(job.progress) && job.progress["stopped"] === true;
 
 const currentLastJob = (sql: SqlStorage, cardId: CardId, actionName: string): string | null =>
   sql
@@ -868,18 +889,14 @@ const currentLastJob = (sql: SqlStorage, cardId: CardId, actionName: string): st
     )
     .toArray()[0]?.last_job_id ?? null;
 
-/** Undo `stopped: true` when a stop did not reach the daemon, so later ticks retry and a real error stays `failed`. */
-const clearStopped = (sql: SqlStorage, jobId: JobId) => {
-  const current = getJob(sql, jobId);
-  if (current === null || (current.state !== "queued" && current.state !== "running")) return;
-  if (!stopping(current)) return;
-  const { stopped: _stopped, ...rest } = current.progress as Record<string, Json>;
-  putJob(sql, { ...current, progress: Object.keys(rest).length === 0 ? null : rest });
-};
-
 /** The `cause` field of a Job caller, which a run with no cause leaves out. */
-const causeOf = (cause: JobCause | null | undefined) =>
-  cause === null || cause === undefined ? {} : { cause };
-
-const isObject = (value: unknown): value is Record<string, Json> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
+const causeOf = ({
+  cause,
+  commandId,
+}: {
+  readonly cause?: JobCause | null;
+  readonly commandId?: string;
+}) => ({
+  ...(cause == null ? {} : { cause }),
+  ...(commandId === undefined ? {} : { commandId }),
+});

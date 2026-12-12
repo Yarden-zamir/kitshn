@@ -4,6 +4,8 @@ import { PRIVATE_ROOM_ID } from "@kitshn/core/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { getCard, getJob, putCard, putMember, putMeta } from "../src/v3/db/store.ts";
 import { findLeaf, loadGraph } from "../src/v3/kernel/graph.ts";
+import { UnconfirmedJobRequest } from "../src/v3/kernel/exec.ts";
+import { runDueSchedules, type ScheduleDeps } from "../src/v3/kernel/schedules.ts";
 import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
 import { opButtonOpProblem } from "@kitshn/core/active-site";
 import { connectText, fingerprintOf, newMachineKey, signText } from "@kitshn/core/machine";
@@ -162,13 +164,22 @@ async function dial(
     const message = JSON.parse(event.data) as Message;
     messages.push(message);
     if (message.type === "job-start" || message.type === "job-stop")
-      void ack(message).then((error) =>
+      void ack(message).then((error) => {
         socket.send(
           typeof error === "string"
             ? JSON.stringify({ type: "result", id: message["id"], ok: false, error })
             : JSON.stringify({ type: "result", id: message["id"], ok: true, data: {} }),
-        ),
-      );
+        );
+        // A signal acknowledgement and the actual process exit are distinct reports.
+        if (message.type === "job-stop" && !error)
+          socket.send(
+            JSON.stringify({
+              type: "job-report",
+              jobId: message["jobId"],
+              event: { kind: "exit", code: null, signal: "TERM" },
+            }),
+          );
+      });
   });
   const next = async (type: string) => {
     for (let i = 0; i < 300 && !messages.some((message) => message.type === type); i++)
@@ -491,6 +502,21 @@ describe("scheduled Actions", () => {
     );
     const jobs = (await op("jobs.list", { cardId: box.app })).data?.["jobs"] as Record<string, unknown>[];
     expect(jobs.map((job) => job["summary"]).sort()).toEqual(["login: Warm", "wake: Sync"]);
+    expect(jobs).toEqual(
+      expect.arrayContaining(
+        ["login", "wake"].map((origin) =>
+          expect.objectContaining({
+            execution: expect.objectContaining({
+              attempt: 1,
+              owner: box.id,
+              target: "machine",
+              origin,
+              log: "jobs.output",
+            }),
+          }),
+        ),
+      ),
+    );
     first.socket.close(1000);
 
     // The same boot id again is no login; the wake Action replaces its last run, which still runs.
@@ -685,6 +711,51 @@ describe("overlapping runs of one Action", () => {
   const count = (messages: Message[], type: string) =>
     messages.filter((message) => message.type === type).length;
 
+  it("keeps an unconfirmed start open until the owner reports the exit", async () => {
+    const box = await machine("missing-start-reply");
+    expect((await op("actions.configure", { cardId: box.app, actions: { backup } })).ok).toBe(true);
+    const now = Date.now();
+    const dispatched = await runInDurableObject(kernel(), async (object) => {
+      const deps = (object as unknown as { scheduleDeps(): ScheduleDeps }).scheduleDeps();
+      let jobId = "";
+      await runDueSchedules(
+        {
+          ...deps,
+          runtime: {
+            ...deps.runtime!,
+            startJob: async (_place, id) => {
+              jobId = id;
+              throw new UnconfirmedJobRequest("connection lost");
+            },
+          },
+        },
+        now + 2 * MINUTE,
+      );
+      return jobId;
+    });
+    expect(dispatched).not.toBe("");
+    expect(await scheduleRow(box.app)).toMatchObject({ lastOutcome: "unconfirmed", lastJobId: dispatched });
+    const listed = await op("jobs.get", { cardId: box.app, jobId: dispatched });
+    expect(listed.data).toMatchObject({
+      state: "queued",
+      execution: { state: "unconfirmed", owner: box.id, origin: "schedule" },
+    });
+    await runSchedules(now + 4 * MINUTE);
+    expect(jobStarts(box.messages)).toHaveLength(0);
+    box.socket!.send(
+      JSON.stringify({
+        type: "job-report",
+        jobId: dispatched,
+        event: { kind: "exit", code: 0, signal: null },
+      }),
+    );
+    await until(async () => (await inDb((sql) => getJob(sql, dispatched)?.state)) === "succeeded");
+    expect((await op("jobs.get", { cardId: box.app, jobId: dispatched })).data).toMatchObject({
+      execution: { state: "succeeded" },
+    });
+    box.socket?.close(1000);
+  });
+
   it("forbid: a run that comes while the daemon starts the last one skips it", async () => {
     const hold = holding("job-start");
     const box = await machine("overlap-forbid", true, hold.ack);
@@ -714,6 +785,11 @@ describe("overlapping runs of one Action", () => {
     const firstJob = String((await scheduleRow(box.app))?.["lastJobId"]);
     const replacing = runSchedules(now + 4 * MINUTE);
     await until(() => count(box.messages, "job-stop") === 1);
+    const listed = await op("jobs.get", { cardId: box.app, jobId: firstJob });
+    expect(listed.data).toMatchObject({
+      state: "running",
+      execution: { state: "stopping", origin: "schedule", attempt: 1 },
+    });
     // The replace waits on the stop of the first Job when the next tick comes.
     await runSchedules(now + 6 * MINUTE);
     expect(await scheduleRow(box.app)).toMatchObject({ lastOutcome: "skipped:running" });
@@ -759,7 +835,11 @@ describe("overlapping runs of one Action", () => {
     await until(() => count(box.messages, "job-stop") === 1);
     // The old Job exits before the stop ack returns, and a newer tick starts Job 2.
     box.socket?.send(
-      JSON.stringify({ type: "job-report", jobId: firstJob, event: { kind: "exit", code: 0, signal: null } }),
+      JSON.stringify({
+        type: "job-report",
+        jobId: firstJob,
+        event: { kind: "exit", code: null, signal: "TERM" },
+      }),
     );
     await until(async () => (await inDb((sql) => getJob(sql, firstJob)?.state)) === "canceled");
     await runSchedules(now + 6 * MINUTE);

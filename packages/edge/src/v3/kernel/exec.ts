@@ -6,7 +6,9 @@ import {
   ACTION_NAME,
   EVERYONE_MEMBER_ID,
   JOB_OUTPUT_MAX_BYTES,
+  jobExecution,
   capabilityConfig,
+  canonicalJson,
   isPlaceCard,
   workloadDriver,
   WAIT_OUTPUT_MAX_BYTES,
@@ -26,6 +28,8 @@ import {
   type AskId,
   type Card,
   type CardId,
+  type Execution,
+  type ExecutionOrigin,
   type ExecOpInput,
   type Graph,
   type JobId,
@@ -52,7 +56,7 @@ import { ACTIVE_JOB_STATES, type JobKind } from "../db/schema.ts";
 import * as store from "../db/store.ts";
 import { readAllNeed } from "../plugins/stores.ts";
 import { RequirementSchema, markUsed, requirementsText } from "./asks.ts";
-import { jobAudience, type Broadcast } from "./events.ts";
+import { executionContext, jobAudience, type Broadcast } from "./events.ts";
 import { httpActionGrants, runHttpCheck, type HttpActionRuntime } from "./http-action.ts";
 import { loadGraph, nameOf } from "./graph.ts";
 import {
@@ -117,6 +121,9 @@ export interface ExecRuntime extends SessionHosts, RedeemDeps {
   /** Signs an SSH user certificate (ssh.ts); null when kitshn has no SSH CA (no KITSHN_STORES_KEY). */
   readonly sshCertificate: ((request: SshCertRequest) => Promise<string>) | null;
 }
+
+/** The machine may have acted already. Only its later report can settle this Job. */
+export class UnconfirmedJobRequest extends Error {}
 
 export interface SshCertRequest {
   readonly publicKey: string;
@@ -235,9 +242,10 @@ export function actionRunNeeds(graph: Graph, card: Card, name: string, action: R
 }
 
 /** One `jobs` row as `jobs.list` and `jobs.get` answer it. Never the argv, the environment or the output. */
-export const jobView = (graph: Graph, job: store.Job): JobView =>
+export const jobView = (graph: Graph, job: store.Job): JobView & { execution: Execution } =>
   ({
     jobId: job.id,
+    execution: jobExecution(job),
     kind: job.kind,
     state: job.state,
     cardId: job.cardId,
@@ -250,7 +258,7 @@ export const jobView = (graph: Graph, job: store.Job): JobView =>
     createdAt: job.createdAt,
     endedAt: job.endedAt ?? null,
     deploy: deployOf(job.progress),
-  }) as JobView;
+  }) as JobView & { execution: Execution };
 
 /** The release record that a deploy, rollback or restart Job keeps in `progress.deploy`, or null. */
 export const deployOf = (progress: store.Json | null): DeployMeta | null => {
@@ -282,6 +290,22 @@ const startRequirements = (job: store.Job): readonly Requirement[] | null =>
     onSome: (value) => value.requirements as readonly Requirement[],
   });
 
+/** Stop records intent only. The owner reports the exit or a lost process separately. */
+export function requestJobStop(sql: SqlStorage, jobId: string): boolean {
+  const job = store.getJob(sql, jobId);
+  if (!job || (job.state !== "queued" && job.state !== "running") || jobExecution(job).state === "stopping")
+    return false;
+  store.putJob(sql, { ...job, progress: { ...(isRecord(job.progress) ? job.progress : {}), stopped: true } });
+  return true;
+}
+
+export function clearJobStop(sql: SqlStorage, jobId: string) {
+  const job = store.getJob(sql, jobId);
+  if (!job || !isRecord(job.progress) || jobExecution(job).state !== "stopping") return;
+  const { stopped: _stopped, ...rest } = job.progress;
+  store.putJob(sql, { ...job, progress: Object.keys(rest).length === 0 ? null : rest });
+}
+
 /**
  * The end of the process of a Job, as its row keeps it: `succeeded` for exit code 0, `canceled` when a caller stopped
  * it, else `failed`; `lost` when its daemon lost it. Only an active row changes, so a late report cannot rewrite an
@@ -303,13 +327,47 @@ export function endJob(
         ? { ...job, state: "failed", summary: end.error.slice(0, 2000), endedAt: now }
         : {
             ...job,
-            state: end.code === 0 ? "succeeded" : stopped ? "canceled" : "failed",
+            state:
+              end.code === 0
+                ? "succeeded"
+                : stopped &&
+                    (end.signal === "SIGTERM" ||
+                      end.signal === "SIGKILL" ||
+                      end.signal === "TERM" ||
+                      end.signal === "KILL")
+                  ? "canceled"
+                  : "failed",
             exitCode: end.code,
             signal: end.signal,
             endedAt: now,
           };
   store.putJob(sql, next);
+  waitingForExit.get(sql)?.get(job.id)?.();
   return next;
+}
+
+// Only a replacement waits for the exit. A restart drops the waiter and leaves the old Job as the schedule owner.
+const waitingForExit = new WeakMap<SqlStorage, Map<string, () => void>>();
+export async function observedExit(sql: SqlStorage, id: string, timeoutMs: number): Promise<boolean> {
+  const active = () => {
+    const job = store.getJob(sql, id);
+    return job?.state === "queued" || job?.state === "running";
+  };
+  if (active()) {
+    const waiters = waitingForExit.get(sql) ?? new Map<string, () => void>();
+    waitingForExit.set(sql, waiters);
+    await new Promise<void>((resolve) => {
+      const finish = () => {
+        clearTimeout(timeout);
+        waiters.delete(id);
+        resolve();
+      };
+      const timeout = setTimeout(finish, timeoutMs);
+      waiters.set(id, finish);
+    });
+  }
+  const job = store.getJob(sql, id);
+  return !!job && job.state !== "lost" && job.state !== "running" && job.state !== "queued";
 }
 
 /** A Job that a daemon reports as running. Only a queued row changes. */
@@ -339,7 +397,7 @@ interface Plan {
   /** Checks after the rule, before any write: the machine is connected, the SSH user is the daemon's. */
   readonly check: () => void;
   /** The writes of the call, in the transaction that uses its approval. */
-  readonly write: (pass: PreparedPass | null) => void;
+  readonly write: (pass: PreparedPass | null, approved?: boolean) => void;
   /** After the write: what the call answers. It may wait for the daemon. */
   readonly finish: () => Promise<unknown>;
 }
@@ -429,9 +487,17 @@ export async function runExec(
   storage.transactionSync(() => {
     if (approval !== null) markUsed(sql, approval.id as AskId, now);
     command?.dispatch();
-    plan.write(pass);
+    plan.write(pass, approval !== null || approved !== null);
   });
-  return { result: { ok: true, data: await plan.finish() }, events: [] };
+  try {
+    return { result: { ok: true, data: await plan.finish() }, events: [] };
+  } catch (error) {
+    if (error instanceof UnconfirmedJobRequest) {
+      const failure = { code: "internal", message: error.message, unconfirmed: true } as const;
+      return { result: { ok: false, error: failure }, events: [] };
+    }
+    throw error;
+  }
 }
 
 /** Waits for the daemon; an error of its own answer becomes a refusal that names it. */
@@ -439,7 +505,7 @@ async function fromDaemon<T>(call: () => Promise<T>): Promise<T> {
   try {
     return await call();
   } catch (error) {
-    if (error instanceof OpFailure) throw error;
+    if (error instanceof OpFailure || error instanceof UnconfirmedJobRequest) throw error;
     throw new OpFailure("internal", error instanceof Error ? error.message : String(error));
   }
 }
@@ -688,6 +754,7 @@ function planOf(
           publish,
         });
       }
+      let sendStop = false;
       return {
         op,
         requirements,
@@ -702,32 +769,15 @@ function planOf(
         },
         write: () => {
           if (op !== "jobs.stop") return;
-          // The exit that follows reads as `canceled`, not `failed`.
-          const current = store.getJob(sql, jobId);
-          if (current !== null)
-            store.putJob(sql, {
-              ...current,
-              progress: { ...(isRecord(current.progress) ? current.progress : {}), stopped: true },
-            });
+          sendStop = requestJobStop(sql, jobId);
         },
         finish: async () => {
           if (op === "jobs.stop") {
+            if (!sendStop) return {};
             try {
               await fromDaemon(() => runtime.stopJob(placeId, jobId));
             } catch (error) {
-              const current = store.getJob(sql, jobId);
-              if (
-                current !== null &&
-                (current.state === "queued" || current.state === "running") &&
-                isRecord(current.progress) &&
-                current.progress["stopped"] === true
-              ) {
-                const { stopped: _stopped, ...rest } = current.progress;
-                store.putJob(sql, {
-                  ...current,
-                  progress: Object.keys(rest).length === 0 ? null : rest,
-                });
-              }
+              if (!(error instanceof UnconfirmedJobRequest)) clearJobStop(sql, jobId);
               throw error;
             }
             return {};
@@ -864,8 +914,9 @@ function httpActionPlan(
     runsOnApproval: null,
     session: null,
     check: () => {},
-    write: () => {
+    write: (_pass, approved = false) => {
       run = startHttpAction({
+        approved,
         sql,
         card,
         name: actionName,
@@ -912,6 +963,8 @@ export async function startHttpAction(input: {
   readonly card: Card;
   readonly name: string;
   readonly action: HttpAction;
+  readonly approved?: boolean;
+  readonly origin?: ExecutionOrigin;
   readonly caller: JobCaller;
   readonly requirements: readonly Requirement[];
   readonly notify: ActionNotify;
@@ -927,6 +980,7 @@ export async function startHttpAction(input: {
     kind: "action",
     card: input.card,
     placeId: PLACE_EDGE_ID,
+    context: executionContext(sql, caller, input.origin),
     caller: caller.memberId,
     requirements: input.requirements,
     summary: input.summary,
@@ -941,14 +995,28 @@ export async function startHttpAction(input: {
   input.publish([jobEvent(job)]);
   let check: HttpActionRun["check"];
   try {
-    check = await runHttpCheck(input.runtime, caller.memberId, input.card.id, input.action, caller.preview);
-  } catch (error) {
+    check = await runHttpCheck(
+      input.runtime,
+      caller.memberId,
+      input.card.id,
+      input.action,
+      caller.preview,
+      () => {
+        const current = store.getJob(sql, job.id);
+        return (
+          current?.state === "running" &&
+          current.placeId === PLACE_EDGE_ID &&
+          dispatchAllowed(input, caller, input.approved)
+        );
+      },
+    );
+  } catch {
     // `runHttpCheck` answers every failure of the call itself; this is a bug, so it names no detail.
-    console.error(`v3 http Action ${input.name} of ${input.card.id} failed`, error);
+    console.error(`v3 http Action ${input.name} of ${input.card.id} failed`);
     check = { ok: false, status: null, authError: false, message: "The call failed inside kitshn." };
   }
   const current = store.getJob(sql, job.id);
-  if (current !== null && current.state === "running") {
+  if (current !== null && current.state === "running" && current.placeId === PLACE_EDGE_ID) {
     const ended: store.Job = {
       ...current,
       state: check.ok ? "succeeded" : "failed",
@@ -964,13 +1032,14 @@ export async function startHttpAction(input: {
     };
     store.putJob(sql, ended);
     input.publish([jobEvent(ended)]);
-  }
+  } else
+    throw new OpFailure("internal", "The HTTP execution no longer owns this Job. Its outcome is unknown.");
   return { jobId: job.id as JobId, check };
 }
 
 /**
  * Starts one scheduled run of an Action (kernel/schedules.ts) as a detached Job of `grantedBy`, who the scheduler
- * checked already: no rule, no Ask and no Pause check here. Resolves with the Job id once the daemon started it.
+ * checked already. Check authority again before dispatch. Resolves with the Job id once the daemon started it.
  */
 export async function startScheduledAction(input: {
   readonly sql: SqlStorage;
@@ -982,6 +1051,7 @@ export async function startScheduledAction(input: {
   readonly grantedBy: MemberId;
   /** The delivery of an `op` handler behind the run (a retest after its write of a key), for the loop guard (K-2106). */
   readonly cause?: store.JobCause;
+  readonly commandId?: string;
   /** What `grantedBy` holds for the run; `jobs.attach` of its Job needs them again. */
   readonly requirements: readonly Requirement[];
   readonly now: number;
@@ -1004,8 +1074,10 @@ export async function startScheduledAction(input: {
       passkey: false,
       preview: false,
       ...(input.cause === undefined ? {} : { cause: input.cause }),
+      ...(input.commandId === undefined ? {} : { commandId: input.commandId }),
     },
     kind: "action",
+    origin: input.origin,
     op: actionOp(input.name),
     card,
     placeId: machineOf(card),
@@ -1045,6 +1117,7 @@ export async function startScheduledAction(input: {
  */
 const newJob = (input: {
   readonly kind: JobKind;
+  readonly context: ReturnType<typeof executionContext>;
   readonly card: Card;
   readonly placeId: CardId;
   readonly caller: MemberId;
@@ -1062,6 +1135,7 @@ const newJob = (input: {
   caller: input.caller,
   state: "queued",
   progress: {
+    ...input.context,
     requirements: input.requirements as unknown as store.Json,
     ...(input.notify === "on-fail" ? { notify: "on-fail" } : {}),
     ...(input.actionName === undefined ? {} : { action: input.actionName }),
@@ -1072,11 +1146,41 @@ const newJob = (input: {
 });
 
 /** Who a Job runs as. A scheduled run has no request, so it has no Ask hint or plugin. */
-type JobCaller = Pick<Caller, "memberId" | "passkey" | "preview" | "cause">;
+type JobCaller = Pick<Caller, "memberId" | "passkey" | "preview" | "cause"> & { readonly commandId?: string };
+
+/** Recheck the actual Action and authority after any key reads, just before dispatch. */
+function dispatchAllowed(
+  input: {
+    readonly sql: SqlStorage;
+    readonly card: Card;
+    readonly requirements: readonly Requirement[];
+    readonly origin?: ExecutionOrigin;
+    readonly name?: string;
+    readonly actionName?: string;
+  },
+  caller: JobCaller,
+  approved = false,
+): boolean {
+  const { sql, card, requirements } = input;
+  if (pauseModeOf(sql) !== "off") return false;
+  const graph = loadGraph(sql);
+  const fresh = graph.cards.get(card.id);
+  if (!fresh || machinePlace(fresh) !== machinePlace(card)) return false;
+  const name = input.name ?? input.actionName;
+  if (name !== undefined && canonicalJson(actionsOf(fresh)[name]) !== canonicalJson(actionsOf(card)[name]))
+    return false;
+  const verdict = evaluateRule(
+    graph,
+    { caller: caller.memberId, passkey: caller.passkey, requirements },
+    Date.now(),
+  ).verdict;
+  return verdict === "run" || (verdict === "ask" && approved);
+}
 
 interface LaunchInput {
   readonly sql: SqlStorage;
   readonly caller: JobCaller;
+  readonly origin?: ExecutionOrigin;
   readonly kind: Extract<JobKind, "exec.run" | "action">;
   readonly op: string;
   readonly card: Card;
@@ -1147,6 +1251,7 @@ function launchPlan(input: LaunchInput): Plan {
     });
   }
   const job = newJob({
+    context: executionContext(sql, caller, input.origin),
     kind: input.kind,
     card: input.card,
     placeId,
@@ -1158,6 +1263,7 @@ function launchPlan(input: LaunchInput): Plan {
     now,
   });
   const jobId = job.id as JobId;
+  let approved = false;
   const wait =
     options.wait === true
       ? { timeoutMs: options.timeoutMs ?? WAIT_TIMEOUT_MS, maxBytes: WAIT_OUTPUT_MAX_BYTES }
@@ -1178,7 +1284,8 @@ function launchPlan(input: LaunchInput): Plan {
     check: () => {
       if (!runtime.connected(placeId)) throw offline(placeId);
     },
-    write: () => {
+    write: (_pass, usedApproval = false) => {
+      approved = usedApproval;
       store.putJob(sql, job);
       if (caller.cause !== undefined) store.putJobCause(sql, job.id, caller.cause);
       input.onJob?.(jobId);
@@ -1195,6 +1302,15 @@ function launchPlan(input: LaunchInput): Plan {
           options.secrets.length === 0
             ? { values: {}, secretKeys: [] }
             : await runtime.inject({ memberId: caller.memberId, preview: caller.preview }, options.secrets);
+        const current = store.getJob(sql, jobId);
+        if (
+          !current ||
+          current.state !== "queued" ||
+          current.placeId !== placeId ||
+          jobExecution(current).state === "stopping" ||
+          !dispatchAllowed(input, caller, approved)
+        )
+          throw new OpFailure("refused", "The Job, Action or authority changed before dispatch.");
         const { env, secretKeys } = processEnv(input.spec, injected);
         const data = await fromDaemon(() =>
           runtime.startJob(
@@ -1223,6 +1339,19 @@ function launchPlan(input: LaunchInput): Plan {
           truncated: result.truncated,
         };
       } catch (error) {
+        if (error instanceof UnconfirmedJobRequest) {
+          const current = store.getJob(sql, job.id);
+          if (current?.state === "queued") {
+            store.putJob(sql, {
+              ...current,
+              progress: { ...(isRecord(current.progress) ? current.progress : {}), unconfirmed: true },
+            });
+          }
+          if (wait === null && current && current.state !== "queued") return { kind: "started", jobId };
+          throw new UnconfirmedJobRequest(
+            `The machine did not confirm Job ${jobId}. Check jobs.get before retrying.`,
+          );
+        }
         fail(error);
         throw error;
       }
@@ -1271,6 +1400,7 @@ function sessionPlan(input: SessionInput): Plan {
   const job =
     input.job ??
     newJob({
+      context: executionContext(sql, caller),
       kind: input.kind,
       card: input.card,
       placeId,

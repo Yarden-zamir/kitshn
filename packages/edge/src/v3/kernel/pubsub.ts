@@ -1,6 +1,6 @@
 // Typed events, subscriptions and deliveries in the Durable Object (docs/v3/architecture.md section 1.6). The kernel
 // routes plain data: a publish writes one `deliveries` row per subscription that takes the event (none when nobody
-// subscribes), and a machine leases a row, runs its handler as a Job, and ends the lease. An `op` handler leases its
+// subscribes), and a machine leases a row, runs its handler, and ends the lease. An `op` handler leases its
 // row to `place-edge`, the Worker itself, through the same claim. No paid Queue or Workflow (K-004). Every write
 // carries the fencing token `attempt`, so a late heartbeat of a lost lease never revives it.
 import {
@@ -23,6 +23,8 @@ import {
   secretReadOp,
   valueReadOp,
   type CardId,
+  type Execution,
+  type ExecutionTarget,
   type DeliveryState,
   type DeliveryView,
   type EventEnvelope,
@@ -38,7 +40,13 @@ import {
   type SubscriptionSpec,
   type Target,
 } from "@kitshn/core";
-import { subscriptionShapeProblems } from "@kitshn/core/subscription-rules";
+import { migrateExecutions } from "./execution-schema.ts";
+import { deliveryCause, deliveryExecutionId, jobCause, type ExecutionCause } from "./events.ts";
+import {
+  deliveryTarget,
+  type DeliveryTarget,
+  subscriptionShapeProblems,
+} from "@kitshn/core/subscription-rules";
 import { Schema } from "effect";
 import * as store from "../db/store.ts";
 import { resolveRunOn } from "./placement.ts";
@@ -75,6 +83,7 @@ export interface Subscription {
   readonly id: string;
   readonly owner: MemberId;
   readonly spec: SubscriptionSpec;
+  readonly version: number;
   readonly createdAt: number;
   readonly updatedAt: number;
 }
@@ -99,8 +108,12 @@ type DeliveryRow = {
   depth: number;
   concurrency_key: string | null;
   error: string | null;
-  /** 1: the row runs the subscription's `fallback` op in kitshn, and only `place-edge` claims it. */
-  fallback: number;
+  subscription_version: number;
+  target: ExecutionTarget;
+  command_id: string | null;
+  parent_execution_id: string | null;
+  receipt: string | null;
+  attempts: string;
   created_at: number;
   updated_at: number;
 };
@@ -145,6 +158,8 @@ export const subjectTarget = (spec: SubscriptionSpec): Target =>
     ? cardTarget(spec.where.subject as CardId)
     : roomTarget(spec.where.subject.room as RoomId);
 
+// Trigger ids also fence reports queued by a machine on an earlier subscription version.
+const triggerId = (sub: Subscription) => (sub.version === 1 ? sub.id : `${sub.id}_v${sub.version}`);
 const runsOnMachine = (handler: Handler) => handler.kind === "command" || handler.kind === "recipe";
 
 /**
@@ -156,20 +171,18 @@ const untrustedPullRequest = (spec: SubscriptionSpec, event: EventEnvelope) =>
   spec.trustedAuthorsOnly !== false &&
   (event.data as { readonly trusted?: unknown } | null)?.trusted !== true;
 
-/** Why a delivery of an untrusted pull request ends before its handler runs. */
-export const UNTRUSTED_PULL_REQUEST =
-  "The author of this pull request is not trusted by the repo card, and the subscription takes only trusted ones (trustedAuthorsOnly).";
+const targetOf = (row: DeliveryRow, sub: Subscription) =>
+  row.subscription_version === sub.version
+    ? deliveryTarget(row.target, sub.spec, JSON.parse(row.event) as EventEnvelope)
+    : null;
 
-/**
- * The op that `place-edge` runs for a delivery that it leased: the `fallback` op of the subscription for a fallback
- * row, else its `op` handler. Null when the row asks for one that the subscription no longer has.
- */
 export function edgeOpOf(
-  row: { readonly fallback: number },
+  row: DeliveryRow,
   spec: SubscriptionSpec,
 ): { readonly op: string; readonly input: Readonly<Record<string, unknown>> } | null {
-  const run = row.fallback === 1 ? spec.fallback : spec.handler.kind === "op" ? spec.handler : undefined;
-  return run === undefined ? null : { op: run.op, input: run.input };
+  const target = deliveryTarget(row.target, spec, JSON.parse(row.event) as EventEnvelope);
+  if (!target || target.kind === "machine") return null;
+  return { op: target.handler.op, input: target.handler.input };
 }
 
 /** What the subscriber lacks for one delivery: a fallback row runs in kitshn, so it needs only the event. */
@@ -181,7 +194,7 @@ const deliveryProblem = (
   place: CardId,
 ): string | null =>
   keyNameProblem(graph, sub.owner, JSON.parse(row.event) as EventEnvelope, now) ??
-  (row.fallback === 1
+  (row.target !== "machine"
     ? eventProblem(graph, sub.owner, sub.spec, now)
     : subscriberProblem(graph, sub.owner, sub.spec, now, place));
 
@@ -403,6 +416,8 @@ export function triggerUntil(ends: readonly number[], refuses: (at: number) => b
 
 /** Why a spec cannot be stored, or null: the shape rules that the schema cannot say. */
 export function specProblem(spec: SubscriptionSpec): string | null {
+  if (spec.handler.kind === "recipe" && !spec.handler.revision)
+    return "A recipe handler needs the full deployed Git revision.";
   return subscriptionShapeProblems(spec)[0]?.message ?? null;
 }
 
@@ -421,7 +436,33 @@ const matches = (spec: SubscriptionSpec, data: unknown) =>
       typeof data === "object" && data !== null && (data as Record<string, unknown>)[field] === value,
   );
 
+type Attempt = Pick<
+  Execution,
+  "attempt" | "owner" | "authority" | "revision" | "startedAt" | "endedAt" | "state"
+>;
+const attemptsOf = (row: DeliveryRow): Attempt[] => JSON.parse(row.attempts) as Attempt[];
+const executionOf = (row: DeliveryRow, attempt: Attempt): Execution => ({
+  ...attempt,
+  id: deliveryExecutionId(row.id, attempt.attempt),
+  origin: "event",
+  target: row.target,
+  log: "delivery",
+  commandId: row.command_id,
+  parentExecutionId: row.parent_execution_id,
+});
+// Keep the complete automatic retry window (20 attempts and 50 snoozes), even with repeated manual replays.
+const finishAttempt = (row: DeliveryRow, state: Execution["state"], now: number) => {
+  const attempts = attemptsOf(row);
+  const last = attempts.at(-1);
+  if (last && last.endedAt === null)
+    attempts[attempts.length - 1] = { ...last, state, endedAt: state === "stopping" ? null : now };
+  return JSON.stringify(attempts);
+};
+
 const toView = (row: DeliveryRow): DeliveryView => ({
+  executions: attemptsOf(row).map((attempt) => executionOf(row, attempt)),
+  target: row.target,
+  subscriptionVersion: row.subscription_version,
   id: row.id,
   subscriptionId: row.subscription_id,
   event: JSON.parse(row.event) as EventEnvelope,
@@ -432,7 +473,7 @@ const toView = (row: DeliveryRow): DeliveryView => ({
   nextAt: row.next_at,
   leaseUntil: row.lease_until,
   error: row.error,
-  fallback: row.fallback === 1,
+  fallback: row.target === "edge-fallback",
   createdAt: row.created_at,
   updatedAt: row.updated_at,
 });
@@ -457,6 +498,7 @@ export class EventEngine {
 
   constructor(storage: Pick<DurableObjectStorage, "sql" | "transactionSync">) {
     this.#storage = storage;
+    storage.transactionSync(() => migrateExecutions(storage.sql));
   }
 
   get #sql() {
@@ -509,13 +551,17 @@ export class EventEngine {
       id: string;
       owner: string;
       spec: string;
+      version: number;
       created_at: number;
       updated_at: number;
-    }>("SELECT id, owner, spec, created_at, updated_at FROM event_subscriptions ORDER BY created_at, id")) {
+    }>(
+      "SELECT id, owner, spec, version, created_at, updated_at FROM event_subscriptions WHERE retired_at IS NULL ORDER BY created_at, id",
+    )) {
       const spec = decodeSpec(row.spec);
       byType.get(spec.on)!.push({
         id: row.id,
         owner: row.owner as MemberId,
+        version: row.version,
         spec,
         createdAt: row.created_at,
         updatedAt: row.updated_at,
@@ -579,15 +625,17 @@ export class EventEngine {
 
   // ── Subscriptions ──────────────────────────────────────────────────────────
 
+  /** The caller commits all changes and History in one transaction. Invalidate before any write that can roll back. */
   putSubscription(id: string, owner: MemberId, spec: SubscriptionSpec, now: number, created: number): void {
     const subject = subjectTarget(spec);
-    this.#write(now, (exec) =>
-      exec(
+    this.invalidate();
+    this.#write(now, (exec) => {
+      const [row] = exec(
         `INSERT INTO event_subscriptions (id, owner, event_type, subject_kind, subject_id, spec, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT (id) DO UPDATE SET owner = excluded.owner, event_type = excluded.event_type,
-           subject_kind = excluded.subject_kind, subject_id = excluded.subject_id, spec = excluded.spec,
-           updated_at = excluded.updated_at`,
+         ON CONFLICT (id) DO UPDATE SET spec = excluded.spec, version = version + 1, updated_at = excluded.updated_at
+         WHERE owner = excluded.owner AND subject_id = excluded.subject_id AND subject_kind = excluded.subject_kind
+           AND event_type = excluded.event_type AND retired_at IS NULL RETURNING version`,
         id,
         owner,
         spec.on,
@@ -596,15 +644,49 @@ export class EventEngine {
         encodeSpec(spec),
         created,
         now,
-      ),
+      ).rows;
+      if (!row) throw new EventError("invalid", "The subscription identity changed.");
+      if (row["version"] !== 1) this.#fence(exec, id, now);
+    });
+  }
+
+  #fence(exec: Exec, id: string, now: number) {
+    exec(
+      `UPDATE deliveries SET state='canceled', lease_until=NULL, next_at=NULL, error='Subscription version retired.', updated_at=?,
+      attempts=CASE WHEN state='leased' AND json_array_length(attempts)>0 THEN json_set(attempts,'$[#-1].state','stopping') ELSE attempts END
+      WHERE subscription_id=? AND state IN ('pending','leased')`,
+      now,
+      id,
     );
-    this.invalidate();
   }
 
   deleteSubscription(id: string, now: number): void {
-    // Its deliveries go with it (ON DELETE CASCADE); a running handler learns it at its next heartbeat.
-    this.#write(now, (exec) => exec("DELETE FROM event_subscriptions WHERE id = ?", id));
     this.invalidate();
+    this.#write(now, (exec) => {
+      this.#fence(exec, id, now);
+      exec("UPDATE event_subscriptions SET retired_at = ? WHERE id = ?", now, id);
+    });
+  }
+
+  /** A retired subject never grants access to an old event through its replacement. */
+  retiredIds(owner: MemberId): string[] {
+    return this.#sql
+      .exec<{ id: string }>(
+        "SELECT id FROM event_subscriptions WHERE retired_at IS NOT NULL AND owner = ?",
+        owner,
+      )
+      .toArray()
+      .map((row) => row.id);
+  }
+
+  #cause(event: EventEnvelope): ExecutionCause {
+    if (event.type === "job.ended" && event.source === "kitshn") {
+      const job = store.getJob(this.#sql, event.id);
+      if (job) return jobCause(job);
+    }
+    return event.causationId === null
+      ? { commandId: null, parentExecutionId: null }
+      : deliveryCause(this.#sql, event.causationId);
   }
 
   // ── Publish ────────────────────────────────────────────────────────────────
@@ -614,7 +696,13 @@ export class EventEngine {
    * subscription it reads nothing from SQLite and writes nothing. Throws `EventError` when the day's budget is spent,
    * so the fan-out stops before Cloudflare's limit, never in the middle of it.
    */
-  publish(graph: Graph, event: EventEnvelope, now: number, isOnline: IsOnline): PublishResult {
+  publish(
+    graph: Graph,
+    event: EventEnvelope,
+    now: number,
+    isOnline: IsOnline,
+    origin?: ExecutionCause,
+  ): PublishResult {
     if (!isEventType(event.type)) throw new EventError("invalid", `No event type ${event.type}.`);
     const taking = this.#subscriptions()
       .get(event.type)!
@@ -634,12 +722,13 @@ export class EventEngine {
         `kitshn wrote its ${EVENT_ROWS_PER_DAY} event rows of today (UTC), so it delivers no event until midnight UTC.`,
       );
     }
+    const cause = origin ?? this.#cause(event);
     let deliveries = 0;
     let skipped = 0;
     this.#atomic(() =>
       this.#write(now, (exec) => {
         for (const sub of taking) {
-          const written = this.#deliver(exec, graph, sub, event, now, isOnline);
+          const written = this.#deliver(exec, graph, sub, event, now, isOnline, cause);
           if (written) deliveries += 1;
           else skipped += 1;
         }
@@ -656,25 +745,35 @@ export class EventEngine {
     event: EventEnvelope,
     now: number,
     isOnline: IsOnline,
+    cause: ExecutionCause,
   ): boolean {
     const { spec } = sub;
     // Guard against a cached subscription whose row was cascade-deleted by a card/Room/Member delete trigger.
-    if (this.#sql.exec("SELECT 1 FROM event_subscriptions WHERE id = ?", sub.id).toArray().length === 0) {
+    if (
+      this.#sql
+        .exec(
+          "SELECT 1 FROM event_subscriptions WHERE id = ? AND version = ? AND retired_at IS NULL",
+          sub.id,
+          sub.version,
+        )
+        .toArray().length === 0
+    ) {
       this.invalidate();
       return false;
     }
     // A subscriber that lost the event, or that may not learn the key that it names, gets nothing and costs no row.
     if (eventProblem(graph, sub.owner, spec, now) !== null) return false;
     if (keyNameProblem(graph, sub.owner, event, now) !== null) return false;
-    let fallback = false;
+    let target: ExecutionTarget = runsOnMachine(spec.handler) ? "machine" : "edge-op";
     const untrusted = untrustedPullRequest(spec, event);
     // Policies separate untrusted pull requests from trusted events so a stranger's fork never debounces, cancels or
     // throttles trusted runs, while an `all-offline` fallback (trusted) still shares policies with its handler.
     const open = (where: string, ...bindings: unknown[]) =>
       this.#sql
         .exec<DeliveryRow>(
-          `SELECT * FROM deliveries WHERE subscription_id = ? AND ${where} ORDER BY created_at`,
+          `SELECT * FROM deliveries WHERE subscription_id = ? AND subscription_version=? AND ${where} ORDER BY created_at`,
           sub.id,
+          sub.version,
           ...bindings,
         )
         .toArray()
@@ -685,8 +784,8 @@ export class EventEngine {
       const written =
         exec(
           `INSERT INTO deliveries (id, subscription_id, event_source, event_id, event, state, next_at, start_by,
-             causation_id, depth, concurrency_key, error, fallback, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             causation_id, depth, concurrency_key, error, target, subscription_version, command_id, parent_execution_id, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT (subscription_id, event_source, event_id) DO NOTHING`,
           id,
           sub.id,
@@ -701,7 +800,10 @@ export class EventEngine {
           event.depth,
           keyOf(event.data, spec.concurrency?.key),
           error,
-          fallback ? 1 : 0,
+          target,
+          sub.version,
+          cause.commandId,
+          cause.parentExecutionId,
           now,
           now,
         ).rowsWritten > 0;
@@ -718,30 +820,29 @@ export class EventEngine {
       )
       .toArray();
     if (seen.length > 0) return false;
-    // The loop guard: a chain of handlers that publish stops here, as a dead letter that the owner can replay.
-    if (event.depth >= MAX_EVENT_DEPTH)
-      return insert("dead", null, `Loop guard: the event is ${event.depth} handlers deep.`);
     // Fail closed: the handler never runs for a pull request whose author the repo card does not trust. Its
     // `untrusted-fork` fallback runs in kitshn instead, else the event costs no row.
     if (untrustedPullRequest(spec, event)) {
       if (spec.fallback?.when !== "untrusted-fork") return false;
-      fallback = true;
+      target = "edge-fallback";
     }
-    if (!fallback && runsOnMachine(spec.handler)) {
+    if (event.depth >= MAX_EVENT_DEPTH)
+      return insert("dead", null, `Loop guard: the event is ${event.depth} handlers deep.`);
+    if (target === "machine") {
       const authorized = authorizedPlaces(graph, sub.owner, spec, now);
       // No machine may run it: a dead letter that says why, never a silent drop.
       if ("problem" in authorized) return insert("dead", null, authorized.problem);
       if (spec.fallback?.when === "all-offline" && !authorized.places.some((place) => isOnline(place)))
-        fallback = true;
+        target = "edge-fallback";
       else if (!authorized.places.some((place) => isOnline(place))) {
         // Every machine is offline: skip, or keep one run, of the newest event, for when one comes back.
         if (spec.catchUp !== true) return false;
-        const [kept] = open("fallback = 0 AND state = 'pending' AND attempt = 0");
+        const [kept] = open("target = 'machine' AND state = 'pending' AND attempt = 0");
         if (kept !== undefined)
           return (
             exec(
               `UPDATE deliveries SET event = ?, event_source = ?, event_id = ?, causation_id = ?, depth = ?,
-                 concurrency_key = ?, start_by = ?, updated_at = ?
+                 concurrency_key = ?, start_by = ?, command_id=?, parent_execution_id=?, updated_at = ?
                WHERE id = ? AND state = 'pending' AND attempt = 0`,
               JSON.stringify(event),
               event.source,
@@ -750,6 +851,8 @@ export class EventEngine {
               event.depth,
               keyOf(event.data, spec.concurrency?.key),
               spec.startTimeout === undefined ? null : now + spec.startTimeout,
+              cause.commandId,
+              cause.parentExecutionId,
               now,
               kept.id,
             ).rowsWritten > 0
@@ -771,9 +874,10 @@ export class EventEngine {
       if (concurrency.mode === "cancel-previous")
         for (const row of running)
           exec(
-            `UPDATE deliveries SET state = 'canceled', lease_until = NULL, next_at = NULL, error = ?, updated_at = ?
+            `UPDATE deliveries SET state = 'canceled', lease_until = NULL, next_at = NULL, error = ?, attempts=?, updated_at = ?
              WHERE id = ? AND state = ? AND attempt = ?`,
             `Canceled by the newer event ${event.id}.`,
+            finishAttempt(row, "stopping", now),
             now,
             row.id,
             row.state,
@@ -820,7 +924,14 @@ export class EventEngine {
     placeId: CardId,
     now: number,
     isOnline: IsOnline,
-  ): { row: DeliveryRow; sub: Subscription; leaseUntil: number } | null {
+    pinnedRecipes = true,
+  ): {
+    row: DeliveryRow;
+    sub: Subscription;
+    target: DeliveryTarget;
+    execution: Execution;
+    leaseUntil: number;
+  } | null {
     if (this.budgetSpent(now)) return null;
     const onEdge = placeId === PLACE_EDGE_ID;
     const machinesOf = new Map<
@@ -828,12 +939,9 @@ export class EventEngine {
       { readonly places: readonly CardId[] } | { readonly problem: string }
     >();
     const eligibleIds: string[] = [];
-    // `place-edge` runs every row of an `op` handler and the fallback rows of every subscription; a machine never
-    // runs a fallback row.
-    const opIds: string[] = [];
     for (const sub of this.allSubscriptions()) {
-      if (onEdge && !runsOnMachine(sub.spec.handler)) opIds.push(sub.id);
       if (!onEdge && !runsOnMachine(sub.spec.handler)) continue;
+      if (!onEdge && sub.spec.handler.kind === "recipe" && !pinnedRecipes) continue;
       // A machine handler has fallback rows only while it has a fallback; the alarm ends one that lost it.
       if (onEdge && runsOnMachine(sub.spec.handler) && sub.spec.fallback === undefined) continue;
       if (!onEdge) {
@@ -855,9 +963,7 @@ export class EventEngine {
     }
     if (eligibleIds.length === 0) return null;
     const idsJson = JSON.stringify(eligibleIds);
-    const [scope, scopeBindings]: [string, unknown[]] = onEdge
-      ? ["(fallback = 1 OR subscription_id IN (SELECT value FROM json_each(?)))", [JSON.stringify(opIds)]]
-      : ["fallback = 0", []];
+    const scope = onEdge ? "target IN ('edge-op','edge-fallback')" : "target = 'machine'";
     const PAGE = 50;
     const MAX_PAGES = 20;
     let cursor: { nextAt: number; createdAt: number; subId: string; id: string } | null = null;
@@ -875,13 +981,12 @@ export class EventEngine {
                  AND (next_at > ? OR (next_at = ? AND (created_at > ? OR (created_at = ? AND (subscription_id > ? OR (subscription_id = ? AND id > ?))))))
                ORDER BY next_at, created_at, subscription_id, id LIMIT ${PAGE}`,
           ...(cursor === null
-            ? [now, now, placeId, idsJson, ...scopeBindings]
+            ? [now, now, placeId, idsJson]
             : [
                 now,
                 now,
                 placeId,
                 idsJson,
-                ...scopeBindings,
                 cursor.nextAt,
                 cursor.nextAt,
                 cursor.createdAt,
@@ -903,8 +1008,16 @@ export class EventEngine {
           continue;
         }
         if (!machines.places.includes(placeId)) continue;
-        // Fail closed again at the lease: a row of an untrusted pull request never runs on a machine, nor runs a
-        // fallback whose `when` changed away from `untrusted-fork` (an update, then a lease or replay).
+        const target = targetOf(row, sub);
+        if (!target || (target.kind === "machine") === onEdge) {
+          this.#end(
+            row,
+            "dead",
+            "The execution target no longer matches the subscription or trust policy.",
+            now,
+          );
+          continue;
+        }
         const rowEvent = JSON.parse(row.event) as EventEnvelope;
         const keyHidden = keyNameProblem(graph, sub.owner, rowEvent, now);
         if (keyHidden !== null) {
@@ -912,10 +1025,6 @@ export class EventEngine {
           continue;
         }
         const rowUntrusted = untrustedPullRequest(sub.spec, rowEvent);
-        if (rowUntrusted && (row.fallback === 0 || sub.spec.fallback?.when !== "untrusted-fork")) {
-          this.#end(row, "dead", UNTRUSTED_PULL_REQUEST, now);
-          continue;
-        }
         if (row.place_id === null) {
           const online = machines.places.filter((place) => place === placeId || isOnline(place));
           const others = online.filter((place) => place !== row.last_place_id);
@@ -937,21 +1046,34 @@ export class EventEngine {
           if (busy >= limit) continue;
         }
         const leaseUntil = now + LEASE_MS;
+        const attempt: Attempt = {
+          owner: placeId,
+          authority: sub.owner,
+          revision:
+            target.kind === "machine" && target.handler.kind === "recipe" ? target.handler.revision : null,
+          attempt: row.attempt + 1,
+          startedAt: now,
+          endedAt: null,
+          state: "running",
+        };
+        const attempts = [...attemptsOf(row).slice(-69), attempt];
         let leased: DeliveryRow | undefined;
         this.#write(now, (exec) => {
           // A started delivery has no `startTimeout` left: a retry or a snooze never drops.
           leased = exec(
             `UPDATE deliveries SET state = 'leased', attempt = attempt + 1, lease_until = ?, next_at = NULL,
-               place_id = ?, last_place_id = NULL, start_by = NULL, updated_at = ?
+               place_id = ?, last_place_id = NULL, start_by = NULL, attempts=?, receipt=NULL, updated_at = ?
              WHERE id = ? AND state = 'pending' AND attempt = ? RETURNING *`,
             leaseUntil,
             placeId,
+            JSON.stringify(attempts),
             now,
             row.id,
             row.attempt,
           ).rows[0] as DeliveryRow | undefined;
         });
-        if (leased !== undefined) return { row: leased, sub, leaseUntil };
+        if (leased !== undefined)
+          return { row: leased, sub, target, execution: executionOf(leased, attempt), leaseUntil };
       }
       if (due.length < PAGE) return null;
       const last = due[due.length - 1]!;
@@ -971,10 +1093,11 @@ export class EventEngine {
     this.#write(now, (exec) => {
       changed =
         exec(
-          `UPDATE deliveries SET state = ?, lease_until = NULL, next_at = NULL, error = ?, updated_at = ?
+          `UPDATE deliveries SET state = ?, lease_until = NULL, next_at = NULL, error = ?, attempts=?, updated_at = ?
            WHERE id = ? AND state = ? AND attempt = ? RETURNING id`,
           state,
           error,
+          finishAttempt(row, "stopping", now),
           now,
           row.id,
           row.state,
@@ -1000,10 +1123,12 @@ export class EventEngine {
     const row = this.#row(lease.deliveryId);
     if (row === null || row.attempt !== lease.attempt || row.place_id !== placeId) return "fenced";
     if (row.state === "canceled") return "canceled";
-    if (row.state !== "leased") return "fenced";
+    if (row.state !== "leased" || row.lease_until === null || row.lease_until <= now) return "fenced";
     const sub = this.subscription(row.subscription_id);
     const problem =
-      sub === null ? "The subscription is gone." : deliveryProblem(graph, sub, row, now, placeId);
+      sub === null || !targetOf(row, sub)
+        ? "The subscription is gone."
+        : deliveryProblem(graph, sub, row, now, placeId);
     if (problem !== null) return this.#end(row, "dead", problem, now) ? "canceled" : "fenced";
     if (lease.checkpoint === undefined && row.lease_until !== null && row.lease_until - now > LEASE_MS / 2)
       return "ok";
@@ -1032,18 +1157,26 @@ export class EventEngine {
     now: number,
   ): "ok" | "fenced" {
     const row = this.#row(lease.deliveryId);
-    if (row === null || row.state !== "leased" || row.attempt !== lease.attempt || row.place_id !== placeId)
+    if (row === null || row.attempt !== lease.attempt || row.place_id !== placeId) return "fenced";
+    const receipt = JSON.stringify(outcome);
+    if (row.state !== "leased") {
+      if (row.receipt === receipt) return "ok";
+      // A stop may have raced an ordinary exit, including an edge op that cannot be interrupted.
+      // Record what the owner observed without accepting a checkpoint, scheduling a retry or changing the delivery.
+      if (attemptsOf(row).at(-1)?.state === "stopping")
+        this.#observeExit(
+          row,
+          outcome._tag === "ack" ? "succeeded" : outcome._tag === "term" ? "failed" : outcome._tag,
+          now,
+        );
       return "fenced";
+    }
+    if (row.lease_until === null || row.lease_until <= now) return "fenced";
     const sub = this.subscription(row.subscription_id);
-    const maxAttempts = sub?.spec.retry?.maxAttempts ?? DEFAULT_MAX_ATTEMPTS;
+    if (sub === null || !targetOf(row, sub)) return "fenced";
+    const maxAttempts = sub.spec.retry?.maxAttempts ?? DEFAULT_MAX_ATTEMPTS;
     const spent = row.attempt - row.attempt_base - row.snoozes;
     const checkpoint = lease.checkpoint === undefined ? row.checkpoint : JSON.stringify(lease.checkpoint);
-    // A spent budget lets leased work end (`ack`, `term`), but schedules no more work.
-    if ((outcome._tag === "snooze" || outcome._tag === "retry") && this.budgetSpent(now))
-      throw new EventError(
-        "refused",
-        `kitshn wrote its ${EVENT_ROWS_PER_DAY} event rows of today (UTC), so it takes no ${outcome._tag} until midnight UTC; the lease runs out and onLost decides.`,
-      );
     const [state, nextAt, snoozes, error]: [DeliveryState, number | null, number, string | null] =
       outcome._tag === "ack"
         ? ["succeeded", null, row.snoozes, null]
@@ -1065,7 +1198,7 @@ export class EventEngine {
     this.#write(now, (exec) => {
       changed =
         exec(
-          `UPDATE deliveries SET state = ?, lease_until = NULL, next_at = ?, snoozes = ?, checkpoint = ?, error = ?,
+          `UPDATE deliveries SET state = ?, lease_until = NULL, next_at = ?, snoozes = ?, checkpoint = ?, error = ?, receipt=?, attempts=?,
              updated_at = ?
            WHERE id = ? AND state = 'leased' AND attempt = ? AND place_id = ? RETURNING id`,
           state,
@@ -1073,6 +1206,18 @@ export class EventEngine {
           snoozes,
           checkpoint,
           error,
+          receipt,
+          finishAttempt(
+            row,
+            state === "succeeded"
+              ? "succeeded"
+              : state === "pending"
+                ? outcome._tag === "snooze"
+                  ? "snooze"
+                  : "retry"
+                : "failed",
+            now,
+          ),
           now,
           row.id,
           lease.attempt,
@@ -1103,7 +1248,39 @@ export class EventEngine {
     )
       return null;
     const sub = this.subscription(row.subscription_id);
-    return sub === null ? null : { row, sub };
+    return sub === null || !targetOf(row, sub) ? null : { row, sub };
+  }
+
+  /** A stop request fences work immediately. Only the owner can confirm process exit. */
+  stopped(
+    placeId: CardId,
+    lease: { readonly deliveryId: string; readonly attempt: number },
+    now: number,
+  ): "ok" | "fenced" {
+    const row = this.#row(lease.deliveryId);
+    if (!row || row.place_id !== placeId || row.attempt !== lease.attempt) return "fenced";
+    const last = attemptsOf(row).at(-1);
+    if (last?.state === "canceled") return "ok";
+    if (last?.state !== "stopping") return "fenced";
+    this.#observeExit(row, "canceled", now);
+    return "ok";
+  }
+
+  #observeExit(
+    row: DeliveryRow,
+    state: "succeeded" | "failed" | "canceled" | "retry" | "snooze",
+    now: number,
+  ) {
+    this.#write(now, (exec) =>
+      exec(
+        "UPDATE deliveries SET attempts=?, updated_at=? WHERE id=? AND attempt=? AND place_id=?",
+        finishAttempt(row, state, now),
+        now,
+        row.id,
+        row.attempt,
+        row.place_id,
+      ),
+    );
   }
 
   // ── Offline triggers ───────────────────────────────────────────────────────
@@ -1135,7 +1312,7 @@ export class EventEngine {
       );
       if (until !== null && until <= now) continue;
       triggers.push({
-        subscriptionId: sub.id,
+        subscriptionId: triggerId(sub),
         on: spec.on,
         subjects,
         ...(spec.where.match === undefined ? {} : { match: spec.where.match }),
@@ -1183,10 +1360,18 @@ export class EventEngine {
   }
 
   #record(exec: Exec, graph: Graph, placeId: CardId, run: ReportedRun, now: number): ReportResult {
-    const sub = this.subscription(run.subscriptionId);
-    if (sub === null || !this.#reportable(graph, placeId, sub, run.event, now)) return "refused";
+    const sub = this.allSubscriptions().find((each) => triggerId(each) === run.subscriptionId);
+    if (sub === undefined || !this.#reportable(graph, placeId, sub, run.event, now)) return "refused";
     // A cached subscription whose row a delete trigger took: the insert would break its foreign key.
-    if (this.#sql.exec("SELECT 1 FROM event_subscriptions WHERE id = ?", sub.id).toArray().length === 0) {
+    if (
+      this.#sql
+        .exec(
+          "SELECT 1 FROM event_subscriptions WHERE id = ? AND version = ? AND retired_at IS NULL",
+          sub.id,
+          sub.version,
+        )
+        .toArray().length === 0
+    ) {
       this.invalidate();
       return "refused";
     }
@@ -1203,8 +1388,8 @@ export class EventEngine {
     const written =
       exec(
         `INSERT INTO deliveries (id, subscription_id, event_source, event_id, event, state, attempt, place_id, depth,
-           concurrency_key, error, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)
+           concurrency_key, error, subscription_version, attempts, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (subscription_id, event_source, event_id) DO NOTHING`,
         id,
         sub.id,
@@ -1216,6 +1401,18 @@ export class EventEngine {
         placeId,
         keyOf(event.data, sub.spec.concurrency?.key),
         run.ok ? null : (run.error ?? "The offline run failed."),
+        sub.version,
+        JSON.stringify([
+          {
+            attempt: run.attempts,
+            owner: placeId,
+            authority: sub.owner,
+            revision: null,
+            startedAt: Math.min(run.ranAt, now),
+            endedAt: now,
+            state,
+          },
+        ]),
         Math.min(run.ranAt, now),
         now,
       ).rowsWritten > 0;
@@ -1293,14 +1490,14 @@ export class EventEngine {
           continue;
         }
         // A fallback row runs in kitshn: it needs only the event, never a machine.
-        const key = `${row.fallback}:${sub.id}`;
+        const key = `${row.target}:${sub.id}`;
         let status = machinesOf.get(key);
         if (status === undefined) {
           const evProblem = eventProblem(current, sub.owner, sub.spec, now);
           status =
             evProblem !== null
               ? { problem: evProblem }
-              : runsOnMachine(sub.spec.handler) && row.fallback === 0
+              : row.target === "machine"
                 ? authorizedPlaces(current, sub.owner, sub.spec, now)
                 : null;
           machinesOf.set(key, status);
@@ -1308,8 +1505,8 @@ export class EventEngine {
         let error: string | null = null;
         if (status !== null && "problem" in status) {
           error = status.problem;
-        } else if (row.fallback === 1 && sub.spec.fallback === undefined) {
-          error = "The subscription has no fallback op any more.";
+        } else if (!targetOf(row, sub)) {
+          error = "The execution target no longer matches the subscription or trust policy.";
         } else if (row.place_id !== null && status !== null) {
           const place = row.place_id as CardId;
           if (!current.cards.has(place)) error = `The machine ${place} that it waits for is gone.`;
@@ -1324,7 +1521,7 @@ export class EventEngine {
       this.#write(now, (exec) => {
         for (const row of lost) {
           const sub = this.subscription(row.subscription_id);
-          const onLost = sub?.spec.onLost ?? "wait-for-place";
+          const onLost = row.target === "machine" ? (sub?.spec.onLost ?? "wait-for-place") : "fail";
           const maxAttempts = sub?.spec.retry?.maxAttempts ?? DEFAULT_MAX_ATTEMPTS;
           const outOfAttempts = row.attempt - row.attempt_base - row.snoozes >= maxAttempts;
           const [state, placeId, lastPlaceId, error]: [DeliveryState, string | null, string | null, string] =
@@ -1350,7 +1547,7 @@ export class EventEngine {
                   ];
           const changed =
             exec(
-              `UPDATE deliveries SET state = ?, lease_until = NULL, next_at = ?, place_id = ?, last_place_id = ?, error = ?,
+              `UPDATE deliveries SET state = ?, lease_until = NULL, next_at = ?, place_id = ?, last_place_id = ?, error = ?, attempts=?,
                  updated_at = ?
                WHERE id = ? AND state = 'leased' AND attempt = ? AND lease_until <= ? RETURNING id`,
               state,
@@ -1358,6 +1555,7 @@ export class EventEngine {
               placeId,
               lastPlaceId,
               error,
+              finishAttempt(row, "lost", now),
               now,
               row.id,
               row.attempt,
@@ -1380,6 +1578,8 @@ export class EventEngine {
            RETURNING id`,
           now - DELIVERIES_KEPT_MS,
         ).rows.length;
+        exec(`DELETE FROM event_subscriptions WHERE id IN (SELECT id FROM event_subscriptions s WHERE retired_at IS NOT NULL
+          AND NOT EXISTS (SELECT 1 FROM deliveries WHERE subscription_id=s.id) LIMIT ${PRUNE_BATCH})`);
       }),
     );
     return { lost: lost.length, dropped: stale.length, orphaned, pruned };
@@ -1400,7 +1600,15 @@ export class EventEngine {
         now,
       )
       .toArray();
-    return row?.at ?? null;
+    const at = row?.at ?? null;
+    if (!this.budgetSpent(now)) return at;
+    const reset = (Math.floor(now / 86_400_000) + 1) * 86_400_000;
+    if (at !== null && at <= reset) return at;
+    return this.#sql
+      .exec("SELECT 1 FROM deliveries WHERE state='pending' AND next_at<=? LIMIT 1", reset)
+      .toArray().length > 0
+      ? reset
+      : at;
   }
 
   /**
@@ -1410,10 +1618,11 @@ export class EventEngine {
    */
   wakePlaces(now: number, graph: () => Graph): Set<CardId> {
     const places = new Set<CardId>();
+    if (this.budgetSpent(now)) return places;
     const due = this.#sql
       .exec<{ subscription_id: string; place_id: string | null }>(
         `SELECT DISTINCT subscription_id, place_id FROM deliveries
-         WHERE state = 'pending' AND fallback = 0 AND next_at <= ? AND (start_by IS NULL OR start_by > ?) LIMIT 500`,
+         WHERE state = 'pending' AND target = 'machine' AND next_at <= ? AND (start_by IS NULL OR start_by > ?) LIMIT 500`,
         now,
         now,
       )
@@ -1449,12 +1658,12 @@ export class EventEngine {
     filter: { readonly state?: DeliveryState; readonly limit: number },
   ): DeliveryView[] {
     if (subscriptionIds.length === 0) return [];
-    const marks = subscriptionIds.map(() => "?").join(", ");
+
     return this.#sql
       .exec<DeliveryRow>(
-        `SELECT * FROM deliveries WHERE subscription_id IN (${marks}) ${filter.state === undefined ? "" : "AND state = ?"}
+        `SELECT * FROM deliveries WHERE subscription_id IN (SELECT value FROM json_each(?)) ${filter.state === undefined ? "" : "AND state = ?"}
          ORDER BY created_at DESC, id LIMIT ?`,
-        ...subscriptionIds,
+        JSON.stringify(subscriptionIds),
         ...(filter.state === undefined ? [] : [filter.state]),
         filter.limit,
       )
@@ -1468,13 +1677,15 @@ export class EventEngine {
    */
   replay(id: string, now: number): boolean {
     const row = this.#row(id);
-    if (row === null || !REPLAYABLE.has(row.state)) return false;
+    if (row === null || !REPLAYABLE.has(row.state) || attemptsOf(row).at(-1)?.state === "stopping")
+      return false;
     const sub = this.subscription(row.subscription_id);
+    if (!sub || !targetOf(row, sub)) return false;
     let changed = false;
     this.#write(now, (exec) => {
       changed =
         exec(
-          `UPDATE deliveries SET state = 'pending', next_at = ?, attempt_base = attempt, snoozes = 0, place_id = NULL, last_place_id = NULL,
+          `UPDATE deliveries SET state = 'pending', next_at = ?, receipt=NULL, attempt_base = attempt, snoozes = 0, place_id = NULL, last_place_id = NULL,
              start_by = ?, error = NULL, updated_at = ?
            WHERE id = ? AND state = ? AND attempt = ? RETURNING id`,
           now,
@@ -1496,9 +1707,10 @@ export class EventEngine {
     this.#write(now, (exec) => {
       changed =
         exec(
-          `UPDATE deliveries SET state = 'canceled', lease_until = NULL, next_at = NULL, error = ?, updated_at = ?
+          `UPDATE deliveries SET state = 'canceled', lease_until = NULL, next_at = NULL, error = ?, attempts=?, updated_at = ?
            WHERE id = ? AND state = ? AND attempt = ? RETURNING id`,
           reason,
+          finishAttempt(row, "stopping", now),
           now,
           id,
           row.state,

@@ -9,6 +9,7 @@ import { tempFolder } from "./testkit.ts";
 const lease = (deliveryId: string, run: string, extra: Partial<Lease> = {}): Lease =>
   ({
     deliveryId,
+    execution: { target: "machine", attempt: 1 },
     attempt: 1,
     leaseUntil: Date.now() + 120_000,
     event: {
@@ -40,6 +41,7 @@ function fakeOps(leases: Lease[], answers: Partial<Record<string, Answer>> = {})
     "deliveries.claim": () => ({ delivery: queue.shift() ?? null }),
     "deliveries.heartbeat": () => ({ status: "ok" }),
     "deliveries.credentials": () => ({ secrets: { API_KEY: "s3cret" }, secretKeys: ["API_KEY"], repo: null }),
+    "deliveries.stopped": () => ({ status: "ok" }),
     "deliveries.complete": () => ({ status: "ok" }),
   };
   const ops = (async (op: string, input: Record<string, unknown>) => {
@@ -130,6 +132,9 @@ describe("delivery worker", () => {
           }
         });
         expect(callsOf("deliveries.complete")).toEqual([]);
+        expect(callsOf("deliveries.stopped").map((call) => call.input)).toEqual(
+          status === "canceled" ? [{ deliveryId: "d1", attempt: 1 }] : [],
+        );
         // A loaded machine (the whole check runs at once) can take seconds to start a shell.
       },
       30_000,

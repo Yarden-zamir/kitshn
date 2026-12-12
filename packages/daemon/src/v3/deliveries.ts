@@ -117,7 +117,7 @@ export class DeliveryWorker {
           const sentAt = this.#now;
           let lease: Lease | null;
           try {
-            lease = (await this.options.ops("deliveries.claim", {})).delivery;
+            lease = (await this.options.ops("deliveries.claim", { pinnedRecipes: true })).delivery;
           } catch (error) {
             this.#claimFailed(error);
             return;
@@ -226,6 +226,10 @@ export class DeliveryWorker {
       this.#running.delete(running);
     }
     if (this.#stopped) return;
+    if (state.stopped === "canceled") {
+      await this.#complete(name, fence);
+      return;
+    }
     if (state.stopped === "timeout") outcome = { _tag: "retry" };
     else if (state.stopped !== null) return;
     await this.#complete(name, {
@@ -237,7 +241,14 @@ export class DeliveryWorker {
 
   async #outcome(lease: Lease, signal: AbortSignal, heartbeat: HandlerRun["heartbeat"]): Promise<Outcome> {
     const { handler } = lease;
-    if (handler.kind === "op") return { _tag: "term", reason: "a machine runs no op handler" };
+    if (
+      lease.execution?.target !== "machine" ||
+      (handler.kind === "recipe" && handler.revision !== lease.execution.revision) ||
+      lease.execution.attempt !== lease.attempt ||
+      (lease.event.type === "github.pr_synced" &&
+        (lease.event.data as { trusted?: unknown } | null)?.trusted !== true)
+    )
+      return { _tag: "term", reason: "this event or execution cannot run on a machine" };
     let credentials = NO_CREDENTIALS;
     if (lease.credentials)
       try {
@@ -261,11 +272,17 @@ export class DeliveryWorker {
     }
   }
 
-  async #complete(name: string, input: EventOpInput<"deliveries.complete">) {
+  async #complete(
+    name: string,
+    input: EventOpInput<"deliveries.complete"> | EventOpInput<"deliveries.stopped">,
+  ) {
     const waits = this.options.completeRetryMs ?? COMPLETE_RETRY_MS;
     for (let tries = 0; ; tries++) {
       try {
-        const { status } = await this.options.ops("deliveries.complete", input);
+        const { status } =
+          "outcome" in input
+            ? await this.options.ops("deliveries.complete", input)
+            : await this.options.ops("deliveries.stopped", input);
         if (status === "fenced")
           this.options.log(`${name}: kitshn answered fenced to its end, so it keeps none`);
         return;
