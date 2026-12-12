@@ -12,6 +12,9 @@ import {
   capabilityConfig,
   cardTarget,
   evaluateRule,
+  callerLeaves,
+  covers,
+  effectiveAudience,
   offlineCacheTtlMs,
   roomTarget,
   secretReadOp,
@@ -576,24 +579,13 @@ export function valuesPlugins(config: StoresConfig): Plugin[] {
           secretKeys: Schema.Array(Schema.String),
           /** How long `kitshn vault` may keep the values in a keychain (`values_meta`); null keeps none. */
           offlineCacheTtlMs: Schema.NullOr(Schema.Number),
+          offlineCacheUntil: Schema.optionalKey(Schema.Record(Schema.String, Schema.Int)),
         }),
         level: "control",
         requirementOps: ["secrets.read", "values.read"],
         requires: (input: { readonly cardId: CardId; readonly keys: readonly string[] | null }) =>
           input.keys === null ? [readAllNeed(input.cardId)] : readNeeds(input.cardId, input.keys),
         async run(context, input) {
-          // A keychain cache is read later with no passkey and no Ask, so it may keep only what the caller reads now with
-          // neither: a read that needed a passkey or an approved Ask (a step-up), or a preview read, keeps no cache.
-          const keyless = runsFor(
-            config.graph(),
-            { memberId: context.caller.memberId, passkey: false },
-            context.now,
-          );
-          const needs =
-            input.keys === null ? [readAllNeed(input.cardId)] : readNeeds(input.cardId, input.keys);
-          const cacheable =
-            !context.caller.preview &&
-            needs.every((need) => keyless(need, need.level, need.op ?? "secrets.inject"));
           const values: Record<string, string> = {};
           const secretKeys: string[] = [];
           const blocked: string[] = [];
@@ -615,10 +607,50 @@ export function valuesPlugins(config: StoresConfig): Plugin[] {
               "refused",
               `Not for previews and with no preview value: ${blocked.join(", ")} of ${input.cardId}.`,
             );
+          const meta = metaOf(input.cardId);
+          const ttl = offlineCacheTtlMs(meta);
+          const uncached = { values, secretKeys, offlineCacheTtlMs: null };
+          if (!ttl || context.caller.preview || !Object.keys(values).length) return uncached;
+          const leaves = callerLeaves(context.caller.memberId);
+          const grants = effectiveAudience(
+            config.graph(),
+            cardTarget(input.cardId),
+            context.now,
+          ).grants.filter((grant) => leaves.has(grant.leafId) && grant.asks === null);
+          const deadline = context.now + ttl;
+          // An offline read cannot answer an Ask or prove a passkey. Each independent Wire can sustain a key.
+          const until = (op: string) => {
+            const need = { ...cardTarget(input.cardId), level: "control" as const, op };
+            let end = context.now;
+            for (const grant of grants)
+              if (covers(grant, need, false)) end = Math.max(end, grant.endsAt ?? deadline);
+            return Math.min(end, deadline);
+          };
+          const all = until(SECRETS_READ_ALL);
+          if (input.keys === null && all <= context.now) return uncached;
+          const offlineCacheUntil = Object.fromEntries(
+            Object.keys(values).map((key) => [
+              key,
+              Math.min(
+                meta.keys?.[key]?.expiresAt ?? deadline,
+                Math.max(
+                  input.keys === null ? all : context.now,
+                  until(readOp(secretKeys.includes(key), key)),
+                ),
+              ),
+            ]),
+          );
+          const earliest = Math.min(
+            input.keys === null ? all : deadline,
+            ...Object.values(offlineCacheUntil),
+          );
+          // Older clients apply one TTL to the whole answer, so give them the shortest safe lifetime.
+          if (earliest <= context.now) return uncached;
           return {
             values,
             secretKeys,
-            offlineCacheTtlMs: cacheable ? offlineCacheTtlMs(metaOf(input.cardId)) : null,
+            offlineCacheTtlMs: earliest - context.now,
+            ...(earliest === deadline ? {} : { offlineCacheUntil }),
           };
         },
       }),

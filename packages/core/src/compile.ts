@@ -9,7 +9,7 @@ import {
   workloadDriver,
   type JsonObject,
 } from "./card.ts";
-import { effectiveAudience, everyoneViews, isFullGrant, type Grant } from "./audience.ts";
+import { permissionChanges, effectiveAudience, everyoneViews, isFullGrant, type Grant } from "./audience.ts";
 import {
   EVERYONE_MEMBER_ID,
   cardTarget,
@@ -135,7 +135,7 @@ export interface GrantRow {
   readonly needsPasskey: boolean;
 }
 
-/** What a daemon checks for one card. The DO pushes `grants-changed` when a Wire ends, so rows carry no end. */
+/** One projection at one instant. Each effective change in the lease gets its own projection. */
 export interface DaemonGrants {
   readonly cardId: CardId;
   /**
@@ -269,4 +269,24 @@ export function doorProjection(graph: Graph, cardId: CardId, now: number): Doors
       .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
       .map(([leafId, externalId]) => ({ leafId, externalId })),
   };
+}
+
+/**
+ * Project the same graph at Wire boundaries. A weaker or independent grant survives a stronger grant's end.
+ * Limit the work of a single push. A dense burst shortens the lease to the first unexamined boundary.
+ */
+export function machinePolicy<T>(graph: Graph, now: number, deadline: number, project: (at: number) => T) {
+  const changes = permissionChanges(graph, now, deadline);
+  const current = project(now);
+  const transitions: { at: number; value: T }[] = [];
+  const limit = 32;
+  let last = changes.length ? JSON.stringify(current) : "";
+  for (const at of changes.slice(0, limit)) {
+    const value = project(at);
+    const encoded = JSON.stringify(value);
+    if (encoded === last) continue;
+    transitions.push({ at, value });
+    last = encoded;
+  }
+  return { current, transitions, expiresAt: changes[limit] ?? deadline };
 }

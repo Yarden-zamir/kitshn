@@ -80,3 +80,11 @@ export const hasFullControl = (grant: Pick<Grant, "level" | "ops">) =>
 /** Anyone, signed in or not, views the target: `everyone` holds a full-level grant. Compiles to an Access Bypass. */
 export const everyoneViews = (audience: Audience) =>
   audience.grants.some((grant) => grant.leafId === EVERYONE_MEMBER_ID && isFullGrant(grant));
+
+/** Between graph writes, the audience can change only at a Wire boundary. */
+export function permissionChanges(graph: Graph, now: number, until: number): number[] {
+  const changes = new Set<number>();
+  for (const { endsAt } of graph.wires.values())
+    if (endsAt !== null && now < endsAt && endsAt < until) changes.add(endsAt);
+  return [...changes].sort((a, b) => a - b);
+}

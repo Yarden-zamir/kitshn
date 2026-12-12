@@ -1,0 +1,115 @@
+// The managed tunnel points here. The service behind it can keep its loopback listener across a loss of authority.
+import { createServer, request, type IncomingMessage, type ServerResponse } from "node:http";
+import { connect, type Socket } from "node:net";
+import type { CardId } from "@kitshn/core/client";
+import { type AccessTable, type GrantTable, verifyVisitor, ACCESS_TOKEN_HEADER } from "./grants.ts";
+import type { Exposure } from "./protocol.ts";
+
+type Route = Extract<Exposure, { kind: "tunnel" }>;
+type Routes = () => readonly Route[];
+
+export async function tunnelGate(grants: GrantTable, access: AccessTable, routes: Routes, port: number) {
+  const active = new Map<Socket, Set<CardId>>();
+  const authorize = async (req: IncomingMessage) => {
+    const hostname = req.headers.host?.split(":")[0]?.toLowerCase();
+    if (!hostname || !grants.authority()) return null;
+    // Extra addresses on the card share its first accepted service. The Worker owns the hostname map.
+    const available = routes().filter((item) => grants.get(item.cardId)?.tunnelHosts?.includes(hostname));
+    const route = available.find((item) => item.hostname.toLowerCase() === hostname) ?? available[0];
+    if (!route) return null;
+    const { cardId } = route;
+    const token = req.headers[ACCESS_TOKEN_HEADER];
+    const visitor =
+      typeof token === "string"
+        ? await verifyVisitor(access, cardId, { [ACCESS_TOKEN_HEADER]: token })
+        : null;
+    if (!grants.check(cardId, grants.resolve(visitor), "view").allowed) return null;
+    if (!grants.get(cardId)?.tunnelHosts?.includes(hostname)) return null;
+    if (!routes().some((item) => JSON.stringify(item) === JSON.stringify(route))) return null;
+    const socket = req.socket;
+    if (!active.has(socket)) {
+      active.set(socket, new Set());
+      socket.once("close", () => active.delete(socket));
+    }
+    active.get(socket)!.add(cardId);
+    if (route.httpHostHeader) req.headers.host = route.httpHostHeader;
+    return route.service;
+  };
+  const forward = async (req: IncomingMessage, res: ServerResponse) => {
+    const service = await authorize(req);
+    if (!service) {
+      res.writeHead(403);
+      res.end();
+      return;
+    }
+    const upstream = request(
+      {
+        ...(service.kind === "unix"
+          ? { socketPath: service.path }
+          : { host: "127.0.0.1", port: service.port }),
+        method: req.method,
+        path: req.url,
+        headers: req.headers,
+      },
+      (answer) => {
+        res.writeHead(answer.statusCode ?? 502, answer.headers);
+        answer.on("error", () => res.destroy());
+        answer.pipe(res);
+      },
+    );
+    upstream.on("error", () => {
+      if (res.headersSent) res.destroy();
+      else {
+        res.writeHead(502);
+        res.end();
+      }
+    });
+    res.once("close", () => upstream.destroy());
+    req.pipe(upstream);
+  };
+  const server = createServer((req, res) => void forward(req, res).catch(() => res.destroy()));
+  server.on("upgrade", (req: IncomingMessage, client: Socket, head: Buffer) => {
+    client.on("error", () => client.destroy());
+    void authorize(req)
+      .then((service) => {
+        if (!service || client.destroyed) {
+          client.destroy();
+          return;
+        }
+        const upstream = connect(
+          service.kind === "unix" ? { path: service.path } : { host: "127.0.0.1", port: service.port },
+        );
+        upstream.on("error", () => client.destroy());
+        upstream.on("close", () => client.destroy());
+        client.once("close", () => upstream.destroy());
+        const lines = [`GET ${req.url} HTTP/1.1`];
+        for (const [key, value] of Object.entries(req.headers))
+          for (const item of [value].flat()) lines.push(`${key}: ${item}`);
+        upstream.write(lines.join("\r\n") + "\r\n\r\n");
+        if (head.length) upstream.write(head);
+        client.pipe(upstream).pipe(client);
+      })
+      .catch(() => client.destroy());
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(port, "127.0.0.1", () => resolve());
+  });
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("No port for tunnel access checks.");
+  const offAccess = access.onChange(() => {
+    for (const socket of active.keys()) socket.destroy();
+  });
+  const off = grants.onChange((changed) => {
+    for (const [socket, cards] of active) if (changed.some((id) => cards.has(id))) socket.destroy();
+  });
+  return {
+    port: address.port,
+    stop() {
+      offAccess();
+      off();
+      for (const socket of active.keys()) socket.destroy();
+      server.close();
+    },
+  };
+}

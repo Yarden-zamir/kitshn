@@ -1,7 +1,14 @@
 // The post-commit half of the capability lifecycle: each write marks the version that its reconciler must apply
 // (`capability_sync.desired_version`, capability-hooks.ts), and the reconciler that applies it settles the row here. A
 // crash or an offline machine leaves the row pending, so the next run of the same reconciler applies it.
-import { externalPluginOf, workloadDriver, type CapabilityKey, type Card, type CardId } from "@kitshn/core";
+import {
+  machinePlace,
+  externalPluginOf,
+  workloadDriver,
+  type CapabilityKey,
+  type Card,
+  type CardId,
+} from "@kitshn/core";
 import * as store from "../db/store.ts";
 import { toCard } from "./graph.ts";
 
@@ -18,33 +25,59 @@ export function applierOf(card: Card, key: CapabilityKey): Applier | null {
   return driver === "compose" || driver === "port" || driver === "local-port" ? "daemon" : "cloudflare";
 }
 
-/**
- * Marks applied each pending capability of `applier` whose card `reached` (default: every card), and drops the rows of
- * capabilities that went. Returns how many rows settled.
- */
-export function settleCapabilitySync(
-  sql: SqlStorage,
-  applier: Applier,
-  reached: (card: Card) => boolean = () => true,
-): number {
-  let settled = 0;
-  for (const row of store.pendingCapabilitySync(sql)) {
+/** Capture before dispatch. A capability can return to version 1 after removal, so the version alone cannot fence a reply. */
+export function captureCapabilitySync(sql: SqlStorage, applier: Applier, placeId?: CardId) {
+  return store.pendingCapabilitySync(sql).flatMap((row) => {
     const stored = store.getCard(sql, row.cardId);
-    if (stored === null) continue;
+    if (stored === null) return [];
     const card = toCard(stored);
+    const target = machinePlace(card);
+    if (placeId !== undefined && target !== placeId) return [];
     const key = row.capability as CapabilityKey;
-    if (applierOf(card, key) !== applier || !reached(card)) continue;
-    store.markCapabilityApplied(sql, row.cardId, row.capability, row.desiredVersion);
-    settled++;
+    const owner =
+      key === "workload" && row.desiredVersion === null && target !== null ? "daemon" : applierOf(card, key);
+    if (owner !== applier) return [];
+    return [{ ...row, target, applier }];
+  });
+}
+export type CapabilityDispatch = ReturnType<typeof captureCapabilitySync>;
+
+function observe(
+  sql: SqlStorage,
+  dispatched: CapabilityDispatch,
+  failure?: { error: string; retryAt: number },
+) {
+  let settled = 0;
+  for (const row of dispatched) {
+    const stored = store.getCard(sql, row.cardId);
+    if (stored === null || machinePlace(toCard(stored)) !== row.target) continue;
+    const where =
+      "WHERE card_id=? AND capability=? AND generation=? AND desired_version IS ? AND (desired_version IS NULL OR applied_version IS NOT desired_version)";
+    const params = [row.cardId, row.capability, row.generation, row.desiredVersion];
+    const result =
+      failure !== undefined
+        ? sql.exec(
+            "UPDATE capability_sync SET error=?, retry_at=? " + where,
+            failure.error,
+            failure.retryAt,
+            ...params,
+          )
+        : sql.exec(
+            (row.desiredVersion === null
+              ? "DELETE FROM capability_sync "
+              : "UPDATE capability_sync SET applied_version=desired_version, error=NULL, retry_at=NULL ") +
+              where,
+            ...params,
+          );
+    settled += result.rowsWritten;
   }
   return settled;
 }
-
-/** Records that a run of `applier` failed, so each of its pending rows names why and when it tries again. */
-export function failCapabilitySync(sql: SqlStorage, applier: Applier, error: string, retryAt: number): void {
-  for (const row of store.pendingCapabilitySync(sql)) {
-    const stored = store.getCard(sql, row.cardId);
-    if (stored === null || applierOf(toCard(stored), row.capability as CapabilityKey) !== applier) continue;
-    store.markCapabilityFailed(sql, row.cardId as CardId, row.capability, error, retryAt);
-  }
-}
+export const settleCapabilitySync = (sql: SqlStorage, dispatched: CapabilityDispatch) =>
+  observe(sql, dispatched);
+export const failCapabilitySync = (
+  sql: SqlStorage,
+  dispatched: CapabilityDispatch,
+  error: string,
+  retryAt: number,
+) => observe(sql, dispatched, { error, retryAt });

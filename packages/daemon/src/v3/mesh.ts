@@ -383,6 +383,8 @@ export class CardMeshSockets {
   async #sync(): Promise<void> {
     if (process.platform === "win32" || this.#stopped) return;
     const { data, grants, log } = this.#options;
+    // Loss of contact closes sockets. Keep the directories mounted by local containers for the next lease.
+    const current = grants.authority();
     const wanted = new Set(
       grants
         .all()
@@ -394,13 +396,13 @@ export class CardMeshSockets {
       open.stop();
       this.#open.delete(cardId);
       if (!wanted.has(cardId)) {
-        rmSync(meshSocketFolder(data, cardId), { recursive: true, force: true });
+        if (current) rmSync(meshSocketFolder(data, cardId), { recursive: true, force: true });
         log(`the mesh socket of ${cardId} is closed`);
       }
     }
     // Sweep orphaned mesh socket folders left behind by cards removed while the daemon was down.
     const meshRoot = join(data, "m");
-    if (existsSync(meshRoot)) {
+    if (current && existsSync(meshRoot)) {
       const wantedDirs = new Set([...wanted].map((cardId) => basename(meshSocketFolder(data, cardId))));
       for (const entry of readdirSync(meshRoot))
         if (!wantedDirs.has(entry)) rmSync(join(meshRoot, entry), { recursive: true, force: true });
@@ -432,7 +434,14 @@ export class CardMeshSockets {
           scheme,
           this.#options.appEvents,
         ),
-      { ...this.#options, dropHeader: cardMeshDrop },
+      {
+        ...this.#options,
+        dropHeader: cardMeshDrop,
+        watchGrants: (close) =>
+          grants.onChange((ids) => {
+            if (ids.includes(cardId)) close();
+          }),
+      },
     );
     // Bind under umask 0111 (0777 & ~0111 = 0666) instead of calling chmodSync after listen, so no symlink race can chmod another file.
     const priorUmask = process.umask(0o111);

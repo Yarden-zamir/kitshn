@@ -52,7 +52,10 @@ import { Schema } from "effect";
  * Minor 4.3 adds events: the Worker sends `events` (the subscribed event types and the offline triggers of the
  * machine) and `deliveries.wake` only to a daemon of 4.3 or later (`speaksEvents`).
  */
-export const V3_PROTOCOL = "4.3.0";
+export const V3_PROTOCOL = "4.4.0";
+
+/** 4.4 sends grants, reach and Access as one lease and acknowledges terminal reports. */
+export const speaksPolicy = (protocol: string) => atLeast(protocol, 4, 4);
 
 /** A release is the first 12 hex digits of its commit (`scripts/build.ts`). */
 export const isRelease = (version: string) =>
@@ -167,6 +170,7 @@ export const CardGrants = Schema.Struct({
    * mesh.ts) reaches. Absent: the card gets no socket. A daemon before this field ignores it.
    */
   meshProxies: Schema.optionalKey(Schema.Array(CardId)),
+  tunnelHosts: Schema.optionalKey(Schema.Array(Text)),
   /** A `site` card with `data`: the daemon serves its Active Site (`plugins/site.ts`). */
   activeSite: Schema.optionalKey(
     Schema.Struct({
@@ -507,7 +511,29 @@ export const SESSION_EXPOSURE_PLUGIN = "exec";
 const Unknown = Schema.Unknown;
 
 /** Messages from the Worker to the daemon. */
+const PolicyView = Schema.Struct({
+  tables: Schema.Array(CardGrants),
+  places: Schema.Array(PlaceClient),
+  peers: Schema.Array(Peer),
+  revoked: Schema.NullOr(Schema.Array(JobId)),
+});
+export type PolicyView = typeof PolicyView.Type;
+
+const Policy = Schema.Struct({
+  revision: Schema.Int,
+  issuedAt: Schema.Int,
+  expiresAt: Schema.Int,
+  teamDomain: Schema.NullOr(Text),
+  cards: Schema.Array(CardAccess),
+  peers: Schema.Array(Peer),
+  revoked: Schema.NullOr(Schema.Array(JobId)),
+  transitions: Schema.Array(Schema.Struct({ at: Schema.Int, value: PolicyView })),
+});
+export type Policy = typeof Policy.Type;
+
 export const WorkerMessage = Schema.Union([
+  Schema.Struct({ type: Schema.Literal("job-ack"), jobId: JobId }),
+  Schema.Struct({ type: Schema.Literal("result-ack"), id: Schema.Int }),
   /** K-1704: the first message. The legacy subset keeps its shape. */
   Schema.Struct({ type: Schema.Literal("challenge"), challenge: Text, fingerprint: Schema.NullOr(Text) }),
   /**
@@ -532,6 +558,7 @@ export const WorkerMessage = Schema.Union([
    */
   Schema.Struct({
     type: Schema.Literal("grants"),
+    policy: Schema.optionalKey(Policy),
     tables: Schema.Array(CardGrants),
     places: Schema.optionalKey(Schema.Array(PlaceClient)),
     hash: Hash,
@@ -858,6 +885,8 @@ export const DaemonV3Message = Schema.Union([
       Schema.Struct({ kind: Schema.Literal("lost") }),
     ]),
   }),
+  Schema.Struct({ type: Schema.Literal("policy-refresh") }),
+  Schema.Struct({ type: Schema.Literal("policy-applied"), revision: Schema.Int }),
   Schema.Struct({ type: Schema.Literal("ping") }),
 ]);
 export type DaemonV3Message = typeof DaemonV3Message.Type;

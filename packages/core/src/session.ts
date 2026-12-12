@@ -26,8 +26,9 @@ export const STREAM_WINDOW_BYTES = 1024 * 1024;
 export const STREAM_WINDOW_EXTRA = STREAM_WINDOW_BYTES - INITIAL_CREDIT_BYTES;
 /** Each side sends a `keepalive` frame this often, because Cloudflare drops a connection that is idle for 100 s. */
 export const KEEPALIVE_MS = 30_000;
-/** The daemon closes its interactive Sessions when it hears nothing from kitshn for this long. */
+/** Maximum age of the policy that authorizes protected connections, including interactive Sessions. */
 export const LEASE_MS = 2 * 60_000;
+export const POLICY_REFRESH_MS = LEASE_MS / 2;
 
 /** The path of the session endpoint, on the session host of a machine and on the kitshn host (the relay). */
 export const SESSION_PATH = "/session";

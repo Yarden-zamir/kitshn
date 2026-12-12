@@ -54,7 +54,7 @@ const wire = (id: string, who: string, ops: readonly string[] | null): Wire => (
  * holds `control` narrowed to `secrets.read.API_KEY`; `region` to `values.read.REGION`; `all` to `secrets.read.*`;
  * `viewer` holds only `view`; `step` controls it in full with a passkey, and `asker` after `owner` approves.
  */
-function setup(meta: object | null = null) {
+function setup(meta: object | null = null, extra: Wire[] = []) {
   const { rows, port } = memoryRows();
   const appCard = toCard(
     card("app", {
@@ -79,6 +79,7 @@ function setup(meta: object | null = null) {
       ...["owner", "api", "region", "all", "viewer", "step", "asker"].map(leaf),
     ],
     wires: [
+      ...extra,
       wire("w-owner", "owner", null),
       wire("w-api", "api", ["secrets.read.API_KEY"]),
       wire("w-region", "region", ["values.read.REGION"]),
@@ -257,5 +258,22 @@ describe("universal secrets and values", () => {
     await call("values.delete", { cardId: "app", key: "A", preview: false });
     expect([...rows.keys()]).toEqual([]);
     await expect(set("preview:A", "x")).rejects.toMatchObject({ code: "invalid" });
+  });
+});
+
+it("caps each cached key at the last independent no-Ask grant and its own expiry", async () => {
+  const { set, call } = setup({ offlineCacheTtl: "2h", keys: { B: { expiresAt: 40 } } }, [
+    { ...wire("timed", "viewer", ["secrets.read.*"]), endsAt: 10 },
+    { ...wire("longer", "viewer", ["secrets.read.B"]), endsAt: 50 },
+    { ...wire("ask", "viewer", null), asks: "owner" as MemberId },
+    { ...wire("step", "viewer", null), needsPasskey: true },
+  ]);
+  await set("A", "1");
+  await set("B", "2");
+  expect(
+    await call("secrets.inject", { cardId: "app", keys: ["A", "B"] }, { memberId: "viewer" }),
+  ).toMatchObject({
+    offlineCacheTtlMs: 9,
+    offlineCacheUntil: { A: 10, B: 40 },
   });
 });
