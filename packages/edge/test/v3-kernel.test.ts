@@ -2519,6 +2519,25 @@ describe("rich askView", () => {
     });
     expect(badDuration.status).toBe(400);
   });
+
+  it("says when the approver's own answer needs a passkey, though the caller's Wire does not", async () => {
+    const object = await seed();
+    const asked = await op(object, "agent", "card.delete", { cardId: "app" });
+    const askId = String(asked.body.askId);
+    const needsPasskey = async () =>
+      ((await (await request(object, "ana", `/api/asks/${askId}`)).json()) as AskView).needsPasskey;
+    expect(await needsPasskey()).toBe(false);
+    // ana's Wires on `team` and the top Room now need a passkey; the agent's pending Wire still does not.
+    await inDb(object, (sql) => {
+      putWire(sql, wire("w-owner", { targetId: KITSHN_ROOM_ID, needsPasskey: true }));
+      putWire(sql, wire("w-team", { needsPasskey: true }));
+    });
+    expect(await needsPasskey()).toBe(true);
+    const once = { askId, answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
+    expect((await op(object, "ana", "ask.answer", once)).body.error?.code).toBe("passkey");
+    const viaPasskey = await op(object, "ana", "ask.answer", once, { passkeyRoute: true, passkeyApp: true });
+    expect(viaPasskey.body.ok).toBe(true);
+  });
 });
 
 describe("parity routes", () => {

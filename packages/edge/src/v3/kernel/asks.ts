@@ -9,15 +9,20 @@ import {
   RunOnTargetSchema,
   canUsePasskey,
   cardTarget,
+  evaluateAnswer,
   evaluateRule,
   leavesOf,
   targetKey,
+  type AnswerRequest,
   type AskId,
   type CardId,
+  type GrantShape,
   type Graph,
   type MemberId,
   type RoomId,
+  type Refuse,
   type Requirement,
+  type Run,
 } from "@kitshn/core";
 import { Schema } from "effect";
 import * as store from "../db/store.ts";
@@ -230,6 +235,33 @@ export function pendingAsks(sql: SqlStorage, now: number): store.Ask[] {
 export const askState = (ask: store.Ask, now: number): store.Ask["state"] =>
   ask.state === "pending" && ask.expiresAt <= now ? "expired" : ask.state;
 
+/**
+ * Run or Refuse for an approval of an Ask: `evaluateAnswer` of each Wire that it grants, or of none for a one-shot
+ * approval. `ask.answer` and `askView` both read it, so the Approval page knows what the answer will need.
+ */
+export function answerVerdict(
+  graph: Graph,
+  request: Omit<AnswerRequest, "grant">,
+  grants: readonly GrantShape[],
+  now: number,
+): Run | Refuse {
+  const verdicts =
+    grants.length === 0
+      ? [evaluateAnswer(graph, { ...request, grant: null }, now)]
+      : grants.map((grant) => evaluateAnswer(graph, { ...request, grant }, now));
+  return verdicts.find((verdict) => verdict.verdict === "refuse") ?? { verdict: "run" };
+}
+
+/** The approval runs only on the passkey route: it is refused without a passkey and runs with one. */
+export const answerNeedsPasskey = (
+  graph: Graph,
+  request: Omit<AnswerRequest, "grant" | "passkey">,
+  grants: readonly GrantShape[],
+  now: number,
+): boolean =>
+  answerVerdict(graph, { ...request, passkey: false }, grants, now).verdict === "refuse" &&
+  answerVerdict(graph, { ...request, passkey: true }, grants, now).verdict === "run";
+
 export interface AskViewOptions {
   readonly viewer?: MemberId;
   readonly machineStatus?: (placeId: CardId) => PlaceRuntimeInfo;
@@ -294,6 +326,27 @@ export function askView(ask: store.Ask, graph: Graph, now: number, options?: Ask
       };
     });
   }
+  // Known limit: this checks a one-shot approval of the Ask's own requirements. A picked machine or Room, or the Wire
+  // of a timed approval, can still need a passkey at answer time; the page then retries on the passkey route in one
+  // click. Revisit if the page should follow each change of the strips.
+  const viewer = options?.viewer;
+  const approverNeedsPasskey =
+    viewer !== undefined &&
+    ask.state === "pending" &&
+    graph.members.get(viewer)?.kind === "leaf" &&
+    answerNeedsPasskey(
+      graph,
+      {
+        approver: viewer,
+        ask: {
+          caller: ask.caller as MemberId,
+          approverId: ask.approver as MemberId,
+          requirements: spec.requirements,
+        },
+      },
+      [],
+      now,
+    );
   return {
     id: ask.id,
     caller: ask.caller,
@@ -305,6 +358,8 @@ export function askView(ask: store.Ask, graph: Graph, now: number, options?: Ask
     text: spec.text,
     requirements: spec.requirements,
     pending: spec.pending,
+    /** The viewer's approval goes through the passkey route (K-1723): its own Wires or the pending ones need one. */
+    needsPasskey: approverNeedsPasskey || spec.pending.some((entry) => entry.needsPasskey),
     cardId: main.targetKind === "card" ? main.targetId : null,
     cardName: main.targetKind === "card" ? (card === null ? main.targetId : cardTitle(card)) : null,
     roomId,

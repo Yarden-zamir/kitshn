@@ -81,6 +81,7 @@ export const askBody = (overrides: Record<string, unknown> = {}) => ({
   text: 'compose.deploy {"cardId":"riffle"}',
   requirements: [requirement],
   pending: [{ requirement, needsPasskey: true }],
+  needsPasskey: true,
   cardId: "riffle",
   cardName: "Riffle",
   roomId: "home-lab",

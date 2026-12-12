@@ -22,12 +22,10 @@ export const UNDO_MS = 5_000;
 
 type Decision = "undo" | "commit" | "flush";
 type UndoWindow = { readonly askId: AskId; readonly decide: (decision: Decision) => void };
-/** `undoFor`: the Ask whose Undo window this toast offers. `passkeyRetry`: retry the answer over the passkey route. */
-type ToastState = {
-  readonly text: string;
-  readonly undoFor: AskId | null;
-  readonly passkeyRetry?: AskAnswer;
-} | null;
+/** The open Undo window's toast. A notice never replaces it, so a failure of one Ask keeps the Undo of another. */
+type UndoToast = { readonly text: string; readonly askId: AskId } | null;
+/** A result or failure. `passkeyRetry`: retry the answer over the passkey route. */
+type Notice = { readonly text: string; readonly passkeyRetry?: AskAnswer } | null;
 type Load =
   | { readonly status: "loading" }
   | { readonly status: "ready" }
@@ -75,7 +73,8 @@ export interface AskAppProps {
 export function AskApp({ askId, source, moveOf, deployOf }: AskAppProps) {
   const [queue, dispatch] = useReducer(queueReducer, EMPTY_QUEUE);
   const [load, setLoad] = useState<Load>({ status: "loading" });
-  const [toast, setToast] = useState<ToastState>(null);
+  const [notice, setNotice] = useState<Notice>(null);
+  const [undoToast, setUndoToast] = useState<UndoToast>(null);
   const [busy, startBusy] = useTransition();
   const [asks, addOptimistic] = useOptimistic(
     queue.asks,
@@ -106,7 +105,7 @@ export function AskApp({ askId, source, moveOf, deployOf }: AskAppProps) {
         dispatch({ type: "live", ask });
         if (undo.current?.askId === ask.id && ask.state.status !== "pending") {
           undo.current.decide("undo");
-          setToast({ text: "Someone else answered this ask first.", undoFor: null });
+          setNotice({ text: "Someone else answered this ask first." });
         }
       }),
     [source],
@@ -118,51 +117,66 @@ export function AskApp({ askId, source, moveOf, deployOf }: AskAppProps) {
     return () => window.removeEventListener("pagehide", flush);
   }, []);
 
+  const unreached = (error: unknown, what: string) =>
+    setNotice({
+      text:
+        error instanceof OpTransportError && error.status === 401
+          ? error.message
+          : `The ${what} did not reach kitshn: ${String(error)}`,
+    });
+
   const send = async (input: AskAnswer, passkey: boolean, keepalive: boolean) => {
     try {
       const result = await source.answer(input, { passkey, keepalive });
-      startTransition(() => {
-        const message = failure(result);
-        if (message !== null) {
-          const passkeyRetry =
-            !passkey && !result.ok && "error" in result && result.error.code === "passkey"
-              ? input
-              : undefined;
-          setToast({ text: message, undoFor: null, ...(passkeyRetry ? { passkeyRetry } : {}) });
-        } else
-          dispatch({
-            type: "answered",
-            id: input.askId,
-            state: answerState(input, result, Date.now()),
-            now: Date.now(),
-          });
-      });
+      const message = failure(result);
+      if (message === null) {
+        const state = answerState(input, result, Date.now());
+        startTransition(() => dispatch({ type: "answered", id: input.askId, state, now: Date.now() }));
+        return;
+      }
+      const passkeyRetry =
+        !passkey && !result.ok && "error" in result && result.error.code === "passkey" ? input : undefined;
+      // Not a transition: React holds a transition until every open action ends, such as the Undo window of another Ask.
+      setNotice({ text: message, ...(passkeyRetry ? { passkeyRetry } : {}) });
     } catch (error) {
-      setToast({
-        text:
-          error instanceof OpTransportError && error.status === 401
-            ? error.message
-            : `The answer did not reach kitshn: ${String(error)}`,
-        undoFor: null,
-      });
+      unreached(error, "answer");
     }
+  };
+
+  /**
+   * Sends an approval over the passkey route, with no Undo window: the passkey asks for FaceID or TouchID first. Call
+   * it on the stack of the click: when the page knows the passkey login is missing, it opens the popup at once, so one
+   * click logs in and approves (a browser blocks a popup that opens after an `await`).
+   */
+  const answerWithPasskey = (input: AskAnswer) => {
+    const login = source.preparePasskey?.() ?? null;
+    setNotice(null);
+    startBusy(async () => {
+      addOptimistic({ id: input.askId, state: answerState(input, null, Date.now()) });
+      try {
+        await login;
+      } catch (error) {
+        unreached(error, "answer");
+        return;
+      }
+      await send(input, true, false);
+    });
   };
 
   const onAnswer = (input: AskAnswer, ask: AskView) => {
     undo.current?.decide("commit");
-    const optimistic = { id: input.askId, state: answerState(input, null, Date.now()) };
+    // The Undo of the earlier answer is gone now, also while its send still waits (on a login, say).
+    setUndoToast(null);
+    setNotice(null);
     if (input.answer === "approve" && ask.needsPasskey) {
-      // The passkey route asks for FaceID or TouchID first, so it runs at once with no Undo window.
-      startBusy(async () => {
-        addOptimistic(optimistic);
-        await send(input, true, false);
-      });
+      answerWithPasskey(input);
       return;
     }
+    const optimistic = { id: input.askId, state: answerState(input, null, Date.now()) };
     // Outside the transition: an update inside an async action waits for the action to end.
-    setToast({
+    setUndoToast({
       text: input.answer === "deny" ? "Denied" : `Approved · ${DURATIONS[input.duration].label}`,
-      undoFor: input.askId,
+      askId: input.askId,
     });
     startTransition(async () => {
       addOptimistic(optimistic);
@@ -177,7 +191,8 @@ export function AskApp({ askId, source, moveOf, deployOf }: AskAppProps) {
         };
       });
       undo.current = null;
-      startTransition(() => setToast((current) => (current?.undoFor === input.askId ? null : current)));
+      // Not a transition: one would wait for the send below, and keep a dead Undo next to a login prompt.
+      setUndoToast((current) => (current?.askId === input.askId ? null : current));
       if (decision !== "undo") await send(input, false, decision === "flush");
     });
   };
@@ -189,24 +204,24 @@ export function AskApp({ askId, source, moveOf, deployOf }: AskAppProps) {
     startBusy(async () => {
       try {
         const result = await source.revoke(wireId);
-        startTransition(() => {
-          const message = failure(result);
-          if (message === null) dispatch({ type: "revoked", id: ask.id });
-          else setToast({ text: message, undoFor: null });
-        });
+        const message = failure(result);
+        if (message === null) startTransition(() => dispatch({ type: "revoked", id: ask.id }));
+        else setNotice({ text: message });
       } catch (error) {
-        setToast({
-          text:
-            error instanceof OpTransportError && error.status === 401
-              ? error.message
-              : `The revoke did not reach kitshn: ${String(error)}`,
-          undoFor: null,
-        });
+        unreached(error, "revoke");
       }
     });
   };
 
+  // The login prompt owns the toasts while it shows: no Undo competes with it, and the window commits as usual.
+  const shownUndo = loginPrompt === null ? undoToast : null;
   const ask = asks[queue.index];
+  // Check the passkey login before the click, so one click on a passkey answer opens the popup when it must.
+  const wantsPasskey =
+    (ask?.state.status === "pending" && ask.needsPasskey) || notice?.passkeyRetry !== undefined;
+  useEffect(() => {
+    if (wantsPasskey) source.probePasskey?.();
+  }, [wantsPasskey, source]);
   const body =
     load.status === "loading" ? (
       <p className="ask-note">Loading the ask…</p>
@@ -236,7 +251,7 @@ export function AskApp({ askId, source, moveOf, deployOf }: AskAppProps) {
   return (
     <>
       {body}
-      {(loginPrompt || toast) && (
+      {(loginPrompt || notice || shownUndo) && (
         <ToastRegion>
           {loginPrompt && (
             <Toast
@@ -250,28 +265,21 @@ export function AskApp({ askId, source, moveOf, deployOf }: AskAppProps) {
               {loginPromptText(loginPrompt)}
             </Toast>
           )}
-          {toast && (
+          {notice && (
             <Toast
               action={
-                toast.undoFor !== null
-                  ? { label: "Undo", onClick: () => undo.current?.decide("undo") }
-                  : toast.passkeyRetry !== undefined
-                    ? {
-                        label: "Confirm with passkey",
-                        onClick: () => {
-                          const retry = toast.passkeyRetry!;
-                          setToast(null);
-                          startBusy(async () => {
-                            addOptimistic({ id: retry.askId, state: answerState(retry, null, Date.now()) });
-                            await send(retry, true, false);
-                          });
-                        },
-                      }
-                    : undefined
+                notice.passkeyRetry === undefined
+                  ? undefined
+                  : { label: "Confirm with passkey", onClick: () => answerWithPasskey(notice.passkeyRetry!) }
               }
-              onDismiss={toast.undoFor !== null ? undefined : () => setToast(null)}
+              onDismiss={() => setNotice(null)}
             >
-              {toast.text}
+              {notice.text}
+            </Toast>
+          )}
+          {shownUndo && (
+            <Toast action={{ label: "Undo", onClick: () => undo.current?.decide("undo") }}>
+              {shownUndo.text}
             </Toast>
           )}
         </ToastRegion>

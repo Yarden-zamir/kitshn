@@ -122,7 +122,10 @@ function openLoginPopup(kind: LoginPromptKind, onOpen?: (close: () => void) => v
     const timeout = setTimeout(() => shut(spec.timedOut), LOGIN_TIMEOUT_MS);
     onOpen?.(() => shut(spec.cancelled));
   }).then(
-    () => settleWaiting(kind, null),
+    () => {
+      if (kind === "passkey") passkeyLogin = "fresh";
+      settleWaiting(kind, null);
+    },
     (error: Error) => {
       settleWaiting(kind, error);
       throw error;
@@ -132,6 +135,37 @@ function openLoginPopup(kind: LoginPromptKind, onOpen?: (close: () => void) => v
 
 /** The passkey Access login for a direct click handler: it opens the popup at once (`openLoginPopup`). */
 export const promptPasskeyLogin = () => openLoginPopup("passkey");
+
+/**
+ * What the page last saw of the passkey Access cookie: `fresh` (a passkey route answered), `missing` (it redirected
+ * to the passkey login), or `unknown`. Only `preparePasskeyOnClick` reads it.
+ */
+let passkeyLogin: "fresh" | "missing" | "unknown" = "unknown";
+
+/**
+ * Checks the passkey Access cookie in the background, so the next click on a passkey action knows whether it needs
+ * the login popup. It never opens a popup or prompt, and a failed check leaves the state as it was.
+ */
+export async function probePasskeySession(): Promise<void> {
+  try {
+    const response = await fetch(`${PASSKEY_START_PATH}?popup=1`, {
+      credentials: "same-origin",
+      redirect: "manual",
+    });
+    if (isRedirectResponse(response)) passkeyLogin = "missing";
+    else if (response.ok) passkeyLogin = "fresh";
+  } catch {
+    // A best-effort check: the call itself still meets the login through the page's prompt.
+  }
+}
+
+/**
+ * Call it on the stack of the click of a passkey action, before any `await`. When the last check saw no passkey
+ * cookie, it opens the login popup at once and returns its promise, so one click both logs in and acts; else null,
+ * and the action runs with no popup. A cookie that expired since the check still meets the page's prompt.
+ */
+export const preparePasskeyOnClick = (): Promise<void> | null =>
+  passkeyLogin === "missing" ? promptPasskeyLogin() : null;
 
 /**
  * A login that requests wait on until the user acts. `open` opens the popup, so call it only in a click handler;
@@ -272,6 +306,7 @@ export async function fetchWithAuthRedirect(
 ): Promise<Response> {
   const requestInit: RequestInit = { ...init, credentials: "same-origin", redirect: "manual" };
   const first = await fetch(url, requestInit);
+  if (passkey) passkeyLogin = isRedirectResponse(first) ? "missing" : "fresh";
   if (!isRedirectResponse(first)) return first;
   await waitForLogin(passkey ? "passkey" : "session", requestInit.signal);
   const second = await fetch(url, requestInit);

@@ -9,7 +9,7 @@ import {
   type WireId,
 } from "@kitshn/core/client";
 import { KernelReadError, decodeAsk, getJson, isRecord, type KernelAsk } from "../lib/kernel.ts";
-import { callOp } from "../lib/op.ts";
+import { callOp, preparePasskeyOnClick, probePasskeySession } from "../lib/op.ts";
 import { connectLive, liveUrl } from "../lib/ws.ts";
 import { defaultChoice, type AskAnswer, type AskState, type AskView } from "./model.ts";
 
@@ -29,6 +29,10 @@ export interface AskSource {
    * machine choices stay live. Returns the unsubscribe.
    */
   readonly subscribe: (onAsk: (ask: AskView) => void) => () => void;
+  /** Checks the passkey login in the background, before a click on a passkey approval. */
+  readonly probePasskey?: () => void;
+  /** On the stack of a click: opens the passkey login popup when the check saw none, else null (`op.ts`). */
+  readonly preparePasskey?: () => Promise<void> | null;
 }
 
 /** An answered Ask that names no answerer: the store lost the row of the answer. */
@@ -82,7 +86,7 @@ export function toAskView(ask: KernelAsk): AskView {
     command: ask.text,
     intent: ask.intent,
     requested: view.requested,
-    needsPasskey: ask.pending.some((entry) => entry.needsPasskey),
+    needsPasskey: ask.needsPasskey,
     expiresAt: ask.expiresAt,
     state: stateOf(ask, view),
     placeRunsOn: ask.placeRunsOn,
@@ -121,6 +125,8 @@ export const httpSource: AskSource = {
   },
   answer: (input, options) => callOp("ask.answer", input, options),
   revoke: (wireId) => callOp("wire.delete", { wireId }),
+  probePasskey: () => void probePasskeySession(),
+  preparePasskey: preparePasskeyOnClick,
   subscribe(onAsk) {
     const push = async (askId: AskId, answerable: boolean) => {
       // A new Ask joins the queue only when this viewer can answer it; the caller gets `ask.created` too.

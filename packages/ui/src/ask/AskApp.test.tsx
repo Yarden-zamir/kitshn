@@ -1,7 +1,7 @@
 import type { AskId, WireId } from "@kitshn/core/client";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { callOp } from "../lib/op.ts";
+import { callOp, preparePasskeyOnClick, probePasskeySession } from "../lib/op.ts";
 import { AskApp, UNDO_MS } from "./AskApp.tsx";
 import { fakeSource, makeAsk, NOW } from "./fixture.ts";
 import type { AskView } from "./model.ts";
@@ -17,12 +17,30 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-async function mount(asks: readonly AskView[]) {
+async function mount(asks: readonly AskView[], passkeyLogin = false) {
   const fake = fakeSource(asks);
-  render(<AskApp askId={asks[0]!.id} source={fake.source} />);
+  // The real passkey check of `httpSource`, over the stubbed fetch.
+  const source = passkeyLogin
+    ? {
+        ...fake.source,
+        probePasskey: () => void probePasskeySession(),
+        preparePasskey: preparePasskeyOnClick,
+      }
+    : fake.source;
+  render(<AskApp askId={asks[0]!.id} source={source} />);
   await act(async () => {});
   return fake;
 }
+
+const redirect = () => ({ type: "opaqueredirect", status: 0 }) as Response;
+const passkeyReady = () =>
+  act(async () =>
+    window.dispatchEvent(
+      new MessageEvent("message", { origin: window.location.origin, data: { type: "kitshn:passkey-ready" } }),
+    ),
+  );
+const openPopup = () =>
+  vi.spyOn(window, "open").mockReturnValue({ closed: false, close: vi.fn() } as unknown as Window);
 
 const press = (name: string | RegExp) =>
   act(async () => fireEvent.click(screen.getByRole("button", { name })));
@@ -210,6 +228,95 @@ describe("AskApp", () => {
     expect(status()).toBe("PENDING");
     expect(screen.getByText("Passkey confirmation cancelled.")).toBeTruthy();
     expect(open).not.toHaveBeenCalled();
+  });
+
+  it("opens the passkey popup on the Approve click itself when the passkey login is missing", async () => {
+    const fetch = vi.fn(async () => redirect());
+    vi.stubGlobal("fetch", fetch);
+    const open = openPopup();
+    const { source } = await mount([makeAsk({ needsPasskey: true })], true);
+    expect(fetch).toHaveBeenCalledExactlyOnceWith("/op/passkey/start?popup=1", expect.anything());
+
+    await press(/^Approve/);
+    expect(open).toHaveBeenCalledExactlyOnceWith(
+      "/op/passkey/start?popup=1",
+      "kitshn-passkey",
+      "popup,width=520,height=680",
+    );
+    expect(source.answer).not.toHaveBeenCalled();
+    await passkeyReady();
+    expect(source.answer).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ answer: "approve" }), {
+      passkey: true,
+      keepalive: false,
+    });
+    expect(screen.queryByText(/Confirm passkey|passkey confirmation is needed/)).toBeNull();
+    expect(status()).toBe("APPROVED");
+  });
+
+  it("approves a passkey Ask with no popup when the passkey login is fresh", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response("<p>Passkey confirmed</p>")),
+    );
+    const open = openPopup();
+    const { source } = await mount([makeAsk({ needsPasskey: true })], true);
+    await press(/^Approve/);
+    expect(open).not.toHaveBeenCalled();
+    expect(source.answer).toHaveBeenCalledWith(expect.anything(), { passkey: true, keepalive: false });
+    expect(status()).toBe("APPROVED");
+  });
+
+  it("Confirm with passkey opens the popup in the same click after a passkey refusal", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => redirect()),
+    );
+    const open = openPopup();
+    const { source } = await mount([makeAsk()], true);
+    source.answer.mockResolvedValueOnce({
+      ok: false,
+      error: { code: "passkey", message: "This answer needs a passkey." },
+    });
+    await press(/^Approve/);
+    await wait(UNDO_MS);
+    await press("Confirm with passkey");
+    expect(open).toHaveBeenCalledTimes(1);
+    await passkeyReady();
+    expect(source.answer).toHaveBeenLastCalledWith(expect.anything(), { passkey: true, keepalive: false });
+    expect(status()).toBe("APPROVED");
+  });
+
+  it("drops the Undo of an earlier answer at once, and shows no Undo beside a login prompt", async () => {
+    const second = makeAsk({ id: "ask-2" as AskId, op: "exec.run" });
+    const { source } = await mount([makeAsk(), second]);
+    source.answer
+      .mockResolvedValueOnce({
+        ok: false,
+        error: { code: "passkey", message: "This answer needs a passkey." },
+      })
+      .mockImplementationOnce((input, options) => callOp("ask.answer", input, options));
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => redirect()),
+    );
+    await press(/^Approve/);
+    await press("Next →");
+    // Approving Ask 2 sends Ask 1 at once: its Undo goes, and Ask 2 has its own.
+    await press(/^Approve/);
+    expect(screen.getAllByRole("button", { name: "Undo" })).toHaveLength(1);
+    await wait(0);
+    expect(screen.getByText("This answer needs a passkey.")).toBeTruthy();
+    expect(screen.getAllByRole("button", { name: "Undo" })).toHaveLength(1);
+
+    // The passkey retry of Ask 1 waits on the login prompt, which hides the Undo of Ask 2.
+    await press("Confirm with passkey");
+    expect(screen.getByText("Your passkey confirmation is needed to finish this action.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
+    await wait(UNDO_MS);
+    expect(source.answer).toHaveBeenLastCalledWith(expect.objectContaining({ askId: "ask-2" }), {
+      passkey: false,
+      keepalive: false,
+    });
   });
 
   it("renders no native title and no <select>", async () => {
