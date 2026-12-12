@@ -5842,6 +5842,19 @@ describe("clipboard", () => {
 
 describe("events, subscriptions and deliveries (event ops)", () => {
   const mac = { verifier: "place", externalId: "mac" };
+  const submission = (
+    siteId: string,
+    rowId: string,
+    cause: { deliveryId: string; depth: number } | null = null,
+  ) => ({
+    id: crypto.randomUUID(),
+    time: Date.now(),
+    siteId,
+    collection: "orders",
+    rowId,
+    cause,
+  });
+
   /** `seed()` plus the machine mac in team, with its place leaf, and a Compose card svc on it. */
   async function seedEvents() {
     const object = await seed();
@@ -6519,7 +6532,9 @@ describe("events, subscriptions and deliveries (event ops)", () => {
       "invalid",
       expect.stringContaining("{event.headRef} is no field that an op input takes"),
     ]);
-    expect(await stub(object).siteSubmitted("app", "orders", "r1")).toBe(1);
+    const event = submission("app", "r1");
+    expect(await stub(object).publishSiteSubmission(event)).toBe("ack");
+    expect(await stub(object).publishSiteSubmission(event)).toBe("ack");
     await until(async () => (await deliveriesOf(object)).every((each) => each.state !== "pending"));
     // The op ran for the card that the event named: orders-r1, which does not exist.
     expect((await deliveriesOf(object)).map((each) => [each.state, each.error])).toEqual([
@@ -6571,11 +6586,11 @@ describe("events, subscriptions and deliveries (event ops)", () => {
           },
         ]);
     });
-    expect(await stub(object).siteSubmitted("svc", "orders", "r1")).toBe(1);
-    expect(await stub(object).siteSubmitted("svc", "orders", "r2", { deliveryId: "d-site", depth: 3 })).toBe(
-      1,
-    );
-    expect(await stub(object).siteSubmitted("gone", "orders", "r3")).toBe(0);
+    expect(await stub(object).publishSiteSubmission(submission("svc", "r1"))).toBe("ack");
+    expect(
+      await stub(object).publishSiteSubmission(submission("svc", "r2", { deliveryId: "d-site", depth: 3 })),
+    ).toBe("ack");
+    expect(await stub(object).publishSiteSubmission(submission("gone", "r3"))).toBe("ack");
     await until(async () => (await deliveriesOf(object)).every((each) => each.state !== "pending"));
     const ended = (await deliveriesOf(object)).map((each) => [
       each.event.data["jobId"] ?? each.event.data["rowId"],

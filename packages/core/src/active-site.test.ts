@@ -250,6 +250,7 @@ describe("sqlProblem", () => {
       "PRAGMA table_info(rows)",
       "SELECT * FROM pragma_table_info('rows')",
       "SELECT * FROM hook_deliveries",
+      "SELECT * FROM 'SITE_OUTBOX'",
       "SELECT * FROM HOOK_DELIVERIES",
       "SELECT * FROM sqlite_master",
       "SELECT * FROM 'sqlite_schema'",

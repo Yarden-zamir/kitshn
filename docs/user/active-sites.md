@@ -356,7 +356,7 @@ kitshn.kv("status").subscribe(({ value }) => {
 - A hook call that goes through other hooks stops after 3 hops (`X-Kitshn-Hop`), so hooks cannot loop.
 - A named query only reads: one `SELECT` or `WITH` statement over `rows`, `kv` and `uploads`, with `:name` parameters, in a transaction that always rolls back. It answers at most 500 rows.
 - `site.export` returns the keys, the rows and the list of uploads as JSON. `site.import` replaces the keys or rows that its input holds, all or nothing.
-- When you delete a site card, kitshn keeps its data and uploads for 7 days, so an Undo brings them back. Then it purges them.
+- When you delete an edge Site, kitshn keeps its data and uploads for seven days. Use Undo before the purge starts. Once the purge starts, Undo cannot restore the Site, even if deletion stops partway through. The kernel retries unfinished deletion.
 
 ## Limits
 

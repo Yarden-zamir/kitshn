@@ -320,8 +320,6 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
                 ),
               memberExists: (memberId) => loadGraph(sql).members.has(memberId as MemberId),
               configure: (cardId, active, memberId) => this.configureSite(cardId, active, memberId),
-              submitted: (cardId, collection, rowId, cause) =>
-                void this.siteSubmitted(cardId, collection, rowId, cause),
             }))(env.SITE_DO),
     ];
   }
@@ -684,9 +682,6 @@ export async function serveHost(
         askState: (askId) => stub.siteAskState(askId, site.caller.leafId),
         inboundSecretMatches: (name, token) => stub.inboundSecretMatches(site.cardId, name, token),
         notify: (message) => stub.siteNotify(site.cardId, message),
-        submitted: async (collection, rowId) => {
-          await stub.siteSubmitted(site.cardId, collection, rowId);
-        },
       });
     }
   }

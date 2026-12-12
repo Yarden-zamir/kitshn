@@ -28,7 +28,7 @@ const guides: Record<string, string[]> = {
   ],
   cards: ["Edit capabilities from the CLI", "Keys of an app card in its deploy"],
   places: ["Which machine a deploy picks: sets and `runsOn`"],
-  "active-sites": ["The recipe", "2. Personal checklist with an agent hook"],
+  "active-sites": ["The recipe", "2. Personal checklist with an agent hook", "Try it locally"],
   actions: ["Define Actions in a recipe", "HTTP Actions", "Who can define Actions"],
   events: ["What runs", "In a recipe", "Offline", "From the CLI or an agent"],
   proxies: ["Configure a proxy from the CLI", "Give access", "Call it from a Compose container"],

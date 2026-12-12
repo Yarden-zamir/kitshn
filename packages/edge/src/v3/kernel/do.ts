@@ -56,6 +56,7 @@ import {
 } from "@kitshn/core/attest";
 import { Option, Schema } from "effect";
 import { migrateV3 } from "../db/schema.ts";
+import type { SiteSubmission, SubmissionReply } from "../site/submissions.ts";
 import * as store from "../db/store.ts";
 import { claimSitePurge, deletedSites, forgetDeletedSite, nextSitePurge } from "./site-retention.ts";
 import type { ContentAudiences, ContentLogin } from "../plugins/cf-access.ts";
@@ -526,8 +527,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   /**
    * Publishes an event that kitshn itself publishes (`publishedBy: "kernel"`): a GitHub webhook, the end of a Job, a
    * new row of an Active Site. `cause` is the delivery of an `op` handler behind it, so the event carries that delivery
-   * at `depth + 1` and the loop guard stops a chain (K-2106). It never throws: a spent row budget or a payload that
-   * does not decode only logs, since the fact happened whatever its subscribers get. Returns the deliveries it wrote,
+   * at `depth + 1` and the loop guard stops a chain (K-2106). Site submissions propagate failures to the outbox for retry.
+   * Other publishers only log a failed attempt. Returns the number of deliveries,
    * or `"budget"` when the day's row budget refused the fan-out (K-2102), so a webhook asks GitHub to send it again.
    */
   protected publishKernelEvent<E extends EventType>(
@@ -536,6 +537,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     id: string,
     data: EventPayload<E>,
     cause: store.JobCause | null,
+    eventTime?: number,
   ): number | "budget" {
     const now = Date.now();
     try {
@@ -549,7 +551,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         type,
         v: def.version,
         subject,
-        time: now,
+        time: eventTime ?? now,
         seq: 0,
         causationId: cause?.deliveryId ?? null,
         depth: cause === null ? 0 : cause.depth + 1,
@@ -575,7 +577,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       return deliveries;
     } catch (publishError) {
       console.error(`v3 event ${type} of ${subject} not published`, publishError);
-      return publishError instanceof EventError && publishError.code === "refused" ? "budget" : 0;
+      if (publishError instanceof EventError && publishError.code === "refused") return "budget";
+      if (type === "site.submitted") throw publishError;
+      return 0;
     }
   }
 
@@ -661,31 +665,20 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return this.previewGateConfig();
   }
 
-  /**
-   * RPC of the Worker: a visitor added a row to a collection of an Active Site (`site.submitted`). `cause` is the
-   * delivery of an `op` handler that added it through `site.rows_mutate`.
-   */
-  siteSubmitted(
-    siteId: string,
-    collection: string,
-    rowId: string,
-    cause: store.JobCause | null = null,
-  ): number {
-    try {
-      if (!this.events().subscribed("site.submitted")) return 0;
-      if (!loadGraph(this.ctx.storage.sql).cards.has(siteId as CardId)) return 0;
-    } catch (readError) {
-      console.error(`v3 site.submitted of ${siteId} not published`, readError);
-      return 0;
-    }
-    const published = this.publishKernelEvent(
+  /** SiteDO retains the event on a budget hold or an exception. No subscribers or a removed card need no delivery. */
+  publishSiteSubmission(event: SiteSubmission): SubmissionReply {
+    if (!this.events().subscribed("site.submitted")) return "ack";
+    const { siteId, id, time, collection, rowId, cause } = event;
+    if (!loadGraph(this.ctx.storage.sql).cards.has(siteId as CardId)) return "ack";
+    const result = this.publishKernelEvent(
       "site.submitted",
       siteId as CardId,
-      crypto.randomUUID(),
+      id,
       { collection, rowId },
       cause,
+      time,
     );
-    return published === "budget" ? 0 : published;
+    return result === "budget" ? "budget" : "ack";
   }
 
   /** `job.ended` of a Job that ended, with the delivery of the `op` handler that started it as its cause. */
