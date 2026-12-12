@@ -11,6 +11,8 @@
 
 ## History and Undo
 
+The first History page includes running and failed counts for the whole visible scope. Set `counts=false` to skip both queries. Later pages always return `counts: null`. Health and Releases skip counts. Activity and History keep them. Indexed Undo links and bounded patch reads preserve the same checks for later edits.
+
 Undo restores eligible graph rows. A compensating operation, such as a new deployment, needs fresh authority. Deploy prior files as a new Site release. To replace withdrawn consent, grant access again. Neither action restores deleted external data.
 
 - **K-1502** Every reversible graph write goes through a Writer, which records the state of each row before the write as the patch of one change. "Undo" makes a new change that puts those rows back. Store values leave no patch.

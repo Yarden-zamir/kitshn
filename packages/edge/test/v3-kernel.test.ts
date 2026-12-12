@@ -59,6 +59,7 @@ import {
 import { seedDemoV3, DEMO_OWNER_EMAIL } from "../src/v3/demo/seed.ts";
 import { fingerprintOf, newMachineKey, openJoin } from "@kitshn/core/machine";
 import { findLeaf, loadGraph } from "../src/v3/kernel/graph.ts";
+import { trackSql } from "../src/v3/db/cost.ts";
 import { history } from "../src/v3/kernel/history.ts";
 import * as store from "../src/v3/db/store.ts";
 import { generateVapidJwk, vapidKey } from "../src/v3/kernel/push.ts";
@@ -3021,17 +3022,7 @@ describe("parity routes", () => {
       }
       const graph = loadGraph(sql);
       for (const query of ["status=failed", "category=deploys"]) {
-        const cursors: SqlStorageCursor<Record<string, SqlStorageValue>>[] = [];
-        const tracked = new Proxy(sql, {
-          get(target, key) {
-            if (key !== "exec") return Reflect.get(target, key, target);
-            return (statement: string, ...args: SqlStorageValue[]) => {
-              const cursor = target.exec(statement, ...args);
-              cursors.push(cursor);
-              return cursor;
-            };
-          },
-        });
+        const { sql: tracked, cost } = trackSql(sql);
         const response = history(new Request(`https://kit.example.com/api/history?${query}&counts=false`), {
           sql: tracked,
           graph,
@@ -3048,9 +3039,9 @@ describe("parity routes", () => {
           counts: null,
         });
         // Allow one scan each of Jobs and changes plus fixed SQLite overhead.
-        const reads = cursors.reduce((sum, cursor) => sum + cursor.rowsRead, 0);
-        expect(reads, query).toBeLessThan(size * 3);
-        expect(cursors.length, query).toBeLessThan(10);
+        const { rowsRead, statements } = cost();
+        expect(rowsRead, query).toBeLessThan(query === "status=failed" ? 20 : size * 3);
+        expect(statements, query).toBeLessThan(10);
       }
     });
   });

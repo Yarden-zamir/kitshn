@@ -1,6 +1,6 @@
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   EVERYONE_MEMBER_ID,
   KITSHN_ROOM_ID,
@@ -11,6 +11,8 @@ import {
   everyoneViews,
   type CardId,
 } from "@kitshn/core/client";
+import { sampleSql, trackSql } from "../src/v3/db/cost.ts";
+import { hasDailyBackupCards } from "../src/v3/kernel/backup.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { visibleReleases } from "../src/v3/kernel/state.ts";
 import { TABLES, V3_SCHEMA_VERSION, migrateV3 } from "../src/v3/db/schema.ts";
@@ -157,29 +159,71 @@ const wire = (id: string, overrides: Partial<Wire> = {}): Wire => ({
   ...overrides,
 });
 
+it("samples consumed rows and UTF-8 response size without logging request or response data", () =>
+  withDb(async (sql) => {
+    const random = vi.spyOn(Math, "random").mockReturnValueOnce(0).mockReturnValueOnce(1);
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      const data = { name: "private 🌱" };
+      const read = () =>
+        sampleSql(sql, "map", (db, json) => {
+          expect(db.exec("SELECT ? AS name FROM rooms LIMIT 2", data.name).toArray()).toHaveLength(2);
+          return json(data);
+        });
+      const sampled = read();
+      const plain = read();
+      expect(await sampled.text()).toEqual(await plain.text());
+      expect(sampled.headers.get("content-type")).toBe(plain.headers.get("content-type"));
+      expect(log.mock.calls).toEqual([
+        [
+          {
+            event: "kitshn-sql",
+            operation: "map",
+            statements: 1,
+            rowsRead: 2,
+            rowsWritten: 0,
+            truncated: false,
+            responseBytes: new TextEncoder().encode(JSON.stringify(data)).length,
+          },
+        ],
+      ]);
+    } finally {
+      random.mockRestore();
+      log.mockRestore();
+    }
+  }));
+
+it("plans backups only for placed Compose cards outside previews and stops at the first match", () =>
+  withDb((sql) => {
+    expect(hasDailyBackupCards(sql)).toBe(false);
+    putCard(sql, fixture("host", { capabilities: { place: { kind: "machine" } } }));
+    putCard(sql, fixture("site", { placeId: "host", capabilities: { workload: { driver: "site" } } }));
+    const capabilities = { workload: { driver: "compose" } };
+    putCard(sql, fixture("unplaced", { capabilities }));
+    putCard(
+      sql,
+      fixture("preview", {
+        placeId: "host",
+        capabilities,
+        links: [{ relation: "preview_of", toCardId: "unplaced", config: {} }],
+      }),
+    );
+    expect(hasDailyBackupCards(sql)).toBe(false);
+    for (let i = 0; i < 40; i++) putCard(sql, fixture("app" + i, { placeId: "host", capabilities }));
+    const measured = trackSql(sql);
+    expect(hasDailyBackupCards(measured.sql)).toBe(true);
+    expect(measured.cost().rowsRead).toBeLessThan(20);
+  }));
+
 it("reads a graph in a fixed number of queries as the map grows", () =>
   withDb((sql) => {
     const measure = () => {
-      let reads = 0;
-      const cursors: SqlStorageCursor<Record<string, SqlStorageValue>>[] = [];
-      const tracked = new Proxy(sql, {
-        get(target, key) {
-          if (key === "exec")
-            return (statement: string, ...args: SqlStorageValue[]) => {
-              reads++;
-              const cursor = target.exec(statement, ...args);
-              cursors.push(cursor);
-              return cursor;
-            };
-          return Reflect.get(target, key, target);
-        },
-      });
+      const { sql: tracked, cost } = trackSql(sql);
       const graph = loadGraph(tracked);
-      const coldReads = reads;
-      const rows = () => cursors.reduce((sum, c) => sum + c.rowsRead, 0);
-      const coldRows = rows();
+      const { statements: coldReads, rowsRead: coldRows } = cost();
       for (let i = 0; i < 100; i++) expect(loadGraph(tracked)).toBe(graph);
-      const hotRows = rows() - coldRows;
+      expect(cost().truncated).toBe(false);
+      const hotRows = cost().rowsRead - coldRows;
       expect(hotRows).toBeLessThanOrEqual(200);
       return { reads: coldReads, graph, coldRows, hotRows };
     };
@@ -233,6 +277,47 @@ it("reuses the graph without retaining a rolled-back grant or skipping a cascade
   }));
 
 describe("migrateV3", () => {
+  it("indexes existing Undo links, failures and terminal deliveries without scanning unrelated rows", () =>
+    withDbAt(16, (sql, storage) => {
+      putMember(sql, leaf("ana"));
+      sql.exec(
+        "INSERT INTO event_subscriptions(id,owner,event_type,subject_kind,subject_id,spec,created_at,updated_at) VALUES ('sub','ana','job.ended','card','app','{}',1,1)",
+      );
+      const seq = "WITH RECURSIVE seq(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM seq WHERE x<100) ";
+      sql.exec(
+        seq +
+          "INSERT INTO jobs(id,kind,caller,state,created_at) SELECT 'j'||x,'exec.run','ana',CASE x WHEN 1 THEN 'failed' WHEN 2 THEN 'lost' ELSE 'succeeded' END,x FROM seq",
+      );
+      sql.exec(
+        seq +
+          "INSERT INTO changes(id,at,member,summary,patch,undoes) SELECT x,x,'ana','demo','[]',CASE WHEN x=2 THEN 1 END FROM seq",
+      );
+      sql.exec(
+        seq +
+          "INSERT INTO deliveries(id,subscription_id,event_source,event_id,event,state,created_at,updated_at,next_at) SELECT 'd'||x,'sub','demo','id'||x,'{}',CASE WHEN x=1 THEN 'pending' ELSE 'succeeded' END,1,x,CASE WHEN x=1 THEN x END FROM seq",
+      );
+      migrateV3(storage);
+      const measured = trackSql(sql);
+      const db = measured.sql;
+      expect(db.exec("SELECT id FROM changes WHERE undoes = ?", 1).toArray()).toEqual([{ id: 2 }]);
+      expect(
+        db
+          .exec(
+            "SELECT id FROM jobs WHERE state='failed' AND created_at > ? ORDER BY created_at DESC,id LIMIT 10",
+            0,
+          )
+          .toArray(),
+      ).toEqual([{ id: "j1" }]);
+      expect(
+        db
+          .exec(
+            "SELECT id FROM deliveries WHERE state NOT IN ('pending','leased') AND updated_at < ? LIMIT 250",
+            3,
+          )
+          .toArray(),
+      ).toEqual([{ id: "d2" }]);
+      expect(measured.cost().rowsRead).toBeLessThan(30);
+    }));
   it("creates every table once, records its version, and turns foreign keys on", () =>
     withDb((sql, storage) => {
       expect(migrateV3(storage)).toBe(V3_SCHEMA_VERSION);
@@ -393,7 +478,7 @@ describe("migrateV3", () => {
           .map((row) => row.name)
           .filter((name) => !name.startsWith("sqlite_"))
           .toSorted(),
-      ).toEqual(["jobs_created_at", "jobs_place_state", "live_session_jobs"]);
+      ).toEqual(["jobs_created_at", "jobs_failed", "jobs_place_state", "live_session_jobs"]);
       // A second start does nothing.
       expect(migrateV3(storage)).toBe(V3_SCHEMA_VERSION);
       expect(getJob(sql, "j2")?.state).toBe("lost");
@@ -611,7 +696,7 @@ describe("migrateV3", () => {
           .map((row) => row.name)
           .filter((name) => !name.startsWith("sqlite_"))
           .toSorted(),
-      ).toEqual(["jobs_created_at", "jobs_place_state", "live_session_jobs"]);
+      ).toEqual(["jobs_created_at", "jobs_failed", "jobs_place_state", "live_session_jobs"]);
     }));
 
   it("takes a version 5 store to version 6: members keep every row and take the identity flag", () =>

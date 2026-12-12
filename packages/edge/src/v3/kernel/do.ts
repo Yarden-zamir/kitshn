@@ -57,6 +57,7 @@ import {
 import { Option, Schema } from "effect";
 import { migrateV3 } from "../db/schema.ts";
 import type { SiteSubmission, SubmissionReply } from "../site/submissions.ts";
+import { sampleSql } from "../db/cost.ts";
 import * as store from "../db/store.ts";
 import { claimSitePurge, deletedSites, forgetDeletedSite, nextSitePurge } from "./site-retention.ts";
 import type { ContentAudiences, ContentLogin } from "../plugins/cf-access.ts";
@@ -111,7 +112,7 @@ import {
   BACKUP_PLUGIN,
   backupAccess,
   backups,
-  dailyBackupCards,
+  hasDailyBackupCards,
   type BackupAccess,
   type Backups,
   type BucketLister,
@@ -2951,7 +2952,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         return error(403, "refused", "The map is for people; agents call /op and /mcp.");
       if (path === STATE_PATH) {
         if (request.method !== "GET") return error(405, "invalid", "Read the state with GET.");
-        return Response.json(readState(sql, graph, memberId, now));
+        return sampleSql(sql, "map", (measured, json) => json(readState(measured, graph, memberId, now)));
       }
       if (request.method !== "PUT") return error(405, "invalid", "Write a layout with PUT.");
       // The layout is one shared map arrangement, so only a member with control on the top Room writes it.
@@ -3548,7 +3549,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private async scheduleAlarm(requested: number | null): Promise<void> {
     const now = Date.now();
     const due = this.reconcileAgain ? Math.min(requested ?? now, now) : requested;
-    const sql = this.ctx.storage.sql;
+    const next = sampleSql(this.ctx.storage.sql, "alarm.schedule", (sql) => this.nextAlarm(sql, now, due));
+    if (next === null) return;
+    const current = await this.ctx.storage.getAlarm();
+    if (current === null || next < current) await this.ctx.storage.setAlarm(next);
+  }
+
+  private nextAlarm(sql: SqlStorage, now: number, due: number | null): number | null {
     const expiry = store.nextWireExpiry(sql);
     // An offline push that is past due runs with the alarm that is due now; a step that keeps failing waits a
     // retry time, so it cannot spin the alarm. Every op sets the alarm, so a bad row here must not fail it.
@@ -3566,7 +3573,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const purge = nextSitePurge(sql);
     const drop = this.dropBucket() === null ? null : nextDropDue(sql, now);
     // K-1817: the daily backup is a row of `action_schedules`, there only while backups are on with a card to back up.
-    syncBackupSchedule(sql, this.backups() !== null && dailyBackupCards(sql).length > 0, now);
+    syncBackupSchedule(sql, this.backups() !== null && hasDailyBackupCards(sql), now);
     // A past-due run that the last step left (more than one batch) waits a retry time, so it cannot spin the alarm.
     const action = nextScheduleAt(sql);
     // The next key that crosses a stage of its expiry, or now for a row to bring up to date (expiry.ts).
@@ -3592,10 +3599,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       passkeyCli === null || passkeyCli > now ? passkeyCli : now + ALARM_RETRY_MS,
       join,
     ].filter((time): time is number => time !== null);
-    if (times.length === 0) return;
-    const next = Math.min(...times);
-    const current = await this.ctx.storage.getAlarm();
-    if (current === null || next < current) await this.ctx.storage.setAlarm(next);
+    return times.length === 0 ? null : Math.min(...times);
   }
 
   /** One reconciler run; the expired Wires make it the K-409 run. Returns its next retry time. */
@@ -3677,8 +3681,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     try {
       const now = Date.now();
       try {
-        sweepReceipts(this.ctx.storage.sql, now);
-        sweepPasskeyCli(this.ctx.storage.sql, now);
+        sampleSql(this.ctx.storage.sql, "alarm.expiry", (sql) => {
+          sweepReceipts(sql, now);
+          sweepPasskeyCli(sql, now);
+        });
       } catch (sweepError) {
         console.error("v3 receipts or expired CLI passkey logins not swept", sweepError);
       }

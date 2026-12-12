@@ -10,6 +10,7 @@ import {
   type MemberId,
   type RoomId,
 } from "@kitshn/core";
+import { sampleSql } from "../db/cost.ts";
 import * as store from "../db/store.ts";
 import { sqlList } from "../db/schema.ts";
 import {
@@ -389,12 +390,13 @@ function jobItems(
   cursor: Cursor | null,
 ) {
   const { sql, graph, viewer, readsMap } = context;
+  // SQLite can match the partial index for either a single failure state or the whole disjunction.
   const states =
     filter.status === "failed"
-      ? [...FAILED_JOB_STATES]
+      ? "AND (" + [...FAILED_JOB_STATES].map((state) => "state = " + sqlList([state])).join(" OR ") + ")"
       : filter.status === "running"
-        ? ACTIVE_JOB_STATES
-        : null;
+        ? "AND state IN (" + sqlList(ACTIVE_JOB_STATES) + ")"
+        : "";
   const kind =
     filter.category === "deploys" || filter.category === "executions"
       ? `AND kind ${filter.category === "deploys" ? "IN" : "NOT IN"} (${sqlList([...DEPLOY_JOB_KINDS])})`
@@ -411,7 +413,7 @@ function jobItems(
           `SELECT id, created_at AS at FROM jobs
            WHERE (? = 1 OR card_id IN (SELECT value FROM json_each(?))
                   OR place_id IN (SELECT value FROM json_each(?)) OR caller = ?)
-             ${states === null ? "" : `AND state IN (${sqlList(states)})`}
+             ${states}
              ${kind}
              AND ${where}
            ORDER BY created_at DESC, id DESC LIMIT ?`,
@@ -575,7 +577,7 @@ function askItems(
 const oneOf = <T extends string>(list: readonly T[], value: string | null, fallback: T): T | null =>
   value === null ? fallback : (list as readonly string[]).includes(value) ? (value as T) : null;
 
-export function history(request: Request, context: HistoryContext): Response {
+export function history(request: Request, source: HistoryContext): Response {
   const url = new URL(request.url);
   const param = (name: string) => {
     const value = url.searchParams.get(name);
@@ -605,50 +607,55 @@ export function history(request: Request, context: HistoryContext): Response {
       `limit is 1 to ${PAGE_MAX}; category is one of ${HISTORY_CATEGORIES.join(", ")}; status is one of ` +
         `${HISTORY_STATUSES.join(", ")}; counts is true or false; before is the next cursor of a page; q is at most ${HISTORY_QUERY_MAX} characters.`,
     );
-  // Share one lazy lookup across the page and both counts. Even a filtered-out change replaces its Ask.
-  let answered: ReadonlySet<string> | undefined;
-  const scope: Scope = {
-    cardId: param("cardId"),
-    rooms: scopeRooms(context.graph, param("roomId")),
-    actor: param("actor"),
-    q: q === null ? null : q.toLowerCase(),
-    shownAsChange: (id) => context.includeChanges && (answered ??= answeredByChange(context.sql)).has(id),
-  };
-  const filter: Filter = {
-    category,
-    status: category === "failures" && status === "all" ? "failed" : status,
-  };
-  const changes =
-    context.includeChanges &&
-    (status === "all" || status === "undoable") &&
-    category !== "executions" &&
-    category !== "failures";
-  const jobsOrAsks =
-    status !== "undoable" && category !== "map" && !(category === "failures" && status === "running");
-  const need = limit + 1;
-  const merged = [
-    ...(changes ? changeItems(context, scope, filter, need, cursor) : []),
-    ...(jobsOrAsks && category !== "access" ? jobItems(context, scope, filter, need, cursor) : []),
-    ...(jobsOrAsks ? askItems(context, scope, filter, need, cursor) : []),
-  ].sort(compare);
-  const items = merged.slice(0, limit);
-  const last = items.at(-1);
-  const count = (status: "running" | "failed") => {
-    const filter = { category: "all", status } as const;
-    return (
-      jobItems(context, scope, filter, Infinity, null).length +
-      askItems(context, scope, filter, Infinity, null).length
-    );
-  };
-  const answer: HistoryResponse = {
-    items,
-    next: merged.length > limit && last !== undefined ? cursorOf(last) : null,
-    includeChanges: context.includeChanges,
-    // The counts cover the whole scope, so a later page (`before`) leaves them to the first page.
-    counts:
-      cursor !== null || counts === "false" ? null : { running: count("running"), failed: count("failed") },
-  };
-  return Response.json(answer);
+  const operation =
+    status === "failed" ? "history.failed" : category === "deploys" ? "history.deploys" : "history";
+  return sampleSql(source.sql, operation, (sql, json) => {
+    const context = { ...source, sql };
+    // Share one lazy lookup across the page and both counts. Even a filtered-out change replaces its Ask.
+    let answered: ReadonlySet<string> | undefined;
+    const scope: Scope = {
+      cardId: param("cardId"),
+      rooms: scopeRooms(context.graph, param("roomId")),
+      actor: param("actor"),
+      q: q === null ? null : q.toLowerCase(),
+      shownAsChange: (id) => context.includeChanges && (answered ??= answeredByChange(context.sql)).has(id),
+    };
+    const filter: Filter = {
+      category,
+      status: category === "failures" && status === "all" ? "failed" : status,
+    };
+    const changes =
+      context.includeChanges &&
+      (status === "all" || status === "undoable") &&
+      category !== "executions" &&
+      category !== "failures";
+    const jobsOrAsks =
+      status !== "undoable" && category !== "map" && !(category === "failures" && status === "running");
+    const need = limit + 1;
+    const merged = [
+      ...(changes ? changeItems(context, scope, filter, need, cursor) : []),
+      ...(jobsOrAsks && category !== "access" ? jobItems(context, scope, filter, need, cursor) : []),
+      ...(jobsOrAsks ? askItems(context, scope, filter, need, cursor) : []),
+    ].sort(compare);
+    const items = merged.slice(0, limit);
+    const last = items.at(-1);
+    const count = (status: "running" | "failed") => {
+      const filter = { category: "all", status } as const;
+      return (
+        jobItems(context, scope, filter, Infinity, null).length +
+        askItems(context, scope, filter, Infinity, null).length
+      );
+    };
+    const answer: HistoryResponse = {
+      items,
+      next: merged.length > limit && last !== undefined ? cursorOf(last) : null,
+      includeChanges: context.includeChanges,
+      // The counts cover the whole scope, so a later page (`before`) leaves them to the first page.
+      counts:
+        cursor !== null || counts === "false" ? null : { running: count("running"), failed: count("failed") },
+    };
+    return json(answer);
+  });
 }
 
 // ── GET /api/changes/<id> ───────────────────────────────────────────────────

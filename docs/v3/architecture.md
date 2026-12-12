@@ -133,6 +133,8 @@ The [app](../../packages/ui/src/app/App.tsx) owns gestures, navigation and previ
 
 Map shows resources and access. Inbox collects decisions. Activity explains cause and recovery. Releases separates reported revisions and drift from deploy attempts. Health highlights faults and exposed access. The views identify people with full control. A restricted graph can hide some of them. Each action still passes the kernel gate.
 
+[Live refreshes](../../packages/ui/src/panels/load.tsx) group view updates over 250 ms. A pending read can delay a queued refresh by up to ten seconds. Inbox updates, access changes and manual reloads bypass the delay. Releases labels the last report when a deploy fails or loses contact. Health and Releases skip [History counts](../internals/history-and-pause.md#history-and-undo).
+
 The standalone [approval page](../../packages/ui/src/ask/AskApp.tsx) shows server effects without the map. For Site moves, both approval views keep permanent deletions visible. Expand the review for the exact command and permissions. The [mobile check](../../packages/ui/scripts/approval-performance.ts) measures cold transfer, requests and time to read and answer. The [device invite](../../packages/ui/vite.join.config.ts) has its own public entry under `/join`.
 
 ## 7. Delivery and migration

@@ -43,6 +43,7 @@ import {
   StateSummary,
   WireView,
 } from "../shared/reads.ts";
+import { sampleSql } from "../db/cost.ts";
 import * as store from "../db/store.ts";
 import { CardIdSchema, PluginError, callOp, type Plugin, type PluginOff } from "../plugins/contract.ts";
 import type { Registry } from "../plugins/registry.ts";
@@ -508,7 +509,14 @@ export function introspectionPlugins(source: IntrospectSource): Plugin[] {
           read: "caller",
           requires: () => [],
           run: async (context) =>
-            readStateSummary(source, loadGraph(sql), context.caller.memberId, context.now),
+            sampleSql(sql, "state.read", (measured) =>
+              readStateSummary(
+                { ...source, sql: measured },
+                loadGraph(sql),
+                context.caller.memberId,
+                context.now,
+              ),
+            ),
         }),
       },
     },
@@ -531,7 +539,9 @@ export function introspectionPlugins(source: IntrospectSource): Plugin[] {
               throw new PluginError("refused", "Sign in to diagnose a card.");
             const graph = loadGraph(sql);
             return cardId === null
-              ? diagnoseSystem(source, graph, context.now)
+              ? sampleSql(sql, "diagnostics.system", (measured) =>
+                  diagnoseSystem({ ...source, sql: measured }, graph, context.now),
+                )
               : diagnoseCard(source, graph, context.caller.memberId, cardId, context.now);
           },
         }),
