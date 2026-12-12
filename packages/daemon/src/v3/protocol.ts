@@ -170,6 +170,7 @@ export const CardGrants = Schema.Struct({
    * mesh.ts) reaches. Absent: the card gets no socket. A daemon before this field ignores it.
    */
   meshProxies: Schema.optionalKey(Schema.Array(CardId)),
+  siteRoute: Schema.optionalKey(Schema.Boolean),
   tunnelHosts: Schema.optionalKey(Schema.Array(Text)),
   /** A `site` card with `data`: the daemon serves its Active Site (`plugins/site.ts`). */
   activeSite: Schema.optionalKey(
@@ -257,6 +258,7 @@ export const Exposure = Schema.Union([
     cardId: CardId,
     hostname: Text,
     service: Service,
+    siteSocket: Schema.optionalKey(Text),
     /** K-1105: a dev server gets the Host header `localhost`. */
     httpHostHeader: Schema.optionalKey(Schema.Literal("localhost")),
   }),

@@ -41,7 +41,7 @@ The [socket server](../../packages/daemon/src/v3/socket.ts) validates [messages]
 
 ### 1.5 Active Sites
 
-The [router](../../packages/edge/src/v3/shared/site-router.ts) and [data layer](../../packages/edge/src/v3/shared/site-data.ts) serve `/_kitshn/*`. The [edge](../../packages/edge/src/v3/site/do.ts), [machine](../../packages/daemon/src/v3/plugins/site-active.ts) and [local trial](../../packages/kitshn/src/v3/active-try.ts) supply identity, storage and external services. They share [permission scenarios](../../packages/edge/src/v3/shared/site-conformance.ts). Local trials use an explicit test identity. See the [runtime limits](../user/active-sites.md#limits).
+The [router](../../packages/edge/src/v3/shared/site-router.ts) and [data layer](../../packages/edge/src/v3/shared/site-data.ts) serve `/_kitshn/*`. The [edge](../../packages/edge/src/v3/site/do.ts), [machine](../../packages/daemon/src/v3/plugins/site-active.ts) and [local trial](../../packages/kitshn/src/v3/active-try.ts) supply identity, storage and external services. They share [permission scenarios](../../packages/edge/test/site-conformance.ts). Local trials use an explicit test identity. See the [runtime limits](../user/active-sites.md#limits).
 
 The edge Site saves a submission with the data change and schedules delivery. Its [outbox](../../packages/edge/src/v3/site/submissions.ts) keeps the event ID across retries until the kernel acknowledges it. Machine Sites do not publish `site.submitted`.
 
@@ -133,7 +133,7 @@ The [app](../../packages/ui/src/app/App.tsx) owns gestures, navigation and previ
 
 Map shows resources and access. Inbox collects decisions. Activity explains cause and recovery. Releases separates reported revisions and drift from deploy attempts. Health highlights faults and exposed access. The views identify people with full control. A restricted graph can hide some of them. Each action still passes the kernel gate.
 
-The standalone [approval page](../../packages/ui/src/ask/AskApp.tsx) shows server effects without the map. The [mobile comparison](../../packages/ui/scripts/approval-performance.ts) measures cold transfer, requests and time to read and answer. Its HTML prototype uses a local fixture. The [device invite](../../packages/ui/vite.join.config.ts) has its own public entry under `/join`.
+The standalone [approval page](../../packages/ui/src/ask/AskApp.tsx) shows server effects without the map. The [mobile check](../../packages/ui/scripts/approval-performance.ts) measures cold transfer, requests and time to read and answer. The [device invite](../../packages/ui/vite.join.config.ts) has its own public entry under `/join`.
 
 ## 7. Delivery and migration
 

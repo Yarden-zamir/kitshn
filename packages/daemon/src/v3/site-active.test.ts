@@ -1,6 +1,6 @@
 import { describe, it } from "vitest";
 import { EVERYONE_MEMBER_ID, type MemberId } from "@kitshn/core/client";
-import { testConfig, scenarios, checkSite } from "../../../edge/src/v3/shared/site-conformance.ts";
+import { testConfig, scenarios, checkSite } from "../../../edge/test/site-conformance.ts";
 import { MachineSiteBackend, serveActive } from "./plugins/site-active.ts";
 import { C, tempFolder } from "./testkit.ts";
 

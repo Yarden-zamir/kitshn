@@ -17,7 +17,7 @@ import { AREA_LABEL, HEALTH_AREAS, healthIssues, type Fix, type HealthArea, type
 import { Responsible } from "./Responsible.tsx";
 import { ViewFrame } from "./ViewFrame.tsx";
 
-export interface HealthViewProps {
+interface HealthViewProps {
   readonly panels: PanelsSource;
   readonly graph: Graph;
   readonly snapshot: RoomsSnapshot;

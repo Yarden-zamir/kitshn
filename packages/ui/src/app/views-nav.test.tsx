@@ -1,6 +1,6 @@
 // The view nav of the topbar: each view opens over the map and lands in the address, and a card link in a view
 // goes back to the map with the card panel open.
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { demoRoomsSource } from "../rooms/demo.ts";
@@ -41,6 +41,24 @@ describe("view nav", () => {
     expect(await screen.findByRole("heading", { name: "Activity" })).toBeTruthy();
     expect(window.location.hash).toBe("#activity/riffle");
     expect(await screen.findByRole("button", { name: "All cards" })).toBeTruthy();
+  });
+
+  it("ignores late pagination after switching Activity lanes", async () => {
+    window.history.replaceState(null, "", "/#activity");
+    const source = demoRoomsSource({ latencyMs: 0, live: false });
+    const first = await source.panels.history({});
+    const late = Promise.withResolvers<typeof first>();
+    vi.spyOn(source.panels, "history").mockImplementation(async (query) => {
+      if (query.before) return late.promise;
+      return query.category === "all" ? { ...first, next: "older" } : { ...first, items: [], next: null };
+    });
+    render(<App demo source={source} />);
+    await userEvent.click(await screen.findByText("Load 50 more"));
+    await userEvent.click(screen.getByText("Deploys"));
+    const empty = "Nothing happened here yet.";
+    expect(await screen.findByText(empty)).toBeTruthy();
+    await act(async () => late.resolve(first));
+    expect(screen.getByText(empty)).toBeTruthy();
   });
 
   it("shows Site route recovery for the exact revision without machine deploy controls", async () => {

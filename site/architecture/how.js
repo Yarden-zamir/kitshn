@@ -30,7 +30,7 @@ const PARTS = {
   do: {
     name: "Durable Object",
     where: "Cloudflare, one instance",
-    does: "One relational SQLite database holds all state: rooms, cards, wires, members, asks, jobs, history and encrypted values. One function, effectiveAudience, reads it for every check. One reconciler writes Cloudflare from it: DNS, tunnels, Access apps and policies, at most 40 calls a run, with retries after a failure.",
+    does: "One SQLite database holds the map, decisions, Jobs, command receipts and encrypted values. Each edge Active Site has its own database. One function, effectiveAudience, reads it for every check. One reconciler writes Cloudflare from it: DNS, tunnels, Access apps and policies, at most 40 calls a run, with retries after a failure.",
   },
   apps: {
     name: "App Workers",
@@ -115,7 +115,7 @@ const JOURNEYS = {
       },
       {
         t: "The tunnel forwards the request",
-        d: "The tunnel validates the Access token and forwards the request to your machine. No inbound port is open, because the daemon opened the tunnel from the machine.",
+        d: "The tunnel sends the request to a local gate. The daemon checks current access before it forwards the request. No inbound port is open, because the daemon opened the tunnel from the machine.",
         go: [["access", "tunnel", "daemon"]],
         say: { tunnel: "token ✓" },
       },
@@ -166,7 +166,7 @@ const JOURNEYS = {
       },
       {
         t: "Friends can open the app",
-        d: "Everyone with a Wire on Friends now passes the policy. If you remove a Wire later, or a timed Wire ends, kitshn ends the open sessions of the card.",
+        d: "People with an eligible Wire on Friends can now visit. When a Wire ends, kitshn checks whether another grant still covers each Session.",
         go: [["visitor", "access", "apps"]],
         say: { access: ["allowed", "ok"] },
       },
@@ -231,8 +231,8 @@ const JOURNEYS = {
         say: { access: "1 · Access", tunnel: "2 · route" },
       },
       {
-        t: "A cf-app skips the machine",
-        d: "For a Worker app (a cfApp), Actions uploads its code and kitshn deploys the Worker through the Cloudflare API. A static site goes to R2. No machine is involved.",
+        t: "An edge Site uses R2",
+        d: "For an edge Site, kitshn checks the files in a separate R2 revision before activation. A move from a Worker keeps the old app until kitshn verifies the route.",
         go: [["worker", "apps"]],
         say: { apps: ["deployed", "ok"] },
       },
@@ -244,7 +244,7 @@ const JOURNEYS = {
     steps: [
       {
         t: "The machine goes offline",
-        d: "The machine loses power, and the daemon's WebSocket to kitshn closes. The map shows the machine offline.",
+        d: "The machine loses power, and the daemon's WebSocket to kitshn closes. Health shows the machine offline. If only the control connection fails, protected machine access expires within two minutes.",
         lit: ["daemon", "do"],
         off: true,
         broken: ["do", "daemon"],

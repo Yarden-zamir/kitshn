@@ -1335,7 +1335,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   /** Immutable Site artifacts. Staging needs both a conditional write and a complete inventory. */
-  protected releaseBucket(): Pick<R2Bucket, "list" | "put"> | null {
+  protected releaseBucket(): Pick<R2Bucket, "list" | "put" | "get"> | null {
     return null;
   }
 
@@ -3380,7 +3380,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     for (const { event } of outcome.events)
       if (event.type === "ask.created") this.pushLater(`Ask ${event.askId}`, () => this.pushAsk(event.askId));
     this.notifyEnded();
-    if (outcome.result.ok) {
+    // An immutable file upload only writes R2. Avoid scanning schedules and keys for every asset.
+    if (outcome.result.ok && (name !== "release.upload" || outcome.events.length)) {
       if (startsDeliveries(name, outcome.result.data)) this.deliveriesDue();
       const reconcile =
         this.cloudflare() !== null && outcome.events.some(({ event }) => event.type === "graph.changed");

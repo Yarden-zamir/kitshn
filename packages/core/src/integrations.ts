@@ -4,7 +4,7 @@ const t3 = { icon: "bot", label: "T3 Code" } as const;
 const app = { icon: "bot", label: "T3 Code app" } as const;
 const proxy = { icon: "plug", label: "Claude proxy" } as const;
 
-export const SOCKET_INTEGRATIONS = {
+const SOCKET_INTEGRATIONS = {
   t3: {
     presentation: t3,
     aliases: {

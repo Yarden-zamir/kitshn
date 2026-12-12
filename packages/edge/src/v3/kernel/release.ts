@@ -62,6 +62,7 @@ import { configHostnames, daemonTunnels } from "./hosts.ts";
 import { commit, gateDeployEnsure, PAUSED_MESSAGE, pauseModeOf, spendApproval } from "./op.ts";
 import { deriveAppCardId, matchingPlaces } from "./placement.ts";
 import {
+  siteIngress,
   routeEvidence,
   activeSiteRevision,
   hasPendingRetirement,
@@ -104,6 +105,7 @@ type Ref = typeof Ref.Type;
 const Ref = Schema.Struct(ref);
 type Retirement = RetiredWorker | { kind: "compose"; placeId: CardId; project: string; release: string };
 interface Plan {
+  routedService?: string | null;
   placeId: CardId;
   tunnelId: string | null;
   runsOn?: Manifest["runsOn"];
@@ -119,10 +121,10 @@ interface Plan {
   preview: boolean;
   repoId: string | null;
 }
-export interface ReleaseConfig extends DeployPluginConfig {
+interface ReleaseConfig extends DeployPluginConfig {
   readonly tunnelOf: (placeId: CardId) => string | null;
   readonly account: () => ReleaseAccount | null;
-  readonly bucket: Pick<R2Bucket, "put" | "list"> | null;
+  readonly bucket: Pick<R2Bucket, "put" | "list" | "get"> | null;
   readonly applyData: (id: CardId, active: ActiveConfig) => Promise<void>;
 }
 
@@ -601,6 +603,15 @@ export function releasePlugin(config: ReleaseConfig): Plugin {
       cursor = page.truncated ? page.cursor : undefined;
     } while (cursor);
     if (missing.size) throw new PluginError("invalid", `The release still needs ${missing.size} files.`);
+    // Read the verified config objects once, before switching the pointer. Never fetch them on a page view.
+    const rules: Record<string, string> = {};
+    for (const name of ["_headers", "_redirects"]) {
+      if (!manifest.files.some((file) => file.path === name)) continue;
+      const file = await bucket.get(prefix + name, { range: { length: 16385 } });
+      if (!file || file.size > 16384) throw new PluginError("invalid", name + " must be at most 16 KiB.");
+      rules[name] = await file.text();
+    }
+    return rules;
   }
   async function activate(caller: PluginCaller, input: Ref, manifest: Manifest) {
     const row = rowOf(input);
@@ -623,7 +634,7 @@ export function releasePlugin(config: ReleaseConfig): Plugin {
       return fresh.card;
     };
     let socket: string | null = null;
-    if (placeId === PLACE_EDGE_ID) await ready(row, manifest);
+    const rules = placeId === PLACE_EDGE_ID ? await ready(row, manifest) : {};
     if (plan.retire?.kind === "cf-worker") {
       const api = config.account();
       if (
@@ -717,7 +728,8 @@ export function releasePlugin(config: ReleaseConfig): Plugin {
       sql.exec("INSERT OR REPLACE INTO site_heads(card_id,revision) VALUES (?,?)", card.id, row.revision);
       sql.exec("UPDATE site_releases SET current=0 WHERE card_id=? AND current=1", card.id);
       sql.exec(
-        "UPDATE site_releases SET current=1,state='routing',files=NULL,activated=?,socket=? WHERE revision=?",
+        "UPDATE site_releases SET current=1,state='routing',files=NULL,plan=?,activated=?,socket=? WHERE revision=?",
+        JSON.stringify({ ...plan, ...rules }),
         activated,
         socket,
         row.revision,
@@ -759,18 +771,8 @@ export function releasePlugin(config: ReleaseConfig): Plugin {
         validateWorkerScript(card.id, plan.retire.script, sqlWorkerScriptOwners(sql));
       }
       if (live.socket && plan.tunnelId) {
-        const reports = daemonTunnels(sql, graph).filter((item) => item.cardId === card.id);
-        for (const host of plan.hostnames) {
-          // Extra hostnames use the first service reported for the card, as in exposuresOf.
-          const report = reports.find((item) => item.hostname === host) ?? reports[0];
-          if (
-            !report ||
-            report.placeId !== plan.placeId ||
-            report.service.kind !== "unix" ||
-            report.service.path !== live.socket
-          )
-            changed();
-        }
+        const endpoint = siteIngress(daemonTunnels(sql, graph), card.id, live.socket, plan.hostnames);
+        if (!endpoint || endpoint !== planOf(live).routedService) changed();
       }
     };
     if (row.socket !== null) {

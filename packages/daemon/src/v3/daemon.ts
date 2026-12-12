@@ -824,6 +824,8 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
             ? []
             : routes.flatMap((route) =>
                 route.kind === "tunnel" &&
+                (plugin !== "compose" || !grants.get(route.cardId)?.siteRoute) &&
+                (plugin !== "site" || grants.get(route.cardId)?.siteRoute) &&
                 exposures
                   .get(plugin)
                   ?.accepted.some(

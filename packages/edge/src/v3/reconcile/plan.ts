@@ -834,7 +834,7 @@ export function routesSite(
   cardId: CardId,
   hostnames: readonly string[],
   edgeScript: string,
-  socket: string | null,
+  endpoint: string | null,
 ): boolean {
   if (!hostnames.length || plan.missingTokens.length) return false;
   return hostnames.every((host) => {
@@ -847,7 +847,7 @@ export function routesSite(
     const route = plan.objects.find((item) => item.kind === "worker_route" && item.key === host);
     const dns = plan.objects.find((item) => item.kind === "dns" && item.key === host);
     if (dns?.kind !== "dns" || !dns.body.proxied) return false;
-    if (socket === null)
+    if (endpoint === null)
       return (
         dns.body.type === "AAAA" &&
         route?.kind === "worker_route" &&
@@ -862,7 +862,7 @@ export function routesSite(
           !plan.heldTunnels.some((t) => t.tunnelId === item.body.tunnelId) &&
           dns.body.content === item.body.tunnelId + ".cfargotunnel.com" &&
           item.body.ingress.some(
-            (rule) => rule.hostname === host && rule.path === undefined && rule.service === "unix:" + socket,
+            (rule) => rule.hostname === host && rule.path === undefined && rule.service === endpoint,
           ),
       )
     );

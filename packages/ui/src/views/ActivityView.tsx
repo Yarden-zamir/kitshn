@@ -2,12 +2,12 @@
 // can recover it, and links to its card, its release and its approval. The inspector reuses the History detail, so a
 // change shows its diff and Undo, a Job its output and Stop, an Ask its trusted text.
 import { cardTarget, type CardId, type Graph, type MemberId, type OpResult } from "@kitshn/core/client";
-import type { ChangeDetail, HistoryChangeItem, HistoryItem, HistoryResponse } from "@kitshn/core/history";
-import { useCallback, useEffect, useRef, useState } from "react";
-import { resultNotice } from "../lib/plugin-op.ts";
+import type { HistoryItem } from "@kitshn/core/history";
+import { useState } from "react";
+import { useHistoryFeed } from "../panels/useHistoryFeed.ts";
 import { HistoryDetail } from "../panels/HistoryDetail.tsx";
-import { askHref, ago, fullTime, groupByDay, statusTag, tileOf } from "../panels/history.ts";
-import { messageOf } from "../panels/load.tsx";
+import { JOB_VERB, askHref, ago, fullTime, groupByDay, statusTag, tileOf } from "../panels/history.ts";
+
 import type { PanelsSource } from "../panels/source.ts";
 import { Button } from "../primitives/Button.tsx";
 import { cx } from "../primitives/cx.ts";
@@ -29,7 +29,7 @@ import {
 import { Responsible } from "./Responsible.tsx";
 import { ViewFrame } from "./ViewFrame.tsx";
 
-export interface ActivityViewProps {
+interface ActivityViewProps {
   readonly source: PanelsSource;
   readonly jobs: JobsSource;
   readonly graph: Graph;
@@ -47,97 +47,18 @@ export interface ActivityViewProps {
   readonly nav: EntityNav;
 }
 
-type Feed =
-  | { readonly status: "loading" }
-  | { readonly status: "failed"; readonly message: string }
-  | {
-      readonly status: "ready";
-      readonly page: HistoryResponse;
-      readonly more: boolean;
-      /** The lane and card that `page` answered, so a new lane never shows the entries of the one before. */
-      readonly scope: string;
-    };
-
-const JOB_TEXT: Readonly<Record<string, string>> = {
-  "exec.run": "Ran a command on",
-  action: "Ran an Action on",
-  deploy: "Deployed",
-  rollback: "Rolled back",
-  restart: "Restarted",
-  teardown: "Tore down",
-  backup: "Backed up",
-  restore: "Restored",
-  "exec.ssh": "Opened SSH on",
-  "exec.forward": "Forwarded a port on",
-  "ports.connect": "Connected to",
-  session: "Opened a Session on",
-};
-
 export function ActivityView(props: ActivityViewProps) {
   const { source, graph, cardId, onCard, liveTick, undo, nav, now } = props;
   const [lane, setLane] = useState<ActivityLane>("all");
-  const [feed, setFeed] = useState<Feed>({ status: "loading" });
   const [openKey, setOpenKey] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
-  const [version, setVersion] = useState(0);
-  const details = useRef(new Map<string, Promise<ChangeDetail>>());
-  const reload = () => setVersion((each) => each + 1);
-
-  const scope = `${lane} ${cardId ?? ""}`;
-  useEffect(() => {
-    let current = true;
-    source.history(laneQuery(lane, cardId)).then(
-      (page) => current && setFeed({ status: "ready", page, more: false, scope: `${lane} ${cardId ?? ""}` }),
-      (error: unknown) => current && setFeed({ status: "failed", message: messageOf(error) }),
-    );
-    return () => {
-      current = false;
-    };
-  }, [source, lane, cardId, version, liveTick]);
-
-  const loadChange = useCallback(
-    (changeId: string) => {
-      const cached = details.current.get(changeId);
-      if (cached) return cached;
-      const read = source.changeDetail(changeId);
-      details.current.set(changeId, read);
-      read.catch(() => details.current.delete(changeId));
-      return read;
-    },
-    [source],
+  const { feed, current, notice, setNotice, reload, loadMore, loadChange, undoOne } = useHistoryFeed(
+    source,
+    laneQuery(lane, cardId),
+    undo,
+    liveTick,
   );
-
-  // Promise chains, not try/catch: the React Compiler skips a component with a conditional inside a try block.
-  const loadMore = (page: HistoryResponse) => {
-    if (page.next === null) return;
-    setFeed({ status: "ready", page, more: true, scope });
-    source.history({ ...laneQuery(lane, cardId), before: page.next }).then(
-      (next) =>
-        setFeed({
-          status: "ready",
-          page: { ...page, items: [...page.items, ...next.items], next: next.next },
-          more: false,
-          scope,
-        }),
-      (error: unknown) => {
-        setFeed({ status: "ready", page, more: false, scope });
-        setNotice(`Could not load more: ${messageOf(error)}`);
-      },
-    );
-  };
-
-  const undoOne = (item: HistoryChangeItem) => {
-    undo(item.changeId).then(
-      (result) => {
-        setNotice(resultNotice(result) ?? (result.ok ? "Undid the change." : "kitshn refused the Undo."));
-        if (result.ok) reload();
-      },
-      (error: unknown) => setNotice(messageOf(error)),
-    );
-  };
-
-  const stale = feed.status === "ready" && feed.scope !== scope;
-  const page = feed.status === "ready" && !stale ? feed.page : null;
+  const stale = feed.status === "ready" && !current;
+  const page = feed.status === "ready" && current ? feed.page : null;
   const items = page?.items ?? [];
   const open = items.find((item) => item.key === openKey) ?? null;
   const scoped = cardId === null ? undefined : graph.cards.get(cardId);
@@ -228,10 +149,12 @@ export function ActivityView(props: ActivityViewProps) {
               {page.next !== null ? (
                 <Button
                   size="sm"
-                  disabled={feed.status === "ready" && feed.more}
-                  onClick={() => loadMore(page)}
+                  disabled={feed.status === "ready" && feed.more === "loading"}
+                  onClick={() => void loadMore()}
                 >
-                  {feed.status === "ready" && feed.more ? "Loading…" : `Load ${ACTIVITY_PAGE} more`}
+                  {feed.status === "ready" && feed.more === "loading"
+                    ? "Loading…"
+                    : `Load ${ACTIVITY_PAGE} more`}
                 </Button>
               ) : (
                 <span className="muted">End of activity (30 days of jobs, 90 days of changes).</span>
@@ -324,7 +247,7 @@ function What({ item, graph }: { readonly item: HistoryItem; readonly graph: Gra
         Asked to run <code>{item.op}</code>
       </span>
     );
-  return <span>{JOB_TEXT[item.job.kind] ?? item.job.kind}</span>;
+  return <span>{JOB_VERB[item.job.kind] ?? item.job.kind}</span>;
 }
 
 /** What happened to the entry's target and who can recover it, above the History detail. */

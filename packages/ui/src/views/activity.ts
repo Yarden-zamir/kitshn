@@ -43,7 +43,7 @@ export const laneQuery = (lane: ActivityLane, cardId: string | null): HistoryQue
  * `compensatable`: a new op reverses the effect, such as a rollback to the release before. `irreversible`: a command
  * ran on a machine, or data went away; kitshn cannot take it back. `none`: nothing changed (a refused Ask).
  */
-export type RecoveryClass = "reversible" | "compensatable" | "irreversible" | "undone" | "none";
+type RecoveryClass = "reversible" | "compensatable" | "irreversible" | "undone" | "none";
 
 export interface Recovery {
   readonly kind: RecoveryClass;

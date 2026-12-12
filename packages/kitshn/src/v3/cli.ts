@@ -22,7 +22,7 @@ import {
   type SiteRelease,
   COMMIT_SHA,
   NO_ASK_HEADER,
-  type ComposeOpOutput,
+  type BuiltinOutput,
   type RunOnTarget,
 } from "@kitshn/core/client";
 import { Option, Schema } from "effect";
@@ -1298,7 +1298,7 @@ async function restart(client: OpClient, io: CliIo, cardId: string, service: str
   const data = (await callData(client, "compose.restart", {
     cardId,
     ...(service === undefined ? {} : { service }),
-  })) as ComposeOpOutput<"compose.restart">;
+  })) as BuiltinOutput<"compose.restart">;
   io.out(
     `kitshn: restarted ${service ?? "every service"} of ${cardId}${data.releaseTag === null ? "" : ` (release ${data.releaseTag})`}.`,
   );
@@ -1327,7 +1327,7 @@ async function rollback(
     cardId,
     ...(release === undefined ? {} : { releaseTag: release }),
     ...(env === undefined ? {} : { env: env.values, secretKeys: [...env.secretKeys] }),
-  })) as ComposeOpOutput<"compose.rollback">;
+  })) as BuiltinOutput<"compose.rollback">;
   io.out(
     `kitshn: ${cardId} runs release ${data.releaseTag}${data.commit === null ? "" : ` (commit ${data.commit.slice(0, 7)})`}, after ${data.previousReleaseTag ?? "none"}. Kept: ${data.retainedReleases.join(", ")}.`,
   );
@@ -1338,7 +1338,7 @@ async function redeploy(client: OpClient, io: CliIo, cardId: string, rebuild: bo
   const data = (await callData(client, "deploy.redeploy", {
     cardId,
     ...(rebuild ? { rebuild: true } : {}),
-  })) as ComposeOpOutput<"deploy.redeploy">;
+  })) as BuiltinOutput<"deploy.redeploy">;
   switch (data.mode) {
     case "machine":
       io.out(

@@ -1173,10 +1173,9 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             );
           const proxyCaller = { memberId: caller.memberId, passkey: caller.passkey ?? false };
           if (input.proxies !== undefined) {
-            if (driver !== "compose") throw new PluginError("invalid", "Only a Compose app names proxies.");
             syncProxyLinks(storage, input.cardId, input.proxies, proxyCaller, context.now, true);
           }
-          const op = `${driver}.deploy_bundle`;
+          const op = "compose.deploy_bundle";
           // The preview fields come from the card alone (`previewDeployOf`), never from the caller's bundle.
           const { previewGroup: _group, previewLimits: _limits, ...bundle } = input.bundle;
           // Opens the Session first, so an offline machine fails before anything changes on the card.

@@ -841,8 +841,6 @@ export function proposedEffects(graph: Graph, spec: AskSpec, now: number): strin
     effects.push(
       `${place ? label(graph, cardTarget(place)) : "No machine"} → ${label(graph, to)} on the next deploy`,
     );
-  } else if (spec.op === "member.set" || spec.op === "member.delete") {
-    for (const id of spec.subjects ?? []) effects.push(`Affected Member · ${showValue(nameOf(graph, id))}`);
   }
   if (spec.wire) {
     const wire = graph.wires.get(spec.wire as WireId);

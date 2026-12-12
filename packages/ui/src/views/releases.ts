@@ -106,7 +106,7 @@ export function releaseRows(
   );
 }
 
-export type StandingKind = "deploying" | "waiting" | "failed" | "drift" | "active" | "none";
+type StandingKind = "deploying" | "waiting" | "failed" | "drift" | "active" | "none";
 const STANDING_ORDER: Record<StandingKind, number> = {
   failed: 0,
   waiting: 1,
@@ -116,7 +116,7 @@ const STANDING_ORDER: Record<StandingKind, number> = {
   none: 5,
 };
 
-export interface Standing {
+interface Standing {
   readonly kind: StandingKind;
   readonly tone: TagTone;
   /** The tag text. */

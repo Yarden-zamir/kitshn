@@ -7,7 +7,7 @@ import type { IconName } from "../primitives/Icons.tsx";
 export const VIEW_IDS = ["map", "inbox", "activity", "releases", "health"] as const;
 export type ViewId = (typeof VIEW_IDS)[number];
 
-export interface ViewMeta {
+interface ViewMeta {
   readonly label: string;
   readonly icon: IconName;
   /** The question that the view answers, in the words of its heading. */
