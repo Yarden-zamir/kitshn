@@ -244,8 +244,18 @@ export const machineOps = {
   ),
 } as const;
 
+/** Only the release coordinator can dispatch these calls. Keep them outside the public machine ops. */
+export const RELEASE_CALLS: ReadonlySet<string> = new Set([
+  "site.release_ready",
+  "site.activate_release",
+  "compose.release_identity",
+  "compose.retire_release",
+]);
+
 /** A report only announces a contract. It cannot lower its level, claim another mode or exempt it from Pause. */
 export function validMachineOp(spec: Omit<import("./protocol.ts").OpSpec, "ask">) {
+  if (RELEASE_CALLS.has(spec.name))
+    return spec.mode === "call" && spec.level === "control" && !spec.lowersAccess;
   if (spec.name === "site.deploy_bundle" || spec.name === "compose.deploy_bundle")
     return spec.mode === "session" && spec.level === "control" && !spec.lowersAccess;
   if (!Object.hasOwn(machineOps, spec.name)) return false;
