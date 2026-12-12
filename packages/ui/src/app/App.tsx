@@ -266,6 +266,8 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
   const [historyInit, setHistoryInit] = useState<HistoryFilterInit | null>(null);
   /** Counts the live events that may add History entries, so an open History can refresh. */
   const [liveTick, setLiveTick] = useState(0);
+  const [systemTick, setSystemTick] = useState(0);
+  const [jobsTick, setJobsTick] = useState(0);
   const [panelMenu, setPanelMenu] = useState<MenuAnchor | null>(null);
   const [pauseOpen, setPauseOpen] = useState(false);
   const [dropChoice, setDropChoice] = useState<DropChoice | null>(null);
@@ -353,13 +355,11 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
       if (event.type === "ask.answered" || event.type === "graph.changed") void loadInbox(null);
       // A job that starts or changes state is a new History entry or a new tag; a progress line is neither.
       const jobMoved = event.type === "job.updated" && activities.get(event.jobId)?.state !== event.state;
-      if (
-        event.type === "graph.changed" ||
-        event.type === "ask.created" ||
-        event.type === "ask.answered" ||
-        jobMoved
-      )
-        setLiveTick((tick) => tick + 1);
+      const graphChanged = event.type === "graph.changed";
+      const askChanged = event.type === "ask.created" || event.type === "ask.answered";
+      if (graphChanged || askChanged || jobMoved) setLiveTick((tick) => tick + 1);
+      if (graphChanged || askChanged || event.type === "place.status") setSystemTick((tick) => tick + 1);
+      if (graphChanged || (jobMoved && event.cardId === route.cardId)) setJobsTick((tick) => tick + 1);
       if (event.type === "job.updated") putActivity(activityOf(event));
     };
   });
@@ -470,6 +470,13 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
   };
 
   const snapshot = store.snapshot;
+  // A partial map can lose access to a card without a change of viewer or owner status.
+  // Drop the old view and its pending reads as soon as its audience changes.
+  const viewKey = JSON.stringify([
+    snapshot?.viewer,
+    snapshot?.admin,
+    snapshot?.admin === false ? snapshot.graph.cards.map((card) => card.id).sort() : null,
+  ]);
   const graph = useMemo(() => (snapshot === null ? null : graphOf(snapshot.graph)), [snapshot]);
   /** Opens a view from the nav or the palette. A view covers the map, so the panels over the map close. */
   const selectView = (view: ViewId) => {
@@ -916,6 +923,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
             </div>
             {route.view === "activity" && (
               <ActivityView
+                key={viewKey}
                 source={source.panels}
                 jobs={source.jobs}
                 graph={ready}
@@ -933,7 +941,9 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
             )}
             {route.view === "releases" && (
               <ReleasesView
+                key={viewKey}
                 panels={source.panels}
+                jobsTick={jobsTick}
                 apps={source.apps}
                 jobs={source.jobs}
                 graph={ready}
@@ -954,11 +964,13 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
             )}
             {route.view === "health" && (
               <HealthView
+                key={viewKey}
                 panels={source.panels}
                 graph={ready}
                 snapshot={snapshot}
                 now={now}
                 gateOptions={{ complete: snapshot.admin, pauseMode: snapshot.pauseMode }}
+                systemTick={systemTick}
                 live={{ text: status.text, online: status.dot === "online" }}
                 liveTick={liveTick}
                 onOpenActivity={(cardId) => go({ view: "activity", cardId })}

@@ -296,7 +296,7 @@ export function decodeHistory(body: unknown): HistoryResponse {
   if (
     !orNull(str)(frame.next) ||
     !bool(frame.includeChanges) ||
-    // A later page carries no counts.
+    // Counts are null on later pages or when the caller skips them.
     (counts !== null && (!isRecord(counts) || !num(counts.running) || !num(counts.failed)))
   )
     throw new Error(`${path}: bad next, includeChanges or counts`);

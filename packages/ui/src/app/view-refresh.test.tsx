@@ -1,0 +1,153 @@
+import type { HistoryResponse } from "@kitshn/core/history";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+import { demoRoomsSource } from "../rooms/demo.ts";
+import type { LiveEvent } from "../rooms/source.ts";
+import { App } from "./App.tsx";
+
+afterEach(() => {
+  vi.useRealTimers();
+  window.history.replaceState(null, "", "/");
+});
+
+const job = (state: string, cardId = "riffle"): LiveEvent => ({
+  type: "job.updated",
+  jobId: cardId + "-deploy",
+  kind: "deploy",
+  cardId,
+  state,
+  progress: null,
+});
+
+async function openView(hash: string) {
+  window.history.replaceState(null, "", "/#" + hash);
+  const source = demoRoomsSource({ latencyMs: 0, live: false });
+  const page = await source.panels.history({ category: "deploys" });
+  const snapshot = await source.load();
+  const history = vi.spyOn(source.panels, "history").mockResolvedValue({
+    ...page,
+    items: [],
+    counts: { running: 0, failed: 0 },
+  });
+  const diagnostics = vi.spyOn(source.panels, "diagnostics");
+  const jobs = vi.spyOn(source.jobs, "list").mockResolvedValue({ ok: true, data: { jobs: [] } });
+  const subscribe = vi.spyOn(source, "subscribe");
+  const inbox = vi.spyOn(source, "inbox");
+  const load = vi.spyOn(source, "load");
+  render(<App demo source={source} />);
+  await screen.findByRole("region", { name: "Room Games" });
+  const send = subscribe.mock.calls[0]![0];
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  return {
+    snapshot,
+    page,
+    history,
+    diagnostics,
+    jobs,
+    inbox,
+    load,
+    push: (event: LiveEvent) => act(async () => send(event)),
+  };
+}
+
+const advance = (ms: number) =>
+  act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
+
+it("groups job transitions but still renders slow Activity replies during a sustained stream", async () => {
+  const { history, page, push } = await openView("activity");
+  expect(history).toHaveBeenCalledExactlyOnceWith({ category: "all", cardId: null, limit: 50 });
+  const slow = Promise.withResolvers<HistoryResponse>();
+  history.mockReturnValueOnce(slow.promise);
+  for (const state of ["queued", "running", "failed"]) {
+    await push(job(state));
+    await advance(100);
+  }
+  expect(history).toHaveBeenCalledTimes(2);
+  await push(job("running", "docs"));
+  await advance(500);
+  expect(history).toHaveBeenCalledTimes(2);
+  const latest = Promise.withResolvers<HistoryResponse>();
+  history.mockReturnValueOnce(latest.promise);
+  await act(async () => slow.resolve({ ...page, counts: { running: 1, failed: 1 } }));
+  expect(screen.getByText("1 failed")).toBeTruthy();
+  await act(async () => latest.resolve({ ...page, counts: { running: 0, failed: 2 } }));
+  expect(screen.getByText("2 failed")).toBeTruthy();
+  expect(history).toHaveBeenCalledTimes(3);
+});
+
+it("bypasses a stuck read and ignores its late reply", async () => {
+  const { history, page, push } = await openView("activity");
+  const stuck = Promise.withResolvers<HistoryResponse>();
+  history.mockReturnValueOnce(stuck.promise);
+  await push(job("running"));
+  await advance(500);
+  history.mockResolvedValue({ ...page, counts: { running: 0, failed: 2 } });
+  await push(job("failed"));
+  await advance(11_000);
+  expect(screen.getByText("2 failed")).toBeTruthy();
+  await act(async () => stuck.resolve({ ...page, counts: { running: 1, failed: 0 } }));
+  expect(screen.getByText("2 failed")).toBeTruthy();
+});
+
+it("refreshes the deploy list once for a burst and only reads jobs for the affected app", async () => {
+  const { history, page, push, jobs } = await openView("releases/riffle");
+  expect(history).toHaveBeenCalledExactlyOnceWith({ category: "deploys", limit: 120, counts: false });
+  const detail = within(screen.getByRole("region", { name: "Release detail" }));
+  history.mockResolvedValue({ ...page, counts: null });
+  for (const state of ["queued", "running", "running", "failed"]) await push(job(state, "docs"));
+  await advance(500);
+  expect(history).toHaveBeenCalledTimes(2);
+  expect(jobs).toHaveBeenCalledTimes(1);
+  expect(detail.getByText("Open the waiting Ask")).toBeTruthy();
+  await push(job("running"));
+  await push(job("failed"));
+  await advance(500);
+  expect(jobs).toHaveBeenCalledTimes(2);
+  await push(job("succeeded"));
+  fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+  expect(history).toHaveBeenCalledTimes(4);
+  await advance(500);
+  expect(history).toHaveBeenCalledTimes(4);
+});
+
+it("keeps Inbox and access changes immediate while Health batches job events", async () => {
+  const { snapshot, history, diagnostics, inbox, load, push } = await openView("health");
+  expect(history).toHaveBeenCalledExactlyOnceWith({ status: "failed", limit: 50, counts: false });
+  await push(job("running"));
+  await push(job("failed"));
+  await advance(500);
+  expect(diagnostics).toHaveBeenCalledTimes(1);
+  expect(history).toHaveBeenCalledTimes(2);
+  await push({ type: "ask.created", askId: "ask-deploy" });
+  expect(inbox).toHaveBeenCalledTimes(2);
+  load.mockResolvedValue({ ...snapshot, admin: false });
+  await push({ type: "graph.changed", changeId: null });
+  expect(screen.getByText("Only owners can see all machines and system diagnostics.")).toBeTruthy();
+  await advance(500);
+  expect(diagnostics).toHaveBeenCalledTimes(1);
+  expect(screen.queryByText(/Cloudflare: zone example.com/)).toBeNull();
+});
+
+it("clears Activity immediately when a partial map loses a card", async () => {
+  const { snapshot, page, history, load, push } = await openView("activity");
+  const partial = { ...snapshot, admin: false };
+  load.mockResolvedValue(partial);
+  history.mockResolvedValue({ ...page, includeChanges: false, counts: { running: 1, failed: 3 } });
+  await push({ type: "graph.changed", changeId: null });
+  expect(screen.getByText("3 failed")).toBeTruthy();
+  const next = Promise.withResolvers<HistoryResponse>();
+  history.mockReturnValueOnce(next.promise);
+  load.mockResolvedValue({
+    ...partial,
+    graph: { ...partial.graph, cards: partial.graph.cards.filter((card) => card.id !== "docs") },
+  });
+  await push({ type: "graph.changed", changeId: null });
+  expect(screen.queryByText("3 failed")).toBeNull();
+  expect(screen.getByText("Loading activity…")).toBeTruthy();
+  await act(async () =>
+    next.resolve({ ...page, items: [], includeChanges: false, counts: { running: 0, failed: 0 } }),
+  );
+  expect(screen.getByText("0 failed")).toBeTruthy();
+});

@@ -26,6 +26,7 @@ interface HealthViewProps {
   /** The live socket: `Live`, `Connecting` or `Offline`, as the topbar shows it. */
   readonly live: { readonly text: string; readonly online: boolean };
   readonly liveTick: number;
+  readonly systemTick: number;
   readonly onOpenActivity: (cardId: CardId) => void;
   readonly onOpenReleases: (cardId: CardId) => void;
   readonly onOpenSettings: () => void;
@@ -37,16 +38,21 @@ interface HealthViewProps {
 const ownerOnly = <T,>(admin: boolean, read: () => Promise<T>) => (admin ? read : async () => null);
 
 export function HealthView(props: HealthViewProps) {
-  const { panels, graph, snapshot, now, live, liveTick } = props;
+  const { panels, graph, snapshot, now, live, liveTick, systemTick } = props;
   const admin = snapshot.admin;
-  const key = `${admin} ${liveTick}`;
-  const machines = useLoad<readonly Machine[] | null>(ownerOnly(admin, panels.machines), key);
-  const diagnostics = useLoad<HealthDiagnostics | null>(ownerOnly(admin, panels.diagnostics), key);
-  const failures = useLoad<readonly HistoryItem[]>(
-    async () => (await panels.history({ status: "failed", limit: 50 })).items,
+  const key = String(admin);
+  const machines = useLoad<readonly Machine[] | null>(ownerOnly(admin, panels.machines), key, systemTick);
+  const diagnostics = useLoad<HealthDiagnostics | null>(
+    ownerOnly(admin, panels.diagnostics),
     key,
+    systemTick,
   );
-  const runs = useLoad<readonly WaitingRun[]>(panels.waitingRuns, key);
+  const failures = useLoad<readonly HistoryItem[]>(
+    async () => (await panels.history({ status: "failed", limit: 50, counts: false })).items,
+    key,
+    liveTick,
+  );
+  const runs = useLoad<readonly WaitingRun[]>(panels.waitingRuns, key, systemTick);
   const [notice, setNotice] = useState<string | null>(null);
   const [allowed, setAllowed] = useState<ReadonlySet<string>>(new Set());
 
@@ -64,19 +70,16 @@ export function HealthView(props: HealthViewProps) {
     waitingRuns: data(runs.state, []).filter((run) => !allowed.has(run.runId)),
   });
   /** The reads that failed: their areas may miss issues, and the view says which. */
-  const gaps = [
-    ["Machines", machines.state],
-    ["System diagnostics", diagnostics.state],
-    ["Failed jobs", failures.state],
-    ["Waiting runs", runs.state],
-  ].flatMap(([name, state]) =>
-    typeof state === "object" && state !== null && "status" in state && state.status === "failed"
-      ? [`${String(name)}: ${state.message}`]
-      : [],
+  const checks = [
+    ["Machines", machines],
+    ["System diagnostics", diagnostics],
+    ["Failed jobs", failures],
+    ["Waiting runs", runs],
+  ] as const;
+  const gaps = checks.flatMap(([name, { state }]) =>
+    state.status === "failed" ? [name + ": " + state.message] : [],
   );
-  const loading = [machines.state, diagnostics.state, failures.state, runs.state].some(
-    (state) => state.status === "loading",
-  );
+  const loading = checks.some(([, check]) => check.state.status === "loading");
   const incomplete = (area: HealthArea) => {
     switch (area) {
       case "integrations":
@@ -147,10 +150,7 @@ export function HealthView(props: HealthViewProps) {
             <Button
               size="sm"
               onClick={() => {
-                machines.reload();
-                diagnostics.reload();
-                failures.reload();
-                runs.reload();
+                for (const [, check] of checks) if (check.state.status === "failed") check.reload();
               }}
             >
               Retry

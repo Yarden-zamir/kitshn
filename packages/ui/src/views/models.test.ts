@@ -102,7 +102,11 @@ describe("recoveryOf", () => {
     expect(recoveryOf(change({ undoneBy: "c2" })).kind).toBe("undone");
     expect(recoveryOf(job({ kind: "deploy", state: "failed" }))).toMatchObject({
       kind: "compensatable",
-      label: "Roll back or redeploy",
+      label: "Check release",
+    });
+    expect(recoveryOf(job({ kind: "deploy", state: "lost" }))).toMatchObject({
+      label: "Outcome unknown",
+      tone: "warning",
     });
     expect(recoveryOf(job({ kind: "exec.run", state: "failed" })).kind).toBe("irreversible");
     expect(recoveryOf(job({ kind: "exec.run", state: "lost" })).label).toBe("Outcome unknown");
@@ -162,15 +166,16 @@ describe("releaseStanding", () => {
     expect(rows[0]?.card.id).toBe("riffle");
     const standing = releaseStanding(riffle);
     expect(standing.kind).toBe("failed");
-    expect(standing.text).toBe(
-      `The last deploy failed. The last reported release is ${riffle.deploy?.activeRelease}.`,
-    );
+    expect(riffle.deploy?.activeRelease).toBeTruthy();
+    expect(releaseStanding({ ...riffle, lastJob: job({ kind: "deploy", state: "lost" }) })).toMatchObject({
+      tone: "warning",
+      text: "The outcome is unknown. Check which version serves traffic before you retry.",
+    });
+    expect(standing.text).toBe("Check the app and its logs. Fix the cause before you retry.");
     const notes = releaseRows(graph, [job({ kind: "deploy", state: "failed", cardId: C("notes") })], {}).find(
       (row) => row.card.id === "notes",
     )!;
-    expect(releaseStanding(notes).text).toBe(
-      "The last deploy failed. kitshn has no release record, so what runs is unknown.",
-    );
+    expect(releaseStanding(notes).text).toBe("No release on record. " + standing.text);
   });
 
   it("says whose answer a waiting deploy needs", () => {

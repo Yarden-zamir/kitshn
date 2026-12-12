@@ -64,7 +64,7 @@ export function recoveryOf(item: HistoryItem): Recovery {
         kind: "compensatable",
         label: "Redeploy",
         tone: "info",
-        text: "Check the revision in Releases. Deploy the previous files as a new release. Undo cannot restore a retired workload.",
+        text: "Check the revision in Releases. Finish any pending steps before you deploy earlier files. Undo cannot restore a retired workload.",
       };
     if (item.undoable)
       return {
@@ -104,15 +104,21 @@ export function recoveryOf(item: HistoryItem): Recovery {
   }
   const job = item.job;
   const failed = FAILED_JOB_STATES.has(job.state);
-  if (DEPLOYS.has(job.kind))
+  if (DEPLOYS.has(job.kind)) {
+    if (failed)
+      return {
+        kind: "compensatable",
+        label: job.state === "lost" ? "Outcome unknown" : "Check release",
+        tone: job.state === "lost" ? "warning" : "coral",
+        text: "Check which version serves traffic before you retry. Releases shows the last report and any rollback options.",
+      };
     return {
       kind: "compensatable",
-      label: failed ? "Roll back or redeploy" : "Roll back",
-      tone: failed ? "coral" : "info",
-      text: failed
-        ? "The machine keeps the release that ran before. Redeploy, or roll back from Releases."
-        : "Roll back to a release that the machine keeps, from Releases.",
+      label: "Roll back",
+      tone: "info",
+      text: "Roll back to a release that the machine keeps, from Releases.",
     };
+  }
   if (job.kind === "teardown")
     return {
       kind: "irreversible",
