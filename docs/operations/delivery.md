@@ -1,0 +1,41 @@
+# Verify a kitshn release
+
+## Check the candidate
+
+The [release workflow](../../.github/workflows/edge.yml) runs `kitshn v3 checks` on each pull request and merge group. GitHub supplies the combined revision for both events. If the repository requires a status check, select this job for both events.
+
+Run these focused checks from the repository root after `pnpm install --frozen-lockfile`.
+
+```sh
+bun test scripts/delivery.test.ts
+pnpm --filter kitshn exec tsc -p tsconfig.build.json
+pnpm exec tsc -p scripts/app-recipes
+node scripts/check-app-recipes.ts
+```
+
+The [consumer fixtures](../../scripts/app-recipes/) exercise the public declarations and the CLI offline. Keep each recipe and its local files together. Check an intentional contract change against the affected consumers before you update a fixture.
+
+The separate [live check](../../.github/workflows/recipe-compat.yml) runs daily and on manual dispatch. It evaluates code from public repositories. Use a disposable runner without credentials for `node scripts/check-app-recipes.ts --live <owner>`. If discovery fails or finds no recipes, the job fails. Investigate consumer drift separately from the candidate.
+
+## Request a merge
+
+After review and authorization, pass the full head SHA from the review to the [queue helper](../../scripts/queue-pr.sh).
+
+```sh
+scripts/queue-pr.sh "$number" "$reviewed_head"
+```
+
+| Observed state at that head | Action |
+| --- | --- |
+| Merged, queued or auto-merge enabled | Report the confirmed state. |
+| Open with checks pending | Request auto-merge. |
+| Open with checks passed | Request a queue entry if the base uses a queue. Otherwise request a merge. |
+| Draft, closed, failed checks, unmergeable queue entry, changed head or unknown state | Stop. Inspect the pull request and checks. |
+
+After each request, the helper reads GitHub again. A failed read gives no confirmation. Retry with the same reviewed head. If the head changed, review the new candidate first. Watch for the actual merge after queue or auto-merge acceptance.
+
+## Verify publication
+
+Only a push or manual dispatch on the default branch can publish. A manual dispatch with a pull request number resolves its head once and publishes only a provider prerelease. The job with write access handles files and tags without a checkout.
+
+Compare the version tag and the rolling tag with the checked revision. The rolling tag accepts only fast-forward updates. If a stale rerun fails, check the newer release before you retry. Check the live Worker separately at `/deploy/version`. It returns the first twelve characters of the deployed revision.

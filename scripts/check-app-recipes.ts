@@ -1,50 +1,32 @@
-// Runs this checkout's `kitshn check` on the recipe of every public app repo of an owner, so a change to the recipe
-// rules cannot break a live app unnoticed.
-//   node scripts/check-app-recipes.ts [owner]
-// The owner defaults to GITHUB_REPOSITORY_OWNER, then to the owner of the origin remote. It lists the owner's public
-// repos with the GitHub API (with GITHUB_TOKEN or GH_TOKEN when set) and skips archived repos. An app repo is a repo
-// with a recipe on its default branch, found with one cheap read per repo; each app repo is then checked in a shallow
-// clone of that branch (or the local checkout for the current repo), so a recipe may import local modules and read
-// repo files. It prints one line per app repo and exits 1 when a recipe fails, or when it finds no app repo, so an API
-// failure never passes.
-import { execFile, execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+// The default check uses only this revision. --live [owner] discovers public consumers for the scheduled job.
+import { execFile } from "node:child_process";
+import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { runCli, type CliIo } from "../packages/kitshn/src/v3/cli.ts";
+import { RECIPE_FILE, repoOf } from "../packages/kitshn/src/v3/evaluate.ts";
 
-/** The Recipe v4 file that `kitshn check` evaluates and checks. */
-const RECIPE = "kitshn.recipe.ts";
 /** The legacy recipe file; repos that still have only this fail so migrations are not missed. */
 const LEGACY_RECIPE = "kitshn.config.ts";
 /** How many app repos are cloned and checked at once. */
 const CONCURRENCY = 6;
 
 interface Repo {
-  readonly name: string;
   readonly full_name: string;
   readonly private: boolean;
   readonly archived: boolean;
 }
 
-/** `owner/repo` from a GitHub remote URL, such as `git@github.com:owner/repo.git` or `https://github.com/owner/repo`. */
-function slugOfRemote(): string | undefined {
-  const url = execFileSync("git", ["remote", "get-url", "origin"], { encoding: "utf8" }).trim();
-  const at = url.indexOf("github.com");
-  if (at < 0) return undefined;
-  const parts = url.slice(at + "github.com".length + 1).split("/");
-  const owner = parts[0];
-  const repo = parts[1]?.replace(/\.git$/, "");
-  return owner && repo ? `${owner}/${repo}` : undefined;
-}
-
-const currentRepo = process.env["GITHUB_REPOSITORY"] ?? slugOfRemote();
-const owner = process.argv[2] ?? process.env["GITHUB_REPOSITORY_OWNER"] ?? currentRepo?.split("/")[0];
-if (!owner) {
-  console.error("usage: node scripts/check-app-recipes.ts <owner>");
+const [mode, requestedOwner, ...extra] = process.argv.slice(2);
+if ((mode !== undefined && mode !== "--live") || extra.length > 0) {
+  console.error("usage: node scripts/check-app-recipes.ts [--live [owner]]");
   process.exit(2);
 }
+
+const current = mode === "--live" ? repoOf(process.cwd(), process.env) : null;
+const currentRepo = current && `${current.owner}/${current.name}`;
+const owner = requestedOwner ?? process.env["GITHUB_REPOSITORY_OWNER"] ?? current?.owner;
 const token = process.env["GITHUB_TOKEN"] ?? process.env["GH_TOKEN"];
 const headers: Record<string, string> = {
   accept: "application/vnd.github+json",
@@ -53,10 +35,10 @@ const headers: Record<string, string> = {
 };
 
 /** Every non-archived public repo of the owner (including forks, which may still hold a live app recipe). */
-async function publicRepos(): Promise<Repo[]> {
+async function publicRepos(owner: string): Promise<Repo[]> {
   const repos: Repo[] = [];
   for (let page = 1; ; page++) {
-    const url = `https://api.github.com/users/${encodeURIComponent(owner!)}/repos?type=owner&per_page=100&page=${page}`;
+    const url = `https://api.github.com/users/${encodeURIComponent(owner)}/repos?type=owner&per_page=100&page=${page}`;
     const response = await fetch(url, { headers });
     if (!response.ok) throw new Error(`GET ${url} answered ${response.status}: ${await response.text()}`);
     const batch = (await response.json()) as Repo[];
@@ -68,7 +50,7 @@ async function publicRepos(): Promise<Repo[]> {
 }
 
 function isCurrent(repo: Repo): boolean {
-  return currentRepo !== undefined && repo.full_name.toLowerCase() === currentRepo.toLowerCase();
+  return currentRepo !== null && repo.full_name.toLowerCase() === currentRepo.toLowerCase();
 }
 
 /** Whether the repo's default branch (or the local checkout when this repo is being checked) has the file. */
@@ -90,10 +72,33 @@ const gitEnv = {
   GIT_TERMINAL_PROMPT: "0",
 };
 
+async function checkDirectory(dir: string, slug: string) {
+  const lines: string[] = [];
+  const io: CliIo = {
+    env: { GITHUB_REPOSITORY: slug },
+    cwd: dir,
+    out: (line) => lines.push(line),
+    err: (line) => lines.push(line),
+    write: () => {},
+  };
+  return { ok: (await runCli(["check", "--dir", dir], io)) === 0, lines };
+}
+
+async function checkPinned() {
+  const root = join(import.meta.dirname, "app-recipes");
+  const fixtures = readdirSync(root, { withFileTypes: true }).filter((entry) => entry.isDirectory());
+  if (fixtures.length === 0) throw new Error("No pinned consumer recipes.");
+  for (const { name } of fixtures) {
+    const { ok, lines } = await checkDirectory(join(root, name), `fixtures/${name}`);
+    console.log(name, ...lines);
+    if (!ok) process.exitCode = 1;
+  }
+}
+
 /**
  * The output of `kitshn check` in a shallow clone of the repo's default branch (or this checkout), and whether it passed.
- * Known limit: the clone takes every file, so the largest app repo sets the run time (about half a minute for a repo of
- * 650 MB); revisit with a blob-filtered or sparse clone if the job nears its timeout.
+ * Known limit: the clone takes every file, so the largest app repo sets the run time.
+ * Use sparse clones if the job nears its timeout.
  */
 async function check(repo: Repo): Promise<{ readonly ok: boolean; readonly lines: string[] }> {
   const current = isCurrent(repo);
@@ -109,15 +114,7 @@ async function check(repo: Repo): Promise<{ readonly ok: boolean; readonly lines
         },
       );
     }
-    const lines: string[] = [];
-    const io: CliIo = {
-      env: { GITHUB_REPOSITORY: repo.full_name },
-      cwd: dir,
-      out: (line) => lines.push(line),
-      err: (line) => lines.push(line),
-      write: () => {},
-    };
-    return { ok: (await runCli(["check", "--dir", dir], io)) === 0, lines };
+    return await checkDirectory(dir, repo.full_name);
   } finally {
     if (!current) rmSync(dir, { recursive: true, force: true });
   }
@@ -131,10 +128,14 @@ interface Result {
 
 /** Whether the repo is an app repo: null when it has no recipe, the failure when it has only the legacy one. */
 async function appRepoOf(repo: Repo): Promise<Repo | Result | null> {
-  const [recipe, legacy] = await Promise.all([hasFile(repo, RECIPE), hasFile(repo, LEGACY_RECIPE)]);
+  const [recipe, legacy] = await Promise.all([hasFile(repo, RECIPE_FILE), hasFile(repo, LEGACY_RECIPE)]);
   if (recipe) return repo;
   if (!legacy) return null;
-  return { repo, status: "fail", lines: [`${LEGACY_RECIPE} was replaced by ${RECIPE}; migrate this repo.`] };
+  return {
+    repo,
+    status: "fail",
+    lines: [`${LEGACY_RECIPE} was replaced by ${RECIPE_FILE}; migrate this repo.`],
+  };
 }
 
 /** `fn` on every item with at most `limit` calls running at once, results in item order. */
@@ -155,20 +156,29 @@ async function mapLimited<T, R>(
   return results;
 }
 
-const repos = await publicRepos();
-const found = (await Promise.all(repos.map(appRepoOf))).filter((entry) => entry !== null);
-const results = await mapLimited(found, CONCURRENCY, async (entry): Promise<Result> => {
-  if ("status" in entry) return entry;
-  const { ok, lines } = await check(entry);
-  return { repo: entry, status: ok ? "ok" : "fail", lines };
-});
-for (const result of results) {
-  console.log(`${result.repo.full_name}: ${result.status === "ok" ? "ok" : "FAIL"}`);
-  for (const line of result.lines) for (const part of line.split("\n")) console.log(`  ${part}`);
+async function checkLive(owner: string) {
+  const repos = await publicRepos(owner);
+  const found = (await mapLimited(repos, CONCURRENCY, appRepoOf)).filter((entry) => entry !== null);
+  const results = await mapLimited(found, CONCURRENCY, async (entry): Promise<Result> => {
+    if ("status" in entry) return entry;
+    const { ok, lines } = await check(entry);
+    return { repo: entry, status: ok ? "ok" : "fail", lines };
+  });
+  for (const result of results) {
+    console.log(`${result.repo.full_name}: ${result.status === "ok" ? "ok" : "FAIL"}`);
+    for (const line of result.lines) for (const part of line.split("\n")) console.log(`  ${part}`);
+  }
+  const failed = results.filter((result) => result.status === "fail").length;
+  console.log(
+    `${results.length} app repos of ${repos.length} public repos of ${owner}: ${results.length - failed} ok, ${failed} failed.`,
+  );
+  if (results.length === 0) console.error("No app repo found: the repo list or the recipe reads went wrong.");
+  if (failed > 0 || results.length === 0) process.exitCode = 1;
 }
-const failed = results.filter((result) => result.status === "fail").length;
-console.log(
-  `${results.length} app repos of ${repos.length} public repos of ${owner}: ${results.length - failed} ok, ${failed} failed.`,
-);
-if (results.length === 0) console.error("No app repo found: the repo list or the recipe reads went wrong.");
-process.exit(failed === 0 && results.length > 0 ? 0 : 1);
+
+if (mode === "--live") {
+  if (!owner) throw new Error("Specify the GitHub owner after --live.");
+  await checkLive(owner);
+} else {
+  await checkPinned();
+}
