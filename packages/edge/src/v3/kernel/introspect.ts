@@ -274,14 +274,15 @@ const roomView = (scope: Scope, room: Room): typeof RoomView.Type => ({
   wires: roomWires(scope, room),
 });
 
-const askSummary = (ask: store.Ask, graph: Graph, now: number): typeof AskSummary.Type => {
-  const view = askView(ask, graph, now);
+const askSummary = (ask: store.Ask, graph: Graph, now: number, viewer: MemberId): typeof AskSummary.Type => {
+  const view = askView(ask, graph, now, { viewer });
   return {
     id: view.id,
     callerName: view.callerName,
     approverName: view.approverName,
     op: view.op,
     text: view.text,
+    effects: view.effects,
     cardId: view.cardId,
     roomId: view.roomId,
     intent: view.intent,
@@ -317,8 +318,10 @@ export function readStateSummary(
       memberIds: [...childrenOf(member)],
       managedBy: member.kind === "set" ? (member.managedBy ?? null) : null,
     })),
-    asksToAnswer: answerableAsks(source.sql, graph, viewer, now).map((ask) => askSummary(ask, graph, now)),
-    myAsks: callerAsks(source.sql, viewer, now).map((ask) => askSummary(ask, graph, now)),
+    asksToAnswer: answerableAsks(source.sql, graph, viewer, now).map((ask) =>
+      askSummary(ask, graph, now, viewer),
+    ),
+    myAsks: callerAsks(source.sql, viewer, now).map((ask) => askSummary(ask, graph, now, viewer)),
   };
 }
 

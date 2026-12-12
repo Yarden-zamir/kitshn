@@ -99,9 +99,11 @@ export type BuiltinOperations = {
   readonly "ask.answer": {
     readonly input:
       | { readonly askId: string; readonly answer: "deny" }
+      | { readonly askId: string; readonly answer: "revoke" }
       | {
           readonly askId: string;
           readonly answer: "approve";
+          readonly review?: string;
           readonly duration: "once" | "15m" | "1h" | "24h" | "forever";
           readonly targetScope: "card" | "room";
           readonly opScope: "op" | "level";
@@ -118,7 +120,18 @@ export type BuiltinOperations = {
             readonly expiresIn: string | null;
           }>;
         };
-    readonly output: { readonly wireId: string | null };
+    readonly output: {
+      readonly grants?: {
+        readonly wireIds: globalThis.ReadonlyArray<string>;
+        readonly active: globalThis.ReadonlyArray<string>;
+        readonly details: globalThis.ReadonlyArray<string>;
+        readonly changed: globalThis.ReadonlyArray<string>;
+        readonly remaining: globalThis.ReadonlyArray<string>;
+        readonly endsAt: number | null;
+        readonly revoked: boolean;
+      };
+      readonly job?: string;
+    };
   };
   readonly "ask.cancel": { readonly input: { readonly askId: string }; readonly output: {} };
   readonly "ask.read": {
@@ -139,6 +152,18 @@ export type BuiltinOperations = {
         readonly byName: string;
         readonly duration: "once" | "15m" | "1h" | "24h" | "forever" | null;
       } | null;
+      readonly effects: globalThis.ReadonlyArray<string>;
+      readonly review: string | null;
+      readonly grants: {
+        readonly wireIds: globalThis.ReadonlyArray<string>;
+        readonly active: globalThis.ReadonlyArray<string>;
+        readonly details: globalThis.ReadonlyArray<string>;
+        readonly changed: globalThis.ReadonlyArray<string>;
+        readonly remaining: globalThis.ReadonlyArray<string>;
+        readonly endsAt: number | null;
+        readonly revoked: boolean;
+      } | null;
+      readonly job: string | null;
       readonly used: boolean;
       readonly next: string;
     };
@@ -2731,6 +2756,7 @@ export type BuiltinOperations = {
         readonly managedBy: { readonly plugin: string; readonly key: string } | null;
       }>;
       readonly asksToAnswer: globalThis.ReadonlyArray<{
+        readonly effects: globalThis.ReadonlyArray<string>;
         readonly id: string;
         readonly callerName: string;
         readonly approverName: string;
@@ -2743,6 +2769,7 @@ export type BuiltinOperations = {
         readonly expiresAt: number;
       }>;
       readonly myAsks: globalThis.ReadonlyArray<{
+        readonly effects: globalThis.ReadonlyArray<string>;
         readonly id: string;
         readonly callerName: string;
         readonly approverName: string;

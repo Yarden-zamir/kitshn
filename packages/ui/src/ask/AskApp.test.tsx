@@ -1,4 +1,4 @@
-import type { AskId, WireId } from "@kitshn/core/client";
+import type { AskId } from "@kitshn/core/client";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { callOp, preparePasskeyOnClick, probePasskeySession, resetPasskeySession } from "../lib/op.ts";
@@ -50,14 +50,14 @@ const status = () =>
   screen.getByText(/^(PENDING|APPROVED|DENIED|EXPIRED)$/, { selector: ".tag" }).textContent;
 
 describe("AskApp", () => {
-  it("approves at once with Undo, sends after 5 s, then shows the countdown and revokes the Wire", async () => {
+  it("queues approval with Undo, sends after 5 s, then shows the countdown and revokes the Wire", async () => {
     const { source } = await mount([makeAsk({ requested: "1h" })]);
     expect(status()).toBe("PENDING");
 
     await press(/^Approve · 1h/);
-    expect(status()).toBe("APPROVED");
-    expect(screen.getByText("✓ APPROVED")).toBeTruthy();
-    expect(screen.getByText("the Wire starts after Undo")).toBeTruthy();
+    expect(status()).toBe("PENDING");
+    expect(screen.queryByText("✓ APPROVED")).toBeNull();
+    expect(screen.getByText("Approval queued · 1h")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Undo" })).toBeTruthy();
     expect(source.answer).not.toHaveBeenCalled();
 
@@ -67,12 +67,13 @@ describe("AskApp", () => {
       { passkey: false, keepalive: false },
     );
     expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
-    expect(screen.getByText(/^ends in (59:5\d|1:00:00)$/)).toBeTruthy();
+    expect(screen.getByText(/1 active · ends in (59:5\d|1:00:00)$/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "1 hour" }).getAttribute("aria-pressed")).toBe("true");
 
     await press("Revoke now");
-    expect(source.revoke).toHaveBeenCalledWith("wire-1" as WireId);
-    expect(screen.getByText("Wire revoked")).toBeTruthy();
+    expect(source.revoke).toHaveBeenCalledWith("ask-1" as AskId);
+    expect(screen.getByText("Approval grants revoked")).toBeTruthy();
+    expect(screen.getByText("Pre-existing · view via Family on Home lab")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Revoke now" })).toBeNull();
   });
 
@@ -90,26 +91,19 @@ describe("AskApp", () => {
     await mount([makeAsk(), second]);
     expect(screen.getByText("ASK 1 OF 2")).toBeTruthy();
     await press("Deny");
-    expect(status()).toBe("DENIED");
+    expect(status()).toBe("PENDING");
     await wait(UNDO_MS);
     expect(screen.getByText("ASK 2 OF 2")).toBeTruthy();
     expect(screen.getByText("exec.run")).toBeTruthy();
     expect(status()).toBe("PENDING");
   });
 
-  it("Next → next to the APPROVED stamp steps to the next Ask inside the Undo window", async () => {
-    const second = makeAsk({ id: "ask-2" as AskId, op: "exec.run" });
-    await mount([makeAsk(), second]);
+  it("allows queue navigation without a premature success stamp", async () => {
+    await mount([makeAsk(), makeAsk({ id: "ask-2" as AskId })]);
     await press(/^Approve/);
-    const stamp = screen.getByText("✓ APPROVED").closest(".ask-answered") as HTMLElement;
-    expect(stamp.querySelector(".ask-next")?.textContent).toBe("Next →");
-    await press("Next →");
+    expect(screen.queryByText("✓ APPROVED")).toBeNull();
+    await press("Next ask");
     expect(screen.getByText("ASK 2 OF 2")).toBeTruthy();
-    expect(screen.getByText("exec.run")).toBeTruthy();
-    // The last Ask has no Next.
-    await press("Deny");
-    expect(screen.queryByRole("button", { name: "Next →" })).toBeNull();
-    // Let both answers leave, so no Undo window outlives the test.
     await wait(UNDO_MS);
   });
 
@@ -165,7 +159,7 @@ describe("AskApp", () => {
         ok: false,
         error: { code: "passkey", message: "Confirm with a passkey to create this Wire." },
       })
-      .mockResolvedValueOnce({ ok: true, data: { wireId: null } });
+      .mockResolvedValueOnce({ ok: true, data: {} });
     await press(/^Approve/);
     await wait(UNDO_MS);
     expect(status()).toBe("PENDING");
@@ -184,7 +178,7 @@ describe("AskApp", () => {
     const fetch = vi
       .fn()
       .mockResolvedValueOnce({ type: "opaqueredirect", status: 0 } as Response)
-      .mockResolvedValueOnce(new Response(JSON.stringify({ ok: true, data: { wireId: null } })));
+      .mockResolvedValueOnce(new Response(JSON.stringify({ ok: true, data: {} })));
     vi.stubGlobal("fetch", fetch);
     const open = vi
       .spyOn(window, "open")
@@ -225,6 +219,7 @@ describe("AskApp", () => {
     );
     const open = vi.spyOn(window, "open");
     await press(/^Approve/);
+    expect(status()).toBe("PENDING");
     await press("Dismiss");
     expect(status()).toBe("PENDING");
     expect(screen.getByText("Passkey confirmation cancelled.")).toBeTruthy();
@@ -301,7 +296,7 @@ describe("AskApp", () => {
       vi.fn(async () => redirect()),
     );
     await press(/^Approve/);
-    await press("Next →");
+    await press("Next ask");
     // Approving Ask 2 sends Ask 1 at once: its Undo goes, and Ask 2 has its own.
     await press(/^Approve/);
     expect(screen.getAllByRole("button", { name: "Undo" })).toHaveLength(1);
@@ -357,6 +352,28 @@ describe("AskApp", () => {
       window.dispatchEvent(new Event("focus"));
     });
     expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps an unconfirmed Job distinct from its committed approval", async () => {
+    const { source } = await mount([makeAsk()]);
+    source.answer.mockResolvedValueOnce({
+      ok: true,
+      data: { job: "Start unconfirmed. Check Jobs before retrying." },
+    });
+    await press(/^Approve/);
+    await wait(UNDO_MS);
+    expect(status()).toBe("APPROVED");
+    expect(screen.getByText("Start unconfirmed. Check Jobs before retrying.")).toBeTruthy();
+  });
+
+  it("uses the embedded queue without another load or socket", async () => {
+    const ask = makeAsk({ effects: ["Family gains view"] });
+    const { source } = fakeSource([ask]);
+    const subscribe = vi.fn(source.subscribe);
+    render(<AskApp askId={ask.id} source={{ ...source, subscribe }} embedded={[ask]} />);
+    expect(screen.getByText("Family gains view")).toBeTruthy();
+    expect(source.load).not.toHaveBeenCalled();
+    expect(subscribe).not.toHaveBeenCalled();
   });
 
   it("renders no native title and no <select>", async () => {

@@ -9,11 +9,12 @@ import type {
   OpInput,
   RoomId,
   Verifier,
-  WireId,
+  OpOutput,
 } from "@kitshn/core/client";
 
 type Approve = Extract<OpInput<"ask.answer">, { answer: "approve" }>;
-export type AskAnswer = OpInput<"ask.answer">;
+export type AskAnswer = Exclude<OpInput<"ask.answer">, { answer: "revoke" }>;
+export type Grants = NonNullable<OpOutput<"ask.answer">["grants"]>;
 export type Duration = Approve["duration"];
 export type TargetScope = Approve["targetScope"];
 export type OpScope = Approve["opScope"];
@@ -33,16 +34,10 @@ export const DURATIONS: Record<
 };
 export const DURATION_ORDER = Object.keys(DURATIONS) as Duration[];
 
-/**
- * The Wire of an approval. `none`: a `once` approval. `sending`: still inside the Undo window. `unknown`: answered
- * on another load of the page, and the kernel Ask view does not name the Wire.
- */
 export type WireState =
   | { readonly kind: "none" }
   | { readonly kind: "unknown" }
-  | { readonly kind: "sending" }
-  | { readonly kind: "active"; readonly id: WireId; readonly endsAt: number | null }
-  | { readonly kind: "revoked" };
+  | { readonly kind: "grants"; readonly grants: Grants };
 
 /** Who answered: the name shows in a race, `byYou` decides who may revoke from this screen. */
 type Answerer = { readonly by: string; readonly byYou: boolean };
@@ -55,8 +50,10 @@ export type AskState =
       /** What the approver chose, so the strips show it again. */
       readonly choice: Choice;
       readonly wire: WireState;
+      readonly job?: string;
     })
   | (Answerer & { readonly status: "denied" })
+  | { readonly status: "canceled" }
   | { readonly status: "expired" };
 
 export type AskStatus = AskState["status"];
@@ -120,11 +117,18 @@ export interface DeployPart {
     readonly kind: "secret" | "value" | "literal";
     readonly optional: boolean;
   }[];
+  readonly approvedWires?: readonly ApprovedWire[] | null;
   readonly approvedRoom: ApprovedRoom | null;
   /** An existing card that moves to a site (`deploy.ensure_card`); null for a first deploy. */
   readonly transition: TransitionPart | null;
   /** The Rooms and Members that the approver may pick; empty for the caller. */
-  readonly rooms: readonly { readonly id: RoomId; readonly name: string; readonly canPlace: boolean }[];
+  readonly inherited?: readonly string[];
+  readonly rooms: readonly {
+    readonly inherited?: readonly string[];
+    readonly id: RoomId;
+    readonly name: string;
+    readonly canPlace: boolean;
+  }[];
   readonly members: readonly {
     readonly id: MemberId;
     readonly name: string;
@@ -140,6 +144,17 @@ export interface DeployAnswer {
 }
 
 export interface AskView {
+  readonly oneUse?: boolean;
+  readonly effects?: readonly string[];
+  readonly review?: string;
+  readonly pendingGrants?: readonly {
+    readonly op: string;
+    readonly level: string;
+    readonly card: string;
+    readonly room: string;
+    readonly full: string;
+    readonly needsPasskey: boolean;
+  }[];
   readonly id: AskId;
   /** `verifier` is null when this viewer does not see the caller Member. */
   readonly caller: { readonly id: MemberId; readonly name: string; readonly verifier: Verifier | null };
@@ -229,7 +244,14 @@ export const statusAt = (ask: AskView, now: number): AskStatus =>
 
 /** The one-line preview of what Approve does. */
 export function wirePreview(ask: AskView, choice: Choice): string {
-  if (choice.duration === "once") return "Runs this call only. No Wire.";
+  if (choice.duration === "once") return "Approves this call once.";
+  if (ask.pendingGrants?.length) {
+    const targets = ask.pendingGrants.map(
+      (g) =>
+        `${choice.opScope === "op" ? g.op : g.full} on ${choice.targetScope === "room" ? g.room : g.card}${g.needsPasskey ? " with passkey" : ""}`,
+    );
+    return `${ask.caller.name} gets ${targets.join(" · ")} ${choice.duration === "forever" ? "forever" : "for " + DURATIONS[choice.duration].label}`;
+  }
   const what = choice.opScope === "op" ? ask.op : `full ${ask.level}`;
   const where =
     choice.targetScope === "card"
@@ -247,6 +269,7 @@ export function approveInput(ask: AskView, choice: Choice, deploy?: DeployAnswer
   return {
     askId: ask.id,
     answer: "approve",
+    ...(ask.review && { review: ask.review }),
     ...scopes,
     ...(ask.choices !== null && selectedPlaceId !== undefined && { choice: selectedPlaceId }),
     ...deploy,

@@ -18,7 +18,18 @@ describe("queueReducer live", () => {
           by: "you",
           byYou: true,
           choice: { duration: "1h", targetScope: "card", opScope: "op" },
-          wire: { kind: "active", id: "wire-1" as WireId, endsAt: NOW + 3_600_000 },
+          wire: {
+            kind: "grants",
+            grants: {
+              wireIds: ["wire-1" as WireId],
+              active: ["wire-1" as WireId],
+              changed: [],
+              details: [],
+              remaining: [],
+              endsAt: NOW + 3600000,
+              revoked: false,
+            },
+          },
         },
       },
     );

@@ -308,7 +308,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
   useLayoutEffect(() => {
     onEventRef.current = (event: LiveEvent) => {
       if (event.type === "ask.created") void loadInbox(event.askId);
-      if (event.type === "ask.answered") void loadInbox(null);
+      if (event.type === "ask.answered" || event.type === "graph.changed") void loadInbox(null);
       // A job that starts or changes state is a new History entry or a new tag; a progress line is neither.
       const jobMoved = event.type === "job.updated" && activities.get(event.jobId)?.state !== event.state;
       if (

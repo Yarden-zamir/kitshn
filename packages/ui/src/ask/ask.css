@@ -305,3 +305,20 @@ body.ask-page .toasts {
   min-width: 0;
   white-space: normal;
 }
+
+.ask-effects {
+  padding: 7px 10px;
+  margin: 0;
+  background: var(--tint);
+  border-left: 3px solid var(--accent);
+  font-size: 0.875rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+ul.ask-effects {
+  padding-left: 24px;
+}
+.ask-answered .stamp,
+.ask-preview {
+  overflow-wrap: anywhere;
+}

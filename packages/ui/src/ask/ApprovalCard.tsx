@@ -30,6 +30,7 @@ import {
 const STATUS: Record<AskStatus, { readonly text: string; readonly tone: TagTone }> = {
   pending: { text: "PENDING", tone: "warning" },
   approved: { text: "APPROVED", tone: "green" },
+  canceled: { text: "CANCELED", tone: "stone" },
   denied: { text: "DENIED", tone: "coral" },
   expired: { text: "EXPIRED", tone: "stone" },
 };
@@ -54,12 +55,13 @@ function wireText(duration: Duration, wire: WireState, now: number): string {
       return duration === "once" ? "once" : "no Wire came back";
     case "unknown":
       return "the chosen window is not shown here";
-    case "sending":
-      return "the Wire starts after Undo";
-    case "revoked":
-      return "Wire revoked";
-    case "active":
-      return wire.endsAt === null ? "Wire stays until revoked" : `ends in ${countdown(wire.endsAt - now)}`;
+    case "grants": {
+      const { active, changed, endsAt, revoked } = wire.grants;
+      if (revoked && active.length === 0)
+        return changed.length ? "Withdrew unchanged grants. Edited Wires remain." : "Approval grants revoked";
+      if (!active.length || (endsAt !== null && endsAt <= now)) return "No active grants from this approval";
+      return `${active.length} active · ${endsAt === null ? "see grants below" : "ends in " + countdown(endsAt - now)}`;
+    }
   }
 }
 
@@ -132,8 +134,6 @@ export interface ApprovalCardProps {
   readonly onAnswer: (input: AskAnswer) => void;
   readonly onRevoke: () => void;
   readonly onGo: (index: number) => void;
-  /** The matrix diff of an Ask that moves a card or Folder. */
-  readonly move?: ReactNode;
   /**
    * The parts of a first deploy (`ask.deploy`): Room, Wires, machine, env and the bar. The page loads them on their own
    * (`DeployAsk.tsx`), so the route-own code of a plain Ask stays small (bundle-guard.ts).
@@ -173,12 +173,11 @@ export function ApprovalCard({
   onAnswer,
   onRevoke,
   onGo,
-  move,
   deployOf,
 }: ApprovalCardProps) {
   const [picked, setChoice] = useState(() => initialChoice(ask));
   // Derived on each render, so live `ask.choices` never leave a stale or empty machine pick.
-  const choice = effectiveChoice(ask, picked);
+  const choice = ask.state.status === "approved" ? ask.state.choice : effectiveChoice(ask, picked);
   const status = statusAt(ask, now);
   const open = status === "pending" && !busy;
   const once = choice.duration === "once";
@@ -221,6 +220,16 @@ export function ApprovalCard({
       </a>
     </header>
   );
+  const grants = state.status === "approved" && state.wire.kind === "grants" ? state.wire.grants : null;
+  const revoke =
+    state.status === "approved" &&
+    state.byYou &&
+    grants?.active.length &&
+    (grants.endsAt === null || grants.endsAt > now) ? (
+      <Button variant="danger" className="ask-revoke" disabled={busy} onClick={onRevoke}>
+        {busy ? "Revoking…" : "Revoke now"}
+      </Button>
+    ) : null;
   const answered = status !== "pending" && (
     <div className="ask-answered">
       {state.status === "approved" && (
@@ -228,12 +237,29 @@ export function ApprovalCard({
           <strong>✓ APPROVED</strong>
           {!state.byYou && <span>Answered by {state.by}</span>}
           <span>{wireText(state.choice.duration, state.wire, now)}</span>
+          {state.job && <span>{state.job}</span>}
+          {grants?.details.map((line, index) => (
+            <span key={index}>{line}</span>
+          ))}
+          {grants?.changed.length ? <span>{grants.changed.length} edited separately</span> : null}
+          {grants?.remaining.map((line) => (
+            <span key={line}>{line}</span>
+          ))}
+          {grants?.revoked && !grants.remaining.length && (
+            <span>No other access found for these recipients on the reviewed targets.</span>
+          )}
+          {ask.deploy && revoke}
         </div>
       )}
       {state.status === "denied" && (
         <div className="stamp denied" role="status">
           <strong>✕ DENIED</strong>
           {!state.byYou && <span>Answered by {state.by}</span>}
+        </div>
+      )}
+      {status === "canceled" && (
+        <div className="stamp expired" role="status">
+          The caller canceled this request.
         </div>
       )}
       {status === "expired" && (
@@ -277,7 +303,7 @@ export function ApprovalCard({
   );
   const intro = (
     <>
-      <AskDoes ask={ask}>{move}</AskDoes>
+      <AskDoes ask={ask} />
       <AskSays ask={ask} />
       <AskWho ask={ask} />
     </>
@@ -322,7 +348,7 @@ export function ApprovalCard({
             size="lg"
             options={DURATION_OPTIONS}
             value={choice.duration}
-            disabled={!open}
+            disabled={!open || ask.oneUse === true || ask.caller.verifier === "everyone"}
             onChange={(duration) => setChoice({ ...choice, duration })}
           />
           <div className="label">Scope{once && <span className="ask-hint"> · for a Wire only</span>}</div>
@@ -359,11 +385,7 @@ export function ApprovalCard({
             <span className="clip">{preview}</span>
           </p>
         )}
-        {state.status === "approved" && state.byYou && state.wire.kind === "active" ? (
-          <Button variant="danger" className="ask-revoke" disabled={busy} onClick={onRevoke}>
-            {busy ? "Revoking…" : "Revoke now"}
-          </Button>
-        ) : (
+        {revoke ?? (
           <>
             <Button
               variant="danger"
@@ -379,7 +401,7 @@ export function ApprovalCard({
               disabled={!approvable}
               onClick={() => onAnswer(approveInput(ask, choice))}
             >
-              {busy ? "Approving…" : `Approve · ${DURATIONS[choice.duration].label}`}
+              {busy ? "Pending…" : `Approve · ${DURATIONS[choice.duration].label}`}
               {ask.needsPasskey && <Tag tone="plain">🔑 Passkey</Tag>}
             </Button>
           </>

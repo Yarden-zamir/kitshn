@@ -425,7 +425,7 @@ export async function runExec(
   rawInput: unknown,
   now: number,
   plugins: PluginRun,
-  approved: { readonly argsHash: string } | null = null,
+  approved: { readonly argsHash: string; readonly recheck?: (graph: Graph) => void } | null = null,
 ): Promise<OpOutcome> {
   const sql = storage.sql;
   const plan = planOf(sql, loadGraph(sql), caller, name, rawInput, now, plugins);
@@ -449,6 +449,7 @@ export async function runExec(
     if (scoped !== null) throw scoped;
   }
   if (approved !== null) {
+    approved.recheck?.(graph);
     // The text or the input changed since the Ask: a card title, the body of an Action, or the stored call itself.
     if (hash !== approved.argsHash)
       throw new OpFailure("refused", "Refused: the call is no longer the one that the Ask showed.");

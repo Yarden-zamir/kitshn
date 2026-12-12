@@ -152,6 +152,7 @@ export interface RoomRef {
   readonly name: string;
 }
 interface AskRef {
+  readonly effects: readonly string[];
   readonly id: string;
   readonly op: string;
   readonly text: string;
@@ -171,6 +172,7 @@ export async function readState(client: OpClient) {
       id: text(ask["id"]),
       op: text(ask["op"]),
       text: text(ask["text"]),
+      effects: Array.isArray(ask["effects"]) ? ask["effects"].map(text) : [],
       callerName: text(ask["callerName"]),
       approverName: text(ask["approverName"]),
     }));
@@ -1153,7 +1155,7 @@ export async function asks(remote: Remote, json: boolean) {
   const { myAsks, asksToAnswer } = await readState(remote.client);
   if (json) return void remote.io.out(JSON.stringify({ myAsks, asksToAnswer }));
   const line = (ask: AskRef) =>
-    `${ask.id}  ${ask.op}  ${ask.text}  (${ask.callerName} → ${ask.approverName})`;
+    `${ask.id}  ${ask.op}  ${ask.text}  (${ask.callerName} → ${ask.approverName})${ask.effects.map((line) => "\n    · " + line).join("")}`;
   remote.io.out(myAsks.length === 0 ? "Your Asks: none" : "Your Asks:");
   for (const ask of myAsks) remote.io.out(`  ${line(ask)}`);
   remote.io.out(asksToAnswer.length === 0 ? "To answer: none" : "To answer:");
@@ -1162,7 +1164,7 @@ export async function asks(remote: Remote, json: boolean) {
 
 /**
  * `kitshn asks wait <askId|link> [--timeout <s>]`: reads `ask.read` until the Ask is answered. Exits 0 when approved
- * (run the same command again), 1 when denied or expired, and 3 when it still waits at `--timeout`. Without
+ * (read the next instruction before retrying), 1 when denied or expired, and 3 when it still waits at `--timeout`. Without
  * `--timeout`, it reads until kitshn says the Ask is no longer pending, which kitshn says once the Ask expires.
  */
 export async function waitAsk(remote: Remote, value: string, timeoutMs: number | null, json: boolean) {

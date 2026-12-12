@@ -545,7 +545,7 @@ function outputOf(call: Call, newId: string, changeId: ChangeId, paused: boolean
     case "pause.set":
       return { paused };
     case "ask.answer":
-      return { wireId: null };
+      return {};
     case "ask.cancel":
       return {};
     default:

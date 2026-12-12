@@ -2,6 +2,7 @@
 // the category rules. Pure and free of `effect`, so the Worker filters with the same rules that the UI shows.
 import type {
   AskDuration,
+  OpOutput,
   AskState,
   Card,
   CardCapability,
@@ -50,6 +51,7 @@ const ACCESS_CHANGE_OPS: ReadonlySet<string> = new Set([
   "machine.reset-key",
   "pause.set",
   "ask.answer",
+  "ask.revoke",
 ]);
 
 export const FAILED_JOB_STATES: ReadonlySet<JobState> = new Set(["failed", "lost"]);
@@ -85,6 +87,7 @@ export const CHANGE_WORDS: Readonly<Record<string, string>> = {
   "subscriptions.update": "Changed the subscription",
   "subscriptions.delete": "Deleted the subscription",
   "ask.answer": "Approved a request",
+  "ask.revoke": "Withdrew approval grants",
   "change.undo": "Undid a change",
 };
 
@@ -188,7 +191,8 @@ interface HistoryBase {
   readonly roomId: string | null;
 }
 
-export interface LinkedAsk {
+type DecisionDetails = Partial<Pick<OpOutput<"ask.read">, "effects" | "grants" | "job">>;
+export interface LinkedAsk extends DecisionDetails {
   readonly askId: string;
   readonly op: string;
   readonly text: string;
@@ -219,7 +223,7 @@ export interface HistoryJobItem extends HistoryBase {
   readonly job: HistoryJob;
 }
 
-export interface HistoryAskItem extends HistoryBase {
+export interface HistoryAskItem extends HistoryBase, DecisionDetails {
   readonly kind: "ask";
   readonly askId: string;
   /** As a reader sees it: a pending Ask past its time reads `expired`. */

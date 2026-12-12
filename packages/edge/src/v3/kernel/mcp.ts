@@ -34,8 +34,7 @@ const CallParams = Schema.Struct({ name: Schema.String, arguments: Schema.option
 const DURATION_ARG = "_duration";
 
 const INSTRUCTIONS = `kitshn tools are the same ops as /op, under the same rule. A call that needs approval answers \
-with ok: false, askId and askUrl: share askUrl with a person, read ask.read { askId } until it is approved, then \
-retry the exact same call once. On a call that can need approval, add ${INTENT_ARG} (why you ask, shown to the \
+with ok: false, askId and askUrl: share askUrl with a person, read ask.read { askId } and follow its next instruction. Never retry an unconfirmed Job. On a call that can need approval, add ${INTENT_ARG} (why you ask, shown to the \
 approver) and ${DURATION_ARG} (${ASK_DURATIONS.join(", ")}: the window you want).`;
 
 /** A passkey session comes only from a person in the browser, so an MCP agent cannot retry on `/op/passkey/*`. */
@@ -185,7 +184,7 @@ function toolResult(result: AnyOpResult, askUrl: (askId: string) => string): obj
   let structured: object = result;
   if (!result.ok && "askId" in result) {
     const url = askUrl(result.askId);
-    const message = `Waiting for approval. Share ${url} with an approver. When ask.read { "askId": "${result.askId}" } says approved, retry this exact call (same tool, same arguments) once.`;
+    const message = `Waiting for approval. Share ${url} with an approver. When ask.read { "askId": "${result.askId}" } returns, follow its next instruction. Never retry an unconfirmed Job.`;
     structured = { ...result, state: "pending", askUrl: url, message };
   } else if (!result.ok && result.error.code === "passkey")
     structured = { ok: false, error: { code: "passkey", message: MCP_PASSKEY_MESSAGE } };

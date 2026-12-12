@@ -68,6 +68,8 @@ jobs:
       - run: pnpm --filter @kitshn/edge run build
         env:
           KITSHN_SHA: ${{ steps.source.outputs.commit }}
+      - run: pnpm --filter @kitshn/ui exec playwright install --with-deps chromium
+      - run: pnpm --filter @kitshn/ui exec node scripts/approval-performance.ts
       - name: The kitshn types build, and the .d.ts has no imports (K-801)
         working-directory: packages/kitshn
         run: |

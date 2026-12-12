@@ -69,7 +69,7 @@ describe("ApprovalCard", () => {
   it("pre-selects the requested duration and upgrades Once to a Wire in the preview", () => {
     renderCard(makeAsk({ requested: "once" }));
     expect(screen.getByRole("button", { name: "Once" }).getAttribute("aria-pressed")).toBe("true");
-    expect(preview()).toBe("Runs this call only. No Wire.");
+    expect(preview()).toBe("Approves this call once.");
     expect(screen.getByRole("button", { name: "Whole Room" })).toHaveProperty("disabled", true);
 
     press("1 hour");
@@ -220,7 +220,7 @@ describe("ApprovalCard", () => {
       renderCard(makeAsk({ requested: "1h", placeRunsOn: null, choices: [place("oracle-vps")] }));
       expect(preview()).toBe("claude-laptop gets compose.deploy on riffle and oracle-vps for 1h");
       press("Once");
-      expect(preview()).toBe("Runs this call only. No Wire.");
+      expect(preview()).toBe("Approves this call once.");
     });
 
     it("sends no choice on an Ask that picks no machine", () => {

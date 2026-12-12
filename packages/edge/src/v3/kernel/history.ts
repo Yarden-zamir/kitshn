@@ -32,7 +32,7 @@ import {
   type HistoryStatus,
   type LinkedAsk,
 } from "@kitshn/core/history";
-import { answersAsk, askState, decodeSpec } from "./asks.ts";
+import { decisionDetails, answersAsk, askState, decodeSpec } from "./asks.ts";
 import {
   decodePatch,
   hasDependents,
@@ -285,7 +285,7 @@ function safely<T>(read: () => T, fallback: T, what: string): T {
   }
 }
 
-function linkedAskOf(sql: SqlStorage, graph: Graph, summary: string): LinkedAsk | null {
+function linkedAskOf({ sql, graph, viewer, now }: HistoryContext, summary: string): LinkedAsk | null {
   const [, askId, duration] = summary.split(" ");
   if (askId === undefined || duration === undefined) return null;
   const ask = store.getAsk(sql, askId);
@@ -293,6 +293,7 @@ function linkedAskOf(sql: SqlStorage, graph: Graph, summary: string): LinkedAsk 
   const spec = safely(() => decodeSpec(ask.spec), null, `Ask ${askId}`);
   if (spec === null) return null;
   return {
+    ...decisionDetails(graph, ask, spec, viewer, now),
     askId,
     op: spec.op,
     text: spec.text,
@@ -329,7 +330,7 @@ function changeItems(
       const { cards, rooms, words } = patchTouches(graph, patch);
       const actorName = nameOf(graph, row.member);
       const op = changeOp(row.summary);
-      const linkedAsk = op === "ask.answer" ? linkedAskOf(sql, graph, row.summary) : null;
+      const linkedAsk = op === "ask.answer" ? linkedAskOf(context, row.summary) : null;
       const touches = touchesOf(graph, cards, rooms, [
         ...words,
         CHANGE_WORDS[op] ?? "",
@@ -508,6 +509,7 @@ function askItems(
       if (!inScope(scope, ask.caller, touches, `${spec.op} ${spec.text} ${spec.intent ?? ""} ${callerName}`))
         return null;
       return {
+        ...decisionDetails(graph, ask, spec, viewer, now),
         kind: "ask",
         key: `ask:${ask.id}`,
         at: ask.createdAt,

@@ -19,7 +19,15 @@ export function AskDoes({ ask, children }: { readonly ask: AskView; readonly chi
         <Tag tone="violet">{ask.level}</Tag>
       </div>
       <pre className="ask-cmd mono">{ask.command}</pre>
-      {children}
+      {ask.effects?.length ? (
+        <ul className="ask-effects" aria-label="What changes">
+          {ask.effects.map((line) => (
+            <li key={line}>{line}</li>
+          ))}
+        </ul>
+      ) : (
+        children
+      )}
     </section>
   );
 }

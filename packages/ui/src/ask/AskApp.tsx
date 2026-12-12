@@ -1,14 +1,5 @@
-import type { AskId, OpResult } from "@kitshn/core/client";
-import {
-  type ReactNode,
-  startTransition,
-  useEffect,
-  useOptimistic,
-  useReducer,
-  useRef,
-  useState,
-  useTransition,
-} from "react";
+import type { AskId, OpOutput, OpResult } from "@kitshn/core/client";
+import { startTransition, useEffect, useReducer, useRef, useState, useTransition } from "react";
 import { loginPromptAction, loginPromptText, useLoginPrompt } from "../lib/login-prompt.tsx";
 import { OpTransportError } from "../lib/op.ts";
 import { Button } from "../primitives/Button.tsx";
@@ -35,20 +26,21 @@ type Load =
   | { readonly status: "ready" }
   | { readonly status: "failed"; readonly message: string };
 
-const answerState = (input: AskAnswer, result: OpResult<"ask.answer"> | null, now: number): AskState => {
+const answerState = (input: AskAnswer, data: OpOutput<"ask.answer">): AskState => {
   if (input.answer === "deny") return { status: "denied", by: "you", byYou: true };
   const { askId: _askId, answer: _answer, choice: placeId, ...scopes } = input;
   const choice = { ...scopes, ...(placeId !== undefined && { selectedPlaceId: placeId }) };
   const approved = { status: "approved", by: "you", byYou: true, choice } as const;
-  if (result === null) return { ...approved, wire: { kind: input.duration === "once" ? "none" : "sending" } };
-  const wireId = result.ok ? result.data.wireId : null;
-  if (wireId === null) return { ...approved, wire: { kind: "none" } };
-  const ms = DURATIONS[input.duration].ms;
-  // The op output holds only the Wire id, so the end time is the local estimate of now + duration.
-  return { ...approved, wire: { kind: "active", id: wireId, endsAt: ms === null ? null : now + ms } };
+  return {
+    ...approved,
+    ...(data.job && { job: data.job }),
+    wire: data.grants
+      ? { kind: "grants", grants: data.grants }
+      : { kind: input.duration === "once" ? "none" : "unknown" },
+  };
 };
 
-const failure = (result: OpResult<"ask.answer"> | OpResult<"wire.delete">) =>
+const failure = (result: OpResult<"ask.answer">) =>
   result.ok
     ? null
     : "askId" in result
@@ -68,25 +60,20 @@ export function useNow(stepMs: number) {
 export interface AskAppProps {
   readonly askId: AskId;
   readonly source: AskSource;
-  /** What an Ask that moves a card or Folder does to access, as a matrix diff. null for any other Ask. */
-  readonly moveOf?: (ask: AskView, now: number) => ReactNode;
+  /** The map already owns this queue and its socket. */
+  readonly embedded?: readonly AskView[];
   /** The parts of a first deploy, which the page loads on their own. */
   readonly deployOf?: ApprovalCardProps["deployOf"];
 }
 
-export function AskApp({ askId, source, moveOf, deployOf }: AskAppProps) {
+export function AskApp({ askId, source, embedded, deployOf }: AskAppProps) {
   const [queue, dispatch] = useReducer(queueReducer, EMPTY_QUEUE);
   const [load, setLoad] = useState<Load>({ status: "loading" });
   const [notice, setNotice] = useState<Notice>(null);
   const [undoToast, setUndoToast] = useState<UndoToast>(null);
   const [busy, startBusy] = useTransition();
-  const [asks, addOptimistic] = useOptimistic(
-    queue.asks,
-    (list: readonly AskView[], change: { readonly id: AskId; readonly state: AskState }) =>
-      list.map((ask) =>
-        ask.id === change.id && ask.state.status === "pending" ? { ...ask, state: change.state } : ask,
-      ),
-  );
+  const asks = queue.asks;
+  const [sending, setSending] = useState<readonly AskId[]>([]);
   const undo = useRef<UndoWindow | null>(null);
   const now = useNow(1000);
   const loginPrompt = useLoginPrompt();
@@ -101,24 +88,35 @@ export function AskApp({ askId, source, moveOf, deployOf }: AskAppProps) {
       (error: unknown) => setLoad({ status: "failed", message: String(error) }),
     );
   };
-  useEffect(reload, [askId, source]);
+  useEffect(() => {
+    if (embedded === undefined) return reload();
+    const waiting = undo.current;
+    if (waiting && !embedded.some((a) => a.id === waiting.askId)) waiting.decide("undo");
+    dispatch({ type: "embedded", asks: embedded });
+    setLoad({ status: "ready" });
+  }, [askId, source, embedded]);
 
   useEffect(
     () =>
-      source.subscribe((ask) => {
-        dispatch({ type: "live", ask });
-        if (undo.current?.askId === ask.id && ask.state.status !== "pending") {
-          undo.current.decide("undo");
-          setNotice({ text: "Someone else answered this ask first." });
-        }
-      }),
-    [source],
+      embedded !== undefined
+        ? undefined
+        : source.subscribe((ask) => {
+            dispatch({ type: "live", ask });
+            if (undo.current?.askId === ask.id && ask.state.status !== "pending") {
+              undo.current.decide("undo");
+              setNotice({ text: "Someone else answered this ask first." });
+            }
+          }, askId),
+    [source, askId, embedded !== undefined],
   );
 
   useEffect(() => {
     const flush = () => undo.current?.decide("flush");
     window.addEventListener("pagehide", flush);
-    return () => window.removeEventListener("pagehide", flush);
+    return () => {
+      window.removeEventListener("pagehide", flush);
+      undo.current?.decide("undo");
+    };
   }, []);
 
   const unreached = (error: unknown, what: string) =>
@@ -126,24 +124,27 @@ export function AskApp({ askId, source, moveOf, deployOf }: AskAppProps) {
       text:
         error instanceof OpTransportError && error.status === 401
           ? error.message
-          : `The ${what} did not reach kitshn: ${String(error)}`,
+          : `Could not confirm the ${what}. Refresh before retrying.`,
     });
 
   const send = async (input: AskAnswer, passkey: boolean, keepalive: boolean) => {
     try {
+      setSending((list) => [...list, input.askId]);
       const result = await source.answer(input, { passkey, keepalive });
       const message = failure(result);
-      if (message === null) {
-        const state = answerState(input, result, Date.now());
-        startTransition(() => dispatch({ type: "answered", id: input.askId, state, now: Date.now() }));
+      if (result.ok) {
+        const state = answerState(input, result.data);
+        dispatch({ type: "answered", id: input.askId, state, now: Date.now() });
         return;
       }
       const passkeyRetry =
         !passkey && !result.ok && "error" in result && result.error.code === "passkey" ? input : undefined;
       // Not a transition: React holds a transition until every open action ends, such as the Undo window of another Ask.
-      setNotice({ text: message, ...(passkeyRetry ? { passkeyRetry } : {}) });
+      setNotice({ text: message!, ...(passkeyRetry ? { passkeyRetry } : {}) });
     } catch (error) {
       unreached(error, "answer");
+    } finally {
+      setSending((list) => list.filter((id) => id !== input.askId));
     }
   };
 
@@ -156,7 +157,6 @@ export function AskApp({ askId, source, moveOf, deployOf }: AskAppProps) {
     const login = source.preparePasskey?.() ?? null;
     setNotice(null);
     startBusy(async () => {
-      addOptimistic({ id: input.askId, state: answerState(input, null, Date.now()) });
       try {
         await login;
       } catch (error) {
@@ -176,14 +176,13 @@ export function AskApp({ askId, source, moveOf, deployOf }: AskAppProps) {
       answerWithPasskey(input);
       return;
     }
-    const optimistic = { id: input.askId, state: answerState(input, null, Date.now()) };
     // Outside the transition: an update inside an async action waits for the action to end.
     setUndoToast({
-      text: input.answer === "deny" ? "Denied" : `Approved · ${DURATIONS[input.duration].label}`,
+      text:
+        input.answer === "deny" ? "Denial queued" : `Approval queued · ${DURATIONS[input.duration].label}`,
       askId: input.askId,
     });
-    startTransition(async () => {
-      addOptimistic(optimistic);
+    void (async () => {
       const decision = await new Promise<Decision>((resolve) => {
         let remaining = UNDO_MS;
         let startedAt = Date.now();
@@ -220,19 +219,19 @@ export function AskApp({ askId, source, moveOf, deployOf }: AskAppProps) {
       // Not a transition: one would wait for the send below, and keep a dead Undo next to a login prompt.
       setUndoToast((current) => (current?.askId === input.askId ? null : current));
       if (decision !== "undo") await send(input, false, decision === "flush");
-    });
+    })();
   };
 
   const onRevoke = (ask: AskView) => {
-    if (ask.state.status !== "approved" || ask.state.wire.kind !== "active")
-      throw new Error(`revoke: ask ${ask.id} has no Wire`);
-    const wireId = ask.state.wire.id;
+    if (ask.state.status !== "approved") return;
     startBusy(async () => {
       try {
-        const result = await source.revoke(wireId);
-        const message = failure(result);
-        if (message === null) startTransition(() => dispatch({ type: "revoked", id: ask.id }));
-        else setNotice({ text: message });
+        let result = await source.revoke(ask.id);
+        if (!result.ok && "error" in result && result.error.code === "passkey")
+          result = await source.revoke(ask.id, true);
+        if (result.ok && result.data.grants)
+          dispatch({ type: "revoked", id: ask.id, grants: result.data.grants });
+        else setNotice({ text: failure(result) ?? "Could not confirm the revoke. Refresh before retrying." });
       } catch (error) {
         unreached(error, "revoke");
       }
@@ -249,7 +248,6 @@ export function AskApp({ askId, source, moveOf, deployOf }: AskAppProps) {
   const busyRef = useRef(false);
   busyRef.current = busy;
   // Check the passkey login before the click, and again on tab return, so one click opens the popup when it must.
-  // Read `serverAsk` (not optimistic `ask`) and skip while busy so clicking Approve never re-probes mid-flight.
   const wantsPasskey =
     (serverAsk?.state.status === "pending" && serverAsk.needsPasskey) || notice?.passkeyRetry !== undefined;
   useEffect(() => {
@@ -285,11 +283,10 @@ export function AskApp({ askId, source, moveOf, deployOf }: AskAppProps) {
         position={queue.index}
         total={asks.length}
         now={now}
-        busy={busy}
+        busy={busy || sending.includes(ask.id) || undoToast?.askId === ask.id}
         onAnswer={(input) => onAnswer(input, ask)}
         onRevoke={() => onRevoke(ask)}
         onGo={(index) => dispatch({ type: "go", index })}
-        move={moveOf?.(ask, now)}
         {...(deployOf === undefined ? {} : { deployOf })}
       />
     );

@@ -146,6 +146,7 @@ function ChangeView(props: HistoryDetailProps & { item: HistoryChangeItem }) {
         <section className="history-section" aria-label="Approved Ask">
           <span className="label">Approved Ask · {item.linkedAsk.duration}</span>
           <pre className="history-code mono">{item.linkedAsk.text}</pre>
+          <Review item={item.linkedAsk} />
           <span className="muted">
             Asked by{" "}
             <MemberRef
@@ -434,6 +435,24 @@ function JobView(props: HistoryDetailProps & { item: HistoryJobItem }) {
 
 // ── Ask ─────────────────────────────────────────────────────────────────────
 
+function Review({ item }: { item: Pick<HistoryAskItem, "effects" | "grants" | "job"> }) {
+  const grants = item.grants;
+  const lines = [
+    ...(item.effects ?? []),
+    ...(item.job ? [item.job] : []),
+    ...(grants?.revoked ? ["Approval grants withdrawn"] : []),
+    ...(grants?.details ?? []),
+    ...(grants?.changed.length ? ["Edited separately · " + grants.changed.length] : []),
+    ...(grants?.remaining ?? []),
+  ];
+  return lines.length ? (
+    <ul aria-label="Approval effects">
+      {lines.map((line, index) => (
+        <li key={index}>{line}</li>
+      ))}
+    </ul>
+  ) : null;
+}
 function AskView({ item, graph, nav }: HistoryDetailProps & { item: HistoryAskItem }) {
   const room = item.roomId === null ? undefined : graph.rooms.get(item.roomId as never);
   return (
@@ -443,6 +462,7 @@ function AskView({ item, graph, nav }: HistoryDetailProps & { item: HistoryAskIt
           Call · <span className="mono">{item.op}</span>
         </span>
         <pre className="history-code mono">{item.text}</pre>
+        <Review item={item} />
       </section>
       {item.intent !== null && (
         <div className="history-intent">
@@ -481,13 +501,13 @@ function AskView({ item, graph, nav }: HistoryDetailProps & { item: HistoryAskIt
         <Fact label="Created">{fullTime(item.at)}</Fact>
         <Fact label={item.state === "pending" ? "Expires" : "Expiry"}>{fullTime(item.expiresAt)}</Fact>
       </dl>
-      {item.state === "pending" && item.readable && (
+      {item.readable && (item.state === "pending" || item.grants?.active.length) ? (
         <div className="history-actions">
           <a className="btn sm primary" href={askHref(item.askId)} target="_blank" rel="noreferrer">
             Open Approval ↗
           </a>
         </div>
-      )}
+      ) : null}
     </div>
   );
 }

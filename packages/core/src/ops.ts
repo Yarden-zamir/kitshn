@@ -138,6 +138,16 @@ export interface OpDef<I extends Schema.Top, O extends Schema.Top> {
 
 export const defineOp = <I extends Schema.Top, O extends Schema.Top>(def: OpDef<I, O>): OpDef<I, O> => def;
 
+const ApprovalGrants = Schema.Struct({
+  wireIds: Schema.Array(WireId),
+  active: Schema.Array(WireId),
+  details: Schema.Array(Schema.String),
+  changed: Schema.Array(WireId),
+  remaining: Schema.Array(Schema.String),
+  endsAt: Schema.NullOr(Time),
+  revoked: Schema.Boolean,
+});
+
 const AskStatus = Schema.Struct({
   askId: AskId,
   state: Schema.Literals(ASK_STATES),
@@ -157,7 +167,11 @@ const AskStatus = Schema.Struct({
   answer: Schema.NullOr(
     Schema.Struct({ byName: Schema.String, duration: Schema.NullOr(Schema.Literals(ASK_DURATIONS)) }),
   ),
-  /** The approved call ran once already (K-1714), so a retry makes a new Ask. */
+  effects: Schema.Array(Schema.String),
+  review: Schema.NullOr(Schema.String),
+  grants: Schema.NullOr(ApprovalGrants),
+  job: Schema.NullOr(Schema.String),
+  /** The approval was consumed. This does not confirm execution. */
   used: Schema.Boolean,
   /** What the caller does next, in plain words. */
   next: Schema.String,
@@ -204,7 +218,10 @@ export const kernelOps = {
     output: Schema.Struct({ cardId: CardId, changeId: ChangeId }),
     description:
       "Create a card in a Room, optionally on a machine (placeId), with capabilities such as a workload or values_meta (a vault). An empty capabilities object makes a plain card.",
-    ask: { text: "create the card {name} with {capabilities} in the Room {roomId} on the machine {placeId}" },
+    ask: {
+      secret: ["capabilities"],
+      text: "create the card {name} with {capabilities} in the Room {roomId} on the machine {placeId}",
+    },
   }),
   "card.delete": defineOp({
     input: Schema.Struct({ cardId: CardId }),
@@ -236,7 +253,7 @@ export const kernelOps = {
     output: Changed,
     description:
       "Attach a capability to a card or replace its config, such as a workload, or the preview policy and the key metadata of values_meta (description, expiresAt, warnBeforeDays, rotateUrl, testAction, rotateAction per key). Capabilities with their own op (actions, data, proxy, place, repo, zone) change only through that op.",
-    ask: { text: "set the {capability} capability of the card {cardId} to {config}" },
+    ask: { secret: ["config"], text: "set the {capability} capability of the card {cardId} to {config}" },
   }),
   "card.remove_capability": defineOp({
     input: Schema.Struct({ cardId: CardId, capability: CapabilityKeySchema }),
@@ -355,9 +372,11 @@ export const kernelOps = {
   "ask.answer": defineOp({
     input: Schema.Union([
       Schema.Struct({ askId: AskId, answer: Schema.Literal("deny") }),
+      Schema.Struct({ askId: AskId, answer: Schema.Literal("revoke") }),
       Schema.Struct({
         askId: AskId,
         answer: Schema.Literal("approve"),
+        review: Schema.optionalKey(Schema.String),
         duration: Schema.Literals(ASK_DURATIONS),
         targetScope: Schema.Literals(["card", "room"]),
         opScope: Schema.Literals(["op", "level"]),
@@ -369,10 +388,12 @@ export const kernelOps = {
         wires: Schema.optionalKey(Schema.Array(ApprovedWireSchema).check(Schema.isMaxLength(30))),
       }),
     ]),
-    /** The Wire that a timed or permanent approval creates; null for `once` and `deny`. */
-    output: Schema.Struct({ wireId: Schema.NullOr(WireId) }),
+    output: Schema.Struct({
+      grants: Schema.optionalKey(ApprovalGrants),
+      job: Schema.optionalKey(Schema.String),
+    }),
     description:
-      "Approve or deny a pending Ask as its approver. An approval for longer than once also grants a Wire for that window.",
+      "Approve or deny a pending Ask as its approver. To withdraw all unchanged grants from your approval, send answer revoke with its askId. Check remaining access in grants.",
   }),
   "ask.cancel": defineOp({
     input: Schema.Struct({ askId: AskId }),
@@ -396,7 +417,7 @@ export const kernelOps = {
     input: Schema.Struct({ askId: AskId }),
     output: AskStatus,
     description:
-      "Read the state of an Ask (pending, approved, denied or expired), its approval link, and what to do next. Poll it after a call waits for approval: when it is approved, retry the exact same call once.",
+      "Read the state of an Ask (pending, approved, denied or expired), its approval link, and what to do next. Read next before retrying. An approval can already have started a Job. Send review with ask.answer to bind the displayed choices.",
     read: "caller",
   }),
   "change.undo": defineOp({
@@ -433,7 +454,7 @@ export interface OpError {
 /** The answer of `/op/<name>`: the output, an Ask to wait on, or an error. */
 export type OpResult<K extends OpName> =
   | { readonly ok: true; readonly data: OpOutput<K> }
-  | { readonly ok: false; readonly askId: AskIdType }
+  | { readonly ok: false; readonly askId: AskIdType; readonly continuation?: string }
   | { readonly ok: false; readonly error: OpError };
 
 export const opNames = Object.keys(kernelOps) as OpName[];

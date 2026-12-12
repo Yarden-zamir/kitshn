@@ -4098,7 +4098,10 @@ describe("exec ops, Passes and Sessions (#401)", () => {
       expect(asked.status).toBe(202);
       const askId = (asked.body as { askId?: string }).askId;
       expect(daemon.messages.some((message) => message.type === "job-start")).toBe(false);
-      expect((await approveOnce(askId)).body).toEqual({ ok: true, data: { wireId: null } });
+      expect((await approveOnce(askId)).body).toEqual({
+        ok: true,
+        data: { job: expect.stringMatching(/^Job .+ started/) },
+      });
       const started = await daemon.next("job-start");
       expect(started).toMatchObject({ spec: { kind: "run", argv: ["backup.sh"], env: {} }, wait: null });
       // The approval was the call: the same call again makes a new Ask.
@@ -4118,8 +4121,12 @@ describe("exec ops, Passes and Sessions (#401)", () => {
       }
       const refused = await approveOnce((next.body as { askId?: string }).askId);
       expect(refused.status).toBe(503);
+      // This fixture rotates the machine key on reconnect. The old approval cannot target the replacement.
       daemon = await execDaemon();
-      expect((await approveOnce((next.body as { askId?: string }).askId)).status).toBe(200);
+      expect((await approveOnce((next.body as { askId?: string }).askId)).status).toBe(403);
+      const fresh = await op("partner", "exec.run", { ...call, argv: ["other.sh"] });
+      expect(fresh.status).toBe(202);
+      expect((await approveOnce((fresh.body as { askId?: string }).askId)).status).toBe(200);
       expect(await daemon.next("job-start")).toMatchObject({ spec: { argv: ["other.sh"] } });
     } finally {
       await dropWires();
@@ -4127,6 +4134,28 @@ describe("exec ops, Passes and Sessions (#401)", () => {
     }
   });
 
+  it("preserves the approved decision without claiming a Job start after a lost acknowledgement", async () => {
+    const daemon = await execDaemon();
+    daemon.onRequest(() => new Error("private machine error"));
+    await askingWires(["exec.run"]);
+    try {
+      const asked = await op("partner", "exec.run", { cardId: "vps-1", argv: ["backup.sh"], detach: true });
+      const askId = (asked.body as { askId?: string }).askId;
+      const job = "Start unconfirmed. Check Jobs before retrying.";
+      expect((await approveOnce(askId)).body).toEqual({ ok: true, data: { job } });
+      expect((await op("partner", "ask.read", { askId })).body.data).toMatchObject({
+        state: "approved",
+        used: true,
+        job,
+        next: job,
+      });
+      expect((await approveOnce(askId)).status).not.toBe(200);
+      expect(daemon.messages.filter((m) => m.type === "job-start")).toHaveLength(1);
+    } finally {
+      await dropWires();
+      daemon.socket.close();
+    }
+  });
   it("closes the Sessions of a Job whose Wire goes away, and every Session in a lockdown", async () => {
     const daemon = await execDaemon();
     await inObject((sql) =>

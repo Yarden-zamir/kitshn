@@ -15,6 +15,7 @@ import {
   previewLink,
   PRIVATE_ROOM_ID,
   jsonSchemaProblem,
+  type AskId,
   type ApprovedRoom,
   type ApprovedWire,
   callerLeaves,
@@ -65,7 +66,7 @@ import { KERNEL_NAMESPACES } from "@kitshn/core";
 import { sqlValues, sqlWorkerScriptOwners } from "../plugins/sql.ts";
 import { Writer } from "./changes.ts";
 import { writeDeployedCapability } from "./capability-hooks.ts";
-import { commit } from "./op.ts";
+import { commit, spendApproval, recordApprovalGrants } from "./op.ts";
 import { recipeByCard, recipeByRepo, recipeByRepoId, saveRecipe, RECIPE_KIND } from "./recipes.ts";
 import { cardRooms, defaultWires, resolveSuggest, wireGrant, writeRoom, writeWires } from "./suggest.ts";
 import type { AskSpec } from "./asks.ts";
@@ -607,10 +608,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             envSummary: input.envSummary ?? [],
           };
           // The approval binds the whole suggestion, so a recipe that suggests something else asks again.
-          const bind = {
-            suggest: input.suggest ?? null,
-            ...(input.releaseDigest === undefined ? {} : { releaseDigest: input.releaseDigest }),
-          };
+          const bind = input;
           // The first hostname is the address of the card, so the order stays; the Ask text sorts them.
           const hostnames = [...new Set(input.hostnames.map((host) => host.toLowerCase()))];
           const runsOn = input.runsOn;
@@ -632,6 +630,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             `hostnames: ${hostnames.toSorted().join(", ") || "none"}${suggested}`;
           let placeId: CardId | null = null;
           let answer: AskSpec["answer"] = null;
+          let approvalId: AskId | undefined;
           // A new hostname needs `use` on its zone card: in the same gate, so one Ask covers the whole first deploy.
           const zoneNeeds = config.zoneRequirements?.({ cardId, hostnames }, ENSURE_OP) ?? [];
           if (onEdge) {
@@ -644,10 +643,12 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               ...(repoRun === undefined ? {} : { repoRun }),
               deploy,
               bind,
+              deferUse: true,
               ...(caller.noAsk ? { noAsk: true } : {}),
               now,
             });
             answer = gated.answer;
+            approvalId = gated.approvalId;
             placeId = PLACE_EDGE_ID;
           } else {
             const candidates = matchingPlaces(graph, runsOn, config.machineStatus);
@@ -679,10 +680,12 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               ...(repoRun === undefined ? {} : { repoRun }),
               deploy,
               bind,
+              deferUse: true,
               ...(caller.noAsk ? { noAsk: true } : {}),
               now,
             });
             answer = gated.answer;
+            approvalId = gated.approvalId;
             placeId = gated.chosenPlaceId ?? direct?.id ?? askedPlace?.id ?? null;
             if (placeId === null)
               throw new PluginError(
@@ -792,6 +795,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           };
           // One transaction: the new Room, the new Members, the card and its Wires land together, or none does.
           const finalRoomId = storage.transactionSync(() => {
+            if (approvalId) spendApproval(sql, approvalId, now);
             const writer = new Writer(sql);
             const placed = writeRoom(writer, current, room, roomId);
             writer.card(cardId, {
@@ -820,6 +824,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               endsAt: null,
             });
             skipped.push(...writeWires(sql, writer, current, { cardId, wires, now }));
+            if (approvalId) recordApprovalGrants(sql, approvalId, writer, now);
             commit(sql, writer, caller.memberId, `${ENSURE_OP} ${cardId}`, now, null);
             return placed;
           });

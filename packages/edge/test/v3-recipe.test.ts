@@ -826,6 +826,16 @@ describe("the suggest of a first deploy (K-819)", () => {
         ].sort(),
       );
     });
+    const read = await data(object, ana, "ask.read", { askId });
+    expect(read).toMatchObject({ grants: { wireIds: expect.arrayContaining([expect.any(String)]) } });
+    expect((read["grants"] as { wireIds: string[] }).wireIds).toHaveLength(3);
+    expect(await data(object, ana, "ask.answer", { askId, answer: "revoke" })).toMatchObject({
+      grants: { active: [], revoked: true },
+    });
+    await inDb(object, (sql) => {
+      expect(getCard(sql, shopCard)).not.toBeNull();
+      expect([...loadGraph(sql).wires.values()].filter((w) => w.targetId === shopCard)).toEqual([]);
+    });
   });
 
   it("puts the card in an existing Room that the approver picks, with no Wires when the approver keeps none", async () => {
@@ -844,7 +854,7 @@ describe("the suggest of a first deploy (K-819)", () => {
     });
   });
 
-  it("skips an approved Wire whose Member or approver is deleted before the deploy writes it", async () => {
+  it("requires fresh consent when an approved Member or approver disappears", async () => {
     const object = await seed();
     const askId = (await op(object, shop, "deploy.ensure_card", input)).body.askId!;
     const approved = (who: Record<string, unknown>, asks: string | null) => ({
@@ -867,26 +877,13 @@ describe("the suggest of a first deploy (K-819)", () => {
     for (const memberId of ["bob", "family"])
       expect((await op(object, ana, "member.delete", { memberId })).body.ok).toBe(true);
 
-    expect(await data(object, shop, "deploy.ensure_card", input)).toMatchObject({
-      created: true,
-      skipped: [
-        "the Wire for Family: no Member named Family",
-        "the Wire for Nobody: no Member named Nobody",
-        "the Wire for bob: No Member bob.",
-        "the Wire for carol@example.com: No Member family to ask.",
-      ],
-    });
-    await inDb(object, (sql) => {
-      const graph = loadGraph(sql);
-      expect(findLeaf(graph, "person", "carol@example.com")).toBeNull();
-      const whos = [...graph.wires.values()]
-        .filter((each) => each.targetId === shopCard)
-        .map((each) => each.who);
-      expect(whos.sort()).toEqual(["eve", "repo:acme/shop"]);
-    });
+    const retry = await op(object, shop, "deploy.ensure_card", input);
+    expect(retry.status).toBe(202);
+    expect(retry.body.askId).not.toBe(askId);
+    expect(await inDb(object, (sql) => getCard(sql, shopCard))).toBeNull();
   });
 
-  it("refuses with invalid when the approved Room is deleted before the deploy replays", async () => {
+  it("asks again when the approved Room is deleted before the deploy replays", async () => {
     const object = await seed();
     const made = await data(object, ana, "room.create", { name: "Spare", parentRoomId: null });
     const spareId = made["roomId"] as string;
@@ -897,8 +894,8 @@ describe("the suggest of a first deploy (K-819)", () => {
     expect((await op(object, ana, "room.delete", { roomId: spareId })).body.ok).toBe(true);
 
     const replay = await op(object, shop, "deploy.ensure_card", input);
-    expect(replay.status).toBe(400);
-    expect(replay.body.error).toMatchObject({ code: "invalid", message: expect.stringContaining(spareId) });
+    expect(replay.status).toBe(202);
+    expect(replay.body.askId).not.toBe(askId);
   });
 
   it("refuses room and wires on an Ask that is no first deploy, and a Wire for a Member that does not exist", async () => {

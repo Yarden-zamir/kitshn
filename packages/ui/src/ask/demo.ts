@@ -1,6 +1,6 @@
 // The `?demo=1` fixture: a queue of Asks, the pending moves of the demo map and a fake Worker, so the route runs
 // with no backend.
-import type { AskId, CardId, ChangeId, MemberId, RoomId, WireId } from "@kitshn/core/client";
+import type { AskId, CardId, MemberId, RoomId, WireId } from "@kitshn/core/client";
 import { DURATIONS, type AskView } from "./model.ts";
 import { demoDeployAsks } from "./demo-deploy.ts";
 import { answerDemoAsk, readDemoQueue, unanswered } from "./demo-queue.ts";
@@ -98,7 +98,7 @@ export function demoAsks(now: number): AskView[] {
         by: "dana@example.com",
         byYou: false,
         choice: { duration: "24h", targetScope: "card", opScope: "op" },
-        wire: { kind: "active", id: "wire-dana" as WireId, endsAt: now + (DURATIONS["24h"].ms ?? 0) },
+        wire: { kind: "unknown" },
       },
     },
   ];
@@ -122,6 +122,7 @@ function moveAsk(
     card: { id: cardRef.id as CardId, name: cardRef.name },
     room: { id: from.id as RoomId, name: from.name },
     op: "card.move",
+    effects: [`${from.name} → ${toRoomId}`],
     level: "control",
     command: `card.move ${JSON.stringify({ cardId: cardRef.id, toRoomId })}`,
     intent,
@@ -210,11 +211,41 @@ export function demoSource({ moves = true }: { readonly moves?: boolean } = {}):
       await wait();
       const timed = input.answer === "approve" && input.duration !== "once";
       wires += 1;
-      return { ok: true, data: { wireId: timed ? (`wire-demo-${wires}` as WireId) : null } };
+      const ids = [`wire-demo-${wires}` as WireId];
+      const ms = timed ? DURATIONS[input.duration].ms : null;
+      return {
+        ok: true,
+        data: timed
+          ? {
+              grants: {
+                wireIds: ids,
+                active: ids,
+                changed: [],
+                details: [],
+                remaining: [],
+                endsAt: ms === null ? null : Date.now() + ms,
+                revoked: false,
+              },
+            }
+          : {},
+      };
     },
     async revoke() {
       await wait();
-      return { ok: true, data: { changeId: `change-demo-${Date.now()}` as ChangeId } };
+      return {
+        ok: true,
+        data: {
+          grants: {
+            wireIds: [],
+            active: [],
+            changed: [],
+            details: [],
+            remaining: [],
+            endsAt: null,
+            revoked: true,
+          },
+        },
+      };
     },
     subscribe: () => () => {},
   };
