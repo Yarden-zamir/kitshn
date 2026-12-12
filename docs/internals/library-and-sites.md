@@ -1,6 +1,6 @@
 # Library, files and sites
 
-The Worker serves pages and files itself, and machines serve live sites through their tunnels. This file holds the rules of the library (K-10xx) and of files and sites (K-11xx).
+The Worker serves the page and file libraries. [Site releases](deploys.md#site-moves-and-recovery) use a separate revision model. [Active Sites](../v3/architecture.md#15-active-sites) share routes and data rules across the edge, machines and local trials.
 
 ## Pages and files
 
@@ -11,8 +11,8 @@ The Worker serves pages and files itself, and machines serve live sites through 
   - The bootstrap makes the login applications and never changes their policies later (K-1205).
 - **K-1102** The Worker serves files at `files.<zone>`, with the checks of K-1004.
 - **K-1116** The page library and the file library each have their own host of the zone. A page or a file opens over HTTPS only: plain HTTP gets a 308 to HTTPS. kitshn sends no HSTS, because browsers keep it and the owner cannot take it back.
-- **K-1117** R2 keeps two slots of each item, and the database names the one that serves. An update writes the other slot and then makes it current, so a failed upload leaves the served bytes as they were.
-- **K-1123** The CLI uploads a folder of files as Workers static assets through the direct upload flow, with an upload session that kitshn opens.
+- **K-1117** R2 keeps two slots of each library item, and the database names the one that serves. An update writes the other slot and then makes it current, so a failed upload leaves the served bytes as they were.
+- **K-1123** For Worker assets, the CLI uses a direct upload session that kitshn opens. A Site uses its own release path.
 - **K-1129** A file or a folder that starts with a dot, such as `.git` and `.env`, is never part of a site, from the CLI or from the browser.
 
 ## Live sites and the offline page

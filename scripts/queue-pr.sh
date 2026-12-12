@@ -1,47 +1,75 @@
 #!/usr/bin/env bash
-# Put PR <n> into auto-merge / the GitHub merge queue. When required checks pass and a merge queue is enabled
-# on the base branch but no queue entry appears within 30 s, calls GraphQL enqueuePullRequest directly.
-# Usage: scripts/queue-pr.sh <pr number>
-# Exit 0 when auto-merge is enabled, queued, or merged; exit 1 on closed/draft PR or failed checks.
-# Called by: agents and the coordinator (.claude/skills/kitshn-pr-flow/SKILL.md).
+# Ask GitHub to merge only the reviewed head. Re-read acceptance even if the request loses its response.
 set -euo pipefail
-n="${1:?usage: scripts/queue-pr.sh <pr number>}"
-fail() { echo "queue-pr: PR $n: $*" >&2; exit 1; }
-entry() {
-  gh api graphql -f query="query { node(id: \"$id\") { ... on PullRequest { mergeQueueEntry { state position } } } }" \
-    -q '.data.node.mergeQueueEntry | select(.) | "\(.state) position \(.position)"'
+if [[ $# != 2 || ! $1 =~ ^[1-9][0-9]*$ || ! $2 =~ ^[0-9a-f]{40}$ ]]; then
+  echo "usage: scripts/queue-pr.sh <pull request number> <reviewed head SHA>" >&2
+  exit 2
+fi
+number=$1
+expected=$2
+
+# One snapshot binds each observation to the head. Partial GraphQL results are not evidence.
+# GitHub and jq bind the variables in the queries.
+# shellcheck disable=SC2016
+observe() {
+  local snapshot
+  snapshot=$(gh api graphql -F owner='{owner}' -F repo='{repo}' -F number="$number" -f query='
+    query($owner: String!, $repo: String!, $number: Int!) {
+      repository(owner: $owner, name: $repo) {
+        pullRequest(number: $number) {
+          id url state isDraft headRefOid isMergeQueueEnabled
+          statusCheckRollup { state }
+          autoMergeRequest { enabledAt }
+          mergeQueueEntry { state headCommit { oid } }
+        }
+      }
+    }' | jq -er --arg head "$expected" '
+      if .errors then error("GitHub returned errors") else .data.repository.pullRequest end |
+      (if .headRefOid != $head then error("missing or changed pull request head")
+      elif .state == "MERGED" then "merged"
+      elif .state != "OPEN" or .isDraft != false then error("not an open, ready pull request")
+      elif .statusCheckRollup.state as $checks | (["PENDING","EXPECTED","SUCCESS"] | index($checks)) == null
+        then error("failed or unknown checks")
+      elif .mergeQueueEntry != null then
+        .mergeQueueEntry |
+        if .headCommit.oid != $head then error("missing or changed queue head")
+        elif .state as $state | (["QUEUED","AWAITING_CHECKS","MERGEABLE","LOCKED"] | index($state)) == null
+          then error("unmergeable or unknown queue entry")
+        else "queued" end
+      elif (.autoMergeRequest.enabledAt | type == "string" and length > 0) then "auto-merge"
+      elif .autoMergeRequest != null or (has("autoMergeRequest") and has("mergeQueueEntry") | not)
+        then error("incomplete merge state")
+      elif .statusCheckRollup.state != "SUCCESS" then "pending"
+      elif .isMergeQueueEnabled == true then "enqueue"
+      elif .isMergeQueueEnabled == false then "merge"
+      else error("unknown merge queue policy")
+      end) as $action | [$action, .id, .url] | @tsv')
+  read -r action id url <<< "$snapshot"
+  [[ -n "$id" && -n "$url" ]] || exit 1
+  case "$action" in
+    merged|queued|auto-merge) echo "$url at $expected: $action"; exit 0 ;;
+  esac
 }
 
-read -r id state draft base < <(gh pr view "$n" --json id,state,isDraft,baseRefName -q '"\(.id) \(.state) \(.isDraft) \(.baseRefName)"')
-[[ "$state" == OPEN ]] || fail "state $state"
-[[ "$draft" == false ]] || fail "is a draft; run gh pr ready $n first"
-if e="$(entry)" && [[ -n "$e" ]]; then echo "queue-pr: PR $n queued: $e"; exit 0; fi
-
-# Enable auto-merge; if the repo/branch has no merge queue and auto-merge is disabled, report clearly.
-if ! gh pr merge "$n" --auto --merge >/dev/null 2>&1; then
-  gh pr merge "$n" --auto >/dev/null 2>&1 || true
-fi
-
-buckets="$(gh pr checks "$n" --required --json bucket -q '[.[].bucket] | unique | join(",")' 2>/dev/null || true)"
-case "$buckets" in
-  "") echo "queue-pr: PR $n (base $base): auto-merge requested; no required checks reported yet"; exit 0 ;;
-  *fail*|*cancel*) fail "required checks failed ($buckets): gh pr checks $n" ;;
-  *pending*) echo "queue-pr: PR $n (base $base): auto-merge on, required checks still running"; exit 0 ;;
+observe
+# shellcheck disable=SC2016
+case "$action" in
+  enqueue)
+    gh api graphql -f id="$id" -f head="$expected" -f query='
+      mutation($id: ID!, $head: GitObjectID!) {
+        enqueuePullRequest(input: {pullRequestId: $id, expectedHeadOid: $head}) { clientMutationId }
+      }' >/dev/null || echo "Could not confirm enqueue request." >&2 ;;
+  pending)
+    # gh pr merge --auto can merge immediately when the branch has no required checks.
+    gh api graphql -f id="$id" -f head="$expected" -f query='
+      mutation($id: ID!, $head: GitObjectID!) {
+        enablePullRequestAutoMerge(input: {pullRequestId: $id, expectedHeadOid: $head}) { clientMutationId }
+      }' >/dev/null || echo "Could not confirm auto-merge request." >&2 ;;
+  merge)
+    gh pr merge "$number" --auto --merge --match-head-commit "$expected" >/dev/null ||
+      echo "Could not confirm merge request." >&2 ;;
+  *) exit 1 ;;
 esac
-
-# Check if base branch has a merge queue; if so, ensure an entry appears.
-has_queue="$(gh api graphql -f query="query { node(id: \"$id\") { ... on PullRequest { baseRepository { mergeQueue(branch: \"$base\") { id } } } } }" \
-  -q '.data.node.baseRepository.mergeQueue.id // ""' 2>/dev/null || true)"
-if [[ -z "$has_queue" ]]; then
-  echo "queue-pr: PR $n (base $base): required checks passed (no merge queue on $base)"
-  exit 0
-fi
-
-for _ in 1 2 3 4 5 6; do
-  e="$(entry)"; [[ -n "$e" ]] && { echo "queue-pr: PR $n queued: $e"; exit 0; }
-  sleep 5
-done
-echo "queue-pr: PR $n: checks passed but no queue entry after 30 s; adding via enqueuePullRequest"
-gh api graphql -f query="mutation { enqueuePullRequest(input: {pullRequestId: \"$id\"}) { clientMutationId } }" >/dev/null
-e="$(entry)"; [[ -n "$e" ]] || fail "still no queue entry after enqueuePullRequest"
-echo "queue-pr: PR $n queued: $e"
+observe
+echo "$url at $expected: GitHub confirmed no queue entry, auto-merge or merge." >&2
+exit 1

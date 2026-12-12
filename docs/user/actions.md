@@ -37,7 +37,9 @@ export default defineApps({
 
 `kitshn deploy` sends the whole set with `actions.configure`, so an Action that you drop from the recipe leaves the card too.
 
-The fields of a command `action()`:
+Run the example with `kitshn do nas backup`. Use `kitshn op actions.schedules '{"cardId":"nas"}'` to check the next run, last result and health. A scheduled or triggered Job uses the rights of the Member who defined the Action. A manual Job uses the caller’s rights. A scheduled or triggered Action takes no params. Use `trigger` for `login`, `wake` or `webhook`.
+
+### Command fields
 
 | Field | What it does |
 | --- | --- |
@@ -80,6 +82,10 @@ export default defineApps({
 });
 ```
 
+Use `{secret:KEY}` or `{value:KEY}` from this card in headers or a POST body. Keep secrets out of URLs. Only `webhook` can trigger an HTTP Action. Subscribe to `action.failed` and `action.recovered` for health changes.
+
+### HTTP fields
+
 | Field | What it does |
 | --- | --- |
 | `kind` | `"http"`. |
@@ -106,6 +112,7 @@ An `http` Action takes no `run`, `service`, `params`, `cwd` or `secrets`, and a 
 kitshn reads at most 64 KiB of the answer, and never stores it. An error text, a Job summary or the health of the Action never holds a key that the Action sent: kitshn cuts each secret and value of at least 4 characters out first.
 
 Each run is a Job of the card, on `place-edge`. Its summary says how it ended, such as `HTTP 200.` or `HTTP 401, expected 200 to 299.`; it has no other output. A manual run answers at once with that line and an exit code of 0 (passed) or 1 (failed).
+
 ## Define Actions without a recipe
 
 Call `actions.configure` with the card and the full set of Actions. Send `null` or `{}` to remove them all.
@@ -122,7 +129,7 @@ kitshn op actions.configure '{
 }'
 ```
 
-Who may define Actions:
+### Who can define Actions
 
 - The caller needs `control` on the card.
 - A host Action runs a command on the machine, so the caller also needs `exec.run` or full `control` on the machine.

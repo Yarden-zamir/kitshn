@@ -1,5 +1,6 @@
 // The ops of events, subscriptions and deliveries (docs/v3/architecture.md section 1.6). The Worker decodes every
 // input with these schemas; the UI and the CLI import only the types, through `@kitshn/core/client`.
+import { EXECUTION_STATES, EXECUTION_TARGETS, EXECUTION_ORIGINS } from "./jobs.ts";
 import { Schema } from "effect";
 import { EVENT_TYPES, EventEnvelopeSchema } from "./events.ts";
 import { CAPABILITY_CONFIG_MAX_CHARS } from "./capability-config.ts";
@@ -48,12 +49,24 @@ const OpInput = Schema.Record(Schema.String, Schema.Json).check(
   }),
 );
 
+// The CLI fills the revision after it compiles the recipe. Only a bound callback can reach a machine.
+export const CALLBACK_REVISION = /^[0-9a-f]{40}$/;
+const Revision = Schema.String.check(Schema.isPattern(CALLBACK_REVISION));
+const CommandHandler = Schema.Struct({ kind: Schema.Literal("command"), run: CommandRun });
+const RecipeHandler = Schema.Struct({
+  kind: Schema.Literal("recipe"),
+  repo: CardId,
+  export: Field,
+  revision: Schema.optionalKey(Revision),
+});
+export const MachineHandlerSchema = Schema.Union([
+  CommandHandler,
+  Schema.Struct({ ...RecipeHandler.fields, revision: Revision }),
+]);
+export type MachineHandler = typeof MachineHandlerSchema.Type;
 export const HandlerSchema = Schema.Union([
-  Schema.Struct({
-    kind: Schema.Literal("command"),
-    run: CommandRun,
-  }),
-  Schema.Struct({ kind: Schema.Literal("recipe"), repo: CardId, export: Field }),
+  CommandHandler,
+  RecipeHandler,
   Schema.Struct({ kind: Schema.Literal("op"), op: OpName, input: OpInput }),
 ]);
 export type Handler = typeof HandlerSchema.Type;
@@ -82,6 +95,7 @@ export type SubscriptionNotify = (typeof SUBSCRIPTION_NOTIFY)[number];
 /** The vault cards whose keys a machine handler gets as variables. */
 export const MAX_SUBSCRIPTION_SECRETS = 10;
 
+const RecipeSource = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200));
 /** What a subscription reacts to and how its deliveries run. */
 export const SubscriptionSpecSchema = Schema.Struct({
   on: EventTypeSchema,
@@ -156,14 +170,16 @@ export const SubscriptionSpecSchema = Schema.Struct({
        * Which recipe of `repo`: `owner/name` of a GitHub repo, or the folder of a local `kitshn apply`. Two recipes
        * applied on one machine keep each other's subscriptions.
        */
-      source: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
+      source: RecipeSource,
       name: Field,
     }),
   ),
 });
 export type SubscriptionSpec = typeof SubscriptionSpecSchema.Type;
 
+const Version = Schema.Int.check(Schema.isGreaterThan(0));
 const SubscriptionView = Schema.Struct({
+  version: Version,
   id: Id,
   owner: Schema.String,
   spec: SubscriptionSpecSchema,
@@ -171,7 +187,28 @@ const SubscriptionView = Schema.Struct({
   updatedAt: Time,
 });
 
+/** The same observation for a Job or one lease. No command, environment or process output. */
+export const ExecutionSchema = Schema.Struct({
+  id: Schema.String,
+  attempt: Version,
+  owner: Schema.NullOr(CardId),
+  authority: Schema.String,
+  revision: Schema.NullOr(Revision),
+  target: Schema.Literals(EXECUTION_TARGETS),
+  commandId: Schema.NullOr(Schema.String),
+  parentExecutionId: Schema.NullOr(Schema.String),
+  origin: Schema.Literals(EXECUTION_ORIGINS),
+  state: Schema.Literals(EXECUTION_STATES),
+  log: Schema.Literals(["jobs.output", "summary", "delivery"]),
+  startedAt: Time,
+  endedAt: Schema.NullOr(Time),
+});
+export type Execution = typeof ExecutionSchema.Type;
+
 const DeliveryView = Schema.Struct({
+  subscriptionVersion: Version,
+  target: Schema.Literals(EXECUTION_TARGETS),
+  executions: Schema.Array(ExecutionSchema),
   id: Id,
   subscriptionId: Id,
   event: EventEnvelopeSchema,
@@ -296,6 +333,20 @@ export const eventOps = {
     description:
       "Subscribe to an event of a card or of every card of a Room. Needs event:<type> at the level of the event on the subject; a command or recipe handler needs exec.run on at least one machine of runOn, and an op handler runs in kitshn as you.",
   }),
+  "subscriptions.replace": defineEventOp({
+    input: Schema.Struct({
+      repo: CardId,
+      source: RecipeSource,
+      expected: Schema.Array(Schema.Struct({ id: Id, version: Version })).check(
+        Schema.isMaxLength(MAX_SUBSCRIPTIONS_PER_MEMBER),
+      ),
+      keep: Schema.Array(Id).check(Schema.isUnique(), Schema.isMaxLength(MAX_SUBSCRIPTIONS_PER_MEMBER)),
+      specs: Schema.Array(SubscriptionSpecSchema).check(Schema.isMaxLength(MAX_SUBSCRIPTIONS_PER_MEMBER)),
+    }),
+    output: Schema.Struct({ changed: Count }),
+    description:
+      "Replace your recipe subscriptions together. Supply the ids and versions from subscriptions.list and keep the ids of skipped apps.",
+  }),
   "subscriptions.update": defineEventOp({
     input: Schema.Struct({ subscriptionId: Id, spec: SubscriptionSpecSchema }),
     output: Schema.Struct({}),
@@ -305,7 +356,7 @@ export const eventOps = {
     input: Schema.Struct({ subscriptionId: Id }),
     output: Schema.Struct({}),
     description:
-      "Delete a subscription and its open deliveries: your own, or one about a card or Room that you control.",
+      "Retire a subscription and fence its open deliveries: your own, or one about a card or Room that you control.",
     lowersAccess: true,
   }),
   "subscriptions.list": defineEventOp({
@@ -337,7 +388,7 @@ export const eventOps = {
     lowersAccess: true,
   }),
   "deliveries.claim": defineEventOp({
-    input: Schema.Struct({}),
+    input: Schema.Struct({ pinnedRecipes: Schema.optionalKey(Schema.Boolean) }),
     output: Schema.Struct({
       delivery: Schema.NullOr(
         Schema.Struct({
@@ -345,7 +396,8 @@ export const eventOps = {
           attempt: Schema.Int.check(Schema.isGreaterThan(0)),
           leaseUntil: Time,
           event: EventEnvelopeSchema,
-          handler: HandlerSchema,
+          handler: MachineHandlerSchema,
+          execution: ExecutionSchema,
           checkpoint: Schema.NullOr(Schema.Json),
           /** The handler needs `deliveries.credentials`: its subscription names `secrets`, or it is a `recipe`. */
           credentials: Schema.Boolean,
@@ -395,6 +447,13 @@ export const eventOps = {
     machineOnly: true,
     description:
       "For a machine: record the runs of its offline triggers as deliveries, once per subscription and event. refused: the subscription is gone or is no offline trigger of this machine.",
+  }),
+  "deliveries.stopped": defineEventOp({
+    input: Lease,
+    output: Schema.Struct({ status: Schema.Literals(["ok", "fenced"]) }),
+    machineOnly: true,
+    lowersAccess: true,
+    description: "For a machine: confirm that the canceled attempt stopped.",
   }),
   "deliveries.complete": defineEventOp({
     input: Schema.Struct({

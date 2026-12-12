@@ -12,6 +12,7 @@ import {
   macKeychain,
   memoryKeychain,
   openVaultCache,
+  readThrough,
   refreshVaultCache,
   secretToolKeychain,
   vaultCacheDir,
@@ -303,4 +304,33 @@ describe("the keychain adapters", () => {
     expect(windows.calls[1]!.input).toBe("01000000d08c9ddf-blob");
     rmSync(folder, { recursive: true, force: true });
   });
+});
+
+it("uses absolute per-key bounds and never returns an incomplete full read", async () => {
+  const cache = openVaultCache({
+    dir,
+    origin: "https://kit.example.com",
+    identity: "a",
+    keychain,
+    warn: () => {},
+  });
+  const client = {
+    call: async () => ({
+      ok: true,
+      data: {
+        values: { A: "a", B: "b" },
+        secretKeys: ["A"],
+        offlineCacheTtlMs: 10,
+        offlineCacheUntil: { A: 10, B: 40 },
+      },
+    }),
+  } as unknown as OpClient;
+  await readThrough(client, cache, { id: "store", title: "Store" }, ["A", "B"], 1);
+  expect(await cache.lookup("store", ["A"], 10)).toBeNull();
+  expect(await cache.lookup("store", ["B"], 10)).toEqual({
+    values: { B: "b" },
+    secretKeys: new Set(),
+    expiresAt: 40,
+  });
+  expect(await cache.lookup("store", ["B"], 40)).toBeNull();
 });

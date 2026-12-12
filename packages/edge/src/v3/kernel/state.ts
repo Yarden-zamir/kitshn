@@ -2,6 +2,7 @@
 import {
   KITSHN_ROOM_ID,
   type CardHealth,
+  type SiteReleaseState,
   callerLeaves,
   childrenOf,
   cardTarget,
@@ -43,6 +44,9 @@ import { cardHealthOf } from "./stats.ts";
  * holds a store value: those stay in `values` and leave only through the `stores` ops.
  */
 export interface V3State {
+  readonly siteReleases: Readonly<
+    Record<string, { revision: string; state: SiteReleaseState; active: string | null }>
+  >;
   readonly rooms: readonly Room[];
   readonly cards: readonly Card[];
   readonly members: readonly Member[];
@@ -249,6 +253,29 @@ export function shownCard(graph: Graph, viewer: MemberId, card: Card, now: numbe
   return nextCaps === card.capabilities ? card : { ...card, capabilities: nextCaps };
 }
 
+/** Expose only revision and progress. Retained files, callers, hostnames and retirement plans stay private. */
+export function visibleReleases(
+  sql: SqlStorage,
+  cards: readonly Pick<Card, "id">[],
+): V3State["siteReleases"] {
+  const visible = new Set(cards.map((card) => card.id));
+  const summaries = new Map<string, V3State["siteReleases"][string]>();
+  for (const row of sql.exec<{
+    card_id: CardId;
+    revision: string;
+    state: SiteReleaseState;
+    active: string | null;
+  }>(`
+    SELECT r.card_id,r.revision,r.state,NULLIF(h.revision,'') AS active
+    FROM site_releases r LEFT JOIN site_heads h ON h.card_id=r.card_id
+    WHERE r.current=1 OR r.state IN ('staging','activating')
+    ORDER BY r.card_id,r.revision DESC`)) {
+    if (!visible.has(row.card_id) || summaries.has(row.card_id)) continue;
+    summaries.set(row.card_id, { revision: row.revision, state: row.state, active: row.active });
+  }
+  return Object.fromEntries(summaries);
+}
+
 export function readState(sql: SqlStorage, graph: Graph, viewer: MemberId, now: number): V3State {
   const admin = holdsTopRoom(graph, viewer, READ_MAP, now);
   const { rooms, cards, wires, members } = admin
@@ -287,6 +314,7 @@ export function readState(sql: SqlStorage, graph: Graph, viewer: MemberId, now: 
     viewer,
     pendingAsksCount: answerableAsks(sql, graph, viewer, now).length,
     siteMeta: cachedMetas(sql, cards, now),
+    siteReleases: visibleReleases(sql, shownCards),
     recipeNeeds: recipeNeedsMap(sql, cards),
     cardHealth: cardHealthOf(sql, graph, cards),
     cardAlerts: cardAlertsOf(sql, shownCards, now),

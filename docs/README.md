@@ -1,47 +1,52 @@
-# kitshn docs
-
-## kitshn v3
-
-kitshn v3 runs on `main`. Start here:
-
-- [Pillars](v3/pillars.md): the values that every change keeps.
-- [Architecture](v3/architecture.md): the source of truth for the model, the plugin contract, the schema, the ops and the UI.
-- [Roadmap](v3/roadmap.md): what shipped and what is open.
-- [Workflow](v3/WORKFLOW.md): agents, worktrees, test tiers and the merge flow.
+# kitshn v3 docs
 
 ## Using kitshn
 
-- Add kitshn to an app repo: the agent skill [packages/kitshn/skill/SKILL.md](../packages/kitshn/skill/SKILL.md). On a joined machine, `kitshn skill install` installs it for coding agents.
-- [Cards and their capabilities](user/cards.md): the card panel, adding and removing capabilities, the secrets and values of any card, and places on the map.
-- [Active Sites](user/active-sites.md): shared state, rows, SQL, uploads, live updates, hooks and op buttons on a `site` card, with no server. Five copy-paste apps.
-- [Proxy cards](user/proxies.md): call an outside API, such as the Anthropic API, with a key that stays a secret of a card. Machines reach it on the loopback mesh.
-- [Card Actions](user/actions.md): named commands on any card that runs on a machine, run by hand, on a UTC cron schedule, or on a login, wake or webhook trigger.
-- [Where a card runs](user/places.md): `place-edge` and machines, sites on a machine with releases and rollback, and machines on the LAN only (`ingress: "lan"`).
-- [React to events](user/events.md): `subscribe` in a recipe, command, recipe function and op handlers, and offline triggers of a machine (`place.boot`, `place.login`, `place.wake`).
-- [Use kitshn from your terminal](user/local-cli.md): secrets with no `.env` file, git tokens, dev server shares, one MCP server, remote builds, the loopback mesh, and services from a local recipe (`kitshn apply`).
-- [Know who opens your app](user/app-identity.md)
+| Task | Guide |
+| --- | --- |
+| Ship an app or recover a deploy | [Recipes and GitHub Actions](user/deploy-app.md) |
+| Manage resources, access and keys | [Cards and capabilities](user/cards.md) |
+| Choose a machine or the edge | [Places and ingress](user/places.md) |
+| Add data and live updates to a Site | [Active Sites](user/active-sites.md) |
+| Identify visitors | [App identity](user/app-identity.md) |
+| Call an API without sharing its key | [Proxies](user/proxies.md) |
+| Run a named task by hand or on a schedule | [Actions](user/actions.md) |
+| React to a change | [Events and subscriptions](user/events.md) |
+| Work from a terminal or agent | [CLI, vault and MCP](user/local-cli.md) |
+
+On a joined machine, run `kitshn skill install` to install the [app guide](../packages/kitshn/skill/SKILL.md) for coding agents.
 
 ## Working on kitshn
 
-Start with [AGENTS.md](../AGENTS.md). Its [documentation rules](../AGENTS.md#documentation) say what goes into these docs.
+Start with the [repository instructions](../AGENTS.md) and [pillars](v3/pillars.md). Use the [architecture](v3/architecture.md) to find the component that owns a decision. Follow the [workflow](v3/WORKFLOW.md) and [release checks](operations/delivery.md) for delivery.
 
-### Rules with a `K-` number
+- **Contracts** define behavior in schemas, code and tests. Regenerate the [operation reference](reference/operations.md) and client types with `pnpm run contracts`.
+- **Decisions** explain why a constraint crosses components. Keep the reason and its test together in the relevant domain below.
+- **Task guides** explain how to use kitshn and recover from errors. Edit the guides first. Run `node scripts/generate-app-skill.ts` to refresh the installed guide.
 
-`docs/internals/` holds the rules that code, CI, tests and docs cite by number. Each file starts with the rules that hold for v3. Its last section, "kitshn 2 rules that v3 still cites", holds rules that describe kitshn 2 only: a kitshn 2 procedure, `docs/user/passes.md` or a field that v3 carries over still names them. Where a rule and `docs/v3/` disagree, `docs/v3/` wins.
+### Decisions
 
-Each rule has a stable `K-` number. A rule `K-<section><nn>` lives in the file of its section:
+When a change needs a new cross-component constraint, add a bullet under its domain in `internals/`. Start the line with a unique `- **domain/decision**`. On the same line, explain the failure it prevents and link the protecting test with a relative Markdown link.
+
+When the constraint changes, update that entry, its test and affected callers together. If the decision no longer applies, check its references and explain its replacement. Keep existing K numbers stable. Allocate no new numbers.
+
+Run `node scripts/check-decisions.ts` to check unique names, local file links and test references. The check cannot verify what a test proves.
+
+### Existing numbered rules
+
+The index groups existing K numbers by domain. Sections marked kitshn 2 preserve historical references. Use the v3 contracts for current behavior.
 
 | Numbers | File |
 | --- | --- |
 | K-001 to K-006 | [Overview](internals/overview.md) |
 | K-1xx, K-4xx | [Login and Access](internals/access.md) |
-| K-2xx, K-3xx | [Circles, shares and resources (kitshn 2)](internals/circles-and-resources.md) |
+| K-2xx | [Circles, shares and resources (kitshn 2)](internals/circles-and-resources.md) |
 | K-5xx | [Map](internals/map.md) |
 | K-6xx | [Machines and the daemon](internals/machines.md) |
-| K-7xx | [Plugins and the local interface](internals/providers.md) |
+| K-7xx | [Providers and the local interface](internals/providers.md) |
 | K-8xx, K-9xx | [Recipes, deploys and previews](internals/deploys.md) |
 | K-10xx, K-11xx | [Library, files and sites](internals/library-and-sites.md) |
-| K-12xx, K-13xx, K-14xx | [Bootstrap, budget and migration](internals/bootstrap-and-budget.md) |
+| K-12xx, K-13xx | [Bootstrap, budget and migration](internals/bootstrap-and-budget.md) |
 | K-15xx | [History, Undo and the Pause](internals/history-and-pause.md) |
 | K-16xx | [Devices, links and features from the machine map](internals/machine-map-features.md) |
 | K-17xx | [Machine identity, approvals and GitHub tokens](internals/agent-rights.md) |

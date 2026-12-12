@@ -1,10 +1,20 @@
 // The typed op client (docs/v3/architecture.md section 6.1). The core client entry has no `effect`, so the client
 // bundle has none either (op.test.ts and bundle-guard.ts check it).
-import { INTENT_HEADER, type OpInput, type OpName, type OpResult } from "@kitshn/core/client";
+import {
+  INTENT_HEADER,
+  REQUEST_HEADER,
+  hasCommandReceipt,
+  requestIdOf,
+  recoverCommand,
+  type OpInput,
+  type OpName,
+  type OpResult,
+} from "@kitshn/core/client";
 
 export interface CallOpOptions {
   /** Route through the passkey Access app (K-1723). */
   readonly passkey?: boolean;
+  readonly requestId?: string;
   /**
    * Why the caller asks, in their own words (`INTENT_HEADER`, URI-encoded). Only an Ask reads it; a call that runs
    * ignores it.
@@ -360,8 +370,9 @@ export type PluginOpResult =
   Exclude<OpResult<OpName>, { readonly ok: true }> | { readonly ok: true; readonly data: unknown };
 
 /** The headers of a call: those of `init`, plus the intent when there is one. */
-function headersOf(init: RequestInit, intent: string | undefined): Headers {
+function headersOf(init: RequestInit, intent: string | undefined, requestId: string): Headers {
   const headers = new Headers(init.headers);
+  headers.set(REQUEST_HEADER, requestId);
   const text = intent?.trim() ?? "";
   if (text !== "") headers.set(INTENT_HEADER, encodeURIComponent(text));
   return headers;
@@ -372,7 +383,7 @@ const send = (name: string, init: RequestInit, opts: CallOpOptions) =>
     opPath(name, opts.passkey),
     {
       ...init,
-      headers: headersOf(init, opts.intent),
+      headers: headersOf(init, opts.intent, opts.requestId ?? crypto.randomUUID()),
       method: "POST",
       keepalive: opts.keepalive ?? false,
       signal: opts.signal ?? null,
@@ -382,7 +393,22 @@ const send = (name: string, init: RequestInit, opts: CallOpOptions) =>
 
 /** Posts an op and checks the outer shape of its answer. */
 export async function postOp(name: string, init: RequestInit, opts: CallOpOptions): Promise<PluginOpResult> {
-  return resultOf(name, await send(name, init, opts));
+  const requestId = opts.requestId ?? crypto.randomUUID();
+  try {
+    return await resultOf(name, await send(name, init, { ...opts, requestId }));
+  } catch (error) {
+    if (
+      !hasCommandReceipt(name) ||
+      opts.signal?.aborted ||
+      (error instanceof OpTransportError && error.status < 500)
+    )
+      throw error;
+    const recovered = await recoverCommand(name, requestId, () =>
+      callOp("command.status", { requestId }, opts.signal ? { signal: opts.signal } : {}),
+    );
+    if (typeof recovered !== "string") return recovered;
+    throw new OpTransportError(error instanceof OpTransportError ? error.status : 0, recovered);
+  }
 }
 
 async function resultOf(name: string, response: Response): Promise<PluginOpResult> {
@@ -410,5 +436,8 @@ export async function callOp<K extends OpName>(
   input: OpInput<K>,
   opts: CallOpOptions = {},
 ): Promise<OpResult<K>> {
-  return (await postOp(name, jsonBody(input), opts)) as OpResult<K>;
+  return (await postOp(name, jsonBody(input), {
+    ...opts,
+    requestId: requestIdOf(name, input, opts.requestId),
+  })) as OpResult<K>;
 }

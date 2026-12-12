@@ -210,6 +210,7 @@ export interface VaultCache {
     full: boolean,
     ttlMs: number | null,
     now: number,
+    until?: Readonly<Record<string, number>>,
   ): Promise<void>;
   /** Drops the entry of a card, by id, title or slug. */
   drop(name: string): Promise<void>;
@@ -248,7 +249,12 @@ const live = (entries: Entries, now: number): Entries =>
     Object.entries(entries).flatMap(([id, entry]) => {
       const keys = Object.fromEntries(Object.entries(entry.keys).filter(([, each]) => each.expiresAt > now));
       if (Object.keys(keys).length === 0) return [];
-      const fullUntil = entry.fullUntil !== null && entry.fullUntil > now ? entry.fullUntil : null;
+      const fullUntil =
+        Object.keys(keys).length === Object.keys(entry.keys).length &&
+        entry.fullUntil !== null &&
+        entry.fullUntil > now
+          ? entry.fullUntil
+          : null;
       return [[id, { title: entry.title, keys, fullUntil }]];
     }),
   );
@@ -268,7 +274,7 @@ export function openVaultCache(options: {
 }): VaultCache {
   const { keychain, warn } = options;
   const account = createHash("sha256")
-    .update(`${options.origin}\n${options.identity}`)
+    .update(`bounded-v1\n${options.origin}\n${options.identity}`)
     .digest("hex")
     .slice(0, 40);
   const file = join(options.dir, `${account}.bin`);
@@ -389,10 +395,13 @@ export function openVaultCache(options: {
       return {
         values: Object.fromEntries(wanted.map((each) => [each, entry.keys[each]!.value])),
         secretKeys: new Set(wanted.filter((each) => entry.keys[each]!.secret !== false)),
-        expiresAt: Math.min(...wanted.map((each) => entry.keys[each]!.expiresAt)),
+        expiresAt: Math.min(
+          keys === null ? (entry.fullUntil ?? 0) : Infinity,
+          ...wanted.map((each) => entry.keys[each]!.expiresAt),
+        ),
       };
     },
-    async keep(card, stored, full, ttlMs, now) {
+    async keep(card, stored, full, ttlMs, now, until) {
       if (ttlMs === null) return drop(card.id);
       const entries = await read();
       if (entries === "unavailable") return;
@@ -401,13 +410,17 @@ export function openVaultCache(options: {
       const fresh = Object.fromEntries(
         Object.entries(stored.values).map(([name, value]) => [
           name,
-          { value, secret: stored.secretKeys.has(name), expiresAt: now + ttlMs },
+          { value, secret: stored.secretKeys.has(name), expiresAt: until?.[name] ?? now + ttlMs },
         ]),
       );
       const entry: VaultCacheEntry = {
         title: card.title,
         keys: full || before === undefined ? fresh : { ...before.keys, ...fresh },
-        fullUntil: full ? now + ttlMs : (before?.fullUntil ?? null),
+        fullUntil: full
+          ? now + ttlMs
+          : before?.fullUntil == null
+            ? null
+            : Math.min(before.fullUntil, now + ttlMs),
       };
       await write({ ...current, [card.id]: entry });
     },
@@ -494,7 +507,25 @@ export async function readThrough(
     secretKeys: new Set(Array.isArray(named) ? named.map(String) : Object.keys(values)),
   };
   const ttl = data["offlineCacheTtlMs"];
-  await cache?.keep(card, read, keys === null, typeof ttl === "number" && ttl > 0 ? ttl : null, now);
+  const bounds = data["offlineCacheUntil"];
+  const until: Record<string, number> = Object.create(null);
+  if (bounds !== undefined)
+    for (const key of Object.keys(values)) {
+      const end = isRecord(bounds) ? bounds[key] : undefined;
+      if (typeof end !== "number" || !Number.isSafeInteger(end) || end <= now) {
+        await cache?.drop(card.id);
+        return read;
+      }
+      until[key] = end;
+    }
+  await cache?.keep(
+    card,
+    read,
+    keys === null,
+    typeof ttl === "number" && Number.isSafeInteger(ttl) && ttl > 0 ? ttl : null,
+    now,
+    until,
+  );
   return read;
 }
 

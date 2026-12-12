@@ -15,7 +15,6 @@ import {
   type Room,
   type RoomId,
   type Target,
-  cardLook,
   isMachineCard,
 } from "@kitshn/core/client";
 import {
@@ -47,7 +46,7 @@ import { Segmented } from "../primitives/Segmented.tsx";
 import { Tooltip } from "../primitives/Tooltip.tsx";
 import type { Activity } from "./activity.ts";
 import { AccessMatrix, tierCounts } from "./AccessMatrix.tsx";
-import { newWireCall, wireSetInput } from "./apply.ts";
+import { newWireCall } from "./apply.ts";
 import { appKindOf } from "./app-ops.ts";
 import { AppDeleteDialog } from "./AppOps.tsx";
 import type { AppEnvCheck } from "@kitshn/edge/store-env";
@@ -72,16 +71,7 @@ import {
 import { LensMenu } from "./LensMenu.tsx";
 import { LensOverlay, useFocusLens, useHoverEnd } from "./LensOverlay.tsx";
 import { useArrivals } from "./arrivals.ts";
-import {
-  cardsInRect,
-  fullRoomHoists,
-  newRoomGate,
-  newRoomRefusal,
-  PREVIEW_ROOM,
-  roomsInRect,
-  type PlacedGrid,
-  type WorldRect,
-} from "./batch.ts";
+import { cardsInRect, fullRoomHoists, roomsInRect, type PlacedGrid, type WorldRect } from "./batch.ts";
 import {
   commitGroupSlots,
   commitSlots,
@@ -172,8 +162,9 @@ import { FOLDER_SIZE_PRESETS, displayOf, resizeTile, sizeKey, tileSpan } from ".
 import { FolderFace, FolderTile, GhostTile, RoomCard } from "./RoomCard.tsx";
 import { addressUrl } from "../viewers/AddressPill.tsx";
 import { cardFace } from "./face.ts";
-import type { Call, RoomsSnapshot } from "./source.ts";
-import { moveCalls, moveCards, type MoveOptions, type RoomsStore, type useRooms } from "./store.ts";
+import { movesOf, organize, organizeGate } from "./organize.ts";
+import type { RoomsSnapshot } from "./source.ts";
+import { moveCards, type MoveOptions, type useRooms } from "./store.ts";
 import {
   accessPending,
   markText,
@@ -1016,9 +1007,7 @@ export function RoomsMap(props: RoomsMapProps) {
   const checkable = useMemo(
     () =>
       [...graph.cards.values()]
-        .filter(
-          (card) => appKindOf(cardLook(card)) !== null && canCheckEnv(graph, snapshot.viewer, card.id, now),
-        )
+        .filter((card) => appKindOf(card) !== null && canCheckEnv(graph, snapshot.viewer, card.id, now))
         .map((card) => card.id)
         .join("\0"),
     [graph, snapshot.viewer, now],
@@ -1057,10 +1046,7 @@ export function RoomsMap(props: RoomsMapProps) {
   }, [graph, envCheck, checkable, wantChecks]);
   const envCount =
     checks.size === 0 ? null : [...checks.values()].filter((each) => each.blocksDeploy.length > 0).length;
-  const hasApps = useMemo(
-    () => [...graph.cards.values()].some((card) => appKindOf(cardLook(card)) !== null),
-    [graph],
-  );
+  const hasApps = useMemo(() => [...graph.cards.values()].some((card) => appKindOf(card) !== null), [graph]);
   /** The highlighted Member, which the highlight pill names with the top-level Rooms it reaches. */
   const activeMember = who === null ? undefined : graph.members.get(who);
   // From the Member's own reach, not `highlight`: a search that takes over the highlight leaves the pill count alone.
@@ -1445,106 +1431,45 @@ export function RoomsMap(props: RoomsMapProps) {
     toRoomId: RoomId,
     intent?: string,
     options: Omit<MoveOptions, "intent"> = {},
-    on: RoomsStore = store,
   ) => {
-    const { ok, dismantled } = await moveCards(on, graph, cards, toRoomId, { ...options, intent });
+    const { ok, dismantled } = await moveCards(store, graph, cards, toRoomId, { ...options, intent });
     if (dismantled.length > 0) setOpenFolder((id) => (id !== null && dismantled.includes(id) ? null : id));
     return ok;
   };
 
-  /**
-   * ⌘+Drag = Sum: a new independent Room with `wires(A) ∪ wires(B)`, then the card moves into it. One pending action
-   * from the first op to the last, so the map shows the new Room and the card on its way with no gap between them.
-   */
+  /** ⌘+Drag creates an independent Room with the union of both Rooms' Wires. */
   const sum = (card: Card, to: RoomId) => {
-    const from = card.roomId;
     const now = Date.now();
-    const wires = sumWires(graph, from, to, now);
-    const name = `${roomName(from)} + ${roomName(to)}`.slice(0, 80);
-    const create: Call = { name: "room.create", input: { name, parentRoomId: null } };
-    const wireCalls = (roomId: RoomId): Call[] =>
-      wires.map((wire) => ({ name: "wire.set", input: wireSetInput(roomTarget(roomId), null, wire) }));
-    // Every step is checked before the Room exists, so a refused step never leaves an empty Room with copied Wires.
-    const gate = newRoomGate(
-      snapshot,
-      graph,
-      [create, ...wireCalls(PREVIEW_ROOM), ...moveCalls([card], PREVIEW_ROOM)],
-      PREVIEW_ROOM,
-      now,
-      gateOpts,
-    );
-    const refusal = newRoomRefusal(gate, "Room");
-    if (refusal !== null) {
-      store.setNotice(refusal);
-      return;
-    }
-    const passkey = gate.kind === "passkey";
-    const step = { kind: "create-room", name, parentRoomId: null, cardIds: [card.id] } as const;
-    return store.trackAction(
-      [step],
-      async (tracked) => {
-        const [created] = await tracked.runBatch([create], { passkey, click: true });
-        if (created?.ok !== true || !("roomId" in created.data)) return;
-        const roomId = created.data.roomId;
-        const set = await tracked.runBatch(wireCalls(roomId), { passkey });
-        if (set.length < wires.length || !set.every((result) => result.ok)) return;
-        if (await moveAll([card], roomId, undefined, { passkey }, tracked))
-          store.setNotice(`Made ${name} with ${wires.length} Wires and moved ${cardFace(card).title} in.`);
-      },
-      { passkey },
-    );
+    const input = {
+      name: `${roomName(card.roomId)} + ${roomName(to)}`.slice(0, 80),
+      parentRoomId: null,
+      cards: movesOf([card]),
+      wires: sumWires(graph, card.roomId, to, now),
+      promoteWireIds: [],
+    };
+    return organize(store, input, { gate: organizeGate(graph, snapshot, input, now) });
   };
 
-  /**
-   * A card dropped on a card: a new Folder in the dropped slot, then both cards move in. One pending action draws the
-   * ghost Folder and the cards on their way from the first op to the last.
-   */
+  /** Save the dropped slot and open the Folder only when the map shows the whole change. */
   const makeFolder = (cards: readonly Card[], intent: Extract<DropIntent, { kind: "folder-new" }>) => {
-    const all = [intent.target, ...cards];
     const { col, row } = intent.slot;
     const slot = { col, row, w: 1, h: 1 } as const;
-    const create: Call = { name: "room.create", input: { name: "New folder", parentRoomId: intent.roomId } };
-    // Every move is checked before the Folder exists, so a refused move never leaves an empty Folder behind.
-    const gate = newRoomGate(
-      snapshot,
-      graph,
-      [create, ...moveCalls(all, PREVIEW_ROOM)],
-      PREVIEW_ROOM,
-      Date.now(),
-      gateOpts,
-    );
-    const refusal = newRoomRefusal(gate, "Folder");
-    if (refusal !== null) {
-      store.setNotice(refusal);
-      return;
-    }
-    const passkey = gate.kind === "passkey";
-    const step = {
-      kind: "create-room",
+    const input = {
       name: "New folder",
       parentRoomId: intent.roomId,
-      cardIds: all.map((card) => card.id),
+      cards: movesOf([intent.target, ...cards]),
+      wires: [],
+      promoteWireIds: [],
+    };
+    return organize(store, input, {
+      gate: organizeGate(graph, snapshot, input, Date.now()),
       slot,
-    } as const;
-    return store.trackAction(
-      [step],
-      async (tracked) => {
-        const [created] = await tracked.runBatch([create], {
-          passkey,
-          click: true,
-          // The slot saves in the render that shows the new Folder, so it lands where its ghost waited.
-          onCommit: ([result]) => {
-            if (result?.ok !== true || !("roomId" in result.data)) return;
-            const slotKey = targetKey(roomTarget(result.data.roomId));
-            onLayout((current) => ({ ...current, slots: { ...current.slots, [slotKey]: slot } }));
-          },
-        });
-        if (created?.ok !== true || !("roomId" in created.data)) return;
-        const folderId = created.data.roomId;
-        if (await moveAll(all, folderId, undefined, { passkey }, tracked)) setOpenFolder(folderId);
+      onCommit: (folderId) => {
+        const slotKey = targetKey(roomTarget(folderId));
+        onLayout((current) => ({ ...current, slots: { ...current.slots, [slotKey]: slot } }));
+        setOpenFolder(folderId);
       },
-      { passkey },
-    );
+    });
   };
 
   /** Says that the Room under a drop is gone: another tab deleted it while the drag ran. */
@@ -2947,7 +2872,7 @@ export function RoomsMap(props: RoomsMapProps) {
         ...cardDeleteBlock(graph, card),
         onSelect: () => {
           // `card.delete` alone leaves an app running, so an app card asks first.
-          if (appKindOf(cardLook(card)) !== null && !removedApps.has(card.id)) setDeleting(card.id);
+          if (appKindOf(card) !== null && !removedApps.has(card.id)) setDeleting(card.id);
           else void deleteCard(card);
         },
       },
@@ -3087,7 +3012,7 @@ export function RoomsMap(props: RoomsMapProps) {
   })();
   const movingCard = moving === null ? undefined : graph.cards.get(moving);
   const deletingCard = deleting === null ? undefined : graph.cards.get(deleting);
-  const deletingApp = deletingCard === undefined ? null : appKindOf(cardLook(deletingCard));
+  const deletingApp = deletingCard === undefined ? null : appKindOf(deletingCard);
 
   /** What a drop of several cards does, in words, for the pill under the drag ghost. */
   const groupGhostText = (cards: readonly Card[], intent: DropIntent | null) => {

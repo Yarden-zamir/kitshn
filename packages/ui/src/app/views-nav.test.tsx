@@ -1,0 +1,114 @@
+// The view nav of the topbar: each view opens over the map and lands in the address, and a card link in a view
+// goes back to the map with the card panel open.
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { demoRoomsSource } from "../rooms/demo.ts";
+import { App } from "./App.tsx";
+
+beforeEach(() => {
+  localStorage.clear();
+  window.history.replaceState(null, "", "/");
+});
+afterEach(() => window.history.replaceState(null, "", "/"));
+
+const renderApp = () => render(<App demo source={demoRoomsSource({ latencyMs: 0, live: false })} />);
+const nav = () => screen.getByRole("navigation", { name: "Views" });
+const ready = () => screen.findByRole("region", { name: "Room Games" });
+
+describe("view nav", () => {
+  it("opens Releases over the map, records it in the hash, and goes back to the map", async () => {
+    renderApp();
+    await ready();
+    await userEvent.click(within(nav()).getByRole("button", { name: "Releases" }));
+    expect(await screen.findByRole("heading", { name: "Releases" })).toBeTruthy();
+    expect(window.location.hash).toBe("#releases");
+    expect(within(nav()).getByRole("button", { name: "Releases" }).getAttribute("aria-current")).toBe("page");
+    await userEvent.click(await screen.findByRole("button", { name: "Releases of riffle" }));
+    expect(window.location.hash).toBe("#releases/riffle");
+    const detail = screen.getByRole("region", { name: "Release detail" });
+    await userEvent.click(within(detail).getByRole("button", { name: "Open card on map" }));
+    expect(await screen.findByRole("dialog", { name: "riffle" })).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "Releases" })).toBeNull();
+    expect(window.location.hash).toBe("");
+  });
+
+  it("starts on the view of the hash, and Activity scopes to the card of a release", async () => {
+    window.history.replaceState(null, "", "/#releases/riffle");
+    renderApp();
+    const detail = await screen.findByRole("region", { name: "Release detail" });
+    await userEvent.click(within(detail).getByRole("button", { name: "Activity of this app" }));
+    expect(await screen.findByRole("heading", { name: "Activity" })).toBeTruthy();
+    expect(window.location.hash).toBe("#activity/riffle");
+    expect(await screen.findByRole("button", { name: "All cards" })).toBeTruthy();
+  });
+
+  it("shows Site route recovery for the exact revision without machine deploy controls", async () => {
+    window.history.replaceState(null, "", "/#releases/trek-site");
+    const source = demoRoomsSource({ latencyMs: 0, live: false });
+    const jobs = vi.spyOn(source.jobs, "list");
+    render(<App demo source={source} />);
+    const detail = within(await screen.findByRole("region", { name: "Release detail" }));
+    const revision = (await source.load()).siteReleases["trek-site"]!.revision;
+    expect(detail.getByText("Routing")).toBeTruthy();
+    expect(
+      detail.getByText(`kitshn op release.activate '{"cardId":"trek-site","revision":"${revision}"}'`),
+    ).toBeTruthy();
+    expect(jobs).not.toHaveBeenCalledWith("trek-site");
+  });
+
+  it("keeps Health open when an owner focuses Cloudflare problems", async () => {
+    window.history.replaceState(null, "", "/#health");
+    renderApp();
+    expect(await screen.findByText(/Cloudflare: zone example.com/)).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: /^Integrations/ }));
+    expect(document.activeElement?.id).toBe("health-integrations");
+    expect(window.location.hash).toBe("#health");
+  });
+
+  it("marks missing diagnostics as partial until Retry succeeds", async () => {
+    window.history.replaceState(null, "", "/#health");
+    const source = demoRoomsSource({ latencyMs: 0, live: false });
+    const read = vi.spyOn(source.panels, "diagnostics").mockRejectedValueOnce(new Error("Offline"));
+    render(<App demo source={source} />);
+    expect(await screen.findByText("System diagnostics: Offline")).toBeTruthy();
+    const integrations = screen.getByRole("region", { name: "Integrations" });
+    expect(await within(integrations).findByText("Some checks are unavailable.")).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await within(integrations).findByText(/Cloudflare: zone example.com/)).toBeTruthy();
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  it("skips system diagnostics on a partial map", async () => {
+    window.history.replaceState(null, "", "/#health");
+    const source = demoRoomsSource({ latencyMs: 0, live: false });
+    const snapshot = await source.load();
+    vi.spyOn(source, "load").mockResolvedValue({ ...snapshot, admin: false });
+    const read = vi.spyOn(source.panels, "diagnostics");
+    render(<App demo source={source} />);
+    const integrations = await screen.findByRole("region", { name: "Integrations" });
+    expect(await within(integrations).findByText("Some checks are unavailable.")).toBeTruthy();
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it("follows Back in the browser between views", async () => {
+    renderApp();
+    await ready();
+    await userEvent.click(within(nav()).getByRole("button", { name: /^Health/ }));
+    expect(await screen.findByRole("heading", { name: "Health" })).toBeTruthy();
+    window.history.back();
+    await waitFor(() => expect(screen.queryByRole("heading", { name: "Health" })).toBeNull());
+  });
+
+  it("names the Inbox with its count, and opens it over the map", async () => {
+    renderApp();
+    await ready();
+    const inbox = within(nav()).getByRole("button", { name: /^Inbox/ });
+    await userEvent.click(inbox);
+    expect(await screen.findByRole("dialog", { name: "Inbox" })).toBeTruthy();
+    expect(inbox.getAttribute("aria-current")).toBe("page");
+    expect(window.location.hash).toBe("#inbox");
+    window.history.back();
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Inbox" })).toBeNull());
+  });
+});

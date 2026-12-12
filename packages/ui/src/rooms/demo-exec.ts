@@ -3,6 +3,7 @@
 // Session viewer, Attach, Stop and the Action buttons all run with no Worker.
 import {
   PLACE_EDGE_ID,
+  jobExecution,
   type CardId,
   type JobId,
   type JobView,
@@ -15,6 +16,10 @@ import type { SessionTransport, StreamLine, StreamSource } from "../lib/stream.t
 import type { ActionSchedulesSource, RunAction } from "./actions.ts";
 import { demoKeySchedules } from "./demo-keys.ts";
 import type { JobsSource } from "./jobs.ts";
+
+export function demoJob<T extends Omit<JobView, "execution">>(job: T): T & JobView {
+  return { ...job, execution: jobExecution({ ...job, id: job.jobId }) };
+}
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -198,19 +203,20 @@ export const JELLYFIN_RELEASE = "20261206210000-5d2e8c4-7a10";
  * another caller, whose output waits for your passkey; on any other card a deploy.
  */
 function demoJobRows(cardId: CardId, now: number, started: readonly JobView[]): JobView[] {
-  const job = (id: string, rest: Partial<JobView> & Pick<JobView, "kind" | "state">): JobView => ({
-    jobId: `${cardId}-${id}` as JobId,
-    cardId,
-    placeId: "studio" as CardId,
-    caller: YOU,
-    callerName: "you",
-    summary: null,
-    exitCode: null,
-    signal: null,
-    createdAt: now - HOUR,
-    endedAt: null,
-    ...rest,
-  });
+  const job = (id: string, rest: Partial<JobView> & Pick<JobView, "kind" | "state">): JobView =>
+    demoJob({
+      jobId: `${cardId}-${id}` as JobId,
+      cardId,
+      placeId: "studio" as CardId,
+      caller: YOU,
+      callerName: "you",
+      summary: null,
+      exitCode: null,
+      signal: null,
+      createdAt: now - HOUR,
+      endedAt: null,
+      ...rest,
+    });
   const mine = started.filter((each) => each.cardId === cardId);
   if (cardId === "studio")
     return [
@@ -427,7 +433,7 @@ export function demoJobs(
       await wait();
       const jobs = demoJobRows(cardId, Date.now(), started).map((job) =>
         stopped.has(job.jobId)
-          ? { ...job, state: "canceled" as const, signal: "TERM", endedAt: Date.now() }
+          ? demoJob({ ...job, state: "canceled", signal: "TERM", endedAt: Date.now() })
           : job,
       );
       return ok({ jobs });
@@ -452,20 +458,22 @@ export function demoJobs(
       const jobId = `${cardId}-run-${runs}` as JobId;
       const now = Date.now();
       const http = action.kind === "http";
-      started.unshift({
-        jobId,
-        kind: "action",
-        state: http ? "succeeded" : "running",
-        cardId,
-        placeId: (http ? PLACE_EDGE_ID : "studio") as CardId,
-        caller: YOU,
-        callerName: "you",
-        summary: action.title,
-        exitCode: http ? 0 : null,
-        signal: null,
-        createdAt: now,
-        endedAt: http ? now : null,
-      });
+      started.unshift(
+        demoJob({
+          jobId,
+          kind: "action",
+          state: http ? "succeeded" : "running",
+          cardId,
+          placeId: (http ? PLACE_EDGE_ID : "studio") as CardId,
+          caller: YOU,
+          callerName: "you",
+          summary: action.title,
+          exitCode: http ? 0 : null,
+          signal: null,
+          createdAt: now,
+          endedAt: http ? now : null,
+        }),
+      );
       runsByAction.set(`${cardId}:${action.name}`, { jobId, at: now });
       return ok(http ? { kind: "done", jobId, exitCode: 0 } : { kind: "started", jobId });
     },

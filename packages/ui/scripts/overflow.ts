@@ -222,6 +222,21 @@ const CHECKS: readonly Check[] = [
   map("map", tilesApart),
   map("palette", (page) => page.getByRole("button", { name: "Find" }).click()),
   map("inbox", (page) => page.getByRole("button", { name: /^Inbox/ }).click()),
+  map("activity", async (page) => {
+    await page.getByRole("navigation", { name: "Views" }).getByRole("button", { name: "Activity" }).click();
+    await page.getByRole("list", { name: "Activity" }).getByRole("listitem").first().waitFor();
+  }),
+  map("health", async (page) => {
+    await page.getByRole("button", { name: /^Health/ }).click();
+    await page.getByRole("region", { name: "Integrations", exact: true }).waitFor();
+  }),
+  ...["riffle", "trek-site"].map((card) =>
+    map("releases-" + card, async (page) => {
+      await page.getByRole("button", { name: "Releases", exact: true }).click();
+      await page.getByRole("button", { name: "Releases of " + card }).click();
+      await page.getByRole("region", { name: "Release detail" }).waitFor();
+    }),
+  ),
   map("pause", (page) =>
     page
       .getByRole("button", { name: /pause/i })
@@ -463,7 +478,7 @@ const CHECKS: readonly Check[] = [
  */
 function measure(): string[] {
   const BOXES =
-    ".panel-body, .matrix, .overlay, dialog[open], .menu, .toast, .ask, .join, .join-body, .topbar, .pager, .lens-pop, .who-dock";
+    ".view, .panel-body, .matrix, .overlay, dialog[open], .menu, .toast, .ask, .join, .join-body, .topbar, .pager, .lens-pop, .who-dock";
   const ALLOWED_SCROLL = ".history-cats, .stream-lines, pre";
   const describe = (el: Element) => {
     const text = (el.textContent ?? "").trim().replace(/\s+/g, " ").slice(0, 50);

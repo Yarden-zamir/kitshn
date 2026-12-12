@@ -65,22 +65,16 @@ const folderGhost = () =>
 const newFolderTile = () => document.querySelector<HTMLElement>("[aria-label^='Folder New folder']");
 
 describe("a group into a new Folder", () => {
-  it("draws one ghost Folder from the first op to the last, then the Folder with its cards", async () => {
-    const { call, step, pass } = renderHeld();
+  it("draws one ghost Folder until the command lands, then the Folder with its cards", async () => {
+    const { call, pass } = renderHeld();
     await groupWikiAndHandbook();
-    // room.create waits: a ghost Folder with both cards, the cards dim where they are, and no Folder yet.
+    // The command waits: a ghost Folder with both cards, the cards dim where they are, and no Folder yet.
     expect(folderGhost()).toBeTruthy();
     expect(tileOf("[data-card='wiki']").classList.contains("mark-source")).toBe(true);
     expect(tileOf("[data-card='handbook']").classList.contains("mark-source")).toBe(true);
     expect(newFolderTile()).toBeNull();
 
-    // room.create lands, the card moves wait: the real Folder takes the place of its ghost, still marked as under way.
-    await step();
-    await waitFor(() => expect(names(call)).toContain("card.move"));
-    await waitFor(() => expect(newFolderTile()?.classList.contains("mark-create")).toBe(true));
-    expect(folderGhost()).toBeNull();
-    expect(tileOf("[data-card='wiki']").classList.contains("mark-source")).toBe(true);
-
+    expect(names(call)).toEqual(["organize.createRoomAndMove"]);
     pass();
     await waitFor(() =>
       expect(newFolderTile()?.getAttribute("aria-label")).toMatch(/^Folder New folder, 2 cards/),
@@ -91,7 +85,7 @@ describe("a group into a new Folder", () => {
 
   it("puts the cards back with no mark when a move is refused, such as a cancelled passkey", async () => {
     const { pass } = renderHeld((name) =>
-      name === "card.move"
+      name === "organize.createRoomAndMove"
         ? { ok: false, error: { code: "refused", message: "Passkey confirmation did not finish." } }
         : undefined,
     );

@@ -452,7 +452,21 @@ describe("manual runs of http Actions", () => {
     const jobs = await op(object, "bob", "jobs.list", { cardId: "vault" });
     expect(jobs.ok).toBe(false);
     const own = await op(object, "ana", "jobs.list", { cardId: "vault" });
-    expect(own.data?.["jobs"]).toHaveLength(1);
+    expect(own.data?.["jobs"]).toMatchObject([
+      {
+        execution: {
+          id: ran.data?.["jobId"],
+          owner: PLACE_EDGE_ID,
+          authority: "bob",
+          attempt: 1,
+          target: "edge-op",
+          state: "succeeded",
+          origin: "request",
+          log: "summary",
+          endedAt: expect.any(Number),
+        },
+      },
+    ]);
     const output = await op(object, "bob", "jobs.output", {
       cardId: "vault",
       jobId: String(ran.data?.["jobId"]),

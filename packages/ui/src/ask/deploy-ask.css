@@ -100,7 +100,7 @@
   border-style: dashed;
 }
 .deploy-bar {
-  flex-direction: column;
+  flex-flow: column nowrap;
   align-items: stretch;
   gap: 6px;
 }
@@ -108,9 +108,7 @@
   margin: 0;
   font-size: 0.8rem;
   font-weight: 700;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
 }
 .deploy-btns {
   display: flex;

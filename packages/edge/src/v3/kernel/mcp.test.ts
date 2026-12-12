@@ -116,7 +116,7 @@ describe("tools/call", () => {
       askId: "a1",
       state: "pending",
       askUrl: "https://kit.example.com/ask/a1",
-      message: expect.stringContaining("retry this exact call"),
+      message: expect.stringContaining("follow its next instruction. Never retry an unconfirmed Job."),
     });
   });
 

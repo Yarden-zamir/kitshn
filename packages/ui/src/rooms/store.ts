@@ -95,6 +95,7 @@ export interface BatchOptions {
   readonly click?: boolean | undefined;
   /** The dropped slot of each moving card, for its flight. */
   readonly slots?: ReadonlyMap<CardId, FlightSlot> | undefined;
+  readonly folderSlot?: FlightSlot | undefined;
   /**
    * The flow (`trackAction`) that this batch belongs to: the flow draws the pending state, so the batch adds none.
    * `onEnd` hears whether the reload after the batch was stale, with the load number that it waits past.
@@ -131,11 +132,25 @@ async function sendCalls(
   }
   const send = (call: Call, passkey: boolean): Promise<OpResult<OpName>> => {
     const options = { ...(passkey && { passkey: true }), ...(intent && { intent }) };
-    return (
+    const response =
       Object.keys(options).length === 0
         ? source.call(call.name, call.input as never)
-        : source.call(call.name, call.input as never, options)
-    ).catch((error: unknown) => unreached(error));
+        : source.call(call.name, call.input as never, options);
+    return response.catch((error: unknown) => {
+      if (
+        call.name !== "organize.createRoomAndMove" ||
+        (error instanceof OpTransportError && error.status === 401)
+      )
+        return unreached(error);
+      // A lost reply can follow a commit. Only an explicit Ask or passkey response permits another send.
+      return {
+        ok: false,
+        error: {
+          code: "internal",
+          message: "The change is unconfirmed. Check Activity before you try again.",
+        },
+      } as const;
+    });
   };
   const results: OpResult<OpName>[] = [];
   let usePasskey = passkey;
@@ -167,7 +182,7 @@ function undoAfter(
     return stack.filter((changeId) => changeId !== undone);
   }
   const changeId = changeIdOf(result.data);
-  return changeId === null ? stack : [...stack, changeId];
+  return changeId === null || stack.includes(changeId) ? stack : [...stack, changeId];
 }
 
 export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => void) {
@@ -289,54 +304,8 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
       setLoad({ status: "ready" });
     });
   };
-  const handle = useEffectEvent((event: LiveEvent) => {
-    // A badge changes no access and no layout, so it patches the snapshot with no reload.
-    if (event.type === "card.health") {
-      setSnapshot((current) =>
-        current === null ? null : withCardHealth(current, event.cardId, event.health),
-      );
-      onEvent(event);
-      return;
-    }
-    if (event.type === "place.status") {
-      setSnapshot((current) =>
-        current === null ? null : withPlaceStatus(current, event.placeId, event.status),
-      );
-      onEvent(event);
-      return;
-    }
-    if (event.type === "graph.changed" && event.changeId !== null) {
-      const state = seenChanges.current.get(event.changeId);
-      if (state === "loaded") {
-        seenChanges.current.delete(event.changeId);
-        onEvent(event);
-        return;
-      }
-      if (state === "loading") {
-        seenChanges.current.set(event.changeId, "swallowed");
-        onEvent(event);
-        return;
-      }
-    }
-    if (
-      event.type === "graph.changed" ||
-      event.type === "card.alerts" ||
-      (event.type === "layout.changed" && event.scope === LAYOUT_SCOPE)
-    ) {
-      // A reload in the middle of a run would draw a half-done state between two optimistic ones.
-      if (running.current > 0) missed.current = true;
-      else void reload();
-    }
-    onEvent(event);
-  });
-
-  useEffect(() => {
-    seenChanges.current.clear();
-    void reload();
-    return source.subscribe(handle, setLive);
-    // `reload` reads only `source`, so the effect depends on `source` alone.
-  }, [source]);
-
+  // An approval allows one retry of this exact command, including its request id.
+  const waiting = useRef(new Map<string, { call: Call; options: BatchOptions }>());
   /**
    * Runs ops in order, with the optimistic result of all of them at once, and stops at the first refusal. The
    * snapshot reloads once at the end, so a batch never draws a half-done state. Resolves with one result per op that
@@ -360,7 +329,7 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
       const batch = (batchSeq.current += 1);
       const { within } = options;
       // A batch of a flow draws nothing of its own: the flow shows the whole change from its start.
-      const steps = within === undefined ? stepsOf(calls, graphNow, options.slots) : [];
+      const steps = within === undefined ? stepsOf(calls, graphNow, options.slots, options.folderSlot) : [];
       const owner = within?.id ?? batch;
       if (steps.length > 0) setActions((current) => [...current, { id: batch, steps, passkey, created: [] }]);
       else if (passkey && within !== undefined) markPasskey(within.id);
@@ -370,7 +339,7 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
        */
       const endAction = (landed: readonly Call[] = [], landedAfterLoad?: number) => {
         if (steps.length === 0) return;
-        const kept = stepsOf(landed, graphNow, options.slots);
+        const kept = stepsOf(landed, graphNow, options.slots, options.folderSlot);
         setActions((current) =>
           current.flatMap((action) =>
             action.id !== batch
@@ -401,6 +370,11 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
           const results = await sendCalls(source, calls, { ...options, passkey }, login, () =>
             markPasskey(owner),
           );
+          const first = calls[0];
+          const answer = results[0];
+          if (first?.name === "organize.createRoomAndMove" && answer && !answer.ok && "askId" in answer) {
+            waiting.current.set(answer.askId, { call: first, options });
+          }
           const batchChangeIds: string[] = [];
           for (const result of results) {
             if (!result.ok) continue;
@@ -468,6 +442,61 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
       else void runWork();
     });
 
+  const handle = useEffectEvent((event: LiveEvent) => {
+    if (event.type === "ask.answered") {
+      const pending = waiting.current.get(event.askId);
+      waiting.current.delete(event.askId);
+      if (pending && event.state === "approved")
+        void runBatch([pending.call], { ...pending.options, click: false });
+    }
+    // A badge changes no access and no layout, so it patches the snapshot with no reload.
+    if (event.type === "card.health") {
+      setSnapshot((current) =>
+        current === null ? null : withCardHealth(current, event.cardId, event.health),
+      );
+      onEvent(event);
+      return;
+    }
+    if (event.type === "place.status") {
+      setSnapshot((current) =>
+        current === null ? null : withPlaceStatus(current, event.placeId, event.status),
+      );
+      onEvent(event);
+      return;
+    }
+    if (event.type === "graph.changed" && event.changeId !== null) {
+      const state = seenChanges.current.get(event.changeId);
+      if (state === "loaded") {
+        seenChanges.current.delete(event.changeId);
+        onEvent(event);
+        return;
+      }
+      if (state === "loading") {
+        seenChanges.current.set(event.changeId, "swallowed");
+        onEvent(event);
+        return;
+      }
+    }
+    if (
+      event.type === "graph.changed" ||
+      event.type === "card.alerts" ||
+      (event.type === "layout.changed" && event.scope === LAYOUT_SCOPE)
+    ) {
+      // A reload in the middle of a run would draw a half-done state between two optimistic ones.
+      if (running.current > 0) missed.current = true;
+      else void reload();
+    }
+    onEvent(event);
+  });
+
+  useEffect(() => {
+    seenChanges.current.clear();
+    waiting.current.clear();
+    void reload();
+    return source.subscribe(handle, setLive);
+    // `reload` reads only `source`, so the effect depends on `source` alone.
+  }, [source]);
+
   /** Runs one op with an instant optimistic result. Resolves with the Worker's answer. */
   const runCall = async (call: Call, options: BatchOptions = {}): Promise<OpResult<OpName>> => {
     const [result] = await runBatch([call], options);
@@ -484,7 +513,7 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
   };
 
   /**
-   * Runs a change of several batches as one pending action, such as a new Folder and the moves of its cards: the map
+   * Runs a change of several batches as one pending action, such as a grant on several cards: the map
    * draws `steps` from the start to the end, with no gap between the batches. `work` sends its ops through the store
    * that it gets, whose batches add no pending state of their own. A Room that a batch makes joins `created` in the
    * render that shows it, so the map marks the real Room in place of its ghost.

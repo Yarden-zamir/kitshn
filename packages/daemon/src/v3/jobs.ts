@@ -20,7 +20,7 @@ import {
 } from "node:fs";
 import { type Socket, connect } from "node:net";
 import { join } from "node:path";
-import { LEASE_MS, type SignalName } from "@kitshn/core/client";
+import { type SignalName } from "@kitshn/core/client";
 import {
   JOB_FILES,
   type ShimExit,
@@ -45,11 +45,6 @@ const SHIM_EXIT_WAIT_MS = 500;
 const STDIN_FRAME_BYTES = 64 * 1024;
 /** The end of the stderr of a shim that did not start, for its error. */
 const SHIM_STDERR_BYTES = 16 * 1024;
-/**
- * K-639: an end sent this long before a connection dropped can be lost with it: the daemon notices a dead link only at a
- * missed ping (two `KEEPALIVE_MS`), so the next accepted connection gets the ends of this window again.
- */
-const RESEND_MS = LEASE_MS;
 /** The folder of a Job that ended and that kitshn heard stays this long, so `jobs.output` can read its spool. */
 export const JOB_KEEP_MS = 7 * 24 * 3600_000;
 
@@ -439,15 +434,21 @@ export class Jobs {
     return typeof named === "string" ? (named as JobId) : null;
   }
 
-  /**
-   * Sends the end of a Job that kitshn has not heard yet; it waits on disk when the daemon has no connection. `again`
-   * sends an end that went out already.
-   */
-  #report(jobId: JobId, folder: string, again = false) {
-    if (!again && existsSync(join(folder, JOB_FILES.reported))) return;
+  #report(jobId: JobId, folder: string) {
+    if (existsSync(join(folder, "acknowledged"))) return;
     const exit = readJson<ShimExit>(join(folder, JOB_FILES.exit));
-    if (exit === null) return;
-    if (this.options.report(jobId, statusOf(exit))) writeFileSync(join(folder, JOB_FILES.reported), "");
+    if (exit !== null) this.options.report(jobId, statusOf(exit));
+  }
+
+  /** An older daemon wrote "reported" after send. Only a durable acknowledgement permits pruning. */
+  acknowledge(jobId: JobId) {
+    const folder = this.folder(jobId);
+    try {
+      if (readJson<ShimExit>(join(folder, JOB_FILES.exit))?.jobId === jobId)
+        writeFileSync(join(folder, "acknowledged"), "");
+    } catch {
+      this.options.log("Cannot save a Job receipt. The daemon will send the exit again.");
+    }
   }
 
   /** A Session with no process opened: its folder marks it, so a restart reports it `lost`. */
@@ -548,23 +549,14 @@ export class Jobs {
     this.prune();
   }
 
-  /**
-   * After a connection is accepted: sends each end that kitshn has not heard yet, and again each end sent in the last
-   * `RESEND_MS`. A link that died half-open takes the messages of its last moments with it, and the daemon learns of
-   * that only at the next missed ping. The Worker takes the end of a Job once (`endJob`), so a second copy changes
-   * nothing.
-   */
+  /** Resend after reconnect and periodically, even if an acknowledgement alone was lost. */
   flushReports() {
     if (!existsSync(this.#root)) return;
-    const since = this.#now() - RESEND_MS;
     for (const name of readdirSync(this.#root)) {
       const folder = join(this.#root, name);
-      if (!existsSync(join(folder, JOB_FILES.exit))) continue;
-      const reported = join(folder, JOB_FILES.reported);
-      const again = existsSync(reported);
-      if (again && statSync(reported).mtimeMs < since) continue;
+      if (!existsSync(join(folder, JOB_FILES.exit)) || existsSync(join(folder, "acknowledged"))) continue;
       const jobId = this.#jobIdOf(folder);
-      if (jobId !== null) this.#report(jobId, folder, again);
+      if (jobId !== null) this.#report(jobId, folder);
     }
   }
 
@@ -576,7 +568,7 @@ export class Jobs {
       const exit = readJson<ShimExit>(join(folder, JOB_FILES.exit));
       if (
         exit !== null &&
-        existsSync(join(folder, JOB_FILES.reported)) &&
+        existsSync(join(folder, "acknowledged")) &&
         this.#now() - exit.endedAt > JOB_KEEP_MS
       )
         rmSync(folder, { recursive: true, force: true });

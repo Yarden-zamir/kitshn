@@ -1,23 +1,22 @@
-<img src="packages/edge/public/favicon.svg" width="72" alt="kitshn icon: an ink pot on a yellow tile">
+<img src="packages/ui/public/favicon.svg" width="72" alt="kitshn">
 
 # kitshn
 
-kitshn deploys apps from GitHub to Cloudflare and to your own machines. It runs on the Cloudflare free plan, and the admin map lives at `kit.<zone>`.
+kitshn is your personal cloud. Run applications, connect machines, share resources and automate work without assembling infrastructure yourself. Decide who can do what, understand the consequences of each change, and know what actually happened. Give people and agents access through the same permission model.
 
-- Each app is a **Card** in a **Room**. A Room can hold child Rooms (Folders).
-- A **Wire** on a Room or a Card gives a **Member** `view`, `use` or `control`. A Member is a person, a token, a repo or a named set of Members.
-- The built-in **Everyone** Member is a normal leaf: wire it to a Room or a Card for `view` (public access) or scoped ops.
-- An action that needs approval sends the approver a link to `/ask/<askId>`. The approver allows it once or adds a Wire, timed or permanent.
-- An app repo describes its apps in a typed `kitshn.recipe.ts` with no card ids, domains or store ids. The first deploy asks the owner to create the card, in the Room and with the Wires that the recipe suggests.
+## Start with a task
 
-Links:
+- [Deploy an app from GitHub](docs/user/deploy-app.md) to Cloudflare or your own machine.
+- [Use the CLI](docs/user/local-cli.md) to share a local server, read secrets or run a command.
+- [Build an Active Site](docs/user/active-sites.md) with shared data and live updates.
+- [Automate work](docs/user/events.md) when a resource changes.
 
-- Website: [kitshn.com](https://kitshn.com)
-- Design: [docs/v3/architecture.md](docs/v3/architecture.md) and [docs/v3/pillars.md](docs/v3/pillars.md)
-- All docs and the numbered `K-` rules: [docs/README.md](docs/README.md)
-- Add kitshn to an app repo: the agent skill [packages/kitshn/skill/SKILL.md](packages/kitshn/skill/SKILL.md)
-- Contributors and agents: [AGENTS.md](AGENTS.md)
+## Understand access
 
-KitSHn 1, the VPS and Caddy version, lives in [Yarden-zamir/kitshn-1](https://github.com/Yarden-zamir/kitshn-1).
+The map shows resources as **Cards** in **Rooms**. A **Wire** gives a **Member** access to a Card or Room. Check the Wire to see which actions it allows, when it expires and whose approval it needs.
 
-[MIT](LICENSE)
+Review an **Ask** in Inbox. Use Activity to trace a change and see how to recover. Check Releases for deployment results and Health for problems that need attention.
+
+[All v3 docs](docs/README.md) · [Architecture](docs/v3/architecture.md) · [Contribute](AGENTS.md) · [Website](https://kitshn.com) · [MIT](LICENSE)
+
+The original VPS and Caddy edition lives in [kitshn-1](https://github.com/Yarden-zamir/kitshn-1).

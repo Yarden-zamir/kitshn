@@ -348,31 +348,34 @@ export interface UploadBucket {
 }
 
 /** What the routes need besides the request and the site. */
-export interface SiteRuntime {
+export type SiteRuntime = {
   /** The Access login that the Worker verified for this request, or null. */
-  readonly login: ContentLogin | null;
+  readonly login: ContentLogin | null | { readonly unavailable: string };
   /** The storage of the site, or null when no backend is bound. Calling it creates nothing. */
   readonly backend: () => ActiveSiteBackend | null;
+  /** The R2 bucket of uploads, or null when none is bound. */
+  readonly bucket: UploadBucket | null;
+  /** The kernel: whether `token` is the secret of an inbound webhook (compared in constant time). */
+  readonly inboundSecretMatches: (name: string, token: string) => Promise<boolean>;
+} & (SiteServices | { readonly unavailable: string });
+
+interface SiteServices {
   /** The kernel: where a hook goes now, and its Turnstile secret when asked. */
   readonly resolveHook: (hook: string, withTurnstile: boolean) => Promise<HookResolution>;
   readonly fetch: Fetch;
-  /** The R2 bucket of uploads, or null when none is bound. */
-  readonly bucket: UploadBucket | null;
   /** The kernel: one op button call, as the caller of the request. */
   readonly runOp: (button: string, given: Json) => Promise<SiteOpAnswer>;
   /** The kernel: the state of an Ask that the caller of the request made, else null. */
   readonly askState: (askId: string) => Promise<string | null>;
-  /** The kernel: whether `token` is the secret of an inbound webhook (compared in constant time). */
-  readonly inboundSecretMatches: (name: string, token: string) => Promise<boolean>;
   /** The kernel: one Web Push to the configured recipients; how many devices took it. */
   readonly notify: (message: {
     readonly title: string;
     readonly body: string;
     readonly path: string;
   }) => Promise<number>;
-  /** The kernel: a visitor or an inbound webhook added a row (`site.submitted`). */
-  readonly submitted: (collection: string, rowId: string) => Promise<void>;
 }
+
+const unsupported = (message: string) => fail(501, "unsupported", message);
 
 const noBackend = () => fail(503, "internal", "This kitshn has no SITE_DO binding for Active Sites.");
 
@@ -414,6 +417,7 @@ async function hook(
   const { token, payload } = turnstile
     ? takeTurnstile(request.headers.get(TURNSTILE_HEADER), body.value)
     : { token: null, payload: body.value };
+  if ("unavailable" in runtime) return unsupported(runtime.unavailable);
   const resolution = await runtime.resolveHook(name, turnstile);
   // A queue hook takes a call while the machine is offline or its token is pending; the call waits in the queue.
   const held = !resolution.ok && queued ? (resolution.held ?? null) : null;
@@ -533,15 +537,6 @@ function listQuery(
   };
 }
 
-/** Tells the kernel of a new row (`site.submitted`). The row is written, so a failure only logs. */
-async function announceRow(runtime: SiteRuntime, collection: string, rowId: string): Promise<void> {
-  try {
-    await runtime.submitted(collection, rowId);
-  } catch (error) {
-    console.error(`site.submitted of a row of ${collection} not published`, error);
-  }
-}
-
 /** `/_kitshn/data/<name>` (list, create) and `/_kitshn/data/<name>/<id>` (read, patch, delete), under the row rules. */
 async function data(
   request: Request,
@@ -549,7 +544,6 @@ async function data(
   site: Site,
   rest: string,
   backend: ActiveSiteBackend | null,
-  runtime: SiteRuntime,
 ): Promise<Response> {
   const slash = rest.indexOf("/");
   const name = slash === -1 ? rest : rest.slice(0, slash);
@@ -629,8 +623,6 @@ async function data(
     guard: { caller, allow, read: rules.read },
     indexes,
   });
-  if (result.ok && change.kind === "create" && result.row !== null)
-    await announceRow(runtime, name, result.row.id);
   if (result.ok)
     return result.row === null
       ? new Response(null, { status: 204, headers: HEADERS })
@@ -923,6 +915,7 @@ async function opButton(
   const body = await readBody(request);
   if (body instanceof Response) return body;
   if (!isJsonObject(body.value)) return fail(400, "invalid", "The input of an op button is a JSON object.");
+  if ("unavailable" in runtime) return unsupported(runtime.unavailable);
   const answer = await runtime.runOp(name, body.value);
   switch (answer.status) {
     case "ok":
@@ -945,6 +938,7 @@ async function askStatus(
 ): Promise<Response> {
   if (request.method !== "GET") return fail(405, "invalid", "Use GET.");
   if (!site.caller.signedIn) return signIn(site, "Sign in to read your Asks.");
+  if ("unavailable" in runtime) return unsupported(runtime.unavailable);
   const state = ASK_ID_PATTERN.test(askId) ? await runtime.askState(askId) : null;
   return state === null ? fail(404, "not-found", "No such Ask of yours.") : json({ status: state });
 }
@@ -1044,10 +1038,7 @@ async function inbound(
     },
     indexes: collection.indexes ?? [],
   });
-  if (result.ok && result.row !== null) {
-    await announceRow(runtime, target.collection, result.row.id);
-    return rowResponse(result.row, 201);
-  }
+  if (result.ok && result.row !== null) return rowResponse(result.row, 201);
   if (
     !result.ok &&
     (result.reason === "full" || result.reason === "too-large" || result.reason === "invalid")
@@ -1085,6 +1076,7 @@ async function notify(request: Request, url: URL, site: Site, runtime: SiteRunti
   if (body instanceof Response) return body;
   const message = notifyMessage(body.value);
   if ("problem" in message) return fail(400, "invalid", message.problem);
+  if ("unavailable" in runtime) return unsupported(runtime.unavailable);
   return json({ sent: await runtime.notify(message) });
 }
 
@@ -1173,12 +1165,13 @@ export async function routeActiveSite(request: Request, site: Site, runtime: Sit
   if (path.startsWith(INBOUND_ROUTE))
     return inbound(request, url, site, path.slice(INBOUND_ROUTE.length), runtime);
   if (path === NOTIFY_PATH) return notify(request, url, site, runtime);
-  if (url.pathname === LOGIN_PATH || url.pathname === LOGIN_PASSKEY_PATH)
-    return login(request, url, site, runtime.login);
-  if (url.pathname === LOGOUT_PATH) return logout(request);
+  if (url.pathname === LOGIN_PATH || url.pathname === LOGIN_PASSKEY_PATH || url.pathname === LOGOUT_PATH) {
+    if (runtime.login !== null && "unavailable" in runtime.login)
+      return unsupported(runtime.login.unavailable);
+    return url.pathname === LOGOUT_PATH ? logout(request) : login(request, url, site, runtime.login);
+  }
   if (path.startsWith(HOOK_ROUTE)) return hook(request, url, site, path.slice(HOOK_ROUTE.length), runtime);
-  if (path.startsWith("data/"))
-    return data(request, url, site, path.slice("data/".length), backend(), runtime);
+  if (path.startsWith("data/")) return data(request, url, site, path.slice("data/".length), backend());
   if (path.startsWith("query/")) return query(request, url, site, path.slice("query/".length), backend());
   if (path === "uploads" || path.startsWith("uploads/"))
     return uploads(request, url, site, path.slice("uploads/".length), runtime);

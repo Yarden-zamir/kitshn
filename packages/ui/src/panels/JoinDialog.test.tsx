@@ -32,6 +32,7 @@ function setup(props: Partial<JoinDialogProps> = {}) {
     recipeNeeds: {},
     cardHealth: {},
     cardAlerts: {},
+    siteReleases: {},
   };
   const run = vi.fn(
     async () =>

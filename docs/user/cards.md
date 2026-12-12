@@ -2,6 +2,14 @@
 
 A card has no type. It has a name, an icon and notes, and it holds capabilities: a workload that runs (a site, a Compose app, a service, a Worker, a shared port), a place (a machine, or the built-in `place-edge`), a proxy, a repo, a zone, Actions, an Active Site (`data`), or the capability of an external plugin such as T3 Code. The map draws each card from its capabilities. Any card can also hold secrets and values.
 
+## Find a change
+
+- Use **Map** to see relationships and permissions. Create a Room or Folder with its selected cards and Wires in one change. If a step fails, the map stays as it was. One Undo covers the whole change.
+- Use **Inbox** to review requests. Check who gains or loses access and what cannot be recovered. Wait for confirmation after you answer.
+- Use **Activity** to trace a change to its request, check Job output and find recovery options. Undo cannot reverse an external action.
+- Use **Releases** to compare the requested release with the target’s report. Check the route before you retire an old app.
+- Use **Health** to find problems with machines, apps, keys, permissions and integrations. An unavailable check leaves a gap in the report.
+
 ## The card panel
 
 Open a card on the map to see its panel. The panel has one section for each capability of the card, so a card shows only what it holds. A section of an external plugin shows the config that the plugin wrote.
@@ -13,10 +21,12 @@ The panel starts with the name and notes of the card. With `control` on the card
 - `+ Add capability` in the panel lists only what the panel can add to the card now: a workload, once per driver that its place runs, and a vault preview policy. A card with no place takes a site or a Worker, which then runs on `place-edge`. A capability that clashes with what the card holds does not show (a machine card takes no workload), nor one with its own op (Actions, a proxy, a repo, Active Site data) or one that kitshn writes (a place, a zone).
 - A section has **Remove** when `card.remove_capability` may remove that capability and no other capability of the card needs it. The panel asks first before it removes a capability that Undo cannot restore, such as a workload, and before it removes a preview policy that keeps the keys of the card out of previews.
 - Both need `control` on the card, and a Wire that asks makes an Ask, as for any op.
-- `card.set_capability` and `card.remove_capability` write a workload, the preview policy of a vault (`values_meta`: whether pull request previews get its keys, per card and per key) and the capability of an external plugin. The keys themselves live in the Secrets & values section, not in `values_meta`, so removing the policy keeps them. Every other capability has its own op, with its own checks, and changes only through it: Actions (`actions.configure`), an Active Site (`site.configure`), a proxy (`proxy.configure`), a machine (`place.set_ingress`; machines group into Member sets, see [places](places.md#which-machine-a-deploy-picks-sets-and-runson)) and a repo (`github.link_repo`). Their sections use that op.
+- A vault’s `values_meta` controls preview access per card and per key. The keys live separately. If you remove this policy, the card keeps the keys. See [places](places.md#which-machine-a-deploy-picks-sets-and-runson) for machine sets.
 - A workload keeps its driver: to turn a site into a Compose app, remove the workload, then add the new one.
 
-The panel calls the same ops as the CLI, so an agent does the same:
+### Edit capabilities from the CLI
+
+Read the card with `kitshn op state.read`. With `control`, set or remove `workload`, `values_meta` or `external:<plugin>`. Use `actions.configure`, `site.configure`, `proxy.configure`, `place.set_ingress` and `github.link_repo` for their respective capabilities. For example, set a vault policy or remove it. Each write replaces the whole config. Preserve the other fields, such as key details and `offlineCacheTtl`.
 
 ```sh
 kitshn op card.set_capability '{"cardId":"<cardId>","capability":"values_meta","config":{"allowInPreviews":false}}'
@@ -46,7 +56,7 @@ Only people who may list the keys, or read that key, see its details. If you rea
 kitshn op card.set_capability '{"cardId":"cloudflare-keys","capability":"values_meta","config":{"keys":{"CF_API_TOKEN":{"description":"DNS edit token","expiresAt":1798675200000,"warnBeforeDays":7,"rotateUrl":"https://dash.cloudflare.com/profile/api-tokens","testAction":"test_key_c4f9q2"}}}}'
 ```
 
-`card.set_capability` replaces the whole config, so send the other keys and fields (such as `offlineCacheTtl`) too.
+Keep the other fields as in [Edit capabilities from the CLI](#edit-capabilities-from-the-cli).
 
 ### Keys of an app card in its deploy
 

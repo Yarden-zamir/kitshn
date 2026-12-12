@@ -195,7 +195,7 @@ export function storeLinks(graph: Graph): StoreLink[] {
     return found !== undefined && isVault(found);
   };
   for (const app of graph.cards.values()) {
-    if (appKindOf(cardLook(app)) === null) continue;
+    if (appKindOf(app) === null) continue;
     const bindings = bindingsOf(app);
     for (const storeId of bindings.stores ?? [])
       if (isStore(storeId)) links.push({ storeId: storeId as CardId, appId: app.id, byName: false });
@@ -563,8 +563,7 @@ export function prepareLens(input: LensInput): PreparedLens {
         const health = healthOf(cardHealth, card.id);
         const status = effectiveStatus(cardFace(card).status, health);
         // Stores, repos and zones report no status, so their `unknown` is no warning.
-        const reportsStatus =
-          health !== undefined || appKindOf(cardLook(card)) !== null || cardLook(card) === "place";
+        const reportsStatus = health !== undefined || appKindOf(card) !== null || cardLook(card) === "place";
         const failed = activity.get(card.id)?.state === "failed";
         const env = checks.get(card.id)?.blocksDeploy.length ?? 0;
         const outline =
@@ -1088,4 +1087,4 @@ export const needsEnvChecks = (lens: BaseLens, overlays: LensOverlays, focus: Ca
   overlays.envAlerts ||
   lens.id === "links" ||
   lens.id === "placement" ||
-  (focus !== undefined && (appKindOf(cardLook(focus)) !== null || isVault(focus)));
+  (focus !== undefined && (appKindOf(focus) !== null || isVault(focus)));

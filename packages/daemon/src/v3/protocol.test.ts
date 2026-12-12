@@ -1,6 +1,18 @@
 import { describe, expect, it } from "vitest";
 import { Schema } from "effect";
 import { PluginReport, decodeWorkerMessage } from "./protocol.ts";
+import { machineOps, RELEASE_CALLS, validMachineOp } from "./driver-contracts.ts";
+
+it("accepts private release calls only as control operations subject to Pause", () => {
+  for (const name of RELEASE_CALLS) {
+    const spec = { name, mode: "call", level: "control" } as const;
+    expect(Object.hasOwn(machineOps, name)).toBe(false);
+    expect(validMachineOp(spec)).toBe(true);
+    expect(validMachineOp({ ...spec, level: "use" })).toBe(false);
+    expect(validMachineOp({ ...spec, mode: "session" })).toBe(false);
+    expect(validMachineOp({ ...spec, lowersAccess: true })).toBe(false);
+  }
+});
 
 const grantsFor = (cardId: string, leafId: string) => ({
   type: "grants",

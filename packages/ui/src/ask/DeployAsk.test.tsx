@@ -1,7 +1,7 @@
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
-import { demoGraph } from "../rooms/demo.ts";
+
 import { ApprovalCard } from "./ApprovalCard.tsx";
 import DeployAsk from "./DeployAsk.tsx";
 import { demoDeployAsks } from "./demo-deploy.ts";
@@ -20,9 +20,7 @@ function renderDeploy(ask: AskView) {
       onAnswer={onAnswer}
       onRevoke={() => {}}
       onGo={() => {}}
-      deployOf={(props) => (
-        <DeployAsk {...props} loadMap={async () => ({ graph: demoGraph(NOW), complete: true })} />
-      )}
+      deployOf={(props) => <DeployAsk {...props} />}
     />,
   );
   return onAnswer;

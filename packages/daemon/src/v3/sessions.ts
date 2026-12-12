@@ -62,6 +62,7 @@ export interface RedeemRequest {
 }
 
 export interface SessionDeps {
+  readonly authorized?: (id: JobId | null) => boolean;
   readonly jobs: Jobs;
   readonly host: PluginHost;
   /** Redeems a Pass over `/connect`, and waits for a connection during a Worker deploy (`redeemOverLink`). */
@@ -189,6 +190,8 @@ class Session {
   }
 
   message(data: string | Uint8Array) {
+    if (this.deps.authorized?.(this.jobId) === false)
+      return this.close(SESSION_CLOSE.lease, "Machine policy expired.");
     if (this.#phase === "proof") {
       if (typeof data !== "string") return this.close(SESSION_CLOSE.protocol, "the proof comes first");
       const proof = parseHandshake(data, "proof");
@@ -232,6 +235,8 @@ class Session {
       return this.close(SESSION_CLOSE.pass, errorText(error));
     }
     if (this.#phase === "closed") return;
+    if (this.deps.authorized?.(redeemed.jobId) === false)
+      return this.close(SESSION_CLOSE.lease, "Machine policy expired.");
     this.jobId = redeemed.jobId;
     this.#phase = "open";
     this.ws.sendText(JSON.stringify({ type: "ready" }));
@@ -280,12 +285,15 @@ class Session {
   }
 
   send(frame: SessionFrame) {
-    if (this.#phase === "open") this.ws.sendBinary(encodeFrame(frame));
+    this.sendRaw(encodeFrame(frame));
   }
 
-  /** A frame of an external plugin, which socket.ts checked. */
+  /** Recheck on output too. After suspend, queued output can reach the socket before the lease timer runs. */
   sendRaw(frame: Uint8Array) {
-    if (this.#phase === "open") this.ws.sendBinary(frame);
+    if (this.#phase !== "open") return;
+    if (this.deps.authorized?.(this.jobId) === false)
+      return this.close(SESSION_CLOSE.lease, "Machine policy expired.");
+    this.ws.sendBinary(frame);
   }
 
   #credit(stream: number) {

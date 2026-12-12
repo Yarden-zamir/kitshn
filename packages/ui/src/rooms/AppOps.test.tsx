@@ -21,7 +21,7 @@ import type { SessionTransport } from "../lib/stream.ts";
 import type { ActionSchedule, ActionSchedulesSource, RunAction } from "./actions.ts";
 import type { AppOpsSource, CardDiagnostics } from "./app-ops.ts";
 import { CardOps, type CardOpsProps } from "./AppOps.tsx";
-import { RIFFLE_ACTIONS } from "./demo-exec.ts";
+import { demoJob, RIFFLE_ACTIONS } from "./demo-exec.ts";
 import { demoGraph, demoRoomsSource } from "./demo.ts";
 import type { JobsSource } from "./jobs.ts";
 
@@ -63,19 +63,20 @@ function fakeSource(read: AppOpsSource["diagnostics"] = async () => diagnostics(
 }
 
 const YOU = "you" as MemberId;
-const job = (id: string, patch: Partial<JobView> & Pick<JobView, "kind" | "state">): JobView => ({
-  jobId: id as JobId,
-  cardId: "riffle" as CardId,
-  placeId: "studio" as CardId,
-  caller: YOU,
-  callerName: "you",
-  summary: null,
-  exitCode: null,
-  signal: null,
-  createdAt: Date.UTC(2026, 11, 1, 10),
-  endedAt: null,
-  ...patch,
-});
+const job = (id: string, patch: Partial<JobView> & Pick<JobView, "kind" | "state">): JobView =>
+  demoJob({
+    jobId: id as JobId,
+    cardId: "riffle" as CardId,
+    placeId: "studio" as CardId,
+    caller: YOU,
+    callerName: "you",
+    summary: null,
+    exitCode: null,
+    signal: null,
+    createdAt: Date.UTC(2026, 11, 1, 10),
+    endedAt: null,
+    ...patch,
+  });
 
 /** A Session that never opens: these tests read the calls, not the bytes. */
 const idleSessions: SessionTransport = { thumbprint: async () => "key-1", open: () => () => {} };

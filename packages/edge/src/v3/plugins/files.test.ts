@@ -50,6 +50,31 @@ describe("files", () => {
     expect([...objects]).toEqual([["files/f1/report.pdf", { text: "v2", contentType: "application/pdf" }]]);
   });
 
+  it("protects reserved and published Site revisions from file writes while shares remain mutable", async () => {
+    const { bucket, objects } = fakeBucket();
+    for (const revision of ["", "rev-1"]) {
+      const files = filesPlugin({ bucket, cards, revision: () => revision });
+      await expect(
+        callPlugin(
+          files,
+          "files.publish",
+          { cardId: "s1", path: "index.html", contentType: "text/html" },
+          { body: body("bad") },
+        ),
+      ).rejects.toMatchObject({ code: "invalid" });
+      await expect(callPlugin(files, "files.delete", { cardId: "s1", path: null })).rejects.toMatchObject({
+        code: "invalid",
+      });
+      await callPlugin(
+        files,
+        "files.publish",
+        { cardId: "f1", path: null, contentType: "application/pdf" },
+        { body: body("ok") },
+      );
+    }
+    expect([...objects.keys()]).toEqual(["files/f1/report.pdf"]);
+  });
+
   it("publishes site paths, refuses paths that leave the card, and needs a body", async () => {
     const { objects, bucket } = fakeBucket();
     const files = filesPlugin({ bucket, cards });

@@ -1,5 +1,6 @@
 // The Deployments section and the "Out of date" banner of an app card (#384): the standing of each release, Restart,
 // Rollback with its confirm or its "Why?" step, and the three answers of Redeploy.
+import { demoJob } from "./demo-exec.ts";
 import { capabilityCard } from "./capability-card.ts";
 import {
   buildGraph,
@@ -49,29 +50,30 @@ const graph = buildGraph({
 });
 const cardOf = (id: string) => graph.cards.get(id as CardId)!;
 
-const deployed = (index: number, kind: JobView["kind"] = "deploy"): JobView => ({
-  jobId: `j${index}` as JobId,
-  kind,
-  state: "succeeded",
-  cardId: "riffle" as CardId,
-  placeId: "studio" as CardId,
-  caller: YOU,
-  callerName: "you",
-  summary: null,
-  exitCode: null,
-  signal: null,
-  createdAt: NOW - index * 3_600_000,
-  endedAt: null,
-  deploy: {
-    releaseTag: tags[index]!,
-    previousReleaseTag: tags[index + 1] ?? null,
-    commit: `${"abcdef0"[index] ?? "0"}`.repeat(40),
-    imageDigest: null,
-    strategy: "blue-green",
-    slot: "b",
-    retainedReleases: tags.slice(index, index + 2),
-  },
-});
+const deployed = (index: number, kind: JobView["kind"] = "deploy"): JobView =>
+  demoJob({
+    jobId: `j${index}` as JobId,
+    kind,
+    state: "succeeded",
+    cardId: "riffle" as CardId,
+    placeId: "studio" as CardId,
+    caller: YOU,
+    callerName: "you",
+    summary: null,
+    exitCode: null,
+    signal: null,
+    createdAt: NOW - index * 3_600_000,
+    endedAt: null,
+    deploy: {
+      releaseTag: tags[index]!,
+      previousReleaseTag: tags[index + 1] ?? null,
+      commit: `${"abcdef0"[index] ?? "0"}`.repeat(40),
+      imageDigest: null,
+      strategy: "blue-green",
+      slot: "b",
+      retainedReleases: tags.slice(index, index + 2),
+    },
+  });
 const jobs = [deployed(0), deployed(1), deployed(2)];
 
 function source() {

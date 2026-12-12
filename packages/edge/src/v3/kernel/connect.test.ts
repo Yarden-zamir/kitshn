@@ -22,6 +22,7 @@ import {
 } from "./connect.ts";
 import { parseExtraZones, zoneIdForHost } from "./hosts.ts";
 import { card } from "../db/testkit.ts";
+import * as store from "../db/store.ts";
 import { toCard } from "./graph.ts";
 import { wire } from "../reconcile/testkit.ts";
 
@@ -178,6 +179,84 @@ describe("parseExtraZones and zoneIdForHost", () => {
 });
 
 describe("ConnectBridge requests", () => {
+  it("waits for durability and acknowledges a replay without repeating completion or replacing the release", async () => {
+    let job: store.Job = {
+      id: "deploy-1",
+      placeId: "vps",
+      cardId: "app",
+      caller: "owner",
+      state: "running",
+      kind: "deploy",
+      createdAt: 1,
+      progress: null,
+      summary: null,
+    };
+    const read = vi.spyOn(store, "getJob").mockImplementation(() => job);
+    const write = vi.spyOn(store, "putJob").mockImplementation((_, next) => {
+      job = next;
+    });
+    try {
+      const durable = Promise.withResolvers<void>();
+      const ctx = { storage: { sql: {}, sync: () => durable.promise } } as unknown as DurableObjectState;
+      const publish = vi.fn(),
+        complete = vi.fn(),
+        send = vi.fn();
+      const bridge = new ConnectBridge(
+        ctx,
+        { hosts: [], release: "dev" },
+        publish,
+        undefined,
+        undefined,
+        undefined,
+        complete,
+      );
+      const socket = {
+        readyState: WebSocket.OPEN,
+        deserializeAttachment: () => ({ placeId: "vps", phase: "v3", protocol: "4.4.0" }),
+        send,
+      } as unknown as WebSocket;
+      const report = (releaseTag: string) =>
+        bridge.message(
+          socket,
+          JSON.stringify({
+            type: "job-report",
+            jobId: job.id,
+            event: {
+              kind: "exit",
+              signal: null,
+              code: 0,
+              deploy: {
+                releaseTag,
+                previousReleaseTag: null,
+                commit: null,
+                imageDigest: null,
+                strategy: "recreate",
+                slot: null,
+                retainedReleases: [],
+              },
+            },
+          }),
+          () => graph,
+        );
+      const first = report("first");
+      expect(job.state).toBe("succeeded");
+      expect(send).not.toHaveBeenCalled();
+      durable.resolve();
+      await first;
+      await report("duplicate");
+      expect(job.progress).toMatchObject({ deploy: { releaseTag: "first" } });
+      expect(publish).toHaveBeenCalledTimes(1);
+      expect(complete).toHaveBeenCalledTimes(1);
+      expect(send.mock.calls.map(([text]) => JSON.parse(text))).toEqual([
+        { type: "job-ack", jobId: job.id },
+        { type: "job-ack", jobId: job.id },
+      ]);
+    } finally {
+      read.mockRestore();
+      write.mockRestore();
+    }
+  });
+
   it("leaves no timer and no waiting call behind when the send to the daemon throws", async () => {
     vi.useFakeTimers();
     try {

@@ -1,11 +1,10 @@
-import { cardLook } from "@kitshn/core/client";
+import { resourceLogs } from "@kitshn/core/client";
 // The live logs of app cards over the Worker (K-1801 to K-1807). A Compose app opens a Session of
 // `compose.logs_live` on its machine, which starts with the last 100 lines. A Worker shows the last hour of
 // `cf-app.logs`, then reads the Cloudflare tail of `cf-app.logs_live` itself, so its events cost kitshn nothing.
 import type { Card, CardId, Graph, MemberId } from "@kitshn/core/client";
 import { ALLOW, cardOpGate, worstGate, type Gate, type GateOptions } from "./impact.ts";
 import { isRecord } from "../lib/kernel.ts";
-import { appKindOf } from "./app-ops.ts";
 import type { CallOpOptions, PluginOpName, PluginOpResult } from "../lib/op.ts";
 import { callPluginOp } from "../lib/plugin-op.ts";
 import {
@@ -131,7 +130,8 @@ const streamLine = (line: LogLine): StreamLine => ({
  * A Session of `compose.logs_live`. When kitshn refuses it, but not for an Ask, a passkey or an offline machine, the
  * last lines of `compose.logs`: a Wire can allow that op alone (WireEditor offers it).
  */
-export function composeLogs(
+function composeLogs(
+  [liveOp, fallbackOp]: readonly [PluginOpName, PluginOpName],
   cardId: CardId,
   transport: LogsTransport = httpTransport,
   opts: PasskeyOption = {},
@@ -145,14 +145,14 @@ export function composeLogs(
       notFound: APP_NOT_FOUND,
       transport: transport.sessions,
       start: async (key) => {
-        const result = await transport.call("compose.logs_live", { cardId, key }, opts);
+        const result = await transport.call(liveOp, { cardId, key }, opts);
         refused = result.ok ? null : result;
         return result;
       },
     });
     const fallback = async (text: string) => {
       try {
-        const recent = await transport.call("compose.logs", { cardId, tail: COMPOSE_TAIL }, opts);
+        const recent = await transport.call(fallbackOp, { cardId, tail: COMPOSE_TAIL }, opts);
         if (stopped) return;
         if (!recent.ok) return handlers.onEnd({ kind: "failed", text });
         const lines = lineSplitter((line) =>
@@ -185,7 +185,8 @@ const isLogAnswer = (value: unknown): value is LogAnswer =>
   typeof value === "object" && value !== null && "state" in value;
 
 /** The last hour of `cf-app.logs`, then the Cloudflare tail of `cf-app.logs_live`. */
-export function workerLogs(
+function workerLogs(
+  [recentOp, tailOp]: readonly [PluginOpName, PluginOpName],
   cardId: CardId,
   transport: LogsTransport = httpTransport,
   now: () => number = Date.now,
@@ -199,7 +200,7 @@ export function workerLogs(
       try {
         const to = now();
         const recent = await transport.call(
-          "cf-app.logs",
+          recentOp,
           { cardId, text: "", from: to - RECENT_WORKER_MS, to },
           opts,
         );
@@ -213,7 +214,7 @@ export function workerLogs(
         else if (answer.state === "error") warn(`Recent logs failed: ${answer.error}`);
         else for (const line of [...answer.lines].sort((a, b) => a.at - b.at)) onLine(streamLine(line));
 
-        const tail = await transport.call("cf-app.logs_live", { cardId }, opts);
+        const tail = await transport.call(tailOp, { cardId }, opts);
         if (stopped) return;
         if (!tail.ok) return onEnd(refusalEnd(tail, "Live logs", APP_NOT_FOUND));
         const url = isRecord(tail.data) ? tail.data.url : undefined;
@@ -248,16 +249,35 @@ export function cardLogs(
   transport: LogsTransport = httpTransport,
   opts: PasskeyOption = {},
 ): StreamSource | null {
-  const app = appKindOf(cardLook(card));
-  if (app === "compose") return composeLogs(card.id, transport, opts);
-  return app === "worker" ? workerLogs(card.id, transport, Date.now, opts) : null;
+  const logs = resourceLogs(card);
+  if (logs === null) return null;
+  if (logs.transport === "session") return composeLogs(logs.ops, card.id, transport, opts);
+  if (logs.transport === "tail") return workerLogs(logs.ops, card.id, transport, Date.now, opts);
+  return ({ onLine, onEnd }) => {
+    let stopped = false;
+    void transport
+      .call(logs.ops[0], { cardId: card.id }, opts)
+      .then((result) => {
+        if (stopped) return;
+        if (!result.ok) return onEnd(refusalEnd(result, "Logs", APP_NOT_FOUND));
+        const lines = isRecord(result.data) ? result.data.lines : null;
+        if (!Array.isArray(lines) || !lines.every((line) => typeof line === "string"))
+          return onEnd({ kind: "failed", text: "The service sent invalid log lines." });
+        for (const text of lines) onLine({ at: Date.now(), channel: "stdout", text });
+        onEnd({ kind: "done", text: "Recent service logs." });
+      })
+      .catch((error) => {
+        if (!stopped) onEnd({ kind: "failed", text: message(error) });
+      });
+    return () => {
+      stopped = true;
+    };
+  };
 }
 
-/** The plugin ops that start the logs of a card, all at `use`; the first one opens a Session or a tail. */
+/** The plugin ops that start the logs of a card, all at `use`; the order follows the transport. */
 export function logOps(card: Card): readonly PluginOpName[] {
-  const app = appKindOf(cardLook(card));
-  if (app === "compose") return ["compose.logs_live", "compose.logs"];
-  return app === "worker" ? ["cf-app.logs", "cf-app.logs_live"] : [];
+  return resourceLogs(card)?.ops ?? [];
 }
 
 /**
@@ -273,7 +293,7 @@ export function logsGate(
 ): Gate {
   const gates = logOps(card).map((op) => cardOpGate(graph, viewer, card, "use", op, now, options));
   const [live, fallback] = gates;
-  if (appKindOf(cardLook(card)) === "compose" && live?.kind === "deny" && fallback?.kind === "allow")
+  if (resourceLogs(card)?.transport === "session" && live?.kind === "deny" && fallback?.kind === "allow")
     return ALLOW;
   return worstGate(gates);
 }

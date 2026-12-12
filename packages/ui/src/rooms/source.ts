@@ -47,6 +47,7 @@ export type Call = { readonly [K in OpName]: { readonly name: K; readonly input:
 
 export interface RoomsSnapshot {
   readonly graph: GraphInput;
+  readonly siteReleases: KernelState["siteReleases"];
   /** `pause` stops changes and new Asks; `lockdown` also closes public cards behind Access (K-1504). */
   readonly pauseMode: PauseMode;
   /** The leaf Member of the viewer: the one rule runs for them before a call (impact.ts). */
@@ -161,6 +162,7 @@ export const isLiveEvent = (value: unknown): value is LiveEvent =>
 
 const snapshotOfState = (state: KernelState): RoomsSnapshot => ({
   graph: graphOf(state),
+  siteReleases: state.siteReleases,
   pauseMode: state.pauseMode,
   viewer: state.viewer,
   admin: state.admin,

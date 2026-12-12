@@ -33,6 +33,7 @@ function setup(
     recipeNeeds: {},
     cardHealth: {},
     cardAlerts: {},
+    siteReleases: {},
   };
   const store = {
     run: vi.fn(async () => ok({ memberId: "new-1", changeId: "c1" })),

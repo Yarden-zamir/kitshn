@@ -3,12 +3,12 @@
 // folder with its data and logs, the socket folder, and the kitshn variables (K-822). `service.apply` writes its record
 // and (re)starts it; the restart policy decides what an exit does (`always`, `on-failure`, `never`), with a backoff
 // that doubles from 1 s to 1 min and starts over after a run of a minute. Its output goes to a spool file in the log
-// folder (`service.log`, cut to its last 1 MiB on each start), which `service.logs` reads.
+// folder (`service.masked.log`, cut to its last 1 MiB on each start), which `service.logs` reads.
 // Known limit: the daemon supervises the process itself, so a daemon restart restarts each service that should run and
 // has no env; one with an env waits in `needs-env` for the next `service.apply`.
 // Revisit with a KeepAlive job-shim if a service must outlive its daemon.
+import { createSecretByteScrubber, expandSecretVariants, secretValuesOf } from "@kitshn/core";
 import type { CardId } from "@kitshn/core/client";
-import { Schema } from "effect";
 import {
   closeSync,
   existsSync,
@@ -25,10 +25,13 @@ import type { BackupHook } from "../backup.ts";
 import type { AccessTable } from "../grants.ts";
 import type { MachinePlugin } from "../plugin.ts";
 import type { Exposure } from "../protocol.ts";
-import { errorText } from "../run.ts";
-import { Command, Hostname, Port, cardOf, decode, readJson, writeJson } from "./common.ts";
+import { PIPE_GRACE_MS } from "../job-shim.ts";
+import { KILL_GRACE_MS } from "../run.ts";
+import { withCardLock } from "./compose-release.ts";
+import { cardOf, decode, readJson, writeJson } from "./common.ts";
 
-export const RESTART_POLICIES = ["always", "on-failure", "never"] as const;
+import { RESTART_POLICIES, ApplyInput, ServiceLogsInput as LogsInput } from "../driver-contracts.ts";
+export { RESTART_POLICIES } from "../driver-contracts.ts";
 export type RestartPolicy = (typeof RESTART_POLICIES)[number];
 
 /** The first wait before a restart; each restart in a row doubles it, up to `MAX_BACKOFF_MS`. */
@@ -38,27 +41,12 @@ export const MAX_BACKOFF_MS = 60_000;
 export const HEALTHY_RUN_MS = 60_000;
 /** The spool keeps this much output across starts. */
 const SPOOL_KEEP_BYTES = 1024 * 1024;
-const LOG_FILE = "service.log";
+// The old service.log can hold raw output. Never append to it or return it from service.logs.
+const LOG_FILE = "service.masked.log";
 
-const ApplyInput = Schema.Struct({
-  command: Command,
-  /** A folder of the app folder (`data` by default), or an absolute path on the machine. */
-  cwd: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1024))),
-  env: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
-  restart: Schema.optionalKey(Schema.Literals(RESTART_POLICIES)),
-  /** The loopback port that the service listens on, which its hostnames and the mesh reach. */
-  port: Schema.optionalKey(Port),
-  hostnames: Schema.optionalKey(Schema.Array(Hostname).check(Schema.isMaxLength(5))),
-  recipeKey: Schema.optionalKey(Schema.String),
-  environment: Schema.optionalKey(Schema.String),
-});
 type ApplyInput = typeof ApplyInput.Type;
 
-const LogsInput = Schema.Struct({
-  lines: Schema.optionalKey(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 5000 }))),
-});
-
-/** What a service keeps on disk (`apps/<cardId>/service.json`). Its env holds no secret: the record lives on disk. */
+/** What a service keeps on disk (`apps/<cardId>/service.json`). The env and its masks stay in memory. */
 export interface ServiceRecord {
   readonly cardId: CardId;
   readonly command: readonly [string, ...string[]];
@@ -114,9 +102,59 @@ export interface ServicePluginOptions {
   readonly backoff?: (streak: number) => number;
 }
 
+interface ServiceEnv {
+  readonly values: Readonly<Record<string, string>>;
+  readonly secretKeys: readonly string[];
+}
+
+function serviceOf(cardId: CardId, raw: unknown): { service: ServiceRecord; env: ServiceEnv } {
+  let input: ApplyInput;
+  try {
+    input = decode(ApplyInput, raw);
+  } catch {
+    // Schema errors can quote the caller's env.
+    throw new Error("Invalid service.apply input. Check the command, options, env and secretKeys.");
+  }
+  // A caller without secretKeys cannot distinguish plain values from secrets.
+  const values = input.env ?? {};
+  const secretKeys = input.secretKeys ?? Object.keys(values);
+  if (secretKeys.some((key) => !Object.hasOwn(values, key)))
+    throw new Error("Each service secret key needs a value in env.");
+  // Only declared secrets can disqualify settings. A plain value can also be the recipe key.
+  const variants = expandSecretVariants(secretValuesOf(values, secretKeys));
+  const fields = [
+    ...input.command,
+    input.cwd,
+    input.environment,
+    input.recipeKey,
+    ...(input.hostnames ?? []),
+  ];
+  if (
+    input.secretKeys !== undefined &&
+    fields.some((field) => field && variants.some((secret) => field.includes(secret)))
+  )
+    throw new Error("Pass service secrets only through env. Other service settings go to disk.");
+  const service: ServiceRecord = {
+    cardId,
+    command: input.command as unknown as readonly [string, ...string[]],
+    cwd: input.cwd ?? null,
+    restart: input.restart ?? "on-failure",
+    port: input.port ?? null,
+    hostnames: [...(input.hostnames ?? [])],
+    recipeKey: input.recipeKey ?? null,
+    environment: input.environment ?? null,
+    running: true,
+    hasEnv: Object.keys(values).length > 0,
+  };
+  return { service, env: { values, secretKeys } };
+}
+
+const emptyEnv: ServiceEnv = { values: {}, secretKeys: [] };
+
 interface Supervised {
   record: ServiceRecord;
-  env: Readonly<Record<string, string>>;
+  env: ServiceEnv;
+  finished: Promise<void>;
   process: ReturnType<typeof Bun.spawn> | null;
   timer: ReturnType<typeof setTimeout> | null;
   startedAt: number;
@@ -126,13 +164,64 @@ interface Supervised {
   stopping: boolean;
 }
 
-export function servicePlugin(options: ServicePluginOptions): MachinePlugin & { stopAll(): void } {
+/** Each pipe needs its own tail. A write to stderr must never interrupt a match on stdout. */
+async function spoolOutput(
+  child: Bun.Subprocess<"ignore", "pipe", "pipe">,
+  out: number,
+  secrets: readonly string[],
+  onError: () => void,
+) {
+  const readers = [child.stdout.getReader(), child.stderr.getReader()];
+  let failed = false;
+  const keep = (bytes: Uint8Array) => {
+    if (failed || !bytes.length) return;
+    try {
+      writeFileSync(out, bytes);
+    } catch {
+      // Keep draining both pipes even if the disk fills.
+      failed = true;
+      onError();
+    }
+  };
+  const pumps = readers.map(async (reader) => {
+    const scrubber = createSecretByteScrubber(secrets);
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        keep(scrubber.push(value));
+      }
+      keep(scrubber.flush());
+    } catch {
+      onError();
+    }
+  });
+  const code = await child.exited.catch(() => null);
+  // A descendant can inherit either pipe and hold it past the supervised process's exit.
+  const grace = setTimeout(() => {
+    for (const reader of readers) void reader.cancel().catch(() => {});
+  }, PIPE_GRACE_MS);
+  try {
+    await Promise.all(pumps);
+  } finally {
+    clearTimeout(grace);
+    try {
+      closeSync(out);
+    } catch {
+      onError();
+    }
+  }
+  return code;
+}
+
+export function servicePlugin(options: ServicePluginOptions): MachinePlugin & { stopAll(): Promise<void> } {
   const { data, access, log = () => {} } = options;
   const now = options.now ?? Date.now;
   const wait = options.backoff ?? backoffMs;
+  let shuttingDown = false;
   const running = new Map<CardId, Supervised>();
   /** The env of each service as `service.apply` sent it, for `service.start` after a stop. Memory only. */
-  const envs = new Map<CardId, Readonly<Record<string, string>>>();
+  const envs = new Map<CardId, ServiceEnv>();
   const record = (cardId: CardId) => readJson<ServiceRecord | null>(recordFileOf(data, cardId), null);
   const records = (): ServiceRecord[] => {
     const folder = join(data, "apps");
@@ -142,26 +231,28 @@ export function servicePlugin(options: ServicePluginOptions): MachinePlugin & { 
 
   function start(entry: Supervised) {
     const { record: service } = entry;
-    const folders = prepareAppFolders(data, service.cardId);
-    const spool = join(folders.logDir, LOG_FILE);
-    trimSpool(spool);
-    const out = openSync(spool, "a", 0o600);
-    const env = {
-      ...Object.fromEntries(
-        Object.entries(options.baseEnv ?? process.env).filter(
-          (pair): pair is [string, string] => pair[1] !== undefined,
-        ),
-      ),
-      ...appEnv(
-        access,
-        service.cardId,
-        folders,
-        { recipeKey: service.recipeKey ?? undefined, environment: service.environment ?? undefined },
-        entry.env,
-        { socketDir: appSocketFolder(data, service.cardId), port: service.port },
-      ),
-    };
+    const secrets = secretValuesOf(entry.env.values, entry.env.secretKeys);
+    let out: number | undefined;
     try {
+      const folders = prepareAppFolders(data, service.cardId);
+      const spool = join(folders.logDir, LOG_FILE);
+      trimSpool(spool);
+      out = openSync(spool, "a", 0o600);
+      const env = {
+        ...Object.fromEntries(
+          Object.entries(options.baseEnv ?? process.env).filter(
+            (pair): pair is [string, string] => pair[1] !== undefined,
+          ),
+        ),
+        ...appEnv(
+          access,
+          service.cardId,
+          folders,
+          { recipeKey: service.recipeKey ?? undefined, environment: service.environment ?? undefined },
+          entry.env.values,
+          { socketDir: appSocketFolder(data, service.cardId), port: service.port },
+        ),
+      };
       const child = Bun.spawn([...service.command], {
         cwd:
           service.cwd === null
@@ -171,18 +262,20 @@ export function servicePlugin(options: ServicePluginOptions): MachinePlugin & { 
               : join(folders.folder, service.cwd),
         env,
         stdin: "ignore",
-        stdout: out,
-        stderr: out,
+        stdout: "pipe",
+        stderr: "pipe",
       });
       entry.process = child;
       entry.startedAt = now();
       entry.status = { ...entry.status, state: "running", pid: child.pid, restartAt: null };
-      void child.exited.then((code) => exited(entry, child, code));
-    } catch (error) {
-      log(`service ${service.cardId} did not start: ${errorText(error)}`);
+      entry.finished = spoolOutput(child, out, secrets, () =>
+        log(`service ${service.cardId} lost output`),
+      ).then((code) => exited(entry, child, code));
+    } catch {
+      if (out !== undefined) closeSync(out);
+      // Bun can include an env value in a spawn error.
+      log(`service ${service.cardId} did not start`);
       exited(entry, null, null);
-    } finally {
-      closeSync(out);
     }
   }
 
@@ -217,23 +310,30 @@ export function servicePlugin(options: ServicePluginOptions): MachinePlugin & { 
     }, delay);
   }
 
-  function stop(cardId: CardId): Promise<void> {
+  async function stop(cardId: CardId) {
     const entry = running.get(cardId);
-    if (entry === undefined) return Promise.resolve();
-    entry.stopping = true;
-    if (entry.timer !== null) clearTimeout(entry.timer);
-    running.delete(cardId);
-    const child = entry.process;
-    if (child === null) return Promise.resolve();
-    child.kill("SIGTERM");
-    const kill = setTimeout(() => child.kill("SIGKILL"), 5000);
-    return child.exited.then(() => clearTimeout(kill));
+    if (entry === undefined) return;
+    if (!entry.stopping) {
+      entry.stopping = true;
+      if (entry.timer !== null) clearTimeout(entry.timer);
+      const child = entry.process;
+      if (child !== null && child.exitCode === null && child.signalCode === null) {
+        child.kill("SIGTERM");
+        const kill = setTimeout(() => child.kill("SIGKILL"), KILL_GRACE_MS);
+        await child.exited.catch(() => {});
+        clearTimeout(kill);
+      }
+    }
+    await entry.finished;
+    if (running.get(cardId) === entry) running.delete(cardId);
   }
 
-  function launch(service: ServiceRecord, env: Readonly<Record<string, string>>) {
+  function launch(service: ServiceRecord, env: ServiceEnv) {
+    if (shuttingDown) throw new Error("The service supervisor stopped.");
     const entry: Supervised = {
       record: service,
       env,
+      finished: Promise.resolve(),
       process: null,
       timer: null,
       startedAt: now(),
@@ -247,7 +347,7 @@ export function servicePlugin(options: ServicePluginOptions): MachinePlugin & { 
 
   // A service that should run starts again with the daemon, unless it had an env: that went with the old process, and
   // a service never starts without its secrets. It waits for the next `service.apply`.
-  for (const service of records()) if (service.running && service.hasEnv !== true) launch(service, {});
+  for (const service of records()) if (service.running && service.hasEnv !== true) launch(service, emptyEnv);
 
   const statusOf = (cardId: CardId): ServiceStatus =>
     running.get(cardId)?.status ?? {
@@ -262,8 +362,10 @@ export function servicePlugin(options: ServicePluginOptions): MachinePlugin & { 
     name: "service",
     capability: { workload: ["service"] },
     version: "3.0.0",
-    stopAll: () => {
-      for (const cardId of running.keys()) void stop(cardId);
+    stopAll: async () => {
+      shuttingDown = true;
+      await Promise.all([...running.keys()].map(stop));
+      envs.clear();
     },
     services: () =>
       records().flatMap((service) =>
@@ -292,25 +394,16 @@ export function servicePlugin(options: ServicePluginOptions): MachinePlugin & { 
         level: "control",
         async run(context) {
           const cardId = cardOf(context, "service.apply");
-          const input: ApplyInput = decode(ApplyInput, context.input);
-          const service: ServiceRecord = {
-            cardId,
-            command: input.command as unknown as readonly [string, ...string[]],
-            cwd: input.cwd ?? null,
-            restart: input.restart ?? "on-failure",
-            port: input.port ?? null,
-            hostnames: [...(input.hostnames ?? [])],
-            recipeKey: input.recipeKey ?? null,
-            environment: input.environment ?? null,
-            running: true,
-            hasEnv: Object.keys(input.env ?? {}).length > 0,
-          };
-          prepareAppFolders(data, cardId);
-          writeJson(recordFileOf(data, cardId), service);
-          await stop(cardId);
-          envs.set(cardId, input.env ?? {});
-          launch(service, input.env ?? {});
-          return { status: statusOf(cardId) };
+          return withCardLock(data, cardId, async () => {
+            const { service, env } = serviceOf(cardId, context.input);
+            prepareAppFolders(data, cardId);
+            await stop(cardId);
+            if (shuttingDown) throw new Error("The service supervisor stopped.");
+            writeJson(recordFileOf(data, cardId), service);
+            envs.set(cardId, env);
+            launch(service, env);
+            return { status: statusOf(cardId) };
+          });
         },
       },
       "service.start": {
@@ -318,17 +411,21 @@ export function servicePlugin(options: ServicePluginOptions): MachinePlugin & { 
         level: "control",
         async run(context) {
           const cardId = cardOf(context, "service.start");
-          const service = record(cardId);
-          if (service === null)
-            throw new Error(`${cardId} is no service on this machine: run service.apply.`);
-          const env = envs.get(cardId);
-          if (service.hasEnv === true && env === undefined)
-            throw new Error(
-              `${cardId} needs its env, which the daemon lost when it restarted: run service.apply.`,
-            );
-          writeJson(recordFileOf(data, cardId), { ...service, running: true });
-          if (!running.has(cardId)) launch({ ...service, running: true }, env ?? {});
-          return { status: statusOf(cardId) };
+          return withCardLock(data, cardId, async () => {
+            const service = record(cardId);
+            if (service === null)
+              throw new Error(`${cardId} is no service on this machine: run service.apply.`);
+            const env = envs.get(cardId);
+            if (service.hasEnv === true && env === undefined)
+              throw new Error(
+                `${cardId} needs its env, which the daemon lost when it restarted: run service.apply.`,
+              );
+            writeJson(recordFileOf(data, cardId), { ...service, running: true });
+            const state = statusOf(cardId).state;
+            if (state !== "running" && state !== "waiting")
+              launch({ ...service, running: true }, env ?? emptyEnv);
+            return { status: statusOf(cardId) };
+          });
         },
       },
       "service.stop": {
@@ -337,10 +434,12 @@ export function servicePlugin(options: ServicePluginOptions): MachinePlugin & { 
         lowersAccess: true,
         async run(context) {
           const cardId = cardOf(context, "service.stop");
-          const service = record(cardId);
-          if (service !== null) writeJson(recordFileOf(data, cardId), { ...service, running: false });
-          await stop(cardId);
-          return { status: statusOf(cardId) };
+          return withCardLock(data, cardId, async () => {
+            const service = record(cardId);
+            if (service !== null) writeJson(recordFileOf(data, cardId), { ...service, running: false });
+            await stop(cardId);
+            return { status: statusOf(cardId) };
+          });
         },
       },
       "service.remove": {
@@ -349,10 +448,12 @@ export function servicePlugin(options: ServicePluginOptions): MachinePlugin & { 
         lowersAccess: true,
         async run(context) {
           const cardId = cardOf(context, "service.remove");
-          await stop(cardId);
-          envs.delete(cardId);
-          rmSync(recordFileOf(data, cardId), { force: true });
-          return {};
+          return withCardLock(data, cardId, async () => {
+            await stop(cardId);
+            envs.delete(cardId);
+            rmSync(recordFileOf(data, cardId), { force: true });
+            return {};
+          });
         },
       },
       "service.status": {
@@ -360,7 +461,12 @@ export function servicePlugin(options: ServicePluginOptions): MachinePlugin & { 
         level: "view",
         async run(context) {
           const cardId = cardOf(context, "service.status");
-          return { status: statusOf(cardId), service: record(cardId) };
+          // View access must not reveal command arguments or paths, even from a legacy record.
+          const service = record(cardId);
+          const status = statusOf(cardId);
+          if (service === null) return { status, service: null };
+          const { restart, port, hostnames, running, hasEnv } = service;
+          return { status, service: { cardId, restart, port, hostnames, running, hasEnv } };
         },
       },
       "service.logs": {

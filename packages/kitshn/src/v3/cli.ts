@@ -1,6 +1,7 @@
 // The v3 CLI: `check`, `types`, `deploy`, `logs`, `share`, `try`, `op`, `tool`, `mcp`, `vault`, `clip`, `paste`, `git-cred`, `send`, `ssh-agent`, `login` and the remote commands of
-// remote.ts. Every command but `check`, `types` and `try` calls `/op/<plugin>.<op>` (or `/deploy/op/<plugin>.<op>` for GitHub Actions OIDC), the
+// remote.ts. Every command but `check`, `types`, `skill show` and `try` calls `/op/<plugin>.<op>` (or `/deploy/op/<plugin>.<op>` for GitHub Actions OIDC), the
 // same endpoint as the UI and `/mcp`.
+import { createHash } from "node:crypto";
 import { execFileSync, spawn } from "node:child_process";
 import {
   cpSync,
@@ -15,13 +16,22 @@ import {
 import { tmpdir } from "node:os";
 import { join, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { COMMIT_SHA, NO_ASK_HEADER, type ComposeOpOutput, type RunOnTarget } from "@kitshn/core/client";
+import {
+  jobSpecHash,
+  PLACE_EDGE_ID,
+  type SiteRelease,
+  COMMIT_SHA,
+  NO_ASK_HEADER,
+  type ComposeOpOutput,
+  type RunOnTarget,
+} from "@kitshn/core/client";
 import { Option, Schema } from "effect";
 import { type Artifact, artifactFolder, artifactsByApp } from "../artifacts.ts";
 import { type AssetSession, uploadAssets } from "../assets.ts";
 import { bundleWorker, insideRepo, runBuild, workerNeedsBundle } from "../build.ts";
 import { CliError, errorText, fail } from "../cli-error.ts";
 import { contentType } from "../media.ts";
+import { skillText } from "../skill.ts";
 import { isHiddenName } from "../names.ts";
 import { deployOrder, missingNeeds, type AppResult } from "../recipe.ts";
 import {
@@ -536,7 +546,7 @@ async function apply(
       state = await remote.readState(client);
     }
     if (field === "service") {
-      const env = (await appEnv(client, app, cardId, false, params)).values;
+      const env = await appEnv(client, app, cardId, false, params);
       await callData(
         client,
         FIELD_TARGETS.service.deploy,
@@ -555,7 +565,7 @@ async function apply(
     io.err("kitshn: the recipe has no service or card-actions app to apply.");
     return EXIT.ok;
   }
-  const recipe = { repo: loaded.inputs.repo, source: loaded.source };
+  const recipe = { repo: loaded.inputs.repo, source: loaded.source, revision: commitOf(dir, io.env) };
   const synced = await syncSubscriptions(client, io, loaded.apps, cards, recipe, place.placeId);
   return synced === "ok" ? EXIT.ok : synced === "asked" ? EXIT.asked : EXIT.failed;
 }
@@ -567,7 +577,7 @@ function serviceInput(
     readonly cardId: string;
     readonly key: string;
     readonly environment: string;
-    readonly env: Record<string, string>;
+    readonly env: AppEnv;
   },
 ) {
   return {
@@ -577,7 +587,8 @@ function serviceInput(
     ...(service.restart === undefined ? {} : { restart: service.restart }),
     ...(service.port === undefined ? {} : { port: service.port }),
     ...(service.hostname === undefined ? {} : { hostnames: [...hostnamesOf(service.hostname)] }),
-    env: at.env,
+    env: at.env.values,
+    secretKeys: [...at.env.secretKeys],
     recipeKey: at.key,
     environment: at.environment,
   };
@@ -587,23 +598,6 @@ function serviceInput(
 async function onMachine(client: OpClient, cardId: string): Promise<boolean> {
   const where = (await callData(client, "diagnostics.read", { cardId })) as { machine?: unknown };
   return where.machine !== null && where.machine !== undefined;
-}
-
-/** `deploy.start` of a site on a machine: the whole folder as one release over the Session of its Pass. */
-async function streamBundle(
-  target: remote.Remote,
-  cardId: string,
-  folder: string,
-  start: { readonly hostnames: readonly string[]; readonly bundle: Readonly<Record<string, unknown>> },
-) {
-  const sessionKey = await newSessionKey();
-  const started = await callData(target.client, "deploy.start", {
-    cardId,
-    key: sessionKey.thumbprint,
-    hostnames: [...start.hostnames],
-    bundle: start.bundle,
-  });
-  await openBundleSession(target, cardId, folder, started, sessionKey, { values: {}, secretKeys: new Set() });
 }
 
 /**
@@ -617,6 +611,7 @@ async function openBundleSession(
   started: unknown,
   sessionKey: Awaited<ReturnType<typeof newSessionKey>>,
   env: AppEnv,
+  site = false,
 ) {
   const machine =
     typeof started === "object" && started !== null ? (started as { machine?: unknown }).machine : null;
@@ -629,7 +624,9 @@ async function openBundleSession(
   );
   const tar = spawn(
     "tar",
-    ["-czf", "-", "--exclude=node_modules", "--exclude=.env.local", "-C", folder, "."],
+    site
+      ? ["-czf", "-", "--exclude=.?*", "-C", folder, "."]
+      : ["-czf", "-", "--exclude=node_modules", "--exclude=.env.local", "-C", folder, "."],
     { stdio: ["ignore", "pipe", "inherit"] },
   );
   const tarDone = new Promise<number>((done, failed) => {
@@ -657,6 +654,7 @@ async function ensureCard(
   field: PluginField,
   app: App,
   io: CliIo,
+  releaseDigest?: string,
 ): Promise<{ readonly cardId: string; readonly pendingMove: PendingMove | null }> {
   const driver = ensuredDriverOf(field) ?? fail(`unreachable: ${key} has a card of its own.`);
   const inActions = io.env["GITHUB_ACTIONS"] === "true";
@@ -674,6 +672,7 @@ async function ensureCard(
     ...(config.runsOn === undefined ? {} : { runsOn: config.runsOn }),
     suggest: app.suggest ?? null,
     envSummary: envSummary(app),
+    ...(releaseDigest === undefined ? {} : { releaseDigest }),
   });
   // Outside GitHub Actions the token names no repo, so the Worker cannot find the card of this repo and key.
   if (!inActions && !answer.ok && "error" in answer && answer.error.code === "invalid")
@@ -684,9 +683,6 @@ async function ensureCard(
   if (!isRecord(data) || typeof data["cardId"] !== "string" || data["cardId"] === "")
     return fail("deploy.ensure_card returned no cardId.");
   printSkipped(io, key, data["skipped"]);
-  // A card that moved from a Worker or a Compose app to a site: what kitshn retired, and what is left to do.
-  for (const line of Array.isArray(data["moved"]) ? data["moved"] : [])
-    io.err(`kitshn: ${key}: moved ${data["cardId"]} to a site: ${String(line)}.`);
   const pending = data["pendingMove"];
   const from = isRecord(pending) ? pending["from"] : null;
   const pendingMove: PendingMove | null =
@@ -712,13 +708,10 @@ async function removePreview(client: OpClient, previewId: string, field: "compos
   else if (field === "cf-app") await call("cf-app.teardown", { cardId: previewId });
   // The files of a preview site: its R2 objects on place-edge, or its releases on its machine.
   else if (await onMachine(client, previewId)) await call("site.remove", { cardId: previewId });
-  else await call("files.delete", { cardId: previewId, path: null });
+  // Edge revisions follow the deleted Site retention window.
 }
 
-/**
- * Builds a site and lists its files. It runs before `deploy.ensure_card`, which may retire the Worker or Compose app of
- * a card that moves to a site, so a failed build leaves production as it was.
- */
+/** Build first so consent binds the exact bytes. */
 function buildSite(
   dir: string,
   key: string,
@@ -784,11 +777,25 @@ async function deployApp(
     field === "site" && !(preview && gh.action === "closed")
       ? buildSite(dir, key, label, app.site!, artifact, io)
       : null;
+  const files = built?.paths.map((path) => ({
+    path,
+    contentType: contentType(path),
+    sha256: createHash("sha256")
+      .update(readFileSync(join(built.folder, path)))
+      .digest("hex"),
+  }));
   const ownCardId = cardOf(key, app);
   const prod =
     ownCardId === null
       ? isEnsuredField(field)
-        ? await ensureCard(client, key, field, app, io)
+        ? await ensureCard(
+            client,
+            key,
+            field,
+            app,
+            io,
+            files && (await jobSpecHash({ site: app.site, files })),
+          )
         : fail(`unreachable: ${key} has no card.`)
       : { cardId: ownCardId, pendingMove: null };
   const prodCardId = prod.cardId;
@@ -970,43 +977,78 @@ async function deployApp(
     }
     case "site": {
       const site = app.site!;
-      const { folder, paths } = built ?? buildSite(dir, key, label, site, artifact, io);
-      // A site on a machine takes its folder as one release over a Session; a site on place-edge takes each file.
-      const active = site.active;
-      if (await onMachine(client, targetCardId)) {
-        const hostnames =
-          previewHostname !== null
-            ? [previewHostname]
-            : site.hostname === undefined
-              ? fail(`${key} runs on a machine: give it a hostname.`)
-              : [...hostnamesOf(site.hostname)];
-        await streamBundle(target, targetCardId, folder, {
-          hostnames,
-          bundle: {
-            ...(site.spa === undefined ? {} : { spa: site.spa }),
-            ...(site.autoindex === undefined ? {} : { autoindex: site.autoindex }),
-            ...(site.headers === undefined ? {} : { headers: site.headers }),
-            ...(commitOf(dir, io.env) === undefined ? {} : { commit: commitOf(dir, io.env) }),
-          },
-        });
-        const urls = hostnames.map((h) => `https://${h}`);
-        // After the release, as on place-edge: the daemon serves `/_kitshn/*` from its site.db once the config lands.
-        if (active === undefined) return done([`${paths.length} file(s) as one release`, ...urls]);
-        await callData(client, "site.configure", { cardId: targetCardId, active });
-        return done([`${paths.length} file(s) as one release`, "and its Active Site config", ...urls]);
+      if (!built || !files) return fail("Missing Site artifact.");
+      const hostnames = previewHostname
+        ? [previewHostname]
+        : site.hostname === undefined
+          ? undefined
+          : [...hostnamesOf(site.hostname)];
+      const manifest = {
+        key,
+        move: ownCardId === null && !preview,
+        hostnames,
+        runsOn: site.runsOn,
+        active: site.active,
+        spa: site.spa,
+        autoindex: site.autoindex,
+        headers: site.headers,
+        commit: commitOf(dir, io.env),
+        files,
+      };
+      const requestId = io.env["GITHUB_RUN_ID"] ? "github-" + io.env["GITHUB_RUN_ID"] : undefined;
+      const plan = (await callData(client, FIELD_TARGETS.site.deploy, {
+        cardId: targetCardId,
+        requestId,
+        manifest,
+      })) as SiteRelease;
+      if (!plan?.revision) return fail("release.deploy returned no revision.");
+      const ref = { cardId: targetCardId, revision: plan.revision };
+      if (plan.state === "staging") {
+        if (plan.placeId === PLACE_EDGE_ID) {
+          for (const { path } of files)
+            await callData(
+              client,
+              "release.upload",
+              { ...ref, path },
+              { body: await openAsBlob(join(built.folder, path)) },
+            );
+        } else {
+          const sessionKey = await newSessionKey();
+          const started = await callData(client, "release.bundle", {
+            ...ref,
+            manifest,
+            key: sessionKey.thumbprint,
+          });
+          await openBundleSession(
+            target,
+            targetCardId,
+            built.folder,
+            started,
+            sessionKey,
+            { values: {}, secretKeys: new Set() },
+            true,
+          );
+        }
       }
-      for (const path of paths)
-        await callData(
-          client,
-          FIELD_TARGETS.site.deploy,
-          { cardId: targetCardId, path, contentType: contentType(path) },
-          { body: await openAsBlob(join(folder, path)) },
-        );
-      // After the files, so the pages that use the runtime are there when it turns on. A recipe without Active Site
-      // fields leaves the config of the card alone. An Ask exits 3 like any deploy op: the files stay published.
-      if (active === undefined) return done([`${paths.length} file(s)`]);
-      await callData(client, "site.configure", { cardId: targetCardId, active });
-      return done([`${paths.length} file(s)`, "and its Active Site config"]);
+      let result = plan;
+      for (let attempt = 0; attempt < 8 && result.state !== "confirmed"; attempt++) {
+        if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, 1000));
+        result = (await callData(client, "release.activate", {
+          ...ref,
+          ...(result.state === "staging" || result.state === "activating" ? { manifest } : {}),
+        })) as SiteRelease;
+        if (result.revision !== plan.revision) return fail("The release reply names another revision.");
+        if (result.state === "cleanup") break;
+      }
+      const retry = `kitshn op release.activate '${JSON.stringify(ref)}'`;
+      if (result.state === "cleanup")
+        io.err(`kitshn: Site active. Cleanup remains for ${targetCardId}. Retry with ${retry}`);
+      else if (result.state !== "confirmed")
+        return fail(`Site routing is unconfirmed. The previous app stays. Retry with ${retry}`);
+      return done([
+        `${files.length} file(s) as release ${plan.revision}`,
+        ...(hostnames ?? []).map((host) => "https://" + host),
+      ]);
     }
     case "file": {
       const path = app.file!.path;
@@ -1041,7 +1083,7 @@ async function deployApp(
       return done([`${ports.protocol} ${ports.hostname}:${ports.port}`, JSON.stringify(data)]);
     }
     case "service": {
-      const env = (await appEnv(client, app, targetCardId, preview, deployParams)).values;
+      const env = await appEnv(client, app, targetCardId, preview, deployParams);
       const status = await callData(
         client,
         FIELD_TARGETS.service.deploy,
@@ -1139,7 +1181,7 @@ async function deploy(target: remote.Remote, dir: string, only: string | null): 
         io,
         apps,
         cards,
-        { repo: loaded.inputs.repo, source: loaded.source },
+        { repo: loaded.inputs.repo, source: loaded.source, revision: commitOf(dir, io.env) },
         null,
       )
     : "ok";
@@ -1587,6 +1629,11 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
     }
     const { values, positionals } = parsed;
     const rest = positionals.slice(1);
+    if (command === "skill") {
+      if (sub !== "show" || own.length !== 2 || tail.length) return usage("Use kitshn skill show.");
+      await io.write(new TextEncoder().encode(skillText()));
+      return EXIT.ok;
+    }
     const dir = resolve(io.cwd, values.dir ?? ".");
     // `check`, `types` and `try` stay local unless --server names a kitshn; KITSHN_SERVER alone does not.
     const localClient = () => {

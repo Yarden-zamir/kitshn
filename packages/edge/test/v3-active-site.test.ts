@@ -1,9 +1,14 @@
+import { EVENT_ROWS_PER_DAY } from "../src/v3/kernel/pubsub.ts";
+import { drainSubmissions, nextSubmission, type SiteSubmission } from "../src/v3/site/submissions.ts";
+import type { RowWrite } from "@kitshn/core/active-site";
+import { testConfig, scenarios, checkSite } from "../src/v3/shared/site-conformance.ts";
 import { listDurableObjectIds, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { PRIVATE_ROOM_ID } from "@kitshn/core/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { V3_PROTOCOL } from "../../daemon/src/v3/protocol.ts";
 import { getCard, putCard, putMeta } from "../src/v3/db/store.ts";
+import { claimSitePurge } from "../src/v3/kernel/site-retention.ts";
 import { INPUT_HEADER } from "../src/v3/kernel/do.ts";
 import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
 import { writeDevices } from "../src/v3/kernel/parity.ts";
@@ -1392,6 +1397,20 @@ describe("Active Site uploads", () => {
 });
 
 describe("Active Site data lifecycle", () => {
+  it("refuses Undo after the irreversible purge claim, including a partial failure and retry", async () => {
+    const { cardId } = await board("purge-claim", { state: true });
+    const changeId = await made("card.delete", { cardId }, "changeId");
+    const now = Date.now() + 8 * DAY_MS;
+    expect(
+      await runInDurableObject(kernel(), (_, state) => claimSitePurge(state.storage.sql, cardId, now)),
+    ).toBe(true);
+    const undo = () => op("change.undo", { changeId });
+    expect(await undo()).toMatchObject({ ok: false, error: { message: expect.stringContaining("purge") } });
+    const purge = (at: number) => runInDurableObject(kernel(), (instance) => instance.purgeDeletedSites(at));
+    expect(await purge(now)).toEqual([]);
+    expect(await purge(now + 60_000)).toEqual([cardId]);
+    expect(await undo()).toMatchObject({ ok: false, error: { message: expect.stringContaining("purge") } });
+  });
   it("keeps all data through card.delete and change.undo, and purges it only after 7 days", async () => {
     const { host, cardId, emails } = await board("keep", {
       state: true,
@@ -2513,5 +2532,311 @@ describe("the passkey login of an Active Site (K-415)", () => {
     );
     expect(pressed).toMatchObject({ status: 403 });
     expect(await targetKey(target, "status")).toBeNull();
+  });
+});
+
+describe("Worker Active Site parity", () => {
+  it("applies the shared policy to visitors and Members, including an expired Wire", async () => {
+    const { host, cardId, emails } = await board("parity", testConfig);
+    const people = {
+      anonymous: null,
+      view: emails.carol,
+      use: emails.bob,
+      owner: OWNER,
+      expired: emails.ana,
+    };
+    for (const scenario of scenarios) {
+      if (scenario.identity === "expired")
+        await runInDurableObject(kernel(), (_, state) => {
+          state.storage.sql.exec(
+            "UPDATE wires SET ends_at = ? WHERE target_kind = 'card' AND target_id = ?",
+            Date.now() - 1,
+            cardId,
+          );
+        });
+      await checkSite(scenario, (path, init) =>
+        visit(host, path, people[scenario.identity], {
+          ...init,
+          headers: { ...init.headers, origin: "https://" + host },
+        }),
+      );
+    }
+  });
+});
+
+describe("the SiteDO submission outbox", () => {
+  const create = (id: string): RowWrite => ({
+    collection: "orders",
+    change: { kind: "create", id, data: { private: "row data" } },
+    ifMatch: null,
+    guard: { caller: { level: "use", principalId: "author" }, allow: "use", read: "use" },
+    indexes: [],
+  });
+  const cause = { deliveryId: "parent", depth: 2 };
+  const deliveriesOf = (cardId: string) =>
+    runInDurableObject(kernel(), (_, state) =>
+      state.storage.sql
+        .exec<{ id: string; event: string }>(
+          "SELECT id, event FROM deliveries WHERE json_extract(event, '$.subject') = ? ORDER BY depth",
+          cardId,
+        )
+        .toArray()
+        .map((row) => ({ id: row.id, event: JSON.parse(row.event) })),
+    );
+
+  it("spends one insert and one delete per submission, plus one update per hold", async () => {
+    const site = v3Env.SITE_DO!.getByName("cost");
+    await runInDurableObject(site, async (instance, state) => {
+      const sql = state.storage.sql;
+      const exec = sql.exec.bind(sql);
+      const writes: [string, number][] = [];
+      const spy = vi.spyOn(sql, "exec").mockImplementation((query, ...params) => {
+        const cursor = exec(query, ...params);
+        if (query.includes("site_outbox") && cursor.rowsWritten)
+          writes.push([query.split(" ")[0]!, cursor.rowsWritten]);
+        return cursor;
+      });
+      const set = state.storage.setAlarm.bind(state.storage);
+      const alarm = vi.spyOn(state.storage, "setAlarm").mockImplementation(() => set(Date.now() + 60_000));
+      try {
+        await instance.writeRow(create("one"), "cost", null);
+        await instance.writeRow(create("two"), "cost", null);
+        await drainSubmissions(sql, async () => "budget", 20);
+        await drainSubmissions(sql, async () => "ack", 20);
+        expect(writes).toEqual([
+          ["INSERT", 1],
+          ["INSERT", 1],
+          ["UPDATE", 1],
+        ]);
+        // Only the first event has a hold. The next due alarm drains one bounded batch at a time.
+        exec("UPDATE site_outbox SET due=0");
+        await drainSubmissions(sql, async () => "ack", 1);
+        expect(nextSubmission(sql)).toBe(0);
+        await drainSubmissions(sql, async () => "ack", 1);
+        expect(nextSubmission(sql)).toBeNull();
+        expect(writes.slice(3)).toEqual([
+          ["DELETE", 1],
+          ["DELETE", 1],
+        ]);
+      } finally {
+        spy.mockRestore();
+        alarm.mockRestore();
+      }
+    });
+  });
+
+  it("leaves no alarm on refusal and no committed rows if the alarm fails", async () => {
+    const site = v3Env.SITE_DO!.getByName("failed-wake");
+    await runInDurableObject(site, async (instance, state) => {
+      const write = create("one");
+      expect(
+        await instance.writeRow({ ...write, guard: { ...write.guard, allow: "none" } }, "failed-wake", cause),
+      ).toEqual({ ok: false, reason: "refused" });
+      expect(await state.storage.getAlarm()).toBeNull();
+      const alarm = vi.spyOn(state.storage, "setAlarm").mockRejectedValueOnce(new Error("cannot arm"));
+      try {
+        await expect(instance.writeRow(write, "failed-wake", cause)).rejects.toThrow("cannot arm");
+      } finally {
+        alarm.mockRestore();
+      }
+      expect(await instance.getRow("orders", "one")).toBeNull();
+      expect(nextSubmission(state.storage.sql)).toBeNull();
+    });
+  });
+
+  it("rolls back the row when the event cannot be recorded", async () => {
+    const site = v3Env.SITE_DO!.getByName("atomic");
+    await runInDurableObject(site, async (instance, state) => {
+      const sql = state.storage.sql;
+      const exec = sql.exec.bind(sql);
+      const spy = vi.spyOn(sql, "exec").mockImplementation((query, ...params) => {
+        if (query.startsWith("INSERT INTO site_outbox")) throw new Error("outbox unavailable");
+        return exec(query, ...params);
+      });
+      try {
+        await expect(instance.writeRow(create("one"), "atomic", cause)).rejects.toThrow("outbox unavailable");
+      } finally {
+        spy.mockRestore();
+      }
+      expect(await instance.getRow("orders", "one")).toBeNull();
+      expect(sql.exec("SELECT * FROM site_outbox").toArray()).toEqual([]);
+    });
+  });
+
+  it("retains the same id, time and cause after a lost acknowledgement, then fences a stale reply", async () => {
+    const site = v3Env.SITE_DO!.getByName("retry");
+    await runInDurableObject(site, async (instance, state) => {
+      const sql = state.storage.sql;
+      // Keep the first wake in the future while the test controls the interrupted RPC.
+      const set = state.storage.setAlarm.bind(state.storage);
+      const spy = vi.spyOn(state.storage, "setAlarm").mockImplementation(() => set(Date.now() + 60_000));
+      try {
+        const first = await instance.writeRow(create("one"), "retry", cause);
+        if (!first.ok || !first.row) throw new Error("missing row");
+        expect(await state.storage.getAlarm()).not.toBeNull();
+        expect(await instance.writeRow(create("one"), "retry", cause)).toMatchObject({ reason: "exists" });
+        const attempts: SiteSubmission[] = [];
+        await drainSubmissions(
+          sql,
+          async (event) => {
+            attempts.push(event);
+            throw new Error("lost reply");
+          },
+          20,
+        );
+        expect(attempts).toEqual([
+          {
+            siteId: "retry",
+            id: expect.any(String),
+            rowId: "one",
+            collection: "orders",
+            cause,
+            time: first.row.createdAt,
+          },
+        ]);
+        expect(nextSubmission(sql)).toBeGreaterThan(Date.now());
+        await drainSubmissions(
+          sql,
+          async (event) => {
+            attempts.push(event);
+            return "ack";
+          },
+          20,
+        );
+        expect(attempts).toHaveLength(1);
+        sql.exec("UPDATE site_outbox SET due = 0");
+        await drainSubmissions(
+          sql,
+          async (event) => {
+            attempts.push(event);
+            await instance.purgeAll();
+            await instance.writeRow(create("one"), "retry", cause);
+            return "ack";
+          },
+          1,
+        );
+        expect(attempts[1]).toEqual(attempts[0]);
+        await drainSubmissions(
+          sql,
+          async (event) => {
+            attempts.push(event);
+            return "ack";
+          },
+          20,
+        );
+        expect(attempts).toHaveLength(3);
+        expect(attempts[2]!.id).not.toBe(attempts[0]!.id);
+        expect(nextSubmission(sql)).toBeNull();
+        expect(await instance.runQuery("SELECT * FROM 'SITE_OUTBOX'", {})).toHaveProperty("problem");
+      } finally {
+        spy.mockRestore();
+      }
+    });
+  });
+
+  it("carries the parent delivery through site.rows_mutate and the alarm back into the kernel", async () => {
+    const { host, cardId, emails } = await board("cause-site", {
+      state: true,
+      collections: { orders: {}, receipts: {} },
+    });
+    const subscribe = async (collection: string, action: string, input: Record<string, unknown>) => {
+      const result = await op("subscriptions.create", {
+        on: "site.submitted",
+        where: { subject: cardId, match: { collection } },
+        handler: { kind: "op", op: action, input: { cardId, ...input } },
+      });
+      expect(result.ok, JSON.stringify(result)).toBe(true);
+    };
+    await subscribe("orders", "site.rows_mutate", {
+      action: "create",
+      collection: "receipts",
+      id: "receipt",
+      data: {},
+    });
+    await subscribe("receipts", "site.kv_get", { key: "state" });
+    expect((await write(host, "/_kitshn/data/orders?id=order", emails.ana, "POST", {})).status).toBe(201);
+    const site = v3Env.SITE_DO!.getByName(cardId);
+    for (let i = 0; i < 30; i++) {
+      await runDurableObjectAlarm(site);
+      if ((await deliveriesOf(cardId)).length === 2) break;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    const rows = await deliveriesOf(cardId);
+    expect(rows).toMatchObject([
+      { event: { data: { collection: "orders", rowId: "order" }, depth: 0, causationId: null } },
+      { event: { data: { collection: "receipts", rowId: "receipt" }, depth: 1, causationId: rows[0]?.id } },
+    ]);
+  });
+
+  it("holds browser, inbound and op creations until midnight UTC and drains without another write", async () => {
+    const { host, cardId, emails } = await board("budget-site", {
+      collections: { orders: {} },
+      inbound: { orders: { auth: "wire", target: { kind: "collection", collection: "orders" } } },
+    } as ActiveConfig);
+    const site = v3Env.SITE_DO!.getByName(cardId);
+    const sub = await op("subscriptions.create", {
+      on: "site.submitted",
+      where: { subject: cardId },
+      handler: { kind: "op", op: "site.kv_get", input: { cardId, key: "state" } },
+    });
+    expect(sub.ok, JSON.stringify(sub)).toBe(true);
+    const now = Date.now();
+    const midnight = (Math.floor(now / DAY_MS) + 1) * DAY_MS;
+    const budget = (used: number) =>
+      runInDurableObject(kernel(), (_, state) =>
+        putMeta(state.storage.sql, "event_rows:" + new Date(now).toISOString().slice(0, 10), String(used)),
+      );
+    await budget(EVENT_ROWS_PER_DAY);
+    const response = await write(host, "/_kitshn/data/orders?id=browser", emails.ana, "POST", { n: 1 });
+    expect(response.status).toBe(201);
+    await runDurableObjectAlarm(site);
+    expect(await runInDurableObject(site, (_, state) => state.storage.getAlarm())).toBe(midnight);
+    const hook = await inbound(
+      host,
+      "orders",
+      { n: 2 },
+      { cookie: "CF_Authorization=" + (await accessToken(await hostAud(host), { email: emails.ana })) },
+    );
+    expect(hook.status).toBe(201);
+    const created = await op("site.rows_mutate", {
+      cardId,
+      collection: "orders",
+      action: "create",
+      id: "agent",
+      data: { n: 3 },
+    });
+    expect(created.ok).toBe(true);
+    const events = await runInDurableObject(site, (_, state) =>
+      state.storage.sql
+        .exec<{ event: string }>("SELECT event FROM site_outbox ORDER BY position")
+        .toArray()
+        .map((row) => JSON.parse(row.event) as SiteSubmission),
+    );
+    expect(events.map((event) => event.rowId)).toEqual([
+      "browser",
+      ((await hook.json()) as { id: string }).id,
+      "agent",
+    ]);
+    expect(new Set(events.map((event) => event.id)).size).toBe(3);
+    expect(await runInDurableObject(site, (_, state) => state.storage.getAlarm())).toBe(midnight);
+    await budget(0);
+    // Move the persisted deadline instead of changing the worker clock or making another request.
+    await runInDurableObject(site, (_, state) => {
+      state.storage.sql.exec("UPDATE site_outbox SET due = 0");
+    });
+    await runDurableObjectAlarm(site);
+    expect(await runInDurableObject(site, (_, state) => nextSubmission(state.storage.sql))).toBeNull();
+    const deliveries = (await deliveriesOf(cardId)).map((row) => row.event);
+    expect(deliveries).toHaveLength(3);
+    for (const event of events)
+      expect(deliveries).toContainEqual(
+        expect.objectContaining({
+          id: event.id,
+          time: event.time,
+          subject: cardId,
+          type: "site.submitted",
+          data: { collection: "orders", rowId: event.rowId },
+        }),
+      );
   });
 });

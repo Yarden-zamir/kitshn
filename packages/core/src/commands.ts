@@ -1,0 +1,42 @@
+import { receiptOperations } from "./receipts.generated.ts";
+export const hasCommandReceipt = (name: string) => name.startsWith("action.") || receiptOperations.has(name);
+
+/** Reuse the same id only when recovering the same intention. */
+export const REQUEST_HEADER = "x-kitshn-request-id";
+export const REQUEST_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
+export const RECEIPT_TTL = 7 * 24 * 60 * 60 * 1000;
+
+/** An atomic map intention also carries its id in MCP and demo inputs. */
+export function requestIdOf(name: string, input: unknown, supplied?: string): string {
+  if (
+    name === "organize.createRoomAndMove" &&
+    typeof input === "object" &&
+    input !== null &&
+    "requestId" in input &&
+    typeof input.requestId === "string"
+  )
+    return input.requestId;
+  return supplied ?? crypto.randomUUID();
+}
+
+/** Recovery is a read. A missing receipt does not prove that the operation failed. */
+export async function recoverCommand(
+  name: string,
+  requestId: string,
+  lookup: () => Promise<{ readonly ok: boolean; readonly data?: unknown }>,
+) {
+  const status = await lookup().catch(() => null);
+  const receipt = status?.ok ? status.data : null;
+  if (
+    typeof receipt === "object" &&
+    receipt !== null &&
+    "op" in receipt &&
+    receipt.op === name &&
+    "outcome" in receipt &&
+    receipt.outcome === "confirmed" &&
+    "result" in receipt &&
+    receipt.result !== null
+  )
+    return { ok: true as const, data: receipt.result };
+  return `No reply for ${name}. Check command.status with requestId ${requestId} and verify the target before retrying.`;
+}

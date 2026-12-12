@@ -1,9 +1,6 @@
 // The first-deploy Asks of `?demo=1` (`deploy.ensure_card`): one whose suggested Room does not exist yet, with Wires
 // that need new Members and one that kitshn skips, and one into an existing Room that opens the app to everyone.
-// The Rooms and Members that the approver may pick come from the demo map.
 import type { AskId, CardId, MemberId, RoomId } from "@kitshn/core/client";
-import { demoGraph } from "../rooms/demo.ts";
-import { KITSHN_ROOM_ID } from "../rooms/model.ts";
 import type { AskView, DeployPart, SuggestedWire } from "./model.ts";
 
 const MINUTE = 60_000;
@@ -25,20 +22,19 @@ const wire = (index: number, label: string, rest: Partial<SuggestedWire>): Sugge
 });
 
 /** What `deployView` gives an approver who is not the caller: every card Room, every Member. */
-function pickable(now: number): Pick<DeployPart, "rooms" | "members"> {
-  const graph = demoGraph(now);
-  return {
-    rooms: graph.rooms
-      .filter((room) => room.id !== KITSHN_ROOM_ID)
-      .map((room) => ({ id: room.id, name: room.name, canPlace: true })),
-    members: graph.members.map((member) => ({
-      id: member.id,
-      name: member.name,
-      kind: member.kind,
-      verifier: member.kind === "leaf" ? member.verifier : null,
-    })),
-  };
-}
+const pickable: Pick<DeployPart, "rooms" | "members"> = {
+  rooms: ["Private", "Sites", "Home lab"].map((name) => ({
+    name,
+    id: name.toLowerCase().replaceAll(" ", "-") as RoomId,
+    canPlace: true,
+  })),
+  members: ["everyone", "family", "t3-studio"].map((name) => ({
+    id: name as MemberId,
+    name,
+    kind: name === "family" ? "set" : "leaf",
+    verifier: name === "everyone" ? "everyone" : name === "family" ? null : "token",
+  })),
+};
 
 const MACHINES = [
   {
@@ -111,7 +107,7 @@ export function demoDeployAsks(now: number): AskView[] {
         ],
         approvedRoom: null,
         transition: null,
-        ...pickable(now),
+        ...pickable,
       },
     },
     {
@@ -136,7 +132,7 @@ export function demoDeployAsks(now: number): AskView[] {
         envSummary: [{ key: "UPSTREAM", kind: "value", optional: false }],
         approvedRoom: null,
         transition: null,
-        ...pickable(now),
+        ...pickable,
       },
     },
     {

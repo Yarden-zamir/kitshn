@@ -1,5 +1,6 @@
 // The pure rules of the History panel: day groups, durations, the categories shared with the Worker, and the access
 // diff of one change that MatrixDiff shows.
+import { demoJob } from "../rooms/demo-exec.ts";
 import { buildGraph, type Card, type CardId, type Wire, type WireId } from "@kitshn/core/client";
 import {
   CHANGE_WORDS,
@@ -41,7 +42,7 @@ const job = (
   actorName: "you",
   cardId: null,
   roomId: null,
-  job: {
+  job: demoJob({
     jobId: state as never,
     kind,
     state,
@@ -55,7 +56,7 @@ const job = (
     createdAt: NOW,
     endedAt: null,
     progress: null,
-  },
+  }),
 });
 
 describe("days and durations", () => {
@@ -166,6 +167,7 @@ describe("CHANGE_WORDS", () => {
       "place.set_ingress": "place.set_ingress studio lan",
       "card.set_place": "card.set_place app place-edge",
       "room.create": "room.create Games",
+      "organize.createRoomAndMove": "organize.createRoomAndMove games 2 1",
       "room.rename": "room.rename games",
       "room.delete": "room.delete Old games",
       "room.move": "room.move media into sites",
@@ -176,6 +178,7 @@ describe("CHANGE_WORDS", () => {
       "member.delete": "member.delete gone-id Old friend",
       "pause.set": "pause.set off",
       "ask.answer": "ask.answer a1 1h",
+      "ask.revoke": "ask.revoke a1",
       "change.undo": "change.undo 4",
       "subscriptions.create": "subscriptions.create s1 job.ended card:riffle",
       "subscriptions.update": "subscriptions.update s1 job.ended card:riffle",

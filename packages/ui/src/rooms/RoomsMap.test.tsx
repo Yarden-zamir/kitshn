@@ -178,7 +178,7 @@ describe("Rooms map", () => {
       { cardId: "minecraft", toRoomId: "machines" },
       { passkey: true },
     );
-    expect(call).not.toHaveBeenCalledWith("room.create", expect.anything());
+    expect(call.mock.calls.map(([name]) => name)).not.toContain("organize.createRoomAndMove");
   });
 
   it("leaves the layout of the target Room alone on a ⌘ Sum drop", async () => {
@@ -189,9 +189,20 @@ describe("Rooms map", () => {
     hold(tile(/^minecraft/), machines, { metaKey: true });
     expect(ghostPill()).toBe("⌘ Sum Wires of Games and Machines");
     release();
-    // The move out of Games needs your passkey, so the whole Sum runs through the passkey app from its first call.
-    await waitFor(() => expect(call).toHaveBeenCalledWith("card.move", expect.anything(), { passkey: true }));
-    expect(call).toHaveBeenCalledWith("room.create", expect.anything(), { passkey: true });
+    await waitFor(() =>
+      expect(call).toHaveBeenCalledExactlyOnceWith(
+        "organize.createRoomAndMove",
+        expect.objectContaining({
+          name: "Games + Machines",
+          cards: [{ cardId: "minecraft", fromRoomId: "games" }],
+          wires: expect.arrayContaining([
+            expect.objectContaining({ who: "family" }),
+            expect.objectContaining({ who: "t3-studio" }),
+          ]),
+        }),
+        { passkey: true },
+      ),
+    );
     await new Promise((resolve) => setTimeout(resolve, 600));
     const slots = save.mock.calls.map(([layout]) => Object.keys(layout.slots));
     expect(slots.flat()).not.toContain("card:minecraft");
@@ -225,7 +236,7 @@ describe("Rooms map", () => {
 
     release();
     expect(await screen.findByText(/is gone, so nothing moved\./)).toBeTruthy();
-    expect(call).not.toHaveBeenCalledWith("room.create", expect.anything());
+    expect(call.mock.calls.map(([name]) => name)).not.toContain("organize.createRoomAndMove");
   });
 
   it("drops nothing when the browser cancels the pointer mid-drag", async () => {

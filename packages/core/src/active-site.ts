@@ -302,9 +302,9 @@ const FORBIDDEN_WORDS: ReadonlySet<string> = new Set([
 ]);
 /**
  * Text that no query may hold anywhere, even in a string (SQLite reads `FROM 'name'` as a table): the delivery
- * queue, the cron state, the SQLite schema tables (`sqlite_`), the `pragma_*` table functions and the Cloudflare tables (`_cf_`).
+ * queue, submission outbox, cron state, the SQLite schema tables (`sqlite_`), the `pragma_*` table functions and the Cloudflare tables (`_cf_`).
  */
-const FORBIDDEN_TEXT = ["hook_deliveries", "cron_state", "sqlite_", "pragma", "_cf_"];
+const FORBIDDEN_TEXT = ["hook_deliveries", "site_outbox", "cron_state", "sqlite_", "pragma", "_cf_"];
 
 /**
  * The SQL without its quoted string literals or quoted identifiers (`'...'`, `"..."`, `` `...` ``, `[...]`), so

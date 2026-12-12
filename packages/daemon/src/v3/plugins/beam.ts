@@ -2,21 +2,15 @@
 // (`~/Downloads/kitshn-inbox` by default). It runs no shell and touches no other folder, so a grant of `beam.send`
 // lets a friend or another machine send files while this one is online, and nothing more.
 import type { Caller } from "../protocol.ts";
-import { Schema } from "effect";
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { closeSync, openSync, renameSync, rmSync } from "node:fs";
 import { lstat, mkdir, open, readdir, unlink } from "node:fs/promises";
 import { extname, join } from "node:path";
-import { BEAM_OP, MAX_BEAM_BYTES, type BeamResult, beamNameProblem } from "kitshn/beam";
+import { BEAM_OP, type BeamResult, beamNameProblem } from "kitshn/beam";
 import type { MachinePlugin, SessionIo } from "../plugin.ts";
 import { decode } from "./common.ts";
-
-const BeamInput = Schema.Struct({
-  filename: Schema.String,
-  size: Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: MAX_BEAM_BYTES })),
-  sha256: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/))),
-});
+import { BeamInput } from "../driver-contracts.ts";
 
 /** A taken name gets `-1`, `-2`, ... up to this many before the beam fails. */
 const MAX_NAME_TRIES = 1000;

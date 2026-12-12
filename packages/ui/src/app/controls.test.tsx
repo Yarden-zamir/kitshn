@@ -49,21 +49,16 @@ describe("New Room and Room controls", () => {
     await userEvent.click(within(form).getByRole("switch", { name: /Public/ }));
     await userEvent.click(within(form).getByRole("button", { name: "Create Room" }));
     // The demo owner's Wire on the top Room needs a passkey, so the map sends it through the passkey app at once.
-    expect(call).toHaveBeenCalledWith(
-      "room.create",
-      { name: "Garden", parentRoomId: null },
-      { passkey: true },
-    );
-    // Public is a full-level view Wire of everyone on the new Room.
-    expect(call).toHaveBeenCalledWith(
-      "wire.set",
-      expect.objectContaining({
-        targetKind: "room",
-        who: "everyone",
-        level: "view",
-        ops: null,
-        endsAt: null,
-      }),
+    expect(call).toHaveBeenCalledExactlyOnceWith(
+      "organize.createRoomAndMove",
+      {
+        name: "Garden",
+        parentRoomId: null,
+        cards: [],
+        promoteWireIds: [],
+        requestId: expect.any(String),
+        wires: [{ who: "everyone", level: "view", ops: null, endsAt: null, needsPasskey: false, asks: null }],
+      },
       { passkey: true },
     );
     expect(await room("Garden")).toBeTruthy();
@@ -651,7 +646,7 @@ describe("⌘K palette", () => {
       .getAllByRole("group")
       .map((group) => group.getAttribute("aria-label"));
     // An empty query shows at most 50 entries, so the last heading may fall past the cut.
-    expect(groups.slice(0, 4)).toEqual(["Quick actions", "Panels", "Rooms", "Cards"]);
+    expect(groups.slice(0, 5)).toEqual(["Quick actions", "Views", "Panels", "Rooms", "Cards"]);
     for (const option of within(palette).getAllByRole("option"))
       expect(option.querySelector(".palette-icon")?.firstElementChild).toBeTruthy();
     await userEvent.type(within(palette).getByRole("combobox"), "sam");

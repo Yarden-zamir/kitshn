@@ -3,6 +3,7 @@ import { existsSync, readFileSync, statSync, writeFileSync, mkdirSync } from "no
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { selfCommand } from "./self.ts";
+import { recoveryFiles } from "./connect.ts";
 import { createServer } from "node:net";
 import {
   JOB_FILES,
@@ -143,11 +144,16 @@ describe.skipIf(process.platform === "win32")("Jobs and the job-shim", { timeout
   });
 
   it("keeps a Job running across a daemon restart, and the new daemon hears its end", async () => {
-    const first = jobsIn();
+    const data = tempFolder();
+    const identity = { server: "https://kit.example", machineId: "m1" };
+    const first = jobsIn(recoveryFiles(data, identity).folder);
     await first.jobs.start(J("long"), sh("echo a; sleep 0.4; echo b; exit 3"));
     // The daemon stops: the shim keeps its program running.
     first.jobs.close();
-    const second = jobsIn(first.data);
+    const foreign = jobsIn(recoveryFiles(data, { ...identity, machineId: "m2" }).folder);
+    await foreign.jobs.recover();
+    expect(foreign.jobs.get(J("long"))).toBeNull();
+    const second = jobsIn(recoveryFiles(data, identity).folder);
     await second.jobs.recover();
     const handle = second.jobs.get(J("long"));
     expect(handle).not.toBeNull();
@@ -155,6 +161,9 @@ describe.skipIf(process.platform === "win32")("Jobs and the job-shim", { timeout
     await until(() => second.reports.length === 1, "the exit report");
     expect(second.reports).toEqual([{ jobId: "long", event: { kind: "exit", code: 3, signal: null } }]);
     expect(second.jobs.output(J("long"), { out: 0, err: 0 }, 100).out).toBe("a\nb\n");
+    foreign.jobs.flushReports();
+    expect(foreign.reports).toEqual([]);
+    expect(() => foreign.jobs.output(J("long"), { out: 0, err: 0 }, 100)).toThrow("has no output");
   });
 
   it("reports a Job lost when its shim is gone with no end, and a failed start with its reason", async () => {
@@ -408,9 +417,9 @@ describe.skipIf(process.platform === "win32")("Jobs and the job-shim", { timeout
     expect(reports).toEqual([{ jobId: "quiet", event: { kind: "exit", code: 0, signal: null } }]);
   });
 
-  it("sends a recent end again on the next connection, since a dead link can take it, and an old one not", async () => {
+  it("retains a sent exit across restart and pruning until the Worker acknowledges it", async () => {
     const clock = { now: Date.now() };
-    const { jobs, reports } = jobsIn(tempFolder(), { value: true }, () => clock.now);
+    const { jobs, data, reports } = jobsIn(tempFolder(), { value: true }, () => clock.now);
     const handle = await jobs.start(J("sent"), sh("exit 4"));
     await handle.ended;
     const exits = () => reports.filter((report) => report.event.kind === "exit");
@@ -420,9 +429,17 @@ describe.skipIf(process.platform === "win32")("Jobs and the job-shim", { timeout
       { jobId: "sent", event: { kind: "exit", code: 4, signal: null } },
       { jobId: "sent", event: { kind: "exit", code: 4, signal: null } },
     ]);
-    clock.now += 3 * 60_000;
-    jobs.flushReports();
-    expect(exits()).toHaveLength(2);
+    clock.now += 8 * 86400_000;
+    writeFileSync(join(jobs.folder("sent"), JOB_FILES.reported), "");
+    jobs.prune();
+    const second = jobsIn(data, { value: true }, () => clock.now);
+    await second.jobs.recover();
+    expect(second.reports).toEqual([exits()[0]]);
+    second.jobs.acknowledge(J("sent"));
+    second.jobs.flushReports();
+    expect(second.reports).toHaveLength(1);
+    second.jobs.prune();
+    expect(existsSync(jobs.folder("sent"))).toBe(false);
   });
 });
 

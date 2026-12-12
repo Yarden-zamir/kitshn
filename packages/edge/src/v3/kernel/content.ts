@@ -33,6 +33,7 @@ import { isLibraryId, objectKey } from "./library.ts";
 import * as store from "../db/store.ts";
 import type { ContentAudiences, ContentLogin } from "../plugins/cf-access.ts";
 import type { ActiveSiteVisit, SiteCaller } from "../shared/site-router.ts";
+import { activeSiteRevision, revisionPrefix } from "./release-store.ts";
 import { FilesData, cardPrefix } from "../plugins/files.ts";
 import { isRelativePath } from "@kitshn/core/paths";
 import { machineMember } from "./connect.ts";
@@ -188,7 +189,9 @@ function hostContent(
   const data = Option.getOrNull(Schema.decodeUnknownOption(FilesData)(capabilityConfig(card, "workload")));
   if (data === null)
     return { kind: "broken", reason: `the card ${card.id} has a workload that is no file data` };
-  const prefix = cardPrefix(card.id as CardId);
+  const revision = data.file === undefined ? activeSiteRevision(sql, card.id) : null;
+  if (revision === "") return NONE;
+  const prefix = revision === null ? cardPrefix(card.id as CardId) : revisionPrefix(card.id, revision);
   const objects = { contentType: null, public: access === "public" } as const;
   // A site in single-file mode serves its one object at every path.
   if (data.file === undefined)

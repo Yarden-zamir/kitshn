@@ -44,7 +44,6 @@ import {
   cardHoist,
   cardRoom,
   cardRoomGate,
-  extractToRoom,
   grantKey,
   hoistCalls,
   hoistOptionsCalls,
@@ -53,6 +52,7 @@ import {
   hoistable,
   type Hoist,
 } from "./batch.ts";
+import { organize } from "./organize.ts";
 import { tierDrop } from "./drop.ts";
 import { CardChip, EntityText, RoomChip, type EntityNav } from "./EntityText.tsx";
 import { cardFace } from "./face.ts";
@@ -439,7 +439,7 @@ export const AccessMatrix = memo(function AccessMatrix({
     if (action?.kind === "room" && card && store && roomMade) {
       const plan = roomMade;
       setAction(null);
-      void extractToRoom(store, graph, plan.plan, roomName, true, plan.taken);
+      if (roomGate) void organize(store, plan.input, { gate: roomGate });
     }
   };
 

@@ -1,12 +1,17 @@
+import { wire as testWire, world as testWorld } from "../src/v3/reconcile/testkit.ts";
+import { cardTarget, machinePolicy } from "@kitshn/core";
+import { gatePasses } from "../src/v3/kernel/passes.ts";
 import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { signAttestation, signPluginCall } from "@kitshn/core/attest";
 import { connectText, fingerprintOf, newMachineKey, signText } from "@kitshn/core/machine";
-import { KITSHN_ROOM_ID, PLACE_EDGE_ID, PRIVATE_ROOM_ID, cardLook } from "@kitshn/core/client";
+import { type CardId, KITSHN_ROOM_ID, PLACE_EDGE_ID, PRIVATE_ROOM_ID, cardLook } from "@kitshn/core/client";
 import {
   deleteCard,
   deleteMember,
+  markCapabilityDesired,
+  capabilitySyncOf,
   getCard,
   getJob,
   getMember,
@@ -293,6 +298,51 @@ async function waitDaemonStatus(placeId: string, minPlugins = 1) {
 }
 
 describe("/connect", () => {
+  it("settles only the dispatched machine generation after acknowledgement", async () => {
+    const key = await seedWithMachine();
+    const object = v3Env.KITSHN.getByName("kitshn");
+    const change = () =>
+      runInDurableObject(object, (_, durable) =>
+        markCapabilityDesired(durable.storage.sql, "vps-1", "place", 1),
+      );
+    const applied = () =>
+      runInDurableObject(
+        object,
+        (_, durable) =>
+          capabilitySyncOf(durable.storage.sql, "vps-1").find((row) => row.capability === "place")
+            ?.appliedVersion,
+      );
+    await change();
+    const daemon = await connect();
+    try {
+      await answer(daemon, key, V3_PROTOCOL);
+      const first = (await daemon.next("grants"))["policy"] as {
+        revision: number;
+        issuedAt: number;
+        expiresAt: number;
+      };
+      expect(first.expiresAt - first.issuedAt).toBe(120000);
+      expect(await applied()).toBeNull();
+      await change();
+      daemon.send({ type: "policy-applied", revision: first.revision });
+      const seen = daemon.messages.length;
+      daemon.send({ type: "policy-refresh" });
+      const fresh = (await daemon.next("grants", seen))["policy"] as { revision: number };
+      expect(fresh.revision).toBeGreaterThan(first.revision);
+      expect(await applied()).toBeNull();
+      daemon.send({ type: "policy-applied", revision: first.revision });
+      daemon.send({ type: "ping", barrier: true });
+      await daemon.next("pong");
+      expect(await applied()).toBeNull();
+      daemon.send({ type: "policy-applied", revision: fresh.revision });
+      for (let i = 0; i < 40 && (await applied()) === null; i++)
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(await applied()).toBe(1);
+    } finally {
+      daemon.socket.close();
+    }
+  });
+
   it("accepts a v3 daemon, pushes its grant table, and pushes it again after a graph change", async () => {
     const key = await seedWithMachine();
     const daemon = await connect();
@@ -834,6 +884,37 @@ describe("K-627 v3 daemon update", () => {
       await report(again, OLD, "after-failure");
       expect(jobsOf(again)).toHaveLength(1);
       again.socket.close();
+    });
+  });
+
+  it("acknowledges failed updates before status and preserves a newer retry on duplicates", async () => {
+    const key = await seedWithMachine();
+    await withBridge(onRelease(), async () => {
+      const first = await v3Daemon(key);
+      await report(first, OLD, "failed");
+      const id = (await first.next("job"))["id"];
+      first.socket.close();
+      const back = await v3Daemon(key);
+      const failure = {
+        type: "jobResult",
+        id,
+        updateVersion: NEW,
+        result: { ok: false, output: "Interrupted." },
+      };
+      back.send(failure);
+      expect((await back.next("result-ack"))["id"]).toBe(id);
+      await report(back, OLD, "retry");
+      const retry = (await back.next("job"))["id"];
+      expect(retry).not.toBe(id);
+      back.send(failure);
+      await back.next("result-ack");
+      back.send({ ...failure, id: retry, updateVersion: OLD });
+      await back.next("result-ack");
+      back.socket.close();
+      const final = await v3Daemon(key);
+      await report(final, OLD, "in-progress");
+      expect(jobsOf(final)).toHaveLength(0);
+      final.socket.close();
     });
   });
 
@@ -2711,11 +2792,12 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
       (table) => table.cardId === "groceries",
     );
     expect(groceries?.rows.some((row) => row.verifier === "place")).toBe(true);
-    expect(await daemon.next("access")).toMatchObject({
+    const policy = grants["policy"] as Record<string, unknown>;
+    expect(policy).toMatchObject({
       teamDomain: "team.example.com",
       cards: [{ cardId: "groceries", audiences: [{ aud: "aud-groceries", passkey: false }] }],
     });
-    expect((await daemon.next("reach"))["peers"]).toEqual([
+    expect(policy["peers"]).toEqual([
       {
         cardId: "llm",
         machineId: "edge",
@@ -3032,12 +3114,16 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
         () =>
           daemon.messages.some(
             (message) =>
-              message.type === "access" &&
-              (message["cards"] as Array<{ cardId: string }>).some((card) => card.cardId === "t3-app"),
+              message.type === "grants" &&
+              ((message["policy"] as Record<string, unknown>)["cards"] as Array<{ cardId: string }>).some(
+                (card) => card.cardId === "t3-app",
+              ),
           ),
         "the access push of t3-app",
       );
-      const access = daemon.messages.filter((message) => message.type === "access").at(-1)!;
+      const access = daemon.messages.filter((message) => message.type === "grants").at(-1)![
+        "policy"
+      ] as Record<string, unknown>;
       const t3 = (access["cards"] as Array<{ cardId: string; audiences: Array<{ aud: string }> }>).find(
         (card) => card.cardId === "t3-app",
       );
@@ -3441,6 +3527,7 @@ describe("tunnel rules of placed cards (#348)", () => {
     });
     expect(cf.calls.filter((call) => call.op === "put" && call.kind === "tunnel_ingress")).toEqual([]);
     expect(result).toMatchObject({ settled: false, nextRetryAt: T + BACKOFF_BASE_MS });
+    expect(result.heldCards.has("money" as CardId)).toBe(true);
   });
 
   it("keeps per-plugin exposure buckets independent and exposes extra KITSHN_ZONES hostnames on the card's tunnel", async () => {
@@ -3602,6 +3689,11 @@ describe("exec ops, Passes and Sessions (#401)", () => {
     daemon.socket.addEventListener("message", (event) => {
       if (typeof event.data !== "string") return;
       const message = JSON.parse(event.data) as Message;
+      if (message.type === "grants")
+        daemon.send({
+          type: "policy-applied",
+          revision: (message["policy"] as { revision: number }).revision,
+        });
       if (!["job-start", "job-stop", "job-output", "op"].includes(message.type)) return;
       const data = reply(message);
       daemon.send(
@@ -3611,7 +3703,8 @@ describe("exec ops, Passes and Sessions (#401)", () => {
       );
     });
     daemon.send({ type: "status", version: "3.0.0", os: "linux", plugins, user });
-    await daemon.next("grants");
+    const snapshot = await daemon.next("grants");
+    daemon.send({ type: "policy-applied", revision: (snapshot["policy"] as { revision: number }).revision });
     for (let i = 0; i < 100; i++) {
       const list = (await (await send("owner", "/api/plugins")).json()) as PluginsList;
       const machine = list.machines.find((each) => each.placeId === "vps-1");
@@ -3814,6 +3907,12 @@ describe("exec ops, Passes and Sessions (#401)", () => {
         await new Promise((resolve) => setTimeout(resolve, 10));
       expect((await jobRow(grant.jobId))?.state).toBe("running");
       daemon.send({ type: "job-report", jobId: grant.jobId, event: { kind: "exit", code: 0, signal: null } });
+      expect(await daemon.next("job-ack")).toEqual({ type: "job-ack", jobId: grant.jobId });
+      const winner = await jobRow(grant.jobId);
+      const seen = daemon.messages.length;
+      daemon.send({ type: "job-report", jobId: grant.jobId, event: { kind: "exit", code: 2, signal: null } });
+      expect(await daemon.next("job-ack", seen)).toEqual({ type: "job-ack", jobId: grant.jobId });
+      expect(await jobRow(grant.jobId)).toEqual(winner);
       for (let i = 0; i < 50 && (await jobRow(grant.jobId))?.state === "running"; i++)
         await new Promise((resolve) => setTimeout(resolve, 10));
       expect(await jobRow(grant.jobId)).toMatchObject({
@@ -4033,7 +4132,10 @@ describe("exec ops, Passes and Sessions (#401)", () => {
       expect(asked.status).toBe(202);
       const askId = (asked.body as { askId?: string }).askId;
       expect(daemon.messages.some((message) => message.type === "job-start")).toBe(false);
-      expect((await approveOnce(askId)).body).toEqual({ ok: true, data: { wireId: null } });
+      expect((await approveOnce(askId)).body).toEqual({
+        ok: true,
+        data: { job: expect.stringMatching(/^Job .+ started/) },
+      });
       const started = await daemon.next("job-start");
       expect(started).toMatchObject({ spec: { kind: "run", argv: ["backup.sh"], env: {} }, wait: null });
       // The approval was the call: the same call again makes a new Ask.
@@ -4053,8 +4155,12 @@ describe("exec ops, Passes and Sessions (#401)", () => {
       }
       const refused = await approveOnce((next.body as { askId?: string }).askId);
       expect(refused.status).toBe(503);
+      // This fixture rotates the machine key on reconnect. The old approval cannot target the replacement.
       daemon = await execDaemon();
-      expect((await approveOnce((next.body as { askId?: string }).askId)).status).toBe(200);
+      expect((await approveOnce((next.body as { askId?: string }).askId)).status).toBe(403);
+      const fresh = await op("partner", "exec.run", { ...call, argv: ["other.sh"] });
+      expect(fresh.status).toBe(202);
+      expect((await approveOnce((fresh.body as { askId?: string }).askId)).status).toBe(200);
       expect(await daemon.next("job-start")).toMatchObject({ spec: { argv: ["other.sh"] } });
     } finally {
       await dropWires();
@@ -4062,6 +4168,28 @@ describe("exec ops, Passes and Sessions (#401)", () => {
     }
   });
 
+  it("preserves the approved decision without claiming a Job start after a lost acknowledgement", async () => {
+    const daemon = await execDaemon();
+    daemon.onRequest(() => new Error("private machine error"));
+    await askingWires(["exec.run"]);
+    try {
+      const asked = await op("partner", "exec.run", { cardId: "vps-1", argv: ["backup.sh"], detach: true });
+      const askId = (asked.body as { askId?: string }).askId;
+      const job = "Start unconfirmed. Check Jobs before retrying.";
+      expect((await approveOnce(askId)).body).toEqual({ ok: true, data: { job } });
+      expect((await op("partner", "ask.read", { askId })).body.data).toMatchObject({
+        state: "approved",
+        used: true,
+        job,
+        next: job,
+      });
+      expect((await approveOnce(askId)).status).not.toBe(200);
+      expect(daemon.messages.filter((m) => m.type === "job-start")).toHaveLength(1);
+    } finally {
+      await dropWires();
+      daemon.socket.close();
+    }
+  });
   it("closes the Sessions of a Job whose Wire goes away, and every Session in a lockdown", async () => {
     const daemon = await execDaemon();
     await inObject((sql) =>
@@ -4774,13 +4902,8 @@ describe("exec ops, Passes and Sessions (#401)", () => {
       // A store that goes away closes the Session of its Job, and the push to the daemons still runs.
       const stored = await open(["tmp-store"], "s1");
       const seen = daemon.messages.length;
-      await inObject((sql) => {
-        sql.exec("DELETE FROM wires WHERE id = 'w-partner-tmp'");
-        sql.exec("DELETE FROM cards WHERE id = 'tmp-store'");
-      });
-      expect((await op("owner", "room.rename", { roomId: "databases", name: "Databases!" })).status).toBe(
-        200,
-      );
+      // Exercise the actual deletion. A later unrelated rename no longer invalidates the machine policy.
+      expect((await op("owner", "card.delete", { cardId: "tmp-store" })).status).toBe(200);
       expect(await daemon.next("sessions-close", seen)).toEqual({
         type: "sessions-close",
         jobIds: [stored.jobId],
@@ -5452,4 +5575,22 @@ describe("machine metrics and Compose health (protocol 4.1)", () => {
       daemon.socket.close();
     }
   });
+});
+
+it("ends direct Sessions at the transition to approval-only access and rechecks an actual approver", () => {
+  const requirement = { ...cardTarget("mac" as CardId), op: "exec.run", level: "control" } as const;
+  const gate = { caller: "alice", passkey: false, requirements: [requirement] };
+  const temporary = testWire("temporary", { card: "mac" }, "alice", { level: "control", endsAt: 60000 });
+  const ask = testWire("ask", { card: "mac" }, "alice", { level: "control", asks: "bob" });
+  const authority = testWire("authority", { card: "mac" }, "bob", { level: "control", endsAt: 90000 });
+  const graph = testWorld([temporary, ask, authority]);
+  const snapshot = (session: Parameters<typeof gatePasses>[1]) =>
+    machinePolicy(graph, 1, 120001, (t) => gatePasses(graph, session, t));
+  expect(snapshot(gate)).toMatchObject({ current: true, transitions: [{ at: 60000, value: false }] });
+  const approval = { by: "bob", approver: "bob", passkey: false, pending: [requirement] };
+  expect(snapshot({ ...gate, approval })).toMatchObject({
+    current: true,
+    transitions: [{ at: 90000, value: false }],
+  });
+  expect(gatePasses(graph, { ...gate, approval: { ...approval, pending: [] } }, 70000)).toBe(false);
 });

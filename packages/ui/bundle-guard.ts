@@ -1,25 +1,18 @@
-// Build guard for the two entries. It fails the build when the `ask` entry reaches the main app, when any
-// client chunk holds `effect`, or when the ask app code grows past its budget, and it prints the sizes.
-import { gzipSync } from "node:zlib";
+// Check static and lazy imports. The browser test measures the whole cold load.
 import type { Plugin, Rollup } from "vite";
 
 /** Modules that only the main Rooms app may load. */
-const MAIN_APP_ONLY = ["/src/app/", "/src/main.tsx"];
+const MAIN_APP_ONLY = ["/src/app/", "/src/main.tsx", "/src/rooms/", "/src/lib/map.ts"];
 const EFFECT = "/node_modules/effect/";
-/**
- * The ask app code (everything except the shared `vendor` chunk with React) must stay under this gzip size: the
- * 15 KB of route-own code of docs/v3/architecture.md section 6.2. React 19 itself is about 60 KB gzip in `vendor`.
- */
-const ASK_APP_BUDGET = 15 * 1024;
 
 type Chunk = Rollup.OutputChunk;
 
-function reachable(bundle: Rollup.OutputBundle, entry: Chunk, withDynamic: boolean): Chunk[] {
+function reachable(bundle: Rollup.OutputBundle, entry: Chunk): Chunk[] {
   const seen = new Map<string, Chunk>();
   const visit = (chunk: Chunk) => {
     if (seen.has(chunk.fileName)) return;
     seen.set(chunk.fileName, chunk);
-    for (const file of withDynamic ? [...chunk.imports, ...chunk.dynamicImports] : chunk.imports) {
+    for (const file of [...chunk.imports, ...chunk.dynamicImports]) {
       const next = bundle[file];
       if (next?.type !== "chunk")
         throw new Error(`bundle-guard: ${chunk.fileName} imports missing chunk ${file}`);
@@ -29,21 +22,6 @@ function reachable(bundle: Rollup.OutputBundle, entry: Chunk, withDynamic: boole
   visit(entry);
   return [...seen.values()];
 }
-
-function gzipSize(bundle: Rollup.OutputBundle, chunks: readonly Chunk[]) {
-  let size = 0;
-  for (const chunk of chunks) {
-    size += gzipSync(chunk.code).length;
-    for (const css of chunk.viteMetadata?.importedCss ?? []) {
-      const asset = bundle[css];
-      if (asset?.type !== "asset") throw new Error(`bundle-guard: missing CSS asset ${css}`);
-      size += gzipSync(asset.source).length;
-    }
-  }
-  return size;
-}
-
-const kb = (bytes: number) => `${(bytes / 1024).toFixed(1)} KB`;
 
 export function bundleGuard(): Plugin {
   return {
@@ -63,30 +41,9 @@ export function bundleGuard(): Plugin {
       }
 
       const ask = entry("ask");
-      for (const chunk of reachable(bundle, ask, true)) {
+      for (const chunk of reachable(bundle, ask)) {
         const leak = chunk.moduleIds.find((id) => MAIN_APP_ONLY.some((part) => id.includes(part)));
         if (leak) throw new Error(`bundle-guard: the ask entry reaches the main app (${leak})`);
-      }
-
-      const askChunks = reachable(bundle, ask, false);
-      const askTotal = gzipSize(bundle, askChunks);
-      const askApp = gzipSize(
-        bundle,
-        askChunks.filter((chunk) => chunk.name !== "vendor"),
-      );
-      const indexTotal = gzipSize(bundle, reachable(bundle, entry("index"), false));
-      console.log(
-        `\nbundle-guard (gzip, JS + CSS): index ${kb(indexTotal)} | ask ${kb(askTotal)} (ask app ${kb(askApp)}, budget ${kb(ASK_APP_BUDGET)})`,
-      );
-      if (askApp > ASK_APP_BUDGET) {
-        for (const chunk of askChunks)
-          console.log(
-            `  ${chunk.fileName} ${kb(gzipSize(bundle, [chunk]))}: ${chunk.moduleIds
-              .map((id) => id.split("/src/")[1] ?? "")
-              .filter(Boolean)
-              .join(", ")}`,
-          );
-        throw new Error(`bundle-guard: the ask app code is ${kb(askApp)} gzip, over ${kb(ASK_APP_BUDGET)}`);
       }
     },
   };

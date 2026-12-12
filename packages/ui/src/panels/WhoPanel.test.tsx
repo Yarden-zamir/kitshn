@@ -22,6 +22,7 @@ function setup(props: Partial<WhoPanelProps> = {}, input: GraphInput = demoGraph
     recipeNeeds: {},
     cardHealth: {},
     cardAlerts: {},
+    siteReleases: {},
   };
   const store = {
     run: vi.fn(),

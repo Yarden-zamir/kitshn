@@ -12,6 +12,7 @@ import {
   type CardId,
 } from "@kitshn/core/client";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
+import { visibleReleases } from "../src/v3/kernel/state.ts";
 import { TABLES, V3_SCHEMA_VERSION, migrateV3 } from "../src/v3/db/schema.ts";
 import {
   CHANGES_KEPT_COUNT,
@@ -156,6 +157,81 @@ const wire = (id: string, overrides: Partial<Wire> = {}): Wire => ({
   ...overrides,
 });
 
+it("reads a graph in a fixed number of queries as the map grows", () =>
+  withDb((sql) => {
+    const measure = () => {
+      let reads = 0;
+      const cursors: SqlStorageCursor<Record<string, SqlStorageValue>>[] = [];
+      const tracked = new Proxy(sql, {
+        get(target, key) {
+          if (key === "exec")
+            return (statement: string, ...args: SqlStorageValue[]) => {
+              reads++;
+              const cursor = target.exec(statement, ...args);
+              cursors.push(cursor);
+              return cursor;
+            };
+          return Reflect.get(target, key, target);
+        },
+      });
+      const graph = loadGraph(tracked);
+      const coldReads = reads;
+      const rows = () => cursors.reduce((sum, c) => sum + c.rowsRead, 0);
+      const coldRows = rows();
+      for (let i = 0; i < 100; i++) expect(loadGraph(tracked)).toBe(graph);
+      const hotRows = rows() - coldRows;
+      expect(hotRows).toBeLessThanOrEqual(200);
+      return { reads: coldReads, graph, coldRows, hotRows };
+    };
+    const before = measure();
+    for (let i = 0; i < 40; i++) {
+      const id = "team-" + i;
+      putRoom(sql, room(id));
+      putMember(sql, {
+        id: "person-" + i,
+        kind: "leaf",
+        verifier: "person",
+        externalId: "person-" + i,
+        body: {},
+      });
+      putCard(sql, card("card-" + i, id));
+      putWire(sql, wire("wire-" + i, { targetId: id, who: "person-" + i }));
+    }
+    const after = measure();
+    expect(after.graph.cards.size).toBe(before.graph.cards.size + 40);
+    expect(after.graph.wires.size).toBe(before.graph.wires.size + 40);
+    expect(after.reads).toBe(before.reads);
+    expect(after.hotRows).toBe(before.hotRows);
+    expect(after.coldRows).toBeGreaterThanOrEqual(160);
+    expect(after.hotRows).toBe(100);
+  }));
+
+it("reuses the graph without retaining a rolled-back grant or skipping a cascade", () =>
+  withDb((sql, storage) => {
+    putRoom(sql, room("team"));
+    putMember(sql, { id: "ana", kind: "leaf", verifier: "person", externalId: "ana", body: {} });
+    const before = loadGraph(sql);
+    expect(loadGraph(sql)).toBe(before);
+    let temporary = "";
+    expect(() =>
+      storage.transactionSync(() => {
+        putWire(sql, wire("aborted"));
+        temporary = getMeta(sql, "graph_revision")!;
+        expect(loadGraph(sql).wires.size).toBe(before.wires.size + 1);
+        throw new Error("rollback");
+      }),
+    ).toThrow("rollback");
+    putWire(sql, wire("committed"));
+    expect(getMeta(sql, "graph_revision")).not.toBe(temporary);
+    expect([...loadGraph(sql).wires.values()].map((w) => w.id)).toContain("committed");
+    expect([...loadGraph(sql).wires.values()].map((w) => w.id)).not.toContain("aborted");
+    deleteRoom(sql, "team");
+    expect(loadGraph(sql).wires.size).toBe(before.wires.size);
+    const committed = loadGraph(sql);
+    store.putMeta(sql, "unrelated", "1");
+    expect(loadGraph(sql)).toBe(committed);
+  }));
+
 describe("migrateV3", () => {
   it("creates every table once, records its version, and turns foreign keys on", () =>
     withDb((sql, storage) => {
@@ -171,7 +247,6 @@ describe("migrateV3", () => {
         .map((row) => row.name)
         .filter((name) => name !== "sqlite_sequence");
       expect(tables.toSorted()).toEqual(Object.keys(TABLES).toSorted());
-      expect(tables).toHaveLength(26);
       expect(getMeta(sql, "v3_schema_version")).toBe(String(V3_SCHEMA_VERSION));
       expect(sql.exec<{ foreign_keys: number }>("PRAGMA foreign_keys").one().foreign_keys).toBe(1);
       expect(sql.exec("SELECT id FROM rooms ORDER BY id").toArray()).toEqual([
@@ -318,7 +393,7 @@ describe("migrateV3", () => {
           .map((row) => row.name)
           .filter((name) => !name.startsWith("sqlite_"))
           .toSorted(),
-      ).toEqual(["jobs_created_at", "jobs_place_state"]);
+      ).toEqual(["jobs_created_at", "jobs_place_state", "live_session_jobs"]);
       // A second start does nothing.
       expect(migrateV3(storage)).toBe(V3_SCHEMA_VERSION);
       expect(getJob(sql, "j2")?.state).toBe("lost");
@@ -536,7 +611,7 @@ describe("migrateV3", () => {
           .map((row) => row.name)
           .filter((name) => !name.startsWith("sqlite_"))
           .toSorted(),
-      ).toEqual(["jobs_created_at", "jobs_place_state"]);
+      ).toEqual(["jobs_created_at", "jobs_place_state", "live_session_jobs"]);
     }));
 
   it("takes a version 5 store to version 6: members keep every row and take the identity flag", () =>
@@ -618,11 +693,13 @@ describe("migrateV3", () => {
           who: "carol",
         }),
       );
-      addChange(sql, {
-        at: NOW,
-        member: "ana",
-        summary: "card.set_data app",
-        patch: [
+      // Seed the historical changes shape, before release recovery metadata.
+      sql.exec(
+        "INSERT INTO changes(at,member,summary,patch,undoes) VALUES (?,?,?,?,NULL)",
+        NOW,
+        "ana",
+        "card.set_data app",
+        JSON.stringify([
           {
             table: "cards",
             id: "app",
@@ -634,9 +711,8 @@ describe("migrateV3", () => {
               body: { title: "Before" },
             },
           },
-        ],
-        undoes: null,
-      });
+        ]),
+      );
 
       expect(migrateV3(storage, 11)).toBe(11);
       // The cards table has no kind and no body any more.
@@ -1266,7 +1342,28 @@ describe("pruning", () => {
 });
 
 describe("state export", () => {
-  it("has every table but values, passes, secrets, offline_drops, action_schedules, capability_sync, deliveries, job_causes and value_expiry_state", () =>
+  it("shows the staging and active revisions only to viewers of the Card", () =>
+    withDb((sql) => {
+      putRoom(sql, room("team"));
+      putCard(sql, card("web", "team"));
+      sql.exec("INSERT INTO site_heads VALUES ('web','first')");
+      for (const [revision, state, current] of [
+        ["first", "confirmed", 1],
+        ["second", "staging", 0],
+      ] as const)
+        sql.exec(
+          "INSERT INTO site_releases(revision,card_id,caller,request_id,manifest,state,current,plan) VALUES (?,'web','person',?,'secret',?,?,'private')",
+          revision,
+          revision,
+          state,
+          current,
+        );
+      expect(visibleReleases(sql, [])).toEqual({});
+      expect(visibleReleases(sql, [{ id: "web" as import("@kitshn/core").CardId }])).toEqual({
+        web: { revision: "second", state: "staging", active: "first" },
+      });
+    }));
+  it("excludes private values and operational state, including pending releases", () =>
     withDb((sql) => {
       putRoom(sql, room("team"));
       putCard(sql, card("store", "team"));
@@ -1286,6 +1383,9 @@ describe("state export", () => {
                 "deliveries",
                 "job_causes",
                 "value_expiry_state",
+                "command_receipts",
+                "site_releases",
+                "site_heads",
               ].includes(name),
           )
           .toSorted(),

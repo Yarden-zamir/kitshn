@@ -1,6 +1,6 @@
 // The decoder of `GET /api/state` and the graph of a state. A module of its own, apart from kernel.ts: the `/ask`
 // page loads it only when it shows a move, so it must not sit in the entry chunk of that page (bundle-guard.ts).
-import { PAUSE_MODES, type GraphInput } from "@kitshn/core/client";
+import { PAUSE_MODES, SITE_RELEASE_STATES, type GraphInput } from "@kitshn/core/client";
 import { isRecord, type KernelState } from "./kernel.ts";
 
 const records = (value: unknown, what: string): Record<string, unknown>[] => {
@@ -28,6 +28,17 @@ export function decodeState(body: unknown): KernelState {
     throw new Error(`${where}: pendingAsksCount is not a number`);
   for (const field of ["siteMeta", "recipeNeeds", "cardHealth", "cardAlerts"] as const)
     if (!isRecord(body[field])) throw new Error(`${where}: ${field} is not an object`);
+  if (!isRecord(body.siteReleases)) throw new Error(`${where}: siteReleases is not an object`);
+  for (const release of Object.values(body.siteReleases)) {
+    if (
+      !isRecord(release) ||
+      typeof release.revision !== "string" ||
+      !release.revision ||
+      !SITE_RELEASE_STATES.some((state) => state === release.state) ||
+      !(release.active === null || (typeof release.active === "string" && release.active))
+    )
+      throw new Error(`${where}: invalid Site release`);
+  }
   return body as unknown as KernelState;
 }
 

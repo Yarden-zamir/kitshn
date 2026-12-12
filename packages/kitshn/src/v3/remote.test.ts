@@ -976,10 +976,21 @@ describe("kitshn jobs and asks", () => {
   });
 
   it("lists your Asks and the Asks that you answer", async () => {
-    const one = { id: "a1", op: "exec.run", text: "run ls on box", callerName: "bob", approverName: "ana" };
+    const one = {
+      id: "a1",
+      op: "exec.run",
+      text: "run ls on box",
+      effects: ["Start a detached Job"],
+      callerName: "bob",
+      approverName: "ana",
+    };
     state = { ...STATE, asksToAnswer: [one] };
     expect(await cli(["asks"], () => run(null), null)).toBe(EXIT.ok);
-    expect(lines).toEqual(["Your Asks: none", "To answer:", "  a1  exec.run  run ls on box  (bob → ana)"]);
+    expect(lines).toEqual([
+      "Your Asks: none",
+      "To answer:",
+      "  a1  exec.run  run ls on box  (bob → ana)\n    · Start a detached Job",
+    ]);
   });
 
   it("reads the output of a Job from its offsets until it ends", async () => {

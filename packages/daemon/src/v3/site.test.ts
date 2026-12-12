@@ -1,3 +1,4 @@
+import { jobSpecHash } from "@kitshn/core/client";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { existsSync, mkdirSync, readdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -57,6 +58,86 @@ const get = async (data: string, cardId: string, path: string) => {
 };
 
 describe("the site plugin (a site on a machine)", () => {
+  it("stages verified bytes off the live path and recovers the same activation after a lost reply", async () => {
+    const data = tempFolder();
+    const host = new PluginHost([staticSite(data)]);
+    const cardId = C("docs");
+    const context = { cardId, caller: owner };
+    onTestFinished(() => void host.call("site.remove", { ...context, input: {} }));
+    const hostnames = ["docs.example.com"];
+    await deploy(host, "docs", { hostnames }, await bundle({ "index.html": "old" }));
+    const before = currentRelease(data, cardId);
+    const release = {
+      revision: "20270101010101-aaaa",
+      manifestDigest: "a".repeat(64),
+      artifactDigest: await jobSpecHash([
+        { path: "index.html", sha256: "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824" },
+      ]),
+    };
+    const input = { hostnames, release, spa: true, previous: before };
+    expect(await host.call("site.releases", { ...context, input: {} })).toMatchObject({
+      staging: true,
+      current: before,
+    });
+    const stale = await deploy(
+      host,
+      "docs",
+      { ...input, previous: "other" },
+      await bundle({ "index.html": "hello" }),
+    );
+    expect(stale.status.code).toBe(1);
+    const ready = () => host.call("site.release_ready", { ...context, input: release });
+    await expect(ready()).rejects.toThrow("No matching");
+    const invalid = await deploy(host, "docs", input, await bundle({ "index.html": "wrong" }));
+    expect(invalid.status.code).toBe(1);
+    expect(currentRelease(data, cardId)).toBe(before);
+    const staged = await deploy(host, "docs", input, await bundle({ "index.html": "hello" }));
+    expect(staged.status.code).toBe(0);
+    expect(await ready()).toEqual({ ready: release.revision });
+    expect(siteReleases(data, cardId)).toEqual([before!]);
+    expect((await get(data, "docs", "/")).text).toBe("old");
+    expect((await get(data, "docs", "/other")).status).toBe(404);
+    await expect(
+      host.call("site.activate_release", {
+        ...context,
+        input: { ...release, manifestDigest: "f".repeat(64) },
+      }),
+    ).rejects.toThrow("No matching");
+    const act = () => host.call("site.activate_release", { ...context, input: release });
+    expect(await act()).toEqual({ ...release, socket: siteSocketOf(data, cardId) });
+    expect(await act()).toEqual({ ...release, socket: siteSocketOf(data, cardId) });
+    expect((await get(data, "docs", "/other")).text).toBe("hello");
+    expect(currentRelease(data, cardId)).toBe(release.revision);
+    await host.call("site.rollback", { ...context, input: { release: before } });
+    expect((await get(data, "docs", "/other")).status).toBe(404);
+    expect((await get(data, "docs", "/")).text).toBe("old");
+    await expect(act()).rejects.toThrow("changed");
+  });
+  it("recovers staged bytes after a daemon restart", async () => {
+    const data = tempFolder();
+    const cardId = C("docs");
+    const release = {
+      revision: "20270101010101-bbbb",
+      manifestDigest: "a".repeat(64),
+      artifactDigest: await jobSpecHash([
+        { path: "index.html", sha256: "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824" },
+      ]),
+    };
+    const first = new PluginHost([staticSite(data)]);
+    const staged = await deploy(
+      first,
+      "docs",
+      { hostnames: ["docs.example.com"], release },
+      await bundle({ "index.html": "hello" }),
+    );
+    expect(staged.status.code).toBe(0);
+    expect(first.exposures()).toEqual([]);
+    const restored = new PluginHost([staticSite(data)]);
+    onTestFinished(() => void restored.call("site.remove", { cardId, caller: owner, input: {} }));
+    await restored.call("site.activate_release", { cardId, caller: owner, input: release });
+    expect((await get(data, "docs", "/")).text).toBe("hello");
+  });
+
   it("serves each release from the current link, swaps it whole, keeps old releases and rolls back", async () => {
     const data = tempFolder();
     const host = new PluginHost([staticSite(data)]);

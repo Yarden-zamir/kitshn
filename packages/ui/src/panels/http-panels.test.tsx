@@ -123,6 +123,18 @@ const job = (
 });
 
 describe("over the Worker", () => {
+  it("reads system diagnostics once and rejects an incomplete Cloudflare report", async () => {
+    const problems = [
+      { kind: "worker-route", key: "docs", state: "error", error: "No route", retryAt: null },
+    ];
+    const data = { scope: "system", plugins: pluginsBody, cloudflare: { problems } };
+    const http = worker({ "POST /op/diagnostics.read": { ok: true, data } });
+    expect(await source.diagnostics()).toEqual({ plugins: pluginsBody, problems });
+    expect(http.sent).toEqual([{ route: "POST /op/diagnostics.read", body: {} }]);
+    worker({ "POST /op/diagnostics.read": { ok: true, data: { ...data, cloudflare: {} } } });
+    await expect(source.diagnostics()).rejects.toThrow("diagnostics.read: no problems list");
+  });
+
   it("History keeps the local filter active while a debounced search fetch is in flight", async () => {
     const item = (id: string, summary: string) => ({
       kind: "change" as const,

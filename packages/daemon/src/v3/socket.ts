@@ -17,13 +17,13 @@
 import {
   INTENT_HEADER,
   NO_ASK_HEADER,
+  REQUEST_HEADER,
   externalCapability,
   type CardId,
   type DaemonGrants,
 } from "@kitshn/core/client";
 import {
   ATTEST_HEADER,
-  acceptProblem,
   BARE_PLUGIN_OPS,
   PLUGIN_HEADER,
   attestedExternalId,
@@ -31,9 +31,6 @@ import {
   signPluginCall,
   verifyAttestation,
 } from "@kitshn/core/attest";
-import { pluginNameProblem } from "@kitshn/core/plugin-names";
-import { KERNEL_NAMESPACES } from "@kitshn/core";
-import { jsonSchemaProblem } from "@kitshn/core/client";
 import { decodeFrame } from "@kitshn/core/client";
 import { Schema } from "effect";
 import type { JWTVerifyGetKey } from "jose";
@@ -73,12 +70,13 @@ export const DEFAULT_ALLOWED_PLUGINS: readonly string[] = ["t3", "claude-proxy"]
 export const CALL_ATTEST_TTL_MS = 5 * 60 * 1000;
 
 /**
- * The headers of the CLI that a `forward` passes on: the type, the `INPUT_HEADER` of the Worker (kernel/do.ts), and the
+ * The headers of the CLI that a `forward` passes on: the type, request id, `INPUT_HEADER` of the Worker, and the
  * Ask headers of an `/op` call (why it asks, its window, and `NO_ASK_HEADER` of Tab completion).
  */
 const FORWARD_HEADERS: ReadonlySet<string> = new Set([
   "content-type",
   "x-kitshn-input",
+  REQUEST_HEADER,
   INTENT_HEADER,
   "x-kitshn-ask-duration",
   NO_ASK_HEADER,
@@ -299,7 +297,7 @@ class PluginSession {
     try {
       switch (message.type) {
         case "check":
-          return this.#reply(message.id, { ok: true, data: await this.#check(message) });
+          return this.#reply(message.id, { ok: true, data: await this.#check(name, message) });
         case "link":
           return this.#reply(message.id, { ok: true, data: this.#link(message.cardId) });
         case "state-set": {
@@ -378,27 +376,10 @@ class PluginSession {
       });
       return this.socket.end();
     }
-    const refuse = (error: string) => {
-      this.#reply(message.id, { ok: false, error });
-      this.socket.end();
-    };
-    const nameProblem = pluginNameProblem(message.plugin, KERNEL_NAMESPACES);
-    if (nameProblem !== null) return refuse(`the plugin name ${nameProblem}; pick another name.`);
-    const schema = message.recipe?.schema;
-    const schemaProblem = schema === undefined ? null : jsonSchemaProblem(schema);
-    if (schemaProblem !== null)
-      return refuse(`the recipe schema of ${message.plugin} is not valid: ${schemaProblem}.`);
-    for (const accept of message.accepts ?? []) {
-      const problem = acceptProblem(message.plugin, message.ops, accept);
-      if (problem !== null) return refuse(`the drop accept ${accept.label} is not valid: ${problem}.`);
-    }
+    const { type: _type, id: _id, plugin, ...manifest } = message;
     const external: ExternalPlugin = {
-      name: message.plugin,
-      version: message.version,
-      ops: message.ops,
-      ...(message.recipe === undefined ? {} : { recipe: message.recipe }),
-      ...(message.accepts === undefined ? {} : { accepts: message.accepts }),
-      ...(message.capability === undefined ? {} : { capability: message.capability }),
+      ...manifest,
+      name: plugin,
       call: (op, context) => this.#callPlugin(op, context),
       openSession: (op, context, peer) => this.#openSession(op, context, peer),
     };
@@ -410,9 +391,26 @@ class PluginSession {
     }
     const name = message.plugin;
     this.#name = name;
+    const scope = externalCapability(name);
+    const own = new Set(
+      this.deps.grants
+        .all()
+        .filter((table) => table.capabilities?.includes(scope))
+        .map((table) => table.cardId),
+    );
     this.#cleanups.push(
       () => this.deps.host.unregisterExternal(name),
-      this.deps.grants.onChange((cardIds) => this.#send({ type: "grants-changed", cardIds })),
+      this.deps.grants.onChange((changed) => {
+        // Include removals once, so the integration can terminate access after revocation.
+        const cardIds = changed.filter((id) => {
+          if (this.deps.grants.get(id)?.capabilities?.includes(scope)) {
+            own.add(id);
+            return true;
+          }
+          return own.delete(id);
+        });
+        if (cardIds.length > 0) this.#send({ type: "grants-changed", cardIds });
+      }),
       this.deps.states.onChange((plugin, scope) => {
         const state = this.deps.states.get(plugin, scope);
         if (plugin === name && state) this.#send({ type: "state", ...state, scope });
@@ -440,13 +438,18 @@ class PluginSession {
     if (outcome !== null) this.#send({ type: "exposures-changed", ...outcome });
   }
 
-  async #check(message: Extract<PluginMessage, { type: "check" }>): Promise<Checked> {
+  async #check(plugin: string, message: Extract<PluginMessage, { type: "check" }>): Promise<Checked> {
+    const ownsCard = () =>
+      this.deps.grants.get(message.cardId)?.capabilities?.includes(externalCapability(plugin));
+    const refused = { allowed: false, visitor: null, reason: "the card is outside this integration's scope" };
+    if (!ownsCard()) return refused;
     const verified = await verifyVisitor(
       this.deps.access,
       message.cardId,
       message.headers,
       this.deps.keys ?? accessKeys,
     );
+    if (!ownsCard()) return refused;
     const visitor = this.deps.grants.resolve(verified);
     return { ...this.deps.grants.check(message.cardId, visitor, message.level), visitor };
   }

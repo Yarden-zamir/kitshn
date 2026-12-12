@@ -23,9 +23,16 @@ export interface Visitor {
 export type GrantsListener = (changed: readonly CardId[]) => void;
 
 /** The grant table of a card with what only the daemon reads: `meshProxies` (`CardGrants` of protocol.ts). */
-export type PlacedGrants = DaemonGrants & { readonly meshProxies?: readonly CardId[] };
+export type PlacedGrants = DaemonGrants & {
+  readonly meshProxies?: readonly CardId[];
+  readonly tunnelHosts?: readonly string[];
+};
 
 export class GrantTable {
+  authority = () => true;
+  /** Read deadlines on the same clock that advances machine policy. */
+  policyTime = () => Date.now();
+  validUntil = Infinity;
   #tables = new Map<CardId, PlacedGrants>();
   /** The place of each machine's Access service token client id, as the Worker pushed it. */
   #places = new Map<string, CardId>();
@@ -41,12 +48,16 @@ export class GrantTable {
     tables: readonly PlacedGrants[],
     hash: string,
     places: readonly PlaceClient[] = [],
+    validUntil = Infinity,
   ): readonly CardId[] {
     const next = new Map(tables.map((table) => [table.cardId, table]));
     if (next.size !== tables.length) throw new Error("the grant table names a card twice");
+    this.validUntil = validUntil;
+    const before = JSON.stringify([...this.#places]);
     this.#places = new Map(places.map((place) => [place.clientId, place.placeId]));
+    const remapped = before !== JSON.stringify([...this.#places]);
     const changed = [...new Set([...this.#tables.keys(), ...next.keys()])].filter(
-      (cardId) => JSON.stringify(this.#tables.get(cardId)) !== JSON.stringify(next.get(cardId)),
+      (cardId) => remapped || JSON.stringify(this.#tables.get(cardId)) !== JSON.stringify(next.get(cardId)),
     );
     this.#tables = next;
     this.#hash = hash;
@@ -61,7 +72,7 @@ export class GrantTable {
 
   /** The number of cards that the table names. */
   get size(): number {
-    return this.#tables.size;
+    return this.authority() ? this.#tables.size : 0;
   }
 
   /** Every card that the table names. */
@@ -70,12 +81,12 @@ export class GrantTable {
   }
 
   get(cardId: CardId): PlacedGrants | null {
-    return this.#tables.get(cardId) ?? null;
+    return this.authority() ? (this.#tables.get(cardId) ?? null) : null;
   }
 
   /** A card is on this machine when the Worker placed it: the table names every card of the place. */
   has(cardId: CardId): boolean {
-    return this.#tables.has(cardId);
+    return this.get(cardId) !== null;
   }
 
   /**
@@ -94,8 +105,8 @@ export class GrantTable {
    */
   check(cardId: CardId, visitor: Visitor | null, level: Level): Pick<Checked, "allowed" | "reason"> {
     const refuse = (reason: string) => ({ allowed: false, reason });
-    const table = this.#tables.get(cardId);
-    if (table === undefined) return refuse("the card is not placed on this machine");
+    const table = this.get(cardId);
+    if (table === null) return refuse("the card is not placed on this machine");
     if (table.public && level === "view") return { allowed: true, reason: null };
     if (visitor === null) return refuse("no valid visitor token");
     const rows = table.rows.filter(
@@ -113,11 +124,20 @@ export class GrantTable {
 /** The Access settings of this machine's cards, as the Worker pushes them. */
 export class AccessTable {
   teamDomain: string | null = null;
+  readonly #listeners = new Set<() => void>();
+  onChange(listener: () => void) {
+    this.#listeners.add(listener);
+    return () => this.#listeners.delete(listener);
+  }
   #cards = new Map<CardId, CardAccess["audiences"]>();
 
-  replace(teamDomain: string, cards: readonly CardAccess[]) {
+  replace(teamDomain: string | null, cards: readonly CardAccess[]) {
+    const next = new Map(cards.map((card) => [card.cardId, card.audiences]));
+    if (teamDomain === this.teamDomain && JSON.stringify([...next]) === JSON.stringify([...this.#cards]))
+      return;
     this.teamDomain = teamDomain;
-    this.#cards = new Map(cards.map((card) => [card.cardId, card.audiences]));
+    this.#cards = next;
+    for (const listener of this.#listeners) listener();
   }
 
   audiences(cardId: CardId): CardAccess["audiences"] {
@@ -160,6 +180,7 @@ export async function verifyVisitor(
   } catch {
     return null;
   }
+  if (access.audiences(cardId) !== audiences) return null;
   const tokenAudiences = typeof payload.aud === "string" ? [payload.aud] : (payload.aud ?? []);
   const passkey = audiences.some((audience) => audience.passkey && tokenAudiences.includes(audience.aud));
   const email = payload["email"];

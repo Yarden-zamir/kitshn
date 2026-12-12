@@ -59,7 +59,11 @@ const demo: MachinePlugin = {
 };
 
 /** A session endpoint on a loopback port whose redeem answers `answer`. */
-function endpoint(answer: (request: RedeemRequest) => Redeemed | Error, host = new PluginHost([demo])) {
+function endpoint(
+  answer: (request: RedeemRequest) => Redeemed | Error,
+  host = new PluginHost([demo]),
+  authorized: () => boolean = () => true,
+) {
   const data = tempFolder();
   const reports: Array<{ jobId: string; event: JobEvent }> = [];
   const jobs = new Jobs({
@@ -73,6 +77,7 @@ function endpoint(answer: (request: RedeemRequest) => Redeemed | Error, host = n
   });
   const redeems: RedeemRequest[] = [];
   const server = new SessionServer({
+    authorized,
     jobs,
     host,
     redeem: async (request) => {
@@ -234,6 +239,22 @@ describe("the session endpoint", () => {
     }
     expect((await fetch(`http://127.0.0.1:${port}/other?pass=${PASS}`)).status).toBe(404);
     expect(redeems).toEqual([]);
+  });
+
+  it("does not open a Session when the lease ends during Pass redemption", async () => {
+    let fresh = true;
+    const { port, reports } = endpoint(
+      () => {
+        fresh = false;
+        return { jobId: J("late"), spec: run("true") };
+      },
+      undefined,
+      () => fresh,
+    );
+    const c = await client(port);
+    expect((await c.ended).code).toBe(SESSION_CLOSE.lease);
+    expect(reports).toEqual([]);
+    expect(c.texts).not.toContain('{"type":"ready"}');
   });
 
   it("closes with 4401 and starts nothing when kitshn refuses the Pass", async () => {

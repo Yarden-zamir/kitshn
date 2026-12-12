@@ -6,7 +6,10 @@
 //    and one `update` job to the release of this Worker, so no machine is stranded (K-627, K-724).
 // 3. A daemon of this major on another release than this Worker gets one `update` job per release too (K-627).
 // The schemas are the daemon's own, so both sides of the wire decode the same shapes.
+import { RELEASE_CALLS } from "../../../../daemon/src/v3/driver-contracts.ts";
 import {
+  LEASE_MS,
+  machinePolicy,
   cardTarget,
   daemonGrants,
   evaluateRule,
@@ -44,6 +47,8 @@ import {
   isRelease,
   speaksDrops,
   speaksEvents,
+  speaksPolicy,
+  type PolicyView,
   speaksStats,
   decodeDaemonMessage,
   decodeUpgradeMessage,
@@ -61,7 +66,8 @@ import {
   type WorkerMessage,
 } from "../../../../daemon/src/v3/protocol.ts";
 import { connectText, newChallenge, verifyForHosts } from "@kitshn/core/machine";
-import type { JobKind } from "../db/schema.ts";
+import { captureCapabilitySync, settleCapabilitySync, type CapabilityDispatch } from "./capability-sync.ts";
+import { ACTIVE_JOB_STATES, type JobKind } from "../db/schema.ts";
 import {
   SESSION_HOST_PREFIX,
   jsonSchemaProblem,
@@ -79,21 +85,8 @@ import { appendJobOutput, readJobOutputState } from "./deploy.ts";
 import { sha256Hex } from "./asks.ts";
 import { previewDeployOf, syncProxyLinks } from "./deploy.ts";
 import { checkActions, definerHolds, stampActions } from "./schedules.ts";
-import { COMPOSE_PROXIES_MAX, RecipeActions, RecipePreviewLimits } from "../../../../kitshn/src/v3/recipe.ts";
-
-/**
- * What the Worker reads of a `compose.deploy` input; the daemon decodes the rest. Its own schema, not a spread of
- * `DeployActions`: deploy.ts imports this module, so its exports are not set yet when this one loads.
- */
-const ComposeDeployFields = Schema.Struct({
-  actions: Schema.optionalKey(RecipeActions),
-  previewLimits: Schema.optionalKey(RecipePreviewLimits),
-  /** The proxy cards that the app calls on its mesh socket (`compose({ proxies })`); missing leaves the links alone. */
-  proxies: Schema.optionalKey(
-    Schema.Array(Schema.String.check(Schema.isMinLength(1))).check(Schema.isMaxLength(COMPOSE_PROXIES_MAX)),
-  ),
-});
-import { actionsOf, endJob, jobEvent, startedJob } from "./exec.ts";
+import { ComposeDeployFields } from "../plugins/machine-contracts.ts";
+import { actionsOf, endJob, jobEvent, startedJob, UnconfirmedJobRequest } from "./exec.ts";
 import { STATS_TIMEOUT_MS, applyCardHealth, applyCardHealthSync, type StatsRuntime } from "./stats.ts";
 import { machineZoneRefusal, pauseModeOf } from "./op.ts";
 import {
@@ -105,7 +98,7 @@ import {
   type RedeemResult,
   type StoreEnv,
 } from "./passes.ts";
-import { jobAudience, type Broadcast } from "./events.ts";
+import { executionContext, jobAudience, type Broadcast } from "./events.ts";
 import { cardTitle, findLeaf, loadGraph } from "./graph.ts";
 import {
   DAEMON_EXPOSURES_KIND,
@@ -383,6 +376,9 @@ interface Attachment {
   readonly user?: string | null;
   readonly plugins: readonly PluginReport[];
   readonly grantsHash: string | null;
+  readonly revision?: number;
+  readonly expiresAt?: number;
+  readonly applied?: number;
   /**
    * The hashes of the last `access`, `reach` and `events` pushes. Missing on a socket that hibernated before they came.
    */
@@ -473,6 +469,7 @@ const jobOf = (short: string): JobKind | undefined =>
   Object.hasOwn(MACHINE_CALL_JOBS, short) ? MACHINE_CALL_JOBS[short] : undefined;
 
 interface PendingCall {
+  readonly unanswered: (reason: string) => void;
   readonly placeId: CardId;
   readonly resolve: (data: unknown) => void;
   readonly reject: (error: Error) => void;
@@ -497,7 +494,7 @@ const COMPOSE_DEPLOY_OP = "compose.deploy";
  * machine (`exec.run` or full control), as a host Action does (`actionGrants`); `control` on the card is not enough.
  */
 const HOST_COMMAND_OPS: ReadonlySet<string> = new Set(["service.apply"]);
-/** The short name of the bundle deploy of a machine driver, which only `deploy.start` opens. */
+/** The short name of the bundle deploy of a machine driver, which only `deploy.start` or `release.bundle` opens. */
 const DEPLOY_BUNDLE_OP = "deploy_bundle";
 /** The rollback of a Compose app, which gets its env from the stores when the caller sends none (#384). */
 const COMPOSE_ROLLBACK_OP = "compose.rollback";
@@ -519,6 +516,11 @@ const bootKey = (placeId: CardId) => `daemon-boot:${placeId}`;
  * calls live in memory: a request that waits on them keeps the object awake.
  */
 export class ConnectBridge {
+  // If the DO hibernates before an acknowledgement, the next refresh captures pending work again.
+  private readonly pending = new WeakMap<
+    WebSocket,
+    { revision: number; dispatch: CapabilityDispatch; revoked: readonly JobId[] }
+  >();
   private readonly calls = new Map<string, PendingCall>();
 
   constructor(
@@ -652,7 +654,7 @@ export class ConnectBridge {
   /** Handles one message of a daemon socket. Never throws: a message that breaks the protocol closes the socket. */
   async message(socket: WebSocket, data: string | ArrayBuffer, graph: () => Graph): Promise<void> {
     const attachment = attachmentOf(socket);
-    if (attachment === null) return;
+    if (attachment === null || socket.readyState !== WebSocket.OPEN) return;
     // Protocol 4 carries no bytes on `/connect`: they flow in Sessions.
     if (typeof data !== "string") return refuse(socket, "A binary message on /connect.");
     const json = parse(data);
@@ -768,7 +770,7 @@ export class ConnectBridge {
       });
   }
 
-  private v3(socket: WebSocket, attachment: Attachment, message: DaemonV3Message, graph: () => Graph) {
+  private async v3(socket: WebSocket, attachment: Attachment, message: DaemonV3Message, graph: () => Graph) {
     switch (message.type) {
       case "answer":
         return refuse(socket, "A second answer.");
@@ -833,9 +835,18 @@ export class ConnectBridge {
         return this.jobProgress(attachment, message);
       case "jobResult": {
         const attempt = readUpdateAttempt(this.ctx.storage.sql, attachment.placeId);
-        return attempt !== null && message.id === attempt.id
-          ? this.updateResult(attachment.placeId, attempt.release, message.result)
-          : this.jobResult(attachment, message);
+        if (message.updateVersion !== undefined) {
+          // Failed installs replay before status. A delayed receipt never clears a newer installation guard.
+          if (!message.result.ok && attempt?.id === message.id && attempt.release === message.updateVersion)
+            this.updateResult(attachment.placeId, attempt.release, message.result);
+          await this.ctx.storage.sync();
+          if (socket.readyState === WebSocket.OPEN) send(socket, { type: "result-ack", id: message.id });
+          return;
+        }
+        if (attempt !== null && message.id === attempt.id)
+          return this.updateResult(attachment.placeId, attempt.release, message.result);
+        this.jobResult(attachment, message);
+        return this.acknowledge(socket, attachment, message.id);
       }
       case "exposures":
         return this.exposures(socket, attachment, message.exposures, graph(), message.plugin);
@@ -859,13 +870,35 @@ export class ConnectBridge {
       case "link-audit":
         // Known limit: machine state has no table yet (K-1108). Revisit with WP3 machine state.
         return;
+      case "policy-refresh":
+        if (speaksPolicy(attachment.protocol ?? "")) return this.pushTo(socket, graph(), Date.now());
+        return;
+      case "policy-applied": {
+        const pending = this.pending.get(socket);
+        if (
+          attachment.revision !== message.revision ||
+          (attachment.expiresAt ?? 0) <= Date.now() ||
+          this.socketOf(attachment.placeId)?.socket !== socket
+        )
+          return;
+        if (pending?.revision === message.revision) {
+          settleCapabilitySync(this.ctx.storage.sql, pending.dispatch);
+          if (pending.revoked.length > 0)
+            dropRevokedGates(this.ctx.storage.sql, graph(), Date.now(), pending.revoked);
+          this.pending.delete(socket);
+        }
+        socket.serializeAttachment({ ...attachment, applied: message.revision });
+        return;
+      }
       case "ping":
         // The auto response answers the exact `CONNECT_PING` text; this answers any other spelling of it.
         return send(socket, { type: "pong" });
       case "session-redeem":
         return this.redeem(socket, attachment.placeId, message);
       case "job-report":
-        return this.jobReport(attachment.placeId, message);
+        this.jobReport(attachment.placeId, message);
+        if (message.event.kind !== "start") return this.acknowledge(socket, attachment, message.jobId);
+        return;
     }
   }
 
@@ -883,6 +916,11 @@ export class ConnectBridge {
       result = { ok: false, error: "kitshn could not check the Pass." };
     }
     if (socket.readyState !== WebSocket.OPEN) return;
+    if (result.ok && speaksPolicy(attachmentOf(socket)?.protocol ?? "")) {
+      // Include the new gate before the daemon starts the Session. A timed Wire can end while offline.
+      const current = attachmentOf(socket)!;
+      this.sendPolicy(socket, current, loadGraph(this.ctx.storage.sql), Date.now());
+    }
     send(
       socket,
       result.ok
@@ -915,11 +953,27 @@ export class ConnectBridge {
     if (lost.length > 0) this.publish(lost.map(jobEvent));
   }
 
+  /** Duplicate completions acknowledge the durable winner without replaying its effects. */
+  private async acknowledge(socket: WebSocket, attachment: Attachment, id: number | JobId) {
+    if (!speaksPolicy(attachment.protocol ?? "")) return;
+    const row = store.getJob(this.ctx.storage.sql, String(id));
+    if (
+      !row ||
+      row.placeId !== attachment.placeId ||
+      (ACTIVE_JOB_STATES as readonly string[]).includes(row.state)
+    )
+      return;
+    await this.ctx.storage.sync();
+    if (socket.readyState === WebSocket.OPEN)
+      send(socket, typeof id === "number" ? { type: "result-ack", id } : { type: "job-ack", jobId: id });
+  }
+
   /** `job-report`: the life of a Job of this machine. A Job of another machine stays as it is. */
   private jobReport(placeId: CardId, message: Extract<DaemonV3Message, { type: "job-report" }>) {
     const sql = this.ctx.storage.sql;
     const job = store.getJob(sql, message.jobId);
     if (job === null || job.placeId !== placeId) return;
+    if (!(ACTIVE_JOB_STATES as readonly string[]).includes(job.state)) return;
     const { event } = message;
     // A deploy Session (`deploy.start`) ends with its release, which the card keeps (`jobDone`).
     if (event.kind === "exit" && event.deploy !== undefined && job.kind === "deploy")
@@ -940,7 +994,7 @@ export class ConnectBridge {
             Date.now(),
           );
     if (next !== null) this.publish([jobEvent(next)]);
-    if (next !== null && next.kind === "deploy") this.jobDone(next);
+    if (next !== null && event.kind !== "start" && next.kind === "deploy") this.jobDone(next);
   }
 
   /**
@@ -1076,6 +1130,7 @@ export class ConnectBridge {
     const next: store.Job = {
       ...job,
       state: ok ? "succeeded" : "failed",
+      endedAt: Date.now(),
       summary: output.slice(-JOB_SUMMARY_MAX_CHARS),
       progress,
     };
@@ -1124,7 +1179,7 @@ export class ConnectBridge {
       if (pending.placeId === attachment.placeId) {
         this.calls.delete(id);
         clearTimeout(pending.timer);
-        pending.reject(new PluginError("internal", gone.message));
+        pending.unanswered(gone.message);
       }
   }
 
@@ -1134,14 +1189,16 @@ export class ConnectBridge {
    */
   async pushGrants(graph: Graph, now: number): Promise<void> {
     this.closeSessions(graph, now);
-    for (const socket of this.ctx.getWebSockets(DAEMON_TAG)) {
-      try {
-        await this.pushTo(socket, graph, now);
-      } catch (pushError) {
-        // A socket that closed meanwhile keeps the others from nothing; its daemon gets every table on its reconnect.
-        console.warn("v3 grant push to a daemon failed", pushError);
-      }
-    }
+    await Promise.all(
+      this.ctx.getWebSockets(DAEMON_TAG).map(async (socket) => {
+        try {
+          await this.pushTo(socket, graph, now);
+        } catch (pushError) {
+          // A socket that closed meanwhile keeps the others from nothing; its daemon gets every table on its reconnect.
+          console.warn("v3 grant push to a daemon failed", pushError);
+        }
+      }),
+    );
   }
 
   /**
@@ -1161,7 +1218,7 @@ export class ConnectBridge {
         if (lockdown) send(socket, { type: "sessions-close", jobIds: null, reason: LOCKDOWN_REASON });
         else if (jobIds.length > 0) {
           send(socket, { type: "sessions-close", jobIds, reason: REVOKED_REASON });
-          dropRevokedGates(sql, graph, now, jobIds);
+          if (!speaksPolicy(attachment.protocol ?? "")) dropRevokedGates(sql, graph, now, jobIds);
         }
       } catch (sendError) {
         console.warn(
@@ -1176,6 +1233,11 @@ export class ConnectBridge {
     const attachment = attachmentOf(socket);
     if (attachment?.phase !== "v3" || socket.readyState !== WebSocket.OPEN) return;
     const { placeId } = attachment;
+    if (speaksPolicy(attachment.protocol ?? "")) {
+      this.sendPolicy(socket, attachment, graph, now);
+      return this.pushEvents(socket, graph, now, attachment);
+    }
+    // Upgrade path for a daemon that still reads the three separate projections.
     // A place card that went away leaves an empty table, so the daemon closes every card of it.
     const pauseMode = pauseModeOf(this.ctx.storage.sql);
     const tables = graph.cards.has(placeId)
@@ -1210,6 +1272,85 @@ export class ConnectBridge {
       adminHost,
     });
     await this.pushOnce(socket, "reachHash", peers, (hash) => ({ type: "reach", peers, hash }));
+    return this.pushEvents(socket, graph, now, attachment);
+  }
+
+  /** Reserve revisions once per connection. Hibernation preserves the cursor without a write per heartbeat. */
+  private sendPolicy(socket: WebSocket, attachment: Attachment, graph: Graph, now: number) {
+    const sql = this.ctx.storage.sql;
+    const { placeId } = attachment;
+    const block = 1_000_000;
+    let revision = (attachment.revision ?? 0) + 1;
+    if (attachment.revision === undefined || revision % block === 0) {
+      const key = "machine-policy:" + placeId;
+      revision = Number(store.getMeta(sql, key) ?? 0) + block;
+      if (!Number.isSafeInteger(revision)) throw new Error("Invalid machine policy revision");
+      store.putMeta(sql, key, String(revision));
+    }
+    const mode = pauseModeOf(sql);
+    const adminHost = this.config.hosts[0]?.toLowerCase() ?? null;
+    const teamDomain = this.config.teamDomain || null;
+    const cards = teamDomain === null ? [] : cardAccess(sql, graph, placeId);
+    const tunnels = new Map(daemonTunnels(sql, graph).map((t) => [t.cardId, t.hostname]));
+    const rules = {
+      zone: this.config.zone?.toLowerCase() || null,
+      extraZones: this.config.extraZones ?? [],
+      reserved: this.reservedHosts(),
+      claimed: claimedHostnames(sql, graph),
+      adminHost,
+    };
+    const hosts = new Map<CardId, string[]>();
+    for (const [hostname, id] of rules.claimed) {
+      if (
+        !runsOn(graph, id, placeId) ||
+        tunnelHostProblem(hostname, rules.zone, rules.reserved, rules.extraZones) !== null
+      )
+        continue;
+      const list = hosts.get(id) ?? [];
+      list.push(hostname);
+      hosts.set(id, list);
+    }
+    const { current, transitions, expiresAt } = machinePolicy(
+      graph,
+      now,
+      now + LEASE_MS,
+      (at): PolicyView => {
+        if (!graph.cards.has(placeId)) return { tables: [], places: [], peers: [], revoked: null };
+        const tables = withMeshProxies(
+          graph,
+          placeId,
+          [...placeGrantTable(graph, placeId, at, mode).values()].map((table) => ({
+            ...table,
+            tunnelHosts: hosts.get(table.cardId) ?? [],
+          })),
+          at,
+          adminHost,
+          mode,
+        );
+        return {
+          tables,
+          places: placeClients(graph, tables),
+          peers: mode === "off" ? reachOf(graph, placeId, at, tunnels, rules) : [],
+          revoked: mode === "lockdown" ? null : (revokedJobs(sql, graph, at).get(placeId) ?? []),
+        };
+      },
+    );
+    const dispatch = captureCapabilitySync(sql, "daemon", placeId);
+    this.pending.set(socket, { revision, dispatch, revoked: current.revoked ?? [] });
+    socket.serializeAttachment({ ...attachment, revision, expiresAt });
+    const { tables, places, peers, revoked } = current;
+    send(socket, {
+      type: "grants",
+      tables,
+      places,
+      hash: String(revision),
+      policy: { revision, issuedAt: now, expiresAt, teamDomain, cards, peers, revoked, transitions },
+    });
+  }
+
+  private async pushEvents(socket: WebSocket, graph: Graph, now: number, attachment: Attachment) {
+    const { placeId } = attachment;
+    const pauseMode = pauseModeOf(this.ctx.storage.sql);
     // Protocol 4.3. A daemon before it refuses a message that it cannot read, which would drop its link.
     if (this.events !== null && speaksEvents(attachment.protocol ?? "3.0.0")) {
       const subscribed = this.events.subscribedEvents(graph, placeId);
@@ -1399,6 +1540,8 @@ export class ConnectBridge {
             ...base,
             output: Schema.Unknown,
             run: async (context) => {
+              if (RELEASE_CALLS.has(name))
+                throw new PluginError("refused", "Only a Site release dispatches this operation.");
               if (configIssues.length > 0)
                 throw new PluginError(
                   "invalid",
@@ -1446,15 +1589,19 @@ export class ConnectBridge {
                 ? Promise.reject(
                     new PluginError(
                       "refused",
-                      `${name} runs only through deploy.start, which checks the hostnames, the preview and the Actions.`,
+                      `${name} runs only through ${name === "site.deploy_bundle" ? "release.bundle" : "deploy.start"}.`,
                     ),
                   )
                 : this.sessionOp(placeId, cardId, name, rawInput, {
                     memberId: context.caller.memberId,
+                    ...(context.caller.approvalId ? { approvalId: context.caller.approvalId } : {}),
                     preview: context.caller.preview,
                     passkey: context.caller.passkey ?? false,
                     requirements: [{ ...cardTarget(cardId), level: spec.level, op: name }],
                     spec: { kind: "op", ...message(context.caller.memberId) },
+                    ...(context.caller.commandId === undefined
+                      ? {}
+                      : { commandId: context.caller.commandId }),
                     ...(context.caller.cause === undefined ? {} : { cause: context.caller.cause }),
                   }),
           });
@@ -1478,10 +1625,12 @@ export class ConnectBridge {
       readonly spec: JobSpec;
       /** The kind of its Job: `session` for a plugin op, `deploy` for `deploy.start`. */
       readonly jobKind?: Extract<JobKind, "session" | "deploy">;
+      readonly approvalId?: import("@kitshn/core").AskId;
+      readonly commandId?: string;
       /** The delivery of an `op` handler that makes the call: its Job keeps it for `job.ended` (K-2106). */
       readonly cause?: store.JobCause;
     },
-  ): Promise<unknown> {
+  ): Promise<import("@kitshn/core").SessionGrant> {
     const key =
       typeof rawInput === "object" && rawInput !== null
         ? (rawInput as Record<string, unknown>)["key"]
@@ -1504,7 +1653,10 @@ export class ConnectBridge {
       kind: call.jobKind ?? "session",
       caller: call.memberId,
       state: "queued",
-      progress: { requirements: call.requirements as unknown as store.Json },
+      progress: {
+        ...executionContext(this.ctx.storage.sql, call),
+        requirements: call.requirements as unknown as store.Json,
+      },
       summary: name,
       createdAt: now,
     };
@@ -1520,6 +1672,7 @@ export class ConnectBridge {
           placeId,
           op: name,
           keyThumbprint: key,
+          ...(call.approvalId ? { approvalId: call.approvalId } : {}),
           context: {
             caller: call.memberId,
             requirements: call.requirements,
@@ -1717,11 +1870,17 @@ export class ConnectBridge {
       return Promise.reject(new PluginError("offline", `The machine ${placeId} is not connected.`));
     const id = crypto.randomUUID();
     return new Promise<unknown>((resolve, reject) => {
+      const unanswered = (reason: string) =>
+        reject(
+          what === "job-start" || what === "job-stop"
+            ? new UnconfirmedJobRequest(reason)
+            : new PluginError("internal", reason),
+        );
       const timer = setTimeout(() => {
         this.calls.delete(id);
-        reject(new PluginError("internal", `${placeId} did not answer ${what} in time.`));
+        unanswered(`${placeId} did not answer ${what} in time.`);
       }, timeoutMs);
-      this.calls.set(id, { placeId, resolve, reject, timer });
+      this.calls.set(id, { placeId, resolve, reject, timer, unanswered });
       try {
         send(connected.socket, build(id));
       } catch (sendError) {

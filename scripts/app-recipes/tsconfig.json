@@ -1,0 +1,7 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "paths": { "kitshn": ["../../packages/kitshn/dist/index.d.ts"] }
+  },
+  "include": ["*/kitshn.recipe.ts"]
+}

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { CloudflareError } from "./cloudflare.ts";
-import { cfAppPlugin, type CloudflareApi } from "./cf-app.ts";
+import { retireApprovedWorker, cfAppPlugin, type CloudflareApi } from "./cf-app.ts";
 import { createRegistry } from "./registry.ts";
 import { callPlugin, cardId, cardsOf, pluginCard } from "./testkit.ts";
 
@@ -219,5 +219,69 @@ describe("cf-app", () => {
       { preview: false },
     );
     expect(calls).toContain(`PUT ${scripts}/my-app/schedules`);
+  });
+});
+
+describe("approved Worker cleanup", () => {
+  const worker = {
+    kind: "cf-worker" as const,
+    accountId: "acct",
+    script: "my-app",
+    deployment: "version1",
+    namespaces: [{ name: "CACHE", namespaceId: "ns-old" }],
+  };
+  const path = scripts + "/my-app";
+  const inventory = (initial: string) => {
+    const ids = new Map([
+      ["CACHE", initial],
+      ["FRESH", "ns-later"],
+    ]);
+    return {
+      ids,
+      get: (_: unknown, name: string) => ids.get(name) ?? null,
+      put: () => {},
+      list: () => {
+        throw new Error("Never enumerate at deletion time.");
+      },
+      removeAll: () => {
+        throw new Error("Never remove all.");
+      },
+      removeExact: (_: unknown, name: string, id: string) => {
+        if (ids.get(name) === id) ids.delete(name);
+      },
+    };
+  };
+  it("refuses a reused script before deleting anything", async () => {
+    const { api, calls } = fakeApi({
+      ["GET " + path + "/deployments"]: { deployments: [{ id: "version2" }] },
+    });
+    await expect(
+      retireApprovedWorker(
+        { ...api, accountId: "acct" },
+        inventory("ns-old"),
+        cardId("app1"),
+        worker,
+        () => {},
+      ),
+    ).rejects.toThrow("deployment changed");
+    expect(calls).toEqual(["GET " + path + "/deployments"]);
+  });
+  it("recovers lost deletes without touching new names or replacement namespace ids", async () => {
+    const { api, calls } = fakeApi({
+      ["GET " + path + "/deployments"]: new CloudflareError(404, "gone"),
+      "DELETE /accounts/acct/storage/kv/namespaces/ns-old": new CloudflareError(404, "gone"),
+    });
+    const kv = inventory("ns-old");
+    const retire = () =>
+      retireApprovedWorker({ ...api, accountId: "acct" }, kv, cardId("app1"), worker, () => {});
+    await retire();
+    await retire();
+    expect([...kv.ids]).toEqual([["FRESH", "ns-later"]]);
+    kv.ids.set("CACHE", "ns-different");
+    await expect(retire()).rejects.toThrow("storage changed");
+    expect(calls.filter((c) => c.startsWith("DELETE"))).toEqual([
+      "DELETE /accounts/acct/storage/kv/namespaces/ns-old",
+    ]);
+    expect(kv.ids.get("CACHE")).toBe("ns-different");
   });
 });

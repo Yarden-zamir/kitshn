@@ -23,7 +23,7 @@ import {
   type Wire,
   type WireId,
   PLACE_EDGE_ID,
-  cardLook,
+  resourceLogs,
   type JsonObject,
 } from "@kitshn/core/client";
 import { DEMO_VIEWER, demoMoveAsks, demoSource } from "../ask/demo.ts";
@@ -41,7 +41,7 @@ import { actionOp, type RunAction } from "./actions.ts";
 import { cardOpGate, moveGate } from "./impact.ts";
 import type { AskView } from "../ask/model.ts";
 import { PluginOpRefused, resultNotice } from "../lib/plugin-op.ts";
-import { demoPanelsSource } from "../panels/demo.ts";
+import { demoPanelsSource, demoRouteProblem } from "../panels/demo.ts";
 import type { Change } from "../panels/source.ts";
 import { allowsPreview, decodeStoreList, storeData, type StoresSource } from "../viewers/stores.ts";
 import { applyCall, k105Refusal, pauseModeOf } from "./apply.ts";
@@ -72,6 +72,7 @@ import type { DevicesSource } from "./devices.ts";
 import { cardFace } from "./face.ts";
 import { EMPTY_LAYOUT, decodeLayout, type Layout } from "./grid.ts";
 import { EVERYONE_MEMBER_ID, KITSHN_ROOM_ID, PRIVATE_ROOM_ID } from "./model.ts";
+import { demoOrganizer } from "./organize-demo.ts";
 import { moveInput } from "./pending-moves.ts";
 import { DEMO_ACTIVE, demoSites } from "./demo-site.ts";
 import { DEMO_PROXY, demoEndpoints } from "./demo-endpoint.ts";
@@ -419,7 +420,7 @@ export function demoAppOps(wait: () => Promise<unknown>, graph: () => GraphInput
         createdAt: now - ago,
       });
       const jobs =
-        appKindOf(cardLook(card)) === null
+        appKindOf(card) === null
           ? []
           : [
               job(
@@ -433,18 +434,7 @@ export function demoAppOps(wait: () => Promise<unknown>, graph: () => GraphInput
             ];
       return {
         scope: "card",
-        cloudflare:
-          cardId === "docs"
-            ? [
-                {
-                  kind: "worker-route",
-                  key: "docs:docs.example.com",
-                  state: "error",
-                  error: "Cloudflare: zone example.com has no route pattern for docs.example.com (10020).",
-                  retryAt: now + 10 * 60_000,
-                },
-              ]
-            : [],
+        cloudflare: cardId === "docs" ? [demoRouteProblem(now)] : [],
         jobs,
       } as unknown as CardDiagnostics;
     },
@@ -544,7 +534,7 @@ function outputOf(call: Call, newId: string, changeId: ChangeId, paused: boolean
     case "pause.set":
       return { paused };
     case "ask.answer":
-      return { wireId: null };
+      return {};
     case "ask.cancel":
       return {};
     default:
@@ -727,6 +717,18 @@ export function demoRoomsSource({
     layout: EMPTY_LAYOUT,
     recipeNeeds: demoRecipeNeeds(graph0),
     cardHealth: demoHealth(Date.now()),
+    siteReleases: {
+      "trek-site": {
+        revision: "20261201134000000-239b468ac1f0b6774de752",
+        state: "routing",
+        active: "20261201134000000-239b468ac1f0b6774de752",
+      },
+      handbook: {
+        revision: "20261129125700000-66b4828751e90c716edd1c",
+        state: "confirmed",
+        active: "20261129125700000-66b4828751e90c716edd1c",
+      },
+    },
     cardAlerts: demoAlerts(graph0, Date.now()),
   };
   const paused = () => snapshot.pauseMode !== "off";
@@ -994,7 +996,7 @@ export function demoRoomsSource({
     op: string,
     level: AskView["level"],
     command: string,
-    target: { readonly cardId: CardId; readonly roomId: RoomId },
+    target: { readonly cardId: CardId | undefined; readonly roomId: RoomId | null },
     approver: string,
     intent: string | null,
     retry: () => void,
@@ -1068,7 +1070,12 @@ export function demoRoomsSource({
   };
 
   /** `approved`: the caller retries a call whose Ask was approved, so it runs with no second Ask. */
-  const run = (call: Call, approved = false): OpResult<OpName> => {
+  const organize = demoOrganizer();
+  const run = (
+    call: Call,
+    approved = false,
+    options?: Parameters<RoomsSource["call"]>[2],
+  ): OpResult<OpName> => {
     if (call.name === "ask.cancel") {
       const queue = readDemoQueue();
       const inQueue =
@@ -1104,6 +1111,34 @@ export function demoRoomsSource({
       return { ok: true, data: { paused: paused() } };
     }
     if (paused()) return refuse("paused", "kitshn is paused. Resume to change the map.");
+    if (call.name === "organize.createRoomAndMove") {
+      const { cards, parentRoomId, wires } = call.input;
+      return organize(
+        snapshot,
+        call,
+        options?.passkey === true,
+        (text, approver, approve) =>
+          makeAsk(
+            call.name,
+            "control",
+            text,
+            { cardId: cards[0]?.cardId, roomId: parentRoomId },
+            approver,
+            options?.intent ?? null,
+            approve,
+          ) as OpResult<typeof call.name>,
+        (next, roomId) =>
+          record(
+            next,
+            {
+              summary: `${call.name} ${roomId} ${cards.length} ${wires.length}`,
+              memberName: "you",
+              cards: cards.map((c) => c.cardId),
+            },
+            null,
+          ),
+      );
+    }
     if (call.name === "machine.join") {
       // As the Worker: a one-time code, and no change until the machine joins.
       const roomId = call.input.roomId ?? PRIVATE_ROOM_ID;
@@ -1171,9 +1206,9 @@ export function demoRoomsSource({
         // A full or blocked storage only loses the arrangement, which is visual.
       }
     },
-    async call(name, input) {
+    async call(name, input, options) {
       await wait();
-      return run({ name, input } as Call) as OpResult<typeof name>;
+      return run({ name, input } as Call, false, options) as OpResult<typeof name>;
     },
     subscribe(onEvent, onStatus) {
       listeners.add(onEvent);
@@ -1241,7 +1276,7 @@ export function demoRoomsSource({
       ...unanswered(readDemoQueue().made).filter((ask) => ask.caller.id === DEMO_VIEWER),
     ],
     // The demo plays live logs on each app card, as the Worker serves logs only there (K-1802).
-    logs: (card) => (appKindOf(cardLook(card)) === null ? null : demoLogs(card.id)),
+    logs: (card) => (resourceLogs(card) === null ? null : demoLogs(card.id)),
     apps: demoAppOps(wait, () => snapshot.graph),
     jobs,
     runAction,

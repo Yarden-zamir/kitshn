@@ -351,6 +351,14 @@ export function parseChangeSummary(summary: string, graph: Graph): Segment[] {
     case "place.set_ingress":
       if (parts.length === 3) return ["Set ingress of ", cardPart(parts[1]!), ` to ${parts[2]}`];
       break;
+    case "organize.createRoomAndMove":
+      if (parts.length === 4)
+        return [
+          "Created ",
+          roomPart(parts[1]!),
+          ` with ${parts[2]} ${parts[2] === "1" ? "card" : "cards"} and ${parts[3]} ${parts[3] === "1" ? "Wire" : "Wires"}`,
+        ];
+      break;
     case "room.create":
       if (parts.length >= 2) {
         const name = parts.slice(1).join(" ");
@@ -412,6 +420,8 @@ export function parseChangeSummary(summary: string, graph: Graph): Segment[] {
       break;
     case "ask.answer":
       return [parts[2] ? `Approved a request (${parts[2]})` : "Approved a request"];
+    case "ask.revoke":
+      return ["Withdrew approval grants"];
     case "change.undo":
       return ["Undid a change"];
   }

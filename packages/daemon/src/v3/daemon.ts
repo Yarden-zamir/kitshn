@@ -3,7 +3,9 @@
 // start gate.
 import type { CardId } from "@kitshn/core/client";
 import { fingerprintOf, parsePrivateKey, type MachinePrivateKey } from "@kitshn/core/machine";
-import { LEASE_MS, SESSION_CLOSE, sessionHostname } from "@kitshn/core/client";
+import { MachinePolicy } from "./policy.ts";
+import { tunnelGate } from "./tunnel-gate.ts";
+import { SESSION_CLOSE, sessionHostname } from "@kitshn/core/client";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
@@ -33,6 +35,8 @@ import { oldBinaries } from "../update.ts";
 import { type BackupEnv, backup, finishRestores, restore, resumeQuiesced, startProxy } from "./backup.ts";
 import {
   type Connection,
+  JobHub,
+  recoveryFiles,
   type JobRunner,
   type MachineIdentity,
   ExposureOutcomes,
@@ -501,7 +505,7 @@ export function linkSocketPath(
 }
 
 /** Starts the daemon and returns its stop function. */
-export async function startDaemon(options: DaemonOptions): Promise<() => void> {
+export async function startDaemon(options: DaemonOptions): Promise<() => Promise<void>> {
   const { identity, data, log } = options;
   // Backups live here, and in default 0600 mode the link and plugin sockets do too; stays 0700 for the daemon user only.
   mkdirSync(data, { recursive: true, mode: 0o700 });
@@ -510,8 +514,12 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
   if (process.platform !== "win32") prepareSocketFolder(options.pluginSocket, data, pluginAccess);
   const runner = options.runner ?? bunRunner;
   const grants = new GrantTable();
-  const lanDoors = new LanDoors({ localService: (cardId) => host.localService(cardId), log });
-  grants.onChange(() => void lanDoors.sync(wantedDoors(grants.all())));
+  const lanDoors = new LanDoors({
+    allows: (id, port) => grants.get(id)?.lanPort === port,
+    localService: (cardId) => host.localService(cardId),
+    log,
+  });
+  grants.validUntil = 0;
   const access = new AccessTable();
   const reach = new ReachTable();
   const states = new PluginStates();
@@ -542,6 +550,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
   const swept = sweepStaleParts(inbox).catch(() => 0);
   const drops = dropDrainer({ identity, inbox, swept, notify, log });
   const service = servicePlugin({ data, access, log });
+  const ports = portsPlugin({ data, runner, grants, publicAddresses: options.publicAddresses, log });
   const host = new PluginHost([
     composePlugin({
       data,
@@ -558,7 +567,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
     localhost,
     sitePlugin({ data, runner, grants, access, log, onChanged: () => host.refreshExposures() }),
     service,
-    portsPlugin({ data, runner, grants, publicAddresses: options.publicAddresses, log }),
+    ports,
     execPlugin(placeId, machine, () => sessionService),
     beamPlugin({ inbox, swept, notify, log }),
     sshAgentPlugin({
@@ -592,15 +601,18 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
   /** Whether kitshn accepted the current connection. */
   let accepted = false;
   const health = new LinkHealth();
+  const recovery = recoveryFiles(data, identity);
   const jobs = new Jobs({
-    data,
+    data: recovery.folder,
     shimCommand: options.shimCommand ?? shimLauncher(log),
     log,
     report: (jobId, event) => current?.reportJob(jobId, event) ?? false,
   });
   // A restarted daemon follows the Jobs that still run, and reports the ones that ended or are lost.
   await jobs.recover();
+  let policy: MachinePolicy | undefined;
   const sessions = new SessionServer({
+    authorized: (id) => policy?.allowsSession(id) ?? false,
     jobs,
     host,
     redeem: (request) => redeemOverLink(() => current, request),
@@ -684,19 +696,12 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
     if (plugin === SESSION_EXPOSURE_PLUGIN) void checkSessions();
   });
   const sessionCheck = setInterval(() => void checkSessions(), options.sessionCheckMs ?? 60_000);
-  // The lease: a machine that hears nothing from kitshn for `LEASE_MS` cannot hear a revoke, so it closes its
-  // Sessions. A detached Job keeps running.
-  const lease = setInterval(() => {
-    if (!health.pings || health.lastHeardAt === null || Date.now() - health.lastHeardAt <= LEASE_MS) return;
-    const closed = sessions.close(null, SESSION_CLOSE.lease, "this machine heard nothing from kitshn");
-    if (closed > 0) log(`closed ${closed} Sessions: kitshn was silent for ${LEASE_MS / 1000} s (the lease)`);
-  }, 10_000);
   const prune = setInterval(() => jobs.prune(), 3600_000);
   const stopSessions = () => {
     metrics.stop();
     clearInterval(sessionCheck);
     clearTimeout(recheck);
-    clearInterval(lease);
+    policy?.clear();
     clearInterval(prune);
     sessions.stop();
     jobs.close();
@@ -806,8 +811,57 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
   // sends the signals of its app as events of that card.
   const appEvents = new AppEvents({ ops, takes: () => localEvents.takes("app.event"), log });
   const cardMesh = new CardMeshSockets({ ...linkOptions, data, grants, appEvents });
-  grants.onChange(() => void cardMesh.sync());
-  void cardMesh.sync();
+  const gateFile = join(data, "gate-port");
+  const oldPort = existsSync(gateFile) ? Number(readFileSync(gateFile, "utf8")) : 0;
+  const gate = await tunnelGate(
+    grants,
+    access,
+    () =>
+      host
+        .exposureBuckets()
+        .flatMap(({ plugin, exposures: routes }) =>
+          plugin === SESSION_EXPOSURE_PLUGIN
+            ? []
+            : routes.flatMap((route) =>
+                route.kind === "tunnel" &&
+                exposures
+                  .get(plugin)
+                  ?.accepted.some(
+                    (item) => item.cardId === route.cardId && item.hostname === route.hostname.toLowerCase(),
+                  )
+                  ? [route]
+                  : [],
+              ),
+        ),
+    oldPort,
+  );
+  writeFileSync(gateFile, String(gate.port), { mode: 0o600 });
+  policy = new MachinePolicy({
+    grants,
+    reach,
+    access,
+    log,
+    cursor: recovery.cursor,
+    close: (ids, expired) =>
+      sessions.close(
+        ids,
+        expired ? SESSION_CLOSE.lease : SESSION_CLOSE.revoked,
+        expired ? "Machine policy expired." : "Access revoked.",
+      ),
+    async sync() {
+      const wanted = wantedDoors(grants.all());
+      await Promise.all([lanDoors.sync(wanted), cardMesh.sync(), ports.syncDoors()]);
+      if (lanDoors.list().some((door) => door.problem !== null)) throw new Error("A LAN door did not open.");
+      if (
+        process.platform !== "win32" &&
+        grants
+          .all()
+          .some((table) => table.meshProxies !== undefined && !cardMesh.cards().includes(table.cardId))
+      )
+        throw new Error("A mesh socket did not open.");
+    },
+  });
+  policy.clear();
   const placeWatch = new PlaceWatch({
     data,
     placeId,
@@ -841,6 +895,10 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
       states,
       exposures,
       jobs: jobRunner(host, env, options.update),
+      jobHub: new JobHub(recovery, log),
+      acknowledge: (id) => jobs.acknowledge(id),
+      policy,
+      tunnelPort: gate.port,
       metrics: {
         stats: (target, windowMs, maxPoints) =>
           target.kind === "place"
@@ -861,7 +919,10 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
       },
       deliveries,
       // A revoked or deleted machine stops its offline triggers at once.
-      refused: () => triggers.clear(),
+      refused: () => {
+        policy?.clear();
+        triggers.clear();
+      },
       log,
       onAccepted: (handshake) => {
         accepted = true;
@@ -884,7 +945,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
     },
     options.fastRetryUntil,
   );
-  return () => {
+  return async () => {
     stopping.abort();
     current?.close();
     clearInterval(probe);
@@ -894,11 +955,12 @@ export async function startDaemon(options: DaemonOptions): Promise<() => void> {
     deliveries.stop();
     links.stop();
     mesh?.stop();
+    gate.stop();
     cardMesh.stop();
     lanDoors.stop();
-    service.stopAll();
     plugins.stop();
     stopSessions();
+    await service.stopAll();
   };
 }
 
@@ -1013,7 +1075,7 @@ export async function startMachine(
   config: DaemonConfig,
   version: string,
   log: (text: string) => void,
-): Promise<() => void> {
+): Promise<() => Promise<void>> {
   const identity = readIdentity(config);
   const machine: unknown = JSON.parse(readFileSync(config.machineFile, "utf8"));
   // A machine that just joined retries fast for a while: its Access service token may still be propagating.
@@ -1039,7 +1101,7 @@ export async function startMachine(
     `machine ${identity.machineId} connects to ${identity.server}${existsSync(config.keyFile) ? "" : existsSync(`${config.keyFile}.rekey`) ? " with a key from a code that becomes machine.key when kitshn names it" : " with no key, so it gets status only (K-1708)"}`,
   );
   startChores(config.os, process.execPath, homedir(), version, log);
-  let stopAll = () => {};
+  let stopAll = async () => {};
   const io = nodeUpdateIo(config.data, config.os, log, () => stopAll());
   const watch = new UpdateWatch(io.watch, version);
   watch.start();
@@ -1077,7 +1139,7 @@ export async function startMachine(
   });
   stopAll = () => {
     watch.stop();
-    stop();
+    return stop();
   };
   return stopAll;
 }

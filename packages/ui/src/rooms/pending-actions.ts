@@ -75,6 +75,7 @@ export function stepsOf(
   calls: readonly Call[],
   graph: GraphInput | null,
   slots?: ReadonlyMap<CardId, FlightSlot>,
+  folderSlot?: FlightSlot,
 ): PendingStep[] {
   return calls.flatMap((call): PendingStep[] => {
     switch (call.name) {
@@ -91,6 +92,16 @@ export function stepsOf(
         return [{ kind: "room.move", roomId: call.input.roomId, toRoomId: call.input.toParentRoomId }];
       case "room.turn_into_room":
         return [{ kind: "promote", roomId: call.input.roomId }];
+      case "organize.createRoomAndMove":
+        return [
+          {
+            kind: "create-room",
+            name: call.input.name,
+            parentRoomId: call.input.parentRoomId,
+            cardIds: call.input.cards.map((card) => card.cardId),
+            slot: folderSlot,
+          },
+        ];
       case "room.create":
         return [
           { kind: "create-room", name: call.input.name, parentRoomId: call.input.parentRoomId, cardIds: [] },

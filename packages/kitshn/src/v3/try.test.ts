@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EXIT, runCli } from "./cli.ts";
 import type { App, Apps } from "./recipe.ts";
 import { createServer, type Server } from "node:http";
@@ -392,10 +392,15 @@ describe("kitshn try: an Active Site", () => {
       },
     };
     const app = { app: { site: { output: "dist", active: { kv: true } } } };
-    expect(await tryApp(app, options({ check: false, port }), local, deps)).toBe(true);
-    for (const server of servers) server.close();
+    vi.stubEnv("KITSHN_TRY_AS", "view");
+    try {
+      expect(await tryApp(app, options({ check: false, port }), local, deps)).toBe(true);
+    } finally {
+      vi.unstubAllEnvs();
+      for (const server of servers) server.close();
+    }
     const [me, page] = await seen[0]!;
-    expect(me).toMatchObject({ principalId: "local-dev", level: "control" });
+    expect(me).toMatchObject({ principalId: "local-view", level: "view" });
     expect(page).toBe("static");
     expect(out.some((line) => line.includes("answers /_kitshn/ here"))).toBe(true);
     expect(fake.started[0]!.argv).not.toContain(String(port));

@@ -308,6 +308,7 @@ describe("the Wires of everyone in the Access Matrix", () => {
           recipeNeeds: {},
           cardHealth: {},
           cardAlerts: {},
+          siteReleases: {},
         }}
         target={roomTarget(games)}
         now={now}

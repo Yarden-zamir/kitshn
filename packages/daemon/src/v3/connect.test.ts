@@ -13,6 +13,8 @@ import {
   type Connection,
   type ConnectionDeps,
   type ExecPort,
+  JobHub,
+  recoveryFiles,
   type JobRunner,
   type MachineIdentity,
   DEAD_LINK,
@@ -27,6 +29,7 @@ import {
   FAST_RETRY_MS,
   nextConnectDelay,
 } from "./connect.ts";
+import { MachinePolicy } from "./policy.ts";
 import { readIdentity } from "./daemon.ts";
 import { AccessTable, GrantTable } from "./grants.ts";
 import { ReachTable } from "./link.ts";
@@ -803,4 +806,179 @@ describe("connectLoop retry delays", () => {
     expect(nextConnectDelay(60_000, 61_000, false)).toBe(1000);
     expect(FAST_RETRY_MS).toBe(3000);
   });
+});
+
+it("points managed tunnel traffic at the lease gate and keeps Sessions at their proof endpoint", async () => {
+  const route = {
+    kind: "tunnel" as const,
+    cardId: C("app"),
+    hostname: "app.example.com",
+    service: { kind: "port" as const, port: 3000 },
+  };
+  const session = {
+    ...route,
+    cardId: C("m1"),
+    hostname: "kitshn-s-m1.example.com",
+    service: { kind: "port" as const, port: 3131 },
+  };
+  const host = new PluginHost([
+    { ...demo, exposures: () => [{ ...route, httpHostHeader: "localhost" }] },
+    { name: "exec", version: "1", capability: { targets: ["place"] }, ops: {}, exposures: () => [session] },
+  ]);
+  const { worker } = await setup({ host, extra: { tunnelPort: 4000 } });
+  await handshake(worker);
+  const first = await worker.next("exposures");
+  expect(first.exposures).toEqual([{ ...route, service: { kind: "port", port: 4000 } }]);
+  expect((await worker.next("exposures", worker.texts.indexOf(first) + 1)).exposures).toEqual([session]);
+});
+
+it("reports application only once the whole lease lands, and ignores stale or split messages", async () => {
+  const wait = Promise.withResolvers<void>();
+  let failed = false;
+  const grants = new GrantTable(),
+    access = new AccessTable(),
+    reach = new ReachTable();
+  const policy = new MachinePolicy({
+    grants,
+    access,
+    reach,
+    close: () => {},
+    log: () => {},
+    sync: async () => {
+      if (failed) throw new Error("LAN port busy");
+      await wait.promise;
+    },
+  });
+  onTestFinished(() => policy.clear());
+  const { worker } = await setup({ extra: { grants, reach, access, policy } });
+  await handshake(worker);
+  const issuedAt = Date.now();
+  const snapshot = {
+    type: "grants",
+    tables: [{ cardId: "app", public: true, rows: [] }],
+    hash: "first",
+    places: [],
+    policy: {
+      revision: 7,
+      issuedAt,
+      expiresAt: issuedAt + 120000,
+      teamDomain: "team.example",
+      cards: [{ cardId: "app", audiences: [{ aud: "app", passkey: false }] }],
+      peers: [{ cardId: "peer", address: "peer.example", machineId: "m" }],
+      transitions: [],
+      revoked: [],
+    },
+  };
+  worker.send(snapshot);
+  await until(() => grants.hash === "7", "the local policy");
+  expect(worker.texts.filter((m) => m.type === "policy-applied")).toEqual([]);
+  wait.resolve();
+  expect(await worker.next("policy-applied")).toEqual({ type: "policy-applied", revision: 7 });
+  worker.send({ ...snapshot, tables: [], policy: { ...snapshot.policy, revision: 6 } });
+  worker.send({ type: "reach", peers: [], hash: "stale" });
+  worker.send({ type: "access", teamDomain: "stale", cards: [], hash: "stale" });
+  worker.send({ type: "grants", tables: [], hash: "stale" });
+  worker.send({ type: "op", id: "done", op: "demo.fail", cardId: null, caller: owner, input: null });
+  await worker.next("result");
+  expect(grants.size).toBe(1);
+  expect(reach.list()).toEqual(snapshot.policy.peers);
+  expect(access.audiences(C("app"))).toEqual(snapshot.policy.cards[0]!.audiences);
+  expect(worker.texts.filter((m) => m.type === "policy-applied")).toHaveLength(1);
+  failed = true;
+  const from = worker.texts.length;
+  worker.send({ ...snapshot, policy: { ...snapshot.policy, revision: 8 } });
+  await until(() => grants.hash === "8", "the failed application");
+  failed = false;
+  worker.send({ ...snapshot, policy: { ...snapshot.policy, revision: 9 } });
+  expect(await worker.next("policy-applied", from)).toEqual({ type: "policy-applied", revision: 9 });
+});
+it("isolates policy revisions and results across joins and recovers the original identity", async () => {
+  const data = tempFolder();
+  const identity = { server: "https://kit.example", machineId: "m1" };
+  const files = recoveryFiles(data, identity);
+  files.cursor.write(3000000);
+  const first = await setup({ extra: { jobHub: new JobHub(files) } });
+  await handshake(first.worker);
+  first.worker.send({
+    type: "job",
+    id: 2,
+    command: {
+      kind: "restore",
+      cardId: "app",
+      runId: "r1",
+      beforeRunId: "r2",
+      password: "not-persisted",
+      paths: ["data"],
+    },
+  });
+  const result = await first.worker.next("jobResult");
+  first.connection().close();
+  expect(readFileSync(files.results, "utf8")).not.toContain("not-persisted");
+  for (const other of [
+    { ...identity, machineId: "m2" },
+    { ...identity, server: "https://other.example" },
+  ]) {
+    const foreign = recoveryFiles(data, other);
+    expect(foreign.cursor.read()).toBe(0);
+    foreign.cursor.write(1);
+    const joined = await setup({ extra: { jobHub: new JobHub(foreign) } });
+    await handshake(joined.worker);
+    expect(joined.worker.texts.filter((message) => message.type === "jobResult")).toEqual([]);
+    joined.connection().close();
+  }
+  const recovered = recoveryFiles(data, { ...identity, server: "https://KIT.example:443/" });
+  expect(recovered.cursor.read()).toBe(3000000);
+  const next = await setup({ extra: { jobHub: new JobHub(recovered) } });
+  await handshake(next.worker);
+  expect(await next.worker.next("jobResult")).toEqual(result);
+  next.worker.send({ type: "result-ack", id: 2 });
+  await until(() => readFileSync(files.results, "utf8") === "[]", "the receipt");
+});
+
+it("replays an offline update failure before status until acknowledged, but never replays a swap", async () => {
+  const files = recoveryFiles(tempFolder(), { server: "https://kit.example", machineId: "m1" });
+  const jobHub = new JobHub(files);
+  const started = Promise.withResolvers<void>();
+  const done = Promise.withResolvers<{ ok: boolean; output: string }>();
+  const first = await setup({
+    extra: { jobHub },
+    jobs: {
+      run: async () => {
+        started.resolve();
+        return done.promise;
+      },
+    },
+  });
+  const command = { kind: "update", version: "123456789abc" };
+  await handshake(first.worker);
+  first.worker.send({ type: "job", id: 42, command });
+  await started.promise;
+  first.connection().close();
+  await first.closed;
+  const result = { ok: false, output: "download failed" };
+  done.resolve(result);
+  await until(() => existsSync(files.results), "the offline failure");
+  const failure = { type: "jobResult", id: 42, result, updateVersion: command.version };
+  expect(JSON.parse(readFileSync(files.results, "utf8"))).toEqual([failure]);
+  const reconnect = await setup({ extra: { jobHub } });
+  await handshake(reconnect.worker);
+  const messages = reconnect.worker.texts;
+  expect(messages.indexOf(await reconnect.worker.next("jobResult"))).toBeLessThan(
+    messages.indexOf(await reconnect.worker.next("status")),
+  );
+  expect(await reconnect.worker.next("jobResult")).toEqual(failure);
+  reconnect.connection().close();
+  const restarted = await setup({ extra: { jobHub: new JobHub(files) } });
+  await handshake(restarted.worker);
+  expect(await restarted.worker.next("jobResult")).toEqual(failure);
+  restarted.worker.send({ type: "result-ack", id: 42 });
+  await until(() => readFileSync(files.results, "utf8") === "[]", "the update receipt");
+  const from = restarted.worker.texts.length;
+  restarted.worker.send({ type: "job", id: 43, command });
+  expect(await restarted.worker.next("jobResult", from)).toEqual({
+    type: "jobResult",
+    id: 43,
+    result: { ok: true, output: "done" },
+  });
+  expect(readFileSync(files.results, "utf8")).toBe("[]");
 });

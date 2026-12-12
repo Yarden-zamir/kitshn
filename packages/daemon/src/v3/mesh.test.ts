@@ -3,7 +3,7 @@ import { createServer } from "node:net";
 import { request } from "node:http";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { APP_EVENT_BODY_MAX_BYTES, APP_EVENT_BURST, APP_EVENT_REFILL_MS, AppEvents } from "./app-events.ts";
-import { meshSocketOf } from "./apphost.ts";
+import { meshSocketFolder, meshSocketOf } from "./apphost.ts";
 import { GrantTable, type PlacedGrants } from "./grants.ts";
 import { ReachTable, peerTarget } from "./link.ts";
 import { OpRefused } from "./machine-ops.ts";
@@ -553,6 +553,22 @@ describe("the own mesh socket of a card", () => {
       expect((await sendUnix(socket, host, path)).status, `${host}${path}`).toBe(403);
     expect((await sendUnix(socket, "unix", "/", { method: "POST" })).status).toBe(404);
     expect(seen).toEqual([]);
+  });
+
+  it("keeps a mounted socket folder across policy expiry and renewal", async () => {
+    const { grants, sockets, data, socket } = await world();
+    const folder = meshSocketFolder(data, C("app"));
+    const inode = statSync(folder).ino;
+    grants.authority = () => false;
+    grants.replace([], "stale");
+    await sockets.sync();
+    expect(sockets.cards()).toEqual([]);
+    expect(statSync(folder).ino).toBe(inode);
+    grants.authority = () => true;
+    grants.replace([table("app", ["llm"])], "fresh");
+    await sockets.sync();
+    expect(statSync(folder).ino).toBe(inode);
+    expect((await sendUnix(socket, "unix", "/anthropic-api/x")).status).toBe(200);
   });
 
   it("blocks the next request on the open socket when the uses link or the Wire of the machine goes", async () => {

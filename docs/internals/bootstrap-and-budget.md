@@ -1,6 +1,6 @@
 # Bootstrap, budget and migration
 
-This file holds the rules for the bootstrap (K-12xx), the free plan budget (K-13xx) and the migration from the machine map and KitSHn 1 (K-14xx). The bootstrap is `packages/edge/public/install`.
+The [bootstrap](../../packages/edge/public/install) sets up the Cloudflare account. The [delivery guide](../operations/delivery.md) covers release verification.
 
 ## Bootstrap
 
@@ -10,9 +10,15 @@ This file holds the rules for the bootstrap (K-12xx), the free plan budget (K-13
 - **K-1204** The script creates, or reuses: the Worker with its Durable Object, the R2 bucket, the Worker secrets, the Access applications of the admin host and of its paths (`/install`, `/join`, `/deploy`, `/connect`, `/agent`, `/device`, `/op/passkey`), the login applications of pages and files (K-1004), the policy `kitshn fresh passkey` (K-1723), the One-time PIN and GitHub login methods, seat expiration (K-111) and the login pages (K-1130). The script is the list of what it makes.
 - **K-1205** A second run changes nothing that is already right. It prints what it changed.
 - **K-1206** At the end, the script prints the admin address and where the owner registers the first passkey: the Access App Launcher.
-- **K-1207** The Zero Trust organization (team domain, free plan) must exist on the account. Without one, the script stops with the dashboard link, and continues after one dashboard visit. VERIFY: `POST /accounts/{id}/access/organizations` creates an organization on an account without one.
+- **K-1207** The bootstrap reads the account's Zero Trust organization. If none exists, it stops and links to the dashboard. Choose a team name and the free plan there. Then repeat the bootstrap.
 - **K-1208** The admin and the map live on one admin host, `KITSHN_HOST`, for example `kitshn.<zone>`. kitshn 2 began on `kit.<zone>`, and K-1209 is the move.
 - **K-1209** The move from `kit.<zone>` to `kitshn.<zone>` has no redirect, and `kit.<zone>` stops fully. Everything that names the old host changes, and `scripts/host-move-check.ts` proves that no link remains before the old host goes. The steps are in [host-move.md](../operations/host-move.md). During the move, the binding `KITSHN_OLD_HOST` names the old host: the challenge accepts a signature for either host (K-1704), each `ACCESS_*_AUD` lists the tags of both hosts, and a GitHub OIDC token may name either host as its audience, so no daemon, admin session or app repo deploy drops. `KITSHN_OLD_HOST=none` ends the move. Passkeys survive the move, because they belong to the Access team domain.
+
+## Free plan budget
+
+The [free plan](https://developers.cloudflare.com/durable-objects/platform/pricing/) applies to the account. Compare total daily reads and writes across the control plane and Site databases. Include index writes, command receipts, retries, alarm changes and retention sweeps. Check R2 and Worker usage separately.
+
+The [event engine](events.md) reserves only part of the write budget for deliveries. Its [tests](../../packages/edge/test/v3-events.test.ts) measure fan-out and check the UTC reset. The [graph tests](../../packages/edge/test/v3-db.test.ts) check read costs and cache invalidation. Neither test measures a whole installation.
 
 ## kitshn 2 rules that v3 still cites
 
