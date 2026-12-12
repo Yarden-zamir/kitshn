@@ -1,5 +1,6 @@
 // The typed OpRegistry (docs/v3/architecture.md section 6.1). The Worker decodes every op input with these
 // schemas. The UI imports only the types, through `@kitshn/core/client`.
+import { REQUEST_ID } from "./commands.ts";
 import { Schema } from "effect";
 import type { AskTemplate } from "./ask.ts";
 import { ASK_STATES, LEVELS, VERIFIERS, type AskId as AskIdType } from "./model.ts";
@@ -12,7 +13,7 @@ import {
 } from "./card.ts";
 import { CapabilityConfig } from "./capability-config.ts";
 
-const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
+const ID_PATTERN = REQUEST_ID;
 /** Imported v2 Room (`circle:<id>`) and Wire (`w:<63-char-card>:<63-char-circle>` = up to 129 chars) IDs. */
 const COLON_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,159}$/;
 /** Imported v2 Member IDs include `circle:*`, `repo:owner/name`, and `<actor>/login/<email>` (up to 63+7+320 chars). */
@@ -361,6 +362,19 @@ export const kernelOps = {
     input: Schema.Struct({ askId: AskId }),
     output: Schema.Struct({}),
     description: "Cancel your own pending Ask.",
+  }),
+  "command.status": defineOp({
+    input: Schema.Struct({ requestId: Id }),
+    output: Schema.Struct({
+      id: Id,
+      op: Schema.String,
+      acceptedAt: Time,
+      outcome: Schema.Literals(["unknown", "committed", "confirmed"]),
+      result: Schema.Unknown,
+    }),
+    description:
+      "Look up your own request after a lost reply. Unknown means check the target before acting. Private results never replay.",
+    read: "caller",
   }),
   "ask.read": defineOp({
     input: Schema.Struct({ askId: AskId }),

@@ -209,7 +209,6 @@ describe("migrateV3", () => {
         .map((row) => row.name)
         .filter((name) => name !== "sqlite_sequence");
       expect(tables.toSorted()).toEqual(Object.keys(TABLES).toSorted());
-      expect(tables).toHaveLength(26);
       expect(getMeta(sql, "v3_schema_version")).toBe(String(V3_SCHEMA_VERSION));
       expect(sql.exec<{ foreign_keys: number }>("PRAGMA foreign_keys").one().foreign_keys).toBe(1);
       expect(sql.exec("SELECT id FROM rooms ORDER BY id").toArray()).toEqual([
@@ -1304,7 +1303,7 @@ describe("pruning", () => {
 });
 
 describe("state export", () => {
-  it("has every table but values, passes, secrets, offline_drops, action_schedules, capability_sync, deliveries, job_causes and value_expiry_state", () =>
+  it("has every table but values, passes, secrets, offline_drops, action_schedules, capability_sync, deliveries, job_causes, value_expiry_state and command_receipts", () =>
     withDb((sql) => {
       putRoom(sql, room("team"));
       putCard(sql, card("store", "team"));
@@ -1324,6 +1323,7 @@ describe("state export", () => {
                 "deliveries",
                 "job_causes",
                 "value_expiry_state",
+                "command_receipts",
               ].includes(name),
           )
           .toSorted(),

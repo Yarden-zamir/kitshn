@@ -180,7 +180,15 @@ export async function runEventOp(
       return done(
         await credentials(sql, graph, runtime, caller, input as EventOpInput<"deliveries.credentials">, now),
       );
-    const { data, changeId } = run(storage, graph, runtime, caller, name, input, now);
+    const apply = () => run(storage, graph, runtime, caller, name, input, now);
+    const command = plugins.command;
+    const { data, changeId } = command
+      ? storage.transactionSync(() => {
+          const result = apply();
+          command.confirm(result.data);
+          return result;
+        })
+      : apply();
     // A change of a subscription is a change of the map: History records it, and every tab hears it at once.
     return changeId === null
       ? done(data)

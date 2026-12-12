@@ -28,6 +28,19 @@ afterEach(() => {
 });
 
 describe("callOp", () => {
+  it("reads the receipt instead of resending a mutation after a lost response", async () => {
+    const fetch = mockFetch({
+      ok: true,
+      data: { op: "pause.set", outcome: "confirmed", result: { paused: true } },
+    });
+    fetch.mockRejectedValueOnce(new TypeError("connection lost"));
+    expect(await callOp("pause.set", { paused: true })).toEqual({ ok: true, data: { paused: true } });
+    expect(fetch.mock.calls.map((c) => c[0])).toEqual(["/op/pause.set", "/op/command.status"]);
+    expect(JSON.parse(String(fetch.mock.calls[1]![1].body))).toEqual({
+      requestId: new Headers(fetch.mock.calls[0]![1].headers).get("x-kitshn-request-id"),
+    });
+  });
+
   it("posts the input as JSON to /op/<name>", async () => {
     const fetch = mockFetch({ ok: true, data: { changeId: "c1" } });
     const result = await callOp("card.move", { cardId: "riffle" as CardId, toRoomId: "home" as RoomId });

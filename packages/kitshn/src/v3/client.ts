@@ -1,6 +1,14 @@
 // The `/op` client of the CLI (docs/v3/architecture.md section 6.1): the same endpoint as the UI and `/mcp`, so the
 // CLI has exact agent parity and no route of its own. Type-only import of the core.
-import { INTENT_HEADER, type OpError, type OpName, type OpOutput } from "@kitshn/core/client";
+import {
+  INTENT_HEADER,
+  REQUEST_HEADER,
+  requestIdOf,
+  recoverCommand,
+  type OpError,
+  type OpName,
+  type OpOutput,
+} from "@kitshn/core/client";
 import { CliError, fail } from "../cli-error.ts";
 import { ACCESS_TOKEN_HEADER, loginTokens, liveToken, type LoginStore } from "./login.ts";
 
@@ -13,6 +21,7 @@ export type OpAnswer<T = unknown> =
 export interface CallOptions {
   /** Route through the passkey Access app (K-1723). */
   readonly passkey?: boolean;
+  readonly requestId?: string;
   /**
    * The raw body of an op with `body: "bytes"`, such as `files.publish`. A Blob carries its length, which R2 needs, and
    * a file Blob streams from disk. The JSON input then goes in the `x-kitshn-input` header.
@@ -94,30 +103,41 @@ export function opClient(
     const authHeaders = await headers({ passkey: options.passkey ?? false });
     const oidc = isOidc(authHeaders);
     const url = new URL(opPath(name, options.passkey, oidc), server);
-    const json = JSON.stringify(input);
-    const response = await fetcher(url, {
-      method: "POST",
-      headers: {
-        ...authHeaders,
-        ...(options.intent === undefined ? {} : { [INTENT_HEADER]: encodeURIComponent(options.intent) }),
-        ...(options.body === undefined
-          ? { "content-type": "application/json" }
-          : { "content-type": "application/octet-stream", [INPUT_HEADER]: asciiJson(json) }),
-      },
-      body: options.body ?? json,
-      signal: options.signal ?? null,
-    });
-    const type = response.headers.get("content-type") ?? "";
-    if (!type.startsWith("application/json")) {
-      const text = await response.text().catch(() => "");
-      throw new HttpAnswerError(
-        `${name}: kitshn answered HTTP ${response.status} with no op result. ${text.slice(0, 200)}`,
+    const requestId = requestIdOf(name, input, options.requestId);
+    try {
+      const json = JSON.stringify(input);
+      const response = await fetcher(url, {
+        method: "POST",
+        headers: {
+          ...authHeaders,
+          [REQUEST_HEADER]: requestId,
+          ...(options.intent === undefined ? {} : { [INTENT_HEADER]: encodeURIComponent(options.intent) }),
+          ...(options.body === undefined
+            ? { "content-type": "application/json" }
+            : { "content-type": "application/octet-stream", [INPUT_HEADER]: asciiJson(json) }),
+        },
+        body: options.body ?? json,
+        signal: options.signal ?? null,
+      });
+      const type = response.headers.get("content-type") ?? "";
+      if (!type.startsWith("application/json")) {
+        const text = await response.text().catch(() => "");
+        throw new HttpAnswerError(
+          `${name}: kitshn answered HTTP ${response.status} with no op result. ${text.slice(0, 200)}`,
+        );
+      }
+      const answer = toAnswer(await response.json().catch(() => null));
+      if (answer === null)
+        throw new HttpAnswerError(`${name}: the answer is not an op result (HTTP ${response.status}).`);
+      return answer;
+    } catch (error) {
+      if (name === "command.status" || options.signal?.aborted) throw error;
+      const recovered = await recoverCommand(name, requestId, () =>
+        call("command.status", { requestId }, options.signal ? { signal: options.signal } : {}),
       );
+      if (typeof recovered !== "string") return recovered;
+      throw new HttpAnswerError(recovered, { cause: error });
     }
-    const answer = toAnswer(await response.json().catch(() => null));
-    if (answer === null)
-      throw new HttpAnswerError(`${name}: the answer is not an op result (HTTP ${response.status}).`);
-    return answer;
   }
 
   return { server, call } as OpClient;

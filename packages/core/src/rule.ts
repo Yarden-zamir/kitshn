@@ -213,6 +213,7 @@ export const RECORD_GATED_OPS = [
   "ask.answer",
   "ask.cancel",
   "ask.read",
+  "command.status",
   "change.undo",
 ] as const satisfies readonly OpName[];
 /** Kernel ops that the graph alone gates. */

@@ -42,6 +42,7 @@ const samples = {
   "ask.answer": { askId: "a1", answer: "approve", duration: "1h", targetScope: "card", opScope: "op" },
   "place.set_ingress": { placeId: "m1", ingress: "lan" },
   "ask.cancel": { askId: "a1" },
+  "command.status": { requestId: "request-1" },
   "ask.read": { askId: "a1" },
   "change.undo": { changeId: "ch1" },
   "pause.set": { paused: true },

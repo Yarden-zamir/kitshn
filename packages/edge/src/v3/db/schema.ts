@@ -323,6 +323,16 @@ export const TABLES = {
     delivery_id TEXT NOT NULL,
     depth INTEGER NOT NULL CHECK (depth >= 0)
   ) STRICT, WITHOUT ROWID`,
+  // One row per accepted mutation. Do not persist the raw input, credentials or arbitrary driver output.
+  command_receipts: `CREATE TABLE IF NOT EXISTS command_receipts (
+    scope TEXT PRIMARY KEY,
+    id TEXT NOT NULL,
+    op TEXT NOT NULL,
+    binding TEXT NOT NULL,
+    accepted_at INTEGER NOT NULL,
+    outcome TEXT NOT NULL CHECK (outcome IN ('unknown','committed','confirmed')),
+    result TEXT CHECK (result IS NULL OR json_valid(result))
+  ) STRICT, WITHOUT ROWID`,
   // The last expiry stage that the alarm announced for a key with an `expiresAt` (kernel/expiry.ts), so each crossing
   // is announced once. A key with no row is `ok`. Out of the state export: the alarm derives it again.
   value_expiry_state: `CREATE TABLE IF NOT EXISTS value_expiry_state (
@@ -422,6 +432,7 @@ const LATER_TABLES: ReadonlySet<string> = new Set([
   "deliveries",
   "job_causes",
   "value_expiry_state",
+  "command_receipts",
 ] satisfies TableName[]);
 
 /** `rooms` and `cards` as schema 1 made them, with the `public` column that schema 4 drops. */
@@ -715,6 +726,7 @@ const MIGRATIONS: ReadonlyArray<ReadonlyArray<string | ((sql: SqlStorage) => voi
   ],
   // The expiry stage that the alarm last announced for each key with an `expiresAt`. An older Worker ignores it.
   [TABLES.value_expiry_state],
+  [TABLES.command_receipts, "CREATE INDEX IF NOT EXISTS receipt_age ON command_receipts (accepted_at)"],
 ];
 
 export const V3_SCHEMA_VERSION = MIGRATIONS.length;

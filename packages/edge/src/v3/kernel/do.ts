@@ -21,6 +21,7 @@ import {
   type MemberId,
   type Outcome,
   type Requirement,
+  REQUEST_HEADER,
   type OpError,
   type RouteOpName,
   type Verifier,
@@ -161,6 +162,7 @@ import { ClipboardStore, clipboardPlugin } from "../plugins/clipboard.ts";
 import { proxyPlugin, type ProxyConfig } from "../plugins/proxy.ts";
 import { removeCapability, setCapability, writeDeployedCapability } from "./capability-hooks.ts";
 import { capabilityRulesFrom } from "./plugin-capabilities.ts";
+import { nextReceiptSweep, sweepReceipts } from "./commands.ts";
 import { failCapabilitySync, settleCapabilitySync } from "./capability-sync.ts";
 import { actionsPlugin } from "../plugins/actions.ts";
 import { nextExpiryDue, sweepExpiry } from "./expiry.ts";
@@ -2861,12 +2863,24 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         // R2 needs the length of a streamed upload.
         if (request.body === null || request.headers.get("content-length") === null)
           return error(411, "invalid", "An upload needs a body with a Content-Length.");
-        const outcome = await this.op(caller, name, input.value, request.body);
+        const outcome = await this.op(
+          caller,
+          name,
+          input.value,
+          request.body,
+          request.headers.get(REQUEST_HEADER) ?? undefined,
+        );
         return memberId === EVERYONE_MEMBER_ID ? anonymousAnswer(outcome) : answer(outcome);
       }
       const body = await readJson(request);
       if (Option.isNone(body)) return error(400, "invalid", "The body is not JSON.");
-      const outcome = await this.op(caller, name, body.value);
+      const outcome = await this.op(
+        caller,
+        name,
+        body.value,
+        null,
+        request.headers.get(REQUEST_HEADER) ?? undefined,
+      );
       return memberId === EVERYONE_MEMBER_ID ? anonymousAnswer(outcome) : answer(outcome);
     }
     if (path === "/mcp") {
@@ -3282,12 +3296,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     name: string,
     input: unknown,
     body: ReadableStream<Uint8Array> | null = null,
+    requestId?: string,
   ): Promise<OpOutcome> {
     const askKey = await this.askKey();
     const exec = this.execRuntime();
     const bridge = this.bridge();
     const outcome = await runOp(this.ctx.storage, caller, name, input, Date.now(), {
       askKey,
+      requestId,
       registry: this.registryFor(name, input),
       off: this.offOnce,
       body,
@@ -3520,6 +3536,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     // A lease that runs out, a retry, snooze or debounce that comes due, or a delivery past its startTimeout.
     const delivery = this.events().nextDue(now);
     const times = [
+      nextReceiptSweep(sql, now),
       delivery === null || delivery > now ? delivery : now + ALARM_RETRY_MS,
       action === null || action > now ? action : now + ALARM_RETRY_MS,
       keys === null || keys > now ? keys : now + ALARM_RETRY_MS,
@@ -3608,9 +3625,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     try {
       const now = Date.now();
       try {
+        sweepReceipts(this.ctx.storage.sql, now);
         sweepPasskeyCli(this.ctx.storage.sql, now);
       } catch (sweepError) {
-        console.error("v3 expired CLI passkey logins not swept", sweepError);
+        console.error("v3 receipts or expired CLI passkey logins not swept", sweepError);
       }
       try {
         const sql = this.ctx.storage.sql;

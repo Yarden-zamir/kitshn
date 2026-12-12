@@ -377,6 +377,9 @@ export async function runExec(
     plan.session === null ? null : preparePass(plan.session),
     askBinding(plugins.askKey, plan.text, bound),
   ]);
+  const command = approved === null ? plugins.command : undefined;
+  const replay = command?.replay();
+  if (replay) return replay;
   // No await from here to the write: the rule, the approval and the rows see one graph.
   const graph = loadGraph(sql);
   const paused = pauseModeOf(sql) !== "off";
@@ -425,6 +428,7 @@ export async function runExec(
   plan.check();
   storage.transactionSync(() => {
     if (approval !== null) markUsed(sql, approval.id as AskId, now);
+    command?.dispatch();
     plan.write(pass);
   });
   return { result: { ok: true, data: await plan.finish() }, events: [] };

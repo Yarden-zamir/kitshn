@@ -2,6 +2,7 @@
 // and `/mcp` alike, comes through `runOp`: decode, Pause, the one rule, the Ask lifecycle, then a kernel op in one
 // transaction that records its Undo patch and rolls back when the graph or K-105 fails, or a plugin op through
 // the plugin registry.
+import { prepareCommand, commandStatus, CommandError, type Command } from "./commands.ts";
 import {
   EVERYONE_MEMBER_ID,
   GraphError,
@@ -155,6 +156,7 @@ export function pauseModeOf(sql: SqlStorage): PauseMode {
 
 /** The leaf that a verifier proved, and whether the request came through `/op/passkey/*` (K-1723). */
 export interface Caller {
+  readonly commandId?: string;
   readonly memberId: MemberId;
   readonly passkey: boolean;
   /** A pull request run (section 2.4). Plugin ops apply their preview rules to it. */
@@ -367,6 +369,8 @@ export interface OpOutcome {
 
 /** What plugin ops and live Ask handlers need. Without it, `runOp` knows the kernel ops only. */
 export interface PluginRun {
+  readonly requestId?: string | undefined;
+  readonly command?: Command;
   /** K-1714: the key of `askBinding`, from a Worker secret (secrets.ts). */
   readonly askKey: Uint8Array<ArrayBuffer>;
   readonly registry: Registry;
@@ -442,7 +446,7 @@ const allowedWhilePaused = (call: AnyCall) =>
   (call.op === "card.move" && call.input.toRoomId === PRIVATE_ROOM_ID);
 
 function toOpError(error: unknown): OpError {
-  if (error instanceof OpFailure || error instanceof PluginError)
+  if (error instanceof OpFailure || error instanceof PluginError || error instanceof CommandError)
     return { code: error.code, message: error.message };
   if (error instanceof CapabilityError) return { code: "invalid", message: error.message };
   if (error instanceof MissingError) return { code: "not-found", message: error.message };
@@ -453,6 +457,41 @@ function toOpError(error: unknown): OpError {
 
 /** Runs one op for one caller. Never throws: every failure is an `{ ok: false, error }` result. */
 export async function runOp(
+  storage: Storage,
+  caller: Caller,
+  name: string,
+  rawInput: unknown,
+  now: number,
+  plugins: PluginRun,
+): Promise<OpOutcome> {
+  try {
+    const command = await prepareCommand(
+      storage.sql,
+      caller,
+      name,
+      rawInput,
+      now,
+      plugins,
+      plugins.requestId,
+    );
+    const replay = command?.replay();
+    if (replay) return replay;
+    const outcome = await dispatch(
+      storage,
+      command ? { ...caller, commandId: command.id } : caller,
+      name,
+      rawInput,
+      now,
+      command ? { ...plugins, command } : plugins,
+    );
+    command?.finish(outcome);
+    return outcome;
+  } catch (error) {
+    return { result: { ok: false, error: toOpError(error) }, events: [] };
+  }
+}
+
+async function dispatch(
   storage: Storage,
   caller: Caller,
   name: string,
@@ -500,6 +539,8 @@ async function run(
   plugins: PluginRun,
 ) {
   const call = decode(name, rawInput);
+  if (call.op === "command.status")
+    return commandStatus(storage.sql, caller, call.input.requestId, plugins.askKey);
   // Before the gate, so no one is asked to approve an op that can only fail.
   if (changesTopRoom(call))
     throw invalid("The kitshn Room stays as it is and holds no cards or folders: it only holds Wires.");
@@ -521,6 +562,8 @@ async function run(
     askBinding(plugins.askKey, text, call.input),
     call.op === "machine.join" ? newJoinCode() : null,
   ]);
+  const replay = plugins.command?.replay();
+  if (replay) return replay;
   const sql = storage.sql;
   const graph = loadGraph(sql);
   const paused = isPaused(sql);
@@ -545,7 +588,12 @@ async function run(
     if (scoped !== null) throw scoped;
   }
   if (call.op === "ask.answer") return await answer(storage, graph, caller, call.input, now, plugins);
-  if (call.op === "ask.cancel") return cancel(storage, graph, caller, call.input.askId, now);
+  if (call.op === "ask.cancel")
+    return storage.transactionSync(() => {
+      const outcome = cancel(storage, graph, caller, call.input.askId, now);
+      plugins.command?.confirm({});
+      return outcome;
+    });
   if (call.op === "ask.read") return readAsk(sql, graph, caller, call.input.askId, now, plugins.host ?? null);
 
   const requirements =
@@ -573,14 +621,18 @@ async function run(
     if (joinCode === null) throw new Error("machine.join needs its code");
     const joined = storage.transactionSync(() => {
       if (used !== null) markUsed(sql, used.id as AskId, now);
-      return joinMachine(sql, graph, caller, call.input, joinCode, now);
+      const result = joinMachine(sql, graph, caller, call.input, joinCode, now);
+      plugins.command?.confirm(result);
+      return result;
     });
     // A join code changes no row of the map until a machine trades it.
     return { result: { ok: true, data: joined }, events: [] } satisfies OpOutcome;
   }
   const data = storage.transactionSync(() => {
     if (used !== null) markUsed(sql, used.id as AskId, now);
-    return execute(sql, graph, caller, call, now, plugins.capabilityRules ?? rulesOf);
+    const result = execute(sql, graph, caller, call, now, plugins.capabilityRules ?? rulesOf);
+    plugins.command?.confirm(result);
+    return result;
   });
   const changeId = "changeId" in data ? data.changeId : null;
   const events: Broadcast[] = [{ event: { type: "graph.changed", changeId }, to: "all" }];
@@ -872,6 +924,8 @@ async function runPlugin(
   // The rule and the use of an approval below run with no await between them, as in `run`. The binding covers the raw
   // input: a machine op gets every field of it, not only the target that the registry decodes.
   const hash = await askBinding(plugins.askKey, text, withoutFields(rawInput, call.op.unbound ?? []));
+  const replay = plugins.command?.replay();
+  if (replay) return replay;
   const sql = storage.sql;
   const graph = loadGraph(sql);
   const paused = isPaused(sql);
@@ -898,7 +952,11 @@ async function runPlugin(
   if (gated.kind === "ask") return gated.outcome;
   const used = gated.approval;
   // Used before the first await, so a second re-send cannot run on the same approval.
-  if (used !== null) storage.transactionSync(() => markUsed(sql, used.id as AskId, now));
+  if (used !== null || plugins.command)
+    storage.transactionSync(() => {
+      if (used !== null) markUsed(sql, used.id as AskId, now);
+      plugins.command?.dispatch();
+    });
   const context: OpContext = {
     caller: {
       memberId: caller.memberId,
@@ -1340,6 +1398,7 @@ async function answer(
       if (store.decideAsk(sql, askId, "denied") === null)
         throw new OpFailure("invalid", "The Ask is no longer pending.");
       recordAnswer(sql, askId, { by: caller.memberId, duration: null });
+      plugins.command?.confirm({ wireId: null });
     });
     return { result: { ok: true, data: { wireId: null } }, events: [notify("denied")] };
   }
@@ -1523,7 +1582,10 @@ async function answer(
       ...(approvedRoom === undefined ? {} : { room: approvedRoom }),
       ...(approvedWires === undefined ? {} : { wires: [...approvedWires] }),
     });
-    if (grants.length === 0) return [];
+    if (grants.length === 0) {
+      plugins.command?.confirm({ wireId: null });
+      return [];
+    }
     const writer = new Writer(sql);
     const ids = grants.map(({ shape }) => {
       const id = crypto.randomUUID();
@@ -1531,6 +1593,7 @@ async function answer(
       return id as WireId;
     });
     commit(sql, writer, caller.memberId, `ask.answer ${askId} ${input.duration}`, now, null);
+    plugins.command?.confirm({ wireId: ids[0] ?? null });
     return ids;
   });
   plugins.onApprovedAsk?.(spec);
@@ -2149,6 +2212,7 @@ function execute(
       return undo(sql, graph, callerSession, call.input.changeId, now, rulesFor);
     case "ask.answer":
     case "ask.cancel":
+    case "command.status":
     case "ask.read":
     case "machine.join":
       throw new Error(`${call.op} has its own path`);

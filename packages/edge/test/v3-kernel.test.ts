@@ -55,6 +55,7 @@ import type { AskView } from "../src/v3/kernel/asks.ts";
 import { ASK_DURATION_HEADER, INPUT_HEADER } from "../src/v3/kernel/do.ts";
 import { DAEMON_EXPOSURES_KIND } from "../src/v3/kernel/connect.ts";
 import { NO_ASK_HINT, machineZoneRefusal, runOp, type Caller } from "../src/v3/kernel/op.ts";
+import { nextReceiptSweep, sweepReceipts } from "../src/v3/kernel/commands.ts";
 import { EventEngine } from "../src/v3/kernel/pubsub.ts";
 import { NEEDS_ASK } from "../src/v3/kernel/event-ops.ts";
 import { approvedWireProblem } from "../src/v3/kernel/suggest.ts";
@@ -336,7 +337,73 @@ const cfCalls = (object: string) =>
   runInDurableObject(stub(object), (instance) => instance.cf.calls.map((call) => call.op));
 
 /** Waits until the alarm ran every reconciler run that the writes asked for. */
-const settled = (object: string) => until(async () => (await alarmAt(object)) === null);
+const receiptAlarm = (object: string) => inDb(object, (sql) => nextReceiptSweep(sql, Date.now()));
+const settled = (object: string) =>
+  until(async () => (await alarmAt(object)) === (await receiptAlarm(object)));
+
+describe("recovering a command", () => {
+  const send = async (object: string, who: Who, name: string, input: unknown, id = "one") =>
+    (await (
+      await request(object, who, "/op/" + name, {
+        method: "POST",
+        body: JSON.stringify(input),
+        headers: { "x-kitshn-request-id": id },
+      })
+    ).json()) as OpAnswer;
+  it("records one result for concurrent retries, hides inputs, and isolates callers", async () => {
+    const object = await seed();
+    const input = { name: "private label", parentRoomId: "team" };
+    const create = () => send(object, "ana", "room.create", input);
+    const [first, second] = await Promise.all([create(), create()]);
+    expect(first.ok).toBe(true);
+    expect(second).toEqual(first);
+    expect(await send(object, "ana", "room.create", { parentRoomId: "team", name: input.name })).toEqual(
+      first,
+    );
+    const status = await op(object, "ana", "command.status", { requestId: "one" });
+    expect(status.body.data).toMatchObject({ op: "room.create", outcome: "confirmed", result: first.data });
+    expect((await op(object, "agent", "command.status", { requestId: "one" })).status).toBe(404);
+    const receipt = await inDb(object, (sql) => sql.exec("SELECT * FROM command_receipts").one());
+    expect(JSON.stringify(receipt)).not.toContain(input.name);
+    expect((await send(object, "ana", "room.create", { ...input, name: "different" })).error?.code).toBe(
+      "invalid",
+    );
+    expect((await send(object, "ana", "pause.set", { paused: true })).error?.code).toBe("invalid");
+    const sweepAt = await receiptAlarm(object);
+    expect(sweepAt).toBeGreaterThan(Date.now());
+    await inDb(object, (sql) => {
+      expect(sweepReceipts(sql, Date.now())).toBe(0);
+      sweepReceipts(sql, sweepAt!);
+      expect(nextReceiptSweep(sql, sweepAt!)).toBeNull();
+    });
+  });
+  it("rolls the change back when the receipt cannot commit and retries after the target is gone", async () => {
+    const object = await seed();
+    const remove = () => send(object, "ana", "card.delete", { cardId: "app" });
+    await inDb(object, (sql) =>
+      sql.exec(
+        "CREATE TRIGGER fail_receipt BEFORE INSERT ON command_receipts BEGIN SELECT RAISE(ABORT, 'test interruption'); END",
+      ),
+    );
+    expect((await remove()).ok).toBe(false);
+    await inDb(object, (sql) => {
+      expect(getCard(sql, "app")).not.toBeNull();
+      sql.exec("DROP TRIGGER fail_receipt");
+    });
+    const first = await remove();
+    expect(first.ok).toBe(true);
+    expect(await remove()).toEqual(first);
+    expect(await inDb(object, (sql) => getCard(sql, "app"))).toBeNull();
+  });
+  it("leaves no receipt for reads, refusal or a pending Ask", async () => {
+    const object = await seed();
+    const input = { cardId: "app", notes: "x" };
+    expect((await send(object, "bob", "card.set_data", input)).ok).toBe(false);
+    expect((await send(object, "agent", "card.set_data", input)).askId).toBeTruthy();
+    expect((await send(object, "ana", "command.status", { requestId: "one" })).ok).toBe(false);
+    expect(await receiptAlarm(object)).toBeNull();
+  });
+});
 
 describe("/op: Run, Ask, Refuse", () => {
   it("runs an op that a Wire covers and records the change", async () => {
@@ -1811,7 +1878,7 @@ describe("Cloudflare reconciler", () => {
       body: JSON.stringify({ scope: "map", body: { team: { x: 1, y: 2 } } }),
     });
     expect(layout.status).toBe(200);
-    expect(await alarmAt(object)).toBeNull();
+    expect(await alarmAt(object)).toBe(await receiptAlarm(object));
     expect(await cfTake(object)).toEqual([]);
     const state = (await (await request(object, "ana", "/api/state")).json()) as V3State;
     expect(state.uiLayout).toEqual({ map: { team: { x: 1, y: 2 } } });
