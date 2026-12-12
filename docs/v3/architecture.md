@@ -220,7 +220,7 @@ All permission consumers call the same pure `effectiveAudience(card, now)`:
 
 ## 3. Two paths to a machine: direct and relay
 
-Bytes between a caller and a machine never pass through the Durable Object or `/connect`. A command, a shell, a forwarded port or a log tail flows in a **Session**: one WebSocket to the session endpoint of the daemon, with binary frames in the layout of Kubernetes `v5.channel.k8s.io` (a channel byte, then a stream id) and credit per stream (`session.ts` of `@kitshn/core`). An op that moves bytes answers a **Pass** (K-1779). The client proves the key that the Pass names, and the daemon redeems the Pass over `/connect` for the job spec that the Worker stored, so a client never names an argv or a port.
+Bytes between a caller and a machine never pass through the Durable Object or `/connect`. A command, a shell, a forwarded port or a log tail flows in a **Session**: one WebSocket to the session endpoint of the daemon, with binary frames in the layout of Kubernetes `v5.channel.k8s.io` (a channel byte, then a stream id) and credit per stream (`session.ts` of `@kitshn/core`). Each stream starts with 64 KiB of credit; the CLI and the daemon widen Job/built-in op stream 0 and `dial` streams to 1 MiB with one `credit` frame (the browser UI client keeps 64 KiB), which an older peer takes as any other grant. An op that moves bytes answers a **Pass** (K-1779). The client proves the key that the Pass names, and the daemon redeems the Pass over `/connect` for the job spec that the Worker stored, so a client never names an argv or a port.
 
 | | Direct | Relay |
 | --- | --- | --- |

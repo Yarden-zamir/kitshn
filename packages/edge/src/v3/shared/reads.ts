@@ -38,6 +38,11 @@ export const MachineInfo = Schema.Struct({
   connected: Schema.Boolean,
   protocol: Protocol,
   version: Schema.NullOr(Schema.String),
+  /**
+   * The platform and architecture of the connected daemon (`win32 x64`), or null when none is connected. Optional: an
+   * older Worker sends none, and the CLI decodes `state.read` with this schema.
+   */
+  os: Schema.optionalKey(Schema.NullOr(Schema.String)),
   plugins: Schema.Array(MachinePlugin),
 });
 const Runtime = Schema.Struct({
