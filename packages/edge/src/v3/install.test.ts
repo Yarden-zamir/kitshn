@@ -25,7 +25,7 @@ interface Binding {
 }
 
 /**
- * A fake `curl` on the PATH. It logs each call, answers from routes.json ("METHOD path" without the query), and
+ * A fake `curl` on the PATH. It logs each call, answers from routes.json ("METHOD path?query", else "METHOD path"), and
  * makes the result of a new application, policy or login page from the request body as Cloudflare does.
  */
 const FAKE_CURL = `#!/bin/sh
@@ -43,12 +43,12 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
-path=\${url#https://api.cloudflare.com/client/v4}
-path=\${path%%\\?*}
+full=\${url#https://api.cloudflare.com/client/v4}
+path=\${full%%\\?*}
 jq -nc --arg method "$method" --arg path "$path" --arg body "$body" '{$method, $path, $body}' >>"$FAKE_DIR/calls"
 ok() { jq -c '{success: true, errors: [], result: .}'; }
 id='gsub("[^a-z0-9]"; "-")'
-answer=$(jq -c --arg key "$method $path" '.[$key] // empty' "$FAKE_DIR/routes.json")
+answer=$(jq -c --arg full "$method $full" --arg key "$method $path" '.[$full] // .[$key] // empty' "$FAKE_DIR/routes.json")
 if [ -z "$answer" ]; then
   case "$method $path" in
   "POST /accounts/acc/access/apps" | "PUT /accounts/acc/access/apps/"*)
@@ -380,6 +380,36 @@ describe("a new install with KITSHN_GITHUB_WEBHOOK_SECRET (K-2118)", () => {
       { name: "GITHUB_WEBHOOK_SECRET", text: "hook-s3cret", type: "secret_text" },
     ]);
     expect(`${run.stdout}${run.stderr}`).not.toContain("hook-s3cret");
+  });
+});
+
+describe("a bootstrap on an account with more than 50 zones", () => {
+  const others = Array.from({ length: 50 }, (_, index) => ({ id: `other-${index}`, name: `other${index}.com` }));
+  const page = (result: unknown, page: number) => ({ ...ok(result), result_info: { page, total_pages: 2 } });
+  const { run, plain } = bootstrap({
+    ...freshRoutes,
+    "GET /zones": page(others, 1),
+    "GET /zones?account.id=acc&per_page=50&page=2": page([{ id: "zone", name: "example.com" }], 2),
+  });
+
+  it("finds the zone of the host on a later page", () => {
+    expect(run.status, run.stderr).toBe(0);
+    expect(run.stdout).toContain("zone example.com");
+    expect(plain.get("CLOUDFLARE_ZONE_ID")).toBe("zone");
+  });
+});
+
+describe("a bootstrap where an Access application fails", () => {
+  // A foreign application on /connect makes `app` stop; the run must stop too, not deploy an empty ACCESS_CONNECT_AUD.
+  const { run, calls } = bootstrap({
+    ...freshRoutes,
+    "GET /accounts/acc/access/apps": ok([existingApp(`${HOST}/connect`, "Corp SSO", [])]),
+  });
+
+  it("stops before it writes the Worker", () => {
+    expect(run.status).toBe(1);
+    expect(run.stderr).toContain(`the Access application "Corp SSO" already covers ${HOST}/connect`);
+    expect(calls.filter(({ method, path }) => method !== "GET" && path.includes("/workers/scripts/"))).toEqual([]);
   });
 });
 
