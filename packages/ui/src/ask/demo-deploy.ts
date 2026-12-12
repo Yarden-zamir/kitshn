@@ -138,20 +138,25 @@ export function demoDeployAsks(now: number): AskView[] {
     {
       ...base,
       id: "ask-move-to-site" as AskId,
+      op: "release.deploy",
       needsPasskey: true,
       oneUse: true,
       effects: [
         "Retire Worker script kitshn-blog",
         "Permanently delete KV namespace CACHE",
         "Permanently delete any Durable Object data of the Worker",
-        "control on blog · deploy.ensure_card",
-        "control on Sites · deploy.ensure_card",
+        "control on blog · release.deploy",
+        "control on blog · site.configure",
+        "use on api · site.configure",
+        "control on blog · secrets.read.TOKEN",
+        "control on blog · cf-app.teardown",
+        "control on Sites · release.deploy",
       ],
       caller: { id: "blog-repo" as MemberId, name: "example/team-with-a-long-name/blog", verifier: "repo" },
-      card: { id: "blog" as CardId, name: "blog" },
+      card: null,
       room: { id: "sites" as RoomId, name: "Sites" },
       command:
-        "deploy.ensure_card blog in Room sites: move from cf-worker on place-edge to site on place-edge, retire Worker script kitshn-blog, delete KV namespace CACHE, any Durable Object data of the Worker (cannot be undone), hostnames: blog.example.com",
+        "release.deploy blog-prod in Room sites. Move from cf-worker on place-edge to site on place-edge, retire Worker script kitshn-blog. Delete KV namespace CACHE, any Durable Object data of the Worker (cannot be undone). Hosts blog.example.com. 3 files, replace Active Site config.",
       placeRunsOn: null,
       choices: null,
       deploy: {
@@ -162,6 +167,13 @@ export function demoDeployAsks(now: number): AskView[] {
         envSummary: [],
         approvedRoom: null,
         transition: {
+          cardId: "blog-prod" as CardId,
+          cardName: "blog",
+          additionalEffects: [
+            "Replace Active Site config",
+            "Use api",
+            "Read secret TOKEN from blog (blog-prod)",
+          ],
           from: "cf-worker",
           fromPlaceId: "place-edge" as CardId,
           fromPlaceName: "place-edge",

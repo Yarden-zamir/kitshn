@@ -206,6 +206,9 @@ function MoveAsk({
             <Tag tone="violet">{ask.level}</Tag>
             <Tag>Once</Tag>
           </div>
+          {transition.cardName !== transition.cardId && (
+            <span className="mono muted">{transition.cardId}</span>
+          )}
           <div className="deploy-move" data-testid="deploy-move">
             <div>
               <Tag>
@@ -246,6 +249,13 @@ function MoveAsk({
             <strong>Retire</strong>
           </div>
           <span className="mono">{transition.retire}</span>
+          {transition.additionalEffects.length > 0 && (
+            <ul className="ask-effects" aria-label="Additional changes">
+              {transition.additionalEffects.map((effect) => (
+                <li key={effect}>{effect}</li>
+              ))}
+            </ul>
+          )}
         </section>
         {transition.deletes.length > 0 && (
           <section className="ask-part move-danger" aria-label="Deletes" data-testid="deploy-deletes">

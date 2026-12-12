@@ -3,9 +3,10 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
 import { ApprovalCard } from "./ApprovalCard.tsx";
+import { AskApp } from "./AskApp.tsx";
 import DeployAsk from "./DeployAsk.tsx";
 import { demoDeployAsks } from "./demo-deploy.ts";
-import { NOW } from "./fixture.ts";
+import { fakeSource, NOW } from "./fixture.ts";
 import type { AskView } from "./model.ts";
 
 function renderDeploy(ask: AskView) {
@@ -148,6 +149,29 @@ describe("first-deploy Ask", () => {
 });
 
 describe("move-to-site Ask", () => {
+  it.each(["standalone", "Inbox"])(
+    "shows the release effects before opening details in %s",
+    async (surface) => {
+      const asks = [{ ...moveToSite, expiresAt: Date.now() + 60_000 }];
+      render(
+        <AskApp
+          askId={moveToSite.id}
+          source={fakeSource(asks).source}
+          {...(surface === "Inbox" && { embedded: asks })}
+          deployOf={(props) => <DeployAsk {...props} />}
+        />,
+      );
+      const toggle = await screen.findByText("Command and permissions");
+      expect(toggle.closest("details")?.open).toBe(false);
+      expect(screen.getByRole("heading", { name: "Move blog" })).toBeTruthy();
+      expect(screen.getByText("blog-prod")).toBeTruthy();
+      for (const line of ["Replace Active Site config", "Use api", "Read secret TOKEN from blog (blog-prod)"])
+        expect(screen.getByText(line).closest("details")).toBeNull();
+      expect(screen.getByText("cannot be undone").closest("details")).toBeNull();
+      expect(screen.getByText("control on blog · secrets.read.TOKEN").closest("details")?.open).toBe(false);
+    },
+  );
+
   it("shows retained volumes and omits the deletion warning for a Compose move", () => {
     const deploy = moveToSite.deploy!;
     renderDeploy({
@@ -156,6 +180,7 @@ describe("move-to-site Ask", () => {
         ...deploy,
         transition: {
           ...deploy.transition!,
+          additionalEffects: [],
           from: "compose",
           retire: "Compose app blog",
           deletes: [],
@@ -167,6 +192,7 @@ describe("move-to-site Ask", () => {
     expect(screen.getByText(/Wires, keys, volumes/)).toBeTruthy();
     expect(screen.getByText("No hostname")).toBeTruthy();
     expect(screen.queryByTestId("deploy-deletes")).toBeNull();
+    expect(screen.queryByText("Replace Active Site config")).toBeNull();
   });
 
   it("shows the driver and place before and after, what kitshn retires and the hostnames, and approves once", async () => {
@@ -186,7 +212,7 @@ describe("move-to-site Ask", () => {
     await userEvent.click(toggle);
     expect(toggle.closest("details")?.open).toBe(true);
     expect(screen.getByText(moveToSite.command)).toBeTruthy();
-    expect(screen.getByText("control on Sites · deploy.ensure_card")).toBeTruthy();
+    expect(screen.getByText("control on Sites · release.deploy")).toBeTruthy();
     expect(screen.getByRole("button", { name: /Approve · Move.*Passkey/ })).toBeTruthy();
     // The data that the move deletes for good, named before the approval.
     const deletes = screen.getByTestId("deploy-deletes").textContent;
@@ -201,7 +227,7 @@ describe("move-to-site Ask", () => {
       askId: "ask-move-to-site",
       answer: "approve",
       duration: "once",
-      targetScope: "card",
+      targetScope: "room",
       opScope: "op",
       room: { roomId: "sites" },
       wires: [],
