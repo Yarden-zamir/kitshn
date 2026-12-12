@@ -36,6 +36,28 @@ const both = card("both", {
 });
 
 describe("pluginServesCard", () => {
+  it("checks built-in scope, minimum level, transport and Pause exceptions against the contract", () => {
+    const op = { name: "compose.logs", mode: "call", level: "use" } as const;
+    const report = {
+      plugin: "compose",
+      external: false,
+      capability: { workload: ["compose"] },
+      ops: [op],
+    } as const;
+    expect(pluginServesCard(report, compose)).toBe(true);
+    for (const forged of [
+      { ...op, level: "view" as const },
+      { ...op, mode: "session" as const },
+      { ...op, lowersAccess: true },
+      { ...op, name: "compose.fake" },
+      { ...op, name: "site.remove" },
+    ])
+      expect(pluginServesCard({ ...report, ops: [forged] }, compose)).toBe(false);
+    expect(pluginServesCard({ ...report, plugin: "t3", ops: [] }, compose)).toBe(false);
+    expect(pluginServesCard({ ...report, plugin: "t3", external: true }, thread)).toBe(false);
+    expect(pluginServesCard({ ...report, ops: [op, op] }, compose)).toBe(false);
+    expect(pluginServesCard({ ...report, capability: { targets: ["place"] } }, place)).toBe(false);
+  });
   it("lets a built-in plugin reach only the workload drivers and place cards that it declares", () => {
     const report = { plugin: "compose", external: false, capability: { workload: ["compose" as const] } };
     expect([compose, worker, place, thread].map((each) => pluginServesCard(report, each))).toEqual([

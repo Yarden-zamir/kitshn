@@ -136,6 +136,35 @@ const t3 = {
 };
 
 describe("local plugin socket", () => {
+  it("reports display metadata without granting new operations", async () => {
+    const { path, host } = await setup();
+    const client = pluginClient(path);
+    const presentation = { label: "Example", icon: "bot" };
+    client.send({ ...t3, presentation });
+    expect(await client.reply("1")).toMatchObject({ ok: true });
+    expect(host.report()).toEqual([
+      { plugin: t3.plugin, version: t3.version, external: true, ops: t3.ops, presentation },
+    ]);
+  });
+  it("refuses duplicate operations and declarations outside an integration's scope", async () => {
+    const { path, host } = await setup();
+    const client = pluginClient(path);
+    client.send({ ...t3, ops: [t3.ops[0], t3.ops[0]] });
+    expect(await client.reply("1")).toMatchObject({ ok: false, error: "duplicate operation t3code.logs" });
+    await client.closed;
+    for (const extra of [
+      { capability: { targets: ["place"] } },
+      { capability: { workload: ["site"] } },
+      { presentation: { label: "Example", icon: "https://invalid.example/icon" } },
+      { ops: [{ ...t3.ops[0], lowersAccess: true }] },
+      { verifier: {} },
+    ]) {
+      const peer = pluginClient(path);
+      peer.send({ ...t3, ...extra });
+      await peer.closed;
+      expect(host.report()).toEqual([]);
+    }
+  });
   it("registers a plugin, reports its ops and drops it when the socket closes", async () => {
     const { path, host } = await setup();
     const client = pluginClient(path);
@@ -177,6 +206,20 @@ describe("local plugin socket", () => {
     await early.closed;
   });
 
+  it("sends a final revocation but no checks or updates for a foreign card", async () => {
+    const { path, grants } = await setup();
+    const own = { cardId: C("owned"), capabilities: ["external:t3code"], public: true, rows: [] };
+    const other = { ...own, cardId: C("foreign"), capabilities: ["external:other"] };
+    grants.replace([own], "a");
+    const client = pluginClient(path);
+    client.send(t3);
+    await client.reply("1");
+    grants.replace([other], "b");
+    expect(await client.next("grants-changed")).toEqual({ type: "grants-changed", cardIds: ["owned"] });
+    client.send({ type: "check", id: "check", cardId: "foreign", headers: {}, level: "view" });
+    expect(await client.reply("check")).toMatchObject({ ok: true, data: { allowed: false, visitor: null } });
+  });
+
   it("checks visitors from their Access token and pushes grants-changed", async () => {
     const { path, grants, access, token } = await setup();
     access.replace("team.example.com", [
@@ -189,6 +232,7 @@ describe("local plugin socket", () => {
       [
         {
           cardId: C("app"),
+          capabilities: ["external:t3code"],
           public: false,
           rows: [
             {
@@ -302,7 +346,14 @@ describe("local plugin socket", () => {
       needsPasskey,
     });
     grants.replace(
-      [{ cardId: C("app"), public: false, rows: [row("place", "m2"), row("person", "pk@x.io", true)] }],
+      [
+        {
+          cardId: C("app"),
+          capabilities: ["external:t3code"],
+          public: false,
+          rows: [row("place", "m2"), row("person", "pk@x.io", true)],
+        },
+      ],
       "h1",
       [{ placeId: C("m2"), clientId: "m2-client" }],
     );
@@ -328,7 +379,7 @@ describe("local plugin socket", () => {
     });
     expect((await client.reply("c3"))["data"]).toMatchObject({ reason: "this grant needs a passkey login" });
     expect((await client.reply("c4"))["data"]).toMatchObject({
-      reason: "the card is not placed on this machine",
+      reason: "the card is outside this integration's scope",
     });
   });
 

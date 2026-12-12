@@ -13,7 +13,7 @@ import {
   eventOps,
   statsOps,
   type AskDuration,
-  type ExecOpName,
+  execOpNames,
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import type { Registry } from "../plugins/registry.ts";
@@ -96,23 +96,18 @@ export const kernelTools: readonly McpTool[] = opNames.map((name) => {
  * rule checks `action.<name>`) and `jobs.*`. `exec.ssh`, `exec.forward`, `ports.connect` and `jobs.attach` answer a
  * Pass for a Session, which a tool call cannot open, so the CLI runs them.
  */
-const EXEC_TOOLS = [
-  "exec.run",
-  "action.run",
-  "jobs.list",
-  "jobs.get",
-  "jobs.output",
-  "jobs.stop",
-] as const satisfies readonly ExecOpName[];
-
-export const execTools: readonly McpTool[] = EXEC_TOOLS.map((name) => {
+// A required Session key binds the Pass to a direct connection. MCP cannot open one.
+// An optional key still permits a JSON answer (wait or detach).
+export const execTools: readonly McpTool[] = execOpNames.flatMap((name) => {
   const def = execOps[name];
-  return tool(name, def.input, { description: def.description, read: "read" in def && def.read === true });
+  const descriptor = tool(name, def.input, { description: def.description, read: def.read === true });
+  const { required } = descriptor.inputSchema as { readonly required?: readonly string[] };
+  return required?.includes("key") ? [] : [descriptor];
 });
 
 /** The stats ops: reads that an agent calls like any tool (`readOnlyHint`). */
 export const statsTools: readonly McpTool[] = statsOpNames.map((name) =>
-  tool(name, statsOps[name].input, { description: statsOps[name].description, read: true }),
+  tool(name, statsOps[name].input, { description: statsOps[name].description, read: statsOps[name].read }),
 );
 
 /** The event ops that an agent manages like any tool; the lease ops and `events.publish` are for machines only. */

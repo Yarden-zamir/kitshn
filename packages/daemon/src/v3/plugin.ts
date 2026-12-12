@@ -1,7 +1,14 @@
-// The machine side of the plugin contract (docs/v3/architecture.md section 1.2). Built-in plugins are objects in this
-// process; external plugins speak the same contract over the local socket (socket.ts). The host routes each op by the
-// plugin part of its name.
-import type { CardId, Level } from "@kitshn/core/client";
+import type { CardId, Level, WorkloadDriver } from "@kitshn/core/client";
+import { isCapabilityKey, jsonSchemaProblem, KERNEL_NAMESPACES } from "@kitshn/core";
+import {
+  pluginNameProblem,
+  MACHINE_BUILT_IN_PLUGINS,
+  DRIVERS,
+  PLACE_PROVIDERS,
+} from "@kitshn/core/plugin-names";
+import { acceptProblem } from "@kitshn/core/attest";
+import { validMachineOp } from "./driver-contracts.ts";
+import { Schema } from "effect";
 import type { BackupHook } from "./backup.ts";
 import {
   type Caller,
@@ -9,9 +16,7 @@ import {
   type Exposure,
   type OpSpec,
   type Service,
-  type PluginRecipe,
-  type DropAccept,
-  type PluginCapability,
+  ExternalManifest,
   type PluginReport,
   pluginOf,
 } from "./protocol.ts";
@@ -82,7 +87,9 @@ export interface MachinePlugin {
   readonly name: string;
   readonly version: string;
   /** The cards that its ops reach: a `workload` driver, or the `place` card of this machine (`PluginReport`). */
-  readonly capability: PluginCapability;
+  readonly capability:
+    | { readonly targets: readonly ["place"]; readonly workload?: never }
+    | { readonly workload: readonly [WorkloadDriver]; readonly targets?: never };
   /** Keyed by the full op name, `<plugin>.<op>`. */
   readonly ops: Readonly<Record<string, OpHandler>>;
   /** Capability 3: the current exposures. The host reads them again after each op of the plugin. */
@@ -97,14 +104,8 @@ export interface MachinePlugin {
 }
 
 /** An external plugin process, as the socket server presents it to the host. */
-export interface ExternalPlugin {
+export interface ExternalPlugin extends Omit<ExternalManifest, "plugin"> {
   readonly name: string;
-  readonly version: string;
-  readonly ops: readonly OpSpec[];
-  readonly recipe?: PluginRecipe;
-  readonly accepts?: readonly DropAccept[];
-  /** What its `external:<plugin>` capability needs and excludes on a card. */
-  readonly capability?: PluginCapability;
   call(op: string, context: OpContext): Promise<unknown>;
   openSession(op: string, context: OpContext, peer: ExternalSessionPeer): ExternalSession;
 }
@@ -127,19 +128,68 @@ export interface ExposureBucket {
   readonly exposures: readonly Exposure[];
 }
 
+/** Decode at the host boundary as well as on the socket. The host keeps a snapshot of the declared scope. */
+function validateManifest(external: ExternalPlugin): ExternalManifest {
+  const { name: plugin, call: _call, openSession: _open, ...fields } = external;
+  const manifest = Schema.decodeUnknownSync(ExternalManifest, { onExcessProperty: "error" })({
+    ...fields,
+    plugin,
+  });
+  const problem = pluginNameProblem(plugin, KERNEL_NAMESPACES);
+  if (problem !== null) throw new Error(`the plugin name ${problem}; pick another name.`);
+  const { ops, recipe, accepts, capability } = manifest;
+  const names = new Set<string>();
+  for (const { name } of ops) {
+    if (pluginOf(name) !== plugin) throw new Error(`${plugin} cannot register ${name}`);
+    if (names.has(name)) throw new Error(`duplicate operation ${name}`);
+    names.add(name);
+  }
+  const schemaProblem = recipe?.schema === undefined ? null : jsonSchemaProblem(recipe.schema);
+  if (schemaProblem !== null)
+    throw new Error(`the recipe schema of ${plugin} is not valid: ${schemaProblem}.`);
+  for (const accept of accepts ?? []) {
+    const problem = acceptProblem(plugin, ops, accept);
+    if (problem !== null) throw new Error(`the drop accept ${accept.label} is not valid: ${problem}.`);
+  }
+  if (
+    capability?.requires?.some((key) => !isCapabilityKey(key)) ||
+    capability?.conflictsWith?.some((key) => key !== "placeId" && !isCapabilityKey(key))
+  )
+    throw new Error(`the plugin ${plugin} names an unknown capability`);
+  return manifest;
+}
+
 export class PluginHost {
   readonly #builtIns: ReadonlyMap<string, MachinePlugin>;
   readonly #externals = new Map<
     string,
-    { plugin: ExternalPlugin; exposures: readonly Exposure[]; hasExposures: boolean }
+    {
+      plugin: ExternalPlugin;
+      manifest: ExternalManifest;
+      exposures: readonly Exposure[];
+      hasExposures: boolean;
+    }
   >();
   readonly #listeners = new Set<(change: HostChange) => void>();
   #lastExposures = "[]";
 
   constructor(builtIns: readonly MachinePlugin[]) {
-    for (const plugin of builtIns)
-      for (const op of Object.keys(plugin.ops))
-        if (pluginOf(op) !== plugin.name) throw new Error(`${plugin.name} declares ${op} of another plugin`);
+    for (const plugin of builtIns) {
+      const driver = plugin.capability.workload?.[0];
+      if (
+        MACHINE_BUILT_IN_PLUGINS.includes(plugin.name) &&
+        !(driver === undefined
+          ? PLACE_PROVIDERS.some((name) => name === plugin.name)
+          : DRIVERS[driver].machine === plugin.name)
+      )
+        throw new Error(`The adapter ${plugin.name} declares the wrong target.`);
+      for (const [name, handler] of Object.entries(plugin.ops)) {
+        if (pluginOf(name) !== plugin.name)
+          throw new Error(`${plugin.name} declares ${name} of another plugin`);
+        if (MACHINE_BUILT_IN_PLUGINS.includes(plugin.name) && !validMachineOp({ name, ...handler }))
+          throw new Error(`The handler for ${name} does not match its machine contract.`);
+      }
+    }
     this.#builtIns = new Map(builtIns.map((plugin) => [plugin.name, plugin]));
     if (this.#builtIns.size !== builtIns.length) throw new Error("two built-in plugins share a name");
     this.#lastExposures = JSON.stringify(this.exposureBuckets());
@@ -165,9 +215,8 @@ export class PluginHost {
   registerExternal(plugin: ExternalPlugin) {
     if (this.#builtIns.has(plugin.name) || this.#externals.has(plugin.name))
       throw new Error(`a plugin named ${plugin.name} is already registered`);
-    for (const op of plugin.ops)
-      if (pluginOf(op.name) !== plugin.name) throw new Error(`${plugin.name} cannot register ${op.name}`);
-    this.#externals.set(plugin.name, { plugin, exposures: [], hasExposures: false });
+    const manifest = validateManifest(plugin);
+    this.#externals.set(plugin.name, { plugin, manifest, exposures: [], hasExposures: false });
     this.#emit("plugins");
   }
 
@@ -231,15 +280,7 @@ export class PluginHost {
         ...(handler.ask === undefined ? {} : { ask: handler.ask }),
       })),
     }));
-    const externals = [...this.#externals.values()].map(({ plugin }) => ({
-      plugin: plugin.name,
-      version: plugin.version,
-      external: true,
-      ops: [...plugin.ops],
-      ...(plugin.recipe === undefined ? {} : { recipe: plugin.recipe }),
-      ...(plugin.accepts === undefined ? {} : { accepts: plugin.accepts }),
-      ...(plugin.capability === undefined ? {} : { capability: plugin.capability }),
-    }));
+    const externals = [...this.#externals.values()].map(({ manifest }) => ({ ...manifest, external: true }));
     return [...builtIns, ...externals];
   }
 
@@ -279,12 +320,12 @@ export class PluginHost {
       if (handler.mode !== mode) throw new Error(`${op} is a ${handler.mode} op, not a ${mode} op`);
       return { kind: "builtIn", handler: handler as Extract<OpHandler, { readonly mode: M }> };
     }
-    const external = this.#externals.get(name)?.plugin;
+    const external = this.#externals.get(name);
     if (external === undefined) throw new Error(`no plugin ${name} runs on this machine`);
-    const spec = external.ops.find((candidate) => candidate.name === op);
+    const spec = external.manifest.ops.find((candidate) => candidate.name === op);
     if (spec === undefined) throw new Error(`${name} has no op ${op}`);
     if (spec.mode !== mode) throw new Error(`${op} is a ${spec.mode} op, not a ${mode} op`);
-    return { kind: "external", plugin: external };
+    return { kind: "external", plugin: external.plugin };
   }
 
   async call(op: string, context: OpContext): Promise<unknown> {

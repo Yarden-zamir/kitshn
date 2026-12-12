@@ -1,5 +1,5 @@
-// The plugin contract of kitshn v3 (docs/v3/architecture.md section 1.2): eight optional capabilities. Built-in edge
-// plugins implement it as plain modules; machine and remote plugins speak the same shapes over their transports.
+// Platform providers verify identities. Workload adapters serve declared resources.
+import type { EdgeDriverKind } from "@kitshn/core/plugin-names";
 import {
   capabilityConfig,
   cardTarget,
@@ -32,7 +32,7 @@ export class PluginError extends Error {
   }
 }
 
-// ── 8. Identity verifier ─────────────────────────────────────────────────────
+// ── Identity verifier ─────────────────────────────────────────────────────
 
 /** What a verifier proved. `preview`: the call comes from a pull request run, so stores apply their preview rules. */
 export type VerifiedIdentity = Identity & {
@@ -59,12 +59,12 @@ export type VerifiedIdentity = Identity & {
   readonly issuedAt?: number;
 };
 
-/** Capability 8 (edge plugins only). Returns null for a request that carries no valid credential of this verifier. */
+/** Returns null for a request that carries no valid credential of this verifier. */
 export interface IdentityVerifier {
   verify(request: Request): Promise<VerifiedIdentity | null>;
 }
 
-// ── 1. Cards ─────────────────────────────────────────────────────────────────
+// ── Presentation ─────────────────────────────────────────────────────────────────
 
 /** A card as a plugin reads it: the plugin decodes the config of the capability that it owns. */
 export type PluginCard = Card;
@@ -126,7 +126,7 @@ export function readWorkload<T>(
   return { card, data: Schema.decodeUnknownSync(data)(capabilityConfig(card, "workload")) };
 }
 
-// ── 2. Operations ────────────────────────────────────────────────────────────
+// ── Operations ────────────────────────────────────────────────────────────
 
 /** The caller of a plugin op: the leaf that a verifier proved and that the one rule checked. */
 export interface PluginCaller {
@@ -242,7 +242,7 @@ export const onCard = (level: Level) => ({
 export const callOp = <I extends Schema.Top, O extends Schema.Top>(op: Omit<CallOp<I, O>, "mode">) =>
   ({ mode: "call", ...op }) as CallOp<I, O>;
 
-// ── 3. Exposures ─────────────────────────────────────────────────────────────
+// ── Exposures ─────────────────────────────────────────────────────────────
 
 export const EXPOSURE_KINDS = ["tunnel", "worker", "r2", "external"] as const;
 export type ExposureKind = (typeof EXPOSURE_KINDS)[number];
@@ -266,65 +266,39 @@ export interface Exposures {
   desired(card: PluginCard): readonly Exposure[];
 }
 
-// ── 4. Visitor check and link ────────────────────────────────────────────────
-
-export interface VisitorLink {
-  /** `grants-changed`: the audience of one of the plugin's cards changed. */
-  grantsChanged?(cardId: CardId): Promise<void>;
-  /** Whether this leaf reaches the card now. */
-  check(cardId: CardId, memberId: MemberId): Promise<boolean>;
-  /** Proxies a visitor request to the workload of the card. */
-  link?(cardId: CardId, request: Request): Promise<Response>;
-  /** Labels that the plugin attests for a caller, such as an agent name. */
-  attestedLabels?(memberId: MemberId): Promise<Readonly<Record<string, string>>>;
-}
-
-// ── 5. State blob ────────────────────────────────────────────────────────────
-
-/** Opaque desired state per place or Room in `plugin_kv`. kitshn stores it and never reads it. */
-export interface StateBlob {
-  readonly scope: "place" | "room";
-  readonly maxBytes: number;
-}
-
-// ── 6. Recipe fields ─────────────────────────────────────────────────────────
-
-/** A field of `defineApp`: a typed helper for built-ins, `{ kind, config }` for custom plugins. */
-export interface RecipeField {
-  readonly field: string;
-  readonly config: Schema.Top;
-}
-
-// ── 7. Backup hook ───────────────────────────────────────────────────────────
-
-/** A command as an argument list. */
-export type Command = readonly string[];
-
-/** K-1816: without `dump`, the engine takes a two-pass backup with `quiesce`/`resume` or `stop`/`start`. */
-export interface BackupHook {
-  readonly paths: readonly string[];
-  readonly quiesce?: Command;
-  readonly resume?: Command;
-  readonly stop?: Command;
-  readonly start?: Command;
-  readonly dump?: Command;
-}
-
-// ── The plugin ───────────────────────────────────────────────────────────────
-
-/** A plugin: its kind (the namespace of its ops) and any of the eight capabilities. */
-export interface Plugin {
+/** An operation group owns its namespace. Presenters have no dispatch hooks. */
+export interface OperationGroup {
   readonly kind: string;
+  readonly ops: Readonly<Record<string, PluginOp>>;
   readonly cards?: readonly CardLookSpec[];
-  /** Keyed by the short op name; the registry names each op `<kind>.<short>`. */
-  readonly ops?: Readonly<Record<string, PluginOp>>;
-  readonly exposures?: Exposures;
-  readonly visitorLink?: VisitorLink;
-  readonly stateBlob?: StateBlob;
-  readonly recipe?: RecipeField;
-  backup?(card: PluginCard): BackupHook | null;
-  readonly verifier?: IdentityVerifier;
+  readonly verifier?: never;
+  readonly exposures?: never;
 }
+
+/** Only the two trusted credential sources can participate in request authentication. */
+export interface PlatformProvider {
+  readonly kind: "cf-access" | "github";
+  readonly verifier: IdentityVerifier;
+  readonly ops?: OperationGroup["ops"];
+  readonly cards?: readonly CardLookSpec[];
+  readonly exposures?: never;
+}
+
+export const EDGE_EXPOSURES = {
+  "cf-app": "worker",
+  files: "r2",
+} as const satisfies Partial<Record<EdgeDriverKind, ExposureKind>>;
+
+/** An exposure adapter must belong to an edge workload. A driver cannot verify a caller. */
+export interface WorkloadAdapter {
+  readonly kind: keyof typeof EDGE_EXPOSURES;
+  readonly ops: OperationGroup["ops"];
+  readonly exposures: Exposures;
+  readonly cards?: readonly CardLookSpec[];
+  readonly verifier?: never;
+}
+
+export type Plugin = OperationGroup | PlatformProvider | WorkloadAdapter;
 
 /** A built-in plugin that stays off, and why: its secret or binding is not set. `plugins.list` shows it. */
 export interface PluginOff {

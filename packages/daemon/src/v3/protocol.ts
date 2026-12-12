@@ -82,7 +82,7 @@ export const speaksDrops = (protocol: string) => atLeast(protocol, 4, 2);
 /** Whether a daemon that named `protocol` reads `events` and `deliveries.wake` (4.3 or later). */
 export const speaksEvents = (protocol: string) => atLeast(protocol, 4, 3);
 
-const Text = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096));
+export const Text = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096));
 /**
  * An id that the Worker stores. The core op schemas give new ids a short pattern, but the v2 import keeps the ids of
  * kitshn 2, such as `repo:owner/name` or `a-<hash>/login/<email>`. So the wire takes any text of 1 to 512 characters
@@ -104,7 +104,7 @@ const SessionId = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 0xfff
 const Hash = Schema.String.check(Schema.isMaxLength(128));
 /** A Job of the kernel `jobs` table: the Worker makes its id. */
 const JobId = StoredId.pipe(Schema.brand("JobId"));
-const Port = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65535 }));
+export const Port = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65535 }));
 
 export { PLUGIN_NAME };
 const PluginName = Schema.String.check(Schema.isPattern(PLUGIN_NAME));
@@ -239,7 +239,7 @@ export const Service = Schema.Union([
 ]);
 export type Service = typeof Service.Type;
 
-const DnsRecord = Schema.Union([
+export const DnsRecord = Schema.Union([
   Schema.Struct({ type: Schema.Literals(["A", "AAAA"]), name: Text, content: Text }),
   Schema.Struct({
     type: Schema.Literal("SRV"),
@@ -764,7 +764,37 @@ export const PluginCapability = Schema.Struct({
 });
 export type PluginCapability = typeof PluginCapability.Type;
 
+/** Labels are display-only. An icon is a glyph name, never a URL or markup. */
+export const IntegrationPresentation = Schema.Struct({
+  label: Schema.String.check(Schema.isPattern(/^[^\p{Cc}\p{Cf}]{1,60}$/u)),
+  icon: Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9-]{0,31}$/)),
+});
+
+export const ExternalManifest = Schema.Struct({
+  plugin: PluginName,
+  version: Text,
+  ops: Schema.Array(
+    Schema.Struct({
+      name: OpSpec.fields.name,
+      mode: OpSpec.fields.mode,
+      level: OpSpec.fields.level,
+      ask: OpSpec.fields.ask,
+    }),
+  ),
+  recipe: Schema.optionalKey(PluginRecipe),
+  accepts: Schema.optionalKey(DropAccepts),
+  presentation: Schema.optionalKey(IntegrationPresentation),
+  capability: Schema.optionalKey(
+    Schema.Struct({
+      requires: PluginCapability.fields.requires,
+      conflictsWith: PluginCapability.fields.conflictsWith,
+    }),
+  ),
+});
+export type ExternalManifest = typeof ExternalManifest.Type;
+
 export const PluginReport = Schema.Struct({
+  presentation: ExternalManifest.fields.presentation,
   plugin: PluginName,
   version: Text,
   external: Schema.Boolean,
@@ -940,18 +970,7 @@ export const PluginMessage = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("register"),
     id: Text,
-    plugin: PluginName,
-    version: Text,
-    ops: Schema.Array(OpSpec),
-    recipe: Schema.optionalKey(PluginRecipe),
-    accepts: Schema.optionalKey(DropAccepts),
-    /** What its `external:<plugin>` capability needs and excludes on a card (`requires`, `conflictsWith`). */
-    capability: Schema.optionalKey(
-      Schema.Struct({
-        requires: PluginCapability.fields.requires,
-        conflictsWith: PluginCapability.fields.conflictsWith,
-      }),
-    ),
+    ...ExternalManifest.fields,
   }),
   /** Capability 4: may the visitor with these identity headers reach the card at this level? */
   Schema.Struct({
@@ -1206,4 +1225,9 @@ export type DaemonToPlugin =
       readonly scope: StateScope;
     };
 
-export const decodePluginMessage = Schema.decodeUnknownSync(PluginMessage);
+const decodeSocketMessage = Schema.decodeUnknownSync(PluginMessage);
+const decodeRegistration = Schema.decodeUnknownSync(PluginMessage.members[0], { onExcessProperty: "error" });
+export const decodePluginMessage = (value: unknown): PluginMessage =>
+  typeof value === "object" && value !== null && "type" in value && value.type === "register"
+    ? decodeRegistration(value)
+    : decodeSocketMessage(value);
