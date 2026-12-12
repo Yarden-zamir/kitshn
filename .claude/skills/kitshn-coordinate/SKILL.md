@@ -1,48 +1,24 @@
 ---
 name: kitshn-coordinate
-description: Coordinator procedures for kitshn v3. Brief and watch Claude Opus subagents, give each PR a whole feature, judge failures and merges, protect live Cloudflare/Access state, and prune merged worktrees. Use when coordinating kitshn v3 work packages.
+description: Assign kitshn v3 work, receive verified changes and coordinate independent review and live delivery.
 ---
 
-# Coordinate (kitshn v3)
+# Coordinate kitshn
 
-The whole workflow: `docs/v3/WORKFLOW.md`. Each rule below carries its `Reason:` so later sessions do not undo hard-won lessons.
+Follow [the delivery workflow](../../../docs/v3/WORKFLOW.md). Honor the user's model choices.
 
-## Watch the agents
+## Assign
 
-- Track active delegated tasks reactively (completion wakes this thread; never poll `task_status` or `sleep`).
-- To reach a running agent thread, send with `t3_thread_send` mode `steer` (put "do this after your current step" for follow-up work). Use `auto` only for idle threads. **Reason:** a queued message waits for the end of a long turn and T3 often drops it.
-- Check disk space (`df -h`) on odd git or build errors. **Reason:** old worktrees and test logs filled the Mac disk.
+Give each domain a queue and one writer. Specify the outcome, observed failure, hypotheses, owned paths, invariants, acceptance evidence, prohibited effects and publication authority. Include the source session, relevant preferences and tools. Use an isolated worktree for independent implementation. Wait for completion events.
 
-## Brief the agents
+## Receive
 
-- **Use Claude Opus 5.5** (`providerInstanceId: "claudeAgent"`, `model: "claude-opus-5-5"`, `options: { effort: "high" }`) via `delegate_task` with `isolation: "worktree"` for implementation tasks.
-- **One PR owns one whole feature, end to end — never serialize independent work.** A brief gives the agent everything its feature needs, including shared files such as `op.ts`, `stores.ts` or `SKILL.md`. Run agents in parallel even when their features touch the same files. Each agent resolves conflicts with `git merge origin/main` (merge, never rebase) in its own worktree, the merge queue checks the merged result, and the cross-model review reads the resolution. Name in the brief the open sibling PRs that touch the same files, so the agent expects the merge. **Reason:** a strict file freeze split features into half-PRs and queued independent work for hours, while a clean merge of a shared file costs minutes.
-- **Point every implementation brief to `.claude/skills/kitshn-pr-flow/SKILL.md`** (and `.claude/skills/kitshn-ui/SKILL.md` for any UI work) instead of repeating the workflow steps.
-- **Disambiguate upfront:** when a requirement has two readings, write `"I read this as: ..."` in the reply that starts the agent. **Reason:** an ambiguous brief caused an agent to build the wrong feature.
-- **Spec numbers:** if an agent adds a `K-` requirement, assign its number block in the brief (`node scripts/next-k.ts <block>`). **Reason:** parallel branches otherwise pick the same next number.
-- **Keep briefs concrete:** include **Context** (base branch `main`, the feature it owns end to end and the files it will likely touch, the open sibling PRs on those files, docs to read), **Do** (numbered deliverables + tests), **Rules** (no live CF changes, `PLAN.md` self-save, `### Decisions` in PR, `pnpm run check` green), and **Report** (ending with `FINAL REPORT`, PR URL, head SHA, checks state).
+Require only the final message to start with `FINAL REPORT`. It names the outcome, verified revision, changed surfaces, checks, gaps, risks and ownership release. Before takeover, verify the author stopped and inspect HEAD and dirty paths. Integrate from the returned revision. Never edit another writer's checkout during verification.
 
-## Stability first
+## Challenge
 
-- **Freeze features while bugs are open.** When the user reports bugs, merge only fixes until the bug list is clear. **Reason:** bugs piled up when feature agents kept landing changes.
-- **Track bugs as GitHub issues** with the `bug` label and name the issue (`Fixes #N`) in the fix brief. **Reason:** bugs in chat get lost; an issue stays open until a PR with a regression test fixes it.
-- **Verify real end-to-end behavior before calling a milestone ready.** Unit tests alone are not enough: verify `workerd` tests, `pnpm --filter @kitshn/ui dev` with `?demo=1` in Playwright for UI, and a real spare-zone deploy when touching edge deploys. **Reason:** 100 green unit tests once still shipped a broken build.
+Use fresh independent review for permissions, trust boundaries, irreversible actions, concurrency and distributed effects. Give the reviewer an immutable revision. Ask them to falsify the most consequential guarantees through refusal, interruption, stale state or retries. Distinguish confirmed defects from risks. Resolve each material finding with a fix and evidence, a reasoned rejection or an explicit tracked follow-up.
 
-## Merges and failures
+## Operate
 
-- **Cross-model review:** before you queue (`scripts/queue-pr.sh`) or merge a substantive code, security or architecture PR, review it with the other Claude model. The author ran `claude-opus-5-5`: review with `claude-fable-5-2`, and the reverse. Start each review as a fresh `delegate_task` with `role: "review"` and `target: { providerInstanceId: "claudeAgent", model: <the other model> }`. Cover security, isolation, correctness, edge cases and tests. Never send a review through `t3_thread_send`, and never delegate to Gemini Neon. Skip a new round for a small mechanical PR or a targeted fix-up commit. **Reason:** a second model catches permission, race and edge-case bugs that the author model misses, and a fresh task gives an unanchored read.
-- **Fix small review findings yourself.** When a finding is small and clear, the coordinator fixes it on the branch and starts no agent. **Reason:** a new agent for a one-line fix costs more than the fix.
-- **Ready PRs wait for coordinator go-ahead before queueing:** agents open PRs targeting `main`, run `pnpm run check`, mark ready (`gh pr ready <n>`), and report the PR URL and head SHA to the coordinator without enabling auto-merge or queueing. Once the coordinator completes any needed review, the coordinator (or the author after explicit coordinator go-ahead) queues or merges the PR. Only the coordinator uses `--admin`, and only for a verified unrelated flake. **Reason:** gating queueing on coordinator go-ahead prevents premature auto-merge, and each admin merge needs a judgment call.
-- **Watch every queued PR** with `watch_pull_request` so a flake-dropped PR is never forgotten. **Reason:** a PR once sat dropped from the queue for 7 hours unnoticed.
-- **Unrelated failures:** check the same test on the base branch first. If it passes on base, it belongs to the PR. **Reason:** a PR once merged 4 real regressions called "unrelated".
-- **After admin merges** on a merge-queue branch, cancel stale `merge_group` runs whose `gh-readonly-queue/...` branch no longer exists. Never post a commit status by hand.
-- **After every merge,** fast-forward local `main` and every active coordinator worktree at once (`git pull --ff-only`). Then run `scripts/prune-worktrees.sh --dry-run`, and run it again without `--dry-run` (defaults to `main`). **Reason:** a stale local `main` gives new briefs and worktrees an old base.
-
-## Live Cloudflare & machine safety
-
-- **Never let subagents touch live Cloudflare, Access, DNS, Tunnels, or production machines.** All subagent tests run locally in `workerd`, Bun, or `pnpm --filter @kitshn/ui dev` with `?demo=1`.
-- Only the coordinator runs staging/production deploys or migrations, and only with explicit user consent.
-- **Keep all docs up to date always:** verify every PR updates all affected docs (`AGENTS.md`, `.claude/skills/`, `packages/kitshn/skill/SKILL.md`, `docs/v3/`, `docs/user/`, `docs/internals/`, `docs/operations/`, and `site/`) before merging — never let a feature or breaking change merge with stale docs — and refresh the local installed `kitshn` skill after release. When reviews or failures uncover a recurring trap, record a one-line rule in `AGENTS.md` or the matching `.claude/skills/*/SKILL.md` so later sessions do not repeat it.
-- **Reach live machines through native `kitshn` CLI / MCP:** use `kitshn run`, `kitshn ssh`, or `kitshn cp`, not raw SSH or T3-specific machine wrapper tools. **Reason:** native `kitshn` uses the access that kitshn already grants, works the same on every OS, and avoids maintaining duplicate wrapper tools.
-- **After you swap a daemon binary by hand,** run `kitshn service install` from the new binary to replace the running service (`packages/daemon/src/v3/setup-cli.ts`, `packages/daemon/src/service.ts`). **Reason:** a plain binary swap leaves the old process running, and `schtasks /End` alone on Windows leaves the daemon inside `conhost` alive; `service install` stops the old process cleanly on macOS, Linux, and Windows.
-- **Keep private details out of public GitHub.** Never put real hostnames, email addresses or machine names in issues or PRs; write `<host>` or `<machine>`. **Reason:** this repository is public, and private infrastructure names leak once posted.
+Only the coordinator operates live systems with user authority. Protect unrelated Access objects. Verify recovery before cutover. A manual daemon binary replacement needs `kitshn service install` from the new binary. Verify the service version. Inspect `scripts/prune-worktrees.sh --dry-run` and ownership before cleanup.

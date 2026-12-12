@@ -6,7 +6,7 @@ kitshn v3 runs on `main`. Start here:
 
 - [Pillars](v3/pillars.md): the values that every change keeps.
 - [Architecture](v3/architecture.md): the source of truth for the model, the plugin contract, the schema, the ops and the UI.
-- [Roadmap](v3/roadmap.md): what shipped and what is open.
+- [Open work](https://github.com/Yarden-zamir/kitshn/issues) and [changes](https://github.com/Yarden-zamir/kitshn/releases).
 - [Workflow](v3/WORKFLOW.md): agents, worktrees, test tiers and the merge flow.
 
 ## Using kitshn
@@ -25,7 +25,11 @@ kitshn v3 runs on `main`. Start here:
 
 Start with [AGENTS.md](../AGENTS.md). Its [documentation rules](../AGENTS.md#documentation) say what goes into these docs.
 
-### Rules with a `K-` number
+### Decisions
+
+Keep the reason for a cross-component constraint beside its domain in `internals/`. Start the line with a unique name in the form `- **domain/decision**` and link its protecting test with a relative Markdown link. Run `node scripts/check-decisions.ts` locally. Keep the existing numbered references stable. Allocate no new numbers.
+
+### Existing numbered rules
 
 `docs/internals/` holds the rules that code, CI, tests and docs cite by number. Each file starts with the rules that hold for v3. Its last section, "kitshn 2 rules that v3 still cites", holds rules that describe kitshn 2 only: a kitshn 2 procedure, `docs/user/passes.md` or a field that v3 carries over still names them. Where a rule and `docs/v3/` disagree, `docs/v3/` wins.
 

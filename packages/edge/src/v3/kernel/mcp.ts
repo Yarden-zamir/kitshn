@@ -1,6 +1,6 @@
 // The native MCP server (`/mcp`, docs/v3/architecture.md section 6.1). Its tools are the kernel OpRegistry and the
 // plugin ops, and a tool call is `runOp` with the same caller and the same rule as `/op`: there is no agent branch
-// (pillar 6).
+// (pillar 2).
 import {
   ASK_DURATIONS,
   COMPOSE_MACHINE_OPS,
