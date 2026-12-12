@@ -232,7 +232,7 @@ export function nodeUpdateIo(
   data: string,
   os: Platform,
   log: (text: string) => void,
-  beforeExit?: () => void,
+  beforeExit?: () => void | Promise<void>,
 ): { readonly update: UpdateIo; readonly watch: WatchIo } {
   const restart = () => restartSoon(os, log, beforeExit);
   const remove = () => rmSync(markerPath(data), { force: true });

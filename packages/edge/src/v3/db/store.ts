@@ -359,6 +359,7 @@ export const deleteCard = (sql: SqlStorage, id: string): void => {
 // ── capability_sync ───────────────────────────────────────────────────────────
 
 export interface CapabilitySync {
+  readonly generation: string;
   readonly cardId: string;
   readonly capability: string;
   /** null: the capability went, so its effects go too. */
@@ -368,6 +369,7 @@ export interface CapabilitySync {
   readonly retryAt: number | null;
 }
 type SyncRow = {
+  generation: string;
   card_id: string;
   capability: string;
   desired_version: number | null;
@@ -376,6 +378,7 @@ type SyncRow = {
   retry_at: number | null;
 };
 const sync = (row: SyncRow): CapabilitySync => ({
+  generation: row.generation,
   cardId: row.card_id,
   capability: row.capability,
   desiredVersion: row.desired_version,
@@ -392,54 +395,14 @@ export const markCapabilityDesired = (
   version: number | null,
 ) => {
   sql.exec(
-    `INSERT INTO capability_sync (card_id, capability, desired_version) VALUES (?, ?, ?)
-     ON CONFLICT (card_id, capability) DO UPDATE SET desired_version = excluded.desired_version, error = NULL,
+    `INSERT INTO capability_sync (card_id, capability, desired_version,generation) VALUES (?, ?, ?,?)
+     ON CONFLICT (card_id, capability) DO UPDATE SET desired_version = excluded.desired_version,
+       generation=excluded.generation, applied_version=CASE WHEN applied_version IS excluded.desired_version THEN NULL ELSE applied_version END, error = NULL,
        retry_at = NULL`,
     cardId,
     capability,
     version,
-  );
-};
-
-/** A reconciler applied what was desired: the version is applied, and a removed capability leaves no row. */
-export const markCapabilityApplied = (
-  sql: SqlStorage,
-  cardId: string,
-  capability: string,
-  version: number | null,
-) => {
-  if (version === null) {
-    sql.exec(
-      "DELETE FROM capability_sync WHERE card_id = ? AND capability = ? AND desired_version IS NULL",
-      cardId,
-      capability,
-    );
-    return;
-  }
-  sql.exec(
-    `UPDATE capability_sync SET applied_version = ?, error = NULL, retry_at = NULL
-     WHERE card_id = ? AND capability = ? AND desired_version = ?`,
-    version,
-    cardId,
-    capability,
-    version,
-  );
-};
-
-/** A reconciler failed: keep the error and when to try again. */
-export const markCapabilityFailed = (
-  sql: SqlStorage,
-  cardId: string,
-  capability: string,
-  error: string,
-  retryAt: number,
-) => {
-  sql.exec(
-    "UPDATE capability_sync SET error = ?, retry_at = ? WHERE card_id = ? AND capability = ?",
-    error,
-    retryAt,
-    cardId,
-    capability,
+    crypto.randomUUID(),
   );
 };
 

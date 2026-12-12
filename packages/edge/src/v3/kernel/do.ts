@@ -164,7 +164,7 @@ import { proxyPlugin, type ProxyConfig } from "../plugins/proxy.ts";
 import { removeCapability, setCapability, writeDeployedCapability } from "./capability-hooks.ts";
 import { capabilityRulesFrom } from "./plugin-capabilities.ts";
 import { nextReceiptSweep, sweepReceipts } from "./commands.ts";
-import { failCapabilitySync, settleCapabilitySync } from "./capability-sync.ts";
+import { captureCapabilitySync, failCapabilitySync, settleCapabilitySync } from "./capability-sync.ts";
 import { actionsPlugin } from "../plugins/actions.ts";
 import { nextExpiryDue, sweepExpiry } from "./expiry.ts";
 import {
@@ -2539,8 +2539,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private syncActionSchedules(graph: Graph): void {
     try {
       const sql = this.ctx.storage.sql;
+      const scheduled = captureCapabilitySync(sql, "schedules");
       const changed = syncSchedules(sql, graph, Date.now());
-      settleCapabilitySync(sql, "schedules");
+      settleCapabilitySync(sql, scheduled);
       if (!changed) return;
     } catch (syncError) {
       console.error("v3 Action schedules not synced", syncError);
@@ -3400,18 +3401,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (bridge === null) return;
     const sql = this.ctx.storage.sql;
     this.ctx.waitUntil(
-      bridge
-        .pushGrants(snapshot ?? loadGraph(sql), Date.now())
-        // A connected daemon got the cards of its place, so their capabilities are applied there.
-        .then(() =>
-          settleCapabilitySync(sql, "daemon", (card) => {
-            const placeId = isPlaceCard(card) ? card.id : card.placeId;
-            return placeId !== null && bridge.report(placeId).protocol === "v3";
-          }),
-        )
-        .catch((pushError: unknown) => {
-          console.error("v3 grant push failed", pushError);
-        }),
+      bridge.pushGrants(snapshot ?? loadGraph(sql), Date.now()).catch((pushError: unknown) => {
+        console.error("v3 grant push failed", pushError);
+      }),
     );
   }
 
@@ -3555,6 +3547,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       this.clearWorkerRouteBackoff(pending);
     }
     const relay = await this.ensureRelayToken();
+    const dispatched = captureCapabilitySync(sql, "cloudflare");
     const graph = loadGraph(sql);
     const hookTokenIds = await this.ensureHookTokens(graph, now);
     let result: Awaited<ReturnType<typeof reconcileCloudflare>>;
@@ -3570,11 +3563,17 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         hookTokenIds,
       });
     } catch (reconcileError) {
-      failCapabilitySync(sql, "cloudflare", String(reconcileError), now + 60_000);
+      failCapabilitySync(sql, dispatched, "Cloudflare reconciliation failed.", now + 60_000);
       throw reconcileError;
     }
-    if (result.nextRetryAt === null) settleCapabilitySync(sql, "cloudflare");
-    else failCapabilitySync(sql, "cloudflare", "Cloudflare objects wait for a retry.", result.nextRetryAt);
+    const ready = dispatched.filter((row) => {
+      const held = result.heldCards.get(row.cardId as CardId);
+      if (held === undefined) return true;
+      failCapabilitySync(sql, [row], held, result.nextRetryAt);
+      return false;
+    });
+    if (result.settled) settleCapabilitySync(sql, ready);
+    else failCapabilitySync(sql, ready, "Cloudflare objects wait for a retry.", result.nextRetryAt);
     // The reconciler may have made Access apps, so daemons get their new `access` push.
     this.pushGrants();
     return result.nextRetryAt;

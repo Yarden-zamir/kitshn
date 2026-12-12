@@ -45,7 +45,7 @@ export type CapabilityDispatch = ReturnType<typeof captureCapabilitySync>;
 function observe(
   sql: SqlStorage,
   dispatched: CapabilityDispatch,
-  failure?: { error: string; retryAt: number },
+  failure?: { error: string; retryAt: number | null },
 ) {
   let settled = 0;
   for (const row of dispatched) {
@@ -79,5 +79,5 @@ export const failCapabilitySync = (
   sql: SqlStorage,
   dispatched: CapabilityDispatch,
   error: string,
-  retryAt: number,
+  retryAt: number | null,
 ) => observe(sql, dispatched, { error, retryAt });

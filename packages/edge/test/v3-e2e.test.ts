@@ -7,6 +7,8 @@ import { type CardId, KITSHN_ROOM_ID, PLACE_EDGE_ID, PRIVATE_ROOM_ID, cardLook }
 import {
   deleteCard,
   deleteMember,
+  markCapabilityDesired,
+  capabilitySyncOf,
   getCard,
   getJob,
   getMember,
@@ -293,6 +295,51 @@ async function waitDaemonStatus(placeId: string, minPlugins = 1) {
 }
 
 describe("/connect", () => {
+  it("settles only the dispatched machine generation after acknowledgement", async () => {
+    const key = await seedWithMachine();
+    const object = v3Env.KITSHN.getByName("kitshn");
+    const change = () =>
+      runInDurableObject(object, (_, durable) =>
+        markCapabilityDesired(durable.storage.sql, "vps-1", "place", 1),
+      );
+    const applied = () =>
+      runInDurableObject(
+        object,
+        (_, durable) =>
+          capabilitySyncOf(durable.storage.sql, "vps-1").find((row) => row.capability === "place")
+            ?.appliedVersion,
+      );
+    await change();
+    const daemon = await connect();
+    try {
+      await answer(daemon, key, V3_PROTOCOL);
+      const first = (await daemon.next("grants"))["policy"] as {
+        revision: number;
+        issuedAt: number;
+        expiresAt: number;
+      };
+      expect(first.expiresAt - first.issuedAt).toBe(120000);
+      expect(await applied()).toBeNull();
+      await change();
+      daemon.send({ type: "policy-applied", revision: first.revision });
+      const seen = daemon.messages.length;
+      daemon.send({ type: "policy-refresh" });
+      const fresh = (await daemon.next("grants", seen))["policy"] as { revision: number };
+      expect(fresh.revision).toBeGreaterThan(first.revision);
+      expect(await applied()).toBeNull();
+      daemon.send({ type: "policy-applied", revision: first.revision });
+      daemon.send({ type: "ping", barrier: true });
+      await daemon.next("pong");
+      expect(await applied()).toBeNull();
+      daemon.send({ type: "policy-applied", revision: fresh.revision });
+      for (let i = 0; i < 40 && (await applied()) === null; i++)
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(await applied()).toBe(1);
+    } finally {
+      daemon.socket.close();
+    }
+  });
+
   it("accepts a v3 daemon, pushes its grant table, and pushes it again after a graph change", async () => {
     const key = await seedWithMachine();
     const daemon = await connect();
@@ -2711,11 +2758,12 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
       (table) => table.cardId === "groceries",
     );
     expect(groceries?.rows.some((row) => row.verifier === "place")).toBe(true);
-    expect(await daemon.next("access")).toMatchObject({
+    const policy = grants["policy"] as Record<string, unknown>;
+    expect(policy).toMatchObject({
       teamDomain: "team.example.com",
       cards: [{ cardId: "groceries", audiences: [{ aud: "aud-groceries", passkey: false }] }],
     });
-    expect((await daemon.next("reach"))["peers"]).toEqual([
+    expect(policy["peers"]).toEqual([
       {
         cardId: "llm",
         machineId: "edge",
@@ -3032,12 +3080,16 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
         () =>
           daemon.messages.some(
             (message) =>
-              message.type === "access" &&
-              (message["cards"] as Array<{ cardId: string }>).some((card) => card.cardId === "t3-app"),
+              message.type === "grants" &&
+              ((message["policy"] as Record<string, unknown>)["cards"] as Array<{ cardId: string }>).some(
+                (card) => card.cardId === "t3-app",
+              ),
           ),
         "the access push of t3-app",
       );
-      const access = daemon.messages.filter((message) => message.type === "access").at(-1)!;
+      const access = daemon.messages.filter((message) => message.type === "grants").at(-1)![
+        "policy"
+      ] as Record<string, unknown>;
       const t3 = (access["cards"] as Array<{ cardId: string; audiences: Array<{ aud: string }> }>).find(
         (card) => card.cardId === "t3-app",
       );
@@ -3603,6 +3655,11 @@ describe("exec ops, Passes and Sessions (#401)", () => {
     daemon.socket.addEventListener("message", (event) => {
       if (typeof event.data !== "string") return;
       const message = JSON.parse(event.data) as Message;
+      if (message.type === "grants")
+        daemon.send({
+          type: "policy-applied",
+          revision: (message["policy"] as { revision: number }).revision,
+        });
       if (!["job-start", "job-stop", "job-output", "op"].includes(message.type)) return;
       const data = reply(message);
       daemon.send(
@@ -3612,7 +3669,8 @@ describe("exec ops, Passes and Sessions (#401)", () => {
       );
     });
     daemon.send({ type: "status", version: "3.0.0", os: "linux", plugins, user });
-    await daemon.next("grants");
+    const snapshot = await daemon.next("grants");
+    daemon.send({ type: "policy-applied", revision: (snapshot["policy"] as { revision: number }).revision });
     for (let i = 0; i < 100; i++) {
       const list = (await (await send("owner", "/api/plugins")).json()) as PluginsList;
       const machine = list.machines.find((each) => each.placeId === "vps-1");
@@ -3815,6 +3873,12 @@ describe("exec ops, Passes and Sessions (#401)", () => {
         await new Promise((resolve) => setTimeout(resolve, 10));
       expect((await jobRow(grant.jobId))?.state).toBe("running");
       daemon.send({ type: "job-report", jobId: grant.jobId, event: { kind: "exit", code: 0, signal: null } });
+      expect(await daemon.next("job-ack")).toEqual({ type: "job-ack", jobId: grant.jobId });
+      const winner = await jobRow(grant.jobId);
+      const seen = daemon.messages.length;
+      daemon.send({ type: "job-report", jobId: grant.jobId, event: { kind: "exit", code: 2, signal: null } });
+      expect(await daemon.next("job-ack", seen)).toEqual({ type: "job-ack", jobId: grant.jobId });
+      expect(await jobRow(grant.jobId)).toEqual(winner);
       for (let i = 0; i < 50 && (await jobRow(grant.jobId))?.state === "running"; i++)
         await new Promise((resolve) => setTimeout(resolve, 10));
       expect(await jobRow(grant.jobId)).toMatchObject({

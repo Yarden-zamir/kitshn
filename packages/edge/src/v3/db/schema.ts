@@ -726,7 +726,12 @@ const MIGRATIONS: ReadonlyArray<ReadonlyArray<string | ((sql: SqlStorage) => voi
   ],
   // The expiry stage that the alarm last announced for each key with an `expiresAt`. An older Worker ignores it.
   [TABLES.value_expiry_state],
-  [TABLES.command_receipts, "CREATE INDEX IF NOT EXISTS receipt_age ON command_receipts (accepted_at)"],
+  [
+    TABLES.command_receipts,
+    "CREATE INDEX IF NOT EXISTS receipt_age ON command_receipts (accepted_at)",
+    "ALTER TABLE capability_sync ADD COLUMN generation TEXT NOT NULL DEFAULT ''",
+    "CREATE INDEX IF NOT EXISTS capability_pending ON capability_sync (card_id, capability) WHERE desired_version IS NULL OR applied_version IS NULL OR applied_version != desired_version",
+  ],
 ];
 
 export const V3_SCHEMA_VERSION = MIGRATIONS.length;

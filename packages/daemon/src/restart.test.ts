@@ -14,7 +14,7 @@ describe("the restart of the Windows task (K-622)", () => {
 });
 
 describe("restartSoon", () => {
-  it("runs beforeExit right before exiting after the grace delay", () => {
+  it("runs beforeExit right before exiting after the grace delay", async () => {
     vi.useFakeTimers();
     const order: Array<string> = [];
     const exit = vi.spyOn(process, "exit").mockImplementation(((code?: number) => {
@@ -25,10 +25,13 @@ describe("restartSoon", () => {
       restartSoon(
         "darwin",
         () => {},
-        () => order.push("stop"),
+        async () => {
+          await Promise.resolve();
+          order.push("stop");
+        },
       );
       expect(order).toEqual([]);
-      vi.advanceTimersByTime(500);
+      await vi.advanceTimersByTimeAsync(500);
       expect(order).toEqual(["stop", "exit:0"]);
     } finally {
       exit.mockRestore();

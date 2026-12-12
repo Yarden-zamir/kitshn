@@ -30,7 +30,11 @@ export function windowsRestartArgs(task: string = WINDOWS_TASKS.daemon): Array<s
  * K-601: exits so that the service manager starts the daemon again. K-622: Task Scheduler does not start an action
  * that ended, so on Windows a waiter outside the task starts it again once this run is over.
  */
-export function restartSoon(platform: Platform, log: (text: string) => void, beforeExit?: () => void) {
+export function restartSoon(
+  platform: Platform,
+  log: (text: string) => void,
+  beforeExit?: () => void | Promise<void>,
+) {
   if (platform === "win32") {
     const made = spawnSync("powershell.exe", windowsRestartArgs(), {
       encoding: "utf8",
@@ -49,9 +53,9 @@ export function restartSoon(platform: Platform, log: (text: string) => void, bef
       }).unref();
     } else log("the daemon task starts again once this run is over");
   }
-  setTimeout(() => {
+  setTimeout(async () => {
     try {
-      beforeExit?.();
+      await beforeExit?.();
     } finally {
       process.exit(0);
     }
