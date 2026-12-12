@@ -1,4 +1,9 @@
-import { INITIAL_CREDIT_BYTES, STREAM_WINDOW_EXTRA, type SessionGrant } from "@kitshn/core/client";
+import {
+  INITIAL_CREDIT_BYTES,
+  SESSION_CLOSE,
+  STREAM_WINDOW_EXTRA,
+  type SessionGrant,
+} from "@kitshn/core/client";
 import { randomBytes } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -872,6 +877,60 @@ describe("kitshn logs --live", () => {
     expect(op("compose.logs_live")?.input).toMatchObject({ cardId: "web", key: expect.any(String) });
     expect(Buffer.concat(stdout).toString()).toBe("live\n");
   });
+
+  it("fails before the op mints a Pass when this caller cannot open a Session", async () => {
+    const claims = { exp: Math.floor(Date.now() / 1000) + 3600, email: "me@example.com" };
+    const token = `h.${Buffer.from(JSON.stringify(claims)).toString("base64url")}.s`;
+    // A person logged in to kitshn, but not to the sessions app of the machine.
+    const login = {
+      read: async () => ({ kitshn: token, sessions: null, passkey: null }),
+      write: async () => "memory",
+    };
+    const code = await cli(["logs", "web", "--plugin", "compose", "--live"], () => run(null), null, {
+      env: { KITSHN_TOKEN: "" },
+      login,
+    });
+    expect(code).not.toBe(EXIT.ok);
+    expect(lines.join("\n")).toContain("opening a Session needs KITSHN_TOKEN");
+    expect(op("compose.logs_live")).toBeUndefined();
+  });
+
+  it("lets cf-app logs --live run without a Session route", async () => {
+    const claims = { exp: Math.floor(Date.now() / 1000) + 3600, email: "me@example.com" };
+    const token = `h.${Buffer.from(JSON.stringify(claims)).toString("base64url")}.s`;
+    const login = {
+      read: async () => ({ kitshn: token, sessions: null, passkey: null }),
+      write: async () => "memory",
+    };
+    const seen: string[] = [];
+    const saved = globalThis.WebSocket;
+    class TailSocket extends EventTarget {
+      constructor(url: string) {
+        super();
+        seen.push(url);
+        queueMicrotask(() => {
+          this.dispatchEvent(new MessageEvent("message", { data: "edge line" }));
+          this.dispatchEvent(new Event("close"));
+        });
+      }
+      close() {}
+    }
+    globalThis.WebSocket = TailSocket as unknown as typeof WebSocket;
+    try {
+      const code = await cli(
+        ["logs", "web", "--plugin", "cf-app", "--live"],
+        () => run({ url: "wss://tail.example.com/1" }),
+        null,
+        { env: { KITSHN_TOKEN: "" }, login },
+      );
+      expect(code).toBe(EXIT.ok);
+      expect(op("cf-app.logs_live")?.input).toMatchObject({ cardId: "web" });
+      expect(seen).toEqual(["wss://tail.example.com/1"]);
+      expect(lines).toContain("edge line");
+    } finally {
+      globalThis.WebSocket = saved;
+    }
+  });
 });
 
 describe("kitshn jobs and asks", () => {
@@ -1277,6 +1336,23 @@ describe("Session", () => {
       signal: null,
     });
     expect(fake!.frames[2]).toEqual({ channel: "credit", stream: 0, bytes: STREAM_WINDOW_EXTRA });
+  });
+
+  it("fails the Job and closes the Session, with no close of stdin, when the stdin source fails", async () => {
+    // The machine waits for the rest of the bundle, as `receiveBundle` does.
+    const machine = fakeMachine(() => ({}));
+    const session = await openOn(machine);
+    const [fake] = machine.sessions;
+    async function* bundle(): AsyncIterable<Uint8Array> {
+      yield new TextEncoder().encode('{"env":{}}\n');
+      throw new Error("tar could not pack the bundle.");
+    }
+    await expect(pumpJob(session, { stdout: () => {}, stderr: () => {}, stdin: bundle() })).rejects.toThrow(
+      "tar could not pack the bundle.",
+    );
+    expect(await session.ended).toEqual({ code: SESSION_CLOSE.ended, reason: "the local input failed" });
+    expect(fake!.frames.some((frame) => frame.channel === "stdin")).toBe(true);
+    expect(fake!.frames.some((frame) => frame.channel === "close" && frame.stream === 0)).toBe(false);
   });
 
   it("keeps a credit that comes before its stream has a handler, and never sends past the credit", async () => {

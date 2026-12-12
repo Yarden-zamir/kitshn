@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { AccessTable, GrantTable } from "./grants.ts";
@@ -661,7 +661,17 @@ describe("validateTarGz", () => {
       yield new TextEncoder().encode('{"env":{}}\n');
       for (let i = 0; i < 4; i++) yield new Uint8Array(1024);
     })();
-    await expect(receiveBundle(stdin, archive, 3000)).rejects.toThrow("larger than 3000 bytes");
+    await expect(receiveBundle(stdin, archive, { maxBytes: 3000 })).rejects.toThrow("larger than 3000 bytes");
+  });
+
+  it("gives up on a client that stops sending, and deletes the partial bundle", async () => {
+    const archive = join(tempFolder(), "idle.tar.gz");
+    const stdin = (async function* () {
+      yield new TextEncoder().encode('{"env":{}}\nabc');
+      await new Promise(() => {});
+    })();
+    await expect(receiveBundle(stdin, archive, { idleMs: 20 })).rejects.toThrow("sent no bundle bytes");
+    expect(existsSync(archive)).toBe(false);
   });
 });
 

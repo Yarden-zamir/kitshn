@@ -41,7 +41,7 @@ import {
 } from "../rooms/EntityText.tsx";
 import { cardFace } from "../rooms/face.ts";
 import type { GateOptions } from "../rooms/impact.ts";
-import { hasOutput, jobGate, outputOp, type JobsSource } from "../rooms/jobs.ts";
+import { hasOutput, jobGate, jobMachine, outputOp, type JobsSource } from "../rooms/jobs.ts";
 import { HistoryDetail } from "./HistoryDetail.tsx";
 import {
   ago,
@@ -760,6 +760,8 @@ function HistoryRow(props: HistoryRowProps) {
   const tile = tileOf(item);
   const card = item.cardId === null ? undefined : graph.cards.get(item.cardId as CardId);
   const ran = jobDuration(item, now);
+  const machine = item.kind === "job" ? jobMachine(item.job) : null;
+  const machineCard = machine === null ? undefined : graph.cards.get(machine);
   const inlineId = useId();
   // Every entry of the Failures facet (a lost job, an expired Ask too) has the failed edge.
   const failed = categoriesOf(item).has("failures");
@@ -807,15 +809,10 @@ function HistoryRow(props: HistoryRowProps) {
           )}
           <span className="history-meta">
             <span className="history-actor">{item.actorName}</span>
-            {item.kind === "job" && item.job.placeId !== null && item.job.placeId !== item.cardId && (
+            {machine !== null && machine !== item.cardId && (
               <>
                 <span aria-hidden="true">·</span>
-                <span>
-                  on{" "}
-                  {graph.cards.get(item.job.placeId)
-                    ? cardFace(graph.cards.get(item.job.placeId)!).title
-                    : item.job.placeId}
-                </span>
+                <span>on {machineCard ? cardFace(machineCard).title : machine}</span>
               </>
             )}
             {ran !== null && (

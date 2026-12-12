@@ -1,6 +1,6 @@
 // The mobile `/ask/<askId>` route over the Worker source: one screen from the Ask routes alone.
 import type { AskId } from "@kitshn/core/client";
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { askBody, routeFetch } from "../lib/kernel-fixture.ts";
 import { AskApp } from "./AskApp.tsx";
@@ -25,10 +25,12 @@ it("renders the caller, target, Room, approver and reason with no read of /api/s
   expect(screen.getByText("in Room Home lab · asks Family")).toBeTruthy();
   expect(screen.getByText("“Ship the feed fix.”")).toBeTruthy();
   expect(screen.getByRole("button", { name: /^Approve · 1h/ })).toBeTruthy();
-  const paths = fetch.mock.calls.map(([url]) => String(url));
-  expect(paths).not.toContain("/api/state");
   // The Ask needs a passkey, so the page also checks the passkey login before the click.
-  expect(new Set(paths)).toEqual(
-    new Set(["/api/asks/pending", "/api/asks/ask-1", "/op/passkey/start?popup=1"]),
-  );
+  await waitFor(() => {
+    const paths = fetch.mock.calls.map(([url]) => String(url));
+    expect(paths).not.toContain("/api/state");
+    expect(new Set(paths)).toEqual(
+      new Set(["/api/asks/pending", "/api/asks/ask-1", "/op/passkey/start?popup=1"]),
+    );
+  });
 });

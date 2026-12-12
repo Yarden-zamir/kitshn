@@ -443,12 +443,20 @@ export async function pumpJob(session: Session, io: JobIo): Promise<JobExit> {
   // The machine may send `STREAM_WINDOW_BYTES` ahead, not only `INITIAL_CREDIT_BYTES`.
   session.grant(0, STREAM_WINDOW_EXTRA);
   const stop = new AbortController();
-  if (io.stdin !== null) void sendStdin(session, io.stdin, stop.signal);
+  // A failed source (a `tar` that exits non-zero) fails the Job: the Session closes without the `close` of stream 0,
+  // so the machine never takes a cut input as whole, and the error of the source is the error of the Job.
+  const stdinFailed =
+    io.stdin === null
+      ? new Promise<never>(() => {})
+      : sendStdin(session, io.stdin, stop.signal).catch((error: unknown) => {
+          session.close(SESSION_CLOSE.ended, "the local input failed");
+          throw error;
+        });
   try {
     const ended = session.ended.then(({ code, reason }) => {
       throw new SessionError(closeText(code, reason));
     });
-    const result = await Promise.race([exit, ended]);
+    const result = await Promise.race([exit, ended, stdinFailed]);
     await flushed;
     if (sinkError !== null) throw sinkError;
     return result;
@@ -459,7 +467,12 @@ export async function pumpJob(session: Session, io: JobIo): Promise<JobExit> {
   }
 }
 
-async function sendStdin(session: Session, source: AsyncIterable<Uint8Array>, stop: AbortSignal) {
+/** Sends `source` on stream 0, then its `close`. Rejects only when the source fails; it never resolves. */
+async function sendStdin(
+  session: Session,
+  source: AsyncIterable<Uint8Array>,
+  stop: AbortSignal,
+): Promise<never> {
   const iterator = source[Symbol.asyncIterator]();
   // Ends a read that waits for input that will never matter, such as a terminal after the Job ended.
   stop.addEventListener("abort", () => void iterator.return?.().catch(() => {}), { once: true });
@@ -467,9 +480,11 @@ async function sendStdin(session: Session, source: AsyncIterable<Uint8Array>, st
     for (let next = await iterator.next(); !next.done && !stop.aborted; next = await iterator.next())
       await session.write(0, next.value);
     if (!stop.aborted) session.send({ channel: "close", stream: 0 });
-  } catch {
-    // The Session ended; pumpJob reports why.
+  } catch (error) {
+    // A write fails when the Session ended, and pumpJob reports why.
+    if (!(error instanceof SessionError) && !stop.aborted) throw error;
   }
+  return new Promise<never>(() => {});
 }
 
 /** A TCP connection as the dial bridge uses it: `net.Socket` with `allowHalfOpen: true` fits. */

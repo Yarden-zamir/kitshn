@@ -708,7 +708,24 @@ function planOf(
         },
         finish: async () => {
           if (op === "jobs.stop") {
-            await fromDaemon(() => runtime.stopJob(placeId, jobId));
+            try {
+              await fromDaemon(() => runtime.stopJob(placeId, jobId));
+            } catch (error) {
+              const current = store.getJob(sql, jobId);
+              if (
+                current !== null &&
+                (current.state === "queued" || current.state === "running") &&
+                isRecord(current.progress) &&
+                current.progress["stopped"] === true
+              ) {
+                const { stopped: _stopped, ...rest } = current.progress;
+                store.putJob(sql, {
+                  ...current,
+                  progress: Object.keys(rest).length === 0 ? null : rest,
+                });
+              }
+              throw error;
+            }
             return {};
           }
           const from = (input as ExecOpInput<"jobs.output">).from;
@@ -898,6 +915,8 @@ export async function startHttpAction(input: {
   readonly now: number;
   readonly runtime: HttpActionRuntime;
   readonly publish: (events: readonly Broadcast[]) => void;
+  /** Runs with the write of the `running` row, before the call, with its id. */
+  readonly onJob?: (jobId: JobId) => void;
 }): Promise<HttpActionRun> {
   const { sql, caller } = input;
   const queued = newJob({
@@ -914,6 +933,7 @@ export async function startHttpAction(input: {
   const job: store.Job = { ...queued, state: "running" };
   store.putJob(sql, job);
   if (caller.cause !== undefined) store.putJobCause(sql, job.id, caller.cause);
+  input.onJob?.(job.id as JobId);
   input.publish([jobEvent(job)]);
   let check: HttpActionRun["check"];
   try {
@@ -964,6 +984,8 @@ export async function startScheduledAction(input: {
   readonly runtime: ExecRuntime;
   readonly publish: (events: readonly Broadcast[]) => void;
   readonly startTimeoutMs?: number;
+  /** Runs with the write of the Job row, before the daemon starts it, with its id. */
+  readonly onJob?: (jobId: JobId) => void;
 }): Promise<JobId> {
   const { sql, card, action } = input;
   if (action.service !== undefined && workloadDriver(card) !== "compose")
@@ -1005,6 +1027,7 @@ export async function startScheduledAction(input: {
     runtime: input.runtime,
     publish: input.publish,
     ...(input.startTimeoutMs === undefined ? {} : { startTimeoutMs: input.startTimeoutMs }),
+    ...(input.onJob === undefined ? {} : { onJob: input.onJob }),
   });
   plan.check();
   plan.write(null);
@@ -1080,6 +1103,8 @@ interface LaunchInput {
   readonly runtime: ExecRuntime;
   readonly publish: (events: readonly Broadcast[]) => void;
   readonly startTimeoutMs?: number;
+  /** A detached Job: runs with the write of its row, before any wait, with its id. */
+  readonly onJob?: (jobId: JobId) => void;
 }
 
 /** A process: with `wait` the Worker waits for its end, with `detach` it starts with no Session, else it is a Pass. */
@@ -1152,6 +1177,7 @@ function launchPlan(input: LaunchInput): Plan {
     write: () => {
       store.putJob(sql, job);
       if (caller.cause !== undefined) store.putJobCause(sql, job.id, caller.cause);
+      input.onJob?.(jobId);
     },
     finish: async () => {
       input.publish([jobEvent(job)]);

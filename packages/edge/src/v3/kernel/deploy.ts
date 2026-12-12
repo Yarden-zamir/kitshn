@@ -82,6 +82,7 @@ import {
   onCard,
   type OpContext,
   type Plugin,
+  type PluginCaller,
 } from "../plugins/contract.ts";
 import { defaultScriptName, validateWorkerScript } from "../plugins/cf-app.ts";
 import { PROXY_CALL_OP } from "../plugins/proxy.ts";
@@ -404,8 +405,17 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
   }
 
   const ENSURE_OP = `${DEPLOY_PLUGIN}.ensure_card`;
-  const runs = (graph: Graph, memberId: MemberId, requirement: Requirement, now: number) =>
-    evaluateRule(graph, { caller: memberId, passkey: false, requirements: [requirement] }, now);
+  // The passkey of the call counts (K-1723): a Wire that needs one covers a call through `/op/passkey/*`.
+  const gateCaller = (caller: PluginCaller) => ({
+    memberId: caller.memberId,
+    passkey: caller.passkey ?? false,
+  });
+  const runs = (graph: Graph, caller: PluginCaller, requirement: Requirement, now: number) =>
+    evaluateRule(
+      graph,
+      { caller: caller.memberId, passkey: caller.passkey ?? false, requirements: [requirement] },
+      now,
+    );
   const control = (target: ReturnType<typeof cardTarget> | ReturnType<typeof roomTarget>): Requirement => ({
     ...target,
     level: "control",
@@ -420,12 +430,13 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
     memberId: MemberId,
     target: ReturnType<typeof cardTarget> | ReturnType<typeof roomTarget>,
     now: number,
+    passkey = false,
   ) =>
     evaluateRule(
       graph,
       {
         caller: memberId,
-        passkey: false,
+        passkey,
         requirements: [{ ...target, level: "view", op: "deploy.context" }],
       },
       now,
@@ -439,10 +450,11 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
     memberId: MemberId,
     stored: StoredRecipe,
     now: number,
+    passkey = false,
   ): StoredRecipe | null => {
     if (memberId === EVERYONE_MEMBER_ID) return null;
     const seen = (cardId: string) =>
-      graph.cards.has(cardId as CardId) && sees(graph, memberId, cardTarget(cardId as CardId), now);
+      graph.cards.has(cardId as CardId) && sees(graph, memberId, cardTarget(cardId as CardId), now, passkey);
     const trim = (snapshot: RecipeSnapshot): RecipeSnapshot => {
       const cards = Object.fromEntries(Object.entries(snapshot.cards).filter(([, cardId]) => seen(cardId)));
       const apps = Object.fromEntries(
@@ -597,7 +609,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
       `, hostnames: ${hostnames.toSorted().join(", ") || "none"}`;
     const zoneNeeds = config.zoneRequirements?.({ cardId, hostnames }, ENSURE_OP) ?? [];
     const retireOp = from === "cf-worker" ? "cf-app.teardown" : "compose.remove";
-    const gate = await gateDeployEnsure(storage, caller.memberId, {
+    const gate = await gateDeployEnsure(storage, gateCaller(caller), {
       askKey: await config.askKey(),
       op: ENSURE_OP,
       text,
@@ -772,10 +784,10 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           if (existing !== undefined) {
             const need = control(cardTarget(cardId));
             if (caller.preview) {
-              if (runs(graph, caller.memberId, need, now).verdict !== "run")
+              if (runs(graph, caller, need, now).verdict !== "run")
                 throw new PluginError("refused", `Refused: needs control on card:${cardId}.`);
             } else {
-              await gateDeployEnsure(storage, caller.memberId, {
+              await gateDeployEnsure(storage, gateCaller(caller), {
                 askKey: await config.askKey(),
                 op: ENSURE_OP,
                 text: `${ENSURE_OP} ${cardId}`,
@@ -844,7 +856,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           // A new hostname needs `use` on its zone card: in the same gate, so one Ask covers the whole first deploy.
           const zoneNeeds = config.zoneRequirements?.({ cardId, hostnames }, ENSURE_OP) ?? [];
           if (onEdge) {
-            const gated = await gateDeployEnsure(storage, caller.memberId, {
+            const gated = await gateDeployEnsure(storage, gateCaller(caller), {
               askKey: await config.askKey(),
               op: ENSURE_OP,
               text,
@@ -861,10 +873,10 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           } else {
             const candidates = matchingPlaces(graph, runsOn, config.machineStatus);
             const verdictOn = (place: PlaceCandidate) =>
-              runs(graph, caller.memberId, control(cardTarget(place.id)), now).verdict;
+              runs(graph, caller, control(cardTarget(place.id)), now).verdict;
             const runnable = candidates.filter((place) => verdictOn(place) === "run");
             const direct = runnable.find((place) => place.online) ?? runnable[0] ?? null;
-            const roomRuns = runs(graph, caller.memberId, roomNeed, now).verdict === "run";
+            const roomRuns = runs(graph, caller, roomNeed, now).verdict === "run";
             const requirements: Requirement[] = [roomNeed, ...zoneNeeds];
             // The caller already holds the Room: the Ask goes to the approver of a machine, or the call is refused.
             let askedPlace: PlaceCandidate | null = null;
@@ -878,7 +890,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               requirements.push(control(cardTarget(askedPlace.id)));
             }
             // Always through the gate: an unused approval with the approver's machine choice wins over `direct`.
-            const gated = await gateDeployEnsure(storage, caller.memberId, {
+            const gated = await gateDeployEnsure(storage, gateCaller(caller), {
               askKey: await config.askKey(),
               op: ENSURE_OP,
               text,
@@ -1524,14 +1536,15 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             throw new PluginError("refused", "Sign in to read what a recipe may use on this kitshn.");
           const graph = loadGraph(sql);
           const facts = config.context?.() ?? { zone: null, zones: [], trustedOwners: [] };
+          const passkey = context.caller.passkey;
           const rooms = cardRooms(graph)
-            .filter((room) => sees(graph, memberId, roomTarget(room.id), context.now))
+            .filter((room) => sees(graph, memberId, roomTarget(room.id), context.now, passkey))
             .map((room) => ({ id: room.id, name: room.name }));
           // The names of the identities and Member sets are part of the map, so a caller that does not see the Room
           // kitshn gets only everyone.
           const members = [
             { id: EVERYONE_MEMBER_ID, name: "everyone" },
-            ...(sees(graph, memberId, roomTarget(KITSHN_ROOM_ID), context.now)
+            ...(sees(graph, memberId, roomTarget(KITSHN_ROOM_ID), context.now, passkey)
               ? [...graph.members.values()]
                   .filter((member) => member.kind !== "leaf")
                   .map((member) => ({ id: member.id, name: member.name ?? member.id }))
@@ -1541,7 +1554,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           const stores: Record<string, { title: string; secrets: string[]; values: string[] }> = {};
           const plugins: Record<string, { schema: unknown; env: boolean; backup: boolean }> = {};
           for (const card of graph.cards.values()) {
-            if (!sees(graph, memberId, cardTarget(card.id), context.now)) continue;
+            if (!sees(graph, memberId, cardTarget(card.id), context.now, passkey)) continue;
             const keys = values.keys(card.id).filter((key) => !key.startsWith("preview:"));
             if (keys.length > 0)
               stores[card.id] = {
@@ -1641,7 +1654,9 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                 : recipeByRepo(sql, input.repo);
           // A recipe that the caller may not read answers as one that does not exist.
           const visible =
-            stored === null ? null : recipeFor(graph, context.caller.memberId, stored, context.now);
+            stored === null
+              ? null
+              : recipeFor(graph, context.caller.memberId, stored, context.now, context.caller.passkey);
           if (visible === null) throw new PluginError("not-found", "No stored recipe.");
           return visible;
         },
@@ -1661,7 +1676,9 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             .flatMap((row) => {
               const stored = recipeByRepoId(sql, row.scope_key);
               const visible =
-                stored === null ? null : recipeFor(graph, context.caller.memberId, stored, context.now);
+                stored === null
+                  ? null
+                  : recipeFor(graph, context.caller.memberId, stored, context.now, context.caller.passkey);
               return visible === null ? [] : [visible];
             })
             .map((stored) => ({

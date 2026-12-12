@@ -1507,6 +1507,14 @@ button.chip:hover .chip-tag {
   white-space: nowrap;
 }
 
+/* The toasts (primitives.css) rise above the pick bar and the phone pager, 8px clear of each. */
+body:has(.pager) {
+  --toast-bottom: calc(70px + env(safe-area-inset-bottom));
+}
+body:has(.pick-bar) {
+  --toast-bottom: calc(72px + env(safe-area-inset-bottom));
+}
+
 @media (hover: none) {
   .room-actions,
   .room-knob,
@@ -1519,6 +1527,10 @@ button.chip:hover .chip-tag {
 @media (max-width: 720px) {
   .pick-bar {
     bottom: calc(62px + env(safe-area-inset-bottom));
+  }
+  body:has(.pick-bar),
+  body:has(.who-dock) {
+    --toast-bottom: calc(120px + env(safe-area-inset-bottom));
   }
   /* Dock above the pager so the pill gets the full phone width and stays clear of the snapped Room tab and zoom tools. */
   .who-dock {

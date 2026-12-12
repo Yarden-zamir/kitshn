@@ -4300,6 +4300,32 @@ describe("deploy onboarding (Deploy machines, repo leaves, deploy.ensure_card)",
     expect(await inDb(object, (sql) => getCard(sql, "brand-new"))).toBeNull();
   });
 
+  it("counts the passkey of /op/passkey/deploy.ensure_card when the Wire needs one (K-1723)", async () => {
+    const object = await seed();
+    // bob controls `lab`, where `site` lives, only with a passkey.
+    const existing = { key: "site", driver: "cf-worker", hostnames: [], cardId: "site" };
+    expect((await op(object, "bob", "deploy.ensure_card", existing)).body.error?.code).toBe("passkey");
+    const passkey = await op(object, "bob", "deploy.ensure_card", existing, {
+      passkeyRoute: true,
+      passkeyApp: true,
+    });
+    expect(passkey.body).toMatchObject({ ok: true, data: { cardId: "site", created: false } });
+    // First deploy into `lab` also honors the passkey route.
+    const fresh = {
+      key: "fresh",
+      driver: "cf-worker",
+      hostnames: [],
+      cardId: "fresh",
+      suggest: { room: "lab" },
+    };
+    expect((await op(object, "bob", "deploy.ensure_card", fresh)).body.error?.code).toBe("passkey");
+    const created = await op(object, "bob", "deploy.ensure_card", fresh, {
+      passkeyRoute: true,
+      passkeyApp: true,
+    });
+    expect(created.body).toMatchObject({ ok: true, data: { cardId: "fresh", created: true } });
+  });
+
   it("creates a new cf-app card after an approved Ask, and reruns the waiting workflow run", async () => {
     const object = await seedDeploy();
     const input = { key: "app", driver: "cf-worker", hostnames: ["shop.example.com"] };
