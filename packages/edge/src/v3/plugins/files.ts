@@ -53,7 +53,7 @@ export const FilesData = Schema.Struct({
 });
 
 /** The addresses of a site: `hostnames`, else its one `hostname`. */
-const siteHostnames = (data: typeof FilesData.Type): readonly string[] =>
+export const siteHostnames = (data: typeof FilesData.Type): readonly string[] =>
   data.hostnames ?? (data.hostname === null || data.hostname === undefined ? [] : [data.hostname]);
 
 /** All objects of a card live under one prefix, which is also the target of its exposure. */

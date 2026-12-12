@@ -3,6 +3,7 @@
 // published link breaks at the cutover.
 import {
   EVERYONE_MEMBER_ID,
+  PLACE_EDGE_ID,
   atLeast,
   cardTarget,
   compileAccess,
@@ -143,13 +144,29 @@ function siteKeys(prefix: string, pathname: string): string[] {
   return last.includes(".") ? [`${prefix}${path}`] : [`${prefix}${path}`, `${prefix}${path}/index.html`];
 }
 
-/** The `file` or `site` card that owns a hostname, null for none, or `broken` when several claim it. */
+/**
+ * The edge `file` or `site` card that owns a hostname, null for none, or `broken` when several claim it. Matches
+ * `siteHostnames` of `files.ts` (`hostnames` wins when set, else `hostname`) and skips sites placed on a machine,
+ * whose daemon serves them over the tunnel instead of R2 / SiteDO.
+ */
 function cardOfHost(sql: SqlStorage, hostname: string): store.Card | null | { readonly broken: string } {
+  const host = hostname.toLowerCase();
   const rows = sql
     .exec<{ id: string }>(
-      `SELECT card_id AS id FROM card_capabilities WHERE capability = 'workload'
-       AND json_extract(config, '$.driver') IN ('file', 'site') AND lower(json_extract(config, '$.hostname')) = ?`,
-      hostname.toLowerCase(),
+      `SELECT cc.card_id AS id FROM card_capabilities cc
+       JOIN cards c ON c.id = cc.card_id
+       WHERE cc.capability = 'workload'
+         AND json_extract(cc.config, '$.driver') IN ('file', 'site')
+         AND (c.place_id IS NULL OR c.place_id = ?)
+         AND (
+           (json_type(cc.config, '$.hostnames') = 'array'
+            AND EXISTS (SELECT 1 FROM json_each(cc.config, '$.hostnames') WHERE lower(value) = ?))
+           OR (COALESCE(json_type(cc.config, '$.hostnames'), 'null') = 'null'
+               AND lower(json_extract(cc.config, '$.hostname')) = ?)
+         )`,
+      PLACE_EDGE_ID,
+      host,
+      host,
     )
     .toArray();
   if (rows.length > 1) return { broken: `several cards claim ${hostname}` };

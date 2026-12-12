@@ -876,6 +876,7 @@ function machines(context: ParityContext): Response {
 
 const LibraryBody = Schema.Struct({
   hostname: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  hostnames: Schema.optionalKey(Schema.Array(Schema.String)),
   size: Schema.optionalKey(Schema.Number),
 });
 
@@ -891,7 +892,12 @@ function library(context: ParityContext): Response {
         Schema.decodeUnknownOption(LibraryBody)(capabilityConfig(card, "workload")),
         () => ({}),
       );
-      const hostname = "hostname" in body ? (body.hostname ?? null) : null;
+      const hostname =
+        "hostnames" in body && body.hostnames !== undefined
+          ? (body.hostnames[0] ?? null)
+          : "hostname" in body
+            ? (body.hostname ?? null)
+            : null;
       return {
         id: card.id,
         look: cardLook(card),
