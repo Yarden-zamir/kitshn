@@ -1340,7 +1340,7 @@ describe("pruning", () => {
 });
 
 describe("state export", () => {
-  it("has every table but values, passes, secrets, offline_drops, action_schedules, capability_sync, deliveries, job_causes, value_expiry_state and command_receipts", () =>
+  it("excludes private values and operational state, including pending releases", () =>
     withDb((sql) => {
       putRoom(sql, room("team"));
       putCard(sql, card("store", "team"));
@@ -1361,6 +1361,8 @@ describe("state export", () => {
                 "job_causes",
                 "value_expiry_state",
                 "command_receipts",
+                "site_releases",
+                "site_heads",
               ].includes(name),
           )
           .toSorted(),

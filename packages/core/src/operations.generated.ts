@@ -808,6 +808,7 @@ export type BuiltinOperations = {
         readonly kind: "secret" | "value" | "literal";
         readonly optional: boolean;
       }>;
+      readonly releaseDigest?: string;
     };
     readonly output: {
       readonly cardId: string;
@@ -815,7 +816,6 @@ export type BuiltinOperations = {
       readonly placeId: string | null;
       readonly roomId: string | null;
       readonly skipped: globalThis.ReadonlyArray<string>;
-      readonly moved?: globalThis.ReadonlyArray<string>;
       readonly pendingMove?: { readonly from: "cf-worker" | "compose"; readonly note: string };
     };
   };
@@ -1786,6 +1786,354 @@ export type BuiltinOperations = {
       readonly vaultId?: string;
     };
     readonly output: { readonly changeId: string };
+  };
+  readonly "release.activate": {
+    readonly input: {
+      readonly cardId: string;
+      readonly revision: string;
+      readonly manifest?: {
+        readonly key: string;
+        readonly move: boolean;
+        readonly commit?: string;
+        readonly files: globalThis.ReadonlyArray<{
+          readonly path: string;
+          readonly sha256: string;
+          readonly contentType: string;
+        }>;
+        readonly hostnames?: globalThis.ReadonlyArray<string>;
+        readonly runsOn?:
+          string | globalThis.ReadonlyArray<string> | { readonly allOf: globalThis.ReadonlyArray<string> };
+        readonly active?: {
+          readonly state?: boolean;
+          readonly kv?: boolean;
+          readonly live?: boolean;
+          readonly hooks?: {
+            readonly [x: string]: {
+              readonly target:
+                | {
+                    readonly kind: "card";
+                    readonly cardId: string;
+                    readonly path: string;
+                    readonly method?: "POST" | "PUT" | "PATCH";
+                  }
+                | {
+                    readonly kind: "external";
+                    readonly urlStore: { readonly storeId: string; readonly key: string };
+                    readonly method?: "POST" | "PUT" | "PATCH";
+                  };
+              readonly envelope?: "kitshn" | "raw";
+              readonly delivery?: "sync" | "queue";
+              readonly maxAttempts?: number;
+              readonly rateLimit?: false | { readonly max: number; readonly windowSec: number };
+              readonly maxBodyBytes?: number;
+              readonly turnstile?:
+                false | { readonly secretStore: { readonly storeId: string; readonly key: string } };
+              readonly level?: "use" | "control";
+              readonly grantedBy?: string;
+            };
+          };
+          readonly collections?: {
+            readonly [x: string]: {
+              readonly rules?: {
+                readonly read?: "view" | "use" | "control" | "author" | "author | control" | "none";
+                readonly create?: "view" | "use" | "control" | "none";
+                readonly update?: "view" | "use" | "control" | "author" | "author | control" | "none";
+                readonly delete?: "view" | "use" | "control" | "author" | "author | control" | "none";
+              };
+              readonly indexes?: globalThis.ReadonlyArray<string>;
+            };
+          };
+          readonly queries?: {
+            readonly [x: string]: {
+              readonly level?: "view" | "use" | "control";
+              readonly sql: string;
+              readonly params?: globalThis.ReadonlyArray<string>;
+            };
+          };
+          readonly uploads?: {
+            readonly enabled: boolean;
+            readonly maxBytes?: number;
+            readonly maxTotalBytes?: number;
+            readonly read?: "view" | "use" | "control";
+            readonly create?: "use" | "control";
+            readonly delete?: "author" | "author | control" | "control";
+          };
+          readonly ops?: {
+            readonly [x: string]: {
+              readonly cardId: string;
+              readonly op: string;
+              readonly fixedInput?: { readonly [x: string]: Schema.Json };
+              readonly allowInputKeys?: globalThis.ReadonlyArray<string>;
+              readonly level?: "use" | "control";
+              readonly grantedBy?: string;
+            };
+          };
+          readonly inbound?: {
+            readonly [x: string]: {
+              readonly auth:
+                "wire" | { readonly secretStore: { readonly storeId: string; readonly key: string } };
+              readonly target:
+                | { readonly kind: "collection"; readonly collection: string }
+                | { readonly kind: "kv"; readonly key: string; readonly mode?: "put" | "patch" };
+              readonly maxBodyBytes?: number;
+              readonly rateLimit?: false | { readonly max: number; readonly windowSec: number };
+              readonly grantedBy?: string;
+            };
+          };
+          readonly notify?: {
+            readonly enabled: boolean;
+            readonly recipients: globalThis.ReadonlyArray<string>;
+            readonly level?: "use" | "control";
+            readonly rateLimit?: false | { readonly max: number; readonly windowSec: number };
+          };
+          readonly crons?: {
+            readonly [x: string]: {
+              readonly schedule: string;
+              readonly hook: string;
+              readonly payload?: Schema.Json;
+            };
+          };
+        };
+        readonly spa?: boolean;
+        readonly autoindex?: boolean;
+        readonly headers?: { readonly [x: string]: string };
+      };
+    };
+    readonly output: unknown;
+  };
+  readonly "release.bundle": {
+    readonly input: {
+      readonly cardId: string;
+      readonly revision: string;
+      readonly key: string;
+      readonly manifest: {
+        readonly key: string;
+        readonly move: boolean;
+        readonly commit?: string;
+        readonly files: globalThis.ReadonlyArray<{
+          readonly path: string;
+          readonly sha256: string;
+          readonly contentType: string;
+        }>;
+        readonly hostnames?: globalThis.ReadonlyArray<string>;
+        readonly runsOn?:
+          string | globalThis.ReadonlyArray<string> | { readonly allOf: globalThis.ReadonlyArray<string> };
+        readonly active?: {
+          readonly state?: boolean;
+          readonly kv?: boolean;
+          readonly live?: boolean;
+          readonly hooks?: {
+            readonly [x: string]: {
+              readonly target:
+                | {
+                    readonly kind: "card";
+                    readonly cardId: string;
+                    readonly path: string;
+                    readonly method?: "POST" | "PUT" | "PATCH";
+                  }
+                | {
+                    readonly kind: "external";
+                    readonly urlStore: { readonly storeId: string; readonly key: string };
+                    readonly method?: "POST" | "PUT" | "PATCH";
+                  };
+              readonly envelope?: "kitshn" | "raw";
+              readonly delivery?: "sync" | "queue";
+              readonly maxAttempts?: number;
+              readonly rateLimit?: false | { readonly max: number; readonly windowSec: number };
+              readonly maxBodyBytes?: number;
+              readonly turnstile?:
+                false | { readonly secretStore: { readonly storeId: string; readonly key: string } };
+              readonly level?: "use" | "control";
+              readonly grantedBy?: string;
+            };
+          };
+          readonly collections?: {
+            readonly [x: string]: {
+              readonly rules?: {
+                readonly read?: "view" | "use" | "control" | "author" | "author | control" | "none";
+                readonly create?: "view" | "use" | "control" | "none";
+                readonly update?: "view" | "use" | "control" | "author" | "author | control" | "none";
+                readonly delete?: "view" | "use" | "control" | "author" | "author | control" | "none";
+              };
+              readonly indexes?: globalThis.ReadonlyArray<string>;
+            };
+          };
+          readonly queries?: {
+            readonly [x: string]: {
+              readonly level?: "view" | "use" | "control";
+              readonly sql: string;
+              readonly params?: globalThis.ReadonlyArray<string>;
+            };
+          };
+          readonly uploads?: {
+            readonly enabled: boolean;
+            readonly maxBytes?: number;
+            readonly maxTotalBytes?: number;
+            readonly read?: "view" | "use" | "control";
+            readonly create?: "use" | "control";
+            readonly delete?: "author" | "author | control" | "control";
+          };
+          readonly ops?: {
+            readonly [x: string]: {
+              readonly cardId: string;
+              readonly op: string;
+              readonly fixedInput?: { readonly [x: string]: Schema.Json };
+              readonly allowInputKeys?: globalThis.ReadonlyArray<string>;
+              readonly level?: "use" | "control";
+              readonly grantedBy?: string;
+            };
+          };
+          readonly inbound?: {
+            readonly [x: string]: {
+              readonly auth:
+                "wire" | { readonly secretStore: { readonly storeId: string; readonly key: string } };
+              readonly target:
+                | { readonly kind: "collection"; readonly collection: string }
+                | { readonly kind: "kv"; readonly key: string; readonly mode?: "put" | "patch" };
+              readonly maxBodyBytes?: number;
+              readonly rateLimit?: false | { readonly max: number; readonly windowSec: number };
+              readonly grantedBy?: string;
+            };
+          };
+          readonly notify?: {
+            readonly enabled: boolean;
+            readonly recipients: globalThis.ReadonlyArray<string>;
+            readonly level?: "use" | "control";
+            readonly rateLimit?: false | { readonly max: number; readonly windowSec: number };
+          };
+          readonly crons?: {
+            readonly [x: string]: {
+              readonly schedule: string;
+              readonly hook: string;
+              readonly payload?: Schema.Json;
+            };
+          };
+        };
+        readonly spa?: boolean;
+        readonly autoindex?: boolean;
+        readonly headers?: { readonly [x: string]: string };
+      };
+    };
+    readonly output: unknown;
+  };
+  readonly "release.deploy": {
+    readonly input: {
+      readonly cardId: string;
+      readonly requestId?: string;
+      readonly manifest: {
+        readonly key: string;
+        readonly move: boolean;
+        readonly commit?: string;
+        readonly files: globalThis.ReadonlyArray<{
+          readonly path: string;
+          readonly sha256: string;
+          readonly contentType: string;
+        }>;
+        readonly hostnames?: globalThis.ReadonlyArray<string>;
+        readonly runsOn?:
+          string | globalThis.ReadonlyArray<string> | { readonly allOf: globalThis.ReadonlyArray<string> };
+        readonly active?: {
+          readonly state?: boolean;
+          readonly kv?: boolean;
+          readonly live?: boolean;
+          readonly hooks?: {
+            readonly [x: string]: {
+              readonly target:
+                | {
+                    readonly kind: "card";
+                    readonly cardId: string;
+                    readonly path: string;
+                    readonly method?: "POST" | "PUT" | "PATCH";
+                  }
+                | {
+                    readonly kind: "external";
+                    readonly urlStore: { readonly storeId: string; readonly key: string };
+                    readonly method?: "POST" | "PUT" | "PATCH";
+                  };
+              readonly envelope?: "kitshn" | "raw";
+              readonly delivery?: "sync" | "queue";
+              readonly maxAttempts?: number;
+              readonly rateLimit?: false | { readonly max: number; readonly windowSec: number };
+              readonly maxBodyBytes?: number;
+              readonly turnstile?:
+                false | { readonly secretStore: { readonly storeId: string; readonly key: string } };
+              readonly level?: "use" | "control";
+              readonly grantedBy?: string;
+            };
+          };
+          readonly collections?: {
+            readonly [x: string]: {
+              readonly rules?: {
+                readonly read?: "view" | "use" | "control" | "author" | "author | control" | "none";
+                readonly create?: "view" | "use" | "control" | "none";
+                readonly update?: "view" | "use" | "control" | "author" | "author | control" | "none";
+                readonly delete?: "view" | "use" | "control" | "author" | "author | control" | "none";
+              };
+              readonly indexes?: globalThis.ReadonlyArray<string>;
+            };
+          };
+          readonly queries?: {
+            readonly [x: string]: {
+              readonly level?: "view" | "use" | "control";
+              readonly sql: string;
+              readonly params?: globalThis.ReadonlyArray<string>;
+            };
+          };
+          readonly uploads?: {
+            readonly enabled: boolean;
+            readonly maxBytes?: number;
+            readonly maxTotalBytes?: number;
+            readonly read?: "view" | "use" | "control";
+            readonly create?: "use" | "control";
+            readonly delete?: "author" | "author | control" | "control";
+          };
+          readonly ops?: {
+            readonly [x: string]: {
+              readonly cardId: string;
+              readonly op: string;
+              readonly fixedInput?: { readonly [x: string]: Schema.Json };
+              readonly allowInputKeys?: globalThis.ReadonlyArray<string>;
+              readonly level?: "use" | "control";
+              readonly grantedBy?: string;
+            };
+          };
+          readonly inbound?: {
+            readonly [x: string]: {
+              readonly auth:
+                "wire" | { readonly secretStore: { readonly storeId: string; readonly key: string } };
+              readonly target:
+                | { readonly kind: "collection"; readonly collection: string }
+                | { readonly kind: "kv"; readonly key: string; readonly mode?: "put" | "patch" };
+              readonly maxBodyBytes?: number;
+              readonly rateLimit?: false | { readonly max: number; readonly windowSec: number };
+              readonly grantedBy?: string;
+            };
+          };
+          readonly notify?: {
+            readonly enabled: boolean;
+            readonly recipients: globalThis.ReadonlyArray<string>;
+            readonly level?: "use" | "control";
+            readonly rateLimit?: false | { readonly max: number; readonly windowSec: number };
+          };
+          readonly crons?: {
+            readonly [x: string]: {
+              readonly schedule: string;
+              readonly hook: string;
+              readonly payload?: Schema.Json;
+            };
+          };
+        };
+        readonly spa?: boolean;
+        readonly autoindex?: boolean;
+        readonly headers?: { readonly [x: string]: string };
+      };
+    };
+    readonly output: unknown;
+  };
+  readonly "release.upload": {
+    readonly input: { readonly cardId: string; readonly revision: string; readonly path: string };
+    readonly output: unknown;
+    readonly body: "bytes";
   };
   readonly "room.create": {
     readonly input: { readonly name: string; readonly parentRoomId: string | null };

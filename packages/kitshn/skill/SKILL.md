@@ -305,11 +305,11 @@ Put the features on `site()` next to `output`. Every field is optional.
 | `notify` | `/_kitshn/notify` | Web Push to fixed Members. |
 | `crons` | none | Scheduled calls of a hook (UTC). |
 
-`kitshn check` checks the fields with the same schema as the Worker, plus the rules that need no map: a cron names a hook of the site, an inbound webhook writes a collection of the site, and a kv target needs `kv: true`. The Worker checks the rest when `site.configure` runs: each card, store and Member exists.
+`kitshn check` checks the fields with the same schema as the Worker, plus the rules that need no map: a cron names a hook of the site, an inbound webhook writes a collection of the site, and a kv target needs `kv: true`. The Worker checks the rest when planning and activating a release or running `site.configure`. It checks that each card, store and Member exists.
 
-`site.configure` needs `control` on the site. A hook or an inbound webhook also needs `use` on each card and store that it reads. For an op button, `site.configure` checks `use` on the target card, and at each press the Member who configured the button must hold the button's op outright (with no Ask and no passkey). kitshn records who configured them; a delivery or button stops when that Member loses the access. If the deploy identity lacks a required grant, `site.configure` fails (exit 1); if its Wire carries `asks`, `site.configure` waits for approval and `kitshn deploy` exits 3 with the files already published. You can also turn on or edit every Active Site feature directly from the **Active Site** tab of a `site` card on the map.
+`site.configure` needs `control` on the site. A hook or an inbound webhook also needs `use` on each card and store that it reads. For an op button, `site.configure` checks `use` on the target card, and at each press the Member who configured the button must hold the button's op outright (with no Ask and no passkey). kitshn records who configured them; a delivery or button stops when that Member loses the access. A release needs the same grants. Missing grants fail the deploy (exit 1). If a Wire carries `asks`, the deploy waits for approval (exit 3) before publishing files. You can also turn on or edit every Active Site feature directly from the **Active Site** tab of a `site` card on the map.
 
-To disable an Active Site from its recipe after removing all other Active Site fields, keep `state: false` (a plain `site({ output })` with no Active Site fields skips `site.configure`) or use **Turn off Active Site** on the map.
+To disable an Active Site from its recipe after removing all other Active Site fields, keep `state: false` (a plain `site({ output })` with no Active Site fields keeps the current configuration) or use **Turn off Active Site** on the map.
 
 ### Personal checklist with an agent hook
 
@@ -480,7 +480,7 @@ kitshn records the change in History. Undo does not bring back earlier Actions: 
 ### What runs
 
 - **A command** on a machine: a shell command line. The event is in `$KITSHN_EVENT_JSON`, with `$KITSHN_DELIVERY_ID`, `$KITSHN_ATTEMPT` and `$KITSHN_CHECKPOINT`. Exit 0 is done; any other exit runs it again later.
-- **A function of your recipe** on a machine: `async (event, ctx) => ...` in `kitshn.recipe.ts`. The machine fetches the repo (branches and tags only, so a pull request from a fork never runs) and runs the function with Bun. Return `ack()`, `retry("1m")`, `snooze("10m")` (wait without spending an attempt) or `term("reason")`; returning nothing is `ack()`. Call `ctx.heartbeat(checkpoint)` in long work: it keeps a small JSON checkpoint for the next attempt (`ctx.checkpoint`), and answers `fenced` or `canceled` when you must stop. The repo card must be linked (`github.link_repo`).
+- **A function of your recipe** on a machine: `async (event, ctx) => ...` in `kitshn.recipe.ts`. The CLI pins the function to the full Git revision of the deploy. The machine runs that code with Bun on every attempt. A later push changes the event data only. Deploy again to change the function. If no branch or tag of the linked repo holds the revision, the callback stops. Return `ack()`, `retry("1m")`, `snooze("10m")` (wait without spending an attempt) or `term("reason")`; returning nothing is `ack()`. Call `ctx.heartbeat(checkpoint)` in long work: it keeps a small JSON checkpoint for the next attempt (`ctx.checkpoint`), and answers `fenced` or `canceled` when you must stop. The repo card must be linked (`github.link_repo`).
 - **An op**, with no machine: kitshn runs `{ op, input }` as you. It may not be an op that grants access, edits the map or reads secrets (the same list as an Active Site op button). An op that needs an approval does not run.
 
 A command or a function runs on a machine of `runOn` where you hold `exec.run`. `secrets` names vault cards whose keys it gets as variables, read under your Wires each time it runs and never written to disk.
@@ -524,7 +524,7 @@ export default defineApp(
 );
 ```
 
-`kitshn deploy` (and `kitshn apply`) keeps the subscriptions of the recipe in step, as the Member who deploys: it adds new names, changes changed ones, and removes the names that the recipe no longer holds. Each name is unique in the recipe, and `where.subject` defaults to the card of the app. Times are `30s`, `10m`, `2h` or `1d`.
+Both `kitshn deploy` and `kitshn apply` update your recipe subscriptions in one change. If a subscription fails validation or another deploy changes the set, the entire update fails. The CLI keeps subscriptions of skipped apps. Each edit cancels pending deliveries and asks active handlers of the previous version to stop. Each name is unique in the recipe, and `where.subject` defaults to the card of the app. Times are `30s`, `10m`, `2h` or `1d`.
 
 The policies: `concurrency` (`queue`, `cancel-previous` or `drop`, with `limit` and a payload `key`), `debounce`, `throttle`, `retry: { maxAttempts }` (default 4), `onLost` (what a machine that drops its run does: `wait-for-place`, `retry-elsewhere` or `fail`), `catchUp` (keep one run while every machine is offline), `startTimeout`, `timeout` (how long one run on a machine may take before the machine stops it and runs it again later: default `15m`, at most `1h`) and `notify` (`on-fail`, the default, pushes your devices when a run fails; `always` or `never`).
 

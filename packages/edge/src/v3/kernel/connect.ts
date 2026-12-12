@@ -493,7 +493,7 @@ const COMPOSE_DEPLOY_OP = "compose.deploy";
  * machine (`exec.run` or full control), as a host Action does (`actionGrants`); `control` on the card is not enough.
  */
 const HOST_COMMAND_OPS: ReadonlySet<string> = new Set(["service.apply"]);
-/** The short name of the bundle deploy of a machine driver, which only `deploy.start` opens. */
+/** The short name of the bundle deploy of a machine driver, which only `deploy.start` or `release.bundle` opens. */
 const DEPLOY_BUNDLE_OP = "deploy_bundle";
 /** The rollback of a Compose app, which gets its env from the stores when the caller sends none (#384). */
 const COMPOSE_ROLLBACK_OP = "compose.rollback";
@@ -1531,6 +1531,13 @@ export class ConnectBridge {
             ...base,
             output: Schema.Unknown,
             run: async (context) => {
+              if (
+                name === "site.release_ready" ||
+                name === "site.activate_release" ||
+                name === "compose.retire_release" ||
+                name === "compose.release_identity"
+              )
+                throw new PluginError("refused", "Only a Site release dispatches this operation.");
               if (configIssues.length > 0)
                 throw new PluginError(
                   "invalid",
@@ -1578,7 +1585,7 @@ export class ConnectBridge {
                 ? Promise.reject(
                     new PluginError(
                       "refused",
-                      `${name} runs only through deploy.start, which checks the hostnames, the preview and the Actions.`,
+                      `${name} runs only through ${name === "site.deploy_bundle" ? "release.bundle" : "deploy.start"}.`,
                     ),
                   )
                 : this.sessionOp(placeId, cardId, name, rawInput, {

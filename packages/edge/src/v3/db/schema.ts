@@ -325,6 +325,17 @@ export const TABLES = {
     depth INTEGER NOT NULL CHECK (depth >= 0)
   ) STRICT, WITHOUT ROWID`,
   // One row per accepted mutation. Do not persist the raw input, credentials or arbitrary driver output.
+  // The active pointer survives Card deletion for Undo until the Site purge.
+  site_heads: "CREATE TABLE IF NOT EXISTS site_heads(card_id TEXT PRIMARY KEY, revision TEXT NOT NULL)",
+  site_releases: `CREATE TABLE IF NOT EXISTS site_releases (
+    revision TEXT PRIMARY KEY,
+    card_id TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+    caller TEXT NOT NULL, request_id TEXT NOT NULL, manifest TEXT NOT NULL,
+    state TEXT NOT NULL CHECK(state IN ('staging','activating','routing','cleanup','confirmed')),
+    current INTEGER NOT NULL DEFAULT 0,
+    plan TEXT NOT NULL, files TEXT, activated TEXT, socket TEXT, routed_at INTEGER,data_ready INTEGER NOT NULL DEFAULT 0,
+    UNIQUE(caller,card_id,request_id)
+  )`,
   command_receipts: `CREATE TABLE IF NOT EXISTS command_receipts (
     scope TEXT PRIMARY KEY,
     id TEXT NOT NULL,
@@ -434,6 +445,8 @@ const LATER_TABLES: ReadonlySet<string> = new Set([
   "job_causes",
   "value_expiry_state",
   "command_receipts",
+  "site_releases",
+  "site_heads",
 ] satisfies TableName[]);
 
 /** `rooms` and `cards` as schema 1 made them, with the `public` column that schema 4 drops. */
@@ -748,6 +761,9 @@ const MIGRATIONS: ReadonlyArray<ReadonlyArray<string | ((sql: SqlStorage) => voi
   // The expiry stage that the alarm last announced for each key with an `expiresAt`. An older Worker ignores it.
   [TABLES.value_expiry_state],
   [
+    TABLES.site_heads,
+    TABLES.site_releases,
+    "CREATE UNIQUE INDEX IF NOT EXISTS site_current ON site_releases(card_id) WHERE current=1",
     migrateExecutions,
     ...graphInvalidation,
     // Every machine renewal checks open Session gates. Completed Jobs never contribute to this scan.

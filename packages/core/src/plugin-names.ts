@@ -28,6 +28,7 @@ export const EDGE_BUILT_IN_PLUGINS: readonly string[] = [
   "github",
   "cf-access",
   "deploy",
+  "release",
   "device",
   "backup",
   "plugins",

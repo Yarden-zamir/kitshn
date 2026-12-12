@@ -10,21 +10,6 @@ export function routeEvidence(graph: Graph, id: CardId, now: number) {
   });
 }
 
-/** The pointer and the command outcome change in the same transaction as the workload and data capabilities. */
-export function initReleases(sql: SqlStorage) {
-  sql.exec(`CREATE TABLE IF NOT EXISTS site_releases (
-    revision TEXT PRIMARY KEY,
-    card_id TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
-    caller TEXT NOT NULL, request_id TEXT NOT NULL, manifest TEXT NOT NULL,
-    state TEXT NOT NULL CHECK(state IN ('staging','activating','routing','cleanup','confirmed')),
-    current INTEGER NOT NULL DEFAULT 0,
-    plan TEXT NOT NULL, files TEXT, activated TEXT, socket TEXT, routed_at INTEGER,data_ready INTEGER NOT NULL DEFAULT 0,
-    UNIQUE(caller,card_id,request_id)
-  )`);
-  sql.exec("CREATE TABLE IF NOT EXISTS site_heads(card_id TEXT PRIMARY KEY, revision TEXT NOT NULL)");
-  sql.exec("CREATE UNIQUE INDEX IF NOT EXISTS site_current ON site_releases(card_id) WHERE current=1");
-}
-
 export type ReleaseRow = {
   revision: string;
   card_id: CardId;
@@ -70,7 +55,9 @@ export function observeSiteRoutes(
     const card = graph.cards.get(row.card_id);
     const local = retire === null && (!hostnames.length || lanCardsOf(graph).has(row.card_id));
     const verified =
-      card && (local || (settled && routesSite(plan, row.card_id, hostnames, edgeScript, row.socket)));
+      card &&
+      !plan.heldCards.has(row.card_id) &&
+      (local || (settled && routesSite(plan, row.card_id, hostnames, edgeScript, row.socket)));
     const evidence = verified ? routeEvidence(graph, row.card_id, now) : null;
     sql.exec(
       "UPDATE site_releases SET routed_at=CASE WHEN activated=? THEN ? ELSE NULL END WHERE revision=? AND current=1 AND state IN ('routing','cleanup') AND (routed_at IS NULL OR routed_at<=?)",

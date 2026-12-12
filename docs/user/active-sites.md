@@ -12,7 +12,7 @@ An Active Site is a `site` card with a small backend at `/_kitshn/*` on its own 
   - `everyone` with `view`: anyone reads. Members with a `use` Wire sign in at `/_kitshn/login` to write; `kitshn.login()` sends them there. A Wire that needs a passkey, such as the owner's Wire on the Room kitshn, also needs a passkey login: `/_kitshn/login` sends such a writer on to `/_kitshn/login/passkey`. A passkey login lasts 24 hours for the site's own routes (op buttons whose target Wire needs a passkey still require `/op/passkey` on the map). `kitshn.logout()` (`/_kitshn/logout`) signs out.
   - `everyone` with `use`: anyone writes. An anonymous visitor has no principal, so `author` rules and personal keys (`kv/me/*`) never match them.
   - No `everyone` Wire: the whole host is private behind Access.
-- `kitshn deploy` publishes the files, then sends the Active Site fields of the recipe with `site.configure`. A recipe with no Active Site field leaves the config of the card as it is.
+- `kitshn deploy` stages the files and activates the Active Site fields with the same release. A recipe with no Active Site field leaves the config of the card as it is.
 - On the edge, a new collection row and its `site.submitted` event share one transaction. A successful write confirms the row. [Event handlers](events.md) run separately.
 - If delivery to the kernel stops, the site retries with the original event ID and time. If the event budget runs out, the site resumes at midnight UTC. Machine sites and local previews publish no `site.submitted` events.
 - `kitshn try` runs the same routes on your computer with local data. See [Try it locally](#try-it-locally).
@@ -35,11 +35,11 @@ Put the features on `site()` next to `output`. Every field is optional.
 | `notify` | `/_kitshn/notify` | Web Push to fixed Members. |
 | `crons` | none | Scheduled calls of a hook (UTC). |
 
-`kitshn check` checks the fields with the same schema as the Worker, plus the rules that need no map: a cron names a hook of the site, an inbound webhook writes a collection of the site, and a kv target needs `kv: true`. The Worker checks the rest when `site.configure` runs: each card, store and Member exists.
+`kitshn check` checks the fields with the same schema as the Worker, plus the rules that need no map: a cron names a hook of the site, an inbound webhook writes a collection of the site, and a kv target needs `kv: true`. The Worker checks the rest when planning and activating a release or running `site.configure`. It checks that each card, store and Member exists.
 
-`site.configure` needs `control` on the site. A hook or an inbound webhook also needs `use` on each card and store that it reads. For an op button, `site.configure` checks `use` on the target card, and at each press the Member who configured the button must hold the button's op outright (with no Ask and no passkey). kitshn records who configured them; a delivery or button stops when that Member loses the access. If the deploy identity lacks a required grant, `site.configure` fails (exit 1); if its Wire carries `asks`, `site.configure` waits for approval and `kitshn deploy` exits 3 with the files already published. You can also turn on or edit every Active Site feature directly from the **Active Site** tab of a `site` card on the map.
+`site.configure` needs `control` on the site. A hook or an inbound webhook also needs `use` on each card and store that it reads. For an op button, `site.configure` checks `use` on the target card, and at each press the Member who configured the button must hold the button's op outright (with no Ask and no passkey). kitshn records who configured them; a delivery or button stops when that Member loses the access. A release needs the same grants. Missing grants fail the deploy (exit 1). If a Wire carries `asks`, the deploy waits for approval (exit 3) before publishing files. You can also turn on or edit every Active Site feature directly from the **Active Site** tab of a `site` card on the map.
 
-To disable an Active Site from its recipe after removing all other Active Site fields, keep `state: false` (a plain `site({ output })` with no Active Site fields skips `site.configure`) or use **Turn off Active Site** on the map.
+To disable an Active Site from its recipe after removing all other Active Site fields, keep `state: false` (a plain `site({ output })` with no Active Site fields keeps the current configuration) or use **Turn off Active Site** on the map.
 
 ## The client: `/_kitshn/sdk.js`
 
@@ -228,7 +228,7 @@ export default defineApp(
 - `compose.restart` needs `control` on `web`. The deploy identity (the Member who configures the button) must hold `compose.restart` outright on `web` with no Ask and no passkey. For an approval on each press by teammates, give the team a Wire on `web` with `ops: ["compose.restart"]`, level `control` and `asks` set to the Owner.
 - An Ask answers HTTP 202 with `{ status: "ask", askId, url }`. `url` is the Approval page on the kitshn admin host.
 - The button always targets its own `cardId`. `fixedInput` is input that the browser cannot change, and the browser can send only `allowInputKeys`.
-- An op button can never run an op of `wire.*`, `member.*`, `room.*`, `card.*`, `ask.*`, `pause.*`, `change.*`, `machine.*`, `backup.*`, `device.*`, `stores.*`, `clipboard.*`, `events.*`, `subscriptions.*` or `deliveries.*`, `files.drop_offline`, or an op that writes a capability: `secrets.*`, `values.*`, `actions.*`, `proxy.*`, `deploy.*`, `place.set_ingress`, `github.link_repo`, `site.configure`, `site.import`, `site.export` and `site.sql`. The caller must be signed in.
+- An op button can never run an op of `wire.*`, `member.*`, `room.*`, `card.*`, `ask.*`, `pause.*`, `change.*`, `machine.*`, `backup.*`, `device.*`, `stores.*`, `clipboard.*`, `events.*`, `subscriptions.*` or `deliveries.*`, `files.drop_offline`, or an op that writes a capability: `secrets.*`, `values.*`, `actions.*`, `proxy.*`, `deploy.*`, `release.*`, `place.set_ingress`, `github.link_repo`, `site.configure`, `site.import`, `site.export` and `site.sql`. The caller must be signed in.
 
 ### 4. Media gallery or drop box
 

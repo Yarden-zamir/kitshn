@@ -851,7 +851,7 @@ export type SiteHook = NonNullable<ActiveSite["hooks"]>[string];
 
 /**
  * Every file under `output`, except dot files, to a `site` card. Any Active Site field turns on its runtime at
- * `/_kitshn/*`; `kitshn deploy` sends them all with `site.configure`, so a field that the recipe drops goes off.
+ * `/_kitshn/*`; `kitshn deploy` binds them all to the release, so a field that the recipe drops goes off.
  * Without `card`, kitshn finds or makes the card of this repo and key: on `place-edge`, or with `runsOn` on a machine.
  */
 export const site = (

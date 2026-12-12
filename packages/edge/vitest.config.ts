@@ -29,6 +29,7 @@ export default defineConfig({
             miniflare: {
               // A copy of the date in wrangler.v3.jsonc: keep the two the same.
               compatibilityDate: "2026-10-20",
+              r2Buckets: ["RELEASE_BUCKET"],
               durableObjects: { KITSHN_V3: { className: "TestKitshnV3", useSQLite: true } },
             },
           }),

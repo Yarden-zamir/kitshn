@@ -44,6 +44,7 @@ import {
 } from "./plugins/cf-access.ts";
 import { cfAppPlugin, cloudflareApi } from "./plugins/cf-app.ts";
 import type { Plugin, PluginOff } from "./plugins/contract.ts";
+import { activeSiteRevision } from "./kernel/release-store.ts";
 import { deletePrefix, filesPlugin, r2Bucket, type Bucket } from "./plugins/files.ts";
 import { DROPS_PATH } from "kitshn/beam";
 import { sitePlugin } from "./plugins/site.ts";
@@ -299,7 +300,12 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
           })
         : off("cf-app", "CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID"),
       env.BUCKET
-        ? filesPlugin({ bucket: r2Bucket(env.BUCKET), cards, drops: this.dropQueue(sql) })
+        ? filesPlugin({
+            bucket: r2Bucket(env.BUCKET),
+            cards,
+            revision: (id) => activeSiteRevision(sql, id),
+            drops: this.dropQueue(sql),
+          })
         : off("files", "The R2 binding BUCKET"),
       ((sites) =>
         sites === undefined
@@ -392,6 +398,10 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
     return this.env.BUCKET ?? null;
   }
 
+  protected override releaseBucket() {
+    return this.env.BUCKET ?? null;
+  }
+
   protected override dropBucket(): Pick<Bucket, "delete"> | null {
     return this.env.BUCKET === undefined ? null : r2Bucket(this.env.BUCKET);
   }
@@ -437,7 +447,10 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
     const sites = this.env.SITE_DO;
     if (sites !== undefined) await sites.getByName(cardId).purgeAll();
     const bucket = this.env.BUCKET;
-    if (bucket !== undefined) await deletePrefix(r2Bucket(bucket), uploadsPrefix(cardId));
+    if (bucket !== undefined) {
+      await deletePrefix(r2Bucket(bucket), uploadsPrefix(cardId));
+      await deletePrefix(r2Bucket(bucket), "site-releases/" + cardId + "/");
+    }
   }
 
   protected override async syncSiteCrons(cardId: CardId, crons: readonly CronSchedule[]): Promise<void> {

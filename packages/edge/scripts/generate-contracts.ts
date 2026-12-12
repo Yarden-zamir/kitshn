@@ -25,6 +25,7 @@ import {
 } from "@kitshn/core";
 import { EDGE_BUILT_IN_PLUGINS } from "@kitshn/core/plugin-names";
 import { backups } from "../src/v3/kernel/backup.ts";
+import { releasePlugin } from "../src/v3/kernel/release.ts";
 import { deployPlugin } from "../src/v3/kernel/deploy.ts";
 import { devicePlugin } from "../src/v3/kernel/devices.ts";
 import { introspectionPlugins } from "../src/v3/kernel/introspect.ts";
@@ -53,6 +54,7 @@ const registry = createRegistry([
   actionsPlugin(inert),
   backups(inert).plugin,
   deployPlugin(inert),
+  releasePlugin(inert),
   devicePlugin({ storage: {} } as never),
   ...introspectionPlugins(inert),
 ]);

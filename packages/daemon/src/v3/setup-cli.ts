@@ -35,6 +35,7 @@ import {
   tunnelStateOf,
   windowsElevated,
 } from "../service.ts";
+import { skillText } from "kitshn/skill";
 import { checkSkill, installGlobalSkill, installRepoSkill } from "../skill.ts";
 import { ownSid } from "../winpipe.ts";
 import { runningV3Daemon } from "./machine-cli.ts";
@@ -400,16 +401,20 @@ async function serversCommand(asJson: boolean) {
   console.log("Share one with: kitshn share localhost:<port> --card <id> --hostname <name>");
 }
 
-/** K-618: `kitshn skill install [--repo]` and `kitshn skill check`. */
+/** K-618: `kitshn skill show`, `kitshn skill install [--repo]` and `kitshn skill check`. */
 function skillCommand(action: string | undefined, repo: boolean) {
   try {
-    if (action === "install")
+    if (action === "show") process.stdout.write(skillText());
+    else if (action === "install")
       console.log(repo ? installRepoSkill(process.cwd(), VERSION) : installGlobalSkill(homedir(), VERSION));
     else if (action === "check") {
       const result = checkSkill(homedir(), process.cwd(), VERSION);
       for (const line of result.lines) console.log(line);
       if (!result.ok) process.exit(1);
-    } else usage("name what to do with the skill:\n  kitshn skill install [--repo]\n  kitshn skill check");
+    } else
+      usage(
+        "name what to do with the skill:\n  kitshn skill show\n  kitshn skill install [--repo]\n  kitshn skill check",
+      );
   } catch (error) {
     fail(error instanceof Error ? error.message : String(error));
   }

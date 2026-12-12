@@ -3676,6 +3676,7 @@ describe("introspection ops (plugins.list, state.read, diagnostics.read)", () =>
       "state",
       "diagnostics",
       "deploy",
+      "release",
       "device",
       "proxy",
       "clipboard",

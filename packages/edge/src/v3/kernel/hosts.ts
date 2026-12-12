@@ -1,6 +1,13 @@
 // The hostnames that cards hold: in their body, or as a tunnel exposure that the daemon of their place reported
 // (connect.ts). Every comparison uses lowercase, as DNS does, so `App.example.com` cannot pass as a second hostname.
-import { addressConfigs, runsOn, type CardCapabilities, type CardId, type Graph } from "@kitshn/core";
+import {
+  workloadDriver,
+  addressConfigs,
+  runsOn,
+  type CardCapabilities,
+  type CardId,
+  type Graph,
+} from "@kitshn/core";
 import { Schema } from "effect";
 import { Service } from "../../../../daemon/src/v3/protocol.ts";
 import { CardIdSchema } from "../plugins/contract.ts";
@@ -104,7 +111,13 @@ function rawDaemonTunnels(
     );
   return rows.flatMap(({ placeId, plugin, blob }) =>
     decodeTunnels(JSON.parse(new TextDecoder().decode(blob)))
-      .filter((tunnel) => runsOn(graph, tunnel.cardId, placeId))
+      .filter((tunnel) => {
+        if (!runsOn(graph, tunnel.cardId, placeId)) return false;
+        // During a move both plugins can report the same card. Only its current driver owns this route.
+        const card = graph.cards.get(tunnel.cardId);
+        const driver = card && workloadDriver(card);
+        return !(plugin === "compose" && driver === "site") && !(plugin === "site" && driver === "compose");
+      })
       .map((tunnel) => ({
         ...tunnel,
         hostname: tunnel.hostname.toLowerCase(),

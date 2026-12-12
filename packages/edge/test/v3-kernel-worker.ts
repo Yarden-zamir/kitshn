@@ -1,4 +1,5 @@
-import { VERIFIERS, type CardId } from "@kitshn/core";
+import { activeSiteRevision } from "../src/v3/kernel/release-store.ts";
+import { jobSpecHash, VERIFIERS, type CardId } from "@kitshn/core";
 import { Schema } from "effect";
 import { KitshnV3 } from "../src/v3/kernel/do.ts";
 import { routeKernel, type Verify } from "../src/v3/kernel/router.ts";
@@ -94,6 +95,8 @@ export class FakeAccount {
   readonly call: CloudflareApi["call"] = async <T>(method: string, path: string) => {
     this.calls.push(`${method} ${path}`);
     if (this.fail !== null && path.includes(this.fail)) throw new Error(`Cloudflare refused ${path}`);
+    if (method === "GET" && path.endsWith("/deployments"))
+      return { deployments: [{ id: "deployment-one" }] } as T;
     if (method === "DELETE") return {} as T;
     if (method === "POST" && path.endsWith("/access/service_tokens")) {
       const n = ++this.made;
@@ -135,6 +138,8 @@ export class TestKitshnV3 extends KitshnV3 {
   readonly workerCalls: string[] = [];
   /** `<placeId> <cardId> <op> <input>` of each daemon call of a deploy op; a place that is not `online` refuses it. */
   readonly machineCalls: string[] = [];
+  siteRevision: string | null = null;
+  loseActivationReply = false;
   /** Runs inside each daemon call of a deploy op, as another op that lands while the call waits. */
   duringMachineCall: (() => void) | null = null;
 
@@ -147,11 +152,28 @@ export class TestKitshnV3 extends KitshnV3 {
         this.machineCalls.push(`${placeId} ${cardId} ${op} ${JSON.stringify(input)}`);
         this.duringMachineCall?.();
         if (!this.online.has(placeId)) throw new PluginError("offline", `${placeId} is offline.`);
+        const release = input as { revision: string };
+        if (op === "compose.release_identity") return { project: cardId, release: "v1" };
+        if (op === "site.release_ready") return { ready: release.revision };
+        if (op === "site.activate_release") {
+          this.siteRevision = release.revision;
+          if (this.loseActivationReply) {
+            this.loseActivationReply = false;
+            throw new PluginError("offline", "lost activation reply");
+          }
+          return { ...release, socket: "/site.sock" };
+        }
+        if (op === "site.releases")
+          return { staging: true, current: this.siteRevision, configDigest: await jobSpecHash(null) };
+        if (op === "compose.retire_release") return { retired: (input as { release: string }).release };
         return {};
       },
     };
   }
 
+  protected override releaseBucket() {
+    return (this.env as unknown as { RELEASE_BUCKET: R2Bucket }).RELEASE_BUCKET;
+  }
   protected override masterKey(): string {
     return TEST_MASTER_KEY;
   }
@@ -223,7 +245,7 @@ export class TestKitshnV3 extends KitshnV3 {
     const cards = sqlCards(sql);
     return [
       ...valuesPlugins(this.storesConfig(sql)!),
-      filesPlugin({ bucket: this.bucket, cards }),
+      filesPlugin({ bucket: this.bucket, cards, revision: (id) => activeSiteRevision(sql, id) }),
       cfAppPlugin({
         accountId: "acct",
         api: {

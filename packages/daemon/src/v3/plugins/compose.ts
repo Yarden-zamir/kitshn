@@ -59,6 +59,7 @@ import {
   recordFileOf,
   releaseFile,
   removeReleases,
+  stopProxy,
   rollout,
   withCardLock,
 } from "./compose-release.ts";
@@ -799,6 +800,37 @@ export function composePlugin({
             io.signal,
           );
           return { code, signal: null };
+        },
+      },
+      "compose.release_identity": {
+        mode: "call",
+        level: "control",
+        async run(context) {
+          const cardId = cardOf(context, "compose.release_identity");
+          return withCardLock(data, cardId, async () => ({
+            project: activeProjectOf(data, cardId),
+            release: record(cardId)?.activeRelease ?? null,
+          }));
+        },
+      },
+      "compose.retire_release": {
+        mode: "call",
+        level: "control",
+        async run(context) {
+          const cardId = cardOf(context, "compose.retire_release");
+          const { project, release } = decode(Schema.Struct({ project: Text, release: Text }), context.input);
+          return withCardLock(data, cardId, async () => {
+            const previous = record(cardId);
+            if (previous) {
+              if (previous.activeRelease !== release || activeProjectOf(data, cardId) !== project)
+                throw new Error("The Compose release changed.");
+              await must(runner, "docker compose down", [...compose(cardId, "down")]);
+              stopProxy(data, cardId);
+              rmSync(recordFile(cardId), { force: true });
+            }
+            onRemoved?.(cardId);
+            return { retired: release };
+          });
         },
       },
       "compose.remove": {

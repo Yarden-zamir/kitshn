@@ -73,8 +73,9 @@ import {
   type RepoPreviewPolicy,
 } from "../plugins/github.ts";
 import { RegistryError, createRegistry, type Registry } from "../plugins/registry.ts";
-import { sqlAllowedRuns, sqlCards, sqlCfKv, sqlValues } from "../plugins/sql.ts";
-import { retireWorker } from "../plugins/cf-app.ts";
+import { sqlAllowedRuns, sqlCards, sqlValues } from "../plugins/sql.ts";
+import { releasePlugin } from "./release.ts";
+import { pendingSiteRoutes } from "./release-store.ts";
 import {
   answerableAsks,
   answersAsk,
@@ -1333,6 +1334,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return null;
   }
 
+  /** Immutable Site artifacts. Staging needs both a conditional write and a complete inventory. */
+  protected releaseBucket(): Pick<R2Bucket, "list" | "put"> | null {
+    return null;
+  }
+
   /** The R2 bucket of offline drops (`files.drop_offline`). null: no files plugin, so no drop to delete. */
   protected dropBucket(): Pick<Bucket, "delete"> | null {
     return null;
@@ -1950,7 +1956,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       }),
     });
     const publish = (events: readonly Broadcast[]) => this.publish(events);
-    const deploy = deployPlugin({
+    const deployConfig: DeployPluginConfig = {
       sql,
       storage: this.ctx.storage,
       askKey: () => this.askKey(),
@@ -1972,11 +1978,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       },
       machinePlugins: (placeId) => this.bridge()?.report(placeId).plugins ?? [],
       reservedTargets: () => this.reservedTargets(),
-      retireWorker: async (cardId, script) => {
-        const account = this.accountApi();
-        if (account === null) throw new Error("this kitshn has no Cloudflare account");
-        await retireWorker(account, account.accountId, sqlCfKv(sql), cardId, script);
-      },
       redeploy: {
         env: async (cardId, caller) => {
           const env = await this.appEnvOf(cardId, caller);
@@ -1984,6 +1985,19 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         },
         machine: (cardId, placeId, caller, input) => this.machineRedeploy(cardId, placeId, caller, input),
         dispatch: (repoId, branch) => this.dispatchWorkflow(repoId, branch),
+      },
+    };
+    const deploy = deployPlugin(deployConfig);
+    const release = releasePlugin({
+      ...deployConfig,
+      account: () => this.accountApi(),
+      bucket: this.releaseBucket(),
+      applyData: async (cardId, active) => {
+        if (!active.live) await this.closeSiteSockets(cardId, false);
+        await this.syncSiteCrons(
+          cardId,
+          Object.entries(active.crons ?? {}).map(([name, cron]) => ({ name, schedule: cron.schedule })),
+        );
       },
     });
     const device = devicePlugin({
@@ -2016,7 +2030,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         this.webhookToken(cardId, actionName, grantedBy, nonce),
     });
     const backupJobs = this.backups();
-    const kernel = [...introspection, deploy, device, endpoint, clipboard, actions];
+    const kernel = [...introspection, deploy, release, device, endpoint, clipboard, actions];
     return backupJobs === null ? kernel : [...kernel, backupJobs.plugin];
   }
 
@@ -3473,6 +3487,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         continue;
       }
       forgetDeletedSite(sql, cardId);
+      sql.exec("DELETE FROM site_heads WHERE card_id=?", cardId);
       purged.push(cardId);
     }
     return purged;
@@ -3594,10 +3609,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const relay = await this.ensureRelayToken();
     const dispatched = captureCapabilitySync(sql, "cloudflare");
     const graph = loadGraph(sql);
+    const pending = pendingSiteRoutes(sql);
     const hookTokenIds = await this.ensureHookTokens(graph, now);
     let result: Awaited<ReturnType<typeof reconcileCloudflare>>;
     try {
       result = await reconcileCloudflare({
+        pending,
         sql,
         graph,
         registry: this.registry(),

@@ -1,4 +1,5 @@
 // The bridge from the graph and the plugin exposures (capability 3) to the single Cloudflare reconciler (WP2.2).
+import { observeSiteRoutes, pendingSiteRoutes } from "./release-store.ts";
 import { machinePlace, placeIngress, type Card, type CardId, type Graph } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import { HOSTNAME, type Service } from "../../../../daemon/src/v3/protocol.ts";
@@ -566,6 +567,7 @@ export function sessionsAccess(
 
 /** One reconciler run at `now`. With expired Wires it is the K-409 run, which also ends their Access sessions. */
 export async function reconcileCloudflare(input: {
+  readonly pending?: ReturnType<typeof pendingSiteRoutes>;
   readonly sql: SqlStorage;
   readonly graph: Graph;
   readonly registry: Registry;
@@ -577,7 +579,7 @@ export async function reconcileCloudflare(input: {
   /** K-414: the hook token id of each card that has one made (`hookTokenName`). */
   readonly hookTokenIds?: ReadonlyMap<string, string>;
 }): Promise<ReconcileResult & { heldCards: ReadonlyMap<CardId, string> }> {
-  const { sql, graph, registry, config, now, expired } = input;
+  const { sql, graph, registry, config, now, expired, pending = pendingSiteRoutes(sql) } = input;
   const exposures = exposuresOf(graph, registry, config, daemonTunnels(sql, graph));
   const tunnels = placedTunnels(sql, graph, config);
   const serviceTokenId = serviceTokenIds(sql, graph);
@@ -630,6 +632,15 @@ export async function reconcileCloudflare(input: {
   const admin = await reconcileAdmin(sql, graph, config, now);
   // K-1623: no daemon report changes the Access list, so the alarm reads it again. Known limit: a fixed delay with no
   // doubling, so a long Cloudflare outage costs one list call each minute. Revisit if that costs too many subrequests.
+  observeSiteRoutes(
+    sql,
+    pending,
+    graph,
+    plan,
+    config.edgeScript,
+    now,
+    result.settled && freshPasskey && admin && listed !== null && pauseModeOf(sql) === "off",
+  );
   const heldCards = plan.heldCards;
   if (freshPasskey && admin && (accessApps !== null || plan.heldTunnels.length === 0))
     return { ...result, heldCards };
