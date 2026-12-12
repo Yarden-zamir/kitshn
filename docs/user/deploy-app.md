@@ -1,0 +1,116 @@
+# Deploy an app from a repo
+
+Each app has a card in a Room. Wires on the card or its Room give Members `view`, `use` or `control`. A `view` Wire for `everyone` makes the app public. Check inherited Wires before you publish. If the app needs a visitor identity, [verify the Access JWT](app-identity.md).
+
+## Choose a recipe
+
+Put `kitshn.recipe.ts` at the repo root. For a static site, build the files into `dist` and publish that folder.
+
+```ts
+import { defineApp, site } from "kitshn";
+
+export default defineApp(site({ build: "npm ci && npm run build", output: "dist", hostname: true }));
+```
+
+| Need | Recipe |
+| --- | --- |
+| Static files or an [Active Site](active-sites.md) with shared data | `site({ output: "public" })` on the edge, or add `runsOn` for a machine |
+| Custom Worker code with optional assets, KV, Durable Objects or crons | `cfApp({ main: "src/worker.ts", compatibilityDate: "2026-01-01" })` on the edge |
+| Docker on a machine | `compose()` reads `compose.yaml` or `compose.yml` |
+| A process without Docker | `service({ command: ["bun", "server.ts"] })` on a machine |
+| [Commands or HTTPS checks](actions.md) on an existing card | `cardActions({ card, actions })` |
+| One file | `file({ path: "report.pdf" })` |
+| A TCP or UDP port on a machine | `ports({ hostname: "game", protocol: "tcp", port: 25565 })` |
+| A custom deployment | `plugin("nix", { flake: ".#app" }, { card: "server" })` calls `nix.deploy` |
+
+## Connect apps and supply values
+
+Use `defineApps` for up to ten named apps. Start each key with a lowercase letter. Use lowercase letters and digits. Both constructors accept a function of `{ zone, zones, repo }`.
+
+```ts
+import { action, cfApp, compose, defineApps, param, secret, value } from "kitshn";
+
+export default defineApps(({ repo }) => {
+  const web = compose({
+    runsOn: "place:docker",
+    suggest: { room: "Apps" },
+    previews: { limits: { cpus: 2, memory: "1g" } },
+    env: {
+      DB_PASSWORD: secret.string({ minLength: 16, preview: "override" }),
+      MAIL_PASS: secret.string({ from: "shared-smtp", key: "SMTP_PASS", optional: true, preview: false }),
+      LOG_LEVEL: value.oneOf(["debug", "info"], { default: "info", preview: "debug" }),
+    },
+    actions: {
+      migrate: action({
+        title: "Migrate",
+        level: "control",
+        service: "app",
+        params: { version: param.int({ min: 1, max: 999 }) },
+        run: ({ version }) => ["bin/migrate", `--to=${version}`],
+      }),
+    },
+  });
+  const api = cfApp({
+    main: "src/worker.ts",
+    compatibilityDate: "2026-01-01",
+    hostname: `${repo.slug}-api`,
+    needs: [web],
+  });
+  return { web, api };
+});
+```
+
+- `needs` puts `web` first. If it fails or needs approval, `api` waits for another deploy.
+- `hostname: true` on a site or Worker uses the repo slug plus the app key, except for `app`. Without it or an explicit name, neither gets its own address. Compose uses that default name automatically. A label gets the zone suffix. A full hostname stays as written.
+- Keep secret values out of recipes. For each `env` key, kitshn checks `from`, bound stores, `<cardId>-secrets` or `<cardId>-values`, the `KITSHN_<KEY>` GitHub parameter, then the default. A secret has no default. `preview: "override"` requires a separate preview value. `preview: false` excludes the secret.
+- Name each required key in the Compose service, for example `environment: [DB_PASSWORD]`. Workers receive secrets as secret bindings.
+- Mount `${KITSHN_SOCKET_DIR}` and serve HTTP on `default.sock` there, or set `port` in the recipe. With `strategy: "blue-green"` and a port, listen on `${KITSHN_PORT}`. Both slots share named volumes. Avoid a fixed `container_name`.
+- For a Compose backup, declare `backup: { service: "app", dump: ["sqlite3", "/data/app.db", ".backup /data/dump.db"] }`. Confirm that the administrator enabled backups and verify the result with `backup.list`.
+
+## Check before you deploy
+
+The CLI executes the recipe with Node 24 or later. Read unfamiliar recipes and build scripts first. The CLI supplies the `kitshn` module. In a CommonJS repo, name imported TypeScript helpers `*.recipe.ts` or `*.mts`.
+
+```sh
+kitshn types
+kitshn check
+kitshn try --app web --check
+kitshn check --server "$KITSHN_SERVER"
+```
+
+`kitshn types` writes `kitshn-env.d.ts`. Add `--server "$KITSHN_SERVER"` for names and keys from your installation. Keep private names out of public repos. `check` validates the recipe locally. With `--server` it also checks key sources and shows the stored recipe diff. `try` uses local values from `.env.local` or `--env`. Omit `--app web` for a single app.
+
+## Deploy with GitHub Actions
+
+Save this as `.github/workflows/kitshn.yml`. Replace the example server. Grant the workflow only the secrets it needs.
+
+```yaml
+on:
+  push:
+  pull_request:
+    types: [opened, synchronize, reopened, closed]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  kitshn:
+    uses: Yarden-zamir/kitshn/.github/workflows/kitshn-deploy.yml@main
+    with:
+      server: https://kitshn.example.com
+```
+
+1. Install the kitshn GitHub App and allow the repo owner on your server. The workflow uses GitHub OIDC and skips forks.
+2. Deploy production first. A push needs a trusted ref for production. The defaults are `main`, `master` and tags. Check the repo card’s `trustedRefs` and the recipe’s `branch` filter.
+3. If kitshn refuses a new `repo:<owner/name>` Member, check its Wires and sets. Ask an owner for the required grant. Retry the workflow after the grant.
+4. For Compose, Workers and sites, omit `card` to find or create the card by repo and app key. Review the first deploy’s `/ask` link. Check the Room, machine, keys and each suggested Wire. Approval can restart the workflow and grant the repo `control` on the card. An explicit `card` needs that grant in advance.
+5. Verify the result in the workflow and open the app. Use `previews: true` for pull request previews. Use `previews.stores` to swap stores or exclude one with `null`. Closing the pull request tears down its preview. For local deployment to an explicit card, use `kitshn deploy --app web`.
+
+## Recover a deploy
+
+- If a key fails validation, check its source and preview policy. After a store change, `kitshn redeploy web-prod` refreshes the values. A GitHub parameter can require another workflow dispatch.
+- For a machine build, check that the daemon is online. Read `kitshn logs web-prod --tail 50` and `kitshn stats web-prod`. A failed blue-green health check leaves the old slot active. Check the route and `healthcheck.timeoutMs`.
+- To restart Compose without a rebuild, use `kitshn restart web-prod`. To restore the previous release, use `kitshn rollback web-prod`. Verify the app again. For a machine site use `kitshn op site.rollback '{"cardId":"docs-card"}'`.
+- Before you [move a Worker or Compose app to a site](places.md#move-an-app-to-a-site), export data and close previews. Keep the app key and omit `card`. The move can permanently delete Worker KV and Durable Object data.
