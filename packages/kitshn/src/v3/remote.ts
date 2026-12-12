@@ -1403,7 +1403,12 @@ export async function logsLive(
   const key = await sessionKey();
   const data = await callData(remote.client, name, { cardId, key: key.thumbprint });
   if (isRecord(data) && data["kind"] === "session") {
-    const session = await openSession(remote, grantOf(name, data), key, route ?? (await sessionRoute(remote)));
+    const session = await openSession(
+      remote,
+      grantOf(name, data),
+      key,
+      route ?? (await sessionRoute(remote)),
+    );
     return runJobSession(remote.io, session, false);
   }
   if (isRecord(data) && typeof data["url"] === "string" && data["url"].startsWith("wss://")) {

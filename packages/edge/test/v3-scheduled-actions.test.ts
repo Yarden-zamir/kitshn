@@ -678,7 +678,8 @@ describe("overlapping runs of one Action", () => {
   const until = async (check: () => boolean) => {
     for (let i = 0; i < 300 && !check(); i++) await new Promise((resolve) => setTimeout(resolve, 10));
   };
-  const count = (messages: Message[], type: string) => messages.filter((message) => message.type === type).length;
+  const count = (messages: Message[], type: string) =>
+    messages.filter((message) => message.type === type).length;
 
   it("forbid: a run that comes while the daemon starts the last one skips it", async () => {
     const hold = holding("job-start");

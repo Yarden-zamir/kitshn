@@ -604,13 +604,7 @@ export async function runTriggers(
   await Promise.allSettled(
     rows.map(async (row) => {
       const cardId = row.card_id as CardId;
-      record(
-        sql,
-        cardId,
-        row.action_name,
-        await runOne(deps, cardId, row.action_name, now, trigger),
-        now,
-      );
+      record(sql, cardId, row.action_name, await runOne(deps, cardId, row.action_name, now, trigger), now);
     }),
   );
 }
@@ -865,7 +859,8 @@ async function runOne(
 }
 
 /** A Job that `replace` or `jobs.stop` stops already: its exit reads as `canceled`. */
-const stopping = (job: { readonly progress: Json | null }) => isObject(job.progress) && job.progress["stopped"] === true;
+const stopping = (job: { readonly progress: Json | null }) =>
+  isObject(job.progress) && job.progress["stopped"] === true;
 
 /** The `cause` field of a Job caller, which a run with no cause leaves out. */
 const causeOf = (cause: JobCause | null | undefined) =>

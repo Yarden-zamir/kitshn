@@ -1237,7 +1237,13 @@ export async function gateDeployEnsure(
     ask: options.noAsk ? { ...NO_ASK_HINT, noAsk: true } : NO_ASK_HINT,
     plugin: null,
   };
-  const verdict = askableVerdict(graph, { caller: memberId, passkey }, options.requirements, options.askable ?? [], options.now);
+  const verdict = askableVerdict(
+    graph,
+    { caller: memberId, passkey },
+    options.requirements,
+    options.askable ?? [],
+    options.now,
+  );
   if (verdict.verdict === "refuse") throw refusal(graph, memberId, verdict, options.op, options.now);
   if (options.noAsk && verdict.verdict === "ask") throw new OpFailure("refused", NO_ASK_MESSAGE);
   const approval = unusedApproval(sql, { caller: memberId, op: options.op, argsHash: hash }, options.now);
@@ -1297,8 +1303,7 @@ function askableVerdict(
   if (!verdict.missing.every(({ requirement }) => askable.includes(requirement))) return verdict;
   const lacking = verdict.missing.map(({ requirement }) => requirement);
   const rest = requirements.filter((requirement) => !lacking.includes(requirement));
-  const others =
-    rest.length === 0 ? null : evaluateRule(graph, { caller, passkey, requirements: rest }, now);
+  const others = rest.length === 0 ? null : evaluateRule(graph, { caller, passkey, requirements: rest }, now);
   if (others?.verdict !== "ask") return verdict;
   const approvers = [...new Set(others.pending.flatMap((entry) => entry.approvers))];
   return {

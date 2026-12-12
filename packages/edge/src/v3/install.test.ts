@@ -384,7 +384,10 @@ describe("a new install with KITSHN_GITHUB_WEBHOOK_SECRET (K-2118)", () => {
 });
 
 describe("a bootstrap on an account with more than 50 zones", () => {
-  const others = Array.from({ length: 50 }, (_, index) => ({ id: `other-${index}`, name: `other${index}.com` }));
+  const others = Array.from({ length: 50 }, (_, index) => ({
+    id: `other-${index}`,
+    name: `other${index}.com`,
+  }));
   const page = (result: unknown, page: number) => ({ ...ok(result), result_info: { page, total_pages: 2 } });
   const { run, plain } = bootstrap({
     ...freshRoutes,
@@ -409,7 +412,9 @@ describe("a bootstrap where an Access application fails", () => {
   it("stops before it writes the Worker", () => {
     expect(run.status).toBe(1);
     expect(run.stderr).toContain(`the Access application "Corp SSO" already covers ${HOST}/connect`);
-    expect(calls.filter(({ method, path }) => method !== "GET" && path.includes("/workers/scripts/"))).toEqual([]);
+    expect(
+      calls.filter(({ method, path }) => method !== "GET" && path.includes("/workers/scripts/")),
+    ).toEqual([]);
   });
 });
 

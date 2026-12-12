@@ -418,7 +418,11 @@ export async function pumpJob(session: Session, io: JobIo): Promise<JobExit> {
 }
 
 /** Sends `source` on stream 0, then its `close`. Rejects only when the source fails; it never resolves. */
-async function sendStdin(session: Session, source: AsyncIterable<Uint8Array>, stop: AbortSignal): Promise<never> {
+async function sendStdin(
+  session: Session,
+  source: AsyncIterable<Uint8Array>,
+  stop: AbortSignal,
+): Promise<never> {
   const iterator = source[Symbol.asyncIterator]();
   // Ends a read that waits for input that will never matter, such as a terminal after the Job ended.
   stop.addEventListener("abort", () => void iterator.return?.().catch(() => {}), { once: true });

@@ -4259,7 +4259,10 @@ describe("deploy onboarding (Deploy machines, repo leaves, deploy.ensure_card)",
     // bob controls `lab`, where `site` lives, only with a passkey.
     const input = { key: "site", driver: "cf-worker", hostnames: [], cardId: "site" };
     expect((await op(object, "bob", "deploy.ensure_card", input)).body.error?.code).toBe("passkey");
-    const passkey = await op(object, "bob", "deploy.ensure_card", input, { passkeyRoute: true, passkeyApp: true });
+    const passkey = await op(object, "bob", "deploy.ensure_card", input, {
+      passkeyRoute: true,
+      passkeyApp: true,
+    });
     expect(passkey.body).toMatchObject({ ok: true, data: { cardId: "site", created: false } });
   });
 

@@ -406,9 +406,16 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
 
   const ENSURE_OP = `${DEPLOY_PLUGIN}.ensure_card`;
   // The passkey of the call counts (K-1723): a Wire that needs one covers a call through `/op/passkey/*`.
-  const gateCaller = (caller: PluginCaller) => ({ memberId: caller.memberId, passkey: caller.passkey ?? false });
+  const gateCaller = (caller: PluginCaller) => ({
+    memberId: caller.memberId,
+    passkey: caller.passkey ?? false,
+  });
   const runs = (graph: Graph, caller: PluginCaller, requirement: Requirement, now: number) =>
-    evaluateRule(graph, { caller: caller.memberId, passkey: caller.passkey ?? false, requirements: [requirement] }, now);
+    evaluateRule(
+      graph,
+      { caller: caller.memberId, passkey: caller.passkey ?? false, requirements: [requirement] },
+      now,
+    );
   const control = (target: ReturnType<typeof cardTarget> | ReturnType<typeof roomTarget>): Requirement => ({
     ...target,
     level: "control",
