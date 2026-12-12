@@ -811,6 +811,13 @@ describe("Site release recovery", () => {
     const object = await seed();
     const input = toSite("web", ["web.example.com"]);
     const first = await publish(object, ana, input);
+    for (const [action, fields] of [
+      ["card.delete", {}],
+      ["card.remove_capability", { capability: "workload" }],
+    ] as const) {
+      const denied = await op(object, ana, action, { cardId: "web", ...fields });
+      expect(denied.body.error?.message).toContain("Finish Site cleanup");
+    }
     const next = () => op(object, ana, "release.deploy", { ...input, requestId: "next" });
     expect((await next()).body.error?.code).toBe("refused");
     await routed(object, "web");
@@ -900,6 +907,26 @@ describe("Site release recovery", () => {
     expect(await inDb(object, (sql) => getCard(sql, "web")?.capabilities.data?.config)).toMatchObject({
       kv: true,
     });
+  });
+
+  it("reserves a legacy Site id after separate workload and card removal", async () => {
+    const object = await seed();
+    await inDb(object, (sql) =>
+      putCard(
+        sql,
+        card("legacy", {
+          roomId: "deployments",
+          placeId: PLACE_EDGE_ID,
+          capabilities: { workload: { driver: "site", hostnames: ["legacy.example.com"] } },
+        }),
+      ),
+    );
+    expect(
+      (await op(object, ana, "card.remove_capability", { cardId: "legacy", capability: "workload" })).body.ok,
+    ).toBe(true);
+    expect((await op(object, ana, "card.delete", { cardId: "legacy" })).body.ok).toBe(true);
+    const recreate = await op(object, other, "deploy.ensure_card", discover("legacy", ["other.example.com"]));
+    expect(recreate.body.error?.code).toBe("refused");
   });
 
   it("blocks preview recreation during retention and while the purge owns the data", async () => {

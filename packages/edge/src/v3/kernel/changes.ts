@@ -25,6 +25,7 @@ import {
 } from "@kitshn/core/client";
 import * as store from "../db/store.ts";
 import { deleteCardSiteMeta } from "./site-meta.ts";
+import { hasPendingRetirement } from "./release-store.ts";
 import { canRestoreSite, trackSiteCard } from "./site-retention.ts";
 
 const Id = Schema.String;
@@ -213,6 +214,13 @@ export class Writer {
       this.#capabilities.set(id, entry);
       this.#seen.add(rowKey(entry));
       this.patch.push(entry);
+    }
+    if (key === "workload") {
+      // Keep a detached legacy Site's id reserved. Undo restores the old unversioned content path.
+      if (after?.config["driver"] === "site")
+        this.#sql.exec("DELETE FROM site_heads WHERE card_id=? AND revision='detached'", cardId);
+      else if (this.#capabilities.get(id)?.before?.config["driver"] === "site" && after === null)
+        this.#sql.exec("INSERT OR IGNORE INTO site_heads(card_id,revision) VALUES (?, 'detached')", cardId);
     }
     if (rulesOf(key).externalSync)
       store.markCapabilityDesired(this.#sql, cardId, key, after?.version ?? null);
@@ -435,6 +443,15 @@ export function undoProblem(
   patch: readonly RowPatch[],
   rulesFor: (key: CapabilityKey) => CapabilityRules,
 ): string | null {
+  for (const entry of patch) {
+    const remove =
+      entry.table === "cards" && entry.before === null
+        ? entry.id
+        : entry.table === "card_capabilities" && entry.capability === "workload" && entry.before === null
+          ? entry.cardId
+          : null;
+    if (remove !== null && hasPendingRetirement(sql, remove)) return "finish Site cleanup first";
+  }
   for (const entry of patch)
     if (entry.table === "cards" && entry.before === null && store.valueKeys(sql, entry.id).length > 0)
       return `it deletes ${entry.id}, which holds keys. Delete its keys first`;

@@ -3,6 +3,9 @@
 import { createHmac } from "node:crypto";
 import {
   canonicalJson,
+  childrenOf,
+  type OpInput,
+  type Member,
   effectiveAudience,
   isActive,
   asTarget,
@@ -44,6 +47,7 @@ import {
 } from "@kitshn/core";
 import { Schema } from "effect";
 import * as store from "../db/store.ts";
+import { automaticMemberships } from "../db/schema.ts";
 import { cardTitle, nameOf } from "./graph.ts";
 import { PluginError } from "../plugins/contract.ts";
 import { matchingPlaces, runOnText, type PlaceCandidate, type PlaceRuntimeInfo } from "./placement.ts";
@@ -592,6 +596,104 @@ const affectedTargets = (graph: Graph, spec: AskSpec, requirements: readonly Req
   return [...targets.values()];
 };
 
+// A change to a leaf also affects every identity and nested set above it. Include new
+// parents on recheck, even if they have no direct edge to the original subject.
+function membershipContext(graph: Graph, subjects: readonly string[], now: number) {
+  const ids = new Set(subjects);
+  const parents = new Map<string, MemberId[]>();
+  for (const member of graph.members.values())
+    for (const child of childrenOf(member)) {
+      const list = parents.get(child) ?? [];
+      list.push(member.id);
+      parents.set(child, list);
+    }
+  for (const id of ids) for (const parent of parents.get(id) ?? []) ids.add(parent);
+  return {
+    members: [...ids].map((id) => graph.members.get(id as MemberId)),
+    wires: [...graph.wires.values()].filter(
+      (wire) => isActive(wire, now) && (ids.has(wire.who) || (wire.asks !== null && ids.has(wire.asks))),
+    ),
+  };
+}
+
+/** Describe changes to each Wire, including alternate membership paths and approval duties. */
+export function memberReview(
+  sql: SqlStorage,
+  graph: Graph,
+  input: OpInput<"member.set"> | OpInput<"member.delete">,
+  now: number,
+) {
+  const id = input.memberId ?? (crypto.randomUUID() as MemberId);
+  const before = graph.members.get(id);
+  const next = "kind" in input ? input : null;
+  const effects: string[] = [];
+  const children = next?.kind === "identity" ? next.leafIds : next?.kind === "set" ? next.memberIds : [];
+  const previous = before ? childrenOf(before) : [];
+  const auto = new Set(
+    next?.kind === "leaf" ? automaticMemberships(sql, next.verifier, next.externalId) : [],
+  );
+  const subjects = [...new Set([...(input.memberId ? [id] : []), ...previous, ...children, ...auto])];
+  const name = (key: MemberId) => showValue(nameOf(graph, key));
+  for (const child of previous)
+    if (!children.includes(child)) effects.push("Remove " + name(child) + " from " + name(id));
+  for (const child of children)
+    if (!previous.includes(child)) effects.push("Add " + name(child) + " to " + showValue(next!.name));
+  const login = (leaf: Pick<Extract<Member, { kind: "leaf" }>, "verifier" | "externalId">) =>
+    leaf.verifier + " " + showValue(leaf.externalId);
+  const oldLogin = before?.kind === "leaf" ? login(before) : null;
+  const newLogin = next?.kind === "leaf" ? login(next) : null;
+  if (oldLogin !== newLogin) effects.push("Sign-in · " + (oldLogin ?? "none") + " → " + (newLogin ?? "none"));
+  if (next === null)
+    effects.push("Delete " + name(id) + " and its direct Wires and requests. Undo cannot restore requests.");
+  const members = new Map(graph.members);
+  members.delete(id);
+  if (next?.kind === "leaf")
+    members.set(id, {
+      kind: "leaf",
+      id,
+      name: next.name,
+      verifier: next.verifier,
+      externalId: next.externalId,
+    });
+  if (next?.kind === "set") members.set(id, { kind: "set", id, name: next.name, memberIds: children });
+  if (next?.kind === "identity")
+    members.set(id, { kind: "identity", id, name: next.name, leafIds: children });
+  for (const group of members.values()) {
+    if (group.kind !== "set" || group.managedBy?.plugin !== "kernel") continue;
+    const memberIds = group.memberIds.filter((child) => child !== id);
+    if (auto.has(group.id)) memberIds.push(id);
+    members.set(group.id, { ...group, memberIds });
+  }
+  const logins = (all: ReadonlyMap<MemberId, Member>, root: MemberId) => {
+    const result = new Set<string>();
+    const visit = new Set([root]);
+    for (const key of visit) {
+      const member = all.get(key);
+      if (member?.kind === "leaf") result.add(login(member));
+      else if (member) for (const child of childrenOf(member)) visit.add(child);
+    }
+    return result;
+  };
+  for (const wire of membershipContext(graph, subjects, now).wires) {
+    const describe = (key: MemberId, duty: boolean) => {
+      const prior = logins(graph.members, key);
+      const after = logins(members, key);
+      const detail =
+        (duty ? "approval duty for " + name(wire.who) + " · " : "") +
+        permission(graph, wire) +
+        " on " +
+        label(graph, wire) +
+        " via " +
+        name(key);
+      for (const who of prior) if (!after.has(who)) effects.push(who + " loses " + detail);
+      for (const who of after) if (!prior.has(who)) effects.push(who + " gains " + detail);
+    };
+    describe(wire.who, false);
+    if (wire.asks) describe(wire.asks, true);
+  }
+  return { subjects, effects };
+}
+
 /** Include the identities and conditions of access that changes, and the actual content revision of each target.
  * Never send this material to clients. A deploy answer also binds its chosen Room, recipients and machine. */
 export function reviewKey(
@@ -644,6 +746,9 @@ export function reviewKey(
     approver: ask.approver,
     targets,
     members,
+    ...(spec.op === "member.set" || spec.op === "member.delete"
+      ? { membership: membershipContext(graph, subjects, now) }
+      : {}),
     requirements,
     run: spec.run,
     oneUse: spec.oneUse,

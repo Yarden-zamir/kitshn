@@ -594,6 +594,46 @@ describe("Asks", () => {
     expect((await op(object, "ana", "ask.answer", { askId, answer: "revoke" })).status).toBe(403);
     expect(await inDb(object, (sql) => wireIds.map((id) => getWire(sql, id)?.id))).toEqual(wireIds);
   });
+  it("shows transferred access and approval duties and binds nested Wires to a Member edit", async () => {
+    const object = await seed();
+    await inDb(object, (sql) => {
+      putWire(
+        sql,
+        wire("edit", { targetId: KITSHN_ROOM_ID, who: "agent", asks: "ana", ops: ["member.set"] }),
+      );
+      putMember(sql, { id: "crew", kind: "set", body: { name: "crew" } });
+      addMemberEdge(sql, "crew", "bob");
+      putWire(sql, wire("crew-access", { who: "crew", level: "view" }));
+      putWire(sql, wire("duty", { who: "ci", asks: "crew", level: "use" }));
+    });
+    const input = {
+      memberId: "bob",
+      kind: "leaf",
+      verifier: "person",
+      externalId: "new@example.com",
+      name: "bob",
+    };
+    const askId = (await op(object, "agent", "member.set", input)).body.askId!;
+    const effects = (await op(object, "ana", "ask.read", { askId })).body.data?.effects;
+    expect(effects).toEqual(
+      expect.arrayContaining([
+        "Sign-in · person bob@example.com → person new@example.com",
+        "person bob@example.com loses control with passkey on lab via bob",
+        "person new@example.com gains view on team via crew",
+        "person new@example.com gains approval duty for ci · use with approval from crew on team via crew",
+      ]),
+    );
+    expect((await op(object, "agent", "ask.read", { askId })).body.data?.effects).toEqual([]);
+    await inDb(object, (sql) => putWire(sql, wire("crew-access", { who: "crew", level: "control" })));
+    expect((await op(object, "ana", "ask.answer", { askId, ...once })).body.error?.message).toContain(
+      "effects changed",
+    );
+    const fresh = (await op(object, "agent", "member.set", input)).body.askId;
+    expect(fresh).not.toBe(askId);
+    expect((await op(object, "ana", "ask.answer", { askId: fresh, ...once })).body.ok).toBe(true);
+    expect((await op(object, "agent", "member.set", input)).body.ok).toBe(true);
+  });
+
   it("reviews move access on the server and renews consent after audience changes", async () => {
     const { object, input, askId } = await prepareMove();
     const effects = async (who: Who) => (await op(object, who, "ask.read", { askId })).body.data?.effects;
@@ -2133,11 +2173,13 @@ describe("demo seed and /api/state", () => {
         "recipeNeeds",
         "rooms",
         "siteMeta",
+        "siteReleases",
         "uiLayout",
         "wires",
         "viewer",
       ].sort(),
     );
+    expect(state.siteReleases).toEqual({});
     const input = { rooms: state.rooms, cards: state.cards, wires: state.wires, members: state.members };
     expect(validateGraph(input)).toEqual([]);
     expect(checkK105(buildGraph(input), Date.now()).ok).toBe(true);
@@ -4715,6 +4757,24 @@ describe("deploy onboarding (Deploy machines, repo leaves, deploy.ensure_card)",
     const again = await op(object, manual, "secrets.set", { ...storeSet, value: "def" });
     expect((await op(object, "ana", "ask.answer", approve(again.body.askId))).body.ok).toBe(true);
     expect(await reruns()).toEqual(["777 9001"]);
+  });
+
+  it("refuses an approved machine that left Deploy machines before creation", async () => {
+    const object = await seedDeploy();
+    const asked = await op(object, shop, "deploy.ensure_card", composeInput);
+    expect((await op(object, "ana", "ask.answer", approve(asked.body.askId, "m-a"))).body.ok).toBe(true);
+    const removed = await op(object, "ana", "member.set", {
+      memberId: DEPLOY_SET_ID,
+      kind: "set",
+      name: DEPLOY_SET_NAME,
+      memberIds: ["leaf-m-b"],
+    });
+    expect(removed.body.ok).toBe(true);
+    const view = await askOf(object, "ana", asked.body.askId);
+    expect(view.choices?.map((choice) => choice.id)).toEqual(["m-b"]);
+    const created = await op(object, shop, "deploy.ensure_card", composeInput);
+    expect(created.body.error?.code).toBe("refused");
+    expect(await inDb(object, (sql) => getCard(sql, shopCard))).toBeNull();
   });
 
   it("lists matching machines live in the Ask, so a machine added to the sets later can be chosen", async () => {

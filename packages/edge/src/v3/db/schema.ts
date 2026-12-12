@@ -526,6 +526,20 @@ const KERNEL_SET_RULES = [
   ],
   [KERNEL_SETS.repos.id, (row: string) => `${row}.verifier = 'repo'`],
 ] as const;
+// Approval previews and the membership triggers must select the same automatic sets.
+const membershipQuery = KERNEL_SET_RULES.map(
+  ([id, holds]) => `SELECT '${id}' AS id FROM subject WHERE ${holds("subject")}`,
+).join(" UNION ALL ");
+export const automaticMemberships = (sql: SqlStorage, verifier: string, externalId: string) =>
+  sql
+    .exec<{ id: string }>(
+      "WITH subject(verifier, external_id) AS (VALUES (?, ?)) " + membershipQuery,
+      verifier,
+      externalId,
+    )
+    .toArray()
+    .map((row) => row.id);
+
 const kernelSetIds = sqlList(KERNEL_SET_RULES.map(([id]) => id));
 const addToKernelSets = KERNEL_SET_RULES.map(
   ([id, holds]) =>

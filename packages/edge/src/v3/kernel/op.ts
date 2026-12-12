@@ -112,6 +112,7 @@ import {
   grantOrigin,
   grantStatus,
   proposedEffects,
+  memberReview,
   fingerprint,
   answersAsk,
   askAudience,
@@ -136,6 +137,7 @@ import {
   touchedLater,
   undoProblem,
 } from "./changes.ts";
+import { hasPendingRetirement } from "./release-store.ts";
 import { executionContext, type ExecutionCause, jobAudience, type Broadcast } from "./events.ts";
 import { matchingPlaces, runOnText, type PlaceRuntimeInfo } from "./placement.ts";
 import { cardTitle, findLeaf, loadGraph, madeByInvite, nameOf, serviceTokenIdOf } from "./graph.ts";
@@ -673,20 +675,7 @@ async function run(
               ? { wire: call.input.wireId }
               : {}),
             ...(call.op === "wire.set" ? { subjects: [call.input.who] } : {}),
-            ...(call.op === "member.set" || call.op === "member.delete"
-              ? {
-                  subjects: [
-                    ...(call.input.memberId ? [call.input.memberId] : []),
-                    ...(call.op === "member.set"
-                      ? call.input.kind === "set"
-                        ? call.input.memberIds
-                        : call.input.kind === "identity"
-                          ? call.input.leafIds
-                          : []
-                      : []),
-                  ],
-                }
-              : {}),
+            ...(call.op === "member.set" || call.op === "member.delete" ? { memberChange: call.input } : {}),
           },
           paused,
           now,
@@ -901,6 +890,7 @@ export function gate(
     effects?: readonly string[];
     wire?: string;
     subjects?: readonly string[];
+    memberChange?: OpInput<"member.set"> | OpInput<"member.delete">;
     /** K-1780: the call that an approval of a new Ask starts (exec.ts). */
     run?: ApprovedRun;
   },
@@ -1289,6 +1279,7 @@ function createAsk(
     effects?: readonly string[];
     wire?: string;
     subjects?: readonly string[];
+    memberChange?: OpInput<"member.set"> | OpInput<"member.delete">;
   },
   now: number,
 ): OpOutcome {
@@ -1296,6 +1287,7 @@ function createAsk(
   const op = ask.op;
   const continuation = caller.memberId === EVERYONE_MEMBER_ID ? crypto.randomUUID() : undefined;
   const argsHash = continuation === undefined ? ask.hash : fingerprint(ask.hash, continuation);
+  const member = ask.memberChange ? memberReview(storage.sql, graph, ask.memberChange, now) : undefined;
   const base: AskSpec = {
     callerPasskey: caller.passkey,
     oneUse:
@@ -1306,6 +1298,7 @@ function createAsk(
     ...(ask.askable ? { askable: ask.askable } : {}),
     ...(ask.wire ? { wire: ask.wire } : {}),
     ...(ask.subjects ? { subjects: ask.subjects } : {}),
+    ...(member ? { subjects: member.subjects } : {}),
     ...(ask.run && continuation ? { runHash: ask.hash } : {}),
     op,
     text: ask.text,
@@ -1324,7 +1317,7 @@ function createAsk(
     ...(ask.deploy === undefined ? {} : { deploy: ask.deploy }),
     answer: null,
   };
-  const effects = [...proposedEffects(graph, base, now), ...(ask.effects ?? [])];
+  const effects = [...(member?.effects ?? proposedEffects(graph, base, now)), ...(ask.effects ?? [])];
   if (
     op === "room.create" &&
     ask.requirements.some((need) => need.targetKind === "room" && need.targetId === KITSHN_ROOM_ID)
@@ -2483,6 +2476,7 @@ function execute(
       const card = found(store.getCard(sql, cardId), "card", cardId);
       if ([...graph.cards.values()].some((each) => each.placeId === cardId))
         throw invalid(`Card ${cardId} runs cards. Move or delete them first.`);
+      if (hasPendingRetirement(sql, cardId)) throw invalid("Finish Site cleanup before deleting this card.");
       const linked = store.linksTo(sql, cardId);
       if (linked.length > 0)
         throw invalid(
@@ -2534,6 +2528,8 @@ function execute(
           null,
           now,
         );
+      if (capability === "workload" && hasPendingRetirement(sql, cardId))
+        throw invalid("Finish Site cleanup before removing the workload.");
       removeCapability(sql, writer, cardId, capability, rulesFor);
       return { changeId: done(`card.remove_capability ${cardId} ${capability}`) };
     }
