@@ -15,17 +15,6 @@ import {
 } from "@kitshn/core";
 import * as store from "../db/store.ts";
 
-const ids = (sql: SqlStorage, table: "cards" | "members") =>
-  sql
-    .exec<{ id: string }>(`SELECT id FROM ${table} ORDER BY id`)
-    .toArray()
-    .map((row) => row.id);
-
-const must = <T>(value: T | null, what: string): T => {
-  if (value === null) throw new Error(`${what} went away while the graph loaded`);
-  return value;
-};
-
 export const toRoom = (row: store.Room): Room => ({
   id: row.id as RoomId,
   parentRoomId: row.parentRoomId as RoomId | null,
@@ -111,18 +100,12 @@ export const toMember = (row: store.Member, memberIds: readonly string[]): Membe
  * Revisit when a map holds thousands of cards, with a graph cache that every write invalidates.
  */
 export function loadGraph(sql: SqlStorage): Graph {
-  const rooms = store.listRooms(sql);
-  const cards = store.listCards(sql);
-  const members = ids(sql, "members").map((id) => must(store.getMember(sql, id), `member ${id}`));
-  const wires = [
-    ...rooms.flatMap((room) => store.wiresOn(sql, "room", room.id)),
-    ...cards.flatMap((card) => store.wiresOn(sql, "card", card.id)),
-  ];
+  const { rooms, cards, members, edges, wires } = store.graphRows(sql);
   return buildGraph({
     rooms: rooms.map(toRoom),
     cards: cards.map(toCard),
     wires: wires.map(toWire),
-    members: members.map((row) => toMember(row, row.kind === "leaf" ? [] : store.membersOf(sql, row.id))),
+    members: members.map((row) => toMember(row, edges.get(row.id)?.map((edge) => edge.member_id) ?? [])),
   });
 }
 

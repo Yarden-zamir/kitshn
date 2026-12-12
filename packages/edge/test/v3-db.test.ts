@@ -156,6 +156,44 @@ const wire = (id: string, overrides: Partial<Wire> = {}): Wire => ({
   ...overrides,
 });
 
+it("reads a graph in a fixed number of queries as the map grows", () =>
+  withDb((sql) => {
+    const measure = () => {
+      let reads = 0;
+      const graph = loadGraph(
+        new Proxy(sql, {
+          get(target, key) {
+            if (key === "exec")
+              return (statement: string, ...args: SqlStorageValue[]) => {
+                reads++;
+                return target.exec(statement, ...args);
+              };
+            return Reflect.get(target, key, target);
+          },
+        }),
+      );
+      return { reads, graph };
+    };
+    const before = measure();
+    for (let i = 0; i < 40; i++) {
+      const id = "team-" + i;
+      putRoom(sql, room(id));
+      putMember(sql, {
+        id: "person-" + i,
+        kind: "leaf",
+        verifier: "person",
+        externalId: "person-" + i,
+        body: {},
+      });
+      putCard(sql, card("card-" + i, id));
+      putWire(sql, wire("wire-" + i, { targetId: id, who: "person-" + i }));
+    }
+    const after = measure();
+    expect(after.graph.cards.size).toBe(before.graph.cards.size + 40);
+    expect(after.graph.wires.size).toBe(before.graph.wires.size + 40);
+    expect(after.reads).toBe(before.reads);
+  }));
+
 describe("migrateV3", () => {
   it("creates every table once, records its version, and turns foreign keys on", () =>
     withDb((sql, storage) => {

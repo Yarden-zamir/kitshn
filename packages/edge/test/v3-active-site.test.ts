@@ -4,6 +4,7 @@ import { PRIVATE_ROOM_ID } from "@kitshn/core/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { V3_PROTOCOL } from "../../daemon/src/v3/protocol.ts";
 import { getCard, putCard, putMeta } from "../src/v3/db/store.ts";
+import { claimSitePurge } from "../src/v3/kernel/site-retention.ts";
 import { INPUT_HEADER } from "../src/v3/kernel/do.ts";
 import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
 import { writeDevices } from "../src/v3/kernel/parity.ts";
@@ -1392,6 +1393,20 @@ describe("Active Site uploads", () => {
 });
 
 describe("Active Site data lifecycle", () => {
+  it("refuses Undo after the irreversible purge claim, including a partial failure and retry", async () => {
+    const { cardId } = await board("purge-claim", { state: true });
+    const changeId = await made("card.delete", { cardId }, "changeId");
+    const now = Date.now() + 8 * DAY_MS;
+    expect(
+      await runInDurableObject(kernel(), (_, state) => claimSitePurge(state.storage.sql, cardId, now)),
+    ).toBe(true);
+    const undo = () => op("change.undo", { changeId });
+    expect(await undo()).toMatchObject({ ok: false, error: { message: expect.stringContaining("purge") } });
+    const purge = (at: number) => runInDurableObject(kernel(), (instance) => instance.purgeDeletedSites(at));
+    expect(await purge(now)).toEqual([]);
+    expect(await purge(now + 60_000)).toEqual([cardId]);
+    expect(await undo()).toMatchObject({ ok: false, error: { message: expect.stringContaining("purge") } });
+  });
   it("keeps all data through card.delete and change.undo, and purges it only after 7 days", async () => {
     const { host, cardId, emails } = await board("keep", {
       state: true,

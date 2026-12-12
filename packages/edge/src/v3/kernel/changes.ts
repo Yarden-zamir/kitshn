@@ -25,7 +25,7 @@ import {
 } from "@kitshn/core/client";
 import * as store from "../db/store.ts";
 import { deleteCardSiteMeta } from "./site-meta.ts";
-import { trackSiteCard } from "./site-retention.ts";
+import { canRestoreSite, trackSiteCard } from "./site-retention.ts";
 
 const Id = Schema.String;
 const RoomRow = Schema.Struct({
@@ -434,6 +434,13 @@ export function undoProblem(
       return `it deletes ${entry.id}, which holds keys. Delete its keys first`;
   for (const entry of patch)
     if (entry.table === "card_capabilities") {
+      if (
+        entry.capability === "workload" &&
+        entry.before?.config["driver"] === "site" &&
+        store.getCard(sql, entry.cardId) === null &&
+        !canRestoreSite(sql, entry.cardId)
+      )
+        return "the site data purge already started";
       const problem = capabilityUndoProblem(sql, patch, entry, rulesFor);
       if (problem !== null) return problem;
     }

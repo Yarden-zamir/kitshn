@@ -12,6 +12,7 @@ export interface DeletedSite {
   readonly cardId: string;
   readonly deletedAt: number;
   readonly hadLive: boolean;
+  readonly retryAt: number | null;
 }
 
 /**
@@ -35,11 +36,17 @@ export function trackSiteCard(
         JSON.stringify({ deletedAt: now, hadLive: activeConfigOf(before)?.live === true }),
       ).buffer as ArrayBuffer,
     );
-  else if (before === null && next !== null && workloadDriver(next) === "site")
+  else if (before === null && next !== null && store.getPluginKv(sql, DELETED_SITES_KIND, cardId) !== null)
     store.deletePluginKv(sql, DELETED_SITES_KIND, cardId);
 }
 
-/** The deleted sites that wait for their purge. A marker that does not decode counts as deleted long ago. */
+function decode(cardId: string, blob: ArrayBuffer): DeletedSite {
+  const { deletedAt, hadLive, retryAt } = JSON.parse(new TextDecoder().decode(blob));
+  if (!Number.isFinite(deletedAt) || (retryAt != null && !Number.isFinite(retryAt)))
+    throw new Error("Invalid site deletion marker");
+  return { cardId, deletedAt, hadLive: hadLive === true, retryAt: retryAt ?? null };
+}
+
 export function deletedSites(sql: SqlStorage): DeletedSite[] {
   return sql
     .exec<{ scope_key: string; blob: ArrayBuffer }>(
@@ -47,28 +54,38 @@ export function deletedSites(sql: SqlStorage): DeletedSite[] {
       DELETED_SITES_KIND,
     )
     .toArray()
-    .map((row) => {
-      let deletedAt = 0;
-      let hadLive = false;
-      try {
-        const parsed = JSON.parse(new TextDecoder().decode(row.blob)) as {
-          deletedAt?: unknown;
-          hadLive?: unknown;
-        };
-        if (typeof parsed.deletedAt === "number" && Number.isFinite(parsed.deletedAt))
-          deletedAt = parsed.deletedAt;
-        if (parsed.hadLive === true) hadLive = true;
-      } catch {
-        // Purged at the next alarm.
-      }
-      return { cardId: row.scope_key, deletedAt, hadLive };
-    });
+    .map((row) => decode(row.scope_key, row.blob));
 }
 
-/** When the next purge is due, or null with no deleted site. */
+function marker(sql: SqlStorage, cardId: string) {
+  const blob = store.getPluginKv(sql, DELETED_SITES_KIND, cardId);
+  return blob === null ? null : decode(cardId, blob);
+}
+
+export function canRestoreSite(sql: SqlStorage, cardId: string): boolean {
+  return marker(sql, cardId)?.retryAt === null;
+}
+
 export function nextSitePurge(sql: SqlStorage): number | null {
-  const times = deletedSites(sql).map((site) => site.deletedAt + SITE_RETENTION_MS);
-  return times.length === 0 ? null : Math.min(...times);
+  const times = deletedSites(sql).map((site) => site.retryAt ?? site.deletedAt + SITE_RETENTION_MS);
+  return times.length ? Math.min(...times) : null;
+}
+
+/** Claim before the first external delete. Partial deletion or a lost response can never reopen Undo. */
+export function claimSitePurge(sql: SqlStorage, cardId: string, now: number): boolean {
+  const site = marker(sql, cardId);
+  if (site === null || (site.retryAt ?? site.deletedAt + SITE_RETENTION_MS) > now) return false;
+  if (store.getCard(sql, cardId) !== null) {
+    forgetDeletedSite(sql, cardId);
+    return false;
+  }
+  store.putPluginKv(
+    sql,
+    DELETED_SITES_KIND,
+    cardId,
+    new TextEncoder().encode(JSON.stringify({ ...site, retryAt: now + 60_000 })).buffer as ArrayBuffer,
+  );
+  return true;
 }
 
 export const forgetDeletedSite = (sql: SqlStorage, cardId: string) =>

@@ -154,23 +154,24 @@ const jsonObject = (text: string): JsonObject => {
   return value;
 };
 
-/** The capabilities of one card. */
+function capabilities(cardId: string, rows: readonly CapabilityRow[]): CardCapabilities {
+  return Object.fromEntries(
+    rows.map((row) => {
+      if (!isCapabilityKey(row.capability))
+        throw new Error(`card ${cardId} has the bad capability ${row.capability}`);
+      return [
+        row.capability,
+        { version: row.version, config: jsonObject(row.config), grantedBy: row.granted_by },
+      ];
+    }),
+  );
+}
 export const capabilitiesOf = (sql: SqlStorage, cardId: string): CardCapabilities =>
-  Object.fromEntries(
+  capabilities(
+    cardId,
     sql
-      .exec<CapabilityRow>(
-        "SELECT capability, version, config, granted_by FROM card_capabilities WHERE card_id = ? ORDER BY capability",
-        cardId,
-      )
-      .toArray()
-      .map((row) => {
-        if (!isCapabilityKey(row.capability))
-          throw new Error(`card ${cardId} has the bad capability ${row.capability}`);
-        return [
-          row.capability,
-          { version: row.version, config: jsonObject(row.config), grantedBy: row.granted_by },
-        ];
-      }),
+      .exec<CapabilityRow>("SELECT * FROM card_capabilities WHERE card_id = ? ORDER BY capability", cardId)
+      .toArray(),
   );
 
 export function getCapability(sql: SqlStorage, cardId: string, key: CapabilityKey): CardCapability | null {
@@ -186,36 +187,41 @@ export function getCapability(sql: SqlStorage, cardId: string, key: CapabilityKe
     : { version: row.version, config: jsonObject(row.config), grantedBy: row.granted_by };
 }
 
-const linksOf = (sql: SqlStorage, cardId: string): CardLink[] =>
-  sql
-    .exec<LinkRow>(
-      "SELECT relation, to_card_id, config FROM card_links WHERE from_card_id = ? ORDER BY relation, to_card_id",
-      cardId,
-    )
-    .toArray()
-    .map((row) => ({
-      relation: oneOf(LINK_RELATIONS, row.relation),
-      toCardId: row.to_card_id,
-      config: jsonObject(row.config),
-    }));
-
-const tagsOf = (sql: SqlStorage, cardId: string): CardTag[] =>
-  sql
-    .exec<{ tag: string }>("SELECT tag FROM card_tags WHERE card_id = ? ORDER BY tag", cardId)
-    .toArray()
-    .map((row) => oneOf(CARD_TAGS, row.tag));
-
-const card = (sql: SqlStorage, row: CardRow): Card => ({
-  id: row.id,
-  placeId: row.place_id,
-  roomId: row.room_id,
-  name: row.name,
-  icon: row.icon,
-  notes: row.notes,
-  capabilities: capabilitiesOf(sql, row.id),
-  links: linksOf(sql, row.id),
-  tags: tagsOf(sql, row.id),
-});
+type TagRow = { tag: string };
+function card(
+  row: CardRow,
+  caps: readonly CapabilityRow[],
+  links: readonly LinkRow[],
+  tags: readonly TagRow[],
+): Card {
+  return {
+    id: row.id,
+    placeId: row.place_id,
+    roomId: row.room_id,
+    name: row.name,
+    icon: row.icon,
+    notes: row.notes,
+    capabilities: capabilities(row.id, caps),
+    links: links.map((link) => ({
+      relation: oneOf(LINK_RELATIONS, link.relation),
+      toCardId: link.to_card_id,
+      config: jsonObject(link.config),
+    })),
+    tags: tags.map(({ tag }) => oneOf(CARD_TAGS, tag)),
+  };
+}
+function loadCard(sql: SqlStorage, row: CardRow): Card {
+  return card(
+    row,
+    sql
+      .exec<CapabilityRow>("SELECT * FROM card_capabilities WHERE card_id = ? ORDER BY capability", row.id)
+      .toArray(),
+    sql
+      .exec<LinkRow>("SELECT * FROM card_links WHERE from_card_id = ? ORDER BY relation, to_card_id", row.id)
+      .toArray(),
+    sql.exec<TagRow>("SELECT tag FROM card_tags WHERE card_id = ? ORDER BY tag", row.id).toArray(),
+  );
+}
 
 /** Writes the `cards` row, its links and its tags; capabilities stay as they are (`putCapability`). */
 export const putCardRow = (sql: SqlStorage, value: CardRowState): void => {
@@ -282,7 +288,7 @@ export const getCard = (sql: SqlStorage, id: string): Card | null => {
       .exec<CardRow>("SELECT id, place_id, room_id, name, icon, notes FROM cards WHERE id = ?", id)
       .toArray(),
   );
-  return row === null ? null : card(sql, row);
+  return row === null ? null : loadCard(sql, row);
 };
 
 export const cardsInRoom = (sql: SqlStorage, roomId: string): ReadonlyArray<Card> =>
@@ -292,14 +298,46 @@ export const cardsInRoom = (sql: SqlStorage, roomId: string): ReadonlyArray<Card
       roomId,
     )
     .toArray()
-    .map((row) => card(sql, row));
+    .map((row) => loadCard(sql, row));
 
-/** Every card, by id. */
-export const listCards = (sql: SqlStorage): ReadonlyArray<Card> =>
-  sql
-    .exec<CardRow>("SELECT id, place_id, room_id, name, icon, notes FROM cards ORDER BY id")
+/** Read each relation once. Joining independent collections multiplies the rows of a card. */
+export function listCards(sql: SqlStorage): readonly Card[] {
+  const caps = Map.groupBy(
+    sql.exec<CapabilityRow & { card_id: string }>(
+      "SELECT * FROM card_capabilities ORDER BY card_id, capability",
+    ),
+    (row) => row.card_id,
+  );
+  const links = Map.groupBy(
+    sql.exec<LinkRow & { from_card_id: string }>(
+      "SELECT * FROM card_links ORDER BY from_card_id, relation, to_card_id",
+    ),
+    (row) => row.from_card_id,
+  );
+  const tags = Map.groupBy(
+    sql.exec<TagRow & { card_id: string }>("SELECT * FROM card_tags ORDER BY card_id, tag"),
+    (row) => row.card_id,
+  );
+  return sql
+    .exec<CardRow>("SELECT * FROM cards ORDER BY id")
     .toArray()
-    .map((row) => card(sql, row));
+    .map((row) => card(row, caps.get(row.id) ?? [], links.get(row.id) ?? [], tags.get(row.id) ?? []));
+}
+
+export function graphRows(sql: SqlStorage) {
+  const members = sql.exec<MemberRow>("SELECT * FROM members ORDER BY id").toArray().map(member);
+  const edges = Map.groupBy(
+    sql.exec<{ set_id: string; member_id: string }>(
+      "SELECT set_id, member_id FROM member_edges ORDER BY set_id, member_id",
+    ),
+    (row) => row.set_id,
+  );
+  const wires = sql
+    .exec<WireRow>("SELECT * FROM wires ORDER BY target_kind DESC, target_id, id")
+    .toArray()
+    .map(wire);
+  return { members, edges, wires, rooms: listRooms(sql), cards: listCards(sql) };
+}
 
 /** The cards that link to `cardId`, with the relation. */
 export const linksTo = (

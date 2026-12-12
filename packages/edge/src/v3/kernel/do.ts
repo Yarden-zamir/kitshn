@@ -56,7 +56,7 @@ import {
 import { Option, Schema } from "effect";
 import { migrateV3 } from "../db/schema.ts";
 import * as store from "../db/store.ts";
-import { SITE_RETENTION_MS, deletedSites, forgetDeletedSite, nextSitePurge } from "./site-retention.ts";
+import { claimSitePurge, deletedSites, forgetDeletedSite, nextSitePurge } from "./site-retention.ts";
 import type { ContentAudiences, ContentLogin } from "../plugins/cf-access.ts";
 import { PluginError, isPluginOff, type Plugin, type PluginOff } from "../plugins/contract.ts";
 import { cardPrefix } from "../plugins/files.ts";
@@ -134,6 +134,7 @@ import {
   type CloudflareConfig,
 } from "./cloudflare.ts";
 import { Writer } from "./changes.ts";
+import { projectionImpact } from "./projections.ts";
 import {
   DEFAULT_MAX_ATTEMPTS,
   activeConfigOf,
@@ -2549,10 +2550,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * Brings the schedule rows to the card bodies after a graph change, and moves the alarm when one changed. It never
    * throws, because every publish calls it.
    */
-  private syncActionSchedules(): void {
+  private syncActionSchedules(graph: Graph): void {
     try {
       const sql = this.ctx.storage.sql;
-      const changed = syncSchedules(sql, loadGraph(sql), Date.now());
+      const changed = syncSchedules(sql, graph, Date.now());
       settleCapabilitySync(sql, "schedules");
       if (!changed) return;
     } catch (syncError) {
@@ -3335,12 +3336,19 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * goes to the push devices of the people who see it.
    */
   publish(broadcasts: readonly Broadcast[]): void {
-    if (broadcasts.some(({ event }) => event.type === "graph.changed")) {
-      // Card, Room or Member deletes cascade into `event_subscriptions` via SQLite triggers; drop the in-memory cache.
-      this.eventsOnce?.invalidate();
-      this.pushGrants();
-      this.disconnectActiveSites();
-      this.syncActionSchedules();
+    const changes = broadcasts.flatMap(({ event }) =>
+      event.type === "graph.changed" ? [event.changeId] : [],
+    );
+    if (changes.length) {
+      const sql = this.ctx.storage.sql;
+      const impact = changes.length === 1 ? projectionImpact(sql, changes[0] ?? null) : null;
+      if (!impact) this.eventsOnce?.invalidate();
+      if (!impact || impact.grants || impact.schedules) {
+        const snapshot = loadGraph(sql);
+        if (!impact || impact.grants) this.pushGrants(snapshot);
+        if (!impact || impact.sites.size) this.disconnectActiveSites(snapshot, impact?.sites);
+        if (!impact || impact.schedules) this.syncActionSchedules(snapshot);
+      }
     }
     for (const { event } of broadcasts) {
       if (event.type !== "job.updated") continue;
@@ -3386,13 +3394,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * K-706: a failed push is logged; the next graph change or reconnect sends the table again. `waitUntil` keeps the
    * object awake until the push ends, so a request that ends first never cuts it off.
    */
-  private pushGrants(): void {
+  private pushGrants(snapshot?: Graph): void {
     const bridge = this.bridge();
     if (bridge === null) return;
     const sql = this.ctx.storage.sql;
     this.ctx.waitUntil(
       bridge
-        .pushGrants(loadGraph(sql), Date.now())
+        .pushGrants(snapshot ?? loadGraph(sql), Date.now())
         // A connected daemon got the cards of its place, so their capabilities are applied there.
         .then(() =>
           settleCapabilitySync(sql, "daemon", (card) => {
@@ -3414,17 +3422,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   /**
    * Purges the deleted site cards whose Undo window ended at `now`, and forgets the markers of cards that came back.
    * The alarm calls it; tests call it with a chosen time. A failed purge keeps its marker, so the alarm retries.
-   * Known limit: an Undo that lands while a purge runs brings the card back without its data.
    */
   async purgeDeletedSites(now: number): Promise<string[]> {
     const sql = this.ctx.storage.sql;
     const purged: string[] = [];
-    for (const { cardId, deletedAt } of deletedSites(sql)) {
-      if (store.getCard(sql, cardId) !== null) {
-        forgetDeletedSite(sql, cardId);
-        continue;
-      }
-      if (now - deletedAt < SITE_RETENTION_MS) continue;
+    for (const { cardId } of deletedSites(sql)) {
+      if (!claimSitePurge(sql, cardId, now)) continue;
       try {
         await this.purgeSite(cardId as CardId);
       } catch (purgeError) {
@@ -3446,13 +3449,18 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * Disconnects open `/_kitshn/live` sockets on active `site` cards after a graph or pause change so Lockdown and
    * Wire revocations take effect immediately. Only touches cards with `live: true`, keeping plain sites lazy.
    */
-  private disconnectActiveSites(): void {
+  private disconnectActiveSites(graph: Graph, affected?: ReadonlySet<CardId>): void {
     const sql = this.ctx.storage.sql;
-    const graph = loadGraph(sql);
     const ids = new Set<CardId>();
     for (const card of graph.cards.values())
-      if (workloadDriver(card) === "site" && activeConfigOf(card)?.live === true) ids.add(card.id);
-    for (const deleted of deletedSites(sql)) if (deleted.hadLive) ids.add(deleted.cardId as CardId);
+      if (
+        (!affected || affected.has(card.id)) &&
+        workloadDriver(card) === "site" &&
+        activeConfigOf(card)?.live === true
+      )
+        ids.add(card.id);
+    if (!affected)
+      for (const deleted of deletedSites(sql)) if (deleted.hadLive) ids.add(deleted.cardId as CardId);
     if (ids.size === 0) return;
     this.ctx.waitUntil(
       Promise.all(
