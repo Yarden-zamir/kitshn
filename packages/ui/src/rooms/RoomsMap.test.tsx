@@ -189,7 +189,9 @@ describe("Rooms map", () => {
     hold(tile(/^minecraft/), machines, { metaKey: true });
     expect(ghostPill()).toBe("⌘ Sum Wires of Games and Machines");
     release();
-    await waitFor(() => expect(call).toHaveBeenCalledWith("card.move", expect.anything()));
+    // The move out of Games needs your passkey, so the whole Sum runs through the passkey app from its first call.
+    await waitFor(() => expect(call).toHaveBeenCalledWith("card.move", expect.anything(), { passkey: true }));
+    expect(call).toHaveBeenCalledWith("room.create", expect.anything(), { passkey: true });
     await new Promise((resolve) => setTimeout(resolve, 600));
     const slots = save.mock.calls.map(([layout]) => Object.keys(layout.slots));
     expect(slots.flat()).not.toContain("card:minecraft");
@@ -224,6 +226,70 @@ describe("Rooms map", () => {
     release();
     expect(await screen.findByText(/is gone, so nothing moved\./)).toBeTruthy();
     expect(call).not.toHaveBeenCalledWith("room.create", expect.anything());
+  });
+
+  it("drops nothing when the browser cancels the pointer mid-drag", async () => {
+    const { call } = renderApp();
+    const machines = await room("Machines");
+    for (const lifted of [
+      tile(/^minecraft/),
+      within(await room("Sites")).getByRole("button", { name: /^Folder Previews/ }),
+    ]) {
+      hold(lifted, machines);
+      expect(document.querySelector(".ghost")).toBeTruthy();
+      fireEvent.pointerCancel(window, { clientX: 400, clientY: 400 });
+      Reflect.deleteProperty(document, "elementsFromPoint");
+      expect(document.querySelector(".ghost")).toBeNull();
+    }
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+    expect(call.mock.calls.map(([name]) => name)).not.toContain("card.move");
+    expect(call.mock.calls.map(([name]) => name)).not.toContain("room.move");
+  });
+
+  it("puts a Room back where it was when Escape cancels its drag", async () => {
+    const { source } = renderApp();
+    const save = vi.spyOn(source, "saveLayout");
+    const games = await room("Games");
+    const at = () => ({ left: games.style.left, top: games.style.top });
+    const before = at();
+    const tab = within(games).getByRole("button", { name: /^Games \d+$/ });
+    Object.defineProperty(document, "elementsFromPoint", { configurable: true, value: () => [] });
+    fireEvent.pointerDown(tab, { button: 0, clientX: 10, clientY: 10 });
+    fireEvent.pointerMove(window, { clientX: 210, clientY: 160 });
+    expect(at()).not.toEqual(before);
+    fireEvent.keyDown(window, { key: "Escape" });
+    Reflect.deleteProperty(document, "elementsFromPoint");
+    expect(at()).toEqual(before);
+    // Nothing of the half-done drag reaches the saved layout.
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    for (const [layout] of save.mock.calls) expect(layout.rooms["games"]).toBeUndefined();
+  });
+
+  it("opens no menu for the contextmenu of a touch long-press, and keeps the right-click menu", async () => {
+    renderApp();
+    await room("Games");
+    const card = tile(/^minecraft/);
+    const menu = () => screen.queryByRole("menu", { name: "minecraft actions" });
+    fireEvent.pointerDown(card, { button: 0, pointerType: "touch", clientX: 10, clientY: 10 });
+    // Android fires `contextmenu` for the same press, before or after the long-press picks the card.
+    fireEvent.contextMenu(card, { clientX: 10, clientY: 10 });
+    expect(menu()).toBeNull();
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 450)));
+    expect(screen.getByRole("toolbar", { name: "Selection" })).toBeTruthy();
+    fireEvent.contextMenu(card, { clientX: 10, clientY: 10 });
+    expect(menu()).toBeNull();
+    // A mouse right-click still opens the menu of the card.
+    const click = new MouseEvent("contextmenu", {
+      bubbles: true,
+      cancelable: true,
+      clientX: 10,
+      clientY: 10,
+    });
+    Object.defineProperty(click, "pointerType", { value: "mouse" });
+    act(() => {
+      card.dispatchEvent(click);
+    });
+    expect(menu()).toBeTruthy();
   });
 
   it("offers no Rename for the Private room, in its menu or on a double-click", async () => {
@@ -744,6 +810,25 @@ describe("Folders", () => {
     expect(call).toHaveBeenCalledWith("room.move", { roomId: "previews", toParentRoomId: "games" });
     expect(await within(await room("Games")).findByRole("button", { name: /^Folder Previews/ })).toBeTruthy();
     expect(within(sites).queryByRole("button", { name: /^Folder Previews/ })).toBeNull();
+  });
+
+  it("saves no slot for a Folder whose room.move the Worker refuses, and leaves it in its Room", async () => {
+    const source = demoRoomsSource({ latencyMs: 0, live: false });
+    const save = vi.spyOn(source, "saveLayout");
+    const send = source.call;
+    const { call } = renderApp(source);
+    call.mockImplementation(async (name, input, options) =>
+      name === "room.move"
+        ? ({ ok: false, error: { code: "refused", message: "No." } } as never)
+        : send(name, input, options),
+    );
+    const sites = await room("Sites");
+    hold(folderTile(sites), await room("Games"));
+    release();
+    await waitFor(() => expect(call).toHaveBeenCalledWith("room.move", expect.anything()));
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    expect(folderTile(await room("Sites"))).toBeTruthy();
+    for (const [layout] of save.mock.calls) expect(Object.keys(layout.slots)).not.toContain("room:previews");
   });
 
   it("closes the Folder window on a click outside it, and keeps it on a click inside", async () => {

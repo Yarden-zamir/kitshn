@@ -1,10 +1,12 @@
 import { buildGraph, type AskId, type CardId, type RoomId } from "@kitshn/core/client";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { OpTransportError } from "../lib/op.ts";
+import type { AskSource } from "../ask/source.ts";
 import type { AskView } from "../ask/model.ts";
 import { demoMoveAsks } from "../ask/demo.ts";
 import { demoGraph } from "./demo.ts";
 import { layoutRoomsFrom } from "./model.ts";
-import { connectorPath, itemBox, placeMoves } from "./PendingMoves.tsx";
+import { answerMove, connectorPath, itemBox, placeMoves } from "./PendingMoves.tsx";
 import { flightMoves, ghostCounts, moveInput, pendingMoves } from "./pending-moves.ts";
 
 const NOW = Date.UTC(2026, 11, 1, 12, 0, 0);
@@ -145,6 +147,47 @@ describe("placeMoves", () => {
     );
     expect(connectorPath(from, { x: 0, y: 400, width: 100, height: 50 })).toBe(
       "M 50 50 C 50 225, 50 225, 50 400",
+    );
+  });
+});
+
+describe("answerMove", () => {
+  const [move] = pendingMoves(graph, [docs], [], NOW);
+  if (!move) throw new Error("no pending move");
+  const keyed = { ...move, ask: { ...move.ask, needsPasskey: true } };
+  const sourceWith = (preparePasskey: AskSource["preparePasskey"]) => {
+    const answer = vi.fn<AskSource["answer"]>(async () => ({ ok: true, data: {} }) as never);
+    return { answer, source: { answer, preparePasskey } as unknown as AskSource };
+  };
+
+  it("opens the passkey login on the click of an approval that needs it, before it sends", async () => {
+    let finish: () => void = () => {};
+    const login = new Promise<void>((resolve) => (finish = resolve));
+    const prepare = vi.fn(() => login);
+    const { answer, source } = sourceWith(prepare);
+    const done = answerMove(source, keyed, true);
+    expect(prepare).toHaveBeenCalledTimes(1);
+    expect(answer).not.toHaveBeenCalled();
+    finish();
+    expect(await done).toMatch(/^Approved the move of /);
+    expect(answer).toHaveBeenCalledWith(expect.objectContaining({ answer: "approve" }), {
+      passkey: true,
+      keepalive: false,
+    });
+  });
+
+  it("sends nothing when the passkey login is cancelled, and opens no login for a deny", async () => {
+    const prepare = vi.fn(() => Promise.reject(new OpTransportError(401, "Passkey confirmation cancelled.")));
+    const { answer, source } = sourceWith(prepare);
+    expect(await answerMove(source, keyed, true)).toBe(
+      "Could not answer the Ask: Passkey confirmation cancelled.",
+    );
+    expect(answer).not.toHaveBeenCalled();
+    await answerMove(source, keyed, false);
+    expect(prepare).toHaveBeenCalledTimes(1);
+    expect(answer).toHaveBeenCalledWith(
+      { askId: move.ask.id, answer: "deny" },
+      { passkey: false, keepalive: false },
     );
   });
 });

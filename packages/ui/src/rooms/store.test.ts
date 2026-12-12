@@ -1,6 +1,7 @@
 import { buildGraph, type Card, type CardId, type RoomId } from "@kitshn/core/client";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import { OpTransportError } from "../lib/op.ts";
 import { demoRoomsSource } from "./demo.ts";
 import type { LiveEvent, RoomsSnapshot, RoomsSource } from "./source.ts";
 import { moveCards, useRooms } from "./store.ts";
@@ -542,6 +543,71 @@ describe("moveCards", () => {
     expect(hook.result.current.snapshot?.graph.cards.find((each) => each.id === "docs")?.roomId).toBe(
       "machines",
     );
+  });
+
+  it("opens the passkey login on the click of a batch that needs it, before any call, and stops if it fails", async () => {
+    const demo = demoRoomsSource({ latencyMs: 0, live: false });
+    const login = held<void>();
+    let fail: (error: Error) => void = () => {};
+    const failed = new Promise<void>((_, reject) => (fail = reject));
+    const preparePasskey = vi.fn<() => Promise<void> | null>().mockReturnValueOnce(failed);
+    const source: RoomsSource = { ...demo, asks: { ...demo.asks, preparePasskey } };
+    const hook = renderHook(() => useRooms(source, () => {}));
+    await waitFor(() => expect(hook.result.current.snapshot).not.toBeNull());
+    const call = vi.spyOn(source, "call");
+    const move = {
+      name: "card.move",
+      input: { cardId: "docs" as CardId, toRoomId: "machines" as RoomId },
+    } as const;
+    let done: Promise<readonly unknown[]> = Promise.resolve([]);
+    act(() => {
+      done = hook.result.current.runBatch([move], { passkey: true, click: true });
+    });
+    // On the stack of the click, so the browser lets the popup open; no call goes out before the login.
+    expect(preparePasskey).toHaveBeenCalledTimes(1);
+    expect(call).not.toHaveBeenCalled();
+    fail(new OpTransportError(401, "Passkey confirmation cancelled."));
+    await act(async () => {
+      expect(await done).toEqual([
+        { ok: false, error: { code: "refused", message: "Passkey confirmation cancelled." } },
+      ]);
+    });
+    expect(call).not.toHaveBeenCalled();
+    expect(hook.result.current.actions).toEqual([]);
+
+    // A batch that does not start on a click never opens the popup; one that needs no passkey neither.
+    await act(async () => {
+      await hook.result.current.runBatch([move], { passkey: true });
+      await hook.result.current.runBatch([move], { passkey: false, click: true });
+    });
+    expect(preparePasskey).toHaveBeenCalledTimes(1);
+    expect(call).toHaveBeenCalledTimes(2);
+
+    // A blocked gesture popup falls through to the normal send so the in-page prompt can take over.
+    preparePasskey.mockReturnValueOnce(
+      Promise.reject(new OpTransportError(401, "Confirm your passkey first: allow popups.", true)),
+    );
+    await act(async () => {
+      await hook.result.current.runBatch([move], { passkey: true, click: true });
+    });
+    expect(call).toHaveBeenCalledTimes(3);
+    expect(call).toHaveBeenLastCalledWith("card.move", move.input, { passkey: true });
+
+    // A login that completes lets the batch run through the passkey app.
+    preparePasskey.mockReturnValueOnce(login.promise);
+    const back = {
+      name: "card.move",
+      input: { cardId: "docs" as CardId, toRoomId: "sites" as RoomId },
+    } as const;
+    act(() => {
+      done = hook.result.current.runBatch([back], { passkey: true, click: true });
+    });
+    expect(call).toHaveBeenCalledTimes(3);
+    login.release();
+    await act(async () => {
+      await done;
+    });
+    expect(call).toHaveBeenLastCalledWith("card.move", back.input, { passkey: true });
   });
 
   it("keeps a landed move's flight until a snapshot shows it, when a newer load makes its own stale", async () => {

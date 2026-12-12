@@ -87,6 +87,12 @@ export interface BatchOptions {
   readonly intent?: string | undefined;
   /** The rule preview already knows the batch needs a passkey: send every call through the passkey app (K-1723). */
   readonly passkey?: boolean | undefined;
+  /**
+   * The batch starts on the stack of a click or a drop, before any `await`: when it needs a passkey and the page knows
+   * that the passkey login is missing, the login popup opens at once (`preparePasskeyOnClick`), so one gesture logs in
+   * and acts. Never set it on a batch that runs after an `await`: the browser blocks that popup.
+   */
+  readonly click?: boolean | undefined;
   /** The dropped slot of each moving card, for its flight. */
   readonly slots?: ReadonlyMap<CardId, FlightSlot> | undefined;
   /**
@@ -101,14 +107,28 @@ export interface BatchOptions {
   readonly onCommit?: ((results: readonly OpResult<OpName>[]) => void) | undefined;
 }
 
-/** Sends `calls` in order, retrying once through the passkey Access app (K-1723) when a call asks for one. */
+/**
+ * Sends `calls` in order, retrying once through the passkey Access app (K-1723) when a call asks for one. `login`: the
+ * passkey login that the click opened; the first call waits for it, and a cancelled or blocked login ends the batch
+ * like a refusal.
+ */
 async function sendCalls(
   source: RoomsSource,
   calls: readonly Call[],
   { intent, passkey = false }: BatchOptions,
+  login: Promise<void> | null,
   /** The batch retries through the passkey app from here on. */
   onPasskey: () => void,
 ): Promise<OpResult<OpName>[]> {
+  if (login !== null) {
+    try {
+      await login;
+    } catch (error) {
+      // A blocked gesture popup (for instance a drag's pointerup on iOS Safari) falls through to the normal send so
+      // the in-page passkey prompt takes over instead of failing the drop.
+      if (!(error instanceof OpTransportError && error.popupBlocked)) return [unreached(error)];
+    }
+  }
   const send = (call: Call, passkey: boolean): Promise<OpResult<OpName>> => {
     const options = { ...(passkey && { passkey: true }), ...(intent && { intent }) };
     return (
@@ -334,6 +354,8 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
       }
       const graphNow = latestSnapshot.current?.graph ?? null;
       const passkey = options.passkey ?? needsPasskey(calls);
+      // Still on the stack of the click: a popup opened after the first `await` below would be blocked.
+      const login = passkey && options.click === true ? (source.asks.preparePasskey?.() ?? null) : null;
       running.current += 1;
       const batch = (batchSeq.current += 1);
       const { within } = options;
@@ -376,7 +398,9 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
               addOptimistic({ call, batch, index });
             });
           }
-          const results = await sendCalls(source, calls, { ...options, passkey }, () => markPasskey(owner));
+          const results = await sendCalls(source, calls, { ...options, passkey }, login, () =>
+            markPasskey(owner),
+          );
           const batchChangeIds: string[] = [];
           for (const result of results) {
             if (!result.ok) continue;
@@ -583,6 +607,12 @@ export interface RoomsStore {
   readonly trackAction: TrackAction;
 }
 
+/** The `card.move` of each card that is not in `toRoomId` yet. */
+export const moveCalls = (cards: readonly Card[], toRoomId: RoomId): Call[] =>
+  cards
+    .filter((card) => card.roomId !== toRoomId)
+    .map((card) => ({ name: "card.move", input: { cardId: card.id, toRoomId } }));
+
 /**
  * Moves cards, one `card.move` each, in one batch that stops at the first refusal. A Folder that the move leaves empty
  * goes too (`room.delete`), so no empty Folder stays behind. `dismantled`: the Folders that are gone. Undo brings each
@@ -596,9 +626,7 @@ export async function moveCards(
   { onLanded, ...options }: MoveOptions = {},
 ): Promise<{ readonly ok: boolean; readonly dismantled: readonly RoomId[] }> {
   const folders = emptiedFolders(graph, cards, toRoomId);
-  const moves: readonly Call[] = cards
-    .filter((card) => card.roomId !== toRoomId)
-    .map((card) => ({ name: "card.move", input: { cardId: card.id, toRoomId } }));
+  const moves = moveCalls(cards, toRoomId);
   // Limit: a refused `room.delete` also stops the deletes after it. Revisit when a move can succeed where a delete fails.
   const deletes: readonly Call[] = folders.map((folder) => ({
     name: "room.delete",

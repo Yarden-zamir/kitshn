@@ -36,7 +36,7 @@ import {
   type RoomBox,
 } from "./model.ts";
 import type { Call, RoomsSnapshot } from "./source.ts";
-import { moveCards, type RoomsStore } from "./store.ts";
+import { moveCalls, moveCards, type RoomsStore } from "./store.ts";
 
 export type WireFields = Omit<Wire, "id" | "targetKind" | "targetId">;
 
@@ -259,6 +259,8 @@ export interface PlacedGrid {
   readonly y: number;
   readonly items: readonly GridItem[];
   readonly roomId: RoomId;
+  /** The grid of the open Folder window, which floats over the Rooms: the window never hides its own tiles. */
+  readonly onTop?: boolean;
 }
 export interface WorldRect {
   readonly left: number;
@@ -271,18 +273,43 @@ const touches = (a: WorldRect, b: WorldRect) =>
   a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
 
 /**
- * The top-level Rooms that a marquee selects: it touches the Room head, the band where the title tab straddles the top
- * border. A marquee that holds the whole Room touches its head too.
+ * Whether `shape` shows in the marquee `rect`: it touches the marquee somewhere outside `cover`, the open Folder window
+ * that floats over the Rooms. A part under the window is out of sight, so it never counts.
  */
-export function roomsInRect(boxes: readonly RoomBox[], rect: WorldRect): RoomId[] {
+function seenIn(shape: WorldRect, rect: WorldRect, cover: WorldRect | null): boolean {
+  if (!touches(shape, rect)) return false;
+  if (cover === null) return true;
+  const left = Math.max(shape.left, rect.left);
+  const top = Math.max(shape.top, rect.top);
+  const right = Math.min(shape.right, rect.right);
+  const bottom = Math.min(shape.bottom, rect.bottom);
+  return left < cover.left || right > cover.right || top < cover.top || bottom > cover.bottom;
+}
+
+/**
+ * The top-level Rooms that a marquee selects: it touches the Room head, the band where the title tab straddles the top
+ * border. A marquee that holds the whole Room touches its head too. `cover`: the open Folder window over the Rooms.
+ */
+export function roomsInRect(
+  boxes: readonly RoomBox[],
+  rect: WorldRect,
+  cover: WorldRect | null = null,
+): RoomId[] {
   return boxes.flatMap((box) => {
     const head = { left: box.x, top: box.y - HEAD, right: box.x + box.width, bottom: box.y + HEAD };
-    return touches(head, rect) ? [box.room.id] : [];
+    return seenIn(head, rect, cover) ? [box.room.id] : [];
   });
 }
 
-/** The card tiles that a marquee touches, on the logical grid (never DOM boxes, as every hit test of the map). */
-export function cardsInRect(grids: readonly PlacedGrid[], rect: WorldRect): CardId[] {
+/**
+ * The card tiles that a marquee touches, on the logical grid (never DOM boxes, as every hit test of the map).
+ * `cover`: the open Folder window, which hides the tiles of the Rooms under it but not its own (`PlacedGrid.onTop`).
+ */
+export function cardsInRect(
+  grids: readonly PlacedGrid[],
+  rect: WorldRect,
+  cover: WorldRect | null = null,
+): CardId[] {
   return grids.flatMap((grid) =>
     grid.items.flatMap((item) => {
       if (item.kind !== "card") return [];
@@ -295,7 +322,7 @@ export function cardsInRect(grids: readonly PlacedGrid[], rect: WorldRect): Card
         right: left + spanPx(item.rect.w, CELL_W),
         bottom: top + spanPx(item.rect.h, CELL_H),
       };
-      return touches(tile, rect) ? [item.card.id] : [];
+      return seenIn(tile, rect, grid.onTop === true ? null : cover) ? [item.card.id] : [];
     }),
   );
 }
@@ -480,28 +507,50 @@ export async function hoistToParent(
  * Group into Folder: a new Folder in the Room that holds every card, then the cards move in. One pending action draws
  * the ghost Folder and the cards on their way from the first op to the last.
  */
-export function groupIntoFolder(
+export async function groupIntoFolder(
   store: RoomsStore,
+  snapshot: RoomsSnapshot,
   graph: Graph,
   cards: readonly Card[],
   name: string,
+  now: number,
+  options?: GateOptions,
 ): Promise<RoomId | null> {
   const room = commonRoom(graph, cards);
   if (room === null) throw new Error("groupIntoFolder: the cards are not in one top-level Room");
+  const create: Call = { name: "room.create", input: { name, parentRoomId: room.id } };
+  const gate = newRoomGate(
+    snapshot,
+    graph,
+    [create, ...moveCalls(cards, PREVIEW_ROOM)],
+    PREVIEW_ROOM,
+    now,
+    options,
+  );
+  const refusal = newRoomRefusal(gate, "Folder");
+  if (refusal !== null) {
+    store.setNotice(refusal);
+    return null;
+  }
+  const passkey = gate.kind === "passkey";
   const step = {
     kind: "create-room",
     name,
     parentRoomId: room.id,
     cardIds: cards.map((card) => card.id),
   } as const;
-  return store.trackAction([step], async (tracked) => {
-    const created = await tracked.run("room.create", { name, parentRoomId: room.id });
-    if (!created.ok) return null;
-    const folderId = created.data.roomId;
-    if ((await moveCards(tracked, graph, cards, folderId)).ok)
-      tracked.setNotice(`Grouped ${plural(cards.length, "card")} into ${name}.`);
-    return folderId;
-  });
+  return store.trackAction(
+    [step],
+    async (tracked) => {
+      const [created] = await tracked.runBatch([create], { passkey, click: true });
+      if (created?.ok !== true || !("roomId" in created.data)) return null;
+      const folderId = created.data.roomId;
+      if ((await moveCards(tracked, graph, cards, folderId, { passkey })).ok)
+        tracked.setNotice(`Grouped ${plural(cards.length, "card")} into ${name}.`);
+      return folderId;
+    },
+    { passkey },
+  );
 }
 
 /** "Make public" or "Turn public off" (`publicCalls`) on each card, in one batch. */
@@ -563,8 +612,8 @@ export function cardHoist(
   };
 }
 
-/** The id of the Room that a New Room preview makes. The Worker picks the real one. */
-const PREVIEW_ROOM = "preview:new-room" as RoomId;
+/** The id of the Room that a New Room preview or gate makes. The Worker picks the real one. */
+export const PREVIEW_ROOM = "preview:new-room" as RoomId;
 
 /** A new Room made from one card. */
 export interface CardRoom {
@@ -611,22 +660,43 @@ export function cardRoom(
   return { plan, takeable, taken, room, calls, diff: tierDiff(graph, after, [card], now) };
 }
 
-/** The kernel form of a `Call`, for the gate of the one rule. */
+/**
+ * The gate of a run that makes a Room and then acts on it: the worst gate of all its calls, so a run never stops
+ * halfway and leaves an empty Room. `calls` starts with the `room.create`; the calls after it name the new Room
+ * `roomId` and are checked on the map that holds it.
+ */
+export function newRoomGate(
+  snapshot: RoomsSnapshot,
+  graph: Graph,
+  calls: readonly Call[],
+  roomId: RoomId,
+  now: number,
+  options?: GateOptions,
+): Gate {
+  const [create, ...rest] = calls;
+  if (create?.name !== "room.create") throw new Error("newRoomGate: the run does not start with room.create");
+  const withRoom = buildGraph(applyCall(snapshot, create, roomId).graph);
+  const gate = (on: Graph, call: Call) => kernelGate(on, snapshot.viewer, kernelCall(call), now, options);
+  return worstGate([gate(graph, create), ...rest.map((call) => gate(withRoom, call))]);
+}
 
 /**
- * The gate of a new Room from one card: the worst gate of all its calls, so a run never stops halfway and leaves an
- * empty Room. The calls after `room.create` are checked on the map that holds the new Room.
+ * Why a run that makes a Room first must not start (`newRoomGate`): a later step would be refused, or would wait for
+ * an approval with the new Room empty meanwhile. null when every step runs now; a passkey step runs through the
+ * passkey app from the first call, so a dismissed passkey stops the run before the Room exists.
  */
-export function cardRoomGate(
+export function newRoomRefusal(gate: Gate, made: "Folder" | "Room"): string | null {
+  if (gate.kind === "deny") return `${gate.reason} So no new ${made} was made.`;
+  if (gate.kind === "ask")
+    return `${gate.reason} A new ${made} would wait empty for that approval, so none was made.`;
+  return null;
+}
+
+/** The gate of a new Room from one card (`newRoomGate`). */
+export const cardRoomGate = (
   snapshot: RoomsSnapshot,
   graph: Graph,
   made: CardRoom,
   now: number,
   options?: GateOptions,
-): Gate {
-  const [create, ...rest] = made.calls;
-  if (create === undefined) throw new Error("cardRoomGate: a new Room with no call");
-  const withRoom = buildGraph(applyCall(snapshot, create, made.room.id).graph);
-  const gate = (on: Graph, call: Call) => kernelGate(on, snapshot.viewer, kernelCall(call), now, options);
-  return worstGate([gate(graph, create), ...rest.map((call) => gate(withRoom, call))]);
-}
+): Gate => newRoomGate(snapshot, graph, made.calls, made.room.id, now, options);
