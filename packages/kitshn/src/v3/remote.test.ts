@@ -25,7 +25,7 @@ import {
   tarCreate,
   tarExtract,
 } from "./remote.ts";
-import { Session, bridgeDial, dialOf, pumpJob, sessionKey } from "./session.ts";
+import { Session, bridgeDial, dialOf, pumpJob, relayProblem, sessionKey } from "./session.ts";
 import { runSshShim, sshShimArgs } from "./ssh-shim.ts";
 import {
   ask,
@@ -1350,16 +1350,151 @@ describe("Session", () => {
 });
 
 describe("Session routes", () => {
-  it("dials direct, or through the link socket of the daemon by the place card", () => {
-    const grant = { direct: "wss://kitshn-s-place-1.example.com/session?pass=abc", placeId: "place-1" };
-    expect(dialOf(grant, { kind: "direct", headers: { a: "b" } })).toEqual({
+  it("dials direct, through the link socket of the daemon by the place card, or the deploy relay of the server", async () => {
+    const grant = {
+      pass: "a+b",
+      direct: "wss://kitshn-s-place-1.example.com/session?pass=a%2Bb",
+      placeId: "place-1",
+    };
+    expect(await dialOf(grant, { kind: "direct", headers: { a: "b" } })).toEqual({
       url: grant.direct,
       headers: { a: "b" },
     });
-    expect(dialOf(grant, { kind: "link", socket: "/run/kitshn-plugins/link.sock" })).toEqual({
-      url: "ws+unix:///run/kitshn-plugins/link.sock:/place-1/session?pass=abc",
+    expect(await dialOf(grant, { kind: "link", socket: "/run/kitshn-plugins/link.sock" })).toEqual({
+      url: "ws+unix:///run/kitshn-plugins/link.sock:/place-1/session?pass=a%2Bb",
       headers: {},
     });
+    const credentials = async () => ({ authorization: "Bearer jwt" });
+    // The origin of `--server`, which the OIDC token names as its audience; `ws:` only for a local `http:` server.
+    expect(await dialOf(grant, { kind: "relay", server: "https://kit.example.com/x", credentials })).toEqual({
+      url: "wss://kit.example.com/deploy/session?pass=a%2Bb",
+      headers: { authorization: "Bearer jwt" },
+    });
+    expect((await dialOf(grant, { kind: "relay", server: "http://127.0.0.1:8787", credentials })).url).toBe(
+      "ws://127.0.0.1:8787/deploy/session?pass=a%2Bb",
+    );
+  });
+});
+
+describe("Sessions of a GitHub Actions run", () => {
+  /** The CLI in GitHub Actions: no service token, an OIDC token from the fake, and a fake relay at `probe`. */
+  async function inActions(argv: readonly string[], machine: FakeMachine, probe: Reply) {
+    server = await fakeKitshn((call) =>
+      call.path === "/token"
+        ? { json: { value: "gh-jwt" } }
+        : call.path === "/deploy/op/state.read"
+          ? run(state)
+          : call.path === "/deploy/op/exec.run"
+            ? machine.grant(call)
+            : call.path === "/deploy/session"
+              ? probe
+              : refuse(`unexpected ${call.path}`),
+    );
+    return runCli(argv, {
+      env: {
+        KITSHN_SERVER: server.url,
+        GITHUB_ACTIONS: "true",
+        ACTIONS_ID_TOKEN_REQUEST_URL: `${server.url}/token?api-version=2.0`,
+        ACTIONS_ID_TOKEN_REQUEST_TOKEN: "request",
+      },
+      cwd: dir,
+      out: (line) => lines.push(line),
+      err: (line) => lines.push(line),
+      write: (bytes) => void stdout.push(Buffer.from(bytes)),
+      writeErr: (bytes) => void stderr.push(Buffer.from(bytes)),
+      openSocket: machine.open,
+      input: () => chunks(),
+    });
+  }
+
+  it("opens the Session through /deploy/session of the server, with the OIDC token of its origin", async () => {
+    const machine = fakeMachine(echoJob(0));
+    const code = await inActions(["run", "box", "--", "cat", "-"], machine, refuse("unused"));
+    expect(code).toBe(0);
+    const [session] = machine.sessions;
+    expect(session?.url).toMatch(/^ws:\/\/127\.0\.0\.1:\d+\/deploy\/session\?pass=[\w-]{43}$/);
+    expect(new URL(session!.url).host).toBe(new URL(server!.url).host);
+    expect(session?.headers).toEqual({ authorization: "Bearer gh-jwt" });
+    const minted = server!.calls.filter((call) => call.path === "/token");
+    expect(minted.map((call) => call.query.get("audience"))).toContain(new URL(server!.url).origin);
+  });
+
+  it("says why the relay did not open the Session: the machine, or the refusal of kitshn", async () => {
+    // A dial that never upgrades, as Node reports it: 1006 and no status.
+    const failing = (): FakeMachine => {
+      const machine = fakeMachine(echoJob(0));
+      return {
+        ...machine,
+        open: (_url, _headers, events) => {
+          setImmediate(() => events.closed(1006, ""));
+          return { send: () => {}, close: () => {} };
+        },
+      };
+    };
+    const offline = {
+      json: { ok: false, error: { code: "refused", message: "Expected a WebSocket." } },
+      status: 426,
+    };
+    expect(await inActions(["run", "box", "--", "ls"], failing(), offline)).toBe(EXIT.remote);
+    expect(lines.at(-1)).toContain(
+      "kitshn admitted this run and its Pass, but the session host of place-1 did not take the Session",
+    );
+    const probe = server!.calls.find((call) => call.path === "/deploy/session");
+    expect(probe?.headers.authorization).toBe("Bearer gh-jwt");
+    expect(probe?.query.get("pass")).toMatch(/^[\w-]{43}$/);
+    await server?.close();
+    const blocked = {
+      json: { ok: false, error: { code: "refused", message: "A pull request run waits for an owner." } },
+      status: 403,
+    };
+    expect(await inActions(["run", "box", "--", "ls"], failing(), blocked)).toBe(EXIT.remote);
+    expect(lines.at(-1)).toContain(
+      "kitshn refused the Session relay (HTTP 403): A pull request run waits for an owner.",
+    );
+    await server?.close();
+    const spent = {
+      json: { ok: false, error: { code: "refused", message: "No such Pass for you." } },
+      status: 404,
+    };
+    expect(await inActions(["run", "box", "--", "ls"], failing(), spent)).toBe(EXIT.remote);
+    expect(lines.at(-1)).toContain("A Pass lives 60 s and opens one Session");
+    await server?.close();
+    // An older Worker without `/deploy/session` answers a non-JSON HTML 404 or redirect, or the probe fails to connect.
+    expect(
+      await relayProblem(
+        "wss://kit.example.com/deploy/session?pass=p",
+        { authorization: "Bearer gh-jwt" },
+        async () => new Response("<html>not found</html>", { status: 404 }),
+        "place-1",
+      ),
+    ).toContain("has no Session relay for GitHub Actions (HTTP 404)");
+    expect(
+      await relayProblem(
+        "wss://kit.example.com/deploy/session?pass=p",
+        { authorization: "Bearer gh-jwt" },
+        async () => {
+          throw new Error("connection reset");
+        },
+        "place-1",
+      ),
+    ).toBe("kit.example.com does not answer (Error: connection reset).");
+    // A drop after `nonce` already upgraded, so the CLI does not probe a spent Pass.
+    const dropAfterNonce = (): FakeMachine => {
+      const machine = fakeMachine(echoJob(0));
+      return {
+        ...machine,
+        open: (_url, _headers, events) => {
+          setImmediate(() => {
+            events.text(JSON.stringify({ type: "nonce", nonce: "n1" }));
+            events.closed(1006, "");
+          });
+          return { send: () => {}, close: () => {} };
+        },
+      };
+    };
+    expect(await inActions(["run", "box", "--", "ls"], dropAfterNonce(), spent)).toBe(EXIT.remote);
+    expect(server!.calls.some((call) => call.path === "/deploy/session")).toBe(false);
+    expect(lines.at(-1)).toContain("the Session closed (1006).");
   });
 });
 

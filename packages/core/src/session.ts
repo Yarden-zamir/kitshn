@@ -31,6 +31,11 @@ export const LEASE_MS = 2 * 60_000;
 
 /** The path of the session endpoint, on the session host of a machine and on the kitshn host (the relay). */
 export const SESSION_PATH = "/session";
+/**
+ * The relay of a GitHub Actions run, below the public Access path `/deploy` (K-811): a repo token cannot pass the
+ * Access apps of `/session` or of a session host, so the Worker proves its OIDC token and dials for it.
+ */
+export const DEPLOY_SESSION_PATH = "/deploy/session";
 /** The query parameter that carries the Pass id. */
 export const PASS_PARAM = "pass";
 /** K-637: the first label of every session host. Hostname checks reserve it, so no card can claim one. */

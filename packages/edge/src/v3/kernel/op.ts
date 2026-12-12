@@ -34,7 +34,6 @@ import {
   covers,
   decodeOpInput,
   effectiveAudience,
-  evaluateAnswer,
   evaluateRule,
   evaluateWireSet,
   getCard,
@@ -50,7 +49,6 @@ import {
   type ApprovedRoom,
   type ApprovedWire,
   validateGraph,
-  type AnswerRequest,
   type AskDuration,
   type AskId,
   type CardId,
@@ -97,6 +95,7 @@ import { PluginError, type OpContext, type PluginOff, type PluginOp } from "../p
 import type { PreparedCall, Registry } from "../plugins/registry.ts";
 import {
   ASK_TTL_MS,
+  answerVerdict,
   answersAsk,
   askAudience,
   askState,
@@ -1480,19 +1479,17 @@ async function answer(
             endsAt,
           ),
         }));
-  const check = (passkey: boolean): Run | Refuse => {
-    const request = (grant: GrantShape | null): AnswerRequest => ({
-      approver: caller.memberId,
-      passkey,
-      ask: { caller: askCaller, approverId, requirements: allRequirements },
-      grant,
-    });
-    const verdicts =
-      grants.length === 0
-        ? [evaluateAnswer(graph, request(null), now)]
-        : grants.map((grant) => evaluateAnswer(graph, request(grant.shape), now));
-    return verdicts.find((verdict) => verdict.verdict === "refuse") ?? { verdict: "run" };
-  };
+  const check = (passkey: boolean): Run | Refuse =>
+    answerVerdict(
+      graph,
+      {
+        approver: caller.memberId,
+        passkey,
+        ask: { caller: askCaller, approverId, requirements: allRequirements },
+      },
+      grants.map((grant) => grant.shape),
+      now,
+    );
   const verdict = check(caller.passkey);
   if (verdict.verdict === "refuse") {
     if (!caller.passkey && check(true).verdict === "run")
