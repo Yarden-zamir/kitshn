@@ -111,8 +111,12 @@ const ownerId = () => inDb((sql) => findLeaf(loadGraph(sql), "person", "owner@ex
 
 type Message = Record<string, unknown> & { type: string };
 
+/** When the test daemon answers a `job-start` or `job-stop`: at once by default. */
+type Ack = (message: Message) => Promise<void>;
+const atOnce: Ack = async () => {};
+
 /** The machine `id` with a connected daemon of protocol 4 that starts every Job, and a card placed on it. */
-async function machine(id: string, connect = true) {
+async function machine(id: string, connect = true, ack: Ack = atOnce) {
   await send("/api/state");
   const key = await newMachineKey();
   const fingerprint = await fingerprintOf(key.x);
@@ -137,11 +141,16 @@ async function machine(id: string, connect = true) {
     );
   });
   if (!connect) return { id, app: `${id}-app`, messages: [] as Message[], socket: null, key };
-  return { id, app: `${id}-app`, ...(await dial(id, key)), key };
+  return { id, app: `${id}-app`, ...(await dial(id, key, undefined, ack)), key };
 }
 
 /** A daemon of the machine `id` that connects, answers its challenge and reports its status (with `bootId`). */
-async function dial(id: string, key: Awaited<ReturnType<typeof newMachineKey>>, bootId?: string) {
+async function dial(
+  id: string,
+  key: Awaited<ReturnType<typeof newMachineKey>>,
+  bootId?: string,
+  ack: Ack = atOnce,
+) {
   const messages: Message[] = [];
   const headers = new Headers({ upgrade: "websocket" });
   headers.set("cf-access-jwt-assertion", await accessToken("connect-aud", { common_name: `${id}.access` }));
@@ -153,7 +162,9 @@ async function dial(id: string, key: Awaited<ReturnType<typeof newMachineKey>>, 
     const message = JSON.parse(event.data) as Message;
     messages.push(message);
     if (message.type === "job-start" || message.type === "job-stop")
-      socket.send(JSON.stringify({ type: "result", id: message["id"], ok: true, data: {} }));
+      void ack(message).then(() =>
+        socket.send(JSON.stringify({ type: "result", id: message["id"], ok: true, data: {} })),
+      );
   });
   const next = async (type: string) => {
     for (let i = 0; i < 300 && !messages.some((message) => message.type === type); i++)
@@ -652,6 +663,59 @@ describe("scheduled Actions", () => {
     await runSchedules(now + 6 * MINUTE);
     expect(await scheduleRow(box.app)).toMatchObject({ lastOutcome: "skipped:running" });
     expect(jobStarts(box.messages)).toHaveLength(1);
+    box.socket?.close(1000);
+  });
+});
+
+describe("overlapping runs of one Action", () => {
+  /** A daemon that holds its answer to each message of `type` until `release`. */
+  const holding = (type: string) => {
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => (release = resolve));
+    const ack: Ack = (message) => (message.type === type ? released : Promise.resolve());
+    return { ack, release };
+  };
+  const until = async (check: () => boolean) => {
+    for (let i = 0; i < 300 && !check(); i++) await new Promise((resolve) => setTimeout(resolve, 10));
+  };
+  const count = (messages: Message[], type: string) => messages.filter((message) => message.type === type).length;
+
+  it("forbid: a run that comes while the daemon starts the last one skips it", async () => {
+    const hold = holding("job-start");
+    const box = await machine("overlap-forbid", true, hold.ack);
+    expect((await op("actions.configure", { cardId: box.app, actions: { backup } })).ok).toBe(true);
+    const now = Date.now();
+    const first = runSchedules(now + 2 * MINUTE);
+    await until(() => count(box.messages, "job-start") === 1);
+    // The first run still waits on the daemon when the next tick comes.
+    await runSchedules(now + 4 * MINUTE);
+    expect(await scheduleRow(box.app)).toMatchObject({ lastOutcome: "skipped:running" });
+    hold.release();
+    await first;
+    expect(count(box.messages, "job-start")).toBe(1);
+    const row = await scheduleRow(box.app);
+    expect(row).toMatchObject({ lastOutcome: "started" });
+    expect(await inDb((sql) => getJob(sql, String(row?.["lastJobId"]))?.state)).toBe("running");
+    box.socket?.close(1000);
+  });
+
+  it("replace: a run that comes while another stops the last one skips it, so one new run starts", async () => {
+    const hold = holding("job-stop");
+    const box = await machine("overlap-replace", true, hold.ack);
+    const sync = { ...backup, concurrency: "replace" } as const;
+    expect((await op("actions.configure", { cardId: box.app, actions: { sync } })).ok).toBe(true);
+    const now = Date.now();
+    await runSchedules(now + 2 * MINUTE);
+    const firstJob = String((await scheduleRow(box.app))?.["lastJobId"]);
+    const replacing = runSchedules(now + 4 * MINUTE);
+    await until(() => count(box.messages, "job-stop") === 1);
+    // The replace waits on the stop of the first Job when the next tick comes.
+    await runSchedules(now + 6 * MINUTE);
+    expect(await scheduleRow(box.app)).toMatchObject({ lastOutcome: "skipped:running" });
+    hold.release();
+    await replacing;
+    expect([count(box.messages, "job-start"), count(box.messages, "job-stop")]).toEqual([2, 1]);
+    expect((await scheduleRow(box.app))?.["lastJobId"]).not.toBe(firstJob);
     box.socket?.close(1000);
   });
 });
