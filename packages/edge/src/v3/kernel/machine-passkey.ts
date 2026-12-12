@@ -35,8 +35,16 @@ export type PasskeyHost = {
 };
 
 /** Match each provider identity, not just the hostname or the policy that we planned. */
-export function passkeyEvidence(apps: readonly unknown[], now: number) {
+function passkeyEvidence(apps: readonly unknown[], now: number) {
   const proofs = new Map<string, number>();
+  const seen = new Set<string>();
+  const duplicates = new Set<string>();
+  for (const entry of apps) {
+    if (entry && typeof entry === "object" && "aud" in entry && typeof entry.aud === "string") {
+      if (seen.has(entry.aud)) duplicates.add(entry.aud);
+      seen.add(entry.aud);
+    }
+  }
   for (const entry of apps) {
     const parsed = passkeyApp(entry);
     if (parsed._tag === "None") continue;
@@ -45,6 +53,7 @@ export function passkeyEvidence(apps: readonly unknown[], now: number) {
     if (
       !app.id ||
       !app.aud ||
+      duplicates.has(app.aud) ||
       !policy.id ||
       !app.domain ||
       app.domain.includes("/") ||
@@ -66,8 +75,8 @@ export function passkeyEvidence(apps: readonly unknown[], now: number) {
 export class MachinePasskeys {
   private proofs = new Map<string, number>();
   private checkedAt = -Infinity;
-  private loading = false;
-  private validUntil = -Infinity;
+  pending: Promise<boolean> | undefined;
+  private observedAt = -Infinity;
 
   constructor(
     private readonly list: () => Promise<readonly unknown[]>,
@@ -79,30 +88,41 @@ export class MachinePasskeys {
     this.checkedAt = -Infinity;
   }
 
-  after(host: PasskeyHost, now: number) {
+  // A verified person token can be newer than our last observation. Coalesce across machines.
+  recheck(now: number) {
+    if (!this.pending && Math.floor(now / 1000) > Math.floor(this.checkedAt / 1000))
+      this.checkedAt = -Infinity;
+  }
+
+  interval(host: PasskeyHost, now: number) {
     const age = now - this.checkedAt;
-    if (!this.loading && (age < 0 || age >= LEASE_MS / 2)) {
-      this.loading = true;
+    if (!this.pending && (age < 0 || age >= LEASE_MS / 2)) {
       this.checkedAt = now;
-      const read = this.list()
+      let timer: ReturnType<typeof setTimeout>;
+      const timeout = new Promise<readonly unknown[]>((resolve) => {
+        timer = setTimeout(() => resolve([]), 4000);
+      });
+      const read = Promise.race([this.list(), timeout])
         .then(
           (apps) => passkeyEvidence(apps, now),
           () => new Map<string, number>(),
         )
         .then((proofs) => {
-          this.loading = false;
+          clearTimeout(timer);
+          this.pending = undefined;
           if (this.checkedAt !== now) return true;
-          const changed =
-            proofs.size !== this.proofs.size ||
-            [...proofs].some(([key, after]) => this.proofs.get(key) !== after);
+          const changed = proofs.size > 0 || this.proofs.size > 0;
           this.proofs = proofs;
-          this.validUntil = now + LEASE_MS;
+          this.observedAt = now;
           return changed;
         });
+      this.pending = read;
       this.publish(read);
     }
-    if (age < 0 || now >= this.validUntil) this.proofs.clear();
+    if (age < 0 || now < this.observedAt) this.proofs.clear();
     const name = ACCESS_NAME_PREFIX + host.cardId + " people-passkey";
-    return this.proofs.get(JSON.stringify([host.id, host.aud, host.domain, host.policyId, name]));
+    const after = this.proofs.get(JSON.stringify([host.id, host.aud, host.domain, host.policyId, name]));
+    const before = Math.floor(this.observedAt / 1000);
+    return after === undefined || before * 1000 + LEASE_MS <= now + 15000 ? null : { after, before };
   }
 }

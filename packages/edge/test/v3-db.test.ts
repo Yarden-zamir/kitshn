@@ -13,6 +13,7 @@ import {
 } from "@kitshn/core/client";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { cardAccess } from "../src/v3/kernel/connect.ts";
+import { SIGNED_OUT_KEY } from "../src/v3/kernel/content.ts";
 import { MachinePasskeys } from "../src/v3/kernel/machine-passkey.ts";
 import { visibleReleases } from "../src/v3/kernel/state.ts";
 import { TABLES, V3_SCHEMA_VERSION, migrateV3 } from "../src/v3/db/schema.ts";
@@ -1431,24 +1432,38 @@ it("requires both the exact Cloudflare policy and an exclusively passkey-gated m
       policies: [policy],
     };
     let live: unknown = app;
+    let duplicate = false;
     let calls = 0;
     let pending: Promise<boolean> | undefined;
     const proofs = new MachinePasskeys(
       async () => {
         calls++;
-        return [live];
+        return duplicate ? [live, { aud: app.aud }] : [live];
       },
       (read) => {
         pending = read;
       },
     );
-    const read = () => cardAccess(sql, loadGraph(sql), "host" as CardId, NOW, proofs)[0]!.audiences;
+    const read = (at = NOW) => cardAccess(sql, loadGraph(sql), "host" as CardId, at, proofs)[0]!.audiences;
     const plain = [{ aud: "aud", passkey: false }];
     expect(read()).toEqual(plain);
     expect(read()).toEqual(plain);
     expect(calls).toBe(1);
     await pending;
-    expect(read()).toEqual([{ ...plain[0], passkeyAfter: NOW / 1000 - 3 }]);
+    expect(read()).toEqual([{ ...plain[0], passkeyAfter: NOW / 1000 - 3, passkeyBefore: NOW / 1000 }]);
+    store.putMeta(sql, SIGNED_OUT_KEY, String(NOW - 1000));
+    expect(read()[0]).toMatchObject({ passkeyAfter: NOW / 1000 - 1 });
+    // A refresh cannot extend the old observation, even when the provider has drifted.
+    live = { ...app, policies: [policy, { decision: "allow" }] };
+    proofs.recheck(NOW + 2000);
+    expect(read(NOW + 2000)[0]).toMatchObject({ passkeyBefore: NOW / 1000 });
+    expect(read(NOW + 120000)).toEqual(plain);
+    await pending;
+    expect(read(NOW + 2000)).toEqual(plain);
+    live = app;
+    proofs.invalidate();
+    read();
+    await pending;
     putWire(sql, { ...who, needsPasskey: false });
     expect(read()).toEqual(plain);
     putWire(sql, who);
@@ -1478,6 +1493,12 @@ it("requires both the exact Cloudflare policy and an exclusively passkey-gated m
       expect(read()).toEqual(plain);
     }
     live = app;
+    duplicate = true;
+    proofs.invalidate();
+    read();
+    await pending;
+    expect(read()).toEqual(plain);
+    duplicate = false;
     proofs.invalidate();
     read();
     proofs.invalidate();

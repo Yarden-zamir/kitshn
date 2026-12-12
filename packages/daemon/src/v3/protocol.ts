@@ -194,6 +194,7 @@ export const CardAccess = Schema.Struct({
       passkey: Schema.Boolean,
       /** Only tokens issued after this UTC epoch second prove the application's exclusive MFA policy. */
       passkeyAfter: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+      passkeyBefore: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
     }),
   ),
 });
@@ -926,7 +927,7 @@ export const DaemonV3Message = Schema.Union([
       Schema.Struct({ kind: Schema.Literal("lost") }),
     ]),
   }),
-  Schema.Struct({ type: Schema.Literal("policy-refresh") }),
+  Schema.Struct({ type: Schema.Literal("policy-refresh"), checkAccess: Schema.optionalKey(Schema.Boolean) }),
   Schema.Struct({ type: Schema.Literal("policy-applied"), revision: Schema.Int }),
   Schema.Struct({ type: Schema.Literal("ping") }),
 ]);

@@ -109,12 +109,11 @@ export async function tunnelGate(
   });
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("No port for tunnel access checks.");
-  const offAccess = access.onChange(() => {
-    for (const socket of active.keys()) socket.destroy();
-  });
-  const off = grants.onChange((changed) => {
+  const closeChanged = (changed: readonly CardId[]) => {
     for (const [socket, cards] of active) if (changed.some((id) => cards.has(id))) socket.destroy();
-  });
+  };
+  const offAccess = access.onChange(closeChanged);
+  const off = grants.onChange(closeChanged);
   return {
     port: address.port,
     stop() {

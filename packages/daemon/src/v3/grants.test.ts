@@ -124,7 +124,7 @@ describe("visitor check from the Access token", async () => {
   const team = "team.cloudflareaccess.com";
   const now = Math.floor(Date.now() / 1000);
   const fresh = { email: "Ann@X.io", iat: now - 1 };
-  const mfa = { aud: "aud-mfa", passkey: false, passkeyAfter: now - 2 };
+  const mfa = { aud: "aud-mfa", passkey: false, passkeyAfter: now - 2, passkeyBefore: now };
   const access = new AccessTable();
   access.replace(team, [
     {
@@ -165,6 +165,7 @@ describe("visitor check from the Access token", async () => {
       { iat: undefined },
       { iat: mfa.passkeyAfter - 1 },
       { iat: mfa.passkeyAfter },
+      { iat: now },
       { iat: now - 0.5 },
       { iat: now + 60 },
       { exp: undefined },
@@ -185,6 +186,33 @@ describe("visitor check from the Access token", async () => {
     );
     for (const other of ["aud-app", "aud-other", "aud-passkey"])
       expect(await verify(await sign(fresh, [mfa.aud, other]))).toEqual(person("ann@x.io"));
+  });
+
+  it("waits for a newer observation and refuses a policy change during the wait", async () => {
+    const current = new AccessTable();
+    const cardId = C("app");
+    const headers = { [ACCESS_TOKEN_HEADER]: await sign(fresh, mfa.aud) };
+    const apply = (entry: typeof mfa) => current.replace(team, [{ cardId, audiences: [entry] }]);
+    apply({ ...mfa, passkeyBefore: fresh.iat });
+    let calls = 0;
+    const closed: CardId[] = [];
+    current.onChange((cards) => closed.push(...cards));
+    current.requestCheck = () => {
+      calls++;
+      apply(mfa);
+    };
+    const check = () => verifyVisitor(current, cardId, headers, () => jwks);
+    expect(await Promise.all([check(), check()])).toEqual([
+      person("ann@x.io", true),
+      person("ann@x.io", true),
+    ]);
+    expect(calls).toBe(1);
+    expect(closed).toEqual([]);
+    apply({ ...mfa, passkeyBefore: fresh.iat });
+    current.requestCheck = () =>
+      current.replace(team, [{ cardId, audiences: [{ aud: mfa.aud, passkey: false }] }]);
+    expect(await check()).toBeNull();
+    expect(closed).toEqual([cardId, cardId]);
   });
 
   it("rejects conflicting rules and an Access change during verification", async () => {
@@ -260,6 +288,12 @@ describe("visitor check from the Access token", async () => {
       ws.onerror = () => reject(new Error("upgrade failed"));
     });
     expect(message).toBe("ok");
+    current.replace(team, [
+      { cardId, audiences: [mfa] },
+      { cardId: C("other"), audiences: [] },
+    ]);
+    await new Promise<void>((resolve) => setTimeout(resolve, 10));
+    expect(ws.readyState).toBe(WebSocket.OPEN);
     apply(fresh.iat);
     await closed;
     expect((await request()).status).toBe(403);

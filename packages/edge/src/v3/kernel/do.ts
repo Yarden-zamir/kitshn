@@ -2999,6 +2999,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (site !== null) return this.site(request, graph, memberId, site, now);
     if (isParityPath(path))
       return parityRoute(request, path, {
+        signedOut: () => this.pushGrants(),
         sql,
         graph,
         viewer: memberId,

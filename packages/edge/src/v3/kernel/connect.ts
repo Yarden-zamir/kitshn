@@ -79,6 +79,7 @@ import {
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 import * as store from "../db/store.ts";
+import { signedOutAt } from "./content.ts";
 import { MachinePasskeys } from "./machine-passkey.ts";
 import { ACCESS_KIND } from "./kinds.ts";
 import { appKey } from "../reconcile/plan.ts";
@@ -890,9 +891,20 @@ export class ConnectBridge {
       case "link-audit":
         // Known limit: machine state has no table yet (K-1108). Revisit with WP3 machine state.
         return;
-      case "policy-refresh":
-        if (speaksPolicy(attachment.protocol ?? "")) return this.pushTo(socket, graph(), Date.now());
-        return;
+      case "policy-refresh": {
+        if (!speaksPolicy(attachment.protocol ?? "")) return;
+        const now = Date.now();
+        // A cold heartbeat or a new login can wait for the observation. Revocations still push immediately.
+        if (this.passkeys && this.config.teamDomain && (message.checkAccess || !this.accessGraph)) {
+          if (message.checkAccess) this.passkeys.recheck(now);
+          this.policyCards(graph(), attachment.placeId, now);
+          if (this.passkeys.pending) {
+            if (await this.passkeys.pending) return; // The observation publishes grants to all machines.
+            return this.pushTo(socket, loadGraph(this.ctx.storage.sql), Date.now());
+          }
+        }
+        return this.pushTo(socket, graph(), now);
+      }
       case "policy-applied": {
         const pending = this.pending.get(socket);
         if (
@@ -1295,6 +1307,15 @@ export class ConnectBridge {
     return this.pushEvents(socket, graph, now, attachment);
   }
 
+  private policyCards(graph: Graph, placeId: CardId, now: number) {
+    if (!this.config.teamDomain) return [];
+    if (this.accessGraph !== graph) {
+      this.passkeys?.invalidate();
+      this.accessGraph = graph;
+    }
+    return cardAccess(this.ctx.storage.sql, graph, placeId, now, this.passkeys);
+  }
+
   /** Reserve revisions once per connection. Hibernation preserves the cursor without a write per heartbeat. */
   private sendPolicy(socket: WebSocket, attachment: Attachment, graph: Graph, now: number) {
     const sql = this.ctx.storage.sql;
@@ -1310,11 +1331,7 @@ export class ConnectBridge {
     const mode = pauseModeOf(sql);
     const adminHost = this.config.hosts[0]?.toLowerCase() ?? null;
     const teamDomain = this.config.teamDomain || null;
-    if (this.accessGraph !== graph) {
-      this.passkeys?.invalidate();
-      this.accessGraph = graph;
-    }
-    const cards = teamDomain === null ? [] : cardAccess(sql, graph, placeId, now, this.passkeys);
+    const cards = this.policyCards(graph, placeId, now);
     const tunnels = new Map(daemonTunnels(sql, graph).map((t) => [t.cardId, t.hostname]));
     const rules = {
       zone: this.config.zone?.toLowerCase() || null,
@@ -1334,32 +1351,33 @@ export class ConnectBridge {
       list.push(hostname);
       hosts.set(id, list);
     }
-    const { current, transitions, expiresAt } = machinePolicy(
-      graph,
-      now,
-      now + LEASE_MS,
-      (at): PolicyView => {
-        if (!graph.cards.has(placeId)) return { tables: [], places: [], peers: [], revoked: null };
-        const tables = withMeshProxies(
-          graph,
-          placeId,
-          [...placeGrantTable(graph, placeId, at, mode).values()].map((table) => ({
-            ...table,
-            ...(workloadDriver(graph.cards.get(table.cardId)!) === "site" ? { siteRoute: true } : {}),
-            tunnelHosts: hosts.get(table.cardId) ?? [],
-          })),
-          at,
-          adminHost,
-          mode,
-        );
-        return {
-          tables,
-          places: placeClients(graph, tables),
-          peers: mode === "off" ? reachOf(graph, placeId, at, tunnels, rules) : [],
-          revoked: mode === "lockdown" ? null : (revokedJobs(sql, graph, at).get(placeId) ?? []),
-        };
-      },
-    );
+    // A heartbeat may reuse evidence while the provider refresh runs. It cannot renew that evidence.
+    let deadline = now + LEASE_MS;
+    for (const card of cards)
+      for (const audience of card.audiences)
+        if (audience.passkeyBefore !== undefined)
+          deadline = Math.min(deadline, audience.passkeyBefore * 1000 + LEASE_MS);
+    const { current, transitions, expiresAt } = machinePolicy(graph, now, deadline, (at): PolicyView => {
+      if (!graph.cards.has(placeId)) return { tables: [], places: [], peers: [], revoked: null };
+      const tables = withMeshProxies(
+        graph,
+        placeId,
+        [...placeGrantTable(graph, placeId, at, mode).values()].map((table) => ({
+          ...table,
+          ...(workloadDriver(graph.cards.get(table.cardId)!) === "site" ? { siteRoute: true } : {}),
+          tunnelHosts: hosts.get(table.cardId) ?? [],
+        })),
+        at,
+        adminHost,
+        mode,
+      );
+      return {
+        tables,
+        places: placeClients(graph, tables),
+        peers: mode === "off" ? reachOf(graph, placeId, at, tunnels, rules) : [],
+        revoked: mode === "lockdown" ? null : (revokedJobs(sql, graph, at).get(placeId) ?? []),
+      };
+    });
     const dispatch = captureCapabilitySync(sql, "daemon", placeId);
     this.pending.set(socket, { revision, dispatch, revoked: current.revoked ?? [] });
     socket.serializeAttachment({ ...attachment, revision, expiresAt });
@@ -1987,6 +2005,7 @@ export function cardAccess(
     )
     .toArray();
   const cards: CardAccess[] = [];
+  let cutoff: number | undefined;
   for (const card of graph.cards.values()) {
     if (ownerPlace(card) !== placeId) continue;
     const prefix = (kind: string) => (kind === ACCESS_KIND ? `app:${card.id}:` : appKey(card.id, ""));
@@ -2013,11 +2032,13 @@ export function cardAccess(
         !access.allow.every((entry) => entry.verifier === "person" && entry.needsPasskey)
       )
         return plain;
-      const after = proofs.after(
+      const interval = proofs.interval(
         { cardId: card.id, domain: row.domain, id: row.id, aud, policyId: row.policy },
         now,
       );
-      return after === undefined ? plain : { ...plain, passkeyAfter: after };
+      if (!interval) return plain;
+      const after = Math.max(interval.after, (cutoff ??= Math.floor(signedOutAt(sql) / 1000)));
+      return { ...plain, passkeyAfter: after, passkeyBefore: interval.before };
     });
     cards.push({ cardId: card.id, audiences });
   }

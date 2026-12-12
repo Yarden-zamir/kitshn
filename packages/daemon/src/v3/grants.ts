@@ -135,6 +135,31 @@ export class AccessTable {
     return () => this.#listeners.delete(listener);
   }
   #cards = new Map<CardId, CardAccess["audiences"]>();
+  requestCheck?: () => void;
+  #pending: Promise<void> | undefined;
+  #wake: (() => void) | undefined;
+
+  async recheck(issued: number) {
+    if (!this.requestCheck) return;
+    if (!this.#pending) {
+      // Access timestamps have one-second precision. Observe the policy after the issuance second.
+      this.#pending = new Promise<void>((resolve) => {
+        const send = setTimeout(
+          () => this.requestCheck?.(),
+          Math.max(0, (issued + 1) * 1000 - Date.now() + 100),
+        );
+        const timeout = setTimeout(() => this.#wake?.(), 5000);
+        this.#wake = () => {
+          clearTimeout(send);
+          clearTimeout(timeout);
+          this.#wake = undefined;
+          this.#pending = undefined;
+          resolve();
+        };
+      });
+    }
+    await this.#pending;
+  }
 
   replace(teamDomain: string | null, cards: readonly CardAccess[]) {
     const next = new Map<CardId, CardAccess["audiences"]>();
@@ -142,9 +167,30 @@ export class AccessTable {
     for (const { cardId, audiences } of cards) next.set(cardId, next.has(cardId) ? [] : audiences);
     const changed = changedCards(this.#cards, next, teamDomain !== this.teamDomain);
     if (teamDomain === this.teamDomain && changed.length === 0) return;
+    // An advancing observation permits newer logins. Existing visitors keep exactly their authority.
+    const removed = changed.filter((id) => {
+      const before = this.#cards.get(id);
+      const after = next.get(id);
+      return (
+        teamDomain !== this.teamDomain ||
+        !before ||
+        !after ||
+        before.length !== after.length ||
+        before.some((old, i) => {
+          const entry = after[i]!;
+          return (
+            old.aud !== entry.aud ||
+            old.passkey !== entry.passkey ||
+            old.passkeyAfter !== entry.passkeyAfter ||
+            (old.passkeyBefore ?? 0) > (entry.passkeyBefore ?? 0)
+          );
+        })
+      );
+    });
     this.teamDomain = teamDomain;
     this.#cards = next;
-    for (const listener of this.#listeners) listener(changed);
+    this.#wake?.();
+    if (removed.length) for (const listener of this.#listeners) listener(removed);
   }
 
   audiences(cardId: CardId): CardAccess["audiences"] {
@@ -171,14 +217,16 @@ function provesPasskey(audiences: CardAccess["audiences"], payload: JWTPayload, 
   if (tags.length !== 1) return false;
   const matches = audiences.filter(({ aud }) => aud === tags[0]);
   if (matches.length !== 1) return false;
-  const { passkey, passkeyAfter } = matches[0]!;
-  if (passkeyAfter === undefined) return passkey;
+  const { passkey, passkeyAfter, passkeyBefore } = matches[0]!;
+  if (passkeyAfter === undefined) return passkey && passkeyBefore === undefined;
   const { iat, exp } = payload;
   const now = Math.floor(Date.now() / 1000);
   return (
     iat !== undefined &&
     Number.isSafeInteger(iat) &&
     iat > passkeyAfter &&
+    passkeyBefore !== undefined &&
+    iat < passkeyBefore &&
     iat <= now &&
     exp !== undefined &&
     Number.isSafeInteger(exp) &&
@@ -213,12 +261,34 @@ export async function verifyVisitor(
   }
   if (access.teamDomain !== team || access.audiences(cardId) !== audiences) return null;
   const email = payload["email"];
-  if (typeof email === "string" && email !== "")
+  if (typeof email === "string" && email !== "") {
+    const tags = typeof payload.aud === "string" ? [payload.aud] : payload.aud;
+    const entry = tags?.length === 1 ? audiences.find((a) => a.aud === tags[0]) : undefined;
+    if (
+      entry?.passkeyBefore !== undefined &&
+      entry.passkeyAfter !== undefined &&
+      payload.exp !== undefined &&
+      payload.iat !== undefined &&
+      Number.isSafeInteger(payload.iat) &&
+      payload.iat > entry.passkeyAfter &&
+      payload.iat >= entry.passkeyBefore &&
+      payload.iat <= Math.floor(Date.now() / 1000) &&
+      !payload["common_name"]
+    ) {
+      await access.recheck(payload.iat);
+      if (
+        payload.exp <= Date.now() / 1000 ||
+        access.teamDomain !== team ||
+        !access.audiences(cardId).some((a) => a.aud === entry.aud && a.passkeyAfter === entry.passkeyAfter)
+      )
+        return null;
+    }
     return {
       verifier: "person",
       externalId: email.toLowerCase(),
-      passkey: provesPasskey(audiences, payload, email),
+      passkey: provesPasskey(access.audiences(cardId), payload, email),
     };
+  }
   const clientId = payload["common_name"];
   if (typeof clientId === "string" && clientId !== "")
     return { verifier: "token", externalId: clientId, passkey: false };
