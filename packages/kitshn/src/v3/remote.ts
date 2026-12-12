@@ -1397,10 +1397,13 @@ export async function logsLive(
   follow: (url: string) => Promise<void>,
 ) {
   const name = `${kind}.logs_live`;
+  // Every kind but `cf-app` (a wss tail) answers a Pass, so check the route first: a caller that cannot open a Session
+  // fails before the op mints a Pass or makes an Ask. Like `logsInput`, the CLI knows only the built-in kinds.
+  const route = kind === "cf-app" ? null : await sessionRoute(remote);
   const key = await sessionKey();
   const data = await callData(remote.client, name, { cardId, key: key.thumbprint });
   if (isRecord(data) && data["kind"] === "session") {
-    const session = await openSession(remote, grantOf(name, data), key, await sessionRoute(remote));
+    const session = await openSession(remote, grantOf(name, data), key, route ?? (await sessionRoute(remote)));
     return runJobSession(remote.io, session, false);
   }
   if (isRecord(data) && typeof data["url"] === "string" && data["url"].startsWith("wss://")) {

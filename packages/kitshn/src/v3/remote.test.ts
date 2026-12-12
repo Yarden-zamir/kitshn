@@ -872,6 +872,23 @@ describe("kitshn logs --live", () => {
     expect(op("compose.logs_live")?.input).toMatchObject({ cardId: "web", key: expect.any(String) });
     expect(Buffer.concat(stdout).toString()).toBe("live\n");
   });
+
+  it("fails before the op mints a Pass when this caller cannot open a Session", async () => {
+    const claims = { exp: Math.floor(Date.now() / 1000) + 3600, email: "me@example.com" };
+    const token = `h.${Buffer.from(JSON.stringify(claims)).toString("base64url")}.s`;
+    // A person logged in to kitshn, but not to the sessions app of the machine.
+    const login = {
+      read: async () => ({ kitshn: token, sessions: null, passkey: null }),
+      write: async () => "memory",
+    };
+    const code = await cli(["logs", "web", "--plugin", "compose", "--live"], () => run(null), null, {
+      env: { KITSHN_TOKEN: "" },
+      login,
+    });
+    expect(code).not.toBe(EXIT.ok);
+    expect(lines.join("\n")).toContain("opening a Session needs KITSHN_TOKEN");
+    expect(op("compose.logs_live")).toBeUndefined();
+  });
 });
 
 describe("kitshn jobs and asks", () => {
