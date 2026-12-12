@@ -238,7 +238,6 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
   const deferredSearch = useDeferredValue(search);
   const [asks, setAsks] = useState<readonly AskView[]>([]);
   const [myAsks, setMyAsks] = useState<readonly AskView[]>([]);
-  const [inboxOpen, setInboxOpen] = useState(false);
   const [askToast, setAskToast] = useState<AskView | null>(null);
   const [openCard, setOpenCard] = useState<CardId | null>(null);
   /** The selected cards on the map. 2 or more open the Group Detail panel in the slot of the card panel. */
@@ -283,8 +282,17 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
   const now = useNow(CLOCK_MS);
   /** The view that covers the map, from the address hash (`#releases/riffle`), so a link or a reload lands on it. */
   const [route, setRoute] = useState<ViewRoute>(() => routeOfHash(window.location.hash));
+  const inboxOpen = route.view === "inbox";
   useEffect(() => {
-    const onHash = () => setRoute(routeOfHash(window.location.hash));
+    const onHash = () => {
+      const next = routeOfHash(window.location.hash);
+      setRoute(next);
+      if (next.view === "map") return;
+      setPanel(null);
+      setOpenCard(null);
+      setSelection(NO_CARDS);
+      setSpotlight(null);
+    };
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
   }, []);
@@ -399,7 +407,6 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
   /** One overlay at a time on the right: a panel, the Inbox, a card or a selection. */
   const openPanel = (name: PanelName) => {
     toMap();
-    setInboxOpen(false);
     setOpenCard(null);
     setSelection(NO_CARDS);
     setHistoryInit(null);
@@ -409,7 +416,6 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
   /** Opens the History on one card, Room or Member. */
   const openHistory = useCallback((init: HistoryFilterInit) => {
     toMap();
-    setInboxOpen(false);
     setOpenCard(null);
     setSelection(NO_CARDS);
     setSpotlight(null);
@@ -425,7 +431,6 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
     toMap();
     setPanel(null);
     setSpotlight(null);
-    setInboxOpen(false);
     setSelection(new Set([cardId]));
     setOpenCard(cardId);
   }, []);
@@ -438,14 +443,13 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
     setSelection(next);
     setOpenCard(null);
     if (next.size < 2) return;
+    toMap();
     setPanel(null);
     setSpotlight(null);
-    setInboxOpen(false);
   }, []);
   /** Opens the Who panel on a Member, or on the first one. */
   const inspectMember = useCallback((memberId: MemberId | null) => {
     toMap();
-    setInboxOpen(false);
     setOpenCard(null);
     setSelection(NO_CARDS);
     setSpotlight(null);
@@ -458,26 +462,22 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
     [],
   );
   const openInbox = () => {
-    toMap();
+    go({ view: "inbox", cardId: null });
     closePanel();
     setOpenCard(null);
     setSelection(NO_CARDS);
     setAskToast(null);
-    setInboxOpen(true);
   };
 
   const snapshot = store.snapshot;
   const graph = useMemo(() => (snapshot === null ? null : graphOf(snapshot.graph)), [snapshot]);
-  /** The view that the nav marks: the Inbox opens over the map. */
-  const currentView: ViewId = inboxOpen ? "inbox" : route.view;
   /** Opens a view from the nav or the palette. A view covers the map, so the panels over the map close. */
   const selectView = (view: ViewId) => {
     if (view === "inbox") {
-      if (inboxOpen) setInboxOpen(false);
+      if (inboxOpen) toMap();
       else openInbox();
       return;
     }
-    setInboxOpen(false);
     if (view === "map") {
       toMap();
       return;
@@ -507,7 +507,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
             cardAlerts: snapshot.cardAlerts,
             liveMachines: snapshot.liveMachines,
             machines: null,
-            plugins: null,
+            diagnostics: null,
             failures: [],
             waitingRuns: [],
           }).filter((issue) => issue.severity === "critical").length,
@@ -774,7 +774,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
             <Tag tone="info">{looseJobs === 1 ? "1 job running" : `${looseJobs} jobs running`}</Tag>
           )}
           <ViewNav
-            current={currentView}
+            current={route.view}
             onSelect={selectView}
             inbox={asks.length}
             health={criticalCount}
@@ -784,7 +784,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
             className="field top-search"
             type="search"
             aria-label="Search cards"
-            placeholder="Search cards…"
+            placeholder="Search"
             value={search}
             onChange={(event) => setSearch(event.target.value)}
           />
@@ -882,7 +882,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
         ) : (
           <main className="stage">
             {/* A view covers the map but keeps it mounted, so its place and zoom survive; inert takes it out of focus. */}
-            <div className="map-host" inert={route.view !== "map"}>
+            <div className="map-host" inert={route.view !== "map" && !inboxOpen}>
               <RoomsMap
                 graph={ready}
                 snapshot={snapshot}
@@ -941,6 +941,8 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
                 now={now}
                 admin={snapshot.admin}
                 gateOptions={{ complete: snapshot.admin, pauseMode: snapshot.pauseMode }}
+                siteReleases={snapshot.siteReleases}
+                onRefresh={() => void store.reload()}
                 cardHealth={snapshot.cardHealth}
                 cardId={route.cardId}
                 onCard={(cardId) => go({ view: "releases", cardId })}
@@ -1083,7 +1085,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
                 graph={ready}
                 complete={snapshot.admin}
                 graphInput={snapshot.graph}
-                onClose={() => setInboxOpen(false)}
+                onClose={toMap}
               />
             )}
             {card && (

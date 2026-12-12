@@ -12,6 +12,7 @@ import {
 } from "@kitshn/core/client";
 import type { HistoryItem } from "@kitshn/core/history";
 import { useState } from "react";
+import type { KernelState, SiteReleaseStatus } from "../lib/kernel.ts";
 import { pluginData } from "../lib/plugin-op.ts";
 import { ago, fullTime } from "../panels/history.ts";
 import { Loaded, useLoad } from "../panels/load.tsx";
@@ -29,7 +30,13 @@ import { healthText } from "../rooms/health.ts";
 import type { GateOptions } from "../rooms/impact.ts";
 import { jobGate, outputOp, type JobsSource } from "../rooms/jobs.ts";
 import { shortCommit } from "../rooms/deployments.ts";
-import { DRIVER_LABEL, releaseRows, releaseStanding, type ReleaseRow } from "./releases.ts";
+import {
+  DRIVER_LABEL,
+  releaseRows,
+  releaseStanding,
+  siteRecoveryCommand,
+  type ReleaseRow,
+} from "./releases.ts";
 import { Responsible } from "./Responsible.tsx";
 import { ViewFrame } from "./ViewFrame.tsx";
 
@@ -45,6 +52,8 @@ export interface ReleasesViewProps {
   readonly now: number;
   readonly admin: boolean;
   readonly gateOptions: GateOptions;
+  readonly siteReleases: KernelState["siteReleases"];
+  readonly onRefresh: () => void;
   readonly cardHealth: Readonly<Record<string, CardHealth>>;
   readonly cardId: CardId | null;
   readonly onCard: (cardId: CardId | null) => void;
@@ -61,9 +70,11 @@ export function ReleasesView(props: ReleasesViewProps) {
     String(liveTick),
   );
   const items: readonly HistoryItem[] = feed.state.status === "ready" ? feed.state.data : [];
-  const rows = releaseRows(graph, items, cardHealth);
+  const rows = releaseRows(graph, items, cardHealth, props.siteReleases);
   const open = rows.find((row) => row.card.id === cardId) ?? null;
-  const attention = rows.filter((row) => !["active", "none"].includes(releaseStanding(row).kind)).length;
+  const attention = rows.filter(
+    (row) => row.waiting !== null || !["active", "none"].includes(releaseStanding(row).kind),
+  ).length;
 
   return (
     <ViewFrame
@@ -74,6 +85,15 @@ export function ReleasesView(props: ReleasesViewProps) {
           {attention > 0 && (
             <Tag tone="warning">{attention === 1 ? "1 needs attention" : `${attention} need attention`}</Tag>
           )}
+          <Button
+            size="sm"
+            onClick={() => {
+              props.onRefresh();
+              feed.reload();
+            }}
+          >
+            Refresh
+          </Button>
           {feed.state.status === "failed" && (
             <span className="view-inline-alert" role="alert">
               Deploy history is hidden: {feed.state.message}
@@ -143,7 +163,9 @@ function ReleaseListRow({
           {place && <span className="muted">on {cardFace(place).title}</span>}
         </p>
         <p className="view-row-cause muted">
-          {row.deploy === null ? (
+          {row.site ? (
+            <span className="mono">{row.site.revision}</span>
+          ) : row.deploy === null ? (
             "No release record"
           ) : (
             <>
@@ -158,6 +180,7 @@ function ReleaseListRow({
         </p>
       </div>
       <div className="view-row-side">
+        {row.site && row.waiting && <Tag tone="warning">Waits for approval</Tag>}
         {row.health !== undefined && <Tag tone="coral">{healthText(row.health)}</Tag>}
         <Tag tone={standing.tone}>{standing.label}</Tag>
         <Button size="sm" aria-expanded={open} aria-label={`Releases of ${face.title}`} onClick={onToggle}>
@@ -168,20 +191,49 @@ function ReleaseListRow({
   );
 }
 
+function SiteDetail({ cardId, site }: { readonly cardId: CardId; readonly site: SiteReleaseStatus }) {
+  const command = siteRecoveryCommand(cardId, site);
+  return (
+    <>
+      <dl className="view-facts">
+        <dt>Latest revision</dt>
+        <dd>
+          <span className="mono">{site.revision}</span>{" "}
+          <CopyButton text={site.revision} label="Copy revision" />
+        </dd>
+        <dt>Current on record</dt>
+        <dd className="mono">{site.active ?? "None"}</dd>
+      </dl>
+      {site.state !== "confirmed" && (
+        <section className="view-recovery" aria-label="Site recovery">
+          <div className="view-recovery-head">
+            <span className="label">If the deploy stops</span>
+            {command && <CopyButton text={command} label="Copy recovery command" />}
+          </div>
+          {command ? (
+            <>
+              <p>
+                Use the original deploy identity to resume{" "}
+                {site.state === "cleanup" ? "cleanup" : "route verification"}. Then refresh Releases.
+              </p>
+              <code>{command}</code>
+            </>
+          ) : (
+            <p>
+              Repeat the original deploy with the same identity, files and manifest. For GitHub, rerun the
+              same workflow run.
+            </p>
+          )}
+        </section>
+      )}
+    </>
+  );
+}
+
 function ReleaseDetail(props: ReleasesViewProps & { readonly row: ReleaseRow }) {
-  const { row, graph, viewer, now, admin, gateOptions, apps, nav, onCard, onOpenActivity, onOpenInbox } =
-    props;
+  const { row, graph, viewer, now, admin, nav, onCard, onOpenActivity, onOpenInbox } = props;
   const card = row.card;
   const standing = releaseStanding(row, viewer);
-  const jobs = useLoad(
-    async () => pluginData(await props.jobs.list(card.id)) as ExecOpOutput<"jobs.list">,
-    `${card.id} ${props.liveTick}`,
-  );
-  const [output, setOutput] = useState<JobId | null>(null);
-  const shownJob =
-    output === null || jobs.state.status !== "ready"
-      ? null
-      : (jobs.state.data.jobs.find((job) => job.jobId === output) ?? null);
   return (
     <div className="view-detail">
       <div className="view-inspector-head">
@@ -193,7 +245,8 @@ function ReleaseDetail(props: ReleasesViewProps & { readonly row: ReleaseRow }) 
         <Tag tone={standing.tone}>{standing.label}</Tag>
       </div>
       <p className="view-standing">{standing.text}</p>
-      {row.deploy !== null && (
+      {row.site && <SiteDetail key={row.site.revision} site={row.site} cardId={card.id} />}
+      {!row.site && row.deploy !== null && (
         <dl className="view-facts">
           <dt>Active release</dt>
           <dd className="mono">{row.deploy.activeRelease}</dd>
@@ -243,6 +296,31 @@ function ReleaseDetail(props: ReleasesViewProps & { readonly row: ReleaseRow }) 
           </Button>
         )}
       </div>
+      {!row.site && <AppDeployments {...props} />}
+    </div>
+  );
+}
+
+function AppDeployments(props: ReleasesViewProps & { readonly row: ReleaseRow }) {
+  const {
+    row: { card },
+    graph,
+    viewer,
+    now,
+    gateOptions,
+    apps,
+  } = props;
+  const jobs = useLoad(
+    async () => pluginData(await props.jobs.list(card.id)) as ExecOpOutput<"jobs.list">,
+    `${card.id} ${props.liveTick}`,
+  );
+  const [output, setOutput] = useState<JobId | null>(null);
+  const shownJob =
+    output === null || jobs.state.status !== "ready"
+      ? null
+      : (jobs.state.data.jobs.find((job) => job.jobId === output) ?? null);
+  return (
+    <>
       <DriftBanner
         card={card}
         graph={graph}
@@ -281,6 +359,6 @@ function ReleaseDetail(props: ReleasesViewProps & { readonly row: ReleaseRow }) 
           onClose={() => setOutput(null)}
         />
       )}
-    </div>
+    </>
   );
 }

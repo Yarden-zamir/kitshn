@@ -59,6 +59,13 @@ export function recoveryOf(item: HistoryItem): Recovery {
   if (item.kind === "change") {
     if (item.undoneBy !== null)
       return { kind: "undone", label: "Undone", tone: "stone", text: "A later change undid it." };
+    if (item.op === "release.deploy")
+      return {
+        kind: "compensatable",
+        label: "Redeploy",
+        tone: "info",
+        text: "Check the revision in Releases. Deploy the previous files as a new release. Undo cannot restore a retired workload.",
+      };
     if (item.undoable)
       return {
         kind: "reversible",
@@ -86,7 +93,7 @@ export function recoveryOf(item: HistoryItem): Recovery {
         kind: "none",
         label: "Approved",
         tone: "green",
-        text: "The op ran with this approval; its entry says how it went.",
+        text: "The approver granted permission. Check Activity for the outcome.",
       };
     return {
       kind: "none",

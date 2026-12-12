@@ -15,7 +15,7 @@ const input = {
 };
 
 describe("one organization request", () => {
-  it("recovers one lost reply without a second Room or Undo entry", async () => {
+  it("never resends a mutation after a lost reply or offers unconfirmed Undo", async () => {
     const source = demoRoomsSource({ latencyMs: 0, live: false });
     const send = source.call;
     const spy = vi.spyOn(source, "call").mockImplementationOnce(async (op, values, options) => {
@@ -27,15 +27,14 @@ describe("one organization request", () => {
     await waitFor(() => expect(hook.result.current.snapshot).not.toBeNull());
     const direct = { ...input, parentRoomId: null };
     const result = await act(() => hook.result.current.run(name, direct));
-    expect(result.ok).toBe(true);
-    expect(spy.mock.calls).toEqual([
-      [name, direct, { passkey: true }],
-      [name, direct, { passkey: true }],
-    ]);
+    expect(result).toMatchObject({
+      ok: false,
+      error: { code: "internal", message: "The change is unconfirmed. Check Activity before you try again." },
+    });
+    expect(spy.mock.calls).toEqual([[name, direct, { passkey: true }]]);
     expect((await source.load()).graph.rooms.filter((room) => room.name === direct.name)).toHaveLength(1);
-    act(() => hook.result.current.undo());
-    await waitFor(() => expect(hook.result.current.canUndo).toBe(false));
-    expect((await source.load()).graph.rooms.some((room) => room.name === direct.name)).toBe(false);
+    expect(hook.result.current.canUndo).toBe(false);
+    expect(hook.result.current.notice).toContain("unconfirmed");
   });
   it.each(["approve", "deny"] as const)(
     "keeps the map intact until an answer and retries only on approval (%s)",

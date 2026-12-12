@@ -113,6 +113,7 @@
 }
 .view-inspector {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   align-content: start;
   gap: 12px;
   padding: 14px 16px;
@@ -257,6 +258,10 @@
   border: var(--bw) solid var(--border);
   border-radius: var(--r-card);
 }
+.view-recovery code {
+  font-size: 0.8rem;
+  overflow-wrap: anywhere;
+}
 .view-recovery p,
 .view-standing {
   margin: 0;
@@ -286,6 +291,7 @@
 }
 .view-detail {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
 }
 .view-facts {
@@ -317,29 +323,7 @@
   gap: 8px;
 }
 .view-area-link {
-  display: inline-flex;
-  align-items: center;
   gap: 8px;
-  padding: 4px 6px 4px 10px;
-  font-size: 0.84rem;
-  font-weight: 700;
-  color: var(--ink);
-  text-decoration: none;
-  background: var(--surface);
-  border: var(--bw) solid var(--border);
-  border-radius: var(--r-ctl);
-  box-shadow: var(--shadow-sm);
-  transition:
-    transform 150ms var(--spring),
-    box-shadow 150ms var(--spring);
-}
-.view-area-link:hover {
-  transform: translate(-1px, -1px);
-  box-shadow: var(--shadow);
-}
-.view-area-link:focus-visible {
-  outline: 3px solid var(--focus);
-  outline-offset: 1px;
 }
 .view-area {
   display: grid;
@@ -368,6 +352,7 @@
 }
 .view-issue {
   display: grid;
+  overflow-wrap: anywhere;
   align-content: start;
   gap: 8px;
   padding: 10px 12px;
@@ -413,8 +398,12 @@
     padding: 0 12px 8px;
   }
   .view-toolbar .seg {
-    max-width: 100%;
-    overflow-x: auto;
+    flex-wrap: wrap;
+    width: 100%;
+  }
+  .view-toolbar .seg button {
+    flex: 1 0 auto;
+    padding-inline: 6px;
   }
   .view-split {
     grid-template-columns: minmax(0, 1fr);

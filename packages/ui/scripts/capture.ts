@@ -113,6 +113,8 @@ type Shot =
   | "activity"
   | "activity-recovery"
   | "releases"
+  | "inbox"
+  | "site-release"
   | "health";
 const UI_SHOTS = [
   "create",
@@ -155,7 +157,14 @@ const EXEC_SHOTS = [
   "rollback",
   "drift",
 ] as const satisfies readonly Shot[];
-const VIEW_SHOTS = ["activity", "activity-recovery", "releases", "health"] as const satisfies readonly Shot[];
+const VIEW_SHOTS = [
+  "inbox",
+  "activity",
+  "activity-recovery",
+  "releases",
+  "site-release",
+  "health",
+] as const satisfies readonly Shot[];
 const LENS_SHOTS = [
   "lens-links",
   "lens-peers",
@@ -592,6 +601,20 @@ async function shootLens(page: Page, shot: (typeof LENS_SHOTS)[number]) {
 /** Opens a view from the view nav of the topbar, as a person does. */
 async function shootView(page: Page, shot: (typeof VIEW_SHOTS)[number]) {
   const nav = page.getByRole("navigation", { name: "Views" });
+  if (shot === "inbox") {
+    await nav.getByRole("button", { name: /^Inbox/ }).click();
+    await page
+      .getByRole("dialog", { name: "Inbox" })
+      .getByText(/^ASK \d+ OF \d+$/)
+      .waitFor();
+    return;
+  }
+  if (shot === "site-release") {
+    await nav.getByRole("button", { name: "Releases" }).click();
+    await page.getByRole("button", { name: "Releases of trek-site" }).click();
+    await page.getByRole("button", { name: "Copy recovery command" }).waitFor();
+    return;
+  }
   if (shot === "health") {
     await nav.getByRole("button", { name: /^Health/ }).click();
     await page.getByRole("region", { name: "Machines", exact: true }).waitFor();

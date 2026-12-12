@@ -92,11 +92,7 @@ export function RoomFromCards({
   const gate = organizeGate(graph, snapshot, input, now);
   const run = async (intent?: string) => {
     setSending(true);
-    try {
-      await organize(store, input, { gate, intent });
-    } finally {
-      setSending(false);
-    }
+    await organize(store, input, { gate, intent }).finally(() => setSending(false));
   };
   return (
     <div className="room-from" role="group" aria-label={promote ? "Promote Wires to a Room" : "New Room"}>

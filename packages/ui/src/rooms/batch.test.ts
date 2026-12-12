@@ -291,6 +291,7 @@ describe("one card: Hoist and New Room previews", () => {
       recipeNeeds: {},
       cardHealth: {},
       cardAlerts: {},
+      siteReleases: {},
     };
   };
 
@@ -404,6 +405,7 @@ describe("Group into Folder", () => {
     recipeNeeds: {},
     cardHealth: {},
     cardAlerts: {},
+    siteReleases: {},
   };
   /** A store that answers every call and records each batch with its options. */
   function recorder() {

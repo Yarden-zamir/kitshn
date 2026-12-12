@@ -8,10 +8,10 @@ import {
   type HistoryQuery,
   type HistoryResponse,
 } from "@kitshn/core/history";
-import type { PluginsList } from "@kitshn/edge/reads";
+import type { Diagnostics, PluginsList } from "@kitshn/edge/reads";
 import { getJson, isRecord } from "../lib/kernel.ts";
 import { fetchWithAuthRedirect, OpTransportError } from "../lib/op.ts";
-import { pluginData } from "../lib/plugin-op.ts";
+import { callPluginOp, pluginData } from "../lib/plugin-op.ts";
 import { callPluginOpWithPasskey } from "../lib/op-passkey.ts";
 
 export interface Change {
@@ -155,7 +155,14 @@ export interface BackupActions {
 
 export type { ChangeDetail, HistoryItem, HistoryQuery, HistoryResponse };
 
+export interface HealthDiagnostics {
+  readonly plugins: PluginsList;
+  readonly problems: Extract<Diagnostics, { scope: "system" }>["cloudflare"]["problems"];
+}
+
 export interface PanelsSource {
+  /** System diagnostics require view on the top Room. */
+  readonly diagnostics: () => Promise<HealthDiagnostics>;
   /** The newest changes first; `cardId` keeps the ones that touch that card. */
   readonly changes: (cardId: CardId | null) => Promise<readonly Change[]>;
   /** One page of the unified History: changes, jobs and Asks, newest first. */
@@ -483,6 +490,25 @@ export const httpPanelsSource: PanelsSource = {
     )
       throw new Error(`${path}: no rekey code`);
     return { code: data.code, expiresAt: data.expiresAt, command: data.command };
+  },
+  async diagnostics() {
+    const body = pluginData(await callPluginOp("diagnostics.read", {}));
+    if (!isRecord(body) || body.scope !== "system") throw new Error("Expected system diagnostics.");
+    return {
+      plugins: decodePlugins(body.plugins),
+      problems: listOf<HealthDiagnostics["problems"][number]>(
+        body.cloudflare,
+        "problems",
+        "diagnostics.read",
+        {
+          kind: str,
+          key: str,
+          state: str,
+          error: orNull(str),
+          retryAt: orNull(num),
+        },
+      ),
+    };
   },
   plugins: async () => decodePlugins(await getJson("/api/plugins")),
   library: async () =>

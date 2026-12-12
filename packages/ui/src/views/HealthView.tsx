@@ -4,7 +4,7 @@ import type { CardId, Graph, RoomId } from "@kitshn/core/client";
 import type { HistoryItem } from "@kitshn/core/history";
 import { useState } from "react";
 import { messageOf, useLoad, type Load } from "../panels/load.tsx";
-import type { Machine, PanelsSource, PluginsList, WaitingRun } from "../panels/source.ts";
+import type { HealthDiagnostics, Machine, PanelsSource, WaitingRun } from "../panels/source.ts";
 import { Button } from "../primitives/Button.tsx";
 import { cx } from "../primitives/cx.ts";
 import { Dot } from "../primitives/Dot.tsx";
@@ -41,7 +41,7 @@ export function HealthView(props: HealthViewProps) {
   const admin = snapshot.admin;
   const key = `${admin} ${liveTick}`;
   const machines = useLoad<readonly Machine[] | null>(ownerOnly(admin, panels.machines), key);
-  const plugins = useLoad<PluginsList | null>(ownerOnly(admin, panels.plugins), key);
+  const diagnostics = useLoad<HealthDiagnostics | null>(ownerOnly(admin, panels.diagnostics), key);
   const failures = useLoad<readonly HistoryItem[]>(
     async () => (await panels.history({ status: "failed", limit: 50 })).items,
     key,
@@ -58,15 +58,15 @@ export function HealthView(props: HealthViewProps) {
     cardHealth: snapshot.cardHealth,
     cardAlerts: snapshot.cardAlerts,
     liveMachines: snapshot.liveMachines,
-    machines: data(machines.state, null),
-    plugins: data(plugins.state, null),
+    machines: admin ? data(machines.state, null) : null,
+    diagnostics: admin ? data(diagnostics.state, null) : null,
     failures: data(failures.state, []),
     waitingRuns: data(runs.state, []).filter((run) => !allowed.has(run.runId)),
   });
   /** The reads that failed: their areas may miss issues, and the view says which. */
   const gaps = [
     ["Machines", machines.state],
-    ["Plugins", plugins.state],
+    ["System diagnostics", diagnostics.state],
     ["Failed jobs", failures.state],
     ["Waiting runs", runs.state],
   ].flatMap(([name, state]) =>
@@ -74,9 +74,21 @@ export function HealthView(props: HealthViewProps) {
       ? [`${String(name)}: ${state.message}`]
       : [],
   );
-  const loading = [machines.state, plugins.state, failures.state, runs.state].some(
+  const loading = [machines.state, diagnostics.state, failures.state, runs.state].some(
     (state) => state.status === "loading",
   );
+  const incomplete = (area: HealthArea) => {
+    switch (area) {
+      case "integrations":
+        return !admin || diagnostics.state.status !== "ready";
+      case "machines":
+        return !admin || machines.state.status !== "ready";
+      case "actions":
+        return failures.state.status !== "ready" || runs.state.status !== "ready";
+      default:
+        return false;
+    }
+  };
   const critical = issues.filter((issue) => issue.severity === "critical").length;
 
   const allow = async (issue: Issue, runId: string) => {
@@ -104,7 +116,11 @@ export function HealthView(props: HealthViewProps) {
           {loading ? (
             <span className="label">Checking…</span>
           ) : issues.length === 0 ? (
-            <Tag tone="green">Nothing needs attention</Tag>
+            gaps.length || !admin ? (
+              <Tag tone="stone">Partial results</Tag>
+            ) : (
+              <Tag tone="green">Nothing needs attention</Tag>
+            )
           ) : (
             <>
               {critical > 0 && <Tag tone="coral">{`${critical} critical`}</Tag>}
@@ -114,9 +130,7 @@ export function HealthView(props: HealthViewProps) {
             </>
           )}
           {!admin && (
-            <span className="muted view-note">
-              Machines and plugins show in full to an owner of kitshn only.
-            </span>
+            <span className="muted view-note">Only owners can see all machines and system diagnostics.</span>
           )}
         </>
       }
@@ -134,7 +148,7 @@ export function HealthView(props: HealthViewProps) {
               size="sm"
               onClick={() => {
                 machines.reload();
-                plugins.reload();
+                diagnostics.reload();
                 failures.reload();
                 runs.reload();
               }}
@@ -146,13 +160,23 @@ export function HealthView(props: HealthViewProps) {
         <nav className="view-areas" aria-label="Areas">
           {HEALTH_AREAS.map((area) => {
             const count = issues.filter((issue) => issue.area === area).length;
+            const empty = incomplete(area) ? (loading ? "…" : "Partial") : "OK";
             return (
-              <a key={area} className={cx("view-area-link", count === 0 && "clear")} href={`#health-${area}`}>
+              <Button
+                size="sm"
+                key={area}
+                className="view-area-link"
+                onClick={() => {
+                  const target = document.getElementById("health-" + area);
+                  target?.focus({ preventScroll: true });
+                  target?.scrollIntoView();
+                }}
+              >
                 <span>{AREA_LABEL[area]}</span>
-                <Tag tone={count === 0 ? "green" : worstTone(issues, area)}>
-                  {count === 0 ? "OK" : String(count)}
+                <Tag tone={count === 0 ? (incomplete(area) ? "stone" : "green") : worstTone(issues, area)}>
+                  {count === 0 ? empty : String(count)}
                 </Tag>
-              </a>
+              </Button>
             );
           })}
         </nav>
@@ -164,6 +188,7 @@ export function HealthView(props: HealthViewProps) {
             issues={issues.filter((each) => each.area === area)}
             onAllow={allow}
             loading={loading}
+            incomplete={incomplete(area)}
           />
         ))}
       </div>
@@ -187,15 +212,18 @@ function Area(
     readonly area: HealthArea;
     readonly issues: readonly Issue[];
     readonly loading: boolean;
+    readonly incomplete: boolean;
     readonly onAllow: (issue: Issue, runId: string) => Promise<void>;
   },
 ) {
   const { area, issues, loading } = props;
   return (
-    <section id={`health-${area}`} className="view-area" aria-label={AREA_LABEL[area]}>
+    <section id={`health-${area}`} className="view-area" tabIndex={-1} aria-label={AREA_LABEL[area]}>
       <h2 className="label">{AREA_LABEL[area]}</h2>
       {issues.length === 0 ? (
-        <p className="muted view-area-clear">{loading ? "Checking…" : CLEAR_TEXT[area]}</p>
+        <p className="muted view-area-clear">
+          {loading ? "Checking…" : props.incomplete ? "Some checks are unavailable." : CLEAR_TEXT[area]}
+        </p>
       ) : (
         <ul className="view-issues">
           {issues.map((issue) => (

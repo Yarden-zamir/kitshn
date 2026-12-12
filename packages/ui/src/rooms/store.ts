@@ -132,28 +132,24 @@ async function sendCalls(
   }
   const send = (call: Call, passkey: boolean): Promise<OpResult<OpName>> => {
     const options = { ...(passkey && { passkey: true }), ...(intent && { intent }) };
-    const transmit = () =>
+    const response =
       Object.keys(options).length === 0
         ? source.call(call.name, call.input as never)
         : source.call(call.name, call.input as never, options);
-    return transmit().catch(async (error: unknown) => {
+    return response.catch((error: unknown) => {
       if (
         call.name !== "organize.createRoomAndMove" ||
         (error instanceof OpTransportError && error.status === 401)
       )
         return unreached(error);
-      // A lost response can follow a commit. Recover its receipt once with the same request id.
-      try {
-        return await transmit();
-      } catch {
-        return {
-          ok: false,
-          error: {
-            code: "internal",
-            message: "The change is unconfirmed. Check History before you try again.",
-          },
-        } as const;
-      }
+      // A lost reply can follow a commit. Only an explicit Ask or passkey response permits another send.
+      return {
+        ok: false,
+        error: {
+          code: "internal",
+          message: "The change is unconfirmed. Check Activity before you try again.",
+        },
+      } as const;
     });
   };
   const results: OpResult<OpName>[] = [];
@@ -310,61 +306,6 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
   };
   // An approval allows one retry of this exact command, including its request id.
   const waiting = useRef(new Map<string, { call: Call; options: BatchOptions }>());
-  const handle = useEffectEvent((event: LiveEvent) => {
-    if (event.type === "ask.answered") {
-      const pending = waiting.current.get(event.askId);
-      waiting.current.delete(event.askId);
-      if (pending && event.state === "approved")
-        void runBatch([pending.call], { ...pending.options, click: false });
-    }
-    // A badge changes no access and no layout, so it patches the snapshot with no reload.
-    if (event.type === "card.health") {
-      setSnapshot((current) =>
-        current === null ? null : withCardHealth(current, event.cardId, event.health),
-      );
-      onEvent(event);
-      return;
-    }
-    if (event.type === "place.status") {
-      setSnapshot((current) =>
-        current === null ? null : withPlaceStatus(current, event.placeId, event.status),
-      );
-      onEvent(event);
-      return;
-    }
-    if (event.type === "graph.changed" && event.changeId !== null) {
-      const state = seenChanges.current.get(event.changeId);
-      if (state === "loaded") {
-        seenChanges.current.delete(event.changeId);
-        onEvent(event);
-        return;
-      }
-      if (state === "loading") {
-        seenChanges.current.set(event.changeId, "swallowed");
-        onEvent(event);
-        return;
-      }
-    }
-    if (
-      event.type === "graph.changed" ||
-      event.type === "card.alerts" ||
-      (event.type === "layout.changed" && event.scope === LAYOUT_SCOPE)
-    ) {
-      // A reload in the middle of a run would draw a half-done state between two optimistic ones.
-      if (running.current > 0) missed.current = true;
-      else void reload();
-    }
-    onEvent(event);
-  });
-
-  useEffect(() => {
-    seenChanges.current.clear();
-    waiting.current.clear();
-    void reload();
-    return source.subscribe(handle, setLive);
-    // `reload` reads only `source`, so the effect depends on `source` alone.
-  }, [source]);
-
   /**
    * Runs ops in order, with the optimistic result of all of them at once, and stops at the first refusal. The
    * snapshot reloads once at the end, so a batch never draws a half-done state. Resolves with one result per op that
@@ -500,6 +441,61 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
       if (hasOptimistic) startTransition(runWork);
       else void runWork();
     });
+
+  const handle = useEffectEvent((event: LiveEvent) => {
+    if (event.type === "ask.answered") {
+      const pending = waiting.current.get(event.askId);
+      waiting.current.delete(event.askId);
+      if (pending && event.state === "approved")
+        void runBatch([pending.call], { ...pending.options, click: false });
+    }
+    // A badge changes no access and no layout, so it patches the snapshot with no reload.
+    if (event.type === "card.health") {
+      setSnapshot((current) =>
+        current === null ? null : withCardHealth(current, event.cardId, event.health),
+      );
+      onEvent(event);
+      return;
+    }
+    if (event.type === "place.status") {
+      setSnapshot((current) =>
+        current === null ? null : withPlaceStatus(current, event.placeId, event.status),
+      );
+      onEvent(event);
+      return;
+    }
+    if (event.type === "graph.changed" && event.changeId !== null) {
+      const state = seenChanges.current.get(event.changeId);
+      if (state === "loaded") {
+        seenChanges.current.delete(event.changeId);
+        onEvent(event);
+        return;
+      }
+      if (state === "loading") {
+        seenChanges.current.set(event.changeId, "swallowed");
+        onEvent(event);
+        return;
+      }
+    }
+    if (
+      event.type === "graph.changed" ||
+      event.type === "card.alerts" ||
+      (event.type === "layout.changed" && event.scope === LAYOUT_SCOPE)
+    ) {
+      // A reload in the middle of a run would draw a half-done state between two optimistic ones.
+      if (running.current > 0) missed.current = true;
+      else void reload();
+    }
+    onEvent(event);
+  });
+
+  useEffect(() => {
+    seenChanges.current.clear();
+    waiting.current.clear();
+    void reload();
+    return source.subscribe(handle, setLive);
+    // `reload` reads only `source`, so the effect depends on `source` alone.
+  }, [source]);
 
   /** Runs one op with an instant optimistic result. Resolves with the Worker's answer. */
   const runCall = async (call: Call, options: BatchOptions = {}): Promise<OpResult<OpName>> => {

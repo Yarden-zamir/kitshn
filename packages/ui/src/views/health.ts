@@ -1,5 +1,5 @@
 // The Health view: what needs attention now, by area, each with who can fix it and the next step. It reads only what
-// kitshn already reports: the map snapshot (card health, key alerts, live machines, pause), the Machines and Plugins
+// kitshn already reports: the map snapshot (card health, key alerts, live machines, pause), the machine and system diagnostics
 // reads (owners only), the History feed of failed Actions and the pull request runs that wait at the preview gate.
 import {
   EVERYONE_MEMBER_ID,
@@ -18,7 +18,8 @@ import {
   type Target,
 } from "@kitshn/core/client";
 import type { HistoryItem } from "@kitshn/core/history";
-import type { Machine, PluginsList, WaitingRun } from "../panels/source.ts";
+import { when } from "../panels/load.tsx";
+import type { HealthDiagnostics, Machine, WaitingRun } from "../panels/source.ts";
 import { cardFace } from "../rooms/face.ts";
 import { HEALTH_BADGES, alertBadge, healthText } from "../rooms/health.ts";
 
@@ -67,8 +68,7 @@ export interface HealthInput {
   readonly liveMachines: Readonly<Record<string, PlaceLive>> | undefined;
   /** `GET /api/machines` for an owner; null for anyone else, who sees the machines of the map. */
   readonly machines: readonly Machine[] | null;
-  /** `plugins.list` for an owner; null for anyone else. */
-  readonly plugins: PluginsList | null;
+  readonly diagnostics: HealthDiagnostics | null;
   /** Failed and lost Jobs from the History feed. */
   readonly failures: readonly HistoryItem[];
   readonly waitingRuns: readonly WaitingRun[];
@@ -232,8 +232,24 @@ function integrationIssues(input: HealthInput): Issue[] {
       target: null,
       fixes: [],
     });
-  const plugins = input.plugins;
-  if (plugins === null) return issues;
+  if (input.diagnostics === null) return issues;
+  const { plugins, problems } = input.diagnostics;
+  for (const row of problems) {
+    const retry =
+      row.retryAt === null
+        ? "Check the Cloudflare configuration."
+        : "Next retry at " + when(row.retryAt) + ".";
+    issues.push({
+      id: JSON.stringify(["cloudflare", row.kind, row.key]),
+      area: "integrations",
+      severity: row.state === "error" ? "critical" : "warning",
+      title: "Cloudflare " + row.kind + " · " + row.key,
+      detail: [row.error, retry].filter(Boolean).join(" "),
+      cardId: null,
+      target: null,
+      fixes: [{ kind: "settings" }],
+    });
+  }
   for (const [flag, name, effect] of RUNTIME_NEEDS)
     if (!plugins.runtime[flag])
       issues.push({

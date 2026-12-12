@@ -1,6 +1,4 @@
-// The Releases view: one row per app card with the release that runs, the last deploy and whether it needs attention.
-// The release comes from `card.body.deploy` and the drift from `card.body.configDrift` (rooms/deployments.ts), which
-// the Worker writes once the machine reports them. The deploy Jobs and Asks come from the History feed (`deploys`).
+// Site records come from /api/state, independent of the last reported workload. The deploy feed adds Jobs and Asks.
 import {
   ACTIVE_JOB_STATES,
   workloadDriver,
@@ -11,6 +9,7 @@ import {
   type CardId,
   type Graph,
   type JobState,
+  type SiteReleaseState,
   type WorkloadDriver,
 } from "@kitshn/core/client";
 import {
@@ -20,12 +19,13 @@ import {
   type HistoryItem,
   type HistoryJobItem,
 } from "@kitshn/core/history";
+import type { KernelState, SiteReleaseStatus } from "../lib/kernel.ts";
 import type { TagTone } from "../primitives/Tag.tsx";
 import { configDriftOf, deployStateOf } from "../rooms/deployments.ts";
 import { cardFace } from "../rooms/face.ts";
 import { healthOf } from "../rooms/health.ts";
 
-/** The drivers that run an app that kitshn deploys. A static site publishes files, which Activity lists. */
+/** A Site joins the list through its release record, even before its workload changes driver. */
 const APP_DRIVERS: ReadonlySet<WorkloadDriver> = new Set(["compose", "cf-worker", "service"]);
 
 export const DRIVER_LABEL: Readonly<Record<WorkloadDriver, string>> = {
@@ -39,6 +39,7 @@ export const DRIVER_LABEL: Readonly<Record<WorkloadDriver, string>> = {
 
 export interface ReleaseRow {
   readonly card: Card;
+  readonly site: SiteReleaseStatus | null;
   readonly driver: WorkloadDriver | null;
   /** The release that runs, as the machine reported it; null when no deploy from #384 on reached the card. */
   readonly deploy: CardDeployState | null;
@@ -68,6 +69,7 @@ export function releaseRows(
   graph: Graph,
   feed: readonly HistoryItem[],
   cardHealth: Readonly<Record<string, CardHealth>>,
+  siteReleases: KernelState["siteReleases"] = {},
 ): ReleaseRow[] {
   const entries = new Map<CardId, HistoryItem[]>();
   for (const item of feed) {
@@ -77,13 +79,16 @@ export function releaseRows(
   }
   const rows: ReleaseRow[] = [];
   for (const card of graph.cards.values()) {
-    const driver = driverOf(card);
+    const site = Object.hasOwn(siteReleases, card.id) ? siteReleases[card.id]! : null;
+    const driver = site ? "site" : driverOf(card);
     const deploy = deployStateOf(card);
     const own = (entries.get(card.id) ?? []).toSorted((a, b) => b.at - a.at);
-    if (!(driver !== null && APP_DRIVERS.has(driver)) && deploy === null && own.length === 0) continue;
+    if (!site && !(driver !== null && APP_DRIVERS.has(driver)) && deploy === null && own.length === 0)
+      continue;
     rows.push({
       card,
       driver,
+      site,
       deploy,
       drift: configDriftOf(card),
       health: healthOf(cardHealth, card.id),
@@ -122,35 +127,73 @@ export interface Standing {
 
 const ACTIVE_STATES: ReadonlySet<JobState> = new Set(ACTIVE_JOB_STATES);
 
+const SITE_STANDING: Record<SiteReleaseState, Standing> = {
+  staging: {
+    kind: "deploying",
+    tone: "info",
+    label: "Staging",
+    text: "The Site awaits the complete set of files. Activation remains unconfirmed.",
+  },
+  activating: {
+    kind: "deploying",
+    tone: "info",
+    label: "Activating",
+    text: "kitshn started activation. The target has yet to confirm the revision.",
+  },
+  routing: {
+    kind: "deploying",
+    tone: "warning",
+    label: "Routing",
+    text: "kitshn recorded the revision. Traffic to this Site remains unconfirmed.",
+  },
+  cleanup: {
+    kind: "deploying",
+    tone: "warning",
+    label: "Cleanup",
+    text: "kitshn verified the route. Cleanup of the previous workload remains unconfirmed.",
+  },
+  confirmed: {
+    kind: "active",
+    tone: "green",
+    label: "Confirmed",
+    text: "kitshn confirmed the Site release.",
+  },
+};
+
+/** Route verification and cleanup can resume without the original manifest. */
+export function siteRecoveryCommand(cardId: CardId, site: SiteReleaseStatus) {
+  if (site.state !== "routing" && site.state !== "cleanup") return null;
+  const ref = JSON.stringify({ cardId, revision: site.revision }).replaceAll("'", "\\u0027");
+  return "kitshn op release.activate '" + ref + "'";
+}
+
 /**
  * Where the app of a row stands. A failed deploy never claims the new release runs: the machine keeps the release it
  * reported last, and with no report the view says it does not know.
  */
 export function releaseStanding(row: ReleaseRow, viewer?: string): Standing {
+  if (row.site) return SITE_STANDING[row.site.state];
   const job = row.lastJob?.job;
-  const running =
+  const reported =
     row.deploy === null
       ? "kitshn has no release record for it."
-      : `Release ${row.deploy.activeRelease} runs.`;
+      : `The last reported release is ${row.deploy.activeRelease}.`;
   if (job !== undefined && ACTIVE_STATES.has(job.state))
     return {
       kind: "deploying",
       tone: "info",
       label: `${job.kind} · ${job.state}`,
-      text: `A ${job.kind} runs now. ${running}`,
+      text: `The ${job.kind} is ${job.state}. ${reported}`,
     };
   if (row.waiting !== null)
     return {
       kind: "waiting",
       tone: "warning",
       label: "Waits for approval",
-      text: `A ${row.waiting.op} waits for ${row.waiting.approverId === viewer ? "your" : `${row.waiting.approverName}'s`} answer. ${running}`,
+      text: `A ${row.waiting.op} waits for ${row.waiting.approverId === viewer ? "your" : `${row.waiting.approverName}'s`} answer. ${reported}`,
     };
   if (job !== undefined && FAILED_JOB_STATES.has(job.state)) {
-    const kept =
-      row.deploy === null
-        ? "kitshn has no release record, so what runs is unknown."
-        : `Release ${row.deploy.activeRelease} still runs.`;
+    const kept = row.deploy === null ? "kitshn has no release record, so what runs is unknown." : reported;
     return {
       kind: "failed",
       tone: job.state === "lost" ? "warning" : "coral",
@@ -163,8 +206,8 @@ export function releaseStanding(row: ReleaseRow, viewer?: string): Standing {
       kind: "drift",
       tone: "warning",
       label: "Out of date",
-      text: `Store values changed after the deploy. ${running}`,
+      text: `Store values changed after the deploy. ${reported}`,
     };
-  if (row.deploy !== null) return { kind: "active", tone: "green", label: "Active", text: running };
-  return { kind: "none", tone: "stone", label: "No release", text: running };
+  if (row.deploy !== null) return { kind: "active", tone: "green", label: "Active", text: reported };
+  return { kind: "none", tone: "stone", label: "No release", text: reported };
 }

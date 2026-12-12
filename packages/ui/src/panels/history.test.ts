@@ -178,6 +178,7 @@ describe("CHANGE_WORDS", () => {
       "member.delete": "member.delete gone-id Old friend",
       "pause.set": "pause.set off",
       "ask.answer": "ask.answer a1 1h",
+      "ask.revoke": "ask.revoke a1",
       "change.undo": "change.undo 4",
       "subscriptions.create": "subscriptions.create s1 job.ended card:riffle",
       "subscriptions.update": "subscriptions.update s1 job.ended card:riffle",

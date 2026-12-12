@@ -60,6 +60,7 @@ export const stateBody = () => ({
   admin: false,
   pendingAsksCount: 1,
   siteMeta: {},
+  siteReleases: {},
   recipeNeeds: {},
   cardHealth: {},
   cardAlerts: {},

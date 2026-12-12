@@ -2,6 +2,7 @@
 // The models of the Activity, Releases and Health views against the demo map, where `you` owns kitshn and sam holds a
 // temporary control Wire on minecraft.
 import {
+  SITE_RELEASE_STATES,
   buildGraph,
   cardTarget,
   type CardId,
@@ -17,7 +18,7 @@ import type { PluginsList } from "../panels/source.ts";
 import { demoGraph } from "../rooms/demo.ts";
 import { causeOf, recoveryOf } from "./activity.ts";
 import { healthIssues, type HealthInput } from "./health.ts";
-import { releaseRows, releaseStanding } from "./releases.ts";
+import { releaseRows, releaseStanding, siteRecoveryCommand } from "./releases.ts";
 import { responsibilityFor, responsibilityText } from "./responsibility.ts";
 
 const NOW = Date.UTC(2026, 11, 1, 12);
@@ -94,6 +95,10 @@ describe("recoveryOf", () => {
   it("gives each kind of entry its recovery class", () => {
     expect(recoveryOf(change({})).kind).toBe("reversible");
     expect(recoveryOf(change({ undoable: false })).kind).toBe("irreversible");
+    expect(recoveryOf(change({ op: "release.deploy", undoable: false }))).toMatchObject({
+      kind: "compensatable",
+      label: "Redeploy",
+    });
     expect(recoveryOf(change({ undoneBy: "c2" })).kind).toBe("undone");
     expect(recoveryOf(job({ kind: "deploy", state: "failed" }))).toMatchObject({
       kind: "compensatable",
@@ -122,6 +127,33 @@ describe("recoveryOf", () => {
 });
 
 describe("releaseStanding", () => {
+  it.each(SITE_RELEASE_STATES)("reports Site state %s independently of an old Compose deploy", (state) => {
+    const { graph } = demo();
+    const site = {
+      state,
+      revision: "new",
+      active: state === "staging" || state === "activating" ? "old" : "new",
+    };
+    const rows = releaseRows(
+      graph,
+      [job({ kind: "deploy", state: "failed" })],
+      {},
+      { riffle: site, hidden: site },
+    );
+    expect(rows.some((row) => row.card.id === "hidden")).toBe(false);
+    const row = rows.find((row) => row.card.id === "riffle")!;
+    expect(row.site).toEqual(site);
+    const standing = releaseStanding(row);
+    expect(standing.label.toLowerCase()).toBe(state);
+    expect(standing.kind).toBe(state === "confirmed" ? "active" : "deploying");
+    expect(standing.text).not.toMatch(/runs|running/);
+    expect(siteRecoveryCommand(row.card.id, site)).toBe(
+      state === "routing" || state === "cleanup"
+        ? `kitshn op release.activate '{"cardId":"riffle","revision":"new"}'`
+        : null,
+    );
+  });
+
   it("keeps the reported release after a failed deploy, and never invents one", () => {
     const { graph } = demo();
     const failed = job({ kind: "deploy", state: "failed", jobId: "job-9" as JobId });
@@ -130,7 +162,9 @@ describe("releaseStanding", () => {
     expect(rows[0]?.card.id).toBe("riffle");
     const standing = releaseStanding(riffle);
     expect(standing.kind).toBe("failed");
-    expect(standing.text).toBe(`The last deploy failed. Release ${riffle.deploy?.activeRelease} still runs.`);
+    expect(standing.text).toBe(
+      `The last deploy failed. The last reported release is ${riffle.deploy?.activeRelease}.`,
+    );
     const notes = releaseRows(graph, [job({ kind: "deploy", state: "failed", cardId: C("notes") })], {}).find(
       (row) => row.card.id === "notes",
     )!;
@@ -179,7 +213,7 @@ describe("healthIssues", () => {
     cardAlerts: {},
     liveMachines: undefined,
     machines: null,
-    plugins: null,
+    diagnostics: null,
     failures: [],
     waitingRuns: [],
   });
@@ -238,7 +272,12 @@ describe("healthIssues", () => {
       job({ kind: "action", state: "failed", jobId: "j1" as JobId, createdAt: NOW - 1000 }),
       job({ kind: "action", state: "failed", jobId: "j2" as JobId, createdAt: NOW - 500 }),
     ];
-    const issues = healthIssues({ ...base(graph), plugins, failures, pauseMode: "lockdown" });
+    const issues = healthIssues({
+      ...base(graph),
+      diagnostics: { plugins, problems: [] },
+      failures,
+      pauseMode: "lockdown",
+    });
     const titles = issues.filter((issue) => issue.area !== "machines" && issue.area !== "permissions");
     expect(titles.map((issue) => issue.title)).toEqual([
       "kitshn is in lockdown",

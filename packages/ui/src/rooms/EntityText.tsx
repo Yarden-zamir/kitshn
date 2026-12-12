@@ -420,6 +420,8 @@ export function parseChangeSummary(summary: string, graph: Graph): Segment[] {
       break;
     case "ask.answer":
       return [parts[2] ? `Approved a request (${parts[2]})` : "Approved a request"];
+    case "ask.revoke":
+      return ["Withdrew approval grants"];
     case "change.undo":
       return ["Undid a change"];
   }

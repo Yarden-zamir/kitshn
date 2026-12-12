@@ -14,6 +14,7 @@ import {
   type PauseMode,
   type Requirement,
   type Room,
+  type SiteReleaseState,
   type Verifier,
   type Wire,
 } from "@kitshn/core/client";
@@ -24,7 +25,14 @@ import { isRedirectResponse } from "./op.ts";
 /** The `ui_layout` scope of the Rooms map. */
 export const LAYOUT_SCOPE = "map";
 
+export interface SiteReleaseStatus {
+  readonly revision: string;
+  readonly state: SiteReleaseState;
+  readonly active: string | null;
+}
+
 export interface KernelState {
+  readonly siteReleases: Readonly<Record<string, SiteReleaseStatus>>;
   readonly rooms: readonly Room[];
   readonly cards: readonly Card[];
   readonly members: readonly Member[];

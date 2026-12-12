@@ -233,6 +233,15 @@ const daemonPlugins = (external: boolean): PluginsList["machines"][number]["plug
     : []),
 ];
 
+export const demoRouteProblem = (now: number) =>
+  ({
+    kind: "worker-route",
+    key: "docs:docs.example.com",
+    state: "error",
+    error: "Cloudflare: zone example.com has no route pattern for docs.example.com (10020).",
+    retryAt: now + 10 * 60_000,
+  }) as const;
+
 export function demoPanelsSource({
   wait,
   graph,
@@ -338,7 +347,13 @@ export function demoPanelsSource({
     return [...jobItems, ...changeItems, ...demoHistoryAsks(now)].sort((a, b) => b.at - a.at);
   };
 
-  return {
+  const source: PanelsSource = {
+    async diagnostics() {
+      return {
+        plugins: await source.plugins(),
+        problems: cards().some((card) => card.id === "docs") ? [demoRouteProblem(now)] : [],
+      };
+    },
     async changes(cardId) {
       await wait();
       return changes(cardId);
@@ -665,4 +680,5 @@ export function demoPanelsSource({
       },
     },
   };
+  return source;
 }

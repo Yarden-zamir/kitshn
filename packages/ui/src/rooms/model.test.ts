@@ -41,6 +41,7 @@ const snapshot = (): RoomsSnapshot => ({
   recipeNeeds: {},
   cardHealth: {},
   cardAlerts: {},
+  siteReleases: {},
 });
 const graph = () => buildGraph(snapshot().graph);
 const card = (id: string) => id as CardId;

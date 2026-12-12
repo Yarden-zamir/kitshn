@@ -35,6 +35,7 @@ describe("MemberEditor of an account", () => {
           recipeNeeds: {},
           cardHealth: {},
           cardAlerts: {},
+          siteReleases: {},
         }}
         member={member}
         runCall={runCall as unknown as MemberEditorProps["runCall"]}

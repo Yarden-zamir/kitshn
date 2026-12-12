@@ -119,6 +119,13 @@ body,
   .top-search {
     min-width: 6rem;
     max-width: none;
+    padding-inline: 5px;
+  }
+  .top-search:placeholder-shown::-webkit-search-cancel-button {
+    display: none;
+  }
+  .topbar > .grow {
+    display: none;
   }
   /* A phone shows the icon of a topbar button that has one; its aria-label keeps the name. */
   .top-label {
@@ -333,7 +340,7 @@ body,
 .view-tab .badge {
   position: absolute;
   top: -8px;
-  right: -6px;
+  right: -3px;
   min-width: 1.1rem;
   line-height: 1.1rem;
   text-align: center;

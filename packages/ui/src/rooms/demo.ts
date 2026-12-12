@@ -41,7 +41,7 @@ import { actionOp, type RunAction } from "./actions.ts";
 import { cardOpGate, moveGate } from "./impact.ts";
 import type { AskView } from "../ask/model.ts";
 import { PluginOpRefused, resultNotice } from "../lib/plugin-op.ts";
-import { demoPanelsSource } from "../panels/demo.ts";
+import { demoPanelsSource, demoRouteProblem } from "../panels/demo.ts";
 import type { Change } from "../panels/source.ts";
 import { allowsPreview, decodeStoreList, storeData, type StoresSource } from "../viewers/stores.ts";
 import { applyCall, k105Refusal, pauseModeOf } from "./apply.ts";
@@ -434,18 +434,7 @@ export function demoAppOps(wait: () => Promise<unknown>, graph: () => GraphInput
             ];
       return {
         scope: "card",
-        cloudflare:
-          cardId === "docs"
-            ? [
-                {
-                  kind: "worker-route",
-                  key: "docs:docs.example.com",
-                  state: "error",
-                  error: "Cloudflare: zone example.com has no route pattern for docs.example.com (10020).",
-                  retryAt: now + 10 * 60_000,
-                },
-              ]
-            : [],
+        cloudflare: cardId === "docs" ? [demoRouteProblem(now)] : [],
         jobs,
       } as unknown as CardDiagnostics;
     },
@@ -728,6 +717,18 @@ export function demoRoomsSource({
     layout: EMPTY_LAYOUT,
     recipeNeeds: demoRecipeNeeds(graph0),
     cardHealth: demoHealth(Date.now()),
+    siteReleases: {
+      "trek-site": {
+        revision: "20261201134000000-239b468ac1f0b6774de752",
+        state: "routing",
+        active: "20261201134000000-239b468ac1f0b6774de752",
+      },
+      handbook: {
+        revision: "20261129125700000-66b4828751e90c716edd1c",
+        state: "confirmed",
+        active: "20261129125700000-66b4828751e90c716edd1c",
+      },
+    },
     cardAlerts: demoAlerts(graph0, Date.now()),
   };
   const paused = () => snapshot.pauseMode !== "off";
