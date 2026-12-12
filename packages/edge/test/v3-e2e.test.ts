@@ -887,6 +887,37 @@ describe("K-627 v3 daemon update", () => {
     });
   });
 
+  it("acknowledges failed updates before status and preserves a newer retry on duplicates", async () => {
+    const key = await seedWithMachine();
+    await withBridge(onRelease(), async () => {
+      const first = await v3Daemon(key);
+      await report(first, OLD, "failed");
+      const id = (await first.next("job"))["id"];
+      first.socket.close();
+      const back = await v3Daemon(key);
+      const failure = {
+        type: "jobResult",
+        id,
+        updateVersion: NEW,
+        result: { ok: false, output: "Interrupted." },
+      };
+      back.send(failure);
+      expect((await back.next("result-ack"))["id"]).toBe(id);
+      await report(back, OLD, "retry");
+      const retry = (await back.next("job"))["id"];
+      expect(retry).not.toBe(id);
+      back.send(failure);
+      await back.next("result-ack");
+      back.send({ ...failure, id: retry, updateVersion: OLD });
+      await back.next("result-ack");
+      back.socket.close();
+      const final = await v3Daemon(key);
+      await report(final, OLD, "in-progress");
+      expect(jobsOf(final)).toHaveLength(0);
+      final.socket.close();
+    });
+  });
+
   it("does not loop after a roll-back even if the install jobResult was lost", async () => {
     const key = await seedWithMachine();
     await withBridge(onRelease(), async () => {

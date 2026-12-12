@@ -6,6 +6,7 @@
 //    and one `update` job to the release of this Worker, so no machine is stranded (K-627, K-724).
 // 3. A daemon of this major on another release than this Worker gets one `update` job per release too (K-627).
 // The schemas are the daemon's own, so both sides of the wire decode the same shapes.
+import { RELEASE_CALLS } from "../../../../daemon/src/v3/driver-contracts.ts";
 import {
   LEASE_MS,
   machinePolicy,
@@ -769,7 +770,7 @@ export class ConnectBridge {
       });
   }
 
-  private v3(socket: WebSocket, attachment: Attachment, message: DaemonV3Message, graph: () => Graph) {
+  private async v3(socket: WebSocket, attachment: Attachment, message: DaemonV3Message, graph: () => Graph) {
     switch (message.type) {
       case "answer":
         return refuse(socket, "A second answer.");
@@ -834,6 +835,14 @@ export class ConnectBridge {
         return this.jobProgress(attachment, message);
       case "jobResult": {
         const attempt = readUpdateAttempt(this.ctx.storage.sql, attachment.placeId);
+        if (message.updateVersion !== undefined) {
+          // Failed installs replay before status. A delayed receipt never clears a newer installation guard.
+          if (!message.result.ok && attempt?.id === message.id && attempt.release === message.updateVersion)
+            this.updateResult(attachment.placeId, attempt.release, message.result);
+          await this.ctx.storage.sync();
+          if (socket.readyState === WebSocket.OPEN) send(socket, { type: "result-ack", id: message.id });
+          return;
+        }
         if (attempt !== null && message.id === attempt.id)
           return this.updateResult(attachment.placeId, attempt.release, message.result);
         this.jobResult(attachment, message);
@@ -1531,12 +1540,7 @@ export class ConnectBridge {
             ...base,
             output: Schema.Unknown,
             run: async (context) => {
-              if (
-                name === "site.release_ready" ||
-                name === "site.activate_release" ||
-                name === "compose.retire_release" ||
-                name === "compose.release_identity"
-              )
+              if (RELEASE_CALLS.has(name))
                 throw new PluginError("refused", "Only a Site release dispatches this operation.");
               if (configIssues.length > 0)
                 throw new PluginError(
