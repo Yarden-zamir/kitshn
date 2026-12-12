@@ -54,7 +54,7 @@
   "devDependencies": {
     "@kitshn/core": "workspace:*",
     "@types/node": "24.19.4",
-    "effect": "4.2.0",
+    "effect": "4.2.1",
     "typescript": "7.0.2",
     "vitest": "5.1.2"
   }
