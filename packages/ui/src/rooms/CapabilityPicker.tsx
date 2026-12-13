@@ -7,6 +7,7 @@ import {
   defaultPlaceOf,
   machinePlace,
   previewOf,
+  proxySetupProblem,
   roomTarget,
   siteFile,
   workloadDriver,
@@ -133,11 +134,7 @@ export function CapabilityPicker({
     "Call an HTTPS API with an optional stored key.",
     () => launch("proxy"),
     gate("proxy.configure"),
-    held.includes("place") || machinePlace(card)
-      ? "Use a separate card to keep the machine route"
-      : !held.includes("proxy") && card.links.some((l) => l.relation === "uses")
-        ? "Already uses a linked store"
-        : null,
+    proxySetupProblem(card),
   );
   const actionGate = gate("actions.configure");
   offer(

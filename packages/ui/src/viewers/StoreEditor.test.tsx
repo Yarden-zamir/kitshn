@@ -85,7 +85,7 @@ describe("Store editor consumers", () => {
 
   it("makes this store win a key that another wired store gives too", async () => {
     const { setBindings } = renderStore("notes-secrets");
-    const token = await key("CF_API_TOKEN");
+    const token = await key("API_TOKEN");
     await userEvent.click(await within(token).findByRole("button", { name: "Make this win" }));
     expect(setBindings).toHaveBeenCalledWith(
       "notes",

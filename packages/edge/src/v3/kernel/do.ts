@@ -14,6 +14,7 @@ import {
   isOpName,
   isEventOpName,
   principalOf,
+  proxySetupProblem,
   type AskId,
   type Card,
   type CardId,
@@ -2418,6 +2419,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const changeId = this.ctx.storage.transactionSync(() => {
       const card = store.getCard(sql, cardId);
       if (card === null) throw new PluginError("not-found", `No card ${cardId}.`);
+      const problem = proxySetupProblem(card);
+      if (problem) throw new PluginError("invalid", problem);
       const writer = new Writer(sql);
       const others = card.links.filter((link) => link.relation !== "uses");
       writer.cardRow(cardId, {

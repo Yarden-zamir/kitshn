@@ -60,8 +60,9 @@ export interface WireDraft {
   readonly custom: boolean;
 }
 
-export const draftOf = (wire: SuggestedWire): WireDraft => ({
-  key: `s${wire.index}-${wire.label}`,
+export const draftOf = (wire: SuggestedWire, position = wire.index): WireDraft => ({
+  // One machine suggestion may resolve to several recipients with the same label.
+  key: `s${position}`,
   label: wire.label,
   icon: WHO_ICON[wire.whoKind],
   on: wire.skipped === null,
@@ -383,7 +384,12 @@ function FirstDeployAsk(props: DeployAskProps) {
     else firstByName.set(member.name, member.id);
     if (first !== undefined || member.verifier === "place") showIds.add(member.id);
   }
+  for (const wire of deploy.wires) {
+    if (wire.whoKind === "machine" && wire.memberId !== null) showIds.add(wire.memberId);
+  }
   const distinguish = (id: MemberId | null) => id !== null && showIds.has(id);
+  const recipient = (wire: WireDraft) =>
+    distinguish(wire.memberId) ? wire.label + " (" + wire.memberId + ")" : wire.label;
   const addWire = () => {
     if (adding === null) return;
     const member = deploy.members.find((each) => each.id === adding.memberId);
@@ -503,7 +509,7 @@ function FirstDeployAsk(props: DeployAskProps) {
                     className="switch"
                     checked={wire.on && wire.skipped === null}
                     disabled={!open || wire.skipped !== null}
-                    aria-label={`Grant ${wire.label} ${wire.level}`}
+                    aria-label={`Grant ${recipient(wire)} ${wire.level}`}
                     onChange={(event) => update(wire.key, { on: event.target.checked })}
                   />
                 </label>
@@ -516,8 +522,8 @@ function FirstDeployAsk(props: DeployAskProps) {
                     <span className="tag warning">skipped</span>
                   ) : (
                     <MenuButton
-                      label={`Level for ${wire.label}`}
-                      aria-label={`Level for ${wire.label}: ${wire.level}`}
+                      label={`Level for ${recipient(wire)}`}
+                      aria-label={`Level for ${recipient(wire)}: ${wire.level}`}
                       disabled={!open}
                       items={LEVELS.map((level) => ({
                         id: level,
@@ -532,7 +538,7 @@ function FirstDeployAsk(props: DeployAskProps) {
                     <Button
                       size="sm"
                       icon
-                      aria-label={`Remove ${wire.label}`}
+                      aria-label={`Remove ${recipient(wire)}`}
                       disabled={!open}
                       onClick={() => setWires((current) => current.filter((each) => each.key !== wire.key))}
                     >
@@ -661,7 +667,11 @@ function FirstDeployAsk(props: DeployAskProps) {
                     </strong>
                   ) : (
                     <>
-                      <strong>{wire.label}</strong> · {wire.level}
+                      <strong>{wire.label}</strong>
+                      {distinguish(wire.memberId) && (
+                        <code className="deploy-member-id"> · {wire.memberId}</code>
+                      )}{" "}
+                      · {wire.level}
                     </>
                   )}{" "}
                   {wire.ops?.join(", ")} {wire.needsPasskey && "· passkey"}{" "}

@@ -1,6 +1,6 @@
 // The panel of a card with a `proxy` capability: where callers reach it (the proxy route and the loopback mesh name), then its config,
 // which `proxy.configure` saves as a whole. The panel names the card and key of the secret only: it never reads a value.
-import { secretReadOp, type Card, type Graph, type MemberId } from "@kitshn/core/client";
+import { proxySetupProblem, secretReadOp, type Card, type Graph, type MemberId } from "@kitshn/core/client";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "../primitives/Button.tsx";
 import { CopyButton } from "../primitives/CopyButton.tsx";
@@ -115,8 +115,9 @@ export function EndpointEditor({
   // Card `control` decides whether the form is editable; reading the key gates saving so picking a card whose key the
   // viewer may not read never locks them out of choosing another card or turning the API key off.
   const gate = worstGate([cardGate, ...(storeGate === null ? [] : [storeGate])]);
-  const editable = cardGate.kind !== "deny" && !saving;
-  const canSave = gate.kind !== "deny" && !saving;
+  const routeProblem = proxySetupProblem(card);
+  const editable = cardGate.kind !== "deny" && !saving && !routeProblem;
+  const canSave = editable && gate.kind !== "deny";
   const problems = formProblems(form);
   const ready = canSave && touched && Object.keys(problems).length === 0;
   const shown = (field: keyof typeof problems) => (touched ? (problems[field] ?? null) : null);
@@ -130,6 +131,7 @@ export function EndpointEditor({
     edit({ headers: form.headers.map((row, at) => (at === index ? { ...row, ...patch } : row)) });
 
   const save = async () => {
+    if (!ready) return;
     setSaving(true);
     setAlert(null);
     try {
@@ -187,6 +189,7 @@ export function EndpointEditor({
           <span className="grow" />
           <GateTag gate={gate} />
         </div>
+        {routeProblem && <p role="alert">{routeProblem}</p>}
         {cardGate.kind === "deny" && (
           <p className="muted">{gateSentence(cardGate)} Only control on the card changes it.</p>
         )}
