@@ -72,8 +72,39 @@ export const serviceTokenIdOf = (body: store.Json): string | null => {
 export const madeByInvite = (body: store.Json): boolean =>
   typeof body === "object" && body !== null && "device" in body && body.device === true;
 
-export const toMember = (row: store.Member, memberIds: readonly string[]): Member => {
+export function threadName(machine: string, title?: string) {
+  return title ? `${title} · T3 on ${machine}` : `T3 thread on ${machine}`;
+}
+
+// Resolve old generated labels on read. An explicit member.set replaces the generated body.
+function displayName(row: store.Member, machines?: ReadonlyMap<string, string>): string {
   const name = memberName(row.body, row.id);
+  if (row.kind === "set" && row.id.startsWith("grp-") && name.endsWith("/t3:agents")) {
+    const machine = machines?.get(name.slice(0, -"/t3:agents".length));
+    if (machine) return `T3 agents on ${machine}`;
+  }
+  if (
+    row.kind === "leaf" &&
+    row.verifier === "place" &&
+    typeof row.body === "object" &&
+    row.body !== null &&
+    "parentPlaceId" in row.body &&
+    typeof row.body.parentPlaceId === "string"
+  ) {
+    const place = row.body.parentPlaceId;
+    const prefix = row.externalId.slice(place.length + 1) + " on ";
+    if (row.externalId.startsWith(`${place}/t3:thread-`) && name.startsWith(prefix))
+      return threadName(machines?.get(place) ?? name.slice(prefix.length));
+  }
+  return name;
+}
+
+export const toMember = (
+  row: store.Member,
+  memberIds: readonly string[],
+  machines?: ReadonlyMap<string, string>,
+): Member => {
+  const name = displayName(row, machines);
   if (row.kind === "set")
     return {
       kind: "set",
@@ -102,11 +133,14 @@ export function loadGraph(sql: SqlStorage): Graph {
   const previous = snapshots.get(sql);
   if (previous && previous.revision === revision) return previous.graph;
   const { rooms, cards, members, edges, wires } = store.graphRows(sql);
+  const titles = new Map(cards.map((card) => [card.id, cardTitle(card)]));
   const graph = buildGraph({
     rooms: rooms.map(toRoom),
     cards: cards.map(toCard),
     wires: wires.map(toWire),
-    members: members.map((row) => toMember(row, edges.get(row.id)?.map((edge) => edge.member_id) ?? [])),
+    members: members.map((row) =>
+      toMember(row, edges.get(row.id)?.map((edge) => edge.member_id) ?? [], titles),
+    ),
   });
   if (revision !== null) snapshots.set(sql, { revision, graph });
   return graph;

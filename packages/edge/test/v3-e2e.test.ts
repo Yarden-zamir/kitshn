@@ -2443,6 +2443,49 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
     expect(await subLeaf("agents")).toBe(leafId);
   });
 
+  it("upgrades a generated thread label without changing identity, restoring grants or overwriting an owner name", async () => {
+    const key = await seedWithMachine();
+    const subject = "thread-123";
+    const externalId = "vps-1/t3:thread-123";
+    const group = "agents";
+    const now = Date.now();
+    const run = async (displayName: string, offset = 0) => {
+      const { token } = await signAttestation(
+        key,
+        { placeId: "vps-1", plugin: "t3", subject, group, labels: { displayName } },
+        now + offset,
+      );
+      return call("machine", "state.read", {}, { "x-kitshn-attest": token });
+    };
+    await run("  ");
+    const id = (await subLeaf(subject))!;
+    const groupId = await attestedGroupId("vps-1", "t3", group);
+    const name = () => inDurable((sql) => loadGraph(sql).members.get(id)?.name);
+    expect(await name()).toBe("T3 thread on vps-1");
+    expect(await inDurable((sql) => loadGraph(sql).members.get(groupId)?.name)).toBe("T3 agents on vps-1");
+    const leaf = { id, kind: "leaf", verifier: "place", externalId } as const;
+    await inDurable((sql) => {
+      removeMemberEdge(sql, groupId, id);
+      putMember(sql, { ...leaf, body: { name: "t3:thread-123 on vps-1", parentPlaceId: "vps-1" } });
+    });
+    expect(await name()).toBe("T3 thread on vps-1");
+    await run("  Project \u202eAtlas  ", 2);
+    expect(await name()).toBe("Project Atlas · T3 on vps-1");
+    const revision = () => inDurable((sql) => getMeta(sql, "graph_revision"));
+    const first = await revision();
+    await run("Project Atlas", 3);
+    await run("Old title", 1);
+    await run("");
+    expect(await revision()).toBe(first);
+    await run("Revised title", 4);
+    expect(await name()).toBe("Revised title · T3 on vps-1");
+    expect(await subLeaf(subject)).toBe(id);
+    expect(await inDurable((sql) => membersOf(sql, groupId))).toEqual([]);
+    await inDurable((sql) => putMember(sql, { ...leaf, body: { name: "Owner label" } }));
+    await run("Replacement", 5);
+    expect(await name()).toBe("Owner label");
+  });
+
   it("makes no attested leaf on an Ask read, an MCP read, or during a pause", async () => {
     const key = await seedWithMachine();
     const token = await attest(key, "reader");

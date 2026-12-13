@@ -33,6 +33,8 @@ Built-in machine operations have [contracts](../../packages/edge/src/v3/plugins/
 
 A machine can sign a short-lived [attestation](../../packages/core/src/attest.ts) for an integration identity. The kernel evaluates that identity's Wires. An attestation grants no Access service token.
 
+T3 can supply a public thread title in `labels.displayName`. The title appears with the integration and machine in the Member directory, approvals and History. Omit private or provisional titles. The machine, plugin and subject still identify the caller. A title refresh never changes group membership. An owner’s explicit Member name takes precedence.
+
 ### 1.4 The local plugin socket
 
 The [socket server](../../packages/daemon/src/v3/socket.ts) validates [messages](../../packages/daemon/src/v3/protocol.ts), routes calls and limits visitor checks and grant updates to the integration's Cards. The daemon uses its current policy snapshot for local checks. The integration can declare a [recipe schema](../../packages/core/src/json-schema.ts).

@@ -217,7 +217,7 @@ import {
   type Broadcast,
   type LiveEvent,
 } from "./events.ts";
-import { cardTitle, findLeaf, loadGraph, nameOf } from "./graph.ts";
+import { cardTitle, findLeaf, loadGraph, nameOf, threadName } from "./graph.ts";
 import { introspectionPlugins, type Deployment } from "./introspect.ts";
 import type { PlaceRuntimeInfo } from "./placement.ts";
 import { handleMcp, isToolCall, mcpTools } from "./mcp.ts";
@@ -3218,6 +3218,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private async attestedLeaf(payload: AttestPayload, create: boolean): Promise<MemberId | null | "paused"> {
     const sql = this.ctx.storage.sql;
     const externalId = attestedExternalId(payload.placeId, payload.plugin, payload.subject);
+    const thread = payload.plugin === "t3" && payload.subject.startsWith("thread-");
+    const title = thread
+      ? payload.labels?.["displayName"]?.replace(/\p{Bidi_Control}/gu, "").trim()
+      : undefined;
     const { group } = payload;
     const groupId =
       group === undefined ? null : await attestedGroupId(payload.placeId, payload.plugin, group);
@@ -3225,15 +3229,30 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       // Read again: another request may have made the leaf while the signature was checked.
       const graph = loadGraph(sql);
       const found = findLeaf(graph, "place", externalId);
-      if (found !== null) return { memberId: found, changeId: null };
+      if (found !== null && (!create || !title)) return { memberId: found, changeId: null };
       if (!create) return { memberId: null, changeId: null };
-      if (pauseModeOf(sql) !== "off") return { memberId: "paused" as const, changeId: null };
+      if (pauseModeOf(sql) !== "off") return { memberId: found ?? ("paused" as const), changeId: null };
       const place = graph.cards.get(payload.placeId as CardId);
       const machineLeaf = findLeaf(graph, "place", payload.placeId);
       if (place === undefined || machineLeaf === null)
         throw new Error(`the attested place ${payload.placeId} has no card or leaf`);
-      const memberId = crypto.randomUUID() as MemberId;
-      const name = `${payload.plugin}:${payload.subject} on ${cardTitle(place)}`;
+      const memberId = found ?? (crypto.randomUUID() as MemberId);
+      const name = thread
+        ? threadName(cardTitle(place), title)
+        : `${payload.plugin}:${payload.subject} on ${cardTitle(place)}`;
+      if (found !== null) {
+        if (nameOf(graph, found) === name) return { memberId, changeId: null };
+        // Only refresh generated names. A reused older token must not roll back a newer title.
+        const body = store.getMember(sql, found)?.body;
+        if (
+          typeof body !== "object" ||
+          body === null ||
+          !("parentPlaceId" in body) ||
+          body.parentPlaceId !== payload.placeId ||
+          ("titleExp" in body && typeof body.titleExp === "number" && body.titleExp >= payload.exp)
+        )
+          return { memberId, changeId: null };
+      }
       const writer = new Writer(sql);
       writer.member(memberId, {
         member: {
@@ -3241,11 +3260,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           kind: "leaf",
           verifier: "place",
           externalId,
-          body: { name, parentPlaceId: payload.placeId },
+          body: { name, parentPlaceId: payload.placeId, ...(title ? { titleExp: payload.exp } : {}) },
         },
         memberIds: [],
       });
-      if (groupId !== null && group !== undefined) {
+      if (found === null && groupId !== null && group !== undefined) {
         const set = store.getMember(sql, groupId);
         if (set !== null && set.kind !== "set") throw new Error(`member ${groupId} of a group is no set`);
         writer.member(groupId, {
