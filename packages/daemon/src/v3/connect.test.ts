@@ -8,7 +8,7 @@ import {
 import type { ServerWebSocket } from "bun";
 import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, it, onTestFinished } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   type Connection,
   type ConnectionDeps,
@@ -24,6 +24,7 @@ import {
   PluginStates,
   PROTOCOL_ERROR,
   connect,
+  connectLoop,
   redeemOverLink,
   wsTransport,
   FAST_RETRY_MS,
@@ -183,7 +184,7 @@ async function setup(
   await until(worker.open, "the WebSocket");
   // The fake Worker sees the socket open before the daemon's own `open` event runs, so wait for that too.
   await until(() => connection !== null, "the daemon side of the WebSocket");
-  return { worker, key, grants, states, closed, connection: () => connection! };
+  return { worker, key, grants, states, closed, deps, connection: () => connection! };
 }
 
 /** Runs the handshake and returns the index after the first status. */
@@ -794,6 +795,34 @@ describe("/connect offline drops (protocol 4.2)", () => {
 });
 
 describe("connectLoop retry delays", () => {
+  it("retries when the WebSocket constructor fails synchronously", async () => {
+    const { deps, connection, closed } = await setup();
+    connection().close();
+    await closed;
+    const stop = new AbortController();
+    let attempts = 0;
+    vi.useFakeTimers();
+    try {
+      vi.stubGlobal(
+        "WebSocket",
+        class {
+          constructor() {
+            if (++attempts === 2) stop.abort();
+            throw new Error("network unavailable");
+          }
+        },
+      );
+      const loop = connectLoop(deps, stop.signal, () => {});
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(attempts).toBe(2);
+      await loop;
+    } finally {
+      stop.abort();
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps trying through a short outage, then backs off when no connection was accepted", () => {
     const delays = (remainingMs: number) => {
       const out: number[] = [];

@@ -310,6 +310,32 @@ describe.skipIf(process.platform === "win32")("Jobs and the job-shim", { timeout
     expect(size).toBe(2_000_000);
   });
 
+  it("replays a saved exit while its Session is still draining output", async () => {
+    const { jobs, reports } = jobsIn();
+    const id = J("slow-read");
+    const stall = Promise.withResolvers<void>();
+    const handle = await jobs.start(id, sh("echo data; exit 4"), {
+      output: () => stall.promise,
+      exit() {},
+      replaced() {},
+    });
+    try {
+      await until(() => existsSync(join(handle.folder, JOB_FILES.exit)), "the shim exit", SHIM.waitMs);
+      expect(jobs.get(id)).toBe(handle);
+      jobs.flushReports();
+      expect(reports).toEqual([
+        { jobId: id, event: { kind: "start" } },
+        { jobId: id, event: { kind: "exit", code: 4, signal: null } },
+      ]);
+      jobs.acknowledge(id);
+      jobs.flushReports();
+    } finally {
+      stall.resolve();
+    }
+    await handle.ended;
+    expect(reports).toHaveLength(2);
+  });
+
   it("stays until the daemon handles exit, however long a slow Session stalls after exit.json", async () => {
     // K-641: on Windows a named pipe holds megabytes that the daemon has not read when the program ends. The shim
     // writes `exit` without closing and waits for the daemon to close the socket after handling `exit`.

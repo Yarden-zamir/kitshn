@@ -1015,11 +1015,14 @@ export async function connectLoop(
   };
   let delay = 1000;
   while (!signal.aborted) {
-    const code = await connect(loopDeps, onConnection).catch(() => {
+    let code: number;
+    try {
+      code = await connect(loopDeps, onConnection);
+    } catch {
       // A constructor failure has no WebSocket close event. Never log request headers.
       deps.log("Could not open the kitshn WebSocket.");
-      return DEAD_LINK;
-    });
+      code = DEAD_LINK;
+    }
     onConnection(null);
     if (signal.aborted) return;
     const now = Date.now();

@@ -557,6 +557,11 @@ export class Jobs {
   /** Resend after reconnect and periodically, even if an acknowledgement alone was lost. */
   flushReports() {
     for (const jobId of this.#pending) this.#report(jobId, this.folder(jobId));
+    // The shim persists the exit before a slow Session can drain its last output frame.
+    for (const [id, handle] of this.#running) {
+      if (!this.#pending.has(id) && existsSync(join(handle.folder, JOB_FILES.exit)))
+        this.#report(id, handle.folder);
+    }
   }
 
   /** Drops the folders of Jobs that ended more than `JOB_KEEP_MS` ago and that kitshn heard. */
