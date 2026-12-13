@@ -5,7 +5,7 @@ description: Assign kitshn v3 work, receive verified changes and coordinate inde
 
 # Coordinate kitshn
 
-Follow [the delivery workflow](../../../docs/v3/WORKFLOW.md). Honor the user's model choices.
+Follow [the delivery workflow](../../../docs/v3/WORKFLOW.md). Assign models by [its model section](../../../docs/v3/WORKFLOW.md#models).
 
 ## Assign
 
