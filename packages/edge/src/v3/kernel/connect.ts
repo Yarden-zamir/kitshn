@@ -563,7 +563,7 @@ export class ConnectBridge {
     private readonly events: EventEngine | null = null,
   ) {
     if (config.listAccessApps)
-      this.machineAccess = new MachineAccess(config.listAccessApps, (read) => {
+      this.machineAccess = new MachineAccess(this.ctx.storage.sql, config.listAccessApps, (read) => {
         this.ctx.waitUntil(
           read.then((changed) => {
             if (changed) return this.pushGrants(loadGraph(this.ctx.storage.sql), Date.now());
@@ -1286,7 +1286,13 @@ export class ConnectBridge {
     }));
     const teamDomain = this.config.teamDomain ?? "";
     if (teamDomain !== "") {
-      const cards = cardAccess(this.ctx.storage.sql, graph, placeId, now);
+      const cards = this.policyCards(graph, placeId, now).map(({ cardId, audiences }) => ({
+        cardId,
+        // Older protocols cannot expire observations. Send only ordinary reconciled audiences.
+        audiences: audiences
+          .filter(({ aud }) => !this.machineAccess?.needsObservation(aud))
+          .map(({ aud }) => ({ aud, passkey: false })),
+      }));
       await this.pushOnce(socket, "accessHash", { teamDomain, cards }, (hash) => ({
         type: "access",
         teamDomain,
@@ -1358,9 +1364,12 @@ export class ConnectBridge {
     if (this.machineAccess && cards.some((card) => card.paths?.length))
       deadline = Math.min(deadline, this.machineAccess.expiresAt);
     for (const card of cards)
-      for (const audience of card.audiences)
+      for (const audience of card.audiences) {
         if (audience.passkeyBefore !== undefined)
           deadline = Math.min(deadline, audience.passkeyBefore * 1000 + LEASE_MS);
+        if (this.machineAccess?.needsObservation(audience.aud))
+          deadline = Math.min(deadline, this.machineAccess.expiresAt);
+      }
     const { current, transitions, expiresAt } = machinePolicy(graph, now, deadline, (at): PolicyView => {
       if (!graph.cards.has(placeId)) return { tables: [], places: [], peers: [], revoked: null };
       const tables = withMeshProxies(
@@ -1979,7 +1988,7 @@ const textField = (body: unknown, key: string) => {
   return typeof value === "string" && value !== "" ? value : null;
 };
 
-/** Keep adopted and mixed audiences plain. Only the current host app can attest a passkey. */
+/** Only a reconciled binding can grant card access. A stale row can still conflict with a path. */
 export function cardAccess(
   sql: SqlStorage,
   graph: Graph,
@@ -2000,9 +2009,9 @@ export function cardAccess(
     }>(
       `SELECT kind, key, json_extract(applied, '$.aud') AS aud, json_extract(applied,'$.id') AS id,
           json_extract(applied,'$.body.domain') AS domain,
-          (error IS NULL AND retry_at IS NULL AND desired IS NOT NULL AND json_extract(applied,'$.revoke')=0) AS current,
-          CASE WHEN error IS NULL AND retry_at IS NULL AND json_extract(applied,'$.revoke')=0
-            AND json_array_length(applied,'$.body.policies')=1 AND json_array_length(desired,'$.policyKeys')=1
+          (error IS NULL AND retry_at IS NULL AND json_extract(desired,'$.domain')=json_extract(applied,'$.body.domain')
+            AND json_extract(applied,'$.revoke')=0) AS current,
+          CASE WHEN json_array_length(applied,'$.body.policies')=1 AND json_array_length(desired,'$.policyKeys')=1
             THEN json_extract(applied,'$.body.policies[0].id') END AS policy,
           json_extract(desired,'$.policyKeys[0]') AS role
        FROM cf_objects
@@ -2014,9 +2023,14 @@ export function cardAccess(
   let cutoff: number | undefined;
   for (const card of graph.cards.values()) {
     if (ownerPlace(card) !== placeId) continue;
-    const prefix = (kind: string) => (kind === ACCESS_KIND ? `app:${card.id}:` : appKey(card.id, ""));
     const matches = rows.filter(
-      (row) => row.key.startsWith(prefix(row.kind)) && !proofs?.isPathAudience(row.aud),
+      (row): row is typeof row & { id: string; domain: string } =>
+        !!row.current &&
+        row.kind === "access_app" &&
+        !!row.id &&
+        !!row.domain &&
+        row.key === appKey(card.id, row.domain) &&
+        (!proofs || proofs.allowsAudience(row.id, row.aud, row.domain, now)),
     );
     if (!matches.length) continue;
     const audiences = [...new Set(matches.map((row) => row.aud))].sort().map((aud) => {
@@ -2024,11 +2038,7 @@ export function cardAccess(
       const row = matches.find((r) => r.aud === aud)!;
       if (
         !proofs ||
-        row.kind !== "access_app" ||
-        !row.domain ||
-        !row.id ||
         !row.policy ||
-        row.key !== appKey(card.id, row.domain) ||
         row.role !== card.id + ":people-passkey" ||
         rows.some((other) => other !== row && other.aud === aud)
       )
@@ -2048,16 +2058,7 @@ export function cardAccess(
       const after = Math.max(interval.after, (cutoff ??= Math.floor(signedOutAt(sql) / 1000)));
       return { ...plain, passkeyAfter: after, passkeyBefore: interval.before };
     });
-    const paths = matches.flatMap((row) =>
-      proofs &&
-      row.current &&
-      row.kind === "access_app" &&
-      row.id &&
-      row.domain &&
-      row.key === appKey(card.id, row.domain)
-        ? proofs.pathsFor(row.id, row.aud, row.domain, now)
-        : [],
-    );
+    const paths = matches.flatMap((row) => proofs?.pathsFor(row.id, row.aud, row.domain, now) ?? []);
     const conflict = paths.some((path) => rows.some((row) => row.aud === path.aud));
     cards.push({ cardId: card.id, audiences, ...(paths.length && !conflict ? { paths } : {}) });
   }

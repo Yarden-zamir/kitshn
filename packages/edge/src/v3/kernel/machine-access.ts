@@ -1,6 +1,7 @@
 // One fresh application listing supplies the passkey intervals and tunnel path policies.
 import { Schema } from "effect";
 import { LEASE_MS } from "@kitshn/core";
+import { getMeta, putMeta } from "../db/store.ts";
 import { ACCESS_NAME_PREFIX, foreignPaths } from "../reconcile/plan.ts";
 
 const passkeyApp = Schema.decodeUnknownOption(
@@ -99,6 +100,8 @@ const authenticated = Schema.is(
     Schema.isMinLength(1),
   ),
 );
+const PATH_AUDIENCES = "machine-path-audiences";
+const readAudiences = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Array(Schema.String)));
 type PathRule = { hostname: string; path: string; aud: string | null };
 function pathEvidence(entries: readonly unknown[], previous: ReadonlySet<string>) {
   const paths = new Map<string, PathRule[]>();
@@ -110,7 +113,7 @@ function pathEvidence(entries: readonly unknown[], previous: ReadonlySet<string>
   });
   // Never restore a stale card audience because a provider read failed or omitted a child.
   const complete = entries.length > 0 && entries.length < 1000 && entries.length === apps.length;
-  const scoped = new Set<string>(complete ? [] : previous);
+  const scoped = new Set(previous);
   const foreign = apps
     .filter(
       (app) =>
@@ -128,11 +131,22 @@ function pathEvidence(entries: readonly unknown[], previous: ReadonlySet<string>
               ? app.policies
               : [],
     }));
-  for (const app of foreign) scoped.add(app.aud);
+  for (const app of foreign) if (app.aud) scoped.add(app.aud);
   if (!complete) return { paths, scoped };
-  for (const { id, aud, domain, name, type } of apps) {
-    if (type !== "self_hosted" || domain.includes("/") || name !== ACCESS_NAME_PREFIX + domain || !id || !aud)
+  for (const { id, aud, domain, name, type, self_hosted_domains } of apps) {
+    if (
+      type !== "self_hosted" ||
+      domain.includes("/") ||
+      name !== ACCESS_NAME_PREFIX + domain ||
+      !id ||
+      !aud ||
+      self_hosted_domains.some((entry) => entry !== domain) ||
+      apps.filter((other) => other.aud === aud || other.id === id).length !== 1
+    )
       continue;
+    const key = JSON.stringify([id, aud, domain]);
+    // An empty path list still proves the exact host binding of a former path app.
+    if (scoped.has(aud)) paths.set(key, []);
     const applicable = [];
     const seen = new Set<string>();
     for (const app of foreign) {
@@ -143,7 +157,7 @@ function pathEvidence(entries: readonly unknown[], previous: ReadonlySet<string>
       if (
         !app.id ||
         !app.aud ||
-        apps.filter((other) => other.aud === app.aud).length !== 1 ||
+        apps.filter((other) => other.aud === app.aud || other.id === app.id).length !== 1 ||
         !app.policies.length ||
         rules.some(
           ({ path }) => !/^\/[a-zA-Z0-9._~-]+(?:\/[a-zA-Z0-9._~-]+)*(?:\/\*)?$/.test(path) || seen.has(path),
@@ -157,7 +171,7 @@ function pathEvidence(entries: readonly unknown[], previous: ReadonlySet<string>
     }
     if (applicable.length)
       paths.set(
-        JSON.stringify([id, aud, domain]),
+        key,
         foreignPaths(applicable, domain).map((rule) => ({ hostname: domain, ...rule })),
       );
   }
@@ -166,7 +180,7 @@ function pathEvidence(entries: readonly unknown[], previous: ReadonlySet<string>
 
 /** Refresh on policy pushes. Never block delivery of a revocation on the provider. */
 export class MachineAccess {
-  private pathAudiences = new Set<string>();
+  private pathAudiences: Set<string>;
   private paths = new Map<string, PathRule[]>();
   private proofs = new Map<string, number>();
   private checkedAt = -Infinity;
@@ -174,9 +188,13 @@ export class MachineAccess {
   private observedAt = -Infinity;
 
   constructor(
+    private readonly sql: SqlStorage,
     private readonly list: () => Promise<readonly unknown[]>,
     private readonly publish: (read: Promise<boolean>) => void,
-  ) {}
+  ) {
+    // Persist exclusions only. Positive observations always expire and never survive a restart.
+    this.pathAudiences = new Set(readAudiences(getMeta(sql, PATH_AUDIENCES) ?? "[]"));
+  }
 
   graphChanged() {
     // These intervals prove past logins only. Recheck the provider, but let cardAccess
@@ -205,15 +223,15 @@ export class MachineAccess {
           const { paths, scoped } = pathEvidence(apps, this.pathAudiences);
           clearTimeout(timer);
           this.pending = undefined;
+          const discovered = scoped.size !== this.pathAudiences.size;
+          if (discovered) {
+            putMeta(this.sql, PATH_AUDIENCES, JSON.stringify([...scoped]));
+            this.pathAudiences = scoped;
+            this.paths.clear();
+          }
           if (this.checkedAt !== now) return true;
           const changed =
-            proofs.size > 0 ||
-            this.proofs.size > 0 ||
-            paths.size > 0 ||
-            this.paths.size > 0 ||
-            [...scoped].some((aud) => !this.pathAudiences.has(aud)) ||
-            scoped.size !== this.pathAudiences.size;
-          this.pathAudiences = scoped;
+            proofs.size > 0 || this.proofs.size > 0 || paths.size > 0 || this.paths.size > 0 || discovered;
           this.paths = paths;
           this.proofs = proofs;
           this.observedAt = now;
@@ -232,8 +250,16 @@ export class MachineAccess {
     return this.observedAt + LEASE_MS;
   }
 
-  isPathAudience(aud: string) {
+  needsObservation(aud: string) {
     return this.pathAudiences.has(aud);
+  }
+
+  allowsAudience(id: string, aud: string, domain: string, now: number) {
+    this.refresh(now);
+    return (
+      !this.needsObservation(aud) ||
+      (this.paths.has(JSON.stringify([id, aud, domain])) && this.expiresAt > now + 15000)
+    );
   }
 
   pathsFor(id: string, aud: string, domain: string, now: number) {
