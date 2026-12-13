@@ -407,6 +407,7 @@ describe("card menu", () => {
     ).toEqual([
       "Open",
       "Rename or edit notes",
+      "Change icon…",
       "Access Matrix",
       "Move to…",
       "View history",
