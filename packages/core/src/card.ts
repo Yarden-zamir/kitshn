@@ -78,10 +78,13 @@ export interface CardLink {
   readonly config: JsonObject;
 }
 
+export const CARD_ICON_TYPES = ["image/png", "image/jpeg", "image/webp"] as const;
+export const CARD_ICON_COLORS = ["yellow", "green", "blue", "pink", "orange", "violet"] as const;
+
 /** What a card holds besides its Room and place. `Card` of model.ts adds its id, Room and place. */
 export interface CardParts {
   readonly name: string;
-  /** A `blobs` id, or null. */
+  /** The icon choice, or null for Automatic. A custom image uses its card-scoped ID. */
   readonly icon: string | null;
   readonly notes: string;
   readonly capabilities: CardCapabilities;

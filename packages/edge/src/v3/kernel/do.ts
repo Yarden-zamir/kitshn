@@ -297,6 +297,7 @@ import {
   siteRoute,
   type SiteRoute,
 } from "./router.ts";
+import { cardIcon } from "./card-icons.ts";
 import {
   cachedMeta,
   cardAddress,
@@ -3291,7 +3292,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   /**
-   * `GET /api/cards/<cardId>/meta` and `.../favicon`. A card that the caller cannot see reads as missing. `refresh=1`
+   * Card metadata, favicon and custom icon. A card that the caller cannot see reads as missing. `refresh=1`
    * skips the cache, for a caller who holds `control` on the card.
    */
   private async site(
@@ -3308,6 +3309,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const mine = audience?.grants.filter((grant) => callerLeaves(viewer).has(grant.leafId)) ?? [];
     if (card === undefined || audience === null || !(admin || everyoneViews(audience) || mine.length > 0))
       return error(404, "not-found", `No card ${route.cardId}.`);
+    if (route.what === "icon") {
+      const version = new URL(request.url).searchParams.get("v");
+      const image =
+        card.icon?.startsWith("image:") && version === card.icon
+          ? cardIcon(this.ctx.storage.sql, card.id, card.icon)
+          : null;
+      return image ? faviconResponse(image, "private, no-store") : error(404, "not-found", "No such icon.");
+    }
     const address = cardAddress(card);
     if (typeof address === "string") return error(404, "not-found", address);
     const refresh = route.what === "meta" && new URL(request.url).searchParams.get("refresh") === "1";
@@ -3324,7 +3333,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         {
           sql,
           fetcher: this.siteFetch(),
-          icons: card.icon === null ? this.releaseBucket() : null,
+          icons: this.releaseBucket(),
           adminHost: this.deployment()?.host ?? null,
           now,
           ...(fileName === undefined

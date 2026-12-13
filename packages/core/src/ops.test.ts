@@ -17,6 +17,7 @@ const samples = {
   "card.move": { cardId: "c1", toRoomId: "r1" },
   "card.set_place": { cardId: "c1", placeId: "place-edge" },
   "card.create": { name: "Keys", roomId: "r1", placeId: null, capabilities: { values_meta: {} } },
+  "card.stage_icon": { cardId: "c1", contentType: "image/png", base64: "aWNvbg==" },
   "card.set_data": { cardId: "c1", name: "Keys", notes: "the API keys" },
   "card.set_capability": { cardId: "c1", capability: "values_meta", config: { allowInPreviews: false } },
   "card.remove_capability": { cardId: "c1", capability: "external:t3" },
@@ -107,6 +108,38 @@ describe("OpRegistry", () => {
     expect(() => decodeOpInput("wire.set", { ...samples["wire.set"], who: "has space" })).toThrow();
     expect(() => decodeOpInput("wire.set", { ...samples["wire.set"], who: "bad\nid" })).toThrow();
     expect(() => decodeOpInput("wire.set", { ...samples["wire.set"], who: "" })).toThrow();
+  });
+
+  it("accepts icon choices and rejects arbitrary blob IDs, broken symbols and extra graphemes", () => {
+    const decode = (icon: unknown) => decodeOpInput("card.set_data", { cardId: "c1", icon });
+    for (const icon of [
+      null,
+      "builtin",
+      "favicon",
+      "image:opaque-id",
+      "emoji:👩🏽‍💻",
+      "emoji:🇮🇱",
+      "emoji:1️⃣",
+      ...["yellow", "green", "blue", "pink", "orange", "violet"].map((color) => "symbol:cloud-2:" + color),
+      "symbol:" + "a".repeat(32) + ":green",
+    ])
+      expect(decode(icon).icon).toBe(icon);
+    for (const icon of [
+      "",
+      "other",
+      "favicon:c1",
+      "image:",
+      "image:other:id",
+      "emoji:",
+      "emoji: ",
+      "emoji:\r\n",
+      "emoji:😭😭",
+      "symbol:Bad:green",
+      "symbol:a--b:green",
+      "symbol:a:gray",
+      "symbol:" + "a".repeat(33) + ":blue",
+    ])
+      expect(() => decode(icon)).toThrow();
   });
 
   it("rejects input that breaks a schema", () => {

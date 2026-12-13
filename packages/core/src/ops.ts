@@ -6,6 +6,8 @@ import type { AskTemplate } from "./ask.ts";
 import { ASK_STATES, LEVELS, VERIFIERS, type AskId as AskIdType } from "./model.ts";
 import {
   BUILT_IN_CAPABILITIES,
+  CARD_ICON_COLORS,
+  CARD_ICON_TYPES,
   CARD_TAGS,
   EXTERNAL_PREFIX,
   PLACE_INGRESSES,
@@ -115,7 +117,36 @@ const NewCapabilities = Schema.Record(Schema.String, CapabilityConfig).check(
   ),
 );
 const Notes = Schema.String.check(Schema.isMaxLength(4000));
-const BlobId = Schema.NullOr(Id);
+const graphemes = new Intl.Segmenter("en", { granularity: "grapheme" });
+const CardIcon = Schema.NullOr(
+  Schema.String.check(
+    Schema.makeFilter(
+      (value: string) => {
+        if (value === "builtin" || value === "favicon") return true;
+        if (value.startsWith("image:")) return ID_PATTERN.test(value.slice(6));
+        if (value.startsWith("emoji:")) {
+          const emoji = value.slice(6);
+          return (
+            emoji.length <= 64 &&
+            emoji.trim() !== "" &&
+            !/[\p{Cc}\p{Cs}\p{Bidi_Control}]/u.test(emoji) &&
+            graphemes.segment(emoji).containing(0)?.segment === emoji
+          );
+        }
+        const [kind, name, color, extra] = value.split(":", 4);
+        return (
+          kind === "symbol" &&
+          extra === undefined &&
+          name !== undefined &&
+          name.length <= 32 &&
+          /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name) &&
+          CARD_ICON_COLORS.some((each) => each === color)
+        );
+      },
+      { expected: "builtin, favicon, a symbol with a color, one emoji or a staged image" },
+    ),
+  ),
+);
 const CardName = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(120));
 
 /** The windows of an approval; `once` approves the waiting call only. */
@@ -229,11 +260,22 @@ export const kernelOps = {
     description: "Delete a card and its direct Wires. A machine that still runs cards cannot be deleted.",
     ask: { text: "delete the card {cardId}" },
   }),
+  "card.stage_icon": defineOp({
+    input: Schema.Struct({
+      cardId: CardId,
+      contentType: Schema.Literals(CARD_ICON_TYPES),
+      base64: Schema.String,
+    }),
+    output: Schema.Struct({ icon: Schema.String }),
+    description:
+      "Stage a PNG, JPEG or WebP image up to 100 KiB for one card. Pass the returned icon to card.set_data to display it.",
+    ask: { secret: ["base64"], text: "stage a {contentType} icon for the card {cardId}" },
+  }),
   "card.set_data": defineOp({
     input: Schema.Struct({
       cardId: CardId,
       name: Schema.optionalKey(CardName),
-      icon: Schema.optionalKey(BlobId),
+      icon: Schema.optionalKey(CardIcon),
       notes: Schema.optionalKey(Notes),
     }).check(
       Schema.makeFilter(
@@ -244,8 +286,7 @@ export const kernelOps = {
       ),
     ),
     output: Changed,
-    description:
-      "Set the name, icon or notes of a card. Fields that the input does not name stay as they are; capabilities and values never change here.",
+    description: `Set the name, icon or notes of a card. For icon, use null for Automatic, builtin, favicon, emoji:🌱 (one grapheme), the image ID from card.stage_icon or symbol:cloud:blue (a lowercase kebab name up to 32 characters and one of ${CARD_ICON_COLORS.join(", ")}).`,
     ask: { text: "change the card {cardId}:[ name {name}][ icon {icon}][ notes {notes}]" },
   }),
   "card.set_capability": defineOp({

@@ -99,6 +99,7 @@ import { Schema } from "effect";
 import { BARE_PLUGIN_OPS } from "@kitshn/core/attest";
 import { pluginNameProblem } from "@kitshn/core/plugin-names";
 import * as store from "../db/store.ts";
+import { hasCardIcon, iconBytes, stageIcon } from "./card-icons.ts";
 import { organizeBinding, writeOrganization } from "./organize.ts";
 import { PluginError, type OpContext, type PluginOff, type PluginOp } from "../plugins/contract.ts";
 import type { PreparedCall, Registry } from "../plugins/registry.ts";
@@ -570,6 +571,9 @@ async function run(
   plugins: PluginRun,
 ) {
   const call = decode(name, rawInput);
+  const image = call.op === "card.stage_icon" ? iconBytes(call.input) : null;
+  if (call.op === "card.stage_icon" && image === null)
+    throw invalid("Send a base64 PNG, JPEG or WebP image up to 100 KiB that matches contentType.");
   if (call.op === "command.status")
     return commandStatus(storage.sql, caller, call.input.requestId, plugins.askKey);
   // Before the gate, so no one is asked to approve an op that can only fail.
@@ -594,7 +598,11 @@ async function run(
   const planned = binding?.plan ?? null;
   const text =
     planned === null
-      ? renderText(kernelOps[call.op].ask ?? { text: call.op }, call.input, {})
+      ? renderText(
+          kernelOps[call.op].ask ?? { text: call.op },
+          call.input,
+          call.op === "card.set_data" && call.input.icon === null ? { icon: "Automatic" } : {},
+        )
       : organizeText(planned);
   // The only await. Everything after it is synchronous, so no other request of the Durable Object interleaves
   // between the rule and the write. A join code is made here because hashing it awaits too.
@@ -689,6 +697,18 @@ async function run(
   if (taken !== null)
     throw new OpFailure("refused", `Hostname ${taken.host} is already claimed by ${taken.holder}.`);
   const used = gated.approval;
+  if (call.op === "card.stage_icon") {
+    if (image === null) throw new Error("Missing validated icon.");
+    getCard(graph, call.input.cardId);
+    const data = storage.transactionSync(() => {
+      if (used !== null) markUsed(sql, used.id as AskId, now);
+      const result = stageIcon(sql, call.input, image, now);
+      if (!result) throw invalid("Icon storage is full. Images in use or in History stay available.");
+      plugins.command?.confirm(result);
+      return result;
+    });
+    return { result: { ok: true, data }, events: [] } satisfies OpOutcome;
+  }
   if (call.op === "machine.join") {
     if (joinCode === null) throw new Error("machine.join needs its code");
     const joined = storage.transactionSync(() => {
@@ -2493,8 +2513,8 @@ function execute(
       // Only the card row: the capabilities and values of a card are other tables, which this op cannot reach.
       const { cardId, ...fields } = call.input;
       const card = found(store.getCard(sql, cardId), "card", cardId);
-      if (fields.icon !== undefined && fields.icon !== null && store.getBlob(sql, fields.icon) === null)
-        throw invalid(`No icon ${fields.icon}.`);
+      if (fields.icon?.startsWith("image:") && !hasCardIcon(sql, cardId, fields.icon))
+        throw invalid("Stage this image for this card first.");
       writer.cardRow(cardId, {
         ...card,
         ...(fields.name === undefined ? {} : { name: fields.name }),
@@ -2654,6 +2674,7 @@ function execute(
     case "ask.cancel":
     case "command.status":
     case "ask.read":
+    case "card.stage_icon":
     case "machine.join":
       throw new Error(`${call.op} has its own path`);
   }

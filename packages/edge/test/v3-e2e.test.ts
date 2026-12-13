@@ -237,6 +237,33 @@ async function addSecondMachine() {
 beforeEach(() => stubAccessCerts());
 
 describe("demo map and per-viewer state", () => {
+  it("serves the chosen JPEG icon only to signed-in card viewers", async () => {
+    await state("dev");
+    const cardId = "my-secrets";
+    const pixel =
+      "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAMCAgICAgMCAgIDAwMDBAYEBAQEBAgGBgUGCQgKCgkICQkKDA8MCgsOCwkJDRENDg8QEBEQCgwSExIQEw8QEBD/2wBDAQMDAwQDBAgEBAgQCwkLEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBD/wAARCAABAAEDAREAAhEBAxEB/8QAFAABAAAAAAAAAAAAAAAAAAAACP/EABQQAQAAAAAAAAAAAAAAAAAAAAD/xAAVAQEBAAAAAAAAAAAAAAAAAAAHCf/EABQRAQAAAAAAAAAAAAAAAAAAAAD/2gAMAwEAAhEDEQA/ADoDFU3/2Q==";
+    // Pad the JPEG with two comment segments to test the exact byte boundary.
+    const jpeg = atob(pixel);
+    const comment = (size: number) =>
+      "\xff\xfe" + String.fromCharCode((size - 2) >> 8, (size - 2) & 255) + "a".repeat(size - 4);
+    const padded = (size: number) =>
+      btoa(jpeg.slice(0, 2) + comment(50000) + comment(size - 50000 - jpeg.length) + jpeg.slice(2));
+    const stage = (base64: string) =>
+      op("owner", "card.stage_icon", { cardId, contentType: "image/jpeg", base64 });
+    expect((await stage(padded(102401))).status).toBe(400);
+    const base64 = padded(102400);
+    const staged = await stage(base64);
+    expect(staged.status).toBe(200);
+    const { icon } = staged.body.data as { icon: string };
+    expect((await op("owner", "card.set_data", { cardId, icon })).status).toBe(200);
+    const path = "/api/cards/my-secrets/icon?v=" + encodeURIComponent(icon);
+    expect((await worker.fetch(new Request("https://" + HOST + path), v3Env)).status).toBe(401);
+    expect((await send("partner", path)).status).toBe(404);
+    const image = await send("owner", path);
+    expect(image.headers.get("content-type")).toBe("image/jpeg");
+    expect((await image.arrayBuffer()).byteLength).toBe(102400);
+  });
+
   it("seeds the demo map on localhost and shows the owner the whole graph", async () => {
     const owner = await state("dev");
     expect(owner.rooms.map((room) => room.id).sort()).toEqual(

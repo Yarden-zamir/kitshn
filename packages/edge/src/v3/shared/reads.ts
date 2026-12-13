@@ -250,6 +250,7 @@ export const SiteMeta = Schema.Struct({
   ogImage: Schema.NullOr(Schema.String),
   /** The same-origin favicon route, or null when the site has no favicon that kitshn could read. */
   faviconUrl: Schema.NullOr(Schema.String),
+  faviconSource: Schema.optionalKey(Schema.Literals(["site", "fallback"])),
   frameable: Schema.Boolean,
   /** Why the site cannot load in a frame; null when it can. */
   frameReason: Schema.NullOr(Schema.String),
