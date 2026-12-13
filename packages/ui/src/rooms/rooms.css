@@ -534,10 +534,6 @@
   border: var(--bw) solid var(--border);
   border-radius: var(--r-ctl);
 }
-.tile-icon:has(> .favicon) {
-  border: none;
-  background: transparent;
-}
 /* Bloom: no Wire and not public draws the artwork calm and gray; a Wire or `public` brings the color back. */
 .tile-icon,
 .tile-art,
@@ -792,7 +788,13 @@
   background: var(--green);
   border: var(--bw) solid var(--border);
 }
-/* The site favicon fills the whole icon square edge-to-edge inside the chip border. */
+/* Favicons supply their own artwork. Keep just one rounded silhouette at every tile size. */
+:is(.tile-icon, .art-icon):has(> .favicon) {
+  overflow: hidden;
+  border: none;
+  background: transparent;
+  box-shadow: none;
+}
 .favicon {
   display: block;
   width: 100%;
