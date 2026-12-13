@@ -23,10 +23,11 @@ The panel starts with the name and notes of the card. With `control` on the card
 Open a card and click the icon beside its name, or choose **Change icon…** in its menu. The two previews show how the icon looks at different sizes. **Save icon** changes the shared map for everyone who can see the card. The website and its browser tab keep their own favicon.
 
 - **Automatic → Best available** follows the site favicon, then existing map artwork, then the card symbol. Settings can hide automatic favicons in this browser.
+- **From capabilities** names the source of each choice. For example, a Static site can supply a favicon, while a connected plugin can supply a different address or its own symbol. Kitshn uses the first web address it finds, checking the workload before connected plugins. Deployment artwork is labeled separately.
 - **Website favicon** follows the site even if automatic favicons are off. It appears for a web address and becomes available when Kitshn finds a site icon. **Refresh** checks the site again. **Built-in symbol** always uses the card’s default.
 - **Custom** lets you choose a symbol and color, paste one emoji or upload a PNG, JPEG or WebP up to 100 KiB. This works on cards without a site too.
 
-You need `control`. A Wire may require a passkey or approval. Uploading and applying an image can each need approval. Retry the same selection after approval. Choose **Automatic → Best available** to reset the icon, or use History to undo the change.
+You need `control`. A Wire may require a passkey or approval. Uploading and applying an image can each need approval. After approval, reopen the picker in the same tab and save the same selection. For an image, choose the same file again. Reloading the tab clears the pending image reference. Choose **Automatic → Best available** to reset the icon, or use History to undo the change.
 
 The CLI and MCP use the same [operations](../reference/operations.md). For an image, call `card.stage_icon` with the card ID, content type and base64 bytes, then pass its returned `icon` to `card.set_data` for that card.
 

@@ -90,7 +90,7 @@ import { SiteCardMark } from "../rooms/CardMark.tsx";
 import { CardIconPicker } from "../rooms/CardIconPicker.tsx";
 import { pauseModeOf, publicCalls } from "../rooms/apply.ts";
 import { accessPending, topbarPending } from "../rooms/pending-actions.ts";
-import { publicGate, kernelGate } from "../rooms/impact.ts";
+import { publicGate, kernelGate, cardOpGate } from "../rooms/impact.ts";
 import { RoomsMap, type RoomsMapHandle } from "../rooms/RoomsMap.tsx";
 import type { TakenDrop } from "../rooms/drop/take.ts";
 import type { DropCandidate, DropOps, DropResult } from "../rooms/drop/types.ts";
@@ -242,7 +242,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
   const [myAsks, setMyAsks] = useState<readonly AskView[]>([]);
   const [toastId, setToastId] = useState<string | null>(null);
   // One selection can need separate approvals to stage and apply. Retry the exact image reference.
-  const stagedIcon = useRef<{ file: File; cardId: CardId; icon: string } | null>(null);
+  const stagedIcons = useRef(new Map<string, string>());
   const [iconTarget, setIconTarget] = useState<CardId | null>(null);
   const [openCard, setOpenCard] = useState<CardId | null>(null);
   /** The selected cards on the map. 2 or more open the Group Detail panel in the slot of the card panel. */
@@ -516,6 +516,13 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
   const iconGate =
     ready && snapshot && iconCard
       ? kernelGate(ready, snapshot.viewer, { op: "card.set_data", input: { cardId: iconCard.id } }, now, {
+          complete: snapshot.admin,
+          pauseMode,
+        })
+      : null;
+  const stageGate =
+    ready && snapshot && iconCard
+      ? cardOpGate(ready, snapshot.viewer, iconCard, "control", "card.stage_icon", now, {
           complete: snapshot.admin,
           pauseMode,
         })
@@ -1147,33 +1154,37 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
                 onClose={toMap}
               />
             )}
-            {iconCard && iconGate && iconGate.kind !== "deny" && (
+            {iconCard && iconGate && stageGate && (
               <CardIconPicker
                 key={`icon:${iconCard.id}`}
                 card={iconCard}
                 gate={iconGate}
+                stageGate={stageGate}
                 siteMeta={source.siteMeta}
-                onClose={() => {
-                  stagedIcon.current = null;
-                  setIconTarget(null);
-                }}
+                onClose={() => setIconTarget(null)}
                 onSave={async (choice) => {
                   let icon: string | null;
+                  let retryKey: string | undefined;
                   if (choice instanceof File) {
-                    const staged = stagedIcon.current;
+                    const digest = new Uint8Array(
+                      await crypto.subtle.digest("SHA-256", await choice.arrayBuffer()),
+                    );
+                    retryKey = JSON.stringify([snapshot.viewer, iconCard.id, choice.type, digest.join(".")]);
                     icon =
-                      staged?.file === choice && staged.cardId === iconCard.id
-                        ? staged.icon
-                        : await source.stageIcon(iconCard.id, choice);
-                    stagedIcon.current = { file: choice, cardId: iconCard.id, icon };
+                      stagedIcons.current.get(retryKey) ??
+                      (await source.stageIcon(iconCard.id, choice, stageGate.kind === "passkey"));
+                    stagedIcons.current.set(retryKey, icon);
                   } else icon = choice;
                   const result = await store.run("card.set_data", { cardId: iconCard.id, icon });
-                  if (!result.ok)
-                    throw new Error(
-                      "askId" in result
-                        ? "Icon change requested. Check the request in Inbox before you retry."
-                        : result.error.message,
-                    );
+                  if (!result.ok && "askId" in result) {
+                    const message = retryKey
+                      ? "Approval requested. After approval, save the same file again in this tab."
+                      : "Approval requested. After approval, save this choice again.";
+                    store.setNotice(message);
+                    throw new Error(message);
+                  }
+                  if (retryKey) stagedIcons.current.delete(retryKey);
+                  if (!result.ok) throw new Error(result.error.message);
                   store.setNotice("Card icon updated.");
                 }}
               />
@@ -1206,6 +1217,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
             )}
             {selected.length >= 2 && (
               <GroupPanel
+                siteMeta={source.siteMeta}
                 graph={ready}
                 snapshot={snapshot}
                 now={now}

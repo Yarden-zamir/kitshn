@@ -1,4 +1,10 @@
-import type { Card } from "@kitshn/core/client";
+import {
+  lookCapability,
+  type Card,
+  CARD_ICON_TYPES as IMAGE_TYPES,
+  CARD_ICON_COLORS as ICON_COLORS,
+  CARD_ICON_SYMBOLS as ICON_SYMBOLS,
+} from "@kitshn/core/client";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { messageOf } from "../panels/load.tsx";
 import { Button } from "../primitives/Button.tsx";
@@ -7,11 +13,9 @@ import { Field } from "../primitives/Field.tsx";
 import { Icon } from "../primitives/Icons.tsx";
 import { Segmented } from "../primitives/Segmented.tsx";
 import { GateTag } from "./ActionGate.tsx";
-import { cardFace } from "./face.ts";
-import { CARD_ICON_COLORS as ICON_COLORS, CARD_ICON_SYMBOLS as ICON_SYMBOLS } from "@kitshn/core/client";
-import type { Gate } from "./impact.ts";
+import { cardFace, cardWebsite, lookName, lookOf } from "./face.ts";
+import { worstGate, type Gate } from "./impact.ts";
 import { glyph, iconUrl, faviconUrl } from "./CardMark.tsx";
-import { CARD_ICON_TYPES as IMAGE_TYPES } from "@kitshn/core/client";
 import { readyMeta, useSiteMeta, type SiteMetaStore } from "./site-meta.ts";
 import "./card-icon-picker.css";
 
@@ -19,6 +23,7 @@ interface CardIconPickerProps {
   readonly card: Card;
   readonly siteMeta: SiteMetaStore;
   readonly gate: Gate;
+  readonly stageGate: Gate;
   readonly onClose: () => void;
   readonly onSave: (choice: string | null | File) => Promise<void>;
 }
@@ -33,8 +38,14 @@ type Source = "auto" | "builtin" | "favicon" | "symbol" | "emoji" | "image" | "u
 const custom = (source: Source) => source !== "auto" && source !== "builtin" && source !== "favicon";
 const capitalize = (word: string) => word.charAt(0).toUpperCase() + word.slice(1);
 
-export function CardIconPicker({ card, siteMeta, gate, onClose, onSave }: CardIconPickerProps) {
+export function CardIconPicker({ card, siteMeta, gate, stageGate, onClose, onSave }: CardIconPickerProps) {
   const { title, icon, address } = cardFace(card);
+  const website = cardWebsite(card);
+  const defaultSource = lookCapability(card) ? lookName(lookOf(card)) : null;
+  const defaultLabel =
+    icon.kind === "text"
+      ? (defaultSource ?? "Capability") + " · Supplied icon"
+      : "Kitshn · " + (defaultSource ?? "Card") + " symbol";
   const { state, refresh } = useSiteMeta(siteMeta, card.id, address);
   const meta = readyMeta(state);
   const fromSite = meta?.faviconSource === "site";
@@ -104,10 +115,11 @@ export function CardIconPicker({ card, siteMeta, gate, onClose, onSave }: CardIc
     upload: upload?.file,
   };
   const choice = choices[source];
+  const saveGate = source === "upload" ? worstGate([gate, stageGate]) : gate;
   const disabled =
     (source === "favicon" && !live) ||
     saving ||
-    gate.kind === "deny" ||
+    saveGate.kind === "deny" ||
     choice === undefined ||
     choice === card.icon;
   async function save() {
@@ -126,23 +138,26 @@ export function CardIconPicker({ card, siteMeta, gate, onClose, onSave }: CardIc
   const builtin = glyph(icon);
   const siteImage = available ? <img alt="" src={favicon} onError={() => setBroken(favicon)} /> : builtin;
   let preview: ReactNode = builtin;
-  let description = "Built-in symbol";
+  let description =
+    source === "favicon" && !live
+      ? "Favicon unavailable · Using " + (defaultSource ?? "card") + " symbol"
+      : defaultLabel;
   if ((source === "auto" && available) || (source === "favicon" && live)) {
     preview = siteImage;
     description = fromSite
-      ? "Website favicon"
+      ? (website?.provider ?? "Website") + " · Website favicon"
       : meta?.faviconSource === "fallback"
-        ? "Deployment icon"
+        ? "Kitshn · Deployment artwork"
         : "Cached icon";
   } else if (source === "symbol") {
     preview = <Icon name={symbol} />;
-    description = `${capitalize(color)} ${symbol}`;
+    description = `Custom · ${capitalize(color)} ${symbol}`;
   } else if (source === "emoji" && !emojiError) {
     preview = emoji.trim();
-    description = "Emoji";
+    description = "Custom · Emoji";
   } else if (source === "image" && saved) {
     preview = <img alt="" src={saved} />;
-    description = "Saved image";
+    description = "Custom · Saved image";
   } else if (source === "upload" && upload) {
     preview = (
       <img
@@ -154,7 +169,7 @@ export function CardIconPicker({ card, siteMeta, gate, onClose, onSave }: CardIc
         }}
       />
     );
-    description = upload.file.name;
+    description = "Custom · " + upload.file.name;
   }
   const isCustom = custom(source);
 
@@ -171,7 +186,7 @@ export function CardIconPicker({ card, siteMeta, gate, onClose, onSave }: CardIc
         </span>
         <span className="icon-copy">
           {label}
-          <small className="clip">{detail}</small>
+          <small>{detail}</small>
         </span>
         {source === value && <Icon name="check" />}
       </Button>
@@ -183,7 +198,7 @@ export function CardIconPicker({ card, siteMeta, gate, onClose, onSave }: CardIc
       open
       className="card-icon-picker"
       heading="Card icon"
-      headerActions={<GateTag gate={gate} />}
+      headerActions={<GateTag gate={saveGate} />}
       onClose={() => {
         if (!saving) onClose();
       }}
@@ -206,7 +221,7 @@ export function CardIconPicker({ card, siteMeta, gate, onClose, onSave }: CardIc
         </div>
         <div className="icon-copy">
           <strong className="clip">{title}</strong>
-          <small className="clip">{description}</small>
+          <small>{description}</small>
         </div>
       </div>
       <fieldset ref={controls} disabled={saving}>
@@ -218,6 +233,11 @@ export function CardIconPicker({ card, siteMeta, gate, onClose, onSave }: CardIc
         />
         {isCustom ? (
           <>
+            <small className="icon-origin muted">
+              {website
+                ? "Your icon stays on the map even if the " + website.provider + " favicon changes."
+                : "Your icon stays on the map when capabilities change."}
+            </small>
             <div className="icon-palette" role="group" aria-label="Symbol">
               {ICON_SYMBOLS.map((item) => (
                 <Button
@@ -277,7 +297,10 @@ export function CardIconPicker({ card, siteMeta, gate, onClose, onSave }: CardIc
                     event.target.value = "";
                   }}
                 />
-                <Button onClick={() => input.current?.click()}>Upload image</Button>
+                <Button disabled={stageGate.kind === "deny"} onClick={() => input.current?.click()}>
+                  Upload image
+                </Button>
+                {stageGate.kind !== "allow" && <small>{stageGate.reason}</small>}
                 <small className="muted">PNG, JPEG, WebP · ≤{MAX_KIB} KiB</small>
               </div>
             </div>
@@ -287,15 +310,27 @@ export function CardIconPicker({ card, siteMeta, gate, onClose, onSave }: CardIc
             {option(
               "auto",
               "Best available",
-              address ? "Prefer the site icon" : "Use the card default",
+              website ? "Prefer the favicon when available" : "Follow the card default",
               <Icon name="auto" />,
             )}
-            {address && (
+            {icon.kind === "glyph" &&
+              option(
+                "builtin",
+                "Built-in symbol",
+                defaultSource ? "Kitshn default for " + defaultSource : "Kitshn card",
+                builtin,
+              )}
+            {(website || icon.kind === "text") && (
+              <span className="label icon-source-heading">From capabilities</span>
+            )}
+            {website && (
               <div className="icon-site">
                 {option(
                   "favicon",
                   "Website favicon",
-                  loading ? "Checking site…" : live ? address : "Unavailable",
+                  website.provider +
+                    " · " +
+                    (loading ? "Checking site…" : live ? website.address : "Favicon unavailable"),
                   live ? siteImage : <Icon name="globe" />,
                 )}
                 <Button
@@ -310,7 +345,13 @@ export function CardIconPicker({ card, siteMeta, gate, onClose, onSave }: CardIc
                 </Button>
               </div>
             )}
-            {option("builtin", "Built-in symbol", "Use the card type", builtin)}
+            {icon.kind === "text" &&
+              option("builtin", "Supplied icon", defaultSource ?? "Connected capability", builtin)}
+            {meta?.faviconSource === "fallback" && (
+              <small className="muted icon-origin">
+                Best available uses Kitshn’s deployment artwork until the website supplies a favicon.
+              </small>
+            )}
             {refreshError && (
               <div role="alert" className="field-error">
                 {refreshError}
@@ -320,6 +361,7 @@ export function CardIconPicker({ card, siteMeta, gate, onClose, onSave }: CardIc
         )}
         {saved && option("image", "Saved image", "Keep this image", <img src={saved} alt="" />)}
       </fieldset>
+      {gate.kind === "deny" && <small className="muted">{gate.reason}</small>}
       {error && (
         <div className="field-error" role="alert">
           {error}

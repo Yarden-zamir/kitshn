@@ -4,6 +4,29 @@ import type { StoredBlob } from "../db/store.ts";
 
 type Upload = OpInput<"card.stage_icon">;
 
+/** A marker inside a comment or EXIF thumbnail does not describe the main image. */
+function jpegFrame(view: DataView): boolean {
+  let frame = false;
+  let offset = 2;
+  if (view.getUint16(view.byteLength - 2) !== 0xffd9) return false;
+  while (offset + 4 <= view.byteLength - 2) {
+    if (view.getUint8(offset++) !== 0xff) return false;
+    while (offset < view.byteLength - 2 && view.getUint8(offset) === 0xff) offset++;
+    const marker = view.getUint8(offset++);
+    if (marker === 1 || (marker >= 0xd0 && marker <= 0xd7)) continue;
+    if (offset + 2 > view.byteLength - 2) return false;
+    const length = view.getUint16(offset);
+    if (length < 2 || offset + length > view.byteLength - 2) return false;
+    if (marker === 0xda) return frame && length >= 8;
+    if (marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker)) {
+      if (length < 11 || !view.getUint16(offset + 3) || !view.getUint16(offset + 5)) return false;
+      frame = true;
+    }
+    offset += length;
+  }
+  return false;
+}
+
 /** Check the container and its signature. The browser decodes the pixels. */
 export function iconBytes({ contentType, base64 }: Upload): ArrayBuffer | null {
   if (base64.length > 4 * Math.ceil(ICON_LIMIT / 3)) return null;
@@ -30,30 +53,26 @@ export function iconBytes({ contentType, base64 }: Upload): ArrayBuffer | null {
       )
         return null;
       break;
-    case "image/jpeg": {
-      // A frame header must precede the first scan and contain nonzero dimensions.
-      const frame = binary.search(/\xff[\xc0-\xc3\xc5-\xc7\xc9-\xcb\xcd-\xcf]/);
-      if (
-        frame < 2 ||
-        frame + 10 >= bytes.length ||
-        !view.getUint16(frame + 5) ||
-        !view.getUint16(frame + 7) ||
-        binary.indexOf("\xff\xda", frame + 10) < 0 ||
-        !binary.endsWith("\xff\xd9")
+    case "image/jpeg":
+      if (!jpegFrame(view)) return null;
+      break;
+    case "image/webp": {
+      if (bytes.length < 26 || view.getUint32(4, true) + 8 !== bytes.length) return null;
+      const chunk = binary.slice(12, 16);
+      const size = view.getUint32(16, true);
+      if (size + 20 > bytes.length) return null;
+      if (chunk === "VP8L") {
+        if (size < 6 || bytes[20] !== 0x2f) return null;
+      } else if (chunk === "VP8 ") {
+        if (size < 10 || !binary.startsWith("\x9d\x01\x2a", 23)) return null;
+      } else if (
+        chunk !== "VP8X" ||
+        size !== 10 ||
+        (!binary.includes("VP8 ", 30) && !binary.includes("VP8L", 30))
       )
         return null;
       break;
     }
-    case "image/webp":
-      if (
-        view.getUint32(4, true) + 8 !== bytes.length ||
-        bytes.length <= 30 ||
-        view.getUint32(16, true) + 20 > bytes.length ||
-        !["VP8 ", "VP8L", "VP8X"].includes(binary.slice(12, 16)) ||
-        (!binary.includes("VP8 ") && !binary.includes("VP8L"))
-      )
-        return null;
-      break;
   }
   return bytes.buffer;
 }

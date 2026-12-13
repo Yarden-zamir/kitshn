@@ -12,7 +12,7 @@ const save = () => userEvent.click(button("Save icon"));
 const changeFile = (file: File) =>
   fireEvent.change(screen.getByLabelText("Icon file"), { target: { files: [file] } });
 
-function open(icon: string | null = null, withSite = false, gate: Gate = ALLOW) {
+function open(icon: string | null = null, withSite = false, gate: Gate = ALLOW, stageGate: Gate = ALLOW) {
   const card = {
     ...capabilityCard({
       id: "a/b",
@@ -41,6 +41,7 @@ function open(icon: string | null = null, withSite = false, gate: Gate = ALLOW) 
       card={card}
       siteMeta={createSiteMetaStore(fetchMeta)}
       gate={gate}
+      stageGate={stageGate}
       onSave={onSave}
       onClose={onClose}
     />,
@@ -51,12 +52,14 @@ function open(icon: string | null = null, withSite = false, gate: Gate = ALLOW) 
 describe("CardIconPicker", () => {
   it("keeps automatic, built-in and website choices distinct and refreshes the same favicon path", async () => {
     const { onSave, fetchMeta } = open(null, true);
-    await screen.findByText("Deployment icon");
+    await screen.findByText("Kitshn · Deployment artwork");
     expect((button("Save icon") as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText("From capabilities")).toBeTruthy();
+    expect(screen.getByText("Static site · Favicon unavailable")).toBeTruthy();
     expect((button(/^Website favicon/) as HTMLButtonElement).disabled).toBe(true);
     await userEvent.click(button("Refresh"));
     expect(fetchMeta).toHaveBeenLastCalledWith("a/b", true);
-    await screen.findByText("Website favicon", { selector: "small" });
+    await screen.findByText("Static site · Website favicon", { selector: "small" });
     await userEvent.click(button(/^Website favicon/));
     expect(document.querySelectorAll('img[src="/api/cards/a%2Fb/favicon?v=2"]')).toHaveLength(3);
     await save();
@@ -66,6 +69,7 @@ describe("CardIconPicker", () => {
   it("offers the built-in symbol without fetching metadata when the card has no address", async () => {
     const { onSave, fetchMeta } = open();
     expect(screen.queryByRole("button", { name: /^Website favicon/ })).toBeNull();
+    expect(screen.queryByText("From capabilities")).toBeNull();
     await userEvent.click(button(/^Built-in symbol/));
     await save();
     expect(onSave).toHaveBeenCalledWith("builtin");
@@ -74,13 +78,13 @@ describe("CardIconPicker", () => {
 
   it("keeps the current icon on a failed refresh and lets the viewer retry", async () => {
     const { fetchMeta } = open(null, true);
-    await screen.findByText("Deployment icon");
+    await screen.findByText("Kitshn · Deployment artwork");
     fetchMeta.mockRejectedValueOnce(new Error("Site offline."));
     await userEvent.click(button("Refresh"));
     expect((await screen.findByRole("alert")).textContent).toBe("Site offline.");
-    expect(screen.getByText("Deployment icon")).toBeTruthy();
+    expect(screen.getByText("Kitshn · Deployment artwork")).toBeTruthy();
     await userEvent.click(button("Refresh"));
-    await screen.findByText("Website favicon", { selector: "small" });
+    await screen.findByText("Static site · Website favicon", { selector: "small" });
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
@@ -147,6 +151,16 @@ describe("CardIconPicker", () => {
     unmount();
     expect(revoke).toHaveBeenCalledWith(preview);
     revoke.mockRestore();
+  });
+
+  it("can still choose a symbol if the Wire forbids uploads", async () => {
+    const { onSave } = open(null, false, ALLOW, { kind: "deny", reason: "Uploads blocked." });
+    await userEvent.click(button("Custom"));
+    expect((button("Upload image") as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText("Uploads blocked.")).toBeTruthy();
+    await userEvent.click(button("Cloud"));
+    await save();
+    expect(onSave).toHaveBeenCalledWith("symbol:cloud:yellow");
   });
 
   it("displays the gate and permits cancellation without a write", async () => {

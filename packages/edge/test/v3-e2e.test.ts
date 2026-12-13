@@ -245,11 +245,15 @@ describe("demo map and per-viewer state", () => {
     // Pad the JPEG with two comment segments to test the exact byte boundary.
     const jpeg = atob(pixel);
     const comment = (size: number) =>
-      "\xff\xfe" + String.fromCharCode((size - 2) >> 8, (size - 2) & 255) + "a".repeat(size - 4);
+      "\xff\xfe" +
+      String.fromCharCode((size - 2) >> 8, (size - 2) & 255) +
+      "\xff\xc0\x00\x00\x00\x00\x00\x00\xff\xda" +
+      "a".repeat(size - 14);
     const padded = (size: number) =>
       btoa(jpeg.slice(0, 2) + comment(50000) + comment(size - 50000 - jpeg.length) + jpeg.slice(2));
     const stage = (base64: string) =>
       op("owner", "card.stage_icon", { cardId, contentType: "image/jpeg", base64 });
+    expect((await stage(btoa("\xff\xd8" + comment(50) + "\xff\xd9"))).status).toBe(400);
     expect((await stage(padded(102401))).status).toBe(400);
     const base64 = padded(102400);
     const staged = await stage(base64);

@@ -25,7 +25,7 @@ function renderApp() {
   };
   const call = vi.spyOn(live, "call");
   render(<App demo source={live} />);
-  return { call, push: (event: LiveEvent) => act(() => push(event)) };
+  return { call, live, push: (event: LiveEvent) => act(() => push(event)) };
 }
 
 const room = (name: string) => screen.findByRole("region", { name: `Room ${name}` });
@@ -380,6 +380,32 @@ describe("Inbox", () => {
 });
 
 describe("card menu", () => {
+  it("reuses the approved image reference after closing and reopening the picker", async () => {
+    const { live, call } = renderApp();
+    const stage = vi.spyOn(live, "stageIcon").mockResolvedValue("image:original");
+    await room("Sites");
+    const save = async () => {
+      fireEvent.contextMenu(tile(/^config,/), { clientX: 40, clientY: 40 });
+      await userEvent.click(screen.getByRole("menuitem", { name: "Change icon…" }));
+      const editor = within(await dialog("Card icon"));
+      await userEvent.click(editor.getByRole("button", { name: "Custom" }));
+      fireEvent.change(editor.getByLabelText("Icon file"), {
+        target: { files: [new File(["same"], "icon.png", { type: "image/png" })] },
+      });
+      await userEvent.click(editor.getByRole("button", { name: "Save icon" }));
+    };
+    call.mockResolvedValueOnce({ ok: false, askId: "ask-icon" as AskId });
+    await save();
+    await screen.findByText(/After approval, save the same file/, { selector: ".field-error" });
+    await userEvent.click(within(await dialog("Card icon")).getByRole("button", { name: "Cancel" }));
+    await save();
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Card icon" })).toBeNull());
+    expect(stage).toHaveBeenCalledOnce();
+    expect(call.mock.calls.map(([name, input]) => [name, input])).toEqual(
+      Array(2).fill(["card.set_data", { cardId: "config", icon: "image:original" }]),
+    );
+  });
+
   it("renames a card from the panel heading and keeps the name editor current", async () => {
     const { call } = renderApp();
     await room("Games");

@@ -30,7 +30,8 @@ import { MoveTo, RoomLine, roomLabel } from "./MoveTo.tsx";
 import { ActionGate } from "./ActionGate.tsx";
 import { publicCalls } from "./apply.ts";
 import { publicGate } from "./impact.ts";
-import { CardMark } from "./CardMark.tsx";
+import type { SiteMetaStore } from "./site-meta.ts";
+import { SiteCardMark } from "./CardMark.tsx";
 import { PUBLIC_TIP } from "./RoomCard.tsx";
 import type { RoomsSnapshot } from "./source.ts";
 import { moveCards, type RoomsStore } from "./store.ts";
@@ -263,6 +264,7 @@ export function HoistToParent(props: HoistToParentProps) {
 }
 
 export interface GroupPanelProps {
+  readonly siteMeta: SiteMetaStore;
   readonly graph: Graph;
   readonly snapshot: RoomsSnapshot;
   readonly now: number;
@@ -272,7 +274,16 @@ export interface GroupPanelProps {
   readonly onClose: () => void;
 }
 
-export function GroupPanel({ graph, snapshot, now, store, cards, onDeselect, onClose }: GroupPanelProps) {
+export function GroupPanel({
+  siteMeta,
+  graph,
+  snapshot,
+  now,
+  store,
+  cards,
+  onDeselect,
+  onClose,
+}: GroupPanelProps) {
   const [adding, setAdding] = useState(false);
   const [picking, setPicking] = useState(false);
   const [folderName, setFolderName] = useState("New folder");
@@ -294,7 +305,7 @@ export function GroupPanel({ graph, snapshot, now, store, cards, onDeselect, onC
             return (
               <li key={card.id}>
                 <span className="group-icon" aria-hidden="true">
-                  <CardMark card={card} fallback={face.icon} />
+                  <SiteCardMark card={card} siteMeta={siteMeta} />
                 </span>
                 <strong className="clip">{face.title}</strong>
                 <span className="muted clip">{room ? roomLabel(graph, room) : card.roomId}</span>

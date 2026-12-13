@@ -3746,6 +3746,7 @@ describe("card icons", () => {
     };
     const set = (icon: string | null, cardId = "vault") =>
       op(object, "ana", "card.set_data", { cardId, icon });
+    await stage({ ...webp, base64: "UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==" });
     const first = await stage(png);
     expect((await request(object, "ana", path(first))).status).toBe(404);
     expect((await set(first, "app")).body.error?.code).toBe("invalid");

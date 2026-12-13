@@ -210,3 +210,16 @@
     gap: 8px;
   }
 }
+
+.icon-source-heading {
+  margin: 9px 0 1px;
+}
+.icon-origin {
+  font-size: 0.77rem;
+  line-height: 1.4;
+}
+.card-icon-picker .icon-copy small {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.35;
+}
