@@ -16,7 +16,7 @@ import { Icon, type IconName } from "../primitives/Icons.tsx";
 import { Tag } from "../primitives/Tag.tsx";
 import { cx } from "../primitives/cx.ts";
 import { MenuButton } from "../viewers/MenuButton.tsx";
-import { AskDoes, AskSays } from "./AskParts.tsx";
+import { AskDoes, AskSays, CallerDetails } from "./AskParts.tsx";
 import type { DeployRender } from "./ApprovalCard.tsx";
 import {
   targetName,
@@ -60,8 +60,9 @@ export interface WireDraft {
   readonly custom: boolean;
 }
 
-export const draftOf = (wire: SuggestedWire): WireDraft => ({
-  key: `s${wire.index}-${wire.label}`,
+export const draftOf = (wire: SuggestedWire, position = wire.index): WireDraft => ({
+  // One machine suggestion may resolve to several recipients with the same label.
+  key: `s${position}`,
   label: wire.label,
   icon: WHO_ICON[wire.whoKind],
   on: wire.skipped === null,
@@ -278,6 +279,7 @@ function MoveAsk({
             <span className="muted">Approver · {ask.approver}</span>
           </div>
           <strong>{ask.caller.name}</strong>
+          <CallerDetails ask={ask} />
         </section>
         <AskSays ask={ask} />
         <details className="move-details">
@@ -374,6 +376,20 @@ function FirstDeployAsk(props: DeployAskProps) {
       onSelect: () => setRoom({ kind: "create", name: "", custom: true }),
     },
   ];
+  const firstByName = new Map<string, MemberId>();
+  const showIds = new Set<MemberId>();
+  for (const member of deploy.members) {
+    const first = firstByName.get(member.name);
+    if (first !== undefined) showIds.add(first);
+    else firstByName.set(member.name, member.id);
+    if (first !== undefined || member.verifier === "place") showIds.add(member.id);
+  }
+  for (const wire of deploy.wires) {
+    if (wire.whoKind === "machine" && wire.memberId !== null) showIds.add(wire.memberId);
+  }
+  const distinguish = (id: MemberId | null) => id !== null && showIds.has(id);
+  const recipient = (wire: WireDraft) =>
+    distinguish(wire.memberId) ? wire.label + " (" + wire.memberId + ")" : wire.label;
   const addWire = () => {
     if (adding === null) return;
     const member = deploy.members.find((each) => each.id === adding.memberId);
@@ -493,7 +509,7 @@ function FirstDeployAsk(props: DeployAskProps) {
                     className="switch"
                     checked={wire.on && wire.skipped === null}
                     disabled={!open || wire.skipped !== null}
-                    aria-label={`Grant ${wire.label} ${wire.level}`}
+                    aria-label={`Grant ${recipient(wire)} ${wire.level}`}
                     onChange={(event) => update(wire.key, { on: event.target.checked })}
                   />
                 </label>
@@ -506,8 +522,8 @@ function FirstDeployAsk(props: DeployAskProps) {
                     <span className="tag warning">skipped</span>
                   ) : (
                     <MenuButton
-                      label={`Level for ${wire.label}`}
-                      aria-label={`Level for ${wire.label}: ${wire.level}`}
+                      label={`Level for ${recipient(wire)}`}
+                      aria-label={`Level for ${recipient(wire)}: ${wire.level}`}
                       disabled={!open}
                       items={LEVELS.map((level) => ({
                         id: level,
@@ -522,7 +538,7 @@ function FirstDeployAsk(props: DeployAskProps) {
                     <Button
                       size="sm"
                       icon
-                      aria-label={`Remove ${wire.label}`}
+                      aria-label={`Remove ${recipient(wire)}`}
                       disabled={!open}
                       onClick={() => setWires((current) => current.filter((each) => each.key !== wire.key))}
                     >
@@ -530,7 +546,8 @@ function FirstDeployAsk(props: DeployAskProps) {
                     </Button>
                   )}
                 </span>
-                {(wire.skipped !== null ||
+                {(distinguish(wire.memberId) ||
+                  wire.skipped !== null ||
                   wire.ops !== null ||
                   wire.needsPasskey ||
                   wire.expiresIn !== null ||
@@ -538,6 +555,7 @@ function FirstDeployAsk(props: DeployAskProps) {
                   wire.create !== null ||
                   wire.custom) && (
                   <span className="deploy-sub">
+                    {distinguish(wire.memberId) && <code className="deploy-member-id">{wire.memberId}</code>}
                     {wire.skipped !== null && (
                       <span className="deploy-why">{wire.skipped}: kitshn cannot make this Wire.</span>
                     )}
@@ -588,17 +606,24 @@ function FirstDeployAsk(props: DeployAskProps) {
                 onChange={(who) => setAdding({ ...adding, who, memberId: null, text: "" })}
               />
               {adding.who === "member" ? (
-                <MenuButton
-                  label="Member"
-                  items={deploy.members.map((member) => ({
-                    id: member.id,
-                    label: member.name,
-                    hint: member.verifier ?? (member.kind === "identity" ? "account" : "set"),
-                    onSelect: () => setAdding({ ...adding, memberId: member.id }),
-                  }))}
-                >
-                  {deploy.members.find((member) => member.id === adding.memberId)?.name ?? "Pick a Member"}
-                </MenuButton>
+                <>
+                  <MenuButton
+                    label="Member"
+                    items={deploy.members.map((member) => ({
+                      id: member.id,
+                      label: member.name,
+                      hint:
+                        (member.verifier ?? (member.kind === "identity" ? "account" : "set")) +
+                        (distinguish(member.id) ? " · " + member.id : ""),
+                      onSelect: () => setAdding({ ...adding, memberId: member.id }),
+                    }))}
+                  >
+                    {deploy.members.find((member) => member.id === adding.memberId)?.name ?? "Pick a Member"}
+                  </MenuButton>
+                  {distinguish(adding.memberId) && (
+                    <code className="deploy-member-id">{adding.memberId}</code>
+                  )}
+                </>
               ) : (
                 <Field
                   label={
@@ -642,7 +667,11 @@ function FirstDeployAsk(props: DeployAskProps) {
                     </strong>
                   ) : (
                     <>
-                      <strong>{wire.label}</strong> · {wire.level}
+                      <strong>{wire.label}</strong>
+                      {distinguish(wire.memberId) && (
+                        <code className="deploy-member-id"> · {wire.memberId}</code>
+                      )}{" "}
+                      · {wire.level}
                     </>
                   )}{" "}
                   {wire.ops?.join(", ")} {wire.needsPasskey && "· passkey"}{" "}

@@ -356,7 +356,10 @@ describe("local plugin socket", () => {
   });
 
   it("knows a machine visitor as its place and says why a check fails", async () => {
-    const { path, grants, access, token } = await setup();
+    const { path, grants, access, token, reach } = await setup(null, { allowedPlugins: ["t3", "t3code"] });
+    reach.replace([
+      { cardId: C("peer"), machineId: "m2", machineName: "Kitchen laptop", address: "peer.example.com" },
+    ]);
     access.replace("team.example.com", [
       { cardId: C("app"), audiences: [{ aud: "aud-app", passkey: false }] },
     ]);
@@ -371,17 +374,23 @@ describe("local plugin socket", () => {
       [
         {
           cardId: C("app"),
-          capabilities: ["external:t3code"],
+          capabilities: ["external:t3", "external:t3code"],
           public: false,
-          rows: [row("place", "m2"), row("person", "pk@x.io", true)],
+          rows: [
+            { ...row("place", "m2"), displayName: "Kitchen laptop" },
+            { ...row("person", "pk@x.io", true), displayName: "Hidden" },
+          ],
         },
       ],
       "h1",
       [{ placeId: C("m2"), clientId: "m2-client" }],
     );
     const client = pluginClient(path);
-    client.send(t3);
-    await client.reply("1");
+    client.send({ ...t3, plugin: "t3", ops: [] });
+    expect((await client.reply("1"))["data"]).toMatchObject({ peers: [{ machineName: "Kitchen laptop" }] });
+    const otherPlugin = pluginClient(path);
+    otherPlugin.send(t3);
+    expect((await otherPlugin.reply("1"))["data"]).not.toHaveProperty("peers.0.machineName");
     const machine = { "cf-access-jwt-assertion": await token({ common_name: "m2-client" }) };
     const other = { "cf-access-jwt-assertion": await token({ common_name: "m3-client" }) };
     const passkey = { "cf-access-jwt-assertion": await token("pk@x.io") };
@@ -389,9 +398,11 @@ describe("local plugin socket", () => {
     client.send({ type: "check", id: "c2", cardId: "app", level: "use", headers: other });
     client.send({ type: "check", id: "c3", cardId: "app", level: "use", headers: passkey });
     client.send({ type: "check", id: "c4", cardId: "elsewhere", level: "view", headers: machine });
+    otherPlugin.send({ type: "check", id: "other", cardId: "app", level: "use", headers: machine });
+    expect((await otherPlugin.reply("other"))["data"]).not.toHaveProperty("visitor.displayName");
     expect((await client.reply("c1"))["data"]).toEqual({
       allowed: true,
-      visitor: { verifier: "place", externalId: "m2", passkey: false },
+      visitor: { verifier: "place", externalId: "m2", passkey: false, displayName: "Kitchen laptop" },
       reason: null,
     });
     expect((await client.reply("c2"))["data"]).toEqual({
@@ -399,7 +410,9 @@ describe("local plugin socket", () => {
       visitor: { verifier: "token", externalId: "m3-client", passkey: false },
       reason: "the visitor holds no grant on this card",
     });
-    expect((await client.reply("c3"))["data"]).toMatchObject({ reason: "this grant needs a passkey login" });
+    const denied = (await client.reply("c3"))["data"];
+    expect(denied).toMatchObject({ reason: "this grant needs a passkey login" });
+    expect(denied).not.toHaveProperty("visitor.displayName");
     expect((await client.reply("c4"))["data"]).toMatchObject({
       reason: "the card is outside this integration's scope",
     });

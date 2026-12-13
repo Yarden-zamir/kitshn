@@ -687,6 +687,22 @@ describe("what a caller with no Wire, or everyone, learns of a card", () => {
     expect((await update("s-none")).error?.code).toBe("not-found");
   });
 
+  it("checks machine routing again at proxy creation, including after a move", async () => {
+    const object = await seed();
+    await inDb(object, (sql) => {
+      putCard(sql, legacyCard({ id: "box", kind: "place", roomId: "team", placeId: null, body: {} }));
+      putCard(sql, { ...getCard(sql, "vault")!, placeId: "box" });
+    });
+    for (const cardId of ["box", "vault"]) {
+      const result = await op(object, "ana", "proxy.configure", {
+        cardId,
+        proxy: { baseUrl: "https://api.upstream.dev" },
+      });
+      expect(result.error?.message).toContain("machine route");
+      expect(await inDb(object, (sql) => getCard(sql, cardId)?.capabilities.proxy)).toBeUndefined();
+    }
+  });
+
   it("refuses everyone the schedules, Jobs, diagnosis and proxy of a public card", async () => {
     const object = await seed();
     await inDb(object, (sql) => {

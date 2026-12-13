@@ -14,6 +14,7 @@ import {
   isOpName,
   isEventOpName,
   principalOf,
+  proxySetupProblem,
   type AskId,
   type Card,
   type CardId,
@@ -217,7 +218,7 @@ import {
   type Broadcast,
   type LiveEvent,
 } from "./events.ts";
-import { cardTitle, findLeaf, loadGraph, nameOf } from "./graph.ts";
+import { cardTitle, findLeaf, loadGraph, nameOf, threadName } from "./graph.ts";
 import { introspectionPlugins, type Deployment } from "./introspect.ts";
 import type { PlaceRuntimeInfo } from "./placement.ts";
 import { handleMcp, isToolCall, mcpTools } from "./mcp.ts";
@@ -2418,6 +2419,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const changeId = this.ctx.storage.transactionSync(() => {
       const card = store.getCard(sql, cardId);
       if (card === null) throw new PluginError("not-found", `No card ${cardId}.`);
+      const problem = proxySetupProblem(card);
+      if (problem) throw new PluginError("invalid", problem);
       const writer = new Writer(sql);
       const others = card.links.filter((link) => link.relation !== "uses");
       writer.cardRow(cardId, {
@@ -3218,6 +3221,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private async attestedLeaf(payload: AttestPayload, create: boolean): Promise<MemberId | null | "paused"> {
     const sql = this.ctx.storage.sql;
     const externalId = attestedExternalId(payload.placeId, payload.plugin, payload.subject);
+    const thread = payload.plugin === "t3" && payload.subject.startsWith("thread-");
+    const title = thread
+      ? payload.labels?.["displayName"]?.replace(/\p{Bidi_Control}/gu, "").trim()
+      : undefined;
+    const stamp = Number(payload.labels?.["displayNameAt"]);
+    const titleAt = Number.isSafeInteger(stamp) && stamp > 0 && stamp <= payload.exp ? stamp : 0;
     const { group } = payload;
     const groupId =
       group === undefined ? null : await attestedGroupId(payload.placeId, payload.plugin, group);
@@ -3225,15 +3234,30 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       // Read again: another request may have made the leaf while the signature was checked.
       const graph = loadGraph(sql);
       const found = findLeaf(graph, "place", externalId);
-      if (found !== null) return { memberId: found, changeId: null };
+      if (found !== null && (!create || !title)) return { memberId: found, changeId: null };
       if (!create) return { memberId: null, changeId: null };
-      if (pauseModeOf(sql) !== "off") return { memberId: "paused" as const, changeId: null };
+      if (pauseModeOf(sql) !== "off") return { memberId: found ?? ("paused" as const), changeId: null };
       const place = graph.cards.get(payload.placeId as CardId);
       const machineLeaf = findLeaf(graph, "place", payload.placeId);
       if (place === undefined || machineLeaf === null)
         throw new Error(`the attested place ${payload.placeId} has no card or leaf`);
-      const memberId = crypto.randomUUID() as MemberId;
-      const name = `${payload.plugin}:${payload.subject} on ${cardTitle(place)}`;
+      const memberId = found ?? (crypto.randomUUID() as MemberId);
+      let name = `${payload.plugin}:${payload.subject} on ${cardTitle(place)}`;
+      if (found !== null) {
+        // Only a newer title event can replace a title. Token lifetime is independent.
+        const body = store.getMember(sql, found)?.body;
+        if (
+          typeof body !== "object" ||
+          body === null ||
+          !("parentPlaceId" in body) ||
+          body.parentPlaceId !== payload.placeId ||
+          !("name" in body) ||
+          typeof body.name !== "string" ||
+          ("titleAt" in body && typeof body.titleAt === "number" && body.titleAt >= titleAt)
+        )
+          return { memberId, changeId: null };
+        name = body.name;
+      }
       const writer = new Writer(sql);
       writer.member(memberId, {
         member: {
@@ -3241,11 +3265,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           kind: "leaf",
           verifier: "place",
           externalId,
-          body: { name, parentPlaceId: payload.placeId },
+          body: { name, parentPlaceId: payload.placeId, ...(title ? { title, titleAt } : {}) },
         },
         memberIds: [],
       });
-      if (groupId !== null && group !== undefined) {
+      if (found === null && groupId !== null && group !== undefined) {
         const set = store.getMember(sql, groupId);
         if (set !== null && set.kind !== "set") throw new Error(`member ${groupId} of a group is no set`);
         writer.member(groupId, {
@@ -3258,7 +3282,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         });
       }
       const now = Date.now();
-      return { memberId, changeId: commit(sql, writer, machineLeaf, `member.attest ${name}`, now, null) };
+      const label = thread ? threadName(cardTitle(place), title) : name;
+      return { memberId, changeId: commit(sql, writer, machineLeaf, `member.attest ${label}`, now, null) };
     });
     if (created.changeId !== null)
       this.publish([{ event: { type: "graph.changed", changeId: created.changeId }, to: "all" }]);
@@ -3299,6 +3324,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         {
           sql,
           fetcher: this.siteFetch(),
+          icons: card.icon === null ? this.releaseBucket() : null,
           adminHost: this.deployment()?.host ?? null,
           now,
           ...(fileName === undefined

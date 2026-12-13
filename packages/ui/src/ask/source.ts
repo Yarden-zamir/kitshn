@@ -114,6 +114,7 @@ export function toAskView(ask: Review): AskView {
     ...(ask.pendingGrants && { pendingGrants: ask.pendingGrants }),
     caller: { id: ask.caller, name: ask.callerName, verifier: ask.callerVerifier },
     approver: ask.approverName,
+    approverId: ask.approver,
     card,
     room,
     op: ask.op,

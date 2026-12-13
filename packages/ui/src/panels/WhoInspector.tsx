@@ -36,7 +36,7 @@ import { GateTag } from "../rooms/ActionGate.tsx";
 import { kernelCall, wireSetInput } from "../rooms/apply.ts";
 import type { DevicesSource } from "../rooms/devices.ts";
 import { CardChip, MemberChip, RoomSwatch, type EntityNav } from "../rooms/EntityText.tsx";
-import { cardFace } from "../rooms/face.ts";
+import { cardFace, memberName } from "../rooms/face.ts";
 import { kernelGate, worstGate } from "../rooms/impact.ts";
 import { MatrixDiff, WireTags, memberIcon, timeLeft } from "../rooms/MatrixDiff.tsx";
 import { LEVEL_MARK, opensToAnyone } from "../rooms/model.ts";
@@ -128,6 +128,7 @@ export function WhoInspector(props: WhoInspectorProps) {
   const [open, setOpen] = useState<Open | null>(null);
   const [alert, setAlert] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
+  const [showIds, setShowIds] = useState(false);
   const everyone = member.id === EVERYONE_MEMBER_ID;
   const view = memberAccessView(graph, member.id, now);
   const pending = pendingAsksOf(member, props.asks);
@@ -158,6 +159,7 @@ export function WhoInspector(props: WhoInspectorProps) {
   };
 
   const leaf = member.kind === "leaf" ? member : null;
+  const external = leaf?.verifier === "token" || leaf?.verifier === "place" ? leaf.externalId : null;
   const group = member.kind === "set" ? member : null;
   const account = member.kind === "identity" ? member : null;
   /** An account or a group: the Inspector edits its children. */
@@ -255,20 +257,45 @@ export function WhoInspector(props: WhoInspectorProps) {
                 </Tag>
               )}
             </div>
-            <span className="who-ext">
-              {everyone ? (
-                "Built-in identity"
-              ) : group ? (
-                `${plural(group.memberIds.length, "member")} · ${setPreview(graph, group)}`
-              ) : account ? (
-                `${plural(account.leafIds.length, "sign-in")} · ${setPreview(graph, account)}`
-              ) : (
+            {external === null && (
+              <span className="who-ext">
+                {everyone ? (
+                  "Built-in identity"
+                ) : group ? (
+                  `${plural(group.memberIds.length, "member")} · ${setPreview(graph, group)}`
+                ) : account ? (
+                  `${plural(account.leafIds.length, "sign-in")} · ${setPreview(graph, account)}`
+                ) : (
+                  <>
+                    <span className="mono clip">{leaf?.externalId}</span>
+                    {leaf && <CopyButton text={leaf.externalId} label={`Copy ${leaf.externalId}`} />}
+                  </>
+                )}
+              </span>
+            )}
+            <div>
+              <Button size="sm" aria-expanded={showIds} onClick={() => setShowIds(!showIds)}>
+                {showIds ? "Hide" : "Show"} {external === null ? "member ID" : "IDs"}
+              </Button>
+              {showIds && (
                 <>
-                  <span className="mono clip">{leaf?.externalId}</span>
-                  {leaf && <CopyButton text={leaf.externalId} label={`Copy ${leaf.externalId}`} />}
+                  <div className="who-ext">
+                    <span>
+                      Member ID <span className="mono">{member.id}</span>
+                    </span>
+                    <CopyButton text={member.id} label="Copy member ID" />
+                  </div>
+                  {external !== null && (
+                    <div className="who-ext">
+                      <span>
+                        External ID <span className="mono">{external}</span>
+                      </span>
+                      <CopyButton text={external} label="Copy external ID" />
+                    </div>
+                  )}
                 </>
               )}
-            </span>
+            </div>
             {props.changing && (
               <span className="who-pending" role="status">
                 {props.changing.passkey ? "🔑 Updating: waits for your passkey…" : "⏳ Updating…"}
@@ -303,7 +330,7 @@ export function WhoInspector(props: WhoInspectorProps) {
           <strong>{plural(pending.length, "pending Ask")}</strong>
           {pending.map((ask) => (
             <p key={ask.id}>
-              {`${ask.caller.name} → ${ask.op} on ${ask.card?.name ?? ask.room?.name ?? "a Room"} · ${timeLeft(ask.expiresAt, now)} left`}
+              {`${memberName(graph, ask.caller.id, ask.caller.name)} → ${ask.op} on ${ask.card?.name ?? ask.room?.name ?? "a Room"} · ${timeLeft(ask.expiresAt, now)} left`}
             </p>
           ))}
           <Button size="sm" onClick={props.onOpenInbox}>

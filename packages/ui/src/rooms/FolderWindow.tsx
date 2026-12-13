@@ -70,8 +70,12 @@ export function FolderWindow(props: FolderWindowProps) {
       >
         <Icon name="folder" />
         <span className="win-title">
-          <strong className="clip">{folder.name}</strong>
-          <span className="muted clip">in {props.parentName}</span>
+          <strong className="clip" data-rename-room={folder.id}>
+            {folder.name}
+          </strong>
+          <span className="muted clip">
+            in <span data-rename-room={folder.parentRoomId}>{props.parentName}</span>
+          </span>
         </span>
         <span className="count">{props.cardCount}</span>
         {props.hoistRecommended === true && (

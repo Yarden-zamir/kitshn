@@ -1377,6 +1377,19 @@ export class ConnectBridge {
         placeId,
         [...placeGrantTable(graph, placeId, at, mode).values()].map((table) => ({
           ...table,
+          ...(table.capabilities?.includes("external:t3")
+            ? {
+                rows: table.rows.map((row) => {
+                  const name =
+                    row.verifier === "place"
+                      ? graph.cards.get(row.externalId as CardId)?.name
+                      : row.verifier === "token"
+                        ? graph.members.get(row.leafId)?.name
+                        : undefined;
+                  return name && name !== row.externalId ? { ...row, displayName: name } : row;
+                }),
+              }
+            : {}),
           ...(workloadDriver(graph.cards.get(table.cardId)!) === "site" ? { siteRoute: true } : {}),
           tunnelHosts: hosts.get(table.cardId) ?? [],
         })),
@@ -2091,6 +2104,7 @@ function reachOf(
       : null;
   };
   const peers: Peer[] = [];
+  const visibleMachines = new Set([placeId]);
   for (const card of graph.cards.values()) {
     if (hasCapability(card, "proxy")) {
       const peer = rules.adminHost === null ? null : proxyPeer(graph, card, leaf, rules.adminHost, now);
@@ -2117,6 +2131,7 @@ function reachOf(
       continue;
     }
     if (isPlaceCard(card)) {
+      if (level !== null) visibleMachines.add(machineId);
       // Plan #401: an agent opens a Session of another machine through its own daemon (`/<placeId>/session?pass=…` on
       // the link socket). The Pass decides and Access admits every machine, so each machine with a session host is a
       // peer at that host, with the level that this machine holds on it, if any.
@@ -2135,7 +2150,13 @@ function reachOf(
     if (address !== null && level !== null)
       peers.push({ cardId: card.id, machineId, address, capabilities: capabilityKeys(card), level });
   }
-  return peers.sort((a, b) => (a.cardId < b.cardId ? -1 : 1));
+  return peers
+    .map((peer) => {
+      const id = peer.machineId as CardId;
+      const machineName = visibleMachines.has(id) ? graph.cards.get(id)?.name : undefined;
+      return machineName && machineName !== id ? { ...peer, machineName } : peer;
+    })
+    .sort((a, b) => (a.cardId < b.cardId ? -1 : 1));
 }
 
 /**

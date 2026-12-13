@@ -6,7 +6,7 @@ import {
   type StatsOpOutput,
   type StatsWindow,
 } from "@kitshn/core/client";
-import { EXIT, callData, usage, type CliIo } from "./common.ts";
+import { EXIT, callData, nameWithId, usage, type CliIo } from "./common.ts";
 import type { OpClient } from "./client.ts";
 
 const BARS = "▁▂▃▄▅▆▇█";
@@ -40,8 +40,11 @@ export function windowOf(value: string | undefined): StatsWindow {
 export function statsLines(
   data: StatsOpOutput<"place.stats"> | StatsOpOutput<"compose.stats">,
   kind: "place" | "compose",
+  name?: string,
 ): string[] {
-  const lines = [`${data.cardId}, last ${data.window} (one point per ${minutes(data.intervalMs)})`];
+  const lines = [
+    `${nameWithId(name, data.cardId)}, last ${data.window} (one point per ${minutes(data.intervalMs)})`,
+  ];
   const deploys = data.deploys.map((deploy) => `${new Date(deploy.at).toISOString()} ${deploy.state}`);
   if (kind === "place") {
     const place = data as StatsOpOutput<"place.stats">;
@@ -86,7 +89,7 @@ export function statsLines(
 export async function stats(
   client: OpClient,
   io: CliIo,
-  target: { readonly cardId: string; readonly kind: "place" | "compose" },
+  target: { readonly cardId: string; readonly kind: "place" | "compose"; readonly name?: string },
   window: StatsWindow,
   json: boolean,
 ): Promise<number> {
@@ -94,6 +97,6 @@ export async function stats(
   const data = (await callData(client, op, { cardId: target.cardId, window })) as
     StatsOpOutput<"place.stats"> | StatsOpOutput<"compose.stats">;
   if (json) io.out(JSON.stringify(data));
-  else for (const line of statsLines(data, target.kind)) io.out(line);
+  else for (const line of statsLines(data, target.kind, target.name)) io.out(line);
   return EXIT.ok;
 }

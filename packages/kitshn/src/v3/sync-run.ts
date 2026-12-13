@@ -22,17 +22,18 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
 import { errorText, fail } from "../cli-error.ts";
-import { EXIT, callData, isRecord, usage } from "./common.ts";
+import { EXIT, callData, isRecord, nameWithId, usage } from "./common.ts";
 import { writeTo } from "./process-io.ts";
 import {
   exitCodeOf,
   exitOf,
   grantOf,
+  machineOf,
   openSession,
-  placeOf,
   runJobSession,
   sessionRoute,
   stderrOf,
+  type Place,
   type Remote,
   type RunFlags,
 } from "./remote.ts";
@@ -294,7 +295,8 @@ async function copyBack(
 }
 
 /** Deletes the scratch folder; a failure prints the command that deletes it by hand. */
-async function removeScratch(remote: Remote, target: string, cardId: string, id: string) {
+async function removeScratch(remote: Remote, target: string, machine: Place, id: string) {
+  const { placeId: cardId, name } = machine;
   const manual = `kitshn run ${target} -- ${shell(REMOVE_SCRATCH, id)
     .map((word) => `'${word.replaceAll("'", "'\\''")}'`)
     .join(" ")}`;
@@ -305,10 +307,12 @@ async function removeScratch(remote: Remote, target: string, cardId: string, id:
       wait: true,
     });
     if (isRecord(data) && data["kind"] === "done" && data["exitCode"] === 0) return;
-    remote.io.err(`kitshn: could not delete the scratch folder on ${target}. Delete it with: ${manual}`);
+    remote.io.err(
+      `kitshn: could not delete the scratch folder on ${nameWithId(name, cardId)}. Delete it with: ${manual}`,
+    );
   } catch (error) {
     remote.io.err(
-      `kitshn: could not delete the scratch folder on ${target} (${errorText(error)}). Delete it with: ${manual}`,
+      `kitshn: could not delete the scratch folder on ${nameWithId(name, cardId)} (${errorText(error)}). Delete it with: ${manual}`,
     );
   }
 }
@@ -336,7 +340,8 @@ export async function syncRun(
     return usage(`--dir ${sync.dir} is no folder.`);
   const files = syncFiles(sync.dir, io.err);
   const root = realpathSync(sync.dir);
-  const cardId = await placeOf(client, target);
+  const machine = await machineOf(client, target);
+  const cardId = machine.placeId;
   const route = await sessionRoute(remote);
   // Deterministic per (machine, dir, cwd, out, argv) so an Ask approved "once" matches on retry.
   const id = createHash("sha256")
@@ -374,7 +379,7 @@ export async function syncRun(
       session.close();
       return 130;
     }
-    io.err(`kitshn: sending ${files.length} files of ${sync.dir} to ${target}.`);
+    io.err(`kitshn: sending ${files.length} files of ${sync.dir} to ${nameWithId(machine.name, cardId)}.`);
     const tar = packLocal(sync.dir, files);
     const packed = exitOf(tar, "kitshn run --sync needs tar on this machine.");
     packed.catch(() => {});
@@ -415,7 +420,7 @@ export async function syncRun(
     }
     return code === 0 && copied !== 0 ? EXIT.remote : code;
   } finally {
-    if (needsCleanup) await removeScratch(remote, target, cardId, id);
+    if (needsCleanup) await removeScratch(remote, target, machine, id);
     stopSignal();
   }
 }

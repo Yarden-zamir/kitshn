@@ -12,7 +12,7 @@ import {
 import { describe, expect, it } from "vitest";
 import { demoGraph } from "../rooms/demo.ts";
 import { formatChangeText } from "../rooms/EntityText.tsx";
-import { askHref, changeDiff, dayLabel, duration, groupByDay } from "./history.ts";
+import { askHref, changeDiff, fieldChanges, dayLabel, duration, groupByDay } from "./history.ts";
 
 const NOW = new Date(2026, 11, 6, 0, 30).getTime();
 const graph = buildGraph(demoGraph(NOW));
@@ -118,6 +118,13 @@ describe("categories", () => {
 describe("changeDiff", () => {
   const riffle = graph.cards.get("riffle" as CardId) as Card;
 
+  it("keeps a deleted card's name in the heading and the row ID for copying", () => {
+    const before = { ...riffle, name: "Team notes" };
+    const [row] = fieldChanges(detail([{ table: "cards", id: riffle.id, before, after: null }]), graph);
+    expect(row).toMatchObject({ label: "Card Team notes deleted", id: "riffle" });
+    expect(row?.fields).toContainEqual({ field: "roomId", before: riffle.roomId, after: null });
+  });
+
   it("shows who gains a tier through a new Wire", () => {
     const wire: Wire = {
       id: "w-new" as WireId,
@@ -130,7 +137,9 @@ describe("changeDiff", () => {
       asks: null,
       endsAt: null,
     };
-    const diff = changeDiff(graph, detail([{ table: "wires", id: wire.id, before: null, after: wire }]));
+    const added = detail([{ table: "wires", id: wire.id, before: null, after: wire }]);
+    expect(fieldChanges(added, graph)[0]?.label).toBe("sam → use Wire on riffle created");
+    const diff = changeDiff(graph, added);
     expect(diff?.diff.tiers.use.find((chip) => chip.member.id === "sam")?.tone).toBe("gain");
     // An Undo reads the other way: sam loses the tier.
     const undo = changeDiff(
@@ -164,6 +173,15 @@ describe("CHANGE_WORDS", () => {
       "card.create": "card.create file notes in home-lab",
       "card.delete": "card.delete file notes",
       "card.set_data": "card.set_data riffle note",
+      "card.set_capability": "card.set_capability riffle workload",
+      "card.remove_capability": "card.remove_capability riffle workload",
+      "card.set_tags": "card.set_tags riffle tools",
+      "site.configure": "site.configure riffle",
+      "proxy.configure": "proxy.configure riffle",
+      "actions.configure": "actions.configure riffle",
+      "device.revoke": "device.revoke My phone phone",
+      "machine.join": "machine.join My computer studio",
+      "member.attest": "member.attest Project Atlas · T3 on Studio",
       "place.set_ingress": "place.set_ingress studio lan",
       "card.set_place": "card.set_place app place-edge",
       "room.create": "room.create Games",

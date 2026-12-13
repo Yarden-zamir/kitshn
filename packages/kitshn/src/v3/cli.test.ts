@@ -371,6 +371,8 @@ export default defineApps({
       actions: { tidy: { run: ["tidy.sh"] } },
     });
     expect(server.calls.filter((call) => call.path === "/op/card.create")).toHaveLength(1);
+    expect(out).toContain("sync (new-1): running `rclone sync a b` on box");
+    expect(out).toContain("chores (chores-card): 1 Action(s)");
     expect(err.join("\n")).toContain("docs is a site app: kitshn deploy");
   });
 

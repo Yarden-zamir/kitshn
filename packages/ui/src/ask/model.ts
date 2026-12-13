@@ -163,6 +163,8 @@ export interface AskView {
   readonly caller: { readonly id: MemberId; readonly name: string; readonly verifier: Verifier | null };
   /** The name of the Member that the Ask goes to, often a set of approvers. */
   readonly approver: string;
+  /** The Worker supplies this even when two approvers share a name. Demo requests can omit it. */
+  readonly approverId?: MemberId;
   /** null: the Ask acts on a whole Room. */
   readonly card: { readonly id: CardId; readonly name: string } | null;
   /** null: this viewer does not see the Room of the card. */

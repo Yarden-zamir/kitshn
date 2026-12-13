@@ -50,6 +50,7 @@ import {
   dataOf,
   isRecord,
   missing,
+  nameWithId,
   usage,
   type CliIo,
 } from "./common.ts";
@@ -545,6 +546,9 @@ async function apply(
       io.err(`kitshn: made the card ${key} (${cardId}) on ${place.name}.`);
       state = await remote.readState(client);
     }
+    const title = state.cards.find((card) => card.id === cardId)?.title ?? key;
+    const label = nameWithId(title, cardId);
+    const appLabel = title === key ? label : `${key}: ${label}`;
     if (field === "service") {
       const env = await appEnv(client, app, cardId, false, params);
       await callData(
@@ -552,11 +556,11 @@ async function apply(
         FIELD_TARGETS.service.deploy,
         serviceInput(app.service!, { cardId, key, environment: "prod", env }),
       );
-      io.out(`${key}: running \`${app.service!.command.join(" ")}\` on ${place.name} (${cardId})`);
+      io.out(`${appLabel}: running \`${app.service!.command.join(" ")}\` on ${place.name}`);
     } else {
       const actions = app.actions ?? {};
       await callData(client, FIELD_TARGETS["card-actions"].deploy, { cardId, actions });
-      io.out(`${key}: ${Object.keys(actions).length} Action(s) on ${cardId}`);
+      io.out(`${appLabel}: ${Object.keys(actions).length} Action(s)`);
     }
     cards[key] = cardId;
     applied++;

@@ -89,7 +89,7 @@ import { memberIcon } from "../rooms/MatrixDiff.tsx";
 import { glyph } from "../rooms/RoomCard.tsx";
 import { pauseModeOf, publicCalls } from "../rooms/apply.ts";
 import { accessPending, topbarPending } from "../rooms/pending-actions.ts";
-import { publicGate } from "../rooms/impact.ts";
+import { publicGate, kernelGate } from "../rooms/impact.ts";
 import { RoomsMap, type RoomsMapHandle } from "../rooms/RoomsMap.tsx";
 import type { TakenDrop } from "../rooms/drop/take.ts";
 import type { DropCandidate, DropOps, DropResult } from "../rooms/drop/types.ts";
@@ -237,9 +237,9 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
   const [theme, setTheme] = useState<Theme>(readTheme);
   const [search, setSearch] = useState("");
   const deferredSearch = useDeferredValue(search);
-  const [asks, setAsks] = useState<readonly AskView[]>([]);
+  const [inboxAsks, setAsks] = useState<readonly AskView[]>([]);
   const [myAsks, setMyAsks] = useState<readonly AskView[]>([]);
-  const [askToast, setAskToast] = useState<AskView | null>(null);
+  const [toastId, setToastId] = useState<string | null>(null);
   const [openCard, setOpenCard] = useState<CardId | null>(null);
   /** The selected cards on the map. 2 or more open the Group Detail panel in the slot of the card panel. */
   const [selection, setSelection] = useState<ReadonlySet<CardId>>(NO_CARDS);
@@ -348,7 +348,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
       return;
     }
     setAsks(list);
-    if (announce !== null) setAskToast(list.find((ask) => ask.id === announce) ?? null);
+    if (announce !== null) setToastId(announce);
   };
   useLayoutEffect(() => {
     onEventRef.current = (event: LiveEvent) => {
@@ -467,7 +467,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
     closePanel();
     setOpenCard(null);
     setSelection(NO_CARDS);
-    setAskToast(null);
+    setToastId(null);
   };
 
   const snapshot = store.snapshot;
@@ -605,6 +605,22 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
   );
 
   const editedMember = memberEdit === null ? undefined : ready?.members.get(memberEdit);
+  // A queued Ask can predate the map's display name. Keep the Worker's review and command intact.
+  const asks = useMemo(
+    () =>
+      inboxAsks.map((ask) => {
+        const member = ready?.members.get(ask.caller.id);
+        if (!member || ask.caller.name === member.name) return ask;
+        if (
+          ask.caller.name !== member.id &&
+          (member.kind !== "leaf" || ask.caller.name !== member.externalId)
+        )
+          return ask;
+        return { ...ask, caller: { ...ask.caller, name: member.name } };
+      }),
+    [inboxAsks, ready],
+  );
+  const askToast = asks.find((ask) => ask.id === toastId);
   const whoAsks = useMemo(() => [...asks, ...myAsks], [asks, myAsks]);
 
   /** What `+` of the topbar and the palette create. */
@@ -777,10 +793,20 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
     <RoomColors value={ready === null ? NO_COLORS : roomColors(ready)}>
       <div className="shell">
         <header className="topbar">
-          <span className="brand">
+          <button
+            type="button"
+            className="brand"
+            aria-label="Kitshn map"
+            onClick={() => {
+              closePanel();
+              setOpenCard(null);
+              setSelection(NO_CARDS);
+              toMap();
+            }}
+          >
             <Logo />
             kitshn
-          </span>
+          </button>
           <span className="live">
             <Dot state={status.dot} label={status.text} />
             <span aria-hidden="true">{status.text}</span>
@@ -1125,6 +1151,11 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
                 onHistory={() => openHistory({ cardId: card.id })}
                 onAppRemoved={(cardId) => setRemovedApps((before) => new Set(before).add(cardId))}
                 onNewMember={newMemberFor}
+                onIntegrate={(target) => {
+                  closeCardPanel();
+                  if (target === "plugins" || target === "machines") openPanel(target);
+                  else setJoining(true);
+                }}
                 onClose={closeCardPanel}
               />
             )}
@@ -1262,7 +1293,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
         )}
 
         {askToast && !inboxOpen && (
-          <AskToast ask={askToast} onOpen={openInbox} onDismiss={() => setAskToast(null)} />
+          <AskToast ask={askToast} onOpen={openInbox} onDismiss={() => setToastId(null)} />
         )}
         {loginPrompt && <LoginDialog prompt={loginPrompt} />}
         {store.notice !== null && (
@@ -1333,7 +1364,13 @@ function LoginDialog({ prompt }: { readonly prompt: PendingLogin }) {
   );
 }
 
+function selectName(input: HTMLInputElement | null) {
+  input?.focus();
+  input?.select();
+}
+
 interface CardPanelProps {
+  readonly onIntegrate: (target: "plugins" | "machine" | "machines") => void;
   readonly card: Card;
   readonly graph: Graph;
   readonly snapshot: RoomsSnapshot;
@@ -1371,6 +1408,7 @@ function CardPanel({
   nav,
   onHistory,
   onAppRemoved,
+  onIntegrate,
   onNewMember,
   onClose,
 }: CardPanelProps) {
@@ -1404,9 +1442,48 @@ function CardPanel({
   const lanPort = daemonGrants(graph, card.id, now, snapshot.pauseMode).lanPort;
   const [siteTab, setSiteTab] = useState<SiteTab>("overview");
   const siteTabs = useId();
+  const [section, setSection] = useState<"data" | "automation" | undefined>();
+  const [addRequest, setAddRequest] = useState<{ secret: boolean } | null>(null);
+  const [proxyRequest, setProxyRequest] = useState(0);
+
+  const [editingName, editName] = useState(false);
+  const canRename =
+    kernelGate(graph, snapshot.viewer, { op: "card.set_data", input: { cardId: card.id } }, now, gateOpts)
+      .kind !== "deny";
   return (
     <OverlayPanel
-      heading={face.title}
+      heading={
+        !canRename ? (
+          face.title
+        ) : editingName ? (
+          <input
+            className="field panel-title-edit"
+            aria-label="Rename card"
+            maxLength={120}
+            defaultValue={card.name}
+            ref={selectName}
+            onBlur={() => editName(false)}
+            onKeyDown={(event) => {
+              if (event.key === "Escape") {
+                event.preventDefault();
+                event.stopPropagation();
+                editName(false);
+              }
+              if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+                event.preventDefault();
+                const name = event.currentTarget.value.trim();
+                if (!name) return;
+                editName(false);
+                if (name !== card.name) void store.run("card.set_data", { cardId: card.id, name });
+              }
+            }}
+          />
+        ) : (
+          <Tooltip content="Double-click to rename">
+            <span onDoubleClick={() => editName(true)}>{face.title}</span>
+          </Tooltip>
+        )
+      }
       onClose={onClose}
       wide={app || vault || endpoint || (site && siteTab === "active")}
     >
@@ -1414,6 +1491,7 @@ function CardPanel({
       {site && siteTab === "active" && (
         <div id={`${siteTabs}-panel`} role="tabpanel" aria-labelledby={`${siteTabs}-active`}>
           <ActiveSitePanel
+            initialSection={section}
             card={card}
             graph={graph}
             viewer={snapshot.viewer}
@@ -1506,7 +1584,36 @@ function CardPanel({
           gateOptions={gateOpts}
           store={store}
         />
-        <CardCapabilities card={card} graph={graph} viewer={snapshot.viewer} now={now} store={store} />
+        <CardCapabilities
+          card={card}
+          graph={graph}
+          viewer={snapshot.viewer}
+          now={now}
+          store={store}
+          setup={{
+            source,
+            admin: snapshot.admin,
+            reload: store.reload,
+            open(target) {
+              switch (target) {
+                case "data":
+                case "automation":
+                  setSection(target);
+                  setSiteTab("active");
+                  break;
+                case "secret":
+                case "value":
+                  setAddRequest({ secret: target === "secret" });
+                  break;
+                case "proxy":
+                  setProxyRequest((n) => n + 1);
+                  break;
+                default:
+                  onIntegrate(target);
+              }
+            },
+          }}
+        />
         <AccessMatrix
           graph={graph}
           snapshot={snapshot}
@@ -1549,8 +1656,9 @@ function CardPanel({
           source={source.events}
           refreshKey={activity === undefined ? "" : `${activity.id} ${activity.state}`}
         />
-        <CardValues key={card.id} card={card} open={vault}>
+        <CardValues key={card.id} card={card} open={vault || !!addRequest}>
           <StoreEditor
+            addRequest={addRequest}
             card={card}
             stores={source.stores}
             run={store.run}
@@ -1560,8 +1668,9 @@ function CardPanel({
             runAction={source.runAction}
           />
         </CardValues>
-        {endpoint && (
+        {(endpoint || proxyRequest > 0) && (
           <EndpointEditor
+            focusRequest={proxyRequest}
             card={card}
             graph={graph}
             viewer={snapshot.viewer}

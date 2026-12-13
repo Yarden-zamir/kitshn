@@ -17,6 +17,15 @@ const nav = () => screen.getByRole("navigation", { name: "Views" });
 const ready = () => screen.findByRole("region", { name: "Room Games" });
 
 describe("view nav", () => {
+  it("returns to the map from a deep link with the Kitshn title", async () => {
+    window.history.replaceState(null, "", "/#releases/riffle");
+    renderApp();
+    await screen.findByRole("region", { name: "Release detail" });
+    await userEvent.click(screen.getByRole("button", { name: "Kitshn map" }));
+    await ready();
+    expect(window.location.hash).toBe("");
+    expect(within(nav()).getByRole("button", { name: "Map" }).getAttribute("aria-current")).toBe("page");
+  });
   it("opens Releases over the map, records it in the hash, and goes back to the map", async () => {
     renderApp();
     await ready();

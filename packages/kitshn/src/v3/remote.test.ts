@@ -49,6 +49,7 @@ const STATE = {
     { id: "place-1", look: "place", placeId: null, capabilities: { place: { config: {} } } },
     {
       id: "web",
+      name: "Photo library",
       look: "compose",
       placeId: "place-1",
       capabilities: { workload: { config: { driver: "compose" } } },
@@ -240,7 +241,7 @@ describe("kitshn run", () => {
     expect(await cli(["run", "nas", "--", "ls"], () => run(null), null)).toBe(EXIT.usage);
     expect(lines.at(-1)).toContain("box (place-1), Pi (place-2)");
     expect(await cli(["run", "web", "--", "ls"], () => run(null), null)).toBe(EXIT.usage);
-    expect(lines.at(-1)).toContain("web is a compose card, not a machine. It runs on box.");
+    expect(lines.at(-1)).toContain("Photo library (web) is a compose card, not a machine. It runs on box.");
     expect(server?.calls.some((call) => call.path === "/op/exec.run")).toBe(false);
   });
 
@@ -670,6 +671,7 @@ describe("kitshn forward and connect", () => {
     expect(op("ports.connect")?.input).toEqual({ cardId: "db", key: expect.any(String) });
     expect(machine.sessions[0]!.frames[0]).toEqual({ channel: "dial", stream: 1, port: 5432 });
     expect(await cli(["connect", "web"], () => run(null), null)).toBe(EXIT.usage);
+    expect(lines.at(-1)).toContain("Photo library (web) is no port card that you reach.");
   });
 });
 
@@ -950,12 +952,12 @@ describe("kitshn jobs and asks", () => {
     expect(await cli(["jobs", "box"], () => run({ jobs: rows }), null)).toBe(EXIT.ok);
     expect(op("jobs.list")?.input).toEqual({ cardId: "place-1" });
     expect(lines).toEqual([
-      "j1  run  ended exit 0  ana  1970-01-01T00:00:00.000Z  ls",
-      "j2  ssh  running  bob  1970-01-01T00:00:00.000Z",
+      "ls  run  ended exit 0  ana  1970-01-01T00:00:00.000Z  j1",
+      "ssh  running  bob  1970-01-01T00:00:00.000Z  j2",
     ]);
     lines = [];
     expect(await cli(["jobs", "box", "--json"], () => run({ jobs: rows }), null)).toBe(EXIT.ok);
-    expect(JSON.parse(lines[0]!)).toEqual(rows);
+    expect(lines).toEqual([JSON.stringify(rows)]);
     expect(await cli(["jobs", "stop", "box", "j1", "--intent", "stuck"], () => run(null), null)).toBe(
       EXIT.ok,
     );
@@ -989,8 +991,11 @@ describe("kitshn jobs and asks", () => {
     expect(lines).toEqual([
       "Your Asks: none",
       "To answer:",
-      "  a1  exec.run  run ls on box  (bob → ana)\n    · Start a detached Job",
+      "  bob → ana  run ls on box  exec.run  a1\n    · Start a detached Job",
     ]);
+    lines = [];
+    expect(await cli(["asks", "--json"], () => run(null), null)).toBe(EXIT.ok);
+    expect(lines).toEqual([JSON.stringify({ myAsks: [], asksToAnswer: [one] })]);
   });
 
   it("reads the output of a Job from its offsets until it ends", async () => {
@@ -1114,7 +1119,11 @@ describe("kitshn login", () => {
 
   it("logs in to the kitshn host, the sessions app of any machine and the passkey route", async () => {
     const store = memory();
-    const { code, urls, opened, sleeps, origin } = await login(["--passkey"], STATE, store);
+    const { code, urls, opened, sleeps, origin } = await login(
+      ["--passkey"],
+      { ...STATE, viewer: { memberId: "m1", name: "Ana" } },
+      store,
+    );
     const expectedUrl = `${origin}/op/passkey/cli?code=h1`;
     expect(code).toBe(EXIT.ok);
     expect(urls).toEqual([`${origin}/`, "https://kitshn-s-place-1.example.com/"]);
@@ -1135,7 +1144,7 @@ describe("kitshn login", () => {
     expect(opened).toEqual([expectedUrl]);
     expect(sleeps).toHaveLength(2);
     expect(store.tokens.get(origin)).toEqual({ kitshn: live, sessions: live, passkey: passkeyToken });
-    expect(lines.at(-1)).toContain("as me@example.com");
+    expect(lines.at(-1)).toContain("as Ana (me@example.com)");
     expect(lines.at(-1)).toContain("Passkey sign-in valid for about ");
   });
 
@@ -1613,11 +1622,13 @@ describe("kitshn stats", () => {
   it("reads a machine by name with place.stats, and a Compose card with compose.stats", async () => {
     expect(await cli(["stats", "box", "--window", "1h"], answer, null)).toBe(EXIT.ok);
     expect(op("place.stats")?.input).toEqual({ cardId: "place-1", window: "1h" });
+    expect(lines[0]).toBe("box (place-1), last 1h (one point per 1m)");
     expect(lines.join("\n")).toContain("peak 80.0% of 4 cores");
     lines = [];
     expect(await cli(["stats", "web"], answer, null)).toBe(EXIT.ok);
     expect(op("compose.stats")?.input).toEqual({ cardId: "web", window: "6h" });
     const text = lines.join("\n");
+    expect(lines[0]).toBe("Photo library (web), last 6h (one point per 3m)");
     expect(text).toContain("Health  oom-killed (app)");
     expect(text).toContain("Preview cap  1 CPU and 256 MiB for all previews of web (compose-divided)");
     expect(text).toContain("Warning  This darwin machine has no cgroup v2.");

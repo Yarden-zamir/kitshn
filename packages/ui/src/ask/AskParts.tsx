@@ -46,6 +46,16 @@ export function AskSays({ ask }: { readonly ask: AskView }) {
   );
 }
 
+export function CallerDetails({ ask }: { readonly ask: AskView }) {
+  if (ask.caller.verifier !== "place") return null;
+  return (
+    <details className="ask-caller-details">
+      <summary>Caller ID</summary>
+      <code>{ask.caller.id}</code>
+    </details>
+  );
+}
+
 /** Who asks, on what, in which Room, and who answers. */
 export function AskWho({ ask }: { readonly ask: AskView }) {
   return (
@@ -60,6 +70,7 @@ export function AskWho({ ask }: { readonly ask: AskView }) {
       <div className="muted ask-room">
         {ask.card !== null && ask.room !== null && `${ask.room.name} · `}Approver · {ask.approver}
       </div>
+      <CallerDetails ask={ask} />
     </section>
   );
 }

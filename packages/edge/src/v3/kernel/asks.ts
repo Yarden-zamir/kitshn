@@ -49,7 +49,7 @@ import {
 import { Schema } from "effect";
 import * as store from "../db/store.ts";
 import { automaticMemberships } from "../db/schema.ts";
-import { cardTitle, nameOf } from "./graph.ts";
+import { cardTitle, nameOf, reviewMember } from "./graph.ts";
 import { PluginError } from "../plugins/contract.ts";
 import { matchingPlaces, runOnText, type PlaceCandidate, type PlaceRuntimeInfo } from "./placement.ts";
 import { SuggestedWireView, cardRooms } from "./suggest.ts";
@@ -642,7 +642,7 @@ function membershipContext(graph: Graph, subjects: readonly string[], now: numbe
     }
   for (const id of ids) for (const parent of parents.get(id) ?? []) ids.add(parent);
   return {
-    members: [...ids].map((id) => graph.members.get(id as MemberId)),
+    members: [...ids].map((id) => reviewMember(graph.members.get(id as MemberId))),
     wires: [...graph.wires.values()].filter(
       (wire) => isActive(wire, now) && (ids.has(wire.who) || (wire.asks !== null && ids.has(wire.asks))),
     ),
@@ -769,13 +769,13 @@ export function reviewKey(
   const members = subjects.map((id) => [
     id,
     graph.members.get(id as MemberId)?.kind,
-    [...(graph.leavesOf.get(id as MemberId) ?? [])].map((leaf) => graph.members.get(leaf)),
+    [...(graph.leavesOf.get(id as MemberId) ?? [])].map((leaf) => reviewMember(graph.members.get(leaf))),
   ]);
   const newRoom = answer?.room && "create" in answer.room ? answer.room.create : null;
   const conflict =
     newRoom && [...graph.rooms.values()].find((room) => room.name.toLowerCase() === newRoom.toLowerCase());
   return fingerprint(ask.argsHash, {
-    caller: graph.members.get(ask.caller as MemberId),
+    caller: reviewMember(graph.members.get(ask.caller as MemberId)),
     approver: ask.approver,
     targets,
     members,
@@ -789,7 +789,7 @@ export function reviewKey(
     effects: spec.effects,
     deploy: spec.deploy,
     conflict,
-    approverLeaf: answer ? graph.members.get(answer.by as MemberId) : null,
+    approverLeaf: answer ? reviewMember(graph.members.get(answer.by as MemberId)) : null,
     approved: answer ? [answer.choice, answer.room, answer.wires] : null,
   });
 }
@@ -801,7 +801,7 @@ export function displayReview(graph: Graph, ask: store.Ask, spec: AskSpec, now: 
   return fingerprint(ask.argsHash, [
     base,
     [...graph.rooms.values()],
-    [...graph.members.values()],
+    [...graph.members.values()].map(reviewMember),
     [...graph.wires.values()].filter((wire) => wire.targetKind === "room" && isActive(wire, now)),
     [...graph.cards.values()].filter((card) => card.capabilities.place !== undefined),
   ]);

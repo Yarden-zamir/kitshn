@@ -604,6 +604,35 @@ describe("Asks", () => {
     expect((await op(object, "ana", "ask.answer", { askId, answer: "revoke" })).status).toBe(403);
     expect(await inDb(object, (sql) => wireIds.map((id) => getWire(sql, id)?.id))).toEqual(wireIds);
   });
+  it("keeps a membership approval valid across signed thread title updates", async () => {
+    const object = await seed();
+    const rename = (title: string) =>
+      inDb(object, (sql) =>
+        putMember(sql, {
+          id: "thread",
+          kind: "leaf",
+          verifier: "place",
+          externalId: "mac/t3:thread-1",
+          body: { name: "t3:thread-1 on mac", parentPlaceId: "mac", title },
+        }),
+      );
+    await rename("Before");
+    await inDb(object, (sql) => {
+      putWire(
+        sql,
+        wire("edit", { targetId: KITSHN_ROOM_ID, who: "agent", asks: "ana", ops: ["member.set"] }),
+      );
+      putMember(sql, { id: "crew", kind: "set", body: { name: "crew" } });
+    });
+    const input = { memberId: "crew", kind: "set", name: "crew", memberIds: ["thread"] };
+    const askId = (await op(object, "agent", "member.set", input)).body.askId!;
+    expect(askId).toBeTruthy();
+    await rename("After");
+    expect((await op(object, "ana", "ask.answer", { askId, ...once })).body.ok).toBe(true);
+    await rename("Newest");
+    expect((await op(object, "agent", "member.set", input)).body.ok).toBe(true);
+  });
+
   it("shows transferred access and approval duties and binds nested Wires to a Member edit", async () => {
     const object = await seed();
     await inDb(object, (sql) => {
@@ -3936,6 +3965,29 @@ describe("site metadata (GET /api/cards/<cardId>/meta and /favicon)", () => {
       expect((await meta(object, "ana", "app", "?refresh=1")).body["faviconUrl"]).toBeNull();
       expect((await request(object, "ana", "/api/cards/app/favicon")).status).toBe(404);
     }
+  });
+
+  it("uses a private map icon behind Access until a site favicon is available", async () => {
+    const object = await seed();
+    const bucket = (env as unknown as { RELEASE_BUCKET: R2Bucket }).RELEASE_BUCKET;
+    await bucket.put("map-icons/app", SVG);
+    await web(object, (sites) => {
+      sites.routes.set("https://app.example.com/", redirect("https://example.cloudflareaccess.com/login"));
+    });
+    expect((await meta(object, "ana")).body["faviconUrl"]).toBe("/api/cards/app/favicon");
+    expect((await request(object, "stranger", "/api/cards/app/favicon")).status).toBe(404);
+    const imageResponse = await request(object, "ana", "/api/cards/app/favicon");
+    expect(imageResponse.headers.get("content-security-policy")).toContain("sandbox");
+    expect(new Uint8Array(await imageResponse.arrayBuffer())).toEqual(SVG);
+    await web(object, (sites) => {
+      sites.routes.set("https://app.example.com/", html(""));
+      sites.routes.set("https://app.example.com/favicon.ico", image(PNG));
+    });
+    await meta(object, "ana", "app", "?refresh=1");
+    expect(
+      new Uint8Array(await (await request(object, "ana", "/api/cards/app/favicon")).arrayBuffer()),
+    ).toEqual(PNG);
+    await bucket.delete("map-icons/app");
   });
 
   it("reads the head of a page larger than the cap", async () => {

@@ -37,7 +37,7 @@ import {
   formatChangeText,
   type EntityNav,
 } from "../rooms/EntityText.tsx";
-import { cardFace } from "../rooms/face.ts";
+import { cardFace, memberName } from "../rooms/face.ts";
 import type { GateOptions } from "../rooms/impact.ts";
 import { hasOutput, jobGate, jobMachine, outputOp, type JobsSource } from "../rooms/jobs.ts";
 import { HistoryDetail } from "./HistoryDetail.tsx";
@@ -710,7 +710,7 @@ function HistoryRow(props: HistoryRowProps) {
             <span className="history-snippet clip">“{item.intent}”</span>
           )}
           <span className="history-meta">
-            <span className="history-actor">{item.actorName}</span>
+            <span className="history-actor">{memberName(graph, item.actorId, item.actorName)}</span>
             {machine !== null && machine !== item.cardId && (
               <>
                 <span aria-hidden="true">·</span>

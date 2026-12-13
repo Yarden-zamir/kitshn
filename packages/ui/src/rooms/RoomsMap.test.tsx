@@ -719,6 +719,136 @@ describe("Who panel on the map", () => {
   });
 });
 
+describe("quick rename on the map", () => {
+  const rename = async (element: HTMLElement) => {
+    const original = element.textContent;
+    await userEvent.dblClick(element);
+    const dialog = screen.getByRole("dialog", { name: `Rename ${original}` });
+    expect(screen.getAllByRole("dialog")).toEqual([dialog]);
+    const input = within(dialog).getByLabelText<HTMLInputElement>("Name");
+    expect(input.value).toBe(original);
+    return input;
+  };
+
+  it("renames a card once, with just the trimmed name, without opening its panel", async () => {
+    const { call } = renderApp();
+    const input = await rename(within(await room("Sites")).getByText("docs"));
+    expect(input.maxLength).toBe(120);
+    fireEvent.change(input, { target: { value: "  Guide  " } });
+    await userEvent.keyboard("{Enter}");
+    expect(call).toHaveBeenCalledExactlyOnceWith("card.set_data", { cardId: "docs", name: "Guide" });
+    expect(await within(await room("Sites")).findByText("Guide")).toBeTruthy();
+  });
+
+  it("keeps a Folder closed for its title and its preview names, and open for its header and cards", async () => {
+    localStorage.setItem(
+      "kitshn-layout-demo",
+      JSON.stringify({
+        version: 1,
+        slots: {
+          "room:media": { col: 0, row: 0, w: 2, h: 2 },
+          "card:photos": { col: 0, row: 0, w: 2, h: 2 },
+        },
+      }),
+    );
+    const { call } = renderApp();
+    await room("Home lab");
+    const folder = tile(/^Folder Media/);
+    const cancel = async () => userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect((await rename(within(folder).getByText("Media"))).maxLength).toBe(80);
+    await cancel();
+    const input = await rename(within(folder).getByText("jellyfin"));
+    fireEvent.change(input, { target: { value: "Cinema" } });
+    await userEvent.keyboard("{Enter}");
+    expect(call).toHaveBeenCalledExactlyOnceWith("card.set_data", { cardId: "jellyfin", name: "Cinema" });
+    expect(await within(folder).findByText("Cinema")).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "Folder Media" })).toBeNull();
+
+    fireEvent.keyDown(folder, { key: "Enter" });
+    const win = screen.getByRole("region", { name: "Folder Media" });
+    await rename(within(win).getByText("photos"));
+    await cancel();
+    await rename(within(win).getByText("Home lab"));
+    await cancel();
+    const title = await rename(within(win).getByText("Media"));
+    fireEvent.change(title, { target: { value: "Movies" } });
+    await userEvent.keyboard("{Enter}");
+    expect(call).toHaveBeenLastCalledWith("room.rename", { roomId: "media", name: "Movies" });
+    expect(await screen.findByRole("region", { name: "Folder Movies" })).toBeTruthy();
+  });
+
+  it("waits for the second click on the Room name and leaves the Access Matrix closed", async () => {
+    const { call } = renderApp();
+    const sites = await room("Sites");
+    const name = within(sites).getByText("Sites");
+    await userEvent.dblClick(name);
+    const input = screen.getByRole("textbox", { name: "Rename Sites" });
+    fireEvent.change(input, { target: { value: "New title" } });
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(call).not.toHaveBeenCalled();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("keeps a context click and a selection click on a name out of rename", async () => {
+    const { call } = renderApp();
+    const name = within(await room("Sites")).getByText("config");
+    fireEvent.contextMenu(name);
+    expect(screen.getByRole("menu", { name: "config actions" })).toBeTruthy();
+    fireEvent.keyDown(window, { key: "Escape" });
+    const user = userEvent.setup();
+    await user.keyboard("{Shift>}");
+    await user.click(name);
+    await user.keyboard("{/Shift}");
+    expect(tile(/^config,/).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(call).not.toHaveBeenCalled();
+  });
+
+  it("opens a name on one mouse click, cancels the wait for a drag and opens a touch tap at once", async () => {
+    renderApp();
+    const sites = await room("Sites");
+    vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const name = within(sites).getByText("config");
+      await userEvent.click(name);
+      expect(screen.queryByRole("dialog")).toBeNull();
+      drag(name, sites);
+      await act(() => vi.advanceTimersByTimeAsync(600));
+      expect(screen.queryByRole("dialog")).toBeNull();
+
+      await userEvent.click(name);
+      expect(screen.queryByRole("dialog")).toBeNull();
+      await act(() => vi.advanceTimersByTimeAsync(600));
+      expect(screen.getByRole("dialog", { name: "config" })).toBeTruthy();
+      await userEvent.click(screen.getByRole("button", { name: "Close" }));
+      fireEvent.pointerDown(name, { button: 0, pointerType: "touch" });
+      fireEvent.pointerUp(name, { button: 0, pointerType: "touch" });
+      expect(screen.getByRole("dialog", { name: "config" })).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(["Pause", "view only"])(
+    "respects the kernel gate for both cards and Rooms with %s",
+    async (access) => {
+      const source = demoRoomsSource({ latencyMs: 0, live: false });
+      const snapshot = await source.load();
+      const dana = snapshot.graph.members.find((member) => member.id === "dana")!;
+      vi.spyOn(source, "load").mockResolvedValue(
+        access === "Pause" ? { ...snapshot, pauseMode: "pause" } : { ...snapshot, viewer: dana.id },
+      );
+      const { call } = renderApp(source);
+      const sites = await room("Sites");
+      await userEvent.dblClick(within(sites).getByText("config"));
+      expect(screen.queryByRole("dialog")).toBeNull();
+      await userEvent.dblClick(within(sites).getByText("Sites"));
+      expect(within(sites).queryByRole("textbox")).toBeNull();
+      expect(call).not.toHaveBeenCalled();
+    },
+  );
+});
+
 describe("live Asks", () => {
   it("announces a new Ask in the bottom-right toast and opens the Inbox from it", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });

@@ -137,6 +137,8 @@ export function compileAccess(
 }
 
 export interface GrantRow {
+  /** Display only. Never used to match a visitor. */
+  readonly displayName?: string;
   readonly leafId: MemberId;
   readonly verifier: DaemonVerifier;
   readonly externalId: string;

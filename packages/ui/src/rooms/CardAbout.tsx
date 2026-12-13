@@ -25,7 +25,8 @@ export interface CardAboutProps {
 }
 
 export function CardAbout({ card, graph, viewer, now, gateOptions, store }: CardAboutProps) {
-  const [name, setName] = useState(card.name);
+  const [draftName, setName] = useState<string | null>(null);
+  const name = draftName ?? card.name;
   const [notes, setNotes] = useState(card.notes);
   const [saving, setSaving] = useState(false);
   const [alert, setAlert] = useState<string | null>(null);
@@ -56,6 +57,7 @@ export function CardAbout({ card, graph, viewer, now, gateOptions, store }: Card
     const result = await store.run("card.set_data", { cardId: card.id, ...changed });
     setSaving(false);
     if (!result.ok) setAlert(resultNotice(result) ?? "The card was not saved.");
+    else setName(null);
   };
   return (
     <form
@@ -87,7 +89,7 @@ export function CardAbout({ card, graph, viewer, now, gateOptions, store }: Card
           size="sm"
           disabled={saving || Object.keys(changed).length === 0}
           onClick={() => {
-            setName(card.name);
+            setName(null);
             setNotes(card.notes);
           }}
         >

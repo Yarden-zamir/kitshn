@@ -23,7 +23,7 @@ import {
   shortCommit,
   type ReleaseStanding,
 } from "./deployments.ts";
-import { cardFace } from "./face.ts";
+import { cardFace, memberName } from "./face.ts";
 import { cardOpGate, type Gate, type GateOptions } from "./impact.ts";
 import { hasOutput } from "./jobs.ts";
 import "./deployments.css";
@@ -114,6 +114,7 @@ export function CardDeployments(props: CardDeploymentsProps) {
           <DeploymentRow
             key={job.jobId}
             job={job}
+            callerName={memberName(graph, job.caller, job.callerName)}
             standing={standing}
             busy={busy}
             restartGate={compose && standing === "active" ? restartGate : null}
@@ -171,6 +172,7 @@ const rollbackText = (strategy: string | undefined) =>
     : "The app restarts in place, so it is down for a moment.";
 
 interface DeploymentRowProps {
+  readonly callerName: string;
   readonly job: JobView;
   readonly standing: ReleaseStanding;
   readonly busy: boolean;
@@ -184,6 +186,7 @@ interface DeploymentRowProps {
 }
 
 function DeploymentRow({
+  callerName,
   job,
   standing,
   busy,
@@ -211,7 +214,7 @@ function DeploymentRow({
           )}
         </span>
         <span className="muted ops-meta">
-          {when(job.createdAt)} · {job.callerName}
+          {when(job.createdAt)} · {callerName}
           {meta !== null && ` · ${meta.strategy}`}
         </span>
         {job.summary !== null && job.state === "failed" && (

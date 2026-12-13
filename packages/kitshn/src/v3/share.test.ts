@@ -121,6 +121,7 @@ describe("kitshn share <port> with no --card", () => {
     expect(waited).toEqual([30 * 60_000]);
     expect(out).toEqual(["https://5173-my-box.example.com"]);
     expect(err.join("\n")).toContain("Ctrl-C to stop; expires in 30m");
+    expect(err.at(-1)).toBe("kitshn: 30m passed; removing localhost:5173 on My Box (lp-1).");
   });
 
   it("deletes the card on Ctrl-C, with no Wire without --public, and takes --room and --hostname", async () => {
@@ -156,7 +157,7 @@ describe("kitshn share <port> with no --card", () => {
     const code = await cli(["share", "5173"], answers({ "localhost.share": ask("a-share") }));
     expect(code).toBe(EXIT.asked);
     expect(paths()).toEqual(["card.create", "localhost.share"]);
-    expect(err.join("\n")).toContain("keeping temporary card lp-1");
+    expect(err.join("\n")).toContain("keeping temporary card localhost:5173 on My Box (lp-1)");
   });
 
   it("names the card to delete by hand when its delete fails", async () => {
@@ -164,6 +165,7 @@ describe("kitshn share <port> with no --card", () => {
       sleep: async () => {},
     });
     expect(code).toBe(EXIT.failed);
+    expect(err.at(-1)).toContain("could not delete localhost:5173 on My Box (lp-1)");
     expect(err.at(-1)).toContain(`kitshn op card.delete '{"cardId":"lp-1"}'`);
   });
 

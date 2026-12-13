@@ -10,6 +10,7 @@ import { type CardId, KITSHN_ROOM_ID, PLACE_EDGE_ID, PRIVATE_ROOM_ID, cardLook }
 import {
   deleteCard,
   deleteMember,
+  deleteWire,
   markCapabilityDesired,
   capabilitySyncOf,
   getCard,
@@ -2443,6 +2444,83 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
     expect(await subLeaf("agents")).toBe(leafId);
   });
 
+  it("upgrades a generated thread label without changing identity, restoring grants or overwriting an owner name", async () => {
+    const key = await seedWithMachine();
+    const subject = "thread-123";
+    const externalId = "vps-1/t3:thread-123";
+    const group = "agents";
+    const now = Date.now();
+    const run = async (displayName: string, offset = 0) => {
+      const { token } = await signAttestation(
+        key,
+        {
+          placeId: "vps-1",
+          plugin: "t3",
+          subject,
+          group,
+          labels: { displayName, displayNameAt: String(now + offset) },
+        },
+        now,
+        offset === 1 ? 3_600_000 : 300_000,
+      );
+      return call("machine", "state.read", {}, { "x-kitshn-attest": token });
+    };
+    await run("  ");
+    const id = (await subLeaf(subject))!;
+    const groupId = await attestedGroupId("vps-1", "t3", group);
+    const name = () => inDurable((sql) => loadGraph(sql).members.get(id)?.name);
+    expect(await name()).toBe("T3 thread on vps-1");
+    expect(await inDurable((sql) => loadGraph(sql).members.get(groupId)?.name)).toBe("T3 agents on vps-1");
+    const leaf = { id, kind: "leaf", verifier: "place", externalId } as const;
+    await inDurable((sql) => {
+      removeMemberEdge(sql, groupId, id);
+      putMember(sql, { ...leaf, body: { name: "t3:thread-123 on vps-1", parentPlaceId: "vps-1" } });
+    });
+    expect(await name()).toBe("T3 thread on vps-1");
+    await run("  Project \u202eAtlas  ", 2);
+    expect(await name()).toBe("Project Atlas · T3 on vps-1");
+    const revision = () => inDurable((sql) => getMeta(sql, "graph_revision"));
+    await run("Project Atlas", 3);
+    const first = await revision();
+    await run("Project Atlas", 3);
+    await run("Old title", 1);
+    await run("");
+    expect(await revision()).toBe(first);
+    const request = async () =>
+      call(
+        "machine",
+        "room.rename",
+        { roomId: "family", name: "Family" },
+        {
+          "x-kitshn-attest": await attest(key, subject),
+        },
+      );
+    await wire("w-title-family", id, "family", { asks: "owner" });
+    const pending = await request();
+    expect(pending.status).toBe(202);
+    await run("Revised title", 4);
+    expect(await name()).toBe("Revised title · T3 on vps-1");
+    expect(
+      (
+        await op("owner", "ask.answer", {
+          askId: pending.body.askId,
+          answer: "approve",
+          duration: "once",
+          targetScope: "card",
+          opScope: "op",
+        })
+      ).status,
+    ).toBe(200);
+    await run("Another title", 5);
+    expect((await request()).status).toBe(200);
+    await inDurable((sql) => deleteWire(sql, "w-title-family"));
+    expect(await subLeaf(subject)).toBe(id);
+    expect(await inDurable((sql) => membersOf(sql, groupId))).toEqual([]);
+    await inDurable((sql) => putMember(sql, { ...leaf, body: { name: "Owner label" } }));
+    await run("Replacement", 6);
+    expect(await name()).toBe("Owner label");
+  });
+
   it("makes no attested leaf on an Ask read, an MCP read, or during a pause", async () => {
     const key = await seedWithMachine();
     const token = await attest(key, "reader");
@@ -2689,6 +2767,40 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
       await pluginCall(await newMachineKey(), "t3"),
     );
     expect(bare.status).toBe(403);
+  });
+
+  it("labels T3 machine visitors and peers without naming an ungranted remote machine", async () => {
+    const key = await seedWithMachine();
+    await addSecondMachine();
+    await inDurable((sql) => {
+      putCard(sql, { ...getCard(sql, "vps-1")!, name: "Kitchen" });
+      putCard(sql, { ...getCard(sql, "vps-2")!, name: "Hidden" });
+      putCard(sql, legacyCard({ id: "local-t3", kind: "t3-app", placeId: "vps-1", roomId: "dev", body: {} }));
+    });
+    await wire("w-direct", "vps-1", "dev");
+    const daemon = await connect();
+    await answer(daemon, key, V3_PROTOCOL);
+    const grants = await daemon.next("grants");
+    expect(grants["tables"]).toContainEqual(
+      expect.objectContaining({
+        cardId: "local-t3",
+        rows: expect.arrayContaining([
+          expect.objectContaining({ verifier: "place", externalId: "vps-1", displayName: "Kitchen" }),
+        ]),
+      }),
+    );
+    const peers = (grants["policy"] as { peers: { machineId: string }[] }).peers;
+    expect(peers).toContainEqual(expect.objectContaining({ cardId: "local-t3", machineName: "Kitchen" }));
+    const remote = peers.find((p) => p.machineId === "vps-2");
+    expect(remote).toBeDefined();
+    expect(remote).not.toHaveProperty("machineName");
+    daemon.socket.close();
+    await inDurable((sql) => {
+      putCard(sql, { ...getCard(sql, "vps-1")!, name: "vps-1" });
+      putCard(sql, { ...getCard(sql, "vps-2")!, name: "vps-2" });
+      deleteCard(sql, "local-t3");
+      deleteWire(sql, "w-direct");
+    });
   });
 
   it("pushes access, reach and the places of machine grants on accept", async () => {

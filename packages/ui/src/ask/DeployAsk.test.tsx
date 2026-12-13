@@ -47,12 +47,44 @@ describe("first-deploy Ask", () => {
     expect(within(diff).getByText("alice@example.com")).toBeTruthy();
   });
 
+  it("distinguishes same-name recipients before selecting and granting a Wire", async () => {
+    const deploy = missingRoom.deploy!;
+    renderDeploy({
+      ...missingRoom,
+      deploy: { ...deploy, members: deploy.members.map((m) => ({ ...m, name: "T3 thread on Studio" })) },
+    });
+    expect(within(wire("t3 on studio")).getByText("t3-studio")).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Add wire" }));
+    await userEvent.click(screen.getByRole("button", { name: "Pick a Member" }));
+    await userEvent.click(screen.getByRole("menuitem", { name: /T3 thread on Studio.*family/ }));
+    expect(within(screen.getByRole("group", { name: "New Wire" })).getByText("family")).toBeTruthy();
+  });
+
+  it("keeps each same-name machine suggestion independent and identifies the recipient in the summary", async () => {
+    const deploy = missingRoom.deploy!;
+    const machine = deploy.wires.find((w) => w.whoKind === "machine")!;
+    const second = deploy.members.find((m) => m.id === "family")!.id;
+    renderDeploy({
+      ...missingRoom,
+      deploy: { ...deploy, wires: [machine, { ...machine, memberId: second }] },
+    });
+    const group = screen.getByRole("group", { name: "Access after the change" });
+    expect(group.textContent).toContain("t3-studio");
+    expect(group.textContent).toContain(second);
+    await userEvent.click(screen.getByRole("switch", { name: "Grant t3 on studio (t3-studio) use" }));
+    expect(group.textContent).not.toContain("t3-studio");
+    expect(group.textContent).toContain(second);
+    expect(
+      (screen.getByRole("switch", { name: "Grant t3 on studio (family) use" }) as HTMLInputElement).checked,
+    ).toBe(true);
+  });
+
   it("sends the Room, the exact Wires and the machine that the approver picked", async () => {
     const onAnswer = renderDeploy(missingRoom);
     await userEvent.click(within(wire("everyone")).getByRole("switch"));
     await userEvent.click(within(wire("alice@example.com")).getByRole("button", { name: "✓ Create Member" }));
     await userEvent.click(
-      within(wire("t3 on studio")).getByRole("button", { name: "Level for t3 on studio: use" }),
+      within(wire("t3 on studio")).getByRole("button", { name: "Level for t3 on studio (t3-studio): use" }),
     );
     await userEvent.click(screen.getByRole("menuitem", { name: "control" }));
     await userEvent.click(screen.getByRole("button", { name: "Add wire" }));

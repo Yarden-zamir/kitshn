@@ -175,7 +175,7 @@ describe("kitshn run --sync", () => {
     const code = await cli(
       [
         "run",
-        "box",
+        "place-1",
         "--sync",
         "--cwd",
         "app",
@@ -200,6 +200,7 @@ describe("kitshn run --sync", () => {
     expect(readFileSync(join(dir, "dist/sub/out.txt"), "utf8")).toBe("HELLO");
     // A symlink out of the synced folder stays on the machine.
     expect(existsSync(join(dir, "dist/sub/evil"))).toBe(false);
+    expect(lines.join("\n")).toContain("to box (place-1).");
     expect(lines.join("\n")).toContain("--out missing does not exist");
     expect(lines.join("\n")).toContain("points outside");
     expect(execRuns()[0]?.input).toMatchObject({ cardId: "place-1", stdin: true, env: { A: "1" } });

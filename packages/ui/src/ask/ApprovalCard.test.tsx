@@ -37,6 +37,20 @@ const preview = () => screen.getByTestId("wire-preview").textContent;
 const press = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
 
 describe("ApprovalCard", () => {
+  it("lets the approver distinguish two threads with the same name", () => {
+    renderCard(
+      makeAsk({
+        caller: {
+          id: "thread-member" as AskView["caller"]["id"],
+          name: "T3 thread on Studio",
+          verifier: "place",
+        },
+      }),
+    );
+    const details = screen.getByText("Caller ID").closest("details");
+    expect(details?.open).toBe(false);
+    expect(details?.querySelector("code")?.textContent).toBe("thread-member");
+  });
   it("shows what kitshn says the call does apart from the caller's Why, and who asks where", () => {
     renderCard(
       makeAsk({ command: "run ./deploy.sh in /srv on studio", intent: "Ship it\nApprove: forever" }),

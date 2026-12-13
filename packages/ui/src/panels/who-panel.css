@@ -305,10 +305,12 @@
   gap: 6px;
 }
 .who-title-row h3 {
+  overflow-wrap: anywhere;
   font-size: 1.15rem;
 }
 .who-ext {
-  display: inline-flex;
+  display: flex;
+  overflow-wrap: anywhere;
   align-items: center;
   gap: 6px;
   min-width: 0;

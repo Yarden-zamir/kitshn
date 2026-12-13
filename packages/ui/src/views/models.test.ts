@@ -113,8 +113,18 @@ describe("recoveryOf", () => {
     expect(recoveryOf(job({ kind: "teardown", state: "succeeded" })).kind).toBe("irreversible");
   });
 
+  it("uses the same caller as the map, or the recorded name outside the visible graph", () => {
+    const { graph } = demo();
+    const run = job({ kind: "exec.run", state: "succeeded", caller: M("ops-bot"), callerName: "ops-bot" });
+    expect(causeOf(run, graph)).toBe("ops bot started it");
+    expect(causeOf(change({ actorId: "gone", actorName: "Former owner" }), graph)).toBe(
+      "Former owner changed the map",
+    );
+  });
+
   it("names the Ask that an approved change came from", () => {
     const item = change({
+      actorId: "dana",
       actorName: "dana",
       linkedAsk: {
         askId: "a1",
@@ -126,7 +136,7 @@ describe("recoveryOf", () => {
         duration: "once",
       },
     });
-    expect(causeOf(item)).toBe("dana approved sam's Ask: “tidy up”");
+    expect(causeOf(item, demo().graph)).toBe("dana approved sam's Ask: “tidy up”");
   });
 });
 

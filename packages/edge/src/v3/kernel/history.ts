@@ -314,6 +314,13 @@ function linkedAskOf({ sql, graph, viewer, now }: HistoryContext, summary: strin
   };
 }
 
+function displaySummary(graph: Graph, summary: string, patch: readonly RowPatch[]): string {
+  if (!summary.startsWith("member.attest t3:thread-")) return summary;
+  const leaf = patch.find((row) => row.table === "members");
+  const name = leaf && graph.members.get(leaf.id as MemberId)?.name;
+  return `member.attest ${name ?? "T3 thread"}`;
+}
+
 function changeItems(
   context: HistoryContext,
   scope: Scope,
@@ -352,7 +359,8 @@ function changeItems(
         linkedAsk?.text ?? "",
         linkedAsk?.callerName ?? "",
       ]);
-      if (!inScope(scope, row.member, touches, `${row.summary} ${actorName}`)) return null;
+      const summary = displaySummary(graph, row.summary, patch);
+      if (!inScope(scope, row.member, touches, `${summary} ${actorName}`)) return null;
       return {
         kind: "change",
         key: `change:${row.id}`,
@@ -363,7 +371,7 @@ function changeItems(
         roomId: [...touches.rooms][0] ?? null,
         changeId: String(row.id),
         op,
-        summary: row.summary,
+        summary,
         undoes: row.undoes === null ? null : String(row.undoes),
         undoneBy: row.undone_by === null ? null : String(row.undone_by),
         undoable:
@@ -760,7 +768,7 @@ export function changeDetail(
     at: row.at,
     member: row.member,
     memberName: nameOf(graph, row.member),
-    summary: row.summary,
+    summary: displaySummary(graph, row.summary, patch),
     undoes: row.undoes === null ? null : String(row.undoes),
     undoneBy,
     undoable: reason === null,

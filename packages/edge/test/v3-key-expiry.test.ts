@@ -704,6 +704,38 @@ describe("writes of key metadata", () => {
     expect([changed["grantedBy"], changed["webhookNonce"]]).toEqual(["dan", before["webhookNonce"]]);
   });
 
+  it("appends without taking over a revoked schedule or overwriting newer definitions", async () => {
+    const object = await seed();
+    await inDb(object, (sql) => putWire(sql, wire("w-dan", { who: "dan" })));
+    const task = {
+      kind: "http",
+      title: "Check",
+      level: "control",
+      url: UPSTREAM,
+      schedule: "0 6 * * *",
+      trigger: "webhook",
+    };
+    const write = (who: Who, input: object) =>
+      op(object, who, "actions.configure", { cardId: "vault", ...input });
+    expect((await write("dan", { actions: { task } })).ok).toBe(true);
+    const before = (await storedActions(object))["task"]!;
+    await inDb(object, (sql) => deleteWire(sql, "w-dan"));
+    expect((await write("ana", { append: { verify } })).ok).toBe(true);
+    const after = await storedActions(object);
+    expect(after["task"]).toEqual(before);
+    expect(after["task"]?.["grantedBy"]).toBe("dan");
+    expect(after["verify"]?.["grantedBy"]).toBe("ana");
+    for (const invalid of [
+      { append: { task: verify } },
+      { append: { a: verify, b: verify } },
+      { append: {} },
+      {},
+      { actions: null, append: { verify } },
+    ])
+      expect((await write("ana", invalid)).ok).toBe(false);
+    expect(await storedActions(object)).toEqual(after);
+  });
+
   it("watches no key that holds metadata but no value", async () => {
     const object = await seed();
     expect((await setKeys(object, { GHOST: { expiresAt: Date.now() - DAY } })).ok).toBe(true);

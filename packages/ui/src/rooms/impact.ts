@@ -33,7 +33,7 @@ import {
   type Wire,
 } from "@kitshn/core/client";
 import { kernelCall, publicCalls } from "./apply.ts";
-import { cardFace } from "./face.ts";
+import { cardFace, memberName } from "./face.ts";
 import { cardsInside } from "./model.ts";
 
 export type GateKind = "allow" | "passkey" | "ask" | "deny";
@@ -74,8 +74,6 @@ const isPaused = (options?: GateOptions) => options?.pauseMode !== undefined && 
 const SEVERITY: Record<GateKind, number> = { allow: 0, passkey: 1, ask: 2, deny: 3 };
 export const worstGate = (gates: readonly Gate[]): Gate =>
   gates.reduce((worst, gate) => (SEVERITY[gate.kind] > SEVERITY[worst.kind] ? gate : worst), ALLOW);
-
-const memberName = (graph: Graph, id: MemberId) => graph.members.get(id)?.name ?? id;
 
 export function targetName(graph: Graph, target: Target): string {
   if (target.targetKind === "room") return graph.rooms.get(target.targetId)?.name ?? target.targetId;

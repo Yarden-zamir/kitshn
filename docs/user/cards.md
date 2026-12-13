@@ -12,21 +12,34 @@ A card has no type. It has a name, an icon and notes, and it holds capabilities:
 
 ## The card panel
 
+Click the Kitshn logo to return to the map. Double-click a card name on its tile, in a folder preview, inside an open folder or at the top of its panel to rename it. Double-click a Room or Folder title to rename it too. On a touch screen, use the menu.
+
 Open a card on the map to see its panel. The panel has one section for each capability of the card, so a card shows only what it holds. A section of an external plugin shows the config that the plugin wrote.
 
 The panel starts with the name and notes of the card. With `control` on the card you change them there (`card.set_data`); the card menu on the map has **Rename or edit notes**, which opens the panel. Without `control`, the panel shows the notes only.
 
 ## Add or remove a capability
 
-- `+ Add capability` in the panel lists only what the panel can add to the card now: a workload, once per driver that its place runs, and a vault preview policy. A card with no place takes a site or a Worker, which then runs on `place-edge`. A capability that clashes with what the card holds does not show (a machine card takes no workload), nor one with its own op (Actions, a proxy, a repo, Active Site data) or one that kitshn writes (a place, a zone).
+Open **+ Add capability**. Unavailable choices explain what the card needs. Choosing a setup opens its editor or a confirmation.
+
+| Group | What you can do |
+| --- | --- |
+| Run | Choose one workload. A website or Worker can start on the edge. Compose and services need a machine. Deploy separately to start the workload. |
+| Connect | Link a GitHub repository, configure an API proxy or connect a local or shared port on a machine. Use a separate card for a proxy when a machine route or store link is already in use. Linking a repository also requires control of the top Room. |
+| Automate | Name a command or API call and optionally schedule it in UTC. Commands need a machine. Previews cannot run schedules. Webhook setup opens Automation on a multi-file website. |
+| Store | Add a secret or a plain value, set a vault preview policy or open Data on a multi-file website to manage collections and queries. |
+| Integrate | Check T3 Code registration in Machines, inspect installed plugins or join a machine. Plugins register their own capabilities. Joining creates a separate card. |
+
+When a card has no place, deploy to a machine with a recipe to start a machine workload. See [how a deploy picks a machine](places.md#which-machine-a-deploy-picks-sets-and-runson).
+
 - A section has **Remove** when `card.remove_capability` may remove that capability and no other capability of the card needs it. The panel asks first before it removes a capability that Undo cannot restore, such as a workload, and before it removes a preview policy that keeps the keys of the card out of previews.
-- Both need `control` on the card, and a Wire that asks makes an Ask, as for any op.
+- Changes need `control` on the card. A Wire can require an approval or a passkey.
 - A vault’s `values_meta` controls preview access per card and per key. The keys live separately. If you remove this policy, the card keeps the keys. See [places](places.md#which-machine-a-deploy-picks-sets-and-runson) for machine sets.
 - A workload keeps its driver: to turn a site into a Compose app, remove the workload, then add the new one.
 
 ### Edit capabilities from the CLI
 
-Read the card with `kitshn op state.read`. With `control`, set or remove `workload`, `values_meta` or `external:<plugin>`. Use `actions.configure`, `site.configure`, `proxy.configure`, `place.set_ingress` and `github.link_repo` for their respective capabilities. For example, set a vault policy or remove it. Each write replaces the whole config. Preserve the other fields, such as key details and `offlineCacheTtl`.
+Read the card with `kitshn op state.read`. With `control`, set or remove `workload`, `values_meta` or `external:<plugin>`. Use `actions.configure`, `site.configure`, `proxy.configure`, `place.set_ingress` and `github.link_repo` for their respective capabilities. For example, set a vault policy or remove it. The picker sends only the new Action. With `actions.configure`, send `append` with one named definition to keep existing Actions and their owners. Sending `actions` replaces the set. Other configuration writes replace the whole config. Preserve the other fields, such as key details and `offlineCacheTtl`.
 
 ```sh
 kitshn op card.set_capability '{"cardId":"<cardId>","capability":"values_meta","config":{"allowInPreviews":false}}'
