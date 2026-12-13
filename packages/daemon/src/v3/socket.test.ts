@@ -373,7 +373,10 @@ describe("local plugin socket", () => {
           cardId: C("app"),
           capabilities: ["external:t3code"],
           public: false,
-          rows: [row("place", "m2"), row("person", "pk@x.io", true)],
+          rows: [
+            { ...row("place", "m2"), displayName: "Kitchen laptop" },
+            { ...row("person", "pk@x.io", true), displayName: "Hidden" },
+          ],
         },
       ],
       "h1",
@@ -391,7 +394,7 @@ describe("local plugin socket", () => {
     client.send({ type: "check", id: "c4", cardId: "elsewhere", level: "view", headers: machine });
     expect((await client.reply("c1"))["data"]).toEqual({
       allowed: true,
-      visitor: { verifier: "place", externalId: "m2", passkey: false },
+      visitor: { verifier: "place", externalId: "m2", passkey: false, displayName: "Kitchen laptop" },
       reason: null,
     });
     expect((await client.reply("c2"))["data"]).toEqual({
@@ -399,7 +402,9 @@ describe("local plugin socket", () => {
       visitor: { verifier: "token", externalId: "m3-client", passkey: false },
       reason: "the visitor holds no grant on this card",
     });
-    expect((await client.reply("c3"))["data"]).toMatchObject({ reason: "this grant needs a passkey login" });
+    const denied = (await client.reply("c3"))["data"];
+    expect(denied).toMatchObject({ reason: "this grant needs a passkey login" });
+    expect(denied).not.toHaveProperty("visitor.displayName");
     expect((await client.reply("c4"))["data"]).toMatchObject({
       reason: "the card is outside this integration's scope",
     });

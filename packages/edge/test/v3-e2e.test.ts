@@ -10,6 +10,7 @@ import { type CardId, KITSHN_ROOM_ID, PLACE_EDGE_ID, PRIVATE_ROOM_ID, cardLook }
 import {
   deleteCard,
   deleteMember,
+  deleteWire,
   markCapabilityDesired,
   capabilitySyncOf,
   getCard,
@@ -2732,6 +2733,40 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
       await pluginCall(await newMachineKey(), "t3"),
     );
     expect(bare.status).toBe(403);
+  });
+
+  it("labels T3 machine visitors and peers without naming an ungranted remote machine", async () => {
+    const key = await seedWithMachine();
+    await addSecondMachine();
+    await inDurable((sql) => {
+      putCard(sql, { ...getCard(sql, "vps-1")!, name: "Kitchen" });
+      putCard(sql, { ...getCard(sql, "vps-2")!, name: "Hidden" });
+      putCard(sql, legacyCard({ id: "local-t3", kind: "t3-app", placeId: "vps-1", roomId: "dev", body: {} }));
+    });
+    await wire("w-direct", "vps-1", "dev");
+    const daemon = await connect();
+    await answer(daemon, key, V3_PROTOCOL);
+    const grants = await daemon.next("grants");
+    expect(grants["tables"]).toContainEqual(
+      expect.objectContaining({
+        cardId: "local-t3",
+        rows: expect.arrayContaining([
+          expect.objectContaining({ verifier: "place", externalId: "vps-1", displayName: "Kitchen" }),
+        ]),
+      }),
+    );
+    const peers = (grants["policy"] as { peers: { machineId: string }[] }).peers;
+    expect(peers).toContainEqual(expect.objectContaining({ cardId: "local-t3", machineName: "Kitchen" }));
+    const remote = peers.find((p) => p.machineId === "vps-2");
+    expect(remote).toBeDefined();
+    expect(remote).not.toHaveProperty("machineName");
+    daemon.socket.close();
+    await inDurable((sql) => {
+      putCard(sql, { ...getCard(sql, "vps-1")!, name: "vps-1" });
+      putCard(sql, { ...getCard(sql, "vps-2")!, name: "vps-2" });
+      deleteCard(sql, "local-t3");
+      deleteWire(sql, "w-direct");
+    });
   });
 
   it("pushes access, reach and the places of machine grants on accept", async () => {

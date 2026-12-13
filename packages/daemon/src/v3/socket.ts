@@ -455,7 +455,17 @@ class PluginSession {
     );
     if (!ownsCard()) return refused;
     const visitor = this.deps.grants.resolve(verified);
-    return { ...this.deps.grants.check(message.cardId, visitor, message.level), visitor };
+    const result = this.deps.grants.check(message.cardId, visitor, message.level);
+    if (!result.allowed || !visitor) return { ...result, visitor };
+    const label = this.deps.grants
+      .get(message.cardId)
+      ?.rows.find(
+        (row) =>
+          row.verifier === visitor.verifier &&
+          row.externalId === visitor.externalId &&
+          (!row.needsPasskey || visitor.passkey),
+      )?.displayName;
+    return { ...result, visitor: label ? { ...visitor, displayName: label } : visitor };
   }
 
   async #attest(

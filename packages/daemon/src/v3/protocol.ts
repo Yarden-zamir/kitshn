@@ -161,6 +161,7 @@ export const CardGrants = Schema.Struct({
       leafId: MemberId,
       verifier: Schema.Literals(DAEMON_VERIFIERS),
       externalId: Text,
+      displayName: Schema.optionalKey(Text),
       level: Level,
       needsPasskey: Schema.Boolean,
     }),
@@ -226,6 +227,7 @@ const Rev = Text;
 export const Peer = Schema.Struct({
   cardId: CardId,
   machineId: Text,
+  machineName: Schema.optionalKey(Text),
   address: Text,
   capabilities: Schema.optionalKey(Schema.Array(Text).check(Schema.isMaxLength(20))),
   level: Schema.optionalKey(Level),
@@ -1156,6 +1158,7 @@ export interface Checked {
   readonly visitor: {
     readonly verifier: (typeof DAEMON_VERIFIERS)[number];
     readonly externalId: string;
+    readonly displayName?: string;
     readonly passkey: boolean;
   } | null;
   readonly reason: string | null;
