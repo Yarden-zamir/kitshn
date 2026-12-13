@@ -141,6 +141,80 @@ describe("visitor check from the Access token", async () => {
   const verify = async (token: string) =>
     verifyVisitor(access, C("app"), { "Cf-Access-Jwt-Assertion": token }, () => jwks);
 
+  it("keeps public files and guest tokens on their own paths", async () => {
+    const grants = new GrantTable();
+    const cardId = C("app");
+    const hostname = "127.0.0.1";
+    const current = new AccessTable();
+    const audiences = [{ aud: "root", passkey: false }];
+    const paths = [
+      { hostname, path: "/assets/private/*", aud: "guest" },
+      { hostname, path: "/assets/*", aud: null },
+      { hostname, path: "/favicon.ico", aud: null },
+      { hostname, path: "/guest", aud: "guest" },
+      { hostname, path: "/api/guest/*", aud: "guest" },
+      { hostname: "other.example", path: "/secret", aud: null },
+    ];
+    grants.replace([{ ...table("app", [row("ann@x.io", "view")]), tunnelHosts: [hostname] }], "h");
+    current.replace(team, [{ cardId, audiences, paths }]);
+    const origin = Bun.serve({
+      hostname,
+      port: 0,
+      fetch: (req) => new Response(req.method + " " + new URL(req.url).pathname),
+    });
+    onTestFinished(() => void origin.stop(true));
+    const gate = await tunnelGate(
+      grants,
+      current,
+      () => [{ kind: "tunnel", cardId, hostname, service: { kind: "port", port: origin.port! } }],
+      0,
+      () => jwks,
+    );
+    onTestFinished(() => gate.stop());
+    const request = async (path: string, token?: string, method = "GET") => {
+      const response = await fetch("http://" + hostname + ":" + gate.port + path, {
+        headers: token ? { [ACCESS_TOKEN_HEADER]: token } : {},
+        method,
+        keepalive: false,
+      });
+      return [response.status, await response.text()];
+    };
+    const guest = await sign({ email: "guest@example.com" }, "guest");
+    expect(await request("/favicon.ico?v=2")).toEqual([200, "GET /favicon.ico"]);
+    expect(await request("/assets/app-A.js", undefined, "HEAD")).toEqual([200, ""]);
+    expect(await request("/assets/app-A.js", undefined, "POST")).toEqual([403, ""]);
+    for (const path of [
+      "/secret",
+      "/guest",
+      "/assets/private/a",
+      "/assets/%2fprivate/a",
+      "/assets//private/a",
+      "/favicon.ico.bak",
+      "/api/guestbook",
+    ]) {
+      expect(await request(path), path).toEqual([403, ""]);
+    }
+    expect(await request("/guest", guest)).toEqual([200, "GET /guest"]);
+    expect(await request("/api/guest/redeem", guest, "POST")).toEqual([200, "POST /api/guest/redeem"]);
+    expect(await request("/", guest)).toEqual([403, ""]);
+    expect(await request("/", await sign(fresh, "root"))).toEqual([200, "GET /"]);
+    for (const token of [
+      await sign(fresh, "root"),
+      await sign(fresh, ["guest", "root"]),
+      await sign(fresh, "guest", "https://other.example"),
+      await sign({ ...fresh, exp: now - 5 }, "guest"),
+      guest + "x",
+    ]) {
+      expect(await request("/guest", token)).toEqual([403, ""]);
+    }
+    current.replace(team, [{ cardId, audiences }]);
+    expect(await request("/guest", guest)).toEqual([403, ""]);
+    expect(await request("/favicon.ico")).toEqual([403, ""]);
+    current.replace(team, [{ cardId, audiences, paths }]);
+    grants.authority = () => false;
+    expect(await request("/favicon.ico")).toEqual([403, ""]);
+  });
+
   it("reads a person, a passkey login and a service token", async () => {
     expect(await verify(await sign({ email: "Ann@X.io" }, "aud-app"))).toEqual(person("ann@x.io"));
     expect(await verify(await sign({ email: "ann@x.io" }, "aud-passkey"))).toEqual(person("ann@x.io", true));

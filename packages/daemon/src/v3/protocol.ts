@@ -188,6 +188,16 @@ void _grantsMatchCore;
 /** K-1723: the Access applications of one card. A passkey application proves a passkey login. */
 export const CardAccess = Schema.Struct({
   cardId: CardId,
+  /** K-1623. Path applications are never card-wide audiences. Longest path first. */
+  paths: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        hostname: Text,
+        path: Text,
+        aud: Schema.NullOr(Text),
+      }),
+    ),
+  ),
   audiences: Schema.Array(
     Schema.Struct({
       aud: Text,

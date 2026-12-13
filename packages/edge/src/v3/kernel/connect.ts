@@ -80,7 +80,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 import * as store from "../db/store.ts";
 import { signedOutAt } from "./content.ts";
-import { MachinePasskeys } from "./machine-passkey.ts";
+import { MachineAccess } from "./machine-access.ts";
 import { ACCESS_KIND } from "./kinds.ts";
 import { appKey } from "../reconcile/plan.ts";
 import { CardIdSchema, PluginError, callOp, type Need, type Plugin } from "../plugins/contract.ts";
@@ -532,7 +532,7 @@ export class ConnectBridge {
     { revision: number; dispatch: CapabilityDispatch; revoked: readonly JobId[] }
   >();
   private readonly calls = new Map<string, PendingCall>();
-  private readonly passkeys: MachinePasskeys | undefined;
+  private readonly machineAccess: MachineAccess | undefined;
   private accessGraph: Graph | undefined;
 
   constructor(
@@ -563,7 +563,7 @@ export class ConnectBridge {
     private readonly events: EventEngine | null = null,
   ) {
     if (config.listAccessApps)
-      this.passkeys = new MachinePasskeys(config.listAccessApps, (read) => {
+      this.machineAccess = new MachineAccess(config.listAccessApps, (read) => {
         this.ctx.waitUntil(
           read.then((changed) => {
             if (changed) return this.pushGrants(loadGraph(this.ctx.storage.sql), Date.now());
@@ -895,11 +895,11 @@ export class ConnectBridge {
         if (!speaksPolicy(attachment.protocol ?? "")) return;
         const now = Date.now();
         // A cold heartbeat or a new login can wait for the observation. Revocations still push immediately.
-        if (this.passkeys && this.config.teamDomain && (message.checkAccess || !this.accessGraph)) {
-          if (message.checkAccess) this.passkeys.recheck(now);
+        if (this.machineAccess && this.config.teamDomain && (message.checkAccess || !this.accessGraph)) {
+          if (message.checkAccess) this.machineAccess.recheck(now);
           this.policyCards(graph(), attachment.placeId, now);
-          if (this.passkeys.pending) {
-            if (await this.passkeys.pending) return; // The observation publishes grants to all machines.
+          if (this.machineAccess.pending) {
+            if (await this.machineAccess.pending) return; // The observation publishes grants to all machines.
             return this.pushTo(socket, loadGraph(this.ctx.storage.sql), Date.now());
           }
         }
@@ -1310,10 +1310,10 @@ export class ConnectBridge {
   private policyCards(graph: Graph, placeId: CardId, now: number) {
     if (!this.config.teamDomain) return [];
     if (this.accessGraph !== graph) {
-      this.passkeys?.graphChanged();
+      this.machineAccess?.graphChanged();
       this.accessGraph = graph;
     }
-    return cardAccess(this.ctx.storage.sql, graph, placeId, now, this.passkeys);
+    return cardAccess(this.ctx.storage.sql, graph, placeId, now, this.machineAccess);
   }
 
   /** Reserve revisions once per connection. Hibernation preserves the cursor without a write per heartbeat. */
@@ -1331,7 +1331,9 @@ export class ConnectBridge {
     const mode = pauseModeOf(sql);
     const adminHost = this.config.hosts[0]?.toLowerCase() ?? null;
     const teamDomain = this.config.teamDomain || null;
-    const cards = this.policyCards(graph, placeId, now);
+    const cards = this.policyCards(graph, placeId, now).map((card) =>
+      mode === "lockdown" ? { cardId: card.cardId, audiences: card.audiences } : card,
+    );
     const tunnels = new Map(daemonTunnels(sql, graph).map((t) => [t.cardId, t.hostname]));
     const rules = {
       zone: this.config.zone?.toLowerCase() || null,
@@ -1353,6 +1355,8 @@ export class ConnectBridge {
     }
     // A heartbeat may reuse evidence while the provider refresh runs. It cannot renew that evidence.
     let deadline = now + LEASE_MS;
+    if (this.machineAccess && cards.some((card) => card.paths?.length))
+      deadline = Math.min(deadline, this.machineAccess.expiresAt);
     for (const card of cards)
       for (const audience of card.audiences)
         if (audience.passkeyBefore !== undefined)
@@ -1981,7 +1985,7 @@ export function cardAccess(
   graph: Graph,
   placeId: CardId,
   now: number,
-  proofs?: MachinePasskeys,
+  proofs?: MachineAccess,
 ): CardAccess[] {
   const rows = sql
     .exec<{
@@ -1990,11 +1994,13 @@ export function cardAccess(
       aud: string;
       id: string | null;
       domain: string | null;
+      current: number;
       policy: string | null;
       role: string | null;
     }>(
       `SELECT kind, key, json_extract(applied, '$.aud') AS aud, json_extract(applied,'$.id') AS id,
           json_extract(applied,'$.body.domain') AS domain,
+          (error IS NULL AND retry_at IS NULL AND desired IS NOT NULL AND json_extract(applied,'$.revoke')=0) AS current,
           CASE WHEN error IS NULL AND retry_at IS NULL AND json_extract(applied,'$.revoke')=0
             AND json_array_length(applied,'$.body.policies')=1 AND json_array_length(desired,'$.policyKeys')=1
             THEN json_extract(applied,'$.body.policies[0].id') END AS policy,
@@ -2040,7 +2046,17 @@ export function cardAccess(
       const after = Math.max(interval.after, (cutoff ??= Math.floor(signedOutAt(sql) / 1000)));
       return { ...plain, passkeyAfter: after, passkeyBefore: interval.before };
     });
-    cards.push({ cardId: card.id, audiences });
+    const paths = matches.flatMap((row) =>
+      proofs &&
+      row.current &&
+      row.kind === "access_app" &&
+      row.id &&
+      row.domain &&
+      row.key === appKey(card.id, row.domain)
+        ? proofs.pathsFor(row.id, row.aud, row.domain, now)
+        : [],
+    );
+    cards.push({ cardId: card.id, audiences, ...(paths.length ? { paths } : {}) });
   }
   return cards.sort((a, b) => (a.cardId < b.cardId ? -1 : 1));
 }

@@ -16,7 +16,7 @@ import { hasDailyBackupCards } from "../src/v3/kernel/backup.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { cardAccess } from "../src/v3/kernel/connect.ts";
 import { SIGNED_OUT_KEY } from "../src/v3/kernel/content.ts";
-import { MachinePasskeys } from "../src/v3/kernel/machine-passkey.ts";
+import { MachineAccess } from "../src/v3/kernel/machine-access.ts";
 import { visibleReleases } from "../src/v3/kernel/state.ts";
 import { TABLES, V3_SCHEMA_VERSION, migrateV3 } from "../src/v3/db/schema.ts";
 import {
@@ -1483,6 +1483,106 @@ describe("state export", () => {
     }));
 });
 
+it("issues path rules only for a current host with unambiguous Access applications", () =>
+  withDb(async (sql) => {
+    putCard(sql, fixture("host", { capabilities: { place: { kind: "machine" } } }));
+    putCard(sql, fixture("web", { placeId: "host", capabilities: { workload: { driver: "local-port" } } }));
+    const domain = "web.example.com";
+    const host = {
+      type: "self_hosted",
+      id: "app",
+      aud: "aud",
+      name: "kitshn " + domain,
+      domain,
+      policies: [{ decision: "allow" }, { decision: "non_identity" }],
+    };
+    const row = {
+      kind: "access_app",
+      key: "web:" + domain,
+      desired: { policyKeys: ["web:people", "web:tokens"] },
+      applied: { id: host.id, aud: host.aud, revoke: false, body: { domain, policies: [] } },
+      error: null,
+      retryAt: null,
+    };
+    store.putCfObject(sql, row);
+    const bypass = { decision: "bypass", include: [{ everyone: {} }], require: [], exclude: [] };
+    const files = {
+      ...host,
+      id: "static",
+      name: "App files",
+      aud: "static-aud",
+      domain: domain + "/assets/*",
+      self_hosted_domains: [domain + "/assets/*", domain + "/favicon.ico", "other.example.com/icon"],
+      policies: [bypass],
+    };
+    const guest = {
+      ...host,
+      id: "guest",
+      name: "Guest",
+      aud: "guest-aud",
+      domain: domain + "/guest",
+      self_hosted_domains: [domain + "/api/guest/*"],
+      policies: [{ decision: "allow" }],
+    };
+    let live: unknown[] = [host, files, guest];
+    const proofs = new MachineAccess(
+      async () => live,
+      () => {},
+    );
+    const read = (now = NOW) => cardAccess(sql, loadGraph(sql), "host" as CardId, now, proofs)[0]!;
+    expect(read().paths).toBeUndefined();
+    await proofs.pending;
+    expect(read()).toEqual({
+      cardId: "web",
+      audiences: [{ aud: "aud", passkey: false }],
+      paths: [
+        { hostname: domain, path: "/api/guest/*", aud: "guest-aud" },
+        { hostname: domain, path: "/favicon.ico", aud: null },
+        { hostname: domain, path: "/assets/*", aud: null },
+        { hostname: domain, path: "/guest", aud: "guest-aud" },
+      ],
+    });
+    expect(proofs.expiresAt).toBe(NOW + 120000);
+    for (const changed of [
+      { ...row, error: "pending" },
+      { ...row, applied: { ...row.applied, revoke: true } },
+      { ...row, applied: { ...row.applied, id: "replaced" } },
+    ]) {
+      store.putCfObject(sql, changed);
+      expect(read().paths).toBeUndefined();
+    }
+    store.putCfObject(sql, row);
+    live = [];
+    expect(read(NOW + 60000).paths).toHaveLength(4);
+    expect(read(NOW + 120000).paths).toBeUndefined();
+    await proofs.pending;
+    expect(read(NOW + 60000).paths).toBeUndefined();
+    for (const policy of [
+      { ...bypass, require: [{}] },
+      { ...bypass, exclude: [{}] },
+      { ...bypass, include: [{ ip: {} }] },
+      { decision: "bypass" },
+    ]) {
+      live = [host, { ...files, policies: [policy] }];
+      proofs.graphChanged();
+      read();
+      await proofs.pending;
+      expect(read().paths).toBeUndefined();
+    }
+    for (const extra of [
+      { ...guest, aud: files.aud },
+      { ...guest, domain: files.domain },
+      { ...guest, domain: domain + "/*" },
+      { ...files, policies: [bypass, { decision: "allow" }] },
+    ]) {
+      live = [host, files, extra];
+      proofs.graphChanged();
+      read();
+      await proofs.pending;
+      expect(read().paths).toBeUndefined();
+    }
+  }));
+
 it("requires both the exact Cloudflare policy and an exclusively passkey-gated machine card", () =>
   withDb(async (sql) => {
     putMember(sql, { id: "ana", kind: "leaf", verifier: "person", externalId: "ana@example.com", body: {} });
@@ -1520,7 +1620,7 @@ it("requires both the exact Cloudflare policy and an exclusively passkey-gated m
     let duplicate = false;
     let calls = 0;
     let pending: Promise<boolean> | undefined;
-    const proofs = new MachinePasskeys(
+    const proofs = new MachineAccess(
       async () => {
         calls++;
         return duplicate ? [live, { aud: app.aud }] : [live];

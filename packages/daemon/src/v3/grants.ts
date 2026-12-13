@@ -151,7 +151,7 @@ export class AccessTable {
     this.#listeners.add(listener);
     return () => this.#listeners.delete(listener);
   }
-  #cards = new Map<CardId, CardAccess["audiences"]>();
+  #cards = new Map<CardId, CardAccess>();
   requestCheck?: () => void;
   #pending: Promise<void> | undefined;
   #wake: (() => void) | undefined;
@@ -179,15 +179,22 @@ export class AccessTable {
   }
 
   replace(teamDomain: string | null, cards: readonly CardAccess[]) {
-    const next = new Map<CardId, CardAccess["audiences"]>();
+    const next = new Map<CardId, CardAccess>();
     // Duplicate cards leave no authoritative set of audiences.
-    for (const { cardId, audiences } of cards) next.set(cardId, next.has(cardId) ? [] : audiences);
+    for (const card of cards)
+      next.set(card.cardId, next.has(card.cardId) ? { cardId: card.cardId, audiences: [] } : card);
     const changed = changedCards(this.#cards, next, teamDomain !== this.teamDomain);
     if (teamDomain === this.teamDomain && changed.length === 0) return;
     const removed = changed.filter((id) => {
       const before = this.#cards.get(id);
       const after = next.get(id);
-      return teamDomain !== this.teamDomain || !before || !after || !preservesAccess(before, after);
+      return (
+        teamDomain !== this.teamDomain ||
+        !before ||
+        !after ||
+        JSON.stringify(before.paths) !== JSON.stringify(after.paths) ||
+        !preservesAccess(before.audiences, after.audiences)
+      );
     });
     this.teamDomain = teamDomain;
     this.#cards = next;
@@ -196,7 +203,11 @@ export class AccessTable {
   }
 
   audiences(cardId: CardId): CardAccess["audiences"] {
-    return this.#cards.get(cardId) ?? [];
+    return this.#cards.get(cardId)?.audiences ?? [];
+  }
+
+  paths(cardId: CardId) {
+    return this.#cards.get(cardId)?.paths ?? [];
   }
 }
 
