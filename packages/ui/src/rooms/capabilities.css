@@ -79,7 +79,7 @@
 }
 
 .dialog.cap-picker {
-  max-width: min(45rem, calc(100vw - 20px));
+  max-width: min(45rem, calc(100vw - 32px));
 }
 .cap-picker .panel-body {
   max-height: 76dvh;
