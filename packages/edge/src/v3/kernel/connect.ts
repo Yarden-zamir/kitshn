@@ -2015,7 +2015,9 @@ export function cardAccess(
   for (const card of graph.cards.values()) {
     if (ownerPlace(card) !== placeId) continue;
     const prefix = (kind: string) => (kind === ACCESS_KIND ? `app:${card.id}:` : appKey(card.id, ""));
-    const matches = rows.filter((row) => row.key.startsWith(prefix(row.kind)));
+    const matches = rows.filter(
+      (row) => row.key.startsWith(prefix(row.kind)) && !proofs?.isPathAudience(row.aud),
+    );
     if (!matches.length) continue;
     const audiences = [...new Set(matches.map((row) => row.aud))].sort().map((aud) => {
       const plain = { aud, passkey: false };
@@ -2056,7 +2058,8 @@ export function cardAccess(
         ? proofs.pathsFor(row.id, row.aud, row.domain, now)
         : [],
     );
-    cards.push({ cardId: card.id, audiences, ...(paths.length ? { paths } : {}) });
+    const conflict = paths.some((path) => rows.some((row) => row.aud === path.aud));
+    cards.push({ cardId: card.id, audiences, ...(paths.length && !conflict ? { paths } : {}) });
   }
   return cards.sort((a, b) => (a.cardId < b.cardId ? -1 : 1));
 }

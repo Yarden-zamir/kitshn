@@ -100,17 +100,23 @@ const authenticated = Schema.is(
   ),
 );
 type PathRule = { hostname: string; path: string; aud: string | null };
-function pathEvidence(entries: readonly unknown[]) {
-  const result = new Map<string, PathRule[]>();
-  if (entries.length >= 1000) return result; // A truncated provider page can hide a narrower rule.
+function pathEvidence(entries: readonly unknown[], previous: ReadonlySet<string>) {
+  const paths = new Map<string, PathRule[]>();
   const apps = entries.flatMap((entry) => {
     const parsed = application(entry);
     return parsed._tag === "Some"
       ? [{ ...parsed.value, self_hosted_domains: parsed.value.self_hosted_domains ?? [] }]
       : [];
   });
+  // Never restore a stale card audience because a provider read failed or omitted a child.
+  const complete = entries.length > 0 && entries.length < 1000 && entries.length === apps.length;
+  const scoped = new Set<string>(complete ? [] : previous);
   const foreign = apps
-    .filter((app) => !app.name.startsWith(ACCESS_NAME_PREFIX))
+    .filter(
+      (app) =>
+        !app.name.startsWith(ACCESS_NAME_PREFIX) &&
+        [app.domain, ...app.self_hosted_domains].some((domain) => domain.includes("/")),
+    )
     .map((app) => ({
       ...app,
       policies:
@@ -122,6 +128,8 @@ function pathEvidence(entries: readonly unknown[]) {
               ? app.policies
               : [],
     }));
+  for (const app of foreign) scoped.add(app.aud);
+  if (!complete) return { paths, scoped };
   for (const { id, aud, domain, name, type } of apps) {
     if (type !== "self_hosted" || domain.includes("/") || name !== ACCESS_NAME_PREFIX + domain || !id || !aud)
       continue;
@@ -148,16 +156,17 @@ function pathEvidence(entries: readonly unknown[]) {
       for (const rule of rules) seen.add(rule.path);
     }
     if (applicable.length)
-      result.set(
+      paths.set(
         JSON.stringify([id, aud, domain]),
         foreignPaths(applicable, domain).map((rule) => ({ hostname: domain, ...rule })),
       );
   }
-  return result;
+  return { paths, scoped };
 }
 
 /** Refresh on policy pushes. Never block delivery of a revocation on the provider. */
 export class MachineAccess {
+  private pathAudiences = new Set<string>();
   private paths = new Map<string, PathRule[]>();
   private proofs = new Map<string, number>();
   private checkedAt = -Infinity;
@@ -193,11 +202,18 @@ export class MachineAccess {
         .catch(() => [])
         .then((apps) => {
           const proofs = passkeyEvidence(apps, now);
-          const paths = pathEvidence(apps);
+          const { paths, scoped } = pathEvidence(apps, this.pathAudiences);
           clearTimeout(timer);
           this.pending = undefined;
           if (this.checkedAt !== now) return true;
-          const changed = proofs.size > 0 || this.proofs.size > 0 || paths.size > 0 || this.paths.size > 0;
+          const changed =
+            proofs.size > 0 ||
+            this.proofs.size > 0 ||
+            paths.size > 0 ||
+            this.paths.size > 0 ||
+            [...scoped].some((aud) => !this.pathAudiences.has(aud)) ||
+            scoped.size !== this.pathAudiences.size;
+          this.pathAudiences = scoped;
           this.paths = paths;
           this.proofs = proofs;
           this.observedAt = now;
@@ -214,6 +230,10 @@ export class MachineAccess {
 
   get expiresAt() {
     return this.observedAt + LEASE_MS;
+  }
+
+  isPathAudience(aud: string) {
+    return this.pathAudiences.has(aud);
   }
 
   pathsFor(id: string, aud: string, domain: string, now: number) {

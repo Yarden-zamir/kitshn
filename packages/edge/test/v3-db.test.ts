@@ -1536,13 +1536,22 @@ it("issues path rules only for a current host with unambiguous Access applicatio
       cardId: "web",
       audiences: [{ aud: "aud", passkey: false }],
       paths: [
-        { hostname: domain, path: "/api/guest/*", aud: "guest-aud" },
         { hostname: domain, path: "/favicon.ico", aud: null },
+        { hostname: domain, path: "/api/guest/*", aud: "guest-aud" },
         { hostname: domain, path: "/assets/*", aud: null },
         { hostname: domain, path: "/guest", aud: "guest-aud" },
       ],
     });
     expect(proofs.expiresAt).toBe(NOW + 120000);
+    const stale = {
+      ...row,
+      key: "web:old.example.com",
+      error: "pending",
+      applied: { ...row.applied, aud: guest.aud },
+    };
+    store.putCfObject(sql, stale);
+    expect(read()).toEqual({ cardId: "web", audiences: [{ aud: host.aud, passkey: false }] });
+    store.deleteCfObject(sql, stale.kind, stale.key);
     for (const changed of [
       { ...row, error: "pending" },
       { ...row, applied: { ...row.applied, revoke: true } },
@@ -1570,6 +1579,8 @@ it("issues path rules only for a current host with unambiguous Access applicatio
       expect(read().paths).toBeUndefined();
     }
     for (const extra of [
+      { ...guest, id: undefined, domain: domain + "/assets/private" },
+      { aud: files.aud },
       { ...guest, aud: files.aud },
       { ...guest, domain: files.domain },
       { ...guest, domain: domain + "/*" },

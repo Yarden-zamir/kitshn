@@ -150,6 +150,7 @@ describe("visitor check from the Access token", async () => {
     const paths = [
       { hostname, path: "/assets/private/*", aud: "guest" },
       { hostname, path: "/assets/*", aud: null },
+      { hostname, path: "/assets/x", aud: "guest" },
       { hostname, path: "/favicon.ico", aud: null },
       { hostname, path: "/guest", aud: "guest" },
       { hostname, path: "/api/guest/*", aud: "guest" },
@@ -157,10 +158,16 @@ describe("visitor check from the Access token", async () => {
     ];
     grants.replace([{ ...table("app", [row("ann@x.io", "view")]), tunnelHosts: [hostname] }], "h");
     current.replace(team, [{ cardId, audiences, paths }]);
+    let received: Record<string, string> = {};
     const origin = Bun.serve({
       hostname,
       port: 0,
-      fetch: (req) => new Response(req.method + " " + new URL(req.url).pathname),
+      fetch: (req) => {
+        received = Object.fromEntries(
+          [...req.headers.entries()].filter(([key]) => key.startsWith("cf-access-") || key === "cookie"),
+        );
+        return new Response(req.method + " " + new URL(req.url).pathname);
+      },
     });
     onTestFinished(() => void origin.stop(true));
     const gate = await tunnelGate(
@@ -173,7 +180,12 @@ describe("visitor check from the Access token", async () => {
     onTestFinished(() => gate.stop());
     const request = async (path: string, token?: string, method = "GET") => {
       const response = await fetch("http://" + hostname + ":" + gate.port + path, {
-        headers: token ? { [ACCESS_TOKEN_HEADER]: token } : {},
+        headers: {
+          "cf-access-client-id": "ignored",
+          "cf-access-authenticated-user-email": "other@example.com",
+          cookie: "CF_Authorization=private; app=value",
+          ...(token ? { [ACCESS_TOKEN_HEADER]: token } : {}),
+        },
         method,
         keepalive: false,
       });
@@ -181,12 +193,15 @@ describe("visitor check from the Access token", async () => {
     };
     const guest = await sign({ email: "guest@example.com" }, "guest");
     expect(await request("/favicon.ico?v=2")).toEqual([200, "GET /favicon.ico"]);
+    expect(received).toEqual({ cookie: "app=value" });
     expect(await request("/assets/app-A.js", undefined, "HEAD")).toEqual([200, ""]);
     expect(await request("/assets/app-A.js", undefined, "POST")).toEqual([403, ""]);
     for (const path of [
       "/secret",
       "/guest",
       "/assets/private/a",
+      "/assets/x",
+      "/assets/x/child",
       "/assets/%2fprivate/a",
       "/assets//private/a",
       "/favicon.ico.bak",
@@ -195,6 +210,9 @@ describe("visitor check from the Access token", async () => {
       expect(await request(path), path).toEqual([403, ""]);
     }
     expect(await request("/guest", guest)).toEqual([200, "GET /guest"]);
+    expect(received).toEqual({ cookie: "app=value", [ACCESS_TOKEN_HEADER]: guest });
+    current.replace(team, [{ cardId, audiences, paths: paths.toReversed() }]);
+    expect(await request("/assets/x")).toEqual([403, ""]);
     expect(await request("/api/guest/redeem", guest, "POST")).toEqual([200, "POST /api/guest/redeem"]);
     expect(await request("/", guest)).toEqual([403, ""]);
     expect(await request("/", await sign(fresh, "root"))).toEqual([200, "GET /"]);

@@ -1,6 +1,7 @@
 // WP2.2: the desired Cloudflare state of the graph (docs/v3/architecture.md sections 1.1 and 2.2). Pure: the engine
 // (`engine.ts`) diffs this against `cf_objects` and makes the calls.
 import {
+  accessPathOrder,
   hasFullControl,
   EVERYONE_MEMBER_ID,
   KITSHN_ROOM_ID,
@@ -357,7 +358,7 @@ export function foreignPaths(
           : [];
       });
     })
-    .sort((a, b) => b.path.length - a.path.length || byText(a.path, b.path));
+    .sort(accessPathOrder);
 }
 
 /**

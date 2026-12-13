@@ -2,6 +2,7 @@
 // `check` for its plugins from it, so no plugin parses an Access token or evaluates a Wire. Only full-level, no-ask
 // grants of persons, tokens and places reach this table; the `/op` middleware alone enforces `ops` and `asks` Wires.
 import {
+  accessPathOrder,
   atLeast,
   type CardId,
   type DaemonGrants,
@@ -182,7 +183,14 @@ export class AccessTable {
     const next = new Map<CardId, CardAccess>();
     // Duplicate cards leave no authoritative set of audiences.
     for (const card of cards)
-      next.set(card.cardId, next.has(card.cardId) ? { cardId: card.cardId, audiences: [] } : card);
+      next.set(
+        card.cardId,
+        next.has(card.cardId)
+          ? { cardId: card.cardId, audiences: [] }
+          : card.paths
+            ? { ...card, paths: card.paths.toSorted(accessPathOrder) }
+            : card,
+      );
     const changed = changedCards(this.#cards, next, teamDomain !== this.teamDomain);
     if (teamDomain === this.teamDomain && changed.length === 0) return;
     const removed = changed.filter((id) => {

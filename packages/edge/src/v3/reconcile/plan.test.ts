@@ -5,6 +5,7 @@ import {
   PUBLIC_OP_KEY,
   SESSIONS_APP_KEY,
   SESSION_STEP_MS,
+  foreignPaths,
   planDesired,
   routesSite,
   type AccessAppListing,
@@ -343,6 +344,19 @@ describe("planDesired tunnel ingress (K-603, K-1105, K-1623, #348)", () => {
     new Map<string, PlacedTunnel>([
       ["tun-1", { placed: new Map(Object.entries(hosts) as Array<[string, CardId]>), applied }],
     ]);
+
+  it("orders a literal before an equally long public wildcard regardless of listing order", () => {
+    const files = accessApps[0]!;
+    const guest = { ...accessApps[1]!, domain: "t3-vps.example.com/assets/x" };
+    for (const apps of [
+      [files, guest],
+      [guest, files],
+    ])
+      expect(foreignPaths(apps, "t3-vps.example.com")).toEqual([
+        { path: "/assets/x", aud: "aud-guest" },
+        { path: "/assets/*", aud: null },
+      ]);
+  });
 
   it("puts the paths of other applications first, checks private hosts, and leaves public hosts unchecked", () => {
     const result = plan(graph, exposures, T0, "off", { accessApps });

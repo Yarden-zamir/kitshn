@@ -10,6 +10,7 @@ import {
   verifyVisitor,
   ACCESS_TOKEN_HEADER,
 } from "./grants.ts";
+import { withoutAccessCookie } from "./link.ts";
 import type { Exposure } from "./protocol.ts";
 
 type Route = Extract<Exposure, { kind: "tunnel" }>;
@@ -57,10 +58,12 @@ export async function tunnelGate(
     if (rule) {
       // No path application grants a general tunnel or WebSocket session.
       if (req.headers.upgrade || req.method === "CONNECT") return null;
+      const cookie = withoutAccessCookie(req.headers.cookie ?? "");
+      if (cookie) req.headers.cookie = cookie;
+      else delete req.headers.cookie;
+      for (const key of Object.keys(req.headers)) if (key.startsWith("cf-access-")) delete req.headers[key];
       if (rule.aud === null) {
         if (req.method !== "GET" && req.method !== "HEAD") return null;
-        delete req.headers[ACCESS_TOKEN_HEADER];
-        delete req.headers["cf-access-authenticated-user-email"];
       } else {
         const team = access.teamDomain;
         if (!team || typeof token !== "string") return null;
@@ -71,6 +74,7 @@ export async function tunnelGate(
         }).catch(() => null);
         if (!verified || (Array.isArray(verified.payload.aud) && verified.payload.aud.length !== 1))
           return null;
+        req.headers[ACCESS_TOKEN_HEADER] = token;
         if (team !== access.teamDomain || pathRule(access, cardId, hostname, req.url ?? "")?.aud !== rule.aud)
           return null;
       }
