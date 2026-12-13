@@ -86,7 +86,15 @@ const ops = () => (server?.calls ?? []).filter((call) => call.path !== "/op/stat
 const stdin = (text: string): Partial<CliIo> => ({ stdin: async () => text, stdinTTY: false });
 
 describe("kitshn vault list", () => {
-  it("lists the vault cards that the caller sees, with their Room", async () => {
+  it("puts names first in a terminal and keeps the tab-separated columns for pipes", async () => {
+    expect(await cli(["vault", "list"], () => run(null), { stdoutTTY: true })).toBe(EXIT.ok);
+    expect(out).toEqual([
+      "Personal (s-personal)\tHome",
+      "Shared Tokens (s-shared)\tWork",
+      "Flags (v-flags)\tWork",
+    ]);
+    await server?.close();
+    out = [];
     expect(await cli(["vault", "list"], () => run(null))).toBe(EXIT.ok);
     expect(out).toEqual([
       "s-personal\tPersonal\tHome",
@@ -327,6 +335,7 @@ describe("kitshn vault get, set and delete", () => {
     expect(await cli(["vault", "set", "personal", "TOKEN"], () => run({}), stdin("s3cret\r\n"))).toBe(
       EXIT.ok,
     );
+    expect(err).toEqual(["kitshn: set TOKEN in Personal (s-personal)."]);
     expect(ops()[0]?.input).toEqual({ cardId: "s-personal", key: "TOKEN", value: "s3cret", preview: false });
     await server?.close();
     expect(await cli(["vault", "set", "personal", "TOKEN", "--raw"], () => run({}), stdin("two\n\n"))).toBe(
@@ -355,6 +364,7 @@ describe("kitshn vault get, set and delete", () => {
 
   it("delete deletes the key with its preview value", async () => {
     expect(await cli(["vault", "delete", "personal", "TOKEN"], () => run({}))).toBe(EXIT.ok);
+    expect(err).toEqual(["kitshn: deleted TOKEN from Personal (s-personal)."]);
     expect(ops()[0]?.path).toBe("/op/secrets.delete");
     expect(ops()[0]?.input).toEqual({ cardId: "s-personal", key: "TOKEN", preview: false });
   });

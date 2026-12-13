@@ -105,12 +105,12 @@ describe("kitshn clip", () => {
 
   it("clears with --clear and reads no text", async () => {
     expect(
-      await cli(["clip", "--clear", "--to", "box"], () => run({ ok: true, cleared: true }), stdin("x")),
+      await cli(["clip", "--clear", "--to", "p-box"], () => run({ ok: true, cleared: true }), stdin("x")),
     ).toBe(EXIT.ok);
     expect(ops().map((call) => [call.path, call.input])).toEqual([
       ["/op/clipboard.clear", { cardId: "p-box" }],
     ]);
-    expect(err).toEqual(["kitshn: cleared the clipboard of box."]);
+    expect(err).toEqual(["kitshn: cleared the clipboard of box (p-box)."]);
     expect(await cli(["clip", "--clear", "--once"], () => run({}))).toBe(EXIT.usage);
   });
 

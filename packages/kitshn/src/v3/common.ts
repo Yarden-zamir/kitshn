@@ -22,6 +22,15 @@ import type { KeychainStore } from "./vault-cache.ts";
  */
 export const EXIT = { ok: 0, failed: 1, usage: 2, asked: 3, remote: 255 } as const;
 
+const CONTROL_CHARS = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Bidi_Control}]/gu;
+export const safeText = (text: string) => text.replace(CONTROL_CHARS, "?");
+
+/** Keep a copyable id beside a distinct name in human-readable CLI output. */
+export function nameWithId(name: string | undefined, id: string): string {
+  const title = name?.trim();
+  return safeText(title && title !== id ? `${title} (${id})` : id);
+}
+
 /** Bad arguments, which exit 2. `synopsis`: the CLI prints the synopsis of the command after the message. */
 export class UsageError extends CliError {
   readonly synopsis: boolean;
