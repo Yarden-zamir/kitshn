@@ -337,7 +337,30 @@ export function parseChangeSummary(summary: string, graph: Graph): Segment[] {
         return ["Created ", cardPart(parts[2]!), " in ", roomPart(parts[4]!)];
       break;
     case "card.delete":
-      if (parts.length === 3) return [`Deleted ${parts[1]} `, cardPart(parts[2]!)];
+    case "device.revoke":
+    case "machine.join":
+      // These summaries end with the ID, after a name that can span several words.
+      if (parts.length >= 3) {
+        const verb = op === "card.delete" ? "Deleted" : op === "device.revoke" ? "Revoked" : "Joined";
+        return [`${verb} ${parts.slice(1, -1).join(" ")}`];
+      }
+      break;
+    case "card.set_capability":
+    case "card.remove_capability":
+      if (parts.length === 3)
+        return [
+          op === "card.set_capability" ? `Updated ${parts[2]} on ` : `Removed ${parts[2]} from `,
+          cardPart(parts[1]!),
+        ];
+      break;
+    case "card.set_tags":
+      if (parts.length >= 3)
+        return ["Updated tags on ", cardPart(parts[1]!), ` (${parts.slice(2).join(" ")})`];
+      break;
+    case "site.configure":
+    case "proxy.configure":
+    case "actions.configure":
+      if (parts.length === 2) return [`Configured ${op.split(".")[0]} on `, cardPart(parts[1]!)];
       break;
     case "card.set_data":
       if (parts.length >= 2) {

@@ -9,7 +9,8 @@ import { Segmented } from "../primitives/Segmented.tsx";
 import { Tag } from "../primitives/Tag.tsx";
 import { Switch } from "../primitives/Toggle.tsx";
 import { cx } from "../primitives/cx.ts";
-import type { EntityNav } from "../rooms/EntityText.tsx";
+import { cardTitle } from "../rooms/face.ts";
+import { CardChip, type EntityNav } from "../rooms/EntityText.tsx";
 import { typeLabel } from "./env-model.ts";
 import { recipeApps, type RecipesSource } from "./recipes.ts";
 import { envChanges, foldDiff, lineDiff, specText, type DiffLine } from "./recipe-diff.ts";
@@ -142,7 +143,10 @@ export function RecipePanel({ cardId, recipes, graph, nav, now = Date.now() }: R
             label: (
               <>
                 {each.key}
-                <span className="muted"> → {each.cardId ?? "new card"}</span>
+                <span className="muted">
+                  {" "}
+                  → {each.cardId === null ? "new card" : cardTitle(graph, each.cardId)}
+                </span>
               </>
             ),
           }))}
@@ -293,14 +297,8 @@ function Summary({
       <Section title="Card" changed={false}>
         <p className="recipe-card">
           app <code>{app.key}</code> deploys to{" "}
-          {card !== undefined && nav?.onOpenCard ? (
-            <button
-              type="button"
-              className="entity-chip entity-card"
-              onClick={() => nav.onOpenCard?.(card.id)}
-            >
-              {card.id}
-            </button>
+          {card !== undefined ? (
+            <CardChip card={card} nav={nav} />
           ) : (
             <code>{app.cardId ?? "a new card"}</code>
           )}

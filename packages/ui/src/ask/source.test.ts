@@ -22,6 +22,7 @@ describe("toAskView", () => {
       id: "ask-1",
       caller: { id: "claude", name: "claude-laptop", verifier: "token" },
       approver: "Family",
+      approverId: "family",
       card: { id: "riffle", name: "Riffle" },
       room: { id: "home-lab", name: "Home lab" },
       op: "compose.deploy",

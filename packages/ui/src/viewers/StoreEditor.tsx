@@ -17,6 +17,7 @@ import { Tag } from "../primitives/Tag.tsx";
 import { Toast, ToastRegion } from "../primitives/Toast.tsx";
 import { Checkbox, Switch } from "../primitives/Toggle.tsx";
 import { cx } from "../primitives/cx.ts";
+import { cardFace, cardTitle, cardReference } from "../rooms/face.ts";
 import type { EntityNav } from "../rooms/EntityText.tsx";
 import {
   actionsOf,
@@ -351,17 +352,19 @@ export function StoreEditor({ card, stores, run, graph, nav, schedules, runActio
 
   const readers =
     usage === null ? [] : [...new Set([...usage.consumers, ...usage.wanted].map((each) => each.cardId))];
+  const affectedApps = (apps: readonly Consumer[]) =>
+    [...new Set(apps.map((each) => each.cardId))].map((id) => cardReference(graph, id)).join(", ");
   const appChip = (cardId: string, onClick: () => void) =>
     nav?.onOpenCard ? (
       <button type="button" className="entity-chip entity-card" onClick={onClick}>
-        {cardId}
+        {cardTitle(graph, cardId)}
       </button>
     ) : (
-      <strong>{cardId}</strong>
+      <strong>{cardTitle(graph, cardId)}</strong>
     );
 
   return (
-    <section className="store" aria-label={`Secrets & values of ${card.id}`}>
+    <section className="store" aria-label={`Secrets & values of ${cardFace(card).title}`}>
       {usage !== null && (
         <p className="store-readers">
           {readers.length === 0 ? (
@@ -383,7 +386,7 @@ export function StoreEditor({ card, stores, run, graph, nav, schedules, runActio
             {usage.wanted.map((each, at) => (
               <span key={`${each.cardId}.${each.envKey}`}>
                 {at > 0 && ", "}
-                <strong>{each.cardId}</strong> wants <code>{each.envKey}</code>
+                <strong>{cardReference(graph, each.cardId)}</strong> wants <code>{each.envKey}</code>
                 {each.constraint !== each.kind && ` (${each.constraint})`}
               </span>
             ))}{" "}
@@ -455,9 +458,7 @@ export function StoreEditor({ card, stores, run, graph, nav, schedules, runActio
                     (refs.length === 0 ? (
                       <Tag tone="stone">unused</Tag>
                     ) : failing.length > 0 ? (
-                      <Tag tone="coral">
-                        fails {[...new Set(failing.map((each) => each.cardId))].join(", ")}
-                      </Tag>
+                      <Tag tone="coral">fails {affectedApps(failing)}</Tag>
                     ) : ambiguous ? (
                       <Tag tone="warning">ambiguous</Tag>
                     ) : hidden ? (
@@ -595,7 +596,7 @@ export function StoreEditor({ card, stores, run, graph, nav, schedules, runActio
                       <div className={cx("store-guard", broken.length === 0 && "ok")} aria-live="polite">
                         <span>
                           {broken.length > 0
-                            ? `Saving this breaks ${[...new Set(broken.map((each) => each.cardId))].join(", ")}:`
+                            ? `Saving this breaks ${affectedApps(broken)}:`
                             : `Every app that reads ${key} takes this value:`}
                         </span>
                         <ul className="env-checks">
@@ -606,7 +607,7 @@ export function StoreEditor({ card, stores, run, graph, nav, schedules, runActio
                                 each.status === "valid" ? "ok" : each.status === "hidden" ? "idle" : "bad"
                               }
                             >
-                              {each.cardId} · {each.envKey} · {each.constraint}
+                              {cardReference(graph, each.cardId)} · {each.envKey} · {each.constraint}
                               {each.message !== null && ` · ${each.message}`}
                             </li>
                           ))}
@@ -620,9 +621,7 @@ export function StoreEditor({ card, stores, run, graph, nav, schedules, runActio
                         disabled={edit.value === "" && edit.preview === ""}
                         onClick={() => saveEdit(edit)}
                       >
-                        {broken.length > 0
-                          ? `Save anyway · breaks ${[...new Set(broken.map((each) => each.cardId))].join(", ")}`
-                          : "Save"}
+                        {broken.length > 0 ? `Save anyway · breaks ${affectedApps(broken)}` : "Save"}
                       </Button>
                       {previewOverride && (
                         <Button
@@ -714,7 +713,7 @@ export function StoreEditor({ card, stores, run, graph, nav, schedules, runActio
               <ul className="env-impact">
                 {deleting.broken.map((each) => (
                   <li key={`${each.cardId}.${each.envKey}`}>
-                    <strong>{each.cardId}</strong> · <code>{each.envKey}</code>{" "}
+                    <strong>{cardReference(graph, each.cardId)}</strong> · <code>{each.envKey}</code>{" "}
                     <Tag tone="coral">{STATUS[each.status].text}</Tag>
                   </li>
                 ))}

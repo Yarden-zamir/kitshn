@@ -217,7 +217,7 @@ function ActivityRow({ item, open, onToggle, graph, nav, now, cardId }: RowProps
           {card && cardId === null && item.kind !== "change" && <CardChip card={card} nav={nav} />}
         </p>
         <p className="view-row-cause muted">
-          {causeOf(item)} · <time dateTime={new Date(item.at).toISOString()}>{ago(item.at, now)}</time>
+          {causeOf(item, graph)} · <time dateTime={new Date(item.at).toISOString()}>{ago(item.at, now)}</time>
         </p>
       </div>
       <div className="view-row-side">

@@ -237,9 +237,9 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
   const [theme, setTheme] = useState<Theme>(readTheme);
   const [search, setSearch] = useState("");
   const deferredSearch = useDeferredValue(search);
-  const [asks, setAsks] = useState<readonly AskView[]>([]);
+  const [inboxAsks, setAsks] = useState<readonly AskView[]>([]);
   const [myAsks, setMyAsks] = useState<readonly AskView[]>([]);
-  const [askToast, setAskToast] = useState<AskView | null>(null);
+  const [toastId, setToastId] = useState<string | null>(null);
   const [openCard, setOpenCard] = useState<CardId | null>(null);
   /** The selected cards on the map. 2 or more open the Group Detail panel in the slot of the card panel. */
   const [selection, setSelection] = useState<ReadonlySet<CardId>>(NO_CARDS);
@@ -348,7 +348,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
       return;
     }
     setAsks(list);
-    if (announce !== null) setAskToast(list.find((ask) => ask.id === announce) ?? null);
+    if (announce !== null) setToastId(announce);
   };
   useLayoutEffect(() => {
     onEventRef.current = (event: LiveEvent) => {
@@ -467,7 +467,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
     closePanel();
     setOpenCard(null);
     setSelection(NO_CARDS);
-    setAskToast(null);
+    setToastId(null);
   };
 
   const snapshot = store.snapshot;
@@ -605,6 +605,22 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
   );
 
   const editedMember = memberEdit === null ? undefined : ready?.members.get(memberEdit);
+  // A queued Ask can predate the map's display name. Keep the Worker's review and command intact.
+  const asks = useMemo(
+    () =>
+      inboxAsks.map((ask) => {
+        const member = ready?.members.get(ask.caller.id);
+        if (!member || ask.caller.name === member.name) return ask;
+        if (
+          ask.caller.name !== member.id &&
+          (member.kind !== "leaf" || ask.caller.name !== member.externalId)
+        )
+          return ask;
+        return { ...ask, caller: { ...ask.caller, name: member.name } };
+      }),
+    [inboxAsks, ready],
+  );
+  const askToast = asks.find((ask) => ask.id === toastId);
   const whoAsks = useMemo(() => [...asks, ...myAsks], [asks, myAsks]);
 
   /** What `+` of the topbar and the palette create. */
@@ -1262,7 +1278,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
         )}
 
         {askToast && !inboxOpen && (
-          <AskToast ask={askToast} onOpen={openInbox} onDismiss={() => setAskToast(null)} />
+          <AskToast ask={askToast} onOpen={openInbox} onDismiss={() => setToastId(null)} />
         )}
         {loginPrompt && <LoginDialog prompt={loginPrompt} />}
         {store.notice !== null && (

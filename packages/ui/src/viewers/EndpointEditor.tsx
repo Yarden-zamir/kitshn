@@ -9,6 +9,7 @@ import { Icon } from "../primitives/Icons.tsx";
 import { Tag } from "../primitives/Tag.tsx";
 import { Checkbox, Switch } from "../primitives/Toggle.tsx";
 import { GateTag, gateSentence } from "../rooms/ActionGate.tsx";
+import { cardFace } from "../rooms/face.ts";
 import { cardOpGate, worstGate, type GateOptions } from "../rooms/impact.ts";
 import { Pick, storeOptions } from "./ActiveSiteParts.tsx";
 import {
@@ -138,7 +139,7 @@ export function EndpointEditor({ card, graph, viewer, now, endpoints, gateOption
     config?.grantedBy === undefined ? undefined : graph.members.get(config.grantedBy as MemberId);
 
   return (
-    <section className="ep" aria-label={`Proxy ${card.id}`}>
+    <section className="ep" aria-label={`Proxy ${cardFace(card).title}`}>
       <div className="ep-group">
         <div className="ep-head">
           <Icon name="plug" />

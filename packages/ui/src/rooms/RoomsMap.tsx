@@ -161,7 +161,7 @@ import {
 import { FOLDER_SIZE_PRESETS, displayOf, resizeTile, sizeKey, tileSpan } from "./display.ts";
 import { FolderFace, FolderTile, GhostTile, RoomCard } from "./RoomCard.tsx";
 import { addressUrl } from "../viewers/AddressPill.tsx";
-import { cardFace } from "./face.ts";
+import { cardFace, cardTitle } from "./face.ts";
 import { movesOf, organize, organizeGate } from "./organize.ts";
 import type { RoomsSnapshot } from "./source.ts";
 import { moveCards, type MoveOptions, type useRooms } from "./store.ts";
@@ -914,10 +914,7 @@ export function RoomsMap(props: RoomsMapProps) {
   }, [graph, boxes, laidOut, allMoves, actionPlan]);
   /** The mark of each card, Folder and Room that a change under way touches in place (a delete, a rename, access). */
   const marks = useMemo(() => {
-    const byTarget = pendingMarks(actions, (cardId) => {
-      const card = graph.cards.get(cardId);
-      return card ? cardFace(card).title : cardId;
-    });
+    const byTarget = pendingMarks(actions, (cardId) => cardTitle(graph, cardId));
     for (const [key, mark] of actionPlan.created) byTarget.set(key, mark);
     return byTarget;
   }, [actions, graph, actionPlan]);
@@ -958,7 +955,11 @@ export function RoomsMap(props: RoomsMapProps) {
   const override = useMemo<Highlight | null>(
     () =>
       spotlight != null && graph.cards.has(spotlight)
-        ? { label: spotlight, cards: new Map([[spotlight, null]]), rooms: new Set<RoomId>() }
+        ? {
+            label: cardTitle(graph, spotlight),
+            cards: new Map([[spotlight, null]]),
+            rooms: new Set<RoomId>(),
+          }
         : search.trim() !== ""
           ? searchReach(graph, search)
           : null,
@@ -2799,15 +2800,14 @@ export function RoomsMap(props: RoomsMapProps) {
     return spot.kind === "tier" && targetKey(spot.target) === targetKey(target) ? spot.level : null;
   };
 
-  const copyAddress = (address: string) => {
-    const url = addressUrl(address) ?? address;
+  const copy = (text: string) => {
     if (!navigator.clipboard) {
       store.setNotice("This browser gives no clipboard to the page.");
       return;
     }
-    navigator.clipboard.writeText(url).then(
-      () => store.setNotice(`Copied ${url}.`),
-      (error: unknown) => store.setNotice(`Could not copy ${url}: ${String(error)}`),
+    navigator.clipboard.writeText(text).then(
+      () => store.setNotice(`Copied ${text}.`),
+      (error: unknown) => store.setNotice(`Could not copy ${text}: ${String(error)}`),
     );
   };
   /** A drag from outside the page directly over the map (not a portaled menu or dialog): no kitshn drag runs. */
@@ -2864,12 +2864,13 @@ export function RoomsMap(props: RoomsMapProps) {
       { id: "access", label: "Access Matrix", onSelect: () => setMatrix(cardTarget(card.id)) },
       { id: "move", label: "Move to…", onSelect: () => setMoving(card.id) },
       ...historyItem({ cardId: card.id }),
+      { id: "copy-id", label: "Copy card ID", onSelect: () => copy(card.id) },
       {
         id: "copy",
         label: "Copy address",
         disabled: address === null,
         onSelect: () => {
-          if (address !== null) copyAddress(address);
+          if (address !== null) copy(addressUrl(address) ?? address);
         },
       },
       {
@@ -2906,6 +2907,7 @@ export function RoomsMap(props: RoomsMapProps) {
         ]),
     { id: "focus", label: "Focus", onSelect: () => focusRoom(box) },
     ...historyItem({ roomId: box.room.id }),
+    { id: "copy-id", label: "Copy Room ID", onSelect: () => copy(box.room.id) },
     {
       id: "folder",
       label: "New folder",
@@ -2954,6 +2956,7 @@ export function RoomsMap(props: RoomsMapProps) {
       { id: "access", label: "Access Matrix", onSelect: () => setMatrix(roomTarget(folder.id)) },
       { id: "rename", label: "Rename", onSelect: () => startRename(folder.id) },
       ...historyItem({ roomId: folder.id }),
+      { id: "copy-id", label: "Copy Folder ID", onSelect: () => copy(folder.id) },
       {
         id: "move",
         label: "Move to…",
