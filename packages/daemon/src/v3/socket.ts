@@ -391,7 +391,12 @@ class PluginSession {
     }
     const name = message.plugin;
     const visiblePeers = (peers: Registered["peers"]) =>
-      name === "t3" ? peers : peers.map(({ machineName: _, ...peer }) => peer);
+      name === "t3"
+        ? peers
+        : peers.map((entry) => {
+            const { machineName: _, ...peer } = entry;
+            return peer;
+          });
     this.#name = name;
     const scope = externalCapability(name);
     const own = new Set(
