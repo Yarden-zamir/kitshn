@@ -284,13 +284,14 @@ describe("kitshn run", () => {
     expect(lines).toContain("kitshn: the command failed: spawn nope ENOENT");
   });
 
-  it("refuses --timeout without --json, which only a wait on kitshn reads", async () => {
-    for (const argv of [
+  it.each(
+    [
       ["run", "box", "--timeout", "5", "--", "ls"],
       ["run", "box", "--json", "--detach", "--timeout", "5", "--", "ls"],
       ["do", "web", "restart", "--timeout", "5"],
-    ])
-      expect(await cli(argv, () => run(null), null)).toBe(EXIT.usage);
+    ].map((argv) => ({ argv })),
+  )("refuses --timeout without a JSON wait $argv", async ({ argv }) => {
+    expect(await cli(argv, () => run(null), null)).toBe(EXIT.usage);
     expect(lines.at(-1)).toContain("--timeout goes with --json");
     expect(server!.calls).toEqual([]);
   });

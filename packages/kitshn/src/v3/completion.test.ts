@@ -40,11 +40,12 @@ afterEach(async () => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-const has = (program: string) => spawnSync(program, ["-c", "exit 0"]).status === 0;
+const shells = ["zsh", "bash", "fish"] as const;
+const installed = new Set(shells.filter((shell) => spawnSync(shell, ["-c", "exit 0"]).status === 0));
 
 describe("kitshn completion <shell>", () => {
   it("prints a script that calls kitshn __complete, and that each shell parses", async () => {
-    for (const shell of ["zsh", "bash", "fish"] as const) {
+    for (const shell of shells) {
       const out: string[] = [];
       expect(
         await runCli(["completion", shell], {
@@ -57,7 +58,7 @@ describe("kitshn completion <shell>", () => {
       ).toBe(EXIT.ok);
       expect(out.join("\n")).toBe(completionScript(shell));
       expect(completionScript(shell)).toContain(`__complete --shell ${shell} --`);
-      if (!has(shell)) continue;
+      if (!installed.has(shell)) continue;
       const file = join(dir, `kitshn.${shell}`);
       writeFileSync(file, completionScript(shell));
       const parsed = spawnSync(shell, ["-n", file], { encoding: "utf8" });
@@ -81,33 +82,36 @@ describe("kitshn completion <shell>", () => {
     return spawnSync(shell, ["-c", script], { encoding: "utf8", cwd: dir });
   };
 
-  it.skipIf(!has("bash"))("quotes each name in bash, so a name never runs as code or splits on Enter", () => {
-    const names = ["list", "my room", "$(touch PWNED)", "a;touch PWNED2", ":files"];
-    const ran = runScript(
-      "bash",
-      `:nospace\n${names.join("\n")}\n`,
-      ["COMP_WORDS=(kitshn vault ''); COMP_CWORD=2", "_kitshn"],
-      [
-        `printf '%s\\n' "\${COMPREPLY[@]}"`,
-        // What Enter runs: each completed word, as the shell reads it back.
-        `for word in "\${COMPREPLY[@]}"; do eval "printf '<%s>\\n' $word"; done`,
-      ],
-    );
-    expect(ran.stderr).toBe("");
-    const lines = ran.stdout.trim().split("\n");
-    expect(lines.slice(0, 5)).toEqual([
-      "list",
-      "my\\ room",
-      "\\$\\(touch\\ PWNED\\)",
-      "a\\;touch\\ PWNED2",
-      ":files",
-    ]);
-    expect(lines.slice(5)).toEqual(names.map((name) => `<${name}>`));
-    expect(readdirSync(dir)).not.toContain("PWNED");
-    expect(readdirSync(dir)).not.toContain("PWNED2");
-  });
+  it.skipIf(!installed.has("bash"))(
+    "quotes each name in bash, so a name never runs as code or splits on Enter",
+    () => {
+      const names = ["list", "my room", "$(touch PWNED)", "a;touch PWNED2", ":files"];
+      const ran = runScript(
+        "bash",
+        `:nospace\n${names.join("\n")}\n`,
+        ["COMP_WORDS=(kitshn vault ''); COMP_CWORD=2", "_kitshn"],
+        [
+          `printf '%s\\n' "\${COMPREPLY[@]}"`,
+          // What Enter runs: each completed word, as the shell reads it back.
+          `for word in "\${COMPREPLY[@]}"; do eval "printf '<%s>\\n' $word"; done`,
+        ],
+      );
+      expect(ran.stderr).toBe("");
+      const lines = ran.stdout.trim().split("\n");
+      expect(lines.slice(0, 5)).toEqual([
+        "list",
+        "my\\ room",
+        "\\$\\(touch\\ PWNED\\)",
+        "a\\;touch\\ PWNED2",
+        ":files",
+      ]);
+      expect(lines.slice(5)).toEqual(names.map((name) => `<${name}>`));
+      expect(readdirSync(dir)).not.toContain("PWNED");
+      expect(readdirSync(dir)).not.toContain("PWNED2");
+    },
+  );
 
-  it.skipIf(!has("bash"))(
+  it.skipIf(!installed.has("bash"))(
     "quotes hostile remote machine names in bash even in the :files branch (cp)",
     () => {
       writeFileSync(join(dir, "local.txt"), "ok");
@@ -127,7 +131,7 @@ describe("kitshn completion <shell>", () => {
     },
   );
 
-  it.skipIf(!has("zsh"))(
+  it.skipIf(!installed.has("zsh"))(
     "escapes backslashes and colons for _describe in zsh, and reads the header apart",
     () => {
       const ran = runScript(

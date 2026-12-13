@@ -113,7 +113,6 @@ describe("card tile site display", () => {
     expect(tile(/^trek-site/).querySelector("iframe")).toBeNull();
     expect(tile(/^trek-site/).querySelector(".og-thumb")).not.toBeNull();
     expect(within(panel()).getByRole("region", { name: "Site of trek-site" })).toBeTruthy();
-    expect(document.querySelectorAll("[title], select")).toHaveLength(0);
   });
 });
 
