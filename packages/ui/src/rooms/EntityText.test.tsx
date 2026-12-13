@@ -52,6 +52,9 @@ describe("EntityText and ChangeSummary", () => {
       "Granted sam CONTROL on minecraft",
     );
     expect(formatChangeText("room.create Games", g)).toBe("Created Room Games");
+    expect(formatChangeText("member.attest Fix room:games · T3 on Kitchen", g)).toBe(
+      "Identified caller Fix room:games · T3 on Kitchen",
+    );
     expect(formatChangeText("ask.answer 550e8400-e29b-41d4-a716-446655440000 1h", g)).toBe(
       "Approved a request (1h)",
     );

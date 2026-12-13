@@ -413,6 +413,9 @@ export function parseChangeSummary(summary: string, graph: Graph): Segment[] {
     }
     case "wire.delete":
       return ["Removed access grant"];
+    case "member.attest":
+      if (parts.length >= 2) return [`Identified caller ${parts.slice(1).join(" ")}`];
+      break;
     case "member.set":
       if (parts.length >= 2) return ["Updated Member ", memberPart(parts[1]!)];
       break;
