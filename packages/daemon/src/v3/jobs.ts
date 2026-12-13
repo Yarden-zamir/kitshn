@@ -312,6 +312,7 @@ export class JobHandle {
 
 export class Jobs {
   readonly #running = new Map<JobId, JobHandle>();
+  readonly #pending = new Set<JobId>();
   readonly #root: string;
   readonly #now: () => number;
 
@@ -436,6 +437,7 @@ export class Jobs {
 
   #report(jobId: JobId, folder: string) {
     if (existsSync(join(folder, "acknowledged"))) return;
+    this.#pending.add(jobId);
     const exit = readJson<ShimExit>(join(folder, JOB_FILES.exit));
     if (exit !== null) this.options.report(jobId, statusOf(exit));
   }
@@ -444,8 +446,10 @@ export class Jobs {
   acknowledge(jobId: JobId) {
     const folder = this.folder(jobId);
     try {
-      if (readJson<ShimExit>(join(folder, JOB_FILES.exit))?.jobId === jobId)
+      if (readJson<ShimExit>(join(folder, JOB_FILES.exit))?.jobId === jobId) {
         writeFileSync(join(folder, "acknowledged"), "");
+        this.#pending.delete(jobId);
+      }
     } catch {
       this.options.log("Cannot save a Job receipt. The daemon will send the exit again.");
     }
@@ -509,12 +513,14 @@ export class Jobs {
 
   /**
    * At start: connects to every shim that still runs, and settles the rest. A shim that is gone with no end makes its
-   * Job `lost`, and so does a Session that was open when the daemon stopped. Old folders that kitshn heard go.
+   * Job `lost`, and so does a Session that was open when the daemon stopped. Only the hourly cleanup needs
+   * metadata from acknowledged Jobs. Reading thousands of those files can delay a Windows restart by seconds.
    */
   async recover(): Promise<void> {
     if (!existsSync(this.#root)) return;
     for (const name of readdirSync(this.#root)) {
       const folder = join(this.#root, name);
+      if (existsSync(join(folder, "acknowledged"))) continue;
       const jobId = this.#jobIdOf(folder);
       if (jobId === null) {
         // A shim that never answered: its start failed and kitshn heard that from the caller.
@@ -546,24 +552,20 @@ export class Jobs {
       this.options.log(`the Job ${jobId} is lost: its Session was open when the daemon stopped`);
       this.#report(jobId, folder);
     }
-    this.prune();
   }
 
   /** Resend after reconnect and periodically, even if an acknowledgement alone was lost. */
   flushReports() {
-    if (!existsSync(this.#root)) return;
-    for (const name of readdirSync(this.#root)) {
-      const folder = join(this.#root, name);
-      if (!existsSync(join(folder, JOB_FILES.exit)) || existsSync(join(folder, "acknowledged"))) continue;
-      const jobId = this.#jobIdOf(folder);
-      if (jobId !== null) this.#report(jobId, folder);
-    }
+    for (const jobId of this.#pending) this.#report(jobId, this.folder(jobId));
   }
 
   /** Drops the folders of Jobs that ended more than `JOB_KEEP_MS` ago and that kitshn heard. */
-  prune() {
+  async prune() {
     if (!existsSync(this.#root)) return;
+    let count = 0;
     for (const name of readdirSync(this.#root)) {
+      // Let heartbeats and incoming sessions run between batches, including on slow disks.
+      if (++count % 16 === 0) await new Promise<void>((resolve) => setImmediate(resolve));
       const folder = join(this.#root, name);
       const exit = readJson<ShimExit>(join(folder, JOB_FILES.exit));
       if (

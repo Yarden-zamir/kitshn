@@ -27,6 +27,7 @@ import {
   redeemOverLink,
   wsTransport,
   FAST_RETRY_MS,
+  FAST_RETRY_WINDOW_MS,
   nextConnectDelay,
 } from "./connect.ts";
 import { MachinePolicy } from "./policy.ts";
@@ -793,17 +794,22 @@ describe("/connect offline drops (protocol 4.2)", () => {
 });
 
 describe("connectLoop retry delays", () => {
-  it("waits at most 3 s while a fresh machine waits for its first accepted, then backs off to 60 s", () => {
-    const delays = (fast: boolean) => {
+  it("keeps trying through a short outage, then backs off when no connection was accepted", () => {
+    const delays = (remainingMs: number) => {
       const out: number[] = [];
       let delay = 1000;
-      for (let tries = 0; tries < 8; tries++) out.push((delay = nextConnectDelay(delay, 0, fast)));
+      for (let tries = 0; tries < 8; tries++) {
+        delay = nextConnectDelay(delay, 0, remainingMs);
+        remainingMs -= delay;
+        out.push(delay);
+      }
       return out;
     };
-    expect(delays(true)).toEqual([2000, 3000, 3000, 3000, 3000, 3000, 3000, 3000]);
-    expect(delays(false)).toEqual([2000, 4000, 8000, 16000, 32000, 60000, 60000, 60000]);
+    expect(delays(FAST_RETRY_WINDOW_MS)).toEqual([2000, 3000, 3000, 3000, 3000, 3000, 3000, 3000]);
+    expect(delays(5000)).toEqual([2000, 3000, 6000, 12000, 24000, 48000, 60000, 60000]);
+    expect(delays(0)).toEqual([2000, 4000, 8000, 16000, 32000, 60000, 60000, 60000]);
     // A connection that held for a minute was healthy: the next try starts fast again.
-    expect(nextConnectDelay(60_000, 61_000, false)).toBe(1000);
+    expect(nextConnectDelay(60_000, 61_000, FAST_RETRY_WINDOW_MS)).toBe(1000);
     expect(FAST_RETRY_MS).toBe(3000);
   });
 });
