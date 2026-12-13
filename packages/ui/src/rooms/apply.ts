@@ -217,6 +217,7 @@ export function applyCall(snapshot: RoomsSnapshot, call: Call, newId: string): R
     case "command.status":
     case "ask.read":
     case "change.undo":
+    case "card.stage_icon":
     case "machine.join":
       return snapshot;
   }

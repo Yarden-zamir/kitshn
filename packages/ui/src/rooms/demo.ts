@@ -1377,6 +1377,9 @@ export function demoRoomsSource({
         return found ? cardFace(found).address : null;
       }, wait),
     ),
+    async stageIcon(_cardId, file) {
+      return "image:" + URL.createObjectURL(file);
+    },
     async upload() {
       // The demo keeps no bytes: the card shows the upload state, and the panel previews the file locally.
       await wait();

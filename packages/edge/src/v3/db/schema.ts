@@ -809,6 +809,11 @@ const MIGRATIONS: ReadonlyArray<ReadonlyArray<string | ((sql: SqlStorage) => voi
     "ALTER TABLE cards ADD COLUMN icon TEXT",
     "UPDATE cards SET icon = legacy_icon WHERE legacy_icon IS NOT NULL",
     "ALTER TABLE cards DROP COLUMN legacy_icon",
+    // Move explicit shared map choices once. Never replace an existing card icon or read malformed entries.
+    `UPDATE cards SET icon = CASE json_extract(d.value, '$.iconMode') WHEN 'type' THEN 'builtin' ELSE 'favicon' END
+      FROM ui_layout l, json_each(l.body, '$.display') d
+      WHERE l.scope = 'map' AND d.key = 'card:' || cards.id AND cards.icon IS NULL
+        AND CASE WHEN d.type = 'object' THEN json_extract(d.value, '$.iconMode') IN ('type','favicon') ELSE 0 END`,
     TABLES.card_icons,
     "CREATE INDEX card_icons_card ON card_icons (card_id)",
   ],

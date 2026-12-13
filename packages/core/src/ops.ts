@@ -8,6 +8,7 @@ import {
   BUILT_IN_CAPABILITIES,
   CARD_ICON_COLORS,
   CARD_ICON_TYPES,
+  CARD_ICON_SYMBOLS,
   CARD_TAGS,
   EXTERNAL_PREFIX,
   PLACE_INGRESSES,
@@ -117,7 +118,6 @@ const NewCapabilities = Schema.Record(Schema.String, CapabilityConfig).check(
   ),
 );
 const Notes = Schema.String.check(Schema.isMaxLength(4000));
-const graphemes = new Intl.Segmenter("en", { granularity: "grapheme" });
 const CardIcon = Schema.NullOr(
   Schema.String.check(
     Schema.makeFilter(
@@ -126,20 +126,13 @@ const CardIcon = Schema.NullOr(
         if (value.startsWith("image:")) return ID_PATTERN.test(value.slice(6));
         if (value.startsWith("emoji:")) {
           const emoji = value.slice(6);
-          return (
-            emoji.length <= 64 &&
-            emoji.trim() !== "" &&
-            !/[\p{Cc}\p{Cs}\p{Bidi_Control}]/u.test(emoji) &&
-            graphemes.segment(emoji).containing(0)?.segment === emoji
-          );
+          return emoji.length <= 64 && /^\p{RGI_Emoji}$/v.test(emoji);
         }
         const [kind, name, color, extra] = value.split(":", 4);
         return (
           kind === "symbol" &&
           extra === undefined &&
-          name !== undefined &&
-          name.length <= 32 &&
-          /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name) &&
+          CARD_ICON_SYMBOLS.some((each) => each === name) &&
           CARD_ICON_COLORS.some((each) => each === color)
         );
       },
@@ -286,7 +279,7 @@ export const kernelOps = {
       ),
     ),
     output: Changed,
-    description: `Set the name, icon or notes of a card. For icon, use null for Automatic, builtin, favicon, emoji:🌱 (one grapheme), the image ID from card.stage_icon or symbol:cloud:blue (a lowercase kebab name up to 32 characters and one of ${CARD_ICON_COLORS.join(", ")}).`,
+    description: `Set the name, icon or notes of a card. For icon, use null for Automatic, builtin, favicon, emoji:🌱 (one grapheme), the image ID from card.stage_icon or symbol:cloud:blue (one of ${CARD_ICON_SYMBOLS.join(", ")} and one of ${CARD_ICON_COLORS.join(", ")}).`,
     ask: { text: "change the card {cardId}:[ name {name}][ icon {icon}][ notes {notes}]" },
   }),
   "card.set_capability": defineOp({

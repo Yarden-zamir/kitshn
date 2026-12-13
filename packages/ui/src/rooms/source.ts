@@ -136,6 +136,7 @@ export interface RoomsSource {
   readonly stores: StoresSource;
   /** The compiled recipes that production deploys stored. */
   readonly recipes: RecipesSource;
+  readonly stageIcon: (cardId: CardId, file: File) => Promise<string>;
   /** Uploads the bytes of a `file` or `site` card (`files.publish`). */
   readonly upload: (cardId: CardId, file: File) => Promise<void>;
   /** The metadata of each card's web address, cached for the page. */
@@ -274,6 +275,30 @@ export const httpRoomsSource: RoomsSource = {
   endpoints: httpEndpoints,
   async linkRepo(cardId, repo) {
     pluginData(await callPluginOpWithPasskey("github.link_repo", { cardId, repo }));
+  },
+  async stageIcon(cardId, file) {
+    const base64 = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result).split(",")[1] ?? "");
+      reader.onerror = () => reject(reader.error);
+      reader.readAsDataURL(file);
+    });
+    const result = await callPluginOpWithPasskey("card.stage_icon", {
+      cardId,
+      contentType: file.type,
+      base64,
+    });
+    if (!result.ok)
+      throw new Error(
+        "askId" in result ? "Upload requested. After approval, save this image again." : result.error.message,
+      );
+    if (
+      !isRecord(result.data) ||
+      typeof result.data.icon !== "string" ||
+      !result.data.icon.startsWith("image:")
+    )
+      throw new Error("Kitshn did not return an image.");
+    return result.data.icon;
   },
   async upload(cardId, file) {
     const input = {

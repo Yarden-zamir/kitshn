@@ -78,6 +78,20 @@ export interface CardLink {
   readonly config: JsonObject;
 }
 
+export const CARD_ICON_SYMBOLS = [
+  "bolt",
+  "globe",
+  "cloud",
+  "bot",
+  "game",
+  "sun",
+  "stack",
+  "database",
+  "machine",
+  "branch",
+  "key",
+  "box",
+] as const;
 export const CARD_ICON_TYPES = ["image/png", "image/jpeg", "image/webp"] as const;
 export const CARD_ICON_COLORS = ["yellow", "green", "blue", "pink", "orange", "violet"] as const;
 

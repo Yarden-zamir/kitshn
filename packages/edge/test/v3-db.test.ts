@@ -284,9 +284,26 @@ describe("migrateV3", () => {
     withDbAt(17, (sql, storage) => {
       store.putBlob(sql, { id: "old", contentType: "image/png", bytes: new Uint8Array([1]).buffer });
       putCard(sql, { ...fixture("app"), icon: "old" });
+      for (const id of ["type", "website", "ignored"]) putCard(sql, fixture(id));
+      sql.exec(
+        "INSERT INTO ui_layout VALUES ('map',?)",
+        JSON.stringify({
+          display: {
+            "card:app": { iconMode: "type" },
+            "card:type": { iconMode: "type" },
+            "card:website": { iconMode: "favicon" },
+            "card:ignored": "text",
+          },
+        }),
+      );
       expect(() => sql.exec("UPDATE cards SET icon='builtin' WHERE id='app'")).toThrow("FOREIGN KEY");
       migrateV3(storage);
       expect(getCard(sql, "app")?.icon).toBe("old");
+      expect(["type", "website", "ignored"].map((id) => getCard(sql, id)?.icon)).toEqual([
+        "builtin",
+        "favicon",
+        null,
+      ]);
       sql.exec("UPDATE cards SET icon='builtin' WHERE id='app'");
       expect(getCard(sql, "app")?.icon).toBe("builtin");
       expect(store.getBlob(sql, "old")?.bytes.byteLength).toBe(1);

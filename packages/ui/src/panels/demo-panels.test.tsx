@@ -425,7 +425,7 @@ describe("Settings", () => {
     const panel = await openPanel("Settings");
     const display = within(panel).getByRole("region", { name: "Map and display" });
     const favicons = within(display).getByRole("switch", {
-      name: "Show site favicons on tiles",
+      name: "Show favicons for automatic icons",
     }) as HTMLInputElement;
     expect(favicons.checked).toBe(true);
     await userEvent.click(favicons);
@@ -471,7 +471,7 @@ describe("Settings", () => {
     await userEvent.click(within(panel).getByRole("button", { name: "Close" }));
     const again = await openPanel("Settings");
     expect(
-      (within(again).getByRole("switch", { name: "Show site favicons on tiles" }) as HTMLInputElement)
+      (within(again).getByRole("switch", { name: "Show favicons for automatic icons" }) as HTMLInputElement)
         .checked,
     ).toBe(false);
     expect(within(again).getByRole("button", { name: "Hand" }).getAttribute("aria-pressed")).toBe("true");

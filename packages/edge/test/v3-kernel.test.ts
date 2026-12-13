@@ -3774,7 +3774,7 @@ describe("card icons", () => {
     expect((await request(object, "ana", path(first))).status).toBe(404);
     await undo(deleted.body);
     expect((await request(object, "ana", path(first))).status).toBe(200);
-    for (const icon of ["builtin", "favicon", "symbol:bell:yellow", "emoji:👨‍👩‍👧", null]) {
+    for (const icon of ["builtin", "favicon", "symbol:bolt:yellow", "emoji:👨‍👩‍👧", null]) {
       expect((await set(icon)).body.ok).toBe(true);
       expect(await inDb(object, (sql) => getCard(sql, "vault")?.icon)).toBe(icon);
       expect((await request(object, "ana", path(first))).status).toBe(404);

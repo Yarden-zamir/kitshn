@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { CardIconPicker } from "./CardIconPicker.tsx";
 import { capabilityCard } from "./capability-card.ts";
-import { ICON_COLORS, ICON_SYMBOLS } from "./icon-choices.ts";
+import { CARD_ICON_COLORS as ICON_COLORS, CARD_ICON_SYMBOLS as ICON_SYMBOLS } from "@kitshn/core/client";
 import { ALLOW, type Gate } from "./impact.ts";
 import { createSiteMetaStore } from "./site-meta.ts";
 
@@ -53,11 +53,11 @@ describe("CardIconPicker", () => {
     const { onSave, fetchMeta } = open(null, true);
     await screen.findByText("Deployment icon");
     expect((button("Save icon") as HTMLButtonElement).disabled).toBe(true);
-    await userEvent.click(button(/^Website favicon/));
-    expect(screen.getByText("Built-in symbol", { selector: "small" })).toBeTruthy();
+    expect((button(/^Website favicon/) as HTMLButtonElement).disabled).toBe(true);
     await userEvent.click(button("Refresh"));
     expect(fetchMeta).toHaveBeenLastCalledWith("a/b", true);
     await screen.findByText("Website favicon", { selector: "small" });
+    await userEvent.click(button(/^Website favicon/));
     expect(document.querySelectorAll('img[src="/api/cards/a%2Fb/favicon?v=2"]')).toHaveLength(3);
     await save();
     expect(onSave).toHaveBeenCalledWith("favicon");

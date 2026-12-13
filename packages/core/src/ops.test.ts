@@ -1,5 +1,6 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
 import type { CardId, Level, MemberId, RoomId, Wire } from "./model.ts";
+import { CARD_ICON_SYMBOLS, CARD_ICON_COLORS } from "./card.ts";
 import { renderAsk } from "./ask.ts";
 import { CAPABILITY_CONFIG_MAX_CHARS } from "./capability-config.ts";
 import { decodeOpInput, isOpName, kernelOps, opNames, type OpInput, type OpName } from "./ops.ts";
@@ -120,8 +121,7 @@ describe("OpRegistry", () => {
       "emoji:👩🏽‍💻",
       "emoji:🇮🇱",
       "emoji:1️⃣",
-      ...["yellow", "green", "blue", "pink", "orange", "violet"].map((color) => "symbol:cloud-2:" + color),
-      "symbol:" + "a".repeat(32) + ":green",
+      ...CARD_ICON_SYMBOLS.flatMap((name) => CARD_ICON_COLORS.map((color) => "symbol:" + name + ":" + color)),
     ])
       expect(decode(icon).icon).toBe(icon);
     for (const icon of [
@@ -132,6 +132,8 @@ describe("OpRegistry", () => {
       "image:other:id",
       "emoji:",
       "emoji: ",
+      "emoji:a",
+      "symbol:missing:blue",
       "emoji:\r\n",
       "emoji:😭😭",
       "symbol:Bad:green",

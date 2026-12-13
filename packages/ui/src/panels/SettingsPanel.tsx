@@ -155,7 +155,7 @@ function DisplaySection({ theme, onTheme }: Pick<SettingsPanelProps, "theme" | "
       <h3>Map & display</h3>
       <p className="muted">These stay in this browser only.</p>
       <Switch
-        label="Show site favicons on tiles"
+        label="Show favicons for automatic icons"
         checked={prefs.favicons}
         onChange={(event) => change({ favicons: event.target.checked })}
       />

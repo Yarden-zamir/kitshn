@@ -59,6 +59,12 @@ describe("card address", () => {
   const address = (config: object) => cardFace(card(config)).address;
 
   it("reads the fields of native v3 cards in the order of the Worker's site meta", () => {
+    const mixed = capabilityCard({
+      id: "app",
+      roomId: "r",
+      capabilities: { workload: { driver: "site" }, "external:t3": { hostname: "plugin.example.com" } },
+    });
+    expect(cardFace(mixed).address).toBe("plugin.example.com");
     expect(address({ hostname: "a.example.com" })).toBe("a.example.com");
     expect(address({ hostnames: [" b.example.com ", "c.example.com"] })).toBe("b.example.com");
     expect(address({ url: "https://d.example.com/x", hostname: "a.example.com" })).toBe(

@@ -2,6 +2,7 @@ import { integrationLooks } from "@kitshn/core/plugin-names";
 // The face of a card (plugin capability 1). Its own module, so the ask route reads card titles without the map code.
 import {
   PLACE_EDGE_ID,
+  addressConfigs,
   cardLook,
   externalPluginOf,
   lookConfig,
@@ -113,7 +114,10 @@ export function cardFace(card: Card): CardFace {
     icon: iconOf(text(body.icon), lookOf(card)),
     // place-edge is Cloudflare itself: always online, with no daemon to report a status.
     status: card.id === PLACE_EDGE_ID ? "online" : statusOf(text(body.status) ?? text(v2?.status)),
-    address: addressOf(body, v2),
+    address:
+      addressConfigs(card)
+        .map((config) => addressOf(config, isRecord(config.v2) ? config.v2 : null))
+        .find((address) => address !== null) ?? null,
   };
 }
 

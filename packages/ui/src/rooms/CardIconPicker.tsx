@@ -8,9 +8,10 @@ import { Icon } from "../primitives/Icons.tsx";
 import { Segmented } from "../primitives/Segmented.tsx";
 import { GateTag } from "./ActionGate.tsx";
 import { cardFace } from "./face.ts";
-import { ICON_COLORS, ICON_SYMBOLS } from "./icon-choices.ts";
+import { CARD_ICON_COLORS as ICON_COLORS, CARD_ICON_SYMBOLS as ICON_SYMBOLS } from "@kitshn/core/client";
 import type { Gate } from "./impact.ts";
-import { glyph } from "./RoomCard.tsx";
+import { glyph, iconUrl, faviconUrl } from "./CardMark.tsx";
+import { CARD_ICON_TYPES as IMAGE_TYPES } from "@kitshn/core/client";
 import { readyMeta, useSiteMeta, type SiteMetaStore } from "./site-meta.ts";
 import "./card-icon-picker.css";
 
@@ -22,7 +23,6 @@ interface CardIconPickerProps {
   readonly onSave: (choice: string | null | File) => Promise<void>;
 }
 
-const IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp"];
 const MAX_KIB = 100;
 const modes = [
   { value: "auto", label: "Automatic" },
@@ -34,23 +34,19 @@ const custom = (source: Source) => source !== "auto" && source !== "builtin" && 
 const capitalize = (word: string) => word.charAt(0).toUpperCase() + word.slice(1);
 
 export function CardIconPicker({ card, siteMeta, gate, onClose, onSave }: CardIconPickerProps) {
-  const { title, icon, address } = cardFace({ ...card, icon: null });
+  const { title, icon, address } = cardFace(card);
   const { state, refresh } = useSiteMeta(siteMeta, card.id, address);
   const meta = readyMeta(state);
-  const fallback = meta && "faviconSource" in meta && meta.faviconSource === "fallback";
+  const fromSite = meta?.faviconSource === "site";
   const [broken, setBroken] = useState<string | null>(null);
   // The Worker reuses its favicon path across refreshes. Demo icons are already data URLs.
-  const url = meta?.faviconUrl;
-  const favicon = url?.startsWith("/api/") ? `${url}?v=${meta?.checkedAt}` : url;
+  const favicon = faviconUrl(meta);
   const available = favicon && broken !== favicon;
-  const live = available && !fallback;
+  const live = available && fromSite;
   const loading = !state || state.status === "loading";
 
   const [kind, name, tone] = card.icon?.split(":") ?? [];
-  const saved =
-    kind === "image" && card.icon
-      ? `/api/cards/${encodeURIComponent(card.id)}/icon?v=${encodeURIComponent(card.icon)}`
-      : null;
+  const saved = kind === "image" && card.icon ? iconUrl(card) : null;
   const [source, setSource] = useState<Source>(
     kind === "builtin" || kind === "favicon" || kind === "image" || kind === "emoji" || kind === "symbol"
       ? kind
@@ -88,7 +84,7 @@ export function CardIconPicker({ card, siteMeta, gate, onClose, onSave }: CardIc
 
   function chooseFile(file: File) {
     select("upload");
-    if (!IMAGE_TYPES.includes(file.type) || file.size > MAX_KIB * 1024 || file.size === 0) {
+    if (!IMAGE_TYPES.some((type) => type === file.type) || file.size > MAX_KIB * 1024 || file.size === 0) {
       setUpload(null);
       setError(`Choose a PNG, JPEG or WebP up to ${MAX_KIB} KiB.`);
       return;
@@ -96,7 +92,8 @@ export function CardIconPicker({ card, siteMeta, gate, onClose, onSave }: CardIc
     setUpload({ file, url: URL.createObjectURL(file) });
   }
 
-  const emojiError = source === "emoji" && !/^\p{RGI_Emoji}$/v.test(emoji.trim());
+  const emojiError =
+    source === "emoji" && (emoji.trim().length > 64 || !/^\p{RGI_Emoji}$/v.test(emoji.trim()));
   const choices = {
     auto: null,
     builtin: "builtin",
@@ -107,7 +104,12 @@ export function CardIconPicker({ card, siteMeta, gate, onClose, onSave }: CardIc
     upload: upload?.file,
   };
   const choice = choices[source];
-  const disabled = saving || gate.kind === "deny" || choice === undefined || choice === card.icon;
+  const disabled =
+    (source === "favicon" && !live) ||
+    saving ||
+    gate.kind === "deny" ||
+    choice === undefined ||
+    choice === card.icon;
   async function save() {
     if (disabled) return;
     setSaving(true);
@@ -127,7 +129,11 @@ export function CardIconPicker({ card, siteMeta, gate, onClose, onSave }: CardIc
   let description = "Built-in symbol";
   if ((source === "auto" && available) || (source === "favicon" && live)) {
     preview = siteImage;
-    description = fallback ? "Deployment icon" : "Website favicon";
+    description = fromSite
+      ? "Website favicon"
+      : meta?.faviconSource === "fallback"
+        ? "Deployment icon"
+        : "Cached icon";
   } else if (source === "symbol") {
     preview = <Icon name={symbol} />;
     description = `${capitalize(color)} ${symbol}`;
@@ -154,7 +160,12 @@ export function CardIconPicker({ card, siteMeta, gate, onClose, onSave }: CardIc
 
   function option(value: Source, label: string, detail: string, art: ReactNode) {
     return (
-      <Button className="icon-option" pressed={source === value} onClick={() => select(value)}>
+      <Button
+        className="icon-option"
+        disabled={value === "favicon" && !live}
+        pressed={source === value}
+        onClick={() => select(value)}
+      >
         <span className="icon-sample" aria-hidden="true">
           {art}
         </span>

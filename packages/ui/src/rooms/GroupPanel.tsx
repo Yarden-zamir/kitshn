@@ -30,7 +30,8 @@ import { MoveTo, RoomLine, roomLabel } from "./MoveTo.tsx";
 import { ActionGate } from "./ActionGate.tsx";
 import { publicCalls } from "./apply.ts";
 import { publicGate } from "./impact.ts";
-import { glyph, PUBLIC_TIP } from "./RoomCard.tsx";
+import { CardMark } from "./CardMark.tsx";
+import { PUBLIC_TIP } from "./RoomCard.tsx";
 import type { RoomsSnapshot } from "./source.ts";
 import { moveCards, type RoomsStore } from "./store.ts";
 import { WireEditor } from "./WireEditor.tsx";
@@ -293,7 +294,7 @@ export function GroupPanel({ graph, snapshot, now, store, cards, onDeselect, onC
             return (
               <li key={card.id}>
                 <span className="group-icon" aria-hidden="true">
-                  {glyph(face.icon)}
+                  <CardMark card={card} fallback={face.icon} />
                 </span>
                 <strong className="clip">{face.title}</strong>
                 <span className="muted clip">{room ? roomLabel(graph, room) : card.roomId}</span>
