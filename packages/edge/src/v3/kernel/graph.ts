@@ -93,10 +93,20 @@ function displayName(row: store.Member, machines?: ReadonlyMap<string, string>):
   ) {
     const place = row.body.parentPlaceId;
     const prefix = row.externalId.slice(place.length + 1) + " on ";
-    if (row.externalId.startsWith(`${place}/t3:thread-`) && name.startsWith(prefix))
-      return threadName(machines?.get(place) ?? name.slice(prefix.length));
+    if (row.externalId.startsWith(`${place}/t3:thread-`) && name.startsWith(prefix)) {
+      const title = "title" in row.body && typeof row.body.title === "string" ? row.body.title : undefined;
+      return threadName(machines?.get(place) ?? name.slice(prefix.length), title);
+    }
   }
   return name;
+}
+
+// Approval fingerprints bind the original generated name, including for Asks made before
+// display titles existed. Explicitly named Members still bind their complete current row.
+const originalNames = new WeakMap<Member, string>();
+export function reviewMember(member: Member | undefined) {
+  const name = member && originalNames.get(member);
+  return name && member ? { ...member, name } : member;
 }
 
 export const toMember = (
@@ -104,25 +114,30 @@ export const toMember = (
   memberIds: readonly string[],
   machines?: ReadonlyMap<string, string>,
 ): Member => {
+  const original = memberName(row.body, row.id);
   const name = displayName(row, machines);
+  const named = (member: Member) => {
+    if (original !== name) originalNames.set(member, original);
+    return member;
+  };
   if (row.kind === "set")
-    return {
+    return named({
       kind: "set",
       id: row.id as MemberId,
       name,
       memberIds: memberIds as readonly MemberId[],
       ...(row.managedBy === undefined ? {} : { managedBy: row.managedBy }),
-    };
+    });
   if (row.kind === "identity")
     return { kind: "identity", id: row.id as MemberId, name, leafIds: memberIds as readonly MemberId[] };
   if (!isVerifier(row.verifier)) throw new Error(`member ${row.id} has unknown verifier "${row.verifier}"`);
-  return {
+  return named({
     kind: "leaf",
     id: row.id as MemberId,
     name,
     verifier: row.verifier,
     externalId: row.externalId,
-  };
+  });
 };
 
 // Cache only validated facts. Policy checks still use the request's identity, proof and current time.

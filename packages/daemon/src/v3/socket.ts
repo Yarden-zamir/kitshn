@@ -390,6 +390,8 @@ class PluginSession {
       return this.socket.end();
     }
     const name = message.plugin;
+    const visiblePeers = (peers: Registered["peers"]) =>
+      name === "t3" ? peers : peers.map(({ machineName: _, ...peer }) => peer);
     this.#name = name;
     const scope = externalCapability(name);
     const own = new Set(
@@ -419,7 +421,7 @@ class PluginSession {
         const state = this.deps.states.get(plugin, scope);
         if (plugin === name && state) this.#send({ type: "state", ...state, scope });
       }),
-      this.deps.reach.onChange((peers) => this.#send({ type: "reach-changed", peers })),
+      this.deps.reach.onChange((peers) => this.#send({ type: "reach-changed", peers: visiblePeers(peers) })),
       this.deps.machine.onChange((facts) => this.#send({ type: "machine-changed", ...facts })),
       this.deps.exposures.onChange((plugin, outcome) => {
         if (plugin === name) this.#send({ type: "exposures-changed", ...outcome });
@@ -428,7 +430,7 @@ class PluginSession {
     const registered: Registered = {
       protocol: V3_PROTOCOL,
       linkSocket: this.deps.linkSocket,
-      peers: this.deps.reach.list(),
+      peers: visiblePeers(this.deps.reach.list()),
       machineId: this.deps.identity.machineId,
       ...this.deps.machine.get(),
     };
@@ -456,7 +458,7 @@ class PluginSession {
     if (!ownsCard()) return refused;
     const visitor = this.deps.grants.resolve(verified);
     const result = this.deps.grants.check(message.cardId, visitor, message.level);
-    if (!result.allowed || !visitor) return { ...result, visitor };
+    if (plugin !== "t3" || !result.allowed || !visitor) return { ...result, visitor };
     const label = this.deps.grants
       .get(message.cardId)
       ?.rows.find(

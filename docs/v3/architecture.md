@@ -33,7 +33,7 @@ Built-in machine operations have [contracts](../../packages/edge/src/v3/plugins/
 
 A machine can sign a short-lived [attestation](../../packages/core/src/attest.ts) for an integration identity. The kernel evaluates that identity's Wires. An attestation grants no Access service token.
 
-T3 can supply a public thread title in `labels.displayName`. The title appears with the integration and machine in the Member directory, approvals and History. Omit private or provisional titles. The machine, plugin and subject still identify the caller. A title refresh never changes group membership. An owner’s explicit Member name takes precedence.
+T3 can supply a public thread title in `labels.displayName`. The title appears with the integration and machine in the Member directory, approvals and History. Omit private or provisional titles. Send the title event time in `labels.displayNameAt` as epoch milliseconds in a string. Without a timestamp, a title can only fill an empty label. Only a later title event can replace a label. The machine, plugin and subject still identify the caller. A title refresh preserves approvals and group membership. An owner’s explicit Member name takes precedence.
 
 For T3, an allowed machine or device visitor can carry `visitor.displayName`. A peer may include `machineName` for the local machine or a remote machine the caller can view. These labels are optional. Keep using the verified external ID and machine ID for identity.
 

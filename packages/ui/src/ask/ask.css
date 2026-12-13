@@ -66,6 +66,13 @@ body {
   overflow: auto;
 }
 
+.ask-caller-details {
+  overflow-wrap: anywhere;
+  color: var(--muted);
+}
+.ask-caller-details summary {
+  cursor: pointer;
+}
 .ask-route {
   display: flex;
   flex-wrap: wrap;

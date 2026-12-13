@@ -16,7 +16,7 @@ import { Icon, type IconName } from "../primitives/Icons.tsx";
 import { Tag } from "../primitives/Tag.tsx";
 import { cx } from "../primitives/cx.ts";
 import { MenuButton } from "../viewers/MenuButton.tsx";
-import { AskDoes, AskSays } from "./AskParts.tsx";
+import { AskDoes, AskSays, CallerDetails } from "./AskParts.tsx";
 import type { DeployRender } from "./ApprovalCard.tsx";
 import {
   targetName,
@@ -278,6 +278,7 @@ function MoveAsk({
             <span className="muted">Approver · {ask.approver}</span>
           </div>
           <strong>{ask.caller.name}</strong>
+          <CallerDetails ask={ask} />
         </section>
         <AskSays ask={ask} />
         <details className="move-details">

@@ -2453,8 +2453,15 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
     const run = async (displayName: string, offset = 0) => {
       const { token } = await signAttestation(
         key,
-        { placeId: "vps-1", plugin: "t3", subject, group, labels: { displayName } },
-        now + offset,
+        {
+          placeId: "vps-1",
+          plugin: "t3",
+          subject,
+          group,
+          labels: { displayName, displayNameAt: String(now + offset) },
+        },
+        now,
+        offset === 1 ? 3_600_000 : 300_000,
       );
       return call("machine", "state.read", {}, { "x-kitshn-attest": token });
     };
@@ -2473,17 +2480,44 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
     await run("  Project \u202eAtlas  ", 2);
     expect(await name()).toBe("Project Atlas · T3 on vps-1");
     const revision = () => inDurable((sql) => getMeta(sql, "graph_revision"));
+    await run("Project Atlas", 3);
     const first = await revision();
     await run("Project Atlas", 3);
     await run("Old title", 1);
     await run("");
     expect(await revision()).toBe(first);
+    const request = async () =>
+      call(
+        "machine",
+        "room.rename",
+        { roomId: "family", name: "Family" },
+        {
+          "x-kitshn-attest": await attest(key, subject),
+        },
+      );
+    await wire("w-title-family", id, "family", { asks: "owner" });
+    const pending = await request();
+    expect(pending.status).toBe(202);
     await run("Revised title", 4);
     expect(await name()).toBe("Revised title · T3 on vps-1");
+    expect(
+      (
+        await op("owner", "ask.answer", {
+          askId: pending.body.askId,
+          answer: "approve",
+          duration: "once",
+          targetScope: "card",
+          opScope: "op",
+        })
+      ).status,
+    ).toBe(200);
+    await run("Another title", 5);
+    expect((await request()).status).toBe(200);
+    await inDurable((sql) => deleteWire(sql, "w-title-family"));
     expect(await subLeaf(subject)).toBe(id);
     expect(await inDurable((sql) => membersOf(sql, groupId))).toEqual([]);
     await inDurable((sql) => putMember(sql, { ...leaf, body: { name: "Owner label" } }));
-    await run("Replacement", 5);
+    await run("Replacement", 6);
     expect(await name()).toBe("Owner label");
   });
 

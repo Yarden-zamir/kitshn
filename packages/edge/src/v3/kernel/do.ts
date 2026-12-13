@@ -3222,6 +3222,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const title = thread
       ? payload.labels?.["displayName"]?.replace(/\p{Bidi_Control}/gu, "").trim()
       : undefined;
+    const stamp = Number(payload.labels?.["displayNameAt"]);
+    const titleAt = Number.isSafeInteger(stamp) && stamp > 0 && stamp <= payload.exp ? stamp : 0;
     const { group } = payload;
     const groupId =
       group === undefined ? null : await attestedGroupId(payload.placeId, payload.plugin, group);
@@ -3237,21 +3239,21 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       if (place === undefined || machineLeaf === null)
         throw new Error(`the attested place ${payload.placeId} has no card or leaf`);
       const memberId = found ?? (crypto.randomUUID() as MemberId);
-      const name = thread
-        ? threadName(cardTitle(place), title)
-        : `${payload.plugin}:${payload.subject} on ${cardTitle(place)}`;
+      let name = `${payload.plugin}:${payload.subject} on ${cardTitle(place)}`;
       if (found !== null) {
-        if (nameOf(graph, found) === name) return { memberId, changeId: null };
-        // Only refresh generated names. A reused older token must not roll back a newer title.
+        // Only a newer title event can replace a title. Token lifetime is independent.
         const body = store.getMember(sql, found)?.body;
         if (
           typeof body !== "object" ||
           body === null ||
           !("parentPlaceId" in body) ||
           body.parentPlaceId !== payload.placeId ||
-          ("titleExp" in body && typeof body.titleExp === "number" && body.titleExp >= payload.exp)
+          !("name" in body) ||
+          typeof body.name !== "string" ||
+          ("titleAt" in body && typeof body.titleAt === "number" && body.titleAt >= titleAt)
         )
           return { memberId, changeId: null };
+        name = body.name;
       }
       const writer = new Writer(sql);
       writer.member(memberId, {
@@ -3260,7 +3262,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           kind: "leaf",
           verifier: "place",
           externalId,
-          body: { name, parentPlaceId: payload.placeId, ...(title ? { titleExp: payload.exp } : {}) },
+          body: { name, parentPlaceId: payload.placeId, ...(title ? { title, titleAt } : {}) },
         },
         memberIds: [],
       });
@@ -3277,7 +3279,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         });
       }
       const now = Date.now();
-      return { memberId, changeId: commit(sql, writer, machineLeaf, `member.attest ${name}`, now, null) };
+      const label = thread ? threadName(cardTitle(place), title) : name;
+      return { memberId, changeId: commit(sql, writer, machineLeaf, `member.attest ${label}`, now, null) };
     });
     if (created.changeId !== null)
       this.publish([{ event: { type: "graph.changed", changeId: created.changeId }, to: "all" }]);
