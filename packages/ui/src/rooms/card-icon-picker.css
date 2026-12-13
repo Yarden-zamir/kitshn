@@ -1,0 +1,212 @@
+.dialog.card-icon-picker[open] {
+  display: flex;
+  flex-direction: column;
+  max-width: min(24rem, calc(100vw - 24px));
+  max-height: calc(100dvh - 24px);
+  overflow-wrap: anywhere;
+}
+.card-icon-picker .panel-body,
+.card-icon-picker fieldset {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+}
+.card-icon-picker .panel-body {
+  padding: 16px;
+}
+.card-icon-picker fieldset {
+  min-width: 0;
+  border: none;
+  padding: 0;
+  margin: 0;
+}
+.card-icon-picker .panel-foot {
+  flex-wrap: wrap;
+  align-items: center;
+}
+.card-icon-picker .panel-foot .muted {
+  margin-right: auto;
+  font-size: 0.76rem;
+}
+.icon-preview,
+.icon-site,
+.icon-pair {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.icon-pair {
+  gap: 6px;
+  align-items: end;
+}
+.icon-pair > span,
+.icon-sample {
+  display: grid;
+  place-items: center;
+  width: 1em;
+  height: 1em;
+  font-size: 48px;
+  line-height: 1;
+  flex: none;
+}
+.icon-pair > span + span {
+  font-size: 18px;
+}
+.icon-pair .icon,
+.icon-sample .icon {
+  width: 0.8em;
+  height: 0.8em;
+}
+.icon-pair img,
+.icon-sample img {
+  width: 1em;
+  height: 1em;
+  object-fit: contain;
+}
+.icon-copy {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+.icon-copy small {
+  font-size: 0.74rem;
+  font-weight: 500;
+  color: var(--muted);
+}
+.icon-options {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 5px;
+}
+.icon-site {
+  gap: 8px;
+}
+.card-icon-picker .icon-option {
+  justify-content: flex-start;
+  flex: 1;
+  gap: 10px;
+  text-align: left;
+  min-width: 0;
+  padding: 7px;
+  box-shadow: none;
+  border-color: transparent;
+}
+.icon-sample {
+  font-size: 26px;
+}
+.card-icon-picker .icon-option[aria-pressed="true"] {
+  color: var(--ink);
+  background: var(--tint);
+  border-color: var(--accent);
+}
+.card-icon-picker .icon-option:hover:not(:disabled) {
+  box-shadow: none;
+  border-color: var(--ink);
+}
+.dialog.card-icon-picker [data-color="yellow"] {
+  background: var(--accent);
+}
+.dialog.card-icon-picker [data-color="green"] {
+  background: var(--green);
+}
+.dialog.card-icon-picker [data-color="blue"] {
+  background: var(--info);
+}
+.dialog.card-icon-picker [data-color="pink"] {
+  background: var(--pink);
+}
+.dialog.card-icon-picker [data-color="orange"] {
+  background: var(--warning);
+}
+.dialog.card-icon-picker [data-color="violet"] {
+  background: var(--violet);
+}
+.card-icon-picker [data-color] {
+  color: var(--accent-fg);
+  border: var(--bw) solid var(--accent-fg);
+  border-radius: var(--r-ctl);
+}
+.icon-pair [data-color] .icon {
+  width: 0.65em;
+  height: 0.65em;
+}
+.icon-palette {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 8px;
+}
+.icon-palette .btn {
+  padding: 0;
+  box-shadow: none;
+  border-color: var(--hairline);
+  font-size: 1.05rem;
+  min-height: 40px;
+}
+.icon-palette .btn[aria-pressed="true"] {
+  border-color: var(--accent-fg);
+  box-shadow: var(--shadow-sm);
+}
+.icon-inputs {
+  display: grid;
+  grid-template-columns: 1fr 2fr;
+  gap: 12px;
+  align-items: start;
+  padding-top: 12px;
+  border-top: var(--bw) solid var(--hairline);
+}
+.icon-inputs .field {
+  text-align: center;
+  min-width: 0;
+  font-size: 1rem;
+}
+.icon-inputs > div {
+  display: grid;
+  gap: 4px;
+}
+.icon-inputs small {
+  text-align: center;
+  font-size: 0.7rem;
+}
+.card-icon-picker .seg button {
+  min-height: 34px;
+}
+.card-icon-picker button:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+  z-index: 1;
+}
+@media (max-width: 24rem) {
+  .card-icon-picker .panel-body {
+    padding: 12px;
+  }
+  .icon-palette {
+    gap: 6px;
+  }
+  .card-icon-picker .btn,
+  .card-icon-picker .seg button,
+  .icon-inputs .field {
+    min-height: 42px;
+  }
+  .card-icon-picker .panel-foot .btn {
+    padding-inline: 8px;
+  }
+}
+@media (max-width: 22rem) {
+  .card-icon-picker .icon-option {
+    gap: 6px;
+    padding: 6px 4px;
+  }
+  .card-icon-picker .panel-body,
+  .card-icon-picker fieldset {
+    gap: 9px;
+  }
+  .card-icon-picker .icon-site .btn.sm {
+    padding-inline: 5px;
+  }
+  .icon-inputs {
+    grid-template-columns: 4.2rem minmax(0, 1fr);
+    padding-top: 8px;
+    gap: 8px;
+  }
+}
