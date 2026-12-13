@@ -499,8 +499,8 @@ describe("typed env: stores.check, stores.env and the bindings of the map (K-808
   });
 });
 
-/** The `recipeNeeds` of `GET /api/state` for `who`; fails the test when the route does not answer 200. */
-async function stateNeeds(object: string, who: Identity): Promise<unknown> {
+/** The recipe fields of `GET /api/state` for `who`; fails the test when the route does not answer 200. */
+async function stateRecipes(object: string, who: Identity) {
   const response = await worker.fetch(
     new Request("https://kit.example.com/api/state", {
       headers: {
@@ -511,7 +511,7 @@ async function stateNeeds(object: string, who: Identity): Promise<unknown> {
     testEnv,
   );
   expect(response.status).toBe(200);
-  return ((await response.json()) as { recipeNeeds: unknown }).recipeNeeds;
+  return (await response.json()) as { recipeNeeds: unknown; recipeCards?: string[] };
 }
 
 describe("stored compiled recipes (K-803)", () => {
@@ -649,7 +649,21 @@ describe("stored compiled recipes (K-803)", () => {
       apps: { app: { ...app, needs: { apps: ["docs", "api", "later"] } }, docs: app, api: app, later: app },
       cards: { app: "web", docs: "docs", api: "api" },
     });
-    const needsOf = (who: Identity) => stateNeeds(object, who);
+    await inDb(object, (sql) =>
+      putCard(
+        sql,
+        legacyCard({
+          id: "web-pr-5",
+          kind: "compose-app",
+          placeId: null,
+          roomId: "team",
+          body: { previewOf: "web", pr: 5, headRef: "feature" },
+        }),
+      ),
+    );
+    const needsOf = async (who: Identity) => (await stateRecipes(object, who)).recipeNeeds;
+    expect((await stateRecipes(object, ana)).recipeCards?.sort()).toEqual(["api", "docs", "web", "web-pr-5"]);
+    expect(await stateRecipes(object, bob)).not.toHaveProperty("recipeCards");
     // `later` has no card yet, so it draws no pair.
     expect(await needsOf(ana)).toEqual({ web: ["docs", "api"] });
     // bob views web only: a pair with a card that bob does not see stays out.
@@ -678,7 +692,7 @@ describe("stored compiled recipes (K-803)", () => {
       apps: { app, constructor: { ...app, needs: { apps: ["app"] } } },
       cards: { app: "web", constructor: "constructor" },
     });
-    expect(await stateNeeds(object, ana)).toEqual({ constructor: ["web"] });
+    expect((await stateRecipes(object, ana)).recipeNeeds).toEqual({ constructor: ["web"] });
   });
 });
 

@@ -122,7 +122,7 @@ export function envOfCard(sql: SqlStorage, cardId: CardId): CardEnv | null {
 }
 
 /** The `needs` of every stored recipe as card pairs, kept to the cards in `cards` (what the viewer sees). */
-export function recipeNeedsMap(sql: SqlStorage, cards: readonly Card[]): Record<string, string[]> {
+export function recipeMap(sql: SqlStorage, cards: readonly Card[], includeCards: boolean) {
   const visible = new Set<string>(cards.map((card) => card.id));
   const currents = sql
     .exec<{ blob: ArrayBuffer }>("SELECT blob FROM plugin_kv WHERE plugin_kind = ?", RECIPE_KIND)
@@ -131,5 +131,13 @@ export function recipeNeedsMap(sql: SqlStorage, cards: readonly Card[]): Record<
       const decoded = decodeStored(new TextDecoder().decode(row.blob));
       return decoded._tag === "Some" ? [decoded.value.current] : [];
     });
-  return recipeNeedsOf(currents, (id) => visible.has(id));
+  const recipeNeeds = recipeNeedsOf(currents, (id) => visible.has(id));
+  if (!includeCards) return { recipeNeeds };
+  // A map without a stored recipe would otherwise make one unsuccessful stores.check per app.
+  // Reuse the snapshots already read for the Links lens. Previews use their production card.
+  const stored = new Set(currents.flatMap((current) => Object.values(current.cards)));
+  return {
+    recipeNeeds,
+    recipeCards: cards.filter((card) => stored.has(previewOf(card) ?? card.id)).map((card) => card.id),
+  };
 }

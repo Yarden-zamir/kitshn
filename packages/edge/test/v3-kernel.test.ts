@@ -2180,6 +2180,7 @@ describe("demo seed and /api/state", () => {
         "admin",
         "pauseMode",
         "pendingAsksCount",
+        "recipeCards",
         "recipeNeeds",
         "rooms",
         "siteMeta",

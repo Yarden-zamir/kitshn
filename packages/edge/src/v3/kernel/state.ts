@@ -34,7 +34,7 @@ import type { SiteMeta } from "../shared/reads.ts";
 import * as store from "../db/store.ts";
 import { answerableAsks } from "./asks.ts";
 import { pauseModeOf } from "./op.ts";
-import { recipeNeedsMap } from "./recipes.ts";
+import { recipeMap } from "./recipes.ts";
 import { cachedMetas } from "./site-meta.ts";
 import { cardAlertsOf } from "./expiry.ts";
 import { cardHealthOf } from "./stats.ts";
@@ -63,6 +63,8 @@ export interface V3State {
   readonly pendingAsksCount: number;
   /** Warm cached site metadata for cards in `cards`, keyed by card id. Cold cards still load through `/meta`. */
   readonly siteMeta: Readonly<Record<string, SiteMeta>>;
+  /** Cards with a stored recipe, including previews. Absent when the viewer lacks unrestricted control. */
+  readonly recipeCards?: readonly CardId[];
   /** The recipe `needs` between cards in `cards` (app card → the cards that it needs), for the Links lens. */
   readonly recipeNeeds: Readonly<Record<string, readonly string[]>>;
   /** The Compose cards in `cards` with a health problem (stats.ts). A card that is missing is healthy. */
@@ -277,7 +279,8 @@ export function visibleReleases(
 }
 
 export function readState(sql: SqlStorage, graph: Graph, viewer: MemberId, now: number): V3State {
-  const admin = holdsTopRoom(graph, viewer, READ_MAP, now);
+  const grants = topRoomGrants(graph, viewer, READ_MAP, now);
+  const admin = grants.length > 0;
   const { rooms, cards, wires, members } = admin
     ? {
         rooms: [...graph.rooms.values()],
@@ -315,7 +318,11 @@ export function readState(sql: SqlStorage, graph: Graph, viewer: MemberId, now: 
     pendingAsksCount: answerableAsks(sql, graph, viewer, now).length,
     siteMeta: cachedMetas(sql, cards, now),
     siteReleases: visibleReleases(sql, shownCards),
-    recipeNeeds: recipeNeedsMap(sql, cards),
+    ...recipeMap(
+      sql,
+      cards,
+      grants.some((grant) => hasFullControl(grant) && !grant.needsPasskey),
+    ),
     cardHealth: cardHealthOf(sql, graph, cards),
     cardAlerts: cardAlertsOf(sql, shownCards, now),
   };

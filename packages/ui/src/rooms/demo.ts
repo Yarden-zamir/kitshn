@@ -65,6 +65,7 @@ import {
   DEMO_ENV_VALUES,
   DEMO_ENV_WIRES,
   demoEnvOps,
+  DEMO_RECIPE,
   demoRecipeNeeds,
   demoRecipes,
 } from "./demo-env.ts";
@@ -716,6 +717,7 @@ export function demoRoomsSource({
     admin: true,
     layout: EMPTY_LAYOUT,
     recipeNeeds: demoRecipeNeeds(graph0),
+    recipeCards: Object.values(DEMO_RECIPE.current.cards) as CardId[],
     cardHealth: demoHealth(Date.now()),
     siteReleases: {
       "trek-site": {

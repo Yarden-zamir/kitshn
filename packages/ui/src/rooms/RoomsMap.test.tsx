@@ -978,6 +978,7 @@ describe("canvas lenses", () => {
       await Promise.allSettled(check.mock.results.map((result) => result.value));
     });
     const calls = check.mock.calls.length;
+    expect(check.mock.calls.map(([input]) => input.cardId).sort()).toEqual(["notes", "notes-api"]);
     // With Env alerts off, Links needs the checks and Clean does not.
     await userEvent.keyboard("{Shift>}E{/Shift}");
     await userEvent.keyboard("2");
