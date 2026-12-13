@@ -2773,9 +2773,15 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
         new TextEncoder().encode(JSON.stringify([tunnel])).buffer as ArrayBuffer,
       );
       sql.exec(
-        "INSERT INTO cf_objects (kind, key, desired, applied) VALUES ('access_app', ?, NULL, ?)",
+        "INSERT INTO cf_objects (kind, key, desired, applied) VALUES ('access_app', ?, ?, ?)",
         "groceries:groceries.example.com",
-        JSON.stringify({ id: "app-1", aud: "aud-groceries" }),
+        JSON.stringify({ domain: "groceries.example.com" }),
+        JSON.stringify({
+          id: "app-1",
+          aud: "aud-groceries",
+          revoke: false,
+          body: { domain: "groceries.example.com" },
+        }),
       );
     });
     await wire("w-vps1-dev-peer", "vps-1", "dev");

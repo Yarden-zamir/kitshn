@@ -16,7 +16,7 @@ import { hasDailyBackupCards } from "../src/v3/kernel/backup.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
 import { cardAccess } from "../src/v3/kernel/connect.ts";
 import { SIGNED_OUT_KEY } from "../src/v3/kernel/content.ts";
-import { MachinePasskeys } from "../src/v3/kernel/machine-passkey.ts";
+import { MachineAccess } from "../src/v3/kernel/machine-access.ts";
 import { visibleReleases } from "../src/v3/kernel/state.ts";
 import { TABLES, V3_SCHEMA_VERSION, migrateV3 } from "../src/v3/db/schema.ts";
 import {
@@ -1483,6 +1483,163 @@ describe("state export", () => {
     }));
 });
 
+it("issues path rules only for a current host with unambiguous Access applications", () =>
+  withDb(async (sql) => {
+    putCard(sql, fixture("host", { capabilities: { place: { kind: "machine" } } }));
+    putCard(sql, fixture("web", { placeId: "host", capabilities: { workload: { driver: "local-port" } } }));
+    const domain = "web.example.com";
+    const host = {
+      type: "self_hosted",
+      id: "app",
+      aud: "aud",
+      name: "kitshn " + domain,
+      domain,
+      policies: [{ decision: "allow" }, { decision: "non_identity" }],
+    };
+    const row = {
+      kind: "access_app",
+      key: "web:" + domain,
+      desired: { domain, policyKeys: ["web:people", "web:tokens"] },
+      applied: { id: host.id, aud: host.aud, revoke: false, body: { domain, policies: [] } },
+      error: null,
+      retryAt: null,
+    };
+    store.putCfObject(sql, row);
+    const bypass = { decision: "bypass", include: [{ everyone: {} }], require: [], exclude: [] };
+    const files = {
+      ...host,
+      id: "static",
+      name: "App files",
+      aud: "static-aud",
+      domain: domain + "/assets/*",
+      self_hosted_domains: [domain + "/assets/*", domain + "/favicon.ico", "other.example.com/icon"],
+      policies: [bypass],
+    };
+    const guest = {
+      ...host,
+      id: "guest",
+      name: "Guest",
+      aud: "guest-aud",
+      domain: domain + "/guest",
+      self_hosted_domains: [domain + "/api/guest/*"],
+      policies: [{ decision: "allow" }],
+    };
+    let live: unknown[] = [host, files, guest];
+    const restart = () =>
+      new MachineAccess(
+        sql,
+        async () => live,
+        () => {},
+      );
+    let proofs = restart();
+    const read = (now = NOW) => cardAccess(sql, loadGraph(sql), "host" as CardId, now, proofs)[0]!;
+    const stale = {
+      ...row,
+      key: "web:old.example.com",
+      error: "pending",
+      applied: { ...row.applied, aud: guest.aud },
+    };
+    store.putCfObject(sql, stale);
+    const ordinary = { cardId: "web", audiences: [{ aud: host.aud, passkey: false }] };
+    expect(read()).toEqual(ordinary);
+    await proofs.pending;
+    expect(read()).toEqual(ordinary);
+    // Keep the conflicting row through a provider failure and a complete list
+    // with no guest app. Neither observation proves a host-wide binding.
+    for (const listing of [[], [host]]) {
+      live = listing;
+      proofs.graphChanged();
+      read();
+      await proofs.pending;
+      expect(read()).toEqual(ordinary);
+    }
+    const old = "old.example.com";
+    const restored = { ...host, id: guest.id, aud: guest.aud, domain: old, name: "kitshn " + old };
+    store.putCfObject(sql, {
+      ...row,
+      key: stale.key,
+      desired: { ...row.desired, domain: old },
+      applied: { ...row.applied, id: restored.id, aud: restored.aud, body: { domain: old, policies: [] } },
+    });
+    // A restart forgets positive observations, never the scope restriction.
+    proofs = restart();
+    expect(read()).toEqual(ordinary);
+    await proofs.pending;
+    expect(read()).toEqual(ordinary);
+    for (const candidate of [
+      { ...restored, id: "wrong" },
+      { ...restored, self_hosted_domains: [old + "/guest"] },
+      restored,
+    ]) {
+      live = [host, candidate];
+      proofs.graphChanged();
+      read();
+      await proofs.pending;
+      expect(read().audiences).toEqual(
+        candidate === restored
+          ? [...ordinary.audiences, { aud: guest.aud, passkey: false }]
+          : ordinary.audiences,
+      );
+    }
+    store.deleteCfObject(sql, stale.kind, stale.key);
+    live = [host, files, guest];
+    proofs.graphChanged();
+    read();
+    await proofs.pending;
+    expect(read()).toEqual({
+      cardId: "web",
+      audiences: [{ aud: "aud", passkey: false }],
+      paths: [
+        { hostname: domain, path: "/favicon.ico", aud: null },
+        { hostname: domain, path: "/api/guest/*", aud: "guest-aud" },
+        { hostname: domain, path: "/assets/*", aud: null },
+        { hostname: domain, path: "/guest", aud: "guest-aud" },
+      ],
+    });
+    expect(proofs.expiresAt).toBe(NOW + 120000);
+
+    for (const changed of [
+      { ...row, error: "pending" },
+      { ...row, applied: { ...row.applied, revoke: true } },
+      { ...row, applied: { ...row.applied, id: "replaced" } },
+    ]) {
+      store.putCfObject(sql, changed);
+      expect(read()?.paths).toBeUndefined();
+    }
+    store.putCfObject(sql, row);
+    live = [];
+    expect(read(NOW + 60000).paths).toHaveLength(4);
+    expect(read(NOW + 120000).paths).toBeUndefined();
+    await proofs.pending;
+    expect(read(NOW + 60000).paths).toBeUndefined();
+    for (const policy of [
+      { ...bypass, require: [{}] },
+      { ...bypass, exclude: [{}] },
+      { ...bypass, include: [{ ip: {} }] },
+      { decision: "bypass" },
+    ]) {
+      live = [host, { ...files, policies: [policy] }];
+      proofs.graphChanged();
+      read();
+      await proofs.pending;
+      expect(read().paths).toBeUndefined();
+    }
+    for (const extra of [
+      { ...guest, id: undefined, domain: domain + "/assets/private" },
+      { aud: files.aud },
+      { ...guest, aud: files.aud },
+      { ...guest, domain: files.domain },
+      { ...guest, domain: domain + "/*" },
+      { ...files, policies: [bypass, { decision: "allow" }] },
+    ]) {
+      live = [host, files, extra];
+      proofs.graphChanged();
+      read();
+      await proofs.pending;
+      expect(read().paths).toBeUndefined();
+    }
+  }));
+
 it("requires both the exact Cloudflare policy and an exclusively passkey-gated machine card", () =>
   withDb(async (sql) => {
     putMember(sql, { id: "ana", kind: "leaf", verifier: "person", externalId: "ana@example.com", body: {} });
@@ -1495,7 +1652,7 @@ it("requires both the exact Cloudflare policy and an exclusively passkey-gated m
     const row = {
       kind: "access_app",
       key: "local:" + domain,
-      desired: { policyKeys: ["local:people-passkey"] },
+      desired: { domain, policyKeys: ["local:people-passkey"] },
       applied,
       error: null,
       retryAt: null,
@@ -1520,7 +1677,8 @@ it("requires both the exact Cloudflare policy and an exclusively passkey-gated m
     let duplicate = false;
     let calls = 0;
     let pending: Promise<boolean> | undefined;
-    const proofs = new MachinePasskeys(
+    const proofs = new MachineAccess(
+      sql,
       async () => {
         calls++;
         return duplicate ? [live, { aud: app.aud }] : [live];
@@ -1529,7 +1687,8 @@ it("requires both the exact Cloudflare policy and an exclusively passkey-gated m
         pending = read;
       },
     );
-    const read = (at = NOW) => cardAccess(sql, loadGraph(sql), "host" as CardId, at, proofs)[0]!.audiences;
+    const read = (at = NOW) =>
+      cardAccess(sql, loadGraph(sql), "host" as CardId, at, proofs)[0]?.audiences ?? [];
     const plain = [{ aud: "aud", passkey: false }];
     expect(read()).toEqual(plain);
     expect(read()).toEqual(plain);
@@ -1557,9 +1716,9 @@ it("requires both the exact Cloudflare policy and an exclusively passkey-gated m
     expect(read()).toEqual(plain);
     putWire(sql, who);
     store.putCfObject(sql, { ...row, applied: { ...applied, revoke: true } });
-    expect(read()).toEqual(plain);
+    expect(read()).toEqual([]);
     store.putCfObject(sql, { ...row, error: "waiting" });
-    expect(read()).toEqual(plain);
+    expect(read()).toEqual([]);
     store.putCfObject(sql, row);
     for (const current of [
       { ...app, policies: [policy, { decision: "allow" }] },
