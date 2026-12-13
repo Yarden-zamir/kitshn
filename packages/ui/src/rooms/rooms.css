@@ -305,6 +305,9 @@
   color: var(--muted);
   white-space: nowrap;
 }
+.rename-dialog .panel-head h2 {
+  overflow-wrap: anywhere;
+}
 .room-rename {
   height: 30px;
   min-width: 12rem;
@@ -1927,6 +1930,7 @@ body:has(.pick-bar) {
     overflow: hidden;
     white-space: nowrap;
     color: transparent;
+    pointer-events: none;
     background: var(--ink);
     border-radius: var(--r-tag);
   }

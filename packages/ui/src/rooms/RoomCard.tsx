@@ -352,6 +352,11 @@ export function TileFace(props: TileFaceProps) {
   const site = props.site ?? PLAIN_SITE;
   const face = givenFace ?? cardFace(card);
   const kind = lookName(lookOf(card));
+  const name = (
+    <span className={cx("tile-name", w > 1 && "clip")} data-rename-card={card.id}>
+      {face.title}
+    </span>
+  );
   const { look, meta } = site;
   const icon = tip(
     tips,
@@ -377,7 +382,7 @@ export function TileFace(props: TileFaceProps) {
           {status}
         </span>
         {icon}
-        <span className="tile-name">{face.title}</span>
+        {name}
         {activity ? jobTag(activity, false) : driftTag(card, tips)}
       </>
     );
@@ -388,7 +393,7 @@ export function TileFace(props: TileFaceProps) {
         <span className="tile-body">
           {icon}
           <span className="tile-text">
-            <span className="tile-name clip">{face.title}</span>
+            {name}
             {activity ? (
               jobTag(activity, true)
             ) : configDriftOf(card) !== null ? (
@@ -453,7 +458,7 @@ export function TileFace(props: TileFaceProps) {
         configDriftOf(card) !== null && <span className="art-job">{driftTag(card, tips)}</span>
       )}
       <span className="tile-titlebar">
-        <span className="tile-name clip">{face.title}</span>
+        {name}
         {kindTag}
         {healthBadge(props.health, tips, false)}
         {alertsBadge(props.alerts, tips, false)}
@@ -763,7 +768,9 @@ export function FolderFace({
         <span className="tile-badges start">{marks}</span>
         <span className="tile-badges">{count}</span>
         {folderMini(cards, siteMeta, display)}
-        <span className="tile-name">{room.name}</span>
+        <span className="tile-name" data-rename-room={room.id}>
+          {room.name}
+        </span>
       </>
     );
   const columns = folderSlots(w);
@@ -790,7 +797,9 @@ export function FolderFace({
             >
               <span className="tile-icon">{folderCardGlyph(card, face, siteMeta, display)}</span>
               <Dot state={face.status} />
-              <span className="folder-slot-name clip">{face.title}</span>
+              <span className="folder-slot-name clip" data-rename-card={card.id}>
+                {face.title}
+              </span>
             </span>
           );
         })}
@@ -804,7 +813,9 @@ export function FolderFace({
       </span>
       <span className="tile-titlebar">
         <Icon name="folder" />
-        <span className="tile-name clip">{room.name}</span>
+        <span className="tile-name clip" data-rename-room={room.id}>
+          {room.name}
+        </span>
         {marks}
         {count}
       </span>
