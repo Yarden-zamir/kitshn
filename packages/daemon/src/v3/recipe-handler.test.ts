@@ -121,13 +121,17 @@ describe.skipIf(process.platform === "win32")("recipe handler", () => {
     expect(await handler(run(repo.main, { type: "github.pushed", data: { ...pushed, sha: next } }))).toEqual({
       _tag: "ack",
     });
+    expect(await handler(run("HEAD", { type: "job.ended", data: {} }))).toEqual({
+      _tag: "term",
+      reason: "the callback has no immutable revision",
+    });
+    expect(seen).toHaveLength(2);
     failure = `the API refused s3cret (${btoa("s3cret")}) in production`;
     expect(await handler(run(repo.main, { type: "job.ended", data: {} }))).toEqual({
       _tag: "term",
       reason: "the API refused [secret] ([secret]) in production",
     });
     expect(seen.map((each) => each.file)).toEqual(Array(3).fill("export default 1;\n"));
-    expect(await handler(run("HEAD", { type: "job.ended", data: {} }))).toMatchObject({ _tag: "term" });
     // Every checkout is gone.
     expect(readdirSync(join(data, "event-runs"))).toEqual([]);
     expect(existsSync(join(data, "repos", "repo1.git", "HEAD"))).toBe(true);

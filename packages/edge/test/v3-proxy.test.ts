@@ -174,6 +174,7 @@ describe("a proxy card", () => {
     expect(narrowed.ok, JSON.stringify(narrowed)).toBe(true);
     const undone = await op("change.undo", { changeId: narrowed.data?.["changeId"] }, malloryEmail);
     expect([undone.ok, undone.error?.code]).toEqual([false, "invalid"]);
+    expect(undone.error?.message).toContain("restores the proxy capability");
     const current = await runInDurableObject(kernel(), (_, state) => getCard(state.storage.sql, cardId));
     expect(current?.capabilities.proxy?.config).toEqual({ baseUrl: "https://api.openai.com" });
     expect(current?.links).toEqual([]);

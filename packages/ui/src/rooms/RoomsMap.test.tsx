@@ -434,6 +434,15 @@ describe("Rooms map", () => {
 });
 
 describe("Access Matrix", () => {
+  it("keeps the room matrix open across Who, Inbox and card navigation", async () => {
+    renderApp();
+    await userEvent.click(await screen.findByRole("button", { name: "Home lab 5" }));
+    await openWho();
+    await userEvent.click(screen.getByRole("button", { name: /Inbox/ }));
+    fireEvent.keyDown(tile(/^riffle/), { key: "Enter" });
+    expect(screen.getByRole("dialog", { name: "Access for Home lab" })).toBeTruthy();
+  });
+
   it("groups Wires by CTRL / USE / VIEW with the rollup of direct Wires inside", async () => {
     renderApp();
     await userEvent.click(await screen.findByRole("button", { name: "Home lab 5" }));
