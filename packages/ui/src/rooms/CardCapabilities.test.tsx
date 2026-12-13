@@ -49,6 +49,14 @@ describe("card capabilities", () => {
     expect(setup.open).toHaveBeenCalledWith("secret");
   });
 
+  it.each(["riffle", "attic", "place-edge"])("keeps the existing route on %s", async (id) => {
+    renderCard(id);
+    await userEvent.click(screen.getByText("+ Add capability"));
+    expect(
+      screen.getByRole("button", { name: /^API proxy Use a separate card/ }).hasAttribute("disabled"),
+    ).toBe(true);
+  });
+
   it("explains machine requirements and confirms a site on a card with no place", async () => {
     const { run, section } = renderCard("secrets");
     await userEvent.click(within(section).getByRole("button", { name: "+ Add capability" }));

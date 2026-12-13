@@ -8,22 +8,15 @@ const command = { ...newAction(machine, false), title: "Disk space", command: "d
 const api = { ...command, kind: "http" as const, url: "https://api.example.com" };
 
 describe("Action definitions", () => {
-  it("preserves hidden, scheduled and parameterized actions and removes only server stamps", () => {
+  it("sends only the new definition even with existing hidden and scheduled actions", () => {
     const card = capabilityCard({
       id: "app",
       roomId: "home",
       placeId: machine.id,
       capabilities: { workload: { driver: "compose" }, actions: RIFFLE_ACTIONS },
     });
-    const current = Object.fromEntries(
-      Object.entries(RIFFLE_ACTIONS).map(([name, action]) => {
-        const { grantedBy: _by, ...definition } = { grantedBy: null, ...action };
-        return [name, definition];
-      }),
-    );
     expect(addAction(card, { ...command, scheduled: true, frequency: "hourly" })).toEqual({
       actions: {
-        ...current,
         disk_space: { title: "Disk space", level: "control", run: ["df", "-h"], schedule: "0 * * * *" },
       },
     });
@@ -52,12 +45,10 @@ describe("Action definitions", () => {
     });
   });
 
-  it("refuses a name collision, hidden key, unreadable definition or full card", () => {
+  it("refuses a name collision or full card", () => {
     const ping = { kind: "http", title: "Check", level: "control", url: api.url };
     for (const actions of [
       { disk_space: ping },
-      { other: { ...ping, headers: { Authorization: "Bearer {secret:[hidden]}" } } },
-      { other: null },
       Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`ping_${i}`, ping])),
     ]) {
       const card = capabilityCard({ id: "app", roomId: "home", capabilities: { actions } });

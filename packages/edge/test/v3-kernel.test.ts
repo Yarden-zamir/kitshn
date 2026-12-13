@@ -604,6 +604,35 @@ describe("Asks", () => {
     expect((await op(object, "ana", "ask.answer", { askId, answer: "revoke" })).status).toBe(403);
     expect(await inDb(object, (sql) => wireIds.map((id) => getWire(sql, id)?.id))).toEqual(wireIds);
   });
+  it("keeps a membership approval valid across signed thread title updates", async () => {
+    const object = await seed();
+    const rename = (title: string) =>
+      inDb(object, (sql) =>
+        putMember(sql, {
+          id: "thread",
+          kind: "leaf",
+          verifier: "place",
+          externalId: "mac/t3:thread-1",
+          body: { name: "t3:thread-1 on mac", parentPlaceId: "mac", title },
+        }),
+      );
+    await rename("Before");
+    await inDb(object, (sql) => {
+      putWire(
+        sql,
+        wire("edit", { targetId: KITSHN_ROOM_ID, who: "agent", asks: "ana", ops: ["member.set"] }),
+      );
+      putMember(sql, { id: "crew", kind: "set", body: { name: "crew" } });
+    });
+    const input = { memberId: "crew", kind: "set", name: "crew", memberIds: ["thread"] };
+    const askId = (await op(object, "agent", "member.set", input)).body.askId!;
+    expect(askId).toBeTruthy();
+    await rename("After");
+    expect((await op(object, "ana", "ask.answer", { askId, ...once })).body.ok).toBe(true);
+    await rename("Newest");
+    expect((await op(object, "agent", "member.set", input)).body.ok).toBe(true);
+  });
+
   it("shows transferred access and approval duties and binds nested Wires to a Member edit", async () => {
     const object = await seed();
     await inDb(object, (sql) => {

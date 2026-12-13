@@ -1445,10 +1445,6 @@ function CardPanel({
   const [section, setSection] = useState<"data" | "automation" | undefined>();
   const [addRequest, setAddRequest] = useState<{ secret: boolean } | null>(null);
   const [proxyRequest, setProxyRequest] = useState(0);
-  const proxyArea = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (proxyRequest) proxyArea.current?.scrollIntoView?.({ block: "start" });
-  }, [proxyRequest]);
 
   const [editingName, editName] = useState(false);
   const canRename =
@@ -1673,16 +1669,15 @@ function CardPanel({
           />
         </CardValues>
         {(endpoint || proxyRequest > 0) && (
-          <div ref={proxyArea}>
-            <EndpointEditor
-              card={card}
-              graph={graph}
-              viewer={snapshot.viewer}
-              now={now}
-              endpoints={source.endpoints}
-              gateOptions={gateOpts}
-            />
-          </div>
+          <EndpointEditor
+            focusRequest={proxyRequest}
+            card={card}
+            graph={graph}
+            viewer={snapshot.viewer}
+            now={now}
+            endpoints={source.endpoints}
+            gateOptions={gateOpts}
+          />
         )}
         {logs && (
           <SessionViewer

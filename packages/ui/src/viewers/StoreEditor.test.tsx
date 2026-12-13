@@ -25,8 +25,9 @@ function renderStore(cardId: string) {
   const del = vi.spyOn(source.stores, "delete");
   const set = vi.spyOn(source.stores, "set");
   const configureActions = vi.spyOn(source.stores, "configureActions");
-  render(
+  const editor = (secret?: boolean) => (
     <StoreEditor
+      addRequest={secret === undefined ? null : { secret }}
       card={card}
       stores={source.stores}
       run={run as never}
@@ -35,14 +36,40 @@ function renderStore(cardId: string) {
       schedules={source.actionSchedules}
       runAction={runAction}
       now={now}
-    />,
+    />
   );
-  return { setBindings, read, del, set, run, runAction, configureActions };
+  const { rerender } = render(editor());
+  return {
+    start: (secret: boolean) => rerender(editor(secret)),
+    setBindings,
+    read,
+    del,
+    set,
+    run,
+    runAction,
+    configureActions,
+  };
 }
 
 const key = (name: string) => screen.findByRole("listitem", { name });
 
 describe("Store editor consumers", () => {
+  it("seals a draft immediately and never exposes it through the Value shortcut", async () => {
+    const { start } = renderStore("secrets");
+    await key("CF_API_TOKEN");
+    start(false);
+    const input = () => screen.getByLabelText("Value") as HTMLInputElement;
+    expect(input().type).toBe("text");
+    await userEvent.type(screen.getByPlaceholderText("API_TOKEN"), "EXAMPLE");
+    await userEvent.type(input(), "draft");
+    start(true);
+    await waitFor(() => expect(input().type).toBe("password"));
+    start(false);
+    await waitFor(() => expect(input().type).toBe("password"));
+    expect(input().value).toBe("draft");
+    expect(screen.getByText(/draft is still secret/)).toBeTruthy();
+  });
+
   it("lists who reads each key with its rules, and the keys that an app wants here", async () => {
     renderStore("notes-secrets");
     const session = await key("SESSION_KEY");
@@ -58,7 +85,7 @@ describe("Store editor consumers", () => {
 
   it("makes this store win a key that another wired store gives too", async () => {
     const { setBindings } = renderStore("notes-secrets");
-    const token = await key("API_TOKEN");
+    const token = await key("CF_API_TOKEN");
     await userEvent.click(await within(token).findByRole("button", { name: "Make this win" }));
     expect(setBindings).toHaveBeenCalledWith(
       "notes",

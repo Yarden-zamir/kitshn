@@ -127,7 +127,7 @@ function moveTargets(card: Card, graph: Graph): Card[] {
   const driver = workloadDriver(card);
   if (driver === null) return [];
   // An Active Site keeps its data where it runs: the Worker refuses to move it either way until its data is out.
-  if (hasCapability(card, "data")) return [];
+  if (hasCapability(card, "data") || hasCapability(card, "proxy")) return [];
   return [...graph.cards.values()].filter(
     (place) =>
       (place.id === PLACE_EDGE_ID || isMachineCard(place)) &&

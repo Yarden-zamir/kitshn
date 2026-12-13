@@ -104,6 +104,7 @@ export function CapabilityPicker({
   const problem = (driver: WorkloadDriver) => {
     if (held.includes("workload"))
       return workloadDriver(card) === driver ? "Already on this card" : "One workload per card";
+    if (held.includes("proxy") && machinePlace(card)) return "Machine route used by the API proxy";
     const place = card.placeId ?? defaultPlaceOf({ workload: { driver } });
     if (capabilitySetProblem([...held, "workload"], place)) return "Requires an app card";
     if (workloadPlaceProblem(driver, place))
@@ -132,9 +133,11 @@ export function CapabilityPicker({
     "Call an HTTPS API with an optional stored key.",
     () => launch("proxy"),
     gate("proxy.configure"),
-    !held.includes("proxy") && card.links.some((l) => l.relation === "uses")
-      ? "Already uses a linked store"
-      : null,
+    held.includes("place") || machinePlace(card)
+      ? "Use a separate card to keep the machine route"
+      : !held.includes("proxy") && card.links.some((l) => l.relation === "uses")
+        ? "Already uses a linked store"
+        : null,
   );
   const actionGate = gate("actions.configure");
   offer(

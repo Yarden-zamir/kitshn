@@ -121,8 +121,11 @@ export function StoreEditor({
   const keyInput = useRef<HTMLInputElement>(null);
   useEffect(() => {
     if (!addRequest) return;
-    if (!keyInput.current?.value && !valueInput.current?.querySelector("input")?.value)
+    // Never reveal an existing secret draft just because the user navigated to Value.
+    if (addRequest.secret || !valueInput.current?.querySelector("input")?.value)
       setSealNew(addRequest.secret);
+    else if (valueInput.current.querySelector("input")?.type === "password")
+      setNotice("Your draft is still secret. Clear it before adding a plain value.");
     keyInput.current?.focus();
   }, [addRequest]);
   const [notice, setNotice] = useState<string | null>(null);

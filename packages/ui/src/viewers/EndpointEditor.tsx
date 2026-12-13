@@ -1,7 +1,7 @@
 // The panel of a card with a `proxy` capability: where callers reach it (the proxy route and the loopback mesh name), then its config,
 // which `proxy.configure` saves as a whole. The panel names the card and key of the secret only: it never reads a value.
 import { secretReadOp, type Card, type Graph, type MemberId } from "@kitshn/core/client";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "../primitives/Button.tsx";
 import { CopyButton } from "../primitives/CopyButton.tsx";
 import { Field } from "../primitives/Field.tsx";
@@ -34,6 +34,7 @@ import "./active-site.css";
 import "./endpoint.css";
 
 export interface EndpointEditorProps {
+  readonly focusRequest?: number;
   readonly card: Card;
   readonly graph: Graph;
   readonly viewer: MemberId;
@@ -63,7 +64,19 @@ function Route({
   );
 }
 
-export function EndpointEditor({ card, graph, viewer, now, endpoints, gateOptions }: EndpointEditorProps) {
+export function EndpointEditor({
+  card,
+  graph,
+  viewer,
+  now,
+  endpoints,
+  gateOptions,
+  focusRequest,
+}: EndpointEditorProps) {
+  const baseInput = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (focusRequest) baseInput.current?.focus();
+  }, [focusRequest]);
   const serverConfig = endpointOf(card);
   const [localConfig, setLocalConfig] = useState<ProxyConfig | null>(null);
   // Reset optimistic config once the live snapshot delivers a fresh card body.
@@ -186,6 +199,7 @@ export function EndpointEditor({ card, graph, viewer, now, endpoints, gateOption
         )}
         <Field
           label="Base URL"
+          ref={baseInput}
           className="mono"
           value={form.baseUrl}
           placeholder="https://api.example.com/v1"

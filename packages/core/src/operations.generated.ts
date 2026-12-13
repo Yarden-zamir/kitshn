@@ -5,7 +5,7 @@ export type AdapterOperations = {
   readonly "actions.configure": {
     readonly input: {
       readonly cardId: string;
-      readonly actions: {
+      readonly actions?: {
         readonly [x: string]: {
           readonly kind?: "command" | "http";
           readonly title: string;
@@ -36,6 +36,37 @@ export type AdapterOperations = {
           readonly webhookNonce?: string;
         };
       } | null;
+      readonly append?: {
+        readonly [x: string]: {
+          readonly kind?: "command" | "http";
+          readonly title: string;
+          readonly level: "use" | "control";
+          readonly hidden?: boolean;
+          readonly run?: globalThis.ReadonlyArray<string>;
+          readonly service?: string;
+          readonly params?: {
+            readonly [x: string]:
+              | { readonly type: "int"; readonly min: number; readonly max: number }
+              | { readonly type: "enum"; readonly values: globalThis.ReadonlyArray<string> }
+              | { readonly type: "string"; readonly pattern: string; readonly maxLength?: number };
+          };
+          readonly url?: string;
+          readonly method?: "GET" | "POST" | "HEAD";
+          readonly headers?: { readonly [x: string]: string };
+          readonly body?: string;
+          readonly expectStatus?: number | globalThis.ReadonlyArray<number>;
+          readonly expectJsonPath?: { readonly path: string; readonly equals: string | number | boolean };
+          readonly schedule?: string;
+          readonly notify?: "on-fail" | "always" | "never";
+          readonly trigger?: "login" | "wake" | "webhook";
+          readonly concurrency?: "forbid" | "replace";
+          readonly timeoutMs?: number;
+          readonly cwd?: string;
+          readonly secrets?: globalThis.ReadonlyArray<string>;
+          readonly grantedBy?: string;
+          readonly webhookNonce?: string;
+        };
+      };
     };
     readonly output: { readonly changeId: string };
   };

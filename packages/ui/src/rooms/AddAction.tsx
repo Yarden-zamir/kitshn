@@ -43,7 +43,7 @@ export function AddAction({ card, graph, stores, scheduled, onClose, onSaved }: 
     setError(null);
     setSaving(true);
     try {
-      await stores.configureActions(card.id, result.actions);
+      await stores.configureActions(card.id, result.actions, "append");
     } catch (cause) {
       setError(messageOf(cause));
       setSaving(false);

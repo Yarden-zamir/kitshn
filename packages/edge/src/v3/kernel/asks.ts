@@ -642,7 +642,7 @@ function membershipContext(graph: Graph, subjects: readonly string[], now: numbe
     }
   for (const id of ids) for (const parent of parents.get(id) ?? []) ids.add(parent);
   return {
-    members: [...ids].map((id) => graph.members.get(id as MemberId)),
+    members: [...ids].map((id) => reviewMember(graph.members.get(id as MemberId))),
     wires: [...graph.wires.values()].filter(
       (wire) => isActive(wire, now) && (ids.has(wire.who) || (wire.asks !== null && ids.has(wire.asks))),
     ),

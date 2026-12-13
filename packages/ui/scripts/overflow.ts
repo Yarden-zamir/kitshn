@@ -320,6 +320,17 @@ const CHECKS: readonly Check[] = [
     await panel.locator(".wire-chip").first().click();
     await panel.locator(".wire-editor").scrollIntoViewIfNeeded();
   }),
+  map("capability-picker", async (page) => {
+    const panel = await openCard(page, "riffle");
+    await panel.getByRole("button", { name: "+ Add capability" }).click();
+    await page.getByRole("dialog", { name: "Add capability" }).waitFor();
+  }),
+  map("capability-proxy", async (page) => {
+    const panel = await openCard(page, "secrets");
+    await panel.getByRole("button", { name: "+ Add capability" }).click();
+    await page.getByRole("button", { name: /^API proxy / }).click();
+    await panel.getByLabel("Base URL", { exact: true }).waitFor();
+  }),
   map("card-riffle-add", async (page) => {
     const panel = await openCard(page, "riffle");
     await panel.getByRole("button", { name: "Add a Member at USE" }).click();

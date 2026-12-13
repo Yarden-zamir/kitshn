@@ -47,6 +47,19 @@ describe("first-deploy Ask", () => {
     expect(within(diff).getByText("alice@example.com")).toBeTruthy();
   });
 
+  it("distinguishes same-name recipients before selecting and granting a Wire", async () => {
+    const deploy = missingRoom.deploy!;
+    renderDeploy({
+      ...missingRoom,
+      deploy: { ...deploy, members: deploy.members.map((m) => ({ ...m, name: "T3 thread on Studio" })) },
+    });
+    expect(within(wire("t3 on studio")).getByText("t3-studio")).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Add wire" }));
+    await userEvent.click(screen.getByRole("button", { name: "Pick a Member" }));
+    await userEvent.click(screen.getByRole("menuitem", { name: /T3 thread on Studio.*family/ }));
+    expect(within(screen.getByRole("group", { name: "New Wire" })).getByText("family")).toBeTruthy();
+  });
+
   it("sends the Room, the exact Wires and the machine that the approver picked", async () => {
     const onAnswer = renderDeploy(missingRoom);
     await userEvent.click(within(wire("everyone")).getByRole("switch"));

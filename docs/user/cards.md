@@ -25,7 +25,7 @@ Open **+ Add capability**. Unavailable choices explain what the card needs. Choo
 | Group | What you can do |
 | --- | --- |
 | Run | Choose one workload. A website or Worker can start on the edge. Compose and services need a machine. Deploy separately to start the workload. |
-| Connect | Link a GitHub repository, configure an API proxy or connect a local or shared port on a machine. Linking a repository also requires control of the top Room. |
+| Connect | Link a GitHub repository, configure an API proxy or connect a local or shared port on a machine. Use a separate card for a proxy when a machine route or store link is already in use. Linking a repository also requires control of the top Room. |
 | Automate | Name a command or API call and optionally schedule it in UTC. Commands need a machine. Previews cannot run schedules. Webhook setup opens Automation on a multi-file website. |
 | Store | Add a secret or a plain value, set a vault preview policy or open Data on a multi-file website to manage collections and queries. |
 | Integrate | Check T3 Code registration in Machines, inspect installed plugins or join a machine. Plugins register their own capabilities. Joining creates a separate card. |
@@ -39,7 +39,7 @@ When a card has no place, deploy to a machine with a recipe to start a machine w
 
 ### Edit capabilities from the CLI
 
-Read the card with `kitshn op state.read`. With `control`, set or remove `workload`, `values_meta` or `external:<plugin>`. Use `actions.configure`, `site.configure`, `proxy.configure`, `place.set_ingress` and `github.link_repo` for their respective capabilities. For example, set a vault policy or remove it. Each write replaces the whole config. Preserve the other fields, such as key details and `offlineCacheTtl`.
+Read the card with `kitshn op state.read`. With `control`, set or remove `workload`, `values_meta` or `external:<plugin>`. Use `actions.configure`, `site.configure`, `proxy.configure`, `place.set_ingress` and `github.link_repo` for their respective capabilities. For example, set a vault policy or remove it. The picker sends only the new Action. With `actions.configure`, send `append` with one named definition to keep existing Actions and their owners. Sending `actions` replaces the set. Other configuration writes replace the whole config. Preserve the other fields, such as key details and `offlineCacheTtl`.
 
 ```sh
 kitshn op card.set_capability '{"cardId":"<cardId>","capability":"values_meta","config":{"allowInPreviews":false}}'

@@ -1,6 +1,6 @@
 import {
   capabilityConfig,
-  isJsonObject,
+  ACTION_NAME,
   keyRefsOf,
   machinePlace,
   placeholdersOf,
@@ -11,7 +11,6 @@ import {
   type Card,
   type JsonObject,
 } from "@kitshn/core/client";
-import { withAction } from "../viewers/key-health.ts";
 
 type Definition = NonNullable<BuiltinInput<"actions.configure">["actions"]>[string];
 
@@ -98,12 +97,10 @@ function scheduleOf(draft: ActionDraft): string | { error: string } {
   return fields.join(" ");
 }
 
-/** Rebuild the full set from the current card at submit time. Never replace an existing action. */
+/** Send only the new definition. The Worker checks the latest set before appending. */
 export function addAction(card: Card, draft: ActionDraft): { actions: JsonObject } | { error: string } {
   const current = capabilityConfig(card, "actions") ?? {};
   if (Object.keys(current).length >= 20) return { error: "This card already has the maximum of 20 actions." };
-  if (!Object.values(current).every(isJsonObject))
-    return { error: "Kitshn cannot read all actions on this card. Check the existing actions first." };
   const title = draft.title.trim();
   if (!title) return { error: "Give the action a name." };
   const name = actionName(title);
@@ -138,5 +135,6 @@ export function addAction(card: Card, draft: ActionDraft): { actions: JsonObject
       ...(method === "POST" && draft.body ? { body: draft.body } : {}),
     };
   }
-  return withAction(card, name, action, null);
+  if (!ACTION_NAME.test(name)) return { error: "Choose a shorter action name." };
+  return { actions: { [name]: action } };
 }

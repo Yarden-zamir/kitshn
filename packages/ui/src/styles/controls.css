@@ -152,6 +152,7 @@
   color: var(--muted);
 }
 .menu-hint {
+  overflow-wrap: anywhere;
   font-size: 0.72rem;
   font-weight: 600;
 }

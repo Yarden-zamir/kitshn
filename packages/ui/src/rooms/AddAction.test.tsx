@@ -57,15 +57,18 @@ describe("Add action", () => {
       }),
     );
     await click("Add action");
-    expect(configure).toHaveBeenCalledWith(app.id, {
-      ping: existing,
-      check_disk_space: {
-        title: "Check disk space",
-        run: ["df", "-h", "/saved files"],
-        service: "web",
-        level: "use",
+    expect(configure).toHaveBeenCalledWith(
+      app.id,
+      {
+        check_disk_space: {
+          title: "Check disk space",
+          run: ["df", "-h", "/saved files"],
+          service: "web",
+          level: "use",
+        },
       },
-    });
+      "append",
+    );
     expect(onSaved).not.toHaveBeenCalled();
     expect(screen.getByRole("button", { name: "Saving…" }).hasAttribute("disabled")).toBe(true);
     pending.resolve();
@@ -87,17 +90,21 @@ describe("Add action", () => {
     expect(onSaved).not.toHaveBeenCalled();
     await click("Schedule action");
     await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
-    expect(configure).toHaveBeenLastCalledWith(plain.id, {
-      refresh_cache: {
-        title: "Refresh cache",
-        kind: "http",
-        level: "control",
-        method: "POST",
-        url: "https://api.example.com/cache",
-        body: "refresh",
-        schedule: "5 9 * * *",
+    expect(configure).toHaveBeenLastCalledWith(
+      plain.id,
+      {
+        refresh_cache: {
+          title: "Refresh cache",
+          kind: "http",
+          level: "control",
+          method: "POST",
+          url: "https://api.example.com/cache",
+          body: "refresh",
+          schedule: "5 9 * * *",
+        },
       },
-    });
+      "append",
+    );
   });
 
   it("lets a user switch action type, correct a URL and turn off a schedule without submitting hidden fields", async () => {

@@ -194,3 +194,8 @@
 .move-details .ask-cmd {
   max-height: none;
 }
+
+.deploy-member-id {
+  overflow-wrap: anywhere;
+  color: var(--muted);
+}

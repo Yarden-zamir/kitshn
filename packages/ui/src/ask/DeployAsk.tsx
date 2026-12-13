@@ -375,6 +375,15 @@ function FirstDeployAsk(props: DeployAskProps) {
       onSelect: () => setRoom({ kind: "create", name: "", custom: true }),
     },
   ];
+  const firstByName = new Map<string, MemberId>();
+  const showIds = new Set<MemberId>();
+  for (const member of deploy.members) {
+    const first = firstByName.get(member.name);
+    if (first !== undefined) showIds.add(first);
+    else firstByName.set(member.name, member.id);
+    if (first !== undefined || member.verifier === "place") showIds.add(member.id);
+  }
+  const distinguish = (id: MemberId | null) => id !== null && showIds.has(id);
   const addWire = () => {
     if (adding === null) return;
     const member = deploy.members.find((each) => each.id === adding.memberId);
@@ -531,7 +540,8 @@ function FirstDeployAsk(props: DeployAskProps) {
                     </Button>
                   )}
                 </span>
-                {(wire.skipped !== null ||
+                {(distinguish(wire.memberId) ||
+                  wire.skipped !== null ||
                   wire.ops !== null ||
                   wire.needsPasskey ||
                   wire.expiresIn !== null ||
@@ -539,6 +549,7 @@ function FirstDeployAsk(props: DeployAskProps) {
                   wire.create !== null ||
                   wire.custom) && (
                   <span className="deploy-sub">
+                    {distinguish(wire.memberId) && <code className="deploy-member-id">{wire.memberId}</code>}
                     {wire.skipped !== null && (
                       <span className="deploy-why">{wire.skipped}: kitshn cannot make this Wire.</span>
                     )}
@@ -589,17 +600,24 @@ function FirstDeployAsk(props: DeployAskProps) {
                 onChange={(who) => setAdding({ ...adding, who, memberId: null, text: "" })}
               />
               {adding.who === "member" ? (
-                <MenuButton
-                  label="Member"
-                  items={deploy.members.map((member) => ({
-                    id: member.id,
-                    label: member.name,
-                    hint: member.verifier ?? (member.kind === "identity" ? "account" : "set"),
-                    onSelect: () => setAdding({ ...adding, memberId: member.id }),
-                  }))}
-                >
-                  {deploy.members.find((member) => member.id === adding.memberId)?.name ?? "Pick a Member"}
-                </MenuButton>
+                <>
+                  <MenuButton
+                    label="Member"
+                    items={deploy.members.map((member) => ({
+                      id: member.id,
+                      label: member.name,
+                      hint:
+                        (member.verifier ?? (member.kind === "identity" ? "account" : "set")) +
+                        (distinguish(member.id) ? " · " + member.id : ""),
+                      onSelect: () => setAdding({ ...adding, memberId: member.id }),
+                    }))}
+                  >
+                    {deploy.members.find((member) => member.id === adding.memberId)?.name ?? "Pick a Member"}
+                  </MenuButton>
+                  {distinguish(adding.memberId) && (
+                    <code className="deploy-member-id">{adding.memberId}</code>
+                  )}
+                </>
               ) : (
                 <Field
                   label={
