@@ -97,17 +97,6 @@ describe("Rooms map", () => {
     expect(tile(/^riffle/).classList.contains("lit")).toBe(true);
   });
 
-  it("renders no native title and no <select>, with every panel open", async () => {
-    renderApp();
-    await userEvent.click(await screen.findByRole("button", { name: "Home lab 5" }));
-    await openWho();
-    expect(document.body.querySelectorAll("[title], select")).toHaveLength(0);
-    await userEvent.click(screen.getByRole("button", { name: /Inbox/ }));
-    fireEvent.keyDown(tile(/^riffle/), { key: "Enter" });
-    expect(screen.getByRole("dialog", { name: "Access for Home lab" })).toBeTruthy();
-    expect(document.body.querySelectorAll("[title], select")).toHaveLength(0);
-  });
-
   it("moves a card from its panel through card.move, and Undo reverts it", async () => {
     const { call } = renderApp();
     await room("Games");

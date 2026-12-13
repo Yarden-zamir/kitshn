@@ -208,21 +208,28 @@ describe("kitshn run --sync", () => {
     expect(scratchLeft()).toEqual([]);
   });
 
-  it("uses one deterministic exec.run call without --out so Approve-once retries match, and cleans up on the machine", async () => {
+  it("opens no Session until approval, then retries the same command once and cleans up", async () => {
     writeFileSync(join(dir, "a.txt"), "a");
     const machine = processMachine();
-    expect(await cli(["run", "box", "--sync", "--", "cat", "a.txt"], answers(machine), machine)).toBe(
-      EXIT.ok,
-    );
-    const firstArgv = (execRuns()[0]!.input as { argv: string[] }).argv;
+    const argv = ["run", "box", "--sync", "--", "cat", "a.txt"];
+    expect(
+      await cli(
+        argv,
+        answers(machine, () => ask("a1")),
+        machine,
+      ),
+    ).toBe(EXIT.asked);
+    expect(lines.join("\n")).toContain("/ask/a1");
     expect(execRuns()).toHaveLength(1);
+    const requested = execRuns()[0]!.input as { argv: string[] };
+    expect(machine.sessions).toEqual([]);
     expect(scratchLeft()).toEqual([]);
     await server?.close();
-    const machine2 = processMachine();
-    expect(await cli(["run", "box", "--sync", "--", "cat", "a.txt"], answers(machine2), machine2)).toBe(
-      EXIT.ok,
-    );
-    expect((execRuns()[0]!.input as { argv: string[] }).argv).toEqual(firstArgv);
+
+    expect(await cli(argv, answers(machine), machine)).toBe(EXIT.ok);
+    // Each Session gets a fresh key. The command under review must stay identical.
+    expect(execRuns()).toMatchObject([{ input: { argv: requested.argv } }]);
+    expect(Buffer.concat(stdout).toString()).toBe("a");
     expect(scratchLeft()).toEqual([]);
   });
 
@@ -269,19 +276,6 @@ describe("kitshn run --sync", () => {
     expect(execRuns()).toHaveLength(2);
   });
 
-  it("exits 3 at an Ask, with no Session and no scratch folder to delete", async () => {
-    const machine = processMachine();
-    const code = await cli(
-      ["run", "box", "--sync", "--", "true"],
-      answers(machine, () => ask("a1")),
-      machine,
-    );
-    expect(code).toBe(EXIT.asked);
-    expect(lines.join("\n")).toContain("/ask/a1");
-    expect(execRuns()).toHaveLength(1);
-    expect(machine.sessions).toEqual([]);
-  });
-
   it("sends Ctrl-C to the command, skips --out and still deletes the scratch folder", async () => {
     const machine = processMachine();
     const signal = signals();
@@ -310,17 +304,18 @@ describe("kitshn run --sync", () => {
     expect(signal.count).toBe(0);
   });
 
-  it("refuses --out without --sync, a path that leaves the folder, and the flags of a wait on kitshn", async () => {
-    const machine = processMachine();
-    for (const argv of [
+  it.each(
+    [
       ["run", "box", "--out", "dist", "--", "true"],
       ["run", "box", "--sync", "--out", "../x", "--", "true"],
       ["run", "box", "--sync", "--out", "/etc", "--", "true"],
       ["run", "box", "--sync", "--cwd", "a/../../b", "--", "true"],
       ["run", "box", "--sync", "--json", "--", "true"],
       ["run", "box", "--sync"],
-    ])
-      expect(await cli(argv, answers(machine), machine)).toBe(EXIT.usage);
+    ].map((argv) => ({ argv })),
+  )("refuses invalid sync arguments $argv", async ({ argv }) => {
+    const machine = processMachine();
+    expect(await cli(argv, answers(machine), machine)).toBe(EXIT.usage);
     expect(execRuns()).toEqual([]);
   });
 });

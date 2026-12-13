@@ -1,6 +1,6 @@
 // The view nav of the topbar: each view opens over the map and lands in the address, and a card link in a view
 // goes back to the map with the card panel open.
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { demoRoomsSource } from "../rooms/demo.ts";
@@ -129,12 +129,17 @@ describe("view nav", () => {
     await waitFor(() => expect(screen.queryByRole("heading", { name: "Health" })).toBeNull());
   });
 
-  it("names the Inbox with its count, and opens it over the map", async () => {
-    renderApp();
+  it("shows the waiting count and closes the card panel when opening Inbox", async () => {
+    const source = demoRoomsSource({ latencyMs: 0, live: false });
+    const pending = await source.inbox();
+    render(<App demo source={source} />);
     await ready();
-    const inbox = within(nav()).getByRole("button", { name: /^Inbox/ });
+    fireEvent.keyDown(screen.getByRole("button", { name: /^riffle/ }), { key: "Enter" });
+    await screen.findByRole("dialog", { name: "riffle" });
+    const inbox = await within(nav()).findByRole("button", { name: `Inbox, ${pending.length} waiting` });
     await userEvent.click(inbox);
     expect(await screen.findByRole("dialog", { name: "Inbox" })).toBeTruthy();
+    expect(screen.queryByRole("dialog", { name: "riffle" })).toBeNull();
     expect(inbox.getAttribute("aria-current")).toBe("page");
     expect(window.location.hash).toBe("#inbox");
     window.history.back();

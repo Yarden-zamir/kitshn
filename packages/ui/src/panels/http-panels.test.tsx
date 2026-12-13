@@ -388,7 +388,7 @@ describe("over the Worker", () => {
     expect(http.sent.some((each) => each.route.startsWith("POST"))).toBe(false);
   });
 
-  it("Machines reads /api/machines, and + Add machine opens the join dialog", async () => {
+  it("Machines shows offline membership from /api/machines and opens the join dialog", async () => {
     worker({
       "GET /api/machines": {
         machines: [
@@ -399,7 +399,7 @@ describe("over the Worker", () => {
             online: false,
             version: null,
             os: null,
-            sets: [],
+            sets: ["Deploy machines", "Docker"],
           },
         ],
       },
@@ -408,27 +408,15 @@ describe("over the Worker", () => {
     render(<MachinesPanel statsRead={() => "open"} source={source} onAdd={onAdd} onClose={noop} />);
     const studio = await screen.findByRole("listitem", { name: "studio" });
     expect(within(studio).getByRole("img", { name: "offline" })).toBeTruthy();
+    await userEvent.click(within(studio).getByRole("button", { name: "Details of studio" }));
+    const sets = within(studio).getByRole("list", { name: "Sets of studio" });
+    expect(
+      within(sets)
+        .getAllByRole("listitem")
+        .map((item) => item.textContent),
+    ).toEqual(["Deploy machines", "Docker"]);
     await userEvent.click(screen.getByRole("button", { name: "+ Add machine" }));
     expect(onAdd).toHaveBeenCalledOnce();
-  });
-
-  it("Machines shows the sets that hold a machine", async () => {
-    const studio = {
-      id: "studio",
-      name: "studio",
-      roomId: "machines",
-      online: true,
-      version: "3.0.0",
-      os: "linux/arm64",
-      sets: ["Deploy machines", "Docker"],
-    };
-    worker({ "GET /api/machines": { machines: [studio] } });
-    render(<MachinesPanel statsRead={() => "open"} source={source} onAdd={noop} onClose={noop} />);
-    const item = await screen.findByRole("listitem", { name: "studio" });
-    await userEvent.click(within(item).getByRole("button", { name: "Details of studio" }));
-    const sets = within(item).getByRole("list", { name: "Sets of studio" });
-    expect(within(sets).getByText("Deploy machines")).toBeTruthy();
-    expect(within(sets).queryAllByRole("button")).toEqual([]);
   });
 
   it("Library reads /api/library, deletes files through files.delete and the card through card.delete", async () => {

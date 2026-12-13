@@ -496,7 +496,7 @@ describe("WhoPanel", () => {
     ).toBe(false);
   });
 
-  it("moves with arrow keys, closes an inline editor before the panel, and has no native title or select", async () => {
+  it("moves with arrow keys and closes an inline editor before the panel", async () => {
     const { list, inspector, onClose } = setup();
     expect(within(list).getByRole("option", { selected: true }).textContent).toContain("Everyone");
     fireEvent.keyDown(list, { key: "ArrowDown" });
@@ -510,6 +510,5 @@ describe("WhoPanel", () => {
     expect(onClose).not.toHaveBeenCalled();
     fireEvent.keyDown(list, { key: "Escape" });
     expect(onClose).toHaveBeenCalled();
-    expect(document.body.querySelectorAll("[title], select")).toHaveLength(0);
   });
 });

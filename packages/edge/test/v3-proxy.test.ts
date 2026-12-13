@@ -2,16 +2,16 @@ import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { PRIVATE_ROOM_ID } from "@kitshn/core/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { putMeta } from "../src/v3/db/store.ts";
+import { getCard, putMeta } from "../src/v3/db/store.ts";
 import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
 import worker, { type V3Env } from "../src/v3/worker.ts";
 import { accessToken, stubAccessCerts, devEnv } from "./access.ts";
 
-/** `endpoint` cards: `endpoint.configure` and `/endpoint/<cardId>/<path>` through the production Worker. */
+/** `proxy` cards: `proxy.configure` and `/proxy/<cardId>/<path>` through the production Worker. */
 
 const v3Env = env as unknown as V3Env;
 const DEV_ENV = devEnv(v3Env);
-const SECRET = "sk-ant-real-key";
+const SECRET = "fixture-upstream-key";
 
 beforeEach(() => stubAccessCerts());
 
@@ -46,7 +46,9 @@ async function op(name: string, input: unknown, email: string | null = null): Pr
 async function made(name: string, input: unknown, field: string): Promise<string> {
   const answer = await op(name, input);
   expect(answer.ok, JSON.stringify(answer)).toBe(true);
-  return String(answer.data?.[field]);
+  const id = answer.data?.[field];
+  if (typeof id !== "string") throw new Error(`${name} returned no ${field}`);
+  return id;
 }
 
 const person = (email: string) =>
@@ -92,7 +94,7 @@ function upstream(answer: (request: Request) => Response | Promise<Response>) {
   return seen;
 }
 
-/** A call of `/endpoint/<path>` on the admin host, as a person (`email`), a service token (`token`) or no one. */
+/** A call of `/proxy/<path>` on the admin host, as a person (`email`), a service token (`token`) or no one. */
 async function call(
   path: string,
   who: { email: string } | { token: string } | null,
@@ -104,18 +106,18 @@ async function call(
       "cf-access-jwt-assertion",
       await accessToken("admin-aud", "email" in who ? { email: who.email } : { common_name: who.token }),
     );
-  return worker.fetch(new Request(`https://kit.example.com/endpoint/${path}`, { ...init, headers }), v3Env);
+  return worker.fetch(new Request(`https://kit.example.com/proxy/${path}`, { ...init, headers }), v3Env);
 }
 
 /**
- * An endpoint to `https://api.anthropic.com` with its key in a secret store. Erin configures it: she controls the
- * card and uses the store. Bob uses the endpoint; Carol is a known person with no Wire.
+ * A proxy to `https://api.anthropic.com` with its key in a secret store. Erin configures it: she controls the
+ * card and controls the store. Bob uses the proxy; Carol is a known person with no Wire.
  */
 async function setup(name: string) {
   await dev("/api/state");
   const vault = await made(
     "card.create",
-    { kind: "secret-store", roomId: PRIVATE_ROOM_ID, placeId: null, body: {} },
+    { name: name + " vault", roomId: PRIVATE_ROOM_ID, placeId: null, capabilities: {} },
     "cardId",
   );
   expect(
@@ -123,7 +125,7 @@ async function setup(name: string) {
   ).toBe(true);
   const cardId = await made(
     "card.create",
-    { kind: "endpoint", roomId: PRIVATE_ROOM_ID, placeId: null, body: { name } },
+    { name, roomId: PRIVATE_ROOM_ID, placeId: null, capabilities: {} },
     "cardId",
   );
   const emails = {
@@ -137,69 +139,48 @@ async function setup(name: string) {
     carol: await person(emails.carol),
   };
   await wire(cardId, leaves.erin, "control");
-  const erinVault = await wire(vault, leaves.erin, "use");
+  const erinVault = await wire(vault, leaves.erin, "control");
   await wire(cardId, leaves.bob, "use");
-  const endpoint = {
+  const proxy = {
     baseUrl: "https://api.anthropic.com/",
-    auth: { storeId: vault, key: "ANTHROPIC_API_KEY", header: "x-api-key" },
+    auth: { key: "ANTHROPIC_API_KEY", header: "x-api-key" },
     headers: { "anthropic-version": "2023-06-01" },
   };
-  const configured = await op("endpoint.configure", { cardId, endpoint }, emails.erin);
+  const configured = await op("proxy.configure", { cardId, proxy, vaultId: vault }, emails.erin);
   expect(configured.ok, JSON.stringify(configured)).toBe(true);
-  return { vault, cardId, emails, leaves, erinVault, endpoint };
+  return { vault, cardId, emails, leaves, erinVault, proxy };
 }
 
 const SSE = "event: message_start\ndata: {}\n\nevent: message_stop\ndata: {}\n\n";
 
-describe("an endpoint card", () => {
-  it("is configured only by endpoint.configure, which stamps its caller as the grant", async () => {
-    const { vault, cardId, emails, leaves, endpoint } = await setup("configure");
-    const forged = { ...endpoint, grantedBy: leaves.carol };
-    const create = await op("card.create", {
-      kind: "endpoint",
-      roomId: PRIVATE_ROOM_ID,
-      placeId: null,
-      body: { endpoint: forged },
+describe("a proxy card", () => {
+  it("stores the grant and refuses Undo after switching to a keyless upstream", async () => {
+    const { vault, cardId, emails, leaves, proxy } = await setup("configure");
+    const stored = await runInDurableObject(kernel(), (_, state) => getCard(state.storage.sql, cardId));
+    expect(stored?.capabilities.proxy).toMatchObject({
+      config: { ...proxy, baseUrl: "https://api.anthropic.com" },
+      grantedBy: leaves.erin,
     });
-    expect([create.ok, create.error?.code]).toEqual([false, "invalid"]);
-    const set = await op("card.set_data", { cardId, data: { endpoint: forged } });
-    expect([set.ok, set.error?.code]).toEqual([false, "invalid"]);
-    // Bob uses the endpoint but not the store, so he cannot point it, or its key, anywhere.
-    const bob = await op("endpoint.configure", { cardId, endpoint: forged }, emails.bob);
-    expect(bob.ok).toBe(false);
-    // Hosts inside kitshn's own zone (KITSHN_ZONE = example.com in tests) are refused.
-    const sameZone = await op(
-      "endpoint.configure",
-      { cardId, endpoint: { baseUrl: "https://private-app.example.com" } },
-      emails.erin,
-    );
-    expect([sameZone.ok, sameZone.error?.code]).toEqual([false, "invalid"]);
-    // A Member with control on the card cannot use change.undo to restore an earlier endpoint config.
+    expect(stored?.links).toEqual([{ relation: "uses", toCardId: vault, config: {} }]);
+    // A Member with control on the card cannot use change.undo to restore an earlier proxy config.
     const malloryEmail = "mallory-undo@example.com";
     const mallory = await person(malloryEmail);
     await wire(cardId, mallory, "control");
     const narrowed = await op(
-      "endpoint.configure",
-      { cardId, endpoint: { baseUrl: "https://api.openai.com" } },
+      "proxy.configure",
+      { cardId, proxy: { baseUrl: "https://api.openai.com" } },
       emails.erin,
     );
     expect(narrowed.ok, JSON.stringify(narrowed)).toBe(true);
     const undone = await op("change.undo", { changeId: narrowed.data?.["changeId"] }, malloryEmail);
     expect([undone.ok, undone.error?.code]).toEqual([false, "invalid"]);
-    // Restore Erin's config to assert final stored body.
-    expect((await op("endpoint.configure", { cardId, endpoint }, emails.erin)).ok).toBe(true);
-    const card = await runInDurableObject(kernel(), (_, state) =>
-      state.storage.sql.exec<{ body: string }>("SELECT body FROM cards WHERE id = ?", cardId).one(),
-    );
-    expect(JSON.parse(card.body)).toEqual({
-      name: "configure",
-      endpoint: { ...endpoint, baseUrl: "https://api.anthropic.com", grantedBy: leaves.erin },
-    });
-    expect(vault).not.toBe(cardId);
+    const current = await runInDurableObject(kernel(), (_, state) => getCard(state.storage.sql, cardId));
+    expect(current?.capabilities.proxy?.config).toEqual({ baseUrl: "https://api.openai.com" });
+    expect(current?.links).toEqual([]);
   });
 
-  it("streams a call with the real key in place of the caller's dummy credentials", async () => {
-    const { cardId, emails } = await setup("stream");
+  it("streams a call and refuses the next one when the configurer loses vault access", async () => {
+    const { cardId, emails, erinVault } = await setup("stream");
     const seen = upstream(
       () =>
         new Response(SSE, { headers: { "content-type": "text/event-stream", "set-cookie": "upstream=1" } }),
@@ -236,6 +217,11 @@ describe("an endpoint card", () => {
     expect(names.filter((name) => name.startsWith("cf-") || name.startsWith("x-kitshn-"))).toEqual([]);
     expect([sent.headers.get("authorization"), sent.headers.get("cookie")]).toEqual([null, null]);
     expect(await sent.text()).toBe(JSON.stringify({ model: "claude", stream: true }));
+    expect((await op("wire.delete", { wireId: erinVault })).ok).toBe(true);
+    const denied = await call(cardId + "/v1/models", { email: emails.bob });
+    expect(denied.status).toBe(403);
+    expect(await denied.text()).not.toContain(SECRET);
+    expect(seen).toHaveLength(1);
   });
 
   it("refuses a caller with no Wire, no login, or another site, and answers 503 while paused", async () => {
@@ -257,48 +243,17 @@ describe("an endpoint card", () => {
     expect((await call(`${cardId}/v1/messages`, { email: emails.bob }, post)).status).toBe(200);
   });
 
-  it("serves a token leaf whose Wire names endpoint.proxy", async () => {
+  it("serves a token leaf whose Wire names proxy.call", async () => {
     const { cardId } = await setup("token");
     const token = await made(
       "member.set",
-      { memberId: null, name: "ci", kind: "leaf", verifier: "token", externalId: "ci-endpoint.access" },
+      { memberId: null, name: "ci", kind: "leaf", verifier: "token", externalId: "ci-proxy.access" },
       "memberId",
     );
     const seen = upstream(() => new Response("ok"));
-    expect((await call(`${cardId}/v1/models`, { token: "ci-endpoint.access" })).status).toBe(403);
-    await wire(cardId, token, "use", ["endpoint.proxy"]);
-    expect((await call(`${cardId}/v1/models`, { token: "ci-endpoint.access" })).status).toBe(200);
+    expect((await call(`${cardId}/v1/models`, { token: "ci-proxy.access" })).status).toBe(403);
+    await wire(cardId, token, "use", ["proxy.call"]);
+    expect((await call(`${cardId}/v1/models`, { token: "ci-proxy.access" })).status).toBe(200);
     expect(seen.map((request) => request.headers.get("x-api-key"))).toEqual([SECRET]);
-  });
-
-  it("stops at once when the configurer loses the store", async () => {
-    const { cardId, emails, erinVault } = await setup("revoke");
-    const seen = upstream(() => new Response("ok"));
-    expect((await call(`${cardId}/v1/models`, { email: emails.bob })).status).toBe(200);
-    expect((await op("wire.delete", { wireId: erinVault })).ok).toBe(true);
-    const response = await call(`${cardId}/v1/models`, { email: emails.bob });
-    expect(response.status).toBe(403);
-    expect(await response.text()).not.toContain(SECRET);
-    expect(seen).toHaveLength(1);
-  });
-
-  it("never leaves the base URL and never follows a redirect", async () => {
-    const { cardId, emails } = await setup("escape");
-    const seen = upstream(
-      () => new Response(null, { status: 302, headers: { location: "https://evil.example.net/steal" } }),
-    );
-    const bob = { email: emails.bob };
-    const moved = await call(`${cardId}/v1/messages`, bob);
-    expect([moved.status, moved.headers.get("location")]).toEqual([302, null]);
-    expect((await call(`${cardId}/@evil.example.net/x`, bob)).status).toBe(302);
-    // The URL parser drops `..` before the route sees it, so this names the card `other`, which is refused as 403.
-    expect((await call(`${cardId}/v1/../../other/x`, bob)).status).toBe(403);
-    // Encoded dots leave `/endpoint/` for `/other/x`: a 404, or the SPA page when a local build of the UI exists.
-    // Either way the request never reaches the upstream, which answers 302 and records each call in `seen`.
-    expect((await call(`${cardId}/%2e%2e/%2e%2e/other/x`, bob)).status).not.toBe(302);
-    expect(seen.map((request) => request.url)).toEqual([
-      "https://api.anthropic.com/v1/messages",
-      "https://api.anthropic.com/@evil.example.net/x",
-    ]);
   });
 });

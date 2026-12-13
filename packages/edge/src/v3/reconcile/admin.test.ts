@@ -165,8 +165,13 @@ describe("syncAdminApp", () => {
     expect(await sync(world(), known)).toEqual({ known, settled: false });
     cf.heal();
     cf.fail(() => true, 404);
-    expect(await sync(world(), known)).toEqual({ known: null, settled: false });
-    // No app was made and none was deleted.
-    expect(cf.calls.every((call) => call.op === "put" && call.kind === "access_policy")).toBe(true);
+    const missing = await sync(world(), known);
+    expect(missing).toEqual({ known: null, settled: false });
+    expect(cf.take()).toEqual(["put access_policy", "put access_policy"]);
+    cf.heal();
+    const next = await sync(world(), missing.known);
+    expect(next.settled).toBe(true);
+    expect(cf.lists).toBe(3);
+    expect(cf.take()).toEqual(["put access_policy", "put access_app"]);
   });
 });

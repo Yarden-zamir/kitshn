@@ -60,10 +60,11 @@ const run = (revision: string, event: { type: string; data: unknown }): HandlerR
   }) as HandlerRun;
 
 describe.skipIf(process.platform === "win32")("recipe handler", () => {
-  it("runs the pushed commit in a checkout, and never a commit that no branch or tag holds", async () => {
+  it("runs only reachable deployed revisions and masks delivery secrets on failure", async () => {
     const repo = source();
     const data = tempFolder();
     const seen: { start: ChildStart; env: Record<string, string>; file: string }[] = [];
+    let failure: string | undefined;
     const handler = recipeHandler({
       data,
       runner: bunRunner,
@@ -73,7 +74,7 @@ describe.skipIf(process.platform === "win32")("recipe handler", () => {
       baseEnv: async () => ({ PATH: process.env["PATH"] ?? "" }),
       child: async (folder, start, env) => {
         seen.push({ start, env: { ...env }, file: readFileSync(join(folder, "kitshn.recipe.ts"), "utf8") });
-        return { _tag: "ack" };
+        return failure === undefined ? { _tag: "ack" } : { _tag: "term", reason: failure };
       },
     });
 
@@ -120,7 +121,11 @@ describe.skipIf(process.platform === "win32")("recipe handler", () => {
     expect(await handler(run(repo.main, { type: "github.pushed", data: { ...pushed, sha: next } }))).toEqual({
       _tag: "ack",
     });
-    expect(await handler(run(repo.main, { type: "job.ended", data: {} }))).toEqual({ _tag: "ack" });
+    failure = `the API refused s3cret (${btoa("s3cret")}) in production`;
+    expect(await handler(run(repo.main, { type: "job.ended", data: {} }))).toEqual({
+      _tag: "term",
+      reason: "the API refused [secret] ([secret]) in production",
+    });
     expect(seen.map((each) => each.file)).toEqual(Array(3).fill("export default 1;\n"));
     expect(await handler(run("HEAD", { type: "job.ended", data: {} }))).toMatchObject({ _tag: "term" });
     // Every checkout is gone.
@@ -128,26 +133,6 @@ describe.skipIf(process.platform === "win32")("recipe handler", () => {
     expect(existsSync(join(data, "repos", "repo1.git", "HEAD"))).toBe(true);
     if (process.platform !== "win32") expect(statSync(join(data, "repos")).mode & 0o777).toBe(0o700);
   }, 30_000);
-
-  it("masks the secrets of the delivery in the term reason of the callback, and no plain value", async () => {
-    const repo = source();
-    const handler = recipeHandler({
-      data: tempFolder(),
-      runner: bunRunner,
-      zone: () => "example.com",
-      log: () => {},
-      remoteUrl: () => repo.dir,
-      baseEnv: async () => ({ PATH: process.env["PATH"] ?? "" }),
-      child: async () => ({
-        _tag: "term",
-        reason: `the API refused s3cret (${btoa("s3cret")}) in production`,
-      }),
-    });
-    expect(await handler(run(repo.main, { type: "job.ended", data: {} }))).toEqual({
-      _tag: "term",
-      reason: "the API refused [secret] ([secret]) in production",
-    });
-  });
 
   it("serves event-run over IPC: start, heartbeats and the outcome", async () => {
     const folder = tempFolder();
