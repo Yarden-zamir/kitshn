@@ -3318,6 +3318,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         {
           sql,
           fetcher: this.siteFetch(),
+          icons: card.icon === null ? this.releaseBucket() : null,
           adminHost: this.deployment()?.host ?? null,
           now,
           ...(fileName === undefined

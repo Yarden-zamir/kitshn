@@ -3938,6 +3938,29 @@ describe("site metadata (GET /api/cards/<cardId>/meta and /favicon)", () => {
     }
   });
 
+  it("uses a private map icon behind Access until a site favicon is available", async () => {
+    const object = await seed();
+    const bucket = (env as unknown as { RELEASE_BUCKET: R2Bucket }).RELEASE_BUCKET;
+    await bucket.put("map-icons/app", SVG);
+    await web(object, (sites) => {
+      sites.routes.set("https://app.example.com/", redirect("https://example.cloudflareaccess.com/login"));
+    });
+    expect((await meta(object, "ana")).body["faviconUrl"]).toBe("/api/cards/app/favicon");
+    expect((await request(object, "stranger", "/api/cards/app/favicon")).status).toBe(404);
+    const imageResponse = await request(object, "ana", "/api/cards/app/favicon");
+    expect(imageResponse.headers.get("content-security-policy")).toContain("sandbox");
+    expect(new Uint8Array(await imageResponse.arrayBuffer())).toEqual(SVG);
+    await web(object, (sites) => {
+      sites.routes.set("https://app.example.com/", html(""));
+      sites.routes.set("https://app.example.com/favicon.ico", image(PNG));
+    });
+    await meta(object, "ana", "app", "?refresh=1");
+    expect(
+      new Uint8Array(await (await request(object, "ana", "/api/cards/app/favicon")).arrayBuffer()),
+    ).toEqual(PNG);
+    await bucket.delete("map-icons/app");
+  });
+
   it("reads the head of a page larger than the cap", async () => {
     const object = await seed();
     await web(object, (sites) =>

@@ -10,5 +10,7 @@ The map previews the gesture. The [planner](../../packages/core/src/organize.ts)
 
 ## Rules
 
+The map prefers the site's own favicon. If the probe finds none, including behind Access, the deployment can supply an image at `map-icons/<cardId>` in the private Kitshn R2 bucket. This changes only the map. Refresh the card's site metadata after adding or removing an image, or wait for the six-hour cache to expire. Both sources use the same size and image checks, card permissions and sandboxed response.
+
 - **K-520** A card shows its site live in a sandboxed frame, under a click shield: a click opens the card, and a double-click or "Interact" hands the pointer to the site. The frame gets `allow-scripts allow-same-origin allow-forms` and popups, which is safe only because each app has its own origin. It never navigates the kitshn window, and it downloads nothing until it is unlocked.
 - **K-524** A machine card shows the icon of its system (macOS, Linux or Windows), which kitshn reads from the `os` of the daemon status. Without a known system, it shows the icon of a machine.

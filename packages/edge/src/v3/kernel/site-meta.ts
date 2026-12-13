@@ -67,6 +67,7 @@ export function cardAddress(card: Card): { readonly url: URL; readonly allowHttp
 }
 
 const CachedMeta = Schema.Struct({
+  iconsChecked: Schema.Literal(true),
   /** The card address that the entry is for: a new address misses the cache. */
   source: Schema.String,
   expiresAt: Schema.Number,
@@ -343,16 +344,17 @@ export interface MetaContext {
    * cannot read the type behind an Access login, so this is the one source of it there.
    */
   readonly servedType?: () => Promise<string | null>;
+  readonly icons?: Pick<R2Bucket, "get"> | null;
 }
 
-/** Fetches the favicon at the first candidate that answers with an image, and stores it. Returns whether one did. */
-async function storeFavicon(
+/** Prefer the site's own icon. Only the deployment can supply a fallback for a card. */
+async function findFavicon(
   context: MetaContext,
   cardId: CardId,
   candidates: readonly URL[],
   allowHttp: boolean,
   signal: AbortSignal,
-): Promise<boolean> {
+): Promise<Pick<store.StoredBlob, "contentType" | "bytes"> | null> {
   for (const candidate of candidates.slice(0, MAX_ICON_CANDIDATES)) {
     if (signal.aborted) break;
     if (urlProblem(candidate, allowHttp) !== null) continue;
@@ -366,16 +368,18 @@ async function storeFavicon(
     // The bytes name their type: a server's content type is not trusted.
     const type = bytes === null ? null : iconType(bytes);
     if (bytes === null || type === null) continue;
-    if (store.getCard(context.sql, cardId) === null) return false;
-    store.putBlob(context.sql, {
-      id: faviconBlobId(cardId),
-      contentType: type,
-      bytes: bytes.slice().buffer,
-    });
-    return true;
+    return { contentType: type, bytes: bytes.slice().buffer };
   }
-  store.deleteBlob(context.sql, faviconBlobId(cardId));
-  return false;
+  const fallback = await context.icons?.get(`map-icons/${cardId}`).catch(() => null);
+  if (!fallback) return null;
+  if (fallback.size > FAVICON_MAX_BYTES) {
+    await fallback.body.cancel();
+    return null;
+  }
+  const bytes = await fallback.arrayBuffer().catch(() => null);
+  if (!bytes) return null;
+  const contentType = iconType(new Uint8Array(bytes));
+  return contentType ? { contentType, bytes } : null;
 }
 
 /**
@@ -399,10 +403,10 @@ export async function refreshMeta(
     checkedAt: context.now,
   };
   let meta: SiteMeta;
+  let candidates: URL[] = [];
   let ttl = META_TTL_MS;
   const fetched = await fetchSafe(context.fetcher, start, allowHttp, signal);
   if (fetched.kind === "access") {
-    store.deleteBlob(context.sql, faviconBlobId(cardId));
     const servedType = (await context.servedType?.().catch(() => null)) ?? null;
     meta = {
       ...base,
@@ -413,7 +417,6 @@ export async function refreshMeta(
         "It asks for a Cloudflare Access login, so kitshn cannot read it.",
     };
   } else if (fetched.kind === "failed") {
-    store.deleteBlob(context.sql, faviconBlobId(cardId));
     meta = { ...base, frameable: false, frameReason: fetched.reason };
     ttl = META_FAILURE_TTL_MS;
   } else {
@@ -426,8 +429,7 @@ export async function refreshMeta(
     const parsed = html === null ? null : await parseHtml(html);
     const resolve = (href: string) => (URL.canParse(href, url.href) ? new URL(href, url) : null);
     const image = parsed === null || parsed.image === null ? null : resolve(parsed.image);
-    const candidates = [...(parsed?.icons ?? []), "/favicon.ico"].flatMap((href) => resolve(href) ?? []);
-    const favicon = await storeFavicon(context, cardId, candidates, allowHttp, signal);
+    candidates = [...(parsed?.icons ?? []), "/favicon.ico"].flatMap((href) => resolve(href) ?? []);
     // A page that answers an error is no page to show, whatever its frame headers say.
     if (!response.ok) ttl = META_FAILURE_TTL_MS;
     meta = {
@@ -440,16 +442,25 @@ export async function refreshMeta(
         image !== null && image.protocol === "https:" && urlProblem(image, false) === null
           ? image.href
           : null,
-      faviconUrl: favicon ? faviconPath(cardId) : null,
       frameable: response.ok && frame.frameable && download === null,
       frameReason: frame.reason ?? (response.ok ? download : `It answered HTTP ${response.status}.`),
     };
   }
+  const icon = await findFavicon(context, cardId, candidates, allowHttp, signal);
   if (store.getCard(context.sql, cardId) === null) {
     deleteCardSiteMeta(context.sql, cardId);
     return meta;
   }
-  const cached: typeof CachedMeta.Type = { source: start.href, expiresAt: context.now + ttl, meta };
+  if (icon) {
+    store.putBlob(context.sql, { id: faviconBlobId(cardId), ...icon });
+    meta = { ...meta, faviconUrl: faviconPath(cardId) };
+  } else store.deleteBlob(context.sql, faviconBlobId(cardId));
+  const cached: typeof CachedMeta.Type = {
+    iconsChecked: true,
+    source: start.href,
+    expiresAt: context.now + ttl,
+    meta,
+  };
   store.putPluginKv(
     context.sql,
     SITE_META_KIND,
