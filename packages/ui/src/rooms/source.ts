@@ -146,6 +146,7 @@ export interface RoomsSource {
   readonly sites: SitesSource;
   /** `proxy.configure` of the cards with a `proxy` capability. */
   readonly endpoints: EndpointsSource;
+  readonly linkRepo: (cardId: CardId, repo: string) => Promise<void>;
 }
 
 const EVENT_TYPES = [
@@ -271,6 +272,9 @@ export const httpRoomsSource: RoomsSource = {
   devices: httpDevices,
   sites: httpSites,
   endpoints: httpEndpoints,
+  async linkRepo(cardId, repo) {
+    pluginData(await callPluginOpWithPasskey("github.link_repo", { cardId, repo }));
+  },
   async upload(cardId, file) {
     const input = {
       cardId,

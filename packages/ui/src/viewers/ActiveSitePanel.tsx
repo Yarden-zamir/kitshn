@@ -28,6 +28,7 @@ import { MemberPicker, NumberField, type Save } from "./ActiveSiteParts.tsx";
 import "./active-site.css";
 
 export interface ActiveSitePanelProps {
+  readonly initialSection?: Section | undefined;
   readonly card: Card;
   readonly graph: Graph;
   readonly viewer: MemberId;
@@ -58,7 +59,7 @@ export function ActiveSitePanel(props: ActiveSitePanelProps) {
   const config = localConfig ?? serverConfig;
   const active = isActive(config);
   const hooks = Object.keys(config.hooks ?? {}).length;
-  const [section, setSection] = useState<Section>("overview");
+  const [section, setSection] = useState<Section>(props.initialSection ?? "overview");
   const [saving, setSaving] = useState(false);
   const gate = (level: "view" | "use" | "control", op: string) =>
     cardOpGate(graph, viewer, card, level, op, now, gateOptions);

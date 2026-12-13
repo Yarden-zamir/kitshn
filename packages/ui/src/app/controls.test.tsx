@@ -390,6 +390,21 @@ describe("Inbox", () => {
 });
 
 describe("card menu", () => {
+  it("renames a card from the panel heading and keeps the name editor current", async () => {
+    const { call } = renderApp();
+    await room("Games");
+    fireEvent.keyDown(tile(/^riffle/), { key: "Enter" });
+    const panel = await dialog("riffle");
+    fireEvent.doubleClick(within(panel).getByText("riffle", { selector: "h2 span" }));
+    const input = within(panel).getByRole("textbox", { name: "Rename card" });
+    fireEvent.change(input, { target: { value: "  Reading list " } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(() =>
+      expect(call).toHaveBeenCalledWith("card.set_data", { cardId: "riffle", name: "Reading list" }),
+    );
+    const updated = await dialog("Reading list");
+    expect((within(updated).getByLabelText("Name") as HTMLInputElement).value).toBe("Reading list");
+  });
   it("opens on right-click with Open, Rename, Access Matrix, Move to… and Copy address, and no public shortcut", async () => {
     const { call } = renderApp();
     await room("Games");

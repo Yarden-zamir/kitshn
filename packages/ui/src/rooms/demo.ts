@@ -1311,6 +1311,23 @@ export function demoRoomsSource({
         record(next, { summary: `site.configure ${cardId}`, memberName: "you", cards: [cardId] }, null);
       },
     }),
+    async linkRepo(cardId, repo) {
+      await wait();
+      if (paused()) throw new Error("Kitshn is paused.");
+      const cards = snapshot.graph.cards.map((each) =>
+        each.id !== cardId
+          ? each
+          : {
+              ...each,
+              capabilities: { ...each.capabilities, repo: { version: 1, config: { repo }, grantedBy: null } },
+            },
+      );
+      record(
+        { ...snapshot, graph: { ...snapshot.graph, cards } },
+        { summary: "github.link_repo " + cardId + " " + repo, memberName: "you", cards: [cardId] },
+        null,
+      );
+    },
     endpoints: demoEndpoints({
       wait,
       graph: () => snapshot.graph,

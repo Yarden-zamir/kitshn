@@ -111,7 +111,7 @@ export function CardActions(props: CardActionsProps) {
   const scheduled = all.some((action) => action.schedule !== null || action.trigger !== null);
   const rows = useLoad(
     async () => (scheduled ? schedules(card.id) : null),
-    `${card.id} ${refreshKey} ${scheduled}`,
+    `${card.id} ${card.capabilities.actions?.version} ${refreshKey} ${scheduled}`,
   );
   if (shown.length === 0 && hiddenAuto.length === 0) return null;
 

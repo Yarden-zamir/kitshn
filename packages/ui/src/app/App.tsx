@@ -89,7 +89,7 @@ import { memberIcon } from "../rooms/MatrixDiff.tsx";
 import { glyph } from "../rooms/RoomCard.tsx";
 import { pauseModeOf, publicCalls } from "../rooms/apply.ts";
 import { accessPending, topbarPending } from "../rooms/pending-actions.ts";
-import { publicGate } from "../rooms/impact.ts";
+import { publicGate, kernelGate } from "../rooms/impact.ts";
 import { RoomsMap, type RoomsMapHandle } from "../rooms/RoomsMap.tsx";
 import type { TakenDrop } from "../rooms/drop/take.ts";
 import type { DropCandidate, DropOps, DropResult } from "../rooms/drop/types.ts";
@@ -793,10 +793,20 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
     <RoomColors value={ready === null ? NO_COLORS : roomColors(ready)}>
       <div className="shell">
         <header className="topbar">
-          <span className="brand">
+          <button
+            type="button"
+            className="brand"
+            aria-label="Kitshn map"
+            onClick={() => {
+              closePanel();
+              setOpenCard(null);
+              setSelection(NO_CARDS);
+              toMap();
+            }}
+          >
             <Logo />
             kitshn
-          </span>
+          </button>
           <span className="live">
             <Dot state={status.dot} label={status.text} />
             <span aria-hidden="true">{status.text}</span>
@@ -1141,6 +1151,11 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
                 onHistory={() => openHistory({ cardId: card.id })}
                 onAppRemoved={(cardId) => setRemovedApps((before) => new Set(before).add(cardId))}
                 onNewMember={newMemberFor}
+                onIntegrate={(target) => {
+                  closeCardPanel();
+                  if (target === "plugins" || target === "machines") openPanel(target);
+                  else setJoining(true);
+                }}
                 onClose={closeCardPanel}
               />
             )}
@@ -1349,7 +1364,13 @@ function LoginDialog({ prompt }: { readonly prompt: PendingLogin }) {
   );
 }
 
+function selectName(input: HTMLInputElement | null) {
+  input?.focus();
+  input?.select();
+}
+
 interface CardPanelProps {
+  readonly onIntegrate: (target: "plugins" | "machine" | "machines") => void;
   readonly card: Card;
   readonly graph: Graph;
   readonly snapshot: RoomsSnapshot;
@@ -1387,6 +1408,7 @@ function CardPanel({
   nav,
   onHistory,
   onAppRemoved,
+  onIntegrate,
   onNewMember,
   onClose,
 }: CardPanelProps) {
@@ -1420,9 +1442,52 @@ function CardPanel({
   const lanPort = daemonGrants(graph, card.id, now, snapshot.pauseMode).lanPort;
   const [siteTab, setSiteTab] = useState<SiteTab>("overview");
   const siteTabs = useId();
+  const [section, setSection] = useState<"data" | "automation" | undefined>();
+  const [addRequest, setAddRequest] = useState<{ secret: boolean } | null>(null);
+  const [proxyRequest, setProxyRequest] = useState(0);
+  const proxyArea = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (proxyRequest) proxyArea.current?.scrollIntoView?.({ block: "start" });
+  }, [proxyRequest]);
+
+  const [editingName, editName] = useState(false);
+  const canRename =
+    kernelGate(graph, snapshot.viewer, { op: "card.set_data", input: { cardId: card.id } }, now, gateOpts)
+      .kind !== "deny";
   return (
     <OverlayPanel
-      heading={face.title}
+      heading={
+        !canRename ? (
+          face.title
+        ) : editingName ? (
+          <input
+            className="field panel-title-edit"
+            aria-label="Rename card"
+            maxLength={120}
+            defaultValue={card.name}
+            ref={selectName}
+            onBlur={() => editName(false)}
+            onKeyDown={(event) => {
+              if (event.key === "Escape") {
+                event.preventDefault();
+                event.stopPropagation();
+                editName(false);
+              }
+              if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+                event.preventDefault();
+                const name = event.currentTarget.value.trim();
+                if (!name) return;
+                editName(false);
+                if (name !== card.name) void store.run("card.set_data", { cardId: card.id, name });
+              }
+            }}
+          />
+        ) : (
+          <Tooltip content="Double-click to rename">
+            <span onDoubleClick={() => editName(true)}>{face.title}</span>
+          </Tooltip>
+        )
+      }
       onClose={onClose}
       wide={app || vault || endpoint || (site && siteTab === "active")}
     >
@@ -1430,6 +1495,7 @@ function CardPanel({
       {site && siteTab === "active" && (
         <div id={`${siteTabs}-panel`} role="tabpanel" aria-labelledby={`${siteTabs}-active`}>
           <ActiveSitePanel
+            initialSection={section}
             card={card}
             graph={graph}
             viewer={snapshot.viewer}
@@ -1522,7 +1588,36 @@ function CardPanel({
           gateOptions={gateOpts}
           store={store}
         />
-        <CardCapabilities card={card} graph={graph} viewer={snapshot.viewer} now={now} store={store} />
+        <CardCapabilities
+          card={card}
+          graph={graph}
+          viewer={snapshot.viewer}
+          now={now}
+          store={store}
+          setup={{
+            source,
+            admin: snapshot.admin,
+            reload: store.reload,
+            open(target) {
+              switch (target) {
+                case "data":
+                case "automation":
+                  setSection(target);
+                  setSiteTab("active");
+                  break;
+                case "secret":
+                case "value":
+                  setAddRequest({ secret: target === "secret" });
+                  break;
+                case "proxy":
+                  setProxyRequest((n) => n + 1);
+                  break;
+                default:
+                  onIntegrate(target);
+              }
+            },
+          }}
+        />
         <AccessMatrix
           graph={graph}
           snapshot={snapshot}
@@ -1565,8 +1660,9 @@ function CardPanel({
           source={source.events}
           refreshKey={activity === undefined ? "" : `${activity.id} ${activity.state}`}
         />
-        <CardValues key={card.id} card={card} open={vault}>
+        <CardValues key={card.id} card={card} open={vault || !!addRequest}>
           <StoreEditor
+            addRequest={addRequest}
             card={card}
             stores={source.stores}
             run={store.run}
@@ -1576,15 +1672,17 @@ function CardPanel({
             runAction={source.runAction}
           />
         </CardValues>
-        {endpoint && (
-          <EndpointEditor
-            card={card}
-            graph={graph}
-            viewer={snapshot.viewer}
-            now={now}
-            endpoints={source.endpoints}
-            gateOptions={gateOpts}
-          />
+        {(endpoint || proxyRequest > 0) && (
+          <div ref={proxyArea}>
+            <EndpointEditor
+              card={card}
+              graph={graph}
+              viewer={snapshot.viewer}
+              now={now}
+              endpoints={source.endpoints}
+              gateOptions={gateOpts}
+            />
+          </div>
         )}
         {logs && (
           <SessionViewer

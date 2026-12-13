@@ -73,6 +73,7 @@ const breaks = (now: readonly Consumer[], then: readonly Consumer[]) =>
   });
 
 export interface StoreEditorProps {
+  readonly addRequest?: { secret: boolean } | null;
   readonly card: Card;
   readonly stores: StoresSource;
   readonly run: ReturnType<typeof useRooms>["run"];
@@ -89,7 +90,17 @@ export interface StoreEditorProps {
 
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
-export function StoreEditor({ card, stores, run, graph, nav, schedules, runAction, now }: StoreEditorProps) {
+export function StoreEditor({
+  addRequest,
+  card,
+  stores,
+  run,
+  graph,
+  nav,
+  schedules,
+  runAction,
+  now,
+}: StoreEditorProps) {
   const [load, setLoad] = useState<Load>({ status: "loading" });
   const [usage, setUsage] = useState<StoreConsumers | null>(null);
   const [revealed, setRevealed] = useState<ReadonlyMap<string, string>>(new Map());
@@ -106,6 +117,14 @@ export function StoreEditor({ card, stores, run, graph, nav, schedules, runActio
   const [newValue, setNewValue] = useState("");
   /** Whether a new key is sealed: picked in the add form, else as the keys that the card holds now. */
   const [sealNew, setSealNew] = useState<boolean | null>(null);
+  const valueInput = useRef<HTMLDivElement>(null);
+  const keyInput = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (!addRequest) return;
+    if (!keyInput.current?.value && !valueInput.current?.querySelector("input")?.value)
+      setSealNew(addRequest.secret);
+    keyInput.current?.focus();
+  }, [addRequest]);
   const [notice, setNotice] = useState<string | null>(null);
   /** The rows of `actions.schedules`: the health of each test Action. */
   const [tests, setTests] = useState<readonly ActionSchedule[]>([]);
@@ -116,7 +135,6 @@ export function StoreEditor({ card, stores, run, graph, nav, schedules, runActio
   /** The Action that Test now or Rotate now runs. */
   const [busy, setBusy] = useState<string | null>(null);
   const undoTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const valueInput = useRef<HTMLDivElement>(null);
 
   // Each key is a sealed secret or a plain value. A new key follows the card: plain when every key it holds is plain.
   const sealedByDefault = load.status !== "ready" || load.list.kind === SECRET_STORE;
@@ -662,6 +680,7 @@ export function StoreEditor({ card, stores, run, graph, nav, schedules, runActio
           className="mono"
           placeholder="API_TOKEN"
           spellCheck={false}
+          ref={keyInput}
           value={newKey}
           error={keyError}
           onChange={(event) => setNewKey(event.target.value)}

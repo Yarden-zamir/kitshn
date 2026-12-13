@@ -22,6 +22,12 @@ body,
   box-shadow: var(--shadow);
 }
 .brand {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
   display: inline-flex;
   align-items: center;
   gap: 7px;
@@ -29,6 +35,13 @@ body,
   font-weight: 800;
   font-size: 1.12rem;
   letter-spacing: -0.02em;
+}
+.brand:hover {
+  text-decoration: underline;
+}
+.panel-title-edit {
+  min-width: 0;
+  width: 100%;
 }
 .logo {
   width: 1.65rem;

@@ -6,13 +6,9 @@
 import {
   BUILT_IN_CAPABILITIES,
   PLACE_EDGE_ID,
-  WORKLOAD_DRIVERS,
   capabilityConfig,
   capabilityKeys,
   capabilitySetProblem,
-  cardTarget,
-  defaultPlaceOf,
-  evaluateRule,
   externalPluginOf,
   hasCapability,
   isJsonObject,
@@ -29,15 +25,16 @@ import {
   type JsonValue,
   type MemberId,
   type PlaceIngress,
-  type WorkloadDriver,
 } from "@kitshn/core/client";
 import { useState } from "react";
 import { Button } from "../primitives/Button.tsx";
 import { Dialog } from "../primitives/Dialog.tsx";
-import type { MenuItem } from "../primitives/Menu.tsx";
+import { CapabilityPicker, type Setup } from "./CapabilityPicker.tsx";
+import type { RoomsSource } from "./source.ts";
 import { Segmented } from "../primitives/Segmented.tsx";
 import { Tag } from "../primitives/Tag.tsx";
 import { MenuButton } from "../viewers/MenuButton.tsx";
+import { cardOpGate } from "./impact.ts";
 import { cardFace, lookName } from "./face.ts";
 import type { RoomsStore } from "./store.ts";
 import "./capabilities.css";
@@ -125,53 +122,6 @@ function ExternalFields({ config }: { readonly config: JsonObject }) {
   );
 }
 
-/** Whether the viewer may change the capabilities of the card: it runs, or an approval or a passkey gets it there. */
-function canChange(graph: Graph, viewer: MemberId, card: Card, now: number): boolean {
-  if (!graph.members.has(viewer)) return false;
-  const answer = evaluateRule(
-    graph,
-    {
-      caller: viewer,
-      passkey: false,
-      requirements: [{ ...cardTarget(card.id), level: "control", op: "card.set_capability" }],
-    },
-    now,
-  );
-  return answer.verdict !== "refuse" || (answer.reason === "missing" && answer.passkeyHelps);
-}
-
-/**
- * What `+ Add capability` lists: each built-in capability that the card lacks and that `card.set_capability` can add
- * to it now, a workload once per driver that its place runs. Capabilities with their own op (Actions, a proxy, a repo,
- * Active Site data) or that kitshn alone writes (place, zone, hooks, exposure) are left out: the menu offers no dead end.
- */
-function addItems(card: Card, run: (key: CapabilityKey, config: JsonObject) => void): MenuItem[] {
-  const held = capabilityKeys(card);
-  const addable = (key: CapabilityKey, placeId: string | null) =>
-    !held.includes(key) &&
-    opWritesCapability(key, "card.set_capability") &&
-    capabilitySetProblem([...held, key], placeId) === null;
-  return BUILT_IN_CAPABILITIES.flatMap((key): MenuItem[] => {
-    if (key !== "workload")
-      return addable(key, card.placeId)
-        ? [{ id: key, label: capabilityName(key), onSelect: () => run(key, {}) }]
-        : [];
-    return WORKLOAD_DRIVERS.flatMap((driver: WorkloadDriver): MenuItem[] => {
-      // A card with no place takes the place that the Worker gives it: place-edge for a site or a Worker.
-      const placeId = card.placeId ?? defaultPlaceOf({ workload: { driver } });
-      return addable("workload", placeId) && workloadPlaceProblem(driver, placeId) === null
-        ? [
-            {
-              id: `workload-${driver}`,
-              label: `Workload · ${lookName(driver)}`,
-              onSelect: () => run("workload", { driver }),
-            },
-          ]
-        : [];
-    });
-  });
-}
-
 /** The places a workload may move to (`card.set_place`): the edge and every machine that runs its driver. */
 function moveTargets(card: Card, graph: Graph): Card[] {
   const driver = workloadDriver(card);
@@ -192,6 +142,12 @@ export interface CardCapabilitiesProps {
   readonly viewer: MemberId;
   readonly now: number;
   readonly store: RoomsStore;
+  readonly setup: {
+    source: RoomsSource;
+    admin: boolean;
+    open: (target: Setup) => void;
+    reload: () => Promise<unknown>;
+  };
 }
 
 /** Count of per-key overrides in `values_meta` that block pull request previews. */
@@ -213,26 +169,37 @@ function removeWarning(card: Card, key: CapabilityKey): string | null {
   return rulesOf(key).undoable ? null : "Undo cannot restore this capability.";
 }
 
-export function CardCapabilities({ card, graph, viewer, now, store }: CardCapabilitiesProps) {
+export function CardCapabilities(props: CardCapabilitiesProps) {
+  const { card, graph, viewer, now, store } = props;
   const [removing, setRemoving] = useState<{ readonly key: CapabilityKey; readonly warning: string } | null>(
     null,
   );
   const [moving, setMoving] = useState<Card | null>(null);
   const keys = capabilityKeys(card);
-  const editable = canChange(graph, viewer, card, now);
+  const allowed = (op: string) => cardOpGate(graph, viewer, card, "control", op, now).kind !== "deny";
+  const canAdd =
+    props.setup.admin ||
+    [
+      "card.set_capability",
+      "actions.configure",
+      "github.link_repo",
+      "proxy.configure",
+      "site.configure",
+      "secrets.set",
+      "values.set",
+    ].some(allowed);
+  const canRemove = allowed("card.remove_capability");
   const remove = (key: CapabilityKey) =>
     void store.run("card.remove_capability", { cardId: card.id, capability: key });
   const removable = (key: CapabilityKey) =>
-    editable &&
+    canRemove &&
     opWritesCapability(key, "card.remove_capability") &&
     capabilitySetProblem(
       keys.filter((each) => each !== key),
       card.placeId,
     ) === null;
-  const add = addItems(card, (capability, config) => {
-    void store.run("card.set_capability", { cardId: card.id, capability, config });
-  });
-  const moves = editable ? moveTargets(card, graph) : [];
+  const [adding, setAdding] = useState(false);
+  const moves = allowed("card.set_place") ? moveTargets(card, graph) : [];
   const machine = isMachineCard(card);
   return (
     <section className="card-capabilities" aria-label="Capabilities">
@@ -285,7 +252,7 @@ export function CardCapabilities({ card, graph, viewer, now, store }: CardCapabi
                       label={`Ingress of ${cardFace(card).title}`}
                       options={INGRESS_OPTIONS}
                       value={placeIngress(card)}
-                      disabled={!editable}
+                      disabled={!allowed("place.set_ingress")}
                       onChange={(ingress) =>
                         void store.run("place.set_ingress", { placeId: card.id, ingress })
                       }
@@ -308,13 +275,14 @@ export function CardCapabilities({ card, graph, viewer, now, store }: CardCapabi
           })}
         </ul>
       )}
-      {editable && add.length > 0 && (
+      {canAdd && (
         <div className="card-panel-row">
-          <MenuButton label={`Add a capability to ${cardFace(card).title}`} items={add}>
+          <Button size="sm" onClick={() => setAdding(true)}>
             + Add capability
-          </MenuButton>
+          </Button>
         </div>
       )}
+      {canAdd && adding && <CapabilityPicker {...props} onClose={() => setAdding(false)} />}
       <Dialog
         open={removing !== null}
         onClose={() => setRemoving(null)}
