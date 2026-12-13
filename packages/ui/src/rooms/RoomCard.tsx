@@ -365,6 +365,7 @@ export function TileFace(props: TileFaceProps) {
   const kindTag = <span className="kind-tag">{lookOf(card)}</span>;
   // A card with no web address shows a line of its own there: an endpoint shows its upstream host.
   const line = face.address ?? endpointLine(card);
+  const showBar = cardLook(card) !== MACHINE_KIND && look.showAddress;
   if (w === 1)
     return (
       <>
@@ -383,7 +384,7 @@ export function TileFace(props: TileFaceProps) {
   if (h === 1)
     return (
       <>
-        {cardLook(card) !== MACHINE_KIND && look.showAddress && chromeBar(line ?? cardLook(card))}
+        {showBar && chromeBar(line ?? cardLook(card))}
         <span className="tile-body">
           {icon}
           <span className="tile-text">
@@ -396,7 +397,7 @@ export function TileFace(props: TileFaceProps) {
               <span className="tile-sub">
                 {look.subDescription && meta?.description != null
                   ? meta.description
-                  : look.showAddress
+                  : !showBar && look.showAddress
                     ? (line ?? kindTag)
                     : kindTag}
               </span>

@@ -346,6 +346,11 @@ body,
   text-align: center;
   border: var(--bw) solid var(--surface);
 }
+@media (min-width: 1181px) {
+  .view-tab .badge {
+    position: static;
+  }
+}
 .badge.badge-alert {
   color: #19191b;
   background: var(--coral);

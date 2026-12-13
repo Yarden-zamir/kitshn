@@ -87,6 +87,7 @@ describe("view nav", () => {
   it("marks missing diagnostics as partial until Retry succeeds", async () => {
     window.history.replaceState(null, "", "/#health");
     const source = demoRoomsSource({ latencyMs: 0, live: false });
+    const history = vi.spyOn(source.panels, "history");
     const read = vi.spyOn(source.panels, "diagnostics").mockRejectedValueOnce(new Error("Offline"));
     render(<App demo source={source} />);
     expect(await screen.findByText("System diagnostics: Offline")).toBeTruthy();
@@ -95,6 +96,7 @@ describe("view nav", () => {
     await userEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(await within(integrations).findByText(/Cloudflare: zone example.com/)).toBeTruthy();
     expect(read).toHaveBeenCalledTimes(2);
+    expect(history).toHaveBeenCalledTimes(1);
   });
 
   it("skips system diagnostics on a partial map", async () => {

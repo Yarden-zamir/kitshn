@@ -102,13 +102,7 @@ function machineIssues(input: HealthInput): Issue[] {
   if (machines !== null) {
     return machines.flatMap((machine): Issue[] => {
       if (!machine.online)
-        return [
-          offline(
-            machine.id,
-            machine.name,
-            "Its apps, Sessions and Actions wait until its daemon connects again. Start the daemon, or reset its key from its card.",
-          ),
-        ];
+        return [offline(machine.id, machine.name, "Start the daemon or reset its key on the machine card.")];
       return [];
     });
   }
@@ -118,9 +112,7 @@ function machineIssues(input: HealthInput): Issue[] {
     const live = liveMachines !== undefined && Object.hasOwn(liveMachines, card.id);
     const status = cardFace(card).status;
     if (live || status !== "offline") return [];
-    return [
-      offline(card.id, cardFace(card).title, "Its apps and Actions wait until its daemon connects again."),
-    ];
+    return [offline(card.id, cardFace(card).title, "Ask the machine owner to reconnect the daemon.")];
   });
 }
 
@@ -197,7 +189,7 @@ function permissionIssues(input: HealthInput): Issue[] {
           area: "permissions",
           severity: "warning",
           title: `${who}'s ${wire.level} on ${where} ends in ${hours(wire.endsAt - now)}`,
-          detail: "The Wire is temporary. Renew it before it ends, or let it lapse.",
+          detail: "Renew the Wire to keep access.",
           cardId,
           target,
           fixes,

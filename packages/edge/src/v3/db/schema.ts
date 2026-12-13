@@ -790,6 +790,12 @@ const MIGRATIONS: ReadonlyArray<ReadonlyArray<string | ((sql: SqlStorage) => voi
     "ALTER TABLE capability_sync ADD COLUMN generation TEXT NOT NULL DEFAULT ''",
     "CREATE INDEX IF NOT EXISTS capability_pending ON capability_sync (card_id, capability) WHERE desired_version IS NULL OR applied_version IS NULL OR applied_version != desired_version",
   ],
+  [
+    // Ordinary changes, successful Jobs and open deliveries need no entries in these indexes.
+    "CREATE INDEX changes_undoes ON changes (undoes) WHERE undoes IS NOT NULL",
+    "CREATE INDEX jobs_failed ON jobs (created_at DESC, id DESC) WHERE state = 'failed' OR state = 'lost'",
+    "CREATE INDEX deliveries_retention ON deliveries (updated_at) WHERE state NOT IN ('pending', 'leased')",
+  ],
 ];
 
 export const V3_SCHEMA_VERSION = MIGRATIONS.length;

@@ -11,10 +11,8 @@ import { targetName, type AskView } from "./model.ts";
 export function AskDoes({ ask, children }: { readonly ask: AskView; readonly children?: ReactNode }) {
   return (
     <section className="ask-part" aria-label="Does">
-      <div className="label ask-part-head">
-        Does <span className="ask-part-note">· kitshn reads this from the call</span>
-      </div>
       <div className="ask-op-line">
+        <span className="label">Action</span>
         <span className="mono ask-op-name">{ask.op}</span>
         <Tag tone="violet">{ask.level}</Tag>
       </div>
@@ -34,19 +32,16 @@ export function AskDoes({ ask, children }: { readonly ask: AskView; readonly chi
 
 /** The Why of the caller, quoted and marked as theirs. */
 export function AskSays({ ask }: { readonly ask: AskView }) {
+  if (!ask.intent) return null;
   return (
     <section className="ask-part" aria-label="They say">
-      <div className="label ask-part-head">
-        They say <span className="ask-part-note">· {ask.caller.name}'s words, not checked</span>
+      <div className="ask-op-line">
+        <span className="label">Requester’s note</span>
+        <Tag>Unverified</Tag>
       </div>
-      {ask.intent === null ? (
-        <p className="muted ask-intent-none">No Why given.</p>
-      ) : (
-        // A long Why scrolls (ask.css), so a keyboard can reach it to scroll.
-        <blockquote className="ask-intent" tabIndex={0}>
-          “{ask.intent}”
-        </blockquote>
-      )}
+      <blockquote className="ask-intent" tabIndex={0}>
+        “{ask.intent}”
+      </blockquote>
     </section>
   );
 }
@@ -55,16 +50,15 @@ export function AskSays({ ask }: { readonly ask: AskView }) {
 export function AskWho({ ask }: { readonly ask: AskView }) {
   return (
     <section className="ask-part ask-who" aria-label="Who and where">
-      <div className="label ask-part-head">Who and where</div>
       <div className="ask-route">
-        <strong className="clip">{ask.caller.name}</strong>
+        <strong>{ask.caller.name}</strong>
         {ask.caller.verifier !== null && <Tag>{ask.caller.verifier}</Tag>}
         <span aria-hidden="true">→</span>
         <span className="sr-only">wants to act on</span>
-        <strong className="clip">{targetName(ask)}</strong>
+        <strong>{targetName(ask)}</strong>
       </div>
       <div className="muted ask-room">
-        {ask.card !== null && ask.room !== null && `in Room ${ask.room.name} · `}asks {ask.approver}
+        {ask.card !== null && ask.room !== null && `${ask.room.name} · `}Approver · {ask.approver}
       </div>
     </section>
   );

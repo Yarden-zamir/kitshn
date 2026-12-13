@@ -48,6 +48,8 @@ export interface KernelState {
   readonly pendingAsksCount: number;
   /** Warm cached site metadata per visible card id. */
   readonly siteMeta: Readonly<Record<string, unknown>>;
+  /** Cards with a stored recipe, including previews. Absent when the viewer lacks unrestricted control. */
+  readonly recipeCards?: readonly CardId[];
   /** The recipe `needs` between visible cards (app card → the cards that it needs). */
   readonly recipeNeeds: Readonly<Record<string, readonly CardId[]>>;
   /** The Compose cards with a health problem; a missing card is healthy. */

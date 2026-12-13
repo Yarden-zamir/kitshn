@@ -15,6 +15,7 @@ import {
   showValue,
   isZoneCard,
   isValueReadOp,
+  secretReadOp,
   SECRETS_READ_ALL,
   VALUES_READ_ALL,
   type Target,
@@ -74,7 +75,7 @@ export const RequirementSchema = Schema.Union([
   }),
 ]);
 
-/** A card that `deploy.ensure_card` moves to a site, as its Ask names it. */
+/** A card that `release.deploy` moves to a Site. */
 const TransitionSchema = Schema.Struct({
   from: Schema.Literals(["cf-worker", "compose"]),
   fromPlaceId: Schema.NullOr(Schema.String),
@@ -404,8 +405,9 @@ export function askView(ask: store.Ask, graph: Graph, now: number, options?: Ask
       if (!(error instanceof MissingError)) throw error;
     }
   }
+  const decision = decisionDetails(graph, ask, spec, viewer, now);
   return {
-    ...decisionDetails(graph, ask, spec, viewer, now),
+    ...decision,
     review: viewer !== undefined && viewer !== ask.caller ? displayReview(graph, ask, spec, now) : null,
     oneUse: spec.oneUse === true,
     id: ask.id,
@@ -446,7 +448,7 @@ export function askView(ask: store.Ask, graph: Graph, now: number, options?: Ask
     placeRunsOn: spec.placeCriteria === undefined ? null : runOnText(spec.placeCriteria.runsOn),
     choices,
     chosenPlaceId: spec.answer?.choice ?? null,
-    deploy: spec.deploy === undefined ? null : deployView(spec.deploy, ask, graph, now, options?.viewer),
+    deploy: deployView(spec, ask, graph, now, viewer, decision.effects.length > 0),
     answeredBy: spec.answer?.by ?? null,
     answeredByName: spec.answer === null ? null : nameOf(graph, spec.answer.by),
     chosenDuration: spec.answer?.duration ?? null,
@@ -457,16 +459,19 @@ export function askView(ask: store.Ask, graph: Graph, now: number, options?: Ask
 }
 
 /**
- * The first-deploy part of an Ask for the Approval UI. The Rooms and Members that the approver may pick for its own
+ * The deploy part of an Ask for the Approval UI. The Rooms and Members that the approver may pick for its own
  * Wires go only to a viewer who is not the caller, so a repo that asks learns no names of the map.
  */
 function deployView(
-  deploy: NonNullable<AskSpec["deploy"]>,
+  spec: AskSpec,
   ask: store.Ask,
   graph: Graph,
   now: number,
   viewer: MemberId | undefined,
+  showEffects: boolean,
 ) {
+  const { deploy } = spec;
+  if (!deploy) return null;
   const approver = viewer !== undefined && viewer !== ask.caller;
   const controls = (roomId: RoomId) =>
     viewer !== undefined &&
@@ -491,13 +496,9 @@ function deployView(
     transition:
       deploy.transition === undefined
         ? null
-        : {
-            ...deploy.transition,
-            fromPlaceName: placeTitle(graph, deploy.transition.fromPlaceId),
-            toPlaceName: placeTitle(graph, deploy.transition.toPlaceId),
-          },
-    approvedWires: approver && ask.state === "approved" ? (decodeSpec(ask.spec).answer?.wires ?? null) : null,
-    approvedRoom: ask.state === "pending" ? null : (decodeSpec(ask.spec).answer?.room ?? null),
+        : transitionView(graph, deploy.transition, spec.requirements, showEffects),
+    approvedWires: approver && ask.state === "approved" ? (spec.answer?.wires ?? null) : null,
+    approvedRoom: ask.state === "pending" ? null : (spec.answer?.room ?? null),
     inherited: approver && controls(KITSHN_ROOM_ID) ? inheritedAccess(graph, KITSHN_ROOM_ID, now) : [],
     rooms: approver
       ? cardRooms(graph).map((room) => {
@@ -518,6 +519,38 @@ function deployView(
           verifier: member.kind === "leaf" ? member.verifier : null,
         }))
       : [],
+  };
+}
+
+/** The retirement identifies the card even when only the Room or another card needs approval. */
+function transitionView(
+  graph: Graph,
+  move: typeof TransitionSchema.Type,
+  requirements: readonly Requirement[],
+  showEffects: boolean,
+) {
+  const card = requirements.find((need) => need.op === "cf-app.teardown" || need.op === "compose.remove");
+  if (card?.targetKind !== "card") throw new Error("Site move has no predecessor card");
+  const additionalEffects = new Set<string>();
+  if (showEffects) {
+    const read = secretReadOp("");
+    for (const need of requirements) {
+      const name = title(graph, need);
+      const target =
+        name === need.targetId ? showValue(name) : `${showValue(name)} (${showValue(need.targetId)})`;
+      if (need.level === "use") additionalEffects.add(`Use ${target}`);
+      else if (need.op === "site.configure") additionalEffects.add("Replace Active Site config");
+      else if (need.op?.startsWith(read))
+        additionalEffects.add(`Read secret ${need.op.slice(read.length)} from ${target}`);
+    }
+  }
+  return {
+    ...move,
+    cardId: card.targetId,
+    cardName: showEffects ? title(graph, card) : card.targetId,
+    additionalEffects: [...additionalEffects],
+    fromPlaceName: placeTitle(graph, move.fromPlaceId),
+    toPlaceName: placeTitle(graph, move.toPlaceId),
   };
 }
 

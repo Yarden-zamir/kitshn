@@ -165,7 +165,7 @@ async function focusDana(page: Page) {
  */
 function tileOverlaps(): string[] {
   const PARTS =
-    ".tile-icon, .tile-name, .tile-sub, .tile-drift, .tile-job, .health-badge, .tier-mark, .wire-pill, .lens-public, .lens-pips, .lens-host, .pending-sticker, .dot";
+    ".tile-icon, .folder-mini, .folder-count, .tile-name, .tile-sub, .tile-drift, .tile-job, .health-badge, .tier-mark, .wire-pill, .lens-public, .lens-pips, .lens-host, .pending-sticker, .dot";
   const shown = (el: Element, tile: Element) => {
     let { left, top, right, bottom } = el.getBoundingClientRect();
     for (let up = el.parentElement; up !== null && up !== tile.parentElement; up = up.parentElement) {
@@ -189,6 +189,13 @@ function tileOverlaps(): string[] {
     };
     for (const el of tile.querySelectorAll(PARTS)) {
       const r = el.getBoundingClientRect();
+      if (
+        el instanceof HTMLElement &&
+        el.matches(".tile-name") &&
+        getComputedStyle(el).color !== "rgba(0, 0, 0, 0)" &&
+        el.clientHeight + 1 < parseFloat(getComputedStyle(el).lineHeight)
+      )
+        found.push(`${name(el)} clips its first line`);
       if (r.height > 0 && (r.top < inner.top - 0.5 || r.bottom > inner.bottom + 0.5))
         found.push(`${tile.getAttribute("data-card")}: ${name(el)} passes the tile border`);
     }
@@ -459,6 +466,11 @@ const CHECKS: readonly Check[] = [
     path: `ask/${id}?demo=1`,
     open: (page) => page.getByText(/^ASK \d+ OF \d+$/).waitFor(),
   })),
+  {
+    name: "ask-move-details",
+    path: "ask/ask-move-to-site?demo=1",
+    open: (page) => page.getByText("Command and permissions").click(),
+  },
   {
     name: "join",
     path: `join/device#code=${"0123456789abcdef".repeat(2)}`,

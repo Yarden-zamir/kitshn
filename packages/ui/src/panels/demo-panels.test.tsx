@@ -129,9 +129,12 @@ describe("History", () => {
     expect(call).not.toHaveBeenCalledWith("change.undo", expect.anything());
     await userEvent.click(within(panel).getByRole("button", { name: "Confirm Undo" }));
     expect(call).toHaveBeenCalledWith("change.undo", { changeId: "change-seed-2" });
-    expect(await within(panel).findByRole("listitem", { name: "Undid a change" })).toBeTruthy();
+    // Undo removes a Wire. The replaced panel must drop reads made under the previous grants.
+    await waitFor(() => expect(panel.isConnected).toBe(false));
+    const refreshed = within(screen.getByRole("dialog", { name: "History" }));
+    expect(await refreshed.findByRole("listitem", { name: "Undid a change" })).toBeTruthy();
     // Once the map reloads, the undone Wire is gone, so the entry names the access change in general.
-    const undone = await within(panel).findByRole("listitem", { name: "Updated access on trek-site" });
+    const undone = await refreshed.findByRole("listitem", { name: "Updated access on trek-site" });
     expect(within(undone).getAllByText("UNDONE").length).toBeGreaterThan(0);
     expect(
       within(undone).queryByRole("button", { name: "Undo Granted Everyone VIEW on trek-site" }),
@@ -437,7 +440,7 @@ describe("Settings", () => {
     await userEvent.click(within(display).getByRole("button", { name: "Hand" }));
     await userEvent.click(
       within(within(display).getByRole("group", { name: "Overview mode below" })).getByRole("button", {
-        name: "65%",
+        name: "55%",
       }),
     );
     await userEvent.click(
@@ -450,7 +453,7 @@ describe("Settings", () => {
       livePreviews: true,
       tooltips: true,
       defaultPanMode: "hand",
-      overviewBelow: 0.65,
+      overviewBelow: 0.55,
       livePreviewsAbove: 1,
       pendingOnMap: true,
       envAlerts: true,
@@ -463,7 +466,7 @@ describe("Settings", () => {
     expect(JSON.parse(localStorage.getItem("kitshn.ui.prefs") ?? "null")).toMatchObject({
       favicons: true,
       defaultPanMode: "select",
-      overviewBelow: 0.55,
+      overviewBelow: 0.65,
       livePreviewsAbove: 0.65,
     });
     await userEvent.click(favicons);

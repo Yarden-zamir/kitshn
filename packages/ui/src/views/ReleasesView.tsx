@@ -58,6 +58,7 @@ interface ReleasesViewProps {
   readonly cardId: CardId | null;
   readonly onCard: (cardId: CardId | null) => void;
   readonly liveTick: number;
+  readonly jobsTick: number;
   readonly onOpenActivity: (cardId: CardId) => void;
   readonly onOpenInbox: () => void;
   readonly nav: EntityNav;
@@ -65,9 +66,11 @@ interface ReleasesViewProps {
 
 export function ReleasesView(props: ReleasesViewProps) {
   const { panels, graph, cardHealth, cardId, onCard, liveTick, now } = props;
+  const [refresh, setRefresh] = useState(0);
   const feed = useLoad(
-    async () => (await panels.history({ category: "deploys", limit: DEPLOY_FEED })).items,
-    String(liveTick),
+    async () => (await panels.history({ category: "deploys", limit: DEPLOY_FEED, counts: false })).items,
+    "",
+    liveTick,
   );
   const items: readonly HistoryItem[] = feed.state.status === "ready" ? feed.state.data : [];
   const rows = releaseRows(graph, items, cardHealth, props.siteReleases);
@@ -88,6 +91,7 @@ export function ReleasesView(props: ReleasesViewProps) {
           <Button
             size="sm"
             onClick={() => {
+              setRefresh((version) => version + 1);
               props.onRefresh();
               feed.reload();
             }}
@@ -109,7 +113,7 @@ export function ReleasesView(props: ReleasesViewProps) {
         <div className="view-list">
           {rows.length === 0 ? (
             <p className="muted view-empty">
-              No app on this map yet. Deploy one with <code>kitshn deploy</code>, or drop a repo on a Room.
+              Deploy an app with <code>kitshn deploy</code> or drop a repo on a Room.
             </p>
           ) : (
             <ul className="view-rows" aria-label="Apps">
@@ -130,7 +134,7 @@ export function ReleasesView(props: ReleasesViewProps) {
           {open === null ? (
             <p className="muted view-empty">Select an app to see its releases, roll back or redeploy.</p>
           ) : (
-            <ReleaseDetail key={open.card.id} {...props} row={open} />
+            <ReleaseDetail key={open.card.id} {...props} row={open} refresh={refresh} />
           )}
         </section>
       </div>
@@ -213,8 +217,10 @@ function SiteDetail({ cardId, site }: { readonly cardId: CardId; readonly site: 
           {command ? (
             <>
               <p>
-                Use the original deploy identity to resume{" "}
-                {site.state === "cleanup" ? "cleanup" : "route verification"}. Then refresh Releases.
+                {site.state === "cleanup"
+                  ? "Keep this Site active. Finish cleanup before the next release."
+                  : "Resume route verification."}{" "}
+                Run this command as the original deploy identity. Then refresh Releases.
               </p>
               <code>{command}</code>
             </>
@@ -230,7 +236,9 @@ function SiteDetail({ cardId, site }: { readonly cardId: CardId; readonly site: 
   );
 }
 
-function ReleaseDetail(props: ReleasesViewProps & { readonly row: ReleaseRow }) {
+type ReleaseDetailProps = ReleasesViewProps & { readonly row: ReleaseRow; readonly refresh: number };
+
+function ReleaseDetail(props: ReleaseDetailProps) {
   const { row, graph, viewer, now, admin, nav, onCard, onOpenActivity, onOpenInbox } = props;
   const card = row.card;
   const standing = releaseStanding(row, viewer);
@@ -248,7 +256,7 @@ function ReleaseDetail(props: ReleasesViewProps & { readonly row: ReleaseRow }) 
       {row.site && <SiteDetail key={row.site.revision} site={row.site} cardId={card.id} />}
       {!row.site && row.deploy !== null && (
         <dl className="view-facts">
-          <dt>Active release</dt>
+          <dt>{standing.kind === "failed" ? "Last reported" : "Active release"}</dt>
           <dd className="mono">{row.deploy.activeRelease}</dd>
           <dt>Commit</dt>
           <dd>
@@ -301,7 +309,7 @@ function ReleaseDetail(props: ReleasesViewProps & { readonly row: ReleaseRow }) 
   );
 }
 
-function AppDeployments(props: ReleasesViewProps & { readonly row: ReleaseRow }) {
+function AppDeployments(props: ReleaseDetailProps) {
   const {
     row: { card },
     graph,
@@ -312,7 +320,8 @@ function AppDeployments(props: ReleasesViewProps & { readonly row: ReleaseRow })
   } = props;
   const jobs = useLoad(
     async () => pluginData(await props.jobs.list(card.id)) as ExecOpOutput<"jobs.list">,
-    `${card.id} ${props.liveTick}`,
+    JSON.stringify([card.id, props.refresh]),
+    props.jobsTick,
   );
   const [output, setOutput] = useState<JobId | null>(null);
   const shownJob =

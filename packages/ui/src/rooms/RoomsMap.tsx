@@ -1001,16 +1001,23 @@ export function RoomsMap(props: RoomsMapProps) {
     );
 
   // One `stores.check` per app card that the viewer may check with no Ask or passkey, once per map change, and only
-  // while a lens shows env (Env alerts, Links, Placement, or a store or app under the focus). Known limit: N calls for
-  // N apps; revisit with a batch read if maps grow past a few dozen apps. A card with no stored recipe answers
-  // not-found and draws no tag.
+  // while a lens shows env. Partial snapshots omit the recipe index, so keep checking all eligible cards.
+  const recipeCards = useMemo(
+    () => (snapshot.recipeCards === undefined ? null : new Set(snapshot.recipeCards)),
+    [snapshot.recipeCards],
+  );
   const checkable = useMemo(
     () =>
       [...graph.cards.values()]
-        .filter((card) => appKindOf(card) !== null && canCheckEnv(graph, snapshot.viewer, card.id, now))
+        .filter(
+          (card) =>
+            (recipeCards === null || recipeCards.has(card.id)) &&
+            appKindOf(card) !== null &&
+            canCheckEnv(graph, snapshot.viewer, card.id, now),
+        )
         .map((card) => card.id)
         .join("\0"),
-    [graph, snapshot.viewer, now],
+    [graph, snapshot.viewer, now, recipeCards],
   );
   const wantChecks =
     envCheck !== undefined &&
@@ -1281,7 +1288,7 @@ export function RoomsMap(props: RoomsMapProps) {
     boxesRef.current = boxes;
     phoneRef.current = phone;
     matrixAnchorRef.current = matrixAnchor;
-    // Phones snap one Room to viewport width, which can dip below 55% on wide Rooms; keep Full/Compact controls accessible.
+    // Phones snap one Room to viewport width, which can dip below the overview threshold on wide Rooms; keep Full/Compact controls accessible.
     lodPrefsRef.current = {
       overviewBelow: phone ? 0 : uiPrefs.overviewBelow,
       livePreviewsAbove: uiPrefs.livePreviewsAbove,

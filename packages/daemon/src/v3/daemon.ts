@@ -696,13 +696,18 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
     if (plugin === SESSION_EXPOSURE_PLUGIN) void checkSessions();
   });
   const sessionCheck = setInterval(() => void checkSessions(), options.sessionCheckMs ?? 60_000);
-  const prune = setInterval(() => jobs.prune(), 3600_000);
+  const prune = () => {
+    void jobs.prune().catch(() => log("Could not prune old Jobs. Will retry next hour."));
+  };
+  const firstPrune = setTimeout(prune, 60_000);
+  const hourlyPrune = setInterval(prune, 3600_000);
   const stopSessions = () => {
     metrics.stop();
     clearInterval(sessionCheck);
     clearTimeout(recheck);
     policy?.clear();
-    clearInterval(prune);
+    clearTimeout(firstPrune);
+    clearInterval(hourlyPrune);
     sessions.stop();
     jobs.close();
   };

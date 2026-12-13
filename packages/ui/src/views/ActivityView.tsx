@@ -120,9 +120,7 @@ export function ActivityView(props: ActivityViewProps) {
           )}
           {page !== null && items.length === 0 && (
             <p className="muted view-empty">
-              {lane === "recovery"
-                ? "Nothing failed here. Every Job ended well and no Ask was refused."
-                : "Nothing happened here yet."}
+              {lane === "recovery" ? "Nothing needs recovery here." : "Nothing happened here yet."}
             </p>
           )}
           {items.length > 0 && (

@@ -15,22 +15,22 @@ interface ViewMeta {
 }
 
 export const VIEWS: Readonly<Record<ViewId, ViewMeta>> = {
-  map: { label: "Map", icon: "fit", question: "What exists, where is it, and who can reach it?" },
+  map: { label: "Map", icon: "fit", question: "Where are my cards?" },
   inbox: { label: "Inbox", icon: "inbox", question: "What needs my decision?" },
   activity: {
     label: "Activity",
     icon: "clock",
-    question: "What happened, what caused it, and what can I recover?",
+    question: "What changed? What can I undo?",
   },
   releases: {
     label: "Releases",
     icon: "commit",
-    question: "Which revision is active, and how did each deploy go?",
+    question: "Which releases are live?",
   },
   health: {
     label: "Health",
     icon: "warn",
-    question: "Which machines, permissions, integrations and Actions need attention?",
+    question: "What needs attention?",
   },
 };
 
