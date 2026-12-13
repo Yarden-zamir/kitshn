@@ -723,8 +723,7 @@
   font-size: 12px;
   color: var(--muted);
 }
-.tile.s2x1 .tile-icon,
-.tile.s3x1 .tile-icon {
+.tile-body .tile-icon {
   width: 32px;
   height: 32px;
   font-size: 19px;
@@ -970,7 +969,7 @@
   display: grid;
   grid-template-columns: repeat(var(--fc), minmax(0, 1fr));
   grid-template-rows: repeat(var(--fr), minmax(0, 1fr));
-  padding: 4px;
+  padding: 2px 4px;
 }
 .folder-slot {
   position: relative;
@@ -1002,12 +1001,13 @@
   left: calc(50% + 10px);
 }
 .folder-slot .folder-mini {
-  width: 30px;
-  height: 30px;
+  width: 28px;
+  height: 28px;
   padding: 2px;
   font-size: 11px;
 }
 .folder-slot-name {
+  flex: none;
   max-width: 100%;
   font-size: 12px;
   font-weight: 700;
@@ -1911,8 +1911,7 @@ body:has(.pick-bar) {
   gap: 11px;
   padding: 8px 12px;
 }
-.map[data-lod="overview"] .world .tile.s2x1 .tile-icon,
-.map[data-lod="overview"] .world .tile.s3x1 .tile-icon {
+.map[data-lod="overview"] .world .tile-body .tile-icon {
   width: 44px;
   height: 44px;
   font-size: 25px;
@@ -1978,7 +1977,7 @@ body:has(.pick-bar) {
   border-right: none;
   object-fit: cover;
 }
-.map[data-lod="overview"] .world .tile-titlebar {
+.map[data-lod="overview"] .world .tile:not(.folder) .tile-titlebar {
   padding: 7px 12px;
 }
 .map[data-lod="overview"] .world .tile-titlebar .tile-name {

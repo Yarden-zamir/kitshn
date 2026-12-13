@@ -227,6 +227,33 @@ const map = (name: string, open: Check["open"]): Check => ({ name, path: "?demo=
 
 const CHECKS: readonly Check[] = [
   map("map", tilesApart),
+  map("folder-preview", async (page) => {
+    await page.evaluate(() => {
+      localStorage.setItem(
+        "kitshn-layout-demo",
+        JSON.stringify({ version: 1, slots: { "room:previews": { col: 0, row: 0, w: 3, h: 1 } } }),
+      );
+    });
+    try {
+      await page.reload();
+      await page.locator(".folder-slot-name").first().waitFor({ state: "attached" });
+    } finally {
+      await page.evaluate(() => localStorage.removeItem("kitshn-layout-demo"));
+    }
+    const folder = page.locator('.world [data-folder="previews"].s3x1');
+    await folder.focus();
+    // Focus restores the full labels even in Overview. The title bar must leave a whole line for each.
+    await folder.evaluate((tile) => {
+      const bottom = tile.querySelector(".tile-titlebar")!.getBoundingClientRect().top;
+      for (const label of tile.querySelectorAll<HTMLElement>(".folder-slot-name")) {
+        if (
+          label.clientHeight < Math.round(parseFloat(getComputedStyle(label).lineHeight)) ||
+          label.getBoundingClientRect().bottom > bottom
+        )
+          throw new Error(`Folder preview clips ${label.textContent}`);
+      }
+    });
+  }),
   map("palette", (page) => page.getByRole("button", { name: "Find" }).click()),
   map("inbox", (page) => page.getByRole("button", { name: /^Inbox/ }).click()),
   map("activity", async (page) => {
