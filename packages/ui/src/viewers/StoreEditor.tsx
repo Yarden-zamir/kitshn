@@ -7,7 +7,7 @@
 import type { Card, CardId, Graph, JsonObject, KeyMeta } from "@kitshn/core/client";
 import { capabilityConfig } from "@kitshn/core/client";
 import type { StoreConsumers } from "@kitshn/edge/store-env";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { resultNotice } from "../lib/plugin-op.ts";
 import { Button } from "../primitives/Button.tsx";
 import { Dialog } from "../primitives/Dialog.tsx";
@@ -119,14 +119,16 @@ export function StoreEditor({
   const [sealNew, setSealNew] = useState<boolean | null>(null);
   const valueInput = useRef<HTMLDivElement>(null);
   const keyInput = useRef<HTMLInputElement>(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!addRequest) return;
     // Never reveal an existing secret draft just because the user navigated to Value.
     if (addRequest.secret || !valueInput.current?.querySelector("input")?.value)
       setSealNew(addRequest.secret);
     else if (valueInput.current.querySelector("input")?.type === "password")
       setNotice("Your draft is still secret. Clear it before adding a plain value.");
-    keyInput.current?.focus();
+  }, [addRequest]);
+  useEffect(() => {
+    if (addRequest) keyInput.current?.focus();
   }, [addRequest]);
   const [notice, setNotice] = useState<string | null>(null);
   /** The rows of `actions.schedules`: the health of each test Action. */
