@@ -128,6 +128,11 @@
   margin: 0;
 }
 
+.join-ssh .ops-secret {
+  word-break: normal;
+  overflow-wrap: anywhere;
+}
+
 .join-ssh.ready {
   display: flex;
   align-items: center;
