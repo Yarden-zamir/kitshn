@@ -88,10 +88,12 @@ export async function tunnelGate(
       if (rule.aud === null) {
         if (req.method !== "GET" && req.method !== "HEAD") {
           const grant = grants.get(cardId);
+          const protocolMethod =
+            (req.method === "POST" && T3_MCP_POST_PATHS.includes(rule.path)) ||
+            (req.method === "DELETE" && rule.path === "/mcp");
           if (
-            req.method !== "POST" ||
+            !protocolMethod ||
             !rule.t3McpSite ||
-            !T3_MCP_POST_PATHS.includes(rule.path) ||
             !grant?.capabilities?.includes("external:t3") ||
             !grant.tunnelHosts?.includes(rule.t3McpSite) ||
             !pairedT3Host(accepted, route, hostname, rule.t3McpSite)

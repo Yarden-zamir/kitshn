@@ -235,7 +235,7 @@ describe("visitor check from the Access token", async () => {
     expect(await request("/favicon.ico")).toEqual([403, ""]);
   });
 
-  it("forwards OAuth and MCP POST only on the paired T3 tunnel with explicit path evidence", async () => {
+  it("forwards OAuth and MCP methods only on the paired T3 tunnel with explicit path evidence", async () => {
     const cardId = C("app");
     const site = "t3-studio.example.com";
     const hostname = "t3-studio-mcp.example.com";
@@ -331,7 +331,9 @@ describe("visitor check from the Access token", async () => {
         body,
       });
       expect((await send(path, "POST", site)).status).toBe(403);
-      expect((await send(path, "DELETE")).status).toBe(403);
+      expect((await send(path, "DELETE")).status).toBe(path === "/mcp" ? 401 : 403);
+      expect((await send(path, "DELETE", site)).status).toBe(403);
+      expect((await send(path, "PUT")).status).toBe(403);
     }
     const challenge = await send("/mcp");
     expect(challenge.status).toBe(401);
@@ -360,6 +362,7 @@ describe("visitor check from the Access token", async () => {
       [{ ...ui, service: { ...service, port: 1 } }, mcp],
     ]) {
       expect((await send("/mcp")).status).toBe(403);
+      expect((await send("/mcp", "DELETE")).status).toBe(403);
     }
     routes = [ui, mcp];
     grants.replace([{ ...grant, capabilities: ["external:other"] }], "other");

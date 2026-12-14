@@ -332,7 +332,7 @@ For MCP clients that sign in with OAuth, enable **MCP OAuth address** in T3 unde
 The second host needs one separate Access path application with an unconditional Bypass for everyone. The owner manages this application. It must list exactly these paths on that host.
 
 - Discovery uses `/.well-known/oauth-authorization-server` and `/.well-known/oauth-protected-resource/mcp`.
-- Kitshn also forwards POST to `/oauth/mcp/register`, `/oauth/mcp/token` and `/mcp`. T3 checks OAuth requests and MCP credentials.
+- Kitshn also forwards POST to `/oauth/mcp/register`, `/oauth/mcp/token` and `/mcp`. It forwards DELETE only to `/mcp` so a client can close its session. T3 checks OAuth requests and MCP credentials.
 
 ### If setup stops
 
