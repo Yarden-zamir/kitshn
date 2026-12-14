@@ -1,3 +1,5 @@
+import { resolveContent } from "../src/v3/kernel/content.ts";
+import { libraryUpload } from "../src/v3/kernel/library.ts";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
@@ -2081,6 +2083,123 @@ describe("plugin ops", () => {
     expect(JSON.stringify(asks)).not.toContain("hunter2");
   });
 
+  it("publishes to the object served by the migrated file address", async () => {
+    const current = await seed();
+    await inDb(current, (sql) => {
+      sql.exec(
+        `CREATE TABLE library (id TEXT PRIMARY KEY, kind TEXT NOT NULL, title TEXT NOT NULL, file_name TEXT,
+          thread TEXT, machine TEXT, size INTEGER NOT NULL, content_type TEXT NOT NULL, created_at INTEGER NOT NULL,
+          source TEXT UNIQUE, added_by TEXT, current_slot INTEGER NOT NULL DEFAULT 0, agent_tray INTEGER NOT NULL DEFAULT 0,
+          previous_size INTEGER, previous_type TEXT)`,
+      );
+      sql.exec("CREATE INDEX library_previous ON library (previous_size) WHERE previous_size IS NOT NULL");
+      sql.exec("CREATE INDEX library_added ON library (kind) WHERE added_by IS NOT NULL");
+      sql.exec(
+        "CREATE TABLE library_addresses (kind TEXT NOT NULL, name TEXT NOT NULL, item_id TEXT NOT NULL, PRIMARY KEY (kind, name))",
+      );
+      sql.exec("CREATE INDEX library_addresses_item ON library_addresses (item_id)");
+      sql.exec(`INSERT INTO library (id,kind,title,file_name,content_type,current_slot,size,created_at)
+        VALUES ('app','file','App','app.txt','text/csv',1,8,0)`);
+      sql.exec(
+        "INSERT INTO library_addresses VALUES ('file','earlier','app'), ('file','friendly','app'), ('file','other','another')",
+      );
+      expect(libraryUpload(sql, "app", null)).not.toHaveProperty("address");
+      putWire(sql, wire("public", { who: "everyone", targetKind: "card", targetId: "app", level: "view" }));
+    });
+    const input = JSON.stringify({ cardId: "app", path: null, contentType: "text/plain" });
+    const response = await request(current, "ana", "/op/files.publish", {
+      method: "POST",
+      body: "replacement",
+      headers: { [INPUT_HEADER]: input },
+    });
+    expect(response.status).toBe(200);
+    const served = await inDb(current, (sql) =>
+      resolveContent(sql, { kind: "file", segment: "friendly" }, { login: null, now: Date.now() }),
+    );
+    expect(served.kind).toBe("objects");
+    if (served.kind !== "objects") throw new Error("No file");
+    const { data } = await response.json<{ data: { key: string; address: string } }>();
+    expect(data.address).toBe("https://files.example.com/friendly/app.txt");
+    expect(data.key).toEqual(served.keys[0]);
+    const metadata = () =>
+      inDb(current, (sql) =>
+        sql.exec("SELECT size,content_type,previous_size,previous_type FROM library WHERE id='app'").one(),
+      );
+    const first = { size: 11, content_type: "text/plain", previous_size: 8, previous_type: "text/csv" };
+    expect(await metadata()).toEqual(first);
+    const upload = () =>
+      request(current, "ana", "/op/files.publish", {
+        method: "POST",
+        body: "retry",
+        headers: { [INPUT_HEADER]: input },
+      });
+    await runInDurableObject(stub(current), (instance) => {
+      instance.bucket.failNextWrite = true;
+    });
+    expect((await upload()).ok).toBe(false);
+    const resolve = () =>
+      inDb(current, (sql) =>
+        resolveContent(sql, { kind: "file", segment: "friendly" }, { login: null, now: Date.now() }),
+      );
+    expect(await resolve()).toEqual(served);
+    expect(await metadata()).toEqual(first);
+    const second = await upload();
+    expect(second.status).toBe(200);
+    const secondData = await second.json<{ data: { key: string; address: string } }>();
+    expect(secondData.data).toEqual({ key: "files/app/app.txt.1", address: data.address });
+    expect(await metadata()).toEqual({
+      size: 5,
+      content_type: "text/plain",
+      previous_size: 11,
+      previous_type: "text/plain",
+    });
+    for (const target of [
+      { kind: "host", hostname: "app.example.com", pathname: "/app.txt" },
+      { kind: "file", segment: "earlier" },
+    ] as const) {
+      expect(
+        await inDb(current, (sql) => resolveContent(sql, target, { login: null, now: Date.now() })),
+      ).toMatchObject({ keys: ["files/app/app.txt.1"] });
+    }
+    expect(await resolve()).toMatchObject({ keys: ["files/app/app.txt.1"], contentType: "text/plain" });
+    expect(
+      await runInDurableObject(stub(current), (instance) =>
+        instance.bucket.objects.get("files/app/app.txt.1"),
+      ),
+    ).toEqual({ text: "retry", contentType: "text/plain" });
+
+    expect(
+      await runInDurableObject(stub(current), (instance) => instance.bucket.objects.get(served.keys[0]!)),
+    ).toEqual({ text: "replacement", contentType: "text/plain" });
+  });
+
+  it("creates a single-file site and publishes to its configured address", async () => {
+    const current = await seed();
+    const create = (workload: JsonObject) =>
+      op(current, "ana", "card.create", {
+        name: "notes.txt",
+        roomId: "team",
+        placeId: null,
+        capabilities: { workload },
+      });
+    const old = await create({ driver: "file", hostname: null, name: "notes.txt" });
+    expect(old.body.error?.code).toBe("invalid");
+    const result = await create({ driver: "site", hostname: "notes.example.com", file: "notes.txt" });
+    expect(result.body.ok).toBe(true);
+    const cardId = result.body.data?.cardId;
+    const input = JSON.stringify({ cardId, path: null, contentType: "text/plain" });
+    const update = await request(current, "ana", "/op/files.publish", {
+      method: "POST",
+      body: "notes",
+      headers: { [INPUT_HEADER]: input },
+    });
+    expect(update.status).toBe(200);
+    expect(await update.json()).toMatchObject({
+      ok: true,
+      data: { address: "https://notes.example.com/notes.txt" },
+    });
+  });
+
   it("streams a raw body into files.publish and records a job for cf-app.deploy", async () => {
     const current = await seed();
     const upload = (headers: Record<string, string>) =>
@@ -2088,7 +2207,10 @@ describe("plugin ops", () => {
     const input = JSON.stringify({ cardId: "app", path: null, contentType: "text/plain" });
     expect((await upload({})).status).toBe(400);
     const published = await upload({ [INPUT_HEADER]: input });
-    expect(await published.json()).toEqual({ ok: true, data: { key: "files/app/app.txt" } });
+    expect(await published.json()).toEqual({
+      ok: true,
+      data: { key: "files/app/app.txt", address: "https://app.example.com/app.txt" },
+    });
     expect(
       await runInDurableObject(stub(current), (instance) => instance.bucket.objects.get("files/app/app.txt")),
     ).toEqual({ text: "hello", contentType: "text/plain" });
