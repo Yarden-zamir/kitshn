@@ -2071,7 +2071,8 @@ export function cardAccess(
       const after = Math.max(interval.after, (cutoff ??= Math.floor(signedOutAt(sql) / 1000)));
       return { ...plain, passkeyAfter: after, passkeyBefore: interval.before };
     });
-    const paths = matches.flatMap((row) => proofs?.pathsFor(row.id, row.aud, row.domain, now) ?? []);
+    const t3Site = textField(capabilityConfig(card, "external:t3"), "address");
+    const paths = matches.flatMap((row) => proofs?.pathsFor(row.id, row.aud, row.domain, now, t3Site) ?? []);
     const conflict = paths.some((path) => rows.some((row) => row.aud === path.aud));
     cards.push({ cardId: card.id, audiences, ...(paths.length && !conflict ? { paths } : {}) });
   }

@@ -836,7 +836,7 @@ export async function startDaemon(options: DaemonOptions): Promise<() => Promise
                   ?.accepted.some(
                     (item) => item.cardId === route.cardId && item.hostname === route.hostname.toLowerCase(),
                   )
-                  ? [route]
+                  ? [{ ...route, plugin }]
                   : [],
               ),
         ),

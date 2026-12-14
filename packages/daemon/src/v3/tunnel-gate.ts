@@ -11,10 +11,32 @@ import {
   ACCESS_TOKEN_HEADER,
 } from "./grants.ts";
 import { withoutAccessCookie } from "./link.ts";
-import type { Exposure } from "./protocol.ts";
+import { T3_MCP_POST_PATHS, type Exposure } from "./protocol.ts";
 
-type Route = Extract<Exposure, { kind: "tunnel" }>;
+type Route = Extract<Exposure, { kind: "tunnel" }> & { readonly plugin: string };
 type Routes = () => readonly Route[];
+
+// T3 publishes the site and its optional MCP host together on one port.
+// The first-route fallback for extra card addresses cannot prove this pair.
+function pairedT3Host(routes: readonly Route[], route: Route, hostname: string, site: string) {
+  const { service } = route;
+  return (
+    route.plugin === "t3" &&
+    route.hostname === hostname &&
+    hostname !== site &&
+    !route.httpHostHeader &&
+    service.kind === "port" &&
+    routes.some(
+      (other) =>
+        other.plugin === "t3" &&
+        other.cardId === route.cardId &&
+        other.hostname === site &&
+        !other.httpHostHeader &&
+        other.service.kind === "port" &&
+        other.service.port === service.port,
+    )
+  );
+}
 
 // Match only canonical origin paths. The proxy forwards the original URL, so no
 // decoding or normalization can turn a public path into a different upstream route.
@@ -49,7 +71,8 @@ export async function tunnelGate(
     const hostname = req.headers.host?.split(":")[0]?.toLowerCase();
     if (!hostname || !grants.authority()) return null;
     // Extra addresses on the card share its first accepted service. The Worker owns the hostname map.
-    const available = routes().filter((item) => grants.get(item.cardId)?.tunnelHosts?.includes(hostname));
+    const accepted = routes();
+    const available = accepted.filter((item) => grants.get(item.cardId)?.tunnelHosts?.includes(hostname));
     const route = available.find((item) => item.hostname.toLowerCase() === hostname) ?? available[0];
     if (!route) return null;
     const { cardId } = route;
@@ -63,7 +86,20 @@ export async function tunnelGate(
       else delete req.headers.cookie;
       for (const key of Object.keys(req.headers)) if (key.startsWith("cf-access-")) delete req.headers[key];
       if (rule.aud === null) {
-        if (req.method !== "GET" && req.method !== "HEAD") return null;
+        if (req.method !== "GET" && req.method !== "HEAD") {
+          const grant = grants.get(cardId);
+          const protocolMethod =
+            (req.method === "POST" && T3_MCP_POST_PATHS.includes(rule.path)) ||
+            (req.method === "DELETE" && rule.path === "/mcp");
+          if (
+            !protocolMethod ||
+            !rule.t3McpSite ||
+            !grant?.capabilities?.includes("external:t3") ||
+            !grant.tunnelHosts?.includes(rule.t3McpSite) ||
+            !pairedT3Host(accepted, route, hostname, rule.t3McpSite)
+          )
+            return null;
+        }
       } else {
         const team = access.teamDomain;
         if (!team || typeof token !== "string") return null;

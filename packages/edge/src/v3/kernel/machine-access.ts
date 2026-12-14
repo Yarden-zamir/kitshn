@@ -1,6 +1,7 @@
 // One fresh application listing supplies the passkey intervals and tunnel path policies.
 import { Schema } from "effect";
 import { LEASE_MS } from "@kitshn/core";
+import { T3_MCP_POST_PATHS } from "../../../../daemon/src/v3/protocol.ts";
 import { getMeta, putMeta } from "../db/store.ts";
 import { ACCESS_NAME_PREFIX, foreignPaths } from "../reconcile/plan.ts";
 
@@ -103,8 +104,24 @@ const authenticated = Schema.is(
 const PATH_AUDIENCES = "machine-path-audiences";
 const readAudiences = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Array(Schema.String)));
 type PathRule = { hostname: string; path: string; aud: string | null };
+type HostPaths = { rules: PathRule[]; t3Mcp: boolean };
+const T3_MCP_PATHS = [
+  "/.well-known/oauth-authorization-server",
+  "/.well-known/oauth-protected-resource/mcp",
+  ...T3_MCP_POST_PATHS,
+];
+
+// Mirror T3's siteHostname contract. The MCP hostname reserves four
+// characters for "-mcp" and trims a hyphen at the cut.
+function isT3McpHost(site: string, domain: string) {
+  const dot = site.indexOf(".");
+  if (!site.startsWith("t3-") || dot <= 3 || site === domain) return false;
+  const label = site.slice(0, Math.min(dot, 63 - "-mcp".length));
+  return domain === (label.endsWith("-") ? label.slice(0, -1) : label) + "-mcp" + site.slice(dot);
+}
+
 function pathEvidence(entries: readonly unknown[], previous: ReadonlySet<string>) {
-  const paths = new Map<string, PathRule[]>();
+  const paths = new Map<string, HostPaths>();
   const apps = entries.flatMap((entry) => {
     const parsed = application(entry);
     return parsed._tag === "Some"
@@ -146,7 +163,7 @@ function pathEvidence(entries: readonly unknown[], previous: ReadonlySet<string>
       continue;
     const key = JSON.stringify([id, aud, domain]);
     // An empty path list still proves the exact host binding of a former path app.
-    if (scoped.has(aud)) paths.set(key, []);
+    if (scoped.has(aud)) paths.set(key, { rules: [], t3Mcp: false });
     const applicable = [];
     const seen = new Set<string>();
     for (const app of foreign) {
@@ -169,11 +186,18 @@ function pathEvidence(entries: readonly unknown[], previous: ReadonlySet<string>
       applicable.push(app);
       for (const rule of rules) seen.add(rule.path);
     }
-    if (applicable.length)
-      paths.set(
-        key,
-        foreignPaths(applicable, domain).map((rule) => ({ hostname: domain, ...rule })),
-      );
+    if (!applicable.length) continue;
+    const rules = foreignPaths(applicable, domain).map((rule) => ({ hostname: domain, ...rule }));
+    // Check the complete application before a projection can merge different
+    // applications or omit destinations on another host.
+    const first = applicable[0]!;
+    const destinations = new Set([first.domain, ...first.self_hosted_domains]);
+    const t3Mcp =
+      applicable.length === 1 &&
+      rules.every((rule) => rule.aud === null) &&
+      destinations.size === T3_MCP_PATHS.length &&
+      T3_MCP_PATHS.every((path) => destinations.has(domain + path));
+    paths.set(key, { rules, t3Mcp });
   }
   return { paths, scoped };
 }
@@ -181,7 +205,7 @@ function pathEvidence(entries: readonly unknown[], previous: ReadonlySet<string>
 /** Refresh on policy pushes. Never block delivery of a revocation on the provider. */
 export class MachineAccess {
   private pathAudiences: Set<string>;
-  private paths = new Map<string, PathRule[]>();
+  private paths = new Map<string, HostPaths>();
   private proofs = new Map<string, number>();
   private checkedAt = -Infinity;
   pending: Promise<boolean> | undefined;
@@ -262,10 +286,13 @@ export class MachineAccess {
     );
   }
 
-  pathsFor(id: string, aud: string, domain: string, now: number) {
+  pathsFor(id: string, aud: string, domain: string, now: number, site: string | null) {
     this.refresh(now);
     if (this.expiresAt <= now + 15000) return [];
-    return this.paths.get(JSON.stringify([id, aud, domain])) ?? [];
+    const evidence = this.paths.get(JSON.stringify([id, aud, domain]));
+    if (!evidence) return [];
+    if (!evidence.t3Mcp || !site || !isT3McpHost(site, domain)) return evidence.rules;
+    return evidence.rules.map((rule) => ({ ...rule, t3McpSite: site }));
   }
 
   interval(host: PasskeyHost, now: number) {
