@@ -463,7 +463,7 @@ describe("kitshn deploy", () => {
 
   it("dispatches each app to its plugin's deploy op, with its typed env, and stores the recipe", async () => {
     files(repo);
-    expect(await cli(["deploy"], answer, { GITHUB_SHA: "abc" })).toBe(EXIT.ok);
+    expect(await cli(["deploy"], answer, { GITHUB_ACTIONS: "true", GITHUB_SHA: "abc" })).toBe(EXIT.ok);
     expect(op("deploy.ensure_card")?.input).toEqual({
       key: "web",
       driver: "compose",
@@ -835,6 +835,7 @@ export default defineApp(compose({ card: "app-web-1-prod", file: "compose.yml", 
       expect(code, err.join("\n")).toBe(EXIT.ok);
       expect(build.bundleWorker).toHaveBeenCalledTimes(1);
       expect(uploads).toBe(1);
+      expect(op("deploy.recipe_save")).toBeUndefined();
       expect(calls("secrets.inject")).toHaveLength(1);
       for (const name of ["cf-app.assets_session", "cf-app.deploy"]) {
         const requests = calls(name);

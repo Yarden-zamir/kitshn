@@ -127,7 +127,7 @@ kitshn deploy --app web --wait-for-approval 120
 
 Open each printed link, review the request and choose **Once**. The limit applies separately to each `cf-app.assets_session` and `cf-app.deploy` Ask. Use a positive number of seconds up to 86400. The CLI keeps the input in memory and retries that call once. It does not repeat the build or upload. If a file changes after the CLI builds the manifest, the CLI refuses to upload the changed bytes. Start a fresh deploy from the intended build.
 
-Without the flag, an Ask exits 3. A timeout or another Ask on retry also exits 3. After the CLI exits, a new upload gets a new token. Start the command with the flag and approve the new request. Denial, expiry or an unusable approval exits 1. Check the Ask and any Job before another deploy. GitHub Actions keeps its own workflow retry.
+Without the flag, an Ask exits 3. A timeout or another Ask on retry also exits 3. After the CLI exits, a new upload gets a new token. Start the command with the flag and approve the new request. Denial, expiry or an unusable approval exits 1. Check the Ask and any Job before another deploy. GitHub Actions keeps its own workflow retry. Only a GitHub deployment saves the compiled recipe on the server.
 
 ### Recover a deploy
 

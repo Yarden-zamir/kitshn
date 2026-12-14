@@ -1234,7 +1234,9 @@ async function deploy(
   // Only a production deploy stores the recipe and keeps its subscriptions in step: a preview or a skipped branch never
   // changes them, and kitshn refuses event ops to a pull request run.
   const production = gh.eventName !== "pull_request" && Object.keys(cards).length > 0;
-  if (production) await saveRecipe(client, io, loaded, cards, Object.keys(deployParams.values));
+  // Only the GitHub repo can save its recipe. A local call can raise an Ask that cannot succeed.
+  if (production && (io.env["GITHUB_ACTIONS"] === "true" || hasOidc(io.env)))
+    await saveRecipe(client, io, loaded, cards, Object.keys(deployParams.values));
   const synced = production
     ? await syncSubscriptions(
         client,
