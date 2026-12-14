@@ -3,7 +3,7 @@ import { staticRules } from "./static-rules.ts";
 // Object with the five built-in edge plugins from the bindings, the daemon link, and, on localhost only, a dev
 // identity and the demo map. It kept the script name and the `KITSHN` binding of the `Kitshn` class of the v2 Worker
 // that it replaced in place.
-import { contentSecurityPolicy } from "./kernel/library.ts";
+import { contentSecurityPolicy, libraryUpload } from "./kernel/library.ts";
 import { escapeHtml } from "./kernel/html.ts";
 import { seedDemoV3 } from "./demo/seed.ts";
 import { holdsMembers } from "./db/store.ts";
@@ -302,6 +302,7 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
         : off("cf-app", "CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID"),
       env.BUCKET
         ? filesPlugin({
+            library: (id) => libraryUpload(sql, id, libraryHost("file", env.KITSHN_ZONE)),
             bucket: r2Bucket(env.BUCKET),
             cards,
             revision: (id) => activeSiteRevision(sql, id),

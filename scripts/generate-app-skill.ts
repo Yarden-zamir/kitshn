@@ -23,6 +23,7 @@ const guides: Record<string, string[]> = {
     "Protect GitHub Actions logs",
     "Read, write and remove one key",
     "Share a dev server for a while: `kitshn share <port>`",
+    "Replace a file at its existing address",
     "Keep services and Actions running on this machine: `kitshn apply`",
     "Run a command and check its Job",
     "Log in to a machine: `kitshn ssh`",

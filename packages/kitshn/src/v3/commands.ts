@@ -306,7 +306,8 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     server: true,
     usage: [
       "share <port> [--ttl <dur>] [--machine <name>] [--room <room>] [--hostname <name>] [--public]",
-      "share <file|localhost:<port>> --card <id> --hostname <name>",
+      "share <file> --card <id>",
+      "share localhost:<port> --card <id> --hostname <name>",
     ],
     args: ["file"],
     flags: [
@@ -320,7 +321,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     examples: [
       "kitshn share 3000",
       "kitshn share 3000 --ttl 30m --public",
-      "kitshn share report.html --card files --hostname report",
+      "kitshn share report.pdf --card report",
     ],
   },
   // ── Machines & remote ──

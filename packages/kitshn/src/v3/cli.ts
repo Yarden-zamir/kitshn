@@ -1362,8 +1362,15 @@ async function redeploy(client: OpClient, io: CliIo, cardId: string, rebuild: bo
 
 const LOCALHOST = "localhost:";
 
-async function share(client: OpClient, io: CliIo, target: string, cardId: string, hostname: string) {
+async function share(
+  client: OpClient,
+  io: CliIo,
+  target: string,
+  cardId: string,
+  hostname: string | undefined,
+) {
   if (target.startsWith(LOCALHOST)) {
+    if (!hostname) return usage("A localhost card needs --hostname.");
     const port = Number(target.slice(LOCALHOST.length));
     if (!Number.isInteger(port) || port < 1 || port > 65535)
       return usage(`${target} names no port from 1 to 65535.`);
@@ -1388,7 +1395,10 @@ async function share(client: OpClient, io: CliIo, target: string, cardId: string
   const key = isRecord(data) ? data["key"] : undefined;
   if (typeof key !== "string" || !key.startsWith(prefix))
     return fail(`files.publish answered with no object key under ${prefix}.`);
-  io.out(`https://${hostname}/${key.slice(prefix.length)}`);
+  const address = isRecord(data) ? data["address"] : undefined;
+  if (typeof address === "string") io.out(address);
+  else if (hostname?.includes(".")) io.out(`https://${hostname}/${key.slice(prefix.length)}`);
+  else io.out(`Uploaded to ${cardId}. The server returned no web address.`);
   return EXIT.ok;
 }
 
@@ -1751,7 +1761,7 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
             values.machine !== undefined
           )
             return usage("--ttl, --public, --room and --machine only work without --card.");
-          return await share(client, io, what, required("card"), required("hostname"));
+          return await share(client, io, what, required("card"), values.hostname);
         }
         return await shareEphemeral(target, {
           port,

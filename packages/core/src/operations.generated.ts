@@ -819,7 +819,7 @@ export type AdapterOperations = {
   };
   readonly "files.publish": {
     readonly input: { readonly cardId: string; readonly path: string | null; readonly contentType: string };
-    readonly output: { readonly key: string };
+    readonly output: { readonly key: string; readonly address?: string };
     readonly body: "bytes";
   };
   readonly "github.delete_run_logs": {

@@ -63,7 +63,7 @@ import * as store from "../db/store.ts";
 import { claimSitePurge, deletedSites, forgetDeletedSite, nextSitePurge } from "./site-retention.ts";
 import type { ContentAudiences, ContentLogin } from "../plugins/cf-access.ts";
 import { PluginError, isPluginOff, type Plugin, type PluginOff } from "../plugins/contract.ts";
-import { cardPrefix } from "../plugins/files.ts";
+import { singleFileKey } from "./library.ts";
 import { pullRequestTrusted, type AuthorTrust, type WebhookFact } from "../plugins/github-webhook.ts";
 import {
   DEFAULT_TRUSTED_REFS,
@@ -3329,7 +3329,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           now,
           ...(fileName === undefined
             ? {}
-            : { servedType: () => this.objectType(`${cardPrefix(card.id)}${fileName}`) }),
+            : { servedType: () => this.objectType(singleFileKey(sql, card.id, fileName)) }),
         },
         card.id,
         address,

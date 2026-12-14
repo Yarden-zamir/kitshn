@@ -14,6 +14,65 @@ export interface LibraryItem {
   readonly slot: 0 | 1;
 }
 
+export function hasLibrary(sql: SqlStorage) {
+  return (
+    sql
+      .exec("SELECT 1 FROM sqlite_master WHERE type='table' AND name IN ('library','library_addresses')")
+      .toArray().length === 2
+  );
+}
+
+/** Only imported files have a library row. A new installation has no library tables. */
+function libraryFile(sql: SqlStorage, id: string) {
+  if (!hasLibrary(sql)) return null;
+  const row = sql
+    .exec<{ file_name: string; current_slot: number }>(
+      "SELECT file_name,current_slot FROM library WHERE id=? AND kind='file'",
+      id,
+    )
+    .toArray()[0];
+  if (!row) return null;
+  if (row.current_slot !== 0 && row.current_slot !== 1) throw new Error("Invalid file slot.");
+  return { id, kind: "file" as const, fileName: row.file_name, slot: row.current_slot as 0 | 1 };
+}
+
+export function singleFileKey(sql: SqlStorage, id: string, fileName: string) {
+  const item = libraryFile(sql, id);
+  return slotKey({ id, kind: "file", fileName }, item?.fileName === fileName ? item.slot : 0);
+}
+
+/** K-1117. Reserve the inactive slot in the caller until the stream finishes, then switch in one write. */
+export function libraryUpload(sql: SqlStorage, id: string, host: string) {
+  const item = libraryFile(sql, id);
+  if (!item) return null;
+  const next = item.slot === 0 ? 1 : 0;
+  const alias =
+    sql
+      .exec<{ name: string }>(
+        "SELECT name FROM library_addresses WHERE kind='file' AND item_id=? ORDER BY name LIMIT 1",
+        id,
+      )
+      .toArray()[0]?.name ?? id;
+  return {
+    fileName: item.fileName,
+    key: slotKey(item, next),
+    address: `https://${host}/${encodeURIComponent(alias)}/${encodeURIComponent(item.fileName)}`,
+    activate(size: number, contentType: string) {
+      return (
+        sql.exec(
+          "UPDATE library SET current_slot=?, content_type=?, size=? WHERE id=? AND kind='file' AND file_name=? AND current_slot=?",
+          next,
+          contentType,
+          size,
+          id,
+          item.fileName,
+          item.slot,
+        ).rowsWritten === 1
+      );
+    },
+  };
+}
+
 export const isLibraryId = (id: string) => /^[23456789abcdefghjkmnpqrstuvwxyz]{20}$/.test(id);
 
 /**
