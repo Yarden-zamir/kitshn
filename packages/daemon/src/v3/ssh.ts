@@ -398,7 +398,7 @@ export async function sshInstall(platform: Platform, args: readonly string[], en
   const listening = await probeSshd();
   console.log(
     [
-      `sshd trusts the SSH user CA of kitshn (${paths.ca}). exec.ssh logs in as the user that a certificate names.`,
+      `sshd trusts the SSH user CA of kitshn (${paths.ca}). exec.ssh can only log in as the daemon’s non-root OS user.`,
       ...(reloaded ? [] : ["Reload sshd so it reads the new config."]),
       ...(listening ? [] : [sshdNotListening(platform, manager)]),
       "Run this again when kitshn status says that the SSH CA of kitshn changed.",

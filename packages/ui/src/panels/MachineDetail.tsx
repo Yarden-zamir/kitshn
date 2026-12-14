@@ -146,7 +146,10 @@ export function MachineDetail({
       )}
       {confirm.status === "remove" && onRemove && (
         <div className="ops-row machine-confirm">
-          <span>Remove {machine.name} from kitshn? Its daemon can no longer connect.</span>
+          <span>
+            Remove {machine.name} from the map? Run kitshn service uninstall on the machine to remove its
+            services. Local data and credentials remain.
+          </span>
           <Button size="sm" variant="danger" onClick={() => void remove(onRemove)}>
             Remove machine
           </Button>
@@ -158,8 +161,8 @@ export function MachineDetail({
       {confirm.status === "shown" && (
         <div className="ops-panel">
           <p className="ops-meta">
-            The connection of {machine.name} is closed until it rekeys. Run this on the machine. It shows only
-            once and works until {when(confirm.rekey.expiresAt)}.
+            {machine.name} cannot accept Jobs until you replace its key. Run this on the machine as the daemon
+            user. Use the one-time code before {when(confirm.rekey.expiresAt)}.
           </p>
           <pre className="mono ops-secret" aria-label={`Rekey command of ${machine.name}`}>
             {confirm.rekey.command}

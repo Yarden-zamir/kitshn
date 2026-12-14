@@ -45,7 +45,7 @@ export type PreviewLimitMode = (typeof PREVIEW_LIMIT_MODES)[number];
 
 /**
  * The live state of a joined machine that a map tab hears through `place.status` while its daemon is connected: the
- * daemon version and OS, the plugins it runs, and whether sshd trusts the SSH CA of kitshn (`exec.ssh`). `sshReady`
+ * daemon version and OS, the plugins it runs, and whether the installed SSH CA file matches kitshn’s. `sshReady`
  * is null when the daemon tells nothing of SSH (an older daemon). Not part of `/api/state`.
  */
 export interface PlaceLive {

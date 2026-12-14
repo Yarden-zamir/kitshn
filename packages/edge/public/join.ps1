@@ -73,4 +73,4 @@ $entries = @([string][Environment]::GetEnvironmentVariable('Path', 'User') -spli
 if ($entries -notcontains $bin) { [Environment]::SetEnvironmentVariable('Path', (($entries + $bin) -join ';'), 'User') }
 Write-Host "Done. kitshn is at $exe"
 Write-Host "In this window, run it by that full path. A new PowerShell window also knows the short name kitshn."
-Write-Host "To remove kitshn from this machine: kitshn service uninstall"
+Write-Host "To remove the services and keep credentials and data: kitshn service uninstall"

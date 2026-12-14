@@ -101,7 +101,7 @@
           <li class="risk-card">
             <div class="risk-today"><span class="sticker">Today</span><h3>Inbound ports and firewall rules</h3></div>
             <p class="risk-exposure">Every open port is attack surface, and rules drift from what anyone intended.</p>
-            <div class="risk-fix"><span class="sticker ok">With kitshn</span><p>Machines dial out through their own tunnel. Nothing listens on the public internet.</p></div>
+            <div class="risk-fix"><span class="sticker ok">With kitshn</span><p>Each machine opens an outbound tunnel. Its apps need no public inbound port.</p></div>
           </li>
           <li class="risk-card">
             <div class="risk-today"><span class="sticker">Today</span><h3>Offboarding by checklist</h3></div>
@@ -116,7 +116,7 @@
           <li class="risk-card">
             <div class="risk-today"><span class="sticker">Today</span><h3>Coding agents running on personal credentials</h3></div>
             <p class="risk-exposure">Agents inherit the keys of whoever started them, so a prompt injection acts with that person's reach.</p>
-            <div class="risk-fix"><span class="sticker ok">With kitshn</span><p>Each agent gets its own attested identity that never inherits the grants of its machine or its owner. A Wire can make it ask a person first, on a phone.</p></div>
+            <div class="risk-fix"><span class="sticker ok">With kitshn</span><p>Integrations can attest an agent’s identity. Give it its own Wires and require approval for sensitive actions.</p></div>
           </li>
         </ul>
       </section>
@@ -135,8 +135,8 @@
             <ol>
               <li class="card"><span class="path-icon" aria-hidden="true">🧑‍💻</span><b>Client</b><span>Person, device or service token</span></li>
               <li class="card check"><span class="path-icon" aria-hidden="true">🚪</span><b>Access at the edge</b><span>Identity, passkey, the Wires of the card and its Room, and their end time. Denied here, a request never reaches your infrastructure.</span></li>
-              <li class="card check"><span class="path-icon" aria-hidden="true">🚇</span><b>Tunnel validation</b><span><code>cloudflared</code> drops any request without a valid Access token, so a wrong DNS record cannot skip the login.</span></li>
-              <li class="card"><span class="path-icon" aria-hidden="true">🔌</span><b>Unix socket</b><span>The app listens on a socket on the machine, not on a port.</span></li>
+              <li class="card check"><span class="path-icon" aria-hidden="true">🚇</span><b>Tunnel validation</b><span><code>cloudflared</code> checks the Access token for a confirmed audience unless a Bypass policy applies.</span></li>
+              <li class="card"><span class="path-icon" aria-hidden="true">🔌</span><b>Daemon</b><span>The daemon checks access before it forwards the request to the app.</span></li>
             </ol>
           </figure>
 
@@ -169,7 +169,7 @@
             <div class="card lift tile">
               <span class="tile-icon" aria-hidden="true">🔑</span>
               <h3>Machine identity</h3>
-              <p>A join code works once, for 1 hour. Each connection starts with an Ed25519 challenge, and a key rotates in one click.</p>
+              <p>A join code works once for one hour. Each registered key proves identity with Ed25519. After a reset, run the rekey command on the machine.</p>
             </div>
             <div class="card lift tile">
               <span class="tile-icon" aria-hidden="true">🛑</span>
@@ -307,7 +307,7 @@
                   <tr>
                     <th scope="row">Machine and tunnel tokens</th>
                     <td>A file only the daemon user reads</td>
-                    <td>Never held in the Durable Object at rest.</td>
+                    <td>While a join is pending, the Durable Object can hold the service token secret sealed with the join code.</td>
                   </tr>
                   <tr>
                     <th scope="row">Access configuration</th>
