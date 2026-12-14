@@ -15,6 +15,8 @@ import {
   SELF_REPORTED_SET_MESSAGE,
   isSelfReportedSet,
   KERNEL_NAMESPACES,
+  parseCardIcon,
+  suppliedIcon,
   externalCapability,
   hasCapability,
   opWritesCapability,
@@ -2513,6 +2515,9 @@ function execute(
       // Only the card row: the capabilities and values of a card are other tables, which this op cannot reach.
       const { cardId, ...fields } = call.input;
       const card = found(store.getCard(sql, cardId), "card", cardId);
+      const choice = parseCardIcon(fields.icon ?? null);
+      if (choice?.kind === "cap" && !suppliedIcon(card, choice.key))
+        throw invalid("This capability no longer supplies an icon.");
       if (fields.icon?.startsWith("image:") && !hasCardIcon(sql, cardId, fields.icon))
         throw invalid("Stage this image for this card first.");
       writer.cardRow(cardId, {

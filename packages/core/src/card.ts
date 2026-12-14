@@ -95,6 +95,34 @@ export const CARD_ICON_SYMBOLS = [
 export const CARD_ICON_TYPES = ["image/png", "image/jpeg", "image/webp"] as const;
 export const CARD_ICON_COLORS = ["yellow", "green", "blue", "pink", "orange", "violet"] as const;
 
+export const CARD_ICON_MAX_BYTES = 100 * 1024;
+export const isCardEmoji = (value: string) => value.length <= 64 && /^\p{RGI_Emoji}$/v.test(value);
+
+/** Decode the stored choice once for the picker, map and op schema. The Worker checks image ownership. */
+export function parseCardIcon(value: string | null) {
+  if (value === null) return { kind: "auto" } as const;
+  if (value === "builtin" || value === "favicon") return { kind: value } as const;
+  if (value.startsWith("image:")) return { kind: "image", id: value.slice(6) } as const;
+  if (value.startsWith("cap:")) {
+    const key = value.slice(4);
+    return isCapabilityKey(key) ? ({ kind: "cap", key } as const) : null;
+  }
+  if (value.startsWith("emoji:")) {
+    const text = value.slice(6);
+    return isCardEmoji(text) ? ({ kind: "emoji", text } as const) : null;
+  }
+  const [kind, name, tone, extra] = value.split(":", 4);
+  if (kind !== "symbol" || extra !== undefined) return null;
+  const symbol = CARD_ICON_SYMBOLS.find((item) => item === name);
+  const color = CARD_ICON_COLORS.find((item) => item === tone);
+  return symbol && color ? ({ kind, symbol, color } as const) : null;
+}
+
+export function suppliedIcon(card: HasCapabilities, key: CapabilityKey) {
+  const icon = card.capabilities[key]?.config.icon;
+  return typeof icon === "string" && icon.trim() ? icon : null;
+}
+
 /** What a card holds besides its Room and place. `Card` of model.ts adds its id, Room and place. */
 export interface CardParts {
   readonly name: string;

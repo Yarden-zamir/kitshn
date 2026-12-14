@@ -3016,21 +3016,6 @@ button.card-heading-icon:is(:hover, :focus-visible) {
   background: var(--accent);
   border-radius: inherit;
 }
-.card-symbol[data-color="green"] {
-  background: var(--green);
-}
-.card-symbol[data-color="blue"] {
-  background: var(--info);
-}
-.card-symbol[data-color="pink"] {
-  background: var(--pink);
-}
-.card-symbol[data-color="orange"] {
-  background: var(--warning);
-}
-.card-symbol[data-color="violet"] {
-  background: var(--violet);
-}
 .entity-chip-icon:has(> :is(.card-symbol, .favicon)) {
   width: 16px;
   height: 16px;

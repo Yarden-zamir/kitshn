@@ -1,4 +1,11 @@
 import {
+  capabilityKeys,
+  isCapabilityKey,
+  isCardEmoji,
+  parseCardIcon,
+  suppliedIcon,
+  type CapabilityKey,
+  CARD_ICON_MAX_BYTES as MAX_BYTES,
   lookCapability,
   type Card,
   CARD_ICON_TYPES as IMAGE_TYPES,
@@ -28,24 +35,24 @@ interface CardIconPickerProps {
   readonly onSave: (choice: string | null | File) => Promise<void>;
 }
 
-const MAX_KIB = 100;
+const MAX_KIB = MAX_BYTES / 1024;
 const modes = [
   { value: "auto", label: "Automatic" },
   { value: "custom", label: "Custom" },
 ] as const;
 
-type Source = "auto" | "builtin" | "favicon" | "symbol" | "emoji" | "image" | "upload";
-const custom = (source: Source) => source !== "auto" && source !== "builtin" && source !== "favicon";
+type Source = "auto" | "builtin" | "favicon" | "symbol" | "emoji" | "image" | "upload" | CapabilityKey;
+const custom = (source: Source) =>
+  source === "symbol" || source === "emoji" || source === "image" || source === "upload";
 const capitalize = (word: string) => word.charAt(0).toUpperCase() + word.slice(1);
 
 export function CardIconPicker({ card, siteMeta, gate, stageGate, onClose, onSave }: CardIconPickerProps) {
   const { title, icon, address } = cardFace(card);
   const website = cardWebsite(card);
-  const defaultSource = lookCapability(card) ? lookName(lookOf(card)) : null;
+  const supplied = capabilityKeys(card).filter((key) => suppliedIcon(card, key));
+  const defaultSource = lookCapability(card) ? lookName(lookOf(card)) : "Card";
   const defaultLabel =
-    icon.kind === "text"
-      ? (defaultSource ?? "Capability") + " · Supplied icon"
-      : "Kitshn · " + (defaultSource ?? "Card") + " symbol";
+    icon.kind === "text" ? defaultSource + " · Supplied icon" : "Kitshn · " + defaultSource + " symbol";
   const { state, refresh } = useSiteMeta(siteMeta, card.id, address);
   const meta = readyMeta(state);
   const fromSite = meta?.faviconSource === "site";
@@ -56,30 +63,19 @@ export function CardIconPicker({ card, siteMeta, gate, stageGate, onClose, onSav
   const live = available && fromSite;
   const loading = !state || state.status === "loading";
 
-  const [kind, name, tone] = card.icon?.split(":") ?? [];
-  const saved = kind === "image" && card.icon ? iconUrl(card) : null;
+  const current = parseCardIcon(card.icon);
+  const saved = current?.kind === "image" ? iconUrl(card) : null;
   const [source, setSource] = useState<Source>(
-    kind === "builtin" || kind === "favicon" || kind === "image" || kind === "emoji" || kind === "symbol"
-      ? kind
-      : "auto",
+    current?.kind === "cap" ? current.key : (current?.kind ?? "auto"),
   );
-  const [symbol, setSymbol] = useState(ICON_SYMBOLS.find((item) => item === name) ?? ICON_SYMBOLS[0]);
   const [lastCustom, setLastCustom] = useState<Source>("symbol");
-  const [color, setColor] = useState(ICON_COLORS.find((item) => item === tone) ?? ICON_COLORS[0]);
-  const [emoji, setEmoji] = useState(kind === "emoji" ? (name ?? "") : "");
+  const [symbol, setSymbol] = useState(current?.kind === "symbol" ? current.symbol : ICON_SYMBOLS[0]);
+  const [color, setColor] = useState(current?.kind === "symbol" ? current.color : ICON_COLORS[0]);
+  const [emoji, setEmoji] = useState(current?.kind === "emoji" ? current.text : "");
   const [upload, setUpload] = useState<{ file: File; url: string } | null>(null);
   const input = useRef<HTMLInputElement>(null);
   const [error, setError] = useState<string | null>(null);
-  const [refreshError, setRefreshError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  const controls = useRef<HTMLFieldSetElement>(null);
-  useEffect(() => {
-    if (!saving) return;
-    const dialog = controls.current?.closest("dialog");
-    const keepOpen = (event: Event) => event.preventDefault();
-    dialog?.addEventListener("cancel", keepOpen);
-    return () => dialog?.removeEventListener("cancel", keepOpen);
-  }, [saving]);
   useEffect(
     () => () => {
       if (upload) URL.revokeObjectURL(upload.url);
@@ -95,7 +91,7 @@ export function CardIconPicker({ card, siteMeta, gate, stageGate, onClose, onSav
 
   function chooseFile(file: File) {
     select("upload");
-    if (!IMAGE_TYPES.some((type) => type === file.type) || file.size > MAX_KIB * 1024 || file.size === 0) {
+    if (!IMAGE_TYPES.some((type) => type === file.type) || file.size > MAX_BYTES || file.size === 0) {
       setUpload(null);
       setError(`Choose a PNG, JPEG or WebP up to ${MAX_KIB} KiB.`);
       return;
@@ -103,8 +99,7 @@ export function CardIconPicker({ card, siteMeta, gate, stageGate, onClose, onSav
     setUpload({ file, url: URL.createObjectURL(file) });
   }
 
-  const emojiError =
-    source === "emoji" && (emoji.trim().length > 64 || !/^\p{RGI_Emoji}$/v.test(emoji.trim()));
+  const emojiError = source === "emoji" && !isCardEmoji(emoji.trim());
   const choices = {
     auto: null,
     builtin: "builtin",
@@ -114,7 +109,8 @@ export function CardIconPicker({ card, siteMeta, gate, stageGate, onClose, onSav
     emoji: emojiError ? undefined : `emoji:${emoji.trim()}`,
     upload: upload?.file,
   };
-  const choice = choices[source];
+  const selected = isCapabilityKey(source) ? suppliedIcon(card, source) : null;
+  const choice = isCapabilityKey(source) ? (selected ? "cap:" + source : undefined) : choices[source];
   const saveGate = source === "upload" ? worstGate([gate, stageGate]) : gate;
   const disabled =
     (source === "favicon" && !live) ||
@@ -138,11 +134,7 @@ export function CardIconPicker({ card, siteMeta, gate, stageGate, onClose, onSav
   const builtin = glyph(icon);
   const siteImage = available ? <img alt="" src={favicon} onError={() => setBroken(favicon)} /> : builtin;
   let preview: ReactNode = builtin;
-  let description =
-    source === "favicon" && !live
-      ? "Favicon unavailable · Using " +
-        (icon.kind === "text" ? "supplied icon" : (defaultSource ?? "card") + " symbol")
-      : defaultLabel;
+  let description = source === "favicon" && !live ? "Favicon unavailable · " + defaultLabel : defaultLabel;
   if ((source === "auto" && available) || (source === "favicon" && live)) {
     preview = siteImage;
     description = fromSite
@@ -150,6 +142,9 @@ export function CardIconPicker({ card, siteMeta, gate, stageGate, onClose, onSav
       : meta?.faviconSource === "fallback"
         ? "Kitshn · Deployment artwork"
         : "Cached icon";
+  } else if (isCapabilityKey(source)) {
+    preview = selected ?? builtin;
+    description = lookName(source) + (selected ? " · Supplied icon" : " unavailable · Using card default");
   } else if (source === "symbol") {
     preview = <Icon name={symbol} />;
     description = `Custom · ${capitalize(color)} ${symbol}`;
@@ -174,9 +169,40 @@ export function CardIconPicker({ card, siteMeta, gate, stageGate, onClose, onSav
   }
   const isCustom = custom(source);
 
+  function palette<T extends string>(
+    label: string,
+    items: readonly T[],
+    value: T,
+    change: (item: T) => void,
+    art?: (item: T) => ReactNode,
+  ) {
+    return (
+      <div className="icon-palette" role="group" aria-label={label}>
+        {items.map((item) => {
+          const active = source === "symbol" && item === value;
+          return (
+            <Button
+              key={item}
+              data-color={art ? undefined : item}
+              aria-label={capitalize(item)}
+              pressed={active}
+              onClick={() => {
+                change(item);
+                select("symbol");
+              }}
+            >
+              {art ? art(item) : active && <Icon name="check" />}
+            </Button>
+          );
+        })}
+      </div>
+    );
+  }
+
   function option(value: Source, label: string, detail: string, art: ReactNode) {
     return (
       <Button
+        key={value}
         className="icon-option"
         disabled={value === "favicon" && !live}
         pressed={source === value}
@@ -200,9 +226,8 @@ export function CardIconPicker({ card, siteMeta, gate, stageGate, onClose, onSav
       className="card-icon-picker"
       heading="Card icon"
       headerActions={<GateTag gate={saveGate} />}
-      onClose={() => {
-        if (!saving) onClose();
-      }}
+      busy={saving}
+      onClose={onClose}
       footer={
         <>
           <span className="muted">Map only</span>
@@ -225,7 +250,7 @@ export function CardIconPicker({ card, siteMeta, gate, stageGate, onClose, onSav
           <small>{description}</small>
         </div>
       </div>
-      <fieldset ref={controls} disabled={saving}>
+      <fieldset disabled={saving}>
         <Segmented
           label="Icon mode"
           options={modes}
@@ -239,37 +264,10 @@ export function CardIconPicker({ card, siteMeta, gate, stageGate, onClose, onSav
                 ? "Your icon stays on the map even if the " + website.provider + " favicon changes."
                 : "Your icon stays on the map when capabilities change."}
             </small>
-            <div className="icon-palette" role="group" aria-label="Symbol">
-              {ICON_SYMBOLS.map((item) => (
-                <Button
-                  key={item}
-                  aria-label={capitalize(item)}
-                  pressed={source === "symbol" && item === symbol}
-                  onClick={() => {
-                    setSymbol(item);
-                    select("symbol");
-                  }}
-                >
-                  <Icon name={item} />
-                </Button>
-              ))}
-            </div>
-            <div className="icon-palette" role="group" aria-label="Symbol color">
-              {ICON_COLORS.map((item) => (
-                <Button
-                  key={item}
-                  data-color={item}
-                  aria-label={capitalize(item)}
-                  pressed={source === "symbol" && item === color}
-                  onClick={() => {
-                    setColor(item);
-                    select("symbol");
-                  }}
-                >
-                  {item === color && source === "symbol" && <Icon name="check" />}
-                </Button>
-              ))}
-            </div>
+            {palette("Symbol", ICON_SYMBOLS, symbol, setSymbol, (item) => (
+              <Icon name={item} />
+            ))}
+            {palette("Symbol color", ICON_COLORS, color, setColor)}
             <div className="icon-inputs">
               <Field
                 label="Emoji"
@@ -314,23 +312,22 @@ export function CardIconPicker({ card, siteMeta, gate, stageGate, onClose, onSav
               website ? "Prefer the favicon when available" : "Follow the card default",
               <Icon name="auto" />,
             )}
-            {icon.kind === "glyph" &&
+            {(icon.kind === "glyph" || card.icon === "builtin") &&
               option(
                 "builtin",
-                "Built-in symbol",
-                defaultSource ? "Kitshn default for " + defaultSource : "Kitshn card",
+                icon.kind === "glyph" ? "Built-in symbol" : "Card default",
+                defaultLabel,
                 builtin,
               )}
-            {(website || icon.kind === "text") && (
+            {(website || supplied.length > 0) && (
               <span className="label icon-source-heading">From capabilities</span>
             )}
             {website && (
               <div className="icon-site">
                 {option(
                   "favicon",
-                  "Website favicon",
-                  website.provider +
-                    " · " +
+                  website.provider,
+                  "Website favicon · " +
                     (loading ? "Checking site…" : live ? website.address : "Favicon unavailable"),
                   live ? siteImage : <Icon name="globe" />,
                 )}
@@ -338,25 +335,19 @@ export function CardIconPicker({ card, siteMeta, gate, stageGate, onClose, onSav
                   size="sm"
                   disabled={loading || state.refreshing || gate.kind === "deny"}
                   onClick={() => {
-                    setRefreshError(null);
-                    refresh().catch((reason: unknown) => setRefreshError(messageOf(reason)));
+                    setError(null);
+                    refresh().catch((reason: unknown) => setError(messageOf(reason)));
                   }}
                 >
                   {!loading && state.refreshing ? "Refreshing…" : "Refresh"}
                 </Button>
               </div>
             )}
-            {icon.kind === "text" &&
-              option("builtin", "Supplied icon", defaultSource ?? "Connected capability", builtin)}
+            {supplied.map((key) => option(key, lookName(key), "Supplied icon", suppliedIcon(card, key)))}
             {meta?.faviconSource === "fallback" && (
               <small className="muted icon-origin">
                 Best available uses Kitshn’s deployment artwork until the website supplies a favicon.
               </small>
-            )}
-            {refreshError && (
-              <div role="alert" className="field-error">
-                {refreshError}
-              </div>
             )}
           </div>
         )}

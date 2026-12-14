@@ -3846,6 +3846,23 @@ describe("parity routes", () => {
 });
 
 describe("card icons", () => {
+  it("saves a capability key only while its card supplies the icon", async () => {
+    const object = await seed();
+    const choose = () => op(object, "ana", "card.set_data", { cardId: "app", icon: "cap:external:journal" });
+    expect((await choose()).status).toBe(400);
+    await inDb(object, (sql) => {
+      const card = getCard(sql, "app")!;
+      putCard(sql, {
+        ...card,
+        capabilities: {
+          ...card.capabilities,
+          "external:journal": { version: 1, grantedBy: null, config: { icon: "📔" } },
+        },
+      });
+    });
+    expect((await choose()).status).toBe(200);
+    expect(await inDb(object, (sql) => getCard(sql, "app")?.icon)).toBe("cap:external:journal");
+  });
   const png = {
     cardId: "vault",
     contentType: "image/png",

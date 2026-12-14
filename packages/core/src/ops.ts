@@ -13,6 +13,7 @@ import {
   EXTERNAL_PREFIX,
   PLACE_INGRESSES,
   isCapabilityKey,
+  parseCardIcon,
 } from "./card.ts";
 import { CapabilityConfig } from "./capability-config.ts";
 
@@ -118,25 +119,17 @@ const NewCapabilities = Schema.Record(Schema.String, CapabilityConfig).check(
   ),
 );
 const Notes = Schema.String.check(Schema.isMaxLength(4000));
+const validCapability = Schema.is(CapabilityKeySchema);
 const CardIcon = Schema.NullOr(
   Schema.String.check(
     Schema.makeFilter(
       (value: string) => {
-        if (value === "builtin" || value === "favicon") return true;
-        if (value.startsWith("image:")) return ID_PATTERN.test(value.slice(6));
-        if (value.startsWith("emoji:")) {
-          const emoji = value.slice(6);
-          return emoji.length <= 64 && /^\p{RGI_Emoji}$/v.test(emoji);
-        }
-        const [kind, name, color, extra] = value.split(":", 4);
-        return (
-          kind === "symbol" &&
-          extra === undefined &&
-          CARD_ICON_SYMBOLS.some((each) => each === name) &&
-          CARD_ICON_COLORS.some((each) => each === color)
-        );
+        const choice = parseCardIcon(value);
+        if (choice?.kind === "image") return ID_PATTERN.test(choice.id);
+        if (choice?.kind === "cap") return validCapability(choice.key);
+        return choice !== null;
       },
-      { expected: "builtin, favicon, a symbol with a color, one emoji or a staged image" },
+      { expected: "builtin, favicon, cap:<capability>, a symbol with a color, one emoji or a staged image" },
     ),
   ),
 );
@@ -279,7 +272,7 @@ export const kernelOps = {
       ),
     ),
     output: Changed,
-    description: `Set the name, icon or notes of a card. For icon, use null for Automatic, builtin, favicon, emoji:🌱 (one grapheme), the image ID from card.stage_icon or symbol:cloud:blue (one of ${CARD_ICON_SYMBOLS.join(", ")} and one of ${CARD_ICON_COLORS.join(", ")}).`,
+    description: `Set the name, icon or notes of a card. For icon, use null for Automatic, builtin, favicon, cap:<capability> to follow a supplied icon, emoji:🌱 (one grapheme), the image ID from card.stage_icon or symbol:cloud:blue (one of ${CARD_ICON_SYMBOLS.join(", ")} and one of ${CARD_ICON_COLORS.join(", ")}).`,
     ask: { text: "change the card {cardId}:[ name {name}][ icon {icon}][ notes {notes}]" },
   }),
   "card.set_capability": defineOp({

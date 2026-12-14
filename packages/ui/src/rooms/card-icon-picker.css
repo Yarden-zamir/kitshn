@@ -87,6 +87,7 @@
   flex: 1;
   gap: 10px;
   text-align: left;
+  white-space: normal;
   min-width: 0;
   padding: 7px;
   box-shadow: none;
@@ -104,23 +105,25 @@
   box-shadow: none;
   border-color: var(--ink);
 }
-.dialog.card-icon-picker [data-color="yellow"] {
-  background: var(--accent);
-}
-.dialog.card-icon-picker [data-color="green"] {
-  background: var(--green);
-}
-.dialog.card-icon-picker [data-color="blue"] {
-  background: var(--info);
-}
-.dialog.card-icon-picker [data-color="pink"] {
-  background: var(--pink);
-}
-.dialog.card-icon-picker [data-color="orange"] {
-  background: var(--warning);
-}
-.dialog.card-icon-picker [data-color="violet"] {
-  background: var(--violet);
+:is(.card-icon-picker [data-color], .card-symbol) {
+  &[data-color="yellow"] {
+    background: var(--accent);
+  }
+  &[data-color="green"] {
+    background: var(--green);
+  }
+  &[data-color="blue"] {
+    background: var(--info);
+  }
+  &[data-color="pink"] {
+    background: var(--pink);
+  }
+  &[data-color="orange"] {
+    background: var(--warning);
+  }
+  &[data-color="violet"] {
+    background: var(--violet);
+  }
 }
 .card-icon-picker [data-color] {
   color: var(--accent-fg);

@@ -1,9 +1,8 @@
-import type { Card } from "@kitshn/core/client";
+import { parseCardIcon, suppliedIcon, type Card } from "@kitshn/core/client";
 import { useState } from "react";
 import { useUiPrefs } from "../lib/prefs.ts";
 import { Icon } from "../primitives/Icons.tsx";
 import { cardFace, type CardIcon } from "./face.ts";
-import { CARD_ICON_SYMBOLS as ICON_SYMBOLS } from "@kitshn/core/client";
 import { readyMeta, useSiteMeta, type SiteMeta, type SiteMetaStore } from "./site-meta.ts";
 
 export const glyph = (icon: CardIcon) =>
@@ -30,22 +29,22 @@ export function CardMark({
 }) {
   const [broken, setBroken] = useState<string | null>(null);
   const prefs = useUiPrefs();
-  const choice = card.icon;
+  const choice = parseCardIcon(card.icon);
   const basic = fallback ?? cardFace(card).icon;
-  if (choice?.startsWith("symbol:")) {
-    const [, name, color] = choice.split(":");
-    const symbol = ICON_SYMBOLS.find((item) => item === name);
-    if (symbol)
-      return (
-        <span className="card-symbol" data-color={color}>
-          <Icon name={symbol} />
-        </span>
-      );
+  if (choice?.kind === "symbol")
+    return (
+      <span className="card-symbol" data-color={choice.color}>
+        <Icon name={choice.symbol} />
+      </span>
+    );
+  if (choice?.kind === "emoji") return <span className="glyph-text">{choice.text}</span>;
+  if (choice?.kind === "cap") {
+    const text = suppliedIcon(card, choice.key);
+    return text ? <span className="glyph-text">{text}</span> : glyph(basic);
   }
-  if (choice?.startsWith("emoji:")) return <span className="glyph-text">{choice.slice(6)}</span>;
-  const auto = choice === null && prefs.favicons;
-  const website = choice === "favicon" && meta?.faviconSource === "site";
-  const src = choice?.startsWith("image:") ? iconUrl(card) : website || auto ? faviconUrl(meta) : null;
+  const auto = choice?.kind === "auto" && prefs.favicons;
+  const website = choice?.kind === "favicon" && meta?.faviconSource === "site";
+  const src = choice?.kind === "image" ? iconUrl(card) : website || auto ? faviconUrl(meta) : null;
   return !src || broken === src ? (
     glyph(basic)
   ) : (

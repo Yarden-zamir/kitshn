@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { CardIconPicker } from "./CardIconPicker.tsx";
+import { CardMark } from "./CardMark.tsx";
 import { capabilityCard } from "./capability-card.ts";
 import { CARD_ICON_COLORS as ICON_COLORS, CARD_ICON_SYMBOLS as ICON_SYMBOLS } from "@kitshn/core/client";
 import { ALLOW, type Gate } from "./impact.ts";
@@ -50,17 +51,59 @@ function open(icon: string | null = null, withSite = false, gate: Gate = ALLOW, 
 }
 
 describe("CardIconPicker", () => {
+  it("lists both supplied icons beside the favicon and follows the chosen provider", async () => {
+    const card = (icon?: string) =>
+      capabilityCard({
+        id: "notes",
+        roomId: "r",
+        capabilities: {
+          "external:camera": { icon: "📷" },
+          "external:trails": { url: "trails.example.com" },
+          ...(icon ? { "external:journal": { icon } } : {}),
+        },
+      });
+    const saveChoice = vi.fn(async () => {});
+    const siteMeta = createSiteMetaStore(async () => {
+      throw new Error("Offline");
+    });
+    const picker = (icon?: string) => (
+      <CardIconPicker
+        card={{ ...card(icon), icon: "cap:external:journal" }}
+        siteMeta={siteMeta}
+        gate={ALLOW}
+        stageGate={ALLOW}
+        onSave={saveChoice}
+        onClose={() => {}}
+      />
+    );
+    const view = render(picker("📔"));
+    expect(await screen.findByText(/Website favicon · Favicon unavailable/)).toBeTruthy();
+    expect(button(/Journal Supplied icon/).getAttribute("aria-pressed")).toBe("true");
+    await userEvent.click(button(/Camera Supplied icon/));
+    await save();
+    expect(saveChoice).toHaveBeenCalledWith("cap:external:camera");
+    const mark = (icon?: string) => <CardMark card={{ ...card(icon), icon: "cap:external:journal" }} />;
+    view.rerender(mark("📕"));
+    expect(view.container.textContent).toBe("📕");
+    view.rerender(mark());
+    expect(view.container.textContent).toBe("📷");
+    view.rerender(picker());
+    expect(screen.getByText(/Journal unavailable/)).toBeTruthy();
+    await userEvent.click(button(/^Best available/));
+    await save();
+    expect(saveChoice).toHaveBeenLastCalledWith(null);
+  });
   it("keeps automatic, built-in and website choices distinct and refreshes the same favicon path", async () => {
     const { onSave, fetchMeta } = open(null, true);
     await screen.findByText("Kitshn · Deployment artwork");
     expect((button("Save icon") as HTMLButtonElement).disabled).toBe(true);
     expect(screen.getByText("From capabilities")).toBeTruthy();
-    expect(screen.getByText("Static site · Favicon unavailable")).toBeTruthy();
-    expect((button(/^Website favicon/) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText("Website favicon · Favicon unavailable")).toBeTruthy();
+    expect((button(/^Static site Website favicon/) as HTMLButtonElement).disabled).toBe(true);
     await userEvent.click(button("Refresh"));
     expect(fetchMeta).toHaveBeenLastCalledWith("a/b", true);
     await screen.findByText("Static site · Website favicon", { selector: "small" });
-    await userEvent.click(button(/^Website favicon/));
+    await userEvent.click(button(/^Static site Website favicon/));
     expect(document.querySelectorAll('img[src="/api/cards/a%2Fb/favicon?v=2"]')).toHaveLength(3);
     await save();
     expect(onSave).toHaveBeenCalledWith("favicon");
@@ -68,7 +111,7 @@ describe("CardIconPicker", () => {
 
   it("offers the built-in symbol without fetching metadata when the card has no address", async () => {
     const { onSave, fetchMeta } = open();
-    expect(screen.queryByRole("button", { name: /^Website favicon/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Static site Website favicon/ })).toBeNull();
     expect(screen.queryByText("From capabilities")).toBeNull();
     await userEvent.click(button(/^Built-in symbol/));
     await save();
