@@ -18,7 +18,7 @@ Use a dedicated, disposable machine account without personal credentials. The ch
 
 1. Check the [GitHub App and webhook requirements](events.md#github-events). Verify that the repo card in the recipe links to this repository.
 2. Verify that the deployer can read the event, request a read token with `github.mint_token` and call `github.dispatch` on the repo card. Verify `exec.run` on eligible members of the `CI Macs` set. Each machine needs `github.set_check_run` on the repo card.
-3. Verify Git, Bash, Node 24, pnpm, Bun and jq on the daemon’s PATH. Match the versions in [package.json](../../package.json) and [.bun-version](../../.bun-version). Install Chromium with `pnpm --filter @kitshn/ui exec playwright install chromium` after the frozen install and whenever Playwright changes.
+3. Verify Git, Bash 5 or newer, Node 24, pnpm, Bun and jq on the daemon’s PATH. Check that `bash --version` resolves to the newer Bash before the macOS system shell. Match the versions in [package.json](../../package.json) and [.bun-version](../../.bun-version). Install Chromium with `pnpm --filter @kitshn/ui exec playwright install chromium` after the frozen install and whenever Playwright changes.
 4. Test the callback, cancellation and offline dispatch in an isolated installation. Check a passing head and a failing head that differ from the deployed recipe. Verify the reported SHA and the absence of machine logs.
 5. After review, copy the template to `.github/workflows/ci-fallback.yml` and set `ENABLE_CI_MACS` to `true` in the recipe. Deploy the recipe from the default branch. Keep the GitHub checks active.
 

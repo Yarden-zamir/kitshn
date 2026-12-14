@@ -12,7 +12,8 @@ echo "$versions"
 test "$(echo "$versions" | wc -l)" -eq 1
 
 pnpm run check
-bun test scripts/delivery.test.ts
+# Delivery fixtures launch several shells per test and can exceed Bun's 5s default on busy Macs.
+bun test --timeout 30000 scripts/delivery.test.ts
 sh -n packages/edge/public/install
 sh -n packages/edge/public/join
 pnpm --filter @kitshn/edge run build

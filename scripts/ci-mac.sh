@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 # Run from the pinned callback checkout. The daemon fetched the linked repository's branches and tags.
 set -euo pipefail
+# Apple's Bash 3.2 can continue after a failed [[ ... ]] under errexit.
+if (( BASH_VERSINFO[0] < 5 )); then
+  echo "Mac CI needs Bash 5 or newer on the daemon PATH." >&2
+  exit 1
+fi
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
 head_sha=$1
 [[ "$head_sha" =~ ^[0-9a-f]{40}$ ]]
