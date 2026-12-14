@@ -46,6 +46,7 @@ const SOMEONE = "an approver";
 
 type Review = KernelAsk & {
   readonly oneUse?: boolean;
+  readonly publicWire?: boolean;
   readonly review?: string;
   readonly effects?: readonly string[];
   readonly byYou?: boolean;
@@ -109,6 +110,7 @@ export function toAskView(ask: Review): AskView {
   return {
     id: ask.id,
     ...(ask.oneUse && { oneUse: true }),
+    ...(ask.publicWire === true && { publicWire: true }),
     ...(ask.effects && { effects: ask.effects }),
     ...(ask.review && { review: ask.review }),
     ...(ask.pendingGrants && { pendingGrants: ask.pendingGrants }),

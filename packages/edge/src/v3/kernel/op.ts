@@ -44,6 +44,7 @@ import {
   covers,
   decodeOpInput,
   effectiveAudience,
+  receivesWire,
   evaluateRule,
   evaluateWireSet,
   getCard,
@@ -626,10 +627,14 @@ async function run(
       throw invalid("Access changed. Check the map again.");
     for (const wire of organizeGrants(call.input)) capWire(graph, caller, wire, now, call.op);
   }
-  // Before the gate too: a Wire that gives more than the caller holds is refused whoever approves it.
+  // Only a named caller with an existing Ask path can propose a new Wire above its own grant.
+  // A replacement still needs the caller's authority over both the old and new access.
+  let requestedWire: OpInput<"wire.set"> | undefined;
   if (call.op === "wire.set") {
     selfReportedRefusal(graph, call.input.who, call.input.asks);
-    capWire(graph, caller, call.input, now);
+    if (call.input.wireId !== null || caller.memberId === EVERYONE_MEMBER_ID)
+      capWire(graph, caller, call.input, now);
+    else if (!holdsGrant(graph, caller.memberId, caller.passkey, call.input, now)) requestedWire = call.input;
   }
 
   // Only the ops that write a capability config read the hostnames that cards hold.
@@ -684,13 +689,18 @@ async function run(
             ...((call.op === "wire.set" || call.op === "wire.delete") && call.input.wireId
               ? { wire: call.input.wireId }
               : {}),
-            ...(call.op === "wire.set" ? { subjects: [call.input.who] } : {}),
+            ...(call.op === "wire.set"
+              ? { subjects: [call.input.who, ...(call.input.asks ? [call.input.asks] : [])] }
+              : {}),
+            ...(requestedWire ? { requestedWire, oneUse: true } : {}),
             ...(call.op === "member.set" || call.op === "member.delete" ? { memberChange: call.input } : {}),
           },
           paused,
           now,
         );
   if (gated.kind === "ask") return gated.outcome;
+  // An outright run, including a caller with only wire.set, has no approver to confer access.
+  if (requestedWire && !gated.approval) capWire(graph, caller, requestedWire, now);
   // After the rule, so a caller without control learns nothing of the zone settings or of other cards.
   if (call.op === "card.delete") zoneCardStays(graph, call.input.cardId, plugins.zones ?? []);
   // H6: `use` on a zone and `control` on a card never take or share a hostname that another card holds.
@@ -911,6 +921,7 @@ export function gate(
     /** Only redacted, server-computed effects. Never forward caller-provided text here. */
     effects?: readonly string[];
     wire?: string;
+    requestedWire?: OpInput<"wire.set">;
     subjects?: readonly string[];
     memberChange?: OpInput<"member.set"> | OpInput<"member.delete">;
     /** K-1780: the call that an approval of a new Ask starts (exec.ts). */
@@ -977,6 +988,7 @@ export function gate(
   );
   if (verdict.verdict === "refuse") throw refusal(graph, caller.memberId, verdict, call.op, now);
   if (verdict.verdict === "run") return { kind: "run", approval: null };
+  if (call.requestedWire) validateRequestedWire(graph, call.requestedWire, now);
   if (call.op === "organize.createRoomAndMove" && !organizeApprover(verdict.pending))
     throw new OpFailure("refused", "No approver covers every part of this change.");
   // Before the approval lookup: a call with no Ask allowed must not spend the approval of the real call.
@@ -989,7 +1001,8 @@ export function gate(
     anonymous && !retry
       ? null
       : unusedApproval(storage.sql, { caller: caller.memberId, op: call.op, argsHash: hash }, now);
-  if (approval && reusable(graph, approval, call.requirements, now)) return { kind: "run", approval };
+  if (approval && reusable(graph, approval, call.requirements, now, call.requestedWire))
+    return { kind: "run", approval };
   if (anonymous && retry) {
     const pending = store.findPendingAsk(
       storage.sql,
@@ -1255,6 +1268,19 @@ function refusal(graph: Graph, viewer: MemberId, verdict: Refuse, name: string, 
 
 // ── Asks ────────────────────────────────────────────────────────────────────
 
+/** An approved retry cannot create a useful Wire after its end or without its Members. */
+function validateRequestedWire(graph: Graph, proposal: OpInput<"wire.set">, now: number) {
+  if (
+    proposal.endsAt !== null &&
+    (proposal.endsAt <= now || !Number.isFinite(new Date(proposal.endsAt).getTime()))
+  )
+    throw invalid("The requested Wire needs a valid future expiry.");
+  if (!graph.members.has(proposal.who) || (proposal.asks !== null && !graph.members.has(proposal.asks)))
+    throw invalid("The requested Wire needs an existing recipient and approver.");
+  if (proposal.targetKind === "room" && proposal.targetId === PRIVATE_ROOM_ID)
+    throw invalid("The Private room holds no Wires.");
+}
+
 /** The approvers of an Ask: one Member that every pending requirement names. */
 function pickApprover(pending: readonly { readonly approvers: readonly MemberId[] }[]): MemberId {
   const [first, ...rest] = pending;
@@ -1300,6 +1326,7 @@ function createAsk(
     /** Only redacted, server-computed effects. Never forward caller-provided text here. */
     effects?: readonly string[];
     wire?: string;
+    requestedWire?: OpInput<"wire.set">;
     subjects?: readonly string[];
     memberChange?: OpInput<"member.set"> | OpInput<"member.delete">;
   },
@@ -1319,6 +1346,14 @@ function createAsk(
       op === "organize.createRoomAndMove",
     ...(ask.askable ? { askable: ask.askable } : {}),
     ...(ask.wire ? { wire: ask.wire } : {}),
+    ...(ask.requestedWire
+      ? {
+          requestedWire: ask.requestedWire,
+          publicWire:
+            receivesWire(ask.requestedWire, "everyone") &&
+            leavesOf(graph, ask.requestedWire.who).has(EVERYONE_MEMBER_ID),
+        }
+      : {}),
     ...(ask.subjects ? { subjects: ask.subjects } : {}),
     ...(member ? { subjects: member.subjects } : {}),
     ...(ask.run && continuation ? { runHash: ask.hash } : {}),
@@ -1601,8 +1636,22 @@ function requesterStillAsks(graph: Graph, ask: store.Ask, spec: AskSpec, now: nu
 }
 
 /** Recheck the recorded answer, including a deploy's substituted targets, at consumption. */
-function reusable(graph: Graph, ask: store.Ask, requirements: readonly Requirement[], now: number): boolean {
+function reusable(
+  graph: Graph,
+  ask: store.Ask,
+  requirements: readonly Requirement[],
+  now: number,
+  requestedWire?: OpInput<"wire.set">,
+): boolean {
   const spec = decodeSpec(ask.spec);
+  // A stronger retry session can cover the grant itself. The stored proposal must still be valid.
+  if (spec.requestedWire) validateRequestedWire(graph, spec.requestedWire, now);
+  // A prior approval of the operation alone cannot confer a grant.
+  if (
+    requestedWire &&
+    (!spec.requestedWire || canonicalJson(requestedWire) !== canonicalJson(spec.requestedWire))
+  )
+    return false;
   const answer = spec.answer;
   if (
     !answer?.requirements ||
@@ -1631,6 +1680,7 @@ function reusable(graph: Graph, ask: store.Ask, requirements: readonly Requireme
           caller: ask.caller as MemberId,
           approverId: ask.approver as MemberId,
           requirements: answer.requirements,
+          requestedWire: spec.requestedWire,
         },
       },
       [],
@@ -1780,6 +1830,7 @@ async function answer(
   }
 
   const spec = decodeSpec(ask.spec);
+  if (spec.requestedWire) validateRequestedWire(graph, spec.requestedWire, now);
   if (spec.oneUse && input.duration !== "once") throw invalid("This request needs a one-time approval.");
   let chosenPlaceId: CardId | null = null;
   let chosenRequirement: Requirement | null = null;
@@ -1921,7 +1972,12 @@ async function answer(
       {
         approver: caller.memberId,
         passkey,
-        ask: { caller: askCaller, approverId, requirements: allRequirements },
+        ask: {
+          caller: askCaller,
+          approverId,
+          requirements: allRequirements,
+          requestedWire: spec.requestedWire,
+        },
       },
       grants.map((grant) => grant.shape),
       now,
@@ -2125,6 +2181,7 @@ function readAsk(
       holdsTopRoom(graph, caller.memberId, "ask.read", now));
   if (!reads) throw new OpFailure("not-found", `No Ask ${askId}.`);
   const spec = decodeSpec(ask.spec);
+  const decision = decisionDetails(graph, ask, spec, caller.memberId, now);
   const data: OpOutput<"ask.read"> = {
     askId: ask.id as AskId,
     state: askState(ask, now),
@@ -2140,8 +2197,11 @@ function readAsk(
     answer:
       spec.answer === null ? null : { byName: nameOf(graph, spec.answer.by), duration: spec.answer.duration },
     used: spec.usedAt !== null,
-    ...decisionDetails(graph, ask, spec, caller.memberId, now),
-    review: caller.memberId !== ask.caller ? displayReview(graph, ask, spec, now) : null,
+    ...decision,
+    review:
+      caller.memberId !== ask.caller || decision.effects.length > 0
+        ? displayReview(graph, ask, spec, now)
+        : null,
     next: nextStep(ask, spec, now),
   };
   return { result: { ok: true, data }, events: [] };

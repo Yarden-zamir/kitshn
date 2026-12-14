@@ -1029,25 +1029,213 @@ describe("the top Room", () => {
 });
 
 describe("wire.set grant cap", () => {
-  it("refuses a Wire that gives more than the caller holds before it asks anybody", async () => {
+  const once = { answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
+  const proposal = {
+    wireId: null,
+    targetKind: "card",
+    targetId: "app",
+    who: "bob",
+    level: "use",
+    ops: null,
+    needsPasskey: false,
+    asks: null,
+    endsAt: null,
+  };
+  const viewGrant = async (object: string, who: Who, id: string) =>
+    (await request(object, who, `/api/asks/${id}`)).json();
+  const requestAccess = async () => {
     const object = await seed();
-    const onTeam = (fields: Record<string, unknown>) => ({
-      wireId: null,
-      targetKind: "room",
-      targetId: "team",
-      who: "bob",
-      level: "control",
-      ops: null,
-      needsPasskey: false,
-      endsAt: null,
-      ...fields,
+    await inDb(object, (sql) => {
+      putWire(sql, wire("w-agent", { who: "agent", asks: "ana", ops: ["*"] }));
     });
-    // The agent controls team only after ana answers, so it cannot give a Wire that asks nobody, whoever approves.
-    const wide = await op(object, "agent", "wire.set", onTeam({ asks: null }));
-    expect([wide.status, wide.body.error?.code]).toEqual([403, "refused"]);
-    expect(await inDb(object, (sql) => sql.exec("SELECT id FROM asks").toArray())).toEqual([]);
-    // A Wire that asks the same approver is no more than it holds, so it goes to ana.
-    expect((await op(object, "agent", "wire.set", onTeam({ asks: "ana" }))).status).toBe(202);
+    const request = () => op(object, "agent", "wire.set", proposal);
+    const asked = await request();
+    expect(asked.status).toBe(202);
+    const askId = asked.body.askId!;
+    return { object, request, askId };
+  };
+
+  it("lets an approver confer the exact new Wire once, without giving the agent delegation rights", async () => {
+    const { object, request, askId } = await requestAccess();
+    expect(await viewGrant(object, "ana", askId)).toMatchObject({
+      oneUse: true,
+      requestedDuration: "once",
+      effects: ["bob gains full use on app.txt permanently.", "Approval permits one creation of this Wire."],
+    });
+    expect((await request()).body.askId).toBe(askId);
+    expect((await op(object, "ana", "ask.answer", { askId, ...once, duration: "1h" })).body.error?.code).toBe(
+      "invalid",
+    );
+    expect((await op(object, "ana", "ask.answer", { askId, ...once })).body.ok).toBe(true);
+    for (const change of [{ who: "agent" }, { targetId: "worker" }, { level: "control" }]) {
+      const other = await op(object, "agent", "wire.set", { ...proposal, ...change });
+      expect(other.status).toBe(202);
+      expect(other.body.askId).not.toBe(askId);
+    }
+    const granted = await request();
+    expect(granted.body.ok).toBe(true);
+    const id = String(granted.body.data?.wireId);
+    expect(await inDb(object, (sql) => getWire(sql, id))).toMatchObject({
+      id,
+      who: "bob",
+      level: "use",
+      targetId: "app",
+      ops: null,
+      asks: null,
+    });
+    expect((await request()).status).toBe(202);
+    expect((await op(object, "ana", "ask.answer", { askId, answer: "revoke" })).body.ok).toBe(true);
+    expect(await inDb(object, (sql) => getWire(sql, id))).toBeNull();
+  });
+
+  it("shows public membership through nested sets and requires new consent after the set changes", async () => {
+    const object = await seed();
+    await inDb(object, (sql) => {
+      for (const id of ["crew", "teamset"]) putMember(sql, { id, kind: "set", body: { name: id } });
+      addMemberEdge(sql, "teamset", "everyone");
+      addMemberEdge(sql, "crew", "teamset");
+    });
+    const grant = { ...proposal, who: "crew" };
+    const askId = (await op(object, "agent", "wire.set", grant)).body.askId!;
+    expect(await viewGrant(object, "ana", askId)).toMatchObject({
+      publicWire: true,
+      effects: expect.arrayContaining([
+        expect.stringContaining("Anyone on the internet"),
+        expect.stringContaining("Current recipients (1)"),
+      ]),
+    });
+    expect(await viewGrant(object, "agent", askId)).toMatchObject({ effects: [], review: null });
+    await inDb(object, (sql) => addMemberEdge(sql, "crew", "bob"));
+    expect((await op(object, "ana", "ask.answer", { askId, ...once })).body.ok).toBe(false);
+    const keyed = (await op(object, "agent", "wire.set", { ...grant, needsPasskey: true })).body.askId!;
+    const view = await viewGrant(object, "ana", keyed);
+    expect(view).not.toHaveProperty("publicWire", true);
+    expect(view).toMatchObject({
+      effects: expect.arrayContaining([expect.stringContaining("Current recipients (1) · bob")]),
+    });
+  });
+
+  it("shows the same Wire review when a person steps up with a passkey", async () => {
+    const object = await seed();
+    await inDb(object, (sql) => {
+      putWire(sql, wire("w-step", { who: "bob", asks: "bob", ops: ["wire.set"] }));
+      putWire(sql, wire("w-key", { who: "bob", needsPasskey: true }));
+    });
+    const askId = (await op(object, "bob", "wire.set", { ...proposal, who: "stranger" })).body.askId!;
+    const expected = {
+      effects: expect.arrayContaining([expect.stringContaining("stranger gains full use")]),
+      review: expect.any(String),
+    };
+    expect(await viewGrant(object, "bob", askId)).toMatchObject({ ...expected, needsPasskey: true });
+    expect((await op(object, "bob", "ask.read", { askId })).body.data).toMatchObject(expected);
+    expect((await op(object, "bob", "ask.answer", { askId, ...once })).body.error?.code).toBe("passkey");
+    expect(
+      (await op(object, "bob", "ask.answer", { askId, ...once }, { passkeyRoute: true, passkeyApp: true }))
+        .body.ok,
+    ).toBe(true);
+  });
+
+  it("does not approve or spend a request for a missing Member or an expired Wire", async () => {
+    const object = await seed();
+    for (const change of [{ who: "absent" }, { asks: "absent" }, { endsAt: Date.now() - 1 }]) {
+      expect((await op(object, "agent", "wire.set", { ...proposal, ...change })).body.error?.code).toBe(
+        "invalid",
+      );
+    }
+    const now = Date.now();
+    const input = { ...proposal, endsAt: now + 1000 };
+    const invoke = (who: string, op: string, input: unknown, at: number, passkey = false) =>
+      runInDurableObject(stub(object), (_, state) =>
+        runOp(
+          state.storage,
+          { memberId: who as MemberId, passkey, preview: false, ask: NO_ASK_HINT, plugin: null },
+          op,
+          input,
+          at,
+          {
+            askKey: new Uint8Array(32),
+            registry: createRegistry([]),
+            body: null,
+            publish: () => {},
+          },
+        ),
+      );
+    const asked = await invoke("agent", "wire.set", input, now);
+    if (!("askId" in asked.result)) throw Error("Expected a Wire request");
+    const { askId } = asked.result;
+    expect((await invoke("ana", "ask.answer", { askId, ...once }, input.endsAt)).result).toMatchObject({
+      ok: false,
+      error: { code: "invalid" },
+    });
+    await inDb(object, (sql) => {
+      putWire(sql, wire("request", { who: "bob", ops: ["wire.set"], asks: "ana" }));
+      putWire(sql, wire("keyed", { who: "bob", level: "use", needsPasskey: true }));
+    });
+    const second = { ...input, who: "stranger", endsAt: now + 2000 };
+    const fresh = await invoke("bob", "wire.set", second, now + 1001);
+    if (!("askId" in fresh.result)) throw Error("Expected a fresh request");
+    expect(
+      (await invoke("ana", "ask.answer", { ...once, askId: fresh.result.askId }, now + 1002)).result.ok,
+    ).toBe(true);
+    expect((await invoke("bob", "wire.set", second, second.endsAt, true)).result).toMatchObject({
+      ok: false,
+      error: { code: "invalid" },
+    });
+    expect((await op(object, "bob", "ask.read", { askId: fresh.result.askId })).body.data?.used).toBe(false);
+  });
+
+  it("keeps a denied or cancelled proposal separate from a later request", async () => {
+    const { object, request, askId } = await requestAccess();
+    expect((await op(object, "ana", "ask.answer", { askId, answer: "deny" })).body.ok).toBe(true);
+    const second = (await request()).body.askId!;
+    expect(second).not.toBe(askId);
+    expect((await op(object, "agent", "ask.cancel", { askId: second })).body.ok).toBe(true);
+    expect((await op(object, "ana", "ask.answer", { askId: second, ...once })).body.ok).toBe(false);
+    expect((await request()).status).toBe(202);
+    expect(
+      await inDb(object, (sql) => [...loadGraph(sql).wires.values()].filter((w) => w.targetId === "app")),
+    ).toEqual([]);
+  });
+
+  it("requires the approver to hold the requested level, including passkey proof", async () => {
+    const object = await seed();
+    await inDb(object, (sql) => {
+      putWire(sql, wire("w-agent", { who: "agent", asks: "bob" }));
+      putWire(sql, wire("w-bob", { who: "bob", ops: ["wire.set"] }));
+    });
+    const request = () => op(object, "agent", "wire.set", proposal);
+    const askId = (await request()).body.askId;
+    expect((await op(object, "bob", "ask.answer", { askId, ...once })).body.error?.code).toBe("refused");
+    await inDb(object, (sql) =>
+      putWire(sql, wire("w-extra", { who: "bob", level: "use", needsPasskey: true })),
+    );
+    const fresh = (await request()).body.askId!;
+    expect(await viewGrant(object, "bob", fresh)).toMatchObject({ needsPasskey: true });
+    expect((await op(object, "bob", "ask.answer", { askId: fresh, ...once })).body.error?.code).toBe(
+      "passkey",
+    );
+    expect(
+      (
+        await op(
+          object,
+          "bob",
+          "ask.answer",
+          { askId: fresh, ...once },
+          { passkeyRoute: true, passkeyApp: true },
+        )
+      ).body.ok,
+    ).toBe(true);
+    await inDb(object, (sql) => deleteWire(sql, "w-extra"));
+    expect((await request()).status).toBe(202);
+  });
+
+  it("keeps direct mutations and replacements capped and refuses when request authority disappears", async () => {
+    const { object, request, askId } = await requestAccess();
+    expect((await op(object, "agent", "wire.set", { ...proposal, wireId: "w-ci" })).status).toBe(403);
+    expect((await op(object, "stranger", "wire.set", proposal)).status).toBe(403);
+    expect((await op(object, "ana", "ask.answer", { askId, ...once })).body.ok).toBe(true);
+    await inDb(object, (sql) => deleteWire(sql, "w-agent"));
+    expect((await request()).status).toBe(403);
   });
 
   it("refuses a Wire that gives more than the caller holds on its target", async () => {

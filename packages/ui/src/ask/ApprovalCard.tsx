@@ -331,7 +331,8 @@ export function ApprovalCard({
       </main>
     );
 
-  const preview = wirePreview(ask, choice);
+  const grant = ask.oneUse && ask.op === "wire.set" ? ask.effects?.[0] : undefined;
+  const preview = grant ?? wirePreview(ask, choice);
   return (
     <main className="ask">
       {header}
@@ -341,38 +342,40 @@ export function ApprovalCard({
 
         {machine}
 
-        <section className="ask-strips" aria-label="Approval">
-          <div className="label">Duration</div>
-          <Segmented
-            label="Duration"
-            size="lg"
-            options={DURATION_OPTIONS}
-            value={choice.duration}
-            disabled={!open || ask.oneUse === true || ask.caller.verifier === "everyone"}
-            onChange={(duration) => setChoice({ ...choice, duration })}
-          />
-          <div className="label">Scope{once && <span className="ask-hint"> · for a Wire only</span>}</div>
-          <div className="ask-scope">
+        {!grant && (
+          <section className="ask-strips" aria-label="Approval">
+            <div className="label">Duration</div>
             <Segmented
-              label="Target scope"
-              options={TARGET_OPTIONS}
-              value={choice.targetScope}
-              disabled={!open || once || ask.card === null}
-              onChange={(targetScope) => setChoice({ ...choice, targetScope })}
+              label="Duration"
+              size="lg"
+              options={DURATION_OPTIONS}
+              value={choice.duration}
+              disabled={!open || ask.oneUse === true || ask.caller.verifier === "everyone"}
+              onChange={(duration) => setChoice({ ...choice, duration })}
             />
-            <Segmented
-              label="Operation scope"
-              options={OP_OPTIONS}
-              value={choice.opScope}
-              disabled={!open || once}
-              onChange={(opScope) => setChoice({ ...choice, opScope })}
-            />
-          </div>
-          <p className="ask-preview" aria-live="polite">
-            <Tag tone={once ? "plain" : "accent"}>{once ? "Once" : "Wire"}</Tag>
-            <span data-testid="wire-preview">{preview}</span>
-          </p>
-        </section>
+            <div className="label">Scope{once && <span className="ask-hint"> · for a Wire only</span>}</div>
+            <div className="ask-scope">
+              <Segmented
+                label="Target scope"
+                options={TARGET_OPTIONS}
+                value={choice.targetScope}
+                disabled={!open || once || ask.card === null}
+                onChange={(targetScope) => setChoice({ ...choice, targetScope })}
+              />
+              <Segmented
+                label="Operation scope"
+                options={OP_OPTIONS}
+                value={choice.opScope}
+                disabled={!open || once}
+                onChange={(opScope) => setChoice({ ...choice, opScope })}
+              />
+            </div>
+            <p className="ask-preview" aria-live="polite">
+              <Tag tone={once ? "plain" : "accent"}>{once ? "Once" : "Wire"}</Tag>
+              <span data-testid="wire-preview">{preview}</span>
+            </p>
+          </section>
+        )}
 
         {answered}
       </div>
@@ -381,8 +384,8 @@ export function ApprovalCard({
         {open && (
           // The strips scroll away on a phone: the bar keeps who gets what, and says so when it is anyone on the internet.
           <p className="ask-sum">
-            {ask.caller.verifier === "everyone" && <Tag tone="coral">Public</Tag>}
-            <span className="clip">{preview}</span>
+            {(ask.publicWire || ask.caller.verifier === "everyone") && <Tag tone="coral">Public</Tag>}
+            <span className={grant ? "ask-grant" : "clip"}>{preview}</span>
           </p>
         )}
         {revoke ?? (

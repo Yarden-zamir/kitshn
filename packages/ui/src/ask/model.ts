@@ -148,6 +148,7 @@ export interface DeployAnswer {
 
 export interface AskView {
   readonly oneUse?: boolean;
+  readonly publicWire?: boolean;
   readonly effects?: readonly string[];
   readonly review?: string;
   readonly pendingGrants?: readonly {
