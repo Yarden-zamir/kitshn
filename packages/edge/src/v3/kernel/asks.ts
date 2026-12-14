@@ -4,6 +4,8 @@ import { createHmac } from "node:crypto";
 import {
   canonicalJson,
   kernelOps,
+  receivesWire,
+  getLeaf,
   childrenOf,
   type OpInput,
   type Member,
@@ -896,10 +898,12 @@ export function proposedEffects(graph: Graph, spec: AskSpec, now: number): strin
       effects.push("This Wire includes Everyone. Anyone on the internet receives this access.");
     const recipient = graph.members.get(grant.who);
     if (recipient?.kind !== "leaf") {
-      const audience = [...leavesOf(graph, grant.who)];
+      const audience = [...leavesOf(graph, grant.who)].filter((id) =>
+        receivesWire(grant, getLeaf(graph, id).verifier),
+      );
       const names = audience.slice(0, 12).map((id) => showValue(nameOf(graph, id)));
       effects.push(
-        `Current recipients (${audience.length}) · ${names.join(", ") || "none"}${audience.length > names.length ? " and " + (audience.length - names.length) + " more" : ""}. Future members get this access too.`,
+        `Current recipients (${audience.length}) · ${names.join(", ") || "none"}${audience.length > names.length ? " and " + (audience.length - names.length) + " more" : ""}. Future eligible members get this access too.`,
       );
     }
     effects.push("Approval permits one creation of this Wire.");

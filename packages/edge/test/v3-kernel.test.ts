@@ -1107,6 +1107,12 @@ describe("wire.set grant cap", () => {
     expect(await viewGrant(object, "agent", askId)).toMatchObject({ effects: [], review: null });
     await inDb(object, (sql) => addMemberEdge(sql, "crew", "bob"));
     expect((await op(object, "ana", "ask.answer", { askId, ...once })).body.ok).toBe(false);
+    const keyed = (await op(object, "agent", "wire.set", { ...grant, needsPasskey: true })).body.askId!;
+    const view = await viewGrant(object, "ana", keyed);
+    expect(view).not.toHaveProperty("publicWire", true);
+    expect(view).toMatchObject({
+      effects: expect.arrayContaining([expect.stringContaining("Current recipients (1) · bob")]),
+    });
   });
 
   it("shows the same Wire review when a person steps up with a passkey", async () => {
@@ -1138,11 +1144,11 @@ describe("wire.set grant cap", () => {
     }
     const now = Date.now();
     const input = { ...proposal, endsAt: now + 1000 };
-    const invoke = (who: string, op: string, input: unknown, at: number) =>
+    const invoke = (who: string, op: string, input: unknown, at: number, passkey = false) =>
       runInDurableObject(stub(object), (_, state) =>
         runOp(
           state.storage,
-          { memberId: who as MemberId, passkey: false, preview: false, ask: NO_ASK_HINT, plugin: null },
+          { memberId: who as MemberId, passkey, preview: false, ask: NO_ASK_HINT, plugin: null },
           op,
           input,
           at,
@@ -1161,19 +1167,21 @@ describe("wire.set grant cap", () => {
       ok: false,
       error: { code: "invalid" },
     });
-    const second = { ...input, endsAt: now + 2000 };
-    const fresh = await invoke("agent", "wire.set", second, now + 1001);
+    await inDb(object, (sql) => {
+      putWire(sql, wire("request", { who: "bob", ops: ["wire.set"], asks: "ana" }));
+      putWire(sql, wire("keyed", { who: "bob", level: "use", needsPasskey: true }));
+    });
+    const second = { ...input, who: "stranger", endsAt: now + 2000 };
+    const fresh = await invoke("bob", "wire.set", second, now + 1001);
     if (!("askId" in fresh.result)) throw Error("Expected a fresh request");
     expect(
       (await invoke("ana", "ask.answer", { ...once, askId: fresh.result.askId }, now + 1002)).result.ok,
     ).toBe(true);
-    expect((await invoke("agent", "wire.set", second, second.endsAt)).result).toMatchObject({
+    expect((await invoke("bob", "wire.set", second, second.endsAt, true)).result).toMatchObject({
       ok: false,
       error: { code: "invalid" },
     });
-    expect((await op(object, "agent", "ask.read", { askId: fresh.result.askId })).body.data?.used).toBe(
-      false,
-    );
+    expect((await op(object, "bob", "ask.read", { askId: fresh.result.askId })).body.data?.used).toBe(false);
   });
 
   it("keeps a denied or cancelled proposal separate from a later request", async () => {

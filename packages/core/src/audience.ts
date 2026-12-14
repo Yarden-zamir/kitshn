@@ -38,6 +38,10 @@ export interface Audience {
 export const isActive = (wire: Pick<Wire, "endsAt">, now: number) =>
   wire.endsAt === null || now < wire.endsAt;
 
+/** Only people receive a Wire that requires a passkey, even inside a nested set. */
+export const receivesWire = (wire: Pick<Wire, "needsPasskey">, verifier: Verifier) =>
+  !wire.needsPasskey || canUsePasskey(verifier);
+
 /** Every leaf grant on the target at `now`: expired Wires drop out, and so do non-person leaves of passkey Wires. */
 export function effectiveAudience(graph: Graph, target: Target, now: number): Audience {
   const grants: Grant[] = [];
@@ -45,7 +49,7 @@ export function effectiveAudience(graph: Graph, target: Target, now: number): Au
     if (!isActive(wire, now)) continue;
     for (const leafId of leavesOf(graph, wire.who)) {
       const leaf = getLeaf(graph, leafId);
-      if (wire.needsPasskey && !canUsePasskey(leaf.verifier)) continue;
+      if (!receivesWire(wire, leaf.verifier)) continue;
       grants.push({
         leafId,
         verifier: leaf.verifier,

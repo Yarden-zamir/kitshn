@@ -44,6 +44,7 @@ import {
   covers,
   decodeOpInput,
   effectiveAudience,
+  receivesWire,
   evaluateRule,
   evaluateWireSet,
   getCard,
@@ -1348,7 +1349,9 @@ function createAsk(
     ...(ask.requestedWire
       ? {
           requestedWire: ask.requestedWire,
-          publicWire: leavesOf(graph, ask.requestedWire.who).has(EVERYONE_MEMBER_ID),
+          publicWire:
+            receivesWire(ask.requestedWire, "everyone") &&
+            leavesOf(graph, ask.requestedWire.who).has(EVERYONE_MEMBER_ID),
         }
       : {}),
     ...(ask.subjects ? { subjects: ask.subjects } : {}),
@@ -1641,6 +1644,8 @@ function reusable(
   requestedWire?: OpInput<"wire.set">,
 ): boolean {
   const spec = decodeSpec(ask.spec);
+  // A stronger retry session can cover the grant itself. The stored proposal must still be valid.
+  if (spec.requestedWire) validateRequestedWire(graph, spec.requestedWire, now);
   // A prior approval of the operation alone cannot confer a grant.
   if (
     requestedWire &&
