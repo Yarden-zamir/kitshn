@@ -2086,11 +2086,13 @@ describe("plugin ops", () => {
     const current = await seed();
     await inDb(current, (sql) => {
       sql.exec(
-        "CREATE TABLE library (id TEXT PRIMARY KEY,kind TEXT,file_name TEXT,content_type TEXT,current_slot INTEGER,size INTEGER)",
+        "CREATE TABLE library (id TEXT PRIMARY KEY,kind TEXT,file_name TEXT,content_type TEXT,current_slot INTEGER,size INTEGER,previous_size INTEGER,previous_type TEXT)",
       );
       sql.exec("CREATE TABLE library_addresses (kind TEXT,name TEXT,item_id TEXT)");
-      sql.exec("INSERT INTO library VALUES ('app','file','app.txt','text/plain',1,8)");
-      sql.exec("INSERT INTO library_addresses VALUES ('file','friendly','app')");
+      sql.exec("INSERT INTO library VALUES ('app','file','app.txt','text/csv',1,8,NULL,NULL)");
+      sql.exec(
+        "INSERT INTO library_addresses VALUES ('file','earlier','app'), ('file','friendly','app'), ('file','other','another')",
+      );
       putWire(sql, wire("public", { who: "everyone", targetKind: "card", targetId: "app", level: "view" }));
     });
     const input = JSON.stringify({ cardId: "app", path: null, contentType: "text/plain" });
@@ -2108,6 +2110,12 @@ describe("plugin ops", () => {
     const { data } = await response.json<{ data: { key: string; address: string } }>();
     expect(data.address).toBe("https://files.example.com/friendly/app.txt");
     expect(data.key).toEqual(served.keys[0]);
+    const metadata = () =>
+      inDb(current, (sql) =>
+        sql.exec("SELECT size,content_type,previous_size,previous_type FROM library WHERE id='app'").one(),
+      );
+    const first = { size: 11, content_type: "text/plain", previous_size: 8, previous_type: "text/csv" };
+    expect(await metadata()).toEqual(first);
     const upload = () =>
       request(current, "ana", "/op/files.publish", {
         method: "POST",
@@ -2123,10 +2131,25 @@ describe("plugin ops", () => {
         resolveContent(sql, { kind: "file", segment: "friendly" }, { login: null, now: Date.now() }),
       );
     expect(await resolve()).toEqual(served);
+    expect(await metadata()).toEqual(first);
     const second = await upload();
     expect(second.status).toBe(200);
     const secondData = await second.json<{ data: { key: string; address: string } }>();
     expect(secondData.data).toEqual({ key: "files/app/app.txt.1", address: data.address });
+    expect(await metadata()).toEqual({
+      size: 5,
+      content_type: "text/plain",
+      previous_size: 11,
+      previous_type: "text/plain",
+    });
+    for (const target of [
+      { kind: "host", hostname: "app.example.com", pathname: "/app.txt" },
+      { kind: "file", segment: "earlier" },
+    ] as const) {
+      expect(
+        await inDb(current, (sql) => resolveContent(sql, target, { login: null, now: Date.now() })),
+      ).toMatchObject({ keys: ["files/app/app.txt.1"] });
+    }
     expect(await resolve()).toMatchObject({ keys: ["files/app/app.txt.1"], contentType: "text/plain" });
     expect(
       await runInDurableObject(stub(current), (instance) =>

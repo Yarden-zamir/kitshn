@@ -46,10 +46,11 @@ export function libraryUpload(sql: SqlStorage, id: string, host: string) {
   const item = libraryFile(sql, id);
   if (!item) return null;
   const next = item.slot === 0 ? 1 : 0;
+  // K-1120. A rename reinserted even a reclaimed alias with the newest rowid.
   const alias =
     sql
       .exec<{ name: string }>(
-        "SELECT name FROM library_addresses WHERE kind='file' AND item_id=? ORDER BY name LIMIT 1",
+        "SELECT name FROM library_addresses WHERE kind='file' AND item_id=? ORDER BY rowid DESC LIMIT 1",
         id,
       )
       .toArray()[0]?.name ?? id;
@@ -60,7 +61,8 @@ export function libraryUpload(sql: SqlStorage, id: string, host: string) {
     activate(size: number, contentType: string) {
       return (
         sql.exec(
-          "UPDATE library SET current_slot=?, content_type=?, size=? WHERE id=? AND kind='file' AND file_name=? AND current_slot=?",
+          `UPDATE library SET previous_size=size, previous_type=content_type, current_slot=?, content_type=?, size=?
+           WHERE id=? AND kind='file' AND file_name=? AND current_slot=?`,
           next,
           contentType,
           size,
