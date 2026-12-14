@@ -254,6 +254,8 @@ describe("demo map and per-viewer state", () => {
     const stage = (base64: string) =>
       op("owner", "card.stage_icon", { cardId, contentType: "image/jpeg", base64 });
     expect((await stage(btoa("\xff\xd8" + comment(50) + "\xff\xd9"))).status).toBe(400);
+    const emptyScan = jpeg.slice(0, jpeg.indexOf("\xff\xda") + 14) + "\xff\xd9";
+    expect((await stage(btoa(emptyScan))).status).toBe(400);
     expect((await stage(padded(102401))).status).toBe(400);
     const base64 = padded(102400);
     const staged = await stage(base64);

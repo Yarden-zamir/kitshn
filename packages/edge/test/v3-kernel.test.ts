@@ -3737,6 +3737,25 @@ describe("card icons", () => {
   };
   const path = (icon: string) => "/api/cards/vault/icon?v=" + encodeURIComponent(icon);
 
+  it("checks WebP image chunks inside extended containers and animation frames", async () => {
+    const object = await seed();
+    const chunk = (tag: string, data: string) =>
+      tag + String.fromCharCode(data.length, 0, 0, 0) + data + (data.length % 2 ? "\0" : "");
+    const stage = async (chunks: string, flags = 0) => {
+      const header = chunk("VP8X", String.fromCharCode(flags) + "\0".repeat(9));
+      const base64 = btoa(chunk("RIFF", "WEBP" + header + chunks));
+      return (await op(object, "ana", "card.stage_icon", { ...webp, base64 })).body;
+    };
+    const image = atob(webp.base64).slice(12);
+    const frame = (data: string) => chunk("ANIM", "\0".repeat(6)) + chunk("ANMF", "\0".repeat(16) + data);
+    expect((await stage(chunk("JUNK", "a") + image)).ok).toBe(true);
+    expect((await stage(frame(image), 2)).ok).toBe(true);
+    for (const data of [chunk("EXIF", image), image.slice(0, -2), image + "VP8 ", chunk("VP8L", "abcdef")]) {
+      expect((await stage(data)).error?.code).toBe("invalid");
+    }
+    expect((await stage(frame(chunk("EXIF", image)), 2)).error?.code).toBe("invalid");
+  });
+
   it("shows only the selected version of a visible card without a URL and restores it through Undo", async () => {
     const object = await seed();
     const stage = async (input: typeof png) => {

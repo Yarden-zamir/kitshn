@@ -17,7 +17,7 @@ function jpegFrame(view: DataView): boolean {
     if (offset + 2 > view.byteLength - 2) return false;
     const length = view.getUint16(offset);
     if (length < 2 || offset + length > view.byteLength - 2) return false;
-    if (marker === 0xda) return frame && length >= 8;
+    if (marker === 0xda) return frame && length >= 8 && offset + length < view.byteLength - 2;
     if (marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker)) {
       if (length < 11 || !view.getUint16(offset + 3) || !view.getUint16(offset + 5)) return false;
       frame = true;
@@ -25,6 +25,35 @@ function jpegFrame(view: DataView): boolean {
     offset += length;
   }
   return false;
+}
+
+/** RIFF pads odd chunks. Only an animation frame can contain another set of image chunks. */
+function webpImage(binary: string, view: DataView, start: number, end: number): boolean {
+  const inFrame = start !== 12;
+  let image = false;
+  for (let offset = start; offset < end;) {
+    const data = offset + 8;
+    if (data > end) return false;
+    const tag = binary.slice(offset, offset + 4);
+    const size = view.getUint32(offset + 4, true);
+    const next = data + size + (size % 2);
+    if (next > end) return false;
+    if (tag === "VP8 ") {
+      if (size < 10 || !binary.startsWith("\x9d\x01\x2a", data + 3)) return false;
+      image = true;
+    } else if (tag === "VP8L") {
+      if (size < 6 || view.getUint8(data) !== 0x2f) return false;
+      image = true;
+    } else if (tag === "VP8X") {
+      if (inFrame || offset !== start || size !== 10) return false;
+    } else if (!inFrame && offset === start) return false;
+    else if (tag === "ANMF") {
+      if (inFrame || size < 16 || !webpImage(binary, view, data + 16, data + size)) return false;
+      image = true;
+    }
+    offset = next;
+  }
+  return image;
 }
 
 /** Check the container and its signature. The browser decodes the pixels. */
@@ -58,19 +87,7 @@ export function iconBytes({ contentType, base64 }: Upload): ArrayBuffer | null {
       break;
     case "image/webp": {
       if (bytes.length < 26 || view.getUint32(4, true) + 8 !== bytes.length) return null;
-      const chunk = binary.slice(12, 16);
-      const size = view.getUint32(16, true);
-      if (size + 20 > bytes.length) return null;
-      if (chunk === "VP8L") {
-        if (size < 6 || bytes[20] !== 0x2f) return null;
-      } else if (chunk === "VP8 ") {
-        if (size < 10 || !binary.startsWith("\x9d\x01\x2a", 23)) return null;
-      } else if (
-        chunk !== "VP8X" ||
-        size !== 10 ||
-        (!binary.includes("VP8 ", 30) && !binary.includes("VP8L", 30))
-      )
-        return null;
+      if (!webpImage(binary, view, 12, bytes.length)) return null;
       break;
     }
   }

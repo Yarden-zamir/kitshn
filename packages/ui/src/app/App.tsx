@@ -90,7 +90,7 @@ import { SiteCardMark } from "../rooms/CardMark.tsx";
 import { CardIconPicker } from "../rooms/CardIconPicker.tsx";
 import { pauseModeOf, publicCalls } from "../rooms/apply.ts";
 import { accessPending, topbarPending } from "../rooms/pending-actions.ts";
-import { publicGate, kernelGate, cardOpGate } from "../rooms/impact.ts";
+import { publicGate, kernelGate } from "../rooms/impact.ts";
 import { RoomsMap, type RoomsMapHandle } from "../rooms/RoomsMap.tsx";
 import type { TakenDrop } from "../rooms/drop/take.ts";
 import type { DropCandidate, DropOps, DropResult } from "../rooms/drop/types.ts";
@@ -522,10 +522,16 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
       : null;
   const stageGate =
     ready && snapshot && iconCard
-      ? cardOpGate(ready, snapshot.viewer, iconCard, "control", "card.stage_icon", now, {
-          complete: snapshot.admin,
-          pauseMode,
-        })
+      ? kernelGate(
+          ready,
+          snapshot.viewer,
+          { op: "card.stage_icon", input: { cardId: iconCard.id, contentType: "image/png", base64: "" } },
+          now,
+          {
+            complete: snapshot.admin,
+            pauseMode,
+          },
+        )
       : null;
   const card = openCard === null ? undefined : ready?.cards.get(openCard);
   /** The critical issues that the map snapshot alone shows, for the Health badge; the view reads the rest. */
@@ -1183,7 +1189,8 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
                     store.setNotice(message);
                     throw new Error(message);
                   }
-                  if (retryKey) stagedIcons.current.delete(retryKey);
+                  if (retryKey && (result.ok || result.error.code === "invalid"))
+                    stagedIcons.current.delete(retryKey);
                   if (!result.ok) throw new Error(result.error.message);
                   store.setNotice("Card icon updated.");
                 }}

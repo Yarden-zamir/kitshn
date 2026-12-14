@@ -380,7 +380,22 @@ describe("Inbox", () => {
 });
 
 describe("card menu", () => {
-  it("reuses the approved image reference after closing and reopening the picker", async () => {
+  it("blocks uploads and saves when Pause starts with the picker open", async () => {
+    const { live, push } = renderApp();
+    await room("Sites");
+    fireEvent.contextMenu(tile(/^config,/), { clientX: 40, clientY: 40 });
+    await userEvent.click(screen.getByRole("menuitem", { name: "Change icon…" }));
+    const editor = within(await dialog("Card icon"));
+    await userEvent.click(editor.getByRole("button", { name: "Custom" }));
+    const upload = editor.getByRole("button", { name: "Upload image" });
+    expect(upload.hasAttribute("disabled")).toBe(false);
+    vi.spyOn(live, "load").mockResolvedValue({ ...(await live.load()), pauseMode: "pause" });
+    await push({ type: "graph.changed", changeId: null });
+    await waitFor(() => expect(upload.hasAttribute("disabled")).toBe(true));
+    expect(editor.getByRole("button", { name: "Save icon" }).hasAttribute("disabled")).toBe(true);
+  });
+
+  it("reuses the approved image after reopening the picker and a temporary failure", async () => {
     const { live, call } = renderApp();
     const stage = vi.spyOn(live, "stageIcon").mockResolvedValue("image:original");
     await room("Sites");
@@ -398,11 +413,14 @@ describe("card menu", () => {
     await save();
     await screen.findByText(/After approval, save the same file/, { selector: ".field-error" });
     await userEvent.click(within(await dialog("Card icon")).getByRole("button", { name: "Cancel" }));
+    call.mockResolvedValueOnce({ ok: false, error: { code: "internal", message: "Try again" } });
     await save();
+    await screen.findByText("Try again", { selector: ".field-error" });
+    await userEvent.click(within(await dialog("Card icon")).getByRole("button", { name: "Save icon" }));
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Card icon" })).toBeNull());
     expect(stage).toHaveBeenCalledOnce();
     expect(call.mock.calls.map(([name, input]) => [name, input])).toEqual(
-      Array(2).fill(["card.set_data", { cardId: "config", icon: "image:original" }]),
+      Array(3).fill(["card.set_data", { cardId: "config", icon: "image:original" }]),
     );
   });
 

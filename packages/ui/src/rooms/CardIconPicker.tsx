@@ -140,7 +140,8 @@ export function CardIconPicker({ card, siteMeta, gate, stageGate, onClose, onSav
   let preview: ReactNode = builtin;
   let description =
     source === "favicon" && !live
-      ? "Favicon unavailable · Using " + (defaultSource ?? "card") + " symbol"
+      ? "Favicon unavailable · Using " +
+        (icon.kind === "text" ? "supplied icon" : (defaultSource ?? "card") + " symbol")
       : defaultLabel;
   if ((source === "auto" && available) || (source === "favicon" && live)) {
     preview = siteImage;
