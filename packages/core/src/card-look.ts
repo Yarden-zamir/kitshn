@@ -54,11 +54,14 @@ export function cardLook(card: HasCapabilities): CardLook {
 export const lookLabel = (look: CardLook): string => externalPluginOf(look) ?? look;
 
 /** The configs that may name the hostnames and address of a card: its workload, then its external capabilities. */
+export const addressCapabilities = (card: HasCapabilities) =>
+  (["workload", ...externalPluginsOf(card).map(externalCapability)] as const).flatMap((key) => {
+    const config = capabilityConfig(card, key);
+    return config === null ? [] : [{ key, config }];
+  });
+
 export const addressConfigs = (card: HasCapabilities): JsonObject[] =>
-  [
-    capabilityConfig(card, "workload"),
-    ...externalPluginsOf(card).map((plugin) => capabilityConfig(card, externalCapability(plugin))),
-  ].filter((config): config is JsonObject => config !== null);
+  addressCapabilities(card).map(({ config }) => config);
 
 /**
  * The config of what runs the card: its workload, else its first external capability; null for neither. Deploys keep

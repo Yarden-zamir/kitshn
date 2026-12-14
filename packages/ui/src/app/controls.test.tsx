@@ -25,7 +25,7 @@ function renderApp() {
   };
   const call = vi.spyOn(live, "call");
   render(<App demo source={live} />);
-  return { call, push: (event: LiveEvent) => act(() => push(event)) };
+  return { call, live, push: (event: LiveEvent) => act(() => push(event)) };
 }
 
 const room = (name: string) => screen.findByRole("region", { name: `Room ${name}` });
@@ -380,6 +380,111 @@ describe("Inbox", () => {
 });
 
 describe("card menu", () => {
+  async function customIcon(name = /^config,/) {
+    const card = await screen.findByRole("button", { name });
+    fireEvent.contextMenu(card, { clientX: 40, clientY: 40 });
+    await userEvent.click(screen.getByRole("menuitem", { name: "Change icon…" }));
+    const editor = within(await dialog("Card icon"));
+    await userEvent.click(editor.getByRole("button", { name: "Custom" }));
+    return editor;
+  }
+
+  async function uploadIcon(file: File, name?: RegExp) {
+    const editor = await customIcon(name);
+    fireEvent.change(editor.getByLabelText("Icon file"), { target: { files: [file] } });
+    await userEvent.click(editor.getByRole("button", { name: "Save icon" }));
+    return editor;
+  }
+
+  it("blocks uploads and saves when Pause starts with the picker open", async () => {
+    const { live, push } = renderApp();
+    const editor = await customIcon();
+    const upload = editor.getByRole("button", { name: "Upload image" });
+    expect(upload.hasAttribute("disabled")).toBe(false);
+    vi.spyOn(live, "load").mockResolvedValue({ ...(await live.load()), pauseMode: "pause" });
+    await push({ type: "graph.changed", changeId: null });
+    await waitFor(() => expect(upload.hasAttribute("disabled")).toBe(true));
+    expect(editor.getByRole("button", { name: "Save icon" }).hasAttribute("disabled")).toBe(true);
+  });
+
+  it("stages 100 KiB through the passkey route and reloads the demo map only after applying the icon", async () => {
+    const { live, call } = renderApp();
+    await room("Machines");
+    const load = vi.spyOn(live, "load");
+    const bytes = Uint8Array.from({ length: 102400 }, (_, index) => index);
+    await uploadIcon(new File([bytes], "icon.webp", { type: "image/webp" }), /^studio,/);
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Card icon" })).toBeNull());
+    expect(call.mock.calls).toEqual([
+      [
+        "card.stage_icon",
+        { cardId: "studio", contentType: "image/webp", base64: Buffer.from(bytes).toString("base64") },
+        { passkey: true },
+      ],
+      ["card.set_data", { cardId: "studio", icon: expect.stringMatching(/^image:blob:/) }, { passkey: true }],
+    ]);
+    expect(load).toHaveBeenCalledOnce();
+    expect(
+      tile(/^studio,/)
+        .querySelector("img")
+        ?.getAttribute("src"),
+    ).toMatch(/^blob:/);
+  });
+
+  const file = () => new File(["same"], "icon.png", { type: "image/png" });
+  const stage = ["card.stage_icon", { cardId: "config", contentType: "image/png", base64: "c2FtZQ==" }];
+
+  it("retries with a passkey and stops at upload approval or failure", async () => {
+    const { call } = renderApp();
+    call
+      .mockResolvedValueOnce({ ok: false, error: { code: "passkey", message: "Confirm." } })
+      .mockResolvedValueOnce({ ok: false, askId: "ask-upload" as AskId });
+    const editor = await uploadIcon(file());
+    expect((await editor.findByRole("alert")).textContent).toBe(
+      "Upload requested. After approval, save this image again.",
+    );
+    expect(screen.queryByText(/It runs once someone approves/)).toBeNull();
+    expect(call.mock.calls).toEqual([stage, [...stage, { passkey: true }]]);
+    call.mockResolvedValueOnce({ ok: false, error: { code: "invalid", message: "Invalid image." } });
+    await userEvent.click(editor.getByRole("button", { name: "Save icon" }));
+    await editor.findByText("Invalid image.");
+    expect(call.mock.calls).toEqual([stage, [...stage, { passkey: true }], stage]);
+  });
+
+  it("reuses the approved image after reopening the picker and a temporary failure", async () => {
+    const { live, call } = renderApp();
+    await room("Sites");
+    const load = vi.spyOn(live, "load");
+    const icon = "image:" + crypto.randomUUID();
+    call
+      .mockResolvedValueOnce({ ok: true, data: { icon } })
+      .mockResolvedValueOnce({ ok: false, askId: "ask-icon" as AskId });
+    const editor = await uploadIcon(file());
+    await editor.findByText("Approval requested. After approval, save the same file again in this tab.");
+    expect(load).not.toHaveBeenCalled();
+    await userEvent.click(editor.getByRole("button", { name: "Cancel" }));
+    call.mockResolvedValueOnce({ ok: false, error: { code: "internal", message: "Try again" } });
+    const reopened = await uploadIcon(file());
+    await reopened.findByText("Try again");
+    await userEvent.click(reopened.getByRole("button", { name: "Save icon" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Card icon" })).toBeNull());
+    expect(call.mock.calls).toEqual([stage, ...Array(3).fill(["card.set_data", { cardId: "config", icon }])]);
+    expect(load).toHaveBeenCalledOnce();
+  });
+
+  it("discards an invalid staged image and never applies a malformed upload response", async () => {
+    const { call } = renderApp();
+    const icon = "image:" + crypto.randomUUID();
+    call
+      .mockResolvedValueOnce({ ok: true, data: { icon } })
+      .mockResolvedValueOnce({ ok: false, error: { code: "invalid", message: "Image expired." } })
+      .mockResolvedValueOnce({ ok: true, data: { icon: "builtin" } });
+    const editor = await uploadIcon(file());
+    await editor.findByText("Image expired.");
+    await userEvent.click(editor.getByRole("button", { name: "Save icon" }));
+    await editor.findByText("Kitshn did not return an image.");
+    expect(call.mock.calls).toEqual([stage, ["card.set_data", { cardId: "config", icon }], stage]);
+  });
+
   it("renames a card from the panel heading and keeps the name editor current", async () => {
     const { call } = renderApp();
     await room("Games");
@@ -407,6 +512,7 @@ describe("card menu", () => {
     ).toEqual([
       "Open",
       "Rename or edit notes",
+      "Change icon…",
       "Access Matrix",
       "Move to…",
       "View history",

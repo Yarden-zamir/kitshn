@@ -37,15 +37,6 @@ const look = (span: Span, m: SiteMeta | null, display = {}, prefs: Partial<UiPre
   tileLook("trek.example.com", span, display, { ...DEFAULT_UI_PREFS, ...prefs }, m, liveZoom);
 
 describe("tile look", () => {
-  it("shows the favicon unless the card says Type, the metadata has none, or the global pref is off on Auto", () => {
-    expect(look(S(1, 1), meta()).favicon).toBe("/api/cards/trek-site/favicon");
-    expect(look(S(1, 1), meta(), { iconMode: "type" }).favicon).toBeNull();
-    expect(look(S(1, 1), meta({ faviconUrl: null })).favicon).toBeNull();
-    expect(look(S(1, 1), null).favicon).toBeNull();
-    expect(look(S(1, 1), meta(), {}, { favicons: false }).favicon).toBeNull();
-    expect(look(S(1, 1), meta(), { iconMode: "favicon" }, { favicons: false }).favicon).not.toBeNull();
-  });
-
   it("frames a framable site live on 3×2 and 2×3 tiles on Auto, and on 2×2 only when the card says On", () => {
     expect(look(S(3, 2), meta()).body).toBe("live");
     expect(look(S(2, 3), meta()).body).toBe("live");
@@ -111,9 +102,9 @@ describe("display settings in ui_layout", () => {
   const key = targetKey(cardTarget("trek-site" as CardId));
 
   it("stores only the fields that differ from Auto, and drops the entry when all are back on Auto", () => {
-    const set = setDisplay(EMPTY_LAYOUT, trek(), { iconMode: "type", showAddress: false });
-    expect(set.display[key]).toEqual({ iconMode: "type", showAddress: false });
-    const back = setDisplay(set, trek(), { iconMode: "auto", showAddress: true });
+    const set = setDisplay(EMPTY_LAYOUT, trek(), { livePreview: "off", showAddress: false });
+    expect(set.display[key]).toEqual({ livePreview: "off", showAddress: false });
+    const back = setDisplay(set, trek(), { livePreview: "auto", showAddress: true });
     expect(back.display).toEqual({});
   });
 

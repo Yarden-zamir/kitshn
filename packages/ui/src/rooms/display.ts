@@ -71,15 +71,13 @@ export function canTryLive(address: string, meta: SiteMeta | null, livePreview: 
 export type TileBody = "live" | "image" | "description" | "art";
 
 export interface TileLook {
-  /** The favicon to show in place of the type icon, or null for the type icon. */
-  readonly favicon: string | null;
   readonly body: TileBody;
   readonly showAddress: boolean;
   /** A `2×1` tile shows the site description in place of its address. */
   readonly subDescription: boolean;
 }
 
-export const PLAIN_LOOK: TileLook = { favicon: null, body: "art", showAddress: true, subDescription: false };
+export const PLAIN_LOOK: TileLook = { body: "art", showAddress: true, subDescription: false };
 
 /** A tile big enough for a live frame on `auto`: `3×2`, `2×3` or more. */
 const roomyForLive = ({ w, h }: Span) => (w >= 3 && h >= 2) || (w >= 2 && h >= 3);
@@ -92,15 +90,8 @@ export function tileLook(
   meta: SiteMeta | null,
   liveZoom = true,
 ): TileLook {
-  const iconMode = display?.iconMode ?? "auto";
   const livePreview = display?.livePreview ?? "auto";
   const showDescription = display?.showDescription ?? "auto";
-  const favicon =
-    iconMode === "type" || meta?.faviconUrl == null
-      ? null
-      : iconMode === "favicon" || prefs.favicons
-        ? meta.faviconUrl
-        : null;
   const big = span.w >= 2 && span.h >= 2;
   const live =
     liveZoom &&
@@ -119,7 +110,6 @@ export function tileLook(
           ? "description"
           : "art";
   return {
-    favicon,
     body,
     showAddress: display?.showAddress ?? true,
     subDescription: describe && showDescription === "on" && span.h === 1 && meta.description !== null,

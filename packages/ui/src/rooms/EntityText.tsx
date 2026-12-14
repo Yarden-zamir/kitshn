@@ -16,7 +16,7 @@ import { cx } from "../primitives/cx.ts";
 import { Icon } from "../primitives/Icons.tsx";
 import { memberIcon } from "./MatrixDiff.tsx";
 import { cardFace } from "./face.ts";
-import { glyph } from "./RoomCard.tsx";
+import { CardMark } from "./CardMark.tsx";
 
 export interface EntityNav {
   /** Focuses the card's Room and opens its panel. */
@@ -42,7 +42,7 @@ export function CardChip({
   const content = (
     <>
       <span className="entity-chip-icon" aria-hidden="true">
-        {glyph(face.icon)}
+        <CardMark card={card} fallback={face.icon} />
       </span>
       <span className="clip">{face.title}</span>
     </>

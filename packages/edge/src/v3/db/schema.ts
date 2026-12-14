@@ -23,7 +23,7 @@ import {
   KERNEL_SETS,
   LINK_RELATIONS,
 } from "@kitshn/core/client";
-import { DELIVERY_STATES, EXPIRY_STAGES } from "@kitshn/core";
+import { CARD_ICON_TYPES, DELIVERY_STATES, EXPIRY_STAGES } from "@kitshn/core";
 import { migrateExecutions } from "../kernel/execution-schema.ts";
 import { migrateCardsToCapabilities, migrateHistoryFileToSite } from "./migrate-capabilities.ts";
 import { insertAutoSets, migratePlaceLabels } from "./migrate-sets.ts";
@@ -111,15 +111,21 @@ export const TABLES = {
     parent_room_id TEXT REFERENCES rooms (id) ON DELETE RESTRICT CHECK (parent_room_id != id),
     name TEXT NOT NULL
   ) STRICT`,
-  // Schema 9 (pure capabilities): a card has no kind and no body. Schema 9 reaches this shape with ALTER TABLE, so
-  // the columns of an older object come in the order id, place_id, room_id, name, icon, notes.
   cards: `CREATE TABLE cards (
     id TEXT PRIMARY KEY,
     place_id TEXT REFERENCES cards (id) ON DELETE RESTRICT,
     room_id TEXT NOT NULL DEFAULT '${PRIVATE_ROOM_ID}' REFERENCES rooms (id) ON DELETE RESTRICT,
     name TEXT NOT NULL DEFAULT '',
-    icon TEXT REFERENCES blobs (id) ON DELETE SET NULL,
-    notes TEXT NOT NULL DEFAULT ''
+    notes TEXT NOT NULL DEFAULT '',
+    icon TEXT
+  ) STRICT`,
+  // Undo can restore a deleted card. Its images must outlive the card row.
+  card_icons: `CREATE TABLE card_icons (
+    id TEXT PRIMARY KEY,
+    card_id TEXT NOT NULL,
+    staged_at INTEGER NOT NULL,
+    content_type TEXT NOT NULL CHECK (content_type IN (${sqlList(CARD_ICON_TYPES)})),
+    bytes BLOB NOT NULL CHECK (length(bytes) BETWEEN 1 AND ${ICON_LIMIT})
   ) STRICT`,
   // Built-in and external (`external:<plugin>`) capabilities in one table. Only the op that owns a capability writes it.
   card_capabilities: `CREATE TABLE IF NOT EXISTS card_capabilities (
@@ -432,6 +438,7 @@ const INDEXES = [
 /** The tables that a later version than 1 makes (`meta` comes before every version). */
 const LATER_TABLES: ReadonlySet<string> = new Set([
   "meta",
+  "card_icons",
   "passes",
   "secrets",
   "offline_drops",
@@ -795,6 +802,20 @@ const MIGRATIONS: ReadonlyArray<ReadonlyArray<string | ((sql: SqlStorage) => voi
     "CREATE INDEX changes_undoes ON changes (undoes) WHERE undoes IS NOT NULL",
     "CREATE INDEX jobs_failed ON jobs (created_at DESC, id DESC) WHERE state = 'failed' OR state = 'lost'",
     "CREATE INDEX deliveries_retention ON deliveries (updated_at) WHERE state NOT IN ('pending', 'leased')",
+  ],
+  [
+    // Text choices have no blob. Preserve legacy values while removing only the old icon foreign key.
+    "ALTER TABLE cards RENAME COLUMN icon TO legacy_icon",
+    "ALTER TABLE cards ADD COLUMN icon TEXT",
+    "UPDATE cards SET icon = legacy_icon WHERE legacy_icon IS NOT NULL",
+    "ALTER TABLE cards DROP COLUMN legacy_icon",
+    // Move explicit shared map choices once. Never replace an existing card icon or read malformed entries.
+    `UPDATE cards SET icon = CASE json_extract(d.value, '$.iconMode') WHEN 'type' THEN 'builtin' ELSE 'favicon' END
+      FROM ui_layout l, json_each(l.body, '$.display') d
+      WHERE l.scope = 'map' AND d.key = 'card:' || cards.id AND cards.icon IS NULL
+        AND CASE WHEN d.type = 'object' THEN json_extract(d.value, '$.iconMode') IN ('type','favicon') ELSE 0 END`,
+    TABLES.card_icons,
+    "CREATE INDEX card_icons_card ON card_icons (card_id)",
   ],
 ];
 

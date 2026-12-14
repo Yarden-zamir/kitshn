@@ -2,6 +2,9 @@ import { integrationLooks } from "@kitshn/core/plugin-names";
 // The face of a card (plugin capability 1). Its own module, so the ask route reads card titles without the map code.
 import {
   PLACE_EDGE_ID,
+  addressCapabilities,
+  siteFile,
+  workloadDriver,
   cardLook,
   externalPluginOf,
   lookConfig,
@@ -96,6 +99,22 @@ const addressOf = (body: Record<string, unknown>, v2: Record<string, unknown> | 
   firstText(body.hostnames) ??
   firstText(v2?.addresses);
 
+/** The same first address as the Worker, with the capability that supplied it. */
+export function cardWebsite(card: Card) {
+  for (const { key, config } of addressCapabilities(card)) {
+    const address = addressOf(config, isRecord(config.v2) ? config.v2 : null);
+    if (address)
+      return {
+        address,
+        provider:
+          key === "workload"
+            ? lookName(siteFile(card) !== null ? "file" : (workloadDriver(card) ?? "workload"))
+            : lookName(key),
+      };
+  }
+  return null;
+}
+
 const iconOf = (own: string | null, look: string): CardIcon =>
   own !== null ? { kind: "text", text: own } : { kind: "glyph", name: LOOKS[look]?.icon ?? "card" };
 
@@ -113,7 +132,7 @@ export function cardFace(card: Card): CardFace {
     icon: iconOf(text(body.icon), lookOf(card)),
     // place-edge is Cloudflare itself: always online, with no daemon to report a status.
     status: card.id === PLACE_EDGE_ID ? "online" : statusOf(text(body.status) ?? text(v2?.status)),
-    address: addressOf(body, v2),
+    address: cardWebsite(card)?.address ?? null,
   };
 }
 

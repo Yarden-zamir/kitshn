@@ -331,6 +331,16 @@ In **Machines**, open the machine details and select **Remove… → Remove mach
 
 ## [Cards and their capabilities](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/cards.md)
 
+### Set an icon from the CLI
+
+With `control`, use `card.set_data` to follow a capability that supplies an icon, set a custom symbol or reset the choice with `null`. The CLI and MCP use the same [operations](https://github.com/Yarden-zamir/kitshn/blob/main/docs/reference/operations.md). For a PNG, JPEG or WebP up to 100 KiB, call `card.stage_icon` with `cardId`, `contentType` and `base64`. Pass the returned `icon` to `card.set_data` on the same card. Reuse that reference if the second operation needs approval.
+
+```sh
+kitshn op card.set_data '{"cardId":"<cardId>","icon":"cap:external:journal"}'
+kitshn op card.set_data '{"cardId":"<cardId>","icon":"symbol:cloud:blue"}'
+kitshn op card.set_data '{"cardId":"<cardId>","icon":null}'
+```
+
 ### Edit capabilities from the CLI
 
 Read the card with `kitshn op state.read`. With `control`, set or remove `workload`, `values_meta` or `external:<plugin>`. Use `actions.configure`, `site.configure`, `proxy.configure`, `place.set_ingress` and `github.link_repo` for their respective capabilities. For example, set a vault policy or remove it. The picker sends only the new Action. With `actions.configure`, send `append` with one named definition to keep existing Actions and their owners. Sending `actions` replaces the set. Other configuration writes replace the whole config. Preserve the other fields, such as key details and `offlineCacheTtl`.

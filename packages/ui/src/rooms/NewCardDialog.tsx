@@ -14,7 +14,7 @@ import { cardFace, lookName } from "./face.ts";
 import { kernelGate } from "./impact.ts";
 import { PRIVATE_ROOM_ID, mapRooms, publicRoomIds } from "./model.ts";
 import { roomLabel } from "./MoveTo.tsx";
-import { glyph } from "./RoomCard.tsx";
+import { glyph } from "./CardMark.tsx";
 import type { RoomsSnapshot } from "./source.ts";
 import type { useRooms } from "./store.ts";
 

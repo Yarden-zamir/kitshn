@@ -93,5 +93,10 @@ export const demoFetchMeta =
       frameable: true,
       frameReason: null,
     };
-    return { ...site, cardId, checkedAt: Date.now() };
+    return {
+      ...site,
+      cardId,
+      checkedAt: Date.now(),
+      ...(site.faviconUrl ? { faviconSource: "site" as const } : {}),
+    };
   };

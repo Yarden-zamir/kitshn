@@ -61,6 +61,9 @@ export function decodeSiteMeta(body: unknown): SiteMeta {
     description: nullableText(body.description, "description"),
     ogImage: nullableText(body.ogImage, "ogImage"),
     faviconUrl: nullableText(body.faviconUrl, "faviconUrl"),
+    ...(body.faviconSource === "site" || body.faviconSource === "fallback"
+      ? { faviconSource: body.faviconSource }
+      : {}),
     frameable: body.frameable,
     frameReason: nullableText(body.frameReason, "frameReason"),
     checkedAt: body.checkedAt,
