@@ -163,7 +163,7 @@ describe("ui_layout", () => {
     });
     expect(layout.slots["card:big"]).toEqual({ col: 0, row: 0, w: 3, h: 3 });
     expect(layout.display).toEqual({
-      "card:a": { iconMode: "type", livePreview: "on", showAddress: false, showDescription: "off" },
+      "card:a": { livePreview: "on", showAddress: false, showDescription: "off" },
       "card:b": { livePreview: "auto" },
     });
     // A saved body round-trips through JSON.

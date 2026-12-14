@@ -1,3 +1,4 @@
+import { libraryUpload } from "../src/v3/kernel/library.ts";
 import { activeSiteRevision } from "../src/v3/kernel/release-store.ts";
 import { jobSpecHash, VERIFIERS, type CardId } from "@kitshn/core";
 import { Schema } from "effect";
@@ -59,16 +60,22 @@ const verify: Verify = async (request) => {
 
 /** An R2 bucket in memory. */
 export class MemoryBucket implements Bucket {
+  failNextWrite = false;
   readonly objects = new Map<string, { text: string; contentType: string }>();
   async put(
     key: string,
     body: ReadableStream<Uint8Array>,
     options: { httpMetadata: { contentType: string } },
   ) {
+    if (this.failNextWrite) {
+      this.failNextWrite = false;
+      throw new Error("Upload interrupted");
+    }
     this.objects.set(key, {
       text: await new Response(body).text(),
       contentType: options.httpMetadata.contentType,
     });
+    return { size: new TextEncoder().encode(this.objects.get(key)!.text).length };
   }
   async delete(keys: string | string[]) {
     for (const key of typeof keys === "string" ? [keys] : keys) this.objects.delete(key);
@@ -245,7 +252,12 @@ export class TestKitshnV3 extends KitshnV3 {
     const cards = sqlCards(sql);
     return [
       ...valuesPlugins(this.storesConfig(sql)!),
-      filesPlugin({ bucket: this.bucket, cards, revision: (id) => activeSiteRevision(sql, id) }),
+      filesPlugin({
+        library: (id) => libraryUpload(sql, id, "files.example.com"),
+        bucket: this.bucket,
+        cards,
+        revision: (id) => activeSiteRevision(sql, id),
+      }),
       cfAppPlugin({
         accountId: "acct",
         api: {

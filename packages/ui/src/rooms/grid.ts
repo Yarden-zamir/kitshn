@@ -324,15 +324,12 @@ export interface WindowPlace {
   readonly rows: number;
 }
 
-export const ICON_MODES = ["auto", "favicon", "type"] as const;
-export type IconMode = (typeof ICON_MODES)[number];
 /** `auto` follows the global preference and the size of the tile; `on` and `off` override both. */
 export const SHOW_MODES = ["auto", "on", "off"] as const;
 export type ShowMode = (typeof SHOW_MODES)[number];
 
 /** How one card tile shows its site. Visual only, like the rest of `ui_layout`. A missing field means `auto`. */
 export interface CardDisplay {
-  readonly iconMode?: IconMode;
   readonly livePreview?: ShowMode;
   readonly showAddress?: boolean;
   readonly showDescription?: ShowMode;
@@ -372,11 +369,9 @@ const oneOf = <T extends string>(options: readonly T[], value: unknown): T | und
 
 /** The known fields of a stored display entry; an entry with none drops out. */
 function decodeDisplay(entry: Record<string, unknown>): CardDisplay | null {
-  const iconMode = oneOf(ICON_MODES, entry.iconMode);
   const livePreview = oneOf(SHOW_MODES, entry.livePreview);
   const showDescription = oneOf(SHOW_MODES, entry.showDescription);
   const display: CardDisplay = {
-    ...(iconMode && { iconMode }),
     ...(livePreview && { livePreview }),
     ...(typeof entry.showAddress === "boolean" && { showAddress: entry.showAddress }),
     ...(showDescription && { showDescription }),

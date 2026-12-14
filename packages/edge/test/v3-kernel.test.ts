@@ -1,3 +1,5 @@
+import { resolveContent } from "../src/v3/kernel/content.ts";
+import { libraryUpload } from "../src/v3/kernel/library.ts";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
@@ -2081,6 +2083,123 @@ describe("plugin ops", () => {
     expect(JSON.stringify(asks)).not.toContain("hunter2");
   });
 
+  it("publishes to the object served by the migrated file address", async () => {
+    const current = await seed();
+    await inDb(current, (sql) => {
+      sql.exec(
+        `CREATE TABLE library (id TEXT PRIMARY KEY, kind TEXT NOT NULL, title TEXT NOT NULL, file_name TEXT,
+          thread TEXT, machine TEXT, size INTEGER NOT NULL, content_type TEXT NOT NULL, created_at INTEGER NOT NULL,
+          source TEXT UNIQUE, added_by TEXT, current_slot INTEGER NOT NULL DEFAULT 0, agent_tray INTEGER NOT NULL DEFAULT 0,
+          previous_size INTEGER, previous_type TEXT)`,
+      );
+      sql.exec("CREATE INDEX library_previous ON library (previous_size) WHERE previous_size IS NOT NULL");
+      sql.exec("CREATE INDEX library_added ON library (kind) WHERE added_by IS NOT NULL");
+      sql.exec(
+        "CREATE TABLE library_addresses (kind TEXT NOT NULL, name TEXT NOT NULL, item_id TEXT NOT NULL, PRIMARY KEY (kind, name))",
+      );
+      sql.exec("CREATE INDEX library_addresses_item ON library_addresses (item_id)");
+      sql.exec(`INSERT INTO library (id,kind,title,file_name,content_type,current_slot,size,created_at)
+        VALUES ('app','file','App','app.txt','text/csv',1,8,0)`);
+      sql.exec(
+        "INSERT INTO library_addresses VALUES ('file','earlier','app'), ('file','friendly','app'), ('file','other','another')",
+      );
+      expect(libraryUpload(sql, "app", null)).not.toHaveProperty("address");
+      putWire(sql, wire("public", { who: "everyone", targetKind: "card", targetId: "app", level: "view" }));
+    });
+    const input = JSON.stringify({ cardId: "app", path: null, contentType: "text/plain" });
+    const response = await request(current, "ana", "/op/files.publish", {
+      method: "POST",
+      body: "replacement",
+      headers: { [INPUT_HEADER]: input },
+    });
+    expect(response.status).toBe(200);
+    const served = await inDb(current, (sql) =>
+      resolveContent(sql, { kind: "file", segment: "friendly" }, { login: null, now: Date.now() }),
+    );
+    expect(served.kind).toBe("objects");
+    if (served.kind !== "objects") throw new Error("No file");
+    const { data } = await response.json<{ data: { key: string; address: string } }>();
+    expect(data.address).toBe("https://files.example.com/friendly/app.txt");
+    expect(data.key).toEqual(served.keys[0]);
+    const metadata = () =>
+      inDb(current, (sql) =>
+        sql.exec("SELECT size,content_type,previous_size,previous_type FROM library WHERE id='app'").one(),
+      );
+    const first = { size: 11, content_type: "text/plain", previous_size: 8, previous_type: "text/csv" };
+    expect(await metadata()).toEqual(first);
+    const upload = () =>
+      request(current, "ana", "/op/files.publish", {
+        method: "POST",
+        body: "retry",
+        headers: { [INPUT_HEADER]: input },
+      });
+    await runInDurableObject(stub(current), (instance) => {
+      instance.bucket.failNextWrite = true;
+    });
+    expect((await upload()).ok).toBe(false);
+    const resolve = () =>
+      inDb(current, (sql) =>
+        resolveContent(sql, { kind: "file", segment: "friendly" }, { login: null, now: Date.now() }),
+      );
+    expect(await resolve()).toEqual(served);
+    expect(await metadata()).toEqual(first);
+    const second = await upload();
+    expect(second.status).toBe(200);
+    const secondData = await second.json<{ data: { key: string; address: string } }>();
+    expect(secondData.data).toEqual({ key: "files/app/app.txt.1", address: data.address });
+    expect(await metadata()).toEqual({
+      size: 5,
+      content_type: "text/plain",
+      previous_size: 11,
+      previous_type: "text/plain",
+    });
+    for (const target of [
+      { kind: "host", hostname: "app.example.com", pathname: "/app.txt" },
+      { kind: "file", segment: "earlier" },
+    ] as const) {
+      expect(
+        await inDb(current, (sql) => resolveContent(sql, target, { login: null, now: Date.now() })),
+      ).toMatchObject({ keys: ["files/app/app.txt.1"] });
+    }
+    expect(await resolve()).toMatchObject({ keys: ["files/app/app.txt.1"], contentType: "text/plain" });
+    expect(
+      await runInDurableObject(stub(current), (instance) =>
+        instance.bucket.objects.get("files/app/app.txt.1"),
+      ),
+    ).toEqual({ text: "retry", contentType: "text/plain" });
+
+    expect(
+      await runInDurableObject(stub(current), (instance) => instance.bucket.objects.get(served.keys[0]!)),
+    ).toEqual({ text: "replacement", contentType: "text/plain" });
+  });
+
+  it("creates a single-file site and publishes to its configured address", async () => {
+    const current = await seed();
+    const create = (workload: JsonObject) =>
+      op(current, "ana", "card.create", {
+        name: "notes.txt",
+        roomId: "team",
+        placeId: null,
+        capabilities: { workload },
+      });
+    const old = await create({ driver: "file", hostname: null, name: "notes.txt" });
+    expect(old.body.error?.code).toBe("invalid");
+    const result = await create({ driver: "site", hostname: "notes.example.com", file: "notes.txt" });
+    expect(result.body.ok).toBe(true);
+    const cardId = result.body.data?.cardId;
+    const input = JSON.stringify({ cardId, path: null, contentType: "text/plain" });
+    const update = await request(current, "ana", "/op/files.publish", {
+      method: "POST",
+      body: "notes",
+      headers: { [INPUT_HEADER]: input },
+    });
+    expect(update.status).toBe(200);
+    expect(await update.json()).toMatchObject({
+      ok: true,
+      data: { address: "https://notes.example.com/notes.txt" },
+    });
+  });
+
   it("streams a raw body into files.publish and records a job for cf-app.deploy", async () => {
     const current = await seed();
     const upload = (headers: Record<string, string>) =>
@@ -2088,7 +2207,10 @@ describe("plugin ops", () => {
     const input = JSON.stringify({ cardId: "app", path: null, contentType: "text/plain" });
     expect((await upload({})).status).toBe(400);
     const published = await upload({ [INPUT_HEADER]: input });
-    expect(await published.json()).toEqual({ ok: true, data: { key: "files/app/app.txt" } });
+    expect(await published.json()).toEqual({
+      ok: true,
+      data: { key: "files/app/app.txt", address: "https://app.example.com/app.txt" },
+    });
     expect(
       await runInDurableObject(stub(current), (instance) => instance.bucket.objects.get("files/app/app.txt")),
     ).toEqual({ text: "hello", contentType: "text/plain" });
@@ -3723,6 +3845,183 @@ describe("parity routes", () => {
   });
 });
 
+describe("card icons", () => {
+  it("saves a capability key only while its card supplies the icon", async () => {
+    const object = await seed();
+    const choose = () => op(object, "ana", "card.set_data", { cardId: "app", icon: "cap:external:journal" });
+    expect((await choose()).status).toBe(400);
+    await inDb(object, (sql) => {
+      const card = getCard(sql, "app")!;
+      putCard(sql, {
+        ...card,
+        capabilities: {
+          ...card.capabilities,
+          "external:journal": { version: 1, grantedBy: null, config: { icon: "📔" } },
+        },
+      });
+    });
+    expect((await choose()).status).toBe(200);
+    expect(await inDb(object, (sql) => getCard(sql, "app")?.icon)).toBe("cap:external:journal");
+  });
+  const png = {
+    cardId: "vault",
+    contentType: "image/png",
+    base64:
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABAQMAAAAl21bKAAAAA1BMVEX/AAAZ4gk3AAAACklEQVQI12NgAAAAAgAB4iG8MwAAAABJRU5ErkJggg==",
+  };
+  const webp = {
+    ...png,
+    contentType: "image/webp",
+    base64: "UklGRjwAAABXRUJQVlA4IDAAAADQAQCdASoBAAEAAgA0JaACdLoB+AADsAD+8MQL/yC5YXXI1/8gP+QH/ID/+PIAAAA=",
+  };
+  const path = (icon: string) => "/api/cards/vault/icon?v=" + encodeURIComponent(icon);
+
+  it("checks WebP image chunks inside extended containers and animation frames", async () => {
+    const object = await seed();
+    const chunk = (tag: string, data: string) =>
+      tag + String.fromCharCode(data.length, 0, 0, 0) + data + (data.length % 2 ? "\0" : "");
+    const stage = async (chunks: string, flags = 0) => {
+      const header = chunk("VP8X", String.fromCharCode(flags) + "\0".repeat(9));
+      const base64 = btoa(chunk("RIFF", "WEBP" + header + chunks));
+      return (await op(object, "ana", "card.stage_icon", { ...webp, base64 })).body;
+    };
+    const image = atob(webp.base64).slice(12);
+    const frame = (data: string) => chunk("ANIM", "\0".repeat(6)) + chunk("ANMF", "\0".repeat(16) + data);
+    expect((await stage(chunk("JUNK", "a") + image)).ok).toBe(true);
+    expect((await stage(frame(image), 2)).ok).toBe(true);
+    for (const data of [chunk("EXIF", image), image.slice(0, -2), image + "VP8 ", chunk("VP8L", "abcdef")]) {
+      expect((await stage(data)).error?.code).toBe("invalid");
+    }
+    expect((await stage(frame(chunk("EXIF", image)), 2)).error?.code).toBe("invalid");
+  });
+
+  it("shows only the selected version of a visible card without a URL and restores it through Undo", async () => {
+    const object = await seed();
+    const stage = async (input: typeof png) => {
+      const { body } = await op(object, "ana", "card.stage_icon", input);
+      expect(body).toEqual({ ok: true, data: { icon: expect.stringMatching(/^image:/) } });
+      return String(body.data?.icon);
+    };
+    const set = (icon: string | null, cardId = "vault") =>
+      op(object, "ana", "card.set_data", { cardId, icon });
+    await stage({ ...webp, base64: "UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==" });
+    const first = await stage(png);
+    expect((await request(object, "ana", path(first))).status).toBe(404);
+    expect((await set(first, "app")).body.error?.code).toBe("invalid");
+    expect((await set(first)).body.ok).toBe(true);
+    const second = await stage(webp);
+    expect((await request(object, "ana", path(second))).status).toBe(404);
+    expect((await request(object, "ana", "/api/cards/vault/icon")).status).toBe(404);
+    expect((await request(object, "stranger", path(first))).status).toBe(404);
+    const image = await request(object, "agent", path(first));
+    expect(image.headers.get("content-type")).toBe("image/png");
+    expect(image.headers.get("cache-control")).toBe("private, no-store");
+    expect(image.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(new Uint8Array(await image.arrayBuffer())).toEqual(
+      Uint8Array.from(atob(png.base64), (c) => c.charCodeAt(0)),
+    );
+    const changed = await set(second);
+    expect((await request(object, "ana", path(first))).status).toBe(404);
+    expect((await request(object, "ana", path(second))).headers.get("content-type")).toBe("image/webp");
+    const undo = async (change: OpAnswer) =>
+      expect((await op(object, "ana", "change.undo", { changeId: change.data?.changeId })).body.ok).toBe(
+        true,
+      );
+    await undo(changed.body);
+    expect((await request(object, "ana", path(first))).status).toBe(200);
+    const deleted = await op(object, "ana", "card.delete", { cardId: "vault" });
+    expect((await request(object, "ana", path(first))).status).toBe(404);
+    await undo(deleted.body);
+    expect((await request(object, "ana", path(first))).status).toBe(200);
+    for (const icon of ["builtin", "favicon", "symbol:bolt:yellow", "emoji:👨‍👩‍👧", null]) {
+      expect((await set(icon)).body.ok).toBe(true);
+      expect(await inDb(object, (sql) => getCard(sql, "vault")?.icon)).toBe(icon);
+      expect((await request(object, "ana", path(first))).status).toBe(404);
+    }
+  });
+
+  it("reclaims abandoned drafts at capacity and keeps current and historical images", async () => {
+    const object = await seed();
+    const stage = () => op(object, "ana", "card.stage_icon", png);
+    const select = (icon: unknown) => op(object, "ana", "card.set_data", { cardId: "vault", icon });
+    const first = (await stage()).body.data?.icon;
+    expect((await select(first)).body.ok).toBe(true);
+    const current = (await stage()).body.data?.icon;
+    const change = await select(current);
+    expect(change.body.ok).toBe(true);
+    await inDb(object, (sql) =>
+      sql.exec(
+        `WITH RECURSIVE seq(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM seq WHERE x<62)
+      INSERT INTO card_icons SELECT 'image:draft-'||x, card_id, staged_at, content_type, bytes
+        FROM seq, (SELECT * FROM card_icons LIMIT 1)`,
+      ),
+    );
+    expect((await stage()).body.error?.message).toContain("storage is full");
+    await inDb(object, (sql) => sql.exec("UPDATE card_icons SET staged_at=1"));
+    expect((await stage()).body.ok).toBe(true);
+    expect(await inDb(object, (sql) => sql.exec("SELECT count(*) AS n FROM card_icons").one().n)).toBe(3);
+    expect((await request(object, "ana", path(String(current)))).status).toBe(200);
+    expect((await op(object, "ana", "change.undo", { changeId: change.body.data?.changeId })).body.ok).toBe(
+      true,
+    );
+    expect((await request(object, "ana", path(String(first)))).status).toBe(200);
+  });
+
+  it("checks the bytes before asking and binds a single approval and receipt to the exact upload", async () => {
+    const object = await seed();
+    const stage = (input: typeof png) => op(object, "agent", "card.stage_icon", input);
+    for (const input of [
+      { ...png, base64: "not base64" },
+      { ...png, base64: btoa("<svg/>") },
+      { ...png, base64: png.base64.slice(0, 16) },
+      { ...png, contentType: "image/jpeg" },
+      { ...png, contentType: "image/svg+xml" },
+      { ...png, base64: btoa("x".repeat(102401)) },
+    ])
+      expect((await stage(input)).body.error?.code).toBe("invalid");
+    expect((await op(object, "bob", "card.stage_icon", png)).status).toBe(403);
+    const askId = (await stage(png)).body.askId;
+    expect(askId).toBeTruthy();
+    expect(await inDb(object, (sql) => sql.exec("SELECT id FROM card_icons").toArray())).toEqual([]);
+    const approve = { askId, answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
+    expect((await op(object, "ana", "ask.answer", approve)).body.ok).toBe(true);
+    const blue = {
+      ...png,
+      base64:
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABAQMAAAAl21bKAAAAA1BMVEUAAP+KeNJXAAAACklEQVQI12NgAAAAAgAB4iG8MwAAAABJRU5ErkJggg==",
+    };
+    expect((await stage(blue)).status).toBe(202);
+    const retry = async () =>
+      (
+        await request(object, "agent", "/op/card.stage_icon", {
+          method: "POST",
+          headers: { "x-kitshn-request-id": "retry-icon" },
+          body: JSON.stringify(png),
+        })
+      ).json() as Promise<OpAnswer>;
+    const staged = await retry();
+    expect(staged.ok).toBe(true);
+    expect(await retry()).toEqual(staged);
+    expect((await stage(png)).status).toBe(202);
+    const icon = staged.data?.icon;
+    expect((await op(object, "agent", "card.set_data", { cardId: "vault", icon })).status).toBe(202);
+    expect((await op(object, "ana", "card.set_data", { cardId: "vault", icon })).status).toBe(200);
+    const reset = await op(object, "agent", "card.set_data", { cardId: "vault", icon: null });
+    expect(await (await request(object, "ana", "/api/asks/" + reset.body.askId)).text()).toContain(
+      "icon Automatic",
+    );
+    const rows = await inDb(object, (sql) =>
+      ["asks", "changes", "command_receipts"].flatMap((table) =>
+        sql.exec("SELECT * FROM " + table).toArray(),
+      ),
+    );
+    expect(JSON.stringify(rows)).not.toContain(png.base64);
+    const graph = await (await request(object, "ana", "/api/state")).text();
+    expect(graph).toContain(icon);
+    expect(graph).not.toContain(png.base64);
+  });
+});
+
 describe("site metadata (GET /api/cards/<cardId>/meta and /favicon)", () => {
   const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
   const SVG = new TextEncoder().encode(
@@ -3775,6 +4074,7 @@ describe("site metadata (GET /api/cards/<cardId>/meta and /favicon)", () => {
         description: "Plain description",
         ogImage: "https://app.example.com/preview.png",
         faviconUrl: "/api/cards/app/favicon",
+        faviconSource: "site",
         frameable: false,
         frameReason: "It sends X-Frame-Options: SAMEORIGIN.",
         checkedAt: expect.any(Number),
@@ -3974,7 +4274,10 @@ describe("site metadata (GET /api/cards/<cardId>/meta and /favicon)", () => {
     await web(object, (sites) => {
       sites.routes.set("https://app.example.com/", redirect("https://example.cloudflareaccess.com/login"));
     });
-    expect((await meta(object, "ana")).body["faviconUrl"]).toBe("/api/cards/app/favicon");
+    expect((await meta(object, "ana")).body).toMatchObject({
+      faviconUrl: "/api/cards/app/favicon",
+      faviconSource: "fallback",
+    });
     expect((await request(object, "stranger", "/api/cards/app/favicon")).status).toBe(404);
     const imageResponse = await request(object, "ana", "/api/cards/app/favicon");
     expect(imageResponse.headers.get("content-security-policy")).toContain("sandbox");

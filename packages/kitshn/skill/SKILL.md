@@ -209,6 +209,12 @@ kitshn share 5173 --ttl 15m --public   # anyone with the link, for 15 minutes
 
 The temporary card inherits the machine’s Room unless you pass `--room`. Choose a joined machine with `--machine`. Ctrl-C or expiry deletes the card. The public Wire expires on the server even if the CLI dies. In that case, check the map for a leftover card.
 
+### Replace a file at its existing address
+
+Run `kitshn share report.pdf --card <card-id>`. The card controls the file name, address and access. Omit `--hostname`. An imported file keeps its original library link. The Worker switches to the new bytes after the upload succeeds. If the command asks for approval, approve and repeat it. Check the returned address before announcing a release.
+
+For a new download, create a single-file Site with the workload `{"driver":"site","file":"report.pdf","hostname":"report.example.com"}` in your zone. Upload the file before granting Everyone view access. Check inherited Wires first.
+
 ### Keep services and Actions running on this machine: `kitshn apply`
 
 Use `kitshn apply` for local `service` and `cardActions` apps. A service requires `exec.run` or full `control` on the machine. After a daemon restart, repeat `apply` for a service that reports `needs-env`.
@@ -252,7 +258,7 @@ kitshn jobs stop box job-123
 | Forward a loopback port or connect to a TCP card | `kitshn forward box 8080:8888` or `kitshn connect game` |
 | Copy a folder or send a file to the inbox | `kitshn cp box:/srv/logs ./logs` or `kitshn send report.pdf box` |
 | Queue a file in R2 until the machine returns | `kitshn send report.pdf box --offline --ttl 1d` |
-| Publish a file on an existing card | `kitshn share report.html --card files --hostname report` |
+| Publish a file on an existing card | `kitshn share report.pdf --card report` |
 | Authenticate GitHub over HTTPS | `git config credential.https://github.com.helper '!kitshn git-cred'` and `git config credential.https://github.com.useHttpPath true` |
 | Pass text once between devices | `kitshn clip --once` then `kitshn paste` |
 | Sign on another machine | `kitshn ssh-agent --target box -- git commit -S` |
@@ -324,6 +330,16 @@ Run `kitshn service uninstall` locally as the service user. This removes the use
 In **Machines**, open the machine details and select **Remove… → Remove machine**. This step cannot uninstall local services. Check for a remaining machine Member, its Wires and any provider resources before you dispose of the host.
 
 ## [Cards and their capabilities](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/cards.md)
+
+### Set an icon from the CLI
+
+With `control`, use `card.set_data` to follow a capability that supplies an icon, set a custom symbol or reset the choice with `null`. The CLI and MCP use the same [operations](https://github.com/Yarden-zamir/kitshn/blob/main/docs/reference/operations.md). For a PNG, JPEG or WebP up to 100 KiB, call `card.stage_icon` with `cardId`, `contentType` and `base64`. Pass the returned `icon` to `card.set_data` on the same card. Reuse that reference if the second operation needs approval.
+
+```sh
+kitshn op card.set_data '{"cardId":"<cardId>","icon":"cap:external:journal"}'
+kitshn op card.set_data '{"cardId":"<cardId>","icon":"symbol:cloud:blue"}'
+kitshn op card.set_data '{"cardId":"<cardId>","icon":null}'
+```
 
 ### Edit capabilities from the CLI
 

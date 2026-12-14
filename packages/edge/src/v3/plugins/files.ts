@@ -1,7 +1,7 @@
 // The `files` edge plugin: `site` cards on the edge in R2 with an `r2` exposure, the ops `publish` and `delete`, and
 // `drop_offline` (drops.ts), which queues a file for a machine.
-// `publish` streams the request body straight into R2 under a name that only the card and path decide, so a new
-// publish replaces the old bytes in place and every address stays the same.
+// Imported files retain two library slots. Ordinary files and mutable sites replace their object in place.
+import type { libraryUpload } from "../kernel/library.ts";
 import { revisionPrefix } from "../kernel/release-store.ts";
 import { isRelativePath } from "@kitshn/core/paths";
 import { RESERVED_UPLOAD_PREFIX, UPLOADS_DIR } from "@kitshn/core/active-site";
@@ -30,7 +30,7 @@ export interface Bucket {
     key: string,
     body: ReadableStream<Uint8Array>,
     options: { readonly httpMetadata: { readonly contentType: string } },
-  ): Promise<unknown>;
+  ): Promise<{ readonly size: number } | null>;
   delete(keys: string | string[]): Promise<void>;
   list(options: { readonly prefix: string; readonly cursor?: string }): Promise<{
     readonly objects: readonly { readonly key: string }[];
@@ -93,6 +93,7 @@ export async function deletePrefix(
 }
 
 export interface FilesConfig {
+  readonly library?: (id: CardId) => ReturnType<typeof libraryUpload>;
   readonly bucket: Bucket;
   readonly cards: CardReader;
   readonly revision?: (cardId: CardId) => string | null;
@@ -102,6 +103,18 @@ export interface FilesConfig {
 
 export function filesPlugin(config: FilesConfig): Plugin {
   const { bucket } = config;
+  // One owner per card through the R2 write or prefix deletion.
+  const pending = new Set<CardId>();
+  async function exclusive<T>(id: CardId, change: () => Promise<T>) {
+    if (pending.has(id))
+      throw new PluginError("refused", "A file change is in progress. Retry after it finishes.");
+    pending.add(id);
+    try {
+      return await change();
+    } finally {
+      pending.delete(id);
+    }
+  }
 
   /** A site card on the edge: a site on a machine keeps its files on that machine (`MachineSiteBackend`). */
   function edgeSite(cardId: CardId) {
@@ -125,12 +138,20 @@ export function filesPlugin(config: FilesConfig): Plugin {
   }
 
   /** The object key of a path on a card: a single-file site has one object and takes no path, a site needs one. */
-  function objectKey(cardId: CardId, path: string | null): string {
-    const { card } = edgeSite(cardId);
+  function destination(
+    cardId: CardId,
+    path: string | null,
+  ): { key: string; file?: string; address?: string } {
+    const { card, data } = edgeSite(cardId);
     const file = siteFile(card);
     if (file !== null) {
       if (path !== null) throw new PluginError("invalid", "A single-file site has one object; send no path.");
-      return `${cardPrefix(cardId)}${checkPath(file)}`;
+      const [hostname] = siteHostnames(data);
+      return {
+        key: `${cardPrefix(cardId)}${checkPath(file)}`,
+        file,
+        ...(hostname ? { address: `https://${hostname}/${encodeURIComponent(file)}` } : {}),
+      };
     }
     if (path === null) throw new PluginError("invalid", "A site card needs the path of the object.");
     // The runtime routes of an Active Site live below `/_kitshn/` and its uploads below `_uploads/`, so no static
@@ -138,7 +159,7 @@ export function filesPlugin(config: FilesConfig): Plugin {
     for (const reserved of [RESERVED_UPLOAD_PREFIX, UPLOADS_DIR])
       if (path.startsWith(reserved) || path.startsWith(`/${reserved}`))
         throw new PluginError("invalid", `A site path may not start with ${reserved}: kitshn keeps it.`);
-    return `${cardPrefix(cardId)}${checkPath(path)}`;
+    return { key: `${cardPrefix(cardId)}${checkPath(path)}` };
   }
 
   const look = (cardLook: "file" | "site", title: string, icon: string) => ({
@@ -191,15 +212,32 @@ export function filesPlugin(config: FilesConfig): Plugin {
           path: Schema.NullOr(Schema.String),
           contentType: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
         }),
-        output: Schema.Struct({ key: Schema.String }),
+        output: Schema.Struct({ key: Schema.String, address: Schema.optionalKey(Schema.String) }),
         ...onCard("control"),
         body: "bytes",
         async run(context, input) {
           if (context.body === null)
             throw new PluginError("invalid", "A publish needs the file as its body.");
-          const key = objectKey(input.cardId, input.path);
-          await bucket.put(key, context.body, { httpMetadata: { contentType: input.contentType } });
-          return { key };
+          const { key, file, address } = destination(input.cardId, input.path);
+          const library = file === undefined ? null : config.library?.(input.cardId);
+          const options = { httpMetadata: { contentType: input.contentType } };
+          if (!library) {
+            await bucket.put(key, context.body, options);
+            return address ? { key, address } : { key };
+          }
+          if (file !== library.fileName)
+            throw new PluginError("invalid", "The file name differs from the library item.");
+          const body = context.body;
+          return exclusive(input.cardId, async () => {
+            const written = await bucket.put(library.key, body, options);
+            if (
+              !written ||
+              destination(input.cardId, null).key !== key ||
+              !library.activate(written.size, input.contentType)
+            )
+              throw new PluginError("invalid", "The library item changed during upload.");
+            return library.address ? { key: library.key, address: library.address } : { key: library.key };
+          });
         },
       }),
       /** `path: null` deletes every object of the card. */
@@ -214,8 +252,8 @@ export function filesPlugin(config: FilesConfig): Plugin {
             edgeSite(input.cardId);
             const prefix = cardPrefix(input.cardId);
             // Active Site uploads live under `_uploads/` with their own DO metadata and 7-day retention.
-            await deletePrefix(bucket, prefix, `${prefix}${UPLOADS_DIR}`);
-          } else await bucket.delete(objectKey(input.cardId, input.path));
+            await exclusive(input.cardId, () => deletePrefix(bucket, prefix, `${prefix}${UPLOADS_DIR}`));
+          } else await bucket.delete(destination(input.cardId, input.path).key);
           return {};
         },
       }),

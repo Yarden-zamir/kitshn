@@ -1,7 +1,9 @@
 // The main Rooms app: the topbar, the Rooms map, the Inbox, the card panel (or the Group Detail panel of a selection),
 // the dialogs, the `⌘K` palette and the toasts. main.tsx gives it the built-in demo source for `?demo=1`, or the Worker source (`callOp` and `/ws`).
 import {
+  CARD_ICON_TYPES,
   GraphError,
+  base64,
   buildGraph,
   cardTarget,
   childrenOf,
@@ -9,6 +11,7 @@ import {
   type CardId,
   type ChangeId,
   type Graph,
+  type KernelCall,
   type Level,
   type MemberId,
   type RoomId,
@@ -86,7 +89,8 @@ import { roomLabel } from "../rooms/MoveTo.tsx";
 import { NewCardDialog } from "../rooms/NewCardDialog.tsx";
 import { NewRoomDialog } from "../rooms/NewRoomDialog.tsx";
 import { memberIcon } from "../rooms/MatrixDiff.tsx";
-import { glyph } from "../rooms/RoomCard.tsx";
+import { SiteCardMark } from "../rooms/CardMark.tsx";
+import { CardIconPicker } from "../rooms/CardIconPicker.tsx";
 import { pauseModeOf, publicCalls } from "../rooms/apply.ts";
 import { accessPending, topbarPending } from "../rooms/pending-actions.ts";
 import { publicGate, kernelGate } from "../rooms/impact.ts";
@@ -240,6 +244,9 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
   const [inboxAsks, setAsks] = useState<readonly AskView[]>([]);
   const [myAsks, setMyAsks] = useState<readonly AskView[]>([]);
   const [toastId, setToastId] = useState<string | null>(null);
+  // One selection can need separate approvals to stage and apply. Retry the exact image reference.
+  const stagedIcons = useRef(new Map<string, string>());
+  const [iconTarget, setIconTarget] = useState<CardId | null>(null);
   const [openCard, setOpenCard] = useState<CardId | null>(null);
   /** The selected cards on the map. 2 or more open the Group Detail panel in the slot of the card panel. */
   const [selection, setSelection] = useState<ReadonlySet<CardId>>(NO_CARDS);
@@ -508,6 +515,65 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
   const topPending = topbarPending(store.actions);
   const shownPanels = PANEL_NAMES.filter((name) => !PANELS[name].admin || snapshot?.admin === true);
   const ready = graph === null || graph instanceof GraphError ? null : graph;
+  const iconCard = iconTarget === null ? undefined : ready?.cards.get(iconTarget);
+  function iconGates(cardId: CardId) {
+    if (!ready || !snapshot) return null;
+    const gate = (call: KernelCall) =>
+      kernelGate(ready, snapshot.viewer, call, now, { complete: snapshot.admin, pauseMode });
+    return {
+      gate: gate({ op: "card.set_data", input: { cardId } }),
+      stageGate: gate({
+        op: "card.stage_icon",
+        input: { cardId, contentType: CARD_ICON_TYPES[0], base64: "" },
+      }),
+    };
+  }
+  const gates = iconCard && iconGates(iconCard.id);
+
+  async function saveIcon(cardId: CardId, viewer: MemberId, choice: string | null | File) {
+    function approvalRequested(message: string): never {
+      store.setNotice(message);
+      throw new Error(message);
+    }
+    let icon: string | null;
+    let retryKey: string | undefined;
+    if (choice instanceof File) {
+      const contentType = CARD_ICON_TYPES.find((type) => type === choice.type);
+      if (!contentType) throw new Error("Choose a PNG, JPEG or WebP.");
+      const bytes = new Uint8Array(await choice.arrayBuffer());
+      const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+      retryKey = JSON.stringify([viewer, cardId, contentType, base64(digest)]);
+      const staged = stagedIcons.current.get(retryKey);
+      if (staged) icon = staged;
+      else {
+        const upload = await store.run("card.stage_icon", {
+          cardId,
+          contentType,
+          base64: base64(bytes),
+        });
+        if (!upload.ok) {
+          if ("askId" in upload)
+            approvalRequested("Upload requested. After approval, save this image again.");
+          throw new Error(upload.error.message);
+        }
+        icon = upload.data?.icon;
+        if (typeof icon !== "string" || !icon.startsWith("image:"))
+          throw new Error("Kitshn did not return an image.");
+        stagedIcons.current.set(retryKey, icon);
+      }
+    } else icon = choice;
+    const result = await store.run("card.set_data", { cardId, icon });
+    if (!result.ok && "askId" in result)
+      approvalRequested(
+        retryKey
+          ? "Approval requested. After approval, save the same file again in this tab."
+          : "Approval requested. After approval, save this choice again.",
+      );
+    if (retryKey && (result.ok || result.error.code === "invalid")) stagedIcons.current.delete(retryKey);
+    if (!result.ok) throw new Error(result.error.message);
+    store.setNotice("Card icon updated.");
+  }
+
   const card = openCard === null ? undefined : ready?.cards.get(openCard);
   /** The critical issues that the map snapshot alone shows, for the Health badge; the view reads the rest. */
   const criticalCount = useMemo(
@@ -755,7 +821,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
         id: `card:${each.id}`,
         group: "Card",
         label: face.title,
-        icon: glyph(face.icon),
+        icon: <SiteCardMark card={each} siteMeta={source.siteMeta} />,
         hint: lookName(lookOf(each)),
         keywords: `${cardLook(each)} ${face.address ?? ""}`,
         run: () => {
@@ -938,6 +1004,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
                 selection={selection}
                 onSelect={selectCards}
                 onOpenCard={openCardPanel}
+                onChangeIcon={setIconTarget}
                 envCheck={source.stores.check}
                 removedApps={removedApps}
                 onDrop={(roomId, taken) => void dropOn(roomId, taken)}
@@ -1134,8 +1201,19 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
                 onClose={toMap}
               />
             )}
+            {iconCard && gates && (
+              <CardIconPicker
+                key={`icon:${iconCard.id}`}
+                card={iconCard}
+                {...gates}
+                siteMeta={source.siteMeta}
+                onClose={() => setIconTarget(null)}
+                onSave={(choice) => saveIcon(iconCard.id, snapshot.viewer, choice)}
+              />
+            )}
             {card && (
               <CardPanel
+                onChangeIcon={() => setIconTarget(card.id)}
                 // One panel per card: its matrix, editors and log stream start fresh for another card.
                 key={card.id}
                 card={card}
@@ -1161,6 +1239,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
             )}
             {selected.length >= 2 && (
               <GroupPanel
+                siteMeta={source.siteMeta}
                 graph={ready}
                 snapshot={snapshot}
                 now={now}
@@ -1370,6 +1449,7 @@ function selectName(input: HTMLInputElement | null) {
 }
 
 interface CardPanelProps {
+  readonly onChangeIcon: () => void;
   readonly onIntegrate: (target: "plugins" | "machine" | "machines") => void;
   readonly card: Card;
   readonly graph: Graph;
@@ -1396,6 +1476,7 @@ interface CardPanelProps {
  * machine, proxy and upload sections.
  */
 function CardPanel({
+  onChangeIcon,
   card,
   graph,
   snapshot,
@@ -1452,6 +1533,24 @@ function CardPanel({
       .kind !== "deny";
   return (
     <OverlayPanel
+      headingIcon={
+        canRename ? (
+          <Tooltip content="Change icon">
+            <button
+              type="button"
+              className="card-heading-icon"
+              aria-label="Change icon"
+              onClick={onChangeIcon}
+            >
+              <SiteCardMark card={card} siteMeta={source.siteMeta} />
+            </button>
+          </Tooltip>
+        ) : (
+          <span className="card-heading-icon" aria-hidden="true">
+            <SiteCardMark card={card} siteMeta={source.siteMeta} />
+          </span>
+        )
+      }
       heading={
         !canRename ? (
           face.title
@@ -1480,7 +1579,9 @@ function CardPanel({
           />
         ) : (
           <Tooltip content="Double-click to rename">
-            <span onDoubleClick={() => editName(true)}>{face.title}</span>
+            <span className="clip" onDoubleClick={() => editName(true)}>
+              {face.title}
+            </span>
           </Tooltip>
         )
       }

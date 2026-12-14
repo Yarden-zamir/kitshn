@@ -1,6 +1,6 @@
 // The Rooms store: the server snapshot, the changes of this tab under way (`actions`, pending-actions.ts), the
 // optimistic view of the few ops that the map draws no pending state for (`useOptimistic`), the session Undo stack,
-// and the live socket. Every op reloads the snapshot, so the Worker stays the source of truth.
+// and the live socket. Every map change reloads the snapshot, so the Worker stays the source of truth.
 import {
   buildGraph,
   isGraphGated,
@@ -385,7 +385,10 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
           // The live events that this run missed are in this load too. Another run under way leaves them to the
           // last run, which loads after its own ops.
           const last = running.current === 1;
-          const stale = results.some((result) => result.ok) || (last && missed.current);
+          // Staging stores bytes only. The later card.set_data changes the map.
+          const stale =
+            results.some((result, index) => result.ok && calls[index]?.name !== "card.stage_icon") ||
+            (last && missed.current);
           if (last) missed.current = false;
           const landedSeq = loadSeq.current;
           const loaded = stale ? await loadLatest() : ({ status: "stale" } as const);

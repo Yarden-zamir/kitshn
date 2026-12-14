@@ -17,7 +17,7 @@ import {
   sizeKey,
 } from "./display.ts";
 import { cardFace } from "./face.ts";
-import { ICON_MODES, SHOW_MODES, type CardDisplay, type Layout } from "./grid.ts";
+import { SHOW_MODES, type CardDisplay, type Layout } from "./grid.ts";
 import { SiteFrame, SiteSummary } from "./SitePreview.tsx";
 import { readyMeta, useSiteMeta, type SiteMetaStore } from "./site-meta.ts";
 
@@ -147,15 +147,6 @@ export function CardDisplaySettings({ graph, card, layout, onLayout, saves }: Ca
       <div className="label">Display</div>
       {hasSite && (
         <>
-          {row(
-            "Icon",
-            <Segmented
-              label="Icon"
-              options={choices(ICON_MODES)}
-              value={display.iconMode ?? "auto"}
-              onChange={(iconMode) => change({ iconMode })}
-            />,
-          )}
           {row(
             "Live preview",
             <Segmented

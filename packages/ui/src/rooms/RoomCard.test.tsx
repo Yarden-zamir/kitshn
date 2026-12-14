@@ -1,8 +1,10 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { CardMark } from "./CardMark.tsx";
+import { writeUiPrefs } from "../lib/prefs.ts";
 import { App } from "../app/App.tsx";
-import { buildGraph, cardTarget, targetKey, type Card, type RoomId } from "@kitshn/core/client";
+import { buildGraph, type Card, type RoomId } from "@kitshn/core/client";
 import { demoGraph, demoRoomsSource } from "./demo.ts";
 import { FolderFace, RESIZE_TIP, folderSlots } from "./RoomCard.tsx";
 import { createSiteMetaStore } from "./site-meta.ts";
@@ -69,6 +71,41 @@ describe("card part tooltips setting", () => {
 });
 
 describe("card tile site display", () => {
+  it("respects explicit choices with automatic favicons off and never calls fallback artwork a website icon", () => {
+    const card = demoGraph(0).cards.find((c) => c.id === "config")!;
+    writeUiPrefs({ favicons: false });
+    const meta = {
+      cardId: card.id,
+      url: "https://example.com",
+      title: null,
+      description: null,
+      ogImage: null,
+      frameable: false,
+      frameReason: null,
+      checkedAt: 2,
+      faviconUrl: "/api/cards/config/favicon",
+    };
+    const mark = (icon: string | null, source: "site" | "fallback" = "site") => (
+      <CardMark card={{ ...card, icon }} meta={{ ...meta, faviconSource: source }} />
+    );
+    const view = render(mark(null));
+    const src = () => view.container.querySelector("img")?.getAttribute("src");
+    expect(src()).toBeUndefined();
+    view.rerender(mark("favicon"));
+    expect(src()).toBe("/api/cards/config/favicon?v=2");
+    view.rerender(mark("favicon", "fallback"));
+    expect(src()).toBeUndefined();
+    view.rerender(<CardMark card={{ ...card, icon: "image:first" }} />);
+    expect(src()).toBe("/api/cards/config/icon?v=image%3Afirst");
+    fireEvent.error(view.container.querySelector("img")!);
+    expect(view.container.querySelector(".icon")).toBeTruthy();
+    view.rerender(<CardMark card={{ ...card, icon: "image:second" }} />);
+    expect(src()).toBe("/api/cards/config/icon?v=image%3Asecond");
+    view.rerender(mark("emoji:🌱"));
+    expect(view.container.textContent).toBe("🌱");
+    view.rerender(mark("symbol:cloud:blue"));
+    expect(view.container.querySelector('.card-symbol[data-color="blue"] .icon')).toBeTruthy();
+  });
   const panel = () => screen.getByRole("dialog", { name: "trek-site" });
   const openTrek = async () => {
     fireEvent.keyDown(tile(/^trek-site/), { key: "Enter" });
@@ -96,9 +133,10 @@ describe("card tile site display", () => {
     await screen.findByRole("region", { name: "Room Sites" });
     await vi.waitFor(() => expect(tile(/^trek-site/).querySelector("img.favicon")).not.toBeNull());
     const display = await openTrek();
-    await userEvent.click(
-      within(display.getByRole("group", { name: "Icon" })).getByRole("button", { name: "Type" }),
-    );
+    await userEvent.click(tile(/^Change icon$/));
+    await userEvent.click(tile(/^Built-in symbol/));
+    await userEvent.click(tile(/^Save icon$/));
+    await vi.waitFor(() => expect(screen.queryByRole("dialog", { name: "Card icon" })).toBeNull());
     expect(tile(/^trek-site/).querySelector("img.favicon")).toBeNull();
 
     expect(tile(/^trek-site/).querySelector("iframe")).toBeNull();
@@ -125,7 +163,7 @@ describe("Folder face", () => {
   it("fills the density slots of its footprint, and the last slot counts the cards that do not fit", () => {
     expect([1, 2, 3].map(folderSlots)).toEqual([1, 3, 4]);
     const { container } = render(
-      <FolderFace room={folder} cards={cards} w={2} h={1} siteMeta={emptySiteMeta()} display={{}} />,
+      <FolderFace room={folder} cards={cards} w={2} h={1} siteMeta={emptySiteMeta()} />,
     );
     const slots = [...container.querySelectorAll<HTMLElement>(".folder-slot")];
     expect(slots.map((slot) => slot.dataset.folderCard ?? slot.textContent)).toEqual([
@@ -137,17 +175,17 @@ describe("Folder face", () => {
 
   it("shows the 2×2 preview and the count at 1×1", () => {
     const { container } = render(
-      <FolderFace room={folder} cards={cards} w={1} h={1} siteMeta={emptySiteMeta()} display={{}} />,
+      <FolderFace room={folder} cards={cards} w={1} h={1} siteMeta={emptySiteMeta()} />,
     );
     expect(container.querySelector(".folder-slots")).toBeNull();
     expect(container.querySelector(".folder-mini")).toBeTruthy();
     expect(container.querySelector(".folder-count")?.textContent).toBe("5");
   });
 
-  it("renders site favicons in 1×1 previews, larger slots and overflow previews, and respects iconMode: type", () => {
+  it("renders site favicons in 1×1 previews, larger slots and overflow previews, and respects a built-in override", () => {
     const siteCards: Card[] = [
       g.cards.get("trek-site" as Card["id"])!,
-      g.cards.get("riffle" as Card["id"])!,
+      { ...g.cards.get("riffle" as Card["id"])!, icon: "builtin" },
       g.cards.get("docs" as Card["id"])!,
       g.cards.get("studio" as Card["id"])!,
     ];
@@ -201,14 +239,8 @@ describe("Folder face", () => {
       },
     ]);
 
-    const display = {
-      [targetKey(cardTarget("riffle" as Card["id"]))]: { iconMode: "type" as const },
-    };
-
-    // 1×1 mini 2×2 grid: trek-site and docs show favicons, riffle uses its type glyph (iconMode: "type").
-    const mini = render(
-      <FolderFace room={folder} cards={siteCards} w={1} h={1} siteMeta={siteMeta} display={display} />,
-    );
+    // 1×1 mini 2×2 grid: trek-site and docs show favicons, riffle uses its type glyph (built-in override).
+    const mini = render(<FolderFace room={folder} cards={siteCards} w={1} h={1} siteMeta={siteMeta} />);
     const miniFavicons = [...mini.container.querySelectorAll<HTMLImageElement>(".folder-mini img.favicon")];
     expect(miniFavicons.map((img) => img.src)).toEqual([
       "https://trek.example.com/favicon.ico",
@@ -217,10 +249,8 @@ describe("Folder face", () => {
     mini.unmount();
 
     // 2×1 folder (capacity 3 -> 2 direct slots + 1 overflow mini for docs & studio):
-    // trek-site shows its favicon in its slot, riffle obeys iconMode: "type", and docs shows its favicon in "+2".
-    const wide = render(
-      <FolderFace room={folder} cards={siteCards} w={2} h={1} siteMeta={siteMeta} display={display} />,
-    );
+    // trek-site shows its favicon in its slot, riffle obeys built-in override, and docs shows its favicon in "+2".
+    const wide = render(<FolderFace room={folder} cards={siteCards} w={2} h={1} siteMeta={siteMeta} />);
     const trekSlot = wide.container.querySelector('[data-folder-card="trek-site"]');
     const riffleSlot = wide.container.querySelector('[data-folder-card="riffle"]');
     const moreSlot = wide.container.querySelector(".folder-slot.more");

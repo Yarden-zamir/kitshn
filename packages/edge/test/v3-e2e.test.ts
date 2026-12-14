@@ -237,6 +237,39 @@ async function addSecondMachine() {
 beforeEach(() => stubAccessCerts());
 
 describe("demo map and per-viewer state", () => {
+  it("serves the chosen JPEG icon only to signed-in card viewers", async () => {
+    await state("dev");
+    const cardId = "my-secrets";
+    const pixel =
+      "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAMCAgICAgMCAgIDAwMDBAYEBAQEBAgGBgUGCQgKCgkICQkKDA8MCgsOCwkJDRENDg8QEBEQCgwSExIQEw8QEBD/2wBDAQMDAwQDBAgEBAgQCwkLEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBD/wAARCAABAAEDAREAAhEBAxEB/8QAFAABAAAAAAAAAAAAAAAAAAAACP/EABQQAQAAAAAAAAAAAAAAAAAAAAD/xAAVAQEBAAAAAAAAAAAAAAAAAAAHCf/EABQRAQAAAAAAAAAAAAAAAAAAAAD/2gAMAwEAAhEDEQA/ADoDFU3/2Q==";
+    // Pad the JPEG with two comment segments to test the exact byte boundary.
+    const jpeg = atob(pixel);
+    const comment = (size: number) =>
+      "\xff\xfe" +
+      String.fromCharCode((size - 2) >> 8, (size - 2) & 255) +
+      "\xff\xc0\x00\x00\x00\x00\x00\x00\xff\xda" +
+      "a".repeat(size - 14);
+    const padded = (size: number) =>
+      btoa(jpeg.slice(0, 2) + comment(50000) + comment(size - 50000 - jpeg.length) + jpeg.slice(2));
+    const stage = (base64: string) =>
+      op("owner", "card.stage_icon", { cardId, contentType: "image/jpeg", base64 });
+    expect((await stage(btoa("\xff\xd8" + comment(50) + "\xff\xd9"))).status).toBe(400);
+    const emptyScan = jpeg.slice(0, jpeg.indexOf("\xff\xda") + 14) + "\xff\xd9";
+    expect((await stage(btoa(emptyScan))).status).toBe(400);
+    expect((await stage(padded(102401))).status).toBe(400);
+    const base64 = padded(102400);
+    const staged = await stage(base64);
+    expect(staged.status).toBe(200);
+    const { icon } = staged.body.data as { icon: string };
+    expect((await op("owner", "card.set_data", { cardId, icon })).status).toBe(200);
+    const path = "/api/cards/my-secrets/icon?v=" + encodeURIComponent(icon);
+    expect((await worker.fetch(new Request("https://" + HOST + path), v3Env)).status).toBe(401);
+    expect((await send("partner", path)).status).toBe(404);
+    const image = await send("owner", path);
+    expect(image.headers.get("content-type")).toBe("image/jpeg");
+    expect((await image.arrayBuffer()).byteLength).toBe(102400);
+  });
+
   it("seeds the demo map on localhost and shows the owner the whole graph", async () => {
     const owner = await state("dev");
     expect(owner.rooms.map((room) => room.id).sort()).toEqual(
@@ -1632,7 +1665,11 @@ describe("CLI passkey login", () => {
     const approve = (code: string, csrf: string, email = "owner@example.com") =>
       call(PASSKEY_AUD, email, `/op/passkey/cli?code=${encodeURIComponent(code)}`, {
         method: "POST",
-        headers: { "content-type": "application/x-www-form-urlencoded" },
+        headers: {
+          origin: `https://${HOST}`,
+          "sec-fetch-site": "same-origin",
+          "content-type": "application/x-www-form-urlencoded",
+        },
         body: new URLSearchParams({ code, csrf }).toString(),
       });
     const csrfOf = (html: string) => /name="csrf" value="([^"]+)"/.exec(html)?.[1] ?? "";
@@ -1661,6 +1698,7 @@ describe("CLI passkey login", () => {
     expect(shown.headers.get("content-security-policy")).toContain("base-uri 'none'");
     expect(shown.headers.get("x-content-type-options")).toBe("nosniff");
     expect(shown.headers.get("x-frame-options")).toBe("DENY");
+    expect(shown.headers.get("referrer-policy")).toBe("strict-origin");
     const html = await shown.text();
     expect(html).toContain(handoff.userCode);
     expect(html).toContain("owner@example.com");

@@ -39,6 +39,42 @@ const cards = cardsOf(
 const body = (text: string) => new Response(text).body!;
 
 describe("files", () => {
+  it("refuses a second writer and deletion while an imported file slot is in use", async () => {
+    const { bucket } = fakeBucket();
+    const gate = Promise.withResolvers<void>();
+    const started = Promise.withResolvers<void>();
+    const files = filesPlugin({
+      cards,
+      bucket: {
+        ...bucket,
+        async put() {
+          started.resolve();
+          await gate.promise;
+          return { size: 2 };
+        },
+      },
+      library: () => ({
+        fileName: "report.pdf",
+        key: "files/f1/report.pdf.1",
+        address: "https://files.example.com/report/report.pdf",
+        activate: () => true,
+      }),
+    });
+    const input = { cardId: "f1", path: null, contentType: "application/pdf" };
+    const publish = () => callPlugin(files, "files.publish", input, { body: body("v1") });
+    const first = publish();
+    await started.promise;
+    try {
+      await expect(publish()).rejects.toMatchObject({ code: "refused" });
+      await expect(callPlugin(files, "files.delete", { cardId: "f1", path: null })).rejects.toMatchObject({
+        code: "refused",
+      });
+    } finally {
+      gate.resolve();
+    }
+    await expect(first).resolves.toMatchObject({ key: "files/f1/report.pdf.1" });
+  });
+
   it("streams a publish into R2 under a stable name, and a second publish replaces it in place", async () => {
     const { objects, bucket } = fakeBucket();
     const files = filesPlugin({ bucket, cards });

@@ -280,6 +280,38 @@ it("reuses the graph without retaining a rolled-back grant or skipping a cascade
   }));
 
 describe("migrateV3", () => {
+  it("preserves legacy icon values and allows text choices without a blob", () =>
+    withDbAt(17, (sql, storage) => {
+      store.putBlob(sql, { id: "old", contentType: "image/png", bytes: new Uint8Array([1]).buffer });
+      putCard(sql, { ...fixture("app"), icon: "old" });
+      for (const id of ["type", "website", "ignored", "auto"]) putCard(sql, fixture(id));
+      sql.exec(
+        "INSERT INTO ui_layout VALUES ('map',?)",
+        JSON.stringify({
+          display: {
+            "card:app": { iconMode: "type" },
+            "card:type": { iconMode: "type" },
+            "card:website": { iconMode: "favicon" },
+            "card:ignored": "text",
+            "card:auto": { iconMode: "auto" },
+          },
+        }),
+      );
+      expect(() => sql.exec("UPDATE cards SET icon='builtin' WHERE id='app'")).toThrow("FOREIGN KEY");
+      migrateV3(storage);
+      expect(getCard(sql, "app")?.icon).toBe("old");
+      expect(["type", "website", "ignored", "auto"].map((id) => getCard(sql, id)?.icon)).toEqual([
+        "builtin",
+        "favicon",
+        null,
+        null,
+      ]);
+      sql.exec("UPDATE cards SET icon='builtin' WHERE id='app'");
+      expect(getCard(sql, "app")?.icon).toBe("builtin");
+      expect(store.getBlob(sql, "old")?.bytes.byteLength).toBe(1);
+      expect(sql.exec("PRAGMA foreign_key_check").toArray()).toEqual([]);
+    }));
+
   it("indexes existing Undo links, failures and terminal deliveries without scanning unrelated rows", () =>
     withDbAt(16, (sql, storage) => {
       putMember(sql, leaf("ana"));

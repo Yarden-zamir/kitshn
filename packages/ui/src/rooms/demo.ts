@@ -9,6 +9,7 @@ import {
   GraphError,
   buildGraph,
   leavesOf,
+  unbase64,
   type Card,
   type CardId,
   type ChangeId,
@@ -253,6 +254,8 @@ export function demoGraph(now: number): GraphInput {
         placeId: PLACE_EDGE_ID,
         capabilities: {
           workload: { driver: "site", status: "online", address: "trek.example.com" },
+          "external:camera": { icon: "📷" },
+          "external:journal": { icon: "📔" },
           // An Active Site, so the Active Site tab shows each of its sections (demo-site.ts).
           data: DEMO_ACTIVE as unknown as JsonObject,
         },
@@ -1118,6 +1121,11 @@ export function demoRoomsSource({
       return { ok: true, data: { paused: paused() } };
     }
     if (paused()) return refuse("paused", "kitshn is paused. Resume to change the map.");
+    if (call.name === "card.stage_icon") {
+      const { base64, contentType } = call.input;
+      const image = new Blob([unbase64(base64)], { type: contentType });
+      return { ok: true, data: { icon: "image:" + URL.createObjectURL(image) } };
+    }
     if (call.name === "organize.createRoomAndMove") {
       const { cards, parentRoomId, wires } = call.input;
       return organize(
