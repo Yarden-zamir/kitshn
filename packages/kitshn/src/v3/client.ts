@@ -91,6 +91,20 @@ function toAnswer(value: unknown): OpAnswer | null {
   return null;
 }
 
+// A login store can be waiting on the system keychain when an approval wait ends.
+async function callHeaders(headers: Credentials, passkey: boolean, signal?: AbortSignal) {
+  if (!signal) return headers({ passkey });
+  signal.throwIfAborted();
+  const aborted = Promise.withResolvers<never>();
+  const onAbort = () => aborted.reject(signal.reason);
+  signal.addEventListener("abort", onAbort, { once: true });
+  try {
+    return await Promise.race([headers({ passkey }), aborted.promise]);
+  } finally {
+    signal.removeEventListener("abort", onAbort);
+  }
+}
+
 /**
  * A client of the kitshn at `server`. `headers` gives the credentials of each call. `defaults` go with every call, so
  * the `--intent` and `--passkey` of a command reach each op that it calls; a call's own options win.
@@ -106,7 +120,7 @@ export function opClient(
 
   async function call(name: string, input: unknown, own: CallOptions = {}): Promise<OpAnswer> {
     const options = { ...defaults, ...own };
-    const authHeaders = await headers({ passkey: options.passkey ?? false });
+    const authHeaders = await callHeaders(headers, options.passkey ?? false, options.signal);
     const oidc = isOidc(authHeaders);
     const url = new URL(opPath(name, options.passkey, oidc), server);
     const requestId = requestIdOf(name, input, options.requestId);

@@ -20,6 +20,18 @@ const answer = (status: number, body: string) => new Response(body, { status });
 const page = "<!DOCTYPE html><title>502 Bad Gateway</title>";
 
 describe("asset upload (K-805)", () => {
+  it("refuses changed bytes under an approved hash before sending a bucket", async () => {
+    using folder = site();
+    using send = vi.spyOn(globalThis, "fetch").mockResolvedValue(answer(200, '{"success":true}'));
+    await expect(
+      uploadAssets(folder.dir, async (manifest) => {
+        writeFileSync(join(folder.dir, "index.html"), "<p>no</p>");
+        return folder.open(manifest);
+      }),
+    ).rejects.toThrow("index.html changed");
+    expect(send).not.toHaveBeenCalled();
+  });
+
   it("tries a failed bucket again after 5 s, then 15 s, and goes on when it lands", async () => {
     using folder = site();
     const fetch = vi
