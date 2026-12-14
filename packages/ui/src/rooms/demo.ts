@@ -9,6 +9,7 @@ import {
   GraphError,
   buildGraph,
   leavesOf,
+  unbase64,
   type Card,
   type CardId,
   type ChangeId,
@@ -1118,6 +1119,11 @@ export function demoRoomsSource({
       return { ok: true, data: { paused: paused() } };
     }
     if (paused()) return refuse("paused", "kitshn is paused. Resume to change the map.");
+    if (call.name === "card.stage_icon") {
+      const { base64, contentType } = call.input;
+      const image = new Blob([unbase64(base64)], { type: contentType });
+      return { ok: true, data: { icon: "image:" + URL.createObjectURL(image) } };
+    }
     if (call.name === "organize.createRoomAndMove") {
       const { cards, parentRoomId, wires } = call.input;
       return organize(
@@ -1377,9 +1383,6 @@ export function demoRoomsSource({
         return found ? cardFace(found).address : null;
       }, wait),
     ),
-    async stageIcon(_cardId, file) {
-      return "image:" + URL.createObjectURL(file);
-    },
     async upload() {
       // The demo keeps no bytes: the card shows the upload state, and the panel previews the file locally.
       await wait();

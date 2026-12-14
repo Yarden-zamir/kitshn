@@ -1,7 +1,9 @@
 // The main Rooms app: the topbar, the Rooms map, the Inbox, the card panel (or the Group Detail panel of a selection),
 // the dialogs, the `⌘K` palette and the toasts. main.tsx gives it the built-in demo source for `?demo=1`, or the Worker source (`callOp` and `/ws`).
 import {
+  CARD_ICON_TYPES,
   GraphError,
+  base64,
   buildGraph,
   cardTarget,
   childrenOf,
@@ -232,6 +234,14 @@ function graphOf(input: Parameters<typeof buildGraph>[0]): Graph | GraphError {
     if (error instanceof GraphError) return error;
     throw error;
   }
+}
+
+function iconBase64(bytes: Uint8Array): string {
+  // base64 spreads its input into fromCharCode. Split on triples so only the last chunk gets padding.
+  const chunk = 3 * 8192;
+  let encoded = "";
+  for (let i = 0; i < bytes.length; i += chunk) encoded += base64(bytes.subarray(i, i + chunk));
+  return encoded;
 }
 
 export function App({ demo, source }: { readonly demo: boolean; readonly source: RoomsSource }) {
@@ -525,7 +535,10 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
       ? kernelGate(
           ready,
           snapshot.viewer,
-          { op: "card.stage_icon", input: { cardId: iconCard.id, contentType: "image/png", base64: "" } },
+          {
+            op: "card.stage_icon",
+            input: { cardId: iconCard.id, contentType: CARD_ICON_TYPES[0], base64: "" },
+          },
           now,
           {
             complete: snapshot.admin,
@@ -533,6 +546,50 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
           },
         )
       : null;
+  async function saveIcon(cardId: CardId, viewer: MemberId, choice: string | null | File) {
+    function approvalRequested(message: string): never {
+      store.setNotice(message);
+      throw new Error(message);
+    }
+    let icon: string | null;
+    let retryKey: string | undefined;
+    if (choice instanceof File) {
+      const contentType = CARD_ICON_TYPES.find((type) => type === choice.type);
+      if (!contentType) throw new Error("Choose a PNG, JPEG or WebP.");
+      const bytes = new Uint8Array(await choice.arrayBuffer());
+      const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+      retryKey = JSON.stringify([viewer, cardId, contentType, base64(digest)]);
+      const staged = stagedIcons.current.get(retryKey);
+      if (staged) icon = staged;
+      else {
+        const upload = await store.run("card.stage_icon", {
+          cardId,
+          contentType,
+          base64: iconBase64(bytes),
+        });
+        if (!upload.ok) {
+          if ("askId" in upload)
+            approvalRequested("Upload requested. After approval, save this image again.");
+          throw new Error(upload.error.message);
+        }
+        icon = upload.data?.icon;
+        if (typeof icon !== "string" || !icon.startsWith("image:"))
+          throw new Error("Kitshn did not return an image.");
+        stagedIcons.current.set(retryKey, icon);
+      }
+    } else icon = choice;
+    const result = await store.run("card.set_data", { cardId, icon });
+    if (!result.ok && "askId" in result)
+      approvalRequested(
+        retryKey
+          ? "Approval requested. After approval, save the same file again in this tab."
+          : "Approval requested. After approval, save this choice again.",
+      );
+    if (retryKey && (result.ok || result.error.code === "invalid")) stagedIcons.current.delete(retryKey);
+    if (!result.ok) throw new Error(result.error.message);
+    store.setNotice("Card icon updated.");
+  }
+
   const card = openCard === null ? undefined : ready?.cards.get(openCard);
   /** The critical issues that the map snapshot alone shows, for the Health badge; the view reads the rest. */
   const criticalCount = useMemo(
@@ -1168,32 +1225,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
                 stageGate={stageGate}
                 siteMeta={source.siteMeta}
                 onClose={() => setIconTarget(null)}
-                onSave={async (choice) => {
-                  let icon: string | null;
-                  let retryKey: string | undefined;
-                  if (choice instanceof File) {
-                    const digest = new Uint8Array(
-                      await crypto.subtle.digest("SHA-256", await choice.arrayBuffer()),
-                    );
-                    retryKey = JSON.stringify([snapshot.viewer, iconCard.id, choice.type, digest.join(".")]);
-                    icon =
-                      stagedIcons.current.get(retryKey) ??
-                      (await source.stageIcon(iconCard.id, choice, stageGate.kind === "passkey"));
-                    stagedIcons.current.set(retryKey, icon);
-                  } else icon = choice;
-                  const result = await store.run("card.set_data", { cardId: iconCard.id, icon });
-                  if (!result.ok && "askId" in result) {
-                    const message = retryKey
-                      ? "Approval requested. After approval, save the same file again in this tab."
-                      : "Approval requested. After approval, save this choice again.";
-                    store.setNotice(message);
-                    throw new Error(message);
-                  }
-                  if (retryKey && (result.ok || result.error.code === "invalid"))
-                    stagedIcons.current.delete(retryKey);
-                  if (!result.ok) throw new Error(result.error.message);
-                  store.setNotice("Card icon updated.");
-                }}
+                onSave={(choice) => saveIcon(iconCard.id, snapshot.viewer, choice)}
               />
             )}
             {card && (
