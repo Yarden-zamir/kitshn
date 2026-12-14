@@ -433,6 +433,8 @@ export type ActiveSite = {
         readonly delete?: "view" | "use" | "control" | "author" | "author | control" | "none";
       };
       readonly indexes?: ReadonlyArray<string>;
+      readonly createRateLimit?: false | { readonly max: number; readonly windowSec: number };
+      readonly maxCreateBodyBytes?: number;
     };
   };
   readonly queries?: {

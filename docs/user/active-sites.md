@@ -9,7 +9,7 @@ An Active Site is a `site` card with a small backend at `/_kitshn/*` on its own 
 - Cloudflare Access signs people in, as on every kitshn card. The Wires of the card decide the level of each caller: `view`, `use` or `control`.
 - A caller is a principal. When an identity Member (an account) holds your email login and your phone token, both leaves are the same principal. Rows that you add on your phone are yours on your laptop too, and `:me` in a query is the same.
 - The built-in Member `everyone` stands for anonymous visitors:
-  - `everyone` with `view`: anyone reads. Members with a `use` Wire sign in at `/_kitshn/login` to write; `kitshn.login()` sends them there. A Wire that needs a passkey, such as the owner's Wire on the Room kitshn, also needs a passkey login: `/_kitshn/login` sends such a writer on to `/_kitshn/login/passkey`. A passkey login lasts 24 hours for the site's own routes (op buttons whose target Wire needs a passkey still require `/op/passkey` on the map). `kitshn.logout()` (`/_kitshn/logout`) signs out.
+  - `everyone` with `view`: anyone can read public data and submit rows where `rules.create` is `"view"`. For writes that need `use`, Members with a `use` Wire sign in at `/_kitshn/login`. `kitshn.login()` sends them there. A Wire that needs a passkey, such as the owner's Wire on the Room kitshn, also needs a passkey login: `/_kitshn/login` sends such a writer on to `/_kitshn/login/passkey`. A passkey login lasts 24 hours for the site's own routes (op buttons whose target Wire needs a passkey still require `/op/passkey` on the map). `kitshn.logout()` (`/_kitshn/logout`) signs out.
   - `everyone` with `use`: anyone writes. An anonymous visitor has no principal, so `author` rules and personal keys (`kv/me/*`) never match them.
   - No `everyone` Wire: the whole host is private behind Access.
 - `kitshn deploy` stages the files and activates the Active Site fields with the same release. A recipe with no Active Site field leaves the config of the card as it is.
@@ -37,7 +37,26 @@ Put the features on `site()` next to `output`. Every field is optional.
 
 `kitshn check` checks the fields with the same schema as the Worker, plus the rules that need no map: a cron names a hook of the site, an inbound webhook writes a collection of the site, and a kv target needs `kv: true`. The Worker checks the rest when planning and activating a release or running `site.configure`. It checks that each card, store and Member exists.
 
-`site.configure` needs `control` on the site. A hook or an inbound webhook also needs `use` on each card and store that it reads. For an op button, `site.configure` checks `use` on the target card, and at each press the Member who configured the button must hold the button's op outright (with no Ask and no passkey). kitshn records who configured them; a delivery or button stops when that Member loses the access. A release needs the same grants. Missing grants fail the deploy (exit 1). If a Wire carries `asks`, the deploy waits for approval (exit 3) before publishing files. You can also turn on or edit every Active Site feature directly from the **Active Site** tab of a `site` card on the map.
+`site.configure` needs `control` on the site. A hook or an inbound webhook also needs `use` on each card and store that it reads. For an op button, `site.configure` checks `use` on the target card, and at each press the Member who configured the button must hold the button's op outright (with no Ask and no passkey). kitshn records who configured them; a delivery or button stops when that Member loses the access. A release needs the same grants. Missing grants fail the deploy (exit 1). If a Wire carries `asks`, the deploy waits for approval (exit 3) before publishing files. Use the **Active Site** tab of a `site` card to edit row rules and indexes. Set collection limits in the recipe or with `site.configure`.
+
+For a public form, give `everyone` only `view`. This recipe lets guests submit requests. Only callers with `control` can list or read them.
+
+```ts
+site({
+  output: "public",
+  collections: {
+    requests: {
+      rules: { create: "view", read: "control", update: "control", delete: "control" },
+      createRateLimit: { max: 3, windowSec: 60 },
+      maxCreateBodyBytes: 4096,
+    },
+  },
+});
+```
+
+- Each visitor gets 3 attempts per 60 seconds. All visitors together get ten times that limit per collection. A visitor is a principal or, for guests, an IP address (one IPv6 /64 counts as one address).
+- Authorized `POST` attempts count before the body check, including requests with `?id=`. Excess attempts return 429 with `Retry-After`. Counters live in memory and can reset on restart or eviction. Omit `createRateLimit` or set it to `false` for no rate limit.
+- `maxCreateBodyBytes` caps the request body in bytes, up to 256 KiB. Larger bodies return 413. Both settings apply only to direct collection creates. Edits and inbound webhooks keep their own limits.
 
 To disable an Active Site from its recipe after removing all other Active Site fields, keep `state: false` (a plain `site({ output })` with no Active Site fields keeps the current configuration) or use **Turn off Active Site** on the map.
 

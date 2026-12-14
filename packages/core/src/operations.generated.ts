@@ -1045,6 +1045,8 @@ export type AdapterOperations = {
                 readonly delete?: "view" | "use" | "control" | "author" | "author | control" | "none";
               };
               readonly indexes?: globalThis.ReadonlyArray<string>;
+              readonly createRateLimit?: false | { readonly max: number; readonly windowSec: number };
+              readonly maxCreateBodyBytes?: number;
             };
           };
           readonly queries?: {
@@ -1160,6 +1162,8 @@ export type AdapterOperations = {
                 readonly delete?: "view" | "use" | "control" | "author" | "author | control" | "none";
               };
               readonly indexes?: globalThis.ReadonlyArray<string>;
+              readonly createRateLimit?: false | { readonly max: number; readonly windowSec: number };
+              readonly maxCreateBodyBytes?: number;
             };
           };
           readonly queries?: {
@@ -1274,6 +1278,8 @@ export type AdapterOperations = {
                 readonly delete?: "view" | "use" | "control" | "author" | "author | control" | "none";
               };
               readonly indexes?: globalThis.ReadonlyArray<string>;
+              readonly createRateLimit?: false | { readonly max: number; readonly windowSec: number };
+              readonly maxCreateBodyBytes?: number;
             };
           };
           readonly queries?: {
@@ -1495,6 +1501,8 @@ export type AdapterOperations = {
               readonly delete?: "view" | "use" | "control" | "author" | "author | control" | "none";
             };
             readonly indexes?: globalThis.ReadonlyArray<string>;
+            readonly createRateLimit?: false | { readonly max: number; readonly windowSec: number };
+            readonly maxCreateBodyBytes?: number;
           };
         };
         readonly queries?: {

@@ -542,7 +542,8 @@ describe("kitshn deploy", () => {
   });
 
   it("binds the Active Site config before upload and preserves omitted settings", async () => {
-    const active = `state: true, live: true, collections: { todos: {} }`;
+    const todos = { createRateLimit: { max: 3, windowSec: 60 }, maxCreateBodyBytes: 4096 };
+    const active = `state: true, live: true, collections: { todos: ${JSON.stringify(todos)} }`;
     files({
       "kitshn.recipe.ts": recipe(
         `{ board: site({ card: "board", output: "dist", ${active} }), docs: site({ card: "docs", output: "dist" }) }`,
@@ -556,7 +557,7 @@ describe("kitshn deploy", () => {
     expect(requests[0]?.input).toMatchObject({
       cardId: "board",
       manifest: {
-        active: { state: true, live: true, collections: { todos: {} } },
+        active: { state: true, live: true, collections: { todos } },
         files: [{ path: "index.html", sha256: expect.stringMatching(/^[0-9a-f]{64}$/) }],
       },
     });
