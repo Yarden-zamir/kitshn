@@ -129,6 +129,20 @@ describe("deriveAppCardId", () => {
 });
 
 describe("findCardByRepoKey", () => {
+  it("ignores preview links even when only the preview has release metadata", () => {
+    const workload = { driver: "site", repoId: "42", appKey: "site" };
+    const preview = toCard(
+      storeCard("preview", {
+        roomId: room.id,
+        capabilities: { workload },
+        links: [{ relation: "preview_of", toCardId: "original", config: { pr: 7 } }],
+      }),
+    );
+    const original = toCard(storeCard("original", { roomId: room.id, capabilities: { workload } }));
+    expect(findCardByRepoKey(graphOf(preview, original), "42", "site")).toBe("original");
+    expect(findCardByRepoKey(graphOf(preview), "42", "site")).toBeNull();
+  });
+
   it("finds a card by repo id and app key, so a renamed repo keeps its card", () => {
     const graph = graphOf(
       card("old-name-prod", "cf-app", { repoId: "42", appKey: "app" }),
