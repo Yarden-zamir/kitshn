@@ -13,7 +13,7 @@ import { INPUT_HEADER } from "../src/v3/kernel/do.ts";
 import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
 import { writeDevices } from "../src/v3/kernel/parity.ts";
 import { secretsKey, writeSecret } from "../src/v3/kernel/secrets.ts";
-import { personalScope, type ActiveConfig } from "@kitshn/core/active-site";
+import { HOOK_TOTAL_FACTOR, personalScope, type ActiveConfig } from "@kitshn/core/active-site";
 import { connectText, fingerprintOf, newMachineKey, signText } from "@kitshn/core/machine";
 import worker, { type V3Env } from "../src/v3/worker.ts";
 import type { SiteDO } from "../src/v3/site/do.ts";
@@ -1024,6 +1024,32 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const rows = (body: Record<string, unknown>) => body["rows"] as Array<Record<string, unknown>>;
 
 describe("an Active Site collection", () => {
+  it("limits creation per visitor and collection, while edits and other collections stay available", async () => {
+    const requests = {
+      rules: { create: "view" },
+      createRateLimit: { max: 1, windowSec: 90 },
+      maxCreateBodyBytes: 2,
+    } as const;
+    const { host, emails } = await board("rows-limit", {
+      collections: { requests, other: requests, free: { createRateLimit: false, maxCreateBodyBytes: 10 } },
+    });
+    const path = "/_kitshn/data/requests";
+    expect((await write(host, path + "?id=first", emails.ana, "POST", {})).status).toBe(201);
+    const limited = await write(host, path, emails.anaPhone, "POST", {});
+    expect([limited.status, limited.headers.get("retry-after")]).toEqual([429, "90"]);
+    const guest = (n: number) => write(host, path, null, "POST", {}, { "cf-connecting-ip": `192.0.2.${n}` });
+    for (let i = 1; i < HOOK_TOTAL_FACTOR; i++) expect((await guest(i)).status).toBe(201);
+    expect((await guest(HOOK_TOTAL_FACTOR)).status).toBe(429);
+    expect(rows((await json(await visit(host, path, null))).body)).toHaveLength(HOOK_TOTAL_FACTOR);
+    expect((await write(host, path + "/first", emails.ana, "PATCH", { title: "edited" })).status).toBe(200);
+    expect((await write(host, path + "/first", emails.ana, "DELETE")).status).toBe(204);
+    expect((await write(host, "/_kitshn/data/other", emails.ana, "POST", {})).status).toBe(201);
+    const submit = (x: string) => write(host, "/_kitshn/data/free", emails.ana, "POST", { x });
+    expect((await submit("€")).status).toBe(413);
+    expect((await submit("é")).status).toBe(201);
+    expect((await submit("é")).status).toBe(201);
+  });
+
   it("creates, lists, patches and deletes rows under its rules, with ETag and If-Match", async () => {
     const { host, emails, identity, leaves } = await board("rows", {
       collections: { notes: { indexes: ["tag", "priority"] } },

@@ -7,7 +7,15 @@ export const testConfig = {
   kv: true,
   live: true,
   uploads: { enabled: true },
-  collections: { notes: { rules: { create: "control" } }, locked: { rules: { create: "none" } } },
+  collections: {
+    notes: { rules: { create: "control" } },
+    locked: { rules: { create: "none" }, createRateLimit: { max: 1, windowSec: 60 } },
+    requests: {
+      rules: { create: "view" },
+      createRateLimit: { max: 2, windowSec: 60 },
+      maxCreateBodyBytes: 2,
+    },
+  },
   queries: { staff: { level: "control", sql: "SELECT 1 AS one" } },
 } satisfies ActiveConfig;
 
@@ -26,15 +34,19 @@ export async function checkSite(
   const { identity, level, denied } = scenario;
   const owner = level === "control";
   const use = owner || level === "use";
-  const call = async (path: string, status: number, method = "GET") => {
+  const call = async (path: string, status: number, method = "GET", body = "{}") => {
     const response = await send(
       "/_kitshn/" + path,
       method === "GET"
         ? {}
         : {
             method,
-            headers: { "x-kitshn-requested": "1", "content-type": "application/json", "content-length": "2" },
-            body: "{}",
+            headers: {
+              "x-kitshn-requested": "1",
+              "content-type": "application/json",
+              "content-length": String(new TextEncoder().encode(body).length),
+            },
+            body,
           },
     );
     expect(response.status, identity + " " + method + " " + path).toBe(status);
@@ -50,7 +62,16 @@ export async function checkSite(
   await call("state", use ? 200 : denied, "PUT");
   await call("kv/me/draft", use ? 200 : denied, "PUT");
   await call("data/notes", owner ? 201 : denied, "POST");
-  await call("data/locked", denied, "POST");
+  // The create rule must still refuse the second request before the one-attempt limit applies.
+  for (let i = 0; i < 2; i++) await call("data/locked", denied, "POST");
+  if (identity === "anonymous") {
+    await call("data/requests?id=large", 413, "POST", "{ }");
+    await call("data/requests", 201, "POST");
+    expect(await call("data/requests?id=next", 429, "POST")).toMatchObject({
+      error: { code: "rate-limited" },
+    });
+    expect(await call("data/requests", 200)).toMatchObject({ rows: [{ data: {} }] });
+  }
   const answer = await call("query/staff", owner ? 200 : denied);
   if (owner) expect(answer).toEqual({ rows: [{ one: 1 }], truncated: false });
   await call("uploads", use ? 201 : denied, "POST");

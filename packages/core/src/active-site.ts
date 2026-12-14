@@ -226,6 +226,8 @@ export const MAX_QUERY_PARAM_CHARS = 4096;
 /** A named query answers at most this many rows, with `truncated: true` past it. */
 export const MAX_QUERY_ROWS = 500;
 export const MAX_ROWS_PER_COLLECTION = 10_000;
+/** The largest stored value or row, in UTF-8 bytes of its JSON. */
+export const MAX_VALUE_BYTES = 256 * 1024;
 export const MAX_WHERE_FILTERS = 8;
 export const MAX_LIST_LIMIT = 200;
 export const DEFAULT_LIST_LIMIT = 50;
@@ -272,6 +274,9 @@ export const CollectionConfigSchema = Schema.Struct({
   ),
   /** JSON fields that get a SQLite expression index, for `where` filters and `data.<field>` sorts. */
   indexes: Schema.optionalKey(Schema.Array(Field).check(Schema.isMaxLength(MAX_INDEXES))),
+  /** Only direct POSTs to this collection count. No rate limit applies by default. */
+  createRateLimit: Schema.optionalKey(RateLimitSchema),
+  maxCreateBodyBytes: Schema.optionalKey(Count(MAX_VALUE_BYTES)),
 });
 export type CollectionConfig = typeof CollectionConfigSchema.Type;
 
@@ -1263,8 +1268,6 @@ const RESERVED_SHARED_KEYS: ReadonlySet<string> = new Set(["me", STATE_KEY]);
 export const MAX_KEY_LENGTH = 128;
 /** Keys per scope: the shared one and each personal one. */
 export const MAX_KEYS_PER_SCOPE = 500;
-/** The largest stored value, in UTF-8 bytes of its JSON. */
-export const MAX_VALUE_BYTES = 256 * 1024;
 /** Maximum object nesting depth of an RFC 7396 JSON Merge Patch, preventing stack overflow on pathological input. */
 export const MAX_PATCH_DEPTH = 32;
 

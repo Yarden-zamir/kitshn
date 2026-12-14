@@ -599,22 +599,30 @@ async function data(
     change = { kind: "delete", id: id! };
     action = `delete this row of ${name}`;
     allow = rules.delete;
-  } else {
+  } else if (method === "PATCH") {
     const body = await readBody(request);
     if (body instanceof Response) return body;
-    if (method === "PATCH") {
-      change = { kind: "patch", id: id!, patch: body.value };
-      action = `change this row of ${name}`;
-      allow = rules.update;
-    } else {
-      const chosen = url.searchParams.get("id");
-      if (chosen !== null && !ROW_ID_PATTERN.test(chosen))
-        return fail(400, "invalid", "A row id has 1 to 64 letters, digits, _ or -.");
-      if (!isJsonObject(body.value)) return fail(400, "invalid", "A row is a JSON object.");
-      change = { kind: "create", id: chosen, data: body.value };
-      action = `add rows to ${name}`;
-      allow = rules.create;
+    change = { kind: "patch", id: id!, patch: body.value };
+    action = `change this row of ${name}`;
+    allow = rules.update;
+  } else {
+    action = `add rows to ${name}`;
+    allow = rules.create;
+    const { createRateLimit, maxCreateBodyBytes } = collection;
+    // Check the same rule as writeRow before a request can spend the collection's quota.
+    if ((createRateLimit || maxCreateBodyBytes !== undefined) && !ruleAllows(allow, caller, undefined))
+      return refuseRule(site, action);
+    if (createRateLimit) {
+      const refused = await limited(backend, `!create:${name}`, visitorOf(request, site), createRateLimit);
+      if (refused !== null) return refused;
     }
+    const body = await readBody(request, maxCreateBodyBytes);
+    if (body instanceof Response) return body;
+    const chosen = url.searchParams.get("id");
+    if (chosen !== null && !ROW_ID_PATTERN.test(chosen))
+      return fail(400, "invalid", "A row id has 1 to 64 letters, digits, _ or -.");
+    if (!isJsonObject(body.value)) return fail(400, "invalid", "A row is a JSON object.");
+    change = { kind: "create", id: chosen, data: body.value };
   }
   const result: RowWriteResult = await backend.writeRow({
     collection: name,
