@@ -191,7 +191,7 @@ export function NewCardDialog({ graph, snapshot, now, run, onCreated, onClose }:
         </div>
         <p className="matrix-note">
           {roomId === PRIVATE_ROOM_ID
-            ? "A card in Private has no Wires: only owners reach it until you move it or give it a Wire."
+            ? "Private inherits the Wires of the top Room, kitshn."
             : "The card takes the Wires of its Room."}
         </p>
         {publicRoomIds(graph, now).has(roomId) && (

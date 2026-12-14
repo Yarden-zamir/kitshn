@@ -374,7 +374,7 @@ interface Attachment {
   readonly placeId: CardId;
   readonly challenge: string;
   /**
-   * `keyless`: the machine has no key, so the socket reports status only (K-1708). `v3` and `legacy`: the answer
+   * `keyless`: only legacy daemons send status without a key (K-1708). `v3` and `legacy`: the answer
    * passed, and its protocol chose the path.
    */
   readonly phase: "challenged" | "keyless" | "v3" | "legacy";
@@ -604,8 +604,8 @@ export class ConnectBridge {
   }
 
   /**
-   * How the daemon of a place is connected now, its version and the plugins that it reported. A daemon with no key
-   * reports status only (K-1708), as a legacy one does.
+   * How the daemon of a place is connected now, its version and the plugins that it reported. A keyless v3 daemon
+   * can appear online without any status report (K-1708).
    */
   report(placeId: CardId): MachineReport {
     for (const socket of this.ctx.getWebSockets(placeTag(placeId))) {
@@ -772,7 +772,7 @@ export class ConnectBridge {
       return;
     }
     const version = "status" in message.value ? message.value.status.version : message.value.version;
-    // K-1708: a machine with no key reports status only and gets no job. One `update` job per release and socket.
+    // K-1708: a machine with no key gets no job. One `update` job per release and socket.
     const update =
       this.config.upgradeLegacy !== false &&
       attachment.phase === "legacy" &&

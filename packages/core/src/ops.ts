@@ -366,7 +366,7 @@ export const kernelOps = {
     /** `placeId`: the id of the place card that the machine gets when it trades the code. */
     output: Schema.Struct({ token: Schema.String, expiresAt: Time, roomId: RoomId, placeId: CardId }),
     description:
-      "Make a one-time join code (1 hour) for a new machine. Its place card lands in roomId (default Private) with the id placeId, so it needs control on that Room. Run `kitshn join <token>` on the machine.",
+      "Make a one-time join code valid for one hour. Requires control on roomId or, if omitted, on the top Room for a place card in Private. Register with `kitshn join <token> --server <address>` on the machine, then run `kitshn service install`.",
     ask: { text: "add a new machine[ named {name}][ to the Room {roomId}]" },
   }),
   "ask.answer": defineOp({

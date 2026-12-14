@@ -273,7 +273,7 @@
             <div class="hs-wire hs-tunnel">
               <div class="hs-track"><b></b><b></b></div>
               <span class="hs-tube-name">Tunnel</span>
-              <div class="hs-wall"><span>0 open ports</span></div>
+              <div class="hs-wall"><span>No port forwarding</span></div>
             </div>
             <div class="hs-node hs-machine">
               <i>🏠</i>
@@ -298,7 +298,7 @@
             <span class="flow-n">2</span>
             <div>
               <h3>Visitors come in through it</h3>
-              <p>The cloud checks who they are first. Only the people you shared with get through to your machine.</p>
+              <p>For a private app, Cloudflare checks the visitor’s identity. The daemon checks access before it forwards the request.</p>
             </div>
           </li>
         </ol>
@@ -307,7 +307,7 @@
             <div class="term-bar"><i></i><i></i><i></i><span>your machine</span></div>
             <pre><code><b>$</b> curl -fsSL https://kitshn.you.dev/join | sh -s -- &lt;code&gt; https://kitshn.you.dev</code></pre>
             <p><b>✓</b> kitshn and its tunnel run as services of your user</p>
-            <p><b>✓</b> your machine shows up on the map, private</p>
+            <p><b>✓</b> your machine appears in the Room you chose</p>
           </figure>
           <div>
             <ul class="ticks hs-facts">
@@ -315,7 +315,7 @@
               <li>Docker Compose apps run in Docker, rootless works too</li>
               <li>Volumes can get encrypted backups every night</li>
               <li>Share a dev server with <code>kitshn share 5173</code></li>
-              <li>Open a shell or copy files with <code>kitshn ssh</code> and <code>kitshn cp</code></li>
+              <li>Copy files with <code>kitshn cp</code>. For a shell as the daemon user, <a href="https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/local-cli.md#log-in-to-a-machine-kitshn-ssh">set up SSH</a>.</li>
               <li>Linux and macOS run containers; Windows shares dev servers</li>
               <li>The map shows each machine join live, step by step</li>
               <li>A machine on a private network can serve its cards on the LAN only, with no public address</li>
@@ -415,11 +415,11 @@
               </li>
               <li>
                 <i></i>
-                <div><b>The tunnel checks again</b><span>On your machine, nothing gets in without a valid sign-in.</span></div>
+                <div><b>The daemon checks again</b><span>The daemon checks access before it forwards a private request.</span></div>
               </li>
               <li>
                 <i></i>
-                <div><b>Their access is still on</b><span>Remove their wire, and their access ends at once.</span></div>
+                <div><b>Their access is still on</b><span>The daemon checks the latest policy it received. Each policy expires within two minutes.</span></div>
               </li>
             </ol>
             <div class="safe-live">✓ They're in</div>

@@ -243,12 +243,12 @@ describe("/connect handshake (K-1704)", () => {
     expect(() => wsTransport(ws).send("early")).not.toThrow();
   });
 
-  it("gives status only without a key, and closes on a message before accepted", async () => {
+  it("sends no status or answer without a key and closes on grants before acceptance", async () => {
     const { worker, closed } = await setup({ key: null });
     worker.send({ type: "challenge", challenge: "c", fingerprint: null });
     worker.send({ type: "grants", tables: [], hash: "h" });
     expect(await closed).toBe(PROTOCOL_ERROR);
-    expect(worker.texts.some((message) => message.type === "answer")).toBe(false);
+    expect(worker.texts).toEqual([]);
   });
 
   it("signs with a key from kitshn join or rekey once the challenge names it, and makes it machine.key", async () => {

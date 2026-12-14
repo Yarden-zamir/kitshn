@@ -5284,7 +5284,7 @@ describe("exec ops, Passes and Sessions (#401)", () => {
     }
   });
 
-  it("checks exec.ssh before it asks or writes: never root, and only a key that kitshn can sign", async () => {
+  it("rejects root, another SSH user or an invalid key before approval or a Job", async () => {
     const rootDaemon = await execDaemon([], "root");
     await askingWires(["exec.ssh"]);
     const jobs = () => inObject((sql) => sql.exec<{ n: number }>("SELECT count(*) AS n FROM jobs").one().n);
@@ -5306,6 +5306,14 @@ describe("exec ops, Passes and Sessions (#401)", () => {
       const daemon = await execDaemon();
       try {
         const count = await jobs();
+        const other = await op("partner", "exec.ssh", {
+          cardId: "vps-1",
+          user: "deploy",
+          sshPublicKey: good,
+          key: thumbprint,
+        });
+        expect(other.status).toBe(403);
+        expect(JSON.stringify(other.body)).toContain("daemon's user kitshn only, not deploy");
         // The type alone, with no key after it.
         const bad = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5 me@laptop";
         const owner = await op("owner", "exec.ssh", {

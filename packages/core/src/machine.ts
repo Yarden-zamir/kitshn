@@ -18,7 +18,7 @@ export interface Machine {
   /** K-818: risky Compose settings that the owner allows for one repo on this machine. */
   readonly allow?: ReadonlyArray<ComposeAllowance>;
   /**
-   * K-1702. Absent on a machine that joined before machine keys: it reports status only and gets no job until
+   * K-1702. Absent on a machine that joined before machine keys: it gets no job until
    * `kitshn rekey` gives it its first key (K-1708).
    */
   readonly key?: MachineKey;
@@ -110,15 +110,8 @@ export type DaemonMessage =
   | { readonly type: "jobResult"; readonly id: number; readonly result: JobResult };
 export type ServerToDaemon =
   /**
-   * K-1704: the first message of each connection. `fingerprint` names the key that kitshn expects, so a daemon
-   * in the middle of a rotation signs with the right file. Null when the machine has no key yet: the daemon
-   * then does not answer, and the connection reports status only (K-1708).
-   */
-
-  /**
-   * K-1704: the first message of each connection. `fingerprint` names the key that kitshn expects, so a daemon
-   * in the middle of a rotation signs with the right file. Null when the machine has no key yet: the daemon
-   * then does not answer, and the connection reports status only (K-1708).
+   * K-1704. The challenge names the expected key so a daemon can select the right file during rotation.
+   * With a null fingerprint the v3 daemon sends neither an answer nor status (K-1708).
    */
   | { readonly type: "challenge"; readonly challenge: string; readonly fingerprint: string | null }
   /** K-1704: the answer passed; from now on kitshn reads the messages of this connection. */

@@ -553,7 +553,7 @@ export class Connection {
     if (this.#phase !== "challenged") return this.#refuse("the Worker sent a second challenge");
     if (message.fingerprint === null) {
       this.#keyless = true;
-      log("kitshn has no key for this machine, so it gets status only and no job (K-1708).");
+      log("kitshn has no key for this machine. Use kitshn rekey before the daemon can accept Jobs (K-1708).");
       return;
     }
     let key: MachinePrivateKey | null;

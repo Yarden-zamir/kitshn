@@ -1464,7 +1464,7 @@ function sessionPlan(input: SessionInput): Plan {
 
 /**
  * K-638: the user of an `exec.ssh` call. kitshn signs only for the OS user of the daemon, the default when the call
- * names none, and never for root, so `control` on a machine never means root. It runs before the rule and again before
+ * names none. It refuses root. The daemon user's own OS privileges still apply. It runs before the rule and again before
  * the write; a key that kitshn cannot sign fails before any row.
  */
 function sshUser(runtime: ExecRuntime, placeId: CardId, input: ExecOpInput<"exec.ssh">): string {

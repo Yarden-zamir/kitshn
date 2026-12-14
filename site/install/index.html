@@ -154,7 +154,7 @@ jobs:
           <li class="card step" data-card="share">
             <div class="step-main">
               <h3>Share it</h3>
-              <p>The card lands in the Room that you approved, or in <code>Private</code>, at the address in its recipe. If you kept the suggested Everyone Wire, anyone can open it now. Otherwise only you can. To open it to the world later, give <strong>Everyone</strong> a view Wire on the card: open its Access Matrix and add Everyone at <code>VIEW</code>, or drag Everyone from Who onto it. You can also drag the card into a Room where Everyone holds a Wire. To share it with some people only, drag it into a Room: the Wires of the Room decide who gets in.</p>
+              <p>The card lands in the Room that you approved, or in <code>Private</code>, at the address in its recipe. If you kept the suggested Everyone Wire, anyone can open it now. Check the Access Matrix for direct and inherited access. To open it to the world later, give <strong>Everyone</strong> a view Wire on the card: open its Access Matrix and add Everyone at <code>VIEW</code>, or drag Everyone from Who onto it. You can also drag the card into a Room where Everyone holds a Wire. To share it with some people only, drag it into a Room: the Wires of the Room decide who gets in.</p>
               <label class="tick done"><input type="checkbox" data-step="share" /><span>Mark this step done</span></label>
             </div>
             <figure class="see"><figcaption>What you should see</figcaption><div class="see-box"><div class="see-map"><span class="see-room"><em>Private</em><span class="see-card">your-repo <i class="see-public">⚡ 1</i></span></span></div></div></figure>
@@ -163,12 +163,12 @@ jobs:
       </section>
 
       <section class="wrap" id="machine">
-        <div class="install-head"><span class="label">Part 3, optional</span><h2>Add a machine</h2><p>Only needed for Compose apps, game ports, dev servers, and running commands on your own machines.</p></div>
+        <div class="install-head"><span class="label">Part 3, optional</span><h2>Add a machine</h2><p>Host apps or run commands on your own machine. The tunnel needs outbound access to Cloudflare on port 7844. Check your network policy first.</p></div>
         <ol class="flowsteps">
           <li class="card step" data-card="joincode">
             <div class="step-main">
               <h3>Get a join command</h3>
-              <p>On your map, open <strong>Machines</strong>, then click <strong>Add machine</strong>. kitshn shows a command with a one-time code. The code works for 1 hour, and kitshn shows it only once. Keep the dialog open to follow the join live.</p>
+              <p>Open <strong>Machines → Add machine</strong>. Choose a name and Room, then select <strong>Make join command</strong>. Check inherited Wires, even in Private. Keep the code private. It works once for one hour.</p>
               <label class="tick done"><input type="checkbox" data-step="joincode" data-optional /><span>Mark this step done</span></label>
             </div>
             <figure class="see"><figcaption>What you should see</figcaption><div class="see-box"><div class="see-app"><b>Add a machine</b><span class="see-secret">curl … | sh -s -- &lt;code&gt;</span><span class="see-note">Works for 1 hour</span></div></div></figure>
@@ -176,19 +176,20 @@ jobs:
           <li class="card step" data-card="join">
             <div class="step-main">
               <h3>Run it on the machine</h3>
-              <p>Copy the command from the map, or use one of these with your code. It installs the daemon and its tunnel as services of your user, and the kitshn skill for coding agents. The machine needs no Node.js and opens no port.</p>
+              <p>Copy the command for your OS from the map. Use a regular account. Remote commands run as this user. The installer starts the daemon and Cloudflare Tunnel as user services. If the agent skill fails to install, retry with <code>kitshn skill install</code>. You need no public inbound port.</p>
               <p class="code-label">Linux or macOS</p>
               <div class="code"><button type="button" class="copy">Copy</button><pre><code>curl -fsSL https://kitshn.example.com/join | sh -s -- &lt;code&gt; https://kitshn.example.com</code></pre></div>
               <p class="code-label">Windows, in a normal PowerShell window (not as administrator)</p>
               <div class="code"><button type="button" class="copy">Copy</button><pre><code>&amp; ([scriptblock]::Create((irm https://kitshn.example.com/join/windows.ps1))) &lt;code&gt; https://kitshn.example.com</code></pre></div>
+              <p>Check <code>kitshn status</code> and wait for <strong>Online</strong>. From an authorized client, run <code>kitshn run build-01 -- whoami</code> with your machine name. <a href="https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/machines.md">Machine setup and troubleshooting</a> covers shared hosts and optional SSH.</p>
               <label class="tick done"><input type="checkbox" data-step="join" data-optional /><span>Mark this step done</span></label>
             </div>
-            <figure class="see"><figcaption>What you should see</figcaption><div class="see-box"><div class="see-term"><p><b>✓</b> daemon installed</p><p><b>✓</b> tunnel started</p><p><b>✓</b> agent skill installed</p><p><b>✓</b> machine on your map</p></div></div></figure>
+            <figure class="see"><figcaption>What you should see</figcaption><div class="see-box"><div class="see-term"><p><b>✓</b> daemon installed</p><p><b>✓</b> tunnel started</p><p><b>✓</b> remote account verified</p><p><b>✓</b> machine on your map</p></div></div></figure>
           </li>
           <li class="card step" data-card="labels">
             <div class="step-main">
-              <h3>Offer it to deploys</h3>
-              <p>In <strong>Who</strong>, add the machine to the set <strong>Deploy machines</strong> so that apps may run there. Sets such as <code>Docker</code>, <code>Linux</code> and <code>arm64</code> come by themselves, and recipes name them in <code>runsOn</code>. You pick the machine of a Compose app when you approve its first deploy.</p>
+              <h3>Allow repository deploys (optional)</h3>
+              <p>For commands and T3 links, skip this step. To accept repository deployments, add the machine to <strong>Deploy machines</strong> in <strong>Who</strong>. Sets such as <code>Docker</code>, <code>Linux</code> and <code>arm64</code> come by themselves, and recipes name them in <code>runsOn</code>. You pick the machine of a Compose app when you approve its first deploy.</p>
               <label class="tick done"><input type="checkbox" data-step="labels" data-optional /><span>Mark this step done</span></label>
             </div>
             <figure class="see"><figcaption>What you should see</figcaption><div class="see-box"><div class="see-app"><b>build-01</b><span class="see-row"><i class="ok">Deploy machines</i><i class="ok">Docker</i></span></div></div></figure>

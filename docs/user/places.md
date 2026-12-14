@@ -1,6 +1,6 @@
 # Where a card runs: place-edge, machines and the LAN
 
-Every workload runs on a place. A place is the Cloudflare edge (`place-edge`, built in) or a machine that joined kitshn.
+Every workload runs on a place. A place is the Cloudflare edge (`place-edge`, built in) or a [machine that joined kitshn](machines.md).
 
 | Workload | place-edge | A machine |
 | --- | --- | --- |
@@ -99,6 +99,6 @@ On the map, the ingress control of the machine card does the same. With `lan`, k
 - on the same machine, through the loopback mesh (`http://<card>.kitshn.localhost:4783`, see [the loopback mesh](local-cli.md#reach-your-cards-from-local-tools-kitshn-mesh)),
 - from another machine, with `kitshn forward` or a Session.
 
-To open a card to the LAN, give `everyone` a `view` Wire on it and set `lanPort` in its workload. The daemon then listens on that port of every address of the machine and passes each connection to the card. The map shows such a card with a `LAN · Everyone` badge and its port. Remove the Wire, or enter Lockdown, and the port closes. `kitshn status` on the machine lists the open LAN ports.
+To open a card to the LAN, give `everyone` a `view` Wire on it and set `lanPort` in its workload. The daemon then listens on that port of every address of the machine and passes each connection to the card. The map shows such a card with a `LAN · Everyone` badge and its port. Remove the Wire, or enter Lockdown, and the port closes. On the machine, check `daemon.lanDoors` in `kitshn status --json` for each LAN port and any error.
 
 The session host of the machine keeps its Tunnel, so Sessions, `kitshn run` and `kitshn ssh` keep working.
