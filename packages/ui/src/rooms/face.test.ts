@@ -2,7 +2,7 @@ import type { Card, JsonObject } from "@kitshn/core/client";
 import { capabilityCard } from "./capability-card.ts";
 import { describe, expect, it } from "vitest";
 import { endpointLine } from "../viewers/endpoint.ts";
-import { cardFace, lookName } from "./face.ts";
+import { cardFace, cardWebsite, lookName } from "./face.ts";
 
 describe("card look names", () => {
   it("names a known look, and reads an unknown plugin type as its own words", () => {
@@ -59,6 +59,14 @@ describe("card address", () => {
   const address = (config: object) => cardFace(card(config)).address;
 
   it("reads the fields of native v3 cards in the order of the Worker's site meta", () => {
+    const mixed = capabilityCard({
+      id: "app",
+      roomId: "r",
+      capabilities: { workload: { driver: "site" }, "external:t3": { hostname: "plugin.example.com" } },
+    });
+    expect(cardWebsite(mixed)).toEqual({ address: "plugin.example.com", provider: "T3 Code" });
+    expect(cardWebsite(card({ file: "index.json", hostname: "data.example.com" }))?.provider).toBe("File");
+    expect(cardFace(mixed).icon).toEqual({ kind: "glyph", name: "globe" });
     expect(address({ hostname: "a.example.com" })).toBe("a.example.com");
     expect(address({ hostnames: [" b.example.com ", "c.example.com"] })).toBe("b.example.com");
     expect(address({ url: "https://d.example.com/x", hostname: "a.example.com" })).toBe(

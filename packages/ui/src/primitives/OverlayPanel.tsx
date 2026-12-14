@@ -14,6 +14,7 @@ import { cx } from "./cx.ts";
 import "./overlay-panel.css";
 
 export interface OverlayPanelProps {
+  readonly headingIcon?: ReactNode;
   readonly heading: ReactNode;
   /** Buttons of the panel itself, left of Enlarge and Close. */
   readonly headerActions?: ReactNode;
@@ -79,6 +80,7 @@ interface Drag {
  */
 export function OverlayPanel({
   heading,
+  headingIcon,
   headerActions,
   onClose,
   children,
@@ -185,6 +187,7 @@ export function OverlayPanel({
       }}
     >
       <header className="panel-head">
+        {headingIcon}
         <h2 id={headingId}>{heading}</h2>
         {headerActions}
         <Button

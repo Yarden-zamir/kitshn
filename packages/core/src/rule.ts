@@ -238,6 +238,7 @@ export function kernelRequirements(graph: Graph, call: KernelCall): Requirement[
       return call.input.placeId === null
         ? [room(call.input.roomId)]
         : [room(call.input.roomId), control(cardTarget(call.input.placeId))];
+    case "card.stage_icon":
     case "card.set_data":
     case "card.set_tags":
     case "card.delete":

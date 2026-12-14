@@ -6,10 +6,14 @@ import type { AskTemplate } from "./ask.ts";
 import { ASK_STATES, LEVELS, VERIFIERS, type AskId as AskIdType } from "./model.ts";
 import {
   BUILT_IN_CAPABILITIES,
+  CARD_ICON_COLORS,
+  CARD_ICON_TYPES,
+  CARD_ICON_SYMBOLS,
   CARD_TAGS,
   EXTERNAL_PREFIX,
   PLACE_INGRESSES,
   isCapabilityKey,
+  parseCardIcon,
 } from "./card.ts";
 import { CapabilityConfig } from "./capability-config.ts";
 
@@ -115,7 +119,20 @@ const NewCapabilities = Schema.Record(Schema.String, CapabilityConfig).check(
   ),
 );
 const Notes = Schema.String.check(Schema.isMaxLength(4000));
-const BlobId = Schema.NullOr(Id);
+const validCapability = Schema.is(CapabilityKeySchema);
+const CardIcon = Schema.NullOr(
+  Schema.String.check(
+    Schema.makeFilter(
+      (value: string) => {
+        const choice = parseCardIcon(value);
+        if (choice?.kind === "image") return ID_PATTERN.test(choice.id);
+        if (choice?.kind === "cap") return validCapability(choice.key);
+        return choice !== null;
+      },
+      { expected: "builtin, favicon, cap:<capability>, a symbol with a color, one emoji or a staged image" },
+    ),
+  ),
+);
 const CardName = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(120));
 
 /** The windows of an approval; `once` approves the waiting call only. */
@@ -229,11 +246,22 @@ export const kernelOps = {
     description: "Delete a card and its direct Wires. A machine that still runs cards cannot be deleted.",
     ask: { text: "delete the card {cardId}" },
   }),
+  "card.stage_icon": defineOp({
+    input: Schema.Struct({
+      cardId: CardId,
+      contentType: Schema.Literals(CARD_ICON_TYPES),
+      base64: Schema.String,
+    }),
+    output: Schema.Struct({ icon: Schema.String }),
+    description:
+      "Stage a PNG, JPEG or WebP image up to 100 KiB for one card. Pass the returned icon to card.set_data to display it.",
+    ask: { secret: ["base64"], text: "stage a {contentType} icon for the card {cardId}" },
+  }),
   "card.set_data": defineOp({
     input: Schema.Struct({
       cardId: CardId,
       name: Schema.optionalKey(CardName),
-      icon: Schema.optionalKey(BlobId),
+      icon: Schema.optionalKey(CardIcon),
       notes: Schema.optionalKey(Notes),
     }).check(
       Schema.makeFilter(
@@ -244,8 +272,7 @@ export const kernelOps = {
       ),
     ),
     output: Changed,
-    description:
-      "Set the name, icon or notes of a card. Fields that the input does not name stay as they are; capabilities and values never change here.",
+    description: `Set the name, icon or notes of a card. For icon, use null for Automatic, builtin, favicon, cap:<capability> to follow a supplied icon, emoji:🌱 (one grapheme), the image ID from card.stage_icon or symbol:cloud:blue (one of ${CARD_ICON_SYMBOLS.join(", ")} and one of ${CARD_ICON_COLORS.join(", ")}).`,
     ask: { text: "change the card {cardId}:[ name {name}][ icon {icon}][ notes {notes}]" },
   }),
   "card.set_capability": defineOp({

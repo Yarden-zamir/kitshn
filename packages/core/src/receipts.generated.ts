@@ -15,6 +15,7 @@ export const receiptOperations: ReadonlySet<string> = new Set([
   "card.set_data",
   "card.set_place",
   "card.set_tags",
+  "card.stage_icon",
   "cf-app.assets_session",
   "cf-app.assets_upload",
   "cf-app.deploy",

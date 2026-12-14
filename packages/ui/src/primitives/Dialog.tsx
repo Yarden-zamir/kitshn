@@ -3,6 +3,8 @@ import { cx } from "./cx.ts";
 
 export interface DialogProps {
   readonly open: boolean;
+  /** Keep Escape and the backdrop from dismissing a pending save. */
+  readonly busy?: boolean;
   readonly onClose: () => void;
   readonly heading: ReactNode;
   readonly children: ReactNode;
@@ -17,7 +19,8 @@ export interface DialogProps {
  * A modal on the native `<dialog>` top layer: focus trap and Escape for free, a flat scrim, no blur. Escape closes
  * only this dialog, never the panel under it, and focus goes back to what opened it, even when the parent unmounts it.
  */
-export function Dialog({ open, onClose, heading, children, footer, className, headerActions }: DialogProps) {
+export function Dialog(props: DialogProps) {
+  const { open, busy, onClose, heading, children, footer, className, headerActions } = props;
   const ref = useRef<HTMLDialogElement>(null);
   const headingId = useId();
 
@@ -53,13 +56,14 @@ export function Dialog({ open, onClose, heading, children, footer, className, he
       className={cx("dialog", className)}
       aria-labelledby={headingId}
       onClose={onClose}
+      onCancel={busy ? (event) => event.preventDefault() : undefined}
       onKeyDown={(event) => {
         // The panel under the dialog listens for Escape too: only the topmost layer closes.
         if (event.key === "Escape") event.stopPropagation();
       }}
       onClick={(event) => {
         // A click on the dialog element itself is a click on the scrim.
-        if (event.target === event.currentTarget) onClose();
+        if (!busy && event.target === event.currentTarget) onClose();
       }}
     >
       {open && (

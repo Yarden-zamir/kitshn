@@ -93,6 +93,7 @@ export function cachedMeta(sql: SqlStorage, cardId: CardId, source: string, now:
   if (blob === null) return null;
   const cached = decodeCached(new TextDecoder().decode(blob));
   if (Option.isNone(cached) || cached.value.source !== source || cached.value.expiresAt <= now) return null;
+  if (cached.value.meta.faviconUrl && !cached.value.meta.faviconSource) return null;
   return cached.value.meta;
 }
 
@@ -354,7 +355,7 @@ async function findFavicon(
   candidates: readonly URL[],
   allowHttp: boolean,
   signal: AbortSignal,
-): Promise<Pick<store.StoredBlob, "contentType" | "bytes"> | null> {
+): Promise<(Pick<store.StoredBlob, "contentType" | "bytes"> & { source: "site" | "fallback" }) | null> {
   for (const candidate of candidates.slice(0, MAX_ICON_CANDIDATES)) {
     if (signal.aborted) break;
     if (urlProblem(candidate, allowHttp) !== null) continue;
@@ -368,7 +369,7 @@ async function findFavicon(
     // The bytes name their type: a server's content type is not trusted.
     const type = bytes === null ? null : iconType(bytes);
     if (bytes === null || type === null) continue;
-    return { contentType: type, bytes: bytes.slice().buffer };
+    return { contentType: type, bytes: bytes.slice().buffer, source: "site" };
   }
   const fallback = await context.icons?.get(`map-icons/${cardId}`).catch(() => null);
   if (!fallback) return null;
@@ -379,7 +380,7 @@ async function findFavicon(
   const bytes = await fallback.arrayBuffer().catch(() => null);
   if (!bytes) return null;
   const contentType = iconType(new Uint8Array(bytes));
-  return contentType ? { contentType, bytes } : null;
+  return contentType ? { contentType, bytes, source: "fallback" } : null;
 }
 
 /**
@@ -453,7 +454,7 @@ export async function refreshMeta(
   }
   if (icon) {
     store.putBlob(context.sql, { id: faviconBlobId(cardId), ...icon });
-    meta = { ...meta, faviconUrl: faviconPath(cardId) };
+    meta = { ...meta, faviconUrl: faviconPath(cardId), faviconSource: icon.source };
   } else store.deleteBlob(context.sql, faviconBlobId(cardId));
   const cached: typeof CachedMeta.Type = {
     iconsChecked: true,
@@ -471,12 +472,15 @@ export async function refreshMeta(
 }
 
 /** The headers of a stored favicon. An SVG can hold script, so it gets a sandbox and no sniffing. */
-export function faviconResponse(blob: store.StoredBlob): Response {
+export function faviconResponse(
+  blob: store.StoredBlob,
+  cache = `private, max-age=${META_TTL_MS / 1000}`,
+): Response {
   return new Response(blob.bytes, {
     headers: {
       "content-type": blob.contentType,
       "content-length": String(blob.bytes.byteLength),
-      "cache-control": `private, max-age=${META_TTL_MS / 1000}`,
+      "cache-control": cache,
       "x-content-type-options": "nosniff",
       "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
     },

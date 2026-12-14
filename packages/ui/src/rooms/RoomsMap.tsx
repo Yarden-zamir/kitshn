@@ -572,6 +572,7 @@ export interface RoomsMapProps {
   readonly onSelect: (cards: ReadonlySet<CardId>) => void;
   /** A click on a card (no drag, no modifier) or Enter: select it alone and open its panel. */
   readonly onOpenCard: (cardId: CardId) => void;
+  readonly onChangeIcon?: (cardId: CardId) => void;
   /** The app cards whose app this tab removed: their delete needs no warning. */
   readonly removedApps: ReadonlySet<CardId>;
   /**
@@ -653,6 +654,7 @@ export function RoomsMap(props: RoomsMapProps) {
     selection,
     onSelect,
     onOpenCard,
+    onChangeIcon,
     removedApps,
     onDrop,
     asksToAnswer: asksGiven,
@@ -2666,7 +2668,7 @@ export function RoomsMap(props: RoomsMapProps) {
           room={item.room}
           cards={item.cards}
           siteMeta={store.siteMeta}
-          display={layout.display}
+
           roomId={roomId}
           rect={sized ?? item.rect}
           pushedTo={sized ? undefined : pushedTo}
@@ -2904,6 +2906,11 @@ export function RoomsMap(props: RoomsMapProps) {
       { id: "open", label: "Open", onSelect: () => onOpenCard(card.id) },
       // The card panel holds the name and notes (`CardAbout`).
       { id: "rename", label: "Rename or edit notes", onSelect: () => onOpenCard(card.id) },
+      ...(onChangeIcon &&
+      kernelGate(graph, snapshot.viewer, { op: "card.set_data", input: { cardId: card.id } }, now, gateOpts)
+        .kind !== "deny"
+        ? [{ id: "icon", label: "Change icon…", onSelect: () => onChangeIcon(card.id) }]
+        : []),
       { id: "access", label: "Access Matrix", onSelect: () => setMatrix(cardTarget(card.id)) },
       { id: "move", label: "Move to…", onSelect: () => setMoving(card.id) },
       ...historyItem({ cardId: card.id }),
@@ -3145,14 +3152,7 @@ export function RoomsMap(props: RoomsMapProps) {
             className={cx("tile ghost-card lead folder", `s${span.w}x${span.h}`)}
             style={{ width: spanPx(span.w, CELL_W), height: spanPx(span.h, CELL_H) }}
           >
-            <FolderFace
-              room={room}
-              cards={cards}
-              w={span.w}
-              h={span.h}
-              siteMeta={store.siteMeta}
-              display={layout.display}
-            />
+            <FolderFace room={room} cards={cards} w={span.w} h={span.h} siteMeta={store.siteMeta} />
           </div>
         ),
         behind: [],

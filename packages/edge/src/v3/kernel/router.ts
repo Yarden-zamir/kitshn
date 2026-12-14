@@ -130,9 +130,9 @@ export const ASKS_PREFIX = "/api/asks/";
 export const ASKS_ALIAS_PREFIX = "/asks/";
 /** The plugins, machines and runtime flags (`plugins.list`). */
 export const PLUGINS_PATH = "/api/plugins";
-/** `GET /api/cards/<cardId>/meta` and `GET /api/cards/<cardId>/favicon` (site-meta.ts). */
+/** Read card metadata, the site favicon or the selected custom image. */
 export const CARDS_PREFIX = "/api/cards/";
-const SITE_ROUTES = ["meta", "favicon"] as const;
+const SITE_ROUTES = ["meta", "favicon", "icon"] as const;
 export type SiteRoute = { readonly cardId: string; readonly what: (typeof SITE_ROUTES)[number] };
 
 /** The card and the route of a site metadata path, or null for any other path. */

@@ -398,6 +398,14 @@ describe("kernelRequirements", () => {
       targets(kernelRequirements(graph, { op: "card.set_data", input: { cardId: C("doc"), name: "Doc" } })),
     ).toEqual(["card:doc:control:card.set_data"]);
     expect(
+      targets(
+        kernelRequirements(graph, {
+          op: "card.stage_icon",
+          input: { cardId: C("doc"), contentType: "image/png", base64: "aWNvbg==" },
+        }),
+      ),
+    ).toEqual(["card:doc:control:card.stage_icon"]);
+    expect(
       targets(kernelRequirements(graph, { op: "room.rename", input: { roomId: R("proj"), name: "x" } })),
     ).toEqual(["room:proj:control:room.rename"]);
     expect(

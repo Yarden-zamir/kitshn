@@ -2985,3 +2985,52 @@ body:has(.pick-bar) {
   color: var(--accent-fg);
   background: var(--surface);
 }
+
+.card-heading-icon {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 34px;
+  height: 34px;
+  color: var(--ink);
+  background: var(--surface);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-ctl);
+  padding: 0;
+  font-size: 20px;
+  line-height: 1;
+}
+button.card-heading-icon {
+  cursor: pointer;
+}
+button.card-heading-icon:is(:hover, :focus-visible) {
+  outline: 3px solid var(--accent);
+  outline-offset: 2px;
+}
+.card-symbol {
+  display: inline-grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  color: var(--accent-fg);
+  background: var(--accent);
+  border-radius: inherit;
+}
+.entity-chip-icon:has(> :is(.card-symbol, .favicon)) {
+  width: 16px;
+  height: 16px;
+  border-radius: 3px;
+  overflow: hidden;
+}
+:is(.group-icon, .palette-icon, .card-heading-icon):has(> .favicon) {
+  overflow: hidden;
+  border: none;
+  background: transparent;
+}
+
+.tile-titlebar .tile-icon {
+  width: 22px;
+  height: 22px;
+  font-size: 14px;
+  border-radius: var(--r-tag);
+}
