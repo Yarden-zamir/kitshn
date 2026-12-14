@@ -36,7 +36,7 @@ const guides: Record<string, string[]> = {
     "If setup stops",
     "Retire a machine",
   ],
-  cards: ["Edit capabilities from the CLI", "Keys of an app card in its deploy"],
+  cards: ["Set an icon from the CLI", "Edit capabilities from the CLI", "Keys of an app card in its deploy"],
   places: ["Which machine a deploy picks: sets and `runsOn`"],
   "active-sites": ["The recipe", "2. Personal checklist with an agent hook", "Try it locally"],
   actions: ["Define Actions in a recipe", "HTTP Actions", "Who can define Actions"],

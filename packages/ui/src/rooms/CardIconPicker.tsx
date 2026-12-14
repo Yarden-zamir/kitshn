@@ -12,6 +12,7 @@ import {
   CARD_ICON_SYMBOLS as ICON_SYMBOLS,
 } from "@kitshn/core/client";
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useUiPrefs } from "../lib/prefs.ts";
 import { messageOf } from "../panels/load.tsx";
 import { Button } from "../primitives/Button.tsx";
 import { Dialog } from "../primitives/Dialog.tsx";
@@ -48,6 +49,7 @@ const capitalize = (word: string) => word.charAt(0).toUpperCase() + word.slice(1
 export function CardIconPicker({ card, siteMeta, gate, stageGate, onClose, onSave }: CardIconPickerProps) {
   const { title, icon, address } = cardFace(card);
   const website = cardWebsite(card);
+  const { favicons } = useUiPrefs();
   const supplied = capabilityKeys(card).filter((key) => suppliedIcon(card, key));
   const defaultSource = lookName(lookOf(card));
   const defaultLabel =
@@ -134,7 +136,7 @@ export function CardIconPicker({ card, siteMeta, gate, stageGate, onClose, onSav
   const siteImage = available ? <img alt="" src={favicon} onError={() => setBroken(favicon)} /> : builtin;
   let preview: ReactNode = builtin;
   let description = source === "favicon" && !live ? "Favicon unavailable · " + defaultLabel : defaultLabel;
-  if ((source === "auto" && available) || (source === "favicon" && live)) {
+  if ((source === "auto" && favicons && available) || (source === "favicon" && live)) {
     preview = siteImage;
     description = fromSite
       ? (website?.provider ?? "Website") + " · Website favicon"
@@ -305,7 +307,11 @@ export function CardIconPicker({ card, siteMeta, gate, stageGate, onClose, onSav
             {option(
               "auto",
               "Best available",
-              website ? "Prefer the favicon when available" : "Follow the card default",
+              !website
+                ? "Follow the card default"
+                : favicons
+                  ? "Prefer the favicon when available"
+                  : "Automatic favicons are off in this browser",
               <Icon name="auto" />,
             )}
             {(icon.kind === "glyph" || card.icon === "builtin") &&
@@ -340,7 +346,7 @@ export function CardIconPicker({ card, siteMeta, gate, stageGate, onClose, onSav
               </div>
             )}
             {supplied.map((key) => option(key, lookName(key), "Supplied icon", suppliedIcon(card, key)))}
-            {meta?.faviconSource === "fallback" && (
+            {favicons && meta?.faviconSource === "fallback" && (
               <small className="muted icon-origin">
                 Best available uses Kitshn’s deployment artwork until the website supplies a favicon.
               </small>

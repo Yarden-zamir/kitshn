@@ -29,7 +29,9 @@ Open a card and click the icon beside its name, or choose **Change icon…** in 
 
 You need `control`. A Wire may require a passkey or approval. Uploading and applying an image can each need approval. After approval, reopen the picker in the same tab and save the same selection. For an image, choose the same file again. Reloading the tab clears the pending image reference. Choose **Automatic → Best available** to reset the icon, or use History to undo the change.
 
-The CLI and MCP use the same [operations](../reference/operations.md). For an image, call `card.stage_icon` with the card ID, content type and base64 bytes, then pass its returned `icon` to `card.set_data` for that card.
+### Set an icon from the CLI
+
+With `control`, use `card.set_data` to follow a capability that supplies an icon, set a custom symbol or reset the choice with `null`. The CLI and MCP use the same [operations](../reference/operations.md). For a PNG, JPEG or WebP up to 100 KiB, call `card.stage_icon` with `cardId`, `contentType` and `base64`. Pass the returned `icon` to `card.set_data` on the same card. Reuse that reference if the second operation needs approval.
 
 ```sh
 kitshn op card.set_data '{"cardId":"<cardId>","icon":"cap:external:journal"}'

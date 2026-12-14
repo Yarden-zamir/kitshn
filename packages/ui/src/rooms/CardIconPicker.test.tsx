@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
+import { writeUiPrefs } from "../lib/prefs.ts";
 import { CardIconPicker } from "./CardIconPicker.tsx";
 import { CardMark } from "./CardMark.tsx";
 import { capabilityCard } from "./capability-card.ts";
@@ -107,6 +108,22 @@ describe("CardIconPicker", () => {
     expect(document.querySelectorAll('img[src="/api/cards/a%2Fb/favicon?v=2"]')).toHaveLength(3);
     await save();
     expect(onSave).toHaveBeenCalledWith("favicon");
+  });
+
+  it("previews the browser default with automatic favicons off but allows an explicit favicon", async () => {
+    writeUiPrefs({ favicons: false });
+    const { unmount } = open(null, true);
+    try {
+      await screen.findByText("Website favicon · Favicon unavailable");
+      await userEvent.click(button("Refresh"));
+      await screen.findByText("Website favicon · books.example.com");
+      expect(document.querySelectorAll(".icon-pair img")).toHaveLength(0);
+      await userEvent.click(button(/^Static site Website favicon/));
+      expect(document.querySelectorAll(".icon-pair img")).toHaveLength(2);
+    } finally {
+      unmount();
+      writeUiPrefs({ favicons: true });
+    }
   });
 
   it("offers the built-in symbol without fetching metadata when the card has no address", async () => {
