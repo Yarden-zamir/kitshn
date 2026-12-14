@@ -11,7 +11,7 @@ The Worker serves the page and file libraries. [Site releases](deploys.md#site-m
   - The bootstrap makes the login applications and never changes their policies later (K-1205).
 - **K-1102** The Worker serves files at `files.<zone>`, with the checks of K-1004.
 - **K-1116** The page library and the file library each have their own host of the zone. A page or a file opens over HTTPS only: plain HTTP gets a 308 to HTTPS. kitshn sends no HSTS, because browsers keep it and the owner cannot take it back.
-- **K-1117** R2 keeps two slots of each library item, and the database names the one that serves. An update writes the other slot and then makes it current, so a failed upload leaves the served bytes as they were.
+- **K-1117** R2 keeps two slots of each library item, and the database names the one that serves. For an imported file, `files.publish` writes the inactive slot and then switches the slot, size and content type together. Only one upload can own that slot. A failed upload leaves the existing link and bytes intact. Both the library link and a card hostname read the selected slot.
 - **K-1123** For Worker assets, the CLI uses a direct upload session that kitshn opens. A Site uses its own release path.
 - **K-1129** A file or a folder that starts with a dot, such as `.git` and `.env`, is never part of a site, from the CLI or from the browser.
 

@@ -30,7 +30,7 @@ import {
   siteLogins,
 } from "@kitshn/core/active-site";
 import { Option, Schema } from "effect";
-import { isLibraryId, objectKey } from "./library.ts";
+import { hasLibrary, isLibraryId, objectKey, singleFileKey } from "./library.ts";
 import * as store from "../db/store.ts";
 import type { ContentAudiences, ContentLogin } from "../plugins/cf-access.ts";
 import type { ActiveSiteVisit, SiteCaller } from "../shared/site-router.ts";
@@ -216,7 +216,7 @@ function hostContent(
       ...(head?.redirects ? { redirectsFile: head.redirects } : {}),
       ...objects,
     };
-  return { kind: "objects", keys: [`${prefix}${data.file}`], fileName: data.file, ...objects };
+  return { kind: "objects", keys: [singleFileKey(sql, card.id, data.file)], fileName: data.file, ...objects };
 }
 
 type LibraryRow = {
@@ -234,11 +234,7 @@ function libraryContent(
   segment: string,
   viewer: ContentViewer,
 ): ContentAnswer {
-  const hasLibrary =
-    sql
-      .exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name IN ('library', 'library_addresses')")
-      .toArray().length === 2;
-  if (!hasLibrary) return NONE;
+  if (!hasLibrary(sql)) return NONE;
   const id = isLibraryId(segment)
     ? segment
     : sql

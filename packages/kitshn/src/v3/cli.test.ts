@@ -1162,6 +1162,27 @@ describe("kitshn logs", () => {
 });
 
 describe("kitshn share", () => {
+  it("prints the existing library address even when the upload uses the alternate slot", async () => {
+    files({ "clip.mp4": "video" });
+    const address = "https://files.example.com/friendly/clip.mp4";
+    expect(
+      await cli(["share", "clip.mp4", "--card", "clip"], () =>
+        run({ key: "files/clip/clip.mp4.1", address }),
+      ),
+    ).toBe(EXIT.ok);
+    expect(out).toEqual([address]);
+  });
+
+  it("does not invent a web address from a short name", async () => {
+    files({ "clip.mp4": "video" });
+    expect(
+      await cli(["share", "clip.mp4", "--card", "clip", "--hostname", "friendly"], () =>
+        run({ key: "files/clip/clip.mp4" }),
+      ),
+    ).toBe(EXIT.ok);
+    expect(out).toEqual(["Uploaded to clip. The server returned no web address."]);
+  });
+
   it("publishes a file and prints its address", async () => {
     files({ "clip.mp4": "video" });
     const code = await cli(["share", "clip.mp4", "--card", "clip", "--hostname", "clip.example.com"], () =>
