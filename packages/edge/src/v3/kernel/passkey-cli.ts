@@ -306,7 +306,8 @@ const HTML_HEADERS = {
   "cache-control": "no-store",
   "x-content-type-options": "nosniff",
   "x-frame-options": "DENY",
-  "referrer-policy": "no-referrer",
+  // Keep the origin on the approval POST without sending the handoff URL as a referrer.
+  "referrer-policy": "strict-origin",
   "content-security-policy":
     "default-src 'none'; base-uri 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'",
 };
