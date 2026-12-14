@@ -283,7 +283,7 @@ describe("Machines", () => {
     expect((await within(pi).findByLabelText("Rekey command of pi")).textContent).toBe(
       "kitshn rekey kjr_demo0001",
     );
-    expect(within(pi).getByText(/can only report status until you replace its key/)).toBeTruthy();
+    expect(within(pi).getByText(/cannot accept Jobs until you replace its key/)).toBeTruthy();
     expect(within(pi).getByRole("button", { name: "Copy the rekey command" })).toBeTruthy();
     await userEvent.click(within(pi).getByRole("button", { name: "Done" }));
     expect(within(pi).queryByLabelText("Rekey command of pi")).toBeNull();

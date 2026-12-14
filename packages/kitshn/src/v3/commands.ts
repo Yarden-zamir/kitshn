@@ -823,12 +823,15 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     name: "ssh",
     scope: "daemon",
     group: "Daemon & setup",
-    summary: "make sshd trust the SSH user CA of kitshn (once, as root)",
+    summary: "make sshd trust the SSH user CA of kitshn (once, as administrator)",
     server: false,
-    usage: ["ssh install [--data <folder>]   (run with sudo)"],
+    usage: ["ssh install [--data <folder>]   (use sudo or an administrator PowerShell)"],
     subcommands: [{ name: "install", about: "make sshd trust the SSH user CA of kitshn" }],
     flags: [DATA],
     examples: ["sudo ~/.local/bin/kitshn ssh install"],
+    notes: [
+      "If a different administrator runs setup, use --data with the full path to the daemon user’s data folder.",
+    ],
   },
   {
     name: "run",

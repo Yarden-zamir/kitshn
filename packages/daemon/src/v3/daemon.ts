@@ -1105,7 +1105,7 @@ export async function startMachine(
   if (access.mode !== OWNER_ONLY.mode)
     for (const file of [config.machineFile, config.keyFile]) if (existsSync(file)) chmodSync(file, 0o600);
   log(
-    `machine ${identity.machineId} connects to ${identity.server}${existsSync(config.keyFile) ? "" : existsSync(`${config.keyFile}.rekey`) ? " with a key from a code that becomes machine.key when kitshn names it" : " with no key, so it gets status only (K-1708)"}`,
+    `machine ${identity.machineId} connects to ${identity.server}${existsSync(config.keyFile) ? "" : existsSync(`${config.keyFile}.rekey`) ? " with a key from a code that becomes machine.key when kitshn names it" : " with no key, so it cannot accept Jobs until rekey (K-1708)"}`,
   );
   startChores(config.os, process.execPath, homedir(), version, log);
   let stopAll = async () => {};

@@ -270,7 +270,8 @@ SSH is optional. `kitshn run` and `kitshn cp` work without it. For a shell you n
 
 1. Install the OpenSSH client (`ssh` and `ssh-keygen`) on your computer.
 2. On the target, check `kitshn status`. The OpenSSH server must accept connections on `127.0.0.1:22`. The tunnel needs no public SSH port.
-3. Have an administrator run the SSH setup command from the map or status output. This makes the system SSH server trust kitshn’s SSH certificate authority. Repeat the step if that authority changes.
+3. As the daemon user, run the setup command from the map or status output with administrator privileges. This makes the system SSH server trust kitshn’s SSH certificate authority. Repeat the step if that authority changes.
+   - If a separate administrator performs setup, use a trusted kitshn binary and run `kitshn ssh install --data "<daemon-data-folder>"` with administrator privileges. Use the absolute path to the daemon user’s [data folder](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/machines.md#what-stays-on-the-machine) that contains `ssh-user-ca.pub`. On Linux, the default is `/home/<daemon-user>/.local/share/kitshn`.
 4. Run `kitshn ssh gpu-box -- whoami` from your computer. A matching certificate authority file alone cannot confirm that the server accepts a login.
 
 ## [Add a machine to kitshn](https://github.com/Yarden-zamir/kitshn/blob/main/docs/user/machines.md)
@@ -279,7 +280,7 @@ SSH is optional. `kitshn run` and `kitshn cp` work without it. For a shell you n
 
 - **Choose the account.** Use a regular OS account with only the permissions the machine needs. The installer uses this account for both services and creates no user. Remote commands run with its permissions, including any access to Docker or passwordless sudo.
 - **Check the network policy.** The machine opens an outbound tunnel that lets authorized clients reach services from outside the local network. On a managed machine, get approval for the tunnel, remote commands, updates and any external data transfers first.
-- **Check the map.** Review Wires on the destination Room and its parents. Also check grants to **All machines**. The new machine joins that set automatically. Choose **Private** to avoid grants from a shared Room. Grants from the top Room still apply.
+- **Check the map.** Review Wires on the destination Room and its parents. In **Who → Auto sets**, check grants to **Machines** (`all:machines`). The new machine joins that set automatically. Choose **Private** to avoid grants from a shared Room. Grants from the top Room still apply.
 - **On a shared host**, other local users can use the loopback mesh with the machine’s access. To disable it, set `KITSHN_MESH_PORT=off` in the daemon service environment. On Linux, you can create a user service override before the join.
 
 ### Join and verify
@@ -309,9 +310,9 @@ To link from another machine, give the **source machine Member** a Wire on the *
 ### If setup stops
 
 - **The skill failed to install.** Check `kitshn skill check` and retry `kitshn skill install`. The daemon can work without the skill.
-- **You reset the machine key.** The machine can only report status until it proves its new key. Run the one-time `kitshn rekey <code>` command from the machine panel as the daemon user. Check `kitshn status` again.
+- **You reset the machine key.** The map can show **Online** while `kitshn status` says `not connected`. Until the daemon proves its new key, it sends no status updates and receives no Jobs. Run the one-time `kitshn rekey <code>` command from the machine panel as the daemon user. Check `kitshn status` again.
 - **Registered but offline.** Check `kitshn status` and `kitshn service logs` locally. If registration succeeded but service installation failed, run `kitshn service install` as the original user. Reuse the saved registration. A new join creates another machine.
-- **Online but commands fail.** Check the caller’s Wire, the Session problem in `kitshn status` and `kitshn service logs --tunnel`. A running tunnel process can still lack a connection. An SSH-only warning does not block `kitshn run`.
+- **Online but commands fail.** Check the caller’s Wire, the Session details in `kitshn status` and the output of `kitshn service logs`. On Linux and macOS, also check `kitshn service logs --tunnel`. Windows keeps no tunnel log. A running tunnel process can still lack a connection. An SSH-only warning does not block `kitshn run`.
 - **The code expired or the reply was lost.** Check the map and local status before you request a new code. A machine card can exist even if the installer never received its credentials. Resolve any incomplete registration before you retry.
 
 ### Retire a machine

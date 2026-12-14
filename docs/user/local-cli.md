@@ -230,7 +230,8 @@ SSH is optional. `kitshn run` and `kitshn cp` work without it. For a shell you n
 
 1. Install the OpenSSH client (`ssh` and `ssh-keygen`) on your computer.
 2. On the target, check `kitshn status`. The OpenSSH server must accept connections on `127.0.0.1:22`. The tunnel needs no public SSH port.
-3. Have an administrator run the SSH setup command from the map or status output. This makes the system SSH server trust kitshn’s SSH certificate authority. Repeat the step if that authority changes.
+3. As the daemon user, run the setup command from the map or status output with administrator privileges. This makes the system SSH server trust kitshn’s SSH certificate authority. Repeat the step if that authority changes.
+   - If a separate administrator performs setup, use a trusted kitshn binary and run `kitshn ssh install --data "<daemon-data-folder>"` with administrator privileges. Use the absolute path to the daemon user’s [data folder](machines.md#what-stays-on-the-machine) that contains `ssh-user-ca.pub`. On Linux, the default is `/home/<daemon-user>/.local/share/kitshn`.
 4. Run `kitshn ssh gpu-box -- whoami` from your computer. A matching certificate authority file alone cannot confirm that the server accepts a login.
 
 ## Run a named command of a card: `kitshn do`

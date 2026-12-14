@@ -161,8 +161,8 @@ export function MachineDetail({
       {confirm.status === "shown" && (
         <div className="ops-panel">
           <p className="ops-meta">
-            {machine.name} can only report status until you replace its key. Run this on the machine. Use the
-            one-time code before {when(confirm.rekey.expiresAt)}.
+            {machine.name} cannot accept Jobs until you replace its key. Run this on the machine as the daemon
+            user. Use the one-time code before {when(confirm.rekey.expiresAt)}.
           </p>
           <pre className="mono ops-secret" aria-label={`Rekey command of ${machine.name}`}>
             {confirm.rekey.command}
