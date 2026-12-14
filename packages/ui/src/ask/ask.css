@@ -285,6 +285,13 @@ body {
   margin: 0;
   font-size: 0.8rem;
 }
+.ask-grant {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
 /* Phone hit targets of at least 36px: the queue arrows and the scope chips. */
 .ask-head .btn.icon,
 .ask-scope .seg button {

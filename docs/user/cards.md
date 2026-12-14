@@ -10,6 +10,19 @@ A card has no type. It has a name, an icon and notes, and it holds capabilities:
 - Use **Releases** to compare the requested release with the target’s report. Check the route before you retire an old app.
 - Use **Health** to find problems with machines, apps, keys, permissions and integrations. An unavailable check leaves a gap in the report.
 
+## Review a request for a new Wire
+
+Check the recipient, access level, card or Room and expiry before you approve.
+**Approve once** authorizes one change. A permanent Wire stays in effect until someone removes it.
+The requester must repeat the same call after approval.
+
+A set can include **Everyone**, even through another set. Look for the **Public** label beside the decision buttons.
+The first example gives one person edit access. The second gives public read access through a set.
+
+| One person | A set that includes Everyone |
+| --- | --- |
+| ![Robin gets use on Journal](images/individual-wire.png) | ![The Public warning beside the Crew grant](images/public-wire.png) |
+
 ## The card panel
 
 Click the Kitshn logo to return to the map. Double-click a card name on its tile, in a folder preview, inside an open folder or at the top of its panel to rename it. Double-click a Room or Folder title to rename it too. On a touch screen, use the menu.

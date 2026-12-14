@@ -117,6 +117,7 @@ const AskSpec = Schema.Struct({
   wire: Schema.optionalKey(Schema.String),
   // Only the validated access fields. The approver must hold this grant at answer and use.
   requestedWire: Schema.optionalKey(kernelOps["wire.set"].input),
+  publicWire: Schema.optionalKey(Schema.Boolean),
   subjects: Schema.optionalKey(Schema.Array(Schema.String)),
   job: Schema.optionalKey(Schema.String),
   superseded: Schema.optionalKey(Schema.Boolean),
@@ -412,7 +413,11 @@ export function askView(ask: store.Ask, graph: Graph, now: number, options?: Ask
   const decision = decisionDetails(graph, ask, spec, viewer, now);
   return {
     ...decision,
-    review: viewer !== undefined && viewer !== ask.caller ? displayReview(graph, ask, spec, now) : null,
+    review:
+      viewer !== undefined && (viewer !== ask.caller || decision.effects.length > 0)
+        ? displayReview(graph, ask, spec, now)
+        : null,
+    ...(spec.publicWire && decision.effects.length > 0 ? { publicWire: true } : {}),
     oneUse: spec.oneUse === true,
     id: ask.id,
     caller: ask.caller,
@@ -887,6 +892,16 @@ export function proposedEffects(graph: Graph, spec: AskSpec, now: number): strin
     effects.push(
       `${showValue(nameOf(graph, grant.who))} gains ${scope}${permission(graph, grant)} on ${label(graph, grant)}${lifetime}.`,
     );
+    if (spec.publicWire)
+      effects.push("This Wire includes Everyone. Anyone on the internet receives this access.");
+    const recipient = graph.members.get(grant.who);
+    if (recipient?.kind !== "leaf") {
+      const audience = [...leavesOf(graph, grant.who)];
+      const names = audience.slice(0, 12).map((id) => showValue(nameOf(graph, id)));
+      effects.push(
+        `Current recipients (${audience.length}) · ${names.join(", ") || "none"}${audience.length > names.length ? " and " + (audience.length - names.length) + " more" : ""}. Future members get this access too.`,
+      );
+    }
     effects.push("Approval permits one creation of this Wire.");
   }
   if (spec.wire) {
@@ -984,7 +999,7 @@ export function decisionDetails(
   const mine = viewer !== undefined && viewer === spec.answer?.by;
   const privileged =
     viewer !== undefined &&
-    viewer !== ask.caller &&
+    (viewer !== ask.caller || (spec.requestedWire !== undefined && answersAsk(graph, ask, viewer, now))) &&
     spec.requirements.every((need) => {
       try {
         return (

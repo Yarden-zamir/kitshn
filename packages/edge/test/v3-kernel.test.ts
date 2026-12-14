@@ -1088,6 +1088,94 @@ describe("wire.set grant cap", () => {
     expect(await inDb(object, (sql) => getWire(sql, id))).toBeNull();
   });
 
+  it("shows public membership through nested sets and requires new consent after the set changes", async () => {
+    const object = await seed();
+    await inDb(object, (sql) => {
+      for (const id of ["crew", "teamset"]) putMember(sql, { id, kind: "set", body: { name: id } });
+      addMemberEdge(sql, "teamset", "everyone");
+      addMemberEdge(sql, "crew", "teamset");
+    });
+    const grant = { ...proposal, who: "crew" };
+    const askId = (await op(object, "agent", "wire.set", grant)).body.askId!;
+    expect(await viewGrant(object, "ana", askId)).toMatchObject({
+      publicWire: true,
+      effects: expect.arrayContaining([
+        expect.stringContaining("Anyone on the internet"),
+        expect.stringContaining("Current recipients (1)"),
+      ]),
+    });
+    expect(await viewGrant(object, "agent", askId)).toMatchObject({ effects: [], review: null });
+    await inDb(object, (sql) => addMemberEdge(sql, "crew", "bob"));
+    expect((await op(object, "ana", "ask.answer", { askId, ...once })).body.ok).toBe(false);
+  });
+
+  it("shows the same Wire review when a person steps up with a passkey", async () => {
+    const object = await seed();
+    await inDb(object, (sql) => {
+      putWire(sql, wire("w-step", { who: "bob", asks: "bob", ops: ["wire.set"] }));
+      putWire(sql, wire("w-key", { who: "bob", needsPasskey: true }));
+    });
+    const askId = (await op(object, "bob", "wire.set", { ...proposal, who: "stranger" })).body.askId!;
+    const expected = {
+      effects: expect.arrayContaining([expect.stringContaining("stranger gains full use")]),
+      review: expect.any(String),
+    };
+    expect(await viewGrant(object, "bob", askId)).toMatchObject({ ...expected, needsPasskey: true });
+    expect((await op(object, "bob", "ask.read", { askId })).body.data).toMatchObject(expected);
+    expect((await op(object, "bob", "ask.answer", { askId, ...once })).body.error?.code).toBe("passkey");
+    expect(
+      (await op(object, "bob", "ask.answer", { askId, ...once }, { passkeyRoute: true, passkeyApp: true }))
+        .body.ok,
+    ).toBe(true);
+  });
+
+  it("does not approve or spend a request for a missing Member or an expired Wire", async () => {
+    const object = await seed();
+    for (const change of [{ who: "absent" }, { asks: "absent" }, { endsAt: Date.now() - 1 }]) {
+      expect((await op(object, "agent", "wire.set", { ...proposal, ...change })).body.error?.code).toBe(
+        "invalid",
+      );
+    }
+    const now = Date.now();
+    const input = { ...proposal, endsAt: now + 1000 };
+    const invoke = (who: string, op: string, input: unknown, at: number) =>
+      runInDurableObject(stub(object), (_, state) =>
+        runOp(
+          state.storage,
+          { memberId: who as MemberId, passkey: false, preview: false, ask: NO_ASK_HINT, plugin: null },
+          op,
+          input,
+          at,
+          {
+            askKey: new Uint8Array(32),
+            registry: createRegistry([]),
+            body: null,
+            publish: () => {},
+          },
+        ),
+      );
+    const asked = await invoke("agent", "wire.set", input, now);
+    if (!("askId" in asked.result)) throw Error("Expected a Wire request");
+    const { askId } = asked.result;
+    expect((await invoke("ana", "ask.answer", { askId, ...once }, input.endsAt)).result).toMatchObject({
+      ok: false,
+      error: { code: "invalid" },
+    });
+    const second = { ...input, endsAt: now + 2000 };
+    const fresh = await invoke("agent", "wire.set", second, now + 1001);
+    if (!("askId" in fresh.result)) throw Error("Expected a fresh request");
+    expect(
+      (await invoke("ana", "ask.answer", { ...once, askId: fresh.result.askId }, now + 1002)).result.ok,
+    ).toBe(true);
+    expect((await invoke("agent", "wire.set", second, second.endsAt)).result).toMatchObject({
+      ok: false,
+      error: { code: "invalid" },
+    });
+    expect((await op(object, "agent", "ask.read", { askId: fresh.result.askId })).body.data?.used).toBe(
+      false,
+    );
+  });
+
   it("keeps a denied or cancelled proposal separate from a later request", async () => {
     const { object, request, askId } = await requestAccess();
     expect((await op(object, "ana", "ask.answer", { askId, answer: "deny" })).body.ok).toBe(true);

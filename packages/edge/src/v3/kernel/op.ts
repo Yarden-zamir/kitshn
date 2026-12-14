@@ -987,6 +987,7 @@ export function gate(
   );
   if (verdict.verdict === "refuse") throw refusal(graph, caller.memberId, verdict, call.op, now);
   if (verdict.verdict === "run") return { kind: "run", approval: null };
+  if (call.requestedWire) validateRequestedWire(graph, call.requestedWire, now);
   if (call.op === "organize.createRoomAndMove" && !organizeApprover(verdict.pending))
     throw new OpFailure("refused", "No approver covers every part of this change.");
   // Before the approval lookup: a call with no Ask allowed must not spend the approval of the real call.
@@ -1266,6 +1267,19 @@ function refusal(graph: Graph, viewer: MemberId, verdict: Refuse, name: string, 
 
 // ── Asks ────────────────────────────────────────────────────────────────────
 
+/** An approved retry cannot create a useful Wire after its end or without its Members. */
+function validateRequestedWire(graph: Graph, proposal: OpInput<"wire.set">, now: number) {
+  if (
+    proposal.endsAt !== null &&
+    (proposal.endsAt <= now || !Number.isFinite(new Date(proposal.endsAt).getTime()))
+  )
+    throw invalid("The requested Wire needs a valid future expiry.");
+  if (!graph.members.has(proposal.who) || (proposal.asks !== null && !graph.members.has(proposal.asks)))
+    throw invalid("The requested Wire needs an existing recipient and approver.");
+  if (proposal.targetKind === "room" && proposal.targetId === PRIVATE_ROOM_ID)
+    throw invalid("The Private room holds no Wires.");
+}
+
 /** The approvers of an Ask: one Member that every pending requirement names. */
 function pickApprover(pending: readonly { readonly approvers: readonly MemberId[] }[]): MemberId {
   const [first, ...rest] = pending;
@@ -1331,7 +1345,12 @@ function createAsk(
       op === "organize.createRoomAndMove",
     ...(ask.askable ? { askable: ask.askable } : {}),
     ...(ask.wire ? { wire: ask.wire } : {}),
-    ...(ask.requestedWire ? { requestedWire: ask.requestedWire } : {}),
+    ...(ask.requestedWire
+      ? {
+          requestedWire: ask.requestedWire,
+          publicWire: leavesOf(graph, ask.requestedWire.who).has(EVERYONE_MEMBER_ID),
+        }
+      : {}),
     ...(ask.subjects ? { subjects: ask.subjects } : {}),
     ...(member ? { subjects: member.subjects } : {}),
     ...(ask.run && continuation ? { runHash: ask.hash } : {}),
@@ -1806,6 +1825,7 @@ async function answer(
   }
 
   const spec = decodeSpec(ask.spec);
+  if (spec.requestedWire) validateRequestedWire(graph, spec.requestedWire, now);
   if (spec.oneUse && input.duration !== "once") throw invalid("This request needs a one-time approval.");
   let chosenPlaceId: CardId | null = null;
   let chosenRequirement: Requirement | null = null;
@@ -2156,6 +2176,7 @@ function readAsk(
       holdsTopRoom(graph, caller.memberId, "ask.read", now));
   if (!reads) throw new OpFailure("not-found", `No Ask ${askId}.`);
   const spec = decodeSpec(ask.spec);
+  const decision = decisionDetails(graph, ask, spec, caller.memberId, now);
   const data: OpOutput<"ask.read"> = {
     askId: ask.id as AskId,
     state: askState(ask, now),
@@ -2171,8 +2192,11 @@ function readAsk(
     answer:
       spec.answer === null ? null : { byName: nameOf(graph, spec.answer.by), duration: spec.answer.duration },
     used: spec.usedAt !== null,
-    ...decisionDetails(graph, ask, spec, caller.memberId, now),
-    review: caller.memberId !== ask.caller ? displayReview(graph, ask, spec, now) : null,
+    ...decision,
+    review:
+      caller.memberId !== ask.caller || decision.effects.length > 0
+        ? displayReview(graph, ask, spec, now)
+        : null,
     next: nextStep(ask, spec, now),
   };
   return { result: { ok: true, data }, events: [] };

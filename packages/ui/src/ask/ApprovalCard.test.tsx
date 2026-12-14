@@ -15,6 +15,13 @@ const place = (id: string, overrides: Partial<PlaceChoice> = {}): PlaceChoice =>
 });
 const approveButton = () => screen.getByRole("button", { name: /^Approve/ });
 
+it("keeps public exposure and the proposed grant in the decision bar for a named caller", () => {
+  const effect = "Crew gains full use on Journal permanently.";
+  renderCard(makeAsk({ op: "wire.set", oneUse: true, publicWire: true, effects: [effect] }));
+  expect(screen.queryByLabelText("Duration")).toBeNull();
+  expect(screen.getByText("Public").closest("footer")?.textContent).toContain(effect);
+});
+
 function renderCard(ask: AskView, props: Partial<ApprovalCardProps> = {}) {
   const onAnswer = vi.fn();
   render(
