@@ -131,7 +131,7 @@ describe("JoinDialog", () => {
 
     online({ ...LIVE, sshReady: true });
     expect(screen.queryByLabelText("SSH install command")).toBeNull();
-    expect(screen.getByText(/SSH is ready/)).toBeTruthy();
+    expect(screen.getByText(/The SSH certificate authority matches/)).toBeTruthy();
   });
 
   it("names the Windows SSH command for a Windows daemon, and offers Done without a way to open the machine", async () => {

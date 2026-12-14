@@ -984,7 +984,21 @@ describe("the suggest of a first deploy (K-819)", () => {
         driver: "site",
         hostnames: ["shop-pr-5.example.com"],
       });
+      // Site activation records the same repo and app key on the preview and its parent.
+      const workload = preview.capabilities.workload!;
+      putCard(sql, {
+        ...preview,
+        capabilities: {
+          workload: { ...workload, config: { ...workload.config, repoId: "777", appKey: "app" } },
+        },
+      });
     });
+    for (const caller of [shopPreview, shop]) {
+      expect(await data(object, caller, "deploy.ensure_card", site)).toMatchObject({
+        cardId: shopCard,
+        created: false,
+      });
+    }
   });
 
   it("keeps a preview of an app that does not open to everyone closed, whatever it suggests", async () => {

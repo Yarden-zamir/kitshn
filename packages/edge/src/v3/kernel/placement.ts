@@ -8,6 +8,7 @@ import {
   type RunOnTarget,
   capabilityConfig,
   isMachineCard,
+  previewOf,
   runtimeConfig,
 } from "@kitshn/core";
 import { PluginError } from "../plugins/contract.ts";
@@ -198,9 +199,10 @@ export function deriveAppCardId(repoId: string, repo: string, key = "app"): Card
   return resourceId as CardId;
 }
 
-/** Finds an existing card whose runtime config names `repoId` and `appKey`, so repo renames stay pinned to the card. */
+/** A repo rename keeps the production card. Site previews also record the repo ID and app key on activation. */
 export function findCardByRepoKey(graph: Graph, repoId: string, key: string): CardId | null {
   for (const card of graph.cards.values()) {
+    if (previewOf(card) !== null) continue;
     const config = runtimeConfig(card);
     if (config !== null && config["repoId"] === repoId && config["appKey"] === key) return card.id;
   }

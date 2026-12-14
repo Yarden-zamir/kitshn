@@ -42,7 +42,7 @@ export interface WatchFacts {
   readonly edge: boolean | null;
   /** Whether kitshn installed the tunnel service here: a dev `kitshn run` has none to restart. */
   readonly installed: boolean;
-  /** K-615: "Remove machine" removed the tunnel, which never comes back. */
+  /** K-615: a tunnel removal marker prevents automatic restarts. */
   readonly removed: boolean;
   readonly now: number;
 }

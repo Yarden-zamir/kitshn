@@ -40,7 +40,7 @@ const PARTS = {
   tunnel: {
     name: "Tunnel",
     where: "Cloudflare and your machine",
-    does: "One per machine, made and managed by kitshn. The daemon dials out, so no port is open on your router. The tunnel checks the Access token too, so a wrong DNS record cannot skip the login.",
+    does: "kitshn manages one tunnel per machine. The cloudflared user service connects out to Cloudflare and forwards app requests to the daemon. No router port needs to open.",
   },
   r2: {
     name: "R2",
@@ -50,12 +50,12 @@ const PARTS = {
   daemon: {
     name: "kitshn daemon",
     where: "Your machine",
-    does: "One binary per machine. It runs cloudflared and the machine plugins: compose for Docker apps, localhost for dev servers, ports for game servers, and exec for kitshn run, ssh, cp and forward. Their bytes flow in Sessions through the tunnel. External plugins such as T3 Code talk to it over a local socket. It keeps one WebSocket to the Durable Object.",
+    does: "The daemon runs as the user who joined the machine. It manages apps and remote commands and keeps a WebSocket open to the Durable Object. External plugins such as T3 Code talk to it over a local socket.",
   },
   compose: {
     name: "Compose app",
     where: "Your machine",
-    does: "Built on the machine and started on a Unix socket that cloudflared reaches directly. Its data and logs stay on the machine's disk; backups of its volumes go to R2.",
+    does: "The daemon checks access and forwards requests to the app’s Unix socket or configured port. App data and logs stay on the machine. Volume backups go to R2.",
   },
   live: {
     name: "Local port",
@@ -115,13 +115,13 @@ const JOURNEYS = {
       },
       {
         t: "The tunnel forwards the request",
-        d: "The tunnel sends the request to a local gate. The daemon checks current access before it forwards the request. No inbound port is open, because the daemon opened the tunnel from the machine.",
+        d: "The tunnel sends the request to a local gate. The daemon checks current access before it forwards the request. The cloudflared service opened the tunnel from the machine.",
         go: [["access", "tunnel", "daemon"]],
         say: { tunnel: "token ✓" },
       },
       {
         t: "The app answers",
-        d: "cloudflared, run by the daemon, passes the request to the app's Unix socket, and the app responds.",
+        d: "The daemon sends the request to the app’s Unix socket and returns the response through the tunnel.",
         go: [["daemon", "compose"]],
         say: { compose: ["200 OK", "ok"] },
       },

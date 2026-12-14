@@ -142,8 +142,9 @@ export function JoinDialog({ graph, snapshot, now, run, origin, onOpenMachine, o
             open={stage === "command"}
             intro={
               <>
-                Run this on the new machine. It shows only once and works until {when(join.expiresAt)}. The
-                machine lands in {landed ? roomLabel(graph, landed) : join.roomId}.
+                Remote commands run as the user who runs this installer. Keep the code private. Use it before{" "}
+                {when(join.expiresAt)}. The machine lands in {landed ? roomLabel(graph, landed) : join.roomId}
+                .
               </>
             }
           >
@@ -205,7 +206,7 @@ export function JoinDialog({ graph, snapshot, now, run, origin, onOpenMachine, o
           </div>
           <p className="matrix-note">
             {roomId === PRIVATE_ROOM_ID
-              ? "A machine in Private has no Wires: only owners reach it until you move it or give it a Wire."
+              ? "Private inherits the Wires of the top Room, kitshn."
               : "The machine takes the Wires of its Room."}
           </p>
           {gate.kind !== "allow" && <GateTag gate={gate} />}
@@ -329,7 +330,7 @@ function JoinCommand({
   );
 }
 
-/** The online machine: its version, OS and plugins, then the optional SSH step until SSH is ready. */
+/** The online machine: its version, OS and plugins, then the optional SSH step until the SSH CA file matches. */
 function MachineOnline({ live }: { readonly live: PlaceLive }) {
   const ssh = sshInstallCommand(live.os);
   return (
@@ -353,15 +354,18 @@ function MachineOnline({ live }: { readonly live: PlaceLive }) {
           <span className="join-step-mark" aria-hidden="true">
             ✓
           </span>
-          SSH is ready: exec.ssh can open a shell on this machine.
+          The SSH certificate authority matches. Run kitshn status on the machine to check the SSH server.
         </p>
       )}
       {live.sshReady === false && (
         <div className="join-ssh">
           <span className="label">Optional: SSH</span>
           <p className="ops-meta">
-            To open a shell on this machine from kitshn, make its sshd trust kitshn. {ssh.where} This step
-            ticks by itself when it is done.
+            SSH uses the daemon’s OS account. This command makes the SSH server trust kitshn. {ssh.where}
+          </p>
+          <p className="ops-meta">
+            If a different administrator runs setup, use a trusted kitshn binary and add <code>--data</code>{" "}
+            with the full path to the daemon user’s data folder.
           </p>
           <pre className="mono ops-secret" aria-label="SSH install command">
             {ssh.command}

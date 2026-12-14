@@ -86,7 +86,7 @@ export function NewRoomDialog({ store, onClose }: NewRoomDialogProps) {
         <p className="matrix-note">
           {isPublic
             ? "Anyone on the internet can view this Room and every card in it. Creating it gives you no extra access."
-            : "Only owners and you reach a new Room. Drag a Member onto it to give access."}
+            : "A new Room inherits the Wires of the top Room, kitshn. Drag a Member onto it to give access."}
         </p>
       </form>
     </Dialog>

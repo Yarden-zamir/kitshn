@@ -46,7 +46,7 @@ Open **+ Add capability**. Unavailable choices explain what the card needs. Choo
 | Connect | Link a GitHub repository, configure an API proxy or connect a local or shared port on a machine. Use a separate card for a proxy when a machine route or store link is already in use. Linking a repository also requires control of the top Room. |
 | Automate | Name a command or API call and optionally schedule it in UTC. Commands need a machine. Previews cannot run schedules. Webhook setup opens Automation on a multi-file website. |
 | Store | Add a secret or a plain value, set a vault preview policy or open Data on a multi-file website to manage collections and queries. |
-| Integrate | Check T3 Code registration in Machines, inspect installed plugins or join a machine. Plugins register their own capabilities. Joining creates a separate card. |
+| Integrate | Check T3 Code registration in Machines, inspect installed plugins or [join a machine](machines.md). Plugins register their own capabilities. Joining creates a separate card. |
 
 When a card has no place, deploy to a machine with a recipe to start a machine workload. See [how a deploy picks a machine](places.md#which-machine-a-deploy-picks-sets-and-runson).
 
