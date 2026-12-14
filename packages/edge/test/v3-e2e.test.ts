@@ -1632,7 +1632,11 @@ describe("CLI passkey login", () => {
     const approve = (code: string, csrf: string, email = "owner@example.com") =>
       call(PASSKEY_AUD, email, `/op/passkey/cli?code=${encodeURIComponent(code)}`, {
         method: "POST",
-        headers: { "content-type": "application/x-www-form-urlencoded" },
+        headers: {
+          origin: `https://${HOST}`,
+          "sec-fetch-site": "same-origin",
+          "content-type": "application/x-www-form-urlencoded",
+        },
         body: new URLSearchParams({ code, csrf }).toString(),
       });
     const csrfOf = (html: string) => /name="csrf" value="([^"]+)"/.exec(html)?.[1] ?? "";
@@ -1661,6 +1665,7 @@ describe("CLI passkey login", () => {
     expect(shown.headers.get("content-security-policy")).toContain("base-uri 'none'");
     expect(shown.headers.get("x-content-type-options")).toBe("nosniff");
     expect(shown.headers.get("x-frame-options")).toBe("DENY");
+    expect(shown.headers.get("referrer-policy")).toBe("strict-origin");
     const html = await shown.text();
     expect(html).toContain(handoff.userCode);
     expect(html).toContain("owner@example.com");

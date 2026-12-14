@@ -91,13 +91,18 @@ describe("the CSRF guard of kernel writes (C1)", () => {
     });
   });
 
-  it("lets the same-origin form of the CLI passkey page through, and reads leave the guard", async () => {
-    const form = post(
-      "/op/passkey/cli?code=abc",
-      { origin: "https://kit.example.com", "content-type": "application/x-www-form-urlencoded" },
-      "csrf=x",
-    );
-    expect(await route(form)).toMatchObject({ forwarded: true });
+  it("requires the CLI passkey form origin to match even when Sec-Fetch-Site says same-origin", async () => {
+    const form = (origin: string) =>
+      post(
+        "/op/passkey/cli?code=abc",
+        { origin, "sec-fetch-site": "same-origin", "content-type": "application/x-www-form-urlencoded" },
+        "csrf=x",
+      );
+    expect(await route(form("null"))).toEqual({ status: 403, forwarded: false, scopes: [] });
+    expect(await route(form("https://kit.example.com"))).toMatchObject({ forwarded: true });
+  });
+
+  it("leaves reads outside the write guard", async () => {
     const read = new Request("https://kit.example.com/api/state", {
       headers: { origin: "https://app.example.com", "sec-fetch-site": "same-site" },
     });
