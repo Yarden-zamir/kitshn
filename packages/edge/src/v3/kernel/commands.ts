@@ -1,0 +1,220 @@
+import {
+  EVERYONE_MEMBER_ID,
+  RECEIPT_TTL,
+  REQUEST_ID,
+  askBinding,
+  requestIdOf,
+  isOpName,
+  kernelOps,
+  isEventOpName,
+  eventOps,
+  isExecOpName,
+  execOps,
+  type OpError,
+} from "@kitshn/core";
+import { loadGraph } from "./graph.ts";
+import type { Caller, OpOutcome, PluginRun } from "./op.ts";
+
+export class CommandError extends Error {
+  constructor(
+    readonly code: OpError["code"],
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+type Receipt = {
+  id: string;
+  op: string;
+  accepted_at: number;
+  outcome: "unknown" | "committed" | "confirmed";
+  result: string | null;
+  binding: string;
+};
+
+const read = (sql: SqlStorage, scope: string) =>
+  sql.exec<Receipt>("SELECT * FROM command_receipts WHERE scope = ?", scope).toArray()[0];
+
+function scopeOf(sql: SqlStorage, key: Uint8Array<ArrayBuffer>, caller: Caller, requestId: string) {
+  if (!REQUEST_ID.test(requestId)) throw new CommandError("invalid", "Invalid command request id.");
+  // A preview, a site button and a bare plugin must never recover the user's own result.
+  const principal = loadGraph(sql).members.get(caller.memberId);
+  return askBinding(key, "command.scope", {
+    identity: principal?.kind === "leaf" ? [principal.verifier, principal.externalId] : null,
+    member: caller.memberId,
+    plugin: caller.plugin,
+    preview: caller.preview,
+    repo: caller.oidcRepoId ?? null,
+    pr: caller.oidcPr ?? null,
+    site: caller.siteButton ?? null,
+    cause: caller.cause ?? null,
+    requestId,
+  });
+}
+
+export async function commandStatus(
+  sql: SqlStorage,
+  caller: Caller,
+  requestId: string,
+  key: Uint8Array<ArrayBuffer>,
+): Promise<OpOutcome> {
+  if (caller.memberId === EVERYONE_MEMBER_ID || caller.siteButton || caller.plugin)
+    throw new CommandError("refused", "Sign in to recover your own commands.");
+  const row = read(sql, await scopeOf(sql, key, caller, requestId));
+  if (!row)
+    throw new CommandError("not-found", "No receipt for this request. Check the target before retrying.");
+  const data = {
+    id: row.id,
+    op: row.op,
+    acceptedAt: row.accepted_at,
+    outcome: row.outcome,
+    result: row.result === null ? null : (JSON.parse(row.result) as unknown),
+  };
+  return { result: { ok: true, data }, events: [] };
+}
+
+// Reads, lease traffic and deliveries already fenced by their own attempt ids need no receipt.
+// Release steps own an immutable manifest and a recoverable state machine.
+export function tracks(name: string, plugins: Pick<PluginRun, "registry">) {
+  if (isOpName(name)) return kernelOps[name].read === undefined;
+  if (isExecOpName(name)) return !execOps[name].read;
+  if (name.startsWith("action.")) return true;
+  if (isEventOpName(name))
+    return (
+      name !== "events.publish" &&
+      !eventOps[name].read &&
+      (!name.startsWith("deliveries.") || name === "deliveries.cancel" || name === "deliveries.replay")
+    );
+  // Some reads still require a Wire, approval and an unpaused authority.
+  if (
+    [
+      "values.read",
+      "secrets.read",
+      "secrets.inject",
+      "clipboard.read",
+      "cf-app.logs",
+      "cf-app.logs_live",
+      "deploy.job_status",
+    ].includes(name)
+  )
+    return false;
+  const op = plugins.registry.ops.get(name)?.op;
+  return op !== undefined && op.read === undefined && !name.startsWith("release.");
+}
+
+/** A synchronous write and its receipt share a transaction. An external dispatch first records uncertainty. */
+export class Command {
+  readonly id = crypto.randomUUID();
+  private dispatched = false;
+  constructor(
+    private readonly sql: SqlStorage,
+    private readonly scope: string,
+    private readonly name: string,
+    private readonly binding: string,
+    private readonly now: number,
+  ) {}
+
+  // Check before planning and again after an async gate. The first call may have removed its own targets.
+  replay(): OpOutcome | undefined {
+    const row = read(this.sql, this.scope);
+    if (!row) return;
+    if (row.binding !== this.binding || row.op !== this.name)
+      throw new CommandError("invalid", "This request id already belongs to a different command.");
+    if (row.result === null)
+      throw new CommandError(
+        "refused",
+        row.outcome === "unknown"
+          ? "The command may already have run. Check its target before taking further action."
+          : "The command committed. Its private result cannot be replayed.",
+      );
+    return { result: { ok: true, data: JSON.parse(row.result) as unknown }, events: [] };
+  }
+
+  private insert(outcome: Receipt["outcome"], result: string | null) {
+    this.sql.exec(
+      "INSERT INTO command_receipts (scope,id,op,binding,accepted_at,outcome,result) VALUES (?,?,?,?,?,?,?)",
+      this.scope,
+      this.id,
+      this.name,
+      this.binding,
+      this.now,
+      outcome,
+      result,
+    );
+  }
+
+  // Only kernel outputs made of ids, counts and flags may cross the durable boundary.
+  confirm<T>(data: T): T {
+    this.insert("confirmed", this.name === "machine.join" ? null : JSON.stringify(data));
+    return data;
+  }
+
+  confirmApprovedJob(job: string) {
+    this.sql.exec(
+      "UPDATE command_receipts SET result=json_set(result,'$.job',?) WHERE scope=? AND id=? AND op='ask.answer'",
+      job,
+      this.scope,
+      this.id,
+    );
+  }
+
+  dispatch() {
+    this.insert("unknown", null);
+    this.dispatched = true;
+  }
+
+  finish(outcome: OpOutcome) {
+    if (!this.dispatched) return;
+    if (outcome.result.ok) {
+      // The handler accepted the command. Its Job or projection owns confirmation of external effects.
+      this.sql.exec(
+        "UPDATE command_receipts SET outcome = 'committed' WHERE scope = ? AND id = ?",
+        this.scope,
+        this.id,
+      );
+    } else if ("askId" in outcome.result || outcome.result.error.code === "passkey") {
+      // A handler-owned gate can suspend the request before dispatch.
+      this.sql.exec("DELETE FROM command_receipts WHERE scope = ? AND id = ?", this.scope, this.id);
+    }
+  }
+}
+
+export async function prepareCommand(
+  sql: SqlStorage,
+  caller: Caller,
+  name: string,
+  input: unknown,
+  now: number,
+  plugins: PluginRun,
+  supplied?: string,
+) {
+  if (!tracks(name, plugins)) return;
+  // The shared visitor principal cannot recover another visitor's call.
+  const id =
+    caller.memberId === EVERYONE_MEMBER_ID ? crypto.randomUUID() : requestIdOf(name, input, supplied);
+  const [scope, binding] = await Promise.all([
+    scopeOf(sql, plugins.askKey, caller, id),
+    askBinding(plugins.askKey, "command.input", { name, input }),
+  ]);
+  return new Command(sql, scope, name, binding, now);
+}
+
+const DAY = 86_400_000;
+// One daily wake, with bounded batches after a long outage. Never schedule a wake per receipt.
+export function nextReceiptSweep(sql: SqlStorage, now: number) {
+  const first = sql
+    .exec<{ at: number | null }>("SELECT min(accepted_at) AS at FROM command_receipts")
+    .one().at;
+  if (first === null) return null;
+  return Math.max(now + 60_000, Math.ceil((first + RECEIPT_TTL) / DAY) * DAY);
+}
+
+export function sweepReceipts(sql: SqlStorage, now: number) {
+  return sql.exec(
+    `DELETE FROM command_receipts WHERE scope IN (
+    SELECT scope FROM command_receipts WHERE accepted_at <= ? ORDER BY accepted_at LIMIT 250
+  )`,
+    now - RECEIPT_TTL,
+  ).rowsWritten;
+}

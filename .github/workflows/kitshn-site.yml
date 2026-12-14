@@ -5,10 +5,10 @@ name: kitshn site
 on:
   push:
     branches: [main]
-    paths: [site/**, kitshn.recipe.ts, .github/workflows/kitshn-site.yml]
+    paths: [site/**, kitshn.recipe.ts, scripts/ci-mac.sh, .github/workflows/kitshn-site.yml]
   pull_request:
     types: [opened, synchronize, reopened, closed]
-    paths: [site/**, kitshn.recipe.ts, .github/workflows/kitshn-site.yml]
+    paths: [site/**, kitshn.recipe.ts, scripts/ci-mac.sh, .github/workflows/kitshn-site.yml]
   workflow_dispatch:
 
 permissions:

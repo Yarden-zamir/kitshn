@@ -1,5 +1,5 @@
 // Test fixture: one Ask with every field set, and a source that records what the UI sends.
-import type { AskId, CardId, ChangeId, MemberId, OpResult, RoomId, WireId } from "@kitshn/core/client";
+import type { AskId, CardId, MemberId, OpResult, RoomId, WireId } from "@kitshn/core/client";
 import { vi } from "vitest";
 import type { AskView } from "./model.ts";
 import type { AskSource } from "./source.ts";
@@ -33,11 +33,34 @@ export function fakeSource(asks: readonly AskView[]) {
     load: vi.fn(async () => asks),
     answer: vi.fn<AskSource["answer"]>(async (input) => ({
       ok: true,
-      data: { wireId: input.answer === "approve" && input.duration !== "once" ? ("wire-1" as WireId) : null },
+      data:
+        input.answer === "approve" && input.duration !== "once"
+          ? {
+              grants: {
+                wireIds: ["wire-1" as WireId],
+                active: ["wire-1" as WireId],
+                changed: [],
+                details: [],
+                remaining: [],
+                endsAt: NOW + 3600000,
+                revoked: false,
+              },
+            }
+          : {},
     })),
-    revoke: vi.fn<AskSource["revoke"]>(async (): Promise<OpResult<"wire.delete">> => ({
+    revoke: vi.fn<AskSource["revoke"]>(async (): Promise<OpResult<"ask.answer">> => ({
       ok: true,
-      data: { changeId: "change-1" as ChangeId },
+      data: {
+        grants: {
+          wireIds: ["wire-1" as WireId],
+          active: [],
+          changed: [],
+          details: [],
+          remaining: ["Pre-existing · view via Family on Home lab"],
+          endsAt: NOW + 3600000,
+          revoked: true,
+        },
+      },
     })),
     subscribe: (onAsk: (ask: AskView) => void) => {
       push = onAsk;

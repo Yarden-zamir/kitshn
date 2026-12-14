@@ -8,6 +8,7 @@ import {
   rotateUrlProblem,
   type KeyMeta,
 } from "@kitshn/core/client";
+import { MenuButton } from "./MenuButton.tsx";
 import { useState } from "react";
 import { Button } from "../primitives/Button.tsx";
 import { Field } from "../primitives/Field.tsx";
@@ -22,7 +23,9 @@ import {
   dayToTime,
   keyRef,
   keyStickers,
+  presetOf,
   presetProblem,
+  presetProblemField,
   safeRotateUrl,
   type PresetDraft,
   type TestPreset,
@@ -111,19 +114,30 @@ const draftOf = (meta: KeyMeta | undefined): MetaDraft => ({
   rotateAction: meta?.rotateAction ?? "",
 });
 
+/** A field of the draft that does not fit, and why: it shows next to that field. */
+interface DraftProblem {
+  readonly error: string;
+  readonly field: keyof MetaDraft;
+}
+
 /** The metadata of a draft, or the first field that does not fit. Empty fields drop out. */
-function metaOf(draft: MetaDraft, before: KeyMeta | undefined): KeyMeta | { readonly error: string } {
+function metaOf(draft: MetaDraft, before: KeyMeta | undefined): KeyMeta | DraftProblem {
   const expiresAt = draft.expires === "" ? undefined : dayToTime(draft.expires);
-  if (expiresAt === null) return { error: "Expires on is a day, like 2027-03-01." };
+  if (expiresAt === null) return { error: "Expires on is a day, like 2027-03-01.", field: "expires" };
   const warn = draft.warnBeforeDays === "" ? undefined : Number(draft.warnBeforeDays);
   if (warn !== undefined && !(Number.isInteger(warn) && warn >= 1 && warn <= MAX_WARN_BEFORE_DAYS))
-    return { error: `Warn before is a whole number of days from 1 to ${MAX_WARN_BEFORE_DAYS}.` };
+    return {
+      error: `A whole number of days from 1 to ${MAX_WARN_BEFORE_DAYS}.`,
+      field: "warnBeforeDays",
+    };
   const url = draft.rotateUrl.trim();
   const urlProblem = url === "" ? null : rotateUrlProblem(url);
-  if (urlProblem !== null) return { error: urlProblem };
-  for (const name of [draft.testAction, draft.rotateAction])
+  if (urlProblem !== null) return { error: urlProblem, field: "rotateUrl" };
+  for (const field of ["testAction", "rotateAction"] as const) {
+    const name = draft[field];
     if (name !== "" && !ACTION_NAME.test(name))
-      return { error: `${name} is no Action name: lower case letters, digits and _.` };
+      return { error: "An Action name: lower case letters, digits and _.", field };
+  }
   return {
     ...(before?.allowInPreviews === undefined ? {} : { allowInPreviews: before.allowInPreviews }),
     ...(draft.description.trim() === "" ? {} : { description: draft.description.trim() }),
@@ -141,6 +155,8 @@ export interface KeyDetailsProps {
   readonly meta: KeyMeta | undefined;
   /** The name that a one-click test of this key takes: its own test Action, or a new `test_key_<random>`. */
   readonly testName: string;
+  /** The Actions of the card, by name: Details offers them for the test and rotate Actions. */
+  readonly actions: Readonly<Record<string, unknown>>;
   readonly onSave: (meta: KeyMeta) => void;
   readonly onSaveTest: (draft: PresetDraft) => void;
   readonly onCancel: () => void;
@@ -152,21 +168,33 @@ export function KeyDetails({
   secret,
   meta,
   testName,
+  actions,
   onSave,
   onSaveTest,
   onCancel,
 }: KeyDetailsProps) {
   const [draft, setDraft] = useState<MetaDraft>(() => draftOf(meta));
-  const [preset, setPreset] = useState<PresetDraft>({
-    preset: "cloudflare",
-    url: "",
-    header: "Authorization",
-    value: `Bearer ${keyRef(keyName, secret)}`,
-  });
+  // The saved test opens as it was saved: a Custom HTTPS test keeps its URL and header.
+  const [preset, setPreset] = useState<PresetDraft>(
+    () =>
+      (meta?.testAction === undefined ? null : presetOf(actions[meta.testAction], keyName, secret)) ?? {
+        preset: "cloudflare",
+        url: "",
+        header: "Authorization",
+        value: `Bearer ${keyRef(keyName, secret)}`,
+      },
+  );
   const next = metaOf(draft, meta);
-  const error = "error" in next ? next.error : null;
+  const errorOf = (field: keyof MetaDraft) => ("error" in next && next.field === field ? next.error : null);
   const presetError = presetProblem(preset, keyName, secret);
+  const presetErrorOf = (field: "url" | "value") =>
+    presetError !== null && presetProblemField(preset) === field && (field === "value" || preset.url !== "")
+      ? presetError
+      : null;
   const set = (patch: Partial<MetaDraft>) => setDraft({ ...draft, ...patch });
+  const actionNames = Object.keys(actions).sort();
+  const pick = (field: "testAction" | "rotateAction") =>
+    actionNames.map((name) => ({ id: name, label: name, onSelect: () => set({ [field]: name }) }));
   return (
     <div className="store-edit store-details" role="group" aria-label={`Details of ${keyName}`}>
       <Field
@@ -183,6 +211,7 @@ export function KeyDetails({
           placeholder="YYYY-MM-DD"
           inputMode="numeric"
           value={draft.expires}
+          error={errorOf("expires")}
           onChange={(event) => set({ expires: event.target.value })}
         />
         <Field
@@ -191,6 +220,7 @@ export function KeyDetails({
           inputMode="numeric"
           placeholder={String(DEFAULT_WARN_BEFORE_DAYS)}
           value={draft.warnBeforeDays}
+          error={errorOf("warnBeforeDays")}
           onChange={(event) => set({ warnBeforeDays: event.target.value })}
         />
       </div>
@@ -199,6 +229,7 @@ export function KeyDetails({
         placeholder="https://dash.example.com/tokens"
         spellCheck={false}
         value={draft.rotateUrl}
+        error={errorOf("rotateUrl")}
         onChange={(event) => set({ rotateUrl: event.target.value })}
       />
       <div className="store-details-row">
@@ -208,6 +239,7 @@ export function KeyDetails({
           placeholder={testName}
           spellCheck={false}
           value={draft.testAction}
+          error={errorOf("testAction")}
           onChange={(event) => set({ testAction: event.target.value })}
         />
         <Field
@@ -216,13 +248,19 @@ export function KeyDetails({
           placeholder="rotate_token"
           spellCheck={false}
           value={draft.rotateAction}
+          error={errorOf("rotateAction")}
           onChange={(event) => set({ rotateAction: event.target.value })}
         />
       </div>
-      {error !== null && (
-        <p className="store-guard" role="alert">
-          {error}
-        </p>
+      {actionNames.length > 0 && (
+        <span className="store-actions">
+          <MenuButton label="Actions of this card for the test" items={pick("testAction")}>
+            Test Action from card
+          </MenuButton>
+          <MenuButton label="Actions of this card for rotation" items={pick("rotateAction")}>
+            Rotate Action from card
+          </MenuButton>
+        </span>
       )}
       <span className="store-actions">
         <Button
@@ -256,6 +294,7 @@ export function KeyDetails({
             placeholder="https://api.example.com/v1/me"
             spellCheck={false}
             value={preset.url}
+            error={presetErrorOf("url")}
             onChange={(event) => setPreset({ ...preset, url: event.target.value })}
           />
         )}
@@ -273,6 +312,7 @@ export function KeyDetails({
               className="mono"
               spellCheck={false}
               value={preset.value}
+              error={presetErrorOf("value")}
               onChange={(event) => setPreset({ ...preset, value: event.target.value })}
             />
           </div>
@@ -286,7 +326,6 @@ export function KeyDetails({
           >
             Save test
           </Button>
-          {presetError !== null && preset.url !== "" && <span className="muted">{presetError}</span>}
         </span>
       </div>
     </div>

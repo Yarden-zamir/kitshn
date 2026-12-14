@@ -6,12 +6,18 @@ import {
   type OpResult,
   type Requirement,
   type RoomId,
-  type WireId,
 } from "@kitshn/core/client";
 import { KernelReadError, decodeAsk, getJson, isRecord, type KernelAsk } from "../lib/kernel.ts";
-import { callOp } from "../lib/op.ts";
+import { callOp, preparePasskeyOnClick, probePasskeySession } from "../lib/op.ts";
 import { connectLive, liveUrl } from "../lib/ws.ts";
-import { defaultChoice, type AskAnswer, type AskState, type AskView } from "./model.ts";
+import {
+  defaultChoice,
+  type AskAnswer,
+  type AskState,
+  type Grants,
+  type Choice,
+  type AskView,
+} from "./model.ts";
 
 export interface AnswerOptions {
   readonly passkey: boolean;
@@ -23,23 +29,33 @@ export interface AskSource {
   /** The approver's queue of Asks. It holds `askId` when that Ask still exists. */
   readonly load: (askId: AskId) => Promise<readonly AskView[]>;
   readonly answer: (input: AskAnswer, options: AnswerOptions) => Promise<OpResult<"ask.answer">>;
-  readonly revoke: (wireId: WireId) => Promise<OpResult<"wire.delete">>;
+  readonly revoke: (askId: AskId, passkey?: boolean) => Promise<OpResult<"ask.answer">>;
   /**
    * Calls `onAsk` when another tab or approver changes an Ask, and with each pending Ask after a graph change, so its
    * machine choices stay live. Returns the unsubscribe.
    */
-  readonly subscribe: (onAsk: (ask: AskView) => void) => () => void;
+  readonly subscribe: (onAsk: (ask: AskView) => void, opened?: AskId) => () => void;
+  /** Checks the passkey login in the background, before a click on a passkey approval. */
+  readonly probePasskey?: () => void;
+  /** On the stack of a click: opens the passkey login popup when the check saw none, else null (`op.ts`). */
+  readonly preparePasskey?: () => Promise<void> | null;
 }
 
 /** An answered Ask that names no answerer: the store lost the row of the answer. */
 const SOMEONE = "an approver";
 
-/**
- * Limits: the kernel does not tell the viewer who they are, so `byYou` is false, and it keeps no Wire id or scopes
- * of an approval, so the Wire is `unknown` and the scopes show the defaults. Revisit when `askView` carries them.
- */
+type Review = KernelAsk & {
+  readonly oneUse?: boolean;
+  readonly review?: string;
+  readonly effects?: readonly string[];
+  readonly byYou?: boolean;
+  readonly scopes?: Pick<Choice, "targetScope" | "opScope">;
+  readonly grants?: Grants;
+  readonly job?: string;
+  readonly pendingGrants?: AskView["pendingGrants"];
+};
 function stateOf(
-  ask: KernelAsk,
+  ask: Review,
   view: Pick<AskView, "card" | "requested" | "choices" | "chosenPlaceId">,
 ): AskState {
   const by = ask.answeredByName ?? SOMEONE;
@@ -48,20 +64,39 @@ function stateOf(
     case "expired":
       return { status: ask.state };
     case "denied":
-      return { status: "denied", by, byYou: false };
+      return ask.answeredBy === null
+        ? { status: "canceled" }
+        : { status: "denied", by, byYou: ask.byYou === true };
     case "approved":
       return {
         status: "approved",
         by,
-        byYou: false,
-        choice: { ...defaultChoice(view), duration: ask.chosenDuration ?? view.requested },
-        wire: { kind: "unknown" },
+        byYou: ask.byYou === true,
+        ...(ask.job && { job: ask.job }),
+        choice: { ...defaultChoice(view), ...ask.scopes, duration: ask.chosenDuration ?? view.requested },
+        wire: ask.grants
+          ? { kind: "grants", grants: ask.grants }
+          : { kind: ask.chosenDuration === "once" ? "none" : "unknown" },
       };
   }
 }
 
 /** The UI view of a kernel Ask. `askView` names the caller, card and Room, so this needs no `/api/state`. */
-export function toAskView(ask: KernelAsk): AskView {
+export function toAskView(ask: Review): AskView {
+  if (
+    (ask.effects != null &&
+      (!Array.isArray(ask.effects) || !ask.effects.every((line) => typeof line === "string"))) ||
+    (ask.review != null && typeof ask.review !== "string") ||
+    (ask.grants != null &&
+      ![
+        ask.grants.active,
+        ask.grants.changed,
+        ask.grants.details,
+        ask.grants.remaining,
+        ask.grants.wireIds,
+      ].every((list) => Array.isArray(list) && list.every((item) => typeof item === "string")))
+  )
+    throw new Error("Invalid approval review");
   // The pending requirements are what an approval grants; the rest the caller already holds.
   const shown: readonly Requirement[] =
     ask.pending.length > 0 ? ask.pending.map((entry) => entry.requirement) : ask.requirements;
@@ -73,8 +108,13 @@ export function toAskView(ask: KernelAsk): AskView {
   const view = { card, requested: ask.requestedDuration, choices, chosenPlaceId };
   return {
     id: ask.id,
+    ...(ask.oneUse && { oneUse: true }),
+    ...(ask.effects && { effects: ask.effects }),
+    ...(ask.review && { review: ask.review }),
+    ...(ask.pendingGrants && { pendingGrants: ask.pendingGrants }),
     caller: { id: ask.caller, name: ask.callerName, verifier: ask.callerVerifier },
     approver: ask.approverName,
+    approverId: ask.approver,
     card,
     room,
     op: ask.op,
@@ -82,7 +122,7 @@ export function toAskView(ask: KernelAsk): AskView {
     command: ask.text,
     intent: ask.intent,
     requested: view.requested,
-    needsPasskey: ask.pending.some((entry) => entry.needsPasskey),
+    needsPasskey: ask.needsPasskey,
     expiresAt: ask.expiresAt,
     state: stateOf(ask, view),
     placeRunsOn: ask.placeRunsOn,
@@ -120,8 +160,10 @@ export const httpSource: AskSource = {
     return queue.map(toAskView);
   },
   answer: (input, options) => callOp("ask.answer", input, options),
-  revoke: (wireId) => callOp("wire.delete", { wireId }),
-  subscribe(onAsk) {
+  revoke: (askId, passkey = false) => callOp("ask.answer", { askId, answer: "revoke" }, { passkey }),
+  probePasskey: () => void probePasskeySession(),
+  preparePasskey: preparePasskeyOnClick,
+  subscribe(onAsk, opened) {
     const push = async (askId: AskId, answerable: boolean) => {
       // A new Ask joins the queue only when this viewer can answer it; the caller gets `ask.created` too.
       const ask = answerable ? (await readPending()).find((each) => each.id === askId) : await readAsk(askId);
@@ -137,7 +179,10 @@ export const httpSource: AskSource = {
       }
       reading = true;
       readPending()
-        .then((asks) => asks.forEach((ask) => onAsk(toAskView(ask))))
+        .then(async (asks) => {
+          asks.forEach((ask) => onAsk(toAskView(ask)));
+          if (opened && !asks.some((ask) => ask.id === opened)) await push(opened, false);
+        })
         .catch((error: unknown) => console.warn("Could not re-read the Asks", error))
         .finally(() => {
           reading = false;

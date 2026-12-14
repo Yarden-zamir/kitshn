@@ -22,6 +22,7 @@ export interface LanDoorOptions {
   readonly log: (text: string) => void;
   /** The address that a door binds; every address of the machine by default. */
   readonly host?: string;
+  readonly allows?: (cardId: CardId, port: number) => boolean;
 }
 
 interface Open {
@@ -93,6 +94,10 @@ export class LanDoors {
   #listen(cardId: CardId, port: number): Promise<void> {
     const clients = new Set<Socket>();
     const server = createServer((client) => {
+      if (this.#options.allows?.(cardId, port) === false) {
+        client.destroy();
+        return;
+      }
       clients.add(client);
       client.on("close", () => clients.delete(client));
       this.#pipe(cardId, client);

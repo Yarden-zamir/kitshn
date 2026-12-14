@@ -3,10 +3,19 @@ import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import type { JsonObject } from "@kitshn/core";
 import {
+  HISTORY_CATEGORIES,
+  HISTORY_STATUSES,
+  hasStatus,
+  historySearch,
+  inCategory,
+  type HistoryResponse,
+} from "@kitshn/core/history";
+import {
   PENDING_ASKS_PER_CALLER,
   addMemberEdge,
   cfObjectsOfKind,
   getBlob,
+  getAsk,
   getCard,
   valueKeys,
   getMember,
@@ -43,19 +52,29 @@ import {
   compileAccess,
   opNames,
   validateGraph,
+  type AskId,
   type CardId,
   type MemberId,
 } from "@kitshn/core";
 import { seedDemoV3, DEMO_OWNER_EMAIL } from "../src/v3/demo/seed.ts";
 import { fingerprintOf, newMachineKey, openJoin } from "@kitshn/core/machine";
 import { findLeaf, loadGraph } from "../src/v3/kernel/graph.ts";
+import { trackSql } from "../src/v3/db/cost.ts";
+import { history } from "../src/v3/kernel/history.ts";
 import * as store from "../src/v3/db/store.ts";
-import { readV3GraphInput } from "../src/v3/migrate/graph.ts";
 import { generateVapidJwk, vapidKey } from "../src/v3/kernel/push.ts";
 import type { AskView } from "../src/v3/kernel/asks.ts";
 import { ASK_DURATION_HEADER, INPUT_HEADER } from "../src/v3/kernel/do.ts";
 import { DAEMON_EXPOSURES_KIND } from "../src/v3/kernel/connect.ts";
-import { NO_ASK_HINT, machineZoneRefusal, runOp, type Caller } from "../src/v3/kernel/op.ts";
+import { nextReceiptSweep, sweepReceipts } from "../src/v3/kernel/commands.ts";
+import {
+  gate,
+  spendApproval,
+  NO_ASK_HINT,
+  machineZoneRefusal,
+  runOp,
+  type Caller,
+} from "../src/v3/kernel/op.ts";
 import { EventEngine } from "../src/v3/kernel/pubsub.ts";
 import { NEEDS_ASK } from "../src/v3/kernel/event-ops.ts";
 import { approvedWireProblem } from "../src/v3/kernel/suggest.ts";
@@ -201,6 +220,7 @@ const request = (object: string, who: Who, path: string, init: RequestInit = {},
   );
 
 interface OpAnswer {
+  continuation?: string;
   ok: boolean;
   data?: Record<string, unknown>;
   askId?: string;
@@ -337,7 +357,73 @@ const cfCalls = (object: string) =>
   runInDurableObject(stub(object), (instance) => instance.cf.calls.map((call) => call.op));
 
 /** Waits until the alarm ran every reconciler run that the writes asked for. */
-const settled = (object: string) => until(async () => (await alarmAt(object)) === null);
+const receiptAlarm = (object: string) => inDb(object, (sql) => nextReceiptSweep(sql, Date.now()));
+const settled = (object: string) =>
+  until(async () => (await alarmAt(object)) === (await receiptAlarm(object)));
+
+describe("recovering a command", () => {
+  const send = async (object: string, who: Who, name: string, input: unknown, id = "one") =>
+    (await (
+      await request(object, who, "/op/" + name, {
+        method: "POST",
+        body: JSON.stringify(input),
+        headers: { "x-kitshn-request-id": id },
+      })
+    ).json()) as OpAnswer;
+  it("records one result for concurrent retries, hides inputs, and isolates callers", async () => {
+    const object = await seed();
+    const input = { name: "private label", parentRoomId: "team" };
+    const create = () => send(object, "ana", "room.create", input);
+    const [first, second] = await Promise.all([create(), create()]);
+    expect(first.ok).toBe(true);
+    expect(second).toEqual(first);
+    expect(await send(object, "ana", "room.create", { parentRoomId: "team", name: input.name })).toEqual(
+      first,
+    );
+    const status = await op(object, "ana", "command.status", { requestId: "one" });
+    expect(status.body.data).toMatchObject({ op: "room.create", outcome: "confirmed", result: first.data });
+    expect((await op(object, "agent", "command.status", { requestId: "one" })).status).toBe(404);
+    const receipt = await inDb(object, (sql) => sql.exec("SELECT * FROM command_receipts").one());
+    expect(JSON.stringify(receipt)).not.toContain(input.name);
+    expect((await send(object, "ana", "room.create", { ...input, name: "different" })).error?.code).toBe(
+      "invalid",
+    );
+    expect((await send(object, "ana", "pause.set", { paused: true })).error?.code).toBe("invalid");
+    const sweepAt = await receiptAlarm(object);
+    expect(sweepAt).toBeGreaterThan(Date.now());
+    await inDb(object, (sql) => {
+      expect(sweepReceipts(sql, Date.now())).toBe(0);
+      sweepReceipts(sql, sweepAt!);
+      expect(nextReceiptSweep(sql, sweepAt!)).toBeNull();
+    });
+  });
+  it("rolls the change back when the receipt cannot commit and retries after the target is gone", async () => {
+    const object = await seed();
+    const remove = () => send(object, "ana", "card.delete", { cardId: "app" });
+    await inDb(object, (sql) =>
+      sql.exec(
+        "CREATE TRIGGER fail_receipt BEFORE INSERT ON command_receipts BEGIN SELECT RAISE(ABORT, 'test interruption'); END",
+      ),
+    );
+    expect((await remove()).ok).toBe(false);
+    await inDb(object, (sql) => {
+      expect(getCard(sql, "app")).not.toBeNull();
+      sql.exec("DROP TRIGGER fail_receipt");
+    });
+    const first = await remove();
+    expect(first.ok).toBe(true);
+    expect(await remove()).toEqual(first);
+    expect(await inDb(object, (sql) => getCard(sql, "app"))).toBeNull();
+  });
+  it("leaves no receipt for reads, refusal or a pending Ask", async () => {
+    const object = await seed();
+    const input = { cardId: "app", notes: "x" };
+    expect((await send(object, "bob", "card.set_data", input)).ok).toBe(false);
+    expect((await send(object, "agent", "card.set_data", input)).askId).toBeTruthy();
+    expect((await send(object, "ana", "command.status", { requestId: "one" })).ok).toBe(false);
+    expect(await receiptAlarm(object)).toBeNull();
+  });
+});
 
 describe("/op: Run, Ask, Refuse", () => {
   it("runs an op that a Wire covers and records the change", async () => {
@@ -454,6 +540,215 @@ describe("/op: Run, Ask, Refuse", () => {
 });
 
 describe("Asks", () => {
+  const once = { answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
+  const prepareMove = async () => {
+    const object = await seed();
+    await inDb(object, (sql) =>
+      putWire(sql, wire("lab-ask", { who: "agent", asks: "ana", targetId: "lab" })),
+    );
+    const input = { cardId: "app", toRoomId: "lab" };
+    const askId = (await op(object, "agent", "card.move", input)).body.askId!;
+    return { object, input, askId };
+  };
+  it("binds a create-and-move approval to every card and spends it once", async () => {
+    const object = await seed();
+    await inDb(object, (sql) =>
+      putWire(sql, wire("agent-create", { who: "agent", targetId: KITSHN_ROOM_ID, asks: "ana" })),
+    );
+    const attempt = () =>
+      runInDurableObject(stub(object), (_, state) => {
+        const { storage } = state;
+        const graph = loadGraph(storage.sql);
+        const caller = {
+          memberId: "agent" as MemberId,
+          passkey: false,
+          preview: false,
+          ask: NO_ASK_HINT,
+          plugin: null,
+        };
+        const call = {
+          op: "organize.createRoomAndMove",
+          text: "Create a Room and move app and vault",
+          hash: "exact command",
+          requirements: [
+            { targetKind: "room", targetId: KITSHN_ROOM_ID, level: "control", op: "room.create" },
+            ...["app", "vault"].map(
+              (id) =>
+                ({ targetKind: "card", targetId: id as CardId, level: "control", op: "card.move" }) as const,
+            ),
+          ],
+        } as const;
+        const now = Date.now();
+        const gated = gate(storage, graph, caller, call, false, now);
+        if (gated.kind === "ask") return gated.outcome.result;
+        if (!gated.approval) throw new Error("Missing approval");
+        storage.transactionSync(() => spendApproval(storage.sql, gated.approval!.id as AskId, now));
+        return { ok: true };
+      });
+    const { askId } = (await attempt()) as { askId: AskId };
+    expect((await op(object, "ana", "ask.read", { askId })).body.data?.effects).toEqual(
+      expect.arrayContaining([expect.stringContaining("Move app"), expect.stringContaining("Move vault")]),
+    );
+    expect(
+      (await op(object, "ana", "ask.answer", { ...once, askId, duration: "1h" })).body.error?.message,
+    ).toContain("one-time");
+    expect((await op(object, "ana", "ask.answer", { ...once, askId })).body.ok).toBe(true);
+    expect(await attempt()).toEqual({ ok: true });
+    expect(await attempt()).toMatchObject({ ok: false, askId: expect.not.stringMatching(askId) });
+  });
+  it("refuses a partial revoke when the approver has lost control of one target", async () => {
+    const { object, askId } = await prepareMove();
+    const approved = await op(object, "ana", "ask.answer", { ...once, askId, duration: "1h" });
+    const { wireIds } = approved.body.data!.grants as { wireIds: string[] };
+    await inDb(object, (sql) => deleteWire(sql, "w-owner"));
+    expect((await op(object, "ana", "ask.answer", { askId, answer: "revoke" })).status).toBe(403);
+    expect(await inDb(object, (sql) => wireIds.map((id) => getWire(sql, id)?.id))).toEqual(wireIds);
+  });
+  it("keeps a membership approval valid across signed thread title updates", async () => {
+    const object = await seed();
+    const rename = (title: string) =>
+      inDb(object, (sql) =>
+        putMember(sql, {
+          id: "thread",
+          kind: "leaf",
+          verifier: "place",
+          externalId: "mac/t3:thread-1",
+          body: { name: "t3:thread-1 on mac", parentPlaceId: "mac", title },
+        }),
+      );
+    await rename("Before");
+    await inDb(object, (sql) => {
+      putWire(
+        sql,
+        wire("edit", { targetId: KITSHN_ROOM_ID, who: "agent", asks: "ana", ops: ["member.set"] }),
+      );
+      putMember(sql, { id: "crew", kind: "set", body: { name: "crew" } });
+    });
+    const input = { memberId: "crew", kind: "set", name: "crew", memberIds: ["thread"] };
+    const askId = (await op(object, "agent", "member.set", input)).body.askId!;
+    expect(askId).toBeTruthy();
+    await rename("After");
+    expect((await op(object, "ana", "ask.answer", { askId, ...once })).body.ok).toBe(true);
+    await rename("Newest");
+    expect((await op(object, "agent", "member.set", input)).body.ok).toBe(true);
+  });
+
+  it("shows transferred access and approval duties and binds nested Wires to a Member edit", async () => {
+    const object = await seed();
+    await inDb(object, (sql) => {
+      putWire(
+        sql,
+        wire("edit", { targetId: KITSHN_ROOM_ID, who: "agent", asks: "ana", ops: ["member.set"] }),
+      );
+      putMember(sql, { id: "crew", kind: "set", body: { name: "crew" } });
+      addMemberEdge(sql, "crew", "bob");
+      putWire(sql, wire("crew-access", { who: "crew", level: "view" }));
+      putWire(sql, wire("duty", { who: "ci", asks: "crew", level: "use" }));
+    });
+    const input = {
+      memberId: "bob",
+      kind: "leaf",
+      verifier: "person",
+      externalId: "new@example.com",
+      name: "bob",
+    };
+    const askId = (await op(object, "agent", "member.set", input)).body.askId!;
+    const effects = (await op(object, "ana", "ask.read", { askId })).body.data?.effects;
+    expect(effects).toEqual(
+      expect.arrayContaining([
+        "Sign-in · person bob@example.com → person new@example.com",
+        "person bob@example.com loses control with passkey on lab via bob",
+        "person new@example.com gains view on team via crew",
+        "person new@example.com gains approval duty for ci · use with approval from crew on team via crew",
+      ]),
+    );
+    expect((await op(object, "agent", "ask.read", { askId })).body.data?.effects).toEqual([]);
+    await inDb(object, (sql) => putWire(sql, wire("crew-access", { who: "crew", level: "control" })));
+    expect((await op(object, "ana", "ask.answer", { askId, ...once })).body.error?.message).toContain(
+      "effects changed",
+    );
+    const fresh = (await op(object, "agent", "member.set", input)).body.askId;
+    expect(fresh).not.toBe(askId);
+    expect((await op(object, "ana", "ask.answer", { askId: fresh, ...once })).body.ok).toBe(true);
+    expect((await op(object, "agent", "member.set", input)).body.ok).toBe(true);
+  });
+
+  it("reviews move access on the server and renews consent after audience changes", async () => {
+    const { object, input, askId } = await prepareMove();
+    const effects = async (who: Who) => (await op(object, who, "ask.read", { askId })).body.data?.effects;
+    expect(await effects("ana")).toContain("bob gains control with passkey via bob on lab");
+    expect(await effects("agent")).toEqual([]);
+    await inDb(object, (sql) =>
+      putWire(sql, wire("public", { targetId: "lab", who: "everyone", level: "view" })),
+    );
+    expect((await op(object, "ana", "ask.answer", { askId, ...once })).body.error?.message).toContain(
+      "effects changed",
+    );
+    const fresh = (await op(object, "agent", "card.move", input)).body.askId;
+    expect(fresh).toBeTruthy();
+    expect(fresh).not.toBe(askId);
+    expect((await op(object, "ana", "ask.answer", { askId: fresh, ...once })).body.ok).toBe(true);
+    await inDb(object, (sql) =>
+      putWire(sql, wire("public", { targetId: "lab", who: "everyone", level: "use" })),
+    );
+    expect((await op(object, "agent", "card.move", input)).status).toBe(202);
+    expect(await inDb(object, (sql) => getCard(sql, "app")?.roomId)).toBe("team");
+  });
+  it("rechecks both parties before approving and spending a one-shot", async () => {
+    const { object, askId } = await prepareMove();
+    await inDb(object, (sql) => sql.exec("DELETE FROM wires WHERE id='lab-ask'"));
+    expect((await op(object, "ana", "ask.answer", { askId, ...once })).status).toBe(403);
+    const call = { cardId: "app", notes: "new" };
+    const id = (await op(object, "agent", "card.set_data", call)).body.askId!;
+    expect((await op(object, "ana", "ask.answer", { askId: id, ...once })).body.ok).toBe(true);
+    await inDb(object, (sql) => sql.exec("DELETE FROM wires WHERE who='ana'"));
+    expect((await op(object, "agent", "card.set_data", call)).status).toBe(202);
+  });
+  it.each([true, false])(
+    "revokes the approval as a set, preserves independent authority (edited %s)",
+    async (edited) => {
+      const { object, askId } = await prepareMove();
+      const approval = await op(object, "ana", "ask.answer", { ...once, askId, duration: "1h" });
+      const grants = approval.body.data?.grants as { wireIds: string[] };
+      expect(grants.wireIds).toHaveLength(2);
+      const [app, lab] = grants.wireIds;
+      const revoke = { answer: "revoke", askId };
+      expect((await op(object, "bob", "ask.answer", revoke)).status).toBe(403);
+      await inDb(object, (sql) => {
+        if (edited)
+          putWire(sql, wire(app!, { targetKind: "card", targetId: "app", who: "agent", level: "view" }));
+        putWire(sql, wire("other", { targetId: "lab", who: "agent", level: "use" }));
+      });
+      const result = await op(object, "ana", "ask.answer", revoke);
+      expect(result.body).toMatchObject({
+        ok: true,
+        data: {
+          grants: {
+            active: [],
+            changed: edited ? [app] : [],
+            revoked: true,
+            remaining: expect.arrayContaining([
+              "Independent · agent retains use via agent on lab for lab",
+              expect.stringContaining("Pre-existing · agent"),
+            ]),
+          },
+        },
+      });
+      const changeId = await inDb(object, (sql) =>
+        String(
+          sql.exec<{ id: number }>("SELECT id FROM changes WHERE summary=?", "ask.revoke " + askId).one().id,
+        ),
+      );
+      expect((await op(object, "ana", "change.undo", { changeId })).status).toBe(403);
+      expect(await inDb(object, (sql) => getWire(sql, lab!))).toBeNull();
+      expect(await inDb(object, (sql) => getWire(sql, app!)?.level ?? null)).toBe(edited ? "view" : null);
+      expect((await op(object, "ana", "ask.answer", revoke)).body).toEqual(result.body);
+      expect((await op(object, "ana", "ask.read", { askId })).body.data?.grants).toEqual(
+        result.body.data?.grants,
+      );
+    },
+  );
+
   it("dedupes a pending Ask and caps each caller at 10", async () => {
     const object = await seed();
     const first = await op(object, "agent", "card.set_data", { cardId: "app", notes: "x" });
@@ -480,8 +775,10 @@ describe("Asks", () => {
     expect((await op(object, "bob", "ask.answer", approve)).body.error?.code).toBe("refused");
     expect((await op(object, "agent", "ask.answer", approve)).body.error?.code).toBe("refused");
     const answered = await op(object, "ana", "ask.answer", approve);
-    expect(answered.body).toEqual({ ok: true, data: { wireId: expect.any(String) } });
-    const granted = await inDb(object, (sql) => getWire(sql, String(answered.body.data?.wireId)));
+    expect(answered.body).toMatchObject({ ok: true, data: { grants: { active: [expect.any(String)] } } });
+    const granted = await inDb(object, (sql) =>
+      getWire(sql, (answered.body.data!.grants as { wireIds: string[] }).wireIds[0]!),
+    );
     expect(granted).toMatchObject({
       targetKind: "card",
       targetId: "app",
@@ -509,7 +806,7 @@ describe("Asks", () => {
       targetScope: "card",
       opScope: "op",
     };
-    expect((await op(object, "ana", "ask.answer", once)).body).toEqual({ ok: true, data: { wireId: null } });
+    expect((await op(object, "ana", "ask.answer", once)).body).toEqual({ ok: true, data: {} });
     // The approval binds the text and the whole input: a re-send with another input asks again.
     const other = await op(object, "agent", "room.create", { ...input, name: "other-folder" });
     expect(other.status).toBe(202);
@@ -1303,6 +1600,22 @@ describe("/mcp", () => {
     expect(byName.get("secrets.set")?.annotations.readOnlyHint).toBe(false);
   });
 
+  it("recovers a tool command through HTTP and rejects a changed intention", async () => {
+    const object = await seed();
+    const create = (name: string) =>
+      rpc(object, "ana", {
+        id: 3,
+        method: "tools/call",
+        params: { name: "room.create", arguments: { name, parentRoomId: "team", _requestId: "mcp-create" } },
+      });
+    const first = await create("Research");
+    expect(first.result?.["isError"]).toBe(false);
+    expect((await create("Research")).result).toEqual(first.result);
+    const status = await op(object, "ana", "command.status", { requestId: "mcp-create" });
+    expect(status.body.data).toMatchObject({ op: "room.create", outcome: "confirmed" });
+    expect((await create("Other")).result).toMatchObject({ isError: true });
+  });
+
   it("answers an Ask with its link and passes _intent and _duration to the approver", async () => {
     const object = await seed();
     const asked = await rpc(object, "agent", {
@@ -1543,7 +1856,7 @@ describe("alarm after an op that asks for the reconciler", () => {
       putPluginKv(
         sql,
         DAEMON_EXPOSURES_KIND,
-        "box",
+        "box/legacy",
         exposures(
           ["shop", "shop.example.com"],
           ["dev", "dev.example.com"],
@@ -1629,7 +1942,12 @@ describe("alarm after an op that asks for the reconciler", () => {
     // As `compose.remove`: the daemon reports its exposures without `dev` while the op still runs, and the op ends
     // with no event.
     const after = await runInDurableObject(stub(object), async (instance, state) => {
-      putPluginKv(state.storage.sql, DAEMON_EXPOSURES_KIND, "box", exposures(["shop", "shop.example.com"]));
+      putPluginKv(
+        state.storage.sql,
+        DAEMON_EXPOSURES_KIND,
+        "box/legacy",
+        exposures(["shop", "shop.example.com"]),
+      );
       await (instance as unknown as { exposuresChanged(): Promise<void> }).exposuresChanged();
       const outcome = await instance.op(ana, "plugins.list", {});
       expect([outcome.result.ok, outcome.events]).toEqual([true, []]);
@@ -1807,7 +2125,7 @@ describe("Cloudflare reconciler", () => {
       body: JSON.stringify({ scope: "map", body: { team: { x: 1, y: 2 } } }),
     });
     expect(layout.status).toBe(200);
-    expect(await alarmAt(object)).toBeNull();
+    expect(await alarmAt(object)).toBe(await receiptAlarm(object));
     expect(await cfTake(object)).toEqual([]);
     const state = (await (await request(object, "ana", "/api/state")).json()) as V3State;
     expect(state.uiLayout).toEqual({ map: { team: { x: 1, y: 2 } } });
@@ -1889,17 +2207,19 @@ describe("demo seed and /api/state", () => {
         "memberEdges",
         "members",
         "admin",
-        "paused",
         "pauseMode",
         "pendingAsksCount",
+        "recipeCards",
         "recipeNeeds",
         "rooms",
         "siteMeta",
+        "siteReleases",
         "uiLayout",
         "wires",
         "viewer",
       ].sort(),
     );
+    expect(state.siteReleases).toEqual({});
     const input = { rooms: state.rooms, cards: state.cards, wires: state.wires, members: state.members };
     expect(validateGraph(input)).toEqual([]);
     expect(checkK105(buildGraph(input), Date.now()).ok).toBe(true);
@@ -1921,7 +2241,7 @@ describe("demo seed and /api/state", () => {
     );
     expect(state.memberEdges.filter((edge) => !automated.has(edge.setId as MemberId))).toHaveLength(2);
     expect(state.pendingAsksCount).toBe(2);
-    expect(state.paused).toBe(false);
+    expect(state.pauseMode).toBe("off");
     expect(state.admin).toBe(true);
   });
 
@@ -1940,9 +2260,12 @@ describe("demo seed and /api/state", () => {
     const object = await demo();
     const agent = { verifier: "token", externalId: "groceries-agent.access" };
     const once = { answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
-    expect((await op(object, owner, "ask.answer", { askId: "ask-groceries-public", ...once })).body.ok).toBe(
-      true,
-    );
+    const { review } = (await (
+      await request(object, owner, "/api/asks/ask-groceries-public")
+    ).json()) as AskView;
+    expect(
+      (await op(object, owner, "ask.answer", { askId: "ask-groceries-public", ...once, review })).body.ok,
+    ).toBe(true);
     const resent = await op(object, agent, "card.set_data", {
       cardId: "groceries",
       notes: "Shared with the family for the weekend.",
@@ -2041,6 +2364,28 @@ describe("everyone", () => {
     expect([locked.status, locked.body.error?.code]).toEqual([423, "paused"]);
   });
 
+  it("isolates identical anonymous calls and spends only the original continuation once", async () => {
+    const object = await seed();
+    await inDb(object, (sql) => putWire(sql, wire("public-ask", { who: "everyone", asks: "ana" })));
+    const input = { cardId: "vault", notes: "anon" };
+    const call = (token?: string) => publicOp(object, "card.set_data", { ...input, _continuation: token });
+    const first = (await call()).body;
+    const second = (await call()).body;
+    expect(first.continuation).toHaveLength(36);
+    expect(second.askId).not.toBe(first.askId);
+    expect((await call(first.continuation)).body).toEqual(first);
+    expect(JSON.stringify(await inDb(object, (sql) => getAsk(sql, first.askId!)))).not.toContain(
+      first.continuation,
+    );
+    const approve = { askId: first.askId, answer: "approve", targetScope: "card", opScope: "op" };
+    expect((await op(object, "ana", "ask.answer", { ...approve, duration: "1h" })).status).toBe(400);
+    expect((await op(object, "ana", "ask.answer", { ...approve, duration: "once" })).status).toBe(200);
+    expect((await call(second.continuation)).status).toBe(202);
+    expect((await call()).status).toBe(202);
+    expect((await call(first.continuation)).status).toBe(200);
+    expect((await call(first.continuation)).status).toBe(403);
+  });
+
   it("asks everyone: a signed-in member who holds the call reads and answers it, everyone never does", async () => {
     const object = await seed();
     await inDb(object, (sql) => {
@@ -2091,7 +2436,9 @@ describe("everyone", () => {
       notes: "x",
     });
     const answered = await op(object, "ana", "ask.answer", { askId: strangerAsk.body.askId, ...approve });
-    const granted = await inDb(object, (sql) => getWire(sql, String(answered.body.data?.wireId)));
+    const granted = await inDb(object, (sql) =>
+      getWire(sql, (answered.body.data!.grants as { wireIds: string[] }).wireIds[0]!),
+    );
     expect(granted).toMatchObject({ who: "stranger", targetId: "vault", needsPasskey: false });
   });
 
@@ -2377,7 +2724,7 @@ describe("Lockdown (K-1504)", () => {
       data: { paused: true },
     });
     const state = (await (await request(object, "ana", "/api/state")).json()) as V3State;
-    expect([state.paused, state.pauseMode]).toEqual([true, "lockdown"]);
+    expect(state.pauseMode).toBe("lockdown");
     expect((await op(object, "ana", "wire.set", share("site"))).status).toBe(423);
     await settled(object);
     expect(await policies()).toEqual(["app:people"]);
@@ -2386,7 +2733,7 @@ describe("Lockdown (K-1504)", () => {
     await settled(object);
     expect(await policies()).toEqual(["app:bypass"]);
     const after = (await (await request(object, "ana", "/api/state")).json()) as V3State;
-    expect([after.paused, after.pauseMode]).toEqual([false, "off"]);
+    expect(after.pauseMode).toBe("off");
   });
 });
 
@@ -2515,6 +2862,52 @@ describe("rich askView", () => {
       headers: { [ASK_DURATION_HEADER]: "2h" },
     });
     expect(badDuration.status).toBe(400);
+  });
+
+  it("says when the approver's own answer needs a passkey, though the caller's Wire does not", async () => {
+    const object = await seed();
+    const asked = await op(object, "agent", "card.delete", { cardId: "app" });
+    const askId = String(asked.body.askId);
+    const needsPasskey = async () =>
+      ((await (await request(object, "ana", `/api/asks/${askId}`)).json()) as AskView).needsPasskey;
+    expect(await needsPasskey()).toBe(false);
+    // ana's Wires on `team` and the top Room now need a passkey; the agent's pending Wire still does not.
+    await inDb(object, (sql) => {
+      putWire(sql, wire("w-owner", { targetId: KITSHN_ROOM_ID, needsPasskey: true }));
+      putWire(sql, wire("w-team", { needsPasskey: true }));
+    });
+    expect(await needsPasskey()).toBe(true);
+    const once = { askId, answer: "approve", duration: "once", targetScope: "card", opScope: "op" };
+    expect((await op(object, "ana", "ask.answer", once)).body.error?.code).toBe("passkey");
+    const viaPasskey = await op(object, "ana", "ask.answer", once, { passkeyRoute: true, passkeyApp: true });
+    expect(viaPasskey.body.ok).toBe(true);
+  });
+
+  it("keeps pending Asks readable when their target card was deleted", async () => {
+    const object = await seed();
+    const deleteAsk = await op(object, "agent", "card.delete", { cardId: "app" });
+    const editAsk = await op(object, "agent", "card.set_data", { cardId: "app", notes: "stale" });
+    const editAskId = String(editAsk.body.askId);
+    expect(
+      (
+        await op(object, "ana", "ask.answer", {
+          askId: String(deleteAsk.body.askId),
+          answer: "approve",
+          duration: "once",
+          targetScope: "card",
+          opScope: "op",
+        })
+      ).body.ok,
+    ).toBe(true);
+    const pendingRes = await request(object, "ana", "/api/asks/pending");
+    expect(pendingRes.status).toBe(200);
+    const { asks: pending } = (await pendingRes.json()) as { asks: AskView[] };
+    const stale = pending.find((entry) => entry.id === editAskId);
+    expect(stale?.needsPasskey).toBe(false);
+    expect(stale?.cardName).toBe("app.txt");
+    const singleRes = await request(object, "ana", `/api/asks/${editAskId}`);
+    expect(singleRes.status).toBe(200);
+    expect(((await singleRes.json()) as AskView).needsPasskey).toBe(false);
   });
 });
 
@@ -2646,6 +3039,122 @@ describe("parity routes", () => {
       expect((await request(object, "ana", `/api/history${query}`)).status, query).toBe(400);
   });
 
+  it("GET /api/history: empty filtered feeds avoid per-entry reads", async () => {
+    const object = await seed();
+    const pending = await op(object, "agent", "room.create", { name: "waiting", parentRoomId: "team" });
+    expect(pending.body.askId).toBeTypeOf("string");
+    await inDb(object, async (sql) => {
+      const size = 200;
+      for (let i = 0; i < size; i++) {
+        putJob(sql, { ...job(String(i), "app", "succeeded", i), kind: "exec.run" });
+        sql.exec(
+          "INSERT INTO changes (at, member, summary, patch) VALUES (?, 'ana', 'card.move app', '[]')",
+          i,
+        );
+      }
+      const graph = loadGraph(sql);
+      for (const query of ["status=failed", "category=deploys"]) {
+        const { sql: tracked, cost } = trackSql(sql);
+        const response = history(new Request(`https://kit.example.com/api/history?${query}&counts=false`), {
+          sql: tracked,
+          graph,
+          viewer: "ana" as MemberId,
+          now: Date.now(),
+          includeChanges: true,
+          readsMap: true,
+          reach: [],
+        });
+        expect(await response.json(), query).toEqual({
+          items: [],
+          next: null,
+          includeChanges: true,
+          counts: null,
+        });
+        // Allow one scan each of Jobs and changes plus fixed SQLite overhead.
+        const { rowsRead, statements } = cost();
+        expect(rowsRead, query).toBeLessThan(query === "status=failed" ? 20 : size * 3);
+        expect(statements, query).toBeLessThan(10);
+      }
+    });
+  });
+
+  it("GET /api/history: counts are optional on the first page only", async () => {
+    const { object } = await seedHistory();
+    expect(historySearch({ counts: false })).toBe("?counts=false");
+    expect(historySearch({ counts: true })).toBe("");
+    const first = await historyOf(object, "ana", "?limit=1");
+    expect(await historyOf(object, "ana", "?limit=1&counts=false")).toEqual({ ...first, counts: null });
+    expect(await historyOf(object, "ana", "?limit=1&counts=true")).toEqual(first);
+    const later = await historyOf(
+      object,
+      "ana",
+      `?counts=true&before=${encodeURIComponent(String(first.next))}`,
+    );
+    expect(later.counts).toBeNull();
+    expect((await request(object, "ana", "/api/history?counts=nope")).status).toBe(400);
+  });
+
+  it("GET /api/history: SQL filters agree with the visible feed across categories and statuses", async () => {
+    const { object, c1, c2, askId } = await seedHistory();
+    await inDb(object, (sql) => {
+      putJob(sql, { ...job("j-lost", "site", "lost", 3000), kind: "exec.run" });
+      putJob(sql, { ...job("j-active", "app", "queued", 3000), kind: "restart" });
+      sql.exec("UPDATE changes SET summary = 'release.deploy' WHERE id = ?", Number(c1));
+      sql.exec("UPDATE changes SET summary = 'release.deploy worker' WHERE id = ?", Number(c2));
+      sql.exec(
+        "INSERT INTO changes (at, member, summary, patch) VALUES (3000, 'ana', 'release.deploy_old', '[]')",
+      );
+      sql.exec(
+        "UPDATE asks SET created_at = 3000, spec = json_set(spec, '$.op', 'deploy.start') WHERE id = ?",
+        askId,
+      );
+    });
+    const { items, counts } = (await getJson<HistoryResponse>(object, "ana", "/api/history")).body;
+    expect(counts).toEqual({ running: 2, failed: 2 });
+    for (const category of HISTORY_CATEGORIES) {
+      for (const status of HISTORY_STATUSES) {
+        const query = historySearch({ category, status, counts: false });
+        const expected = items.filter((item) => inCategory(item, category) && hasStatus(item, status));
+        expect(await keysOf(object, "ana", query), query).toEqual(expected.map((item) => item.key));
+      }
+    }
+    const query = "?category=deploys&limit=1&counts=false";
+    const walked: string[] = [];
+    let before = "";
+    for (let i = 0; i <= items.length; i++) {
+      const page = await historyOf(object, "ana", query + before);
+      walked.push(...page.items.map((item) => item.key));
+      if (page.next === null) break;
+      before = `&before=${encodeURIComponent(page.next)}`;
+    }
+    expect(walked).toEqual([
+      "job:j-app",
+      "job:j-active",
+      `ask:${askId}`,
+      `change:${c2}`,
+      "job:j-site",
+      `change:${c1}`,
+    ]);
+    expect(await keysOf(object, "bob", "?category=deploys&counts=false")).toEqual(["job:j-site"]);
+    expect(await keysOf(object, "bob", "?status=failed&counts=false")).toEqual(["job:j-lost", "job:j-site"]);
+  });
+
+  it("GET /api/history: Undo checks later IDs even across filtered rows and out-of-order times", async () => {
+    const { object, c1, c2 } = await seedHistory();
+    await op(object, "ana", "card.set_data", { cardId: "app", notes: "new" });
+    await inDb(object, (sql) => {
+      sql.exec("UPDATE changes SET at = 4000, summary = 'release.deploy app' WHERE id = ?", Number(c1));
+      sql.exec("UPDATE changes SET summary = 'release.deploy worker' WHERE id = ?", Number(c2));
+    });
+    const page = await historyOf(object, "ana", "?category=deploys&counts=false");
+    expect(
+      page.items.filter((item) => item.kind === "change").map((item) => [item.key, item.undoable]),
+    ).toEqual([
+      [`change:${c1}`, false],
+      [`change:${c2}`, true],
+    ]);
+  });
+
   it("GET /api/history: filters by card, Room, actor, category, status and search", async () => {
     const { object, c1, c2, askId } = await seedHistory();
     expect(await keysOf(object, "ana", "?cardId=app")).toEqual(["job:j-app", `ask:${askId}`, `change:${c1}`]);
@@ -2686,8 +3195,8 @@ describe("parity routes", () => {
     const canceled = await ask("d");
     const expired = await ask("e");
     const approve = { answer: "approve", targetScope: "card", opScope: "op" };
-    await op(object, "ana", "ask.answer", { ...approve, askId: timed, duration: "1h" });
     await op(object, "ana", "ask.answer", { ...approve, askId: once, duration: "once" });
+    await op(object, "ana", "ask.answer", { ...approve, askId: timed, duration: "1h" });
     await op(object, "ana", "ask.answer", { askId: denied, answer: "deny" });
     await op(object, "agent", "ask.cancel", { askId: canceled });
     await inDb(object, (sql) => sql.exec("UPDATE asks SET expires_at = 1 WHERE id = ?", expired));
@@ -2699,6 +3208,11 @@ describe("parity routes", () => {
     expect([entry(denied)?.state, entry(denied)?.canceled]).toEqual(["denied", false]);
     expect([entry(canceled)?.state, entry(canceled)?.canceled]).toEqual(["denied", true]);
     expect(entry(expired)?.state).toBe("expired");
+    const failures = await historyOf(object, "ana", "?status=failed");
+    expect(failures.counts).toEqual({ running: 0, failed: 2 });
+    expect(failures.items.map((item) => item.key).sort()).toEqual([`ask:${denied}`, `ask:${expired}`].sort());
+    expect(await keysOf(object, "ana", "?status=running")).toEqual([]);
+    expect(await keysOf(object, "ana", "?category=executions")).not.toContain(`ask:${timed}`);
     // The caller reads no changes, so it sees its timed approval as an Ask.
     const mine = (await historyOf(object, "agent")).items;
     expect(mine.find((item) => item.key === `ask:${timed}`)?.state).toBe("approved");
@@ -3338,7 +3852,7 @@ describe("site metadata (GET /api/cards/<cardId>/meta and /favicon)", () => {
     ] as const) {
       await putFileCard(object, id, { address });
       const answer = await meta(object, "ana", id);
-      expect([id, answer.status]).toEqual([id, 404]);
+      expect(answer.status, id).toBe(404);
     }
     // An explicit http address on a public name is fetched; a URL of the request never is.
     await putFileCard(object, "plain", { url: "http://plain.example.com" });
@@ -3380,8 +3894,8 @@ describe("site metadata (GET /api/cards/<cardId>/meta and /favicon)", () => {
       );
       return (await meta(object, "ana", "app", "?refresh=1")).body;
     };
-    for (const type of ["text/html; charset=utf-8", "application/pdf", "image/png", "text/plain"])
-      expect([type, (await served({ "content-type": type }))["frameable"]]).toEqual([type, true]);
+    for (const type of ["text/html; charset=utf-8", "application/pdf"])
+      expect((await served({ "content-type": type }))["frameable"], type).toBe(true);
     expect(await served({ "content-type": "application/vnd.android.package-archive" })).toMatchObject({
       frameable: false,
       frameReason:
@@ -3451,6 +3965,29 @@ describe("site metadata (GET /api/cards/<cardId>/meta and /favicon)", () => {
       expect((await meta(object, "ana", "app", "?refresh=1")).body["faviconUrl"]).toBeNull();
       expect((await request(object, "ana", "/api/cards/app/favicon")).status).toBe(404);
     }
+  });
+
+  it("uses a private map icon behind Access until a site favicon is available", async () => {
+    const object = await seed();
+    const bucket = (env as unknown as { RELEASE_BUCKET: R2Bucket }).RELEASE_BUCKET;
+    await bucket.put("map-icons/app", SVG);
+    await web(object, (sites) => {
+      sites.routes.set("https://app.example.com/", redirect("https://example.cloudflareaccess.com/login"));
+    });
+    expect((await meta(object, "ana")).body["faviconUrl"]).toBe("/api/cards/app/favicon");
+    expect((await request(object, "stranger", "/api/cards/app/favicon")).status).toBe(404);
+    const imageResponse = await request(object, "ana", "/api/cards/app/favicon");
+    expect(imageResponse.headers.get("content-security-policy")).toContain("sandbox");
+    expect(new Uint8Array(await imageResponse.arrayBuffer())).toEqual(SVG);
+    await web(object, (sites) => {
+      sites.routes.set("https://app.example.com/", html(""));
+      sites.routes.set("https://app.example.com/favicon.ico", image(PNG));
+    });
+    await meta(object, "ana", "app", "?refresh=1");
+    expect(
+      new Uint8Array(await (await request(object, "ana", "/api/cards/app/favicon")).arrayBuffer()),
+    ).toEqual(PNG);
+    await bucket.delete("map-icons/app");
   });
 
   it("reads the head of a page larger than the cap", async () => {
@@ -3560,6 +4097,7 @@ describe("introspection ops (plugins.list, state.read, diagnostics.read)", () =>
       "state",
       "diagnostics",
       "deploy",
+      "release",
       "device",
       "proxy",
       "clipboard",
@@ -3589,7 +4127,15 @@ describe("introspection ops (plugins.list, state.read, diagnostics.read)", () =>
       mode: "call",
     });
     expect(data.machines).toEqual([
-      { placeId: "vps", name: "vps", connected: false, protocol: "offline", version: null, plugins: [] },
+      {
+        placeId: "vps",
+        name: "vps",
+        connected: false,
+        protocol: "offline",
+        version: null,
+        os: null,
+        plugins: [],
+      },
     ]);
     expect(data.runtime).toEqual({
       version: "3.0.0-test",
@@ -4243,6 +4789,32 @@ describe("deploy onboarding (Deploy machines, repo leaves, deploy.ensure_card)",
     expect(await inDb(object, (sql) => getCard(sql, "brand-new"))).toBeNull();
   });
 
+  it("counts the passkey of /op/passkey/deploy.ensure_card when the Wire needs one (K-1723)", async () => {
+    const object = await seed();
+    // bob controls `lab`, where `site` lives, only with a passkey.
+    const existing = { key: "site", driver: "cf-worker", hostnames: [], cardId: "site" };
+    expect((await op(object, "bob", "deploy.ensure_card", existing)).body.error?.code).toBe("passkey");
+    const passkey = await op(object, "bob", "deploy.ensure_card", existing, {
+      passkeyRoute: true,
+      passkeyApp: true,
+    });
+    expect(passkey.body).toMatchObject({ ok: true, data: { cardId: "site", created: false } });
+    // First deploy into `lab` also honors the passkey route.
+    const fresh = {
+      key: "fresh",
+      driver: "cf-worker",
+      hostnames: [],
+      cardId: "fresh",
+      suggest: { room: "lab" },
+    };
+    expect((await op(object, "bob", "deploy.ensure_card", fresh)).body.error?.code).toBe("passkey");
+    const created = await op(object, "bob", "deploy.ensure_card", fresh, {
+      passkeyRoute: true,
+      passkeyApp: true,
+    });
+    expect(created.body).toMatchObject({ ok: true, data: { cardId: "fresh", created: true } });
+  });
+
   it("creates a new cf-app card after an approved Ask, and reruns the waiting workflow run", async () => {
     const object = await seedDeploy();
     const input = { key: "app", driver: "cf-worker", hostnames: ["shop.example.com"] };
@@ -4369,6 +4941,24 @@ describe("deploy onboarding (Deploy machines, repo leaves, deploy.ensure_card)",
     const again = await op(object, manual, "secrets.set", { ...storeSet, value: "def" });
     expect((await op(object, "ana", "ask.answer", approve(again.body.askId))).body.ok).toBe(true);
     expect(await reruns()).toEqual(["777 9001"]);
+  });
+
+  it("refuses an approved machine that left Deploy machines before creation", async () => {
+    const object = await seedDeploy();
+    const asked = await op(object, shop, "deploy.ensure_card", composeInput);
+    expect((await op(object, "ana", "ask.answer", approve(asked.body.askId, "m-a"))).body.ok).toBe(true);
+    const removed = await op(object, "ana", "member.set", {
+      memberId: DEPLOY_SET_ID,
+      kind: "set",
+      name: DEPLOY_SET_NAME,
+      memberIds: ["leaf-m-b"],
+    });
+    expect(removed.body.ok).toBe(true);
+    const view = await askOf(object, "ana", asked.body.askId);
+    expect(view.choices?.map((choice) => choice.id)).toEqual(["m-b"]);
+    const created = await op(object, shop, "deploy.ensure_card", composeInput);
+    expect(created.body.error?.code).toBe("refused");
+    expect(await inDb(object, (sql) => getCard(sql, shopCard))).toBeNull();
   });
 
   it("lists matching machines live in the Ask, so a machine added to the sets later can be chosen", async () => {
@@ -4550,9 +5140,9 @@ describe("deploy onboarding (Deploy machines, repo leaves, deploy.ensure_card)",
     const asked = await op(object, shop, "deploy.ensure_card", composeInput);
     expect(asked.status).toBe(202);
     const timed = { ...approve(asked.body.askId, "m-b"), duration: "1h" };
-    expect((await op(object, "bob", "ask.answer", timed)).body).toEqual({
+    expect((await op(object, "bob", "ask.answer", timed)).body).toMatchObject({
       ok: true,
-      data: { wireId: expect.any(String) },
+      data: { grants: { wireIds: [expect.any(String)] } },
     });
     expect(await shopWires(object)).toEqual(["card:m-b"]);
     expect((await op(object, shop, "deploy.ensure_card", composeInput)).body.data).toMatchObject({
@@ -5150,19 +5740,19 @@ describe("the top Room with the live Wire shapes", () => {
 
   it("loads a map that still holds the old admin card, and deletes the card with its Wires", async () => {
     const object = await seedLive();
-    const input = await inDb(object, (sql) => readV3GraphInput(sql));
-    expect(validateGraph(input)).toEqual([]);
-    expect(checkK105(buildGraph(input), Date.now())).toMatchObject({ ok: true, owners: ["ana", "zoe"] });
+    // `loadGraph` throws on a graph that does not validate.
+    const graph = await inDb(object, (sql) => loadGraph(sql));
+    expect(checkK105(graph, Date.now())).toMatchObject({ ok: true, owners: ["ana", "zoe"] });
     const before = (await (await request(object, "ana", "/api/state")).json()) as V3State;
     expect(before.cards.map((card) => card.id)).toContain(OLD_ADMIN);
 
     // The old card is a plain card now: a holder of `ops: ["*"]` deletes it, as the owner does in manual step 2.
     const deleted = await op(object, callers.Phone, "card.delete", { cardId: OLD_ADMIN });
     expect(deleted.body).toMatchObject({ ok: true });
-    const after = await inDb(object, (sql) => readV3GraphInput(sql));
-    expect(after.cards.map((card) => card.id)).not.toContain(OLD_ADMIN);
-    expect(after.wires.filter((each) => each.targetId === OLD_ADMIN)).toEqual([]);
-    expect(checkK105(buildGraph(after), Date.now())).toMatchObject({ ok: true });
+    const after = await inDb(object, (sql) => loadGraph(sql));
+    expect([...after.cards.keys()]).not.toContain(OLD_ADMIN);
+    expect([...after.wires.values()].filter((each) => each.targetId === OLD_ADMIN)).toEqual([]);
+    expect(checkK105(after, Date.now())).toMatchObject({ ok: true });
     for (const name of names)
       expect((await op(object, callers[name], "plugins.list", {})).body.ok, name).toBe(true);
     // K-105 still guards the top Room: the last full Wire of a person on it stays.
@@ -5436,6 +6026,9 @@ describe("room.create gives its creator the new top-level Room", () => {
     const asked = await op(object, "agent", "room.create", input);
     expect(asked.status).toBe(202);
     expect((await op(object, "ana", "ask.answer", approveOnce(asked.body.askId!))).body.ok).toBe(true);
+    expect((await op(object, "ana", "ask.read", { askId: asked.body.askId })).body.data?.effects).toContain(
+      "Give the creator control of the new Room permanently.",
+    );
     const created = await op(object, "agent", "room.create", input);
     expect(created.status).toBe(200);
     expect(await wiresOn(object, String(created.body.data?.roomId))).toMatchObject([
@@ -5445,6 +6038,14 @@ describe("room.create gives its creator the new top-level Room", () => {
       "w-agent-rooms",
       "w-owner",
     ]);
+    const askId = asked.body.askId!;
+    const roomId = String(created.body.data?.roomId);
+    const createdWires = await wiresOn(object, roomId);
+    expect((await op(object, "ana", "ask.read", { askId })).body.data?.grants).toMatchObject({
+      active: createdWires.map((w) => w.id),
+    });
+    expect((await op(object, "ana", "ask.answer", { askId, answer: "revoke" })).body.ok).toBe(true);
+    expect(await wiresOn(object, roomId)).toEqual([]);
   });
 });
 
@@ -5692,6 +6293,19 @@ describe("clipboard", () => {
 
 describe("events, subscriptions and deliveries (event ops)", () => {
   const mac = { verifier: "place", externalId: "mac" };
+  const submission = (
+    siteId: string,
+    rowId: string,
+    cause: { deliveryId: string; depth: number } | null = null,
+  ) => ({
+    id: crypto.randomUUID(),
+    time: Date.now(),
+    siteId,
+    collection: "orders",
+    rowId,
+    cause,
+  });
+
   /** `seed()` plus the machine mac in team, with its place leaf, and a Compose card svc on it. */
   async function seedEvents() {
     const object = await seed();
@@ -5883,6 +6497,57 @@ describe("events, subscriptions and deliveries (event ops)", () => {
     expect(
       (await op(object, mac, "events.publish", { ...wake, id: "w3", subject: "svc" })).body.error?.code,
     ).toBe("refused");
+  });
+
+  it("publishes an app.event of a card only from its machine, about that card, and never during a Pause", async () => {
+    const object = await seedEvents();
+    await inDb(object, (sql) => {
+      putCard(
+        sql,
+        legacyCard({ id: "pc", kind: "place", placeId: null, roomId: "team", body: { name: "pc" } }),
+      );
+      putMember(sql, {
+        id: "leaf-pc",
+        kind: "leaf",
+        verifier: "place",
+        externalId: "pc",
+        body: { name: "pc" },
+      });
+    });
+    const signals = {
+      on: "app.event",
+      where: { subject: "svc", match: { name: "inbox.ready" } },
+      handler: { kind: "op", op: "files.delete", input: { cardId: "app", path: null } },
+    };
+    // A subscriber needs event:app.event at view on the card.
+    expect((await op(object, "bob", "subscriptions.create", signals)).body.error?.code).toBe("refused");
+    expect((await op(object, "ana", "subscriptions.create", signals)).body.ok).toBe(true);
+    const signal = {
+      type: "app.event",
+      subject: "svc",
+      id: "app-1",
+      data: { cardId: "svc", name: "inbox.ready", data: { items: 2 } },
+    };
+    const code = async (caller: Who, input: object) =>
+      (await op(object, caller, "events.publish", input)).body.error?.code;
+    expect(await code({ verifier: "place", externalId: "pc" }, signal)).toBe("refused");
+    expect(await code("ana", signal)).toBe("refused");
+    expect(await code(mac, { ...signal, data: { ...signal.data, cardId: "app" } })).toBe("refused");
+    expect(await code(mac, { ...signal, data: { ...signal.data, name: "Inbox Ready" } })).toBe("invalid");
+    const big = { ...signal, data: { ...signal.data, data: { text: "x".repeat(5000) } } };
+    expect(await code(mac, big)).toBe("invalid");
+    for (const mode of ["pause", "lockdown"]) {
+      await inDb(object, (sql) => putMeta(sql, "pause_mode", mode));
+      expect(await code(mac, signal), mode).toBe("paused");
+    }
+    await inDb(object, (sql) => putMeta(sql, "pause_mode", "off"));
+    expect((await op(object, mac, "events.publish", signal)).body.data).toEqual({
+      id: "app-1",
+      deliveries: 1,
+      skipped: 0,
+    });
+    const other = { ...signal, id: "app-2", data: { cardId: "svc", name: "other" } };
+    expect((await op(object, mac, "events.publish", other)).body.data).toMatchObject({ deliveries: 0 });
   });
 
   it("keeps place sets off Wires, approvers and other sets, and keeps Deploy machines", async () => {
@@ -6318,7 +6983,9 @@ describe("events, subscriptions and deliveries (event ops)", () => {
       "invalid",
       expect.stringContaining("{event.headRef} is no field that an op input takes"),
     ]);
-    expect(await stub(object).siteSubmitted("app", "orders", "r1")).toBe(1);
+    const event = submission("app", "r1");
+    expect(await stub(object).publishSiteSubmission(event)).toBe("ack");
+    expect(await stub(object).publishSiteSubmission(event)).toBe("ack");
     await until(async () => (await deliveriesOf(object)).every((each) => each.state !== "pending"));
     // The op ran for the card that the event named: orders-r1, which does not exist.
     expect((await deliveriesOf(object)).map((each) => [each.state, each.error])).toEqual([
@@ -6370,11 +7037,11 @@ describe("events, subscriptions and deliveries (event ops)", () => {
           },
         ]);
     });
-    expect(await stub(object).siteSubmitted("svc", "orders", "r1")).toBe(1);
-    expect(await stub(object).siteSubmitted("svc", "orders", "r2", { deliveryId: "d-site", depth: 3 })).toBe(
-      1,
-    );
-    expect(await stub(object).siteSubmitted("gone", "orders", "r3")).toBe(0);
+    expect(await stub(object).publishSiteSubmission(submission("svc", "r1"))).toBe("ack");
+    expect(
+      await stub(object).publishSiteSubmission(submission("svc", "r2", { deliveryId: "d-site", depth: 3 })),
+    ).toBe("ack");
+    expect(await stub(object).publishSiteSubmission(submission("gone", "r3"))).toBe("ack");
     await until(async () => (await deliveriesOf(object)).every((each) => each.state !== "pending"));
     const ended = (await deliveriesOf(object)).map((each) => [
       each.event.data["jobId"] ?? each.event.data["rowId"],

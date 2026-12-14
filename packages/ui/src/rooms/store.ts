@@ -1,12 +1,35 @@
-// The Rooms store: the server snapshot, the optimistic view over it (`useOptimistic`), the session Undo stack,
+// The Rooms store: the server snapshot, the changes of this tab under way (`actions`, pending-actions.ts), the
+// optimistic view of the few ops that the map draws no pending state for (`useOptimistic`), the session Undo stack,
 // and the live socket. Every op reloads the snapshot, so the Worker stays the source of truth.
-import type { Card, CardId, ChangeId, Graph, OpInput, OpName, OpResult, RoomId } from "@kitshn/core/client";
-import { startTransition, useEffect, useEffectEvent, useOptimistic, useRef, useState } from "react";
+import {
+  buildGraph,
+  isGraphGated,
+  type Card,
+  type CardId,
+  type ChangeId,
+  type Graph,
+  type OpInput,
+  type OpName,
+  type OpResult,
+  type RoomId,
+} from "@kitshn/core/client";
+import { startTransition, useEffect, useEffectEvent, useMemo, useOptimistic, useRef, useState } from "react";
 import { LAYOUT_SCOPE } from "../lib/kernel.ts";
-import { OpTransportError, resultNotice } from "../lib/op.ts";
+import { OpTransportError } from "../lib/op.ts";
+import { resultNotice } from "../lib/plugin-op.ts";
 import type { LiveStatus } from "../lib/ws.ts";
-import { applyCall } from "./apply.ts";
+import { applyCall, kernelCall } from "./apply.ts";
+import { kernelGate, worstGate } from "./impact.ts";
 import { emptiedFolders } from "./model.ts";
+import {
+  actionShown,
+  flightsOf,
+  isPreviewed,
+  stepsOf,
+  type FlightSlot,
+  type PendingAction,
+  type PendingStep,
+} from "./pending-actions.ts";
 import {
   withCardHealth,
   withPlaceStatus,
@@ -56,42 +79,81 @@ const unreached = (error: unknown): OpResult<OpName> =>
         error: { code: "internal", message: `The change did not reach kitshn: ${message(error)}` },
       };
 
-/**
- * A `card.move` that waits for the Worker: the map draws it as a pending move until the answer lands. `passkey`: the
- * move waits for the viewer's passkey (K-1723).
- */
-export interface Flight {
-  readonly cardId: CardId;
-  readonly toRoomId: RoomId;
-  /** The batch that sends it, so two moves of the same card stay apart. */
-  readonly batch: number;
-  readonly passkey: boolean;
-}
+export type { Flight, FlightSlot, PendingAction, PendingStep } from "./pending-actions.ts";
 
 /** What a batch sends besides its calls. */
 export interface BatchOptions {
   /** The Why of the Ask that a call of the batch may make (`CallOpOptions.intent`). */
   readonly intent?: string | undefined;
+  /** The rule preview already knows the batch needs a passkey: send every call through the passkey app (K-1723). */
+  readonly passkey?: boolean | undefined;
+  /**
+   * The batch starts on the stack of a click or a drop, before any `await`: when it needs a passkey and the page knows
+   * that the passkey login is missing, the login popup opens at once (`preparePasskeyOnClick`), so one gesture logs in
+   * and acts. Never set it on a batch that runs after an `await`: the browser blocks that popup.
+   */
+  readonly click?: boolean | undefined;
+  /** The dropped slot of each moving card, for its flight. */
+  readonly slots?: ReadonlyMap<CardId, FlightSlot> | undefined;
+  readonly folderSlot?: FlightSlot | undefined;
+  /**
+   * The flow (`trackAction`) that this batch belongs to: the flow draws the pending state, so the batch adds none.
+   * `onEnd` hears whether the reload after the batch was stale, with the load number that it waits past.
+   */
+  readonly within?: { readonly id: number; readonly onEnd: (staleSince: number | null) => void } | undefined;
+  /**
+   * Runs in the same render as the reloaded snapshot, such as saving the dropped slot, so a landed card shows in its
+   * place at once and never jumps from a default slot.
+   */
+  readonly onCommit?: ((results: readonly OpResult<OpName>[]) => void) | undefined;
 }
 
-/** Sends `calls` in order, retrying once through the passkey Access app (K-1723) when a call asks for one. */
+/**
+ * Sends `calls` in order, retrying once through the passkey Access app (K-1723) when a call asks for one. `login`: the
+ * passkey login that the click opened; the first call waits for it, and a cancelled or blocked login ends the batch
+ * like a refusal.
+ */
 async function sendCalls(
   source: RoomsSource,
   calls: readonly Call[],
-  { intent }: BatchOptions,
+  { intent, passkey = false }: BatchOptions,
+  login: Promise<void> | null,
   /** The batch retries through the passkey app from here on. */
   onPasskey: () => void,
 ): Promise<OpResult<OpName>[]> {
+  if (login !== null) {
+    try {
+      await login;
+    } catch (error) {
+      // A blocked gesture popup (for instance a drag's pointerup on iOS Safari) falls through to the normal send so
+      // the in-page passkey prompt takes over instead of failing the drop.
+      if (!(error instanceof OpTransportError && error.popupBlocked)) return [unreached(error)];
+    }
+  }
   const send = (call: Call, passkey: boolean): Promise<OpResult<OpName>> => {
     const options = { ...(passkey && { passkey: true }), ...(intent && { intent }) };
-    return (
+    const response =
       Object.keys(options).length === 0
         ? source.call(call.name, call.input as never)
-        : source.call(call.name, call.input as never, options)
-    ).catch((error: unknown) => unreached(error));
+        : source.call(call.name, call.input as never, options);
+    return response.catch((error: unknown) => {
+      if (
+        call.name !== "organize.createRoomAndMove" ||
+        (error instanceof OpTransportError && error.status === 401)
+      )
+        return unreached(error);
+      // A lost reply can follow a commit. Only an explicit Ask or passkey response permits another send.
+      return {
+        ok: false,
+        error: {
+          code: "internal",
+          message: "The change is unconfirmed. Check Activity before you try again.",
+        },
+      } as const;
+    });
   };
   const results: OpResult<OpName>[] = [];
-  let usePasskey = false;
+  let usePasskey = passkey;
   for (const call of calls) {
     // `Call` keeps `name` and `input` in step, but TypeScript cannot follow that into the generic.
     let result = await send(call, usePasskey);
@@ -120,7 +182,7 @@ function undoAfter(
     return stack.filter((changeId) => changeId !== undone);
   }
   const changeId = changeIdOf(result.data);
-  return changeId === null ? stack : [...stack, changeId];
+  return changeId === null || stack.includes(changeId) ? stack : [...stack, changeId];
 }
 
 export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => void) {
@@ -133,20 +195,62 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
     snapshot,
     (current: RoomsSnapshot | null, { call, batch, index }: Pending) => {
       if (current === null) return null;
-      // A card move stays where it is until the Worker answers: `flights` draws it as a pending move meanwhile, so a
-      // move that waits for a passkey or a slow answer never looks done before it is.
-      if (call.name === "card.move") return current;
-      // A Folder that such a move empties goes once the move lands, so no card points at a Room that is gone.
-      if (
-        call.name === "room.delete" &&
-        current.graph.cards.some((card) => card.roomId === call.input.roomId)
-      )
-        return current;
+      // A move, create, delete, rename or access change stays as it is until the Worker answers: `actions` draws it
+      // as pending meanwhile, so a change that waits for a passkey or a slow answer never looks done before it is.
+      if (isPreviewed(call, current.graph)) return current;
       return applyCall(current, call, optimisticId(call, batch, index));
     },
   );
-  /** The card moves under way, which the map draws as pending moves. Each batch clears independently when it ends. */
-  const [flights, setFlights] = useState<readonly Flight[]>([]);
+  /** The changes under way, which the map draws as pending. Each one clears independently when it ends. */
+  const [actions, setActions] = useState<readonly PendingAction[]>([]);
+  /** The card moves of `actions`, which the map draws as pending moves. */
+  const flights = useMemo(() => flightsOf(actions), [actions]);
+  /** The last full snapshot that loaded, and its load sequence number. */
+  const latestSnapshot = useRef<RoomsSnapshot | null>(null);
+  const latestLoadSeq = useRef(0);
+  /** Ends the landed actions that `next` shows, or that landed before load `seq` started. */
+  const pruneLanded = (next: RoomsSnapshot, seq: number) => {
+    latestSnapshot.current = next;
+    latestLoadSeq.current = seq;
+    const done = (action: PendingAction) =>
+      action.landed === true &&
+      (actionShown(next.graph, action) ||
+        (action.landedAfterLoad !== undefined && seq > action.landedAfterLoad));
+    setActions((current) => (current.some(done) ? current.filter((action) => !done(action)) : current));
+  };
+  /** Marks the action `id` as waiting for the viewer's passkey. */
+  const markPasskey = (id: number) =>
+    setActions((current) =>
+      current.map((action) => (action.id === id && !action.passkey ? { ...action, passkey: true } : action)),
+    );
+  /**
+   * Whether the one rule already says that `calls` need the viewer's passkey (K-1723), on the last snapshot. The
+   * batch then goes through the passkey app from its first call, so it never shows `Moving…` first.
+   */
+  const needsPasskey = (calls: readonly Call[]): boolean => {
+    const current = latestSnapshot.current;
+    if (current === null) return false;
+    let graph: Graph;
+    try {
+      graph = buildGraph(current.graph);
+    } catch {
+      // A map that does not build shows the load error instead; the Worker still asks for the passkey (`sendCalls`).
+      return false;
+    }
+    const now = Date.now();
+    const options = { complete: current.admin, pauseMode: current.pauseMode };
+    // An Ask answer or an Undo is gated by its record, which the map does not hold: the Worker says if it needs one.
+    // A missing card, Wire or Room (deleted in another tab before this click ran) falls back to the Worker too.
+    const gates = calls.flatMap((call) => {
+      if (!isGraphGated(call.name)) return [];
+      try {
+        return [kernelGate(graph, current.viewer, kernelCall(call), now, options)];
+      } catch {
+        return [];
+      }
+    });
+    return worstGate(gates).kind === "passkey";
+  };
 
   /** The runs under way. A live event that lands meanwhile waits: the last run to end reloads once. */
   const running = useRef(0);
@@ -172,7 +276,7 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
 
   /** Loads the snapshot. Marks stale when a newer load started meanwhile, so neither answer nor error overwrites it. */
   const loadLatest = async (): Promise<
-    | { readonly status: "ok"; readonly snapshot: RoomsSnapshot }
+    | { readonly status: "ok"; readonly snapshot: RoomsSnapshot; readonly seq: number }
     | { readonly status: "stale" }
     | { readonly status: "error"; readonly error: unknown }
   > => {
@@ -184,7 +288,7 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
     } catch (error) {
       return seq === loadSeq.current ? { status: "error", error } : { status: "stale" };
     }
-    return seq === loadSeq.current ? { status: "ok", snapshot: next } : { status: "stale" };
+    return seq === loadSeq.current ? { status: "ok", snapshot: next, seq } : { status: "stale" };
   };
 
   const reload = async () => {
@@ -196,10 +300,155 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
     }
     startTransition(() => {
       setSnapshot(keepLive(result.snapshot));
+      pruneLanded(result.snapshot, result.seq);
       setLoad({ status: "ready" });
     });
   };
+  // An approval allows one retry of this exact command, including its request id.
+  const waiting = useRef(new Map<string, { call: Call; options: BatchOptions }>());
+  /**
+   * Runs ops in order, with the optimistic result of all of them at once, and stops at the first refusal. The
+   * snapshot reloads once at the end, so a batch never draws a half-done state. Resolves with one result per op that
+   * ran: fewer than `calls` after a refusal. A call that does not reach the Worker ends the batch with a failed result
+   * (`unreached`), so `void store.run(...)` leaks no rejection. Only a bug rejects.
+   */
+  const runBatch = (
+    calls: readonly Call[],
+    options: BatchOptions = {},
+  ): Promise<readonly OpResult<OpName>[]> =>
+    new Promise((resolve, reject) => {
+      if (calls.length === 0) {
+        resolve([]);
+        return;
+      }
+      const graphNow = latestSnapshot.current?.graph ?? null;
+      const passkey = options.passkey ?? needsPasskey(calls);
+      // Still on the stack of the click: a popup opened after the first `await` below would be blocked.
+      const login = passkey && options.click === true ? (source.asks.preparePasskey?.() ?? null) : null;
+      running.current += 1;
+      const batch = (batchSeq.current += 1);
+      const { within } = options;
+      // A batch of a flow draws nothing of its own: the flow shows the whole change from its start.
+      const steps = within === undefined ? stepsOf(calls, graphNow, options.slots, options.folderSlot) : [];
+      const owner = within?.id ?? batch;
+      if (steps.length > 0) setActions((current) => [...current, { id: batch, steps, passkey, created: [] }]);
+      else if (passkey && within !== undefined) markPasskey(within.id);
+      /**
+       * Ends the action of the batch. `landed`: the calls that landed keep drawing until a snapshot shows them or a
+       * load started after `landedAfterLoad` arrives; one that the latest snapshot already shows ends now.
+       */
+      const endAction = (landed: readonly Call[] = [], landedAfterLoad?: number) => {
+        if (steps.length === 0) return;
+        const kept = stepsOf(landed, graphNow, options.slots, options.folderSlot);
+        setActions((current) =>
+          current.flatMap((action) =>
+            action.id !== batch
+              ? [action]
+              : kept.length > 0 &&
+                  !actionShown(latestSnapshot.current?.graph ?? null, { steps: kept }) &&
+                  (landedAfterLoad === undefined || latestLoadSeq.current <= landedAfterLoad)
+                ? [{ ...action, steps: kept, landed: true, landedAfterLoad }]
+                : [],
+          ),
+        );
+      };
+      const hasOptimistic = calls.some((call) => !isPreviewed(call, graphNow));
+      const runWork = async () => {
+        const finish = () => {
+          running.current -= 1;
+          if (running.current === 0 && missed.current) {
+            missed.current = false;
+            void reload();
+          }
+        };
+        const execute = async () => {
+          if (hasOptimistic) {
+            calls.forEach((call, index) => {
+              addOptimistic({ call, batch, index });
+            });
+          }
+          const results = await sendCalls(source, calls, { ...options, passkey }, login, () =>
+            markPasskey(owner),
+          );
+          const first = calls[0];
+          const answer = results[0];
+          if (first?.name === "organize.createRoomAndMove" && answer && !answer.ok && "askId" in answer) {
+            waiting.current.set(answer.askId, { call: first, options });
+          }
+          const batchChangeIds: string[] = [];
+          for (const result of results) {
+            if (!result.ok) continue;
+            const id = changeIdOf(result.data);
+            if (id !== null) batchChangeIds.push(id);
+          }
+          for (const id of batchChangeIds) rememberChange(id, "loading");
+          // The live events that this run missed are in this load too. Another run under way leaves them to the
+          // last run, which loads after its own ops.
+          const last = running.current === 1;
+          const stale = results.some((result) => result.ok) || (last && missed.current);
+          if (last) missed.current = false;
+          const landedSeq = loadSeq.current;
+          const loaded = stale ? await loadLatest() : ({ status: "stale" } as const);
+          if (loaded.status === "error") {
+            for (const id of batchChangeIds) {
+              if (seenChanges.current.get(id) === "swallowed") missed.current = true;
+              seenChanges.current.delete(id);
+            }
+          } else {
+            for (const id of batchChangeIds) {
+              if (seenChanges.current.get(id) === "swallowed") seenChanges.current.delete(id);
+              else rememberChange(id, "loaded");
+            }
+          }
+          const reloaded =
+            loaded.status === "ok"
+              ? { next: loaded.snapshot, seq: loaded.seq, failure: null }
+              : loaded.status === "error"
+                ? { next: null, seq: null, failure: `Could not reload the map: ${message(loaded.error)}` }
+                : { next: null, seq: null, failure: null };
+          const commit = () => {
+            // The snapshot and the end of the action land in one render, so a moved card replaces its ghost in place.
+            if (reloaded.next !== null && reloaded.seq !== null) {
+              setSnapshot(keepLive(reloaded.next));
+              pruneLanded(reloaded.next, reloaded.seq);
+            }
+            const staleLoad = reloaded.next === null && reloaded.failure === null;
+            endAction(staleLoad ? calls.filter((_, index) => results[index]?.ok === true) : [], landedSeq);
+            within?.onEnd(staleLoad && results.some((result) => result.ok) ? landedSeq : null);
+            if (reloaded.next !== null) options.onCommit?.(results);
+            const lastResult = results.at(-1);
+            setNotice(reloaded.failure ?? (lastResult === undefined ? null : resultNotice(lastResult)));
+            setUndo((stack) =>
+              results.reduce((done, result, index) => undoAfter(done, calls[index], result), stack),
+            );
+          };
+          if (hasOptimistic) startTransition(commit);
+          else commit();
+          return results;
+        };
+        try {
+          const results = await execute();
+          finish();
+          resolve(results);
+        } catch (error) {
+          endAction();
+          within?.onEnd(null);
+          finish();
+          // Only a bug lands here: the Worker calls above catch their own failures.
+          reject(error instanceof Error ? error : new Error(String(error)));
+        }
+      };
+      if (hasOptimistic) startTransition(runWork);
+      else void runWork();
+    });
+
   const handle = useEffectEvent((event: LiveEvent) => {
+    if (event.type === "ask.answered") {
+      const pending = waiting.current.get(event.askId);
+      waiting.current.delete(event.askId);
+      if (pending && event.state === "approved")
+        void runBatch([pending.call], { ...pending.options, click: false });
+    }
     // A badge changes no access and no layout, so it patches the snapshot with no reload.
     if (event.type === "card.health") {
       setSnapshot((current) =>
@@ -242,119 +491,11 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
 
   useEffect(() => {
     seenChanges.current.clear();
+    waiting.current.clear();
     void reload();
     return source.subscribe(handle, setLive);
     // `reload` reads only `source`, so the effect depends on `source` alone.
   }, [source]);
-
-  /**
-   * Runs ops in order, with the optimistic result of all of them at once, and stops at the first refusal. The
-   * snapshot reloads once at the end, so a batch never draws a half-done state. Resolves with one result per op that
-   * ran: fewer than `calls` after a refusal. A call that does not reach the Worker ends the batch with a failed result
-   * (`unreached`), so `void store.run(...)` leaks no rejection. Only a bug rejects.
-   */
-  const runBatch = (
-    calls: readonly Call[],
-    options: BatchOptions = {},
-  ): Promise<readonly OpResult<OpName>[]> =>
-    new Promise((resolve, reject) => {
-      if (calls.length === 0) {
-        resolve([]);
-        return;
-      }
-      running.current += 1;
-      const batch = (batchSeq.current += 1);
-      const batchFlights: readonly Flight[] = calls.flatMap((call) =>
-        call.name === "card.move"
-          ? [{ cardId: call.input.cardId, toRoomId: call.input.toRoomId, batch, passkey: false }]
-          : [],
-      );
-      if (batchFlights.length > 0) setFlights((current) => [...current, ...batchFlights]);
-      const clearFlights = () => {
-        if (batchFlights.length > 0)
-          setFlights((current) => current.filter((flight) => flight.batch !== batch));
-      };
-      // Pure card-move batches (plus their trailing folder deletes) draw via `flights`, not `useOptimistic`. Running
-      // them outside `startTransition` prevents React from entangling overlapping moves (e.g. a passkey wait).
-      const hasOptimistic = calls.some(
-        (call) => call.name !== "card.move" && !(call.name === "room.delete" && batchFlights.length > 0),
-      );
-      const runWork = async () => {
-        const finish = () => {
-          running.current -= 1;
-          if (running.current === 0 && missed.current) {
-            missed.current = false;
-            void reload();
-          }
-        };
-        const execute = async () => {
-          if (hasOptimistic) {
-            calls.forEach((call, index) => {
-              addOptimistic({ call, batch, index });
-            });
-          }
-          const results = await sendCalls(source, calls, options, () =>
-            setFlights((current) =>
-              current.map((flight) => (flight.batch === batch ? { ...flight, passkey: true } : flight)),
-            ),
-          );
-          const batchChangeIds: string[] = [];
-          for (const result of results) {
-            if (!result.ok) continue;
-            const id = changeIdOf(result.data);
-            if (id !== null) batchChangeIds.push(id);
-          }
-          for (const id of batchChangeIds) rememberChange(id, "loading");
-          // The live events that this run missed are in this load too. Another run under way leaves them to the
-          // last run, which loads after its own ops.
-          const last = running.current === 1;
-          const stale = results.some((result) => result.ok) || (last && missed.current);
-          if (last) missed.current = false;
-          const loaded = stale ? await loadLatest() : ({ status: "stale" } as const);
-          if (loaded.status === "error") {
-            for (const id of batchChangeIds) {
-              if (seenChanges.current.get(id) === "swallowed") missed.current = true;
-              seenChanges.current.delete(id);
-            }
-          } else {
-            for (const id of batchChangeIds) {
-              if (seenChanges.current.get(id) === "swallowed") seenChanges.current.delete(id);
-              else rememberChange(id, "loaded");
-            }
-          }
-          const reloaded =
-            loaded.status === "ok"
-              ? { next: loaded.snapshot, failure: null }
-              : loaded.status === "error"
-                ? { next: null, failure: `Could not reload the map: ${message(loaded.error)}` }
-                : { next: null, failure: null };
-          const commit = () => {
-            if (reloaded.next !== null) setSnapshot(keepLive(reloaded.next));
-            clearFlights();
-            const lastResult = results.at(-1);
-            setNotice(reloaded.failure ?? (lastResult === undefined ? null : resultNotice(lastResult)));
-            setUndo((stack) =>
-              results.reduce((done, result, index) => undoAfter(done, calls[index], result), stack),
-            );
-          };
-          if (hasOptimistic) startTransition(commit);
-          else commit();
-          return results;
-        };
-        try {
-          const results = await execute();
-          finish();
-          resolve(results);
-        } catch (error) {
-          clearFlights();
-          finish();
-          // Only a bug lands here: the Worker calls above catch their own failures.
-          reject(error instanceof Error ? error : new Error(String(error)));
-        }
-      };
-      if (hasOptimistic) startTransition(runWork);
-      else void runWork();
-    });
 
   /** Runs one op with an instant optimistic result. Resolves with the Worker's answer. */
   const runCall = async (call: Call, options: BatchOptions = {}): Promise<OpResult<OpName>> => {
@@ -371,9 +512,96 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
     if (changeId !== undefined) void run("change.undo", { changeId });
   };
 
+  /**
+   * Runs a change of several batches as one pending action, such as a grant on several cards: the map
+   * draws `steps` from the start to the end, with no gap between the batches. `work` sends its ops through the store
+   * that it gets, whose batches add no pending state of their own. A Room that a batch makes joins `created` in the
+   * render that shows it, so the map marks the real Room in place of its ghost.
+   */
+  const trackAction = async <T>(
+    steps: readonly PendingStep[],
+    work: (tracked: RoomsStore) => Promise<T>,
+    options?: { readonly passkey?: boolean },
+  ): Promise<T> => {
+    const id = (batchSeq.current += 1);
+    const passkey = options?.passkey === true;
+    setActions((current) => [...current, { id, steps, passkey, created: [] }]);
+    /** The load that a landed batch waits past, when its own reload was stale; null when the map shows it. */
+    let staleSince: number | null = null;
+    let landed = false;
+    const addCreated = (calls: readonly Call[], results: readonly OpResult<OpName>[]) => {
+      const made = calls.flatMap((call, index) => {
+        const result = results[index];
+        const data: unknown = result?.ok === true ? result.data : null;
+        return call.name === "room.create" && isRecord(data) && typeof data.roomId === "string"
+          ? [data.roomId as RoomId]
+          : [];
+      });
+      if (made.length > 0)
+        setActions((current) =>
+          current.map((action) =>
+            action.id === id ? { ...action, created: [...new Set([...action.created, ...made])] } : action,
+          ),
+        );
+    };
+    const trackedBatch = async (calls: readonly Call[], options: BatchOptions = {}) => {
+      const results = await runBatch(calls, {
+        ...options,
+        within: {
+          id,
+          onEnd: (stale) => {
+            staleSince = stale;
+          },
+        },
+        onCommit: (done) => {
+          addCreated(calls, done);
+          options.onCommit?.(done);
+        },
+      });
+      if (results.some((result) => result.ok)) landed = true;
+      addCreated(calls, results);
+      return results;
+    };
+    const tracked: RoomsStore = {
+      setNotice,
+      runBatch: trackedBatch,
+      // A flow inside a flow is part of it: the outer action already draws it.
+      trackAction: (_steps, inner) => inner(tracked),
+      run: async <K extends OpName>(name: K, input: OpInput<K>) => {
+        const [result] = await trackedBatch([{ name, input } as Call]);
+        if (result === undefined) throw new Error(`trackAction: no result for ${name}`);
+        return result as OpResult<K>;
+      },
+    };
+    /** Ends the action: at once, or once a load shows what landed when the last reload of the flow was stale. */
+    const end = () => {
+      const waitPast = landed ? staleSince : null;
+      setActions((current) =>
+        current.flatMap((action) =>
+          action.id !== id
+            ? [action]
+            : waitPast !== null && latestLoadSeq.current <= waitPast
+              ? [{ ...action, landed: true, landedAfterLoad: waitPast }]
+              : [],
+        ),
+      );
+    };
+    let result: T;
+    try {
+      result = await work(tracked);
+    } catch (error) {
+      end();
+      throw error;
+    }
+    end();
+    return result;
+  };
+
   return {
     snapshot: view,
+    actions,
     flights,
+    trackAction,
     load,
     live,
     reload,
@@ -389,7 +617,30 @@ export function useRooms(source: RoomsSource, onEvent: (event: LiveEvent) => voi
   };
 }
 
-export type RoomsStore = Pick<ReturnType<typeof useRooms>, "run" | "runBatch" | "setNotice">;
+/** What a move sends besides its cards. `onLanded`: runs in the render that shows the landed moves. */
+export interface MoveOptions extends Omit<BatchOptions, "onCommit"> {
+  readonly onLanded?: (() => void) | undefined;
+}
+
+/** Runs a change of several batches as one pending action (`useRooms().trackAction`). */
+export type TrackAction = <T>(
+  steps: readonly PendingStep[],
+  work: (tracked: RoomsStore) => Promise<T>,
+  options?: { readonly passkey?: boolean },
+) => Promise<T>;
+
+export interface RoomsStore {
+  readonly run: <K extends OpName>(name: K, input: OpInput<K>) => Promise<OpResult<K>>;
+  readonly runBatch: (calls: readonly Call[], options?: BatchOptions) => Promise<readonly OpResult<OpName>[]>;
+  readonly setNotice: (notice: string | null) => void;
+  readonly trackAction: TrackAction;
+}
+
+/** The `card.move` of each card that is not in `toRoomId` yet. */
+export const moveCalls = (cards: readonly Card[], toRoomId: RoomId): Call[] =>
+  cards
+    .filter((card) => card.roomId !== toRoomId)
+    .map((card) => ({ name: "card.move", input: { cardId: card.id, toRoomId } }));
 
 /**
  * Moves cards, one `card.move` each, in one batch that stops at the first refusal. A Folder that the move leaves empty
@@ -401,20 +652,24 @@ export async function moveCards(
   graph: Graph,
   cards: readonly Card[],
   toRoomId: RoomId,
-  options: BatchOptions = {},
+  { onLanded, ...options }: MoveOptions = {},
 ): Promise<{ readonly ok: boolean; readonly dismantled: readonly RoomId[] }> {
   const folders = emptiedFolders(graph, cards, toRoomId);
-  const moves: readonly Call[] = cards
-    .filter((card) => card.roomId !== toRoomId)
-    .map((card) => ({ name: "card.move", input: { cardId: card.id, toRoomId } }));
+  const moves = moveCalls(cards, toRoomId);
   // Limit: a refused `room.delete` also stops the deletes after it. Revisit when a move can succeed where a delete fails.
   const deletes: readonly Call[] = folders.map((folder) => ({
     name: "room.delete",
     input: { roomId: folder.id },
   }));
-  const results = await store.runBatch([...moves, ...deletes], options);
-  if (results.length < moves.length || results.slice(0, moves.length).some((result) => !result.ok))
-    return { ok: false, dismantled: [] };
+  const movesLanded = (results: readonly OpResult<OpName>[]) =>
+    results.length >= moves.length && results.slice(0, moves.length).every((result) => result.ok);
+  const results = await store.runBatch([...moves, ...deletes], {
+    ...options,
+    onCommit: (done) => {
+      if (movesLanded(done)) onLanded?.();
+    },
+  });
+  if (!movesLanded(results)) return { ok: false, dismantled: [] };
   const gone = folders.filter((_, index) => results[moves.length + index]?.ok === true);
   const names = gone.map((folder) => folder.name).join(", ");
   if (gone.length === 1) store.setNotice(`Folder ${names} was empty, so it is gone. Undo brings it back.`);

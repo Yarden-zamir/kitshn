@@ -3,12 +3,12 @@ import { Schema } from "effect";
 import { describe, expect, it } from "vitest";
 import { cfAccessPlugin } from "./cf-access.ts";
 import { cfAppPlugin } from "./cf-app.ts";
-import { callOp, type Plugin } from "./contract.ts";
+import { callOp, type OperationGroup, type Plugin } from "./contract.ts";
 import { filesPlugin } from "./files.ts";
 import { githubPlugin } from "./github.ts";
 import { RegistryError, createRegistry } from "./registry.ts";
 import { valuesPlugins } from "./stores.ts";
-import { cardsOf, jwtSigner } from "./testkit.ts";
+import { cardsOf, jwtSigner, pluginCard } from "./testkit.ts";
 
 const noop = callOp({
   input: Schema.Struct({ cardId: Schema.String }),
@@ -18,9 +18,42 @@ const noop = callOp({
   requires: (input) => [{ targetKind: "card", targetId: input.cardId as never, level: "use" }],
   run: async () => ({}),
 });
-const plugin = (kind: string, extra: Partial<Plugin> = {}): Plugin => ({ kind, ops: { go: noop }, ...extra });
+const plugin = (kind: string, extra: Partial<OperationGroup> = {}): OperationGroup => ({
+  kind,
+  ops: { go: noop },
+  ...extra,
+});
 
 describe("createRegistry", () => {
+  it("routes a workload without a presenter and ignores looks claimed by another group", () => {
+    const card = pluginCard({ id: "site", kind: "site", body: {} });
+    const desired = [
+      { hostname: "example.com", target: { kind: "r2", prefix: "site/" }, offlineFallback: false },
+    ] as const;
+    const registry = createRegistry([
+      { kind: "files", ops: { publish: noop }, exposures: { kinds: ["r2"], desired: () => desired } },
+      plugin("demo", { cards: [{ look: "site", title: "Site", icon: "globe" }] }),
+    ]);
+    expect(registry.looks.get("site")?.kind).toBe("demo");
+    expect(registry.exposuresOf(card)).toEqual(desired);
+  });
+  it("rejects a driver that claims another placement's exposure", () => {
+    expect(() =>
+      createRegistry([
+        { kind: "files", ops: { publish: noop }, exposures: { kinds: ["worker"], desired: () => [] } },
+      ]),
+    ).toThrow(RegistryError);
+  });
+  it("rejects a verifier or a self-gated operation on a driver even from untyped input", () => {
+    const verifier = { verify: async () => null };
+    expect(() => createRegistry([{ ...plugin("files"), verifier } as unknown as Plugin])).toThrow(
+      RegistryError,
+    );
+    expect(() => createRegistry([plugin("files", { ops: { skip: { ...noop, gate: "handler" } } })])).toThrow(
+      RegistryError,
+    );
+    expect(() => createRegistry([{ kind: "demo", cards: [] } as unknown as Plugin])).toThrow(RegistryError);
+  });
   it("names each op <plugin>.<op> and adds the op name to every requirement", () => {
     const registry = createRegistry([plugin("demo")]);
     const call = registry.prepare("demo.go", { cardId: "a" });

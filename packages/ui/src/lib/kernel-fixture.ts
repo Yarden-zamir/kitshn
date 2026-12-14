@@ -55,11 +55,15 @@ export const stateBody = () => ({
     },
   ],
   uiLayout: { map: { version: 1, rooms: { "home-lab": { x: 40, y: 80, cols: 4 } }, slots: {}, windows: {} } },
-  paused: false,
   pauseMode: "off",
   viewer: "ana",
   admin: false,
   pendingAsksCount: 1,
+  siteMeta: {},
+  siteReleases: {},
+  recipeNeeds: {},
+  cardHealth: {},
+  cardAlerts: {},
 });
 
 const requirement = { targetKind: "card", targetId: "riffle", level: "use", op: null } as const;
@@ -78,6 +82,7 @@ export const askBody = (overrides: Record<string, unknown> = {}) => ({
   text: 'compose.deploy {"cardId":"riffle"}',
   requirements: [requirement],
   pending: [{ requirement, needsPasskey: true }],
+  needsPasskey: true,
   cardId: "riffle",
   cardName: "Riffle",
   roomId: "home-lab",
@@ -90,6 +95,10 @@ export const askBody = (overrides: Record<string, unknown> = {}) => ({
   state: "pending",
   createdAt: EXPIRES_AT - 60 * 60_000,
   expiresAt: EXPIRES_AT,
+  placeRunsOn: null,
+  choices: null,
+  chosenPlaceId: null,
+  deploy: null,
   ...overrides,
 });
 

@@ -249,19 +249,8 @@ describe("the command of a daemon v3 start", () => {
       expect(parseCommand([name!, ...args], {}, "linux", "/h")).toEqual({ kind: "setup", name, args });
   });
 
-  it("stops each other kitshn 2 command with its v3 way, and calls an unknown command a usage error", () => {
-    const hint = (name: string) => {
-      const command = parseCommand([name], {}, "linux", "/h");
-      if (command.kind !== "fail") throw new Error(`${name}: ${command.kind}`);
-      return command.error;
-    };
-    expect(hint("agent")).toContain("kitshn op <name>");
-    expect(hint("expose")).toContain("kitshn share");
-    expect(hint("publish")).toContain("kitshn op files.publish");
-    expect(hint("local-users")).toContain("KITSHN_PLUGINS_SOCKET_GROUP");
-    expect(hint("exec")).toContain("needs no exec helper");
-    expect(hint("doors")).toContain("sudo -n nft -f -");
-    // Every other name goes to the app CLI, whose command list decides (machine-cli.ts).
+  it("sends every other name to the app CLI", () => {
+    // The app CLI owns its command list (machine-cli.ts).
     expect(parseCommand(["nope"], {}, "linux", "/h")).toMatchObject({ kind: "app", argv: ["nope"] });
   });
 
@@ -300,7 +289,7 @@ describe("the start of a daemon v3", () => {
       gate: async () => (calls.push("gate"), gate),
       start: async (started: DaemonConfig) => {
         calls.push(`start ${started.data}`);
-        return () => calls.push("stop");
+        return () => void calls.push("stop");
       },
       onSignal: (signal, handler) => void handlers.set(signal, handler),
       exit: (code) => void calls.push(`exit ${code}`),
@@ -315,7 +304,24 @@ describe("the start of a daemon v3", () => {
     expect(r.calls).toEqual(["gate", "start /h/.local/share/kitshn"]);
     r.handlers.get("SIGTERM")?.();
     r.handlers.get("SIGINT")?.();
+    await Promise.resolve();
     expect(r.calls).toEqual(["gate", "start /h/.local/share/kitshn", "stop", "exit 0"]);
+  });
+
+  it("waits for both service streams to drain and reports shutdown failure", async () => {
+    for (const success of [true, false]) {
+      const r = runtime(true);
+      const drain = Promise.withResolvers<void>();
+      await runDaemon(config.config, { ...r.value, start: async () => () => drain.promise });
+      r.handlers.get("SIGTERM")?.();
+      r.handlers.get("SIGINT")?.();
+      await Promise.resolve();
+      expect(r.calls).toEqual(["gate"]);
+      if (success) drain.resolve();
+      else drain.reject(new Error("stream"));
+      await Promise.resolve();
+      expect(r.calls).toEqual(["gate", success ? "exit 0" : "exit 1"]);
+    }
   });
 
   it("does not start the daemon when the gate brings the previous one back", async () => {
@@ -1228,7 +1234,7 @@ describe("an agent user that cannot read machine.json (through the plugin socket
 describe("kitshn state, plugins and inspect (read ops)", () => {
   const machineInfo = {
     placeId: "vps-1",
-    name: "vps-1",
+    name: "Kitchen",
     connected: true,
     protocol: "v3",
     version: "3.0.1",
@@ -1274,7 +1280,16 @@ describe("kitshn state, plugins and inspect (read ops)", () => {
     tags: [],
     status: { status: "online", facts: [{ label: "Address", value: "groceries.example.com" }] },
     wires: [
-      { ...wire, id: "w2", targetKind: "card", targetId: "groceries", whoName: "Partner", level: "view" },
+      {
+        ...wire,
+        id: "w2",
+        targetKind: "card",
+        targetId: "groceries",
+        who: "partner",
+        whoName: "Partner",
+        level: "view",
+        asks: "owner",
+      },
     ],
     grants: [
       {
@@ -1292,7 +1307,7 @@ describe("kitshn state, plugins and inspect (read ops)", () => {
     ],
   };
   const state = {
-    viewer: { memberId: "vps-1", name: "vps-1" },
+    viewer: { memberId: "thread-1", name: "Plan dinner" },
     admin: false,
     pauseMode: "off",
     rooms: [
@@ -1301,12 +1316,35 @@ describe("kitshn state, plugins and inspect (read ops)", () => {
     ],
     cards: [card],
     places: [machineInfo],
-    members: [],
-    asksToAnswer: [],
+    members: [
+      {
+        id: "owner",
+        kind: "leaf",
+        name: "Ana",
+        verifier: "person",
+        externalId: null,
+        memberIds: [],
+        managedBy: null,
+      },
+    ],
+    asksToAnswer: [
+      {
+        id: "ask-2",
+        callerName: "Check recipes",
+        approverName: "Plan dinner",
+        op: "exec.run",
+        text: "run ls",
+        cardId: "vps-1",
+        roomId: null,
+        intent: null,
+        createdAt: 1,
+        expiresAt: 2,
+      },
+    ],
     myAsks: [
       {
         id: "ask-1",
-        callerName: "vps-1",
+        callerName: "Plan dinner",
         approverName: "Owner",
         op: "card.set_public",
         text: "card.set_public groceries",
@@ -1378,8 +1416,18 @@ describe("kitshn state, plugins and inspect (read ops)", () => {
       },
     ],
     machine: machineInfo,
-    changes: [],
-    jobs: [],
+    changes: [{ id: "ch1", at: 0, memberName: "Ana", summary: "Moved Groceries", undoneBy: null }],
+    jobs: [
+      {
+        id: "j1",
+        createdAt: 0,
+        kind: "run",
+        state: "ended",
+        cardId: "groceries",
+        callerName: "Plan dinner",
+        summary: "ls",
+      },
+    ],
   };
   const answers = {
     "/op/state.read": { ok: true, data: state },
@@ -1393,19 +1441,40 @@ describe("kitshn state, plugins and inspect (read ops)", () => {
     expect(m.calls[0]).toMatchObject({ url: "https://kit.example/op/state.read", body: "{}" });
     const text = m.out[0]!;
     for (const line of [
-      "viewer     vps-1   pause off",
-      "room Family",
+      "viewer     Plan dinner (thread-1)   pause off",
+      "room Family (family)",
       "  wire Household use",
-      "  folder Photos",
-      '    card groceries  compose  "Groceries"  on vps-1  online',
-      "      wire Partner view",
-      "  vps-1  v3 3.0.1  compose 3.0.1, t3 1.2.0 (external)",
-      "asks       0 to answer, 1 of mine",
-      "  ask-1  waits for Owner: card.set_public groceries",
+      "  folder Photos (photos)",
+      "    card Groceries (groceries)  compose  on Kitchen  online",
+      "      wire Partner view asks Ana (owner)",
+      "  Kitchen (vps-1)  v3 3.0.1  compose 3.0.1, t3 1.2.0 (external)",
+      "asks       1 to answer, 1 of mine",
+      "  Check recipes: run ls  (ask-2)",
+      "  waits for Owner: card.set_public groceries  (ask-1)",
     ])
       expect(text).toContain(line);
     expect(await runMachineCommand(m.command(["state", "--json", "--as-machine"]), m.io)).toBe(0);
     expect(JSON.parse(m.out[1]!)).toEqual(state);
+  });
+
+  it("keeps duplicate names distinct, falls back to ids and keeps each name on one line", async () => {
+    const cards = ["Groceries", "Groceries", "  ", "Check\nrecipes"].map((name, index) => ({
+      ...card,
+      id: `c${index}`,
+      name,
+      wires: [],
+      placeId: null,
+      status: null,
+    }));
+    const m = joined({}, { "/op/state.read": { ok: true, data: { ...state, cards } } });
+    expect(await runMachineCommand(m.command(["state", "--as-machine"]), m.io)).toBe(0);
+    expect(m.calls).toHaveLength(1);
+    expect(m.out[0]!.split("\n").filter((line) => line.startsWith("    card "))).toEqual([
+      "    card Groceries (c0)  compose",
+      "    card Groceries (c1)  compose",
+      "    card c2  compose",
+      "    card Check?recipes (c3)  compose",
+    ]);
   });
 
   it.skipIf(isRoot)(
@@ -1435,7 +1504,7 @@ describe("kitshn state, plugins and inspect (read ops)", () => {
     expect(text).toContain("  stores  off  KITSHN_STORES_KEY is not set.");
     expect(text).toContain("  kernel  on   cards place, zone · ask.answer");
     expect(text).toContain("    compose: compose.logs use");
-    expect(text).toContain("  pi  offline");
+    expect(text.split("\n")).toContain("  pi  offline");
   });
 
   it("kitshn inspect sends the card, and refuses an Ask or an answer that it does not know", async () => {
@@ -1443,10 +1512,15 @@ describe("kitshn state, plugins and inspect (read ops)", () => {
     expect(await runMachineCommand(m.command(["inspect", "groceries"]), m.io)).toBe(0);
     expect(m.calls[0]?.body).toBe(JSON.stringify({ cardId: "groceries" }));
     const text = m.out[0]!;
-    expect(text).toContain("room       Photos (photos) in Family");
-    expect(text).toContain("grants     Partner (person) use via room:family");
+    expect(text).toContain("card       Groceries (groceries)  compose");
+    expect(text).toContain("room       Photos (photos) in Family (family)");
+    expect(text).toContain("inherited  Household use on Family (family)");
+    expect(text).toContain("grants     Partner (person) use via Family (room:family)");
     expect(text).toContain("cloudflare access_app groceries:groceries.example.com  error: Access refused");
-    expect(text).toContain("changes    none");
+    expect(text).toContain("changes    1970-01-01 00:00  Ana: Moved Groceries  (ch1)");
+    expect(text).toContain(
+      "jobs       1970-01-01 00:00  run ended on Groceries (groceries) by Plan dinner: ls  (j1)",
+    );
 
     const asked = joined({ KITSHN_TOKEN: "a:b" }, { "/op/diagnostics.read": { ok: false, askId: "ask-9" } });
     expect(await runMachineCommand(asked.command(["inspect"]), asked.io)).toBe(1);

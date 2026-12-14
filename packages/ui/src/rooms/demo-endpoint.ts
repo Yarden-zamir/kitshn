@@ -1,7 +1,7 @@
 // The `proxy` plugin of the demo: one configured proxy card (`Anthropic API` with the key of the vault `secrets`) and
 // `proxy.configure`, which writes the `proxy` capability and its `uses` link as the Worker does.
 import type { CardId, GraphInput } from "@kitshn/core/client";
-import { PluginOpRefused } from "../lib/op.ts";
+import { PluginOpRefused } from "../lib/plugin-op.ts";
 import type { EndpointsSource, ProxyConfig } from "../viewers/endpoint.ts";
 import { maybeLook } from "./face.ts";
 

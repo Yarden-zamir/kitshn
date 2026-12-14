@@ -1,7 +1,7 @@
 // The `compose` machine plugin: Docker Compose apps (`compose-app` cards). By default the app listens on a Unix socket
 // at `$KITSHN_DEFAULT_SOCKET` (`$KITSHN_SOCKET_DIR/default.sock`), so no host port is taken (K-607); a recipe may name
 // a free loopback port instead. Releases, blue/green slots and rollbacks are in compose-release.ts (#384).
-import { COMMIT_SHA, DEPLOY_STRATEGIES, type CardId } from "@kitshn/core/client";
+import { type CardId } from "@kitshn/core/client";
 import { createSecretScrubber, expandSecretVariants, scrubSecrets, secretValuesOf } from "@kitshn/core";
 import { Schema } from "effect";
 import {
@@ -22,14 +22,7 @@ import type { BackupHook, BackupPath } from "../backup.ts";
 import type { AccessTable } from "../grants.ts";
 import type { ExitStatus, MachinePlugin, SessionIo } from "../plugin.ts";
 import type { PreviewLimitsView } from "@kitshn/core/client";
-import {
-  BundleHeader,
-  ComposeBundleInput,
-  type Exposure,
-  Healthcheck,
-  previewDeployFields,
-  type Service,
-} from "../protocol.ts";
+import { BundleHeader, ComposeBundleInput, type Exposure, type Service } from "../protocol.ts";
 import {
   preparePreviewGroup,
   previewCap,
@@ -50,7 +43,8 @@ import {
   appSocketFolder,
   prepareAppFolders,
 } from "../apphost.ts";
-import { Command, Hostname, Port, Text, cardOf, decode } from "./common.ts";
+import { Text, cardOf, decode } from "./common.ts";
+import { DeployInput, ComposeLogsInput as LogsInput, RemoveInput } from "../driver-contracts.ts";
 import {
   type AppRecord,
   type RolloutPlan,
@@ -65,55 +59,24 @@ import {
   recordFileOf,
   releaseFile,
   removeReleases,
+  stopProxy,
   rollout,
   withCardLock,
 } from "./compose-release.ts";
 
 export { APP_SOCKET, activeProjectOf, projectOf };
-const MAX_COMPOSE_BYTES = 1024 * 1024;
+
 /** Maximum output tail returned in a jobResult summary. */
 const MAX_OUTPUT_CHARS = 64 * 1024;
 
-const Strategy = Schema.Literals(DEPLOY_STRATEGIES);
-const Commit = Schema.String.check(Schema.isPattern(COMMIT_SHA));
-const Env = Schema.Record(Schema.String, Schema.String);
-/** The keys of `env` that are secrets, whose values the output and the error of a deploy mask (K-1834). Missing: none. */
-const SecretKeys = Schema.optionalKey(Schema.Array(Schema.String));
-const DeployInput = Schema.Struct({
-  compose: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(MAX_COMPOSE_BYTES)),
-  /**
-   * The app's own values (store values and params). They go to `docker compose` in its environment, never to disk;
-   * each service gets them (K-822), and `${VAR}` in the Compose file reads them too.
-   */
-  env: Env,
-  secretKeys: SecretKeys,
-  /** `KITSHN_RECIPE` and `KITSHN_ENVIRONMENT`. Optional, so a CLI from before them still deploys. */
-  recipeKey: Schema.optionalKey(Text),
-  environment: Schema.optionalKey(Text),
-  hostname: Hostname,
-  /** Optional full hostname list (first is primary); overrides `[hostname]` when set. */
-  hostnames: Schema.optionalKey(Schema.Array(Hostname).check(Schema.isMinLength(1), Schema.isMaxLength(5))),
-  /** null: the app serves `$KITSHN_DEFAULT_SOCKET`. A port: the app listens on this loopback port. */
-  port: Schema.NullOr(Port),
-  /** Capability 7: a zero-downtime dump, such as `sqlite3 /data/app.db ".backup /data/dump.db"`. */
-  dump: Schema.NullOr(Schema.Struct({ service: Text, command: Command })),
-  /** #384. Missing: `recreate`, as from a CLI before it. */
-  strategy: Schema.optionalKey(Strategy),
-  healthcheck: Schema.optionalKey(Healthcheck),
-  commit: Schema.optionalKey(Commit),
-  /** K-906: only for a preview card (preview-limits.ts). */
-  ...previewDeployFields,
-});
-const LogsInput = Schema.Struct({ tail: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 5000 })) });
-const RemoveInput = Schema.Struct({ volumes: Schema.Boolean });
 const RestartInput = Schema.Struct({
   service: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$/))),
 });
 const RollbackInput = Schema.Struct({
   releaseTag: Schema.optionalKey(Text),
   /** The values that the release starts with: the Worker reads them from the stores, or the caller sends them. */
-  env: Schema.optionalKey(Env),
-  secretKeys: SecretKeys,
+  env: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
+  secretKeys: Schema.optionalKey(Schema.Array(Schema.String)),
 });
 
 /** The Compose apps of a data folder, from their records. Reads files only: no Docker. */
@@ -440,13 +403,20 @@ export function validateTarGz(
 const BUNDLE_HEADER_MAX_BYTES = 1024 * 1024;
 
 /**
+ * How long `receiveBundle` waits for the next chunk. A client that stops sending without closing its Session (a dead
+ * network) would else hold the card lock of the deploy for good.
+ */
+export const BUNDLE_IDLE_MS = 60_000;
+
+/**
  * Takes the stdin of `compose.deploy_bundle`: its first line is the JSON header (the env of the app), and the rest the
  * tar.gz bundle, which goes to `archiveFile` as it comes. Answers the env, its secret keys and the size of the bundle.
+ * It fails, and deletes `archiveFile`, when no chunk comes for `idleMs`.
  */
 export async function receiveBundle(
   stdin: AsyncIterable<Uint8Array>,
   archiveFile: string,
-  maxBytes = MAX_BUNDLE_BYTES,
+  { maxBytes = MAX_BUNDLE_BYTES, idleMs = BUNDLE_IDLE_MS }: { maxBytes?: number; idleMs?: number } = {},
 ): Promise<{
   readonly env: Readonly<Record<string, string>>;
   readonly secretKeys: readonly string[];
@@ -455,14 +425,31 @@ export async function receiveBundle(
   let head = new Uint8Array(0);
   let header: typeof BundleHeader.Type | null = null;
   let bytes = 0;
+  let received = false;
   const file = openSync(archiveFile, "w", 0o600);
+  const chunks = stdin[Symbol.asyncIterator]();
+  const nextChunk = async () => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const idle = new Promise<never>((_, failed) => {
+      timer = setTimeout(
+        () => failed(new Error(`the client sent no bundle bytes for ${Math.round(idleMs / 1000)} s.`)),
+        idleMs,
+      );
+    });
+    try {
+      return await Promise.race([chunks.next(), idle]);
+    } finally {
+      clearTimeout(timer);
+    }
+  };
   try {
     const take = (chunk: Uint8Array) => {
       bytes += chunk.byteLength;
       if (bytes > maxBytes) throw new Error(`the bundle is larger than ${maxBytes} bytes.`);
       writeSync(file, chunk);
     };
-    for await (const chunk of stdin) {
+    for (let next = await nextChunk(); next.done !== true; next = await nextChunk()) {
+      const chunk = next.value;
       if (header !== null) {
         take(chunk);
         continue;
@@ -479,12 +466,15 @@ export async function receiveBundle(
       header = decode(BundleHeader, JSON.parse(new TextDecoder().decode(joined.subarray(0, newline))));
       take(joined.subarray(newline + 1));
     }
+    if (header === null) throw new Error("the Session ended before the bundle header.");
+    if (bytes === 0) throw new Error("the Session sent no bundle.");
+    received = true;
+    return { env: header.env, secretKeys: header.secretKeys ?? [], bytes };
   } finally {
+    // Closed before the delete, which Windows refuses for an open file.
     closeSync(file);
+    if (!received) rmSync(archiveFile, { force: true });
   }
-  if (header === null) throw new Error("the Session ended before the bundle header.");
-  if (bytes === 0) throw new Error("the Session sent no bundle.");
-  return { env: header.env, secretKeys: header.secretKeys ?? [], bytes };
 }
 
 /**
@@ -810,6 +800,37 @@ export function composePlugin({
             io.signal,
           );
           return { code, signal: null };
+        },
+      },
+      "compose.release_identity": {
+        mode: "call",
+        level: "control",
+        async run(context) {
+          const cardId = cardOf(context, "compose.release_identity");
+          return withCardLock(data, cardId, async () => ({
+            project: activeProjectOf(data, cardId),
+            release: record(cardId)?.activeRelease ?? null,
+          }));
+        },
+      },
+      "compose.retire_release": {
+        mode: "call",
+        level: "control",
+        async run(context) {
+          const cardId = cardOf(context, "compose.retire_release");
+          const { project, release } = decode(Schema.Struct({ project: Text, release: Text }), context.input);
+          return withCardLock(data, cardId, async () => {
+            const previous = record(cardId);
+            if (previous) {
+              if (previous.activeRelease !== release || activeProjectOf(data, cardId) !== project)
+                throw new Error("The Compose release changed.");
+              await must(runner, "docker compose down", [...compose(cardId, "down")]);
+              stopProxy(data, cardId);
+              rmSync(recordFile(cardId), { force: true });
+            }
+            onRemoved?.(cardId);
+            return { retired: release };
+          });
         },
       },
       "compose.remove": {

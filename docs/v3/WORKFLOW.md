@@ -1,95 +1,31 @@
-# kitshn v3 Development Workflow
+# Deliver a change to kitshn v3
 
-This page is the map of how kitshn v3 is built: who works, where, and how a change lands. It links to the detailed docs and skills and does not repeat them.
+## Ownership
 
-Each section has two parts:
-- **Generic:** the pattern for parallel coding agents, owner-merged PRs, and CI gates (adapted from Cosmoteer Hot Cargo).
-- **kitshn v3:** the parts specific to kitshn (Cloudflare Worker + SQLite DO, Bun daemon, React 19 UI, live edge safety).
+Assign one writer per domain and checkout. Queue changes that touch the same files. Parallelize disjoint work and read-only investigations. Keep the checklist in T3 or an authorized draft pull request. Transfer ownership explicitly before another writer edits, commits, merges or removes the checkout.
 
----
+Use [kitshn-coordinate](../../.claude/skills/kitshn-coordinate/SKILL.md) for handback and review. Use [kitshn-pr-flow](../../.claude/skills/kitshn-pr-flow/SKILL.md) for publication and merge.
 
-## Overview
+## Models
 
-```text
-coordinator thread ── briefs ──► one agent per area (own worktree, own branch)
-                                   │ local tests (pnpm run check, workerd, bun, playwright)
-                                   ▼
-                                 PR targeting main
-                                   │ review + scripts/queue-pr.sh <n>
-                                   ▼
-                                 main ── edge release + Worker deploy
-```
+Use these defaults unless the user specifies another model.
 
----
+- Astra orchestrates and designs, with research subagents when useful. Neon reviews complex designs.
+- Astra implements, using Opus for easier work.
+- Neon reviews code. For critical changes, the coordinator can request additional reviews from Fable and Opus.
+- On a recurring schedule, Opus, Neon and Astra review direction, recent pull requests, logs and issues in parallel at medium effort or below. These reviews are read-only and report to the orchestrator.
 
-## Agents and areas
+The coordinator owns the schedule, checks, publication and merge.
 
-**Generic:**
-- A coordinator thread briefs Claude Opus subagents, watches them, judges failures, and owns any live-environment action. Rules and reasons: `.claude/skills/kitshn-coordinate/SKILL.md`.
-- One agent owns one area / work package slice. Two agents never work on features that touch the same files.
-- Each agent saves its progress so a restart loses nothing: commit `PLAN.md` in the first minutes, push, open a draft PR with a checklist, push after each step that builds, and delete `PLAN.md` before the final commit.
-- An agent ends with one message that starts with `FINAL REPORT` naming the PR URL, head SHA, checks state, and any open issues.
-- Knowledge lives in three places only: `AGENTS.md` (which `CLAUDE.md` imports), `.claude/skills/`, and `docs/`. No private coordinator scratch notes.
+## Evidence
 
-**kitshn v3:**
-- kitshn v3 is live on **`main`**. All PRs target `main` (`--base main`).
-- Clean area boundaries keep parallel Opus subagents out of each other's files:
-  - `packages/core/` (pure 4-noun graph, `effectiveAudience`, Access compiler, K-105, `OpRegistry`)
-  - `packages/edge/src/v3/db/` (SQLite DO schema, migrations, store)
-  - `packages/edge/src/v3/migrate/` (in-place v2 → v3 DO importer & audience diff)
-  - `packages/edge/src/v3/kernel/` (HTTP router, `/op`, `/op/passkey/*`, `/mcp`, WS, reconciler, edge plugins)
-  - `packages/ui/` (React 19 Rooms map, primitives, standalone `/ask/<askId>` entry)
-  - `packages/daemon/` (Bun daemon, `/connect`, local socket, machine plugins)
-  - `packages/kitshn/` (CLI & recipe package)
+1. During implementation, run the affected tests and type checks. For a defect, reproduce the failure first. Compare a suspected unrelated failure against the base.
+2. At handback, report the exact tree, checks, results, unverified environments and remaining risks. A later edit invalidates evidence for changed inputs.
+3. At integration, run `pnpm run check` with Bun on PATH. Build changed artifacts. Check the actual combined tree before release.
+4. Verify publication, deployment and behavior separately. Match the installed version to the tested artifact. Test the affected user journey and recovery path.
 
----
+Use the pure graph oracle for policy, workerd with signed tokens for Worker routes, Bun for machine behavior and Playwright for browser interactions. Test interrupted operations on local copies first. For state changes, cover refusal, cancellation, stale messages, retries and restart in each reachable state.
 
-## Branches and worktrees
+## Live systems
 
-**Generic:**
-- The clone uses a bare + worktree layout (`.bare/`, `_shared/`, and one folder per branch).
-- Each agent works only in its own isolated worktree (`delegate_task` with `isolation: "worktree"` or `git --git-dir ../.bare worktree add ../<name> -b <type>/<name> origin/main`).
-- Branch names and commits use conventional commits (`feat/`, `fix/`, `docs/`, `ci/`, `test/`, `refactor/`). Never credit an AI, model, or tool in commits.
-- After every merge, fast-forward local `main` and remove merged worktrees with `scripts/prune-worktrees.sh main` (`--dry-run` first).
-
-**kitshn v3:**
-- All feature and fix PRs target `main` (`--base main`).
-- `site/` and `ad/` stay untouched unless a PR explicitly updates them.
-
----
-
-## PR flow and merge queue
-
-**Generic:**
-- Every change goes through a PR with `pnpm run check` passing locally before push.
-- PR text starts with `🤖`, stays short, includes `### Decisions` (every choice the brief did not make, one line + reason, or `none`), and attaches screenshots for visible UI changes (`gh-pr-images` skill).
-- When `main` moves, a PR does not have to be up to date unless there is a conflict or semantic change to adapt to. Merge `origin/main` (merge, not rebase) when adapting.
-- Steps, failures, and queue traps: `.claude/skills/kitshn-pr-flow/SKILL.md`.
-
-**kitshn v3:**
-- Required local & CI gate: `pnpm run check` (`format:check`, `lint`, `typecheck`, `test` across `workerd` and Bun). CI runs `scripts/ci-check.sh`, which adds the `workerd lockstep` step and the UI bundle guard, on a CI Mac or GitHub Actions (`AGENTS.md`). Their traps are in `.claude/skills/kitshn-pr-flow/SKILL.md`.
-- A different Claude model reviews every substantive PR before it is queued (`.claude/skills/kitshn-coordinate/SKILL.md`).
-- `scripts/queue-pr.sh <n>` enables auto-merge (and calls GraphQL `enqueuePullRequest` if a merge queue is active and `gh pr merge --auto` stalls).
-
----
-
-## Tests
-
-**Generic:**
-- Keep the test suite lean and fast. Put logic in pure unit-tested modules; use integration/browser tests for critical, complex, or bug-prone paths.
-- Before calling a failure "unrelated", check the same test on the base branch. If it passes on base, it belongs to the PR.
-- Split long stateful test sessions to prevent flakes; wait on explicit sync signals instead of fixed sleeps.
-
-**kitshn v3:**
-- **Tier 1 (fast unit + property tests):** `packages/core/src/*.test.ts` — includes the property test proving `effectiveAudience`, Access compiler, daemon grant tables, doors, and K-105 never disagree.
-- **Tier 2 (`workerd` DO & Worker route tests + Bun daemon tests):** `packages/edge/test/*.test.ts` and `packages/daemon/src/*.test.ts`. Every test sets up its own inputs cleanly (no hidden shared state).
-- **Tier 3 (Playwright UI captures + staging smoke test):** Desktop + mobile, light + dark from `pnpm --filter @kitshn/ui capture` (the `?demo=1` map), plus one real-Worker end-to-end deploy & request test when touching edge deploys.
-
----
-
-## Live kitshn & Cloudflare safety
-
-- The user's live kitshn Worker, Durable Object, DNS zone, Tunnels, and Cloudflare Access objects are **strictly off-limits to subagents**.
-- Only the coordinator touches live Cloudflare or production machines, and only with explicit user consent.
-- Everything kitshn creates in Access starts with `kitshn `. Never alter or delete other Access objects.
-- Keep `df -h` healthy: prune merged worktrees and capture caches when disk gets tight.
+Only the coordinator performs authorized live tests or migrations. Keep real machine names, hosts, addresses and credentials out of public artifacts. Use kitshn for remote access. Before a destructive change, identify what it owns, what survives and how to restore it.

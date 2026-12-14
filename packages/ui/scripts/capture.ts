@@ -29,7 +29,9 @@ interface View {
  * diff of it. `wizard`: the New Member wizard on step 3, a person with a draft Wire on Games and its diff.
  * `create`: the topbar `+` menu. `new-card`: the New Card dialog. `palette`: the `⌘K` palette. `machines`: the
  * Machines panel with studio open. `machine-card`: the card panel of studio. `hoist`: the Confirm bar of a clicked
- * Hoist on minecraft. `flight`: a card move that waits for the Worker, drawn as a pending move. `public-full` and
+ * Hoist on minecraft. `flight`: a card move that waits for the Worker, drawn as a pending move. `pending`: changes
+ * that wait for the Worker at once (wiki and handbook grouped into a new Folder, config deleted, the Folder Media
+ * turned into a Room, a new Room Garden). `public-full` and
  * `public-overview`: the map at each detail level after an Everyone `view` Wire on Games. `join`: the Add machine
  * dialog with its Room picker. `zone`: the Access Matrix of the zone card. `new-room`: New Room with Public on.
  * `stats`: the metrics of the preview pr-88, with its shared cap and its OOM kill. `machine-stats`: the metrics of
@@ -48,6 +50,9 @@ interface View {
  * peer links, popover shut, with the machine pi under the pointer (its Room arrow to Home lab). `lens-access`: the
  * Access overview. `lens-access-member`: the Access lens on sam. `lens-placement`: the Placement lens filtered to
  * studio. `panels-menu`: the hamburger Panels menu at the right end of the topbar.
+ * `activity`: the Activity view with the failed backfill of riffle in the inspector, its recovery and who can fix it.
+ * `activity-recovery`: its Needs recovery lane. `releases`: the Releases view with riffle open, its drift and release
+ * history. `health`: the Health view of the demo map.
  */
 type Shot =
   | "fit"
@@ -81,6 +86,7 @@ type Shot =
   | "endpoint"
   | "hoist"
   | "flight"
+  | "pending"
   | "public-full"
   | "public-overview"
   | "join"
@@ -103,7 +109,13 @@ type Shot =
   | "drop-over"
   | "drop-dialog"
   | "keys"
-  | "key-details";
+  | "key-details"
+  | "activity"
+  | "activity-recovery"
+  | "releases"
+  | "inbox"
+  | "site-release"
+  | "health";
 const UI_SHOTS = [
   "create",
   "new-card",
@@ -119,6 +131,7 @@ const UI_SHOTS = [
   "endpoint",
   "hoist",
   "flight",
+  "pending",
   "join",
   "join-command",
   "join-live",
@@ -143,6 +156,14 @@ const EXEC_SHOTS = [
   "deployments",
   "rollback",
   "drift",
+] as const satisfies readonly Shot[];
+const VIEW_SHOTS = [
+  "inbox",
+  "activity",
+  "activity-recovery",
+  "releases",
+  "site-release",
+  "health",
 ] as const satisfies readonly Shot[];
 const LENS_SHOTS = [
   "lens-links",
@@ -175,6 +196,7 @@ const VIEWS: readonly View[] = [
       "wizard",
       ...UI_SHOTS,
       ...LENS_SHOTS,
+      ...VIEW_SHOTS,
     ],
   },
   {
@@ -194,6 +216,7 @@ const VIEWS: readonly View[] = [
       "wizard",
       ...UI_SHOTS,
       ...LENS_SHOTS,
+      ...VIEW_SHOTS,
     ],
   },
 ];
@@ -372,6 +395,14 @@ async function dragFileOverGames(page: Page, drop: boolean) {
   if (drop) await page.getByRole("dialog", { name: "Drop on the map" }).waitFor();
 }
 
+/** Holds the demo Worker's answers (its 220 ms latency timer), so every change stays under way for the shot. */
+const holdWorker = (page: Page) =>
+  page.evaluate(() => {
+    const later = window.setTimeout.bind(window);
+    window.setTimeout = ((handler: TimerHandler, ms?: number, ...rest: unknown[]) =>
+      later(handler, ms === 220 ? 1e9 : ms, ...rest)) as typeof window.setTimeout;
+  });
+
 async function shootUi(page: Page, shot: (typeof UI_SHOTS)[number]) {
   if (shot === "drop-over" || shot === "drop-dialog") {
     await dragFileOverGames(page, shot === "drop-dialog");
@@ -485,21 +516,49 @@ async function shootUi(page: Page, shot: (typeof UI_SHOTS)[number]) {
     const panel = await openCard(page, "minecraft");
     await panel.getByRole("button", { name: /Hoist to Games/ }).click();
     await panel.getByRole("group", { name: "Confirm hoist" }).scrollIntoViewIfNeeded();
+  } else if (shot === "pending") {
+    await holdWorker(page);
+    const menu = async (selector: string, item: string) => {
+      // A dispatched event: a connector of a demo Ask may cross the tile.
+      await page
+        .locator(selector)
+        .first()
+        .dispatchEvent("contextmenu", { bubbles: true, clientX: 200, clientY: 200 });
+      await page.getByRole("menuitem", { name: item }).dispatchEvent("click");
+    };
+    await page
+      .getByRole("button", { name: /^wiki/ })
+      .first()
+      .click({ modifiers: ["Shift"] });
+    await page
+      .getByRole("button", { name: /^handbook/ })
+      .first()
+      .click({ modifiers: ["ControlOrMeta"] });
+    const group = page.getByRole("dialog", { name: "2 cards selected" });
+    await group.getByRole("button", { name: "Group into Folder" }).click();
+    await group.getByRole("button", { name: "Close" }).click();
+    await menu('[data-card="config"]', "Delete card");
+    await menu('[data-folder="media"]', "Turn into Room");
+    await page.getByRole("button", { name: "New" }).click();
+    await page.getByRole("menuitem", { name: "New Room" }).click();
+    const dialog = page.getByRole("dialog", { name: "New Room" });
+    await dialog.getByLabel("Name").fill("Garden");
+    await dialog.getByRole("button", { name: "Create Room" }).click();
+    await page.getByRole("button", { name: "Fit", exact: true }).click();
+    await page.getByRole("status", { name: /^New Room Garden/ }).waitFor();
   } else {
     const panel = await openCard(page, "notes.html");
-    // Hold the demo Worker's answer (its 220 ms latency timer), so the move stays under way for the shot.
-    await page.evaluate(() => {
-      const later = window.setTimeout.bind(window);
-      window.setTimeout = ((handler: TimerHandler, ms?: number, ...rest: unknown[]) =>
-        later(handler, ms === 220 ? 1e9 : ms, ...rest)) as typeof window.setTimeout;
-    });
+    // Hold the demo Worker's answer, so the move stays under way for the shot.
+    await holdWorker(page);
     await panel.getByRole("button", { name: "Move ▾" }).click();
     await panel
       .getByRole("group", { name: "Move to" })
       .getByRole("button", { name: /^Games/ })
       .click();
     await panel.getByRole("button", { name: "Close" }).click();
-    await page.getByRole("status", { name: "notes.html is moving into Games" }).waitFor();
+    await page
+      .getByRole("status", { name: /^notes\.html (is moving|waits for your passkey) into Games$/ })
+      .waitFor();
   }
 }
 
@@ -539,7 +598,57 @@ async function shootLens(page: Page, shot: (typeof LENS_SHOTS)[number]) {
   }
 }
 
+/** Opens a view from the view nav of the topbar, as a person does. */
+async function shootView(page: Page, shot: (typeof VIEW_SHOTS)[number]) {
+  const nav = page.getByRole("navigation", { name: "Views" });
+  if (shot === "inbox") {
+    await nav.getByRole("button", { name: /^Inbox/ }).click();
+    await page
+      .getByRole("dialog", { name: "Inbox" })
+      .getByText(/^ASK \d+ OF \d+$/)
+      .waitFor();
+    return;
+  }
+  if (shot === "site-release") {
+    await nav.getByRole("button", { name: "Releases" }).click();
+    await page.getByRole("button", { name: "Releases of trek-site" }).click();
+    await page.getByRole("button", { name: "Copy recovery command" }).waitFor();
+    return;
+  }
+  if (shot === "health") {
+    await nav.getByRole("button", { name: /^Health/ }).click();
+    await page.getByRole("region", { name: "Machines", exact: true }).waitFor();
+    await page
+      .getByText(/critical|Nothing needs attention/)
+      .first()
+      .waitFor();
+    return;
+  }
+  if (shot === "releases") {
+    await nav.getByRole("button", { name: "Releases" }).click();
+    await page.getByRole("button", { name: "Releases of riffle" }).click();
+    await page.getByRole("region", { name: "Release detail" }).getByText("Active release").waitFor();
+    return;
+  }
+  await nav.getByRole("button", { name: "Activity" }).click();
+  const list = page.getByRole("list", { name: "Activity" });
+  await list.getByRole("listitem").first().waitFor();
+  if (shot === "activity-recovery") {
+    await page.getByRole("button", { name: /^Needs recovery/ }).click();
+    await page.locator('.view-list[aria-busy="false"]').waitFor();
+    await list.getByRole("listitem").first().waitFor();
+    return;
+  }
+  const failed = list.locator(".view-row.failed").first();
+  await failed.getByRole("button", { name: /^Inspect/ }).click();
+  await page.getByRole("region", { name: "Recovery" }).waitFor();
+}
+
 async function shoot(page: Page, shot: Shot) {
+  if ((VIEW_SHOTS as readonly Shot[]).includes(shot)) {
+    await shootView(page, shot as (typeof VIEW_SHOTS)[number]);
+    return page.waitForTimeout(400);
+  }
   if ((LENS_SHOTS as readonly Shot[]).includes(shot)) {
     await shootLens(page, shot as (typeof LENS_SHOTS)[number]);
     return page.waitForTimeout(400);

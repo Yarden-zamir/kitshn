@@ -16,14 +16,27 @@ export function inviteCode(hash: string): string | null {
   return code.length === CODE_LENGTH && [...code].every((char) => HEX.includes(char)) ? code : null;
 }
 
-export function JoinPage({ origin, hash }: { readonly origin: string; readonly hash: string }) {
-  const code = inviteCode(hash);
+/** The sample invite of `/join.html?demo=1`: a code of the Worker's shape that no Worker ever made. */
+export const DEMO_INVITE_CODE = "0123456789abcdef0123456789abcdef";
+
+export function JoinPage({
+  origin,
+  hash,
+  demo = false,
+}: {
+  readonly origin: string;
+  readonly hash: string;
+  /** `?demo=1`: with no code in the fragment, show the sample invite. */
+  readonly demo?: boolean;
+}) {
+  const code = inviteCode(hash) ?? (demo ? DEMO_INVITE_CODE : null);
   const link = code === null ? null : `${origin}/join/device#code=${code}`;
   return (
     <main className="join">
       <header className="join-head">
         <Tag tone="accent">kitshn</Tag>
         <Tag tone="plain">One use</Tag>
+        {demo && <Tag tone="violet">Demo</Tag>}
       </header>
       <section className="join-body" aria-labelledby="join-title">
         <h1 id="join-title">Add this device to kitshn</h1>

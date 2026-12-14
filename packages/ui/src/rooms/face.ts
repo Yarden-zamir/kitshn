@@ -1,5 +1,15 @@
+import { integrationLooks } from "@kitshn/core/plugin-names";
 // The face of a card (plugin capability 1). Its own module, so the ask route reads card titles without the map code.
-import { PLACE_EDGE_ID, cardLook, externalPluginOf, lookConfig, type Card } from "@kitshn/core/client";
+import {
+  PLACE_EDGE_ID,
+  cardLook,
+  externalPluginOf,
+  lookConfig,
+  type Card,
+  type CardId,
+  type Graph,
+  type MemberId,
+} from "@kitshn/core/client";
 import { DOT_STATES, type DotState } from "../primitives/Dot.tsx";
 import type { IconName } from "../primitives/Icons.tsx";
 
@@ -16,8 +26,7 @@ export interface CardFace {
 
 /**
  * The icon and spoken label of each card look (`cardLook`), and of the kitshn 2 types that an imported card keeps in
- * its `external:kitshn2` capability. A plugin card names its own icon in its config. Limit: no plugin or registry gives
- * labels to the browser, so this table holds them. Revisit when `plugins.list` reaches every viewer of the map.
+ * its `external:kitshn2` capability. A plugin card names its own icon in its config.
  */
 const LOOKS: Partial<Record<string, { readonly icon: IconName; readonly label: string }>> = {
   place: { icon: "machine", label: "Machine" },
@@ -41,12 +50,7 @@ const LOOKS: Partial<Record<string, { readonly icon: IconName; readonly label: s
   "site.static": { icon: "globe", label: "Static site" },
   "site.live": { icon: "plug", label: "Live site" },
   "repo.group": { icon: "branch", label: "Repository group" },
-  "external:t3code": { icon: "bot", label: "T3 Code" },
-  "t3.app": { icon: "bot", label: "T3 Code app" },
-  "t3-app": { icon: "bot", label: "T3 Code app" },
-  "t3.agents": { icon: "bot", label: "T3 Code agents" },
-  "claude-proxy.endpoint": { icon: "plug", label: "Claude proxy" },
-  "claude-proxy-endpoint": { icon: "plug", label: "Claude proxy" },
+  ...integrationLooks,
 };
 
 /** What a card is, for its icon and label: its look, place-edge, or the kitshn 2 type of an imported card. */
@@ -111,6 +115,21 @@ export function cardFace(card: Card): CardFace {
     status: card.id === PLACE_EDGE_ID ? "online" : statusOf(text(body.status) ?? text(v2?.status)),
     address: addressOf(body, v2),
   };
+}
+
+/** A partial map can omit the Member. Keep the name supplied with the event in that case. */
+export const memberName = (graph: Graph, id: string, fallback = id) =>
+  graph.members.get(id as MemberId)?.name ?? fallback;
+
+export function cardTitle(graph: Graph | undefined, id: string): string {
+  const card = graph?.cards.get(id as CardId);
+  return card ? cardFace(card).title : id;
+}
+
+/** Keep the exact destination visible when a choice can write to one of several like-named cards. */
+export function cardReference(graph: Graph | undefined, id: string): string {
+  const title = cardTitle(graph, id);
+  return title === id ? title : `${title} (${id})`;
 }
 
 /** The look of a card that may be missing, as `cardLook` names it. */

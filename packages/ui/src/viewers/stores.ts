@@ -16,7 +16,7 @@ import {
 import type { StoreConsumers } from "@kitshn/edge/reads";
 import type { AppEnvCheck, EnvBindings, EnvSchema } from "@kitshn/edge/store-env";
 import { isRecord } from "../lib/kernel.ts";
-import { callPluginOp, pluginData } from "../lib/op.ts";
+import { callPluginOp, pluginData } from "../lib/plugin-op.ts";
 import { callPluginOpWithPasskey } from "../lib/op-passkey.ts";
 import { canRunPassive } from "../lib/passive.ts";
 
@@ -90,7 +90,7 @@ export interface StoresSource {
   /** `stores.set_bindings`: the stores wired to an app card, its pins, aliases and convention opt-out. */
   readonly setBindings: (cardId: CardId, bindings: EnvBindings) => Promise<void>;
   /** `actions.configure`: the Actions of a card, such as the hidden test Action of a key; null removes them all. */
-  readonly configureActions: (cardId: CardId, actions: JsonObject | null) => Promise<void>;
+  readonly configureActions: (cardId: CardId, actions: JsonObject | null, mode?: "append") => Promise<void>;
   /** `stores.consumers`: the apps that read keys of a store, checked as if `candidate` were saved. */
   readonly consumers: (
     storeId: CardId,
@@ -175,8 +175,13 @@ export const httpStores: StoresSource = {
   async setBindings(cardId, bindings) {
     pluginData(await callPluginOpWithPasskey("stores.set_bindings", { cardId, bindings }));
   },
-  async configureActions(cardId, actions) {
-    pluginData(await callPluginOpWithPasskey("actions.configure", { cardId, actions }));
+  async configureActions(cardId, actions, mode) {
+    pluginData(
+      await callPluginOpWithPasskey(
+        "actions.configure",
+        mode === "append" ? { cardId, append: actions } : { cardId, actions },
+      ),
+    );
   },
   consumers: async (cardId, candidate) =>
     decodeConsumers(

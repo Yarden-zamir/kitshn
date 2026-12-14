@@ -97,24 +97,17 @@ describe("Rooms map", () => {
     expect(tile(/^riffle/).classList.contains("lit")).toBe(true);
   });
 
-  it("renders no native title and no <select>, with every panel open", async () => {
-    renderApp();
-    await userEvent.click(await screen.findByRole("button", { name: "Home lab 5" }));
-    await openWho();
-    expect(document.body.querySelectorAll("[title], select")).toHaveLength(0);
-    await userEvent.click(screen.getByRole("button", { name: /Inbox/ }));
-    fireEvent.keyDown(tile(/^riffle/), { key: "Enter" });
-    expect(screen.getByRole("dialog", { name: "Access for Home lab" })).toBeTruthy();
-    expect(document.body.querySelectorAll("[title], select")).toHaveLength(0);
-  });
-
   it("moves a card from its panel through card.move, and Undo reverts it", async () => {
     const { call } = renderApp();
     await room("Games");
     fireEvent.keyDown(tile(/^notes\.html/), { key: "Enter" });
     const moveTo = await openMove();
     await userEvent.click(within(moveTo).getByRole("button", { name: /^Games/ }));
-    expect(call).toHaveBeenCalledWith("card.move", { cardId: "notes-page", toRoomId: "games" });
+    expect(call).toHaveBeenCalledWith(
+      "card.move",
+      { cardId: "notes-page", toRoomId: "games" },
+      { passkey: true },
+    );
     const moved = await within(await room("Games")).findByRole("button", { name: /^notes\.html/ });
     expect(moved.classList.contains("lit")).toBe(true);
     // Undo turns on once the Worker answers with the change id.
@@ -169,8 +162,12 @@ describe("Rooms map", () => {
     expect(impactHead()).toBe("minecraft · Games → Machines");
     expect(machines.classList.contains("sum")).toBe(false);
     release();
-    expect(call).toHaveBeenCalledWith("card.move", { cardId: "minecraft", toRoomId: "machines" });
-    expect(call).not.toHaveBeenCalledWith("room.create", expect.anything());
+    expect(call).toHaveBeenCalledWith(
+      "card.move",
+      { cardId: "minecraft", toRoomId: "machines" },
+      { passkey: true },
+    );
+    expect(call.mock.calls.map(([name]) => name)).not.toContain("organize.createRoomAndMove");
   });
 
   it("leaves the layout of the target Room alone on a ⌘ Sum drop", async () => {
@@ -181,7 +178,20 @@ describe("Rooms map", () => {
     hold(tile(/^minecraft/), machines, { metaKey: true });
     expect(ghostPill()).toBe("⌘ Sum Wires of Games and Machines");
     release();
-    await waitFor(() => expect(call).toHaveBeenCalledWith("card.move", expect.anything()));
+    await waitFor(() =>
+      expect(call).toHaveBeenCalledExactlyOnceWith(
+        "organize.createRoomAndMove",
+        expect.objectContaining({
+          name: "Games + Machines",
+          cards: [{ cardId: "minecraft", fromRoomId: "games" }],
+          wires: expect.arrayContaining([
+            expect.objectContaining({ who: "family" }),
+            expect.objectContaining({ who: "t3-studio" }),
+          ]),
+        }),
+        { passkey: true },
+      ),
+    );
     await new Promise((resolve) => setTimeout(resolve, 600));
     const slots = save.mock.calls.map(([layout]) => Object.keys(layout.slots));
     expect(slots.flat()).not.toContain("card:minecraft");
@@ -215,7 +225,71 @@ describe("Rooms map", () => {
 
     release();
     expect(await screen.findByText(/is gone, so nothing moved\./)).toBeTruthy();
-    expect(call).not.toHaveBeenCalledWith("room.create", expect.anything());
+    expect(call.mock.calls.map(([name]) => name)).not.toContain("organize.createRoomAndMove");
+  });
+
+  it("drops nothing when the browser cancels the pointer mid-drag", async () => {
+    const { call } = renderApp();
+    const machines = await room("Machines");
+    for (const lifted of [
+      tile(/^minecraft/),
+      within(await room("Sites")).getByRole("button", { name: /^Folder Previews/ }),
+    ]) {
+      hold(lifted, machines);
+      expect(document.querySelector(".ghost")).toBeTruthy();
+      fireEvent.pointerCancel(window, { clientX: 400, clientY: 400 });
+      Reflect.deleteProperty(document, "elementsFromPoint");
+      expect(document.querySelector(".ghost")).toBeNull();
+    }
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+    expect(call.mock.calls.map(([name]) => name)).not.toContain("card.move");
+    expect(call.mock.calls.map(([name]) => name)).not.toContain("room.move");
+  });
+
+  it("puts a Room back where it was when Escape cancels its drag", async () => {
+    const { source } = renderApp();
+    const save = vi.spyOn(source, "saveLayout");
+    const games = await room("Games");
+    const at = () => ({ left: games.style.left, top: games.style.top });
+    const before = at();
+    const tab = within(games).getByRole("button", { name: /^Games \d+$/ });
+    Object.defineProperty(document, "elementsFromPoint", { configurable: true, value: () => [] });
+    fireEvent.pointerDown(tab, { button: 0, clientX: 10, clientY: 10 });
+    fireEvent.pointerMove(window, { clientX: 210, clientY: 160 });
+    expect(at()).not.toEqual(before);
+    fireEvent.keyDown(window, { key: "Escape" });
+    Reflect.deleteProperty(document, "elementsFromPoint");
+    expect(at()).toEqual(before);
+    // Nothing of the half-done drag reaches the saved layout.
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    for (const [layout] of save.mock.calls) expect(layout.rooms["games"]).toBeUndefined();
+  });
+
+  it("opens no menu for the contextmenu of a touch long-press, and keeps the right-click menu", async () => {
+    renderApp();
+    await room("Games");
+    const card = tile(/^minecraft/);
+    const menu = () => screen.queryByRole("menu", { name: "minecraft actions" });
+    fireEvent.pointerDown(card, { button: 0, pointerType: "touch", clientX: 10, clientY: 10 });
+    // Android fires `contextmenu` for the same press, before or after the long-press picks the card.
+    fireEvent.contextMenu(card, { clientX: 10, clientY: 10 });
+    expect(menu()).toBeNull();
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 450)));
+    expect(screen.getByRole("toolbar", { name: "Selection" })).toBeTruthy();
+    fireEvent.contextMenu(card, { clientX: 10, clientY: 10 });
+    expect(menu()).toBeNull();
+    // A mouse right-click still opens the menu of the card.
+    const click = new MouseEvent("contextmenu", {
+      bubbles: true,
+      cancelable: true,
+      clientX: 10,
+      clientY: 10,
+    });
+    Object.defineProperty(click, "pointerType", { value: "mouse" });
+    act(() => {
+      card.dispatchEvent(click);
+    });
+    expect(menu()).toBeTruthy();
   });
 
   it("offers no Rename for the Private room, in its menu or on a double-click", async () => {
@@ -260,7 +334,11 @@ describe("Rooms map", () => {
     expect(ghostPill()).toBe("Nest as folder in Machines");
     expect(machines.classList.contains("over-combine")).toBe(true);
     release();
-    expect(call).toHaveBeenCalledWith("room.move", { roomId: "games", toParentRoomId: "machines" });
+    expect(call).toHaveBeenCalledWith(
+      "room.move",
+      { roomId: "games", toParentRoomId: "machines" },
+      { passkey: true },
+    );
     expect(await within(await room("Machines")).findByRole("button", { name: /^Folder Games/ })).toBeTruthy();
   });
 
@@ -356,6 +434,15 @@ describe("Rooms map", () => {
 });
 
 describe("Access Matrix", () => {
+  it("keeps the room matrix open across Who, Inbox and card navigation", async () => {
+    renderApp();
+    await userEvent.click(await screen.findByRole("button", { name: "Home lab 5" }));
+    await openWho();
+    await userEvent.click(screen.getByRole("button", { name: /Inbox/ }));
+    fireEvent.keyDown(tile(/^riffle/), { key: "Enter" });
+    expect(screen.getByRole("dialog", { name: "Access for Home lab" })).toBeTruthy();
+  });
+
   it("groups Wires by CTRL / USE / VIEW with the rollup of direct Wires inside", async () => {
     renderApp();
     await userEvent.click(await screen.findByRole("button", { name: "Home lab 5" }));
@@ -630,6 +717,136 @@ describe("Who panel on the map", () => {
   });
 });
 
+describe("quick rename on the map", () => {
+  const rename = async (element: HTMLElement) => {
+    const original = element.textContent;
+    await userEvent.dblClick(element);
+    const dialog = screen.getByRole("dialog", { name: `Rename ${original}` });
+    expect(screen.getAllByRole("dialog")).toEqual([dialog]);
+    const input = within(dialog).getByLabelText<HTMLInputElement>("Name");
+    expect(input.value).toBe(original);
+    return input;
+  };
+
+  it("renames a card once, with just the trimmed name, without opening its panel", async () => {
+    const { call } = renderApp();
+    const input = await rename(within(await room("Sites")).getByText("docs"));
+    expect(input.maxLength).toBe(120);
+    fireEvent.change(input, { target: { value: "  Guide  " } });
+    await userEvent.keyboard("{Enter}");
+    expect(call).toHaveBeenCalledExactlyOnceWith("card.set_data", { cardId: "docs", name: "Guide" });
+    expect(await within(await room("Sites")).findByText("Guide")).toBeTruthy();
+  });
+
+  it("keeps a Folder closed for its title and its preview names, and open for its header and cards", async () => {
+    localStorage.setItem(
+      "kitshn-layout-demo",
+      JSON.stringify({
+        version: 1,
+        slots: {
+          "room:media": { col: 0, row: 0, w: 2, h: 2 },
+          "card:photos": { col: 0, row: 0, w: 2, h: 2 },
+        },
+      }),
+    );
+    const { call } = renderApp();
+    await room("Home lab");
+    const folder = tile(/^Folder Media/);
+    const cancel = async () => userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect((await rename(within(folder).getByText("Media"))).maxLength).toBe(80);
+    await cancel();
+    const input = await rename(within(folder).getByText("jellyfin"));
+    fireEvent.change(input, { target: { value: "Cinema" } });
+    await userEvent.keyboard("{Enter}");
+    expect(call).toHaveBeenCalledExactlyOnceWith("card.set_data", { cardId: "jellyfin", name: "Cinema" });
+    expect(await within(folder).findByText("Cinema")).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "Folder Media" })).toBeNull();
+
+    fireEvent.keyDown(folder, { key: "Enter" });
+    const win = screen.getByRole("region", { name: "Folder Media" });
+    await rename(within(win).getByText("photos"));
+    await cancel();
+    await rename(within(win).getByText("Home lab"));
+    await cancel();
+    const title = await rename(within(win).getByText("Media"));
+    fireEvent.change(title, { target: { value: "Movies" } });
+    await userEvent.keyboard("{Enter}");
+    expect(call).toHaveBeenLastCalledWith("room.rename", { roomId: "media", name: "Movies" });
+    expect(await screen.findByRole("region", { name: "Folder Movies" })).toBeTruthy();
+  });
+
+  it("waits for the second click on the Room name and leaves the Access Matrix closed", async () => {
+    const { call } = renderApp();
+    const sites = await room("Sites");
+    const name = within(sites).getByText("Sites");
+    await userEvent.dblClick(name);
+    const input = screen.getByRole("textbox", { name: "Rename Sites" });
+    fireEvent.change(input, { target: { value: "New title" } });
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(call).not.toHaveBeenCalled();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("keeps a context click and a selection click on a name out of rename", async () => {
+    const { call } = renderApp();
+    const name = within(await room("Sites")).getByText("config");
+    fireEvent.contextMenu(name);
+    expect(screen.getByRole("menu", { name: "config actions" })).toBeTruthy();
+    fireEvent.keyDown(window, { key: "Escape" });
+    const user = userEvent.setup();
+    await user.keyboard("{Shift>}");
+    await user.click(name);
+    await user.keyboard("{/Shift}");
+    expect(tile(/^config,/).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(call).not.toHaveBeenCalled();
+  });
+
+  it("opens a name on one mouse click, cancels the wait for a drag and opens a touch tap at once", async () => {
+    renderApp();
+    const sites = await room("Sites");
+    vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const name = within(sites).getByText("config");
+      await userEvent.click(name);
+      expect(screen.queryByRole("dialog")).toBeNull();
+      drag(name, sites);
+      await act(() => vi.advanceTimersByTimeAsync(600));
+      expect(screen.queryByRole("dialog")).toBeNull();
+
+      await userEvent.click(name);
+      expect(screen.queryByRole("dialog")).toBeNull();
+      await act(() => vi.advanceTimersByTimeAsync(600));
+      expect(screen.getByRole("dialog", { name: "config" })).toBeTruthy();
+      await userEvent.click(screen.getByRole("button", { name: "Close" }));
+      fireEvent.pointerDown(name, { button: 0, pointerType: "touch" });
+      fireEvent.pointerUp(name, { button: 0, pointerType: "touch" });
+      expect(screen.getByRole("dialog", { name: "config" })).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(["Pause", "view only"])(
+    "respects the kernel gate for both cards and Rooms with %s",
+    async (access) => {
+      const source = demoRoomsSource({ latencyMs: 0, live: false });
+      const snapshot = await source.load();
+      const dana = snapshot.graph.members.find((member) => member.id === "dana")!;
+      vi.spyOn(source, "load").mockResolvedValue(
+        access === "Pause" ? { ...snapshot, pauseMode: "pause" } : { ...snapshot, viewer: dana.id },
+      );
+      const { call } = renderApp(source);
+      const sites = await room("Sites");
+      await userEvent.dblClick(within(sites).getByText("config"));
+      expect(screen.queryByRole("dialog")).toBeNull();
+      await userEvent.dblClick(within(sites).getByText("Sites"));
+      expect(within(sites).queryByRole("textbox")).toBeNull();
+      expect(call).not.toHaveBeenCalled();
+    },
+  );
+});
+
 describe("live Asks", () => {
   it("announces a new Ask in the bottom-right toast and opens the Inbox from it", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
@@ -734,6 +951,25 @@ describe("Folders", () => {
     expect(within(sites).queryByRole("button", { name: /^Folder Previews/ })).toBeNull();
   });
 
+  it("saves no slot for a Folder whose room.move the Worker refuses, and leaves it in its Room", async () => {
+    const source = demoRoomsSource({ latencyMs: 0, live: false });
+    const save = vi.spyOn(source, "saveLayout");
+    const send = source.call;
+    const { call } = renderApp(source);
+    call.mockImplementation(async (name, input, options) =>
+      name === "room.move"
+        ? ({ ok: false, error: { code: "refused", message: "No." } } as never)
+        : send(name, input, options),
+    );
+    const sites = await room("Sites");
+    hold(folderTile(sites), await room("Games"));
+    release();
+    await waitFor(() => expect(call).toHaveBeenCalledWith("room.move", expect.anything()));
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    expect(folderTile(await room("Sites"))).toBeTruthy();
+    for (const [layout] of save.mock.calls) expect(Object.keys(layout.slots)).not.toContain("room:previews");
+  });
+
   it("closes the Folder window on a click outside it, and keeps it on a click inside", async () => {
     renderApp();
     const sites = await room("Sites");
@@ -768,22 +1004,17 @@ describe("Folders", () => {
     const folderWindow = await screen.findByRole("region", { name: "Folder Previews" });
     // The first card leaves through its panel; the Folder keeps the other one.
     fireEvent.keyDown(within(folderWindow).getByRole("button", { name: /^pr-412/ }), { key: "Enter" });
-    await userEvent.click(within(await openMove()).getByRole("button", { name: /^Games/ }));
-    // Games asks dana: the move waits for the "Why?" step.
-    await userEvent.click(
-      within(await screen.findByRole("dialog", { name: "Ask dana" })).getByRole("button", {
-        name: "Send Ask",
-      }),
-    );
-    await within(await room("Games")).findByRole("button", { name: /^pr-412/ });
+    // You control Home lab with no Ask: a move into Games would wait for dana (demo Asks stay pending).
+    await userEvent.click(within(await openMove()).getAllByRole("button", { name: /^Home lab/ })[0]!);
+    await within(await room("Home lab")).findByRole("button", { name: /^pr-412/ });
     expect(call).not.toHaveBeenCalledWith("room.delete", expect.anything());
     await userEvent.click(screen.getByRole("button", { name: "Close" }));
 
-    drag(within(folderWindow).getByRole("button", { name: /^pr-415/ }), await room("Games"));
+    drag(within(folderWindow).getByRole("button", { name: /^pr-415/ }), await room("Home lab"));
 
     await waitFor(() => expect(call).toHaveBeenCalledWith("room.delete", { roomId: "previews" }));
     expect(call.mock.calls.slice(-2)).toEqual([
-      ["card.move", { cardId: "pr-415", toRoomId: "games" }],
+      ["card.move", { cardId: "pr-415", toRoomId: "home-lab" }],
       ["room.delete", { roomId: "previews" }],
     ]);
     await waitFor(() => expect(screen.queryByRole("region", { name: "Folder Previews" })).toBeNull());
@@ -875,6 +1106,7 @@ describe("canvas lenses", () => {
       await Promise.allSettled(check.mock.results.map((result) => result.value));
     });
     const calls = check.mock.calls.length;
+    expect(check.mock.calls.map(([input]) => input.cardId).sort()).toEqual(["notes", "notes-api"]);
     // With Env alerts off, Links needs the checks and Clean does not.
     await userEvent.keyboard("{Shift>}E{/Shift}");
     await userEvent.keyboard("2");

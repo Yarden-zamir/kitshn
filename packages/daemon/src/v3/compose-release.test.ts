@@ -429,6 +429,24 @@ describe("compose releases", () => {
     }
   });
 
+  it("retires only the exact Compose release once and leaves volumes intact", async () => {
+    const data = tempFolder();
+    const { runner, calls } = docker();
+    const host = new PluginHost([composePlugin({ data, runner })]);
+    await host.call("compose.deploy", at("shop", deployInput));
+    const identity = await host.call("compose.release_identity", at("shop", {}));
+    expect(identity).toEqual({ project: "shop", release: readRecord(data, C("shop"))?.activeRelease });
+    await expect(
+      host.call("compose.retire_release", at("shop", { project: "shop", release: "other" })),
+    ).rejects.toThrow("changed");
+    expect(commandsOf(calls).filter((call) => call.includes(" down"))).toEqual([]);
+    await host.call("compose.retire_release", at("shop", identity));
+    await host.call("compose.retire_release", at("shop", identity));
+    expect(commandsOf(calls).filter((call) => call.includes(" down"))).toEqual([
+      "docker compose -p shop down",
+    ]);
+  });
+
   it("removes every slot, the kept images and the releases, and keeps volumes", async () => {
     const data = tempFolder();
     const { runner, calls } = docker();

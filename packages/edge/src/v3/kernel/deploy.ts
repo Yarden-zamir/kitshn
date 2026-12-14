@@ -15,6 +15,7 @@ import {
   previewLink,
   PRIVATE_ROOM_ID,
   jsonSchemaProblem,
+  type AskId,
   type ApprovedRoom,
   type ApprovedWire,
   callerLeaves,
@@ -37,11 +38,9 @@ import {
   type WireGrant,
   CardDeployStateSchema,
   composeOps,
+  execOps,
   redeployCommand,
   isPlaceCard,
-  machinePlace,
-  type Card,
-  type RunOnTarget,
   workloadDriver,
   capabilityConfig,
   previewOf,
@@ -64,10 +63,10 @@ import {
 import { DeployContext, RecipeSnapshot, StoredRecipe } from "../../../../kitshn/src/v3/context.ts";
 import { RecipeList } from "../shared/reads.ts";
 import { KERNEL_NAMESPACES } from "@kitshn/core";
-import { sqlCfKv, sqlValues, sqlWorkerScriptOwners } from "../plugins/sql.ts";
+import { sqlValues, sqlWorkerScriptOwners } from "../plugins/sql.ts";
 import { Writer } from "./changes.ts";
 import { writeDeployedCapability } from "./capability-hooks.ts";
-import { commit } from "./op.ts";
+import { commit, spendApproval, recordApprovalGrants } from "./op.ts";
 import { recipeByCard, recipeByRepo, recipeByRepoId, saveRecipe, RECIPE_KIND } from "./recipes.ts";
 import { cardRooms, defaultWires, resolveSuggest, wireGrant, writeRoom, writeWires } from "./suggest.ts";
 import type { AskSpec } from "./asks.ts";
@@ -80,8 +79,8 @@ import {
   PluginError,
   callOp,
   onCard,
-  type OpContext,
   type Plugin,
+  type PluginCaller,
 } from "../plugins/contract.ts";
 import { defaultScriptName, validateWorkerScript } from "../plugins/cf-app.ts";
 import { PROXY_CALL_OP } from "../plugins/proxy.ts";
@@ -90,12 +89,13 @@ import { cardTitle, loadGraph } from "./graph.ts";
 import type { ConnectBridge } from "./connect.ts";
 import type { Broadcast } from "./events.ts";
 import { deleteCardSiteMeta } from "./site-meta.ts";
-import { trackSiteCard } from "./site-retention.ts";
+import { hasPendingRetirement, reserveSite } from "./release-store.ts";
+import { reservedSiteId, trackSiteCard } from "./site-retention.ts";
 import { actionsOf } from "./exec.ts";
 import { checkActions, definerHolds, stampActions } from "./schedules.ts";
 import type { ReservedTargets } from "./http-action.ts";
 import type { StoreEnv } from "./passes.ts";
-import { PAUSED_MESSAGE, canClosedPrTearDown, gateDeployEnsure, pauseModeOf, spendApproval } from "./op.ts";
+import { PAUSED_MESSAGE, canClosedPrTearDown, gateDeployEnsure, pauseModeOf } from "./op.ts";
 import {
   deriveAppCardId,
   findCardByRepoKey,
@@ -319,11 +319,6 @@ export interface DeployPluginConfig {
   /** Live daemon status of a machine, for the machine choice of `deploy.ensure_card`. */
   readonly machineStatus: (placeId: CardId) => PlaceRuntimeInfo;
   readonly bridge: Pick<ConnectBridge, "sendJob" | "sessionOp" | "machineCall"> | null;
-  /**
-   * Deletes the Worker script and KV namespaces of a card that moves from `cf-worker` to a site (`retireWorker` of
-   * cf-app.ts). Missing: kitshn has no Cloudflare account, and the move says so.
-   */
-  readonly retireWorker?: (cardId: CardId, script: string) => Promise<void>;
   readonly publish: (events: readonly Broadcast[]) => void;
   /** Schedules Cloudflare reconciliation after a card/wire mutation. */
   readonly scheduleReconcile: () => Promise<void>;
@@ -366,6 +361,7 @@ export interface DeployPluginConfig {
       caller: {
         readonly memberId: MemberId;
         readonly passkey: boolean;
+        readonly commandId?: string;
         readonly cause?: { readonly deliveryId: string; readonly depth: number };
       },
       input: { readonly releaseTag: string } & StoreEnv,
@@ -404,8 +400,24 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
   }
 
   const ENSURE_OP = `${DEPLOY_PLUGIN}.ensure_card`;
-  const runs = (graph: Graph, memberId: MemberId, requirement: Requirement, now: number) =>
-    evaluateRule(graph, { caller: memberId, passkey: false, requirements: [requirement] }, now);
+  function requireFreeId(id: CardId) {
+    if (reservedSiteId(sql, id))
+      throw new PluginError(
+        "refused",
+        `Card ${id} still owns Site data. Use Undo if available or choose another id.`,
+      );
+  }
+  // The passkey of the call counts (K-1723): a Wire that needs one covers a call through `/op/passkey/*`.
+  const gateCaller = (caller: PluginCaller) => ({
+    memberId: caller.memberId,
+    passkey: caller.passkey ?? false,
+  });
+  const runs = (graph: Graph, caller: PluginCaller, requirement: Requirement, now: number) =>
+    evaluateRule(
+      graph,
+      { caller: caller.memberId, passkey: caller.passkey ?? false, requirements: [requirement] },
+      now,
+    );
   const control = (target: ReturnType<typeof cardTarget> | ReturnType<typeof roomTarget>): Requirement => ({
     ...target,
     level: "control",
@@ -420,12 +432,13 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
     memberId: MemberId,
     target: ReturnType<typeof cardTarget> | ReturnType<typeof roomTarget>,
     now: number,
+    passkey = false,
   ) =>
     evaluateRule(
       graph,
       {
         caller: memberId,
-        passkey: false,
+        passkey,
         requirements: [{ ...target, level: "view", op: "deploy.context" }],
       },
       now,
@@ -439,10 +452,11 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
     memberId: MemberId,
     stored: StoredRecipe,
     now: number,
+    passkey = false,
   ): StoredRecipe | null => {
     if (memberId === EVERYONE_MEMBER_ID) return null;
     const seen = (cardId: string) =>
-      graph.cards.has(cardId as CardId) && sees(graph, memberId, cardTarget(cardId as CardId), now);
+      graph.cards.has(cardId as CardId) && sees(graph, memberId, cardTarget(cardId as CardId), now, passkey);
     const trim = (snapshot: RecipeSnapshot): RecipeSnapshot => {
       const cards = Object.fromEntries(Object.entries(snapshot.cards).filter(([, cardId]) => seen(cardId)));
       const apps = Object.fromEntries(
@@ -460,231 +474,6 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
     if (Object.keys(current.cards).length === 0) return null;
     return { ...stored, current, previous: stored.previous === null ? null : trim(stored.previous) };
   };
-
-  /**
-   * A recipe moved the app of an existing `cf-worker` or `compose` card to `site()`: the card becomes a site on
-   * place-edge (or, with `runsOn`, on the machine of its Compose app) and keeps its id, Room, Wires, links and keys.
-   * Like a first deploy it needs `control` on the Room of the card besides the card, and also the op that retires the
-   * old runtime (`cf-app.teardown` or `compose.remove`) on the card, so a Wire for only `deploy.ensure_card` cannot
-   * delete a Worker. A repo moves only a card that it deployed. A repo with an `asks` Wire gets an Ask that names the
-   * move and what it deletes for good. kitshn stops the old Compose project before the write and deletes the old
-   * Worker script and its KV namespaces after it; the reconciler then routes the hostnames to the site.
-   */
-  async function moveToSite(
-    context: OpContext,
-    card: Card,
-    from: "cf-worker" | "compose",
-    input: {
-      readonly key: string;
-      readonly hostnames: readonly string[];
-      readonly runsOn?: RunOnTarget;
-    },
-    repoRun: ReturnType<typeof repoRunOf>,
-  ) {
-    const { caller, now } = context;
-    const cardId = card.id;
-    const graph = loadGraph(sql);
-    // The pull request that switches the recipe to `site()` cannot preview it: the production card moves only on the
-    // merge. Check control on the card first so an unauthorized pull request cannot probe card drivers or places.
-    if (caller.preview) {
-      const hasControl =
-        evaluateRule(
-          graph,
-          {
-            caller: caller.memberId,
-            passkey: caller.passkey ?? false,
-            requirements: [{ ...cardTarget(cardId), level: "control", op: ENSURE_OP }],
-          },
-          now,
-        ).verdict === "run";
-      if (!hasControl)
-        throw new PluginError("refused", `Refused: needs control on card:${cardId} for ${ENSURE_OP}.`);
-      return {
-        cardId,
-        created: false,
-        placeId: card.placeId,
-        roomId: null,
-        skipped: [],
-        pendingMove: {
-          from,
-          note: `${cardId} still runs a ${from} app: the deploy of the default branch moves it to a site after the merge, so this pull request has no preview`,
-        },
-      };
-    }
-    if (caller.memberId === EVERYONE_MEMBER_ID)
-      throw new PluginError("refused", `Sign in to move ${cardId} to a site.`);
-    if (pauseModeOf(sql) !== "off") throw new PluginError("paused", PAUSED_MESSAGE);
-    const workload = capabilityConfig(card, "workload") ?? {};
-    // A repo moves only the cards that it deployed, whatever Wires it holds on another repo's card.
-    if (
-      callerRepo(graph, caller.memberId) !== null &&
-      (typeof caller.oidcRepoId !== "string" || workload["repoId"] !== caller.oidcRepoId)
-    )
-      throw new PluginError(
-        "refused",
-        `${cardId} is not a card that this repo deployed, so it cannot move it.`,
-      );
-    const previews = [...graph.cards.values()].filter((each) => previewOf(each) === cardId);
-    if (previews.length > 0)
-      throw new PluginError(
-        "invalid",
-        `${cardId} has open previews (${previews.map((each) => each.id).join(", ")}) that run its ${from} app. Close their pull requests, or remove those cards, then deploy again.`,
-      );
-    const fromPlace = (card.placeId as CardId | null) ?? null;
-    const placeName = (placeId: CardId | null) => {
-      const place = placeId === null ? undefined : graph.cards.get(placeId);
-      return place === undefined ? (placeId ?? "no place") : cardTitle(place);
-    };
-    // Known limit: a site with `runsOn` stays on the machine of its Compose app, so kitshn picks no other machine
-    // and moves no Worker onto a machine. Revisit when a move needs a machine choice on /ask.
-    let toPlace: CardId = PLACE_EDGE_ID;
-    if (input.runsOn !== undefined) {
-      const machine = from === "compose" ? (machinePlace(card) as CardId | null) : null;
-      const fits =
-        machine !== null &&
-        matchingPlaces(graph, input.runsOn, config.machineStatus).some((place) => place.id === machine);
-      if (machine === null || !fits)
-        throw new PluginError(
-          "invalid",
-          `${cardId} moves to a site on place-edge, or on the machine that runs its Compose app (${placeName(machine)}) when runsOn names it. Remove runsOn, or name that machine.`,
-        );
-      toPlace = machine;
-    }
-    const hostnames = [...new Set(input.hostnames.map((host) => host.toLowerCase()))];
-    config.validateHostnames?.(cardId, hostnames);
-    // Checked before the gate: the name goes into a Cloudflare API path, so it must be a name and this card's own.
-    const retired =
-      from === "cf-worker"
-        ? validateWorkerScript(
-            cardId,
-            workload["script"] === undefined ? defaultScriptName(cardId) : workload["script"],
-            sqlWorkerScriptOwners(sql),
-          )
-        : typeof workload["project"] === "string"
-          ? workload["project"]
-          : cardId;
-    const what = from === "cf-worker" ? "Worker script" : "Compose project";
-    // What the move deletes for good. A Compose project keeps its volumes, so it loses nothing.
-    const deletes =
-      from === "cf-worker"
-        ? [
-            ...sqlCfKv(sql)
-              .list(cardId)
-              .map(({ name }) => `KV namespace ${name}`),
-            "any Durable Object data of the Worker",
-          ]
-        : [];
-    const roomId = card.roomId as RoomId;
-    const transition = {
-      from,
-      fromPlaceId: fromPlace,
-      toPlaceId: toPlace,
-      retire: `${what} ${retired}`,
-      deletes,
-      hostnames,
-    };
-    // The text is also the binding: an approval covers exactly this move, in this Room.
-    const text =
-      `${ENSURE_OP} ${cardId} in Room ${roomId}: move from ${from} on ${placeName(fromPlace)} to site on ${placeName(toPlace)}, ` +
-      `retire ${what} ${retired}` +
-      (deletes.length === 0 ? "" : `, delete ${deletes.join(", ")} (cannot be undone)`) +
-      `, hostnames: ${hostnames.toSorted().join(", ") || "none"}`;
-    const zoneNeeds = config.zoneRequirements?.({ cardId, hostnames }, ENSURE_OP) ?? [];
-    const retireOp = from === "cf-worker" ? "cf-app.teardown" : "compose.remove";
-    const gate = await gateDeployEnsure(storage, caller.memberId, {
-      askKey: await config.askKey(),
-      op: ENSURE_OP,
-      text,
-      requirements: [
-        control(cardTarget(cardId)),
-        { ...cardTarget(cardId), level: "control", op: retireOp },
-        control(roomTarget(roomId)),
-        ...zoneNeeds,
-      ],
-      askable: zoneNeeds,
-      ...(repoRun === undefined ? {} : { repoRun }),
-      // `gateDeployEnsure` forwards only `deploy` to the Ask, so the move rides there with no Room or Wire to pick.
-      deploy: { roomId, missingRoom: null, wires: [], envSummary: [], transition },
-      bind: { transition, roomId },
-      ...(caller.noAsk ? { noAsk: true } : {}),
-      // Spent with the write below, so a failure before it keeps the approval for the next run.
-      deferUse: true,
-      now,
-    });
-
-    /** The card must still be what the approval named; anything else of it may have changed meanwhile. */
-    const current = () => {
-      if (pauseModeOf(sql) !== "off") throw new PluginError("paused", PAUSED_MESSAGE);
-      const fresh = store.getCard(sql, cardId);
-      if (
-        fresh === null ||
-        workloadDriver(fresh) !== from ||
-        fresh.placeId !== fromPlace ||
-        fresh.roomId !== roomId
-      )
-        throw new PluginError("invalid", `Card ${cardId} changed meanwhile. Run the deploy again.`);
-      const openPreviews = [...loadGraph(sql).cards.values()].filter((each) => previewOf(each) === cardId);
-      if (openPreviews.length > 0)
-        throw new PluginError(
-          "invalid",
-          `${cardId} has open previews (${openPreviews.map((each) => each.id).join(", ")}) that run its ${from} app. Close their pull requests, or remove those cards, then deploy again.`,
-        );
-      return fresh;
-    };
-    current();
-    const moved: string[] = [];
-    // The Compose project stops while the card still names its machine; its volumes stay for the owner to prune.
-    if (from === "compose" && fromPlace !== null) {
-      try {
-        if (bridge === null) throw new PluginError("offline", "This kitshn takes no daemon connections.");
-        await bridge.machineCall(fromPlace, cardId, "compose.remove", caller.memberId, { volumes: false });
-        moved.push(`stopped the Compose project ${retired} on ${placeName(fromPlace)}; its volumes stay`);
-      } catch (error) {
-        moved.push(
-          `the Compose project ${retired} may still run on ${placeName(fromPlace)} (${error instanceof Error ? error.message : String(error)}): stop it there with docker compose and prune its volumes`,
-        );
-      }
-    }
-    // The stop awaited: read the card again, and write only its place and workload, so a rename, a note or another
-    // capability that changed meanwhile stays.
-    const before = current();
-    config.validateHostnames?.(cardId, hostnames);
-    const next: JsonObject = {
-      driver: "site",
-      status: "online",
-      appKey: typeof workload["appKey"] === "string" ? workload["appKey"] : input.key,
-      hostnames,
-      ...(hostnames[0] === undefined ? {} : { address: hostnames[0] }),
-      ...(typeof workload["repoId"] === "string" ? { repoId: workload["repoId"] } : {}),
-    };
-    storage.transactionSync(() => {
-      if (gate.approvalId !== undefined) spendApproval(sql, gate.approvalId, now);
-      const writer = new Writer(sql);
-      writer.cardRow(cardId, { ...before, placeId: toPlace });
-      writer.capability(cardId, "workload", {
-        config: next,
-        grantedBy: before.capabilities.workload?.grantedBy ?? null,
-      });
-      commit(sql, writer, caller.memberId, `${ENSURE_OP} ${cardId}: moved from ${from} to site`, now, null);
-    });
-    publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
-    // The reconciler routes the hostnames to the site and drops the Worker routes and the old tunnel ingress.
-    await config.scheduleReconcile();
-    if (from === "cf-worker") {
-      try {
-        if (config.retireWorker === undefined) throw new Error("this kitshn has no Cloudflare account");
-        await config.retireWorker(cardId, retired);
-        moved.push(
-          `deleted the Worker script ${retired}${deletes.length > 1 ? ` and ${deletes.slice(0, -1).join(", ")}` : ""}`,
-        );
-      } catch (error) {
-        moved.push(
-          `the Worker script ${retired} is still on Cloudflare (${error instanceof Error ? error.message : String(error)}): delete it there`,
-        );
-      }
-    }
-    return { cardId, created: false, placeId: toPlace, roomId: null, skipped: [], moved };
-  }
 
   return {
     kind: DEPLOY_PLUGIN,
@@ -707,6 +496,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           suggest: Schema.optionalKey(Schema.NullOr(Suggest)),
           /** The env keys of the app, which the Ask of a first deploy lists. */
           envSummary: Schema.optionalKey(EnvSummary),
+          releaseDigest: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/))),
         }),
         output: Schema.Struct({
           cardId: CardIdSchema,
@@ -716,8 +506,6 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           roomId: Schema.NullOr(Schema.String),
           /** The parts of the suggestion that kitshn did not make, and why. */
           skipped: Schema.Array(Schema.String),
-          /** A card that moved from `cf-worker` or `compose` to a site: what kitshn did, and what is left to do. */
-          moved: Schema.optionalKey(Schema.Array(Schema.String)),
           /**
            * A pull request run of a recipe that moves its card to a site, which only the merge does: the driver that the
            * card still runs, and why the run has no preview.
@@ -755,18 +543,38 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             existing !== undefined &&
             input.driver === "site" &&
             (from === "cf-worker" || from === "compose")
-          )
-            return moveToSite(context, existing, from, input, repoRun);
+          ) {
+            // Discovery only. release.deploy binds the actual artifact, configuration and predecessor.
+            const decision = runs(graph, caller, control(cardTarget(cardId)), now);
+            if (decision.verdict === "refuse" || (caller.preview && decision.verdict !== "run"))
+              throw new PluginError("refused", "A move needs control of the original card.");
+            return {
+              cardId,
+              created: false,
+              placeId: existing.placeId as CardId | null,
+              roomId: null,
+              skipped: [],
+              ...(caller.preview
+                ? {
+                    pendingMove: {
+                      from,
+                      note: `${cardId} still runs a ${from} app. The default branch moves it to a site after the merge.`,
+                    },
+                  }
+                : {}),
+            };
+          }
           if (existing !== undefined) {
             const need = control(cardTarget(cardId));
             if (caller.preview) {
-              if (runs(graph, caller.memberId, need, now).verdict !== "run")
+              if (runs(graph, caller, need, now).verdict !== "run")
                 throw new PluginError("refused", `Refused: needs control on card:${cardId}.`);
             } else {
-              await gateDeployEnsure(storage, caller.memberId, {
+              await gateDeployEnsure(storage, gateCaller(caller), {
                 askKey: await config.askKey(),
                 op: ENSURE_OP,
                 text: `${ENSURE_OP} ${cardId}`,
+                ...(input.releaseDigest ? { bind: { releaseDigest: input.releaseDigest } } : {}),
                 requirements: [need],
                 ...(repoRun === undefined ? {} : { repoRun }),
                 ...(caller.noAsk ? { noAsk: true } : {}),
@@ -793,6 +601,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             if (pauseModeOf(sql) !== "off") throw new PluginError("paused", PAUSED_MESSAGE);
           };
           refusePaused();
+          requireFreeId(cardId);
           config.validateHostnames?.(cardId, input.hostnames);
           // A suggested Room that does not exist yet never fails the deploy: the Ask offers to create it, and the gate
           // runs on the default Room meanwhile.
@@ -807,7 +616,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             envSummary: input.envSummary ?? [],
           };
           // The approval binds the whole suggestion, so a recipe that suggests something else asks again.
-          const bind = { suggest: input.suggest ?? null };
+          const bind = input;
           // The first hostname is the address of the card, so the order stays; the Ask text sorts them.
           const hostnames = [...new Set(input.hostnames.map((host) => host.toLowerCase()))];
           const runsOn = input.runsOn;
@@ -829,10 +638,11 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             `hostnames: ${hostnames.toSorted().join(", ") || "none"}${suggested}`;
           let placeId: CardId | null = null;
           let answer: AskSpec["answer"] = null;
+          let approvalId: AskId | undefined;
           // A new hostname needs `use` on its zone card: in the same gate, so one Ask covers the whole first deploy.
           const zoneNeeds = config.zoneRequirements?.({ cardId, hostnames }, ENSURE_OP) ?? [];
           if (onEdge) {
-            const gated = await gateDeployEnsure(storage, caller.memberId, {
+            const gated = await gateDeployEnsure(storage, gateCaller(caller), {
               askKey: await config.askKey(),
               op: ENSURE_OP,
               text,
@@ -841,18 +651,20 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               ...(repoRun === undefined ? {} : { repoRun }),
               deploy,
               bind,
+              deferUse: true,
               ...(caller.noAsk ? { noAsk: true } : {}),
               now,
             });
             answer = gated.answer;
+            approvalId = gated.approvalId;
             placeId = PLACE_EDGE_ID;
           } else {
             const candidates = matchingPlaces(graph, runsOn, config.machineStatus);
             const verdictOn = (place: PlaceCandidate) =>
-              runs(graph, caller.memberId, control(cardTarget(place.id)), now).verdict;
+              runs(graph, caller, control(cardTarget(place.id)), now).verdict;
             const runnable = candidates.filter((place) => verdictOn(place) === "run");
             const direct = runnable.find((place) => place.online) ?? runnable[0] ?? null;
-            const roomRuns = runs(graph, caller.memberId, roomNeed, now).verdict === "run";
+            const roomRuns = runs(graph, caller, roomNeed, now).verdict === "run";
             const requirements: Requirement[] = [roomNeed, ...zoneNeeds];
             // The caller already holds the Room: the Ask goes to the approver of a machine, or the call is refused.
             let askedPlace: PlaceCandidate | null = null;
@@ -866,7 +678,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               requirements.push(control(cardTarget(askedPlace.id)));
             }
             // Always through the gate: an unused approval with the approver's machine choice wins over `direct`.
-            const gated = await gateDeployEnsure(storage, caller.memberId, {
+            const gated = await gateDeployEnsure(storage, gateCaller(caller), {
               askKey: await config.askKey(),
               op: ENSURE_OP,
               text,
@@ -876,10 +688,12 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               ...(repoRun === undefined ? {} : { repoRun }),
               deploy,
               bind,
+              deferUse: true,
               ...(caller.noAsk ? { noAsk: true } : {}),
               now,
             });
             answer = gated.answer;
+            approvalId = gated.approvalId;
             placeId = gated.chosenPlaceId ?? direct?.id ?? askedPlace?.id ?? null;
             if (placeId === null)
               throw new PluginError(
@@ -893,6 +707,23 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           const current = loadGraph(sql);
           if (current.cards.has(cardId))
             throw new PluginError("invalid", `Card ${cardId} was made meanwhile. Run the deploy again.`);
+          requireFreeId(cardId);
+          const writeTime = Date.now();
+          if (
+            !onEdge &&
+            !matchingPlaces(current, runsOn, config.machineStatus).some((place) => place.id === placeId)
+          )
+            throw new PluginError(
+              "refused",
+              `Machine ${placeId} no longer matches ${DEPLOY_SET_NAME} and runsOn.`,
+            );
+          // spendApproval checks the approver's exact Room, machine and grants in the transaction.
+          if (!approvalId) {
+            const needs = [roomNeed, ...zoneNeeds];
+            if (!onEdge) needs.push(control(cardTarget(placeId)));
+            if (needs.some((need) => runs(current, caller, need, writeTime).verdict !== "run"))
+              throw new PluginError("refused", "Deploy authority changed. Run the deploy again.");
+          }
           if (
             answer?.room === undefined &&
             (resolveSuggest(current, input.suggest).roomId ?? defaultRoom(current)) !== roomId
@@ -913,8 +744,8 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             room = answer.room ?? null;
             wires = answer.wires === undefined ? defaultWires(suggestion.wires) : [...answer.wires];
           } else {
-            const createsRoom = holdsTopRoom(current, caller.memberId, "room.create", now);
-            const createsMember = holdsTopRoom(current, caller.memberId, "member.set", now);
+            const createsRoom = holdsTopRoom(current, caller.memberId, "room.create", writeTime);
+            const createsMember = holdsTopRoom(current, caller.memberId, "member.set", writeTime);
             room = suggestion.missingRoom !== null && createsRoom ? { create: suggestion.missingRoom } : null;
             if (suggestion.missingRoom !== null && !createsRoom)
               skipped.push(
@@ -948,8 +779,8 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                   current,
                   caller.memberId,
                   caller.passkey ?? false,
-                  wireGrant(landsIn, wire, now),
-                  now,
+                  wireGrant(landsIn, wire, writeTime),
+                  writeTime,
                 )
               ) {
                 skipped.push(`the Wire for ${view.label}: it gives more than the deploy holds there`);
@@ -989,6 +820,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           };
           // One transaction: the new Room, the new Members, the card and its Wires land together, or none does.
           const finalRoomId = storage.transactionSync(() => {
+            if (approvalId) spendApproval(sql, approvalId, writeTime);
             const writer = new Writer(sql);
             const placed = writeRoom(writer, current, room, roomId);
             writer.card(cardId, {
@@ -1002,6 +834,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               tags: [],
               capabilities: { workload: { version: 1, config: workload, grantedBy: null } },
             });
+            if (input.driver === "site") reserveSite(sql, cardId);
             // The deployer controls its new card, so later deploys pass the one rule with no Ask.
             const deployerWire = previewWireId(cardId, caller.memberId);
             writer.wire(deployerWire, {
@@ -1015,8 +848,9 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               asks: null,
               endsAt: null,
             });
-            skipped.push(...writeWires(sql, writer, current, { cardId, wires, now }));
-            commit(sql, writer, caller.memberId, `${ENSURE_OP} ${cardId}`, now, null);
+            skipped.push(...writeWires(sql, writer, current, { cardId, wires, now: writeTime }));
+            if (approvalId) recordApprovalGrants(sql, approvalId, writer, writeTime);
+            commit(sql, writer, caller.memberId, `${ENSURE_OP} ${cardId}`, writeTime, null);
             return placed;
           });
           publish([{ event: { type: "graph.changed", changeId: null }, to: "all" }]);
@@ -1048,6 +882,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             throw new PluginError("invalid", `Card ${input.cardId} runs nothing to preview.`);
           const driver = legacyStatic ? "cf-worker" : workloadDriver(parent);
           const existing = store.getCard(sql, previewId);
+          if (existing === null) requireFreeId(previewId);
           if (existing !== null) {
             const existingParent = previewOf(existing);
             if (existingParent !== input.cardId)
@@ -1157,13 +992,16 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                 },
               ],
               capabilities: {
+                ...(driver === "site" ? existing?.capabilities : undefined),
                 [runtime]: {
-                  version: (existing?.capabilities[runtime]?.version ?? 0) + 1,
-                  config: fresh,
+                  version:
+                    (existing?.capabilities[runtime]?.version ?? 0) + (driver === "site" && previous ? 0 : 1),
+                  config: driver === "site" && previous ? previous : fresh,
                   grantedBy: null,
                 },
               },
             });
+            if (driver === "site" && existing === null) reserveSite(sql, previewId);
             // The caller controls the preview card, so later deploy and teardown ops pass the one rule.
             const after = loadGraph(sql);
             const audience = effectiveAudience(after, cardTarget(previewId), context.now);
@@ -1253,6 +1091,8 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           if (existing === null) return { removed: false, cardId: previewId };
           if (previewId === input.cardId || previewOf(existing) !== input.cardId)
             throw new PluginError("refused", `${previewId} is not a preview of ${input.cardId}.`);
+          if (hasPendingRetirement(sql, previewId))
+            throw new PluginError("refused", "Finish the previous Site move before removing this preview.");
           // Delete every Wire targeting the preview card before deleting the card so loadGraph never sees a dangling Wire.
           const graph = loadGraph(sql);
           for (const wire of graph.wiresOn.get(targetKey(cardTarget(previewId))) ?? [])
@@ -1267,7 +1107,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
       }),
       start: callOp({
         description:
-          'Start a deploy of a source bundle on the machine of the card (a compose app, or a site on a machine). Answers the Pass of a Session: send one JSON line {"env":{...}} and then the tar.gz bundle on its stdin, and read the output; the exit code is the result. Fails at once when the machine is offline.',
+          'Start a deploy of a source bundle on the machine of the card (a Compose app). Answers the Pass of a Session: send one JSON line {"env":{...}} and then the tar.gz bundle on its stdin, and read the output; the exit code is the result. Fails at once when the machine is offline.',
         input: Schema.Struct({
           cardId: CardIdSchema,
           /** The thumbprint of the Session key, as every op that answers a Pass takes it. */
@@ -1287,7 +1127,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             Schema.Array(CardIdSchema).check(Schema.isMaxLength(COMPOSE_PROXIES_MAX)),
           ),
         }),
-        output: Schema.Unknown,
+        output: Schema.Struct({ ...execOps["exec.forward"].output.fields, machine: Schema.String }),
         ...onCard("control"),
         // The bundle input names the env keys of the app, never their values: those go over the Session.
         unbound: ["key"],
@@ -1298,10 +1138,10 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           if (card === null) throw new PluginError("not-found", `No card ${input.cardId}.`);
           const placeId = card.placeId as CardId | null;
           const driver = workloadDriver(card);
-          if (placeId === null || placeId === PLACE_EDGE_ID || (driver !== "compose" && driver !== "site"))
+          if (placeId === null || placeId === PLACE_EDGE_ID || driver !== "compose")
             throw new PluginError(
               "invalid",
-              `Card ${input.cardId} is no compose app or site on a machine: deploy.start has nothing to run there.`,
+              `Card ${input.cardId} needs a Compose workload for deploy.start. Deploy a Site with release.deploy.`,
             );
           // A pull request run deploys only its own preview card.
           if (caller.preview) {
@@ -1333,10 +1173,9 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             );
           const proxyCaller = { memberId: caller.memberId, passkey: caller.passkey ?? false };
           if (input.proxies !== undefined) {
-            if (driver !== "compose") throw new PluginError("invalid", "Only a Compose app names proxies.");
             syncProxyLinks(storage, input.cardId, input.proxies, proxyCaller, context.now, true);
           }
-          const op = `${driver}.deploy_bundle`;
+          const op = "compose.deploy_bundle";
           // The preview fields come from the card alone (`previewDeployOf`), never from the caller's bundle.
           const { previewGroup: _group, previewLimits: _limits, ...bundle } = input.bundle;
           // Opens the Session first, so an offline machine fails before anything changes on the card.
@@ -1349,6 +1188,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               memberId: caller.memberId,
               preview: caller.preview,
               passkey: caller.passkey ?? false,
+              ...(caller.approvalId ? { approvalId: caller.approvalId } : {}),
               requirements: [{ ...cardTarget(input.cardId), level: "control", op: `${DEPLOY_PLUGIN}.start` }],
               spec: {
                 kind: "op",
@@ -1362,6 +1202,8 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                 },
               },
               jobKind: "deploy",
+              ...(caller.commandId === undefined ? {} : { commandId: caller.commandId }),
+              ...(caller.cause === undefined ? {} : { cause: caller.cause }),
             },
           );
           // After the Session opened (the machine is online), before the app starts: its mesh socket finds them.
@@ -1404,7 +1246,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           }
           const placeCard = loadGraph(sql).cards.get(placeId);
           return {
-            ...(grant as Record<string, unknown>),
+            ...grant,
             machine: placeCard ? cardTitle(placeCard) : placeId,
           };
         },
@@ -1448,7 +1290,11 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
               const started = await redeploy.machine(
                 input.cardId,
                 card.placeId as CardId,
-                { ...caller, ...(context.caller.cause === undefined ? {} : { cause: context.caller.cause }) },
+                {
+                  ...caller,
+                  ...(context.caller.commandId === undefined ? {} : { commandId: context.caller.commandId }),
+                  ...(context.caller.cause === undefined ? {} : { cause: context.caller.cause }),
+                },
                 {
                   releaseTag: active.value.activeRelease,
                   ...env,
@@ -1512,14 +1358,15 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             throw new PluginError("refused", "Sign in to read what a recipe may use on this kitshn.");
           const graph = loadGraph(sql);
           const facts = config.context?.() ?? { zone: null, zones: [], trustedOwners: [] };
+          const passkey = context.caller.passkey;
           const rooms = cardRooms(graph)
-            .filter((room) => sees(graph, memberId, roomTarget(room.id), context.now))
+            .filter((room) => sees(graph, memberId, roomTarget(room.id), context.now, passkey))
             .map((room) => ({ id: room.id, name: room.name }));
           // The names of the identities and Member sets are part of the map, so a caller that does not see the Room
           // kitshn gets only everyone.
           const members = [
             { id: EVERYONE_MEMBER_ID, name: "everyone" },
-            ...(sees(graph, memberId, roomTarget(KITSHN_ROOM_ID), context.now)
+            ...(sees(graph, memberId, roomTarget(KITSHN_ROOM_ID), context.now, passkey)
               ? [...graph.members.values()]
                   .filter((member) => member.kind !== "leaf")
                   .map((member) => ({ id: member.id, name: member.name ?? member.id }))
@@ -1529,7 +1376,7 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
           const stores: Record<string, { title: string; secrets: string[]; values: string[] }> = {};
           const plugins: Record<string, { schema: unknown; env: boolean; backup: boolean }> = {};
           for (const card of graph.cards.values()) {
-            if (!sees(graph, memberId, cardTarget(card.id), context.now)) continue;
+            if (!sees(graph, memberId, cardTarget(card.id), context.now, passkey)) continue;
             const keys = values.keys(card.id).filter((key) => !key.startsWith("preview:"));
             if (keys.length > 0)
               stores[card.id] = {
@@ -1629,7 +1476,9 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
                 : recipeByRepo(sql, input.repo);
           // A recipe that the caller may not read answers as one that does not exist.
           const visible =
-            stored === null ? null : recipeFor(graph, context.caller.memberId, stored, context.now);
+            stored === null
+              ? null
+              : recipeFor(graph, context.caller.memberId, stored, context.now, context.caller.passkey);
           if (visible === null) throw new PluginError("not-found", "No stored recipe.");
           return visible;
         },
@@ -1649,7 +1498,9 @@ export function deployPlugin(config: DeployPluginConfig): Plugin {
             .flatMap((row) => {
               const stored = recipeByRepoId(sql, row.scope_key);
               const visible =
-                stored === null ? null : recipeFor(graph, context.caller.memberId, stored, context.now);
+                stored === null
+                  ? null
+                  : recipeFor(graph, context.caller.memberId, stored, context.now, context.caller.passkey);
               return visible === null ? [] : [visible];
             })
             .map((stored) => ({

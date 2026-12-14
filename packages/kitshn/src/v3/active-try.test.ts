@@ -1,3 +1,4 @@
+import { testConfig, scenarios, checkSite } from "../../../edge/test/site-conformance.ts";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -17,7 +18,7 @@ const config = {
   uploads: { enabled: true, maxBytes: 1024 },
   hooks: {
     agent: { target: { kind: "card", cardId: "laptop", path: "/todo" }, delivery: "queue" },
-    ping: { target: { kind: "card", cardId: "laptop", path: "/ping" } },
+    ping: { target: { kind: "card", cardId: "laptop", path: "/ping" }, rateLimit: { max: 1, windowSec: 60 } },
   },
   ops: { restart: { cardId: "web", op: "compose.restart", fixedInput: { service: "app" } } },
   inbound: {
@@ -75,8 +76,8 @@ describe("kitshn try: the Active Site runtime", () => {
     expect(await (await fetch(`${base}/`)).text()).toBe("<h1>static</h1>");
     expect(await (await call("GET", "me")).json()).toMatchObject({
       signedIn: true,
-      principalId: "local-dev",
-      level: "control",
+      principalId: "local-use",
+      level: "use",
       canUse: true,
     });
     const sdk = await call("GET", "sdk.js");
@@ -101,7 +102,7 @@ describe("kitshn try: the Active Site runtime", () => {
     expect((await call("PUT", "kv/me/draft", "mine")).status).toBe(200);
     expect(await (await call("GET", "kv/me/draft")).json()).toMatchObject({
       value: "mine",
-      updatedBy: "local-dev",
+      updatedBy: "local-use",
     });
     expect((await call("PUT", "kv/me", 1)).status).toBe(400);
     expect((await call("DELETE", "kv/score")).status).toBe(204);
@@ -163,12 +164,34 @@ describe("kitshn try: the Active Site runtime", () => {
       filename: "a_b.png",
       contentType: "image/png",
       sizeBytes: 9,
-      createdBy: "local-dev",
+      createdBy: "local-use",
     });
     const file = await fetch(`${base}${upload.url}`);
     expect(await file.text()).toBe("png-bytes");
     expect(file.headers.get("content-security-policy")).toBe("default-src 'none'; sandbox");
     expect(file.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(file.headers.get("accept-ranges")).toBe("bytes");
+    // Byte ranges read a slice of the file on disk, and HEAD answers its length with no body.
+    const part = await fetch(`${base}${upload.url}`, { headers: { range: "bytes=4-" } });
+    expect([part.status, part.headers.get("content-range"), await part.text()]).toEqual([
+      206,
+      "bytes 4-8/9",
+      "bytes",
+    ]);
+    const first = await fetch(`${base}${upload.url}`, { headers: { range: "bytes=0-2" } });
+    expect([first.status, first.headers.get("content-length"), await first.text()]).toEqual([
+      206,
+      "3",
+      "png",
+    ]);
+    const past = await fetch(`${base}${upload.url}`, { headers: { range: "bytes=9-" } });
+    expect([past.status, past.headers.get("content-range")]).toEqual([416, "bytes */9"]);
+    const head = await fetch(`${base}${upload.url}`, { method: "HEAD" });
+    expect([head.status, head.headers.get("content-length"), head.headers.get("accept-ranges")]).toEqual([
+      200,
+      "9",
+      "bytes",
+    ]);
     const big = await fetch(`${base}/_kitshn/uploads`, {
       method: "POST",
       headers: { "x-kitshn-requested": "1", origin: base },
@@ -179,23 +202,18 @@ describe("kitshn try: the Active Site runtime", () => {
     expect((await fetch(`${base}${upload.url}`)).status).toBe(404);
   });
 
-  it("prints hooks, op buttons and notifications, and answers like the Worker", async () => {
-    const sync = await call("POST", "hook/ping", { hello: 1 });
-    expect(await sync.json()).toEqual({ status: "delivered", upstreamStatus: 200, body: "" });
-    const queued = await call("POST", "hook/agent", { todo: "t1" });
-    expect(queued.status).toBe(202);
-    expect(await queued.json()).toMatchObject({ status: "queued", deliveryId: expect.any(String) });
-    expect(logs.some((line) => line.includes("hook agent") && line.includes('"payload":{"todo":"t1"}'))).toBe(
-      true,
-    );
-
-    const op = await (await call("POST", "op/restart", { service: "evil", extra: 1 })).json();
-    expect(op).toEqual({
-      status: "ok",
-      data: { try: true, op: "compose.restart", input: { service: "app", cardId: "web" } },
-    });
-    expect(await (await call("POST", "notify", { title: "Done" })).json()).toEqual({ sent: 0 });
+  it("applies rate limits and refuses unsupported external services without logging bodies", async () => {
+    for (const path of ["hook/ping", "hook/agent", "op/restart", "notify"]) {
+      const response = await call("POST", path, { title: "private" });
+      expect([response.status, await response.json()]).toMatchObject([
+        501,
+        { error: { code: "unsupported" } },
+      ]);
+    }
+    expect(logs.join(" ")).not.toContain("private");
+    expect((await call("POST", "hook/ping", {})).status).toBe(429);
     expect((await call("POST", "notify", { title: "x", to: "someone" })).status).toBe(400);
+    expect((await call("GET", "login")).status).toBe(501);
   });
 
   it("takes an inbound webhook with its local secret only", async () => {
@@ -215,7 +233,7 @@ describe("kitshn try: the Active Site runtime", () => {
     });
   });
 
-  it("sends kv, row, hook and presence events on /_kitshn/live", async () => {
+  it("sends kv, row and presence events on /_kitshn/live", async () => {
     const events: { type: string }[] = [];
     const socket = new WebSocket(`${base.replace("http", "ws")}/_kitshn/live`, {
       headers: { origin: base },
@@ -227,13 +245,100 @@ describe("kitshn try: the Active Site runtime", () => {
     });
     await call("PUT", "kv/live", 1);
     await call("POST", "data/todos", { title: "live" });
-    await call("POST", "hook/agent", {});
     const seen = async (type: string) => {
       for (let i = 0; i < 100 && !events.some((event) => event.type === type); i++)
         await new Promise((done) => setTimeout(done, 20));
       return events.some((event) => event.type === type);
     };
-    for (const type of ["presence", "kv", "row", "hook"]) expect(await seen(type)).toBe(true);
+    for (const type of ["presence", "kv", "row"]) expect(await seen(type)).toBe(true);
     socket.close();
+  });
+});
+
+describe("local test identities", () => {
+  const options = (identity: string) => ({
+    identity,
+    config: testConfig,
+    cardId: "preview",
+    dataDir: join(dataDir, identity),
+    secrets: {},
+    log: () => {},
+    port: 0,
+    upstream: base,
+  });
+
+  it.each(scenarios)("applies the shared policy to $identity", async (scenario) => {
+    const preview = await startActiveTry(options(scenario.identity));
+    const origin = "http://127.0.0.1:" + preview.port;
+    try {
+      await checkSite(scenario, (path, init) =>
+        fetch(origin + path, {
+          ...init,
+          headers: { ...init.headers, origin, "x-kitshn-site-viewer": JSON.stringify({ level: "control" }) },
+        }),
+      );
+    } finally {
+      await preview.close();
+    }
+  });
+
+  it.each([
+    ["anonymous", 401],
+    ["view", 403],
+    ["expired", 403],
+  ] as const)("checks %s before an unsupported operation", async (identity, status) => {
+    const preview = await startActiveTry({ ...options(identity), config });
+    const origin = "http://127.0.0.1:" + preview.port;
+    try {
+      for (const path of ["op/restart", "notify", "hook/agent"]) {
+        const response = await fetch(origin + "/_kitshn/" + path, {
+          method: "POST",
+          headers: { origin, "x-kitshn-requested": "1" },
+          body: "{}",
+        });
+        expect(response.status, path).toBe(status);
+      }
+    } finally {
+      await preview.close();
+    }
+  });
+
+  it("refuses a live upgrade without a grant or with a foreign origin", async () => {
+    const preview = await startActiveTry(options("expired"));
+    const origin = "http://127.0.0.1:" + preview.port;
+    try {
+      for (const [target, source] of [
+        [origin, origin],
+        [base, "https://elsewhere.example"],
+      ] as const) {
+        const socket = new WebSocket(target.replace("http", "ws") + "/_kitshn/live", {
+          headers: { origin: source },
+        } as never);
+        const opened = await new Promise<boolean>((done) => {
+          socket.onopen = () => done(true);
+          socket.onerror = () => done(false);
+        });
+        socket.close();
+        expect(opened).toBe(false);
+      }
+    } finally {
+      await preview.close();
+    }
+  });
+
+  it("keeps reads in Pause, refuses writes and rejects an unknown identity", async () => {
+    await expect(startActiveTry(options("unknown"))).rejects.toThrow("KITSHN_TRY_AS");
+    const preview = await startActiveTry(options("paused"));
+    const origin = "http://127.0.0.1:" + preview.port;
+    try {
+      const state = origin + "/_kitshn/state";
+      expect((await fetch(state)).status).toBe(200);
+      expect(
+        (await fetch(state, { method: "PUT", headers: { origin, "x-kitshn-requested": "1" }, body: "{}" }))
+          .status,
+      ).toBe(503);
+    } finally {
+      await preview.close();
+    }
   });
 });

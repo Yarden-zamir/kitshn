@@ -71,7 +71,7 @@ const withApp = (app: unknown) => ({ app });
 describe("validateRecipe", () => {
   it("accepts every built-in field, a custom plugin, store refs, preview overrides and backup hooks", () => {
     expect(validateRecipe(valid)).toEqual([]);
-    expect(pluginKindOf(valid.docs)).toBe("files");
+    expect(pluginKindOf(valid.docs)).toBe("release");
     expect(pluginKindOf(valid.shell)).toBe("nix");
   });
 

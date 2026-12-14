@@ -1,7 +1,8 @@
+import { staticRules } from "./static-rules.ts";
 // The production v3 Worker (roadmap WP5.2): the kernel routes behind the identity verifiers, one KitshnV3 Durable
 // Object with the five built-in edge plugins from the bindings, the daemon link, and, on localhost only, a dev
-// identity and the demo map. It replaces the v2 Worker in place: the same script name, the same `KITSHN` binding of the
-// `Kitshn` class, and a Durable Object that imports its v2 state on its first start (`startStorage`).
+// identity and the demo map. It kept the script name and the `KITSHN` binding of the `Kitshn` class of the v2 Worker
+// that it replaced in place.
 import { contentSecurityPolicy } from "./kernel/library.ts";
 import { escapeHtml } from "./kernel/html.ts";
 import { seedDemoV3 } from "./demo/seed.ts";
@@ -10,7 +11,7 @@ import type { AccountApi, CloudflareConfig } from "./kernel/cloudflare.ts";
 import { DEVICE_JOIN_PATH, routeJoin } from "./kernel/join.ts";
 import { placeMachines, type ConnectConfig } from "./kernel/connect.ts";
 import { parseExtraZones } from "./kernel/hosts.ts";
-import { ACCESS_KIND } from "./migrate/import.ts";
+import { ACCESS_KIND } from "./kernel/kinds.ts";
 import { appKey } from "./reconcile/plan.ts";
 import { KitshnV3 } from "./kernel/do.ts";
 import type { BucketLister } from "./kernel/backup.ts";
@@ -30,6 +31,7 @@ import {
   routeKernel,
   toForwardedCaller,
   type Verify,
+  type VerifyScope,
 } from "./kernel/router.ts";
 import {
   accessKeys,
@@ -43,6 +45,7 @@ import {
 } from "./plugins/cf-access.ts";
 import { cfAppPlugin, cloudflareApi } from "./plugins/cf-app.ts";
 import type { Plugin, PluginOff } from "./plugins/contract.ts";
+import { activeSiteRevision } from "./kernel/release-store.ts";
 import { deletePrefix, filesPlugin, r2Bucket, type Bucket } from "./plugins/files.ts";
 import { DROPS_PATH } from "kitshn/beam";
 import { sitePlugin } from "./plugins/site.ts";
@@ -76,7 +79,7 @@ import {
 import { sqlAllowedRuns, sqlCards, sqlCfKv, sqlWorkerScriptOwners } from "./plugins/sql.ts";
 import { valuesPlugins } from "./plugins/stores.ts";
 import { cloudflareClient, tokenApi } from "./reconcile/client.ts";
-import { PASS_PARAM, SESSION_PATH } from "@kitshn/core";
+import { DEPLOY_SESSION_PATH, PASS_PARAM, SESSION_PATH } from "@kitshn/core";
 
 export interface V3Env {
   /** The binding of the v2 Worker, so the cutover keeps the live Durable Object (`public/install`). */
@@ -100,8 +103,6 @@ export interface V3Env {
   readonly ACCESS_DEVICE_AUD?: string;
   /** K-1723: the passkey Access application in front of `/op/passkey/*`. */
   readonly ACCESS_PASSKEY_AUD?: string;
-  /** The v2 name of the passkey Access application (K-1723), which the bootstrap still sets. */
-  readonly ACCESS_FRESH_AUD?: string;
   /** K-1004: the login Access applications of `pages.<zone>` and `files.<zone>`: `/login`, and `/login/passkey`. */
   readonly PAGES_LOGIN_AUD?: string;
   readonly PAGES_PASSKEY_AUD?: string;
@@ -168,7 +169,6 @@ export const audTags = (...values: ReadonlyArray<string | undefined>): string[] 
 /** The Access settings, or null while no team domain or admin AUD tag is set, as in local development. */
 function accessConfig(env: V3Env): CfAccessConfig | null {
   if (env.ACCESS_TEAM_DOMAIN === "" || audTags(env.ACCESS_ADMIN_AUD).length === 0) return null;
-  const passkey = audTags(env.ACCESS_PASSKEY_AUD);
   return {
     teamDomain: env.ACCESS_TEAM_DOMAIN,
     audiences: audTags(
@@ -177,7 +177,7 @@ function accessConfig(env: V3Env): CfAccessConfig | null {
       env.ACCESS_AGENT_AUD,
       env.ACCESS_DEVICE_AUD,
     ),
-    passkeyAudiences: passkey.length > 0 ? passkey : audTags(env.ACCESS_FRESH_AUD),
+    passkeyAudiences: audTags(env.ACCESS_PASSKEY_AUD),
   };
 }
 
@@ -301,7 +301,12 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
           })
         : off("cf-app", "CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID"),
       env.BUCKET
-        ? filesPlugin({ bucket: r2Bucket(env.BUCKET), cards, drops: this.dropQueue(sql) })
+        ? filesPlugin({
+            bucket: r2Bucket(env.BUCKET),
+            cards,
+            revision: (id) => activeSiteRevision(sql, id),
+            drops: this.dropQueue(sql),
+          })
         : off("files", "The R2 binding BUCKET"),
       ((sites) =>
         sites === undefined
@@ -322,8 +327,6 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
                 ),
               memberExists: (memberId) => loadGraph(sql).members.has(memberId as MemberId),
               configure: (cardId, active, memberId) => this.configureSite(cardId, active, memberId),
-              submitted: (cardId, collection, rowId, cause) =>
-                void this.siteSubmitted(cardId, collection, rowId, cause),
             }))(env.SITE_DO),
     ];
   }
@@ -396,6 +399,10 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
     return this.env.BUCKET ?? null;
   }
 
+  protected override releaseBucket() {
+    return this.env.BUCKET ?? null;
+  }
+
   protected override dropBucket(): Pick<Bucket, "delete"> | null {
     return this.env.BUCKET === undefined ? null : r2Bucket(this.env.BUCKET);
   }
@@ -441,7 +448,10 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
     const sites = this.env.SITE_DO;
     if (sites !== undefined) await sites.getByName(cardId).purgeAll();
     const bucket = this.env.BUCKET;
-    if (bucket !== undefined) await deletePrefix(r2Bucket(bucket), uploadsPrefix(cardId));
+    if (bucket !== undefined) {
+      await deletePrefix(r2Bucket(bucket), uploadsPrefix(cardId));
+      await deletePrefix(r2Bucket(bucket), "site-releases/" + cardId + "/");
+    }
   }
 
   protected override async syncSiteCrons(cardId: CardId, crons: readonly CronSchedule[]): Promise<void> {
@@ -599,6 +609,8 @@ async function fromBucket(
   if (request.method !== "GET" && request.method !== "HEAD") return text("Use GET.", 405);
   if (env.BUCKET === undefined)
     return text("R2 is off for this kitshn. Run the bootstrap again after R2 is on.", 503);
+  const rules = staticRules(new URL(request.url).pathname, answer);
+  if (rules instanceof Response) return rules;
   for (const key of answer.keys) {
     const object = request.method === "HEAD" ? await env.BUCKET.head(key) : await env.BUCKET.get(key);
     if (object === null) continue;
@@ -609,6 +621,7 @@ async function fromBucket(
       "x-content-type-options": "nosniff",
       "cache-control": "no-cache",
     });
+    rules.forEach((value, key) => headers.set(key, value));
     if (answer.fileName !== null)
       headers.set("content-disposition", `inline; filename*=UTF-8''${encodeURIComponent(answer.fileName)}`);
     // K-1004: a v2 page or file keeps its sandbox and stays out of shared caches, as the v2 Worker served it.
@@ -632,7 +645,9 @@ const libraryHosts = (zone: string) => LIBRARIES.map((library) => libraryHost(li
 const r2UploadBucket = (bucket: R2Bucket): UploadBucket => ({
   put: (key, body, { contentType, length }) =>
     bucket.put(key, body.pipeThrough(new FixedLengthStream(length)), { httpMetadata: { contentType } }),
-  get: (key) => bucket.get(key),
+  // R2 streams only the slice of a range, so a seek in a large video never reads the whole object.
+  get: (key, range) =>
+    bucket.get(key, range === undefined ? {} : { range: { offset: range.offset, length: range.length } }),
   delete: (key) => bucket.delete(key),
 });
 
@@ -684,9 +699,6 @@ export async function serveHost(
         askState: (askId) => stub.siteAskState(askId, site.caller.leafId),
         inboundSecretMatches: (name, token) => stub.inboundSecretMatches(site.cardId, name, token),
         notify: (message) => stub.siteNotify(site.cardId, message),
-        submitted: async (collection, rowId) => {
-          await stub.siteSubmitted(site.cardId, collection, rowId);
-        },
       });
     }
   }
@@ -836,7 +848,10 @@ async function handleMachineDrops(
   });
 }
 
-/** The headers of a WebSocket upgrade that the relay passes on. Every other header stays behind, the Access cookie too. */
+/**
+ * The headers of a WebSocket upgrade that the relay passes on. Every other header stays behind: the Access cookie, and
+ * the `Authorization` of a GitHub Actions run.
+ */
 const UPGRADE_HEADERS = [
   "upgrade",
   "sec-websocket-key",
@@ -849,28 +864,46 @@ const UPGRADE_HEADERS = [
  * The session relay (section 3): a browser opens `wss://<admin host>/session?pass=<pass>`, and the Worker
  * passes the WebSocket on to the session host of the machine that the stored Pass names, with the relay's own Access
  * service token. The Worker never reads the frames: the client proves its key to the daemon, which redeems the Pass.
+ * `deploy`: `/deploy/session`, where Access bypasses and only a GitHub Actions OIDC token acts (K-811), as on
+ * `/deploy/op`.
  */
 export async function relaySession(
   request: Request,
-  stub: DurableObjectStub<ProductionKitshnV3>,
+  stub: Pick<DurableObjectStub<ProductionKitshnV3>, "sessionRelay">,
   verify: Verify,
+  scope: VerifyScope = "any",
 ): Promise<Response> {
   const refuse = (status: number, message: string) =>
     Response.json(
       { ok: false, error: { code: status === 503 ? "offline" : "refused", message } },
       { status },
     );
-  if (request.headers.get("upgrade")?.toLowerCase() !== "websocket")
-    return refuse(426, "Expected a WebSocket.");
   const url = new URL(request.url);
   // The Pass is the secret, but the admin login is a cookie of the whole host: another site never opens a Session.
   if (fromOtherSite(request, url.origin)) return refuse(403, "kitshn opens no Session for another site.");
   const pass = url.searchParams.get(PASS_PARAM);
   if (pass === null || pass === "") return refuse(400, `Send the Pass in ?${PASS_PARAM}=.`);
-  const identity = await verify(request);
-  if (identity === null) return refuse(401, "Sign in first.");
+  const identity = await verify(request, scope);
+  if (identity === null) {
+    const hasAuth = request.headers.get("authorization") !== null;
+    return refuse(
+      401,
+      scope === "deploy"
+        ? hasAuth
+          ? "GitHub Actions OIDC token was refused (check audience, expiry, and repo owner)."
+          : "Send the GitHub Actions OIDC token of this run as a Bearer token."
+        : "Sign in first.",
+    );
+  }
+  // H2: Access bypasses `/deploy`, so only a repo token acts there, never an Access login.
+  if (scope === "deploy" && identity.verifier !== "repo")
+    return refuse(403, `${DEPLOY_SESSION_PATH} takes a GitHub Actions OIDC token only.`);
   const target = await stub.sessionRelay(toForwardedCaller(identity, false), pass);
   if (!target.ok) return refuse(target.status, target.message);
+  // Last, so a plain GET learns why the relay refuses a dial; Node names no status when a WebSocket fails (the CLI's
+  // `relayProblem`). The read above consumes no Pass and dials nothing.
+  if (request.headers.get("upgrade")?.toLowerCase() !== "websocket")
+    return refuse(426, "Expected a WebSocket.");
   const headers = new Headers();
   for (const name of UPGRADE_HEADERS) {
     const value = request.headers.get(name);
@@ -1002,6 +1035,7 @@ export default {
     if (url.pathname === DROPS_PATH || url.pathname.startsWith(`${DROPS_PATH}/`))
       return handleMachineDrops(request, env, stub, verify, url.pathname.slice(DROPS_PATH.length + 1));
     if (url.pathname === SESSION_PATH) return relaySession(request, stub, verify);
+    if (url.pathname === DEPLOY_SESSION_PATH) return relaySession(request, stub, verify, "deploy");
     if (url.pathname.startsWith(PROXY_ROUTE)) {
       return serveProxy(request, {
         verify,

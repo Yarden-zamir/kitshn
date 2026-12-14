@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { CardId } from "@kitshn/core/client";
-import { ACCESS_KIND } from "../migrate/import.ts";
+import { ACCESS_KIND } from "../kernel/kinds.ts";
 import {
   BACKOFF_BASE_MS,
   reconcile,
@@ -153,10 +153,20 @@ describe("reconcile", () => {
     expect(store.rows.size).toBe(0);
   });
 
+  it("limits a failed DNS write to that host and keeps shared failures blocking", async () => {
+    const { cf, run } = setup();
+    cf.fail((call) => call.op === "put" && call.kind === "dns", 503);
+    const failed = await run();
+    expect(failed.settled).toBe(false);
+    expect(failed.routesSettled(["other.example.com"])).toBe(true);
+    expect(failed.routesSettled(["other.example.com", "site.example.com"])).toBe(false);
+  });
+
   it("records a transient failure with a backoff, waits for it, and succeeds on retry", async () => {
     const { store, cf, run } = setup();
     cf.fail((call) => call.op === "put" && call.kind === "access_app", 503);
     const failed = await run();
+    expect(failed.routesSettled(["other.example.com"])).toBe(false);
     // The DNS record waits for the app, so the hostname never opens without Access.
     expect(cf.take()).toEqual(["put access_policy", "put access_app", "put tunnel_ingress"]);
     expect(failed).toMatchObject({ nextRetryAt: T0 + BACKOFF_BASE_MS, settled: false });

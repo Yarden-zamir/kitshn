@@ -213,6 +213,8 @@ export function applyCall(snapshot: RoomsSnapshot, call: Call, newId: string): R
     // Ask answers and Undo: the reload shows them. An Ask read and a join code change nothing.
     case "ask.answer":
     case "ask.cancel":
+    case "organize.createRoomAndMove":
+    case "command.status":
     case "ask.read":
     case "change.undo":
     case "machine.join":

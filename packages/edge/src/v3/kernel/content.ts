@@ -3,6 +3,7 @@
 // published link breaks at the cutover.
 import {
   EVERYONE_MEMBER_ID,
+  PLACE_EDGE_ID,
   atLeast,
   cardTarget,
   compileAccess,
@@ -12,6 +13,7 @@ import {
   higherLevel,
   isFullGrant,
   principalOf,
+  type Card,
   type CardId,
   type Graph,
   type Level,
@@ -32,6 +34,7 @@ import { isLibraryId, objectKey } from "./library.ts";
 import * as store from "../db/store.ts";
 import type { ContentAudiences, ContentLogin } from "../plugins/cf-access.ts";
 import type { ActiveSiteVisit, SiteCaller } from "../shared/site-router.ts";
+import { revisionPrefix } from "./release-store.ts";
 import { FilesData, cardPrefix } from "../plugins/files.ts";
 import { isRelativePath } from "@kitshn/core/paths";
 import { machineMember } from "./connect.ts";
@@ -54,6 +57,8 @@ export type ContentAnswer =
   | {
       readonly kind: "objects";
       readonly keys: readonly string[];
+      readonly headersFile?: string;
+      readonly redirectsFile?: string;
       readonly contentType: string | null;
       readonly fileName: string | null;
       readonly public: boolean;
@@ -115,7 +120,7 @@ function readable(sql: SqlStorage, cardId: string, viewer: ContentViewer): "publ
  * Whether a signed-in caller without a passkey would read a private Active Site after a passkey login, through the
  * site's passkey login app (`siteLogins`).
  */
-function passkeyLoginOpens(sql: SqlStorage, card: store.Card, viewer: ContentViewer): boolean {
+function passkeyLoginOpens(sql: SqlStorage, card: Card, viewer: ContentViewer): boolean {
   const { login } = viewer;
   if (login === null || login.passkey || workloadDriver(card) !== "site") return false;
   if (readable(sql, card.id, { ...viewer, login: { ...login, passkey: true } }) === false) return false;
@@ -138,23 +143,39 @@ function siteKeys(prefix: string, pathname: string): string[] {
   if (path === "" || path.endsWith("/")) path += "index.html";
   if (!isRelativePath(path)) return [];
   // Uploads have their own route with its rules and headers (`/_kitshn/uploads/<id>`); no static path reaches them.
-  if (path.startsWith(UPLOADS_DIR) || path.startsWith(RESERVED_UPLOAD_PREFIX)) return [];
+  if (
+    path === "_headers" ||
+    path === "_redirects" ||
+    path.startsWith(UPLOADS_DIR) ||
+    path.startsWith(RESERVED_UPLOAD_PREFIX)
+  )
+    return [];
   const last = path.slice(path.lastIndexOf("/") + 1);
   return last.includes(".") ? [`${prefix}${path}`] : [`${prefix}${path}`, `${prefix}${path}/index.html`];
 }
 
-/** The `file` or `site` card that owns a hostname, null for none, or `broken` when several claim it. */
-function cardOfHost(sql: SqlStorage, hostname: string): store.Card | null | { readonly broken: string } {
-  const rows = sql
-    .exec<{ id: string }>(
-      `SELECT card_id AS id FROM card_capabilities WHERE capability = 'workload'
-       AND json_extract(config, '$.driver') IN ('file', 'site') AND lower(json_extract(config, '$.hostname')) = ?`,
-      hostname.toLowerCase(),
-    )
-    .toArray();
-  if (rows.length > 1) return { broken: `several cards claim ${hostname}` };
-  const [row] = rows;
-  return row === undefined ? null : store.getCard(sql, row.id);
+/**
+ * The edge `file` or `site` card that owns a hostname, null for none, or `broken` when several claim it. Matches
+ * `siteHostnames` of `files.ts` (`hostnames` wins when set, else `hostname`) and skips sites placed on a machine,
+ * whose daemon serves them over the tunnel instead of R2 / SiteDO.
+ */
+function cardOfHost(sql: SqlStorage, hostname: string): Card | null | { readonly broken: string } {
+  const host = hostname.toLowerCase();
+  let match: Card | null = null;
+  for (const card of loadGraph(sql).cards.values()) {
+    if (card.placeId !== null && card.placeId !== PLACE_EDGE_ID) continue;
+    const data = capabilityConfig(card, "workload");
+    if (!data || (data.driver !== "site" && data.driver !== "file")) continue;
+    const hosts = Array.isArray(data.hostnames)
+      ? data.hostnames
+      : data.hostnames == null
+        ? [data.hostname]
+        : [];
+    if (!hosts.some((name) => typeof name === "string" && name.toLowerCase() === host)) continue;
+    if (match) return { broken: "several cards claim " + hostname };
+    match = card;
+  }
+  return match;
 }
 
 function hostContent(
@@ -171,11 +192,30 @@ function hostContent(
   const data = Option.getOrNull(Schema.decodeUnknownOption(FilesData)(capabilityConfig(card, "workload")));
   if (data === null)
     return { kind: "broken", reason: `the card ${card.id} has a workload that is no file data` };
-  const prefix = cardPrefix(card.id as CardId);
+  const head =
+    data.file === undefined
+      ? sql
+          .exec<{ revision: string; headers: string | null; redirects: string | null }>(
+            `SELECT h.revision, json_extract(r.plan,'$._headers') AS headers, json_extract(r.plan,'$._redirects') AS redirects
+  FROM site_heads h LEFT JOIN site_releases r ON h.revision=r.revision AND h.card_id=r.card_id WHERE h.card_id=?`,
+            card.id,
+          )
+          .toArray()[0]
+      : undefined;
+  const revision = head?.revision ?? null;
+  if (revision === "") return NONE;
+  const prefix = revision === null ? cardPrefix(card.id as CardId) : revisionPrefix(card.id, revision);
   const objects = { contentType: null, public: access === "public" } as const;
   // A site in single-file mode serves its one object at every path.
   if (data.file === undefined)
-    return { kind: "objects", keys: siteKeys(prefix, pathname), fileName: null, ...objects };
+    return {
+      kind: "objects",
+      keys: siteKeys(prefix, pathname),
+      fileName: null,
+      ...(head?.headers ? { headersFile: head.headers } : {}),
+      ...(head?.redirects ? { redirectsFile: head.redirects } : {}),
+      ...objects,
+    };
   return { kind: "objects", keys: [`${prefix}${data.file}`], fileName: data.file, ...objects };
 }
 

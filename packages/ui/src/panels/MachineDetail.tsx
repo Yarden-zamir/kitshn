@@ -3,7 +3,7 @@
 // on it, and Reset key (K-1706) and Remove. The admin routes behind it answer an admin only.
 import type { Card, CardId, Graph, OpName, OpResult, RoomId } from "@kitshn/core/client";
 import { useState } from "react";
-import { resultNotice } from "../lib/op.ts";
+import { resultNotice } from "../lib/plugin-op.ts";
 import type { StatsRead } from "../lib/passive.ts";
 import { Button } from "../primitives/Button.tsx";
 import { CopyButton } from "../primitives/CopyButton.tsx";
@@ -208,7 +208,9 @@ function MachinePlugins({
       </span>
       {info.plugins.map((plugin) => (
         <span key={plugin.name} role="listitem" className="machine-fact">
-          <Tag tone={plugin.scope === "external" ? "violet" : "plain"}>{plugin.name}</Tag>
+          <Tag tone={plugin.scope === "external" ? "violet" : "plain"}>
+            {plugin.presentation?.label ?? plugin.name}
+          </Tag>
         </span>
       ))}
     </div>

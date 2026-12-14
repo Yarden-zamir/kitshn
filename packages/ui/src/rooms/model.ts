@@ -267,10 +267,14 @@ export function packRoom(graph: Graph, room: Room, layout: Layout, cols: number 
 }
 
 /** The top-level Rooms in map order: Private first, then by name. */
+/** The order of top-level Rooms on the canvas: Private first, then by name. */
+const topOrder = (a: Room, b: Room) =>
+  Number(b.id === PRIVATE_ROOM_ID) - Number(a.id === PRIVATE_ROOM_ID) || byName(a, b);
+
 const topRooms = (graph: Graph): Room[] =>
   mapRooms(graph)
     .filter((room) => room.parentRoomId === null)
-    .sort((a, b) => Number(b.id === PRIVATE_ROOM_ID) - Number(a.id === PRIVATE_ROOM_ID) || byName(a, b));
+    .sort(topOrder);
 
 /** The accent of each top-level Room, in turn. Private has none: it stays flush. */
 const ROOM_COLORS = ["--info", "--green", "--violet", "--pink", "--warning", "--coral"] as const;
@@ -299,19 +303,41 @@ export function roomColors(graph: Graph): ReadonlyMap<RoomId, string> {
 /** Shelf width of the automatic room flow, in world units. */
 const SHELF = 1400;
 
+/**
+ * The ghost cards of pending moves into one top-level Room. `count`: ghosts that wait in new rows below the grid.
+ * `bottom`: the lowest row edge of a ghost that waits in its dropped slot.
+ */
+export interface GhostNeed {
+  readonly count: number;
+  readonly bottom: number;
+}
+
+/** The rows that a Room of `rows` and `cols` adds for its ghosts: a dropped slot inside the grid adds none. */
+export const extraGhostRows = (need: GhostNeed | undefined, rows: number, cols: number) => {
+  if (need === undefined) return 0;
+  const start = Math.max(rows, need.bottom);
+  return Math.max(0, start + Math.ceil(need.count / Math.max(1, cols)) - rows);
+};
+
 /** Every top-level room on the canvas from `roomsLayout` and `slots` alone, ignoring window and display edits. */
 export function layoutRoomsFrom(
   graph: Graph,
   roomsLayout: Layout["rooms"],
   slots: Layout["slots"],
-  /** The ghost cards that each top-level room shows below its grid (pending moves): its frame grows for them. */
-  ghosts?: ReadonlyMap<RoomId, number>,
+  /** The ghost cards that each top-level room shows (pending moves): its frame grows for them. */
+  ghosts?: ReadonlyMap<RoomId, GhostNeed>,
+  /**
+   * Top-level Rooms that a change of this tab makes and the Worker has not answered yet: each takes the place that the
+   * new Room will take, so it lands where its ghost waited.
+   */
+  pendingRooms: readonly Room[] = [],
 ): RoomBox[] {
-  const rooms = topRooms(graph);
+  const rooms =
+    pendingRooms.length === 0 ? topRooms(graph) : [...topRooms(graph), ...pendingRooms].sort(topOrder);
   const sized = rooms.map((room) => {
     const saved = roomsLayout[room.id];
     const packed = packRoomSlots(graph, room, slots, saved?.cols ?? null);
-    const ghostRows = Math.ceil((ghosts?.get(room.id) ?? 0) / Math.max(1, packed.cols));
+    const ghostRows = extraGhostRows(ghosts?.get(room.id), packed.rows, packed.cols);
     return {
       room,
       saved,

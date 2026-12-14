@@ -8,7 +8,16 @@ import { spawn } from "node:child_process";
 import { constants } from "node:os";
 import type { Readable } from "node:stream";
 import { CliError, errorText, fail } from "../cli-error.ts";
-import { AskedError, EXIT, callData, isRecord, usage, type LocalSignal } from "./common.ts";
+import {
+  AskedError,
+  EXIT,
+  callData,
+  isRecord,
+  nameWithId,
+  safeText,
+  usage,
+  type LocalSignal,
+} from "./common.ts";
 import { githubMask, readState, stderrOf, type CardRef, type Remote } from "./remote.ts";
 import type { Sink } from "./session.ts";
 import {
@@ -75,7 +84,7 @@ async function storeRef(
   if (store !== null) return { id: store.id, title: store.title };
   const known = stores
     .filter(isVault)
-    .map((each) => `${each.title} (${each.id})`)
+    .map((each) => nameWithId(each.title, each.id))
     .join(", ");
   return usage(`No card is named ${name}. The vaults that you see: ${known || "none"}.`);
 }
@@ -84,19 +93,23 @@ async function list(remote: Remote, name: string | undefined): Promise<number> {
   const { io, client } = remote;
   if (name === undefined) {
     const vaults = (await visibleStores(remote)).filter(isVault);
-    for (const store of vaults) io.out(`${store.id}\t${store.title}\t${store.room}`);
+    // Pipes consume the original tab-separated columns. Only the terminal gets a display label.
+    for (const store of vaults)
+      io.out(
+        io.stdoutTTY
+          ? `${nameWithId(store.title, store.id)}\t${safeText(store.room)}`
+          : `${store.id}\t${store.title}\t${store.room}`,
+      );
     if (vaults.length === 0 && io.stdoutTTY === true)
       io.err("kitshn: you see no vault card. Add one on the map, then run kitshn vault list again.");
     return EXIT.ok;
   }
-  const data = await callData(client, "secrets.list", { cardId: await storeId(remote, name) });
+  const data = await callData(client, "secrets.list", { cardId: (await storeRef(remote, name)).id });
   const keys = isRecord(data) && Array.isArray(data["keys"]) ? data["keys"].filter(isRecord) : [];
   // Key names only: `secrets.list` also answers the plain values that the caller reads, which this never prints.
   for (const entry of keys) if (typeof entry["key"] === "string") io.out(entry["key"]);
   return EXIT.ok;
 }
-
-const storeId = async (remote: Remote, name: string) => (await storeRef(remote, name)).id;
 
 /**
  * `keys` (null: every key) of a store, online first. Only when kitshn cannot be reached does it read the offline cache,
@@ -330,20 +343,20 @@ export async function vault(
     case "set": {
       if (extra !== undefined)
         return usage(`vault set takes no value argument, which ps would show: ${STDIN_HINT}.`);
-      const cardId = await storeId(remote, store ?? needs("a store"));
+      const { id: cardId, title } = await storeRef(remote, store ?? needs("a store"));
       const name = key ?? needs("a key");
       const value = await stdinValue(remote, raw);
       await (await cache())?.drop(cardId);
       await callData(remote.client, "secrets.set", { cardId, key: name, value, preview: false });
-      remote.io.err(`kitshn: set ${name} in ${cardId}.`);
+      remote.io.err(`kitshn: set ${name} in ${nameWithId(title, cardId)}.`);
       return EXIT.ok;
     }
     case "delete": {
-      const cardId = await storeId(remote, store ?? needs("a store"));
+      const { id: cardId, title } = await storeRef(remote, store ?? needs("a store"));
       const name = key ?? needs("a key");
       await (await cache())?.drop(cardId);
       await callData(remote.client, "secrets.delete", { cardId, key: name, preview: false });
-      remote.io.err(`kitshn: deleted ${name} from ${cardId}.`);
+      remote.io.err(`kitshn: deleted ${name} from ${nameWithId(title, cardId)}.`);
       return EXIT.ok;
     }
     default:

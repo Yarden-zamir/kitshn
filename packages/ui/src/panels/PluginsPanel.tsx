@@ -108,6 +108,7 @@ function MachineGroup({ machine }: { readonly machine: MachinePluginsInfo }) {
                   <Tag tone={plugin.scope === "external" ? "violet" : "plain"}>
                     {plugin.scope === "external" ? "EXTERNAL" : "BUILT-IN"}
                   </Tag>
+                  {plugin.presentation && <Tag>{plugin.presentation.label}</Tag>}
                   <Tag>{plugin.version}</Tag>
                 </>
               }

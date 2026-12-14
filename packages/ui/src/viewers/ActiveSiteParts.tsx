@@ -110,12 +110,17 @@ export const cardOptions = (graph: Graph, except?: CardId) =>
     .map(cardOption)
     .sort((a, b) => a.label.localeCompare(b.label));
 
-/** The vaults (cards with `values_meta`), whose secrets hold a hook URL or a shared secret. */
-export const storeOptions = (graph: Graph) =>
-  [...graph.cards.values()]
-    .filter(isVault)
+/**
+ * The vaults (cards with `values_meta`), whose secrets hold a hook URL or a shared secret. `self`: a card that may hold
+ * its own key, such as a proxy card, which comes first as `This card`.
+ */
+export const storeOptions = (graph: Graph, self?: Card) => [
+  ...(self === undefined ? [] : [{ value: self.id, label: `This card · ${cardFace(self).title}` }]),
+  ...[...graph.cards.values()]
+    .filter((card) => isVault(card) && card.id !== self?.id)
     .map(cardOption)
-    .sort((a, b) => a.label.localeCompare(b.label));
+    .sort((a, b) => a.label.localeCompare(b.label)),
+];
 
 /** Adds a Member that a push reaches: anyone but `everyone`, which has no devices. */
 export function MemberPicker(props: {

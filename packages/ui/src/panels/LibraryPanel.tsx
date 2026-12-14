@@ -1,7 +1,7 @@
 // Library: every `file` and `site` card that the viewer reaches, searchable, with its address, Open, Delete files
 // (the card stays) and Delete card (`card.delete`, which Undo brings back).
 import type { CardId, Graph, OpResult } from "@kitshn/core/client";
-import { resultNotice } from "../lib/op.ts";
+import { resultNotice } from "../lib/plugin-op.ts";
 import { useState } from "react";
 import { Button } from "../primitives/Button.tsx";
 import { OverlayPanel } from "../primitives/OverlayPanel.tsx";

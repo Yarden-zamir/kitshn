@@ -1,8 +1,42 @@
 // The shape rules of a subscription that its schema cannot say (docs/v3/architecture.md section 1.6). The Worker
 // refuses a spec that breaks one (`specProblem` of edge pubsub.ts), and the CLI names each with its recipe path. It
 // is its own module because `active-site.ts` imports `event-ops.ts`.
+import { canonicalJson } from "./ask.ts";
+import type { Handler, MachineHandler, SubscriptionSpec, SubscriptionView } from "./event-ops.ts";
+import type { ExecutionTarget } from "./jobs.ts";
 import { opButtonOpProblem } from "./active-site.ts";
 import { EVENT_TYPES, EventRegistry, eventFields, type EventType } from "./events.ts";
+
+/** An edge operation has no process, checkout or credentials. Only a machine target carries a machine handler. */
+export type DeliveryTarget =
+  | { readonly kind: "machine"; readonly handler: MachineHandler }
+  | {
+      readonly kind: "edge-op" | "edge-fallback";
+      readonly handler: Pick<Extract<Handler, { kind: "op" }>, "op" | "input">;
+    };
+
+export function deliveryTarget(
+  kind: ExecutionTarget,
+  spec: SubscriptionSpec,
+  event: { readonly type: EventType; readonly data: unknown },
+): DeliveryTarget | null {
+  const { handler, fallback } = spec;
+  const untrusted =
+    event.type === "github.pr_synced" && (event.data as { trusted?: unknown } | null)?.trusted !== true;
+  if (kind === "edge-fallback") {
+    if (!fallback || (fallback.when === "untrusted-fork") !== untrusted) return null;
+    return { kind, handler: fallback };
+  }
+  if (kind === "edge-op")
+    return handler.kind === "op" && (!untrusted || spec.trustedAuthorsOnly === false)
+      ? { kind, handler }
+      : null;
+  if (kind !== "machine" || untrusted || handler.kind === "op") return null;
+  if (handler.kind === "command") return { kind, handler };
+  return handler.revision === undefined
+    ? null
+    : { kind, handler: { ...handler, revision: handler.revision } };
+}
 
 /** The events that a machine fires on its own, also offline: the only ones that take `offline`. */
 const LOCAL_EVENTS = EVENT_TYPES.filter((type) => EventRegistry[type].local === true);
@@ -187,4 +221,52 @@ export function subscriptionShapeProblems(
       });
   }
   return problems;
+}
+
+export type SubscriptionStep =
+  | { kind: "create"; name: string; spec: SubscriptionSpec }
+  | { kind: "update" | "replace"; name: string; id: string; spec: SubscriptionSpec }
+  | { kind: "delete"; name: string; id: string };
+
+export function recipeSubscriptions(
+  existing: readonly SubscriptionView[],
+  owner: string,
+  scope: { repo: string; source: string },
+) {
+  return existing.filter(
+    (each) =>
+      each.owner === owner &&
+      each.spec.recipe?.repo === scope.repo &&
+      each.spec.recipe.source === scope.source,
+  );
+}
+
+/** The CLI describes the same changes the Worker commits. Both supply just this caller's recipe. */
+export function replacementPlan(
+  existing: readonly SubscriptionView[],
+  specs: readonly SubscriptionSpec[],
+  keep: readonly string[],
+): SubscriptionStep[] {
+  const changes: SubscriptionStep[] = [];
+  const wanted = new Set(specs.map((spec) => spec.recipe!.name));
+  const current = new Map<string, SubscriptionView>();
+  for (const each of existing) {
+    if (keep.includes(each.id)) continue;
+    const name = each.spec.recipe!.name;
+    if (!wanted.has(name) || current.has(name)) changes.push({ kind: "delete", name, id: each.id });
+    else current.set(name, each);
+  }
+  for (const spec of specs) {
+    const name = spec.recipe!.name;
+    const previous = current.get(name);
+    if (!previous) changes.push({ kind: "create", name, spec });
+    else if (
+      previous.spec.on !== spec.on ||
+      canonicalJson(previous.spec.where.subject) !== canonicalJson(spec.where.subject)
+    )
+      changes.push({ kind: "replace", name, spec, id: previous.id });
+    else if (canonicalJson(previous.spec) !== canonicalJson(spec))
+      changes.push({ kind: "update", name, spec, id: previous.id });
+  }
+  return changes;
 }

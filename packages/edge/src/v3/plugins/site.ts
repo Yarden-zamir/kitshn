@@ -1,17 +1,10 @@
 // The `site` edge plugin: the Active Site config of a `site` card, agent access to its KV keys and collection rows,
 // read-only SQL, export and import, and the log of its queued hook calls. A write of an agent goes through the same
 // backend and the same row rules as a browser write, so the live sockets of the site see it too.
-import {
-  PLACE_EDGE_ID,
-  atLeast,
-  cardTarget,
-  higherLevel,
-  type CardId,
-  type Level,
-  type MemberId,
-} from "@kitshn/core";
+import { PLACE_EDGE_ID, atLeast, higherLevel, type CardId, type Level, type MemberId } from "@kitshn/core";
+import type { EdgeSiteBackend } from "../site/submissions.ts";
 import { Schema } from "effect";
-import { secretReadOp } from "@kitshn/core";
+import { configureNeeds, siteGrants } from "./site-config.ts";
 import {
   ActiveConfigSchema,
   DEFAULT_LIST_LIMIT,
@@ -28,9 +21,6 @@ import {
   STATE_KEY,
   activeConfigOf,
   hasActiveFeatures,
-  hookStores,
-  inboundStore,
-  hookTargetCards,
   keyProblem,
   readScope,
   rulesOf,
@@ -53,13 +43,12 @@ import {
   onCard,
   readWorkload,
   type CardReader,
-  type Need,
   type Plugin,
 } from "./contract.ts";
 
 export interface SiteConfig {
   readonly cards: CardReader;
-  readonly backend: (cardId: CardId) => ActiveSiteBackend;
+  readonly backend: (cardId: CardId) => EdgeSiteBackend;
   /** The principal id that a write records for a caller leaf (`principalOf`); null for `everyone`. */
   readonly principalOf: (memberId: MemberId) => string | null;
   /** The highest full level of a caller leaf on a card (as `/_kitshn/me` shows it), or null with none. */
@@ -68,13 +57,6 @@ export interface SiteConfig {
   readonly memberExists: (memberId: string) => boolean;
   /** Writes `active` into the card body as a recorded change, and runs the reconciler for the split login app. */
   readonly configure: (cardId: CardId, active: ActiveConfig, memberId: MemberId) => Promise<string>;
-  /** A row was added (`site.submitted`); `cause` is the delivery of an `op` handler that added it. */
-  readonly submitted?: (
-    cardId: CardId,
-    collection: string,
-    rowId: string,
-    cause: { readonly deliveryId: string; readonly depth: number } | null,
-  ) => void;
 }
 
 /** `state` is the document of `/_kitshn/state`; any other key is a shared KV key. */
@@ -138,118 +120,13 @@ const Upload = Schema.Struct({
   createdAt: Schema.Number,
 });
 
-/**
- * What configuring needs besides `control` on the site: `use` on every card that a hook calls and on the card of every
- * op button, and the read of every secret that a hook or an inbound webhook reads (`secrets.read.<KEY>`), because they
- * borrow that access.
- */
-function configureNeeds(input: { readonly cardId: CardId; readonly active: ActiveConfig }): Need[] {
-  const needs: Need[] = [{ ...cardTarget(input.cardId), level: "control" }];
-  const seen = new Set<string>([input.cardId]);
-  const buttons = Object.values(input.active.ops ?? {}).map((button) => button.cardId);
-  for (const cardId of [...hookTargetCards(input.active), ...buttons]) {
-    if (seen.has(cardId)) continue;
-    seen.add(cardId);
-    needs.push({ ...cardTarget(cardId as CardId), level: "use" });
-  }
-  const secrets = [
-    ...Object.values(input.active.hooks ?? {}).flatMap(hookStores),
-    ...Object.values(input.active.inbound ?? {}).flatMap((inbound) => inboundStore(inbound) ?? []),
-  ];
-  const read = new Set<string>();
-  for (const ref of secrets) {
-    const op = secretReadOp(ref.key);
-    if (read.has(`${ref.storeId} ${op}`)) continue;
-    read.add(`${ref.storeId} ${op}`);
-    needs.push({ ...cardTarget(ref.storeId as CardId), level: "control", op });
-  }
-  return needs;
-}
-
 export function sitePlugin(config: SiteConfig): Plugin {
-  /**
-   * The checks that the schema cannot make: each target card and store exists (and is no site-to-itself loop), then
-   * every hook records the caller as its grant.
-   */
-  function withGrants(cardId: CardId, active: ActiveConfig, memberId: MemberId): ActiveConfig {
-    const isStore = (storeId: string) => config.cards.get(storeId as CardId) !== null;
-    const ops: Record<string, NonNullable<ActiveConfig["ops"]>[string]> = {};
-    for (const [name, button] of Object.entries(active.ops ?? {})) {
-      if (config.cards.get(button.cardId as CardId) === null)
-        throw new PluginError(
-          "not-found",
-          `The op button ${name} acts on ${button.cardId}, which does not exist.`,
-        );
-      ops[name] = { ...button, grantedBy: memberId };
-    }
-    const inbound: Record<string, NonNullable<ActiveConfig["inbound"]>[string]> = {};
-    for (const [name, each] of Object.entries(active.inbound ?? {})) {
-      const store = inboundStore(each);
-      if (store !== null && !isStore(store.storeId))
-        throw new PluginError(
-          "invalid",
-          `The inbound webhook ${name} reads ${store.storeId}, which is no card.`,
-        );
-      const { target } = each;
-      if (target.kind === "collection" && !Object.hasOwn(active.collections ?? {}, target.collection))
-        throw new PluginError(
-          "invalid",
-          `The inbound webhook ${name} writes ${target.collection}, which is no collection.`,
-        );
-      if (target.kind === "kv" && active.kv !== true)
-        throw new PluginError(
-          "invalid",
-          `The inbound webhook ${name} writes a kv key, so the site turns on kv.`,
-        );
-      inbound[name] = { ...each, grantedBy: memberId };
-    }
-    for (const recipient of active.notify?.recipients ?? [])
-      if (!config.memberExists(recipient))
-        throw new PluginError("not-found", `The notify recipient ${recipient} is no Member.`);
-    for (const [name, cron] of Object.entries(active.crons ?? {}))
-      if (!Object.hasOwn(active.hooks ?? {}, cron.hook))
-        throw new PluginError(
-          "invalid",
-          `The cron ${name} calls the hook ${cron.hook}, which the config does not hold.`,
-        );
-    const granted = {
-      ...active,
-      ...(active.ops === undefined ? {} : { ops }),
-      ...(active.inbound === undefined ? {} : { inbound }),
-    };
-    if (granted.hooks === undefined) return granted;
-    return { ...granted, hooks: withHookGrants(cardId, granted.hooks, memberId) };
-  }
-
-  function withHookGrants(
-    cardId: CardId,
-    given: NonNullable<ActiveConfig["hooks"]>,
-    memberId: MemberId,
-  ): NonNullable<ActiveConfig["hooks"]> {
-    const hooks: Record<string, (typeof given)[string]> = {};
-    for (const [name, hook] of Object.entries(given)) {
-      if (hook.target.kind === "card") {
-        if (hook.target.cardId === cardId)
-          throw new PluginError("invalid", `The hook ${name} calls the site itself.`);
-        if (config.cards.get(hook.target.cardId as CardId) === null)
-          throw new PluginError(
-            "not-found",
-            `The hook ${name} calls ${hook.target.cardId}, which does not exist.`,
-          );
-      }
-      for (const ref of hookStores(hook))
-        if (config.cards.get(ref.storeId as CardId) === null)
-          throw new PluginError("invalid", `The hook ${name} reads ${ref.storeId}, which is no card.`);
-      hooks[name] = { ...hook, grantedBy: memberId };
-    }
-    return hooks;
-  }
-
+  const withGrants = siteGrants(config);
   /**
    * The `SiteDO` of a site on place-edge. Known limit: the data of a site on a machine lives in its `site.db`, which
    * only its `/_kitshn/*` routes and its backups reach, so these ops refuse it. Revisit when an owner needs them there.
    */
-  function backendOf(cardId: CardId): ActiveSiteBackend {
+  function backendOf(cardId: CardId): EdgeSiteBackend {
     const { card } = readWorkload(config.cards, cardId, ["site"], Schema.Unknown);
     if (card.placeId !== PLACE_EDGE_ID)
       throw new PluginError(
@@ -506,18 +383,17 @@ export function sitePlugin(config: SiteConfig): Plugin {
           const allow =
             input.action === "create" ? rules.create : input.action === "patch" ? rules.update : rules.delete;
           const ifVersion = input.action === "create" ? undefined : input.ifVersion;
-          const result = await backendOf(input.cardId).writeRow({
-            collection: input.collection,
-            change,
-            ifMatch: ifMatchOf(ifVersion),
-            guard: { caller: ruleCaller(context, input.cardId, "use"), allow, read: rules.read },
-            indexes,
-          });
-          if (result.ok) {
-            if (input.action === "create" && result.row !== null)
-              config.submitted?.(input.cardId, input.collection, result.row.id, context.caller.cause ?? null);
-            return { row: result.row };
-          }
+          const result = await backendOf(input.cardId).writeRow(
+            {
+              collection: input.collection,
+              change,
+              ifMatch: ifMatchOf(ifVersion),
+              guard: { caller: ruleCaller(context, input.cardId, "use"), allow, read: rules.read },
+              indexes,
+            },
+            context.caller.cause ?? null,
+          );
+          if (result.ok) return { row: result.row };
           switch (result.reason) {
             case "refused":
               throw new PluginError(

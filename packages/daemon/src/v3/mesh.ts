@@ -9,10 +9,12 @@ import { existsSync, readdirSync, rmSync } from "node:fs";
 import type { IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
 import { basename, join } from "node:path";
+import { APP_EVENT_PATH, type AppEvents } from "./app-events.ts";
 import { meshSocketFolder, meshSocketOf, prepareMeshFolder } from "./apphost.ts";
 import type { GrantTable } from "./grants.ts";
 import {
   type LinkFound,
+  type LinkHandled,
   type LinkOptions,
   type LinkRefusal,
   type ReachTable,
@@ -261,7 +263,9 @@ export async function serveMesh(
 // app should. So each Compose card gets its own Unix socket, `$KITSHN_MESH_SOCKET`, that reaches only the `proxy` cards
 // of its `meshProxies` (the Worker: the proxies that the card links with `uses` and that its machine calls). It never
 // reaches another card, a peer of the loopback mesh, or kitshn itself. The daemon adds the machine token, as the mesh
-// does, so the container holds no credential and needs no host network.
+// does, so the container holds no credential and needs no host network. One path is the daemon's own: `POST
+// /_kitshn/event` sends a signal of the app (`app.event`, app-events.ts) as an event of the card that the socket names.
+// The loopback mesh port never takes it: any OS user may call that port, so it names no card.
 
 /** A card's own mesh socket never passes on the headers of Cloudflare and of kitshn itself. */
 const cardMeshDrop = (lowerName: string) =>
@@ -283,14 +287,16 @@ export function cardMeshPeers(grants: GrantTable, reach: ReachTable, cardId: Car
 /**
  * Where a request on the own mesh socket of `cardId` goes: `http://<slug>.kitshn.localhost/<path>`, or
  * `http://<any host>/<slug>/<path>` (a client that names no host on a Unix socket, such as `curl --unix-socket`). A
- * proxy is named by its slug or its card id. `/` lists the proxies that the socket reaches.
+ * proxy is named by its slug or its card id. `/` lists the proxies that the socket reaches, and `/_kitshn/` is the
+ * daemon's own: `appEvents` answers `/_kitshn/event`, and without it the path is refused.
  */
 export function resolveCardMesh(
   peers: readonly Peer[],
   cardId: CardId,
   request: IncomingMessage,
   scheme: "https" | "http",
-): LinkFound | LinkRefusal | { readonly reply: unknown } {
+  appEvents?: AppEvents,
+): LinkFound | LinkRefusal | LinkHandled | { readonly reply: unknown } {
   const url = requestUrl(request);
   const host = (request.headers.host ?? "").toLowerCase();
   const colon = host.lastIndexOf(":");
@@ -301,6 +307,10 @@ export function resolveCardMesh(
     label = name.slice(0, -MESH_DOMAIN.length - 1);
     pathAndSearch = `${url.pathname}${url.search}`;
   } else {
+    if (url.pathname === APP_EVENT_PATH && appEvents !== undefined)
+      return { handle: (req, response) => appEvents.handle(cardId, req, response) };
+    if (url.pathname.startsWith("/_kitshn/"))
+      return { error: `the mesh socket takes only POST ${APP_EVENT_PATH} under /_kitshn/.`, status: 404 };
     const [, first = "", ...rest] = url.pathname.split("/");
     label = first.toLowerCase();
     pathAndSearch = `/${rest.join("/")}${url.search}`;
@@ -332,6 +342,8 @@ export interface CardMeshOptions extends LinkOptions {
   /** The data folder of the daemon: each socket is `meshSocketOf(data, cardId)`. */
   readonly data: string;
   readonly grants: GrantTable;
+  /** Takes the signals of each card's app (`POST /_kitshn/event`); without it, the path is refused. */
+  readonly appEvents?: AppEvents;
 }
 
 /**
@@ -371,6 +383,8 @@ export class CardMeshSockets {
   async #sync(): Promise<void> {
     if (process.platform === "win32" || this.#stopped) return;
     const { data, grants, log } = this.#options;
+    // Loss of contact closes sockets. Keep the directories mounted by local containers for the next lease.
+    const current = grants.authority();
     const wanted = new Set(
       grants
         .all()
@@ -382,13 +396,13 @@ export class CardMeshSockets {
       open.stop();
       this.#open.delete(cardId);
       if (!wanted.has(cardId)) {
-        rmSync(meshSocketFolder(data, cardId), { recursive: true, force: true });
+        if (current) rmSync(meshSocketFolder(data, cardId), { recursive: true, force: true });
         log(`the mesh socket of ${cardId} is closed`);
       }
     }
     // Sweep orphaned mesh socket folders left behind by cards removed while the daemon was down.
     const meshRoot = join(data, "m");
-    if (existsSync(meshRoot)) {
+    if (current && existsSync(meshRoot)) {
       const wantedDirs = new Set([...wanted].map((cardId) => basename(meshSocketFolder(data, cardId))));
       for (const entry of readdirSync(meshRoot))
         if (!wantedDirs.has(entry)) rmSync(join(meshRoot, entry), { recursive: true, force: true });
@@ -412,8 +426,22 @@ export class CardMeshSockets {
     const path = meshSocketOf(data, cardId);
     rmSync(path, { force: true });
     const { listener, stop } = linkListener(
-      (request) => resolveCardMesh(cardMeshPeers(grants, reach, cardId), cardId, request, scheme),
-      { ...this.#options, dropHeader: cardMeshDrop },
+      (request) =>
+        resolveCardMesh(
+          cardMeshPeers(grants, reach, cardId),
+          cardId,
+          request,
+          scheme,
+          this.#options.appEvents,
+        ),
+      {
+        ...this.#options,
+        dropHeader: cardMeshDrop,
+        watchGrants: (close) =>
+          grants.onChange((ids) => {
+            if (ids.includes(cardId)) close();
+          }),
+      },
     );
     // Bind under umask 0111 (0777 & ~0111 = 0666) instead of calling chmodSync after listen, so no symlink race can chmod another file.
     const priorUmask = process.umask(0o111);

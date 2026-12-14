@@ -13,6 +13,7 @@ body {
 }
 .ask-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
   padding: 5px 7px;
@@ -23,13 +24,14 @@ body {
 }
 .ask-count {
   color: var(--ink);
-  min-width: 5.6rem;
+  white-space: nowrap;
   text-align: center;
 }
 .ask-map {
   margin-left: auto;
 }
 .ask-body {
+  min-width: 0;
   flex: 1;
   display: flex;
   flex-direction: column;
@@ -63,15 +65,21 @@ body {
   max-height: 7.5rem;
   overflow: auto;
 }
-.ask-intent-none {
-  margin: 0;
-  font-size: 0.85rem;
+
+.ask-caller-details {
+  overflow-wrap: anywhere;
+  color: var(--muted);
+}
+.ask-caller-details summary {
+  cursor: pointer;
 }
 .ask-route {
   display: flex;
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
   align-items: center;
   gap: 6px;
-  font-size: 1.12rem;
+  font-size: 1rem;
   min-width: 0;
 }
 .ask-route strong {
@@ -80,9 +88,12 @@ body {
   min-width: 0;
 }
 .ask-room {
+  overflow-wrap: anywhere;
   font-size: 0.82rem;
 }
 .ask-op-line {
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -97,7 +108,7 @@ body {
   max-height: 7.5rem;
   overflow: auto;
   white-space: pre-wrap;
-  word-break: break-word;
+  overflow-wrap: anywhere;
   line-height: 1.45;
   background: var(--raised);
   border: var(--bw) solid var(--border);
@@ -254,6 +265,7 @@ body {
   position: sticky;
   bottom: 0;
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   margin: 0 -12px;
   padding: 10px 12px calc(10px + env(safe-area-inset-bottom));
@@ -264,11 +276,27 @@ body {
   min-height: 3.1rem;
   font-size: 1rem;
 }
+.ask-sum {
+  display: flex;
+  flex: 1 0 100%;
+  gap: 6px;
+  align-items: center;
+  min-width: 0;
+  margin: 0;
+  font-size: 0.8rem;
+}
+/* Phone hit targets of at least 36px: the queue arrows and the scope chips. */
+.ask-head .btn.icon,
+.ask-scope .seg button {
+  min-width: 36px;
+  min-height: 36px;
+}
 .ask-deny {
   flex: 35 1 0;
 }
 .ask-approve {
   flex: 65 1 0;
+  flex-wrap: wrap;
 }
 .ask-revoke {
   flex: 1;
@@ -279,12 +307,30 @@ body {
   padding: 24px 16px;
   font-weight: 700;
 }
+/* Above the tallest bar, a pending Ask's: padding and gap (28px), its summary line, the 3.1rem buttons, and air. */
 body.ask-page .toasts {
-  bottom: calc(76px + env(safe-area-inset-bottom));
+  bottom: calc(3.1rem + 1.2rem + 36px + env(safe-area-inset-bottom));
 }
 /* The two scope strips share one row on a phone: a label wraps inside its button instead of widening the page. */
 .ask-scope .seg button {
   flex: 1 1 auto;
   min-width: 0;
   white-space: normal;
+}
+
+.ask-effects {
+  padding: 7px 10px;
+  margin: 0;
+  background: var(--tint);
+  border-left: 3px solid var(--accent);
+  font-size: 0.875rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+ul.ask-effects {
+  padding-left: 24px;
+}
+.ask-answered .stamp,
+.ask-preview {
+  overflow-wrap: anywhere;
 }

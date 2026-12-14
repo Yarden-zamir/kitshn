@@ -1,0 +1,434 @@
+/* The Activity, Releases and Health views (ViewFrame.tsx). Map only: the /ask bundle never loads it. */
+.view {
+  position: absolute;
+  inset: 0;
+  /* Above the map tools (25) and the phone pager (30) of rooms.css, below the overlay panels (60). */
+  z-index: 40;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto auto minmax(0, 1fr);
+  overflow: hidden;
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-room);
+}
+.view-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 18px 8px;
+}
+.view-head-icon {
+  display: grid;
+  place-items: center;
+  width: 2.4rem;
+  height: 2.4rem;
+  flex: none;
+  color: var(--accent-fg);
+  background: var(--accent);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-card);
+  box-shadow: var(--shadow-sm);
+  rotate: -3deg;
+}
+.view-head-icon .icon {
+  width: 1.25rem;
+  height: 1.25rem;
+}
+.view-head-text {
+  min-width: 0;
+}
+.view-head h1 {
+  margin: 0;
+  font-size: 1.55rem;
+  line-height: 1.1;
+}
+.view-head p {
+  margin: 2px 0 0;
+  font-size: 0.86rem;
+  font-weight: 600;
+}
+.view-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 0 18px 10px;
+  border-bottom: var(--bw) solid var(--border);
+}
+.view-body {
+  min-height: 0;
+  overflow: auto;
+}
+.view-count {
+  display: inline-block;
+  min-width: 1.1rem;
+  margin-left: 3px;
+  padding: 0 3px;
+  font-family: var(--mono);
+  font-size: 0.7rem;
+  color: #19191b;
+  background: var(--coral);
+  border-radius: var(--r-tag);
+}
+.view-scope,
+.view-stats,
+.view-gated {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.82rem;
+  font-weight: 700;
+}
+.view-note {
+  font-size: 0.78rem;
+}
+.view-inline-alert {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 4px 2px 8px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  background: var(--tint);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-ctl);
+}
+.view-empty {
+  margin: 0;
+  padding: 18px;
+  font-weight: 600;
+}
+
+/* List and inspector side by side; a phone shows one at a time. */
+.view-split {
+  height: 100%;
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+}
+.view-list,
+.view-inspector {
+  min-height: 0;
+  overflow: auto;
+}
+.view-inspector {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 12px;
+  padding: 14px 16px;
+  background: var(--surface);
+  border-left: var(--bw) solid var(--border);
+}
+.view-inspector-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.btn.view-back {
+  display: none;
+}
+.view-rows {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  margin: 0;
+  padding: 12px 16px;
+  list-style: none;
+}
+.view-day {
+  display: flex;
+  justify-content: space-between;
+  padding: 6px 2px 0;
+  font-size: 0.68rem;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.view-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 10px;
+  background: var(--surface);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-card);
+  box-shadow: var(--shadow-sm);
+}
+.view-row:not(:has(.view-tile)) {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+.view-row.failed {
+  box-shadow:
+    inset 4px 0 0 var(--coral),
+    var(--shadow-sm);
+}
+.view-row.open {
+  background: var(--tint);
+  box-shadow: var(--shadow);
+}
+.view-tile {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  color: var(--ink);
+  background: var(--raised);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-ctl);
+}
+.view-tile .icon {
+  width: 0.95rem;
+  height: 0.95rem;
+}
+.view-tile.tone-info,
+.view-tile.tone-green,
+.view-tile.tone-coral,
+.view-tile.tone-warning,
+.view-tile.tone-violet,
+.view-tile.tone-accent {
+  color: #19191b;
+}
+.view-tile.tone-info {
+  background: var(--info);
+}
+.view-tile.tone-green {
+  background: var(--green);
+}
+.view-tile.tone-coral {
+  background: var(--coral);
+}
+.view-tile.tone-warning {
+  background: var(--warning);
+}
+.view-tile.tone-violet {
+  background: var(--violet);
+}
+.view-tile.tone-accent {
+  background: var(--accent);
+}
+.view-row-main {
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+}
+.view-row-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  font-size: 0.9rem;
+  font-weight: 700;
+}
+.view-row-name {
+  font-weight: 800;
+}
+.view-row-cause {
+  margin: 0;
+  overflow: hidden;
+  font-size: 0.78rem;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.view-row-side {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 6px;
+}
+.view-foot {
+  display: flex;
+  justify-content: center;
+  padding: 4px 16px 16px;
+  font-size: 0.8rem;
+}
+
+/* Recovery and responsibility, above the History detail and on each Health issue. */
+.view-recovery {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  background: var(--raised);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-card);
+}
+.view-recovery code {
+  font-size: 0.8rem;
+  overflow-wrap: anywhere;
+}
+.view-recovery p,
+.view-standing {
+  margin: 0;
+  font-size: 0.86rem;
+  font-weight: 600;
+}
+.view-recovery-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.view-responsible {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.view-responsible-text {
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+.view-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.view-detail {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+.view-facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 4px 14px;
+  margin: 0;
+  font-size: 0.84rem;
+}
+.view-facts dt {
+  font-weight: 700;
+  color: var(--muted);
+}
+.view-facts dd {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+/* Health: the areas, then their issues as cards. */
+.view-health {
+  display: grid;
+  gap: 16px;
+  padding: 14px 18px 22px;
+}
+.view-areas {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.view-area-link {
+  gap: 8px;
+}
+.view-area {
+  display: grid;
+  gap: 8px;
+  scroll-margin-top: 8px;
+}
+.view-area h2 {
+  margin: 0;
+}
+.view-area-clear {
+  margin: 0;
+  padding: 8px 12px;
+  font-size: 0.84rem;
+  font-weight: 600;
+  background: var(--surface);
+  border: var(--bw) dashed var(--hairline);
+  border-radius: var(--r-card);
+}
+.view-issues {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr));
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.view-issue {
+  display: grid;
+  overflow-wrap: anywhere;
+  align-content: start;
+  gap: 8px;
+  padding: 10px 12px;
+  background: var(--surface);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-card);
+  box-shadow:
+    inset 4px 0 0 var(--warning),
+    var(--shadow-sm);
+}
+.view-issue.critical {
+  box-shadow:
+    inset 4px 0 0 var(--coral),
+    var(--shadow-sm);
+}
+.view-issue p {
+  margin: 0;
+  font-size: 0.84rem;
+}
+.view-issue-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.view-issue h3 {
+  margin: 0;
+  font-size: 0.95rem;
+  line-height: 1.25;
+}
+
+@media (max-width: 720px) {
+  .view-head {
+    padding: 10px 12px 6px;
+  }
+  .view-head h1 {
+    font-size: 1.25rem;
+  }
+  .view-head-icon {
+    width: 2rem;
+    height: 2rem;
+  }
+  .view-toolbar {
+    padding: 0 12px 8px;
+  }
+  .view-toolbar .seg {
+    flex-wrap: wrap;
+    width: 100%;
+  }
+  .view-toolbar .seg button {
+    flex: 1 0 auto;
+    padding-inline: 6px;
+  }
+  .view-split {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .view-split:not(.has-open) .view-inspector,
+  .view-split.has-open .view-list {
+    display: none;
+  }
+  .view-inspector {
+    border-left: none;
+  }
+  .btn.view-back {
+    display: inline-flex;
+  }
+  .view-rows {
+    padding: 10px;
+  }
+  .view-row {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+  .view-row-side {
+    grid-column: 1 / -1;
+    justify-content: flex-start;
+  }
+  .view-health {
+    padding: 10px 12px 18px;
+  }
+}

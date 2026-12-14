@@ -2,7 +2,7 @@
 // pairs a phone or desktop app, and `device.revoke` removes a token Member and, for an invite token, its Access token.
 import type { MemberId } from "@kitshn/core/client";
 import { isRecord } from "../lib/kernel.ts";
-import { pluginData } from "../lib/op.ts";
+import { pluginData } from "../lib/plugin-op.ts";
 import { callPluginOpWithPasskey } from "../lib/op-passkey.ts";
 
 /** The output of `device.invite`. */

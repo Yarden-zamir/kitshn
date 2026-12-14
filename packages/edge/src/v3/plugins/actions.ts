@@ -3,7 +3,7 @@
 // card holds one. `actions.configure` writes the `actions` key of the card body as a recorded change;
 // `card.create` and `card.set_data` refuse that key, and Undo never restores it (kernel/op.ts). A Compose deploy writes
 // the Actions of its card too, with the same checks (`checkActions`).
-import { EVERYONE_MEMBER_ID, type CardId, type Graph, type MemberId } from "@kitshn/core";
+import { capabilityConfig, EVERYONE_MEMBER_ID, type CardId, type Graph, type MemberId } from "@kitshn/core";
 import { Schema } from "effect";
 import { ACTION_TRIGGERS, RecipeActions } from "../../../../kitshn/src/v3/recipe.ts";
 import { actionsOf } from "../kernel/exec.ts";
@@ -57,8 +57,18 @@ export function actionsPlugin(config: ActionsPluginConfig): Plugin {
     ops: {
       configure: callOp({
         description:
-          'Set the Actions of a card; null or {} removes them. A command Action runs on the machine of the card (host Actions need exec.run there, secrets need secrets.read.* on each store). An http Action (kind: "http") calls an https URL from kitshn itself on any card; each {secret:KEY} or {value:KEY} of its headers and body needs secrets.read.KEY or values.read.KEY on the card. An Action with schedule runs on that UTC cron as you.',
-        input: Schema.Struct({ cardId: CardIdSchema, actions: Schema.NullOr(RecipeActions) }),
+          "Use actions to replace the set (null or {} clears it) or append to add one new named Action. Commands need exec.run on the host and secrets.read.* on each store. HTTP Actions call HTTPS from kitshn. Each {secret:KEY} or {value:KEY} in a header or body needs secrets.read.KEY or values.read.KEY on the card. Schedules use UTC and run as you.",
+        input: Schema.Struct({
+          cardId: CardIdSchema,
+          actions: Schema.optionalKey(Schema.NullOr(RecipeActions)),
+          append: Schema.optionalKey(RecipeActions),
+        }).check(
+          Schema.makeFilter(({ actions, append }) =>
+            (actions === undefined) === (append === undefined)
+              ? "Supply either actions or append."
+              : undefined,
+          ),
+        ),
         output: Schema.Struct({ changeId: Schema.String }),
         ...onCard("control"),
         ask: { text: "set the Actions of {card}" },
@@ -71,7 +81,7 @@ export function actionsPlugin(config: ActionsPluginConfig): Plugin {
           const graph = config.graph();
           const card = graph.cards.get(input.cardId);
           if (card === undefined) throw new PluginError("not-found", `No card ${input.cardId}.`);
-          const actions = input.actions ?? {};
+          const actions = input.append ?? input.actions ?? {};
           checkActions(
             graph,
             { memberId, passkey: context.caller.passkey ?? false, preview },
@@ -80,6 +90,19 @@ export function actionsPlugin(config: ActionsPluginConfig): Plugin {
             context.now,
             config.reservedTargets(),
           );
+          if (input.append !== undefined) {
+            // Read through the graph and commit synchronously before yielding. Preserve even blocked
+            // schedules and their original authority. A name collision must never replace a definition.
+            const current = capabilityConfig(card, "actions") ?? {};
+            const names = Object.keys(actions);
+            if (names.length !== 1) throw new PluginError("invalid", "Append exactly one Action.");
+            if (Object.hasOwn(current, names[0]!))
+              throw new PluginError("invalid", "That Action name is already in use.");
+            const next = { ...current, ...stampActions(actions, memberId, {}, () => false) };
+            if (!Schema.is(RecipeActions)(next))
+              throw new PluginError("invalid", "Check existing Actions and the 20 Action limit.");
+            return { changeId: await config.configure(card.id, next, memberId) };
+          }
           const stamped =
             Object.keys(actions).length === 0
               ? null

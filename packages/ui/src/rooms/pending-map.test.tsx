@@ -68,14 +68,15 @@ describe("card moves in flight", () => {
     );
     return release;
   }
-  const ghost = () => screen.queryByRole("status", { name: "notes.html is moving into Games" });
+  // The demo owner's Wire on the top Room needs a passkey: the move waits for it from the start.
+  const ghost = () => screen.queryByRole("status", { name: "notes.html waits for your passkey into Games" });
   const origin = () => screen.getByRole("button", { name: /^notes\.html, / });
 
   it("draws a move under way as a pending move, and lands it when the Worker answers", async () => {
     const release = await moveHeld();
     expect(ghost()).toBeTruthy();
     expect(origin().classList.contains("pending-out")).toBe(true);
-    expect(origin().getAttribute("aria-label")).toContain("Moving to Games");
+    expect(origin().getAttribute("aria-label")).toContain("Moving to Games (waits for your passkey)");
     expect(document.querySelector(".pending-link.flight")).toBeTruthy();
     release();
     expect(await within(await room("Games")).findByRole("button", { name: /^notes\.html/ })).toBeTruthy();
@@ -122,7 +123,8 @@ describe("pending moves on the map", () => {
     await userEvent.click(within(dialog).getByRole("button", { name: "Approve · once" }));
 
     await waitFor(() => expect(screen.queryByRole("button", { name: /^docs waits to move/ })).toBeNull());
-    expect(within(home).getByRole("button", { name: /^docs/ })).toBeTruthy();
+    // The demo agent retries the approved move once the answer lands.
+    expect(await within(home).findByRole("button", { name: /^docs/ })).toBeTruthy();
   });
 
   it("opens your own move from the connector or the origin sticker, and Cancel request withdraws it", async () => {
@@ -303,6 +305,10 @@ describe("the Wires of everyone in the Access Matrix", () => {
           viewer: "you" as never,
           admin: true,
           layout: EMPTY_LAYOUT,
+          recipeNeeds: {},
+          cardHealth: {},
+          cardAlerts: {},
+          siteReleases: {},
         }}
         target={roomTarget(games)}
         now={now}

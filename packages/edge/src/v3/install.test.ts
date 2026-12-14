@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -25,7 +25,7 @@ interface Binding {
 }
 
 /**
- * A fake `curl` on the PATH. It logs each call, answers from routes.json ("METHOD path" without the query), and
+ * A fake `curl` on the PATH. It logs each call, answers from routes.json ("METHOD path?query", else "METHOD path"), and
  * makes the result of a new application, policy or login page from the request body as Cloudflare does.
  */
 const FAKE_CURL = `#!/bin/sh
@@ -43,12 +43,12 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
-path=\${url#https://api.cloudflare.com/client/v4}
-path=\${path%%\\?*}
+full=\${url#https://api.cloudflare.com/client/v4}
+path=\${full%%\\?*}
 jq -nc --arg method "$method" --arg path "$path" --arg body "$body" '{$method, $path, $body}' >>"$FAKE_DIR/calls"
 ok() { jq -c '{success: true, errors: [], result: .}'; }
 id='gsub("[^a-z0-9]"; "-")'
-answer=$(jq -c --arg key "$method $path" '.[$key] // empty' "$FAKE_DIR/routes.json")
+answer=$(jq -c --arg full "$method $full" --arg key "$method $path" '.[$full] // .[$key] // empty' "$FAKE_DIR/routes.json")
 if [ -z "$answer" ]; then
   case "$method $path" in
   "POST /accounts/acc/access/apps" | "PUT /accounts/acc/access/apps/"*)
@@ -107,7 +107,7 @@ const freshRoutes = {
   "GET /accounts/acc/workers/domains": ok([]),
 };
 
-/** The secret_text bindings that an operator set on the migrated Worker (docs/v3/migration.md). */
+/** The secret_text bindings that an operator may set on an upgraded Worker. */
 const MIGRATED_SECRETS = [
   "KITSHN_V3_RECONCILE",
   "KITSHN_V3_DAEMON_UPGRADE",
@@ -383,6 +383,41 @@ describe("a new install with KITSHN_GITHUB_WEBHOOK_SECRET (K-2118)", () => {
   });
 });
 
+describe("a bootstrap on an account with more than 50 zones", () => {
+  const others = Array.from({ length: 50 }, (_, index) => ({
+    id: `other-${index}`,
+    name: `other${index}.com`,
+  }));
+  const page = (result: unknown, page: number) => ({ ...ok(result), result_info: { page, total_pages: 2 } });
+  const { run, plain } = bootstrap({
+    ...freshRoutes,
+    "GET /zones": page(others, 1),
+    "GET /zones?account.id=acc&per_page=50&page=2": page([{ id: "zone", name: "example.com" }], 2),
+  });
+
+  it("finds the zone of the host on a later page", () => {
+    expect(run.status, run.stderr).toBe(0);
+    expect(run.stdout).toContain("zone example.com");
+    expect(plain.get("CLOUDFLARE_ZONE_ID")).toBe("zone");
+  });
+});
+
+describe("a bootstrap where an Access application fails", () => {
+  // A foreign application on /connect makes `app` stop; the run must stop too, not deploy an empty ACCESS_CONNECT_AUD.
+  const { run, calls } = bootstrap({
+    ...freshRoutes,
+    "GET /accounts/acc/access/apps": ok([existingApp(`${HOST}/connect`, "Corp SSO", [])]),
+  });
+
+  it("stops before it writes the Worker", () => {
+    expect(run.status).toBe(1);
+    expect(run.stderr).toContain(`the Access application "Corp SSO" already covers ${HOST}/connect`);
+    expect(
+      calls.filter(({ method, path }) => method !== "GET" && path.includes("/workers/scripts/")),
+    ).toEqual([]);
+  });
+});
+
 describe("the bootstrap input check", () => {
   it.each([
     [{ KITSHN_IMPORT: "state.json" }, "does not import"],
@@ -396,5 +431,72 @@ describe("the bootstrap input check", () => {
     expect(run.status).toBe(1);
     expect(run.stderr).toContain(message);
     expect(calls).toEqual([]);
+  });
+});
+
+const joinPath = join(import.meta.dirname, "../../public/join");
+
+describe("the install and join scripts", () => {
+  it.each([installPath, joinPath])("are POSIX sh: %s", (script) => {
+    expect(spawnSync("sh", ["-n", script], { encoding: "utf8" }).status).toBe(0);
+  });
+});
+
+/**
+ * Runs a script with a PATH of one folder: links to the real `tools`, empty programs named `fakes` (package managers),
+ * and an `id` that answers `uid`.
+ */
+function runWithTools(script: string, args: string[], tools: string[], fakes: string[], uid = 1000) {
+  const dir = mkdtempSync(join(tmpdir(), "kitshn-tools-"));
+  try {
+    for (const tool of tools) {
+      const real = spawnSync("sh", ["-c", `command -v ${tool}`], { encoding: "utf8" }).stdout.trim();
+      symlinkSync(real, join(dir, tool));
+    }
+    for (const fake of fakes) writeFileSync(join(dir, fake), "#!/bin/sh\n", { mode: 0o755 });
+    writeFileSync(join(dir, "id"), `#!/bin/sh\necho ${uid}\n`, { mode: 0o755 });
+    return spawnSync("/bin/sh", [script, ...args], { encoding: "utf8", env: { PATH: dir, HOME: dir } });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+describe("a missing tool of the install script", () => {
+  it.each([
+    ["apt-get", "sudo apt-get update && sudo apt-get install -y jq coreutils"],
+    ["dnf", "sudo dnf install -y jq coreutils"],
+    ["yum", "sudo yum install -y jq coreutils"],
+    ["pacman", "sudo pacman -S --noconfirm jq coreutils"],
+    ["apk", "sudo apk add jq coreutils"],
+    ["zypper", "sudo zypper install -y jq coreutils"],
+    ["brew", "brew install jq coreutils"],
+  ])("names every missing tool and the %s command", (manager, command) => {
+    const run = runWithTools(installPath, [], ["curl", "tar"], [manager]);
+    expect(run.status).toBe(1);
+    expect(run.stderr).toContain("this script needs jq, base64. Install them, then run the script again:");
+    expect(run.stderr).toContain(`\n  ${command}\n`);
+  });
+
+  it("drops sudo for root and names the packages when it knows no package manager", () => {
+    expect(runWithTools(installPath, [], ["curl", "tar", "base64"], ["apk"], 0).stderr).toContain(
+      "\n  apk add jq\n",
+    );
+    expect(runWithTools(installPath, [], ["curl", "tar", "base64"], []).stderr).toContain(
+      "\n  with the package manager of this system: jq\n",
+    );
+  });
+});
+
+describe("a missing tool of the join script", () => {
+  it.each([
+    ["apt-get", "sudo apt-get update && sudo apt-get install -y curl gzip"],
+    ["pacman", "sudo pacman -S --noconfirm curl gzip"],
+    ["brew", "brew install curl gzip"],
+  ])("stops before any download with the %s command", (manager, command) => {
+    const run = runWithTools(joinPath, ["code", "https://kit.example.com"], [], [manager]);
+    expect(run.status).toBe(1);
+    expect(run.stderr).toBe(
+      `kitshn: joining needs curl, gzip. Install them, then run the join command again:\n  ${command}\n`,
+    );
   });
 });

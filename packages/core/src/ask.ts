@@ -18,6 +18,8 @@ export const INTENT_FLAG = "--intent";
  * approval that waits for the real call. Tab completion sends it, so a background read never pages an approver.
  */
 export const NO_ASK_HEADER = "x-kitshn-no-ask";
+/** Resend this opaque token alongside the exact input on an anonymous retry. */
+export const CONTINUATION_ARG = "_continuation";
 /** The longest intent, on every route. */
 export const INTENT_MAX_CHARS = 500;
 

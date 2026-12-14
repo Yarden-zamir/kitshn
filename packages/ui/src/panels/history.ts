@@ -17,13 +17,25 @@ import { categoriesOf, matchesWords, type ChangeDetail, type HistoryItem } from 
 import type { IconName } from "../primitives/Icons.tsx";
 import type { TagTone } from "../primitives/Tag.tsx";
 import { formatChangeText } from "../rooms/EntityText.tsx";
-import { cardFace } from "../rooms/face.ts";
-import { tierDiff, type TierDiff } from "../rooms/impact.ts";
+import { cardFace, cardTitle, memberName } from "../rooms/face.ts";
+import { tierDiff, wireText, type TierDiff } from "../rooms/impact.ts";
 import { exitText } from "../rooms/jobs.ts";
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
+
+/**
+ * The approval page of an Ask. In `?demo=1` the link keeps the demo, so `/ask` reads the demo queue and never calls the
+ * Worker.
+ */
+export function askHref(
+  askId: string,
+  search = typeof window === "undefined" ? "" : window.location.search,
+): string {
+  const demo = new URLSearchParams(search).get("demo") === "1";
+  return `/ask/${encodeURIComponent(askId)}${demo ? "?demo=1" : ""}`;
+}
 
 export interface DayGroup {
   readonly label: string;
@@ -152,7 +164,7 @@ export function searchText(item: HistoryItem, graph: Graph): string {
       : item.kind === "job"
         ? `${item.job.kind} ${item.job.state} ${item.job.summary ?? ""}`
         : `${item.op} ${item.text} ${item.intent ?? ""} ${item.state}`;
-  return `${own} ${item.actorName} ${card ? cardFace(card).title : ""} ${room?.name ?? ""}`.toLowerCase();
+  return `${own} ${memberName(graph, item.actorId, item.actorName)} ${item.actorName} ${card ? cardFace(card).title : ""} ${room?.name ?? ""}`.toLowerCase();
 }
 
 export const matches = (item: HistoryItem, graph: Graph, needle: string) =>
@@ -289,18 +301,27 @@ export interface FieldChange {
 const text = (value: unknown): string | null =>
   value === undefined ? null : typeof value === "string" ? value : JSON.stringify(value);
 
-const ROW_NOUN: Record<ChangeDetail["entries"][number]["table"], string> = {
+const ROW_NOUN = {
   rooms: "Room",
   cards: "Card",
-  card_capabilities: "Capability",
-  wires: "Wire",
   members: "Member",
 };
+
+function changeLabel(entry: ChangeDetail["entries"][number], graph: Graph): string {
+  if (entry.table === "card_capabilities")
+    return `Capability ${entry.capability} on ${cardTitle(graph, entry.cardId)}`;
+  if (entry.table === "wires") {
+    const wire = entry.after ?? entry.before;
+    return wire ? wireText(graph, wire) : `Wire ${entry.id}`;
+  }
+  return `${ROW_NOUN[entry.table]} ${entry.after?.name || entry.before?.name || entry.id}`;
+}
 
 /** The fields that differ between the two sides of each row, with `body` fields flattened one level. */
 export function fieldChanges(
   detail: ChangeDetail,
-): { readonly label: string; readonly fields: FieldChange[] }[] {
+  graph: Graph,
+): { readonly id: string; readonly label: string; readonly fields: FieldChange[] }[] {
   return detail.entries.map((entry) => {
     const flat = (row: object | null): Record<string, unknown> => {
       if (row === null) return {};
@@ -319,6 +340,22 @@ export function fieldChanges(
       .filter((field) => field !== "id" && text(before[field]) !== text(after[field]))
       .map((field) => ({ field, before: text(before[field]), after: text(after[field]) }));
     const verb = entry.before === null ? "created" : entry.after === null ? "deleted" : "changed";
-    return { label: `${ROW_NOUN[entry.table]} ${entry.id} ${verb}`, fields };
+    const label = changeLabel(entry, graph);
+    return { id: entry.id, label: `${label} ${verb}`, fields };
   });
 }
+
+export const JOB_VERB: Readonly<Record<string, string>> = {
+  "exec.run": "Ran a command on",
+  action: "Ran an Action on",
+  deploy: "Deployed",
+  rollback: "Rolled back",
+  restart: "Restarted",
+  teardown: "Tore down",
+  backup: "Backed up",
+  restore: "Restored",
+  "exec.ssh": "Opened SSH on",
+  "exec.forward": "Forwarded a port on",
+  "ports.connect": "Connected to",
+  session: "Opened a Session on",
+};

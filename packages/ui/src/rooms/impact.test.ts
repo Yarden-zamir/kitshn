@@ -173,6 +173,10 @@ describe("matrix diffs", () => {
       pauseMode: "off" as const,
       admin: true,
       layout: EMPTY_LAYOUT,
+      recipeNeeds: {},
+      cardHealth: {},
+      cardAlerts: {},
+      siteReleases: {},
     };
     const g = buildGraph(snapshot.graph);
     const made = cardRoom(snapshot, g, card(g, "minecraft"), "minecraft", new Set(), NOW);

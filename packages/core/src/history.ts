@@ -2,6 +2,7 @@
 // the category rules. Pure and free of `effect`, so the Worker filters with the same rules that the UI shows.
 import type {
   AskDuration,
+  OpOutput,
   AskState,
   Card,
   CardCapability,
@@ -12,6 +13,7 @@ import type {
   Room,
   Wire,
 } from "./client.ts";
+import { ACTIVE_JOB_STATES } from "./jobs.ts";
 
 export const HISTORY_CATEGORIES = ["all", "executions", "access", "map", "deploys", "failures"] as const;
 export type HistoryCategory = (typeof HISTORY_CATEGORIES)[number];
@@ -21,12 +23,14 @@ export type HistoryStatus = (typeof HISTORY_STATUSES)[number];
 export const HISTORY_QUERY_MAX = 120;
 
 /** Job kinds that ship or remove an app. Every other kind is an execution. */
-const DEPLOY_JOB_KINDS: ReadonlySet<JobKind> = new Set(["deploy", "teardown", "rollback", "restart"]);
+export const DEPLOY_JOB_KINDS: ReadonlySet<JobKind> = new Set(["deploy", "teardown", "rollback", "restart"]);
+export const DEPLOY_CHANGE_OP = "release.deploy";
 /**
  * Ask ops that ship or remove an app; every other Ask op is an execution unless it is a kernel op of the map. Known
  * limit: a new deploy op of a plugin lands in executions until it joins this list.
  */
 const DEPLOY_ASK_OPS: ReadonlySet<string> = new Set([
+  DEPLOY_CHANGE_OP,
   "compose.deploy",
   "compose.rollback",
   "compose.restart",
@@ -50,11 +54,12 @@ const ACCESS_CHANGE_OPS: ReadonlySet<string> = new Set([
   "machine.reset-key",
   "pause.set",
   "ask.answer",
+  "ask.revoke",
 ]);
 
 export const FAILED_JOB_STATES: ReadonlySet<JobState> = new Set(["failed", "lost"]);
 export const FAILED_ASK_STATES: ReadonlySet<AskState> = new Set(["denied", "expired"]);
-const RUNNING_JOB_STATES: ReadonlySet<JobState> = new Set(["queued", "running"]);
+const RUNNING_JOB_STATES: ReadonlySet<JobState> = new Set(ACTIVE_JOB_STATES);
 
 /** A denied or expired Ask. One that its caller canceled is stored as denied too, but nobody refused it. */
 const askFailed = (item: HistoryAskItem) => FAILED_ASK_STATES.has(item.state) && !item.canceled;
@@ -69,8 +74,18 @@ export const CHANGE_WORDS: Readonly<Record<string, string>> = {
   "card.create": "Created",
   "card.delete": "Deleted",
   "card.set_data": "Updated",
+  "card.set_capability": "Updated capability",
+  "card.remove_capability": "Removed capability",
+  "card.set_tags": "Updated tags",
+  "site.configure": "Configured site",
+  "proxy.configure": "Configured proxy",
+  "actions.configure": "Configured actions",
+  "device.revoke": "Revoked device",
+  "machine.join": "Joined machine",
+  "member.attest": "Identified caller",
   "place.set_ingress": "Set ingress",
   "room.create": "Created Room",
+  "organize.createRoomAndMove": "Created Room Folder",
   "room.rename": "Renamed",
   "room.delete": "Deleted Room",
   "room.move": "Moved",
@@ -84,6 +99,7 @@ export const CHANGE_WORDS: Readonly<Record<string, string>> = {
   "subscriptions.update": "Changed the subscription",
   "subscriptions.delete": "Deleted the subscription",
   "ask.answer": "Approved a request",
+  "ask.revoke": "Withdrew approval grants",
   "change.undo": "Undid a change",
 };
 
@@ -105,7 +121,13 @@ export function categoriesOf(item: HistoryItem): ReadonlySet<HistoryCategory> {
   const out = new Set<HistoryCategory>();
   switch (item.kind) {
     case "change":
-      out.add(ACCESS_CHANGE_OPS.has(item.op) ? "access" : "map");
+      out.add(
+        item.op === DEPLOY_CHANGE_OP
+          ? "deploys"
+          : ACCESS_CHANGE_OPS.has(item.op) || item.op === "ask.revoke"
+            ? "access"
+            : "map",
+      );
       break;
     case "job":
       out.add(DEPLOY_JOB_KINDS.has(item.job.kind) ? "deploys" : "executions");
@@ -143,6 +165,8 @@ export function hasStatus(item: HistoryItem, status: HistoryStatus): boolean {
 export interface HistoryQuery {
   readonly limit?: number;
   readonly before?: string | null;
+  /** Set to false to skip the first page's running and failed counts. */
+  readonly counts?: boolean;
   readonly category?: HistoryCategory;
   readonly status?: HistoryStatus;
   readonly cardId?: string | null;
@@ -155,7 +179,7 @@ export interface HistoryQuery {
 export function historySearch(query: HistoryQuery): string {
   const params = new URLSearchParams();
   for (const [key, value] of Object.entries(query))
-    if (value !== null && value !== undefined && value !== "" && value !== "all")
+    if (value !== null && value !== undefined && value !== "" && value !== "all" && value !== true)
       params.set(key, String(value));
   const text = params.toString();
   return text === "" ? "" : `?${text}`;
@@ -168,8 +192,8 @@ export interface HistoryResponse {
   /** False for a viewer who does not read changes: the UI hides `Map & Cards` and `Undoable`. */
   readonly includeChanges: boolean;
   /**
-   * Running and failed entries in the scope (card, Room, actor, search), whatever the category and status. null on a
-   * later page (`before`): the first page holds them.
+   * Running and failed entries in the scope (card, Room, actor, search), whatever the category and status.
+   * Null on later pages (`before`) or when the caller sets `counts=false`.
    */
   readonly counts: { readonly running: number; readonly failed: number } | null;
 }
@@ -187,7 +211,8 @@ interface HistoryBase {
   readonly roomId: string | null;
 }
 
-export interface LinkedAsk {
+type DecisionDetails = Partial<Pick<OpOutput<"ask.read">, "effects" | "grants" | "job">>;
+export interface LinkedAsk extends DecisionDetails {
   readonly askId: string;
   readonly op: string;
   readonly text: string;
@@ -218,7 +243,7 @@ export interface HistoryJobItem extends HistoryBase {
   readonly job: HistoryJob;
 }
 
-export interface HistoryAskItem extends HistoryBase {
+export interface HistoryAskItem extends HistoryBase, DecisionDetails {
   readonly kind: "ask";
   readonly askId: string;
   /** As a reader sees it: a pending Ask past its time reads `expired`. */

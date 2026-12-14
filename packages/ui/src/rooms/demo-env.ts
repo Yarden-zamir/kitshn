@@ -16,7 +16,7 @@ import {
 } from "@kitshn/edge/store-env";
 import type { Call } from "./source.ts";
 import { isRecord } from "../lib/kernel.ts";
-import { PluginOpRefused } from "../lib/op.ts";
+import { PluginOpRefused } from "../lib/plugin-op.ts";
 import { appOfCard, recipeApps, type RecipesSource } from "../viewers/recipes.ts";
 import { allowsPreview, bindingsOf, storeData, type StoresSource } from "../viewers/stores.ts";
 import { PRIVATE_ROOM_ID, EVERYONE_MEMBER_ID } from "./model.ts";

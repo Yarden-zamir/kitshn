@@ -3,7 +3,14 @@ import { opButtonOpProblem } from "./active-site.ts";
 import { buildGraph } from "./build.ts";
 import { placeSetsOf } from "./auto-sets.ts";
 import { eventOpNames, isEventOpName, decodeEventOpInput } from "./event-ops.ts";
-import { BUILT_IN_EVENTS, EVENT_TYPES, decodeEventPayload, eventFields, eventOpName } from "./events.ts";
+import {
+  APP_EVENT_DATA_MAX_CHARS,
+  BUILT_IN_EVENTS,
+  EVENT_TYPES,
+  decodeEventPayload,
+  eventFields,
+  eventOpName,
+} from "./events.ts";
 import { KERNEL_NAMESPACES } from "./namespaces.ts";
 import { evaluateRule } from "./rule.ts";
 import { M, onCard, wire, world } from "./testkit.ts";
@@ -27,6 +34,7 @@ describe("the event registry", () => {
       "github.pr_synced": ["view", false],
       "github.tagged": ["view", false],
       "site.submitted": ["use", false],
+      "app.event": ["view", false],
       "action.failed": ["control", false],
       "action.recovered": ["control", false],
       "value.expiring": ["control", false],
@@ -40,6 +48,21 @@ describe("the event registry", () => {
     expect(() => decodeEventPayload("github.tagged", { repo: "o/r", tag: "v1", sha: "abcdef1" })).toThrow();
     expect(() => decodeEventPayload("github.tagged", { ...tagged, repoId: "o/r" })).toThrow();
     expect(eventFields("github.tagged")).toEqual(["repo", "repoId", "tag", "sha"]);
+  });
+
+  it("takes an app.event of a short name and a small JSON object only", () => {
+    const signal = { cardId: "c1", name: "inbox.ready", data: { items: [1, 2], ok: true } };
+    expect(decodeEventPayload("app.event", signal)).toEqual(signal);
+    expect(decodeEventPayload("app.event", { cardId: "c1", name: "a" })).toEqual({ cardId: "c1", name: "a" });
+    for (const bad of [
+      { cardId: "c1", name: "" },
+      { cardId: "c1", name: "Inbox" },
+      { cardId: "c1", name: "x".repeat(65) },
+      { cardId: "c1", name: "a", data: [1] },
+      { cardId: "c1", name: "a", data: { text: "x".repeat(APP_EVENT_DATA_MAX_CHARS) } },
+      { name: "a" },
+    ])
+      expect(() => decodeEventPayload("app.event", bad), JSON.stringify(bad).slice(0, 80)).toThrow();
   });
 
   it("gates a subscriber by event:<type> at the level of the event, never by an op namespace", () => {

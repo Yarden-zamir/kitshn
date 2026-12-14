@@ -337,7 +337,30 @@ export function parseChangeSummary(summary: string, graph: Graph): Segment[] {
         return ["Created ", cardPart(parts[2]!), " in ", roomPart(parts[4]!)];
       break;
     case "card.delete":
-      if (parts.length === 3) return [`Deleted ${parts[1]} `, cardPart(parts[2]!)];
+    case "device.revoke":
+    case "machine.join":
+      // These summaries end with the ID, after a name that can span several words.
+      if (parts.length >= 3) {
+        const verb = op === "card.delete" ? "Deleted" : op === "device.revoke" ? "Revoked" : "Joined";
+        return [`${verb} ${parts.slice(1, -1).join(" ")}`];
+      }
+      break;
+    case "card.set_capability":
+    case "card.remove_capability":
+      if (parts.length === 3)
+        return [
+          op === "card.set_capability" ? `Updated ${parts[2]} on ` : `Removed ${parts[2]} from `,
+          cardPart(parts[1]!),
+        ];
+      break;
+    case "card.set_tags":
+      if (parts.length >= 3)
+        return ["Updated tags on ", cardPart(parts[1]!), ` (${parts.slice(2).join(" ")})`];
+      break;
+    case "site.configure":
+    case "proxy.configure":
+    case "actions.configure":
+      if (parts.length === 2) return [`Configured ${op.split(".")[0]} on `, cardPart(parts[1]!)];
       break;
     case "card.set_data":
       if (parts.length >= 2) {
@@ -350,6 +373,14 @@ export function parseChangeSummary(summary: string, graph: Graph): Segment[] {
       break;
     case "place.set_ingress":
       if (parts.length === 3) return ["Set ingress of ", cardPart(parts[1]!), ` to ${parts[2]}`];
+      break;
+    case "organize.createRoomAndMove":
+      if (parts.length === 4)
+        return [
+          "Created ",
+          roomPart(parts[1]!),
+          ` with ${parts[2]} ${parts[2] === "1" ? "card" : "cards"} and ${parts[3]} ${parts[3] === "1" ? "Wire" : "Wires"}`,
+        ];
       break;
     case "room.create":
       if (parts.length >= 2) {
@@ -382,6 +413,9 @@ export function parseChangeSummary(summary: string, graph: Graph): Segment[] {
     }
     case "wire.delete":
       return ["Removed access grant"];
+    case "member.attest":
+      if (parts.length >= 2) return [`Identified caller ${parts.slice(1).join(" ")}`];
+      break;
     case "member.set":
       if (parts.length >= 2) return ["Updated Member ", memberPart(parts[1]!)];
       break;
@@ -412,6 +446,8 @@ export function parseChangeSummary(summary: string, graph: Graph): Segment[] {
       break;
     case "ask.answer":
       return [parts[2] ? `Approved a request (${parts[2]})` : "Approved a request"];
+    case "ask.revoke":
+      return ["Withdrew approval grants"];
     case "change.undo":
       return ["Undid a change"];
   }

@@ -1,11 +1,12 @@
-// The `site` machine plugin: a `site` workload on a machine (docs/v3/architecture.md section 1.2). `deploy.start`
+// The `site` machine plugin: a `site` workload on a machine (docs/v3/architecture.md section 1.2). `release.bundle`
 // streams a tar.gz of the files over a Session (`site.deploy_bundle`), which becomes a release folder
 // (`$DATA/sites/<cardId>/releases/<tag>`), and the `current` symlink swaps to it in one rename, so a reader never sees
 // half a release. The site serves `current` on a Unix socket with Bun: an index page for a folder (`index.html`, else
 // a listing with `autoindex`), `spa` answers `index.html` for an unknown path, and every answer carries safe headers.
 // Kept releases make `site.rollback` a swap of the link. A site with the `data` capability also answers `/_kitshn/*`
 // from its `site.db` (`site-active.ts`); a site without it opens no SQLite file.
-import type { CardId } from "@kitshn/core/client";
+import { createHash } from "node:crypto";
+import { type CardId, jobSpecHash, RELEASE_TAG } from "@kitshn/core/client";
 import { Schema } from "effect";
 import {
   existsSync,
@@ -26,6 +27,7 @@ import type { ExitStatus, MachinePlugin, SessionIo } from "../plugin.ts";
 import type { DeployReport, Exposure } from "../protocol.ts";
 import { type Runner, errorText, must } from "../run.ts";
 import { Hostname, cardOf, decode, readJson, writeJson } from "./common.ts";
+import { SiteRollbackInput as RollbackInput } from "../driver-contracts.ts";
 import { newReleaseTag } from "./compose-release.ts";
 import { receiveBundle, validateTarGz } from "./compose.ts";
 import { readFileSync } from "node:fs";
@@ -66,7 +68,35 @@ const REFUSED_HEADERS = new Set([
 
 const HeaderName = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9-]{1,64}$/));
 
-/** The input of `site.deploy_bundle` that `deploy.start` passes on (it adds `hostnames`). */
+/** The input of `site.deploy_bundle` that `release.bundle` passes on (it adds `hostnames`). */
+const ReleaseIdentity = Schema.Struct({
+  revision: Schema.String.check(Schema.isPattern(RELEASE_TAG)),
+  artifactDigest: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)),
+  manifestDigest: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)),
+});
+type StagedSite = typeof ReleaseIdentity.Type & {
+  activated?: boolean;
+  previous: string | null;
+  record: SiteRecord;
+};
+
+async function artifactOf(folder: string) {
+  const files = readdirSync(folder, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => {
+      const absolute = join(entry.parentPath, entry.name);
+      const path = absolute
+        .slice(folder.length + 1)
+        .split(sep)
+        .join("/");
+      if (path.split("/").some((part) => part.startsWith(".")))
+        throw new Error("A Site release contains a hidden file.");
+      return { path, sha256: createHash("sha256").update(readFileSync(absolute)).digest("hex") };
+    })
+    .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  return jobSpecHash(files);
+}
+
 export const SiteBundleInput = Schema.Struct({
   hostnames: Schema.Array(Hostname).check(Schema.isMinLength(1), Schema.isMaxLength(5)),
   /** The folder of the bundle that the site serves; the root by default. */
@@ -78,10 +108,10 @@ export const SiteBundleInput = Schema.Struct({
   /** Headers of every answer, besides the safe ones; transport and cookie headers are refused. */
   headers: Schema.optionalKey(Schema.Record(HeaderName, Schema.String.check(Schema.isMaxLength(1024)))),
   commit: Schema.optionalKey(Schema.String),
+  release: Schema.optionalKey(ReleaseIdentity),
+  previous: Schema.optionalKey(Schema.NullOr(Schema.String.check(Schema.isPattern(RELEASE_TAG)))),
 });
 export type SiteBundleInput = typeof SiteBundleInput.Type;
-
-const RollbackInput = Schema.Struct({ release: Schema.optionalKey(Schema.String) });
 
 /** What a site keeps beside its releases: how it serves them. */
 export interface SiteRecord {
@@ -251,6 +281,9 @@ export function sitePlugin({
     backends.get(cardId)?.close();
     backends.delete(cardId);
   };
+  access.onChange((changed) => {
+    for (const cardId of changed) backends.get(cardId)?.closeSockets();
+  });
   // A grant change can revoke a viewer of a live socket, so its sockets close and the pages connect again, as the
   // Worker does on every change of the map. A site that lost its data closes its database; the file stays.
   grants.onChange((changed) => {
@@ -281,7 +314,16 @@ export function sitePlugin({
       ? undefined
       : new Response("Expected a WebSocket.", { status: 426 });
   }
-  const record = (cardId: CardId) => readJson<SiteRecord | null>(recordOf(data, cardId), null);
+  const metadata = (cardId: CardId, revision: string) =>
+    join(siteFolderOf(data, cardId), "metadata", revision + ".json");
+  const record = (cardId: CardId) => {
+    const current = currentRelease(data, cardId);
+    if (current !== null) {
+      const receipt = readJson<StagedSite | null>(metadata(cardId, current), null);
+      if (receipt !== null) return receipt.record;
+    }
+    return readJson<SiteRecord | null>(recordOf(data, cardId), null);
+  };
   const records = (): SiteRecord[] => {
     const folder = join(data, "sites");
     if (!existsSync(folder)) return [];
@@ -325,20 +367,24 @@ export function sitePlugin({
     const kept = all.slice(0, SITE_KEEP_RELEASES);
     if (current !== null && !kept.includes(current)) kept.push(current);
     for (const release of all)
-      if (!kept.includes(release))
+      if (!kept.includes(release)) {
         rmSync(join(releasesOf(data, cardId), release), { recursive: true, force: true });
+        rmSync(metadata(cardId, release), { force: true });
+      }
     return kept;
   }
 
   async function deploy(cardId: CardId, input: SiteBundleInput, io: SessionIo): Promise<ExitStatus> {
     const encoder = new TextEncoder();
     const say = (text: string) => io.write(encoder.encode(text), "stdout");
-    const release = newReleaseTag(new Date(), input.commit ?? null);
-    const folder = join(releasesOf(data, cardId), release);
+    const release = input.release?.revision ?? newReleaseTag(new Date(), input.commit ?? null);
+    const folder = input.release
+      ? join(siteFolderOf(data, cardId), "staging", crypto.randomUUID())
+      : join(releasesOf(data, cardId), release);
     mkdirSync(folder, { recursive: true, mode: 0o755 });
     try {
       checkHeaders(input.headers ?? {});
-      const archive = join(siteFolderOf(data, cardId), `.bundle-${release}.tar.gz`);
+      const archive = folder + ".tar.gz";
       try {
         const { bytes } = await receiveBundle(io.stdin, archive);
         await say(`kitshn: received the site of ${cardId} (${Math.round(bytes / 1024)} KB).\n`);
@@ -363,14 +409,35 @@ export function sitePlugin({
       if (!within(realpathSync(folder), realpathSync(rootPath)))
         throw new Error(`${root} leaves the bundle.`);
       const previous = currentRelease(data, cardId);
-      writeJson(recordOf(data, cardId), {
+      if (input.release && input.previous !== undefined && previous !== input.previous)
+        throw new Error("The current Site changed before staging.");
+      const prior = input.release ? record(cardId) : null;
+      const settings = {
         cardId,
         hostnames: [...input.hostnames],
         root,
-        spa: input.spa ?? false,
-        autoindex: input.autoindex ?? false,
-        headers: input.headers ?? {},
-      } satisfies SiteRecord);
+        spa: input.spa ?? prior?.spa ?? false,
+        autoindex: input.autoindex ?? prior?.autoindex ?? false,
+        headers: input.headers ?? prior?.headers ?? {},
+      } satisfies SiteRecord;
+      if (input.release) {
+        if (input.root !== undefined || (await artifactOf(folder)) !== input.release.artifactDigest)
+          throw new Error("Site files do not match the approved artifact.");
+        const path = join(siteFolderOf(data, cardId), "staging", release);
+        if (existsSync(path) || existsSync(join(releasesOf(data, cardId), release)))
+          rmSync(folder, { recursive: true, force: true });
+        else {
+          writeJson(metadata(cardId, release), {
+            ...input.release,
+            previous,
+            record: settings,
+          } satisfies StagedSite);
+          renameSync(folder, path);
+        }
+        await say("Site files verified. Activation is pending.\n");
+        return { code: 0, signal: null };
+      }
+      writeJson(recordOf(data, cardId), settings);
       swapCurrent(data, cardId, release);
       serve(cardId);
       const kept = prune(cardId);
@@ -387,7 +454,8 @@ export function sitePlugin({
       };
       return { code: 0, signal: null, deploy: report };
     } catch (error) {
-      rmSync(folder, { recursive: true, force: true });
+      if (input.release || currentRelease(data, cardId) !== release)
+        rmSync(folder, { recursive: true, force: true });
       await say(`${errorText(error)}\n`);
       return { code: 1, signal: null };
     }
@@ -453,6 +521,56 @@ export function sitePlugin({
           return deploy(cardId, input, io);
         },
       },
+      "site.release_ready": {
+        mode: "call",
+        level: "control",
+        async run(context) {
+          const cardId = cardOf(context, "site.release_ready");
+          const identity = decode(ReleaseIdentity, context.input);
+          const receipt = readJson<StagedSite | null>(metadata(cardId, identity.revision), null);
+          if (
+            !receipt ||
+            receipt.artifactDigest !== identity.artifactDigest ||
+            receipt.manifestDigest !== identity.manifestDigest ||
+            receipt.previous !== currentRelease(data, cardId) ||
+            !existsSync(join(siteFolderOf(data, cardId), "staging", identity.revision))
+          )
+            throw new Error("No matching staged Site release.");
+          return { ready: identity.revision };
+        },
+      },
+      "site.activate_release": {
+        mode: "call",
+        level: "control",
+        async run(context) {
+          const cardId = cardOf(context, "site.activate_release");
+          const identity = decode(ReleaseIdentity, context.input);
+          const { revision } = identity;
+          const receipt = readJson<StagedSite | null>(metadata(cardId, revision), null);
+          if (
+            !receipt ||
+            receipt.artifactDigest !== identity.artifactDigest ||
+            receipt.manifestDigest !== identity.manifestDigest
+          )
+            throw new Error("No matching Site release.");
+          const current = currentRelease(data, cardId);
+          if (current !== revision) {
+            if (receipt.activated || current !== receipt.previous)
+              throw new Error("The current Site changed before activation.");
+            const path = join(siteFolderOf(data, cardId), "staging", revision);
+            const target = join(releasesOf(data, cardId), revision);
+            mkdirSync(releasesOf(data, cardId), { recursive: true });
+            if (!existsSync(target)) renameSync(path, target);
+            serve(cardId);
+            swapCurrent(data, cardId, revision);
+          }
+          if (!receipt.activated) writeJson(metadata(cardId, revision), { ...receipt, activated: true });
+          serve(cardId);
+          prune(cardId);
+          onChanged();
+          return { ...identity, socket: siteSocketOf(data, cardId) };
+        },
+      },
       "site.rollback": {
         mode: "call",
         level: "control",
@@ -475,7 +593,12 @@ export function sitePlugin({
         level: "view",
         async run(context) {
           const cardId = cardOf(context, "site.releases");
-          return { current: currentRelease(data, cardId), releases: siteReleases(data, cardId) };
+          return {
+            staging: true,
+            current: currentRelease(data, cardId),
+            releases: siteReleases(data, cardId),
+            configDigest: await jobSpecHash(activeConfigOfGrants(grants, cardId)),
+          };
         },
       },
       "site.remove": {

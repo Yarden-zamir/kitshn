@@ -16,6 +16,43 @@ server=${2:-}
 # A trailing slash makes "$server//join/version", which misses the public Access path of /join.
 server=${server%/}
 
+# install_hint PACKAGE...: the command that installs the packages with the package manager of this machine.
+install_hint() {
+  sudo=sudo
+  [ "$(id -u 2>/dev/null)" != 0 ] || sudo=""
+  for manager in apt-get dnf yum pacman apk zypper brew; do
+    command -v "$manager" >/dev/null 2>&1 || continue
+    case $manager in
+    apt-get) echo "  ${sudo:+$sudo }apt-get update && ${sudo:+$sudo }apt-get install -y $*" ;;
+    dnf | yum) echo "  ${sudo:+$sudo }$manager install -y $*" ;;
+    pacman) echo "  ${sudo:+$sudo }pacman -S --noconfirm $*" ;;
+    apk) echo "  ${sudo:+$sudo }apk add $*" ;;
+    zypper) echo "  ${sudo:+$sudo }zypper install -y $*" ;;
+    brew) echo "  brew install $*" ;;
+    esac
+    return 0
+  done
+  echo "  with the package manager of this system: $*"
+}
+
+# A local daemon (KITSHN_DAEMON) needs no download, so only the download needs curl and gzip.
+missing=""
+packages=""
+if [ -z "${KITSHN_DAEMON:-}" ]; then
+  # The packages have the names of the tools.
+  for tool in curl gzip; do
+    command -v "$tool" >/dev/null 2>&1 && continue
+    missing="${missing:+$missing, }$tool"
+    packages="${packages:+$packages }$tool"
+  done
+fi
+if [ -n "$missing" ]; then
+  echo "kitshn: joining needs $missing. Install them, then run the join command again:" >&2
+  # shellcheck disable=SC2086 # one word per package
+  install_hint $packages >&2
+  exit 1
+fi
+
 case "$(uname -s)" in
 Linux) os=linux ;;
 Darwin) os=darwin ;;

@@ -2,6 +2,7 @@
 // `drop_offline` (drops.ts), which queues a file for a machine.
 // `publish` streams the request body straight into R2 under a name that only the card and path decide, so a new
 // publish replaces the old bytes in place and every address stays the same.
+import { revisionPrefix } from "../kernel/release-store.ts";
 import { isRelativePath } from "@kitshn/core/paths";
 import { RESERVED_UPLOAD_PREFIX, UPLOADS_DIR } from "@kitshn/core/active-site";
 import type { CardId } from "@kitshn/core";
@@ -53,7 +54,7 @@ export const FilesData = Schema.Struct({
 });
 
 /** The addresses of a site: `hostnames`, else its one `hostname`. */
-const siteHostnames = (data: typeof FilesData.Type): readonly string[] =>
+export const siteHostnames = (data: typeof FilesData.Type): readonly string[] =>
   data.hostnames ?? (data.hostname === null || data.hostname === undefined ? [] : [data.hostname]);
 
 /** All objects of a card live under one prefix, which is also the target of its exposure. */
@@ -94,6 +95,7 @@ export async function deletePrefix(
 export interface FilesConfig {
   readonly bucket: Bucket;
   readonly cards: CardReader;
+  readonly revision?: (cardId: CardId) => string | null;
   /** The queue of `drop_offline`; missing turns that op off. */
   readonly drops?: DropQueue;
 }
@@ -103,7 +105,7 @@ export function filesPlugin(config: FilesConfig): Plugin {
 
   /** A site card on the edge: a site on a machine keeps its files on that machine (`MachineSiteBackend`). */
   function edgeSite(cardId: CardId) {
-    // A recipe that names `card` skips `deploy.ensure_card`, which is what moves a Worker or Compose card to a site.
+    // Only release.deploy may move a Worker or Compose card to a Site.
     const card = config.cards.get(cardId);
     const driver = card === null ? null : workloadDriver(card);
     if (driver === "cf-worker" || driver === "compose")
@@ -113,7 +115,12 @@ export function filesPlugin(config: FilesConfig): Plugin {
       );
     const read = readWorkload(config.cards, cardId, FILES_DRIVERS, FilesData);
     if (read.card.placeId !== PLACE_EDGE_ID)
-      throw new PluginError("invalid", `The site ${cardId} runs on a machine: deploy it with deploy.start.`);
+      throw new PluginError(
+        "invalid",
+        `The site ${cardId} runs on a machine: deploy it with release.deploy.`,
+      );
+    if (config.revision?.(cardId) != null && siteFile(read.card) === null)
+      throw new PluginError("invalid", "This Site uses immutable releases. Use release.deploy.");
     return read;
   }
 
@@ -158,10 +165,15 @@ export function filesPlugin(config: FilesConfig): Plugin {
       desired(card) {
         // A site on a machine serves from its daemon: its exposure is the machine's tunnel, not R2.
         if (card.placeId !== PLACE_EDGE_ID) return [];
+        const revision = siteFile(card) === null ? config.revision?.(card.id) : null;
+        if (revision === "") return [];
         return siteHostnames(Schema.decodeUnknownSync(FilesData)(capabilityConfig(card, "workload"))).map(
           (hostname) => ({
             hostname,
-            target: { kind: "r2", prefix: cardPrefix(card.id) },
+            target: {
+              kind: "r2",
+              prefix: revision ? revisionPrefix(card.id, revision) : cardPrefix(card.id),
+            },
             offlineFallback: false,
           }),
         );

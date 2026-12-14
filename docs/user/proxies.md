@@ -15,14 +15,16 @@ On the map:
 
 1. Open `+` > New Card, pick `Proxy`, give it a name such as `Anthropic API`, and create it.
 2. In the card panel, fill in the base URL, such as `https://api.anthropic.com`.
-3. Turn on the API key. Pick the card that holds it, the key name, and the header (`x-api-key`, or `authorization` with the prefix `Bearer `).
+3. Turn on the API key. Pick the card that holds it (`This card` keeps it on the proxy card itself), the key name, and the header (`x-api-key`, or `authorization` with the prefix `Bearer `). Saving needs `secrets.read.<KEY>` (or full `control`) on that card.
 4. Clear the methods that callers do not need, add fixed headers such as `anthropic-version: 2023-06-01`, and save.
 
-From the CLI, keep the key on the proxy card itself:
+### Configure a proxy from the CLI
+
+Keep the key on the proxy card itself. After `card.create`, replace `<cardId>` with the id from the response.
 
 ```sh
 kitshn op card.create '{"name":"Anthropic API","roomId":"<roomId>","placeId":null,"capabilities":{"proxy":{"baseUrl":"https://api.anthropic.com"}}}'
-printf %s "$ANTHROPIC_API_KEY" | kitshn vault set <cardId> ANTHROPIC_API_KEY
+printf %s "$ANTHROPIC_API_KEY" | kitshn vault set '<cardId>' ANTHROPIC_API_KEY
 kitshn op proxy.configure '{
   "cardId": "<cardId>",
   "proxy": {
@@ -68,19 +70,17 @@ Point an SDK at the mesh address as its base URL. If the SDK insists on an API k
 
 ## Call it from a Compose container
 
-A Compose app gets its own mesh socket at `$KITSHN_MESH_SOCKET` (`/run/kitshn/mesh.sock`). kitshn binds its folder read-only into every container of the app at `/run/kitshn`, so the app needs no Compose change, no host network and no credential.
-
-Name the proxy cards in the recipe, by card id (at most 10):
+Each Compose container gets `$KITSHN_MESH_SOCKET` at `/run/kitshn/mesh.sock`. Name up to ten proxy card ids.
 
 ```ts
+import { compose, defineApp } from "kitshn";
+
 export default defineApp(compose({ proxies: ["card-7f3a1b"] }));
 ```
 
-Each deploy links the app's card to them with `uses`, and unlinks a proxy that the list drops. The deployer (the repo in GitHub Actions) must call each proxy itself, with `use` and `proxy.call` and no approval or passkey step, or the deploy fails before anything changes. A preview card gets no proxies, because it runs pull request code. A card that is itself a proxy names none: its `uses` link names its vault.
+Each deploy replaces the app’s proxy links (`uses`). The deployer and machine both need `use` with `proxy.call` without an approval or passkey. Previews get no proxies. A proxy card reserves `uses` for its vault.
 
-The socket reaches only the proxy cards that the app's card links with `uses`, and only while the machine holds `use` on them with no approval or passkey step. It reaches no other card, no peer of the loopback mesh and no route of kitshn.
-
-Name the proxy by its slug (or card id) in the path or in the Host:
+Call a linked proxy by slug or card id in the path or Host header.
 
 ```sh
 curl --unix-socket "$KITSHN_MESH_SOCKET" http://unix/anthropic-api-7f3a1b/v1/messages \
@@ -89,11 +89,11 @@ curl --unix-socket "$KITSHN_MESH_SOCKET" http://anthropic-api-7f3a1b.kitshn.loca
   -H "content-type: application/json" -d @request.json
 ```
 
-- `GET /` lists the proxies that the socket reaches now.
-- A proxy that the card does not link, or that the machine cannot call, answers `403`.
-- When the `uses` link or the machine's Wire goes, the next call answers `403`. The container keeps running.
-- The daemon drops the `cf-*` and `x-kitshn-*` headers of the container and adds the machine's token.
-- Known limit: the socket is a Unix socket on the machine, so Docker Desktop on macOS and Windows may not pass it into a container.
+Send [app events](events.md#signals-from-a-compose-app) without secrets via `POST /_kitshn/event` on the same socket, even without a proxy. `GET /` lists available proxies. Missing links or access give `403` on the next call. Docker Desktop on macOS or Windows can block Unix sockets.
+
+### Socket access
+
+The daemon mounts the socket folder read-only and filters `cf-*` and `x-kitshn-*` headers before it adds the machine’s token. The socket cannot reach other mesh peers.
 
 ## What keeps the key safe
 

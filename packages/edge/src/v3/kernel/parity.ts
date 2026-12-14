@@ -41,6 +41,7 @@ export interface MachineStatus {
 }
 
 export interface ParityContext {
+  readonly signedOut: () => void;
   readonly sql: SqlStorage;
   readonly graph: Graph;
   readonly viewer: MemberId;
@@ -814,6 +815,7 @@ const AppliedId = Schema.Struct({ id: Schema.String.check(Schema.isMinLength(1))
 async function signOutAll(context: ParityContext): Promise<Response> {
   // Whole seconds, as Access writes `iat`, so a login in the same second as the sign-out stays (as in v2).
   store.putMeta(context.sql, SIGNED_OUT_KEY, String(Math.floor(context.now / 1000) * 1000));
+  context.signedOut();
   const client = context.cloudflare;
   if (client === null) return ok({ revoked: [], left: [] });
   // The reconciler's apps, then the v2 apps that the importer adopted (`app:<cardId>:<host>`) and the reconciler
@@ -876,6 +878,7 @@ function machines(context: ParityContext): Response {
 
 const LibraryBody = Schema.Struct({
   hostname: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  hostnames: Schema.optionalKey(Schema.Array(Schema.String)),
   size: Schema.optionalKey(Schema.Number),
 });
 
@@ -891,7 +894,12 @@ function library(context: ParityContext): Response {
         Schema.decodeUnknownOption(LibraryBody)(capabilityConfig(card, "workload")),
         () => ({}),
       );
-      const hostname = "hostname" in body ? (body.hostname ?? null) : null;
+      const hostname =
+        "hostnames" in body && body.hostnames !== undefined
+          ? (body.hostnames[0] ?? null)
+          : "hostname" in body
+            ? (body.hostname ?? null)
+            : null;
       return {
         id: card.id,
         look: cardLook(card),

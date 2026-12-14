@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -154,6 +154,35 @@ describe("primitives", () => {
     fireEvent.keyDown(panel, { key: "Escape" });
     await userEvent.click(screen.getByRole("button", { name: "Close" }));
     expect(onClose).toHaveBeenCalledTimes(2);
+  });
+
+  it("Escape in a Dialog over an OverlayPanel closes the Dialog only, and focus goes back to its trigger", async () => {
+    const onPanelClose = vi.fn();
+    function Host() {
+      const [confirming, setConfirming] = useState(false);
+      return (
+        <OverlayPanel heading="Card" onClose={onPanelClose}>
+          <button type="button" onClick={() => setConfirming(true)}>
+            Delete…
+          </button>
+          {confirming && (
+            <Dialog open onClose={() => setConfirming(false)} heading="Delete card?">
+              <button type="button">Delete</button>
+            </Dialog>
+          )}
+        </OverlayPanel>
+      );
+    }
+    render(<Host />);
+    const trigger = screen.getByRole("button", { name: "Delete…" });
+    trigger.focus();
+    await userEvent.click(trigger);
+    const dialog = screen.getByRole("dialog", { name: "Delete card?" });
+    fireEvent.keyDown(within(dialog).getByRole("button", { name: "Delete" }), { key: "Escape" });
+    fireEvent(dialog, new Event("close"));
+    expect(screen.queryByRole("dialog", { name: "Delete card?" })).toBeNull();
+    expect(onPanelClose).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(trigger);
   });
 
   describe("OverlayPanel resize", () => {

@@ -4,7 +4,7 @@
 // `endpoint.contract.test.ts` checks each against the plugin.
 import { capabilityConfig, cardLook, linksOf, type Card, type CardId } from "@kitshn/core/client";
 import { isRecord } from "../lib/kernel.ts";
-import { pluginData } from "../lib/op.ts";
+import { pluginData } from "../lib/plugin-op.ts";
 import { callPluginOpWithPasskey } from "../lib/op-passkey.ts";
 
 /** `PROXY_CALL_OP`: the op that a Wire with an op list names to let a caller through the proxy. */
@@ -15,7 +15,7 @@ export const PROXY_METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"] a
 export type ProxyMethod = (typeof PROXY_METHODS)[number];
 /** `MAX_FIXED_HEADERS`. */
 export const MAX_FIXED_HEADERS = 16;
-/** `MESH_PORT` of packages/daemon/src/v3/mesh.ts: the port of the loopback mesh with `KITSHN_MESH_PORT=on`. */
+/** `MESH_PORT` of packages/daemon/src/v3/mesh.ts: the default port of the loopback mesh. */
 export const MESH_PORT = 4783;
 
 export interface EndpointAuth {

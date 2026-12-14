@@ -1,7 +1,8 @@
 // The bridge from the graph and the plugin exposures (capability 3) to the single Cloudflare reconciler (WP2.2).
+import { observeSiteRoutes, pendingSiteRoutes } from "./release-store.ts";
 import { machinePlace, placeIngress, type Card, type CardId, type Graph } from "@kitshn/core";
 import { Option, Schema } from "effect";
-import { HOSTNAME, type Service } from "../../../../daemon/src/v3/protocol.ts";
+import { HOSTNAME } from "../../../../daemon/src/v3/protocol.ts";
 import * as store from "../db/store.ts";
 import type { CloudflareApi } from "../plugins/cf-app.ts";
 import type { Registry } from "../plugins/registry.ts";
@@ -29,7 +30,14 @@ import {
 } from "../reconcile/plan.ts";
 import { isSessionHost, placeMachines, tunnelHostProblem } from "./connect.ts";
 import { sessionHostname, runtimeConfig } from "@kitshn/core";
-import { cardHostnames, daemonTunnels, zoneIdForHost, type DaemonTunnel, type Zone } from "./hosts.ts";
+import {
+  ingressOf,
+  cardHostnames,
+  daemonTunnels,
+  zoneIdForHost,
+  type DaemonTunnel,
+  type Zone,
+} from "./hosts.ts";
 import { serviceTokenIdOf } from "./graph.ts";
 import { pauseModeOf } from "./op.ts";
 
@@ -52,10 +60,6 @@ export interface CloudflareConfig {
   /** The admin host (`KITSHN_HOST`), lowercase: the people of `kitshn admin` and the `/public/op` Bypass follow the graph. */
   readonly adminHost?: string | null;
 }
-
-/** The cloudflared ingress service of a daemon exposure. */
-const ingressOf = (service: Service) =>
-  service.kind === "port" ? `http://localhost:${service.port}` : `unix:${service.path}`;
 
 /**
  * The exposures of every card whose plugin declares them, then the tunnel exposures that daemons reported (`daemon`,
@@ -566,6 +570,7 @@ export function sessionsAccess(
 
 /** One reconciler run at `now`. With expired Wires it is the K-409 run, which also ends their Access sessions. */
 export async function reconcileCloudflare(input: {
+  readonly pending?: ReturnType<typeof pendingSiteRoutes>;
   readonly sql: SqlStorage;
   readonly graph: Graph;
   readonly registry: Registry;
@@ -576,9 +581,10 @@ export async function reconcileCloudflare(input: {
   readonly relayTokenId?: string | null;
   /** K-414: the hook token id of each card that has one made (`hookTokenName`). */
   readonly hookTokenIds?: ReadonlyMap<string, string>;
-}): Promise<ReconcileResult> {
-  const { sql, graph, registry, config, now, expired } = input;
-  const exposures = exposuresOf(graph, registry, config, daemonTunnels(sql, graph));
+}): Promise<ReconcileResult & { heldCards: ReadonlyMap<CardId, string> }> {
+  const { sql, graph, registry, config, now, expired, pending = pendingSiteRoutes(sql) } = input;
+  const reports = daemonTunnels(sql, graph);
+  const exposures = exposuresOf(graph, registry, config, reports);
   const tunnels = placedTunnels(sql, graph, config);
   const serviceTokenId = serviceTokenIds(sql, graph);
   const sessions = sessionsAccess(graph, config.zone, serviceTokenId, input.relayTokenId ?? null, exposures);
@@ -630,10 +636,25 @@ export async function reconcileCloudflare(input: {
   const admin = await reconcileAdmin(sql, graph, config, now);
   // K-1623: no daemon report changes the Access list, so the alarm reads it again. Known limit: a fixed delay with no
   // doubling, so a long Cloudflare outage costs one list call each minute. Revisit if that costs too many subrequests.
-  if (freshPasskey && admin && (accessApps !== null || plan.heldTunnels.length === 0)) return result;
+  observeSiteRoutes(
+    sql,
+    pending,
+    reports,
+    graph,
+    plan,
+    config.edgeScript,
+    now,
+    freshPasskey && admin && listed !== null && pauseModeOf(sql) === "off"
+      ? result.routesSettled
+      : () => false,
+  );
+  const heldCards = plan.heldCards;
+  if (freshPasskey && admin && (accessApps !== null || plan.heldTunnels.length === 0))
+    return { ...result, heldCards };
   const retryAt = now + BACKOFF_BASE_MS;
   return {
     ...result,
+    heldCards,
     settled: false,
     nextRetryAt: result.nextRetryAt === null ? retryAt : Math.min(result.nextRetryAt, retryAt),
   };

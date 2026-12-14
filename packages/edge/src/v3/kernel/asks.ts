@@ -1,27 +1,55 @@
 // Requests and approvals (docs/v3/architecture.md section 2.3): the stored spec of an Ask, the K-1714 hash of the
 // text that the approver sees, and the reads that the store does not have.
+import { createHmac } from "node:crypto";
 import {
+  canonicalJson,
+  childrenOf,
+  type OpInput,
+  type Member,
+  effectiveAudience,
+  isActive,
+  asTarget,
+  roomTarget,
+  PRIVATE_ROOM_ID,
+  KITSHN_ROOM_ID,
+  showValue,
+  isZoneCard,
+  isValueReadOp,
+  secretReadOp,
+  SECRETS_READ_ALL,
+  VALUES_READ_ALL,
+  type Target,
+  type WireId,
+  type Grant,
+  type OpOutput,
   ApprovedRoomSchema,
   ApprovedWireSchema,
   ASK_DURATIONS,
   EVERYONE_MEMBER_ID,
   LEVELS,
+  MissingError,
   RunOnTargetSchema,
   canUsePasskey,
   cardTarget,
+  evaluateAnswer,
   evaluateRule,
   leavesOf,
   targetKey,
+  type AnswerRequest,
   type AskId,
   type CardId,
+  type GrantShape,
   type Graph,
   type MemberId,
   type RoomId,
+  type Refuse,
   type Requirement,
+  type Run,
 } from "@kitshn/core";
 import { Schema } from "effect";
 import * as store from "../db/store.ts";
-import { cardTitle, nameOf } from "./graph.ts";
+import { automaticMemberships } from "../db/schema.ts";
+import { cardTitle, nameOf, reviewMember } from "./graph.ts";
 import { PluginError } from "../plugins/contract.ts";
 import { matchingPlaces, runOnText, type PlaceCandidate, type PlaceRuntimeInfo } from "./placement.ts";
 import { SuggestedWireView, cardRooms } from "./suggest.ts";
@@ -47,7 +75,7 @@ export const RequirementSchema = Schema.Union([
   }),
 ]);
 
-/** A card that `deploy.ensure_card` moves to a site, as its Ask names it. */
+/** A card that `release.deploy` moves to a Site. */
 const TransitionSchema = Schema.Struct({
   from: Schema.Literals(["cf-worker", "compose"]),
   fromPlaceId: Schema.NullOr(Schema.String),
@@ -78,6 +106,18 @@ const AskSpec = Schema.Struct({
   pending: Schema.Array(Schema.Struct({ requirement: RequirementSchema, needsPasskey: Schema.Boolean })),
   /** When the re-send of a one-shot approval ran (K-1714); null until then. */
   usedAt: Schema.NullOr(Schema.Number),
+  oneUse: Schema.optionalKey(Schema.Boolean),
+  runHash: Schema.optionalKey(Schema.String),
+  callerPasskey: Schema.optionalKey(Schema.Boolean),
+  askable: Schema.optionalKey(Schema.Array(RequirementSchema)),
+  review: Schema.optionalKey(Schema.String),
+  effects: Schema.optionalKey(Schema.Array(Schema.String)),
+  // References only. Never copy a raw input or capability config to the approval.
+  wire: Schema.optionalKey(Schema.String),
+  subjects: Schema.optionalKey(Schema.Array(Schema.String)),
+  job: Schema.optionalKey(Schema.String),
+  superseded: Schema.optionalKey(Schema.Boolean),
+  revoked: Schema.optionalKey(Schema.Boolean),
   /**
    * Why the caller asks, in its own words (`INTENT_HEADER`); null when it gave none. Shown as the caller's text, never
    * trusted. A stored row from before the rename holds `reason` instead: the schema 3 migration rewrites each `asks`
@@ -138,6 +178,24 @@ const AskSpec = Schema.Struct({
   answer: Schema.NullOr(
     Schema.Struct({
       by: Schema.String,
+      passkey: Schema.optionalKey(Schema.Boolean),
+      requirements: Schema.optionalKey(Schema.Array(RequirementSchema)),
+      review: Schema.optionalKey(Schema.String),
+      targetScope: Schema.optionalKey(Schema.Literals(["card", "room"])),
+      opScope: Schema.optionalKey(Schema.Literals(["op", "level"])),
+      grants: Schema.optionalKey(
+        Schema.Array(
+          Schema.Struct({
+            id: Schema.String,
+            revision: Schema.String,
+            targetKind: Schema.Literals(["card", "room"]),
+            targetId: Schema.String,
+            who: Schema.String,
+            endsAt: Schema.NullOr(Schema.Number),
+          }),
+        ),
+      ),
+      existing: Schema.optionalKey(Schema.Array(Schema.String)),
       duration: Schema.NullOr(Schema.Literals(ASK_DURATIONS)),
       choice: Schema.optionalKey(Schema.NullOr(Schema.String)),
       /** A first deploy: the Room and the exact Wires that the approver picked. */
@@ -191,8 +249,8 @@ export function unusedApproval(
   const [row] = sql
     .exec<{ id: string }>(
       `SELECT id FROM asks WHERE state = 'approved' AND caller = ? AND shape = ? AND args_hash = ?
-         AND expires_at > ? AND json_extract(spec, '$.usedAt') IS NULL
-       ORDER BY created_at LIMIT 1`,
+         AND json_extract(spec,'$.superseded') IS NULL AND coalesce(json_extract(spec, '$.revoked'), 0) = 0 AND expires_at > ? AND json_extract(spec, '$.usedAt') IS NULL
+       ORDER BY created_at DESC, rowid DESC LIMIT 1`,
       key.caller,
       key.op,
       key.argsHash,
@@ -229,6 +287,33 @@ export function pendingAsks(sql: SqlStorage, now: number): store.Ask[] {
 /** The state that a reader sees: a pending Ask past its time is expired, also before a write marks it. */
 export const askState = (ask: store.Ask, now: number): store.Ask["state"] =>
   ask.state === "pending" && ask.expiresAt <= now ? "expired" : ask.state;
+
+/**
+ * Run or Refuse for an approval of an Ask: `evaluateAnswer` of each Wire that it grants, or of none for a one-shot
+ * approval. `ask.answer` and `askView` both read it, so the Approval page knows what the answer will need.
+ */
+export function answerVerdict(
+  graph: Graph,
+  request: Omit<AnswerRequest, "grant">,
+  grants: readonly GrantShape[],
+  now: number,
+): Run | Refuse {
+  const verdicts =
+    grants.length === 0
+      ? [evaluateAnswer(graph, { ...request, grant: null }, now)]
+      : grants.map((grant) => evaluateAnswer(graph, { ...request, grant }, now));
+  return verdicts.find((verdict) => verdict.verdict === "refuse") ?? { verdict: "run" };
+}
+
+/** The approval runs only on the passkey route: it is refused without a passkey and runs with one. */
+export const answerNeedsPasskey = (
+  graph: Graph,
+  request: Omit<AnswerRequest, "grant" | "passkey">,
+  grants: readonly GrantShape[],
+  now: number,
+): boolean =>
+  answerVerdict(graph, { ...request, passkey: false }, grants, now).verdict === "refuse" &&
+  answerVerdict(graph, { ...request, passkey: true }, grants, now).verdict === "run";
 
 export interface AskViewOptions {
   readonly viewer?: MemberId;
@@ -294,7 +379,37 @@ export function askView(ask: store.Ask, graph: Graph, now: number, options?: Ask
       };
     });
   }
+  // Known limit: this checks a one-shot approval of the Ask's own requirements. A picked machine or Room, the defaults
+  // of a first deploy (new Room, new Members, approved Wires), or the Wire of a timed approval can still need a passkey
+  // at answer time; the page then retries on the passkey route in one click. Revisit if the page should follow each
+  // change of the strips.
+  const viewer = options?.viewer;
+  let approverNeedsPasskey = false;
+  if (viewer !== undefined && ask.state === "pending" && graph.members.get(viewer)?.kind === "leaf") {
+    try {
+      approverNeedsPasskey = answerNeedsPasskey(
+        graph,
+        {
+          approver: viewer,
+          ask: {
+            caller: ask.caller as MemberId,
+            approverId: ask.approver as MemberId,
+            requirements: spec.requirements,
+          },
+        },
+        [],
+        now,
+      );
+    } catch (error) {
+      // A pending Ask whose card or Room was deleted stays readable in the queue (its card shows as an id).
+      if (!(error instanceof MissingError)) throw error;
+    }
+  }
+  const decision = decisionDetails(graph, ask, spec, viewer, now);
   return {
+    ...decision,
+    review: viewer !== undefined && viewer !== ask.caller ? displayReview(graph, ask, spec, now) : null,
+    oneUse: spec.oneUse === true,
     id: ask.id,
     caller: ask.caller,
     callerName: nameOf(graph, ask.caller),
@@ -305,17 +420,35 @@ export function askView(ask: store.Ask, graph: Graph, now: number, options?: Ask
     text: spec.text,
     requirements: spec.requirements,
     pending: spec.pending,
+    pendingGrants:
+      viewer === undefined || viewer === ask.caller
+        ? []
+        : spec.pending.map(({ requirement: need, needsPasskey }) => {
+            const card = need.targetKind === "card" ? graph.cards.get(need.targetId) : null;
+            const room = card && !isZoneCard(card) ? roomTarget(card.roomId) : need;
+            const op = need.op ?? spec.op;
+            return {
+              op,
+              level: need.level,
+              card: title(graph, need),
+              room: title(graph, room),
+              needsPasskey,
+              full: isValueReadOp(op) ? [SECRETS_READ_ALL, VALUES_READ_ALL].join(", ") : "full " + need.level,
+            };
+          }),
+    /** The viewer's approval goes through the passkey route (K-1723): its own Wires or the pending ones need one. */
+    needsPasskey: approverNeedsPasskey || spec.pending.some((entry) => entry.needsPasskey),
     cardId: main.targetKind === "card" ? main.targetId : null,
     cardName: main.targetKind === "card" ? (card === null ? main.targetId : cardTitle(card)) : null,
     roomId,
     roomName: roomId === null ? null : (room?.name ?? roomId),
     intent: spec.intent,
     labels: spec.labels ?? null,
-    requestedDuration: spec.requestedDuration,
+    requestedDuration: spec.oneUse ? "once" : spec.requestedDuration,
     placeRunsOn: spec.placeCriteria === undefined ? null : runOnText(spec.placeCriteria.runsOn),
     choices,
     chosenPlaceId: spec.answer?.choice ?? null,
-    deploy: spec.deploy === undefined ? null : deployView(spec.deploy, ask, graph, now, options?.viewer),
+    deploy: deployView(spec, ask, graph, now, viewer, decision.effects.length > 0),
     answeredBy: spec.answer?.by ?? null,
     answeredByName: spec.answer === null ? null : nameOf(graph, spec.answer.by),
     chosenDuration: spec.answer?.duration ?? null,
@@ -326,16 +459,19 @@ export function askView(ask: store.Ask, graph: Graph, now: number, options?: Ask
 }
 
 /**
- * The first-deploy part of an Ask for the Approval UI. The Rooms and Members that the approver may pick for its own
+ * The deploy part of an Ask for the Approval UI. The Rooms and Members that the approver may pick for its own
  * Wires go only to a viewer who is not the caller, so a repo that asks learns no names of the map.
  */
 function deployView(
-  deploy: NonNullable<AskSpec["deploy"]>,
+  spec: AskSpec,
   ask: store.Ask,
   graph: Graph,
   now: number,
   viewer: MemberId | undefined,
+  showEffects: boolean,
 ) {
+  const { deploy } = spec;
+  if (!deploy) return null;
   const approver = viewer !== undefined && viewer !== ask.caller;
   const controls = (roomId: RoomId) =>
     viewer !== undefined &&
@@ -360,14 +496,20 @@ function deployView(
     transition:
       deploy.transition === undefined
         ? null
-        : {
-            ...deploy.transition,
-            fromPlaceName: placeTitle(graph, deploy.transition.fromPlaceId),
-            toPlaceName: placeTitle(graph, deploy.transition.toPlaceId),
-          },
-    approvedRoom: ask.state === "pending" ? null : (decodeSpec(ask.spec).answer?.room ?? null),
+        : transitionView(graph, deploy.transition, spec.requirements, showEffects),
+    approvedWires: approver && ask.state === "approved" ? (spec.answer?.wires ?? null) : null,
+    approvedRoom: ask.state === "pending" ? null : (spec.answer?.room ?? null),
+    inherited: approver && controls(KITSHN_ROOM_ID) ? inheritedAccess(graph, KITSHN_ROOM_ID, now) : [],
     rooms: approver
-      ? cardRooms(graph).map((room) => ({ id: room.id, name: room.name, canPlace: controls(room.id) }))
+      ? cardRooms(graph).map((room) => {
+          const canPlace = controls(room.id);
+          return {
+            id: room.id,
+            name: room.name,
+            canPlace,
+            inherited: canPlace ? inheritedAccess(graph, room.id, now) : [],
+          };
+        })
       : [],
     members: approver
       ? [...graph.members.values()].map((member) => ({
@@ -377,6 +519,38 @@ function deployView(
           verifier: member.kind === "leaf" ? member.verifier : null,
         }))
       : [],
+  };
+}
+
+/** The retirement identifies the card even when only the Room or another card needs approval. */
+function transitionView(
+  graph: Graph,
+  move: typeof TransitionSchema.Type,
+  requirements: readonly Requirement[],
+  showEffects: boolean,
+) {
+  const card = requirements.find((need) => need.op === "cf-app.teardown" || need.op === "compose.remove");
+  if (card?.targetKind !== "card") throw new Error("Site move has no predecessor card");
+  const additionalEffects = new Set<string>();
+  if (showEffects) {
+    const read = secretReadOp("");
+    for (const need of requirements) {
+      const name = title(graph, need);
+      const target =
+        name === need.targetId ? showValue(name) : `${showValue(name)} (${showValue(need.targetId)})`;
+      if (need.level === "use") additionalEffects.add(`Use ${target}`);
+      else if (need.op === "site.configure") additionalEffects.add("Replace Active Site config");
+      else if (need.op?.startsWith(read))
+        additionalEffects.add(`Read secret ${need.op.slice(read.length)} from ${target}`);
+    }
+  }
+  return {
+    ...move,
+    cardId: card.targetId,
+    cardName: showEffects ? title(graph, card) : card.targetId,
+    additionalEffects: [...additionalEffects],
+    fromPlaceName: placeTitle(graph, move.fromPlaceId),
+    toPlaceName: placeTitle(graph, move.toPlaceId),
   };
 }
 
@@ -422,3 +596,404 @@ export const answerableAsks = (sql: SqlStorage, graph: Graph, viewer: MemberId, 
  */
 export const callerAsks = (sql: SqlStorage, viewer: MemberId, now: number): store.Ask[] =>
   viewer === EVERYONE_MEMBER_ID ? [] : pendingAsks(sql, now).filter((ask) => ask.caller === viewer);
+
+/** Synchronous so no request interleaves the graph check and the write. Keep the keyed input binding private. */
+export const fingerprint = (binding: string, value: unknown) =>
+  createHmac("sha256", binding).update(canonicalJson(value)).digest("hex");
+
+const title = (graph: Graph, target: Target) =>
+  target.targetKind === "room"
+    ? (graph.rooms.get(target.targetId)?.name ?? target.targetId)
+    : graph.cards.get(target.targetId)?.name || target.targetId;
+const label = (graph: Graph, target: Target) => showValue(title(graph, target));
+const permission = (graph: Graph, grant: Pick<Grant, "level" | "ops" | "needsPasskey" | "asks" | "endsAt">) =>
+  [
+    grant.level,
+    grant.ops?.join(", "),
+    grant.needsPasskey ? "with passkey" : null,
+    grant.asks ? `with approval from ${showValue(nameOf(graph, grant.asks))}` : null,
+    grant.endsAt === null ? null : `until ${new Date(grant.endsAt).toISOString()}`,
+  ]
+    .filter(Boolean)
+    .join(" ");
+const source = (graph: Graph, grant: Grant) =>
+  `${permission(graph, grant)} via ${showValue(nameOf(graph, grant.source.who))} on ${label(graph, grant.source.on)}`;
+
+const moves = new Set(["card.move", "room.move", "room.turn_into_room"]);
+const affectedTargets = (graph: Graph, spec: AskSpec, requirements: readonly Requirement[]) => {
+  const targets = new Map(requirements.map((need) => [targetKey(need), asTarget(need)]));
+  const first = spec.requirements[0];
+  if (first?.targetKind === "room" && moves.has(spec.op))
+    for (const card of graph.cards.values())
+      if (card.roomId === first.targetId) targets.set(targetKey(cardTarget(card.id)), cardTarget(card.id));
+  return [...targets.values()];
+};
+
+// A change to a leaf also affects every identity and nested set above it. Include new
+// parents on recheck, even if they have no direct edge to the original subject.
+function membershipContext(graph: Graph, subjects: readonly string[], now: number) {
+  const ids = new Set(subjects);
+  const parents = new Map<string, MemberId[]>();
+  for (const member of graph.members.values())
+    for (const child of childrenOf(member)) {
+      const list = parents.get(child) ?? [];
+      list.push(member.id);
+      parents.set(child, list);
+    }
+  for (const id of ids) for (const parent of parents.get(id) ?? []) ids.add(parent);
+  return {
+    members: [...ids].map((id) => reviewMember(graph.members.get(id as MemberId))),
+    wires: [...graph.wires.values()].filter(
+      (wire) => isActive(wire, now) && (ids.has(wire.who) || (wire.asks !== null && ids.has(wire.asks))),
+    ),
+  };
+}
+
+/** Describe changes to each Wire, including alternate membership paths and approval duties. */
+export function memberReview(
+  sql: SqlStorage,
+  graph: Graph,
+  input: OpInput<"member.set"> | OpInput<"member.delete">,
+  now: number,
+) {
+  const id = input.memberId ?? (crypto.randomUUID() as MemberId);
+  const before = graph.members.get(id);
+  const next = "kind" in input ? input : null;
+  const effects: string[] = [];
+  const children = next?.kind === "identity" ? next.leafIds : next?.kind === "set" ? next.memberIds : [];
+  const previous = before ? childrenOf(before) : [];
+  const auto = new Set(
+    next?.kind === "leaf" ? automaticMemberships(sql, next.verifier, next.externalId) : [],
+  );
+  const subjects = [...new Set([...(input.memberId ? [id] : []), ...previous, ...children, ...auto])];
+  const name = (key: MemberId) => showValue(nameOf(graph, key));
+  for (const child of previous)
+    if (!children.includes(child)) effects.push("Remove " + name(child) + " from " + name(id));
+  for (const child of children)
+    if (!previous.includes(child)) effects.push("Add " + name(child) + " to " + showValue(next!.name));
+  const login = (leaf: Pick<Extract<Member, { kind: "leaf" }>, "verifier" | "externalId">) =>
+    leaf.verifier + " " + showValue(leaf.externalId);
+  const oldLogin = before?.kind === "leaf" ? login(before) : null;
+  const newLogin = next?.kind === "leaf" ? login(next) : null;
+  if (oldLogin !== newLogin) effects.push("Sign-in · " + (oldLogin ?? "none") + " → " + (newLogin ?? "none"));
+  if (next === null)
+    effects.push("Delete " + name(id) + " and its direct Wires and requests. Undo cannot restore requests.");
+  const members = new Map(graph.members);
+  members.delete(id);
+  if (next?.kind === "leaf")
+    members.set(id, {
+      kind: "leaf",
+      id,
+      name: next.name,
+      verifier: next.verifier,
+      externalId: next.externalId,
+    });
+  if (next?.kind === "set") members.set(id, { kind: "set", id, name: next.name, memberIds: children });
+  if (next?.kind === "identity")
+    members.set(id, { kind: "identity", id, name: next.name, leafIds: children });
+  for (const group of members.values()) {
+    if (group.kind !== "set" || group.managedBy?.plugin !== "kernel") continue;
+    const memberIds = group.memberIds.filter((child) => child !== id);
+    if (auto.has(group.id)) memberIds.push(id);
+    members.set(group.id, { ...group, memberIds });
+  }
+  const logins = (all: ReadonlyMap<MemberId, Member>, root: MemberId) => {
+    const result = new Set<string>();
+    const visit = new Set([root]);
+    for (const key of visit) {
+      const member = all.get(key);
+      if (member?.kind === "leaf") result.add(login(member));
+      else if (member) for (const child of childrenOf(member)) visit.add(child);
+    }
+    return result;
+  };
+  for (const wire of membershipContext(graph, subjects, now).wires) {
+    const describe = (key: MemberId, duty: boolean) => {
+      const prior = logins(graph.members, key);
+      const after = logins(members, key);
+      const detail =
+        (duty ? "approval duty for " + name(wire.who) + " · " : "") +
+        permission(graph, wire) +
+        " on " +
+        label(graph, wire) +
+        " via " +
+        name(key);
+      for (const who of prior) if (!after.has(who)) effects.push(who + " loses " + detail);
+      for (const who of after) if (!prior.has(who)) effects.push(who + " gains " + detail);
+    };
+    describe(wire.who, false);
+    if (wire.asks) describe(wire.asks, true);
+  }
+  return { subjects, effects };
+}
+
+/** Include the identities and conditions of access that changes, and the actual content revision of each target.
+ * Never send this material to clients. A deploy answer also binds its chosen Room, recipients and machine. */
+export function reviewKey(
+  graph: Graph,
+  ask: Pick<store.Ask, "argsHash" | "caller" | "approver">,
+  spec: AskSpec,
+  now: number,
+  answer?: AskSpec["answer"],
+) {
+  const audience =
+    spec.oneUse ||
+    moves.has(spec.op) ||
+    spec.op.startsWith("wire.") ||
+    spec.op.endsWith(".delete") ||
+    spec.deploy !== undefined ||
+    spec.op === "card.create" ||
+    spec.op === "room.create";
+  const requirements = [...spec.requirements, ...(answer?.requirements ?? [])];
+  const targets = affectedTargets(graph, spec, requirements).map((target) => {
+    const row =
+      target.targetKind === "room" ? graph.rooms.get(target.targetId) : graph.cards.get(target.targetId);
+    if (!row) return null;
+    const grants = audience
+      ? effectiveAudience(graph, target, now).grants.filter((grant) => {
+          if (spec.op.endsWith(".delete") && targetKey(grant.source.on) !== targetKey(target)) return false;
+          if (spec.deploy && !spec.deploy.transition && target.targetKind === "card") return false;
+          return !answer?.grants?.some((g) => g.id === grant.source.wireId);
+        })
+      : [];
+    return { row, grants };
+  });
+  const subjects = [
+    ...(spec.subjects ?? []),
+    ...(answer?.wires ?? []).flatMap((wire) => [
+      ...("memberId" in wire.who ? [wire.who.memberId] : []),
+      ...(wire.asks ? [wire.asks] : []),
+    ]),
+  ];
+  // A renamed set still denotes the same recipients. Bind its id, kind and actual leaves.
+  const members = subjects.map((id) => [
+    id,
+    graph.members.get(id as MemberId)?.kind,
+    [...(graph.leavesOf.get(id as MemberId) ?? [])].map((leaf) => reviewMember(graph.members.get(leaf))),
+  ]);
+  const newRoom = answer?.room && "create" in answer.room ? answer.room.create : null;
+  const conflict =
+    newRoom && [...graph.rooms.values()].find((room) => room.name.toLowerCase() === newRoom.toLowerCase());
+  return fingerprint(ask.argsHash, {
+    caller: reviewMember(graph.members.get(ask.caller as MemberId)),
+    approver: ask.approver,
+    targets,
+    members,
+    ...(spec.op === "member.set" || spec.op === "member.delete"
+      ? { membership: membershipContext(graph, subjects, now) }
+      : {}),
+    requirements,
+    run: spec.run,
+    oneUse: spec.oneUse,
+    pending: spec.pending,
+    effects: spec.effects,
+    deploy: spec.deploy,
+    conflict,
+    approverLeaf: answer ? reviewMember(graph.members.get(answer.by as MemberId)) : null,
+    approved: answer ? [answer.choice, answer.room, answer.wires] : null,
+  });
+}
+
+/** Bind the form's additional Room, machine and recipient choices, including inherited access. */
+export function displayReview(graph: Graph, ask: store.Ask, spec: AskSpec, now: number) {
+  const base = spec.review ?? reviewKey(graph, ask, spec, now);
+  if (!spec.deploy || spec.deploy.transition) return base;
+  return fingerprint(ask.argsHash, [
+    base,
+    [...graph.rooms.values()],
+    [...graph.members.values()].map(reviewMember),
+    [...graph.wires.values()].filter((wire) => wire.targetKind === "room" && isActive(wire, now)),
+    [...graph.cards.values()].filter((card) => card.capabilities.place !== undefined),
+  ]);
+}
+
+/** The authority computes access changes from the same grants as the rule. A move to Private also drops direct Wires. */
+export function proposedEffects(graph: Graph, spec: AskSpec, now: number): string[] {
+  const effects: string[] = [];
+  const diff = (a: readonly Grant[], b: readonly Grant[], action: string, suffix = "") => {
+    const same = new Set(b.map(canonicalJson));
+    for (const grant of a)
+      if (!same.has(canonicalJson(grant)))
+        effects.push(`${showValue(nameOf(graph, grant.leafId))} ${action} ${source(graph, grant)}${suffix}`);
+  };
+  const [from, to] = spec.requirements;
+  if (from && moves.has(spec.op)) {
+    const destination = to ?? roomTarget(PRIVATE_ROOM_ID);
+    const before = effectiveAudience(graph, from, now).grants;
+    const direct = before.filter((g) => targetKey(g.source.on) === targetKey(from));
+    const after = [...(to ? direct : []), ...effectiveAudience(graph, destination, now).grants];
+    effects.push(
+      `${label(graph, from)} → ${spec.op === "room.turn_into_room" ? "top level" : label(graph, destination)}`,
+    );
+    if (!to) effects.push("Remove all direct Wires on this card.");
+    diff(before, after, "loses");
+    diff(after, before, "gains");
+    if (from.targetKind === "room")
+      for (const card of graph.cards.values())
+        if (card.roomId === from.targetId) effects.push(`Also affects ${showValue(cardTitle(card))}`);
+  } else if (spec.op === "organize.createRoomAndMove") {
+    const parent =
+      spec.requirements.find((need) => need.targetKind === "room" && need.op === "room.create") ??
+      roomTarget(KITSHN_ROOM_ID);
+    const next = effectiveAudience(graph, parent, now).grants;
+    for (const need of spec.requirements) {
+      if (need.targetKind !== "card") continue;
+      const inherited = effectiveAudience(graph, need, now).grants.filter(
+        (g) => g.source.on.targetKind === "room",
+      );
+      effects.push(`Move ${label(graph, need)} into the new Room. Keep direct Wires.`);
+      const suffix = ` on ${label(graph, need)}`;
+      diff(inherited, next, "loses", suffix);
+      diff(next, inherited, "gains", suffix);
+    }
+  } else if (spec.deploy?.transition) {
+    const move = spec.deploy.transition;
+    effects.push(
+      `${move.from} → site on ${showValue(placeTitle(graph, move.toPlaceId))}. Keep the Room and its Wires.`,
+      `Retire ${showValue(move.retire)}`,
+      ...move.deletes.map((item) => `Permanently delete ${showValue(item)}`),
+    );
+    if (move.from === "compose") effects.push("Keep the volumes.");
+  } else if (spec.deploy) {
+    effects.push("Give the deployer permanent control of the new card.");
+  } else if (spec.run) effects.push("Start a detached Job immediately. Approval cannot undo its effects.");
+  else if (spec.op === "card.delete" || spec.op === "room.delete") {
+    effects.push("Remove the resource and its direct Wires.");
+    if (from)
+      for (const g of effectiveAudience(graph, from, now).grants)
+        if (targetKey(g.source.on) === targetKey(from))
+          effects.push(`${showValue(nameOf(graph, g.leafId))} loses ${source(graph, g)}`);
+  } else if (spec.op === "card.create" && from) {
+    effects.push(
+      ...effectiveAudience(graph, from, now).grants.map(
+        (g) => `${showValue(nameOf(graph, g.leafId))} inherits ${source(graph, g)}`,
+      ),
+    );
+  } else if (spec.op === "card.set_place" && from?.targetKind === "card" && to) {
+    const place = graph.cards.get(from.targetId)?.placeId;
+    effects.push(
+      `${place ? label(graph, cardTarget(place)) : "No machine"} → ${label(graph, to)} on the next deploy`,
+    );
+  }
+  if (spec.wire) {
+    const wire = graph.wires.get(spec.wire as WireId);
+    if (wire)
+      effects.push(
+        `Replace or remove ${showValue(nameOf(graph, wire.who))} · ${wire.level} on ${label(graph, wire)}`,
+      );
+  }
+  if (spec.requirements.length > 1 && !moves.has(spec.op))
+    for (const need of spec.requirements)
+      effects.push(`${need.level} on ${label(graph, need)} · ${need.op ?? "full level"}`);
+  return [...new Set(effects)];
+}
+
+export const UNCONFIRMED_JOB = "Start unconfirmed. Check Jobs before retrying.";
+
+type Origin = NonNullable<NonNullable<AskSpec["answer"]>["grants"]>[number];
+export function grantOrigin(wire: store.Wire): Origin {
+  const { id, targetKind, targetId, who, endsAt } = wire;
+  return { id, targetKind, targetId, who, endsAt, revision: fingerprint(id, wire) };
+}
+
+export function grantStatus(graph: Graph, spec: AskSpec, now: number): OpOutput<"ask.read">["grants"] {
+  const origins = spec.answer?.grants;
+  if (!origins?.length) return null;
+  const active: WireId[] = [];
+  const changed: WireId[] = [];
+  const details: string[] = [];
+  const remaining = new Set<string>();
+  for (const origin of origins) {
+    const id = origin.id as WireId;
+    const current = graph.wires.get(id);
+    if (!current) continue;
+    if (grantOrigin(current).revision !== origin.revision) changed.push(id);
+    else if (isActive(current, now)) {
+      active.push(id);
+      details.push(
+        `${showValue(nameOf(graph, current.who))} · ${permission(graph, current)} on ${label(graph, current)}`,
+      );
+    }
+  }
+  for (const origin of origins) {
+    const target =
+      origin.targetKind === "card"
+        ? cardTarget(origin.targetId as CardId)
+        : roomTarget(origin.targetId as RoomId);
+    if (target.targetKind === "card" ? !graph.cards.has(target.targetId) : !graph.rooms.has(target.targetId))
+      continue;
+    const leaves = graph.leavesOf.get(origin.who as MemberId);
+    const targets: Target[] = [target];
+    // A Room-wide grant may have covered a call on a card with its own, narrower access.
+    if (target.targetKind === "room")
+      for (const { requirement } of spec.pending) {
+        if (
+          requirement.targetKind === "card" &&
+          graph.cards.get(requirement.targetId)?.roomId === target.targetId
+        )
+          targets.push(asTarget(requirement));
+      }
+    for (const affected of targets)
+      for (const grant of effectiveAudience(graph, affected, now).grants) {
+        if (affected !== target && grant.source.on.targetKind !== "card") continue;
+        if (grant.leafId !== EVERYONE_MEMBER_ID && !leaves?.has(grant.leafId)) continue;
+        const id = grant.source.wireId;
+        if (active.includes(id)) continue;
+        const why = changed.includes(id)
+          ? "Edited separately"
+          : spec.answer?.existing?.includes(id)
+            ? "Pre-existing"
+            : "Independent";
+        remaining.add(
+          `${why} · ${showValue(nameOf(graph, grant.leafId))} retains ${source(graph, grant)} for ${label(graph, affected)}`,
+        );
+      }
+  }
+  return {
+    wireIds: origins.map((g) => g.id as WireId),
+    active,
+    details,
+    changed,
+    remaining: [...remaining],
+    endsAt: origins.every((g) => g.endsAt === origins[0]!.endsAt) ? origins[0]!.endsAt : null,
+    revoked: spec.revoked === true,
+  };
+}
+
+export function decisionDetails(
+  graph: Graph,
+  ask: store.Ask,
+  spec: AskSpec,
+  viewer: MemberId | undefined,
+  now: number,
+) {
+  const mine = viewer !== undefined && viewer === spec.answer?.by;
+  const privileged =
+    viewer !== undefined &&
+    viewer !== ask.caller &&
+    spec.requirements.every((need) => {
+      try {
+        return (
+          evaluateRule(graph, { caller: viewer, passkey: true, requirements: [need] }, now).verdict === "run"
+        );
+      } catch (error) {
+        if (error instanceof MissingError) return false;
+        throw error;
+      }
+    });
+  return {
+    effects: privileged ? (spec.effects ?? []) : [],
+    grants: mine || privileged ? grantStatus(graph, spec, now) : null,
+    job: spec.run && ask.state === "approved" ? (spec.job ?? UNCONFIRMED_JOB) : null,
+    byYou: mine,
+    scopes: spec.answer?.targetScope
+      ? { targetScope: spec.answer.targetScope, opScope: spec.answer.opScope }
+      : null,
+  };
+}
+
+function inheritedAccess(graph: Graph, id: RoomId, now: number) {
+  return effectiveAudience(graph, roomTarget(id), now).grants.map(
+    (g) => `${showValue(nameOf(graph, g.leafId))} · ${source(graph, g)}`,
+  );
+}

@@ -1,4 +1,9 @@
-import { INITIAL_CREDIT_BYTES, type SessionGrant } from "@kitshn/core/client";
+import {
+  INITIAL_CREDIT_BYTES,
+  SESSION_CLOSE,
+  STREAM_WINDOW_EXTRA,
+  type SessionGrant,
+} from "@kitshn/core/client";
 import { randomBytes } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -20,7 +25,7 @@ import {
   tarCreate,
   tarExtract,
 } from "./remote.ts";
-import { Session, dialOf, sessionKey } from "./session.ts";
+import { Session, bridgeDial, dialOf, pumpJob, relayProblem, sessionKey } from "./session.ts";
 import { runSshShim, sshShimArgs } from "./ssh-shim.ts";
 import {
   ask,
@@ -44,6 +49,7 @@ const STATE = {
     { id: "place-1", look: "place", placeId: null, capabilities: { place: { config: {} } } },
     {
       id: "web",
+      name: "Photo library",
       look: "compose",
       placeId: "place-1",
       capabilities: { workload: { config: { driver: "compose" } } },
@@ -159,7 +165,9 @@ describe("kitshn run", () => {
     expect(session?.headers).toEqual({ "cf-access-client-id": "id", "cf-access-client-secret": "secret" });
     // The client gave back the credit of every stdout byte, and ended stdin with `close` on stream 0.
     const credit = session!.frames.flatMap((frame) => (frame.channel === "credit" ? [frame.bytes] : []));
-    expect(credit.reduce((sum, bytes) => sum + bytes, 0)).toBe(input.byteLength + "bye\n".length);
+    expect(credit.reduce((sum, bytes) => sum + bytes, 0)).toBe(
+      STREAM_WINDOW_EXTRA + input.byteLength + "bye\n".length,
+    );
     const frames = session!.frames.map((frame) => frame.channel);
     expect(frames.indexOf("close")).toBeGreaterThan(frames.lastIndexOf("stdin"));
   });
@@ -233,7 +241,7 @@ describe("kitshn run", () => {
     expect(await cli(["run", "nas", "--", "ls"], () => run(null), null)).toBe(EXIT.usage);
     expect(lines.at(-1)).toContain("box (place-1), Pi (place-2)");
     expect(await cli(["run", "web", "--", "ls"], () => run(null), null)).toBe(EXIT.usage);
-    expect(lines.at(-1)).toContain("web is a compose card, not a machine. It runs on box.");
+    expect(lines.at(-1)).toContain("Photo library (web) is a compose card, not a machine. It runs on box.");
     expect(server?.calls.some((call) => call.path === "/op/exec.run")).toBe(false);
   });
 
@@ -273,16 +281,17 @@ describe("kitshn run", () => {
       },
     }));
     expect(await cli(["run", "box", "-n", "--", "nope"], (call) => machine.grant(call), machine)).toBe(127);
-    expect(lines).toContain("kitshn: the command did not start: spawn nope ENOENT");
+    expect(lines).toContain("kitshn: the command failed: spawn nope ENOENT");
   });
 
-  it("refuses --timeout without --json, which only a wait on kitshn reads", async () => {
-    for (const argv of [
+  it.each(
+    [
       ["run", "box", "--timeout", "5", "--", "ls"],
       ["run", "box", "--json", "--detach", "--timeout", "5", "--", "ls"],
       ["do", "web", "restart", "--timeout", "5"],
-    ])
-      expect(await cli(argv, () => run(null), null)).toBe(EXIT.usage);
+    ].map((argv) => ({ argv })),
+  )("refuses --timeout without a JSON wait $argv", async ({ argv }) => {
+    expect(await cli(argv, () => run(null), null)).toBe(EXIT.usage);
     expect(lines.at(-1)).toContain("--timeout goes with --json");
     expect(server!.calls).toEqual([]);
   });
@@ -448,6 +457,28 @@ describe("kitshn ssh", () => {
     expect(code).toBe(130);
     expect(op("exec.ssh")?.input).toMatchObject({ cardId: "place-1", user: "me" });
     expect(machine.sessions).toEqual([]);
+  });
+
+  it("names the install command of this machine when OpenSSH is missing", async () => {
+    // A PATH with a package manager and no OpenSSH.
+    const bin = join(dir, "bin");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "apt-get"), "#!/bin/sh\n", { mode: 0o755 });
+    const path = process.env["PATH"];
+    process.env["PATH"] = bin;
+    try {
+      const machine = fakeMachine(() => ({}));
+      const code = await cli(["ssh", "box"], () => run({}), machine);
+      expect(code).not.toBe(EXIT.ok);
+      expect(lines.join("\n")).toContain(
+        process.platform === "linux"
+          ? "\n  sudo apt-get update && sudo apt-get install -y openssh-client\n"
+          : "ssh-keygen is not on PATH",
+      );
+      expect(op("exec.ssh")).toBeUndefined();
+    } finally {
+      process.env["PATH"] = path;
+    }
   });
 
   it("with no user, logs in as the user that exec.ssh answers, with the host key in the known hosts of kitshn", async () => {
@@ -641,6 +672,7 @@ describe("kitshn forward and connect", () => {
     expect(op("ports.connect")?.input).toEqual({ cardId: "db", key: expect.any(String) });
     expect(machine.sessions[0]!.frames[0]).toEqual({ channel: "dial", stream: 1, port: 5432 });
     expect(await cli(["connect", "web"], () => run(null), null)).toBe(EXIT.usage);
+    expect(lines.at(-1)).toContain("Photo library (web) is no port card that you reach.");
   });
 });
 
@@ -651,13 +683,83 @@ describe("kitshn cp", () => {
     expect(cpEnd("C:\\data", "/home").kind).toBe("local");
     expect(cpEnd("./a:b", "/home").kind).toBe("local");
     expect(tarCreate("/srv/data")).toEqual(["tar", "-cf", "-", "-C", "/srv", "data"]);
-    expect(tarExtract("/tmp/x y")).toEqual([
-      "sh",
-      "-c",
-      'mkdir -p -- "$1" && exec tar -xf - -C "$1"',
-      "kitshn-cp",
-      "/tmp/x y",
+    expect(tarCreate("/")).toEqual(["tar", "-cf", "-", "-C", "/", "."]);
+    expect(tarExtract("/tmp/x y")).toEqual({
+      argv: ["sh", "-c", 'mkdir -p -- "$1" && exec tar -xf - -C "$1"', "kitshn-cp", "/tmp/x y"],
+    });
+  });
+
+  it("packs and unpacks Windows paths with Windows rules: spaces, backslashes and drive roots", () => {
+    const dll = "C:\\Program Files (x86)\\Halfling\\Bin\\HalflingCore.dll";
+    const bin = "C:\\Program Files (x86)\\Halfling\\Bin";
+    expect(tarCreate(dll)).toEqual(["tar", "-cf", "-", "-C", bin, "HalflingCore.dll"]);
+    expect(tarCreate("C:\\")).toEqual(["tar", "-cf", "-", "-C", "C:\\", "."]);
+    expect(tarCreate("\\\\server\\share")).toEqual(["tar", "-cf", "-", "-C", "\\\\server\\share", "."]);
+    expect(tarCreate("\\\\server\\share\\file")).toEqual([
+      "tar",
+      "-cf",
+      "-",
+      "-C",
+      "\\\\server\\share\\",
+      "file",
     ]);
+    expect(tarCreate("D:/games/save")).toEqual(["tar", "-cf", "-", "-C", "D:/games", "save"]);
+    // A relative path holds no sign of Windows: the os of the machine says it.
+    expect(tarCreate("logs\\today.txt", false)).toEqual(["tar", "-cf", "-", "-C", ".", "logs\\today.txt"]);
+    expect(tarCreate("logs\\today.txt", true)).toEqual(["tar", "-cf", "-", "-C", "logs", "today.txt"]);
+    const cmd = {
+      argv: [
+        "cmd.exe",
+        "/d",
+        "/s",
+        "/e:on",
+        "/v:on",
+        "/c",
+        "mkdir !KITSHN_CP_DIR! 2>nul & tar -xf - -C !KITSHN_CP_DIR!",
+      ],
+    };
+    const into = (folder: string) => ({ ...cmd, env: { KITSHN_CP_DIR: folder } });
+    expect(tarExtract("C:\\Users\\me\\hc cp")).toEqual(into('"C:\\Users\\me\\hc cp"'));
+    expect(tarExtract("C:/Users/me/")).toEqual(into('"C:\\Users\\me\\."'));
+    expect(tarExtract("out", true)).toEqual(into('"out"'));
+    expect(() => tarExtract('C:\\bad"dir', true)).toThrow("quotes or line breaks");
+  });
+
+  it("unpacks on a Windows machine with cmd, by the os that its daemon reports, and packs by Windows rules", async () => {
+    state = { ...STATE, places: [STATE.places[0], { placeId: "place-2", name: "win", os: "win32 x64" }] };
+    const machine = fakeMachine((input) => ({
+      ready: (session) => {
+        if ((input["argv"] as string[])[0] !== "tar") return;
+        session.send({ channel: "stdout", stream: 0, bytes: new Uint8Array(10) });
+        session.send({ channel: "exit", stream: 0, code: 0, signal: null });
+      },
+      frame: (session, frame) => {
+        if (frame.channel === "close") session.send({ channel: "exit", stream: 0, code: 0, signal: null });
+      },
+    }));
+    const copy = (from: string, to: string) => cli(["cp", from, to], (call) => machine.grant(call), machine);
+    const runs = () => server!.calls.filter((call) => call.path === "/op/exec.run").map((call) => call.input);
+    const key = expect.any(String);
+    expect(await copy("box:/srv/a", "win:incoming")).toBe(EXIT.ok);
+    expect(runs()).toEqual([
+      { cardId: "place-1", argv: tarCreate("/srv/a"), stdin: false, key },
+      { cardId: "place-2", ...tarExtract("incoming", true), stdin: true, key },
+    ]);
+    await server?.close();
+    expect(await copy("win:saves\\slot 1", "box:/srv")).toBe(EXIT.ok);
+    expect(runs()).toEqual([
+      { cardId: "place-2", argv: tarCreate("saves\\slot 1", true), stdin: false, key },
+      { cardId: "place-1", ...tarExtract("/srv"), stdin: true, key },
+    ]);
+  });
+
+  it("says why a machine side failed, rather than exiting with no word", async () => {
+    const machine = fakeMachine(() => ({
+      ready: (session) =>
+        session.send({ channel: "exit", stream: 0, code: null, signal: null, error: "spawn sh ENOENT" }),
+    }));
+    expect(await cli(["cp", "box:/srv/a", "Pi:/srv"], (call) => machine.grant(call), machine)).toBe(127);
+    expect(lines).toContain("kitshn: the command failed: spawn sh ENOENT");
   });
 
   it("copies from one machine to another through this client, with credit on both Sessions", async () => {
@@ -689,7 +791,7 @@ describe("kitshn cp", () => {
     const calls = server!.calls.filter((call) => call.path === "/op/exec.run").map((call) => call.input);
     expect(calls).toMatchObject([
       { cardId: "place-1", argv: tarCreate("/srv/data"), stdin: false },
-      { cardId: "place-2", argv: tarExtract("/backup"), stdin: true },
+      { cardId: "place-2", ...tarExtract("/backup"), stdin: true },
     ]);
   });
 });
@@ -716,7 +818,7 @@ describe("kitshn cp from this machine", () => {
     expect(readFileSync(join(out, "site/css/a.css"), "utf8")).toBe("h1{}");
     expect(op("exec.run")?.input).toMatchObject({
       cardId: "place-1",
-      argv: tarExtract("/srv/www"),
+      ...tarExtract("/srv/www"),
       stdin: true,
     });
   });
@@ -778,6 +880,60 @@ describe("kitshn logs --live", () => {
     expect(op("compose.logs_live")?.input).toMatchObject({ cardId: "web", key: expect.any(String) });
     expect(Buffer.concat(stdout).toString()).toBe("live\n");
   });
+
+  it("fails before the op mints a Pass when this caller cannot open a Session", async () => {
+    const claims = { exp: Math.floor(Date.now() / 1000) + 3600, email: "me@example.com" };
+    const token = `h.${Buffer.from(JSON.stringify(claims)).toString("base64url")}.s`;
+    // A person logged in to kitshn, but not to the sessions app of the machine.
+    const login = {
+      read: async () => ({ kitshn: token, sessions: null, passkey: null }),
+      write: async () => "memory",
+    };
+    const code = await cli(["logs", "web", "--plugin", "compose", "--live"], () => run(null), null, {
+      env: { KITSHN_TOKEN: "" },
+      login,
+    });
+    expect(code).not.toBe(EXIT.ok);
+    expect(lines.join("\n")).toContain("opening a Session needs KITSHN_TOKEN");
+    expect(op("compose.logs_live")).toBeUndefined();
+  });
+
+  it("lets cf-app logs --live run without a Session route", async () => {
+    const claims = { exp: Math.floor(Date.now() / 1000) + 3600, email: "me@example.com" };
+    const token = `h.${Buffer.from(JSON.stringify(claims)).toString("base64url")}.s`;
+    const login = {
+      read: async () => ({ kitshn: token, sessions: null, passkey: null }),
+      write: async () => "memory",
+    };
+    const seen: string[] = [];
+    const saved = globalThis.WebSocket;
+    class TailSocket extends EventTarget {
+      constructor(url: string) {
+        super();
+        seen.push(url);
+        queueMicrotask(() => {
+          this.dispatchEvent(new MessageEvent("message", { data: "edge line" }));
+          this.dispatchEvent(new Event("close"));
+        });
+      }
+      close() {}
+    }
+    globalThis.WebSocket = TailSocket as unknown as typeof WebSocket;
+    try {
+      const code = await cli(
+        ["logs", "web", "--plugin", "cf-app", "--live"],
+        () => run({ url: "wss://tail.example.com/1" }),
+        null,
+        { env: { KITSHN_TOKEN: "" }, login },
+      );
+      expect(code).toBe(EXIT.ok);
+      expect(op("cf-app.logs_live")?.input).toMatchObject({ cardId: "web" });
+      expect(seen).toEqual(["wss://tail.example.com/1"]);
+      expect(lines).toContain("edge line");
+    } finally {
+      globalThis.WebSocket = saved;
+    }
+  });
 });
 
 describe("kitshn jobs and asks", () => {
@@ -797,12 +953,12 @@ describe("kitshn jobs and asks", () => {
     expect(await cli(["jobs", "box"], () => run({ jobs: rows }), null)).toBe(EXIT.ok);
     expect(op("jobs.list")?.input).toEqual({ cardId: "place-1" });
     expect(lines).toEqual([
-      "j1  run  ended exit 0  ana  1970-01-01T00:00:00.000Z  ls",
-      "j2  ssh  running  bob  1970-01-01T00:00:00.000Z",
+      "ls  run  ended exit 0  ana  1970-01-01T00:00:00.000Z  j1",
+      "ssh  running  bob  1970-01-01T00:00:00.000Z  j2",
     ]);
     lines = [];
     expect(await cli(["jobs", "box", "--json"], () => run({ jobs: rows }), null)).toBe(EXIT.ok);
-    expect(JSON.parse(lines[0]!)).toEqual(rows);
+    expect(lines).toEqual([JSON.stringify(rows)]);
     expect(await cli(["jobs", "stop", "box", "j1", "--intent", "stuck"], () => run(null), null)).toBe(
       EXIT.ok,
     );
@@ -823,10 +979,24 @@ describe("kitshn jobs and asks", () => {
   });
 
   it("lists your Asks and the Asks that you answer", async () => {
-    const one = { id: "a1", op: "exec.run", text: "run ls on box", callerName: "bob", approverName: "ana" };
+    const one = {
+      id: "a1",
+      op: "exec.run",
+      text: "run ls on box",
+      effects: ["Start a detached Job"],
+      callerName: "bob",
+      approverName: "ana",
+    };
     state = { ...STATE, asksToAnswer: [one] };
     expect(await cli(["asks"], () => run(null), null)).toBe(EXIT.ok);
-    expect(lines).toEqual(["Your Asks: none", "To answer:", "  a1  exec.run  run ls on box  (bob → ana)"]);
+    expect(lines).toEqual([
+      "Your Asks: none",
+      "To answer:",
+      "  bob → ana  run ls on box  exec.run  a1\n    · Start a detached Job",
+    ]);
+    lines = [];
+    expect(await cli(["asks", "--json"], () => run(null), null)).toBe(EXIT.ok);
+    expect(lines).toEqual([JSON.stringify({ myAsks: [], asksToAnswer: [one] })]);
   });
 
   it("reads the output of a Job from its offsets until it ends", async () => {
@@ -950,7 +1120,11 @@ describe("kitshn login", () => {
 
   it("logs in to the kitshn host, the sessions app of any machine and the passkey route", async () => {
     const store = memory();
-    const { code, urls, opened, sleeps, origin } = await login(["--passkey"], STATE, store);
+    const { code, urls, opened, sleeps, origin } = await login(
+      ["--passkey"],
+      { ...STATE, viewer: { memberId: "m1", name: "Ana" } },
+      store,
+    );
     const expectedUrl = `${origin}/op/passkey/cli?code=h1`;
     expect(code).toBe(EXIT.ok);
     expect(urls).toEqual([`${origin}/`, "https://kitshn-s-place-1.example.com/"]);
@@ -971,7 +1145,7 @@ describe("kitshn login", () => {
     expect(opened).toEqual([expectedUrl]);
     expect(sleeps).toHaveLength(2);
     expect(store.tokens.get(origin)).toEqual({ kitshn: live, sessions: live, passkey: passkeyToken });
-    expect(lines.at(-1)).toContain("as me@example.com");
+    expect(lines.at(-1)).toContain("as Ana (me@example.com)");
     expect(lines.at(-1)).toContain("Passkey sign-in valid for about ");
   });
 
@@ -1156,12 +1330,75 @@ describe("kitshn login", () => {
 });
 
 describe("Session", () => {
-  it("rejects a write that waits for credit once its stream ends here", async () => {
-    const machine = fakeMachine(() => ({}));
+  async function openOn(machine: FakeMachine) {
     const key = await sessionKey();
     const reply = machine.grant({ input: { cardId: "place-1", key: key.thumbprint } } as unknown as Recorded);
     const grant = (reply.json as { data: SessionGrant }).data;
-    const session = await Session.open(grant, key, { kind: "direct", headers: {} }, machine.open);
+    return Session.open(grant, key, { kind: "direct", headers: {} }, machine.open);
+  }
+
+  it("widens stream 0 and each dial stream to STREAM_WINDOW_BYTES with one credit, after the dial", async () => {
+    const machine = fakeMachine(() => ({
+      frame(session, frame) {
+        if (frame.channel === "credit" && frame.stream === 0)
+          session.send({ channel: "exit", stream: 0, code: 0, signal: null });
+      },
+    }));
+    const session = await openOn(machine);
+    const [fake] = machine.sessions;
+    const socket = { write() {}, end() {}, destroy() {}, pause() {}, resume() {}, on() {} };
+    const stream = bridgeDial(session, socket, 22, () => {});
+    expect(fake!.frames.slice(0, 2)).toEqual([
+      { channel: "dial", stream, port: 22 },
+      { channel: "credit", stream, bytes: STREAM_WINDOW_EXTRA },
+    ]);
+    expect(await pumpJob(session, { stdout: () => {}, stderr: () => {}, stdin: null })).toEqual({
+      code: 0,
+      signal: null,
+    });
+    expect(fake!.frames[2]).toEqual({ channel: "credit", stream: 0, bytes: STREAM_WINDOW_EXTRA });
+  });
+
+  it("fails the Job and closes the Session, with no close of stdin, when the stdin source fails", async () => {
+    // The machine waits for the rest of the bundle, as `receiveBundle` does.
+    const machine = fakeMachine(() => ({}));
+    const session = await openOn(machine);
+    const [fake] = machine.sessions;
+    async function* bundle(): AsyncIterable<Uint8Array> {
+      yield new TextEncoder().encode('{"env":{}}\n');
+      throw new Error("tar could not pack the bundle.");
+    }
+    await expect(pumpJob(session, { stdout: () => {}, stderr: () => {}, stdin: bundle() })).rejects.toThrow(
+      "tar could not pack the bundle.",
+    );
+    expect(await session.ended).toEqual({ code: SESSION_CLOSE.ended, reason: "the local input failed" });
+    expect(fake!.frames.some((frame) => frame.channel === "stdin")).toBe(true);
+    expect(fake!.frames.some((frame) => frame.channel === "close" && frame.stream === 0)).toBe(false);
+  });
+
+  it("keeps a credit that comes before its stream has a handler, and never sends past the credit", async () => {
+    const machine = fakeMachine(() => ({
+      ready: (session) => session.send({ channel: "credit", stream: 0, bytes: 10 }),
+    }));
+    const session = await openOn(machine);
+    const [fake] = machine.sessions;
+    // The machine sends its credit a moment after ready, before this client reads stream 0.
+    await new Promise((done) => setTimeout(done, 20));
+    session.on(0, () => {});
+    // The first window and the early credit go out at once; one byte more waits for credit.
+    const writing = session.write(0, new Uint8Array(INITIAL_CREDIT_BYTES + 11));
+    const sent = () =>
+      fake!.frames.reduce((sum, frame) => sum + (frame.channel === "stdin" ? frame.bytes.byteLength : 0), 0);
+    await until(() => (sent() === INITIAL_CREDIT_BYTES + 10 ? true : null), "the stdin");
+    await new Promise((done) => setTimeout(done, 20));
+    expect(sent()).toBe(INITIAL_CREDIT_BYTES + 10);
+    session.close();
+    await expect(writing).rejects.toThrow("the Session closed");
+  });
+
+  it("rejects a write that waits for credit once its stream ends here", async () => {
+    const machine = fakeMachine(() => ({}));
+    const session = await openOn(machine);
     session.on(1, () => {});
     const writing = session.write(1, new Uint8Array(INITIAL_CREDIT_BYTES + 1));
     session.off(1);
@@ -1171,16 +1408,151 @@ describe("Session", () => {
 });
 
 describe("Session routes", () => {
-  it("dials direct, or through the link socket of the daemon by the place card", () => {
-    const grant = { direct: "wss://kitshn-s-place-1.example.com/session?pass=abc", placeId: "place-1" };
-    expect(dialOf(grant, { kind: "direct", headers: { a: "b" } })).toEqual({
+  it("dials direct, through the link socket of the daemon by the place card, or the deploy relay of the server", async () => {
+    const grant = {
+      pass: "a+b",
+      direct: "wss://kitshn-s-place-1.example.com/session?pass=a%2Bb",
+      placeId: "place-1",
+    };
+    expect(await dialOf(grant, { kind: "direct", headers: { a: "b" } })).toEqual({
       url: grant.direct,
       headers: { a: "b" },
     });
-    expect(dialOf(grant, { kind: "link", socket: "/run/kitshn-plugins/link.sock" })).toEqual({
-      url: "ws+unix:///run/kitshn-plugins/link.sock:/place-1/session?pass=abc",
+    expect(await dialOf(grant, { kind: "link", socket: "/run/kitshn-plugins/link.sock" })).toEqual({
+      url: "ws+unix:///run/kitshn-plugins/link.sock:/place-1/session?pass=a%2Bb",
       headers: {},
     });
+    const credentials = async () => ({ authorization: "Bearer jwt" });
+    // The origin of `--server`, which the OIDC token names as its audience; `ws:` only for a local `http:` server.
+    expect(await dialOf(grant, { kind: "relay", server: "https://kit.example.com/x", credentials })).toEqual({
+      url: "wss://kit.example.com/deploy/session?pass=a%2Bb",
+      headers: { authorization: "Bearer jwt" },
+    });
+    expect((await dialOf(grant, { kind: "relay", server: "http://127.0.0.1:8787", credentials })).url).toBe(
+      "ws://127.0.0.1:8787/deploy/session?pass=a%2Bb",
+    );
+  });
+});
+
+describe("Sessions of a GitHub Actions run", () => {
+  /** The CLI in GitHub Actions: no service token, an OIDC token from the fake, and a fake relay at `probe`. */
+  async function inActions(argv: readonly string[], machine: FakeMachine, probe: Reply) {
+    server = await fakeKitshn((call) =>
+      call.path === "/token"
+        ? { json: { value: "gh-jwt" } }
+        : call.path === "/deploy/op/state.read"
+          ? run(state)
+          : call.path === "/deploy/op/exec.run"
+            ? machine.grant(call)
+            : call.path === "/deploy/session"
+              ? probe
+              : refuse(`unexpected ${call.path}`),
+    );
+    return runCli(argv, {
+      env: {
+        KITSHN_SERVER: server.url,
+        GITHUB_ACTIONS: "true",
+        ACTIONS_ID_TOKEN_REQUEST_URL: `${server.url}/token?api-version=2.0`,
+        ACTIONS_ID_TOKEN_REQUEST_TOKEN: "request",
+      },
+      cwd: dir,
+      out: (line) => lines.push(line),
+      err: (line) => lines.push(line),
+      write: (bytes) => void stdout.push(Buffer.from(bytes)),
+      writeErr: (bytes) => void stderr.push(Buffer.from(bytes)),
+      openSocket: machine.open,
+      input: () => chunks(),
+    });
+  }
+
+  it("opens the Session through /deploy/session of the server, with the OIDC token of its origin", async () => {
+    const machine = fakeMachine(echoJob(0));
+    const code = await inActions(["run", "box", "--", "cat", "-"], machine, refuse("unused"));
+    expect(code).toBe(0);
+    const [session] = machine.sessions;
+    expect(session?.url).toMatch(/^ws:\/\/127\.0\.0\.1:\d+\/deploy\/session\?pass=[\w-]{43}$/);
+    expect(new URL(session!.url).host).toBe(new URL(server!.url).host);
+    expect(session?.headers).toEqual({ authorization: "Bearer gh-jwt" });
+    const minted = server!.calls.filter((call) => call.path === "/token");
+    expect(minted.map((call) => call.query.get("audience"))).toContain(new URL(server!.url).origin);
+  });
+
+  it("says why the relay did not open the Session: the machine, or the refusal of kitshn", async () => {
+    // A dial that never upgrades, as Node reports it: 1006 and no status.
+    const failing = (): FakeMachine => {
+      const machine = fakeMachine(echoJob(0));
+      return {
+        ...machine,
+        open: (_url, _headers, events) => {
+          setImmediate(() => events.closed(1006, ""));
+          return { send: () => {}, close: () => {} };
+        },
+      };
+    };
+    const offline = {
+      json: { ok: false, error: { code: "refused", message: "Expected a WebSocket." } },
+      status: 426,
+    };
+    expect(await inActions(["run", "box", "--", "ls"], failing(), offline)).toBe(EXIT.remote);
+    expect(lines.at(-1)).toContain(
+      "kitshn admitted this run and its Pass, but the session host of place-1 did not take the Session",
+    );
+    const probe = server!.calls.find((call) => call.path === "/deploy/session");
+    expect(probe?.headers.authorization).toBe("Bearer gh-jwt");
+    expect(probe?.query.get("pass")).toMatch(/^[\w-]{43}$/);
+    await server?.close();
+    const blocked = {
+      json: { ok: false, error: { code: "refused", message: "A pull request run waits for an owner." } },
+      status: 403,
+    };
+    expect(await inActions(["run", "box", "--", "ls"], failing(), blocked)).toBe(EXIT.remote);
+    expect(lines.at(-1)).toContain(
+      "kitshn refused the Session relay (HTTP 403): A pull request run waits for an owner.",
+    );
+    await server?.close();
+    const spent = {
+      json: { ok: false, error: { code: "refused", message: "No such Pass for you." } },
+      status: 404,
+    };
+    expect(await inActions(["run", "box", "--", "ls"], failing(), spent)).toBe(EXIT.remote);
+    expect(lines.at(-1)).toContain("A Pass lives 60 s and opens one Session");
+    await server?.close();
+    // An older Worker without `/deploy/session` answers a non-JSON HTML 404 or redirect, or the probe fails to connect.
+    expect(
+      await relayProblem(
+        "wss://kit.example.com/deploy/session?pass=p",
+        { authorization: "Bearer gh-jwt" },
+        async () => new Response("<html>not found</html>", { status: 404 }),
+        "place-1",
+      ),
+    ).toContain("has no Session relay for GitHub Actions (HTTP 404)");
+    expect(
+      await relayProblem(
+        "wss://kit.example.com/deploy/session?pass=p",
+        { authorization: "Bearer gh-jwt" },
+        async () => {
+          throw new Error("connection reset");
+        },
+        "place-1",
+      ),
+    ).toBe("kit.example.com does not answer (Error: connection reset).");
+    // A drop after `nonce` already upgraded, so the CLI does not probe a spent Pass.
+    const dropAfterNonce = (): FakeMachine => {
+      const machine = fakeMachine(echoJob(0));
+      return {
+        ...machine,
+        open: (_url, _headers, events) => {
+          setImmediate(() => {
+            events.text(JSON.stringify({ type: "nonce", nonce: "n1" }));
+            events.closed(1006, "");
+          });
+          return { send: () => {}, close: () => {} };
+        },
+      };
+    };
+    expect(await inActions(["run", "box", "--", "ls"], dropAfterNonce(), spent)).toBe(EXIT.remote);
+    expect(server!.calls.some((call) => call.path === "/deploy/session")).toBe(false);
+    expect(lines.at(-1)).toContain("the Session closed (1006).");
   });
 });
 
@@ -1251,11 +1623,13 @@ describe("kitshn stats", () => {
   it("reads a machine by name with place.stats, and a Compose card with compose.stats", async () => {
     expect(await cli(["stats", "box", "--window", "1h"], answer, null)).toBe(EXIT.ok);
     expect(op("place.stats")?.input).toEqual({ cardId: "place-1", window: "1h" });
+    expect(lines[0]).toBe("box (place-1), last 1h (one point per 1m)");
     expect(lines.join("\n")).toContain("peak 80.0% of 4 cores");
     lines = [];
     expect(await cli(["stats", "web"], answer, null)).toBe(EXIT.ok);
     expect(op("compose.stats")?.input).toEqual({ cardId: "web", window: "6h" });
     const text = lines.join("\n");
+    expect(lines[0]).toBe("Photo library (web), last 6h (one point per 3m)");
     expect(text).toContain("Health  oom-killed (app)");
     expect(text).toContain("Preview cap  1 CPU and 256 MiB for all previews of web (compose-divided)");
     expect(text).toContain("Warning  This darwin machine has no cgroup v2.");

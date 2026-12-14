@@ -2,6 +2,8 @@
 // Events carry ids only: a tab reads the details through `/op`, `/api/state` or the Ask API, which check access.
 // `job.updated` also carries the job kind and its progress line, so a tab can draw the badge of a card it shows.
 import type { AskId, CardHealth, ChangeId, MemberId, PlaceLive } from "@kitshn/core";
+import { jobExecution, type Execution, type ExecutionOrigin } from "@kitshn/core";
+import type { Job } from "../db/store.ts";
 import type { JobKind, JobState } from "../db/schema.ts";
 
 export type LiveEvent =
@@ -46,3 +48,43 @@ export const jobAudience = (job: {
   readonly cardId: string | null;
   readonly caller: string;
 }): Broadcast["to"] => (job.cardId === null ? [job.caller as MemberId] : { card: job.cardId });
+
+export type ExecutionCause = Pick<Execution, "parentExecutionId" | "commandId">;
+
+/** Freeze the originating attempt before a retry can change the delivery's current owner. */
+export function deliveryCause(sql: SqlStorage, deliveryId: string): ExecutionCause {
+  const [row] = sql
+    .exec<{ command_id: string | null; attempt: number }>(
+      "SELECT command_id, attempt FROM deliveries WHERE id = ?",
+      deliveryId,
+    )
+    .toArray();
+  return {
+    commandId: row?.command_id ?? null,
+    parentExecutionId: row ? deliveryExecutionId(deliveryId, row.attempt) : null,
+  };
+}
+
+export const deliveryExecutionId = (deliveryId: string, attempt: number) => `${deliveryId}:${attempt}`;
+
+export function jobCause(job: Job): ExecutionCause {
+  return { commandId: jobExecution(job).commandId, parentExecutionId: job.id };
+}
+
+export function executionContext(
+  sql: SqlStorage,
+  caller: {
+    readonly cause?: { readonly deliveryId: string } & Partial<ExecutionCause>;
+    readonly commandId?: string;
+  },
+  origin?: ExecutionOrigin,
+) {
+  const cause = caller.cause;
+  const parent =
+    cause === undefined ? null : cause.parentExecutionId ? cause : deliveryCause(sql, cause.deliveryId);
+  return {
+    origin: origin ?? (cause ? "event" : "request"),
+    commandId: caller.commandId ?? parent?.commandId ?? null,
+    parentExecutionId: parent?.parentExecutionId ?? null,
+  };
+}

@@ -1,14 +1,12 @@
 // The `localhost` machine plugin: shares a local server (`local-port` card) through a temporary tunnel exposure.
 // The card goes offline while nothing listens on the port and comes back when the server starts again.
 import type { CardId } from "@kitshn/core/client";
-import { Schema } from "effect";
 import { connect } from "node:net";
 import { join } from "node:path";
 import type { MachinePlugin } from "../plugin.ts";
 import type { Exposure } from "../protocol.ts";
-import { Hostname, Port, cardOf, decode, readJson, writeJson } from "./common.ts";
-
-const ShareInput = Schema.Struct({ hostname: Hostname, port: Port });
+import { cardOf, decode, readJson, writeJson } from "./common.ts";
+import { ShareInput } from "../driver-contracts.ts";
 
 interface Shared {
   readonly cardId: CardId;

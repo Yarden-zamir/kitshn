@@ -4,7 +4,7 @@ import type { CardId } from "@kitshn/core/client";
 import type { RecipeList } from "@kitshn/edge/reads";
 import type { EnvSchema, RecipeSnapshot, StoredRecipe } from "@kitshn/edge/store-env";
 import { isRecord } from "../lib/kernel.ts";
-import { pluginData } from "../lib/op.ts";
+import { pluginData } from "../lib/plugin-op.ts";
 import { callPluginOpWithPasskey } from "../lib/op-passkey.ts";
 
 export type RecipeRef = { readonly cardId: CardId } | { readonly repoId: string } | { readonly repo: string };

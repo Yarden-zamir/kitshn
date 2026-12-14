@@ -10,23 +10,16 @@ import {
   type Card,
   type CardId,
   type Graph,
+  type Organization,
   type Room,
   type RoomId,
   type Target,
   type Wire,
   type WireId,
 } from "@kitshn/core/client";
-import { applyCall, kernelCall, localRefusal, publicCalls, wireSetInput } from "./apply.ts";
+import { applyCall, localRefusal, publicCalls, wireSetInput } from "./apply.ts";
 import { CELL_H, CELL_W, HEAD, cellOrigin, spanPx } from "./grid.ts";
-import {
-  diffWidens,
-  kernelGate,
-  tierDiff,
-  worstGate,
-  type Gate,
-  type GateOptions,
-  type TierDiff,
-} from "./impact.ts";
+import { diffWidens, tierDiff, type Gate, type GateOptions, type TierDiff } from "./impact.ts";
 import {
   PRIVATE_ROOM_ID,
   cardsInside,
@@ -36,7 +29,8 @@ import {
   type RoomBox,
 } from "./model.ts";
 import type { Call, RoomsSnapshot } from "./source.ts";
-import { moveCards, type RoomsStore } from "./store.ts";
+import type { RoomsStore } from "./store.ts";
+import { movesOf, organize, organizeGate, organizedGraph } from "./organize.ts";
 
 export type WireFields = Omit<Wire, "id" | "targetKind" | "targetId">;
 
@@ -259,6 +253,8 @@ export interface PlacedGrid {
   readonly y: number;
   readonly items: readonly GridItem[];
   readonly roomId: RoomId;
+  /** The grid of the open Folder window, which floats over the Rooms: the window never hides its own tiles. */
+  readonly onTop?: boolean;
 }
 export interface WorldRect {
   readonly left: number;
@@ -271,18 +267,43 @@ const touches = (a: WorldRect, b: WorldRect) =>
   a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
 
 /**
- * The top-level Rooms that a marquee selects: it touches the Room head, the band where the title tab straddles the top
- * border. A marquee that holds the whole Room touches its head too.
+ * Whether `shape` shows in the marquee `rect`: it touches the marquee somewhere outside `cover`, the open Folder window
+ * that floats over the Rooms. A part under the window is out of sight, so it never counts.
  */
-export function roomsInRect(boxes: readonly RoomBox[], rect: WorldRect): RoomId[] {
+function seenIn(shape: WorldRect, rect: WorldRect, cover: WorldRect | null): boolean {
+  if (!touches(shape, rect)) return false;
+  if (cover === null) return true;
+  const left = Math.max(shape.left, rect.left);
+  const top = Math.max(shape.top, rect.top);
+  const right = Math.min(shape.right, rect.right);
+  const bottom = Math.min(shape.bottom, rect.bottom);
+  return left < cover.left || right > cover.right || top < cover.top || bottom > cover.bottom;
+}
+
+/**
+ * The top-level Rooms that a marquee selects: it touches the Room head, the band where the title tab straddles the top
+ * border. A marquee that holds the whole Room touches its head too. `cover`: the open Folder window over the Rooms.
+ */
+export function roomsInRect(
+  boxes: readonly RoomBox[],
+  rect: WorldRect,
+  cover: WorldRect | null = null,
+): RoomId[] {
   return boxes.flatMap((box) => {
     const head = { left: box.x, top: box.y - HEAD, right: box.x + box.width, bottom: box.y + HEAD };
-    return touches(head, rect) ? [box.room.id] : [];
+    return seenIn(head, rect, cover) ? [box.room.id] : [];
   });
 }
 
-/** The card tiles that a marquee touches, on the logical grid (never DOM boxes, as every hit test of the map). */
-export function cardsInRect(grids: readonly PlacedGrid[], rect: WorldRect): CardId[] {
+/**
+ * The card tiles that a marquee touches, on the logical grid (never DOM boxes, as every hit test of the map).
+ * `cover`: the open Folder window, which hides the tiles of the Rooms under it but not its own (`PlacedGrid.onTop`).
+ */
+export function cardsInRect(
+  grids: readonly PlacedGrid[],
+  rect: WorldRect,
+  cover: WorldRect | null = null,
+): CardId[] {
   return grids.flatMap((grid) =>
     grid.items.flatMap((item) => {
       if (item.kind !== "card") return [];
@@ -295,7 +316,7 @@ export function cardsInRect(grids: readonly PlacedGrid[], rect: WorldRect): Card
         right: left + spanPx(item.rect.w, CELL_W),
         bottom: top + spanPx(item.rect.h, CELL_H),
       };
-      return touches(tile, rect) ? [item.card.id] : [];
+      return seenIn(tile, rect, grid.onTop === true ? null : cover) ? [item.card.id] : [];
     }),
   );
 }
@@ -304,23 +325,34 @@ export function cardsInRect(grids: readonly PlacedGrid[], rect: WorldRect): Card
 
 const plural = (count: number, one: string, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
 
-/** Grants `fields` on each card as a new direct Wire. */
-export async function grantAll(store: RoomsStore, cardIds: readonly CardId[], fields: WireFields) {
-  for (const cardId of cardIds) {
-    const set = await store.run("wire.set", wireSetInput(cardTarget(cardId), null, fields));
-    if (!set.ok) return false;
-  }
-  store.setNotice(`Granted the Wire on ${plural(cardIds.length, "card")}.`);
-  return true;
+/** Grants `fields` on each card as a new direct Wire: one pending access change on every card until the last lands. */
+export function grantAll(store: RoomsStore, cardIds: readonly CardId[], fields: WireFields) {
+  const steps = cardIds.map(
+    (cardId) => ({ kind: "access", target: cardTarget(cardId), who: fields.who }) as const,
+  );
+  return store.trackAction(steps, async (tracked) => {
+    for (const cardId of cardIds) {
+      const set = await tracked.run("wire.set", wireSetInput(cardTarget(cardId), null, fields));
+      if (!set.ok) return false;
+    }
+    tracked.setNotice(`Granted the Wire on ${plural(cardIds.length, "card")}.`);
+    return true;
+  });
 }
 
-/** Revokes every Wire of a shared grant. */
-export async function revokeAll(store: RoomsStore, wires: readonly Wire[]) {
-  for (const wire of wires) {
-    const deleted = await store.run("wire.delete", { wireId: wire.id });
-    if (!deleted.ok) return false;
-  }
-  return true;
+const targetOf = (wire: Wire): Target =>
+  wire.targetKind === "room" ? roomTarget(wire.targetId as RoomId) : cardTarget(wire.targetId as CardId);
+
+/** Revokes every Wire of a shared grant: one pending access change on every target until the last lands. */
+export function revokeAll(store: RoomsStore, wires: readonly Wire[]) {
+  const steps = wires.map((wire) => ({ kind: "access", target: targetOf(wire), who: wire.who }) as const);
+  return store.trackAction(steps, async (tracked) => {
+    for (const wire of wires) {
+      const deleted = await tracked.run("wire.delete", { wireId: wire.id });
+      if (!deleted.ok) return false;
+    }
+    return true;
+  });
 }
 
 /** The Wires that a new Room starts with: the shared direct Wires of its cards, then the taken ones, once each. */
@@ -331,43 +363,20 @@ function newRoomWires(grants: readonly SharedWire[], taken: readonly WireFields[
   return [...byKey.values()];
 }
 
-/**
- * Extract: a new top-level Room, then every card moves in. With `withWires` (Promote Wires → Room) the shared direct
- * Wires go onto the Room first and their per-card copies go last, so no card loses a grant on the way. `taken`: more
- * Wires for the new Room, such as copies of the Wires of the Room that the cards leave.
- */
-export async function extractToRoom(
-  store: RoomsStore,
-  graph: Graph,
+export function extraction(
   plan: RoomPlan,
   name: string,
   withWires: boolean,
   taken: readonly WireFields[] = [],
-): Promise<RoomId | null> {
-  const created = await store.run("room.create", { name, parentRoomId: null });
-  if (!created.ok) return null;
-  const roomId = created.data.roomId;
+): Organization {
   const grants = withWires ? plan.grants : [];
-  for (const fields of newRoomWires(grants, taken)) {
-    const set = await store.run("wire.set", wireSetInput(roomTarget(roomId), null, fields));
-    if (!set.ok) return roomId;
-  }
-  const moved = await moveCards(store, graph, plan.cards, roomId);
-  if (!moved.ok) return roomId;
-  if (
-    !(await revokeAll(
-      store,
-      grants.flatMap((group) => group.wires),
-    ))
-  )
-    return roomId;
-  store.setNotice(
-    `Made ${name} with ${plural(plan.cards.length, "card")}` +
-      (grants.length + taken.length > 0
-        ? ` and ${plural(newRoomWires(grants, taken).length, "Wire")} on the Room.`
-        : "."),
-  );
-  return roomId;
+  return {
+    name,
+    parentRoomId: null,
+    cards: movesOf(plan.cards),
+    wires: newRoomWires(grants, taken),
+    promoteWireIds: grants.flatMap((group) => group.wires.map((wire) => wire.id)),
+  };
 }
 
 /**
@@ -446,21 +455,19 @@ export async function hoistToParent(
   return false;
 }
 
-/** Group into Folder: a new Folder in the Room that holds every card, then the cards move in. */
 export async function groupIntoFolder(
   store: RoomsStore,
+  snapshot: RoomsSnapshot,
   graph: Graph,
   cards: readonly Card[],
   name: string,
+  now: number,
+  options?: GateOptions,
 ): Promise<RoomId | null> {
   const room = commonRoom(graph, cards);
   if (room === null) throw new Error("groupIntoFolder: the cards are not in one top-level Room");
-  const created = await store.run("room.create", { name, parentRoomId: room.id });
-  if (!created.ok) return null;
-  const folderId = created.data.roomId;
-  if ((await moveCards(store, graph, cards, folderId)).ok)
-    store.setNotice(`Grouped ${plural(cards.length, "card")} into ${name}.`);
-  return folderId;
+  const input = { name, parentRoomId: room.id, cards: movesOf(cards), wires: [], promoteWireIds: [] };
+  return organize(store, input, { gate: organizeGate(graph, snapshot, input, now, options) });
 }
 
 /** "Make public" or "Turn public off" (`publicCalls`) on each card, in one batch. */
@@ -522,8 +529,8 @@ export function cardHoist(
   };
 }
 
-/** The id of the Room that a New Room preview makes. The Worker picks the real one. */
-const PREVIEW_ROOM = "preview:new-room" as RoomId;
+/** The id of the Room that a New Room preview or gate makes. The Worker picks the real one. */
+export const PREVIEW_ROOM = "preview:new-room" as RoomId;
 
 /** A new Room made from one card. */
 export interface CardRoom {
@@ -534,8 +541,7 @@ export interface CardRoom {
   readonly taken: readonly WireFields[];
   /** The new Room as the preview shows it. */
   readonly room: Room;
-  /** The calls in the order that they run: the Room, its Wires, the move, then the Wires that leave the card. */
-  readonly calls: readonly Call[];
+  readonly input: Organization;
   /** The matrix of the card after the new Room. */
   readonly diff: TierDiff;
 }
@@ -555,37 +561,17 @@ export function cardRoom(
   );
   const taken = takeable.filter((wire) => takenIds.has(wire.id)).map(fieldsOf);
   const room: Room = { id: PREVIEW_ROOM, parentRoomId: null, name };
-  const calls: Call[] = [
-    { name: "room.create", input: { name, parentRoomId: null } },
-    ...newRoomWires(plan.grants, taken).map((fields): Call => ({
-      name: "wire.set",
-      input: wireSetInput(roomTarget(room.id), null, fields),
-    })),
-    { name: "card.move", input: { cardId: card.id, toRoomId: room.id } },
-    ...plan.grants.flatMap((group) =>
-      group.wires.map((wire): Call => ({ name: "wire.delete", input: { wireId: wire.id } })),
-    ),
-  ];
-  const after = graphAfter(snapshot, calls, (index) => (index === 0 ? room.id : `preview-wire-${index}`));
-  return { plan, takeable, taken, room, calls, diff: tierDiff(graph, after, [card], now) };
+  const input = extraction(plan, name, true, taken);
+  const after = buildGraph(
+    organizedGraph(snapshot.graph, { ...input, folders: [], remove: input.promoteWireIds }, room.id),
+  );
+  return { plan, takeable, taken, room, input, diff: tierDiff(graph, after, [card], now) };
 }
 
-/** The kernel form of a `Call`, for the gate of the one rule. */
-
-/**
- * The gate of a new Room from one card: the worst gate of all its calls, so a run never stops halfway and leaves an
- * empty Room. The calls after `room.create` are checked on the map that holds the new Room.
- */
-export function cardRoomGate(
+export const cardRoomGate = (
   snapshot: RoomsSnapshot,
   graph: Graph,
   made: CardRoom,
   now: number,
   options?: GateOptions,
-): Gate {
-  const [create, ...rest] = made.calls;
-  if (create === undefined) throw new Error("cardRoomGate: a new Room with no call");
-  const withRoom = buildGraph(applyCall(snapshot, create, made.room.id).graph);
-  const gate = (on: Graph, call: Call) => kernelGate(on, snapshot.viewer, kernelCall(call), now, options);
-  return worstGate([gate(graph, create), ...rest.map((call) => gate(withRoom, call))]);
-}
+): Gate => organizeGate(graph, snapshot, made.input, now, options);

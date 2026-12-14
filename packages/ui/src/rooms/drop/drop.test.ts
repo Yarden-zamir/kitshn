@@ -649,6 +649,7 @@ describe("external plugins", () => {
           connected: true,
           protocol: "v3" as const,
           version: "3",
+          os: "linux x64",
           plugins: [
             {
               name: "blender",

@@ -48,7 +48,7 @@ const rules = /* @__NO_SIDE_EFFECTS__ */ (
 export const CAPABILITY_RULES: { readonly [K in BuiltInCapability]: CapabilityRules } = {
   workload: rules({
     conflictsWith: ["place", "zone"],
-    ops: ["card.create", "card.set_capability", "deploy.*"],
+    ops: ["card.create", "card.set_capability", "deploy.*", "release.*"],
     externalSync: true,
   }),
   place: rules({
@@ -70,7 +70,7 @@ export const CAPABILITY_RULES: { readonly [K in BuiltInCapability]: CapabilityRu
   // The ops that rewrite or move its data; the runtime ops (`site.kv_set`, ...) stay open to op buttons.
   data: rules({
     requires: ["workload"],
-    ops: ["site.configure", "site.import", "site.export", "site.sql"],
+    ops: ["release.activate", "site.configure", "site.import", "site.export", "site.sql"],
     externalSync: true,
   }),
   hooks: rules({ ops: [], externalSync: false }),

@@ -4,7 +4,8 @@
 // too) and exit code, its output in the Session viewer, and Attach and Stop where the viewer may use them.
 import type { Card, CardId, Graph, JobId, JobView, MemberId } from "@kitshn/core/client";
 import { useState, type ReactNode } from "react";
-import { resultNotice, type PluginOpResult } from "../lib/op.ts";
+import type { PluginOpResult } from "../lib/op.ts";
+import { resultNotice } from "../lib/plugin-op.ts";
 import { grantOf, type StreamSource } from "../lib/stream.ts";
 import { messageOf, useLoad, when } from "../panels/load.tsx";
 import { Button } from "../primitives/Button.tsx";
@@ -28,7 +29,7 @@ import {
   type ParamDrafts,
   type RunAction,
 } from "./actions.ts";
-import { cardFace } from "./face.ts";
+import { cardTitle, memberName } from "./face.ts";
 import { ALLOW, type Gate, type GateOptions } from "./impact.ts";
 import {
   LOST_TEXT,
@@ -110,7 +111,7 @@ export function CardActions(props: CardActionsProps) {
   const scheduled = all.some((action) => action.schedule !== null || action.trigger !== null);
   const rows = useLoad(
     async () => (scheduled ? schedules(card.id) : null),
-    `${card.id} ${refreshKey} ${scheduled}`,
+    `${card.id} ${card.capabilities.actions?.version} ${refreshKey} ${scheduled}`,
   );
   if (shown.length === 0 && hiddenAuto.length === 0) return null;
 
@@ -213,15 +214,12 @@ function ActionDetails({
 }: {
   readonly action: CardAction;
   readonly graph: Graph;
-  /** The schedule row of the Action; null before it loads, on an older Worker, or for an Action with no schedule. */
+  /** The schedule row of the Action; null before it loads, or for an Action with no schedule. */
   readonly view: ActionSchedule | null;
 }) {
   const notify = notifyText(action.notify);
   const ranAt = view?.lastOutcome === "started" || view?.lastOutcome === "failed" ? view.lastRunAt : null;
-  const stores = action.secrets.map((storeId) => {
-    const store = graph.cards.get(storeId);
-    return store === undefined ? storeId : cardFace(store).title;
-  });
+  const stores = action.secrets.map((storeId) => cardTitle(graph, storeId));
   return (
     <div className="ops-item-main">
       {(action.schedule !== null || notify !== null) && (
@@ -473,7 +471,7 @@ function JobRow({
           {exit !== null && <Tag tone={job.exitCode === 0 ? "green" : "coral"}>{exit}</Tag>}
         </span>
         <span className="muted ops-meta">
-          {when(job.createdAt)} · {job.callerName}
+          {when(job.createdAt)} · {memberName(graph, job.caller, job.callerName)}
         </span>
         {job.summary !== null && <span className="ops-meta mono card-ops-wrap">{job.summary}</span>}
         {job.state === "lost" && <span className="ops-meta card-ops-wrap">{LOST_TEXT}</span>}

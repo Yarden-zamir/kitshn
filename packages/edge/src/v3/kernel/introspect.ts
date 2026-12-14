@@ -43,6 +43,7 @@ import {
   StateSummary,
   WireView,
 } from "../shared/reads.ts";
+import { sampleSql } from "../db/cost.ts";
 import * as store from "../db/store.ts";
 import { CardIdSchema, PluginError, callOp, type Plugin, type PluginOff } from "../plugins/contract.ts";
 import type { Registry } from "../plugins/registry.ts";
@@ -50,6 +51,7 @@ import { answerableAsks, askView, callerAsks, pendingAsks } from "./asks.ts";
 import type { MachineReport } from "./connect.ts";
 import { cardTitle, loadGraph, nameOf } from "./graph.ts";
 import { daemonTunnels } from "./hosts.ts";
+import { validReport } from "./plugin-capabilities.ts";
 import { ACCESS_KIND } from "./kinds.ts";
 import { pauseModeOf } from "./op.ts";
 import { changeRows } from "./parity.ts";
@@ -104,10 +106,12 @@ function machineInfo(card: Card, report: MachineReport): typeof MachineInfo.Type
     connected: report.protocol !== "offline",
     protocol: report.protocol,
     version: report.version,
-    plugins: report.plugins.map((plugin) => ({
+    os: report.os,
+    plugins: report.plugins.filter(validReport).map((plugin) => ({
       name: plugin.plugin,
       version: plugin.version,
       scope: plugin.external ? "external" : "builtin",
+      ...(plugin.external && plugin.presentation !== undefined ? { presentation: plugin.presentation } : {}),
       ops: servableOps(plugin.ops).map(({ name, level, mode }) => ({ name, level, mode })),
       ...(plugin.accepts === undefined ? {} : { accepts: ownAccepts(plugin) }),
     })),
@@ -127,12 +131,8 @@ export function listPlugins(source: IntrospectSource, graph: Graph): PluginsList
     name: plugin.kind,
     scope: "edge",
     enabled: true,
-    looks: (plugin.cards ?? []).map((card) => card.look),
-    ops: Object.entries(plugin.ops ?? {}).map(([short, op]) => ({
-      name: `${plugin.kind}.${short}`,
-      level: op.level,
-      mode: op.mode,
-    })),
+    looks: plugin.looks,
+    ops: plugin.ops,
   }));
   const off = source.off().map((slot): typeof EdgePlugin.Type => ({
     name: slot.kind,
@@ -275,14 +275,15 @@ const roomView = (scope: Scope, room: Room): typeof RoomView.Type => ({
   wires: roomWires(scope, room),
 });
 
-const askSummary = (ask: store.Ask, graph: Graph, now: number): typeof AskSummary.Type => {
-  const view = askView(ask, graph, now);
+const askSummary = (ask: store.Ask, graph: Graph, now: number, viewer: MemberId): typeof AskSummary.Type => {
+  const view = askView(ask, graph, now, { viewer });
   return {
     id: view.id,
     callerName: view.callerName,
     approverName: view.approverName,
     op: view.op,
     text: view.text,
+    effects: view.effects,
     cardId: view.cardId,
     roomId: view.roomId,
     intent: view.intent,
@@ -318,8 +319,10 @@ export function readStateSummary(
       memberIds: [...childrenOf(member)],
       managedBy: member.kind === "set" ? (member.managedBy ?? null) : null,
     })),
-    asksToAnswer: answerableAsks(source.sql, graph, viewer, now).map((ask) => askSummary(ask, graph, now)),
-    myAsks: callerAsks(source.sql, viewer, now).map((ask) => askSummary(ask, graph, now)),
+    asksToAnswer: answerableAsks(source.sql, graph, viewer, now).map((ask) =>
+      askSummary(ask, graph, now, viewer),
+    ),
+    myAsks: callerAsks(source.sql, viewer, now).map((ask) => askSummary(ask, graph, now, viewer)),
   };
 }
 
@@ -506,7 +509,14 @@ export function introspectionPlugins(source: IntrospectSource): Plugin[] {
           read: "caller",
           requires: () => [],
           run: async (context) =>
-            readStateSummary(source, loadGraph(sql), context.caller.memberId, context.now),
+            sampleSql(sql, "state.read", (measured) =>
+              readStateSummary(
+                { ...source, sql: measured },
+                loadGraph(sql),
+                context.caller.memberId,
+                context.now,
+              ),
+            ),
         }),
       },
     },
@@ -529,7 +539,9 @@ export function introspectionPlugins(source: IntrospectSource): Plugin[] {
               throw new PluginError("refused", "Sign in to diagnose a card.");
             const graph = loadGraph(sql);
             return cardId === null
-              ? diagnoseSystem(source, graph, context.now)
+              ? sampleSql(sql, "diagnostics.system", (measured) =>
+                  diagnoseSystem({ ...source, sql: measured }, graph, context.now),
+                )
               : diagnoseCard(source, graph, context.caller.memberId, cardId, context.now);
           },
         }),

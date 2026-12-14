@@ -15,17 +15,6 @@ import {
 } from "@kitshn/core";
 import * as store from "../db/store.ts";
 
-const ids = (sql: SqlStorage, table: "cards" | "members") =>
-  sql
-    .exec<{ id: string }>(`SELECT id FROM ${table} ORDER BY id`)
-    .toArray()
-    .map((row) => row.id);
-
-const must = <T>(value: T | null, what: string): T => {
-  if (value === null) throw new Error(`${what} went away while the graph loaded`);
-  return value;
-};
-
 export const toRoom = (row: store.Room): Room => ({
   id: row.id as RoomId,
   parentRoomId: row.parentRoomId as RoomId | null,
@@ -83,47 +72,93 @@ export const serviceTokenIdOf = (body: store.Json): string | null => {
 export const madeByInvite = (body: store.Json): boolean =>
   typeof body === "object" && body !== null && "device" in body && body.device === true;
 
-export const toMember = (row: store.Member, memberIds: readonly string[]): Member => {
+export function threadName(machine: string, title?: string) {
+  return title ? `${title} · T3 on ${machine}` : `T3 thread on ${machine}`;
+}
+
+// Resolve old generated labels on read. An explicit member.set replaces the generated body.
+function displayName(row: store.Member, machines?: ReadonlyMap<string, string>): string {
   const name = memberName(row.body, row.id);
+  if (row.kind === "set" && row.id.startsWith("grp-") && name.endsWith("/t3:agents")) {
+    const machine = machines?.get(name.slice(0, -"/t3:agents".length));
+    if (machine) return `T3 agents on ${machine}`;
+  }
+  if (
+    row.kind === "leaf" &&
+    row.verifier === "place" &&
+    typeof row.body === "object" &&
+    row.body !== null &&
+    "parentPlaceId" in row.body &&
+    typeof row.body.parentPlaceId === "string"
+  ) {
+    const place = row.body.parentPlaceId;
+    const prefix = row.externalId.slice(place.length + 1) + " on ";
+    if (row.externalId.startsWith(`${place}/t3:thread-`) && name.startsWith(prefix)) {
+      const title = "title" in row.body && typeof row.body.title === "string" ? row.body.title : undefined;
+      return threadName(machines?.get(place) ?? name.slice(prefix.length), title);
+    }
+  }
+  return name;
+}
+
+// Approval fingerprints bind the original generated name, including for Asks made before
+// display titles existed. Explicitly named Members still bind their complete current row.
+const originalNames = new WeakMap<Member, string>();
+export function reviewMember(member: Member | undefined) {
+  const name = member && originalNames.get(member);
+  return name && member ? { ...member, name } : member;
+}
+
+export const toMember = (
+  row: store.Member,
+  memberIds: readonly string[],
+  machines?: ReadonlyMap<string, string>,
+): Member => {
+  const original = memberName(row.body, row.id);
+  const name = displayName(row, machines);
+  const named = (member: Member) => {
+    if (original !== name) originalNames.set(member, original);
+    return member;
+  };
   if (row.kind === "set")
-    return {
+    return named({
       kind: "set",
       id: row.id as MemberId,
       name,
       memberIds: memberIds as readonly MemberId[],
       ...(row.managedBy === undefined ? {} : { managedBy: row.managedBy }),
-    };
+    });
   if (row.kind === "identity")
     return { kind: "identity", id: row.id as MemberId, name, leafIds: memberIds as readonly MemberId[] };
   if (!isVerifier(row.verifier)) throw new Error(`member ${row.id} has unknown verifier "${row.verifier}"`);
-  return {
+  return named({
     kind: "leaf",
     id: row.id as MemberId,
     name,
     verifier: row.verifier,
     externalId: row.externalId,
-  };
+  });
 };
 
-/**
- * Every room, card, member, member edge and Wire as a Graph that `buildGraph` validated. A bad stored graph
- * throws a `GraphError`. Known limit: it reads the whole graph on each call, which suits a personal-to-team map.
- * Revisit when a map holds thousands of cards, with a graph cache that every write invalidates.
- */
+// Cache only validated facts. Policy checks still use the request's identity, proof and current time.
+// The SQLite revision changes inside the writer's transaction, so neither rollback nor awaits leak a stale grant.
+const snapshots = new WeakMap<SqlStorage, { revision: string; graph: Graph }>();
 export function loadGraph(sql: SqlStorage): Graph {
-  const rooms = store.listRooms(sql);
-  const cards = store.listCards(sql);
-  const members = ids(sql, "members").map((id) => must(store.getMember(sql, id), `member ${id}`));
-  const wires = [
-    ...rooms.flatMap((room) => store.wiresOn(sql, "room", room.id)),
-    ...cards.flatMap((card) => store.wiresOn(sql, "card", card.id)),
-  ];
-  return buildGraph({
+  const revision = store.getMeta(sql, "graph_revision");
+  const previous = snapshots.get(sql);
+  if (previous && previous.revision === revision) return previous.graph;
+  const { rooms, cards, members, edges, wires } = store.graphRows(sql);
+  const titles = new Map(cards.map((card) => [card.id, cardTitle(card)]));
+  const graph = buildGraph({
     rooms: rooms.map(toRoom),
     cards: cards.map(toCard),
     wires: wires.map(toWire),
-    members: members.map((row) => toMember(row, row.kind === "leaf" ? [] : store.membersOf(sql, row.id))),
+    members: members.map((row) =>
+      toMember(row, edges.get(row.id)?.map((edge) => edge.member_id) ?? [], titles),
+    ),
   });
+  if (revision !== null) snapshots.set(sql, { revision, graph });
+  return graph;
 }
 
 /** The leaf that a verifier proved, or null when no Member holds that identity. */

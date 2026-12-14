@@ -8,7 +8,18 @@ describe("card look names", () => {
   it("names a known look, and reads an unknown plugin type as its own words", () => {
     expect(lookName("cf-worker")).toBe("Cloudflare Worker");
     expect(lookName("site.static")).toBe("Static site");
+    expect(lookName("external:t3")).toBe("T3 Code");
     expect(lookName("my-plugin.thing_kind")).toBe("My plugin thing kind");
+  });
+
+  it("gives external:t3 cards the T3 Code bot glyph", () => {
+    const t3 = capabilityCard({
+      id: "t3-mac",
+      roomId: "r",
+      name: "T3 on Mac",
+      capabilities: { "external:t3": { address: "t3-mac.example.com", status: "running" } },
+    });
+    expect(cardFace(t3).icon).toEqual({ kind: "glyph", name: "bot" });
   });
 });
 

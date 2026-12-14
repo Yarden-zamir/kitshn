@@ -24,6 +24,7 @@ import {
   LINK_RELATIONS,
 } from "@kitshn/core/client";
 import { DELIVERY_STATES, EXPIRY_STAGES } from "@kitshn/core";
+import { migrateExecutions } from "../kernel/execution-schema.ts";
 import { migrateCardsToCapabilities, migrateHistoryFileToSite } from "./migrate-capabilities.ts";
 import { insertAutoSets, migratePlaceLabels } from "./migrate-sets.ts";
 
@@ -323,6 +324,27 @@ export const TABLES = {
     delivery_id TEXT NOT NULL,
     depth INTEGER NOT NULL CHECK (depth >= 0)
   ) STRICT, WITHOUT ROWID`,
+  // One row per accepted mutation. Do not persist the raw input, credentials or arbitrary driver output.
+  // The active pointer survives Card deletion for Undo until the Site purge.
+  site_heads: "CREATE TABLE IF NOT EXISTS site_heads(card_id TEXT PRIMARY KEY, revision TEXT NOT NULL)",
+  site_releases: `CREATE TABLE IF NOT EXISTS site_releases (
+    revision TEXT PRIMARY KEY,
+    card_id TEXT NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+    caller TEXT NOT NULL, request_id TEXT NOT NULL, manifest TEXT NOT NULL,
+    state TEXT NOT NULL CHECK(state IN ('staging','activating','routing','cleanup','confirmed')),
+    current INTEGER NOT NULL DEFAULT 0,
+    plan TEXT NOT NULL, files TEXT, activated TEXT, socket TEXT, routed_at INTEGER,data_ready INTEGER NOT NULL DEFAULT 0,
+    UNIQUE(caller,card_id,request_id)
+  )`,
+  command_receipts: `CREATE TABLE IF NOT EXISTS command_receipts (
+    scope TEXT PRIMARY KEY,
+    id TEXT NOT NULL,
+    op TEXT NOT NULL,
+    binding TEXT NOT NULL,
+    accepted_at INTEGER NOT NULL,
+    outcome TEXT NOT NULL CHECK (outcome IN ('unknown','committed','confirmed')),
+    result TEXT CHECK (result IS NULL OR json_valid(result))
+  ) STRICT, WITHOUT ROWID`,
   // The last expiry stage that the alarm announced for a key with an `expiresAt` (kernel/expiry.ts), so each crossing
   // is announced once. A key with no row is `ok`. Out of the state export: the alarm derives it again.
   value_expiry_state: `CREATE TABLE IF NOT EXISTS value_expiry_state (
@@ -422,6 +444,9 @@ const LATER_TABLES: ReadonlySet<string> = new Set([
   "deliveries",
   "job_causes",
   "value_expiry_state",
+  "command_receipts",
+  "site_releases",
+  "site_heads",
 ] satisfies TableName[]);
 
 /** `rooms` and `cards` as schema 1 made them, with the `public` column that schema 4 drops. */
@@ -501,6 +526,20 @@ const KERNEL_SET_RULES = [
   ],
   [KERNEL_SETS.repos.id, (row: string) => `${row}.verifier = 'repo'`],
 ] as const;
+// Approval previews and the membership triggers must select the same automatic sets.
+const membershipQuery = KERNEL_SET_RULES.map(
+  ([id, holds]) => `SELECT '${id}' AS id FROM subject WHERE ${holds("subject")}`,
+).join(" UNION ALL ");
+export const automaticMemberships = (sql: SqlStorage, verifier: string, externalId: string) =>
+  sql
+    .exec<{ id: string }>(
+      "WITH subject(verifier, external_id) AS (VALUES (?, ?)) " + membershipQuery,
+      verifier,
+      externalId,
+    )
+    .toArray()
+    .map((row) => row.id);
+
 const kernelSetIds = sqlList(KERNEL_SET_RULES.map(([id]) => id));
 const addToKernelSets = KERNEL_SET_RULES.map(
   ([id, holds]) =>
@@ -543,6 +582,26 @@ const SUBSCRIPTION_TRIGGERS = [
   `CREATE TRIGGER rooms_subscriptions_delete AFTER DELETE ON rooms
    BEGIN DELETE FROM event_subscriptions WHERE subject_kind = 'room' AND subject_id = OLD.id; END`,
 ];
+
+// Invalidate every graph projection, including changes made by cascades and set-maintenance triggers.
+// A counter would let a different transaction reuse the revision of a rolled-back write.
+const graphTables = [
+  "rooms",
+  "cards",
+  "card_capabilities",
+  "card_links",
+  "card_tags",
+  "members",
+  "member_edges",
+  "wires",
+] as const satisfies readonly TableName[];
+const graphInvalidation = graphTables.flatMap((table) =>
+  ["INSERT", "UPDATE", "DELETE"].map(
+    (action) =>
+      `CREATE TRIGGER IF NOT EXISTS graph_${table}_${action} AFTER ${action} ON ${table}
+   BEGIN UPDATE meta SET value=hex(randomblob(16)) WHERE key='graph_revision'; END`,
+  ),
+);
 
 /**
  * Each schema version as its statements. Append a version; never edit a shipped one.
@@ -715,6 +774,28 @@ const MIGRATIONS: ReadonlyArray<ReadonlyArray<string | ((sql: SqlStorage) => voi
   ],
   // The expiry stage that the alarm last announced for each key with an `expiresAt`. An older Worker ignores it.
   [TABLES.value_expiry_state],
+  [
+    "ALTER TABLE changes ADD COLUMN undo_blocked TEXT",
+    TABLES.site_heads,
+    TABLES.site_releases,
+    "CREATE INDEX site_visible ON site_releases(card_id,revision DESC) WHERE current=1 OR state IN ('staging','activating')",
+    "CREATE UNIQUE INDEX IF NOT EXISTS site_current ON site_releases(card_id) WHERE current=1",
+    migrateExecutions,
+    ...graphInvalidation,
+    // Every machine renewal checks open Session gates. Completed Jobs never contribute to this scan.
+    "CREATE INDEX IF NOT EXISTS live_session_jobs ON jobs (place_id,id) WHERE state IN ('queued','running') AND place_id IS NOT NULL AND json_type(progress, '$.sessions')='array'",
+    "INSERT OR REPLACE INTO meta(key,value) VALUES ('graph_revision',hex(randomblob(16)))",
+    TABLES.command_receipts,
+    "CREATE INDEX IF NOT EXISTS receipt_age ON command_receipts (accepted_at)",
+    "ALTER TABLE capability_sync ADD COLUMN generation TEXT NOT NULL DEFAULT ''",
+    "CREATE INDEX IF NOT EXISTS capability_pending ON capability_sync (card_id, capability) WHERE desired_version IS NULL OR applied_version IS NULL OR applied_version != desired_version",
+  ],
+  [
+    // Ordinary changes, successful Jobs and open deliveries need no entries in these indexes.
+    "CREATE INDEX changes_undoes ON changes (undoes) WHERE undoes IS NOT NULL",
+    "CREATE INDEX jobs_failed ON jobs (created_at DESC, id DESC) WHERE state = 'failed' OR state = 'lost'",
+    "CREATE INDEX deliveries_retention ON deliveries (updated_at) WHERE state NOT IN ('pending', 'leased')",
+  ],
 ];
 
 export const V3_SCHEMA_VERSION = MIGRATIONS.length;

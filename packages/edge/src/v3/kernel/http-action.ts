@@ -106,6 +106,7 @@ export async function runHttpCheck(
   cardId: CardId,
   action: HttpAction,
   preview = false,
+  canDispatch: () => boolean = () => true,
 ): Promise<HttpCheck> {
   const fail = (message: string, status: number | null = null, authError = false): HttpCheck => ({
     ok: false,
@@ -135,6 +136,7 @@ export async function runHttpCheck(
     if (/\p{Cc}/u.test(value)) return fail(`The header ${name} holds a control character after its keys.`);
     headers.set(name, value);
   }
+  if (!canDispatch()) return fail("The Action or its authority changed before dispatch.");
   const method = action.method ?? "GET";
   const timeoutMs = action.timeoutMs ?? HTTP_ACTION_TIMEOUT_MS;
   let response: Response;

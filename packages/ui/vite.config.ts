@@ -32,13 +32,24 @@ function pageRoutes(): Plugin {
 }
 
 // React Compiler for the main app. The ask route is a small tree with nothing to memoize, and the compiler
-// output costs about 2.5 KB gzip there, so it stays out (bundle-guard.ts enforces the ask budget).
+// output costs about 2.5 KB gzip there, so it stays out (bundle-guard.ts enforces the ask budget). So do the leaf
+// primitives and the hook that `/ask` renders: their parents in the map already memoize the elements that they get.
 const preset = reactCompilerPreset();
 const compiler = {
   ...preset,
   rolldown: {
     ...preset.rolldown,
-    filter: { ...preset.rolldown?.filter, id: { exclude: ["**/src/ask/**", "**/src/ask-main.tsx"] } },
+    filter: {
+      ...preset.rolldown?.filter,
+      id: {
+        exclude: [
+          "**/src/ask/**",
+          "**/src/ask-main.tsx",
+          "**/src/primitives/{Button,Toast,Dot,Segmented,Tag}.tsx",
+          "**/src/lib/login-prompt.tsx",
+        ],
+      },
+    },
   },
 };
 
@@ -73,7 +84,7 @@ export default defineConfig({
           groups: [
             { name: "vendor", test: /node_modules|^\0vite\// },
             // Keep tiny modules shared by `/ask` and lazy map chunks together so `/ask` avoids extra chunk overhead.
-            { name: "shared", test: /src\/(lib\/op|primitives\/cx)\.ts$/ },
+            { name: "shared", test: /src\/(lib\/op\.ts|primitives\/(cx\.ts|Button\.tsx))$/ },
           ],
         },
       },

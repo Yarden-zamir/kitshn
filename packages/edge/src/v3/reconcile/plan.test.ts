@@ -5,7 +5,9 @@ import {
   PUBLIC_OP_KEY,
   SESSIONS_APP_KEY,
   SESSION_STEP_MS,
+  foreignPaths,
   planDesired,
+  routesSite,
   type AccessAppListing,
   type DesiredCfObject,
   type Exposure,
@@ -18,6 +20,28 @@ const ofKind = <K extends DesiredCfObject["kind"]>(objects: readonly DesiredCfOb
   objects.filter((object): object is Extract<DesiredCfObject, { kind: K }> => object.kind === kind);
 
 describe("planDesired", () => {
+  it("verifies each Site route against its Access app, script or exact unheld socket", () => {
+    const graph = world([wire("a", { card: "site" }, "alice")]);
+    const site = exposure({ kind: "r2" });
+    const edge = plan(graph, [site]);
+    const verify = (p: typeof edge, socket: string | null = null) =>
+      routesSite(p, site.cardId, [site.hostname], EDGE_SCRIPT, socket);
+    expect(verify(edge)).toBe(true);
+    expect(verify({ ...edge, objects: edge.objects.filter((item) => item.kind !== "access_app") })).toBe(
+      false,
+    );
+    expect(verify({ ...edge, keptHostnames: [site.hostname] })).toBe(false);
+    expect(verify(plan(graph, [exposure({ kind: "worker", script: "old" })]))).toBe(false);
+    const machine = plan(graph, [
+      exposure({ kind: "tunnel", tunnelId: "tun-1", service: "unix:/site", offline: false }),
+    ]);
+    expect(verify(machine, "unix:/site")).toBe(true);
+    expect(verify(machine, "unix:/compose")).toBe(false);
+    expect(
+      verify({ ...machine, heldTunnels: [{ tunnelId: "tun-1", reason: "offline" }] }, "unix:/site"),
+    ).toBe(false);
+  });
+
   it("guards every session host with the one kitshn sessions app, which admits each member, and no card app", () => {
     const session = exposure(
       { kind: "tunnel", tunnelId: "tun-1", service: "unix:/run/kitshn/session.sock", offline: false },
@@ -158,6 +182,7 @@ describe("planDesired", () => {
       tunnels: new Map(),
     });
     expect(unknown.missingTokens).toEqual(["token:client-ci"]);
+    expect([...unknown.heldCards.keys()]).toEqual(["site"]);
     expect(ofKind(unknown.objects, "access_policy").map((policy) => policy.key)).not.toContain("site:tokens");
   });
 
@@ -320,6 +345,19 @@ describe("planDesired tunnel ingress (K-603, K-1105, K-1623, #348)", () => {
       ["tun-1", { placed: new Map(Object.entries(hosts) as Array<[string, CardId]>), applied }],
     ]);
 
+  it("orders a literal before an equally long public wildcard regardless of listing order", () => {
+    const files = accessApps[0]!;
+    const guest = { ...accessApps[1]!, domain: "t3-vps.example.com/assets/x" };
+    for (const apps of [
+      [files, guest],
+      [guest, files],
+    ])
+      expect(foreignPaths(apps, "t3-vps.example.com")).toEqual([
+        { path: "/assets/x", aud: "aud-guest" },
+        { path: "/assets/*", aud: null },
+      ]);
+  });
+
   it("puts the paths of other applications first, checks private hosts, and leaves public hosts unchecked", () => {
     const result = plan(graph, exposures, T0, "off", { accessApps });
     expect(result.heldTunnels).toEqual([]);
@@ -414,6 +452,8 @@ describe("planDesired tunnel ingress (K-603, K-1105, K-1623, #348)", () => {
     expect(ingressOf(unknown.objects)).toEqual([]);
     expect(unknown.heldTunnels.map((held) => held.tunnelId)).toEqual(["tun-1"]);
     expect(unknown.heldTunnels[0]?.reason).toContain("money.example.com");
+    expect(unknown.heldCards.get("money" as CardId)).toBe(unknown.heldTunnels[0]?.reason);
+    expect(unknown.heldCards.has(exposures[1]!.cardId)).toBe(true);
 
     // A placed card that is reported needs nothing from the tunnel.
     const reported = plan(graph, exposures, T0, "off", {

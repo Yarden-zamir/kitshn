@@ -37,6 +37,10 @@ const Text = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(256))
 const Sha = Schema.String.check(Schema.isPattern(/^[0-9a-f]{7,64}$/));
 const Repo = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/));
 const Count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
+/** The most JSON characters of the `data` of an `app.event`. */
+export const APP_EVENT_DATA_MAX_CHARS = 4096;
+/** The name of an `app.event`, such as `inbox.ready`. */
+export const APP_EVENT_NAME_PATTERN = /^[a-z0-9._-]{1,64}$/;
 /** The numeric id of a GitHub repo: kitshn matches a repo card by it, never by a name that a rename moves (K-819). */
 const RepoId = Schema.String.check(Schema.isPattern(/^[1-9][0-9]{0,19}$/));
 
@@ -139,6 +143,25 @@ export const BUILT_IN_EVENTS = {
     version: 1,
     description: "A visitor added a row to a collection of the Active Site card.",
     publishedBy: "kernel",
+  }),
+  "app.event": defineEvent({
+    payload: Schema.Struct({
+      /** The card whose app sent it: the daemon stamps it from the card's own mesh socket, never from the app. */
+      cardId: CardId,
+      name: Schema.String.check(Schema.isPattern(APP_EVENT_NAME_PATTERN)),
+      data: Schema.optionalKey(
+        Schema.JsonObject.check(
+          Schema.makeFilter((data: object) => JSON.stringify(data).length <= APP_EVENT_DATA_MAX_CHARS, {
+            expected: `an object of at most ${APP_EVENT_DATA_MAX_CHARS} characters of JSON`,
+          }),
+        ),
+      ),
+    }),
+    level: "view",
+    version: 1,
+    description:
+      "The app of the card sent a named signal on its own mesh socket ($KITSHN_MESH_SOCKET, POST /_kitshn/event).",
+    publishedBy: "place",
   }),
   "action.failed": defineEvent({
     payload: Schema.Struct({

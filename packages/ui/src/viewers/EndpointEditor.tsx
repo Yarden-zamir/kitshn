@@ -1,7 +1,7 @@
 // The panel of a card with a `proxy` capability: where callers reach it (the proxy route and the loopback mesh name), then its config,
 // which `proxy.configure` saves as a whole. The panel names the card and key of the secret only: it never reads a value.
-import type { Card, Graph, MemberId } from "@kitshn/core/client";
-import { useEffect, useState } from "react";
+import { proxySetupProblem, secretReadOp, type Card, type Graph, type MemberId } from "@kitshn/core/client";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "../primitives/Button.tsx";
 import { CopyButton } from "../primitives/CopyButton.tsx";
 import { Field } from "../primitives/Field.tsx";
@@ -9,10 +9,12 @@ import { Icon } from "../primitives/Icons.tsx";
 import { Tag } from "../primitives/Tag.tsx";
 import { Checkbox, Switch } from "../primitives/Toggle.tsx";
 import { GateTag, gateSentence } from "../rooms/ActionGate.tsx";
+import { cardFace } from "../rooms/face.ts";
 import { cardOpGate, worstGate, type GateOptions } from "../rooms/impact.ts";
 import { Pick, storeOptions } from "./ActiveSiteParts.tsx";
 import {
   ENDPOINT_CONFIGURE_OP,
+  MESH_PORT,
   PROXY_METHODS,
   PROXY_CALL_OP,
   MAX_FIXED_HEADERS,
@@ -32,6 +34,7 @@ import "./active-site.css";
 import "./endpoint.css";
 
 export interface EndpointEditorProps {
+  readonly focusRequest?: number;
   readonly card: Card;
   readonly graph: Graph;
   readonly viewer: MemberId;
@@ -61,7 +64,19 @@ function Route({
   );
 }
 
-export function EndpointEditor({ card, graph, viewer, now, endpoints, gateOptions }: EndpointEditorProps) {
+export function EndpointEditor({
+  card,
+  graph,
+  viewer,
+  now,
+  endpoints,
+  gateOptions,
+  focusRequest,
+}: EndpointEditorProps) {
+  const baseInput = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (focusRequest) baseInput.current?.focus();
+  }, [focusRequest]);
   const serverConfig = endpointOf(card);
   const [localConfig, setLocalConfig] = useState<ProxyConfig | null>(null);
   // Reset optimistic config once the live snapshot delivers a fresh card body.
@@ -90,15 +105,19 @@ export function EndpointEditor({ card, graph, viewer, now, endpoints, gateOption
   const cardGate = cardOpGate(graph, viewer, card, "control", ENDPOINT_CONFIGURE_OP, now, gateOptions);
   const store =
     form.useKey && form.storeId !== null ? graph.cards.get(form.storeId as Card["id"]) : undefined;
+  const keyName = form.key.trim();
+  // The Worker checks `secrets.read.<KEY>` at control on the card that holds the key (`configureNeeds` of the proxy
+  // plugin): the proxy borrows the key, so saving needs the right to read it.
   const storeGate =
-    store === undefined
+    store === undefined || keyName === ""
       ? null
-      : cardOpGate(graph, viewer, store, "use", ENDPOINT_CONFIGURE_OP, now, gateOptions);
-  // Card `control` decides whether the form is editable; store `use` gates saving so picking a view-only store never
-  // locks the user out of choosing another store or turning the API key off.
+      : cardOpGate(graph, viewer, store, "control", secretReadOp(keyName), now, gateOptions);
+  // Card `control` decides whether the form is editable; reading the key gates saving so picking a card whose key the
+  // viewer may not read never locks them out of choosing another card or turning the API key off.
   const gate = worstGate([cardGate, ...(storeGate === null ? [] : [storeGate])]);
-  const editable = cardGate.kind !== "deny" && !saving;
-  const canSave = gate.kind !== "deny" && !saving;
+  const routeProblem = proxySetupProblem(card);
+  const editable = cardGate.kind !== "deny" && !saving && !routeProblem;
+  const canSave = editable && gate.kind !== "deny";
   const problems = formProblems(form);
   const ready = canSave && touched && Object.keys(problems).length === 0;
   const shown = (field: keyof typeof problems) => (touched ? (problems[field] ?? null) : null);
@@ -112,6 +131,7 @@ export function EndpointEditor({ card, graph, viewer, now, endpoints, gateOption
     edit({ headers: form.headers.map((row, at) => (at === index ? { ...row, ...patch } : row)) });
 
   const save = async () => {
+    if (!ready) return;
     setSaving(true);
     setAlert(null);
     try {
@@ -134,7 +154,7 @@ export function EndpointEditor({ card, graph, viewer, now, endpoints, gateOption
     config?.grantedBy === undefined ? undefined : graph.members.get(config.grantedBy as MemberId);
 
   return (
-    <section className="ep" aria-label={`Proxy ${card.id}`}>
+    <section className="ep" aria-label={`Proxy ${cardFace(card).title}`}>
       <div className="ep-group">
         <div className="ep-head">
           <Icon name="plug" />
@@ -150,8 +170,9 @@ export function EndpointEditor({ card, graph, viewer, now, endpoints, gateOption
         )}
         <p className="muted">
           A caller needs <code>use</code> on this card, or a Wire that names <code>{PROXY_CALL_OP}</code>,
-          with no approval and no passkey. kitshn adds the key, so the caller never sees it. A machine reaches
-          it on the mesh when its daemon runs with <code>KITSHN_MESH_PORT=on</code>.
+          with no approval and no passkey. kitshn adds the key, so the caller never sees it. Every joined
+          machine runs the loopback mesh on port {MESH_PORT} by default, so a process there reaches it at the
+          address above.
         </p>
       </div>
 
@@ -168,17 +189,20 @@ export function EndpointEditor({ card, graph, viewer, now, endpoints, gateOption
           <span className="grow" />
           <GateTag gate={gate} />
         </div>
+        {routeProblem && <p role="alert">{routeProblem}</p>}
         {cardGate.kind === "deny" && (
           <p className="muted">{gateSentence(cardGate)} Only control on the card changes it.</p>
         )}
         {cardGate.kind !== "deny" && storeGate !== null && storeGate.kind === "deny" && (
           <p className="muted">
-            {gateSentence(storeGate)} Saving with this store needs <code>use</code> on it; pick another store
-            or turn the API key off.
+            {gateSentence(storeGate)} Saving needs <code>control</code> with{" "}
+            <code>{secretReadOp(keyName)}</code> on the card that holds the key: pick another card or turn the
+            API key off.
           </p>
         )}
         <Field
           label="Base URL"
+          ref={baseInput}
           className="mono"
           value={form.baseUrl}
           placeholder="https://api.example.com/v1"
@@ -199,7 +223,7 @@ export function EndpointEditor({ card, graph, viewer, now, endpoints, gateOption
             <Pick
               label="Card with the key"
               value={form.storeId}
-              options={storeOptions(graph)}
+              options={storeOptions(graph, card)}
               placeholder="Pick the card that holds the key…"
               disabled={!editable}
               onChange={(storeId) => edit({ storeId })}
@@ -240,7 +264,8 @@ export function EndpointEditor({ card, graph, viewer, now, endpoints, gateOption
             {granter !== undefined && config?.auth !== undefined && (
               <p className="muted">
                 kitshn reads the key as {granter.name}, who saved this config. It stops when they lose{" "}
-                <code>use</code> on the store.
+                <code>control</code> with <code>{secretReadOp(config.auth.key)}</code> on the card that holds
+                it.
               </p>
             )}
           </div>

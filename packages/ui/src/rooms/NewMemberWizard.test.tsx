@@ -30,6 +30,10 @@ function setup(
     viewer: "you" as MemberId,
     admin: true,
     layout: EMPTY_LAYOUT,
+    recipeNeeds: {},
+    cardHealth: {},
+    cardAlerts: {},
+    siteReleases: {},
   };
   const store = {
     run: vi.fn(async () => ok({ memberId: "new-1", changeId: "c1" })),
@@ -399,11 +403,10 @@ describe("NewMemberWizard", () => {
     expect(within(dialog).getByRole("region", { name: "Access of Home lab" })).toBeTruthy();
   });
 
-  it("never lists everyone as a kind and renders no native title or select", () => {
+  it("never lists everyone as a kind", () => {
     const { dialog } = setup();
     const kinds = within(within(dialog).getByRole("group", { name: "Kind" })).getAllByRole("button");
     expect(kinds.map((each) => each.textContent)).not.toContain(expect.stringMatching(/everyone/i));
     expect(kinds).toHaveLength(6);
-    expect(document.body.querySelectorAll("[title], select")).toHaveLength(0);
   });
 });

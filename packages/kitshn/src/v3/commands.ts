@@ -171,13 +171,16 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     group: "Apps & recipes",
     summary: "run one app on 127.0.0.1 with env from .env.local",
     server: false,
-    usage: ["try [--dir <app>] [--app <key>] [--port <n>] [--env KEY=VALUE]... [--check] [--server <url>]"],
+    usage: [
+      "try [--dir <app>] [--app <key>] [--port <n>] [--env KEY=VALUE]... [--check] [--no-build] [--server <url>]",
+    ],
     flags: [
       DIR,
       { name: "app", value: "key", about: "the app of the recipe to run" },
       { name: "port", value: "n", about: "the local port" },
       { name: "env", value: "KEY=VALUE", multiple: true, about: "an env value over .env.local (repeat)" },
       { name: "check", about: "stop after the route check" },
+      { name: "no-build", about: "skip the build command of a site or cf-app" },
       { name: "server", value: "url", about: "warn about values that the stored recipe does not trust" },
     ],
     examples: ["kitshn try", "kitshn try --app web --port 3000 --env DEBUG=1", "kitshn try --check"],
@@ -777,6 +780,17 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
   },
   {
     name: "skill",
+    scope: "app",
+    group: "Apps & recipes",
+    summary: "print the kitshn skill bundled with this CLI",
+    server: false,
+    usage: ["skill show"],
+    flags: [],
+    subcommands: [{ name: "show", about: "print the skill offline" }],
+    examples: ["kitshn skill show"],
+  },
+  {
+    name: "skill",
     scope: "daemon",
     group: "Daemon & setup",
     summary: "the kitshn skill for coding agents",
@@ -883,7 +897,7 @@ export const inScope = (spec: CommandSpec, scope: Scope) => scope === "daemon" |
 /** The commands of a binary, in registry order. */
 export const specsOf = (scope: Scope) => COMMAND_SPECS.filter((spec) => inScope(spec, scope));
 
-/** Every command named `name` that a binary runs: two for `run` and `ssh` in the daemon binary. */
+/** Every command named `name` that a binary runs: two for `run`, `skill` and `ssh` in the daemon binary. */
 export const specsNamed = (name: string, scope: Scope) => specsOf(scope).filter((spec) => spec.name === name);
 
 /** The command names of a binary, each once, in registry order. */

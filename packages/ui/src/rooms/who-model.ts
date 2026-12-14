@@ -90,10 +90,13 @@ export function placeCardOf(graph: Graph, member: Member): Card | null {
   return graph.cards.get(member.externalId as Card["id"]) ?? null;
 }
 
-/** The pending Asks that a Member made or answers (by the approver name that the Ask carries). */
+/** The pending Asks that a Member made or answers. */
 export const pendingAsksOf = (member: Member, asks: readonly AskView[]): AskView[] =>
   asks.filter(
-    (ask) => ask.state.status === "pending" && (ask.caller.id === member.id || ask.approver === member.name),
+    (ask) =>
+      ask.state.status === "pending" &&
+      (ask.caller.id === member.id ||
+        (ask.approverId === undefined ? ask.approver === member.name : ask.approverId === member.id)),
   );
 
 /** One row of the directory. */
@@ -140,6 +143,8 @@ function subOf(graph: Graph, member: Member): string {
   switch (member.verifier) {
     case "everyone":
       return "Anyone, signed in or not";
+    case "token":
+      return "";
     case "place": {
       const card = placeCardOf(graph, member);
       return card === null ? "No machine card" : cardFace(card).status;
@@ -189,6 +194,7 @@ export function filterMembers(
     const { member } = summary;
     const text = [
       member.name,
+      member.id,
       member.kind === "leaf"
         ? member.externalId
         : member.kind === "identity"

@@ -144,7 +144,6 @@ export const composeOps = {
 type ComposeOps = typeof composeOps;
 export type ComposeOpName = keyof ComposeOps;
 export type ComposeOpRequest<K extends ComposeOpName> = ComposeOps[K]["input"]["Encoded"];
-export type ComposeOpOutput<K extends ComposeOpName> = ComposeOps[K]["output"]["Type"];
 export type DeployMeta = typeof DeployMetaSchema.Type;
 export type CardDeployState = typeof CardDeployStateSchema.Type;
 export type CardConfigDrift = typeof CardConfigDriftSchema.Type;

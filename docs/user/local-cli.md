@@ -1,23 +1,50 @@
 # Use kitshn from your terminal
 
-The `kitshn` CLI does more than deploy. It keeps secrets off your disk, gives git a GitHub token, shares a dev server, calls kitshn tools, runs a build on another machine, moves files and text between your devices and lets local tools reach your cards. Each command calls an op under the same rule as the map: a Wire allows it, or an Ask waits for your approval (exit code `3` and an `/ask` link).
+The `kitshn` CLI does more than deploy. It runs an app of your recipe locally, keeps secrets off your disk, gives git a GitHub token, shares a dev server, calls kitshn tools, runs a build on another machine, moves files and text between your devices and lets local tools reach your cards. Each command calls an op under the same rule as the map: a Wire allows it, or an Ask waits for your approval (exit code `3` and an `/ask` link).
 
 ## Before you start
 
-Get the CLI from the edge release (`kitshn.tgz` or `kitshn.mjs`), or use the `kitshn` binary of a joined machine. Then point it at your kitshn and log in once:
+Use `kitshn.mjs` or `kitshn.tgz` from an edge release, or the binary on a joined machine. Run `kitshn help <command>` for flags and examples without a login.
 
 ```sh
 export KITSHN_SERVER=https://kitshn.example.com
 kitshn login
 ```
 
-On a joined machine, the binary takes the server from `machine.json`. In CI, use `KITSHN_TOKEN=<client id>:<secret>` or the GitHub Actions OIDC token instead of `kitshn login`.
+`kitshn skill show` prints the bundled guide offline. The joined binary defaults to the server in `machine.json`. In CI, use `KITSHN_TOKEN=<client id>:<secret>` or GitHub Actions OIDC.
+
+### Find the browser login helper
 
 `kitshn login` runs `cloudflared` for the browser sign-in. It finds it on `PATH`, in the data folder of a joined machine (the daemon downloads its own copy there), or in `/opt/homebrew/bin`, `/usr/local/bin` and `/usr/bin`. To use another copy, set `KITSHN_CLOUDFLARED=/path/to/cloudflared`.
 
-`kitshn --help` lists the commands by group, and `kitshn <command> --help` (or `kitshn help <command>`) shows one command's flags and examples. Neither needs a login. When a command fails, its error ends with the command to run next.
+## Call ops and handle approvals
 
-### Tab completion
+Use the identity that the caller supplied. On a joined machine, `KITSHN_ATTEST` or `KITSHN_ATTEST_FILE` identifies an agent. Use `--as-machine` only with explicit authority to act as the whole machine.
+
+```sh
+kitshn op state.read
+kitshn op jobs.list '{"cardId":"box"}'
+kitshn tool list --json
+kitshn tool call jobs.list --arg cardId=box
+kitshn asks
+kitshn asks wait ask-123 --timeout 300
+```
+
+- Use `--input -` for JSON on stdin. Explain the purpose with `--intent`. A refusal or failure exits 1. Bad arguments exit 2.
+- If the CLI prints an `/ask/<askId>` link and exits 3, share that link with the approver. `asks wait` exits 3 while pending, 1 on denial or expiry, and 0 on approval. After approval, read `ask.read` and follow its next instruction. A workflow or detached Job can start automatically. Check its outcome before you repeat any call.
+- For HTTP, POST JSON to `/op/<name>`. With a service token, supply `cf-access-client-id` and `cf-access-client-secret`. Use `x-kitshn-no-ask: 1` for background reads. For approval, send URI-encoded `x-kitshn-intent` and request a short window with `x-kitshn-ask-duration`. On `{ ok: false, askId }`, check `ask.read` before you retry. If the reply includes `continuation`, keep it private. Send it as `_continuation` with the same input after approval. An anonymous approval works once.
+- For a JSON change over HTTP, send a unique `x-kitshn-request-id` such as a UUID. The map and CLI set it for you. If the reply is lost, check `kitshn op command.status '{"requestId":"your-request-id"}'` as the same Member. A confirmed map change includes its original result. A committed command can still have work in progress. Check the Job or release for the target's report. A missing or unknown result can mean the target ran. Verify it before acting again. Receipts last at least seven days and never contain credentials.
+- For MCP, use `kitshn mcp` over stdio or POST JSON-RPC to `/mcp`. Call `tools/list` and `tools/call`. Use `_intent` and `_duration` to explain a change and request a window such as `once`. Pass a unique `_requestId` for command recovery. Use the operation’s own `requestId` for organization and Site releases. Inspect `askUrl` even when `isError` is false. Use the CLI for raw files and Sessions. For a passkey, a person uses the map or `kitshn login --passkey` and `kitshn op ... --passkey`.
+
+A timed decision grants access beyond the immediate request. Check its targets, operations and expiry. Revoke the grant from the decision to withdraw its Wires together. A separate Wire can still grant access. Revocation cannot recall data that a process already read.
+
+## On a joined machine
+
+Use `kitshn state` for the map, `kitshn inspect box` for diagnostics, `kitshn plugins` and `kitshn ops` for discovery, and `kitshn status` for the daemon. `kitshn mesh` lists local URLs such as `http://photos.kitshn.localhost:4783/`. Every local user can borrow the machine’s access. On shared machines, set `KITSHN_MESH_PORT=off` in the daemon service and restart it.
+
+Use `kitshn skill show` to read the bundled guide offline. On a joined machine, `kitshn skill install` installs the global skill. Inside a Git repo, `kitshn skill install --repo` writes a copy in `.claude/skills/kitshn`. Use `kitshn skill check` to compare versions.
+
+## Tab completion
 
 Load the completion script of your shell once:
 
@@ -34,30 +61,28 @@ Tab completes commands and flags with no network. Once you are signed in (or hav
 
 ## Keep secrets off your disk: `kitshn vault`
 
-Keep each project's keys on a card instead of a `.env` file: any card holds secrets and plain values, and a vault (a card with `values_meta`) holds nothing else. A store is its card id, or its title in any case; a vault wins over another card of the same title.
+Any card can hold secrets and plain values. Name a store by card id or title. If titles match, a vault (`values_meta`) takes priority.
 
 ```sh
-kitshn vault list                    # the vaults that you see
-kitshn vault list personal           # the key names of one store, never a value
-
-kitshn vault run personal -- npm run dev
-kitshn vault run shared,personal -- ./deploy.sh   # a later store wins a key that both give
+kitshn vault list
+kitshn vault list personal    # key names only
+kitshn vault run shared,personal -- npm run dev
 ```
 
-`vault run` puts every key of the stores into the command's environment, writes nothing to disk, forwards Ctrl-C and exits with the command's code. It returns when the command exits, even if a process that the command left in the background still holds its output. When its output goes to a pipe, a file or a CI log, each secret shows as `[secret]` there, also when the command prints it URL-encoded, in base64 or JSON-escaped. On a terminal the output stays as it is. Plain values (keys that are no secret) and values with fewer than 4 characters besides spaces are never masked.
+`vault run` injects every key into the command’s environment. Later stores win. It forwards Ctrl-C and exits with the command, even if a child still holds stdout. Pipes, files and CI logs mask secrets, including URL, base64 and JSON forms. Terminals, plain values and secrets under four non-space characters get no mask.
 
-In GitHub Actions, every secret that kitshn hands the run (`vault run`, `vault get`, `kitshn op secrets.read`, `github.mint_token`, `kitshn deploy`) is registered with `::add-mask::` first, so the run log shows `***` wherever a later step prints it. The masks go to stderr, so `kitshn vault get ci TOKEN | tool` still pipes only the value.
+### Protect GitHub Actions logs
 
-The runner sees a mask only at the start of a line. If a tool prefixes each line of the step's stderr (`turbo`, `nx`, `concurrently`) or stderr goes to a file, the mask line would print the secret instead. Set `KITSHN_NO_GH_MASK=1` for such a step: kitshn then writes no mask line, and `vault run` still masks its output as `[secret]`.
+In GitHub Actions, kitshn registers secrets with `::add-mask::` on stderr. If a tool prefixes or redirects stderr, set `KITSHN_NO_GH_MASK=1` to prevent those lines from exposing credentials. `vault run` still masks piped output.
 
-If a secret still lands in a run log, delete that run's logs and rotate the key:
+If a log exposes a credential, have an authorized owner remove the logs and rotate the key.
 
 ```sh
-kitshn op github.delete_run_logs '{"cardId":"<repo card>","runId":123456789}'
-kitshn do <card> <rotateAction>
+kitshn op github.delete_run_logs '{"cardId":"repo-card","runId":123456789}'
+kitshn do keys rotate_token
 ```
 
-Read, write and remove one key:
+### Read, write and remove one key
 
 ```sh
 kitshn vault get personal GITHUB_TOKEN | gh auth login --with-token
@@ -82,6 +107,22 @@ git config --global credential.https://github.com.useHttpPath true
 
 `useHttpPath` makes git send the repo path, so kitshn can find the card. The helper above gives read access. To push, use `'!kitshn git-cred --write'`, which needs `control` on the `repo` card. A remote with no `repo` card gets no answer, so git falls through to its next helper. If an earlier helper (such as `osxkeychain`) already holds a GitHub token, clear it first or reset the list with an empty `credential.https://github.com.helper` entry before adding `!kitshn git-cred`.
 
+## Run an app on this computer: `kitshn try`
+
+```sh
+kitshn try                          # the only app of kitshn.recipe.ts, on a free port
+kitshn try --app api --port 8787    # one app of several
+kitshn try --check --no-build       # skip the build, stop after the route check
+```
+
+`kitshn try` runs one `compose`, `cfApp` or `site` app on `127.0.0.1`. By default it calls no kitshn server. With `--server` it checks the stored recipe for warnings. It removes what it made when it stops. Env values come from `.env.local` and `--env KEY=VALUE`.
+
+- A `site` or `cfApp` with `build` runs that command first. The run stops if the command fails. `--no-build` skips it.
+- A `cfApp` runs in `wrangler dev`. When a deploy bundles the Worker (a `.ts` entry, a `build`, `assets`, `kv` or `durableObjects`), `try` bundles it with the same esbuild and checks. So TypeScript and npm imports work as in production.
+- The Worker gets the bindings of its deploy: `ASSETS` for the assets folder (with `runWorkerFirst`), each `kv` namespace, and each Durable Object class on SQLite. Every env value is a secret binding, so wrangler does not print it.
+
+Known limits of a `cfApp` in `try`: KV and Durable Object data goes when `try` stops. Crons do not fire. No Access stands in front, so the Worker gets no `KITSHN_ACCESS_*` values. An env value that holds all of `'`, `` ` `` and `"` fails, because wrangler cannot read it.
+
 ## Share a dev server for a while: `kitshn share <port>`
 
 ```sh
@@ -89,17 +130,15 @@ kitshn share 5173                      # only who the machine's Room already let
 kitshn share 5173 --ttl 15m --public   # anyone with the link, for 15 minutes
 ```
 
-It makes a temporary card on this joined machine (else the only online one, or `--machine <name>`) in the machine's Room, prints its address (`<port>-<machine>.<zone>`, or `--hostname <name>`), and deletes the card when you press Ctrl-C or the `--ttl` ends (default `1h`, at most `7d`). `--room <room>` puts the card in another Room, so the Wires of that Room apply. The `--public` Wire ends with the TTL on the server, even if the CLI is killed. A card that a killed CLI could not delete, or one kept open for an Ask approval, stays on the map until you delete it there.
+The temporary card inherits the machine’s Room unless you pass `--room`. Choose a joined machine with `--machine`. Ctrl-C or expiry deletes the card. The public Wire expires on the server even if the CLI dies. In that case, check the map for a leftover card.
+
+### Address and lifetime
+
+The default machine is this joined machine, else the only online machine. The address defaults to `<port>-<machine>.<zone>`. Override it with `--hostname`. The default lifetime is one hour, with a maximum of seven days. A card that waits for approval can remain on the map.
 
 ## Call kitshn tools: `kitshn tool` and `kitshn mcp`
 
-The MCP tools of kitshn are the ops that take and give JSON. Call them from a shell:
-
-```sh
-kitshn tool list
-kitshn tool call jobs.list --arg cardId=box
-kitshn tool call state.read --json
-```
+The MCP tools of kitshn are the ops that take and give JSON. See [Call ops and handle approvals](#call-ops-and-handle-approvals) for shell examples.
 
 Each `--arg key=value` sets one argument. Its value is a JSON literal (`true`, `3`, `["a"]`) or else text. A tool error exits 1, and an Ask prints its `/ask` link and exits 3.
 
@@ -115,7 +154,7 @@ On a joined machine, `kitshn mcp` is the one MCP server that an agent needs. Its
 
 ## Keep services and Actions running on this machine: `kitshn apply`
 
-A local recipe, such as one in your dotfiles, can hold `service` apps (a process that the daemon keeps running) and `cardActions` apps. `kitshn apply` puts them on this machine through kitshn, with no GitHub run:
+Use `kitshn apply` for local `service` and `cardActions` apps. A service requires `exec.run` or full `control` on the machine. After a daemon restart, repeat `apply` for a service that reports `needs-env`.
 
 ```ts
 import { action, cardActions, defineApps, secret, service } from "kitshn";
@@ -133,7 +172,37 @@ kitshn apply --dir ~/dotfiles
 kitshn apply --app sync --machine vps-1
 ```
 
-Each app goes to the card that the recipe names in `card`, else to the card of the machine whose name is the app key: a service card for a `service` app, a card with only Actions for a `cardActions` app. When there is none, `apply` makes it in Private. Any other card of that machine with that name stops the apply, so it never takes over a card that is not the app's: give the app its `card`. A service runs a command of your choice on the host, so `apply` needs `exec.run` (or full `control`) on the machine. `restart` is `always`, `on-failure` (default) or `never`; after an exit the daemon waits 1 s, doubling to 1 min, and starts over after a run of a minute. The daemon keeps the env of a service in memory only: after a daemon restart, a service that has an env waits (`needs-env`) until the next `kitshn apply` instead of starting without its secrets. Read the output with `kitshn op service.logs '{"cardId":"<card>"}'`. Other apps go with `kitshn deploy`.
+### Find the service and restore its environment
+
+Each app goes to the card that the recipe names in `card`, else to the card of the machine whose name is the app key: a service card for a `service` app, a card with only Actions for a `cardActions` app. When there is none, `apply` makes it in Private. Any other card of that machine with that name stops the apply, so it never takes over a card that is not the app's: give the app its `card`. `restart` is `always`, `on-failure` (default) or `never`; after an exit the daemon waits 1 s, doubling to 1 min, and starts over after a run of a minute. The daemon keeps the env of a service in memory only: after a daemon restart, a service that has an env waits (`needs-env`) until the next `kitshn apply` instead of starting without its secrets. Read the output with `kitshn op service.logs '{"cardId":"<card>"}'`. Other apps go with `kitshn deploy`.
+
+## Run a command and check its Job
+
+Name the machine or use its card id. Each command uses the caller’s Wires.
+
+```sh
+kitshn run box -- uptime
+kitshn run box --json --timeout 30 -- uname -s
+kitshn run box --cwd /srv/app --detach --notify -- make build
+kitshn jobs box
+kitshn jobs logs box job-123 --follow
+kitshn jobs attach box job-123
+kitshn jobs stop box job-123
+```
+
+`run` streams stdin and output. Use `-n` for no stdin or `--json` for bounded output without stdin. Use `--secrets build-keys` to inject a store. Avoid secrets in arguments. `--detach` returns a Job id. Check the Job after a disconnect or a stop request. For interactive commands, distinguish a remote exit code from a kitshn failure (255) or an approval link (3).
+
+| Task | Example |
+| --- | --- |
+| Build a local folder remotely and copy back the result | `kitshn run box --sync --out dist -- make build` |
+| Open an SSH session with a short-lived certificate | `kitshn ssh box` |
+| Forward a loopback port or connect to a TCP card | `kitshn forward box 8080:8888` or `kitshn connect game` |
+| Copy a folder or send a file to the inbox | `kitshn cp box:/srv/logs ./logs` or `kitshn send report.pdf box` |
+| Queue a file in R2 until the machine returns | `kitshn send report.pdf box --offline --ttl 1d` |
+| Publish a file on an existing card | `kitshn share report.html --card files --hostname report` |
+| Authenticate GitHub over HTTPS | `git config credential.https://github.com.helper '!kitshn git-cred'` and `git config credential.https://github.com.useHttpPath true` |
+| Pass text once between devices | `kitshn clip --once` then `kitshn paste` |
+| Sign on another machine | `kitshn ssh-agent --target box -- git commit -S` |
 
 ## Run a build on another machine: `kitshn run --sync`
 
@@ -145,6 +214,15 @@ kitshn run gpu-box --sync --dir ./model --cwd train --out checkpoints -- python 
 It sends a copy of the folder (default: the current one) to a new scratch folder on the machine, runs the command there with its output streamed to you, copies each `--out` path back, and deletes the scratch folder, also after a failure or Ctrl-C. In a git repo it sends the files that git shows, without the ignored ones; elsewhere it sends every file but `.git` and `node_modules`. The command gets no stdin, and the machine needs `sh` and `tar`.
 
 Without `--out`, a run is one `exec.run` call; with `--out`, it is two. Each run of the same command makes the same calls, so after you approve an Ask `once`, run the command again and it goes through.
+
+## Log in to a machine: `kitshn ssh`
+
+```sh
+kitshn ssh gpu-box
+kitshn ssh gpu-box -- uptime
+```
+
+It runs your OpenSSH client with a short-lived certificate, through kitshn, so the machine opens no port. Your computer needs the OpenSSH client (`ssh` and `ssh-keygen`). The machine needs an OpenSSH server that listens on `127.0.0.1:22`, and one run of `sudo ~/.local/bin/kitshn ssh install` (or the exact command `kitshn status` prints; on Windows, `kitshn ssh install` in an administrator PowerShell), which makes sshd trust kitshn. When a part is missing, kitshn prints the command that installs or starts it on that system: the package manager of a Linux machine, PowerShell on Windows, or Remote Login on a Mac.
 
 ## Run a named command of a card: `kitshn do`
 

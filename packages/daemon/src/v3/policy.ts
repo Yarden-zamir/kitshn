@@ -1,0 +1,143 @@
+import { LEASE_MS, type JobId } from "@kitshn/core/client";
+import type { AccessTable, GrantTable } from "./grants.ts";
+import type { ReachTable } from "./link.ts";
+import type { Policy, PolicyView } from "./protocol.ts";
+
+interface Targets {
+  readonly grants: GrantTable;
+  readonly cursor?: { read: () => number; write: (revision: number) => void };
+  readonly access: AccessTable;
+  readonly reach: ReachTable;
+  readonly close: (ids: readonly JobId[] | null, expired: boolean) => void;
+  readonly sync: () => Promise<void>;
+  readonly log: (message: string) => void;
+}
+
+/** A single lease spans reconnects. Only an authenticated snapshot can open a protected path. */
+export class MachinePolicy {
+  #revision = 0;
+  #next = 0;
+  #clockOffset = 0;
+  #revoked: readonly JobId[] | null = null;
+  #policy: Policy | null = null;
+  #timer?: ReturnType<typeof setTimeout>;
+  #index = 0;
+  #application: Promise<void> = Promise.resolve();
+
+  constructor(
+    private readonly targets: Targets,
+    private readonly wall = Date.now,
+    private readonly elapsed = () => performance.now(),
+  ) {
+    this.#revision = targets.cursor?.read() ?? 0;
+    if (!Number.isSafeInteger(this.#revision)) throw new Error("Invalid saved policy revision.");
+    const check = () => this.fresh();
+    targets.grants.authority = check;
+    targets.grants.policyTime = () => {
+      this.fresh();
+      // Kernel timeouts take whole milliseconds. Round the remaining lifetime down.
+      return Math.ceil(this.#now());
+    };
+    targets.reach.authority = check;
+  }
+
+  // A backwards clock adjustment cannot buy time. Wall time also catches a system suspended past expiry.
+  #now() {
+    return Math.max(this.wall(), this.#clockOffset + this.elapsed());
+  }
+
+  /** On wake a request can arrive before a delayed timer. Advance before every admission too. */
+  fresh(): boolean {
+    if (this.#policy !== null && this.#now() >= this.#next) this.#advance();
+    return this.#policy !== null;
+  }
+
+  allowsSession(id: JobId | null) {
+    return this.fresh() && this.#revoked !== null && (id === null || !this.#revoked.includes(id));
+  }
+
+  async apply(policy: Policy, view: PolicyView): Promise<boolean> {
+    const { revision, issuedAt, expiresAt, transitions } = policy;
+    if (revision <= this.#revision) return false;
+    this.#revision = revision;
+    try {
+      this.targets.cursor?.write(revision);
+    } catch {
+      this.clear();
+      this.targets.log("Cannot save the policy revision. Protected access stays closed.");
+      return false;
+    }
+    const now = this.wall();
+    if (
+      issuedAt > now + 5000 ||
+      expiresAt <= now ||
+      expiresAt <= issuedAt ||
+      expiresAt - issuedAt > LEASE_MS ||
+      transitions.some(({ at }, i) => at <= (transitions[i - 1]?.at ?? issuedAt) || at >= expiresAt)
+    ) {
+      this.clear();
+      return false;
+    }
+    // A delayed callback after suspend must close the old streams before a fresh lease can open any new ones.
+    this.fresh();
+    this.#clockOffset = Math.max(issuedAt, now) - this.elapsed();
+    this.#policy = policy;
+    this.#index = 0;
+    this.#advance(view);
+    while (this.#policy === policy) {
+      const application = this.#application;
+      try {
+        await application;
+      } catch {
+        // The next refresh will retry the local changes. Keep /connect available for repair and update.
+        return false;
+      }
+      if (this.fresh() && this.#policy === policy && application === this.#application) return true;
+    }
+    return false;
+  }
+
+  #advance(initial?: PolicyView) {
+    clearTimeout(this.#timer);
+    const policy = this.#policy;
+    const now = this.#now();
+    if (!policy || policy.expiresAt <= now) return this.clear();
+    let view = initial;
+    while (this.#index < policy.transitions.length && policy.transitions[this.#index]!.at <= now)
+      view = policy.transitions[this.#index++]!.value;
+    this.#next = policy.transitions[this.#index]?.at ?? policy.expiresAt;
+    this.#timer = setTimeout(() => this.#advance(), this.#next - now);
+    this.#timer.unref?.();
+    if (!view) return;
+    const { grants, access, reach, close } = this.targets;
+    if (new Set(view.tables.map((table) => table.cardId)).size !== view.tables.length) {
+      this.clear();
+      this.targets.log("Duplicate card in machine policy. Protected access stays closed.");
+      return;
+    }
+    access.replace(policy.teamDomain, policy.cards);
+    reach.replace(view.peers);
+    grants.replace(view.tables, String(policy.revision), view.places, this.#next);
+    this.#revoked = view.revoked;
+    if (view.revoked === null || view.revoked.length > 0) close(view.revoked, false);
+    this.#sync();
+  }
+
+  clear() {
+    clearTimeout(this.#timer);
+    this.#policy = null;
+    const { grants, access, reach, close } = this.targets;
+    access.replace(null, []);
+    reach.replace([]);
+    grants.replace([], "", [], 0);
+    close(null, true);
+    this.#sync();
+  }
+
+  #sync() {
+    this.#application = this.targets.sync();
+    void this.#application.catch(() =>
+      this.targets.log("Machine policy did not apply. The next refresh retries it."),
+    );
+  }
+}

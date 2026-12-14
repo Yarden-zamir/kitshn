@@ -25,6 +25,7 @@ import {
 } from "./model.ts";
 import type { OpInput, OpName } from "./ops.ts";
 import { rulesOf } from "./capability-rules.ts";
+import { organizeRequirements } from "./organize.ts";
 
 /** One `(target, level, op)` that a call needs. `op: null` asks for the full level, so only `ops: null` Wires cover it. */
 export type Requirement = Target & { readonly level: Level; readonly op: string | null };
@@ -208,8 +209,18 @@ export function evaluateAnswer(graph: Graph, request: AnswerRequest, now: number
   return { verdict: "run" };
 }
 
-/** Kernel ops that the graph alone gates. The kernel gates the others with records outside the graph. */
-export type GraphGatedOp = Exclude<OpName, "ask.answer" | "ask.cancel" | "ask.read" | "change.undo">;
+/** Kernel ops that the kernel gates with records outside the graph (an Ask, a change). */
+export const RECORD_GATED_OPS = [
+  "ask.answer",
+  "ask.cancel",
+  "ask.read",
+  "command.status",
+  "change.undo",
+] as const satisfies readonly OpName[];
+/** Kernel ops that the graph alone gates. */
+export type GraphGatedOp = Exclude<OpName, (typeof RECORD_GATED_OPS)[number]>;
+export const isGraphGated = (op: OpName): op is GraphGatedOp =>
+  !(RECORD_GATED_OPS as readonly OpName[]).includes(op);
 export type KernelCall = {
   [K in GraphGatedOp]: { readonly op: K; readonly input: OpInput<K> };
 }[GraphGatedOp];
@@ -221,6 +232,8 @@ export function kernelRequirements(graph: Graph, call: KernelCall): Requirement[
   const admin = () => control(roomTarget(KITSHN_ROOM_ID));
   const room = (roomId: RoomId) => control(roomTarget(roomId));
   switch (call.op) {
+    case "organize.createRoomAndMove":
+      return organizeRequirements(graph, call.input);
     case "card.create":
       return call.input.placeId === null
         ? [room(call.input.roomId)]

@@ -2,7 +2,9 @@
 // and `/mcp` alike, comes through `runOp`: decode, Pause, the one rule, the Ask lifecycle, then a kernel op in one
 // transaction that records its Undo patch and rolls back when the graph or K-105 fails, or a plugin op through
 // the plugin registry.
+import { prepareCommand, commandStatus, CommandError, type Command } from "./commands.ts";
 import {
+  CONTINUATION_ARG,
   EVERYONE_MEMBER_ID,
   GraphError,
   KITSHN_ROOM_ID,
@@ -24,6 +26,12 @@ import {
   isJsonObject,
   capabilityConfig,
   canonicalJson,
+  OrganizeError,
+  organizeEffects,
+  organizeText,
+  organizeApprover,
+  organizeGrants,
+  type OrganizeEffects,
   keyMetas,
   PAUSE_MODES,
   EVERY_OP,
@@ -34,7 +42,6 @@ import {
   covers,
   decodeOpInput,
   effectiveAudience,
-  evaluateAnswer,
   evaluateRule,
   evaluateWireSet,
   getCard,
@@ -50,7 +57,6 @@ import {
   type ApprovedRoom,
   type ApprovedWire,
   validateGraph,
-  type AnswerRequest,
   type AskDuration,
   type AskId,
   type CardId,
@@ -93,10 +99,21 @@ import { Schema } from "effect";
 import { BARE_PLUGIN_OPS } from "@kitshn/core/attest";
 import { pluginNameProblem } from "@kitshn/core/plugin-names";
 import * as store from "../db/store.ts";
+import { organizeBinding, writeOrganization } from "./organize.ts";
 import { PluginError, type OpContext, type PluginOff, type PluginOp } from "../plugins/contract.ts";
 import type { PreparedCall, Registry } from "../plugins/registry.ts";
 import {
   ASK_TTL_MS,
+  UNCONFIRMED_JOB,
+  answerVerdict,
+  displayReview,
+  decisionDetails,
+  reviewKey,
+  grantOrigin,
+  grantStatus,
+  proposedEffects,
+  memberReview,
+  fingerprint,
   answersAsk,
   askAudience,
   askState,
@@ -120,7 +137,8 @@ import {
   touchedLater,
   undoProblem,
 } from "./changes.ts";
-import { jobAudience, type Broadcast } from "./events.ts";
+import { hasPendingRetirement } from "./release-store.ts";
+import { executionContext, type ExecutionCause, jobAudience, type Broadcast } from "./events.ts";
 import { matchingPlaces, runOnText, type PlaceRuntimeInfo } from "./placement.ts";
 import { cardTitle, findLeaf, loadGraph, madeByInvite, nameOf, serviceTokenIdOf } from "./graph.ts";
 import { READ_MAP, holdsTopRoom, seesKey } from "./state.ts";
@@ -156,6 +174,7 @@ export function pauseModeOf(sql: SqlStorage): PauseMode {
 
 /** The leaf that a verifier proved, and whether the request came through `/op/passkey/*` (K-1723). */
 export interface Caller {
+  readonly commandId?: string;
   readonly memberId: MemberId;
   readonly passkey: boolean;
   /** A pull request run (section 2.4). Plugin ops apply their preview rules to it. */
@@ -180,7 +199,7 @@ export interface Caller {
    * The delivery of an `op` handler that makes this call (K-2106): a Job that it starts and an event that it publishes
    * carry the delivery as `causationId` at `depth + 1`, so the loop guard stops a chain of handlers.
    */
-  readonly cause?: store.JobCause;
+  readonly cause?: store.JobCause & Partial<ExecutionCause>;
 }
 
 /**
@@ -341,6 +360,7 @@ export function machineZoneRefusal(
 
 /** Why the caller asks and the window that it wants. Only an Ask reads it; a call that runs ignores it. */
 export interface AskHint {
+  readonly continuation?: string;
   readonly intent: string | null;
   readonly requestedDuration: AskDuration;
   /** The labels of an attested plugin subject; null for any other caller. */
@@ -368,6 +388,8 @@ export interface OpOutcome {
 
 /** What plugin ops and live Ask handlers need. Without it, `runOp` knows the kernel ops only. */
 export interface PluginRun {
+  readonly requestId?: string | undefined;
+  readonly command?: Command;
   /** K-1714: the key of `askBinding`, from a Worker secret (secrets.ts). */
   readonly askKey: Uint8Array<ArrayBuffer>;
   readonly registry: Registry;
@@ -439,13 +461,14 @@ const allowedWhilePaused = (call: AnyCall) =>
   call.op === "wire.delete" ||
   call.op === "member.delete" ||
   call.op === "ask.cancel" ||
-  (call.op === "ask.answer" && call.input.answer === "deny") ||
+  (call.op === "ask.answer" && call.input.answer !== "approve") ||
   (call.op === "card.move" && call.input.toRoomId === PRIVATE_ROOM_ID);
 
 function toOpError(error: unknown): OpError {
-  if (error instanceof OpFailure || error instanceof PluginError)
+  if (error instanceof OpFailure || error instanceof PluginError || error instanceof CommandError)
     return { code: error.code, message: error.message };
-  if (error instanceof CapabilityError) return { code: "invalid", message: error.message };
+  if (error instanceof OrganizeError || error instanceof CapabilityError)
+    return { code: "invalid", message: error.message };
   if (error instanceof MissingError) return { code: "not-found", message: error.message };
   if (error instanceof GraphError) return { code: "invalid", message: error.message };
   console.error("kernel op failed", error);
@@ -462,11 +485,57 @@ export async function runOp(
   plugins: PluginRun,
 ): Promise<OpOutcome> {
   try {
+    const command = await prepareCommand(
+      storage.sql,
+      caller,
+      name,
+      rawInput,
+      now,
+      plugins,
+      plugins.requestId,
+    );
+    const replay = command?.replay();
+    if (replay) return replay;
+    const outcome = await dispatch(
+      storage,
+      command ? { ...caller, commandId: command.id } : caller,
+      name,
+      rawInput,
+      now,
+      command ? { ...plugins, command } : plugins,
+    );
+    command?.finish(outcome);
+    return outcome;
+  } catch (error) {
+    return { result: { ok: false, error: toOpError(error) }, events: [] };
+  }
+}
+
+async function dispatch(
+  storage: Storage,
+  caller: Caller,
+  name: string,
+  rawInput: unknown,
+  now: number,
+  plugins: PluginRun,
+): Promise<OpOutcome> {
+  try {
     if (caller.plugin !== null && !(BARE_PLUGIN_OPS as readonly string[]).includes(name))
       throw new OpFailure(
         "refused",
         `A plugin call without a subject reaches only ${BARE_PLUGIN_OPS.join(", ")}.`,
       );
+    if (
+      caller.memberId === EVERYONE_MEMBER_ID &&
+      isJsonObject(rawInput) &&
+      Object.hasOwn(rawInput, CONTINUATION_ARG)
+    ) {
+      const { [CONTINUATION_ARG]: continuation, ...input } = rawInput;
+      if (typeof continuation !== "string" || continuation.length !== 36)
+        throw invalid("Invalid continuation.");
+      caller = { ...caller, ask: { ...caller.ask, continuation } };
+      rawInput = input;
+    }
     if (isExecOp(name)) return await runExec(storage, caller, name, rawInput, now, plugins);
     if (isStatsOp(name)) return await runStats(storage, caller, name, rawInput, now, plugins);
     if (isEventOp(name)) return await runEventOp(storage, caller, name, rawInput, now, plugins);
@@ -501,6 +570,8 @@ async function run(
   plugins: PluginRun,
 ) {
   const call = decode(name, rawInput);
+  if (call.op === "command.status")
+    return commandStatus(storage.sql, caller, call.input.requestId, plugins.askKey);
   // Before the gate, so no one is asked to approve an op that can only fail.
   if (changesTopRoom(call))
     throw invalid("The kitshn Room stays as it is and holds no cards or folders: it only holds Wires.");
@@ -515,17 +586,36 @@ async function run(
     throw new OpFailure("refused", "A machine joins only for a signed-in Member.");
   if (call.op === "machine.join" && plugins.joinsMachines !== true)
     throw new OpFailure("internal", "kitshn has no Cloudflare API token here, so no machine joins.");
-  const text = renderText(kernelOps[call.op].ask ?? { text: call.op }, call.input, {});
+  let binding = null;
+  if (call.op === "organize.createRoomAndMove") {
+    const before = loadGraph(storage.sql);
+    binding = organizeBinding(before, organizeEffects(before, call.input, now));
+  }
+  const planned = binding?.plan ?? null;
+  const text =
+    planned === null
+      ? renderText(kernelOps[call.op].ask ?? { text: call.op }, call.input, {})
+      : organizeText(planned);
   // The only await. Everything after it is synchronous, so no other request of the Durable Object interleaves
   // between the rule and the write. A join code is made here because hashing it awaits too.
   const [hash, joinCode] = await Promise.all([
-    askBinding(plugins.askKey, text, call.input),
+    askBinding(plugins.askKey, text, binding === null ? call.input : { input: call.input, binding }),
     call.op === "machine.join" ? newJoinCode() : null,
   ]);
+  const replay = plugins.command?.replay();
+  if (replay) return replay;
   const sql = storage.sql;
   const graph = loadGraph(sql);
   const paused = isPaused(sql);
   if (paused && !allowedWhilePaused(call)) throw new OpFailure("paused", PAUSED_MESSAGE);
+  if (call.op === "organize.createRoomAndMove") {
+    if (
+      canonicalJson(binding) !==
+      canonicalJson(organizeBinding(graph, organizeEffects(graph, call.input, now)))
+    )
+      throw invalid("Access changed. Check the map again.");
+    for (const wire of organizeGrants(call.input)) capWire(graph, caller, wire, now, call.op);
+  }
   // Before the gate too: a Wire that gives more than the caller holds is refused whoever approves it.
   if (call.op === "wire.set") {
     selfReportedRefusal(graph, call.input.who, call.input.asks);
@@ -546,7 +636,12 @@ async function run(
     if (scoped !== null) throw scoped;
   }
   if (call.op === "ask.answer") return await answer(storage, graph, caller, call.input, now, plugins);
-  if (call.op === "ask.cancel") return cancel(storage, graph, caller, call.input.askId, now);
+  if (call.op === "ask.cancel")
+    return storage.transactionSync(() => {
+      const outcome = cancel(storage, graph, caller, call.input.askId, now);
+      plugins.command?.confirm({});
+      return outcome;
+    });
   if (call.op === "ask.read") return readAsk(sql, graph, caller, call.input.askId, now, plugins.host ?? null);
 
   const requirements =
@@ -560,7 +655,31 @@ async function run(
   const gated =
     caller.plugin !== null
       ? ({ kind: "run", approval: null } as const)
-      : gate(storage, graph, caller, { op: call.op, text, hash, requirements }, paused, now);
+      : gate(
+          storage,
+          graph,
+          caller,
+          {
+            op: call.op,
+            text,
+            hash,
+            requirements,
+            ...(call.op === "card.create"
+              ? {
+                  effects: Object.keys(call.input.capabilities).map(
+                    (key) => "Add capability " + showValue(key),
+                  ),
+                }
+              : {}),
+            ...((call.op === "wire.set" || call.op === "wire.delete") && call.input.wireId
+              ? { wire: call.input.wireId }
+              : {}),
+            ...(call.op === "wire.set" ? { subjects: [call.input.who] } : {}),
+            ...(call.op === "member.set" || call.op === "member.delete" ? { memberChange: call.input } : {}),
+          },
+          paused,
+          now,
+        );
   if (gated.kind === "ask") return gated.outcome;
   // After the rule, so a caller without control learns nothing of the zone settings or of other cards.
   if (call.op === "card.delete") zoneCardStays(graph, call.input.cardId, plugins.zones ?? []);
@@ -574,14 +693,27 @@ async function run(
     if (joinCode === null) throw new Error("machine.join needs its code");
     const joined = storage.transactionSync(() => {
       if (used !== null) markUsed(sql, used.id as AskId, now);
-      return joinMachine(sql, graph, caller, call.input, joinCode, now);
+      const result = joinMachine(sql, graph, caller, call.input, joinCode, now);
+      plugins.command?.confirm(result);
+      return result;
     });
     // A join code changes no row of the map until a machine trades it.
     return { result: { ok: true, data: joined }, events: [] } satisfies OpOutcome;
   }
   const data = storage.transactionSync(() => {
     if (used !== null) markUsed(sql, used.id as AskId, now);
-    return execute(sql, graph, caller, call, now, plugins.capabilityRules ?? rulesOf);
+    const result = execute(
+      sql,
+      graph,
+      caller,
+      call,
+      now,
+      plugins.capabilityRules ?? rulesOf,
+      planned,
+      used?.id as AskId | undefined,
+    );
+    plugins.command?.confirm(result);
+    return result;
   });
   const changeId = "changeId" in data ? data.changeId : null;
   const events: Broadcast[] = [{ event: { type: "graph.changed", changeId }, to: "all" }];
@@ -753,6 +885,12 @@ export function gate(
     text: string;
     hash: string;
     requirements: readonly Requirement[];
+    oneUse?: boolean;
+    /** Only redacted, server-computed effects. Never forward caller-provided text here. */
+    effects?: readonly string[];
+    wire?: string;
+    subjects?: readonly string[];
+    memberChange?: OpInput<"member.set"> | OpInput<"member.delete">;
     /** K-1780: the call that an approval of a new Ask starts (exec.ts). */
     run?: ApprovedRun;
   },
@@ -817,17 +955,37 @@ export function gate(
   );
   if (verdict.verdict === "refuse") throw refusal(graph, caller.memberId, verdict, call.op, now);
   if (verdict.verdict === "run") return { kind: "run", approval: null };
+  if (call.op === "organize.createRoomAndMove" && !organizeApprover(verdict.pending))
+    throw new OpFailure("refused", "No approver covers every part of this change.");
   // Before the approval lookup: a call with no Ask allowed must not spend the approval of the real call.
   if (caller.ask.noAsk) throw new OpFailure("refused", NO_ASK_MESSAGE);
-  // K-1714: the re-send of an approved call runs once. The rule above checked it again: still an Ask, not a Refuse.
-  // Known limit: when `caller` is `everyone`, a "once" approval matches the next anonymous visitor sending that exact
-  // call hash (shared identity). Revisit if anonymous callers get per-request approval tokens.
-  const approval = unusedApproval(
-    storage.sql,
-    { caller: caller.memberId, op: call.op, argsHash: call.hash },
-    now,
-  );
-  if (approval !== null) return { kind: "run", approval };
+  // A shared identity never looks up an approval by input alone. First calls always mint their own token.
+  const anonymous = caller.memberId === EVERYONE_MEMBER_ID;
+  const retry = caller.ask.continuation;
+  const hash = anonymous && retry ? fingerprint(call.hash, retry) : call.hash;
+  const approval =
+    anonymous && !retry
+      ? null
+      : unusedApproval(storage.sql, { caller: caller.memberId, op: call.op, argsHash: hash }, now);
+  if (approval && reusable(graph, approval, call.requirements, now)) return { kind: "run", approval };
+  if (anonymous && retry) {
+    const pending = store.findPendingAsk(
+      storage.sql,
+      {
+        caller: caller.memberId,
+        shape: call.op,
+        target: targetKey(verdict.pending[0]!.requirement),
+        argsHash: hash,
+      },
+      now,
+    );
+    if (pending)
+      return {
+        kind: "ask",
+        outcome: { result: { ok: false, askId: pending.id as AskId, continuation: retry }, events: [] },
+      };
+    throw new OpFailure("refused", "This continuation is no longer valid.");
+  }
   if (paused) throw new OpFailure("paused", PAUSED_ASK_MESSAGE);
   // Any Ask of a GitHub Actions run reruns that run once approved, not only `deploy.ensure_card`.
   const repoRun = repoRunOf(graph, caller);
@@ -847,11 +1005,17 @@ export function gate(
  * Plan decision (b): `wire.set` refuses a Wire that gives more than the caller holds on its target, so a holder of
  * `ops: ["*"]` cannot give itself or another Member a full Wire or an `exec.*` Wire.
  */
-function capWire(graph: Graph, caller: Caller, wire: OpInput<"wire.set">, now: number): void {
+function capWire(
+  graph: Graph,
+  caller: Caller,
+  wire: OpInput<"wire.set">,
+  now: number,
+  op: "wire.set" | "organize.createRoomAndMove" = "wire.set",
+): void {
   const request = { caller: caller.memberId, passkey: caller.passkey, wire };
   if (evaluateWireSet(graph, request, now).verdict === "run") return;
   if (!caller.passkey && evaluateWireSet(graph, { ...request, passkey: true }, now).verdict === "run")
-    throw new OpFailure("passkey", "This Wire needs a passkey: retry on /op/passkey/wire.set.");
+    throw new OpFailure("passkey", `This Wire needs a passkey. Retry on /op/passkey/${op}.`);
   throw new OpFailure(
     "refused",
     `Refused: the Wire gives more than you hold on ${targetKey(asTarget(wire))} (its level, ops, approver, passkey or end).`,
@@ -873,6 +1037,8 @@ async function runPlugin(
   // The rule and the use of an approval below run with no await between them, as in `run`. The binding covers the raw
   // input: a machine op gets every field of it, not only the target that the registry decodes.
   const hash = await askBinding(plugins.askKey, text, withoutFields(rawInput, call.op.unbound ?? []));
+  const replay = plugins.command?.replay();
+  if (replay) return replay;
   const sql = storage.sql;
   const graph = loadGraph(sql);
   const paused = isPaused(sql);
@@ -899,9 +1065,14 @@ async function runPlugin(
   if (gated.kind === "ask") return gated.outcome;
   const used = gated.approval;
   // Used before the first await, so a second re-send cannot run on the same approval.
-  if (used !== null) storage.transactionSync(() => markUsed(sql, used.id as AskId, now));
+  if (used !== null || plugins.command)
+    storage.transactionSync(() => {
+      if (used !== null) markUsed(sql, used.id as AskId, now);
+      plugins.command?.dispatch();
+    });
   const context: OpContext = {
     caller: {
+      ...(used ? { approvalId: used.id as AskId } : {}),
       memberId: caller.memberId,
       preview: caller.preview,
       passkey: caller.passkey,
@@ -911,6 +1082,7 @@ async function runPlugin(
       ...(caller.oidcEvent === undefined ? {} : { oidcEvent: caller.oidcEvent }),
       ...(caller.oidcRepoId === undefined ? {} : { oidcRepoId: caller.oidcRepoId }),
       ...(caller.oidcRunId === undefined ? {} : { oidcRunId: caller.oidcRunId }),
+      ...(caller.commandId === undefined ? {} : { commandId: caller.commandId }),
       ...(caller.cause === undefined ? {} : { cause: caller.cause }),
     },
     now,
@@ -938,6 +1110,7 @@ async function withJob(
   if (kind === undefined) return run();
   const need = call.requirements.find((requirement) => requirement.targetKind === "card");
   const cardId = need?.targetKind === "card" ? need.targetId : null;
+  const context = executionContext(storage.sql, caller);
   const job: store.Job = {
     id: crypto.randomUUID(),
     placeId: cardId === null ? null : (graph.cards.get(cardId)?.placeId ?? null),
@@ -945,7 +1118,7 @@ async function withJob(
     kind,
     caller: caller.memberId,
     state: "running",
-    progress: null,
+    progress: context,
     summary: null,
     createdAt: now,
   };
@@ -965,7 +1138,7 @@ async function withJob(
   } catch (error) {
     // Only an expected refusal tells its reason; a bug or an API answer stays in the Worker log.
     const summary = error instanceof PluginError ? error.message : "The op failed inside kitshn.";
-    save({ ...job, state: "failed", summary });
+    save({ ...job, state: "failed", summary, endedAt: Date.now() });
     throw error;
   }
   // A Compose deploy, rollback or restart answers the release that runs now (`DeployMeta`), which the Job keeps.
@@ -976,7 +1149,8 @@ async function withJob(
   const done: store.Job = {
     ...job,
     state: "succeeded",
-    ...(deploy === undefined ? {} : { progress: { deploy } }),
+    endedAt: Date.now(),
+    ...(deploy === undefined ? {} : { progress: { ...context, deploy } }),
   };
   save(done);
   await onJobDone?.(done);
@@ -1059,18 +1233,22 @@ function refusal(graph: Graph, viewer: MemberId, verdict: Refuse, name: string, 
 
 // ── Asks ────────────────────────────────────────────────────────────────────
 
-/** The approvers of an Ask: one Member that every pending requirement names, else the first one named. */
+/** The approvers of an Ask: one Member that every pending requirement names. */
 function pickApprover(pending: readonly { readonly approvers: readonly MemberId[] }[]): MemberId {
   const [first, ...rest] = pending;
   if (first === undefined) throw new Error("An Ask needs a pending requirement");
   const common = first.approvers.find((id) => rest.every((entry) => entry.approvers.includes(id)));
-  const approver = common ?? first.approvers[0];
-  if (approver === undefined) throw new Error("A pending requirement needs an approver");
-  return approver;
+  if (common === undefined) throw new OpFailure("refused", "No common approver covers every requirement.");
+  return common;
 }
 
 /** A granted Wire needs a passkey when every `asks` Wire that covers the caller does, so no grant lowers that bar. */
-function needsPasskey(graph: Graph, caller: Caller, requirement: Requirement, now: number) {
+function needsPasskey(
+  graph: Graph,
+  caller: Pick<Caller, "memberId" | "passkey">,
+  requirement: Requirement,
+  now: number,
+) {
   const asking = effectiveAudience(graph, asTarget(requirement), now).grants.filter(
     (grant) =>
       callerLeaves(caller.memberId).has(grant.leafId) &&
@@ -1095,12 +1273,33 @@ function createAsk(
     repoRun?: { readonly repo: string; readonly repoId: string; readonly runId: string };
     run?: ApprovedRun;
     deploy?: AskSpec["deploy"];
+    askable?: readonly Requirement[];
+    oneUse?: boolean;
+    /** Only redacted, server-computed effects. Never forward caller-provided text here. */
+    effects?: readonly string[];
+    wire?: string;
+    subjects?: readonly string[];
+    memberChange?: OpInput<"member.set"> | OpInput<"member.delete">;
   },
   now: number,
 ): OpOutcome {
   const approver = pickApprover(ask.pending);
   const op = ask.op;
-  const spec: AskSpec = {
+  const continuation = caller.memberId === EVERYONE_MEMBER_ID ? crypto.randomUUID() : undefined;
+  const argsHash = continuation === undefined ? ask.hash : fingerprint(ask.hash, continuation);
+  const member = ask.memberChange ? memberReview(storage.sql, graph, ask.memberChange, now) : undefined;
+  const base: AskSpec = {
+    callerPasskey: caller.passkey,
+    oneUse:
+      caller.memberId === EVERYONE_MEMBER_ID ||
+      ask.oneUse === true ||
+      op === "release.deploy" ||
+      op === "organize.createRoomAndMove",
+    ...(ask.askable ? { askable: ask.askable } : {}),
+    ...(ask.wire ? { wire: ask.wire } : {}),
+    ...(ask.subjects ? { subjects: ask.subjects } : {}),
+    ...(member ? { subjects: member.subjects } : {}),
+    ...(ask.run && continuation ? { runHash: ask.hash } : {}),
     op,
     text: ask.text,
     requirements: ask.requirements,
@@ -1118,10 +1317,41 @@ function createAsk(
     ...(ask.deploy === undefined ? {} : { deploy: ask.deploy }),
     answer: null,
   };
+  const effects = [...(member?.effects ?? proposedEffects(graph, base, now)), ...(ask.effects ?? [])];
+  if (
+    op === "room.create" &&
+    ask.requirements.some((need) => need.targetKind === "room" && need.targetId === KITSHN_ROOM_ID)
+  ) {
+    const extra = creatorWire(graph, caller, KITSHN_ROOM_ID, now);
+    if (extra)
+      effects.push(
+        `Give the creator control of the new Room${extra.needsPasskey ? " with a passkey" : ""}${extra.endsAt === null ? " permanently" : " until " + new Date(extra.endsAt).toISOString()}.`,
+      );
+  }
+  const spec: AskSpec = {
+    ...base,
+    effects,
+    review: reviewKey(graph, { argsHash, caller: caller.memberId, approver }, { ...base, effects }, now),
+  };
   const [firstPending] = spec.pending;
   if (firstPending === undefined) throw new Error("An Ask needs a pending requirement");
-  const created = storage.transactionSync(() =>
-    store.createAsk(
+  const created = storage.transactionSync(() => {
+    // An older decision cannot revive if the graph later returns to its old shape.
+    storage.sql.exec(
+      "UPDATE asks SET spec=json_set(spec, '$.superseded', json('true')) WHERE caller=? AND shape=? AND args_hash=? AND state='approved' AND expires_at>? AND json_extract(spec,'$.usedAt') IS NULL AND json_extract(spec,'$.superseded') IS NULL",
+      caller.memberId,
+      op,
+      argsHash,
+      now,
+    );
+    const prior = store.findPendingAsk(
+      storage.sql,
+      { caller: caller.memberId, shape: op, target: targetKey(firstPending.requirement), argsHash },
+      now,
+    );
+    if (prior && decodeSpec(prior.spec).review !== spec.review)
+      storage.sql.exec("UPDATE asks SET state='expired' WHERE id=?", prior.id);
+    return store.createAsk(
       storage.sql,
       {
         id: crypto.randomUUID(),
@@ -1129,13 +1359,13 @@ function createAsk(
         shape: op,
         target: targetKey(firstPending.requirement),
         spec: encodeSpec(spec),
-        argsHash: ask.hash,
+        argsHash,
         approver,
         expiresAt: now + ASK_TTL_MS,
       },
       now,
-    ),
-  );
+    );
+  });
   if (created.kind === "capped")
     throw new OpFailure(
       "refused",
@@ -1146,7 +1376,7 @@ function createAsk(
     created.kind === "created"
       ? [{ event: { type: "ask.created", askId }, to: askAudience(graph, created.ask, now) }]
       : [];
-  return { result: { ok: false, askId }, events };
+  return { result: { ok: false, askId, ...(continuation ? { continuation } : {}) }, events };
 }
 
 function pendingAsk(sql: SqlStorage, askId: AskId, now: number): store.Ask {
@@ -1193,7 +1423,8 @@ function grantShape(
  */
 export async function gateDeployEnsure(
   storage: Storage,
-  memberId: MemberId,
+  /** `passkey`: the call came through `/op/passkey/*` (K-1723), so a Wire that needs a passkey covers it. */
+  { memberId, passkey }: { readonly memberId: MemberId; readonly passkey: boolean },
   options: {
     readonly askKey: Uint8Array<ArrayBuffer>;
     readonly op: string;
@@ -1225,22 +1456,29 @@ export async function gateDeployEnsure(
   readonly answer: AskSpec["answer"];
   readonly approvalId?: AskId;
 }> {
+  if (memberId === EVERYONE_MEMBER_ID) throw new OpFailure("refused", "Sign in to deploy.");
   const hash = await askBinding(options.askKey, options.text, options.bind ?? {});
   const sql = storage.sql;
   const graph = loadGraph(sql);
   const paused = isPaused(sql);
   const caller: Caller = {
     memberId,
-    passkey: false,
+    passkey,
     preview: false,
     ask: options.noAsk ? { ...NO_ASK_HINT, noAsk: true } : NO_ASK_HINT,
     plugin: null,
   };
-  const verdict = askableVerdict(graph, memberId, options.requirements, options.askable ?? [], options.now);
+  const verdict = askableVerdict(
+    graph,
+    { caller: memberId, passkey },
+    options.requirements,
+    options.askable ?? [],
+    options.now,
+  );
   if (verdict.verdict === "refuse") throw refusal(graph, memberId, verdict, options.op, options.now);
   if (options.noAsk && verdict.verdict === "ask") throw new OpFailure("refused", NO_ASK_MESSAGE);
   const approval = unusedApproval(sql, { caller: memberId, op: options.op, argsHash: hash }, options.now);
-  if (approval !== null) {
+  if (approval !== null && !options.noAsk && reusable(graph, approval, options.requirements, options.now)) {
     const spec = decodeSpec(approval.spec);
     if (!options.deferUse) storage.transactionSync(() => markUsed(sql, approval.id as AskId, options.now));
     const choice = spec.answer?.choice ?? null;
@@ -1262,6 +1500,7 @@ export async function gateDeployEnsure(
       hash,
       requirements: options.requirements,
       pending: verdict.pending,
+      ...(options.askable ? { askable: options.askable } : {}),
       ...(options.placeCriteria === undefined ? {} : { placeCriteria: options.placeCriteria }),
       ...(options.repoRun === undefined ? {} : { repoRun: options.repoRun }),
       ...(options.deploy === undefined ? {} : { deploy: options.deploy }),
@@ -1274,7 +1513,11 @@ export async function gateDeployEnsure(
 /** Spends an approval that `gateDeployEnsure` left unused (`deferUse`), inside the caller's write transaction. */
 export function spendApproval(sql: SqlStorage, approvalId: AskId, now: number): void {
   const ask = store.getAsk(sql, approvalId);
-  if (ask === null || ask.state !== "approved" || decodeSpec(ask.spec).usedAt != null)
+  if (
+    ask === null ||
+    ask.state !== "approved" ||
+    !reusable(loadGraph(sql), ask, decodeSpec(ask.spec).requirements, now)
+  )
     throw new OpFailure("refused", "The approval of this call was used meanwhile. Run it again.");
   markUsed(sql, approvalId, now);
 }
@@ -1286,23 +1529,191 @@ export function spendApproval(sql: SqlStorage, approvalId: AskId, now: number): 
  */
 function askableVerdict(
   graph: Graph,
-  caller: MemberId,
+  { caller, passkey }: { readonly caller: MemberId; readonly passkey: boolean },
   requirements: readonly Requirement[],
   askable: readonly Requirement[],
   now: number,
 ): Run | AskVerdict | Refuse {
-  const verdict = evaluateRule(graph, { caller, passkey: false, requirements }, now);
+  const verdict = evaluateRule(graph, { caller, passkey, requirements }, now);
   if (verdict.verdict !== "refuse" || verdict.reason !== "missing" || askable.length === 0) return verdict;
-  if (!verdict.missing.every(({ requirement }) => askable.includes(requirement))) return verdict;
+  if (
+    !verdict.missing.every(({ requirement }) =>
+      askable.some((need) => canonicalJson(need) === canonicalJson(requirement)),
+    )
+  )
+    return verdict;
   const lacking = verdict.missing.map(({ requirement }) => requirement);
   const rest = requirements.filter((requirement) => !lacking.includes(requirement));
-  const others =
-    rest.length === 0 ? null : evaluateRule(graph, { caller, passkey: false, requirements: rest }, now);
+  const others = rest.length === 0 ? null : evaluateRule(graph, { caller, passkey, requirements: rest }, now);
   if (others?.verdict !== "ask") return verdict;
   const approvers = [...new Set(others.pending.flatMap((entry) => entry.approvers))];
   return {
     verdict: "ask",
     pending: [...others.pending, ...lacking.map((requirement) => ({ requirement, approvers }))],
+  };
+}
+
+function requesterStillAsks(graph: Graph, ask: store.Ask, spec: AskSpec, now: number) {
+  const verdict = askableVerdict(
+    graph,
+    { caller: ask.caller as MemberId, passkey: spec.callerPasskey ?? false },
+    spec.requirements,
+    spec.askable ?? [],
+    now,
+  );
+  return (
+    verdict.verdict === "ask" &&
+    verdict.pending.every((p) => p.approvers.includes(ask.approver as MemberId)) &&
+    canonicalJson(
+      verdict.pending.map(({ requirement }) => ({
+        requirement,
+        needsPasskey: needsPasskey(
+          graph,
+          { memberId: ask.caller as MemberId, passkey: spec.callerPasskey ?? false },
+          requirement,
+          now,
+        ),
+      })),
+    ) === canonicalJson(spec.pending)
+  );
+}
+
+/** Recheck the recorded answer, including a deploy's substituted targets, at consumption. */
+function reusable(graph: Graph, ask: store.Ask, requirements: readonly Requirement[], now: number): boolean {
+  const spec = decodeSpec(ask.spec);
+  const answer = spec.answer;
+  if (
+    !answer?.requirements ||
+    spec.superseded ||
+    spec.revoked ||
+    ask.expiresAt <= now ||
+    spec.usedAt !== null ||
+    !graph.members.has(answer.by as MemberId)
+  )
+    return false;
+  if (answer.duration !== "once" && !spec.deploy) return false;
+  if (answer.review !== reviewKey(graph, ask, spec, now, answer)) return false;
+  if (
+    answer.duration === "once" &&
+    (canonicalJson(requirements) !== canonicalJson(spec.requirements) ||
+      !requesterStillAsks(graph, ask, spec, now))
+  )
+    return false;
+  if (
+    answerVerdict(
+      graph,
+      {
+        approver: answer.by as MemberId,
+        passkey: answer.passkey === true,
+        ask: {
+          caller: ask.caller as MemberId,
+          approverId: ask.approver as MemberId,
+          requirements: answer.requirements,
+        },
+      },
+      [],
+      now,
+    ).verdict !== "run"
+  )
+    return false;
+  if (answer.wires?.length) {
+    const room =
+      answer.room === undefined
+        ? (spec.deploy!.roomId as RoomId)
+        : "create" in answer.room
+          ? KITSHN_ROOM_ID
+          : answer.room.roomId;
+    if (
+      !answer.wires.every(
+        (wire) =>
+          !approvedWireProblem(graph, wire) &&
+          holdsGrant(
+            graph,
+            answer.by as MemberId,
+            answer.passkey === true,
+            wireGrant(roomTarget(room), wire, now),
+            now,
+          ),
+      )
+    )
+      return false;
+  }
+  return true;
+}
+
+/** Call in the consuming transaction. A replacement of an existing Wire is never a new grant. */
+export function recordApprovalGrants(sql: SqlStorage, askId: AskId, writer: Writer, now: number) {
+  const added = writer.patch.flatMap((entry) =>
+    entry.table === "wires" && entry.before === null ? (store.getWire(sql, entry.id) ?? []) : [],
+  );
+  if (!added.length) return;
+  const ask = store.getAsk(sql, askId);
+  if (!ask) throw invalid("The approval no longer exists.");
+  const { answer, usedAt } = decodeSpec(ask.spec);
+  if (ask.state !== "approved" || !answer || usedAt === null)
+    throw invalid("No consumed approval for these Wires.");
+  const graph = loadGraph(sql);
+  const existing = new Set(answer.existing);
+  for (const row of added) {
+    const wire = graph.wires.get(row.id as WireId)!;
+    for (const grant of effectiveAudience(graph, wire, now).grants)
+      if (!added.some((other) => other.id === grant.source.wireId)) existing.add(grant.source.wireId);
+  }
+  recordAnswer(sql, askId, {
+    ...answer,
+    grants: [...(answer.grants ?? []), ...added.map(grantOrigin)],
+    existing: [...existing],
+  });
+}
+
+function revokeApproval(
+  storage: Storage,
+  graph: Graph,
+  caller: Caller,
+  askId: AskId,
+  now: number,
+): OpOutcome {
+  const sql = storage.sql;
+  const ask = store.getAsk(sql, askId);
+  if (!ask || ask.state !== "approved") throw new OpFailure("not-found", "No such approval.");
+  const spec = decodeSpec(ask.spec);
+  const answer = spec.answer;
+  if (answer?.by !== caller.memberId)
+    throw new OpFailure("refused", "Only the original approver can withdraw these grants.");
+  const status = grantStatus(graph, spec, now);
+  if (!status) throw invalid("This approval has no grants.");
+  const owned = status.wireIds.filter((id) => graph.wires.has(id) && !status.changed.includes(id));
+  if (owned.length === 0 && spec.revoked)
+    return { result: { ok: true, data: { grants: status } }, events: [] };
+  // The caller needs current authority for every original grant. No partial revoke.
+  for (const id of owned) {
+    const wire = graph.wires.get(id)!;
+    if (!holdsGrant(graph, caller.memberId, caller.passkey, wire, now)) {
+      if (!caller.passkey && holdsGrant(graph, caller.memberId, true, wire, now))
+        throw new OpFailure("passkey", "Confirm with a passkey to revoke access.");
+      throw new OpFailure("refused", "You no longer hold all the access this approval granted.");
+    }
+  }
+  const changeId = storage.transactionSync(() => {
+    const writer = new Writer(sql);
+    for (const id of owned) writer.wire(id, null);
+    sql.exec("UPDATE asks SET spec=json_set(spec, '$.revoked', json('true')) WHERE id=?", askId);
+    return owned.length
+      ? commit(
+          sql,
+          writer,
+          caller.memberId,
+          `ask.revoke ${askId}`,
+          now,
+          null,
+          "Grant access again with a new Wire. Undo cannot restore withdrawn consent.",
+        )
+      : null;
+  });
+  const grants = grantStatus(loadGraph(sql), { ...spec, revoked: true }, now);
+  return {
+    result: { ok: true, data: { grants } },
+    events: [{ event: { type: "graph.changed", changeId }, to: "all" }],
   };
 }
 
@@ -1317,6 +1728,12 @@ async function answer(
   // A visitor with no login never answers an Ask: refuse before reading so decided vs missing ids never leak.
   if (caller.memberId === EVERYONE_MEMBER_ID) throw new OpFailure("not-found", `No Ask ${input.askId}.`);
   const sql = storage.sql;
+  if (input.answer === "revoke")
+    return storage.transactionSync(() => {
+      const outcome = revokeApproval(storage, graph, caller, input.askId, now);
+      if (outcome.result.ok) plugins.command?.confirm(outcome.result.data);
+      return outcome;
+    });
   const ask = pendingAsk(sql, input.askId, now);
   const askId = ask.id as AskId;
   const askCaller = ask.caller as MemberId;
@@ -1335,11 +1752,13 @@ async function answer(
       if (store.decideAsk(sql, askId, "denied") === null)
         throw new OpFailure("invalid", "The Ask is no longer pending.");
       recordAnswer(sql, askId, { by: caller.memberId, duration: null });
+      plugins.command?.confirm({});
     });
-    return { result: { ok: true, data: { wireId: null } }, events: [notify("denied")] };
+    return { result: { ok: true, data: {} }, events: [notify("denied")] };
   }
 
   const spec = decodeSpec(ask.spec);
+  if (spec.oneUse && input.duration !== "once") throw invalid("This request needs a one-time approval.");
   let chosenPlaceId: CardId | null = null;
   let chosenRequirement: Requirement | null = null;
   if (spec.placeCriteria !== undefined) {
@@ -1474,19 +1893,17 @@ async function answer(
             endsAt,
           ),
         }));
-  const check = (passkey: boolean): Run | Refuse => {
-    const request = (grant: GrantShape | null): AnswerRequest => ({
-      approver: caller.memberId,
-      passkey,
-      ask: { caller: askCaller, approverId, requirements: allRequirements },
-      grant,
-    });
-    const verdicts =
-      grants.length === 0
-        ? [evaluateAnswer(graph, request(null), now)]
-        : grants.map((grant) => evaluateAnswer(graph, request(grant.shape), now));
-    return verdicts.find((verdict) => verdict.verdict === "refuse") ?? { verdict: "run" };
-  };
+  const check = (passkey: boolean): Run | Refuse =>
+    answerVerdict(
+      graph,
+      {
+        approver: caller.memberId,
+        passkey,
+        ask: { caller: askCaller, approverId, requirements: allRequirements },
+      },
+      grants.map((grant) => grant.shape),
+      now,
+    );
   const verdict = check(caller.passkey);
   if (verdict.verdict === "refuse") {
     if (!caller.passkey && check(true).verdict === "run")
@@ -1507,32 +1924,66 @@ async function answer(
       throw new OpFailure("refused", "Refused: the caller no longer holds the Wires of this call.");
   }
 
+  if (!requesterStillAsks(graph, ask, spec, now))
+    throw new OpFailure(
+      "refused",
+      "The caller no longer holds the same request authority. Submit the call again.",
+    );
+  if (
+    (input.review !== undefined && input.review !== displayReview(graph, ask, spec, now)) ||
+    (spec.review === undefined
+      ? input.review === undefined
+      : spec.review !== reviewKey(graph, ask, spec, now))
+  )
+    throw new OpFailure(
+      "refused",
+      run
+        ? "The call is no longer the one that the Ask showed. Submit it for a fresh review."
+        : "The effects changed. Submit the call again for a fresh review.",
+    );
   // One transaction: the Wires and the approval land together, or neither does. An approval that starts its Job is
   // used in the same transaction, so a re-send of the call cannot run it a second time.
-  const wireIds = storage.transactionSync(() => {
+  const { recorded, data } = storage.transactionSync(() => {
     if (store.decideAsk(sql, askId, "approved") === null)
       throw new OpFailure("invalid", "The Ask is no longer pending.");
     if (run !== undefined) markUsed(sql, askId, now);
-    recordAnswer(sql, askId, {
+    const writer = new Writer(sql);
+    const existing = new Set<string>();
+    for (const need of spec.pending) {
+      for (const grant of effectiveAudience(graph, need.requirement, now).grants)
+        if (callerLeaves(askCaller).has(grant.leafId)) existing.add(grant.source.wireId);
+    }
+    const origins = grants.map(({ shape }) => {
+      for (const grant of effectiveAudience(graph, shape, now).grants)
+        if (callerLeaves(askCaller).has(grant.leafId)) existing.add(grant.source.wireId);
+      const wire = { id: crypto.randomUUID(), ...shape, who: askCaller, asks: null };
+      writer.wire(wire.id, wire);
+      return grantOrigin(wire);
+    });
+    const answer = {
       by: caller.memberId,
+      passkey: caller.passkey,
+      requirements: allRequirements,
       duration: input.duration,
+      targetScope: input.targetScope,
+      opScope: input.opScope,
+      grants: origins,
+      existing: [...existing],
       ...(chosenPlaceId === null ? {} : { choice: chosenPlaceId }),
       ...(approvedRoom === undefined ? {} : { room: approvedRoom }),
       ...(approvedWires === undefined ? {} : { wires: [...approvedWires] }),
-    });
-    if (grants.length === 0) return [];
-    const writer = new Writer(sql);
-    const ids = grants.map(({ shape }) => {
-      const id = crypto.randomUUID();
-      writer.wire(id, { id, ...shape, who: askCaller, asks: null });
-      return id as WireId;
-    });
-    commit(sql, writer, caller.memberId, `ask.answer ${askId} ${input.duration}`, now, null);
-    return ids;
+    };
+    recordAnswer(sql, askId, { ...answer, review: reviewKey(graph, ask, spec, now, answer) });
+    if (origins.length)
+      commit(sql, writer, caller.memberId, `ask.answer ${askId} ${input.duration}`, now, null);
+    const status = origins.length ? grantStatus(loadGraph(sql), { ...spec, answer }, now) : null;
+    const data: OpOutput<"ask.answer"> = status ? { grants: status } : {};
+    plugins.command?.confirm(run ? { ...data, job: UNCONFIRMED_JOB } : data);
+    return { recorded: answer, data };
   });
   plugins.onApprovedAsk?.(spec);
   const events: Broadcast[] = [notify("approved")];
-  if (wireIds.length > 0) events.push({ event: { type: "graph.changed", changeId: null }, to: "all" });
+  if (data.grants) events.push({ event: { type: "graph.changed", changeId: null }, to: "all" });
   if (run !== undefined) {
     const runCaller: Caller = {
       memberId: askCaller,
@@ -1542,22 +1993,53 @@ async function answer(
       plugin: null,
     };
     try {
-      await runExec(storage, runCaller, run.op, run.input, now, plugins, { argsHash: ask.argsHash });
-    } catch (error) {
-      // The approval stays recorded and used; the answer says why its Job did not start.
-      const failed = toOpError(error);
-      return {
-        result: {
-          ok: false,
-          error: { ...failed, message: `Approved, but the Job did not start: ${failed.message}` },
+      const originalReview = reviewKey(graph, ask, spec, now, recorded);
+      const proof = {
+        argsHash: spec.runHash ?? ask.argsHash,
+        recheck(current: Graph) {
+          if (
+            reviewKey(current, ask, spec, now, recorded) !== originalReview ||
+            answerVerdict(
+              current,
+              {
+                approver: caller.memberId,
+                passkey: caller.passkey,
+                ask: { caller: askCaller, approverId, requirements: allRequirements },
+              },
+              [],
+              now,
+            ).verdict !== "run" ||
+            (recorded.duration === "once" && !requesterStillAsks(current, ask, spec, now))
+          )
+            throw new OpFailure("refused", "The approved call changed before dispatch.");
         },
-        events,
       };
+      const { command, ...execution } = plugins;
+      const started = await runExec(
+        storage,
+        { ...runCaller, ...(command ? { commandId: command.id } : {}) },
+        run.op,
+        run.input,
+        now,
+        execution,
+        proof,
+      );
+      const value = started.result.ok ? started.result.data : null;
+      if (isJsonObject(value) && value.kind === "started" && typeof value.jobId === "string") {
+        const job = `Job ${value.jobId} started. Check Jobs for the outcome.`;
+        storage.transactionSync(() => {
+          sql.exec("UPDATE asks SET spec=json_set(spec, '$.job', ?) WHERE id=?", job, askId);
+          command?.confirmApprovedJob(job);
+        });
+        return { result: { ok: true, data: { ...data, job } }, events };
+      }
+    } catch {
+      // The decision committed. A lost daemon acknowledgement cannot prove whether the Job started.
+      // Keep the durable unconfirmed state and never put daemon output into the approval.
     }
+    return { result: { ok: true, data: { ...data, job: UNCONFIRMED_JOB } }, events };
   }
-  // Known limit: the output names one Wire. A call with many pending requirements grants one Wire for each.
-  // Revisit when the Approval UI shows more than one granted Wire.
-  return { result: { ok: true, data: { wireId: wireIds[0] ?? null } }, events };
+  return { result: { ok: true, data }, events };
 }
 
 function cancel(storage: Storage, graph: Graph, caller: Caller, askId: AskId, now: number): OpOutcome {
@@ -1567,7 +2049,7 @@ function cancel(storage: Storage, graph: Graph, caller: Caller, askId: AskId, no
   // Every visitor with no login is `everyone`, so none of them owns an Ask that `everyone` made.
   if (ask.caller !== caller.memberId || caller.memberId === EVERYONE_MEMBER_ID)
     throw new OpFailure("refused", "Only the caller cancels an Ask.");
-  if (store.decideAsk(sql, askId, "denied") === null)
+  if (ask.expiresAt <= now || store.decideAsk(sql, askId, "denied") === null)
     throw new OpFailure("invalid", "The Ask is no longer pending.");
   const to = askAudience(graph, ask, now);
   return {
@@ -1582,10 +2064,11 @@ function nextStep(ask: store.Ask, spec: AskSpec, now: number): string {
     case "pending":
       return "Waiting for approval. Share askUrl with an approver, then read this Ask again.";
     case "approved":
-      if (spec.usedAt !== null)
-        return spec.answer?.duration === "once"
-          ? "Approved, and the retry already ran. A new call makes a new Ask."
-          : "Approved, and the retry already ran. New calls run while the granted window lasts.";
+      if (spec.superseded) return "The effects changed. Review the new request.";
+      if (spec.revoked) return "The approval was withdrawn. Check remaining access before retrying.";
+      if (spec.run) return spec.job ?? UNCONFIRMED_JOB;
+      if (spec.usedAt !== null) return "The approval was consumed. Check the outcome before retrying.";
+      if (spec.answer?.duration !== "once") return "Check the current grants before retrying the call.";
       // `unusedApproval` takes an approval only until the Ask expires.
       return ask.expiresAt > now
         ? "Approved. Retry the exact same call (same op, same input) now: it runs once."
@@ -1629,12 +2112,14 @@ function readAsk(
     intent: spec.intent,
     callerName: nameOf(graph, ask.caller),
     approverName: nameOf(graph, ask.approver),
-    requestedDuration: spec.requestedDuration,
+    requestedDuration: spec.oneUse ? "once" : spec.requestedDuration,
     createdAt: ask.createdAt,
     expiresAt: ask.expiresAt,
     answer:
       spec.answer === null ? null : { byName: nameOf(graph, spec.answer.by), duration: spec.answer.duration },
     used: spec.usedAt !== null,
+    ...decisionDetails(graph, ask, spec, caller.memberId, now),
+    review: caller.memberId !== ask.caller ? displayReview(graph, ask, spec, now) : null,
     next: nextStep(ask, spec, now),
   };
   return { result: { ok: true, data }, events: [] };
@@ -1661,6 +2146,7 @@ function undoRequirements(
 ): Requirement[] {
   const change = readChange(sql, changeNumber(changeId));
   if (change === null) throw new OpFailure("not-found", `No change ${changeId}.`);
+  if (change.undoBlocked) throw new OpFailure("refused", change.undoBlocked);
   const targets = new Map<string, Target>();
   const again: Requirement[] = [];
   // A row that no longer exists has no target to check; the rows that still exist carry the checks.
@@ -1798,6 +2284,7 @@ export function commit(
   summary: string,
   now: number,
   undoes: number | null,
+  undoBlocked: string | null = null,
 ): ChangeId {
   const k105 = checkK105(loadGraph(sql), now);
   if (!k105.ok) throw new OpFailure("k105", `K-105: this change locks the owner out (${k105.reason}).`);
@@ -1806,6 +2293,7 @@ export function commit(
     member: caller,
     summary,
     patch: encodePatch(writer.patch),
+    undoBlocked,
     undoes,
   });
   return String(id) as ChangeId;
@@ -1910,11 +2398,26 @@ function execute(
   call: AnyCall,
   now: number,
   rulesFor: (key: CapabilityKey) => CapabilityRules,
+  planned: OrganizeEffects | null,
+  approvalId?: AskId,
 ): OpOutput<OpName> {
   const caller = callerSession.memberId;
   const writer = new Writer(sql);
-  const done = (summary: string) => commit(sql, writer, caller, summary, now, null);
+  const done = (summary: string) => {
+    if (approvalId) recordApprovalGrants(sql, approvalId, writer, now);
+    return commit(sql, writer, caller, summary, now, null);
+  };
   switch (call.op) {
+    case "organize.createRoomAndMove": {
+      if (planned === null) throw new Error("Missing organization plan.");
+      const roomId = writeOrganization(graph, writer, planned);
+      return {
+        roomId,
+        changeId: done(
+          `organize.createRoomAndMove ${roomId} ${planned.cards.length} ${planned.wires.length}`,
+        ),
+      };
+    }
     case "card.move": {
       const { cardId, toRoomId } = call.input;
       writer.card(cardId, { ...found(store.getCard(sql, cardId), "card", cardId), roomId: toRoomId });
@@ -1973,6 +2476,7 @@ function execute(
       const card = found(store.getCard(sql, cardId), "card", cardId);
       if ([...graph.cards.values()].some((each) => each.placeId === cardId))
         throw invalid(`Card ${cardId} runs cards. Move or delete them first.`);
+      if (hasPendingRetirement(sql, cardId)) throw invalid("Finish Site cleanup before deleting this card.");
       const linked = store.linksTo(sql, cardId);
       if (linked.length > 0)
         throw invalid(
@@ -2024,6 +2528,8 @@ function execute(
           null,
           now,
         );
+      if (capability === "workload" && hasPendingRetirement(sql, cardId))
+        throw invalid("Finish Site cleanup before removing the workload.");
       removeCapability(sql, writer, cardId, capability, rulesFor);
       return { changeId: done(`card.remove_capability ${cardId} ${capability}`) };
     }
@@ -2146,6 +2652,7 @@ function execute(
       return undo(sql, graph, callerSession, call.input.changeId, now, rulesFor);
     case "ask.answer":
     case "ask.cancel":
+    case "command.status":
     case "ask.read":
     case "machine.join":
       throw new Error(`${call.op} has its own path`);

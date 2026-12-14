@@ -21,6 +21,7 @@ export {
   type OpAnswer,
   type OpClient,
 } from "./client.ts";
+export { nameWithId, safeText } from "./common.ts";
 export { runCli, COMMANDS, EXIT, SERVER_COMMANDS, USAGE, isLocalSshAgent, type CliIo } from "./cli.ts";
 export { runSshShim } from "./ssh-shim.ts";
 export { COMPLETE_COMMAND, planCompletion } from "./completion.ts";

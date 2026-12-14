@@ -1,6 +1,6 @@
 // The decoder of `GET /api/state` and the graph of a state. A module of its own, apart from kernel.ts: the `/ask`
 // page loads it only when it shows a move, so it must not sit in the entry chunk of that page (bundle-guard.ts).
-import { PAUSE_MODES, type GraphInput } from "@kitshn/core/client";
+import { PAUSE_MODES, SITE_RELEASE_STATES, type GraphInput } from "@kitshn/core/client";
 import { isRecord, type KernelState } from "./kernel.ts";
 
 const records = (value: unknown, what: string): Record<string, unknown>[] => {
@@ -20,13 +20,30 @@ export function decodeState(body: unknown): KernelState {
   if (!edges.every((edge) => typeof edge.setId === "string" && typeof edge.memberId === "string"))
     throw new Error(`${where}: a member edge has no setId or memberId`);
   if (!isRecord(body.uiLayout)) throw new Error(`${where}: uiLayout is not an object`);
-  if (typeof body.paused !== "boolean") throw new Error(`${where}: paused is not a boolean`);
   if (!PAUSE_MODES.some((mode) => mode === body.pauseMode))
     throw new Error(`${where}: pauseMode is not a pause mode`);
   if (typeof body.admin !== "boolean") throw new Error(`${where}: admin is not a boolean`);
   if (typeof body.viewer !== "string") throw new Error(`${where}: viewer is not a Member id`);
   if (typeof body.pendingAsksCount !== "number")
     throw new Error(`${where}: pendingAsksCount is not a number`);
+  for (const field of ["siteMeta", "recipeNeeds", "cardHealth", "cardAlerts"] as const)
+    if (!isRecord(body[field])) throw new Error(`${where}: ${field} is not an object`);
+  if (
+    body.recipeCards !== undefined &&
+    (!Array.isArray(body.recipeCards) || !body.recipeCards.every((id) => typeof id === "string"))
+  )
+    throw new Error(`${where}: invalid recipe cards`);
+  if (!isRecord(body.siteReleases)) throw new Error(`${where}: siteReleases is not an object`);
+  for (const release of Object.values(body.siteReleases)) {
+    if (
+      !isRecord(release) ||
+      typeof release.revision !== "string" ||
+      !release.revision ||
+      !SITE_RELEASE_STATES.some((state) => state === release.state) ||
+      !(release.active === null || (typeof release.active === "string" && release.active))
+    )
+      throw new Error(`${where}: invalid Site release`);
+  }
   return body as unknown as KernelState;
 }
 

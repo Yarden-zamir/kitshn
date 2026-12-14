@@ -14,6 +14,7 @@ import {
   isOpName,
   isEventOpName,
   principalOf,
+  proxySetupProblem,
   type AskId,
   type Card,
   type CardId,
@@ -21,6 +22,7 @@ import {
   type MemberId,
   type Outcome,
   type Requirement,
+  REQUEST_HEADER,
   type OpError,
   type RouteOpName,
   type Verifier,
@@ -54,10 +56,11 @@ import {
   type AttestPayload,
 } from "@kitshn/core/attest";
 import { Option, Schema } from "effect";
-import { V3_VERSION_KEY, migrateV3 } from "../db/schema.ts";
+import { migrateV3 } from "../db/schema.ts";
+import type { SiteSubmission, SubmissionReply } from "../site/submissions.ts";
+import { sampleSql } from "../db/cost.ts";
 import * as store from "../db/store.ts";
-import { ACCESS_KIND, importV2, upgradeImportedV2 } from "../migrate/import.ts";
-import { SITE_RETENTION_MS, deletedSites, forgetDeletedSite, nextSitePurge } from "./site-retention.ts";
+import { claimSitePurge, deletedSites, forgetDeletedSite, nextSitePurge } from "./site-retention.ts";
 import type { ContentAudiences, ContentLogin } from "../plugins/cf-access.ts";
 import { PluginError, isPluginOff, type Plugin, type PluginOff } from "../plugins/contract.ts";
 import { cardPrefix } from "../plugins/files.ts";
@@ -72,8 +75,9 @@ import {
   type RepoPreviewPolicy,
 } from "../plugins/github.ts";
 import { RegistryError, createRegistry, type Registry } from "../plugins/registry.ts";
-import { sqlAllowedRuns, sqlCards, sqlCfKv, sqlValues } from "../plugins/sql.ts";
-import { retireWorker } from "../plugins/cf-app.ts";
+import { sqlAllowedRuns, sqlCards, sqlValues } from "../plugins/sql.ts";
+import { releasePlugin } from "./release.ts";
+import { pendingSiteRoutes } from "./release-store.ts";
 import {
   answerableAsks,
   answersAsk,
@@ -109,7 +113,7 @@ import {
   BACKUP_PLUGIN,
   backupAccess,
   backups,
-  dailyBackupCards,
+  hasDailyBackupCards,
   type BackupAccess,
   type Backups,
   type BucketLister,
@@ -135,6 +139,7 @@ import {
   type CloudflareConfig,
 } from "./cloudflare.ts";
 import { Writer } from "./changes.ts";
+import { projectionImpact } from "./projections.ts";
 import {
   DEFAULT_MAX_ATTEMPTS,
   activeConfigOf,
@@ -161,7 +166,8 @@ import { ClipboardStore, clipboardPlugin } from "../plugins/clipboard.ts";
 import { proxyPlugin, type ProxyConfig } from "../plugins/proxy.ts";
 import { removeCapability, setCapability, writeDeployedCapability } from "./capability-hooks.ts";
 import { capabilityRulesFrom } from "./plugin-capabilities.ts";
-import { failCapabilitySync, settleCapabilitySync } from "./capability-sync.ts";
+import { nextReceiptSweep, sweepReceipts } from "./commands.ts";
+import { captureCapabilitySync, failCapabilitySync, settleCapabilitySync } from "./capability-sync.ts";
 import { actionsPlugin } from "../plugins/actions.ts";
 import { nextExpiryDue, sweepExpiry } from "./expiry.ts";
 import {
@@ -204,8 +210,15 @@ import {
   tunnelHostProblem,
   type ConnectConfig,
 } from "./connect.ts";
-import { jobAudience, type Broadcast, type LiveEvent } from "./events.ts";
-import { cardTitle, findLeaf, loadGraph, nameOf } from "./graph.ts";
+import {
+  executionContext,
+  jobCause,
+  type ExecutionCause,
+  jobAudience,
+  type Broadcast,
+  type LiveEvent,
+} from "./events.ts";
+import { cardTitle, findLeaf, loadGraph, nameOf, threadName } from "./graph.ts";
 import { introspectionPlugins, type Deployment } from "./introspect.ts";
 import type { PlaceRuntimeInfo } from "./placement.ts";
 import { handleMcp, isToolCall, mcpTools } from "./mcp.ts";
@@ -450,81 +463,6 @@ const anonymousAnswer = (outcome: OpOutcome) =>
     ? error(403, "refused", "Everyone holds no such call. Sign in and call /op instead.")
     : answer(outcome);
 
-const count = (sql: SqlStorage, query: string, ...bindings: SqlStorageValue[]) =>
-  sql.exec<{ n: number }>(query, ...bindings).one().n;
-
-/**
- * Cutover (docs/v3/architecture.md section 7): the first start of v3 code on the live v2 Durable Object imports the v2
- * state in place, before `migrateV3` meets the v2 tables of the same names (such as `jobs`). A failed import throws and
- * rolls back, so the object never serves half of the v2 state.
- */
-export function startStorage(storage: DurableObjectStorage, now: number): void {
-  const sql = storage.sql;
-  const tables = new Set(
-    sql
-      .exec<{ name: string }>(
-        "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('meta', 'resources')",
-      )
-      .toArray()
-      .map((row) => row.name),
-  );
-  const isV3 = tables.has("meta") && store.getMeta(sql, V3_VERSION_KEY) !== null;
-  if (!isV3 && tables.has("resources")) {
-    const report = importV2(storage, now);
-    if (report.status !== "imported")
-      throw new Error(`The Durable Object has v2 tables, but the v2 import says ${report.status}.`);
-    console.log(
-      JSON.stringify({
-        event: "v3-import",
-        v2SchemaVersion: report.v2SchemaVersion,
-        rooms: count(sql, "SELECT count(*) AS n FROM rooms"),
-        cards: count(sql, "SELECT count(*) AS n FROM cards"),
-        members: count(sql, "SELECT count(*) AS n FROM members"),
-        wires: count(sql, "SELECT count(*) AS n FROM wires"),
-        adopted: count(sql, "SELECT count(*) AS n FROM cf_objects WHERE kind = ?", ACCESS_KIND),
-        unmapped: report.unmapped.length,
-      }),
-    );
-  }
-  migrateV3(storage);
-  // A failed upgrade rolls back and leaves the older import, which serves as before; the next start tries again.
-  try {
-    const upgrade = upgradeImportedV2(storage, now);
-    if (upgrade.status === "upgraded")
-      console.log(
-        JSON.stringify({
-          event: "v3-native-upgrade",
-          written: upgrade.written,
-          removedWires: upgrade.removedWires,
-          kept: upgrade.kept,
-          cards: count(sql, "SELECT count(*) AS n FROM cards"),
-          wires: count(sql, "SELECT count(*) AS n FROM wires"),
-        }),
-      );
-  } catch (upgradeError) {
-    console.error(
-      JSON.stringify({
-        event: "v3-native-upgrade-failed",
-        error: upgradeError instanceof Error ? upgradeError.message : String(upgradeError),
-      }),
-    );
-  }
-}
-
-/**
- * Cutover: a v2 Hibernatable WebSocket that was open before the v3 code start carries neither `DAEMON_TAG` nor
- * `TAB_TAG`. The auto response answers its pings without waking the object, so it would stay open, and its daemon
- * offline, for good. 1012 makes the daemon connect again at once, onto v3, where it takes its update (K-627).
- * It goes with the v2 importer.
- */
-export function closeUntagged(ctx: DurableObjectState): void {
-  for (const socket of ctx.getWebSockets()) {
-    const tags = ctx.getTags(socket);
-    if (!tags.includes(DAEMON_TAG) && !tags.includes(TAB_TAG))
-      socket.close(1012, "Reconnecting after v3 upgrade.");
-  }
-}
-
 /** The answer of `actionWebhook`: a started Job, or why none started. */
 export type WebhookAnswer = {
   readonly status: number;
@@ -556,12 +494,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     // Synchronous, so it ends before the object takes any event; no blockConcurrencyWhile is needed.
-    startStorage(ctx.storage, Date.now());
+    migrateV3(ctx.storage);
     // The zones come from the Worker settings, which change only with a deploy, and a deploy starts a new object.
     syncZoneCards(ctx.storage.sql, this.zones());
     // A daemon's keepalive on `/connect` gets its answer without waking the object. Tabs send none.
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair(CONNECT_PING, CONNECT_PONG));
-    closeUntagged(ctx);
     // A deploy restarts the object and may drop an alarm that was set. Arm it again before the first event; the await
     // lets a subclass set its fields first, since `scheduleAlarm` reads its settings.
     void ctx.blockConcurrencyWhile(async () => {
@@ -600,8 +537,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   /**
    * Publishes an event that kitshn itself publishes (`publishedBy: "kernel"`): a GitHub webhook, the end of a Job, a
    * new row of an Active Site. `cause` is the delivery of an `op` handler behind it, so the event carries that delivery
-   * at `depth + 1` and the loop guard stops a chain (K-2106). It never throws: a spent row budget or a payload that
-   * does not decode only logs, since the fact happened whatever its subscribers get. Returns the deliveries it wrote,
+   * at `depth + 1` and the loop guard stops a chain (K-2106). Site submissions propagate failures to the outbox for retry.
+   * Other publishers only log a failed attempt. Returns the number of deliveries,
    * or `"budget"` when the day's row budget refused the fan-out (K-2102), so a webhook asks GitHub to send it again.
    */
   protected publishKernelEvent<E extends EventType>(
@@ -609,7 +546,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     subject: CardId,
     id: string,
     data: EventPayload<E>,
-    cause: store.JobCause | null,
+    cause: (store.JobCause & Partial<ExecutionCause>) | null,
+    origin?: ExecutionCause,
+    eventTime?: number,
   ): number | "budget" {
     const now = Date.now();
     try {
@@ -623,7 +562,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         type,
         v: def.version,
         subject,
-        time: now,
+        time: eventTime ?? now,
         seq: 0,
         causationId: cause?.deliveryId ?? null,
         depth: cause === null ? 0 : cause.depth + 1,
@@ -635,6 +574,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         event,
         now,
         (placeId) => this.machineStatus(placeId).online,
+        origin ??
+          (cause?.parentExecutionId
+            ? { parentExecutionId: cause.parentExecutionId, commandId: cause.commandId ?? null }
+            : undefined),
       );
       this.notifyEnded();
       if (deliveries > 0) {
@@ -649,7 +592,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       return deliveries;
     } catch (publishError) {
       console.error(`v3 event ${type} of ${subject} not published`, publishError);
-      return publishError instanceof EventError && publishError.code === "refused" ? "budget" : 0;
+      if (publishError instanceof EventError && publishError.code === "refused") return "budget";
+      if (type === "site.submitted") throw publishError;
+      return 0;
     }
   }
 
@@ -735,31 +680,21 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     return this.previewGateConfig();
   }
 
-  /**
-   * RPC of the Worker: a visitor added a row to a collection of an Active Site (`site.submitted`). `cause` is the
-   * delivery of an `op` handler that added it through `site.rows_mutate`.
-   */
-  siteSubmitted(
-    siteId: string,
-    collection: string,
-    rowId: string,
-    cause: store.JobCause | null = null,
-  ): number {
-    try {
-      if (!this.events().subscribed("site.submitted")) return 0;
-      if (!loadGraph(this.ctx.storage.sql).cards.has(siteId as CardId)) return 0;
-    } catch (readError) {
-      console.error(`v3 site.submitted of ${siteId} not published`, readError);
-      return 0;
-    }
-    const published = this.publishKernelEvent(
+  /** SiteDO retains the event on a budget hold or an exception. No subscribers or a removed card need no delivery. */
+  publishSiteSubmission(event: SiteSubmission): SubmissionReply {
+    if (!this.events().subscribed("site.submitted")) return "ack";
+    const { siteId, id, time, collection, rowId, cause } = event;
+    if (!loadGraph(this.ctx.storage.sql).cards.has(siteId as CardId)) return "ack";
+    const result = this.publishKernelEvent(
       "site.submitted",
       siteId as CardId,
-      crypto.randomUUID(),
+      id,
       { collection, rowId },
       cause,
+      undefined,
+      time,
     );
-    return published === "budget" ? 0 : published;
+    return result === "budget" ? "budget" : "ack";
   }
 
   /** `job.ended` of a Job that ended, with the delivery of the `op` handler that started it as its cause. */
@@ -782,6 +717,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           placeId: (job.placeId ?? null) as CardId | null,
         },
         store.getJobCause(sql, job.id),
+        jobCause(job),
       );
     } catch (readError) {
       // `publish` calls it for every Job that ends: an event that it cannot read must never stop the broadcast.
@@ -858,6 +794,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   ): void {
     const sql = this.ctx.storage.sql;
     const kind = actionKindOf(action);
+    const job = jobId === null ? null : store.getJob(sql, jobId);
+    const origin = job ? jobCause(job) : undefined;
     if (change.kind === "failed") {
       this.publishKernelEvent(
         "action.failed",
@@ -871,6 +809,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           error: change.error === null ? null : change.error.slice(0, 256),
         },
         cause,
+        origin,
       );
       const owner = action.grantedBy as MemberId | undefined;
       if (owner !== undefined)
@@ -898,6 +837,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         crypto.randomUUID(),
         { action: actionName, kind },
         cause,
+        origin,
       );
     this.publish([{ event: { type: "card.alerts", cardId: card.id }, to: { card: card.id } }]);
   }
@@ -967,7 +907,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         (place) => place === PLACE_EDGE_ID,
       );
       if (leased === null) return runs;
-      const lease = { deliveryId: leased.row.id, attempt: leased.row.attempt };
+      const lease = {
+        deliveryId: leased.row.id,
+        attempt: leased.row.attempt,
+        parentExecutionId: leased.execution.id,
+        commandId: leased.execution.commandId,
+      };
       // The `op` handler, or the `fallback` op of a fallback row (an untrusted pull request, every machine offline).
       const run = edgeOpOf(leased.row, leased.sub.spec);
       // The op runs with the delivery as its cause, so a Job that it starts or an event that it publishes carries the
@@ -989,7 +934,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       try {
         engine.complete(PLACE_EDGE_ID, lease, outcome, Date.now());
       } catch (completeError) {
-        // A spent row budget takes no retry: the lease runs out, and the alarm hands it back.
         if (!(completeError instanceof EventError)) throw completeError;
         console.warn(`v3 delivery ${lease.deliveryId} not ended: ${completeError.message}`);
       }
@@ -1003,7 +947,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     owner: MemberId,
     op: string,
     input: unknown,
-    lease: { readonly deliveryId: string; readonly attempt: number },
+    lease: { readonly deliveryId: string; readonly attempt: number } & ExecutionCause,
     depth: number,
   ): Promise<Outcome> {
     const sql = this.ctx.storage.sql;
@@ -1015,7 +959,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       }
     }, LEASE_MS / 4);
     try {
-      const cause = { deliveryId: lease.deliveryId, depth };
+      const cause = { ...lease, depth };
       return opHandlerOutcome((await this.op(subscriberCaller(owner, cause), op, input)).result);
     } catch (opError) {
       console.error(`v3 op handler of delivery ${lease.deliveryId} failed`, opError);
@@ -1079,6 +1023,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * Pause, an offline machine or a failure never fails the write.
    */
   private keyWritten(change: {
+    readonly commandId?: string;
     readonly storeId: CardId;
     readonly key: string;
     readonly deleted: boolean;
@@ -1099,7 +1044,15 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const testAction = meta.testAction;
     if (change.deleted || testAction === undefined) return;
     this.ctx.waitUntil(
-      runRetest(this.scheduleDeps(), change.storeId, change.key, testAction, Date.now(), change.cause)
+      runRetest(
+        this.scheduleDeps(),
+        change.storeId,
+        change.key,
+        testAction,
+        Date.now(),
+        change.cause,
+        change.commandId,
+      )
         .then(() => this.scheduleAlarm(null))
         .catch((retestError: unknown) => {
           console.error(`v3 retest ${testAction} of ${change.storeId} not started`, retestError);
@@ -1380,6 +1333,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
 
   /** K-1818: the R2 bucket that the daily run measures for the 8 GB guard. null keeps the last measure (0 at first). */
   protected backupBucket(): BucketLister | null {
+    return null;
+  }
+
+  /** Immutable Site artifacts. Staging needs both a conditional write and a complete inventory. */
+  protected releaseBucket(): Pick<R2Bucket, "list" | "put" | "get"> | null {
     return null;
   }
 
@@ -1685,7 +1643,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private async machineRedeploy(
     cardId: CardId,
     placeId: CardId,
-    caller: { readonly memberId: MemberId; readonly passkey: boolean; readonly cause?: store.JobCause },
+    caller: {
+      readonly memberId: MemberId;
+      readonly passkey: boolean;
+      readonly commandId?: string;
+      readonly cause?: store.JobCause;
+    },
     input: { readonly releaseTag: string } & StoreEnv,
   ): Promise<{ jobId: string; releaseTag: string }> {
     const bridge = this.bridge();
@@ -1698,6 +1661,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         { event: { type: "job.updated", jobId, state, cardId, kind, progress: null }, to: jobAudience(job) },
       ]);
     };
+    const context = executionContext(sql, caller);
     const job: store.Job = {
       id: crypto.randomUUID(),
       placeId,
@@ -1705,7 +1669,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       kind: "rollback",
       caller: caller.memberId,
       state: "running",
-      progress: null,
+      progress: context,
       summary: "redeploy with the current store values",
       createdAt: Date.now(),
     };
@@ -1723,6 +1687,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       save({
         ...job,
         state: "failed",
+        endedAt: Date.now(),
         summary: error instanceof Error ? error.message : "The redeploy failed.",
       });
       throw error;
@@ -1735,7 +1700,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const done: store.Job = {
       ...job,
       state: "succeeded",
-      progress: { deploy: deploy as unknown as store.Json },
+      endedAt: Date.now(),
+      progress: { ...context, deploy: deploy as unknown as store.Json },
     };
     save(done);
     await this.jobDone(done);
@@ -1992,7 +1958,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       }),
     });
     const publish = (events: readonly Broadcast[]) => this.publish(events);
-    const deploy = deployPlugin({
+    const deployConfig: DeployPluginConfig = {
       sql,
       storage: this.ctx.storage,
       askKey: () => this.askKey(),
@@ -2014,11 +1980,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       },
       machinePlugins: (placeId) => this.bridge()?.report(placeId).plugins ?? [],
       reservedTargets: () => this.reservedTargets(),
-      retireWorker: async (cardId, script) => {
-        const account = this.accountApi();
-        if (account === null) throw new Error("this kitshn has no Cloudflare account");
-        await retireWorker(account, account.accountId, sqlCfKv(sql), cardId, script);
-      },
       redeploy: {
         env: async (cardId, caller) => {
           const env = await this.appEnvOf(cardId, caller);
@@ -2026,6 +1987,20 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         },
         machine: (cardId, placeId, caller, input) => this.machineRedeploy(cardId, placeId, caller, input),
         dispatch: (repoId, branch) => this.dispatchWorkflow(repoId, branch),
+      },
+    };
+    const deploy = deployPlugin(deployConfig);
+    const release = releasePlugin({
+      ...deployConfig,
+      tunnelOf: (placeId) => this.cloudflare()?.tunnelOf(placeId) ?? null,
+      account: () => this.accountApi(),
+      bucket: this.releaseBucket(),
+      applyData: async (cardId, active) => {
+        if (!active.live) await this.closeSiteSockets(cardId, false);
+        await this.syncSiteCrons(
+          cardId,
+          Object.entries(active.crons ?? {}).map(([name, cron]) => ({ name, schedule: cron.schedule })),
+        );
       },
     });
     const device = devicePlugin({
@@ -2058,7 +2033,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         this.webhookToken(cardId, actionName, grantedBy, nonce),
     });
     const backupJobs = this.backups();
-    const kernel = [...introspection, deploy, device, endpoint, clipboard, actions];
+    const kernel = [...introspection, deploy, release, device, endpoint, clipboard, actions];
     return backupJobs === null ? kernel : [...kernel, backupJobs.plugin];
   }
 
@@ -2113,7 +2088,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           ? null
           : new ConnectBridge(
               this.ctx,
-              config,
+              {
+                ...config,
+                listAccessApps: () => this.cloudflare()?.client.listAccessApps() ?? Promise.resolve([]),
+              },
               (events) => this.publish(events),
               () =>
                 void this.exposuresChanged().catch((scheduleError: unknown) => {
@@ -2351,26 +2329,18 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   protected async configureSite(cardId: CardId, active: ActiveConfig, memberId: MemberId): Promise<string> {
     const sql = this.ctx.storage.sql;
     const now = Date.now();
-    let hadLive = false;
     let hadCrons = false;
     const changeId = this.ctx.storage.transactionSync(() => {
       const card = store.getCard(sql, cardId);
       if (card === null) throw new PluginError("not-found", `No card ${cardId}.`);
       const before = activeConfigOf(card);
-      hadLive = before?.live === true;
       hadCrons = Object.keys(before?.crons ?? {}).length > 0;
       const writer = new Writer(sql);
       // Each hook and button of the config names the Member whose grant it spends, checked at each delivery.
       setCapability(sql, writer, cardId, "data", { config: active as JsonObject, grantedBy: null });
       return commit(sql, writer, memberId, `site.configure ${cardId}`, now, null);
     });
-    if (hadLive && active.live !== true) {
-      this.ctx.waitUntil(
-        this.closeSiteSockets(cardId, false).catch((error: unknown) => {
-          console.error(`v3 site ${cardId} socket close failed`, error);
-        }),
-      );
-    }
+    this.publish([{ event: { type: "graph.changed", changeId }, to: "all" }]);
     // Known limit: a change.undo of site.configure does not reach SiteDO; each cron run reads the map again
     // (`resolveCron`), so a removed cron stops, but a cron that an Undo brings back waits for the next configure.
     const crons = Object.entries(active.crons ?? {}).map(([name, cron]) => ({
@@ -2381,7 +2351,6 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       await this.syncSiteCrons(cardId, crons).catch((error: unknown) => {
         console.error(`v3 site ${cardId} crons not synced`, error);
       });
-    this.publish([{ event: { type: "graph.changed", changeId }, to: "all" }]);
     await this.reconcileSoon();
     return changeId;
   }
@@ -2450,6 +2419,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const changeId = this.ctx.storage.transactionSync(() => {
       const card = store.getCard(sql, cardId);
       if (card === null) throw new PluginError("not-found", `No card ${cardId}.`);
+      const problem = proxySetupProblem(card);
+      if (problem) throw new PluginError("invalid", problem);
       const writer = new Writer(sql);
       const others = card.links.filter((link) => link.relation !== "uses");
       writer.cardRow(cardId, {
@@ -2617,7 +2588,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           status: 409,
           body: {
             ok: false,
-            error: { code: run.outcome, message: `The Action did not start: ${run.outcome}.` },
+            error: {
+              code: run.outcome,
+              message:
+                run.outcome === "unconfirmed"
+                  ? "The machine did not confirm the Action. Check its Job before retrying."
+                  : `The Action did not start: ${run.outcome}.`,
+            },
           },
         };
   }
@@ -2626,11 +2603,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * Brings the schedule rows to the card bodies after a graph change, and moves the alarm when one changed. It never
    * throws, because every publish calls it.
    */
-  private syncActionSchedules(): void {
+  private syncActionSchedules(graph: Graph): void {
     try {
       const sql = this.ctx.storage.sql;
-      const changed = syncSchedules(sql, loadGraph(sql), Date.now());
-      settleCapabilitySync(sql, "schedules");
+      const scheduled = captureCapabilitySync(sql, "schedules");
+      const changed = syncSchedules(sql, graph, Date.now());
+      settleCapabilitySync(sql, scheduled);
       if (!changed) return;
     } catch (syncError) {
       console.error("v3 Action schedules not synced", syncError);
@@ -2937,12 +2915,24 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         // R2 needs the length of a streamed upload.
         if (request.body === null || request.headers.get("content-length") === null)
           return error(411, "invalid", "An upload needs a body with a Content-Length.");
-        const outcome = await this.op(caller, name, input.value, request.body);
+        const outcome = await this.op(
+          caller,
+          name,
+          input.value,
+          request.body,
+          request.headers.get(REQUEST_HEADER) ?? undefined,
+        );
         return memberId === EVERYONE_MEMBER_ID ? anonymousAnswer(outcome) : answer(outcome);
       }
       const body = await readJson(request);
       if (Option.isNone(body)) return error(400, "invalid", "The body is not JSON.");
-      const outcome = await this.op(caller, name, body.value);
+      const outcome = await this.op(
+        caller,
+        name,
+        body.value,
+        null,
+        request.headers.get(REQUEST_HEADER) ?? undefined,
+      );
       return memberId === EVERYONE_MEMBER_ID ? anonymousAnswer(outcome) : answer(outcome);
     }
     if (path === "/mcp") {
@@ -2951,7 +2941,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       const tools = mcpTools(this.registry());
       const reply = await handleMcp(mcpBody, tools, {
         call: (name, input, hint) =>
-          this.op({ ...caller, ask: { ...hint, labels, noAsk: false } }, name, input),
+          this.op({ ...caller, ask: { ...hint, labels, noAsk: false } }, name, input, null, hint.requestId),
         askUrl: (askId) => askUrl(this.adminHost(url), askId),
       });
       return reply === null ? new Response(null, { status: 202 }) : Response.json(reply);
@@ -2968,7 +2958,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         return error(403, "refused", "The map is for people; agents call /op and /mcp.");
       if (path === STATE_PATH) {
         if (request.method !== "GET") return error(405, "invalid", "Read the state with GET.");
-        return Response.json(readState(sql, graph, memberId, now));
+        return sampleSql(sql, "map", (measured, json) => json(readState(measured, graph, memberId, now)));
       }
       if (request.method !== "PUT") return error(405, "invalid", "Write a layout with PUT.");
       // The layout is one shared map arrangement, so only a member with control on the top Room writes it.
@@ -3013,6 +3003,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (site !== null) return this.site(request, graph, memberId, site, now);
     if (isParityPath(path))
       return parityRoute(request, path, {
+        signedOut: () => this.pushGrants(),
         sql,
         graph,
         viewer: memberId,
@@ -3230,6 +3221,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private async attestedLeaf(payload: AttestPayload, create: boolean): Promise<MemberId | null | "paused"> {
     const sql = this.ctx.storage.sql;
     const externalId = attestedExternalId(payload.placeId, payload.plugin, payload.subject);
+    const thread = payload.plugin === "t3" && payload.subject.startsWith("thread-");
+    const title = thread
+      ? payload.labels?.["displayName"]?.replace(/\p{Bidi_Control}/gu, "").trim()
+      : undefined;
+    const stamp = Number(payload.labels?.["displayNameAt"]);
+    const titleAt = Number.isSafeInteger(stamp) && stamp > 0 && stamp <= payload.exp ? stamp : 0;
     const { group } = payload;
     const groupId =
       group === undefined ? null : await attestedGroupId(payload.placeId, payload.plugin, group);
@@ -3237,15 +3234,30 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       // Read again: another request may have made the leaf while the signature was checked.
       const graph = loadGraph(sql);
       const found = findLeaf(graph, "place", externalId);
-      if (found !== null) return { memberId: found, changeId: null };
+      if (found !== null && (!create || !title)) return { memberId: found, changeId: null };
       if (!create) return { memberId: null, changeId: null };
-      if (pauseModeOf(sql) !== "off") return { memberId: "paused" as const, changeId: null };
+      if (pauseModeOf(sql) !== "off") return { memberId: found ?? ("paused" as const), changeId: null };
       const place = graph.cards.get(payload.placeId as CardId);
       const machineLeaf = findLeaf(graph, "place", payload.placeId);
       if (place === undefined || machineLeaf === null)
         throw new Error(`the attested place ${payload.placeId} has no card or leaf`);
-      const memberId = crypto.randomUUID() as MemberId;
-      const name = `${payload.plugin}:${payload.subject} on ${cardTitle(place)}`;
+      const memberId = found ?? (crypto.randomUUID() as MemberId);
+      let name = `${payload.plugin}:${payload.subject} on ${cardTitle(place)}`;
+      if (found !== null) {
+        // Only a newer title event can replace a title. Token lifetime is independent.
+        const body = store.getMember(sql, found)?.body;
+        if (
+          typeof body !== "object" ||
+          body === null ||
+          !("parentPlaceId" in body) ||
+          body.parentPlaceId !== payload.placeId ||
+          !("name" in body) ||
+          typeof body.name !== "string" ||
+          ("titleAt" in body && typeof body.titleAt === "number" && body.titleAt >= titleAt)
+        )
+          return { memberId, changeId: null };
+        name = body.name;
+      }
       const writer = new Writer(sql);
       writer.member(memberId, {
         member: {
@@ -3253,11 +3265,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           kind: "leaf",
           verifier: "place",
           externalId,
-          body: { name, parentPlaceId: payload.placeId },
+          body: { name, parentPlaceId: payload.placeId, ...(title ? { title, titleAt } : {}) },
         },
         memberIds: [],
       });
-      if (groupId !== null && group !== undefined) {
+      if (found === null && groupId !== null && group !== undefined) {
         const set = store.getMember(sql, groupId);
         if (set !== null && set.kind !== "set") throw new Error(`member ${groupId} of a group is no set`);
         writer.member(groupId, {
@@ -3270,7 +3282,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         });
       }
       const now = Date.now();
-      return { memberId, changeId: commit(sql, writer, machineLeaf, `member.attest ${name}`, now, null) };
+      const label = thread ? threadName(cardTitle(place), title) : name;
+      return { memberId, changeId: commit(sql, writer, machineLeaf, `member.attest ${label}`, now, null) };
     });
     if (created.changeId !== null)
       this.publish([{ event: { type: "graph.changed", changeId: created.changeId }, to: "all" }]);
@@ -3311,6 +3324,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         {
           sql,
           fetcher: this.siteFetch(),
+          icons: card.icon === null ? this.releaseBucket() : null,
           adminHost: this.deployment()?.host ?? null,
           now,
           ...(fileName === undefined
@@ -3358,12 +3372,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     name: string,
     input: unknown,
     body: ReadableStream<Uint8Array> | null = null,
+    requestId?: string,
   ): Promise<OpOutcome> {
     const askKey = await this.askKey();
     const exec = this.execRuntime();
     const bridge = this.bridge();
     const outcome = await runOp(this.ctx.storage, caller, name, input, Date.now(), {
       askKey,
+      requestId,
       registry: this.registryFor(name, input),
       off: this.offOnce,
       body,
@@ -3395,7 +3411,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     for (const { event } of outcome.events)
       if (event.type === "ask.created") this.pushLater(`Ask ${event.askId}`, () => this.pushAsk(event.askId));
     this.notifyEnded();
-    if (outcome.result.ok) {
+    // An immutable file upload only writes R2. Avoid scanning schedules and keys for every asset.
+    if (outcome.result.ok && (name !== "release.upload" || outcome.events.length)) {
       if (startsDeliveries(name, outcome.result.data)) this.deliveriesDue();
       const reconcile =
         this.cloudflare() !== null && outcome.events.some(({ event }) => event.type === "graph.changed");
@@ -3412,12 +3429,20 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * goes to the push devices of the people who see it.
    */
   publish(broadcasts: readonly Broadcast[]): void {
-    if (broadcasts.some(({ event }) => event.type === "graph.changed")) {
-      // Card, Room or Member deletes cascade into `event_subscriptions` via SQLite triggers; drop the in-memory cache.
-      this.eventsOnce?.invalidate();
-      this.pushGrants();
-      this.disconnectActiveSites();
-      this.syncActionSchedules();
+    const changes = broadcasts.flatMap(({ event }) =>
+      event.type === "graph.changed" ? [event.changeId] : [],
+    );
+    if (changes.length) {
+      const sql = this.ctx.storage.sql;
+      const impact = changes.length === 1 ? projectionImpact(sql, changes[0] ?? null) : null;
+      if (!impact) this.eventsOnce?.invalidate();
+      if (!impact || impact.grants || impact.schedules) {
+        const snapshot = loadGraph(sql);
+        if (!impact || impact.grants) this.pushGrants(snapshot);
+        if (!impact || impact.sites.size)
+          this.disconnectActiveSites(snapshot, impact?.sites, impact?.previouslyLive);
+        if (!impact || impact.schedules) this.syncActionSchedules(snapshot);
+      }
     }
     for (const { event } of broadcasts) {
       if (event.type !== "job.updated") continue;
@@ -3463,23 +3488,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * K-706: a failed push is logged; the next graph change or reconnect sends the table again. `waitUntil` keeps the
    * object awake until the push ends, so a request that ends first never cuts it off.
    */
-  private pushGrants(): void {
+  private pushGrants(snapshot?: Graph): void {
     const bridge = this.bridge();
     if (bridge === null) return;
     const sql = this.ctx.storage.sql;
     this.ctx.waitUntil(
-      bridge
-        .pushGrants(loadGraph(sql), Date.now())
-        // A connected daemon got the cards of its place, so their capabilities are applied there.
-        .then(() =>
-          settleCapabilitySync(sql, "daemon", (card) => {
-            const placeId = isPlaceCard(card) ? card.id : card.placeId;
-            return placeId !== null && bridge.report(placeId).protocol === "v3";
-          }),
-        )
-        .catch((pushError: unknown) => {
-          console.error("v3 grant push failed", pushError);
-        }),
+      bridge.pushGrants(snapshot ?? loadGraph(sql), Date.now()).catch((pushError: unknown) => {
+        console.error("v3 grant push failed", pushError);
+      }),
     );
   }
 
@@ -3491,17 +3507,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   /**
    * Purges the deleted site cards whose Undo window ended at `now`, and forgets the markers of cards that came back.
    * The alarm calls it; tests call it with a chosen time. A failed purge keeps its marker, so the alarm retries.
-   * Known limit: an Undo that lands while a purge runs brings the card back without its data.
    */
   async purgeDeletedSites(now: number): Promise<string[]> {
     const sql = this.ctx.storage.sql;
     const purged: string[] = [];
-    for (const { cardId, deletedAt } of deletedSites(sql)) {
-      if (store.getCard(sql, cardId) !== null) {
-        forgetDeletedSite(sql, cardId);
-        continue;
-      }
-      if (now - deletedAt < SITE_RETENTION_MS) continue;
+    for (const { cardId } of deletedSites(sql)) {
+      if (!claimSitePurge(sql, cardId, now)) continue;
       try {
         await this.purgeSite(cardId as CardId);
       } catch (purgeError) {
@@ -3509,6 +3520,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         continue;
       }
       forgetDeletedSite(sql, cardId);
+      sql.exec("DELETE FROM site_heads WHERE card_id=?", cardId);
       purged.push(cardId);
     }
     return purged;
@@ -3523,13 +3535,22 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    * Disconnects open `/_kitshn/live` sockets on active `site` cards after a graph or pause change so Lockdown and
    * Wire revocations take effect immediately. Only touches cards with `live: true`, keeping plain sites lazy.
    */
-  private disconnectActiveSites(): void {
+  private disconnectActiveSites(
+    graph: Graph,
+    affected?: ReadonlySet<CardId>,
+    previouslyLive?: ReadonlySet<CardId>,
+  ): void {
     const sql = this.ctx.storage.sql;
-    const graph = loadGraph(sql);
-    const ids = new Set<CardId>();
+    const ids = new Set<CardId>(previouslyLive);
     for (const card of graph.cards.values())
-      if (workloadDriver(card) === "site" && activeConfigOf(card)?.live === true) ids.add(card.id);
-    for (const deleted of deletedSites(sql)) if (deleted.hadLive) ids.add(deleted.cardId as CardId);
+      if (
+        (!affected || affected.has(card.id)) &&
+        workloadDriver(card) === "site" &&
+        activeConfigOf(card)?.live === true
+      )
+        ids.add(card.id);
+    if (!affected)
+      for (const deleted of deletedSites(sql)) if (deleted.hadLive) ids.add(deleted.cardId as CardId);
     if (ids.size === 0) return;
     this.ctx.waitUntil(
       Promise.all(
@@ -3558,7 +3579,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private async scheduleAlarm(requested: number | null): Promise<void> {
     const now = Date.now();
     const due = this.reconcileAgain ? Math.min(requested ?? now, now) : requested;
-    const sql = this.ctx.storage.sql;
+    const next = sampleSql(this.ctx.storage.sql, "alarm.schedule", (sql) => this.nextAlarm(sql, now, due));
+    if (next === null) return;
+    const current = await this.ctx.storage.getAlarm();
+    if (current === null || next < current) await this.ctx.storage.setAlarm(next);
+  }
+
+  private nextAlarm(sql: SqlStorage, now: number, due: number | null): number | null {
     const expiry = store.nextWireExpiry(sql);
     // An offline push that is past due runs with the alarm that is due now; a step that keeps failing waits a
     // retry time, so it cannot spin the alarm. Every op sets the alarm, so a bad row here must not fail it.
@@ -3576,7 +3603,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const purge = nextSitePurge(sql);
     const drop = this.dropBucket() === null ? null : nextDropDue(sql, now);
     // K-1817: the daily backup is a row of `action_schedules`, there only while backups are on with a card to back up.
-    syncBackupSchedule(sql, this.backups() !== null && dailyBackupCards(sql).length > 0, now);
+    syncBackupSchedule(sql, this.backups() !== null && hasDailyBackupCards(sql), now);
     // A past-due run that the last step left (more than one batch) waits a retry time, so it cannot spin the alarm.
     const action = nextScheduleAt(sql);
     // The next key that crosses a stage of its expiry, or now for a row to bring up to date (expiry.ts).
@@ -3589,6 +3616,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     // A lease that runs out, a retry, snooze or debounce that comes due, or a delivery past its startTimeout.
     const delivery = this.events().nextDue(now);
     const times = [
+      nextReceiptSweep(sql, now),
       delivery === null || delivery > now ? delivery : now + ALARM_RETRY_MS,
       action === null || action > now ? action : now + ALARM_RETRY_MS,
       keys === null || keys > now ? keys : now + ALARM_RETRY_MS,
@@ -3601,10 +3629,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       passkeyCli === null || passkeyCli > now ? passkeyCli : now + ALARM_RETRY_MS,
       join,
     ].filter((time): time is number => time !== null);
-    if (times.length === 0) return;
-    const next = Math.min(...times);
-    const current = await this.ctx.storage.getAlarm();
-    if (current === null || next < current) await this.ctx.storage.setAlarm(next);
+    return times.length === 0 ? null : Math.min(...times);
   }
 
   /** One reconciler run; the expired Wires make it the K-409 run. Returns its next retry time. */
@@ -3618,11 +3643,14 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       this.clearWorkerRouteBackoff(pending);
     }
     const relay = await this.ensureRelayToken();
+    const dispatched = captureCapabilitySync(sql, "cloudflare");
     const graph = loadGraph(sql);
+    const pending = pendingSiteRoutes(sql);
     const hookTokenIds = await this.ensureHookTokens(graph, now);
     let result: Awaited<ReturnType<typeof reconcileCloudflare>>;
     try {
       result = await reconcileCloudflare({
+        pending,
         sql,
         graph,
         registry: this.registry(),
@@ -3633,11 +3661,17 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         hookTokenIds,
       });
     } catch (reconcileError) {
-      failCapabilitySync(sql, "cloudflare", String(reconcileError), now + 60_000);
+      failCapabilitySync(sql, dispatched, "Cloudflare reconciliation failed.", now + 60_000);
       throw reconcileError;
     }
-    if (result.nextRetryAt === null) settleCapabilitySync(sql, "cloudflare");
-    else failCapabilitySync(sql, "cloudflare", "Cloudflare objects wait for a retry.", result.nextRetryAt);
+    const ready = dispatched.filter((row) => {
+      const held = result.heldCards.get(row.cardId as CardId);
+      if (held === undefined) return true;
+      failCapabilitySync(sql, [row], held, result.nextRetryAt);
+      return false;
+    });
+    if (result.settled) settleCapabilitySync(sql, ready);
+    else failCapabilitySync(sql, ready, "Cloudflare objects wait for a retry.", result.nextRetryAt);
     // The reconciler may have made Access apps, so daemons get their new `access` push.
     this.pushGrants();
     return result.nextRetryAt;
@@ -3677,9 +3711,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     try {
       const now = Date.now();
       try {
-        sweepPasskeyCli(this.ctx.storage.sql, now);
+        sampleSql(this.ctx.storage.sql, "alarm.expiry", (sql) => {
+          sweepReceipts(sql, now);
+          sweepPasskeyCli(sql, now);
+        });
       } catch (sweepError) {
-        console.error("v3 expired CLI passkey logins not swept", sweepError);
+        console.error("v3 receipts or expired CLI passkey logins not swept", sweepError);
       }
       try {
         const sql = this.ctx.storage.sql;

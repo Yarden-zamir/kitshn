@@ -32,12 +32,21 @@ import {
   type ActionTrigger,
   type RecipeAction,
 } from "../../../../kitshn/src/v3/recipe.ts";
-import { getJob, putJob, type Json, type JobCause } from "../db/store.ts";
+import { getJob, type JobCause } from "../db/store.ts";
 import { PluginError } from "../plugins/contract.ts";
 import { nextCronTime } from "@kitshn/core/active-site";
 import { readAllNeed } from "../plugins/stores.ts";
 import type { Broadcast } from "./events.ts";
-import { actionsOf, startHttpAction, startScheduledAction, type ExecRuntime } from "./exec.ts";
+import {
+  actionsOf,
+  requestJobStop,
+  clearJobStop,
+  observedExit,
+  UnconfirmedJobRequest,
+  startHttpAction,
+  startScheduledAction,
+  type ExecRuntime,
+} from "./exec.ts";
 import {
   httpActionGrants,
   httpActionUrlProblem,
@@ -57,6 +66,7 @@ export const SCHEDULE_START_TIMEOUT_MS = 15_000;
 
 export type ScheduleOutcome =
   | "started"
+  | "unconfirmed"
   | "failed"
   | "skipped:paused"
   | "skipped:unauthorized"
@@ -545,14 +555,13 @@ export async function runDueSchedules(deps: ScheduleDeps, now: number): Promise<
   const { sql } = deps;
   syncSchedules(sql, loadGraph(sql), now);
   const due = sql
-    .exec<{ card_id: string; action_name: string; schedule: string; last_job_id: string | null }>(
-      "SELECT card_id, action_name, schedule, last_job_id FROM action_schedules WHERE next_run_at <= ? ORDER BY next_run_at LIMIT ?",
+    .exec<{ card_id: string; action_name: string; schedule: string }>(
+      "SELECT card_id, action_name, schedule FROM action_schedules WHERE next_run_at <= ? ORDER BY next_run_at LIMIT ?",
       now,
       SCHEDULE_BATCH,
     )
     .toArray();
-  const ready: { readonly cardId: CardId; readonly actionName: string; readonly lastJobId: string | null }[] =
-    [];
+  const ready: { readonly cardId: CardId; readonly actionName: string }[] = [];
   for (const row of due) {
     const where = [row.card_id, row.action_name] as const;
     // `syncSchedules` keeps only schedules that run, so a null here means the row is stale; it goes.
@@ -566,18 +575,14 @@ export async function runDueSchedules(deps: ScheduleDeps, now: number): Promise<
       next,
       ...where,
     );
-    ready.push({
-      cardId: row.card_id as CardId,
-      actionName: row.action_name,
-      lastJobId: row.last_job_id,
-    });
+    ready.push({ cardId: row.card_id as CardId, actionName: row.action_name });
   }
   await Promise.allSettled(
-    ready.map(async ({ cardId, actionName, lastJobId }) => {
+    ready.map(async ({ cardId, actionName }) => {
       const run =
         cardId === BACKUP_SCHEDULE.cardId && actionName === BACKUP_SCHEDULE.actionName
           ? await runBackups(deps, now)
-          : await runOne(deps, cardId, actionName, lastJobId, now, "schedule");
+          : await runOne(deps, cardId, actionName, now, "schedule");
       record(sql, cardId, actionName, run, now);
     }),
   );
@@ -597,8 +602,8 @@ export async function runTriggers(
   const graph = loadGraph(sql);
   syncSchedules(sql, graph, now);
   const rows = sql
-    .exec<{ card_id: string; action_name: string; last_job_id: string | null }>(
-      "SELECT card_id, action_name, last_job_id FROM action_schedules WHERE trigger = ?",
+    .exec<{ card_id: string; action_name: string }>(
+      "SELECT card_id, action_name FROM action_schedules WHERE trigger = ?",
       trigger,
     )
     .toArray()
@@ -609,13 +614,7 @@ export async function runTriggers(
   await Promise.allSettled(
     rows.map(async (row) => {
       const cardId = row.card_id as CardId;
-      record(
-        sql,
-        cardId,
-        row.action_name,
-        await runOne(deps, cardId, row.action_name, row.last_job_id, now, trigger),
-        now,
-      );
+      record(sql, cardId, row.action_name, await runOne(deps, cardId, row.action_name, now, trigger), now);
     }),
   );
 }
@@ -630,14 +629,14 @@ export async function runWebhook(
   const { sql } = deps;
   syncSchedules(sql, loadGraph(sql), now);
   const [row] = sql
-    .exec<{ last_job_id: string | null }>(
-      "SELECT last_job_id FROM action_schedules WHERE card_id = ? AND action_name = ? AND trigger = 'webhook'",
+    .exec(
+      "SELECT 1 FROM action_schedules WHERE card_id = ? AND action_name = ? AND trigger = 'webhook'",
       cardId,
       actionName,
     )
     .toArray();
   if (row === undefined) return null;
-  const run = await runOne(deps, cardId, actionName, row.last_job_id, now, "webhook");
+  const run = await runOne(deps, cardId, actionName, now, "webhook");
   record(sql, cardId, actionName, run, now);
   return run;
 }
@@ -657,6 +656,7 @@ export async function runRetest(
   actionName: string,
   now: number,
   cause: JobCause | null,
+  commandId?: string,
 ): Promise<{ readonly outcome: ScheduleOutcome; readonly jobId?: string } | null> {
   const { sql } = deps;
   const where = [cardId, actionName] as const;
@@ -669,13 +669,11 @@ export async function runRetest(
     if (!reads.has(secretReadOp(key)) && !reads.has(valueReadOp(key))) return null;
   }
   const [row] = sql
-    .exec<{ last_job_id: string | null }>(
-      "SELECT last_job_id FROM action_schedules WHERE card_id = ? AND action_name = ?",
-      ...where,
-    )
+    .exec("SELECT 1 FROM action_schedules WHERE card_id = ? AND action_name = ?", ...where)
     .toArray();
-  const run = await runOne(deps, cardId, actionName, row?.last_job_id ?? null, now, "retest", {
+  const run = await runOne(deps, cardId, actionName, now, "retest", {
     cause,
+    ...(commandId === undefined ? {} : { commandId }),
     onStart: () =>
       sql.exec(
         "UPDATE action_schedules SET consecutive_failures = 0, last_error = NULL WHERE card_id = ? AND action_name = ?",
@@ -687,7 +685,7 @@ export async function runRetest(
   return run;
 }
 
-/** Writes what a run did into its row; a stale row (null) goes. */
+/** Writes what a run did into its row; a stale row (null) goes. `runOne` wrote `last_job_id` when the Job began. */
 function record(
   sql: SqlStorage,
   cardId: string,
@@ -700,11 +698,10 @@ function record(
     sql.exec("DELETE FROM action_schedules WHERE card_id = ? AND action_name = ?", ...where);
     return;
   }
-  if (run.outcome === "started" || run.outcome === "failed")
+  if (run.outcome === "started" || run.outcome === "unconfirmed" || run.outcome === "failed")
     sql.exec(
-      "UPDATE action_schedules SET last_run_at = ?, last_job_id = COALESCE(?, last_job_id), last_outcome = ? WHERE card_id = ? AND action_name = ?",
+      "UPDATE action_schedules SET last_run_at = ?, last_outcome = ? WHERE card_id = ? AND action_name = ?",
       now,
-      run.jobId ?? null,
       run.outcome,
       ...where,
     );
@@ -742,17 +739,23 @@ const startsFrom = (action: RecipeAction, origin: RunOrigin) =>
  * row is stale. The Member who defined the Actions must still hold `control` on the card and `actionGrants` (or, for an
  * `http` Action, `httpActionGrants`) outright: no passkey (no session proves one at fire time), and an Ask counts as
  * no. While the last such run still runs, `concurrency: "forbid"` skips this one and `"replace"` stops the last one
- * first; an `http` call cannot be stopped, so `replace` skips it too.
+ * first; an `http` call cannot be stopped, so `replace` skips it too, and so does a run that finds the last one
+ * stopping already (another `replace` waits on its stop). The new Job is the row's `last_job_id` from the write of its
+ * row, before any wait, so a run that starts meanwhile (a webhook during the daemon's start of a scheduled run) sees it
+ * busy.
  */
 async function runOne(
   deps: ScheduleDeps,
   cardId: CardId,
   actionName: string,
-  lastJobId: string | null,
   now: number,
   origin: RunOrigin,
   /** `cause`: the delivery behind the run (K-2106). `onStart`: runs once, just before the Job starts. */
-  options: { readonly cause?: JobCause | null; readonly onStart?: () => void } = {},
+  options: {
+    readonly cause?: JobCause | null;
+    readonly commandId?: string;
+    readonly onStart?: () => void;
+  } = {},
 ): Promise<{ readonly outcome: ScheduleOutcome; readonly jobId?: string } | null> {
   if (deps.isPaused()) return { outcome: "skipped:paused" };
   const graph = loadGraph(deps.sql);
@@ -791,8 +794,17 @@ async function runOne(
     evaluateRule(graph, { caller: grantedBy, passkey: false, requirements }, now).verdict !== "run"
   )
     return unauthorized();
+  // Read here, after the rule and before any wait, so a run that started meanwhile counts.
+  const lastJobId = currentLastJob(deps.sql, cardId, actionName);
   const previous = lastJobId === null ? null : getJob(deps.sql, lastJobId);
   const busy = previous !== null && (previous.state === "queued" || previous.state === "running");
+  const onJob = (jobId: JobId) =>
+    deps.sql.exec(
+      "UPDATE action_schedules SET last_job_id = ? WHERE card_id = ? AND action_name = ?",
+      jobId,
+      cardId,
+      actionName,
+    );
   const label = `${origin === "schedule" ? "scheduled" : origin}: ${action.title}`;
   if (http !== null) {
     if (busy) return { outcome: "skipped:running" };
@@ -802,31 +814,45 @@ async function runOne(
       card,
       name: actionName,
       action: http,
-      caller: { memberId: grantedBy, passkey: false, preview: false, ...causeOf(options.cause) },
+      origin,
+      caller: { memberId: grantedBy, passkey: false, preview: false, ...causeOf(options) },
       requirements,
       notify: action.notify ?? "never",
       summary: label,
       now,
       runtime: deps.http,
       publish: deps.publish,
+      onJob,
     });
     return { outcome: "started", jobId: run.jobId };
   }
   if (!isCommandAction(action) || placeId === null) return null;
   if (deps.runtime === undefined || !deps.runtime.connected(placeId)) return { outcome: "skipped:offline" };
   if (previous !== null && busy) {
-    if ((action.concurrency ?? "forbid") === "forbid") return { outcome: "skipped:running" };
-    // The exit that follows reads as `canceled`, as after `jobs.stop`.
-    putJob(deps.sql, {
-      ...previous,
-      progress: { ...(isObject(previous.progress) ? previous.progress : {}), stopped: true },
-    });
+    const prevId = previous.id as JobId;
+    if (
+      (action.concurrency ?? "forbid") === "forbid" ||
+      previous.placeId !== placeId ||
+      !requestJobStop(deps.sql, prevId)
+    )
+      return { outcome: "skipped:running" };
     try {
-      await deps.runtime.stopJob(placeId, previous.id as JobId);
+      await deps.runtime.stopJob(placeId, prevId);
     } catch (error) {
+      if (!(error instanceof UnconfirmedJobRequest)) clearJobStop(deps.sql, prevId);
       console.warn(`v3 ${origin} run of ${actionName} of ${cardId} could not stop its last run`, error);
       return { outcome: "skipped:running" };
     }
+    // A signal acknowledgement says nothing about process exit. Recheck the owner and rule after both waits.
+    if (
+      !(await observedExit(deps.sql, prevId, deps.startTimeoutMs ?? SCHEDULE_START_TIMEOUT_MS)) ||
+      currentLastJob(deps.sql, cardId, actionName) !== prevId
+    )
+      return { outcome: "skipped:running" };
+    const fresh = loadGraph(deps.sql).cards.get(cardId);
+    if (!fresh || canonicalJson(actionsOf(fresh)[actionName]) !== canonicalJson(action))
+      return { outcome: "skipped:running" };
+    return runOne(deps, cardId, actionName, Math.max(Date.now(), now), origin, options);
   }
   options.onStart?.();
   try {
@@ -837,24 +863,40 @@ async function runOne(
       action,
       origin,
       grantedBy,
-      ...causeOf(options.cause),
+      ...causeOf(options),
       requirements,
       now,
       runtime: deps.runtime,
       publish: deps.publish,
       startTimeoutMs: deps.startTimeoutMs ?? SCHEDULE_START_TIMEOUT_MS,
+      onJob,
     });
     return { outcome: "started", jobId };
   } catch (error) {
+    if (error instanceof UnconfirmedJobRequest) return { outcome: "unconfirmed" };
     // The Job row (when there is one) ended as failed, which pushes like any failed Job.
     console.warn(`v3 ${origin} run of Action ${actionName} of ${cardId} did not start`, error);
     return { outcome: "failed" };
   }
 }
 
-/** The `cause` field of a Job caller, which a run with no cause leaves out. */
-const causeOf = (cause: JobCause | null | undefined) =>
-  cause === null || cause === undefined ? {} : { cause };
+const currentLastJob = (sql: SqlStorage, cardId: CardId, actionName: string): string | null =>
+  sql
+    .exec<{ last_job_id: string | null }>(
+      "SELECT last_job_id FROM action_schedules WHERE card_id = ? AND action_name = ?",
+      cardId,
+      actionName,
+    )
+    .toArray()[0]?.last_job_id ?? null;
 
-const isObject = (value: unknown): value is Record<string, Json> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
+/** The `cause` field of a Job caller, which a run with no cause leaves out. */
+const causeOf = ({
+  cause,
+  commandId,
+}: {
+  readonly cause?: JobCause | null;
+  readonly commandId?: string;
+}) => ({
+  ...(cause == null ? {} : { cause }),
+  ...(commandId === undefined ? {} : { commandId }),
+});

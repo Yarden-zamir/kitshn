@@ -26,7 +26,17 @@ describe("MemberEditor of an account", () => {
     render(
       <MemberEditor
         graph={graph}
-        snapshot={{ graph: input, pauseMode: "off", viewer: M("you"), admin: true, layout: EMPTY_LAYOUT }}
+        snapshot={{
+          graph: input,
+          pauseMode: "off",
+          viewer: M("you"),
+          admin: true,
+          layout: EMPTY_LAYOUT,
+          recipeNeeds: {},
+          cardHealth: {},
+          cardAlerts: {},
+          siteReleases: {},
+        }}
         member={member}
         runCall={runCall as unknown as MemberEditorProps["runCall"]}
         devices={{ invite: vi.fn(), revoke: vi.fn() }}

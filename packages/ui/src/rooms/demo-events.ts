@@ -29,6 +29,7 @@ const subscription = (
   owner: string = DEMO_VIEWER,
   at = 0,
 ): SubscriptionView => ({
+  version: 1,
   id,
   owner,
   spec: { where: { subject: "riffle-gh" as CardId }, ...spec } as SubscriptionSpec,
@@ -42,7 +43,7 @@ function seed(now: number): { subscriptions: SubscriptionView[]; deliveries: Del
       on: "github.pushed",
       where: { subject: "riffle-gh" as CardId, match: { branch: "main" } },
       runOn: "place:docker" as MemberId,
-      handler: { kind: "recipe", repo: "riffle-gh" as CardId, export: "ci" },
+      handler: { kind: "recipe", repo: "riffle-gh" as CardId, export: "ci", revision: SHA },
       debounce: { key: "branch", period: 30_000 },
       fallback: { when: "all-offline", ...dispatch("ci.yml") },
     }),
@@ -105,6 +106,13 @@ function seed(now: number): { subscriptions: SubscriptionView[]; deliveries: Del
     return {
       id: `dl-${seq}`,
       subscriptionId,
+      subscriptionVersion: 1,
+      executions: [],
+      target: more.fallback
+        ? "edge-fallback"
+        : subscriptions.find((each) => each.id === subscriptionId)?.spec.handler.kind === "op"
+          ? "edge-op"
+          : "machine",
       event: {
         id: `ev-${seq}`,
         source: subject === "studio" ? "place:studio" : "kitshn",
@@ -207,7 +215,12 @@ function seed(now: number): { subscriptions: SubscriptionView[]; deliveries: Del
 const ok: PluginOpResult = { ok: true, data: {} };
 const refuse = (message: string): PluginOpResult => ({ ok: false, error: { code: "invalid", message } });
 
-export function demoEvents(wait: () => Promise<unknown>, now = Date.now()): EventsSource {
+/** `paused`: whether the demo map is paused, so a replay waits for Resume as on the Worker (K-1504). */
+export function demoEvents(
+  wait: () => Promise<unknown>,
+  now = Date.now(),
+  paused: () => boolean = () => false,
+): EventsSource {
   let state = seed(now);
   const change = (deliveryId: string, next: Partial<DeliveryView>) => {
     state = {
@@ -233,6 +246,15 @@ export function demoEvents(wait: () => Promise<unknown>, now = Date.now()): Even
     },
     async replay(deliveryId) {
       await wait();
+      if (paused())
+        return {
+          ok: false,
+          error: {
+            code: "paused",
+            message:
+              "kitshn is paused. Resume with the Pause button in the top bar of the map, or call pause.set { paused: false }.",
+          },
+        };
       const row = find(deliveryId);
       if (row === undefined || ["pending", "leased", "succeeded"].includes(row.state))
         return refuse("Only a delivery that failed, died, was canceled or dropped runs again.");

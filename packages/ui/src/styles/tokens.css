@@ -8,7 +8,7 @@
   --raised: #f4f4f2;
   --tint: #fff7d1;
   --ink: #19191b;
-  --muted: #6b6b70;
+  --muted: #606066;
   --border: #19191b;
   --hairline: #19191b22;
   --shadow-ink: #19191b;
@@ -84,14 +84,15 @@
 *::after {
   box-sizing: border-box;
 }
+html {
+  font: 112.5%/1.4 var(--sans);
+}
 html,
 body {
   margin: 0;
   padding: 0;
   background: var(--canvas);
   color: var(--ink);
-  /* 10% over the 15px of the 08-kitshn-rooms prototype: every rem and em grows with it. */
-  font: 16.5px/1.4 var(--sans);
 }
 button,
 input {

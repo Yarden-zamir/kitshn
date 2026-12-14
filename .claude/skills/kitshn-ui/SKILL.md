@@ -20,7 +20,7 @@ This is the simplified, reconciled visual and component standard for kitshn v3 (
   --raised: #f4f4f2;
   --tint: #fff7d1;
   --ink: #19191b;
-  --muted: #6b6b70;
+  --muted: #606066;
   --border: #19191b;
   --hairline: #19191b22;
   --shadow-ink: #19191b;
@@ -99,7 +99,7 @@ This is the simplified, reconciled visual and component standard for kitshn v3 (
 - **Canvas:** Radial dots pattern (`1.2px` dots on `18px` grid) over `--canvas`.
 - **Private room & bloom:** The `Private` room is flush with a dashed border and 0 wires. Cards inside `Private` render muted/grayscale and bloom to full color as soon as they gain a Wire. A Wire of `everyone` (anyone on the internet) is an ordinary Wire shown in green (`.chip.everyone`), with a coral `.everyone-danger` line when it gives more than `view` or sits on the Room `kitshn`.
 - **Selection & primary action:** Yellow `--accent` (`#ffd23f`) with dark `--accent-fg` (`#19191b`) in both light and dark modes. Danger actions use `--coral` with `#19191b` text.
-- **Typography:** `--sans` (`Bricolage Grotesque`), weight `800` for headings (`letter-spacing: -0.02em`), weight `700` for buttons, uppercase `0.68rem` weight `800` `--muted` for section labels, `--mono` for IDs, URLs, commands, and logs.
+- **Typography:** The root uses 112.5% of the browser default (normally 18px). `--sans` (`Bricolage Grotesque`), weight `800` for headings (`letter-spacing: -0.02em`), weight `700` for buttons, uppercase `0.68rem` weight `800` `--muted` for section labels, `--mono` for IDs, URLs, commands, and logs.
 - **Tactile press & motion:** Buttons lift `translate(-1px, -1px)` on hover and press `translate(2px, 2px)` with `box-shadow: none` on active (`150ms var(--spring)`). **No continuous animations** (no spinners, pulses, or shimmer — show live status with text or LED/tag color). Respect `prefers-reduced-motion`.
 - **No native browser UI:** Never use `title` tooltips, native `<select>`, or unstyled checkboxes/switches/date pickers. Use shared React primitives with custom tooltips (300ms hover / instant keyboard focus, portal-positioned so overflow never clips).
 
@@ -111,7 +111,7 @@ Every view imports shared components from `packages/ui/src/primitives/` — neve
 - **`Segmented`:** `.seg` with `aria-pressed` active pill in `--accent` + `--shadow-sm`.
 - **`Switch` / `Checkbox`:** Native `<input>` with `appearance: none`, `--r-ctl` track, spring knob, full `<label>` hit target.
 - **`Field`:** `.field` with `--focus` ring and `aria-invalid` error tint.
-- **`Menu`:** `.menu` popover (`--r-card`, `--shadow-sm`), keyboard arrow nav, Escape to close, opens on right-click, `⋯`, or touch long-press.
+- **`Menu`:** `.menu` popover (`--r-card`, `--shadow-sm`), keyboard arrow nav, Escape to close, opens on right-click, `⋯`, or touch long-press. On a map card a touch long-press selects instead, so the map drops the `contextmenu` of that press and the card menu stays on `⋯`.
 - **`Dialog` & `OverlayPanel`:** `--r-room`, `--shadow`, flat `#0006` scrim (no backdrop blur). Overlay panels float over the map with title, Enlarge, and Close.
 - **`Tooltip`:** Portal-rendered card (`--r-ctl`, `--shadow-sm`), `aria-describedby`, one short sentence. Never put required info only in a tooltip. Note: `Tooltip` renders a hidden `<span role="tooltip">` right after `.tip-anchor`, which breaks CSS `+` adjacent-sibling selectors — use `~` or a wrapper class instead.
 - **`Tag` / `Dot`:** `--r-tag` uppercase metadata chip; `6px` `50%` status LED (`--green` online, `--coral` offline/stopped, `--warning` unknown).
@@ -119,16 +119,21 @@ Every view imports shared components from `packages/ui/src/primitives/` — neve
 ## 4. Mobile & `/ask/<askId>` Rules
 
 - **Map on mobile:** Top-aligned room-snap with thumb-reachable controls.
-- **Standalone Approval route (`/ask/<askId>`):** Separate Vite entry point (`ask.html`, <= 15 KB gzip route-own code; React 19 sits in the shared `vendor` chunk) that never imports the map canvas and loads only `tokens.css`, `primitives.css` and `ask.css`. A plain Ask must fit one phone screen: header (`ASK 1 OF N`, status pill, `Map ↗`), caller → target + command block, Duration strip (`Once`, `15m`, `1h`, `24h`, `∞`), Scope strip (`This card` / `Whole Room`, `This op` / `Full level`), live 1-line Wire preview, and sticky bottom bar (`Deny` 35% / `Approve · <duration>` 65%). The move diff (`MoveDiff.tsx`) and the first-deploy form (`DeployAsk`, which has no Duration strip) load as lazy chunks of `ask-main.tsx` with `controls.css`, so they stay outside the budget.
-- **Shared CSS counts against the `/ask` budget:** put map-only CSS in `app/app.css` or next to its map component, not in `styles/primitives.css` (see `.claude/skills/kitshn-pr-flow/SKILL.md` for the `bundle-guard.ts` rule and local build check).
-- **Do not dynamically import map panels that use shared primitives:** lazy-loading a map component that imports `Tag` or `lib/kernel.ts` forces Vite to split them out of the `/ask` chunk, adding ~0.5 KB gzip and risking the 15.0 KB budget. Keep map panels statically imported with the map.
+- **Standalone approval** keeps `ask.html` separate from the map and `effect`, including lazy imports. Render the Worker's review and access changes directly. Site moves show the transition and permanent deletions up front, with the exact command and permissions in the disclosure. The embedded Inbox uses the map's pending queue and socket. Keep a plain request readable on one phone screen with the decision buttons in reach. An answer stays pending until confirmed. Show which grants remain after revocation.
+- **Check cold loads** after a production UI build with `pnpm --filter @kitshn/ui exec node scripts/approval-performance.ts`. The Playwright check includes vendor chunks, styles, data and the socket. It measures time to read the effects and make a decision and checks completion on constrained mobile and desktop. Keep map-only helpers and styles in the map.
 
 ## 5. Map Rules
+
+Overview replaces tiny card text with lines and keeps Room names and status marks. Hover or focus reveals the name. Phone layouts keep the labels.
 
 - **Passive site previews never download:** a locked `SitePreview` frame never gets `allow-downloads`. Only a frame that the viewer unlocked (double-click or `Interact`) gets it. `site-meta` marks a binary or attachment response as not frameable (for a `file` card, from the R2 object type), so the card shows its summary and no frame. **Reason:** a click on a card must never start a file download.
 - **Never draw the `kitshn` top Room on the map:** show its inherited Wires as `via kitshn` chips in the Access Matrix instead.
 - **One diff view for a change of access:** every view that shows who gains or loses access through a change uses `rooms/MatrixDiff.tsx`. Do not build a second diff view.
 - **Drag motion is spring physics:** a dragged card, Folder or Room moves and tilts through `rooms/physics.ts`, which writes `transform` (`.ghost.lift`, `.ghost-stack`) and `--tilt` (`.room.moving`) on animation frames. Never set those from JSX, or give them a CSS transition or keyframes: React would overwrite the frame loop and CSS would lag behind it.
+- **Show pending changes.** Use a `PendingAction` for a move, creation, deletion, rename, placement or access change. Keep the ghost, mark or connector until the Worker confirms the change. A cancelled passkey must leave the original map in place.
+- **Create a Room or Folder in one command.** Send the cards, source Rooms and Wire changes through `organize.createRoomAndMove`. Keep one request ID across retries. Leave permission checks, commit and Undo to the Worker.
+- **A drop saves its slot only once its move lands, against the room as it shows then:** a card or Folder dropped in another Room saves the layout in `onLanded` / `onCommit` through `rebaseSlot` (`rooms/drop.ts`) on the grids of the last render, never the grids captured at the drop.
+- **No state sync in effects of `useRooms`:** an effect that calls `setActions` (or any setter) whenever the snapshot changes made the join test of `controls.test.tsx` (fake `setTimeout`) hang and ran the worker out of memory. Update derived state where the snapshot loads (`pruneLanded` in `rooms/store.ts`).
 - **Portaled overlays & map drag handlers:** React drag events bubble through portals to ancestor map handlers (`RoomsMap`), and `elementsFromPoint` sees through open menus and dialogs. Guard map-level drop/drag handlers with `event.target instanceof Node && event.currentTarget.contains(event.target)`.
 
 ## 6. Done Checklist

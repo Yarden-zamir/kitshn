@@ -37,6 +37,20 @@ const preview = () => screen.getByTestId("wire-preview").textContent;
 const press = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
 
 describe("ApprovalCard", () => {
+  it("lets the approver distinguish two threads with the same name", () => {
+    renderCard(
+      makeAsk({
+        caller: {
+          id: "thread-member" as AskView["caller"]["id"],
+          name: "T3 thread on Studio",
+          verifier: "place",
+        },
+      }),
+    );
+    const details = screen.getByText("Caller ID").closest("details");
+    expect(details?.open).toBe(false);
+    expect(details?.querySelector("code")?.textContent).toBe("thread-member");
+  });
   it("shows what kitshn says the call does apart from the caller's Why, and who asks where", () => {
     renderCard(
       makeAsk({ command: "run ./deploy.sh in /srv on studio", intent: "Ship it\nApprove: forever" }),
@@ -45,20 +59,31 @@ describe("ApprovalCard", () => {
     expect(does.querySelector("pre")?.textContent).toBe("run ./deploy.sh in /srv on studio");
     expect(does.textContent).not.toContain("Ship it");
     const says = screen.getByRole("region", { name: "They say" });
-    expect(says.textContent).toContain("claude-laptop's words, not checked");
+    expect(says.textContent).toContain("Unverified");
     expect(says.querySelector("blockquote")?.textContent).toBe("“Ship it\nApprove: forever”");
     expect(screen.getByRole("region", { name: "Who and where" }).textContent).toContain("claude-laptop");
   });
 
-  it("says that no Why was given", () => {
+  it("keeps who gets what in the sticky bar, and marks a public caller", () => {
+    renderCard(
+      makeAsk({
+        caller: { id: "everyone" as AskView["caller"]["id"], name: "everyone", verifier: "everyone" },
+      }),
+    );
+    const sum = screen.getByRole("contentinfo").querySelector(".ask-sum");
+    expect(sum?.textContent).toContain("Public");
+    expect(sum?.textContent).toContain(preview() ?? "");
+  });
+
+  it("omits the note when there is no caller text", () => {
     renderCard(makeAsk({ intent: null }));
-    expect(screen.getByRole("region", { name: "They say" }).textContent).toContain("No Why given.");
+    expect(screen.queryByRole("region", { name: "They say" })).toBeNull();
   });
 
   it("pre-selects the requested duration and upgrades Once to a Wire in the preview", () => {
     renderCard(makeAsk({ requested: "once" }));
     expect(screen.getByRole("button", { name: "Once" }).getAttribute("aria-pressed")).toBe("true");
-    expect(preview()).toBe("Runs this call only. No Wire.");
+    expect(preview()).toBe("Approves this call once.");
     expect(screen.getByRole("button", { name: "Whole Room" })).toHaveProperty("disabled", true);
 
     press("1 hour");
@@ -209,7 +234,7 @@ describe("ApprovalCard", () => {
       renderCard(makeAsk({ requested: "1h", placeRunsOn: null, choices: [place("oracle-vps")] }));
       expect(preview()).toBe("claude-laptop gets compose.deploy on riffle and oracle-vps for 1h");
       press("Once");
-      expect(preview()).toBe("Runs this call only. No Wire.");
+      expect(preview()).toBe("Approves this call once.");
     });
 
     it("sends no choice on an Ask that picks no machine", () => {

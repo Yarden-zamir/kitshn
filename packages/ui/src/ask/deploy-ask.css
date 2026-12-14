@@ -100,7 +100,7 @@
   border-style: dashed;
 }
 .deploy-bar {
-  flex-direction: column;
+  flex-flow: column nowrap;
   align-items: stretch;
   gap: 6px;
 }
@@ -119,4 +119,83 @@
   font-size: 0.76rem;
   font-weight: 600;
   color: var(--ink);
+}
+
+/* The move summary stays useful before opening the exact request. */
+.move-review {
+  gap: 14px;
+  font-size: 0.88rem;
+  overflow-wrap: anywhere;
+}
+.move-review h2 {
+  margin-right: auto;
+  font-size: 1.2rem;
+}
+.deploy-move {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: 6px;
+  padding: 10px;
+  margin: 5px 0;
+  background: var(--tint);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-card);
+}
+.deploy-move > div {
+  display: grid;
+  justify-items: center;
+  gap: 5px;
+  text-align: center;
+  font-weight: 700;
+}
+.move-review .tag {
+  white-space: normal;
+  max-width: 100%;
+}
+.deploy-move > span {
+  font-size: 1.45rem;
+  font-weight: 800;
+}
+.move-hosts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.move-hosts a {
+  color: var(--ink);
+  font-weight: 700;
+  text-underline-offset: 3px;
+}
+.move-impact .mono {
+  font-size: 0.78rem;
+  margin-left: 24px;
+}
+.move-danger {
+  border-left: 4px solid var(--coral);
+  background: color-mix(in srgb, var(--coral) 13%, var(--surface));
+  padding: 9px 10px;
+}
+.move-danger ul {
+  margin: 0;
+  padding-left: 1.25em;
+}
+.move-requester {
+  font-size: 0.8rem;
+}
+.move-details {
+  border-top: var(--bw) solid var(--hairline);
+}
+.move-details summary {
+  cursor: pointer;
+  padding: 10px 0 4px;
+  font-weight: 700;
+}
+.move-details .ask-cmd {
+  max-height: none;
+}
+
+.deploy-member-id {
+  overflow-wrap: anywhere;
+  color: var(--muted);
 }

@@ -452,7 +452,21 @@ describe("manual runs of http Actions", () => {
     const jobs = await op(object, "bob", "jobs.list", { cardId: "vault" });
     expect(jobs.ok).toBe(false);
     const own = await op(object, "ana", "jobs.list", { cardId: "vault" });
-    expect(own.data?.["jobs"]).toHaveLength(1);
+    expect(own.data?.["jobs"]).toMatchObject([
+      {
+        execution: {
+          id: ran.data?.["jobId"],
+          owner: PLACE_EDGE_ID,
+          authority: "bob",
+          attempt: 1,
+          target: "edge-op",
+          state: "succeeded",
+          origin: "request",
+          log: "summary",
+          endedAt: expect.any(Number),
+        },
+      },
+    ]);
     const output = await op(object, "bob", "jobs.output", {
       cardId: "vault",
       jobId: String(ran.data?.["jobId"]),
@@ -671,6 +685,22 @@ describe("what a caller with no Wire, or everyone, learns of a card", () => {
       op(object, "carl", "subscriptions.update", { subscriptionId, spec });
     expect(answerOf(await update("s-ana"))).toEqual(["not-found", "No subscription s-ana that you manage."]);
     expect((await update("s-none")).error?.code).toBe("not-found");
+  });
+
+  it("checks machine routing again at proxy creation, including after a move", async () => {
+    const object = await seed();
+    await inDb(object, (sql) => {
+      putCard(sql, legacyCard({ id: "box", kind: "place", roomId: "team", placeId: null, body: {} }));
+      putCard(sql, { ...getCard(sql, "vault")!, placeId: "box" });
+    });
+    for (const cardId of ["box", "vault"]) {
+      const result = await op(object, "ana", "proxy.configure", {
+        cardId,
+        proxy: { baseUrl: "https://api.upstream.dev" },
+      });
+      expect(result.error?.message).toContain("machine route");
+      expect(await inDb(object, (sql) => getCard(sql, cardId)?.capabilities.proxy)).toBeUndefined();
+    }
   });
 
   it("refuses everyone the schedules, Jobs, diagnosis and proxy of a public card", async () => {

@@ -5,7 +5,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { errorText, fail } from "../cli-error.ts";
-import { AskedError, EXIT, callData, isRecord, usage, type CliIo } from "./common.ts";
+import { AskedError, EXIT, callData, isRecord, nameWithId, usage, type CliIo } from "./common.ts";
 import { expiresInMs } from "./recipe.ts";
 import { findPlace, readState, type Place, type Remote } from "./remote.ts";
 
@@ -70,7 +70,7 @@ export async function applyMachine(remote: Remote, wanted: string | undefined): 
 
 /** The machine of the share: --machine, else this machine when it joined, else the only connected machine. */
 function machineOf(places: readonly Place[], wanted: string | undefined, env: CliIo["env"]): Place {
-  const names = places.map((place) => `${place.name} (${place.placeId})`).join(", ") || "none";
+  const names = places.map((place) => nameWithId(place.name, place.placeId)).join(", ") || "none";
   if (wanted !== undefined)
     return (
       findPlace(places, wanted) ??
@@ -141,26 +141,28 @@ export async function shareEphemeral(remote: Remote, share: EphemeralShare): Pro
       signalled = true;
       resolveSignal();
     }) ?? (() => {});
+  const name = `localhost:${share.port} on ${machine.name}`;
   let cardId: string | null = null;
   let exposed = false;
   try {
     const created = await callData(client, "card.create", {
-      name: `localhost:${share.port} on ${machine.name}`,
+      name,
       roomId,
       placeId: machine.placeId,
       capabilities: { workload: { driver: "local-port", hostname } },
     });
     cardId = isRecord(created) && typeof created["cardId"] === "string" ? created["cardId"] : null;
     if (cardId === null) return fail("card.create answered with no cardId.");
+    const label = nameWithId(name, cardId);
     if (signalled) {
-      io.err(`kitshn: stopping; removing ${cardId}.`);
-      return (await removeCard(remote, cardId, exposed)) ? EXIT.ok : EXIT.failed;
+      io.err(`kitshn: stopping; removing ${label}.`);
+      return (await removeCard(remote, cardId, name, exposed)) ? EXIT.ok : EXIT.failed;
     }
     const shared = await callData(client, "localhost.share", { cardId, hostname, port: share.port });
     exposed = true;
     if (signalled) {
-      io.err(`kitshn: stopping; removing ${cardId}.`);
-      return (await removeCard(remote, cardId, exposed)) ? EXIT.ok : EXIT.failed;
+      io.err(`kitshn: stopping; removing ${label}.`);
+      return (await removeCard(remote, cardId, name, exposed)) ? EXIT.ok : EXIT.failed;
     }
     if (share.public)
       await callData(client, "wire.set", {
@@ -176,8 +178,8 @@ export async function shareEphemeral(remote: Remote, share: EphemeralShare): Pro
         endsAt: Date.now() + ttl,
       });
     if (signalled) {
-      io.err(`kitshn: stopping; removing ${cardId}.`);
-      return (await removeCard(remote, cardId, exposed)) ? EXIT.ok : EXIT.failed;
+      io.err(`kitshn: stopping; removing ${label}.`);
+      return (await removeCard(remote, cardId, name, exposed)) ? EXIT.ok : EXIT.failed;
     }
     io.out(`https://${hostname}`);
     if (isRecord(shared) && shared["online"] === false)
@@ -186,16 +188,16 @@ export async function shareEphemeral(remote: Remote, share: EphemeralShare): Pro
       );
     io.err(`kitshn: Ctrl-C to stop; expires in ${ttlText}.`);
     const reason = await waitForStop(io, ttl, signalPromise);
-    io.err(`kitshn: ${reason === "ttl" ? `${ttlText} passed` : "stopping"}; removing ${cardId}.`);
-    return (await removeCard(remote, cardId, exposed)) ? EXIT.ok : EXIT.failed;
+    io.err(`kitshn: ${reason === "ttl" ? `${ttlText} passed` : "stopping"}; removing ${label}.`);
+    return (await removeCard(remote, cardId, name, exposed)) ? EXIT.ok : EXIT.failed;
   } catch (error) {
     if (cardId !== null) {
       if (error instanceof AskedError) {
         io.err(
-          `kitshn: keeping temporary card ${cardId} for approval; delete it with: kitshn op card.delete '{"cardId":"${cardId}"}'`,
+          `kitshn: keeping temporary card ${nameWithId(name, cardId)} for approval; delete it with: kitshn op card.delete '{"cardId":"${cardId}"}'`,
         );
       } else {
-        await removeCard(remote, cardId, exposed);
+        await removeCard(remote, cardId, name, exposed);
       }
     }
     throw error;
@@ -217,7 +219,7 @@ function roomOf(rooms: readonly { readonly id: string; readonly name: string }[]
 }
 
 /** Stops the exposure and deletes the card. A failure names the card, so the caller can delete it by hand. */
-async function removeCard(remote: Remote, cardId: string, exposed: boolean): Promise<boolean> {
+async function removeCard(remote: Remote, cardId: string, name: string, exposed: boolean): Promise<boolean> {
   const { client, io } = remote;
   try {
     // Stopping first leaves the daemon no tunnel route for a card that is gone.
@@ -230,7 +232,7 @@ async function removeCard(remote: Remote, cardId: string, exposed: boolean): Pro
     return true;
   } catch (error) {
     io.err(
-      `kitshn: could not delete ${cardId} (${errorText(error)}). Delete it with: kitshn op card.delete '{"cardId":"${cardId}"}'`,
+      `kitshn: could not delete ${nameWithId(name, cardId)} (${errorText(error)}). Delete it with: kitshn op card.delete '{"cardId":"${cardId}"}'`,
     );
     return false;
   }

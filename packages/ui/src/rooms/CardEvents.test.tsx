@@ -2,7 +2,7 @@
 // state, and Replay (the subscriber only), Cancel and Delete through the event ops.
 import { DELIVERY_STATES, OPEN_DELIVERY_STATES } from "@kitshn/core";
 import { buildGraph, type CardId, type DeliveryView, type MemberId } from "@kitshn/core/client";
-import { render, screen, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { CardEvents } from "./CardEvents.tsx";
@@ -158,6 +158,35 @@ describe("the events of a card", () => {
     );
     await userEvent.click(within(failed!).getByRole("button", { name: "Replay" }));
     expect(await screen.findByText("Only its subscriber replays.")).toBeTruthy();
+  });
+
+  it("says so when the last subscription goes, instead of vanishing", async () => {
+    setup("riffle-gh");
+    let rows = within(await screen.findByRole("list", { name: "Subscriptions" })).getAllByRole("listitem");
+    while (rows.length > 0) {
+      const count = rows.length;
+      await userEvent.click(within(rows[0]!).getByRole("button", { name: "Delete" }));
+      await userEvent.click(screen.getByRole("button", { name: "Delete subscription" }));
+      if (count === 1) break;
+      await waitFor(() =>
+        expect(
+          within(screen.getByRole("list", { name: "Subscriptions" })).getAllByRole("listitem"),
+        ).toHaveLength(count - 1),
+      );
+      rows = within(screen.getByRole("list", { name: "Subscriptions" })).getAllByRole("listitem");
+    }
+    expect(await screen.findByText(/^Last subscription deleted\./)).toBeTruthy();
+    expect(screen.queryByRole("list", { name: "Subscriptions" })).toBeNull();
+  });
+
+  it("refuses a replay while kitshn is paused, as the Worker does", async () => {
+    const source = demoEvents(noWait, NOW, () => true);
+    const { deliveries } = await source.list();
+    const failed = deliveries.find((each) => each.state === "failed" || each.state === "dead");
+    if (!failed) throw new Error("the demo has no failed delivery");
+    const result = await source.replay(failed.id);
+    expect(result.ok).toBe(false);
+    expect(!result.ok && "error" in result && result.error.code).toBe("paused");
   });
 
   it("shows nothing for a card that no subscription is about, and says why when the list fails", async () => {

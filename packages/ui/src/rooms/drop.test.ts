@@ -3,7 +3,9 @@ import { describe, expect, it } from "vitest";
 import { demoGraph } from "./demo.ts";
 import {
   commitGroupSlots,
+  commitSlots,
   planGroupSlots,
+  rebaseSlot,
   resolveCardDrop,
   type DropGrid,
   type Lifted,
@@ -223,5 +225,34 @@ describe("selection drop plan", () => {
       [5, 5],
     );
     for (const rect of plan.moving) expect(rect.w).toBeLessThanOrEqual(2);
+  });
+});
+
+describe("a drop that lands later", () => {
+  it("pushes aside the tiles that the room has when the move lands, not the tiles of the drop", () => {
+    const machines = gridOf("machines");
+    const docs = cardOf("docs");
+    const intent = resolveCardDrop(machines, docs, { w: 1, h: 1 }, 5, 5, []);
+    if (intent.kind !== "slot") throw new Error(`expected a slot, got ${intent.kind}`);
+    // While the move of docs waits for the Worker, minecraft lands in Machines on the very slot of docs.
+    const minecraft = cardOf("minecraft");
+    const key = targetKey(cardTarget(minecraft.id));
+    const now: DropGrid = {
+      ...machines,
+      items: [
+        ...machines.items,
+        { kind: "card", rect: { ...intent.slot, id: key }, card: { ...minecraft, roomId: machines.room.id } },
+      ],
+    };
+    const rects = (layout: Layout) =>
+      [...now.items.map((item) => item.rect.id), intent.slot.id].map((id) => ({ id, ...layout.slots[id]! }));
+    const landed = rebaseSlot(now, intent);
+    expect(landed.slot).toEqual(intent.slot);
+    expect(landed.pushed.has(key)).toBe(true);
+    expectNoOverlap(rects(commitSlots(EMPTY_LAYOUT, now.items, landed)), now.cols);
+    // The intent of the drop alone would put docs on top of minecraft.
+    expect(() => expectNoOverlap(rects(commitSlots(EMPTY_LAYOUT, now.items, intent)), now.cols)).toThrow();
+    // A tile that moves with the dropped one is never pushed aside.
+    expect(rebaseSlot(now, intent, new Set([key])).pushed.has(key)).toBe(false);
   });
 });

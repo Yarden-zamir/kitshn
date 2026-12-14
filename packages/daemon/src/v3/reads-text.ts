@@ -1,6 +1,7 @@
 // The terminal text of `kitshn state`, `kitshn plugins` and `kitshn inspect`: short, aligned lines that an agent or a
 // person scans without the JSON. `--json` prints the op answer instead.
 import type { Diagnostics, PluginsList, StateSummary } from "@kitshn/edge/reads";
+import { nameWithId, safeText } from "kitshn/v3";
 
 type Wire = StateSummary["rooms"][number]["wires"][number];
 type Card = StateSummary["cards"][number];
@@ -12,12 +13,12 @@ type Job = Extract<Diagnostics, { scope: "card" }>["jobs"][number];
 const time = (at: number) => new Date(at).toISOString().slice(0, 16).replace("T", " ");
 const label = (name: string) => name.padEnd(11);
 
-export function wireText(wire: Wire): string {
+function wireText(wire: Wire, members: ReadonlyMap<string, string>): string {
   return [
-    `${wire.whoName} ${wire.level}`,
+    `${safeText(wire.whoName || wire.who)} ${wire.level}`,
     wire.ops === null ? "" : ` (${wire.ops.join(", ")})`,
     wire.needsPasskey ? " passkey" : "",
-    wire.asks === null ? "" : ` asks ${wire.asks}`,
+    wire.asks === null ? "" : ` asks ${nameWithId(members.get(wire.asks), wire.asks)}`,
     wire.endsAt === null ? "" : ` until ${time(wire.endsAt)}`,
   ].join("");
 }
@@ -27,13 +28,18 @@ function machineText(machine: Machine): string {
   const plugins = machine.plugins.map(
     (plugin) => `${plugin.name} ${plugin.version}${plugin.scope === "external" ? " (external)" : ""}`,
   );
-  return [machine.name, state, ...(plugins.length > 0 ? [plugins.join(", ")] : [])].join("  ");
+  return [
+    nameWithId(machine.name, machine.placeId),
+    state,
+    ...(plugins.length > 0 ? [plugins.join(", ")] : []),
+  ].join("  ");
 }
 
+const cardLabel = (card: Card) => `${nameWithId(card.name, card.id)}  ${card.look}`;
+
 function cardLine(card: Card, places: ReadonlyMap<string, string>): string {
-  const parts = [card.id, card.look];
-  if (card.name !== card.id) parts.push(`"${card.name}"`);
-  if (card.placeId !== null) parts.push(`on ${places.get(card.placeId) ?? card.placeId}`);
+  const parts = [cardLabel(card)];
+  if (card.placeId !== null) parts.push(`on ${safeText(places.get(card.placeId) || card.placeId)}`);
   if (card.publicView) parts.push("public");
   if (card.status !== null)
     parts.push(card.status.problem === undefined ? card.status.status : "broken body");
@@ -43,18 +49,19 @@ function cardLine(card: Card, places: ReadonlyMap<string, string>): string {
 /** Rooms with their Folders and cards, each with its direct Wires, then places and Asks. */
 export function stateText(state: StateSummary): string {
   const lines = [
-    `${label("viewer")}${state.viewer.name}${state.admin ? " (admin)" : ""}   pause ${state.pauseMode}`,
+    `${label("viewer")}${nameWithId(state.viewer.name, state.viewer.memberId)}${state.admin ? " (admin)" : ""}   pause ${state.pauseMode}`,
   ];
+  const members = new Map(state.members.map((member) => [member.id, member.name]));
   const places = new Map(state.places.map((place) => [place.placeId, place.name]));
   const room = (id: string, depth: number) => {
     const entry = state.rooms.find((each) => each.id === id);
     if (entry === undefined) return;
     const indent = "  ".repeat(depth);
-    lines.push(`${indent}${depth === 0 ? "room" : "folder"} ${entry.name}`);
-    for (const wire of entry.wires) lines.push(`${indent}  wire ${wireText(wire)}`);
+    lines.push(`${indent}${depth === 0 ? "room" : "folder"} ${nameWithId(entry.name, entry.id)}`);
+    for (const wire of entry.wires) lines.push(`${indent}  wire ${wireText(wire, members)}`);
     for (const card of state.cards.filter((each) => each.roomId === id)) {
       lines.push(`${indent}  card ${cardLine(card, places)}`);
-      for (const wire of card.wires) lines.push(`${indent}    wire ${wireText(wire)}`);
+      for (const wire of card.wires) lines.push(`${indent}    wire ${wireText(wire, members)}`);
     }
     for (const folder of state.rooms.filter((each) => each.parentRoomId === id)) room(folder.id, depth + 1);
   };
@@ -64,8 +71,9 @@ export function stateText(state: StateSummary): string {
     for (const place of state.places) lines.push(`  ${machineText(place)}`);
   }
   lines.push(`${label("asks")}${state.asksToAnswer.length} to answer, ${state.myAsks.length} of mine`);
-  for (const ask of state.asksToAnswer) lines.push(`  ${ask.id}  ${ask.callerName}: ${ask.text}`);
-  for (const ask of state.myAsks) lines.push(`  ${ask.id}  waits for ${ask.approverName}: ${ask.text}`);
+  for (const ask of state.asksToAnswer) lines.push(`  ${safeText(ask.callerName)}: ${ask.text}  (${ask.id})`);
+  for (const ask of state.myAsks)
+    lines.push(`  waits for ${safeText(ask.approverName)}: ${ask.text}  (${ask.id})`);
   return lines.join("\n");
 }
 
@@ -103,9 +111,9 @@ export function pluginsText(list: PluginsList): string {
 const cfText = (row: CfObject) =>
   `${row.kind} ${row.key}  ${row.state}${row.error === null ? "" : `: ${row.error}`}${row.retryAt === null ? "" : ` (retry ${time(row.retryAt)})`}`;
 const changeText = (change: Change) =>
-  `${change.id}  ${time(change.at)}  ${change.memberName}: ${change.summary}${change.undoneBy === null ? "" : ` (undone by ${change.undoneBy})`}`;
-const jobText = (job: Job) =>
-  `${time(job.createdAt)}  ${job.kind} ${job.state}${job.cardId === null ? "" : ` on ${job.cardId}`} by ${job.callerName}${job.summary === null ? "" : `: ${job.summary}`}`;
+  `${time(change.at)}  ${safeText(change.memberName)}: ${change.summary}  (${change.id})${change.undoneBy === null ? "" : ` (undone by ${change.undoneBy})`}`;
+const jobText = (job: Job, cards: ReadonlyMap<string, string>) =>
+  `${time(job.createdAt)}  ${job.kind} ${job.state}${job.cardId === null ? "" : ` on ${nameWithId(cards.get(job.cardId), job.cardId)}`} by ${safeText(job.callerName)}${job.summary === null ? "" : `: ${job.summary}`}  (${job.id})`;
 
 /** A section of lines under a label, or one line that says it is empty. */
 function section(lines: string[], name: string, items: readonly string[]) {
@@ -117,9 +125,16 @@ export function diagnosticsText(diagnosis: Diagnostics): string {
   const lines: string[] = [];
   if (diagnosis.scope === "card") {
     const { card, room, parentRoom, machine } = diagnosis;
-    lines.push(`${label("card")}${card.id}  ${card.look}${card.name === card.id ? "" : `  "${card.name}"`}`);
+    const targets = new Map([
+      [`card:${card.id}`, card.name],
+      [`room:${room.id}`, room.name],
+    ]);
+    if (parentRoom !== null) targets.set(`room:${parentRoom.id}`, parentRoom.name);
+    const members = new Map(card.grants.map((grant) => [grant.leafId, grant.name]));
+    for (const wire of [...card.wires, ...diagnosis.inheritedWires]) members.set(wire.who, wire.whoName);
+    lines.push(`${label("card")}${cardLabel(card)}`);
     lines.push(
-      `${label("room")}${room.name} (${room.id})${parentRoom === null ? "" : ` in ${parentRoom.name}`}`,
+      `${label("room")}${nameWithId(room.name, room.id)}${parentRoom === null ? "" : ` in ${nameWithId(parentRoom.name, parentRoom.id)}`}`,
     );
     lines.push(`${label("public")}${card.publicView ? "yes (an everyone Wire)" : "no"}`);
     if (machine !== null) lines.push(`${label("machine")}${machineText(machine)}`);
@@ -128,23 +143,36 @@ export function diagnosticsText(diagnosis: Diagnostics): string {
       lines.push(`${label("status")}${[card.status.status, ...facts].join(" · ")}`);
       if (card.status.problem !== undefined) lines.push(`${label("")}broken body: ${card.status.problem}`);
     }
-    section(lines, "wires", card.wires.map(wireText));
+    section(
+      lines,
+      "wires",
+      card.wires.map((wire) => wireText(wire, members)),
+    );
     section(
       lines,
       "inherited",
-      diagnosis.inheritedWires.map((wire) => `${wireText(wire)} on ${wire.targetId}`),
+      diagnosis.inheritedWires.map(
+        (wire) =>
+          `${wireText(wire, members)} on ${nameWithId(targets.get(`room:${wire.targetId}`), wire.targetId)}`,
+      ),
     );
     section(
       lines,
       "grants",
       card.grants.map(
         (grant) =>
-          `${grant.name} (${grant.verifier}) ${grant.level}${grant.ops === null ? "" : ` (${grant.ops.join(", ")})`}${grant.asks === null ? "" : ` asks ${grant.asks}`} via ${grant.on}`,
+          `${safeText(grant.name || grant.leafId)} (${grant.verifier}) ${grant.level}${grant.ops === null ? "" : ` (${grant.ops.join(", ")})`}${grant.asks === null ? "" : ` asks ${nameWithId(members.get(grant.asks), grant.asks)}`} via ${nameWithId(targets.get(grant.on), grant.on)}`,
       ),
     );
     section(lines, "cloudflare", diagnosis.cloudflare.map(cfText));
     section(lines, "changes", diagnosis.changes.map(changeText));
-    section(lines, "jobs", diagnosis.jobs.map(jobText));
+    const cards = new Map([[card.id, card.name]]);
+    if (machine !== null) cards.set(machine.placeId, machine.name);
+    section(
+      lines,
+      "jobs",
+      diagnosis.jobs.map((job) => jobText(job, cards)),
+    );
     return lines.join("\n");
   }
   const { counts, cloudflare } = diagnosis;
@@ -157,6 +185,11 @@ export function diagnosticsText(diagnosis: Diagnostics): string {
   section(lines, "problems", cloudflare.problems.map(cfText));
   lines.push(pluginsText(diagnosis.plugins));
   section(lines, "changes", diagnosis.changes.map(changeText));
-  section(lines, "failed", diagnosis.failedJobs.map(jobText));
+  const machines = new Map(diagnosis.plugins.machines.map((machine) => [machine.placeId, machine.name]));
+  section(
+    lines,
+    "failed",
+    diagnosis.failedJobs.map((job) => jobText(job, machines)),
+  );
   return lines.join("\n");
 }

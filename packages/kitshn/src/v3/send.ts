@@ -19,7 +19,7 @@ import {
   beamNameProblem,
 } from "../beam.ts";
 import { fail } from "../cli-error.ts";
-import { EXIT, callData, dataOf, isRecord, usage, type CliIo } from "./common.ts";
+import { EXIT, callData, dataOf, isRecord, safeText, usage, type CliIo } from "./common.ts";
 import { expiresInMs } from "./recipe.ts";
 import { grantOf, machineOf, openSession, sessionRoute, stderrOf, type Remote } from "./remote.ts";
 import { pumpJob, sessionKey } from "./session.ts";
@@ -56,9 +56,6 @@ async function* fileBytes(
     }
   }
 }
-
-const CONTROL_CHARS = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Bidi_Control}]/gu;
-const safeText = (text: string) => text.replace(CONTROL_CHARS, "?");
 
 /** The result line of `beam.send`, or a failure that names what came instead. */
 function resultOf(stdout: string, machine: string): BeamResult {

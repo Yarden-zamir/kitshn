@@ -9,3 +9,6 @@ export * from "./events.ts";
 export * from "./event-ops.ts";
 export * from "./namespaces.ts";
 export * from "./secret-mask.ts";
+
+export * from "./builtin-client.ts";
+export * from "./drivers.ts";

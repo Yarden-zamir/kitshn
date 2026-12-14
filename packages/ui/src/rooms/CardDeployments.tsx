@@ -1,10 +1,10 @@
-import { cardLook } from "@kitshn/core/client";
 // The Deployments section of an app card panel (#384): one row per deploy, rollback and restart Job, newest first, with
 // its release, commit and standing on the machine. The active row of a Compose app restarts it; a release that the
 // machine keeps rolls back in one click, after a confirm (or the "Why?" step of an Ask).
 import type { Card, Graph, JobId, JobView, MemberId } from "@kitshn/core/client";
 import { useState } from "react";
-import { resultNotice, type PluginOpResult } from "../lib/op.ts";
+import type { PluginOpResult } from "../lib/op.ts";
+import { resultNotice } from "../lib/plugin-op.ts";
 import { messageOf, when } from "../panels/load.tsx";
 import { Button } from "../primitives/Button.tsx";
 import { CopyButton } from "../primitives/CopyButton.tsx";
@@ -23,7 +23,7 @@ import {
   shortCommit,
   type ReleaseStanding,
 } from "./deployments.ts";
-import { cardFace } from "./face.ts";
+import { cardFace, memberName } from "./face.ts";
 import { cardOpGate, type Gate, type GateOptions } from "./impact.ts";
 import { hasOutput } from "./jobs.ts";
 import "./deployments.css";
@@ -75,7 +75,7 @@ export function CardDeployments(props: CardDeploymentsProps) {
   /** The release that the viewer picked to roll back to, before the confirm. */
   const [picked, setPicked] = useState<{ readonly tag: string; readonly passkey: boolean } | null>(null);
   if (rows.length === 0) return null;
-  const compose = appKindOf(cardLook(card)) === "compose";
+  const compose = appKindOf(card) === "compose";
   const restartGate = cardOpGate(graph, viewer, card, "control", "compose.restart", now, gateOptions);
   const rollbackGate = cardOpGate(graph, viewer, card, "control", "compose.rollback", now, gateOptions);
   const title = cardFace(card).title;
@@ -114,6 +114,7 @@ export function CardDeployments(props: CardDeploymentsProps) {
           <DeploymentRow
             key={job.jobId}
             job={job}
+            callerName={memberName(graph, job.caller, job.callerName)}
             standing={standing}
             busy={busy}
             restartGate={compose && standing === "active" ? restartGate : null}
@@ -171,6 +172,7 @@ const rollbackText = (strategy: string | undefined) =>
     : "The app restarts in place, so it is down for a moment.";
 
 interface DeploymentRowProps {
+  readonly callerName: string;
   readonly job: JobView;
   readonly standing: ReleaseStanding;
   readonly busy: boolean;
@@ -184,6 +186,7 @@ interface DeploymentRowProps {
 }
 
 function DeploymentRow({
+  callerName,
   job,
   standing,
   busy,
@@ -211,7 +214,7 @@ function DeploymentRow({
           )}
         </span>
         <span className="muted ops-meta">
-          {when(job.createdAt)} · {job.callerName}
+          {when(job.createdAt)} · {callerName}
           {meta !== null && ` · ${meta.strategy}`}
         </span>
         {job.summary !== null && job.state === "failed" && (

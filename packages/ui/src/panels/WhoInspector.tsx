@@ -20,7 +20,7 @@ import {
 } from "@kitshn/core/client";
 import { useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import type { AskView } from "../ask/model.ts";
-import { resultNotice } from "../lib/op.ts";
+import { resultNotice } from "../lib/plugin-op.ts";
 import { Button } from "../primitives/Button.tsx";
 import { CopyButton } from "../primitives/CopyButton.tsx";
 import { cx } from "../primitives/cx.ts";
@@ -36,12 +36,13 @@ import { GateTag } from "../rooms/ActionGate.tsx";
 import { kernelCall, wireSetInput } from "../rooms/apply.ts";
 import type { DevicesSource } from "../rooms/devices.ts";
 import { CardChip, MemberChip, RoomSwatch, type EntityNav } from "../rooms/EntityText.tsx";
-import { cardFace } from "../rooms/face.ts";
+import { cardFace, memberName } from "../rooms/face.ts";
 import { kernelGate, worstGate } from "../rooms/impact.ts";
 import { MatrixDiff, WireTags, memberIcon, timeLeft } from "../rooms/MatrixDiff.tsx";
 import { LEVEL_MARK, opensToAnyone } from "../rooms/model.ts";
 import { TargetChip, TargetPicker, targetLabel, type NewMemberLaunch } from "../rooms/NewMemberWizard.tsx";
 import type { Call, RoomsSnapshot } from "../rooms/source.ts";
+import type { PendingAction } from "../rooms/pending-actions.ts";
 import type { RoomsStore } from "../rooms/store.ts";
 import { AsksPicker, EXPIRY_PRESETS, OpsField, WireEditor, passkeyHelps } from "../rooms/WireEditor.tsx";
 import {
@@ -103,6 +104,8 @@ export interface WhoInspectorProps {
   readonly now: number;
   readonly member: Member;
   readonly store: RoomsStore;
+  /** A change of this Member, or of a Wire that it holds, under way (`memberPending`). */
+  readonly changing?: PendingAction | null | undefined;
   readonly devices: DevicesSource;
   readonly asks: readonly AskView[];
   readonly focused: boolean;
@@ -125,6 +128,7 @@ export function WhoInspector(props: WhoInspectorProps) {
   const [open, setOpen] = useState<Open | null>(null);
   const [alert, setAlert] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
+  const [showIds, setShowIds] = useState(false);
   const everyone = member.id === EVERYONE_MEMBER_ID;
   const view = memberAccessView(graph, member.id, now);
   const pending = pendingAsksOf(member, props.asks);
@@ -155,6 +159,7 @@ export function WhoInspector(props: WhoInspectorProps) {
   };
 
   const leaf = member.kind === "leaf" ? member : null;
+  const external = leaf?.verifier === "token" || leaf?.verifier === "place" ? leaf.externalId : null;
   const group = member.kind === "set" ? member : null;
   const account = member.kind === "identity" ? member : null;
   /** An account or a group: the Inspector edits its children. */
@@ -252,20 +257,50 @@ export function WhoInspector(props: WhoInspectorProps) {
                 </Tag>
               )}
             </div>
-            <span className="who-ext">
-              {everyone ? (
-                "Built-in identity"
-              ) : group ? (
-                `${plural(group.memberIds.length, "member")} · ${setPreview(graph, group)}`
-              ) : account ? (
-                `${plural(account.leafIds.length, "sign-in")} · ${setPreview(graph, account)}`
-              ) : (
+            {external === null && (
+              <span className="who-ext">
+                {everyone ? (
+                  "Built-in identity"
+                ) : group ? (
+                  `${plural(group.memberIds.length, "member")} · ${setPreview(graph, group)}`
+                ) : account ? (
+                  `${plural(account.leafIds.length, "sign-in")} · ${setPreview(graph, account)}`
+                ) : (
+                  <>
+                    <span className="mono clip">{leaf?.externalId}</span>
+                    {leaf && <CopyButton text={leaf.externalId} label={`Copy ${leaf.externalId}`} />}
+                  </>
+                )}
+              </span>
+            )}
+            <div>
+              <Button size="sm" aria-expanded={showIds} onClick={() => setShowIds(!showIds)}>
+                {showIds ? "Hide" : "Show"} {external === null ? "member ID" : "IDs"}
+              </Button>
+              {showIds && (
                 <>
-                  <span className="mono clip">{leaf?.externalId}</span>
-                  {leaf && <CopyButton text={leaf.externalId} label={`Copy ${leaf.externalId}`} />}
+                  <div className="who-ext">
+                    <span>
+                      Member ID <span className="mono">{member.id}</span>
+                    </span>
+                    <CopyButton text={member.id} label="Copy member ID" />
+                  </div>
+                  {external !== null && (
+                    <div className="who-ext">
+                      <span>
+                        External ID <span className="mono">{external}</span>
+                      </span>
+                      <CopyButton text={external} label="Copy external ID" />
+                    </div>
+                  )}
                 </>
               )}
-            </span>
+            </div>
+            {props.changing && (
+              <span className="who-pending" role="status">
+                {props.changing.passkey ? "🔑 Updating: waits for your passkey…" : "⏳ Updating…"}
+              </span>
+            )}
           </div>
         </div>
         <div className="who-actions" role="group" aria-label="Actions">
@@ -295,7 +330,7 @@ export function WhoInspector(props: WhoInspectorProps) {
           <strong>{plural(pending.length, "pending Ask")}</strong>
           {pending.map((ask) => (
             <p key={ask.id}>
-              {`${ask.caller.name} → ${ask.op} on ${ask.card?.name ?? ask.room?.name ?? "a Room"} · ${timeLeft(ask.expiresAt, now)} left`}
+              {`${memberName(graph, ask.caller.id, ask.caller.name)} → ${ask.op} on ${ask.card?.name ?? ask.room?.name ?? "a Room"} · ${timeLeft(ask.expiresAt, now)} left`}
             </p>
           ))}
           <Button size="sm" onClick={props.onOpenInbox}>

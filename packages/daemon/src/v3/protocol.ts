@@ -52,7 +52,10 @@ import { Schema } from "effect";
  * Minor 4.3 adds events: the Worker sends `events` (the subscribed event types and the offline triggers of the
  * machine) and `deliveries.wake` only to a daemon of 4.3 or later (`speaksEvents`).
  */
-export const V3_PROTOCOL = "4.3.0";
+export const V3_PROTOCOL = "4.4.0";
+
+/** 4.4 sends grants, reach and Access as one lease and acknowledges terminal reports. */
+export const speaksPolicy = (protocol: string) => atLeast(protocol, 4, 4);
 
 /** A release is the first 12 hex digits of its commit (`scripts/build.ts`). */
 export const isRelease = (version: string) =>
@@ -70,9 +73,6 @@ function atLeast(protocol: string, major: number, minor: number): boolean {
   );
 }
 
-/** Whether a daemon that named `protocol` in its `answer` reads `exposure-result` (protocol 3.1 or later). */
-export const speaksExposureResult = (protocol: string) => atLeast(protocol, 3, 1);
-
 /** Whether a peer that named `protocol` speaks `stats`, `card-health` and `card-health-sync` (4.1 or later). */
 export const speaksStats = (protocol: string) => atLeast(protocol, 4, 1);
 
@@ -82,7 +82,7 @@ export const speaksDrops = (protocol: string) => atLeast(protocol, 4, 2);
 /** Whether a daemon that named `protocol` reads `events` and `deliveries.wake` (4.3 or later). */
 export const speaksEvents = (protocol: string) => atLeast(protocol, 4, 3);
 
-const Text = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096));
+export const Text = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(4096));
 /**
  * An id that the Worker stores. The core op schemas give new ids a short pattern, but the v2 import keeps the ids of
  * kitshn 2, such as `repo:owner/name` or `a-<hash>/login/<email>`. So the wire takes any text of 1 to 512 characters
@@ -104,7 +104,7 @@ const SessionId = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 0xfff
 const Hash = Schema.String.check(Schema.isMaxLength(128));
 /** A Job of the kernel `jobs` table: the Worker makes its id. */
 const JobId = StoredId.pipe(Schema.brand("JobId"));
-const Port = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65535 }));
+export const Port = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65535 }));
 
 export { PLUGIN_NAME };
 const PluginName = Schema.String.check(Schema.isPattern(PLUGIN_NAME));
@@ -161,6 +161,7 @@ export const CardGrants = Schema.Struct({
       leafId: MemberId,
       verifier: Schema.Literals(DAEMON_VERIFIERS),
       externalId: Text,
+      displayName: Schema.optionalKey(Text),
       level: Level,
       needsPasskey: Schema.Boolean,
     }),
@@ -170,6 +171,8 @@ export const CardGrants = Schema.Struct({
    * mesh.ts) reaches. Absent: the card gets no socket. A daemon before this field ignores it.
    */
   meshProxies: Schema.optionalKey(Schema.Array(CardId)),
+  siteRoute: Schema.optionalKey(Schema.Boolean),
+  tunnelHosts: Schema.optionalKey(Schema.Array(Text)),
   /** A `site` card with `data`: the daemon serves its Active Site (`plugins/site.ts`). */
   activeSite: Schema.optionalKey(
     Schema.Struct({
@@ -186,7 +189,25 @@ void _grantsMatchCore;
 /** K-1723: the Access applications of one card. A passkey application proves a passkey login. */
 export const CardAccess = Schema.Struct({
   cardId: CardId,
-  audiences: Schema.Array(Schema.Struct({ aud: Text, passkey: Schema.Boolean })),
+  /** K-1623. Path applications are never card-wide audiences. Longest path first. */
+  paths: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        hostname: Text,
+        path: Text,
+        aud: Schema.NullOr(Text),
+      }),
+    ),
+  ),
+  audiences: Schema.Array(
+    Schema.Struct({
+      aud: Text,
+      passkey: Schema.Boolean,
+      /** Only tokens issued after this UTC epoch second prove the application's exclusive MFA policy. */
+      passkeyAfter: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+      passkeyBefore: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+    }),
+  ),
 });
 export type CardAccess = typeof CardAccess.Type;
 
@@ -206,6 +227,7 @@ const Rev = Text;
 export const Peer = Schema.Struct({
   cardId: CardId,
   machineId: Text,
+  machineName: Schema.optionalKey(Text),
   address: Text,
   capabilities: Schema.optionalKey(Schema.Array(Text).check(Schema.isMaxLength(20))),
   level: Schema.optionalKey(Level),
@@ -238,7 +260,7 @@ export const Service = Schema.Union([
 ]);
 export type Service = typeof Service.Type;
 
-const DnsRecord = Schema.Union([
+export const DnsRecord = Schema.Union([
   Schema.Struct({ type: Schema.Literals(["A", "AAAA"]), name: Text, content: Text }),
   Schema.Struct({
     type: Schema.Literal("SRV"),
@@ -256,6 +278,7 @@ export const Exposure = Schema.Union([
     cardId: CardId,
     hostname: Text,
     service: Service,
+    siteSocket: Schema.optionalKey(Text),
     /** K-1105: a dev server gets the Host header `localhost`. */
     httpHostHeader: Schema.optionalKey(Schema.Literal("localhost")),
   }),
@@ -510,7 +533,29 @@ export const SESSION_EXPOSURE_PLUGIN = "exec";
 const Unknown = Schema.Unknown;
 
 /** Messages from the Worker to the daemon. */
+const PolicyView = Schema.Struct({
+  tables: Schema.Array(CardGrants),
+  places: Schema.Array(PlaceClient),
+  peers: Schema.Array(Peer),
+  revoked: Schema.NullOr(Schema.Array(JobId)),
+});
+export type PolicyView = typeof PolicyView.Type;
+
+const Policy = Schema.Struct({
+  revision: Schema.Int,
+  issuedAt: Schema.Int,
+  expiresAt: Schema.Int,
+  teamDomain: Schema.NullOr(Text),
+  cards: Schema.Array(CardAccess),
+  peers: Schema.Array(Peer),
+  revoked: Schema.NullOr(Schema.Array(JobId)),
+  transitions: Schema.Array(Schema.Struct({ at: Schema.Int, value: PolicyView })),
+});
+export type Policy = typeof Policy.Type;
+
 export const WorkerMessage = Schema.Union([
+  Schema.Struct({ type: Schema.Literal("job-ack"), jobId: JobId }),
+  Schema.Struct({ type: Schema.Literal("result-ack"), id: Schema.Int }),
   /** K-1704: the first message. The legacy subset keeps its shape. */
   Schema.Struct({ type: Schema.Literal("challenge"), challenge: Text, fingerprint: Schema.NullOr(Text) }),
   /**
@@ -535,6 +580,7 @@ export const WorkerMessage = Schema.Union([
    */
   Schema.Struct({
     type: Schema.Literal("grants"),
+    policy: Schema.optionalKey(Policy),
     tables: Schema.Array(CardGrants),
     places: Schema.optionalKey(Schema.Array(PlaceClient)),
     hash: Hash,
@@ -648,7 +694,7 @@ export const WorkerMessage = Schema.Union([
   }),
   Schema.Struct({ type: Schema.Literal("request-answer"), requestId: Text, error: Schema.NullOr(Text) }),
   /**
-   * Capability 3, protocol 3.1: the answer to each `exposures` report that names a plugin. `accepted` holds the tunnel
+   * The answer to each `exposures` report. `accepted` holds the tunnel
    * hostnames that the Worker keeps for the reconciler. `dropped` holds each one that it refused, and why. Hostnames
    * are lowercase.
    */
@@ -740,7 +786,37 @@ export const PluginCapability = Schema.Struct({
 });
 export type PluginCapability = typeof PluginCapability.Type;
 
+/** Labels are display-only. An icon is a glyph name, never a URL or markup. */
+export const IntegrationPresentation = Schema.Struct({
+  label: Schema.String.check(Schema.isPattern(/^[^\p{Cc}\p{Cf}]{1,60}$/u)),
+  icon: Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9-]{0,31}$/)),
+});
+
+export const ExternalManifest = Schema.Struct({
+  plugin: PluginName,
+  version: Text,
+  ops: Schema.Array(
+    Schema.Struct({
+      name: OpSpec.fields.name,
+      mode: OpSpec.fields.mode,
+      level: OpSpec.fields.level,
+      ask: OpSpec.fields.ask,
+    }),
+  ),
+  recipe: Schema.optionalKey(PluginRecipe),
+  accepts: Schema.optionalKey(DropAccepts),
+  presentation: Schema.optionalKey(IntegrationPresentation),
+  capability: Schema.optionalKey(
+    Schema.Struct({
+      requires: PluginCapability.fields.requires,
+      conflictsWith: PluginCapability.fields.conflictsWith,
+    }),
+  ),
+});
+export type ExternalManifest = typeof ExternalManifest.Type;
+
 export const PluginReport = Schema.Struct({
+  presentation: ExternalManifest.fields.presentation,
   plugin: PluginName,
   version: Text,
   external: Schema.Boolean,
@@ -783,11 +859,8 @@ export const DaemonV3Message = Schema.Union([
   }),
   Schema.Struct({
     type: Schema.Literal("exposures"),
-    /**
-     * The plugin that owns these exposures. Present on every report from this daemon
-     * so the Worker replaces only that plugin's bucket; omitted only by older daemons sending a flat list.
-     */
-    plugin: Schema.optionalKey(PluginName),
+    /** The plugin that owns these exposures, so the Worker replaces only that plugin's bucket. */
+    plugin: PluginName,
     exposures: Schema.Array(Exposure),
   }),
   Schema.Struct({ type: Schema.Literal("result"), id: Text, ok: Schema.Literal(true), data: Unknown }),
@@ -800,6 +873,8 @@ export const DaemonV3Message = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("jobResult"),
     id: Schema.Int,
+    /** A failed self-update needs a receipt even after the Worker clears or replaces its guard. */
+    updateVersion: Schema.optionalKey(Text),
     result: Schema.Struct({
       ok: Schema.Boolean,
       output: Schema.String,
@@ -864,6 +939,8 @@ export const DaemonV3Message = Schema.Union([
       Schema.Struct({ kind: Schema.Literal("lost") }),
     ]),
   }),
+  Schema.Struct({ type: Schema.Literal("policy-refresh"), checkAccess: Schema.optionalKey(Schema.Boolean) }),
+  Schema.Struct({ type: Schema.Literal("policy-applied"), revision: Schema.Int }),
   Schema.Struct({ type: Schema.Literal("ping") }),
 ]);
 export type DaemonV3Message = typeof DaemonV3Message.Type;
@@ -917,18 +994,7 @@ export const PluginMessage = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("register"),
     id: Text,
-    plugin: PluginName,
-    version: Text,
-    ops: Schema.Array(OpSpec),
-    recipe: Schema.optionalKey(PluginRecipe),
-    accepts: Schema.optionalKey(DropAccepts),
-    /** What its `external:<plugin>` capability needs and excludes on a card (`requires`, `conflictsWith`). */
-    capability: Schema.optionalKey(
-      Schema.Struct({
-        requires: PluginCapability.fields.requires,
-        conflictsWith: PluginCapability.fields.conflictsWith,
-      }),
-    ),
+    ...ExternalManifest.fields,
   }),
   /** Capability 4: may the visitor with these identity headers reach the card at this level? */
   Schema.Struct({
@@ -1092,6 +1158,7 @@ export interface Checked {
   readonly visitor: {
     readonly verifier: (typeof DAEMON_VERIFIERS)[number];
     readonly externalId: string;
+    readonly displayName?: string;
     readonly passkey: boolean;
   } | null;
   readonly reason: string | null;
@@ -1144,7 +1211,7 @@ export type DaemonToPlugin =
   /**
    * What kitshn did with the last `expose` list of this plugin: the hostnames that it keeps, and each one that it
    * dropped with the reason (such as a hostname that another card holds). It comes after `register` when the daemon
-   * knows an outcome, and each time the outcome changes. A Worker older than protocol 3.1 sends none.
+   * knows an outcome, and each time the outcome changes.
    */
   | ({ readonly type: "exposures-changed" } & ExposureOutcome)
   | {
@@ -1183,4 +1250,9 @@ export type DaemonToPlugin =
       readonly scope: StateScope;
     };
 
-export const decodePluginMessage = Schema.decodeUnknownSync(PluginMessage);
+const decodeSocketMessage = Schema.decodeUnknownSync(PluginMessage);
+const decodeRegistration = Schema.decodeUnknownSync(PluginMessage.members[0], { onExcessProperty: "error" });
+export const decodePluginMessage = (value: unknown): PluginMessage =>
+  typeof value === "object" && value !== null && "type" in value && value.type === "register"
+    ? decodeRegistration(value)
+    : decodeSocketMessage(value);

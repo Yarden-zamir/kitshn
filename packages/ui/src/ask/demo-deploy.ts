@@ -1,9 +1,6 @@
 // The first-deploy Asks of `?demo=1` (`deploy.ensure_card`): one whose suggested Room does not exist yet, with Wires
 // that need new Members and one that kitshn skips, and one into an existing Room that opens the app to everyone.
-// The Rooms and Members that the approver may pick come from the demo map.
 import type { AskId, CardId, MemberId, RoomId } from "@kitshn/core/client";
-import { demoGraph } from "../rooms/demo.ts";
-import { KITSHN_ROOM_ID } from "../rooms/model.ts";
 import type { AskView, DeployPart, SuggestedWire } from "./model.ts";
 
 const MINUTE = 60_000;
@@ -25,20 +22,19 @@ const wire = (index: number, label: string, rest: Partial<SuggestedWire>): Sugge
 });
 
 /** What `deployView` gives an approver who is not the caller: every card Room, every Member. */
-function pickable(now: number): Pick<DeployPart, "rooms" | "members"> {
-  const graph = demoGraph(now);
-  return {
-    rooms: graph.rooms
-      .filter((room) => room.id !== KITSHN_ROOM_ID)
-      .map((room) => ({ id: room.id, name: room.name, canPlace: true })),
-    members: graph.members.map((member) => ({
-      id: member.id,
-      name: member.name,
-      kind: member.kind,
-      verifier: member.kind === "leaf" ? member.verifier : null,
-    })),
-  };
-}
+const pickable: Pick<DeployPart, "rooms" | "members"> = {
+  rooms: ["Private", "Sites", "Home lab"].map((name) => ({
+    name,
+    id: name.toLowerCase().replaceAll(" ", "-") as RoomId,
+    canPlace: true,
+  })),
+  members: ["everyone", "family", "t3-studio"].map((name) => ({
+    id: name as MemberId,
+    name,
+    kind: name === "family" ? "set" : "leaf",
+    verifier: name === "everyone" ? "everyone" : name === "family" ? null : "token",
+  })),
+};
 
 const MACHINES = [
   {
@@ -111,7 +107,7 @@ export function demoDeployAsks(now: number): AskView[] {
         ],
         approvedRoom: null,
         transition: null,
-        ...pickable(now),
+        ...pickable,
       },
     },
     {
@@ -136,17 +132,31 @@ export function demoDeployAsks(now: number): AskView[] {
         envSummary: [{ key: "UPSTREAM", kind: "value", optional: false }],
         approvedRoom: null,
         transition: null,
-        ...pickable(now),
+        ...pickable,
       },
     },
     {
       ...base,
       id: "ask-move-to-site" as AskId,
-      caller: { id: "blog-repo" as MemberId, name: "example/blog", verifier: "repo" },
-      card: { id: "blog" as CardId, name: "blog" },
+      op: "release.deploy",
+      needsPasskey: true,
+      oneUse: true,
+      effects: [
+        "Retire Worker script kitshn-blog",
+        "Permanently delete KV namespace CACHE",
+        "Permanently delete any Durable Object data of the Worker",
+        "control on blog · release.deploy",
+        "control on blog · site.configure",
+        "use on api · site.configure",
+        "control on blog · secrets.read.TOKEN",
+        "control on blog · cf-app.teardown",
+        "control on Sites · release.deploy",
+      ],
+      caller: { id: "blog-repo" as MemberId, name: "example/team-with-a-long-name/blog", verifier: "repo" },
+      card: null,
       room: { id: "sites" as RoomId, name: "Sites" },
       command:
-        "deploy.ensure_card blog in Room sites: move from cf-worker on place-edge to site on place-edge, retire Worker script kitshn-blog, delete KV namespace CACHE, any Durable Object data of the Worker (cannot be undone), hostnames: blog.example.com",
+        "release.deploy blog-prod in Room sites. Move from cf-worker on place-edge to site on place-edge, retire Worker script kitshn-blog. Delete KV namespace CACHE, any Durable Object data of the Worker (cannot be undone). Hosts blog.example.com. 3 files, replace Active Site config.",
       placeRunsOn: null,
       choices: null,
       deploy: {
@@ -157,6 +167,13 @@ export function demoDeployAsks(now: number): AskView[] {
         envSummary: [],
         approvedRoom: null,
         transition: {
+          cardId: "blog-prod" as CardId,
+          cardName: "blog",
+          additionalEffects: [
+            "Replace Active Site config",
+            "Use api",
+            "Read secret TOKEN from blog (blog-prod)",
+          ],
           from: "cf-worker",
           fromPlaceId: "place-edge" as CardId,
           fromPlaceName: "place-edge",

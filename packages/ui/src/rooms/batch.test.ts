@@ -1,7 +1,7 @@
-import { kernelCall } from "./apply.ts";
 import {
   EVERYONE_MEMBER_ID,
   buildGraph,
+  type Card,
   type CardId,
   type GraphInput,
   type MemberId,
@@ -21,14 +21,16 @@ import {
   hoistCalls,
   hoistOptionsCalls,
   hoistToParentPlan,
+  groupIntoFolder,
   hoistable,
   roomPlan,
   roomsInRect,
   sharedWires,
 } from "./batch.ts";
+import type { Call } from "./source.ts";
+import type { BatchOptions, RoomsStore } from "./store.ts";
 import { demoGraph } from "./demo.ts";
 import { EMPTY_LAYOUT, HEAD, PAD } from "./grid.ts";
-import { kernelGate } from "./impact.ts";
 import { layoutRooms } from "./model.ts";
 
 const NOW = Date.UTC(2026, 11, 1, 12);
@@ -234,6 +236,49 @@ describe("selection plans", () => {
   });
 });
 
+describe("a marquee under an open Folder window", () => {
+  const boxes = layoutRooms(graph(), EMPTY_LAYOUT);
+  const games = boxes.find((box) => box.room.id === "games");
+  const tile = games?.items.find((item) => item.kind === "card");
+  if (!games || tile?.kind !== "card") throw new Error("no Games tile");
+  const placed = boxes.map((box) => ({
+    x: box.x + PAD,
+    y: box.y + HEAD + PAD,
+    items: box.items,
+    roomId: box.room.id,
+  }));
+  // The tile of the Games card and a Folder window that floats over it.
+  const left = games.x + PAD;
+  const top = games.y + HEAD + PAD;
+  const cover = { left: left - 20, top: top - 20, right: left + 300, bottom: top + 300 };
+
+  it("never selects a card that the window hides, and still selects the cards of the window", () => {
+    const under = { left: left + 4, top: top + 4, right: left + 14, bottom: top + 14 };
+    expect(cardsInRect(placed, under)).toEqual([tile.card.id]);
+    expect(cardsInRect(placed, under, cover)).toEqual([]);
+    const window = { ...placed[0]!, x: left, y: top, items: games.items, onTop: true };
+    expect(cardsInRect([window], under, cover)).toEqual([tile.card.id]);
+  });
+
+  it("selects a card that the marquee touches outside the window", () => {
+    const across = { left: left + 4, top: top + 4, right: left + 14, bottom: top + 14 };
+    const narrow = { ...cover, left: left + 10 };
+    expect(cardsInRect(placed, across, narrow)).toEqual([tile.card.id]);
+  });
+
+  it("never selects a Room whose head the window hides", () => {
+    const head = { left: games.x + 30, top: games.y - 4, right: games.x + 40, bottom: games.y + 4 };
+    expect(
+      roomsInRect(boxes, head, {
+        left: games.x,
+        top: games.y - 50,
+        right: games.x + 100,
+        bottom: games.y + 50,
+      }),
+    ).toEqual([]);
+  });
+});
+
 describe("one card: Hoist and New Room previews", () => {
   const snapshotOf = (extra: readonly Wire[] = []) => {
     const input = demoGraph(NOW);
@@ -243,6 +288,10 @@ describe("one card: Hoist and New Room previews", () => {
       pauseMode: "off" as const,
       admin: true,
       layout: EMPTY_LAYOUT,
+      recipeNeeds: {},
+      cardHealth: {},
+      cardAlerts: {},
+      siteReleases: {},
     };
   };
 
@@ -336,14 +385,92 @@ describe("one card: Hoist and New Room previews", () => {
     const snapshot = snapshotOf();
     const g = buildGraph(snapshot.graph);
     const made = (id: string) => cardRoom(snapshot, g, g.cards.get(card(id))!, id, new Set(), NOW);
-    const create = made("minecraft").calls[0]!;
-    // `room.create` alone needs the passkey of the top Room. The move of minecraft waits on an Ask of dana.
-    expect(kernelGate(g, snapshot.viewer, kernelCall(create), NOW).kind).toBe("passkey");
-    expect(cardRoomGate(snapshot, g, made("minecraft"), NOW).kind).toBe("ask");
+    // One session covers the entire command. The passkey Wire on kitshn covers the move too.
+    expect(cardRoomGate(snapshot, g, made("minecraft"), NOW).kind).toBe("passkey");
     expect(cardRoomGate(snapshot, g, made("trip-video"), NOW).kind).toBe("passkey");
     expect(cardRoomGate(snapshot, g, made("trip-video"), NOW, { pauseMode: "pause" })).toMatchObject({
       kind: "deny",
       label: "Paused",
     });
+  });
+});
+
+describe("Group into Folder", () => {
+  const snapshot = {
+    graph: demoGraph(NOW),
+    viewer: "you" as MemberId,
+    pauseMode: "off" as const,
+    admin: true,
+    layout: EMPTY_LAYOUT,
+    recipeNeeds: {},
+    cardHealth: {},
+    cardAlerts: {},
+    siteReleases: {},
+  };
+  /** A store that answers every call and records each batch with its options. */
+  function recorder() {
+    const batches: { readonly calls: readonly Call[]; readonly options: BatchOptions | undefined }[] = [];
+    const notices: (string | null)[] = [];
+    const store: RoomsStore = {
+      runBatch: async (calls, options) => {
+        batches.push({ calls, options });
+        return calls.map((call) => ({
+          ok: true as const,
+          data:
+            call.name === "organize.createRoomAndMove"
+              ? { roomId: "folder-1", changeId: "c" }
+              : { changeId: "c" },
+        })) as never;
+      },
+      run: async (name, input) => (await store.runBatch([{ name, input } as Call]))[0] as never,
+      setNotice: (notice) => notices.push(notice),
+      trackAction: (_steps, work) => work(store),
+    };
+    return { store, batches, notices };
+  }
+  const cardsOf = (g: ReturnType<typeof graph>, ids: readonly string[]) =>
+    ids.map((id) => g.cards.get(card(id))!);
+
+  it("sends one command even when the move needs an Ask", async () => {
+    const g = buildGraph(snapshot.graph);
+    const { store, batches } = recorder();
+    const games = [...g.cards.values()].filter((each) => each.roomId === "games").slice(0, 2);
+    await groupIntoFolder(store, snapshot, g, games, "Pair", NOW, { complete: true });
+    expect(batches).toHaveLength(1);
+    expect(batches[0]?.calls).toEqual([
+      {
+        name: "organize.createRoomAndMove",
+        input: {
+          requestId: expect.any(String),
+          name: "Pair",
+          parentRoomId: "games",
+          cards: games.map((card) => ({ cardId: card.id, fromRoomId: "games" })),
+          wires: [],
+          promoteWireIds: [],
+        },
+      },
+    ]);
+  });
+
+  it("runs every call of a Folder that needs the passkey through the passkey app, from the click on", async () => {
+    const g = buildGraph(snapshot.graph);
+    const run = async (cards: readonly Card[]) => {
+      const { store, batches } = recorder();
+      expect(await groupIntoFolder(store, snapshot, g, cards, "Pair", NOW, { complete: true })).toBe(
+        "folder-1",
+      );
+      return batches.map(({ calls, options }) => [
+        calls.map((call) => call.name),
+        options?.passkey,
+        options?.click,
+      ]);
+    };
+    // Machines asks for your passkey, so a Folder in it does from its first call.
+    const machines = [...g.cards.values()].filter((each) => each.roomId === "machines").slice(0, 2);
+    expect(machines).toHaveLength(2);
+    expect(await run(machines)).toEqual([[["organize.createRoomAndMove"], true, true]]);
+    expect(await run(cardsOf(g, ["docs", "config"]))).toEqual([
+      [["organize.createRoomAndMove"], false, true],
+    ]);
   });
 });

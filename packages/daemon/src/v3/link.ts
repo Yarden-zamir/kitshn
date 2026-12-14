@@ -25,19 +25,21 @@ import { OWNER_ONLY, type SocketAccess } from "./socket.ts";
 
 /** The peer cards that this machine reaches, as the Worker pushed them. */
 export class ReachTable {
+  authority = () => true;
   #peers = new Map<CardId, Peer>();
   readonly #listeners = new Set<(peers: readonly Peer[]) => void>();
 
   /** Replaces the list and tells the listeners when it changed. */
   replace(peers: readonly Peer[]) {
-    const before = JSON.stringify(this.list());
+    const before = JSON.stringify([...this.#peers.values()]);
     this.#peers = new Map(peers.map((peer) => [peer.cardId, peer]));
-    const now = this.list();
-    if (JSON.stringify(now) !== before) for (const listener of this.#listeners) listener(now);
+    const now = [...this.#peers.values()];
+    if (JSON.stringify(now) !== before || !this.authority())
+      for (const listener of this.#listeners) listener(now);
   }
 
   list(): readonly Peer[] {
-    return [...this.#peers.values()];
+    return this.authority() ? [...this.#peers.values()] : [];
   }
 
   onChange(listener: (peers: readonly Peer[]) => void): () => void {
@@ -46,7 +48,7 @@ export class ReachTable {
   }
 
   get(cardId: CardId): Peer | null {
-    return this.#peers.get(cardId) ?? null;
+    return this.authority() ? (this.#peers.get(cardId) ?? null) : null;
   }
 }
 
@@ -100,6 +102,7 @@ export function linkTarget(
   scheme: "https" | "http",
   zone: string | null = null,
 ): LinkFound | LinkRefusal {
+  if (!reach.authority()) return { error: "Machine policy expired.", status: 403 };
   const [, cardId = "", ...rest] = url.pathname.split("/");
   const peer = reach.get(cardId as CardId);
   if (peer === null && `/${rest.join("/")}` === SESSION_PATH) {
@@ -143,6 +146,8 @@ export function peerTarget(
   pathAndSearch: string,
   scheme: "https" | "http",
 ): LinkFound | LinkRefusal {
+  if (peer.capabilities?.includes("place") && pathAndSearch.split("?")[0] !== SESSION_PATH)
+    return { error: "A machine endpoint accepts only Sessions.", status: 403 };
   const address = peerAddress(peer, scheme);
   if (address === null)
     return {
@@ -224,6 +229,7 @@ async function forwardBody(body: AsyncIterable<Uint8Array>, response: Writable, 
 
 export interface LinkOptions {
   readonly reach: ReachTable;
+  readonly watchGrants?: (changed: () => void) => () => void;
   readonly token: () => LinkToken | null;
   readonly log: (text: string) => void;
   /** The zone of session hosts, from the last `accepted`; null before the first. */
@@ -288,7 +294,14 @@ export const requestUrl = (request: IncomingMessage) => new URL(request.url ?? "
  * Where one request goes: a target to forward to, a refusal, or a `reply` that the listener answers itself with
  * HTTP 200 and JSON (a WebSocket upgrade gets a refusal in its place).
  */
-export type LinkResolve = (request: IncomingMessage) => LinkFound | LinkRefusal | { readonly reply: unknown };
+/** A request that the daemon answers itself, such as a signal of an app on its card's mesh socket (app-events.ts). */
+export interface LinkHandled {
+  readonly handle: (request: IncomingMessage, response: ServerResponse) => Promise<void>;
+}
+
+export type LinkResolve = (
+  request: IncomingMessage,
+) => LinkFound | LinkRefusal | LinkHandled | { readonly reply: unknown };
 
 /**
  * The listener of the link proxy: `serveLinks` and the loopback mesh (mesh.ts) differ only in where they listen and
@@ -305,6 +318,26 @@ export function linkListener(
     response.writeHead(status, { "content-type": "application/json" });
     response.end(JSON.stringify({ error }));
   };
+  const active = new Set<() => void>();
+  const watch = (request: IncomingMessage, found: LinkFound, close: () => void) => {
+    const check = () => {
+      try {
+        const next = resolve(request);
+        if (
+          "target" in next &&
+          next.cardId === found.cardId &&
+          next.target.href === found.target.href &&
+          next.local?.unix === found.local?.unix
+        )
+          return;
+      } catch {
+        /* The old route is no longer usable. */
+      }
+      close();
+    };
+    active.add(check);
+    return () => active.delete(check);
+  };
   const forward = async (request: IncomingMessage, response: ServerResponse) => {
     let found: ReturnType<LinkResolve>;
     try {
@@ -318,6 +351,16 @@ export function linkListener(
       return;
     }
     if ("error" in found) return refuse(response, found.status, found.error);
+    if ("handle" in found) {
+      try {
+        await found.handle(request, response);
+      } catch (error) {
+        options.log(`link: ${request.url ?? "/"} failed: ${errorText(error)}`);
+        if (response.headersSent) response.destroy();
+        else refuse(response, 500, "the daemon failed to answer.");
+      }
+      return;
+    }
     // A card of this machine gets no machine token: it needs no Access login, and a local app must never read it.
     const token = found.local === undefined ? options.token() : null;
     if (found.local === undefined && !token) return refuse(response, 503, "the daemon has no machine token.");
@@ -332,6 +375,10 @@ export function linkListener(
     const cancel = () => {
       if (!response.writableFinished) controller.abort();
     };
+    const done = watch(request, found, () => {
+      controller.abort();
+      response.destroy();
+    });
     response.once("close", cancel);
     try {
       const answer = await fetch(found.target, {
@@ -363,6 +410,7 @@ export function linkListener(
         else refuse(response, 502, "the link to the other machine failed.");
       }
     } finally {
+      done();
       response.off("close", cancel);
     }
   };
@@ -375,7 +423,8 @@ export function linkListener(
       client.end("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n");
       return;
     }
-    const found = "reply" in resolved ? { error: "no WebSocket here.", status: 400 } : resolved;
+    const found =
+      "reply" in resolved || "handle" in resolved ? { error: "no WebSocket here.", status: 400 } : resolved;
     const token = "error" in found || found.local !== undefined ? null : options.token();
     if ("error" in found || (found.local === undefined && !token)) {
       client.end(`HTTP/1.1 ${"error" in found ? found.status : 503} Refused\r\nConnection: close\r\n\r\n`);
@@ -408,6 +457,8 @@ export function linkListener(
       upstream.destroy();
       client.destroy();
     };
+    const done = watch(request, found, close);
+    client.once("close", done);
     upstream.on("error", (error: Error) => {
       options.log(`link: ${target.host} failed: ${errorText(error)}`);
       close();
@@ -430,7 +481,15 @@ export function linkListener(
     server.emit("connection", socket);
   });
   listener.maxConnections = LINK_CONNECTIONS;
+  // Existing streams also carry authority. Drop them on a reach or per-card grant change.
+  const disconnect = () => {
+    for (const check of active) check();
+  };
+  const offReach = options.reach.onChange(disconnect);
+  const offGrants = options.watchGrants?.(disconnect);
   const stop = () => {
+    offReach();
+    offGrants?.();
     for (const socket of clients) socket.destroy();
     clients.clear();
     server.closeAllConnections?.();

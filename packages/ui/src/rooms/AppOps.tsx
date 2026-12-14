@@ -1,10 +1,10 @@
-import { cardLook } from "@kitshn/core/client";
 // The operations section of a card panel: its Cloudflare Problems (`diagnostics.read`), its Actions, the Deployments of
 // an app card, its Deploys / Jobs (`jobs.list`), and for an app card the lifecycle action that stops the app but keeps the card (Remove or Tear down).
 // The delete dialog of an app card warns that `card.delete` alone leaves the app running.
 import type { Card, CardId, ExecOpOutput, Graph, JobId, JobView, MemberId } from "@kitshn/core/client";
 import { useState } from "react";
-import { pluginData, resultNotice, type PluginOpResult } from "../lib/op.ts";
+import type { PluginOpResult } from "../lib/op.ts";
+import { pluginData, resultNotice } from "../lib/plugin-op.ts";
 import { messageOf, useLoad, when } from "../panels/load.tsx";
 import { Button } from "../primitives/Button.tsx";
 import { Dialog } from "../primitives/Dialog.tsx";
@@ -78,7 +78,7 @@ export function CardOps(props: CardOpsProps) {
   );
   /** The Job whose output shows. */
   const [open, setOpen] = useState<JobId | null>(null);
-  const app = appKindOf(cardLook(card));
+  const app = appKindOf(card);
   return (
     <>
       {state.status === "failed" && (

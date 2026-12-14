@@ -1,6 +1,19 @@
 import { cloudflareTest } from "@cloudflare/vitest-plugin";
 import { defineConfig } from "vitest/config";
 
+// Default to the production Worker so renaming a test cannot silently drop it from the suite.
+// Only the tests that need a stand-in Worker opt out.
+const dbTests = ["test/v3-db.test.ts", "test/v3-events.test.ts"];
+const kernelTests = [
+  "test/v3-kernel.test.ts",
+  "test/v3-devices.test.ts",
+  "test/v3-recipe.test.ts",
+  "test/v3-deploys.test.ts",
+  "test/v3-http-actions.test.ts",
+  "test/v3-key-expiry.test.ts",
+  "test/v3-driver-move.test.ts",
+];
+
 export default defineConfig({
   test: {
     projects: [
@@ -19,21 +32,7 @@ export default defineConfig({
             },
           }),
         ],
-        test: { name: "v3-db", include: ["test/v3-db.test.ts", "test/v3-events.test.ts"] },
-      },
-      {
-        // WP1.4: the in-place v2 to v3 importer, in a SQLite Durable Object that each test fills from the v2 migrations.
-        plugins: [
-          cloudflareTest({
-            main: "./test/v3-migrate-worker.ts",
-            miniflare: {
-              // A copy of the date in wrangler.v3.jsonc: keep the two the same.
-              compatibilityDate: "2026-10-20",
-              durableObjects: { V3_MIGRATE: { className: "V3Migrate", useSQLite: true } },
-            },
-          }),
-        ],
-        test: { name: "v3-migrate", include: ["test/v3-migrate.test.ts"] },
+        test: { name: "v3-db", include: dbTests },
       },
       {
         // WP2.1: the v3 kernel (router, Durable Object, alarm, WebSocket) with a stand-in identity verifier.
@@ -43,21 +42,14 @@ export default defineConfig({
             miniflare: {
               // A copy of the date in wrangler.v3.jsonc: keep the two the same.
               compatibilityDate: "2026-10-20",
+              r2Buckets: ["RELEASE_BUCKET"],
               durableObjects: { KITSHN_V3: { className: "TestKitshnV3", useSQLite: true } },
             },
           }),
         ],
         test: {
           name: "v3-kernel",
-          include: [
-            "test/v3-kernel.test.ts",
-            "test/v3-devices.test.ts",
-            "test/v3-recipe.test.ts",
-            "test/v3-deploys.test.ts",
-            "test/v3-http-actions.test.ts",
-            "test/v3-key-expiry.test.ts",
-            "test/v3-driver-move.test.ts",
-          ],
+          include: kernelTests,
         },
       },
       {
@@ -87,16 +79,8 @@ export default defineConfig({
         ],
         test: {
           name: "v3-e2e",
-          include: [
-            "test/v3-e2e.test.ts",
-            "test/v3-active-site.test.ts",
-            "test/v3-endpoint.test.ts",
-            "test/v3-clipboard.test.ts",
-            "test/v3-drops.test.ts",
-            "test/v3-events-connect.test.ts",
-            "test/v3-scheduled-actions.test.ts",
-            "test/v3-github-webhook.test.ts",
-          ],
+          include: ["test/**/*.test.ts"],
+          exclude: [...dbTests, ...kernelTests],
         },
       },
     ],

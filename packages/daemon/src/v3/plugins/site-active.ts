@@ -13,7 +13,7 @@ import {
   type LiveViewer,
 } from "@kitshn/core/active-site";
 import { EVERYONE_MEMBER_ID, atLeast, higherLevel, type CardId, type Level } from "@kitshn/core/client";
-import { SiteData, type LiveSocket } from "@kitshn/edge/site-data";
+import { DiskSiteBackend, SiteData, type LiveSocket } from "@kitshn/edge/site-data";
 import {
   routeActiveSite,
   type ActiveSiteVisit,
@@ -44,9 +44,6 @@ const upgrades = new WeakMap<Response, LiveViewer>();
 /** The viewer of a live upgrade that `MachineSiteBackend.live` admitted, or undefined for any other answer. */
 export const upgradeOf = (response: Response): LiveViewer | undefined => upgrades.get(response);
 
-/** A client message is a small command; anything larger is ignored. */
-const MESSAGE_MAX_CHARS = 1024;
-
 /** The folder of the data of a site: `site.db` and `uploads/`. Its backups take this folder. */
 export const siteDataOf = (siteFolder: string) => join(siteFolder, "data");
 
@@ -70,9 +67,12 @@ function folderBucket(folder: string, cardId: CardId): UploadBucket {
         throw error;
       }
     },
-    async get(key) {
+    async get(key, range) {
       const file = Bun.file(pathOf(key));
-      return (await file.exists()) ? { body: file.stream(), size: file.size } : null;
+      if (!(await file.exists())) return null;
+      return {
+        body: (range === undefined ? file : file.slice(range.offset, range.offset + range.length)).stream(),
+      };
     },
     async delete(key) {
       // An upload is `<id>/<filename>`: its own folder goes, never the uploads folder itself.
@@ -83,18 +83,19 @@ function folderBucket(folder: string, cardId: CardId): UploadBucket {
 }
 
 /** The data of one Active Site on this machine: `site.db`, its upload folder and its live sockets. */
-export class MachineSiteBackend implements ActiveSiteBackend {
+export class MachineSiteBackend extends DiskSiteBackend {
   readonly #db: Database;
-  readonly #data: SiteData;
+  readonly data: SiteData;
   readonly #sockets = new Set<SiteSocket>();
   readonly bucket: UploadBucket;
 
   constructor(folder: string, cardId: CardId) {
+    super();
     mkdirSync(folder, { recursive: true, mode: 0o700 });
     this.#db = new Database(join(folder, "site.db"), { create: true, strict: false });
     this.#db.exec("PRAGMA journal_mode = WAL");
     const db = this.#db;
-    this.#data = new SiteData(
+    this.data = new SiteData(
       {
         all: (text, ...params) => db.prepare(text).all(...params) as never,
         iterate: (text, ...params) => db.prepare(text).iterate(...params) as never,
@@ -105,30 +106,9 @@ export class MachineSiteBackend implements ActiveSiteBackend {
     this.bucket = folderBucket(join(folder, "uploads"), cardId);
   }
 
-  read = async (scope: string, key: string) => this.#data.read(scope, key);
-  write: ActiveSiteBackend["write"] = async (write) => this.#data.write(write);
-  rateLimit: ActiveSiteBackend["rateLimit"] = async (buckets, windowSec) =>
-    this.#data.rateLimit(buckets, windowSec);
-  getRow: ActiveSiteBackend["getRow"] = async (collection, id) => this.#data.getRow(collection, id);
-  listRows: ActiveSiteBackend["listRows"] = async (query) => this.#data.listRows(query);
-  writeRow: ActiveSiteBackend["writeRow"] = async (write) => this.#data.writeRow(write);
-  runQuery: ActiveSiteBackend["runQuery"] = async (sql, params) => this.#data.runQuery(sql, params);
-  recordUpload: ActiveSiteBackend["recordUpload"] = async (upload, maxTotalBytes) =>
-    this.#data.recordUpload(upload, maxTotalBytes);
-  getUpload: ActiveSiteBackend["getUpload"] = async (id) => this.#data.getUpload(id);
-  deleteUpload: ActiveSiteBackend["deleteUpload"] = async (id, rule, caller) =>
-    this.#data.deleteUpload(id, rule, caller);
-  uploadStats: ActiveSiteBackend["uploadStats"] = async () => this.#data.uploadStats();
-  exportSite: ActiveSiteBackend["exportSite"] = async () => this.#data.exportSite();
-  importSite: ActiveSiteBackend["importSite"] = async (snapshot) => this.#data.importSite(snapshot);
-  // A machine site has no hooks (`machineDataProblem`), so its queue stays empty.
-  enqueue: ActiveSiteBackend["enqueue"] = async () => null;
-  deliveries: ActiveSiteBackend["deliveries"] = async () => [];
-  replay: ActiveSiteBackend["replay"] = async () => null;
-
   /** Admits the socket now; the site server finishes the upgrade when it sees the answer (`upgradeOf`). */
   live: ActiveSiteBackend["live"] = async (_request, viewer) => {
-    const refused = this.#data.admitProblem(viewer);
+    const refused = this.data.admitProblem(viewer);
     if (refused !== null) return new Response(refused, { status: 429 });
     const response = new Response(null, { status: 200 });
     upgrades.set(response, viewer);
@@ -137,32 +117,20 @@ export class MachineSiteBackend implements ActiveSiteBackend {
 
   opened(socket: SiteSocket): void {
     this.#sockets.add(socket);
-    this.#data.sendPresence();
+    this.data.sendPresence();
   }
 
-  /** `ping` answers `pong`, and `{"type":"ping"}` the presence, as the `SiteDO` does. */
   message(socket: SiteSocket, message: string | Buffer): void {
-    if (typeof message !== "string" || message.length > MESSAGE_MAX_CHARS) return;
-    if (message === "ping") {
-      socket.send("pong");
-      return;
-    }
-    let type: unknown;
-    try {
-      type = (JSON.parse(message) as { type?: unknown }).type;
-    } catch {
-      return;
-    }
-    if (type === "ping") this.#data.sendPresence(undefined, [liveSocket(socket)]);
+    this.data.message(liveSocket(socket), message);
   }
 
   closed(socket: SiteSocket): void {
-    if (this.#sockets.delete(socket)) this.#data.sendPresence();
+    if (this.#sockets.delete(socket)) this.data.sendPresence();
   }
 
   /** A grant change can revoke a viewer, and a socket keeps the viewer it opened with, so every socket goes. */
   closeSockets(): void {
-    this.#data.closeSockets();
+    this.data.closeSockets();
   }
 
   /** Writes the WAL into `site.db`, so a copy of the folder holds every committed write. */
@@ -171,7 +139,7 @@ export class MachineSiteBackend implements ActiveSiteBackend {
   }
 
   close(): void {
-    this.#data.closeAll(1001, "site stopped");
+    this.data.closeAll(1001, "site stopped");
     this.#db.close();
   }
 }
@@ -205,8 +173,7 @@ export function activeConfigOfGrants(grants: GrantTable, cardId: CardId): Active
 /**
  * The visit of a `/_kitshn/*` request, as `resolveActiveSite` of the Worker makes it from the map. Known limits: the
  * principal is the leaf (no identity groups its leaves), the name is the email, and `sets` is empty, since the grant
- * table holds only leaves; a passkey grant never counts, since the daemon gets no passkey audience. Revisit when the
- * grant table carries identities and passkey apps.
+ * table holds only leaves. Revisit when the grant table carries identities.
  */
 export async function visitOf(
   grants: GrantTable,
@@ -225,6 +192,7 @@ export async function visitOf(
   const visitor = grants.resolve(
     token === null ? null : await verifyVisitor(access, cardId, { [ACCESS_TOKEN_HEADER]: token }, keys),
   );
+  if (grants.get(cardId) !== table) return null;
   const rows =
     visitor === null
       ? []
@@ -285,22 +253,9 @@ export function machineRuntime(backend: MachineSiteBackend): SiteRuntime {
   return {
     login: null,
     backend: () => backend,
-    resolveHook: async () => ({
-      ok: false,
-      status: 404,
-      code: "not-found",
-      message: EDGE_ONLY,
-      permanent: true,
-    }),
-    fetch,
     bucket: backend.bucket,
-    runOp: async () => ({ status: "error", httpStatus: 404, code: "not-found", message: EDGE_ONLY }),
-    askState: async () => null,
+    unavailable: EDGE_ONLY,
     inboundSecretMatches: async () => false,
-    notify: async () => 0,
-    // Known limit: kitshn publishes `site.submitted`, so a site on a machine publishes none. Revisit when a machine
-    // may publish a kernel event of its own cards.
-    submitted: async () => {},
   };
 }
 

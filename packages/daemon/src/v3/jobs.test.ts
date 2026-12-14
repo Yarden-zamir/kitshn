@@ -3,6 +3,7 @@ import { existsSync, readFileSync, statSync, writeFileSync, mkdirSync } from "no
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { selfCommand } from "./self.ts";
+import { recoveryFiles } from "./connect.ts";
 import { createServer } from "node:net";
 import {
   JOB_FILES,
@@ -56,6 +57,32 @@ const sh = (script: string, stdin = false) => ({
   cwd: "/",
   env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin" },
   stdin,
+});
+
+it("recovers only pending exits and keeps acknowledged spools out of reconnects", async () => {
+  const clock = { now: Date.now() };
+  const first = jobsIn(tempFolder(), { value: false }, () => clock.now);
+  for (let i = 0; i < 40; i++) {
+    const id = J("old-" + i);
+    first.jobs.openSession(id);
+    first.jobs.closeSession(id, { code: 0, signal: null });
+    first.jobs.acknowledge(id);
+  }
+  const pending = J("pending");
+  first.jobs.openSession(pending);
+  first.jobs.closeSession(pending, { code: 1, signal: null });
+  const { jobs, reports } = jobsIn(first.data, { value: true }, () => clock.now);
+  await jobs.recover();
+  jobs.flushReports();
+  expect(reports.map((row) => row.jobId)).toEqual([pending, pending]);
+  jobs.acknowledge(pending);
+  jobs.flushReports();
+  expect(reports).toHaveLength(2);
+  expect(existsSync(jobs.folder("old-1"))).toBe(true);
+  clock.now += 8 * 86400_000;
+  await jobs.prune();
+  expect(existsSync(jobs.folder("old-1"))).toBe(false);
+  expect(existsSync(jobs.folder(pending))).toBe(false);
 });
 
 describe.skipIf(process.platform === "win32")("Jobs and the job-shim", { timeout: SHIM.timeout }, () => {
@@ -143,11 +170,16 @@ describe.skipIf(process.platform === "win32")("Jobs and the job-shim", { timeout
   });
 
   it("keeps a Job running across a daemon restart, and the new daemon hears its end", async () => {
-    const first = jobsIn();
+    const data = tempFolder();
+    const identity = { server: "https://kit.example", machineId: "m1" };
+    const first = jobsIn(recoveryFiles(data, identity).folder);
     await first.jobs.start(J("long"), sh("echo a; sleep 0.4; echo b; exit 3"));
     // The daemon stops: the shim keeps its program running.
     first.jobs.close();
-    const second = jobsIn(first.data);
+    const foreign = jobsIn(recoveryFiles(data, { ...identity, machineId: "m2" }).folder);
+    await foreign.jobs.recover();
+    expect(foreign.jobs.get(J("long"))).toBeNull();
+    const second = jobsIn(recoveryFiles(data, identity).folder);
     await second.jobs.recover();
     const handle = second.jobs.get(J("long"));
     expect(handle).not.toBeNull();
@@ -155,6 +187,9 @@ describe.skipIf(process.platform === "win32")("Jobs and the job-shim", { timeout
     await until(() => second.reports.length === 1, "the exit report");
     expect(second.reports).toEqual([{ jobId: "long", event: { kind: "exit", code: 3, signal: null } }]);
     expect(second.jobs.output(J("long"), { out: 0, err: 0 }, 100).out).toBe("a\nb\n");
+    foreign.jobs.flushReports();
+    expect(foreign.reports).toEqual([]);
+    expect(() => foreign.jobs.output(J("long"), { out: 0, err: 0 }, 100)).toThrow("has no output");
   });
 
   it("reports a Job lost when its shim is gone with no end, and a failed start with its reason", async () => {
@@ -174,18 +209,63 @@ describe.skipIf(process.platform === "win32")("Jobs and the job-shim", { timeout
     expect(existsSync(join(data, "jobs"))).toBe(true);
   });
 
-  it("hands all the output to a daemon that connects after the program wrote it, and drains past the pipe grace", async () => {
-    // A busy daemon connects late. Bun reads the pipe ahead of the shim, so the program writes all of its output and
-    // ends first, and the shim then reads megabytes at once.
-    const folder = tempFolder();
-    const written = join(folder, "written");
+  it("fails a start at once with the exit code and stderr of a shim that died before it answered", async () => {
+    const reports: Array<{ jobId: string; event: JobEvent }> = [];
+    const jobs = new Jobs({
+      data: tempFolder(),
+      shimCommand: async () => ["sh", "-c", "echo boom >&2; exit 4"],
+      log: () => {},
+      report: (jobId, event) => reports.push({ jobId, event }) > 0,
+    });
+    const started = Date.now();
+    await expect(jobs.start(J("dead"), sh("true"))).rejects.toThrow(
+      "the job-shim did not start: it exited with code 4: boom",
+    );
+    expect(Date.now() - started).toBeLessThan(1500);
+    expect(JSON.parse(readFileSync(join(jobs.folder("dead"), JOB_FILES.exit), "utf8"))).toMatchObject({
+      code: null,
+      error: "the job-shim did not start: it exited with code 4: boom",
+    });
+    expect(reports).toEqual([{ jobId: "dead", event: { kind: "exit", code: null, signal: null } }]);
+  });
+
+  it("answers why it cannot start, rather than exiting with no answer", async () => {
+    const answerOf = async (folder: string, stdin: string) => {
+      const shim = Bun.spawn([...selfCommand(), "job-shim", folder], {
+        stdin: "pipe",
+        stdout: "pipe",
+        stderr: "ignore",
+      });
+      shim.stdin.write(stdin);
+      await shim.stdin.end();
+      const [out, code] = await Promise.all([new Response(shim.stdout).text(), shim.exited]);
+      return { answer: JSON.parse(out) as unknown, code };
+    };
+    expect(await answerOf(tempFolder(), "")).toEqual({
+      answer: { error: "the job-shim got no Job on stdin" },
+      code: 0,
+    });
+    expect(await answerOf(tempFolder(), "{not json")).toMatchObject({
+      answer: { error: expect.any(String) },
+      code: 0,
+    });
+    // A folder that is gone: no spool, and no end to write there.
+    const gone = join(tempFolder(), "gone");
+    const spec: ShimSpec = { jobId: "gone", ...sh("true") };
+    expect(await answerOf(gone, JSON.stringify(spec))).toMatchObject({
+      answer: { error: expect.stringContaining("ENOENT") },
+      code: 0,
+    });
+  });
+
+  /** Starts a real shim with no daemon, and waits for its `ready`. */
+  async function readyShim(folder: string, spec: ShimSpec) {
     const shim = Bun.spawn([...selfCommand(), "job-shim", folder], {
       stdin: "pipe",
       stdout: "pipe",
       stderr: "ignore",
     });
     onTestFinished(() => void shim.kill());
-    const spec: ShimSpec = { jobId: "late", ...sh(`head -c 2000000 /dev/zero; touch ${written}`) };
     shim.stdin.write(JSON.stringify(spec));
     await shim.stdin.end();
     const answer = shim.stdout.getReader();
@@ -196,6 +276,15 @@ describe.skipIf(process.platform === "win32")("Jobs and the job-shim", { timeout
       line += new TextDecoder().decode(read.value);
     }
     expect(JSON.parse(line)).toEqual({ ready: true });
+    return shim;
+  }
+
+  it("hands all the output to a daemon that connects after the program wrote it, and drains past the pipe grace", async () => {
+    // A busy daemon connects late. Bun reads the pipe ahead of the shim, so the program writes all of its output and
+    // ends first, and the shim then reads megabytes at once.
+    const folder = tempFolder();
+    const written = join(folder, "written");
+    await readyShim(folder, { jobId: "late", ...sh(`head -c 2000000 /dev/zero; touch ${written}`) });
     await until(() => existsSync(written), "the end of the output", SHIM.waitMs);
 
     let size = 0;
@@ -219,6 +308,94 @@ describe.skipIf(process.platform === "win32")("Jobs and the job-shim", { timeout
     expect(await handle.ended).toMatchObject({ code: 0 });
     expect(logs).toEqual([]);
     expect(size).toBe(2_000_000);
+  });
+
+  it("replays a saved exit while its Session is still draining output", async () => {
+    const { jobs, reports } = jobsIn();
+    const id = J("slow-read");
+    const stall = Promise.withResolvers<void>();
+    const handle = await jobs.start(id, sh("echo data; exit 4"), {
+      output: () => stall.promise,
+      exit() {},
+      replaced() {},
+    });
+    try {
+      await until(() => existsSync(join(handle.folder, JOB_FILES.exit)), "the shim exit", SHIM.waitMs);
+      expect(jobs.get(id)).toBe(handle);
+      jobs.flushReports();
+      expect(reports).toEqual([
+        { jobId: id, event: { kind: "start" } },
+        { jobId: id, event: { kind: "exit", code: 4, signal: null } },
+      ]);
+      jobs.acknowledge(id);
+      jobs.flushReports();
+    } finally {
+      stall.resolve();
+    }
+    await handle.ended;
+    expect(reports).toHaveLength(2);
+  });
+
+  it("stays until the daemon handles exit, however long a slow Session stalls after exit.json", async () => {
+    // K-641: on Windows a named pipe holds megabytes that the daemon has not read when the program ends. The shim
+    // writes `exit` without closing and waits for the daemon to close the socket after handling `exit`.
+    // 10 KiB fits in one frame so the program always finishes and writes `exit.json` while the first chunk is stalled,
+    // proving deterministically on macOS and Linux that the shim stays alive past any 2 s grace.
+    const folder = tempFolder();
+    const shim = await readyShim(folder, { jobId: "slow-small", ...sh("head -c 10000 /dev/zero") });
+    let size = 0;
+    let aliveAfterStall = false;
+    const seen: ShimExit[] = [];
+    const handle = new JobHandle(J("slow-small"), folder, () => {});
+    handle.attach({
+      async output(bytes) {
+        if (size === 0) {
+          const deadline = Date.now() + 2000;
+          while (!existsSync(join(folder, JOB_FILES.exit)) && Date.now() < deadline)
+            await new Promise((resolve) => setTimeout(resolve, 20));
+          expect(existsSync(join(folder, JOB_FILES.exit))).toBe(true);
+          await new Promise((resolve) => setTimeout(resolve, 2500));
+          aliveAfterStall = shim.exitCode === null;
+        }
+        size += bytes.byteLength;
+      },
+      exit: (end) => void seen.push(end),
+      replaced() {},
+    });
+    expect(await handle.connect()).toBe(true);
+    expect(await handle.ended).toMatchObject({ code: 0 });
+    expect(aliveAfterStall).toBe(true);
+    expect(size).toBe(10_000);
+    expect(seen).toEqual([expect.objectContaining({ code: 0 })]);
+    expect(seen[0]!.error).toBeUndefined();
+    await shim.exited;
+  });
+
+  it("drains multi-megabyte output through a stalled Session with code 0 and no error", async () => {
+    const folder = tempFolder();
+    const shim = await readyShim(folder, { jobId: "slow", ...sh("head -c 3000000 /dev/zero") });
+    let size = 0;
+    let stalled = false;
+    const seen: ShimExit[] = [];
+    const handle = new JobHandle(J("slow"), folder, () => {});
+    handle.attach({
+      async output(bytes) {
+        if (!stalled) {
+          stalled = true;
+          await new Promise((resolve) => setTimeout(resolve, 1000));
+        }
+        size += bytes.byteLength;
+      },
+      exit: (end) => void seen.push(end),
+      replaced() {},
+    });
+    expect(await handle.connect()).toBe(true);
+    expect(await handle.ended).toMatchObject({ code: 0 });
+    expect(stalled).toBe(true);
+    expect(size).toBe(3_000_000);
+    expect(seen).toEqual([expect.objectContaining({ code: 0 })]);
+    expect(seen[0]!.error).toBeUndefined();
+    await shim.exited;
   });
 
   it("ends a Job a moment after its program, when a program that it left running holds the pipes", async () => {
@@ -250,6 +427,25 @@ describe.skipIf(process.platform === "win32")("Jobs and the job-shim", { timeout
     expect(reports).toEqual([{ jobId: "busy", event: { kind: "exit", code: 9, signal: null } }]);
   });
 
+  it("ends a live Session with an error when the shim socket closes before exit, and the Job with exit.json", async () => {
+    const folder = tempFolder();
+    mkdirSync(folder, { recursive: true });
+    // The shim wrote a clean end, but the stream broke before its `exit` frame: the Session may have missed output.
+    writeJsonFile(join(folder, JOB_FILES.exit), { jobId: "cut", code: 0, signal: null, endedAt: 2 });
+    const shim = createServer((socket) => {
+      socket.write(wireFrame({ channel: "stdout", stream: 0, bytes: new TextEncoder().encode("part") }));
+      socket.destroy();
+    });
+    onTestFinished(() => void shim.close());
+    await new Promise<void>((resolve) => shim.listen(shimSocket(folder), resolve));
+    const seen = collect();
+    const handle = new JobHandle(J("cut"), folder, () => {});
+    handle.attach(seen.sink);
+    expect(await handle.connect()).toBe(true);
+    expect(await handle.ended).toMatchObject({ code: 0, signal: null });
+    expect(seen.exit()).toMatchObject({ code: null, error: expect.stringContaining("output stream ended") });
+  });
+
   it("reports a start that failed while the daemon had no connection, once it has one", async () => {
     const { jobs, data, reports, connected } = jobsIn(tempFolder(), { value: false });
     await expect(jobs.start(J("nostart"), { ...sh(""), argv: ["/no/such/program"] })).rejects.toThrow();
@@ -273,9 +469,9 @@ describe.skipIf(process.platform === "win32")("Jobs and the job-shim", { timeout
     expect(reports).toEqual([{ jobId: "quiet", event: { kind: "exit", code: 0, signal: null } }]);
   });
 
-  it("sends a recent end again on the next connection, since a dead link can take it, and an old one not", async () => {
+  it("retains a sent exit across restart and pruning until the Worker acknowledges it", async () => {
     const clock = { now: Date.now() };
-    const { jobs, reports } = jobsIn(tempFolder(), { value: true }, () => clock.now);
+    const { jobs, data, reports } = jobsIn(tempFolder(), { value: true }, () => clock.now);
     const handle = await jobs.start(J("sent"), sh("exit 4"));
     await handle.ended;
     const exits = () => reports.filter((report) => report.event.kind === "exit");
@@ -285,9 +481,17 @@ describe.skipIf(process.platform === "win32")("Jobs and the job-shim", { timeout
       { jobId: "sent", event: { kind: "exit", code: 4, signal: null } },
       { jobId: "sent", event: { kind: "exit", code: 4, signal: null } },
     ]);
-    clock.now += 3 * 60_000;
-    jobs.flushReports();
-    expect(exits()).toHaveLength(2);
+    clock.now += 8 * 86400_000;
+    writeFileSync(join(jobs.folder("sent"), JOB_FILES.reported), "");
+    await jobs.prune();
+    const second = jobsIn(data, { value: true }, () => clock.now);
+    await second.jobs.recover();
+    expect(second.reports).toEqual([exits()[0]]);
+    second.jobs.acknowledge(J("sent"));
+    second.jobs.flushReports();
+    expect(second.reports).toHaveLength(1);
+    await second.jobs.prune();
+    expect(existsSync(jobs.folder("sent"))).toBe(false);
   });
 });
 

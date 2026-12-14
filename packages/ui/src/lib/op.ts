@@ -2,9 +2,10 @@
 // bundle has none either (op.test.ts and bundle-guard.ts check it).
 import {
   INTENT_HEADER,
-  type ExecOpName,
-  type ExecOpOutput,
-  type ExecOpRequest,
+  REQUEST_HEADER,
+  hasCommandReceipt,
+  requestIdOf,
+  recoverCommand,
   type OpInput,
   type OpName,
   type OpResult,
@@ -13,6 +14,7 @@ import {
 export interface CallOpOptions {
   /** Route through the passkey Access app (K-1723). */
   readonly passkey?: boolean;
+  readonly requestId?: string;
   /**
    * Why the caller asks, in their own words (`INTENT_HEADER`, URI-encoded). Only an Ask reads it; a call that runs
    * ignores it.
@@ -26,9 +28,11 @@ export interface CallOpOptions {
 /** The answer of the Worker did not have the `OpResult` shape. This is a bug or a broken network path. */
 export class OpTransportError extends Error {
   readonly status: number;
-  constructor(status: number, message: string) {
+  readonly popupBlocked?: boolean;
+  constructor(status: number, message: string, popupBlocked?: boolean) {
     super(message);
     this.status = status;
+    if (popupBlocked) this.popupBlocked = true;
   }
 }
 
@@ -82,11 +86,17 @@ const LOGINS = {
  */
 function openLoginPopup(kind: LoginPromptKind, onOpen?: (close: () => void) => void): Promise<void> {
   const spec = LOGINS[kind];
+  let confirmed = false;
   return new Promise<void>((resolve, reject) => {
-    const fail = (message: string) => reject(new OpTransportError(401, message));
+    const fail = (message: string, popupBlocked?: boolean) =>
+      reject(new OpTransportError(401, message, popupBlocked));
     if (typeof window === "undefined" || typeof window.open !== "function") return fail(spec.unavailable);
     const popup = window.open(`${spec.startPath}?popup=1`, spec.channel, "popup,width=520,height=680");
-    if (popup === null) return fail(spec.blocked);
+    if (popup === null) {
+      // A blocked popup leaves the user to sign in via a new tab, so let the next click try the op directly.
+      if (kind === "passkey") passkeyLogin = "unknown";
+      return fail(spec.blocked, true);
+    }
     let settled = false;
     let closeGrace: ReturnType<typeof setTimeout> | null = null;
     // Also listen over same-origin BroadcastChannel so the handshake still completes if an IdP sets COOP and severs window.opener.
@@ -116,10 +126,14 @@ function openLoginPopup(kind: LoginPromptKind, onOpen?: (close: () => void) => v
       finish(message);
     };
     const isReady = (data: unknown) => isRecord(data) && data["type"] === spec.readyMessage;
-    const onMessage = (event: MessageEvent) => {
-      if (event.origin === window.location.origin && isReady(event.data)) finish();
+    const ready = () => {
+      confirmed = true;
+      finish();
     };
-    if (channel !== null) channel.onmessage = (event: MessageEvent) => isReady(event.data) && finish();
+    const onMessage = (event: MessageEvent) => {
+      if (event.origin === window.location.origin && isReady(event.data)) ready();
+    };
+    if (channel !== null) channel.onmessage = (event: MessageEvent) => isReady(event.data) && ready();
     window.addEventListener("message", onMessage);
     const poll = setInterval(() => {
       if (popup.closed && closeGrace === null) {
@@ -130,7 +144,10 @@ function openLoginPopup(kind: LoginPromptKind, onOpen?: (close: () => void) => v
     const timeout = setTimeout(() => shut(spec.timedOut), LOGIN_TIMEOUT_MS);
     onOpen?.(() => shut(spec.cancelled));
   }).then(
-    () => settleWaiting(kind, null),
+    () => {
+      if (kind === "passkey" && confirmed) passkeyLogin = "fresh";
+      settleWaiting(kind, null);
+    },
     (error: Error) => {
       settleWaiting(kind, error);
       throw error;
@@ -140,6 +157,42 @@ function openLoginPopup(kind: LoginPromptKind, onOpen?: (close: () => void) => v
 
 /** The passkey Access login for a direct click handler: it opens the popup at once (`openLoginPopup`). */
 export const promptPasskeyLogin = () => openLoginPopup("passkey");
+
+/**
+ * What the page last saw of the passkey Access cookie: `fresh` (a passkey route answered), `missing` (it redirected
+ * to the passkey login), or `unknown`. Only `preparePasskeyOnClick` reads it.
+ */
+let passkeyLogin: "fresh" | "missing" | "unknown" = "unknown";
+
+/** Clears the cached passkey check state (tests). */
+export const resetPasskeySession = () => {
+  passkeyLogin = "unknown";
+};
+
+/**
+ * Checks the passkey Access cookie in the background, so the next click on a passkey action knows whether it needs
+ * the login popup. It never opens a popup or prompt, and a failed check leaves the state as it was.
+ */
+export async function probePasskeySession(): Promise<void> {
+  try {
+    const response = await fetch(`${PASSKEY_START_PATH}?popup=1`, {
+      credentials: "same-origin",
+      redirect: "manual",
+    });
+    if (isRedirectResponse(response)) passkeyLogin = "missing";
+    else if (response.ok) passkeyLogin = "fresh";
+  } catch {
+    // A best-effort check: the call itself still meets the login through the page's prompt.
+  }
+}
+
+/**
+ * Call it on the stack of the click of a passkey action, before any `await`. When the last check saw no passkey
+ * cookie, it opens the login popup at once and returns its promise, so one click both logs in and acts; else null,
+ * and the action runs with no popup. A cookie that expired since the check still meets the page's prompt.
+ */
+export const preparePasskeyOnClick = (): Promise<void> | null =>
+  passkeyLogin === "missing" ? promptPasskeyLogin() : null;
 
 /**
  * A login that requests wait on until the user acts. `open` opens the popup, so call it only in a click handler;
@@ -280,9 +333,11 @@ export async function fetchWithAuthRedirect(
 ): Promise<Response> {
   const requestInit: RequestInit = { ...init, credentials: "same-origin", redirect: "manual" };
   const first = await fetch(url, requestInit);
+  if (passkey) passkeyLogin = isRedirectResponse(first) ? "missing" : "fresh";
   if (!isRedirectResponse(first)) return first;
   await waitForLogin(passkey ? "passkey" : "session", requestInit.signal);
   const second = await fetch(url, requestInit);
+  if (passkey) passkeyLogin = isRedirectResponse(second) ? "missing" : "fresh";
   if (isRedirectResponse(second)) {
     throw new OpTransportError(
       401,
@@ -314,22 +369,10 @@ export type PluginOpName = `${string}.${string}`;
 export type PluginOpResult =
   Exclude<OpResult<OpName>, { readonly ok: true }> | { readonly ok: true; readonly data: unknown };
 
-/** The JSON input of an op with a raw body, such as `files.publish` (`INPUT_HEADER` of the Worker). */
-export const INPUT_HEADER = "x-kitshn-input";
-
-/**
- * JSON for `INPUT_HEADER`. A header value is a ByteString, so every code unit from U+007F up goes as `\uXXXX`, as
- * `asciiJson` of the CLI sends it; `日本語.html` would throw a TypeError in `fetch` otherwise.
- */
-export const headerJson = (input: unknown) =>
-  JSON.stringify(input).replace(
-    /[\u007f-\uffff]/g,
-    (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`,
-  );
-
 /** The headers of a call: those of `init`, plus the intent when there is one. */
-function headersOf(init: RequestInit, intent: string | undefined): Headers {
+function headersOf(init: RequestInit, intent: string | undefined, requestId: string): Headers {
   const headers = new Headers(init.headers);
+  headers.set(REQUEST_HEADER, requestId);
   const text = intent?.trim() ?? "";
   if (text !== "") headers.set(INTENT_HEADER, encodeURIComponent(text));
   return headers;
@@ -340,7 +383,7 @@ const send = (name: string, init: RequestInit, opts: CallOpOptions) =>
     opPath(name, opts.passkey),
     {
       ...init,
-      headers: headersOf(init, opts.intent),
+      headers: headersOf(init, opts.intent, opts.requestId ?? crypto.randomUUID()),
       method: "POST",
       keepalive: opts.keepalive ?? false,
       signal: opts.signal ?? null,
@@ -348,8 +391,24 @@ const send = (name: string, init: RequestInit, opts: CallOpOptions) =>
     opts.passkey === true,
   );
 
-async function post(name: string, init: RequestInit, opts: CallOpOptions): Promise<PluginOpResult> {
-  return resultOf(name, await send(name, init, opts));
+/** Posts an op and checks the outer shape of its answer. */
+export async function postOp(name: string, init: RequestInit, opts: CallOpOptions): Promise<PluginOpResult> {
+  const requestId = opts.requestId ?? crypto.randomUUID();
+  try {
+    return await resultOf(name, await send(name, init, { ...opts, requestId }));
+  } catch (error) {
+    if (
+      !hasCommandReceipt(name) ||
+      opts.signal?.aborted ||
+      (error instanceof OpTransportError && error.status < 500)
+    )
+      throw error;
+    const recovered = await recoverCommand(name, requestId, () =>
+      callOp("command.status", { requestId }, opts.signal ? { signal: opts.signal } : {}),
+    );
+    if (typeof recovered !== "string") return recovered;
+    throw new OpTransportError(error instanceof OpTransportError ? error.status : 0, recovered);
+  }
 }
 
 async function resultOf(name: string, response: Response): Promise<PluginOpResult> {
@@ -367,7 +426,7 @@ async function resultOf(name: string, response: Response): Promise<PluginOpResul
   return body as PluginOpResult;
 }
 
-const json = (input: unknown): RequestInit => ({
+export const jsonBody = (input: unknown): RequestInit => ({
   headers: { "content-type": "application/json" },
   body: JSON.stringify(input),
 });
@@ -377,63 +436,8 @@ export async function callOp<K extends OpName>(
   input: OpInput<K>,
   opts: CallOpOptions = {},
 ): Promise<OpResult<K>> {
-  return (await post(name, json(input), opts)) as OpResult<K>;
-}
-
-/**
- * Calls a plugin op. `bytes` sends a raw body, with the input in `INPUT_HEADER` (a `body: "bytes"` op). The body goes
- * as `application/octet-stream`, never the type of the Blob: the kernel takes no other type from a browser (C1), and
- * the input names the file's own type.
- */
-export function callPluginOp(
-  name: PluginOpName,
-  input: unknown,
-  bytes: Blob | null = null,
-  opts: Pick<CallOpOptions, "passkey" | "intent"> = {},
-): Promise<PluginOpResult> {
-  const init: RequestInit =
-    bytes === null
-      ? json(input)
-      : {
-          headers: { "content-type": "application/octet-stream", [INPUT_HEADER]: headerJson(input) },
-          body: bytes,
-        };
-  return post(name, init, opts);
-}
-
-/** The answer of a plugin op that did not run: its refusal, or the Ask that it waits on. */
-export type PluginOpRefusal = Exclude<PluginOpResult, { readonly ok: true }>;
-
-/** The answer of an op of remote execution (`execOps` of the core): its typed output, or the refusal or Ask. */
-export type ExecOpResult<K extends ExecOpName> =
-  PluginOpRefusal | { readonly ok: true; readonly data: ExecOpOutput<K> };
-
-/**
- * Calls an op of remote execution: `exec.*`, `jobs.*` or `ports.connect`. The core types its input and output; the
- * Worker decodes the input and owns the output, so `data` passes as is.
- */
-export async function callExecOp<K extends ExecOpName>(
-  name: K,
-  input: ExecOpRequest<K>,
-  opts: Pick<CallOpOptions, "passkey" | "intent"> = {},
-): Promise<ExecOpResult<K>> {
-  return (await callPluginOp(name, input, null, opts)) as ExecOpResult<K>;
-}
-
-/** A plugin op that did not run: its refusal, or the Ask that it waits on. */
-export class PluginOpRefused extends Error {}
-
-const refusalText = (result: Exclude<PluginOpResult, { readonly ok: true }>) =>
-  "askId" in result
-    ? "This change waits for an approval. It runs once someone approves the Ask."
-    : result.error.message;
-
-/** The text for people of a call that did not run, or null when it ran. */
-export const resultNotice = (result: PluginOpResult): string | null =>
-  result.ok ? null : refusalText(result);
-
-/** The output of a plugin op that ran. A refusal or an Ask throws `PluginOpRefused` with its text. */
-export function pluginData(result: PluginOpResult): unknown {
-  if (result.ok) return result.data;
-  throw new PluginOpRefused(refusalText(result));
+  return (await postOp(name, jsonBody(input), {
+    ...opts,
+    requestId: requestIdOf(name, input, opts.requestId),
+  })) as OpResult<K>;
 }

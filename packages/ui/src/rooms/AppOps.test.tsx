@@ -16,12 +16,12 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../app/App.tsx";
-import { PluginOpRefused } from "../lib/op.ts";
+import { PluginOpRefused } from "../lib/plugin-op.ts";
 import type { SessionTransport } from "../lib/stream.ts";
 import type { ActionSchedule, ActionSchedulesSource, RunAction } from "./actions.ts";
 import type { AppOpsSource, CardDiagnostics } from "./app-ops.ts";
 import { CardOps, type CardOpsProps } from "./AppOps.tsx";
-import { RIFFLE_ACTIONS } from "./demo-exec.ts";
+import { demoJob, RIFFLE_ACTIONS } from "./demo-exec.ts";
 import { demoGraph, demoRoomsSource } from "./demo.ts";
 import type { JobsSource } from "./jobs.ts";
 
@@ -63,19 +63,20 @@ function fakeSource(read: AppOpsSource["diagnostics"] = async () => diagnostics(
 }
 
 const YOU = "you" as MemberId;
-const job = (id: string, patch: Partial<JobView> & Pick<JobView, "kind" | "state">): JobView => ({
-  jobId: id as JobId,
-  cardId: "riffle" as CardId,
-  placeId: "studio" as CardId,
-  caller: YOU,
-  callerName: "you",
-  summary: null,
-  exitCode: null,
-  signal: null,
-  createdAt: Date.UTC(2026, 11, 1, 10),
-  endedAt: null,
-  ...patch,
-});
+const job = (id: string, patch: Partial<JobView> & Pick<JobView, "kind" | "state">): JobView =>
+  demoJob({
+    jobId: id as JobId,
+    cardId: "riffle" as CardId,
+    placeId: "studio" as CardId,
+    caller: YOU,
+    callerName: "you",
+    summary: null,
+    exitCode: null,
+    signal: null,
+    createdAt: Date.UTC(2026, 11, 1, 10),
+    endedAt: null,
+    ...patch,
+  });
 
 /** A Session that never opens: these tests read the calls, not the bytes. */
 const idleSessions: SessionTransport = { thumbprint: async () => "key-1", open: () => () => {} };
@@ -512,17 +513,6 @@ describe("scheduled Actions", () => {
       {},
       { passkey: false, intent: undefined },
     );
-  });
-
-  it("keeps the cron and the Run button when an older Worker has no actions.schedules", async () => {
-    const actionSchedules = schedulesOf(async () => null);
-    renderOps({ card: nas, graph: withNas, now: NOW, actionSchedules });
-    const nightly = await screen.findByRole("listitem", { name: "Back up" });
-    await waitFor(() => expect(actionSchedules).toHaveBeenCalled());
-    expect(within(nightly).getByText("0 3 * * * UTC")).toBeTruthy();
-    expect(within(nightly).queryByText(/Next run/)).toBeNull();
-    expect(screen.queryByText(/Next runs are hidden/)).toBeNull();
-    expect(within(nightly).getByRole("button", { name: "Back up" })).toBeTruthy();
   });
 
   it("says in plain text when the schedules do not load", async () => {

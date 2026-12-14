@@ -16,24 +16,38 @@ import {
   type CapabilityRules,
   type Card,
 } from "@kitshn/core";
-import { pluginNameProblem } from "@kitshn/core/plugin-names";
+import { DRIVERS, PLACE_PROVIDERS, pluginNameProblem } from "@kitshn/core/plugin-names";
+import { validMachineOp } from "../../../../daemon/src/v3/driver-contracts.ts";
 import type { PluginReport } from "../../../../daemon/src/v3/protocol.ts";
 
-type Report = Pick<PluginReport, "plugin" | "external" | "capability">;
+type Report = Pick<PluginReport, "plugin" | "external" | "capability"> & Partial<Pick<PluginReport, "ops">>;
+
+/** Ignore a forged or ambiguous report before dispatch or presentation. */
+export function validReport(report: Report): boolean {
+  if (report.external && pluginNameProblem(report.plugin, KERNEL_NAMESPACES) !== null) return false;
+  const names = new Set<string>();
+  for (const op of report.ops ?? []) {
+    if (!op.name.startsWith(report.plugin + ".") || names.has(op.name)) return false;
+    if (!report.external && !validMachineOp(op)) return false;
+    names.add(op.name);
+  }
+  return true;
+}
 
 /** Whether the ops of a plugin of a machine reach this card. */
 export function pluginServesCard(report: Report, card: Card): boolean {
-  if (report.external)
-    return (
-      pluginNameProblem(report.plugin, KERNEL_NAMESPACES) === null &&
-      hasCapability(card, externalCapability(report.plugin))
-    );
+  if (!validReport(report)) return false;
+  if (report.external) return hasCapability(card, externalCapability(report.plugin));
   const declared = report.capability;
   if (declared === undefined) return false;
   const driver = workloadDriver(card);
   return (
-    (driver !== null && (declared.workload ?? []).includes(driver)) ||
-    ((declared.targets ?? []).includes("place") && isPlaceCard(card))
+    (driver !== null &&
+      DRIVERS[driver].machine === report.plugin &&
+      (declared.workload ?? []).includes(driver)) ||
+    (PLACE_PROVIDERS.some((name) => name === report.plugin) &&
+      (declared.targets ?? []).includes("place") &&
+      isPlaceCard(card))
   );
 }
 
@@ -46,7 +60,7 @@ const keys = (names: readonly string[] | undefined): CapabilityKey[] => (names ?
 export function capabilityRulesFrom(reports: readonly Report[]): (key: CapabilityKey) => CapabilityRules {
   const declared = new Map<string, CapabilityRules>();
   for (const report of reports)
-    if (report.external && !declared.has(report.plugin))
+    if (report.external && validReport(report) && !declared.has(report.plugin))
       declared.set(
         report.plugin,
         externalRules({

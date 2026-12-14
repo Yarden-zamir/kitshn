@@ -1,6 +1,7 @@
 // Retries a user-triggered plugin op once through `/op/passkey/<op>` (K-1723) when the Worker asks for a passkey.
 // Kept out of `op.ts` so the `/ask` bundle does not take code it never calls.
-import { callPluginOp, type CallOpOptions, type PluginOpName, type PluginOpResult } from "./op.ts";
+import type { CallOpOptions, PluginOpName, PluginOpResult } from "./op.ts";
+import { callPluginOp } from "./plugin-op.ts";
 
 /**
  * `opts.passkey` goes straight to `/op/passkey/<op>` when the caller's map already says the op needs one. Without it,

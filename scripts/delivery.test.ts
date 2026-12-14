@@ -1,0 +1,479 @@
+import { expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const sha = "a".repeat(40);
+const other = "b".repeat(40);
+const root = join(import.meta.dirname, "..");
+const open = {
+  id: "pr",
+  url: "https://example.org/pull/1",
+  state: "OPEN",
+  isDraft: false,
+  headRefOid: sha,
+  isMergeQueueEnabled: true,
+  statusCheckRollup: { state: "SUCCESS" },
+  mergeQueueEntry: null,
+  autoMergeRequest: null,
+};
+const queued = { ...open, mergeQueueEntry: { state: "QUEUED", headCommit: { oid: sha } } };
+const pending = { ...open, statusCheckRollup: { state: "PENDING" } };
+const auto = { ...pending, autoMergeRequest: { enabledAt: "2026-01-01T00:00:00Z" } };
+const merged = { ...open, state: "MERGED" };
+
+// Use the real shell and jq. Only the GitHub transport is a fixture.
+function sandbox<T>(script: string, run: (dir: string) => T): T {
+  const dir = mkdtempSync(join(tmpdir(), "kitshn-delivery-"));
+  try {
+    writeFileSync(join(dir, "gh"), "#!/bin/bash\nset -eu\n" + script, { mode: 0o755 });
+    return run(dir);
+  } finally {
+    rmSync(dir, { force: true, recursive: true });
+  }
+}
+
+function shell(dir: string, args: string[], env: Record<string, string>) {
+  const result = spawnSync("bash", ["-eo", "pipefail", ...args], {
+    cwd: dir,
+    env: { PATH: dir + ":" + process.env.PATH, ...env },
+    encoding: "utf8",
+  });
+  if (result.error) throw result.error;
+  return {
+    status: result.status,
+    output: result.stdout + result.stderr,
+    calls: existsSync(join(dir, "calls")) ? readFileSync(join(dir, "calls"), "utf8") : "",
+  };
+}
+
+function queue(before: object, after?: object, error = "") {
+  const response = (pullRequest?: object) => JSON.stringify({ data: { repository: { pullRequest } } });
+  return sandbox(
+    `case "$*" in
+       *'query($owner:'*)
+         if [[ -e calls ]]; then
+           echo "$AFTER"
+           [[ "$ERROR" != query ]]
+         else
+           echo "$BEFORE"
+         fi ;;
+       *) echo "$*" >> calls; [[ "$ERROR" != mutation ]] ;;
+     esac`,
+    (dir) => {
+      return shell(dir, [join(root, "scripts/queue-pr.sh"), "1", sha], {
+        BEFORE: response(before),
+        AFTER: response(after),
+        ERROR: error,
+      });
+    },
+  );
+}
+
+for (const [before, after, mutation] of [
+  [open, queued, "enqueuePullRequest"],
+  [pending, auto, "enablePullRequestAutoMerge"],
+  [{ ...open, isMergeQueueEnabled: false }, merged, "pr merge"],
+] as const) {
+  test(mutation + " pins the reviewed revision and needs a fresh acceptance", () => {
+    const result = queue(before, after);
+    expect(result.status, result.output).toBe(0);
+    expect(result.calls).toContain(mutation);
+    if (mutation === "pr merge") expect(result.calls).toContain("--match-head-commit " + sha);
+    else {
+      expect(result.calls).toContain("head=" + sha);
+      expect(result.calls).toContain("expectedHeadOid: $head");
+    }
+    expect(queue(before, before).status).not.toBe(0);
+    expect(queue(before, before, "mutation").status).not.toBe(0);
+    expect(queue(before, after, "query").status).not.toBe(0);
+    expect(queue(before, { ...after, headRefOid: other }).status).not.toBe(0);
+  });
+}
+
+test("confirmed acceptance is idempotent, including after a lost response", () => {
+  for (const before of [queued, auto, merged]) {
+    const result = queue(before);
+    expect(result.status, result.output).toBe(0);
+    expect(result.calls).toBe("");
+  }
+  expect(queue(open, queued, "mutation").status).toBe(0);
+});
+
+test("unknown, stale or refused state stops before a mutation", () => {
+  for (const before of [
+    {},
+    { ...open, isDraft: true },
+    { ...open, state: "CLOSED" },
+    { ...open, statusCheckRollup: null },
+    { ...open, statusCheckRollup: { state: "FAILURE" } },
+    { ...auto, autoMergeRequest: {} },
+    { ...merged, headRefOid: other },
+    { ...queued, mergeQueueEntry: { state: "QUEUED", headCommit: { oid: other } } },
+    { ...queued, mergeQueueEntry: { state: "UNMERGEABLE", headCommit: { oid: sha } } },
+  ]) {
+    const result = queue(before);
+    expect(result.status, result.output).not.toBe(0);
+    expect(result.calls).toBe("");
+  }
+});
+
+test("live discovery fails on an empty result or a broken recipe", () => {
+  sandbox("exit 1", (dir) => {
+    const run = (repos: string[]) =>
+      shell(
+        dir,
+        [
+          "-c",
+          `node --input-type=module -e '
+        globalThis.fetch = async () => Response.json(JSON.parse(process.env.REPOS));
+        process.argv.push("check-app-recipes.ts", "--live");
+        await import(process.env.SCRIPT);
+      '`,
+        ],
+        {
+          REPOS: JSON.stringify(repos.map((full_name) => ({ full_name, private: false, archived: false }))),
+          SCRIPT: join(root, "scripts/check-app-recipes.ts"),
+          GITHUB_REPOSITORY: "fixtures/example",
+        },
+      );
+    const file = join(dir, "kitshn.recipe.ts");
+    writeFileSync(
+      file,
+      'import {defineApp, site} from "kitshn"; export default defineApp(site({output: "site"}));',
+    );
+    const local = ["fixtures/example"];
+    const valid = run(local);
+    expect(valid.status, valid.output).toBe(0);
+    expect(run([]).status).not.toBe(0);
+    writeFileSync(file, "export default {};");
+    expect(run(local).status).not.toBe(0);
+  });
+});
+
+function workflow(name: string) {
+  return Bun.YAML.parse(readFileSync(join(root, ".github/workflows", name + ".yml"), "utf8")) as {
+    on: Record<string, unknown>;
+    permissions: { contents: string };
+    jobs: Record<
+      string,
+      {
+        permissions?: { contents: string };
+        outputs?: Record<string, string>;
+        steps: {
+          id?: string;
+          uses?: string;
+          run?: string;
+          with?: Record<string, unknown>;
+          env?: Record<string, string>;
+        }[];
+      }
+    >;
+  };
+}
+const edge = workflow("edge");
+const publish = edge.jobs.publish!;
+const deploy = edge.jobs.deploy!;
+const publishStep = publish.steps.find((step) => step.env?.GH_TOKEN)!;
+const deployStep = deploy.steps.find((step) => step.env?.CLOUDFLARE_API_TOKEN)!;
+const deliveryEnv = {
+  DEFAULT_BRANCH: "trunk",
+  GITHUB_REF: "refs/heads/trunk",
+  GITHUB_SHA: sha,
+  GITHUB_EVENT_NAME: "workflow_dispatch",
+  GH_REPO: "fixtures/example",
+  KITSHN_SHA: sha,
+  PR: "",
+};
+const worker = "kitshn-edge.tar.gz";
+
+function bundle(dir: string, contents: string, revision = sha) {
+  mkdirSync(dir);
+  writeFileSync(join(dir, "version"), revision.slice(0, 12));
+  writeFileSync(join(dir, "worker.js"), contents);
+  writeFileSync(join(dir, "kitshn.mjs"), contents);
+  const pack = shell(
+    dir,
+    ["-c", `tar -czf ${worker} ./version ./worker.js && sha256sum kitshn* > SHA256SUMS`],
+    {},
+  );
+  expect(pack.status, pack.output).toBe(0);
+}
+
+test("the combined revision gets the same offline checks and only publication can write", () => {
+  expect(edge.on.pull_request).toBeNull();
+  expect(edge.on.merge_group).toMatchObject({ types: ["checks_requested"] });
+  expect(edge.jobs.check).not.toHaveProperty("if");
+  expect(edge.jobs.check!.steps).toContainEqual({
+    run: "bash scripts/ci-check.sh",
+    env: { KITSHN_SHA: "${{ steps.source.outputs.commit }}" },
+  });
+  expect(Object.keys(workflow("recipe-compat").on).sort()).toEqual(["schedule", "workflow_dispatch"]);
+  expect(edge.permissions.contents).toBe("read");
+  for (const [name, job] of Object.entries(edge.jobs)) {
+    expect((job.permissions ?? edge.permissions).contents).toBe(name === "publish" ? "write" : "read");
+    for (const step of job.steps.filter((step) => step.uses?.startsWith("actions/checkout@"))) {
+      expect(name).not.toBe("publish");
+      expect(step.with?.["persist-credentials"]).toBe(false);
+      if (name === "check") expect(step.with?.ref).toContain("github.sha");
+      else expect(step.with?.ref).toBe("${{ needs.check.outputs.sha }}");
+    }
+  }
+});
+
+test("the pinned Mac callback checks and reports only the event revision", () => {
+  sandbox(
+    `[[ "$*" == 'op --as-machine github.set_check_run --input -' ]]
+     cat >> calls
+     echo >> calls`,
+    (dir) => {
+      const env = { GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", HOME: dir };
+      const run = (script: string, extra = {}) => {
+        const result = shell(dir, ["-c", script], { ...env, ...extra });
+        expect(result.status, result.output).toBe(0);
+        return result;
+      };
+      const recipe = readFileSync(join(root, "kitshn.recipe.ts"), "utf8");
+      writeFileSync(
+        join(dir, "kitshn.recipe.ts"),
+        recipe.replace("ENABLE_CI_MACS = false", "ENABLE_CI_MACS = true"),
+      );
+      const head = run(
+        `git init -qb main
+         git config user.name fixture
+         git config user.email fixture@example.org
+         mkdir scripts
+         cp "$ROOT/scripts/ci-mac.sh" scripts/
+         echo 'exit 1' > scripts/ci-check.sh
+         git add .
+         git commit -qm deployed
+         git switch -qc candidate
+         echo 'throw new Error("never import the candidate recipe")' > kitshn.recipe.ts
+         echo 'test "$(git rev-parse HEAD)" = "$KITSHN_SHA" && test -z "$KITSHN_EVENT_JSON"' > scripts/ci-check.sh
+         git commit -qam candidate
+         git rev-parse HEAD
+         git switch -q --detach main`,
+        { ROOT: root },
+      ).output.trim();
+      const { calls } = run(
+        `bun -e '
+             import { execFileSync } from "node:child_process";
+             const { runRecipeCallback } = await import(process.env.CALLBACK);
+             process.execPath = process.cwd() + "/gh";
+             const invoke = (status) => runRecipeCallback({
+               dir: process.cwd(), name: "ci", attempt: 1, checkpoint: null,
+               inputs: { zone: "example.org", zones: ["example.org"], repo: { owner: "o", name: "r", slug: "r" } },
+               event: { subject: "repo", data: { headSha: process.env.HEAD_SHA } },
+               heartbeat: async () => status
+             });
+             await invoke("ok");
+             await invoke("fenced");
+             execFileSync("git", ["branch", "-D", "candidate"]);
+             await invoke("ok");'
+           git diff --exit-code
+           test -z "$(find . -name '.ci-*')"`,
+        {
+          CALLBACK: join(root, "packages/kitshn/src/v3/recipe-callback.ts"),
+          HEAD_SHA: head,
+          KITSHN_EVENT_JSON: "private",
+        },
+      );
+      const report = { cardId: "repo", name: "CI", headSha: head, status: "completed" };
+      expect(
+        calls
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line)),
+      ).toEqual([
+        { ...report, conclusion: "success" },
+        { ...report, conclusion: "failure" },
+      ]);
+    },
+  );
+});
+
+test("publication rejects other refs, a different revision and corrupt artifacts", () => {
+  expect(publishStep.env?.KITSHN_SHA).toBe("${{ needs.check.outputs.sha }}");
+  sandbox(
+    `echo "$*" >> "$WORK/calls"
+    case "$*" in
+      "release view edge") [[ -n "$EXISTING" ]] ;;
+      "release view "*) exit 1 ;;
+      "api --method PATCH "*) [[ "$EXISTING" != stale ]] ;;
+      "api "*) echo "$TAG_SHA" ;;
+    esac`,
+    (dir) => {
+      bundle(join(dir, "release"), "fixture");
+      const file = join(dir, "release/kitshn.mjs");
+      function run(env: Record<string, string>) {
+        return shell(dir, ["-c", publishStep.run!], {
+          ...deliveryEnv,
+          WORK: dir,
+          EXISTING: "",
+          TAG_SHA: sha,
+          ...env,
+        });
+      }
+      for (const env of [
+        { GITHUB_REF: "refs/heads/feature" },
+        { GITHUB_REF: "refs/heads/Trunk" },
+        { GITHUB_REF: "refs/tags/trunk" },
+        { GITHUB_SHA: other },
+        { PR: "0" },
+        { GITHUB_EVENT_NAME: "merge_group" },
+        { PR: "1", GITHUB_EVENT_NAME: "push" },
+      ])
+        expect(run(env).status).not.toBe(0);
+      writeFileSync(file, "tampered");
+      expect(run({}).status).not.toBe(0);
+      expect(existsSync(join(dir, "calls"))).toBe(false);
+      writeFileSync(file, "fixture");
+      const pr = run({ PR: "1", GITHUB_SHA: other });
+      expect(pr.status, pr.output).toBe(0);
+      expect(pr.calls).toContain("create pr-1-" + sha.slice(0, 12));
+      expect(pr.calls).not.toContain("create edge");
+      expect(pr.calls).not.toContain("PATCH");
+      expect(pr.calls).toContain("--target " + sha);
+      const release = run({ GITHUB_EVENT_NAME: "push" });
+      expect(release.status, release.output).toBe(0);
+      expect(release.calls).toContain("create edge-" + sha.slice(0, 12));
+      expect(release.calls).toContain("create edge ");
+      expect(readFileSync(join(dir, worker))).toEqual(readFileSync(join(dir, "release", worker)));
+      expect(run({ TAG_SHA: other }).status).not.toBe(0);
+      const stale = run({ EXISTING: "stale" });
+      expect(stale.status).not.toBe(0);
+      expect(stale.calls).not.toContain("upload edge");
+      const update = run({ EXISTING: "yes" });
+      expect(update.status, update.output).toBe(0);
+      expect(update.calls).toContain("git/refs/tags/edge -f sha=" + sha + " -F force=false");
+      expect(update.calls).toContain("upload edge");
+    },
+  );
+});
+
+function install(dir: string, env: Record<string, string> = {}) {
+  mkdirSync(join(dir, "packages/edge/public"), { recursive: true });
+  writeFileSync(
+    join(dir, "packages/edge/public/install"),
+    `
+    set -e
+    test -z "$GH_TOKEN"
+    test "$CLOUDFLARE_API_TOKEN" = fixture
+    test "$KITSHN_OWNER_EMAILS" = fixture
+    echo install >> calls
+    cp "$KITSHN_BUNDLE" installed
+    test -z "$FAIL_INSTALL"
+  `,
+  );
+  writeFileSync(join(dir, "curl"), "#!/bin/bash\ntar -xOf installed ./version\n", { mode: 0o755 });
+  writeFileSync(join(dir, "sleep"), "#!/bin/bash\nexit 0\n", { mode: 0o755 });
+  return shell(dir, ["-c", deployStep.run!], {
+    ...deliveryEnv,
+    WORK: dir,
+    GH_TOKEN: "read-only",
+    CLOUDFLARE_API_TOKEN: "fixture",
+    KITSHN_HOST: "fixture.invalid",
+    KITSHN_OWNER_EMAILS: "fixture",
+    ...env,
+  });
+}
+
+const immutableTransport = `echo "$*" >> "$WORK/calls"
+  case "$*" in
+    "release view edge") [[ "$ROLLING" == yes ]] ;;
+    "release view edge-"*) exit 0 ;;
+    "release download edge-"*)
+      [[ "$4" == --dir ]]
+      mkdir "$5"
+      cp "$WORK/original"/kitshn* "$WORK/original/SHA256SUMS" "$5/" ;;
+    "release upload edge "*|"release create edge "*)
+      shift 3
+      while [[ "$1" != --* ]]; do cp "$1" "$WORK/rolling/"; shift; done ;;
+    "api --method PATCH "*|"release edit edge "*) exit 0 ;;
+    "api repos/fixtures/example/git/ref/tags/edge-"*)
+      if [[ -e "$WORK/published" && -n "\${AFTER_DOWNLOAD:-}" ]]; then echo "$AFTER_DOWNLOAD"; else echo "$TAG_SHA"; fi ;;
+    "api repos/fixtures/example/git/ref/tags/edge "*) echo "$KITSHN_SHA" ;;
+    *) exit 1 ;;
+  esac`;
+
+test("the rolling release and deployment use the verified immutable files even after a different rebuild", () => {
+  const upload = publish.steps.find((step) => step.id === "worker")!;
+  expect(upload.uses).toStartWith("actions/upload-artifact@");
+  expect(upload.with?.path).toBe(worker);
+  expect(publish.outputs?.worker).toBe("${{ steps.worker.outputs.artifact-id }}");
+  const download = deploy.steps.find((step) => step.uses?.startsWith("actions/download-artifact@"))!;
+  expect(download.with?.["artifact-ids"]).toBe("${{ needs.publish.outputs.worker || 'missing' }}");
+  for (const rolling of ["yes", "no"]) {
+    sandbox(immutableTransport, (dir) => {
+      bundle(join(dir, "release"), "rebuild");
+      bundle(join(dir, "original"), "original");
+      mkdirSync(join(dir, "rolling"));
+      const result = shell(dir, ["-c", publishStep.run!], {
+        ...deliveryEnv,
+        WORK: dir,
+        ROLLING: rolling,
+        TAG_SHA: sha,
+      });
+      expect(result.status, result.output).toBe(0);
+      expect(result.calls).toContain("release download edge-" + sha.slice(0, 12));
+      for (const name of [worker, "kitshn.mjs", "SHA256SUMS"])
+        expect(readFileSync(join(dir, "rolling", name))).toEqual(readFileSync(join(dir, "original", name)));
+      const deployed = install(dir, { TAG_SHA: sha });
+      expect(deployed.status, deployed.output).toBe(0);
+      expect(readFileSync(join(dir, "installed"))).toEqual(readFileSync(join(dir, "original", worker)));
+    });
+  }
+});
+
+test("an invalid immutable release stops before any rolling change", () => {
+  for (const fault of ["tag", "moved", "version", "corrupt", "missing"]) {
+    sandbox(immutableTransport, (dir) => {
+      bundle(join(dir, "release"), "rebuild");
+      const original = join(dir, "original");
+      bundle(original, "original", fault === "version" ? other : sha);
+      if (fault === "corrupt") writeFileSync(join(original, "kitshn.mjs"), "tampered");
+      if (fault === "missing") rmSync(join(original, worker));
+      const result = shell(dir, ["-c", publishStep.run!], {
+        ...deliveryEnv,
+        WORK: dir,
+        ROLLING: "yes",
+        TAG_SHA: fault === "tag" ? other : sha,
+        AFTER_DOWNLOAD: fault === "moved" ? other : "",
+      });
+      expect(result.status, fault).not.toBe(0);
+      expect(result.calls).not.toContain("PATCH");
+      expect(result.calls).not.toContain("release upload");
+      expect(existsSync(join(dir, worker))).toBe(false);
+    });
+  }
+});
+
+test("deploy-only retries recheck both tags immediately before each installation", () => {
+  expect(deployStep.env?.GH_TOKEN).toBe("${{ github.token }}");
+  expect(deployStep.env?.KITSHN_SHA).toBe("${{ needs.check.outputs.sha }}");
+  for (const fault of ["version", "rolling", "unavailable", "between attempts"]) {
+    sandbox(
+      `
+      test "$GH_TOKEN" = read-only
+      test -z "\${CLOUDFLARE_API_TOKEN:-}\${KITSHN_OWNER_EMAILS:-}"
+      case "$*" in
+        "api repos/fixtures/example/git/ref/tags/edge-${sha.slice(0, 12)} --jq .object.sha")
+          echo version >> calls
+          if [[ "$FAULT" == version ]]; then echo "$OTHER"; else echo "$KITSHN_SHA"; fi ;;
+        "api repos/fixtures/example/git/ref/tags/edge --jq .object.sha")
+          echo rolling >> calls
+          [[ "$FAULT" != unavailable ]] || exit 1
+          if [[ "$FAULT" == rolling || -e installed ]]; then echo "$OTHER"; else echo "$KITSHN_SHA"; fi ;;
+        *) exit 1 ;;
+      esac`,
+      (dir) => {
+        writeFileSync(join(dir, worker), "candidate");
+        const result = install(dir, { OTHER: other, FAULT: fault, FAIL_INSTALL: "yes" });
+        expect(result.status, fault).not.toBe(0);
+        const calls = fault === "version" ? "version\n" : "version\nrolling\n";
+        expect(result.calls).toBe(fault === "between attempts" ? calls + "install\n" + calls : calls);
+      },
+    );
+  }
+});

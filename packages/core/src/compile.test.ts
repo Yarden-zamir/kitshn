@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { compileAccess, daemonGrants, doorProjection, placeGrantTable } from "./compile.ts";
+import { machinePolicy, compileAccess, daemonGrants, doorProjection, placeGrantTable } from "./compile.ts";
 import { buildGraph } from "./build.ts";
 import { capabilityConfigProblem, capabilitySpec } from "./capabilities.ts";
 import { KITSHN_ROOM_ID, type Wire } from "./model.ts";
@@ -240,5 +240,40 @@ describe("doors", () => {
   it("needs no door on a card that everyone views", () => {
     const graph = buildGraph(world([wire("e", onCard("p"), "everyone")], { cards: [card("p", "home")] }));
     expect(doorProjection(graph, C("p"), 0)).toEqual({ cardId: "p", openToAll: true });
+  });
+});
+
+it("retains independent authority and only schedules effective level changes", () => {
+  const graph = graphOf([
+    wire("view", onRoom("work"), "alice"),
+    wire("use", onRoom("proj"), "alice", { level: "use", endsAt: 20 }),
+    wire("first", onCard("app"), "alice", { level: "control", endsAt: 5 }),
+    wire("second", onRoom("work"), "alice", { level: "control", endsAt: 10 }),
+    wire("public", onCard("app"), "everyone", { endsAt: 30 }),
+  ]);
+  expect(
+    machinePolicy(graph, 1, 50, (at) => {
+      const table = daemonGrants(graph, C("app"), at);
+      return [table.rows[0]?.level, table.public];
+    }),
+  ).toEqual({
+    current: ["control", true],
+    expiresAt: 50,
+    transitions: [
+      { at: 10, value: ["use", true] },
+      { at: 20, value: ["view", true] },
+      { at: 30, value: ["view", false] },
+    ],
+  });
+});
+
+it("ends a dense lease at its first unchecked permission change", () => {
+  const graph = graphOf(
+    Array.from({ length: 35 }, (_, i) => wire("w" + i, onCard("app"), "alice", { endsAt: i + 1 })),
+  );
+  expect(machinePolicy(graph, 0, 40, () => "view")).toEqual({
+    current: "view",
+    transitions: [],
+    expiresAt: 33,
   });
 });

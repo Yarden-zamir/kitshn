@@ -1,6 +1,7 @@
 import { buildGraph, type Card, type CardId, type RoomId } from "@kitshn/core/client";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import { OpTransportError } from "../lib/op.ts";
 import { demoRoomsSource } from "./demo.ts";
 import type { LiveEvent, RoomsSnapshot, RoomsSource } from "./source.ts";
 import { moveCards, useRooms } from "./store.ts";
@@ -22,7 +23,7 @@ function held<T>() {
 }
 
 describe("useRooms", () => {
-  it("shows every room that one batch creates, each with its own optimistic id", async () => {
+  it("draws every room that one batch creates as pending, and shows none of them before the Worker answers", async () => {
     const { source, hook } = await mountDemo();
     const gate = held<void>();
     const send = source.call;
@@ -37,15 +38,19 @@ describe("useRooms", () => {
         { name: "room.create", input: { name: "Two", parentRoomId: null } },
       ]);
     });
-    const created = hook.result.current.snapshot?.graph.rooms.filter((room) =>
-      room.id.startsWith("optimistic-"),
-    );
-    expect(created?.map((room) => room.name)).toEqual(["One", "Two"]);
-    expect(new Set(created?.map((room) => room.id)).size).toBe(2);
+    const names = () => hook.result.current.snapshot?.graph.rooms.map((room) => room.name) ?? [];
+    expect(names()).not.toContain("One");
+    expect(
+      hook.result.current.actions.flatMap((action) =>
+        action.steps.map((step) => (step.kind === "create-room" ? step.name : step.kind)),
+      ),
+    ).toEqual(["One", "Two"]);
     gate.release();
     await act(async () => {
       await done;
     });
+    expect(names()).toEqual(expect.arrayContaining(["One", "Two"]));
+    expect(hook.result.current.actions).toEqual([]);
   });
 
   it("answers a call that does not reach kitshn as a failed result, with a notice and no rejection", async () => {
@@ -108,7 +113,7 @@ describe("useRooms", () => {
     expect(hook.result.current.snapshot?.admin).toBe(false);
   });
 
-  it("gives simultaneous batches distinct optimistic ids", async () => {
+  it("keeps simultaneous batches apart as distinct pending actions", async () => {
     const { source, hook } = await mountDemo();
     const gate = held<void>();
     const send = source.call;
@@ -122,11 +127,11 @@ describe("useRooms", () => {
       first = hook.result.current.run("room.create", { name: "Alpha", parentRoomId: null });
       second = hook.result.current.run("room.create", { name: "Beta", parentRoomId: null });
     });
-    const created = hook.result.current.snapshot?.graph.rooms.filter((room) =>
-      room.id.startsWith("optimistic-"),
-    );
-    expect(created?.map((room) => room.name)).toEqual(["Alpha", "Beta"]);
-    expect(new Set(created?.map((room) => room.id)).size).toBe(2);
+    const { actions } = hook.result.current;
+    expect(
+      actions.map((action) => action.steps.map((step) => step.kind === "create-room" && step.name)),
+    ).toEqual([["Alpha"], ["Beta"]]);
+    expect(new Set(actions.map((action) => action.id)).size).toBe(2);
     gate.release();
     await act(async () => {
       await Promise.all([first, second]);
@@ -142,11 +147,12 @@ describe("useRooms", () => {
     }));
     spy.mockImplementationOnce((name, input, opts) => send(name, input, opts));
     let result: unknown;
+    // `passkey: false`: the map did not know, so the Worker's refusal starts the passkey route.
     await act(async () => {
-      result = await hook.result.current.run("room.create", {
-        name: "Passkey Room",
-        parentRoomId: null,
-      });
+      result = await hook.result.current.runCall(
+        { name: "room.create", input: { name: "Passkey Room", parentRoomId: null } },
+        { passkey: false },
+      );
     });
     expect(result).toMatchObject({ ok: true });
     expect(spy).toHaveBeenNthCalledWith(1, "room.create", {
@@ -167,10 +173,10 @@ describe("useRooms", () => {
     });
     alwaysPasskey.mockClear();
     await act(async () => {
-      result = await hook.result.current.run("room.create", {
-        name: "Blocked",
-        parentRoomId: null,
-      });
+      result = await hook.result.current.runCall(
+        { name: "room.create", input: { name: "Blocked", parentRoomId: null } },
+        { passkey: false },
+      );
     });
     expect(result).toMatchObject({ ok: false, error: { code: "passkey" } });
     expect(alwaysPasskey).toHaveBeenCalledTimes(2);
@@ -286,6 +292,103 @@ describe("useRooms", () => {
   });
 });
 
+describe("pending actions", () => {
+  it.each([
+    {
+      call: { name: "room.rename", input: { roomId: "games" as RoomId, name: "Arcade" } },
+      kind: "rename",
+      done: (snapshot: RoomsSnapshot) => snapshot.graph.rooms.some((room) => room.name === "Arcade"),
+    },
+    {
+      call: {
+        name: "wire.set",
+        input: {
+          wireId: null,
+          targetKind: "room",
+          targetId: "games" as RoomId,
+          who: "everyone",
+          level: "view",
+          ops: null,
+          needsPasskey: false,
+          asks: null,
+          endsAt: null,
+        },
+      },
+      kind: "access",
+      done: (snapshot: RoomsSnapshot) =>
+        snapshot.graph.wires.some((wire) => wire.targetId === "games" && wire.who === "everyone"),
+    },
+    {
+      call: {
+        name: "card.create",
+        input: { name: "Sketch", roomId: "games" as RoomId, placeId: null, capabilities: {} },
+      },
+      kind: "create-card",
+      done: (snapshot: RoomsSnapshot) => snapshot.graph.cards.some((card) => card.name === "Sketch"),
+    },
+  ] as const)(
+    "draws $kind as pending and never as done until the Worker answers",
+    async ({ call, kind, done }) => {
+      const { source, hook } = await mountDemo();
+      const gate = held<void>();
+      const send = source.call;
+      vi.spyOn(source, "call").mockImplementationOnce(async (name, input, options) => {
+        await gate.promise;
+        return send(name, input, options);
+      });
+      let result: Promise<unknown> = Promise.resolve();
+      act(() => {
+        result = hook.result.current.runCall(call as never);
+      });
+      expect(hook.result.current.actions.flatMap((action) => action.steps.map((step) => step.kind))).toEqual([
+        kind,
+      ]);
+      expect(done(hook.result.current.snapshot!)).toBe(false);
+      gate.release();
+      await act(async () => {
+        await result;
+      });
+      expect(done(hook.result.current.snapshot!)).toBe(true);
+      expect(hook.result.current.actions).toEqual([]);
+    },
+  );
+
+  it("keeps a flow as one action across its batches, with the Room that it made, and ends it after the last", async () => {
+    const { source, hook } = await mountDemo();
+    const gate = held<void>();
+    const send = source.call;
+    vi.spyOn(source, "call")
+      .mockImplementationOnce((name, input, options) => send(name, input, options))
+      .mockImplementationOnce(async (name, input, options) => {
+        await gate.promise;
+        return send(name, input, options);
+      });
+    const step = {
+      kind: "create-room",
+      name: "Box",
+      parentRoomId: "games" as RoomId,
+      cardIds: ["minecraft" as CardId],
+    } as const;
+    let flow: Promise<unknown> = Promise.resolve();
+    act(() => {
+      flow = hook.result.current.trackAction([step], async (tracked) => {
+        const created = await tracked.run("room.create", { name: "Box", parentRoomId: "games" as RoomId });
+        if (!created.ok) return;
+        await tracked.run("card.move", { cardId: "minecraft" as CardId, toRoomId: created.data.roomId });
+      });
+    });
+    // The second batch waits: still one action, with the made Folder, and no flight of its own.
+    await waitFor(() => expect(hook.result.current.actions[0]?.created).toHaveLength(1));
+    expect(hook.result.current.actions).toHaveLength(1);
+    expect(hook.result.current.flights).toEqual([]);
+    gate.release();
+    await act(async () => {
+      await flow;
+    });
+    expect(hook.result.current.actions).toEqual([]);
+  });
+});
+
 describe("moveCards", () => {
   it("shows a whole selection in flight until the batch lands, and reloads once at the end", async () => {
     const source = demoRoomsSource({ latencyMs: 0, live: false });
@@ -309,15 +412,15 @@ describe("moveCards", () => {
 
     let done: Promise<unknown> = Promise.resolve();
     act(() => {
-      done = moveCards(hook.result.current, graph, cards, "games" as RoomId);
+      done = moveCards(hook.result.current, graph, cards, "machines" as RoomId);
     });
     const view = () => hook.result.current.snapshot?.graph;
     const roomOf = (id: string) => view()?.cards.find((card) => card.id === id)?.roomId;
     const before = MOVED.map(roomOf);
-    // In flight: the cards stay where they are, and each move waits as a flight to Games.
-    expect(before).not.toContain("games");
+    // In flight: the cards stay where they are, and each move waits as a flight to Machines.
+    expect(before).not.toContain("machines");
     expect(hook.result.current.flights.map(({ cardId, toRoomId }) => [cardId, toRoomId])).toEqual(
-      MOVED.map((id) => [id, "games"]),
+      MOVED.map((id) => [id, "machines"]),
     );
     // The Folder that the move empties stays until its cards are out.
     expect(view()?.rooms.some((room) => room.id === "previews")).toBe(true);
@@ -333,7 +436,7 @@ describe("moveCards", () => {
       "room.delete",
     ]);
     expect(load).toHaveBeenCalledTimes(1);
-    expect(MOVED.map(roomOf)).toEqual(["games", "games", "games"]);
+    expect(MOVED.map(roomOf)).toEqual(["machines", "machines", "machines"]);
     expect(view()?.rooms.some((room) => room.id === "previews")).toBe(false);
     expect(hook.result.current.flights).toEqual([]);
   });
@@ -352,7 +455,7 @@ describe("moveCards", () => {
     });
     let done: Promise<unknown> = Promise.resolve();
     act(() => {
-      done = moveCards(hook.result.current, graph, [card], "games" as RoomId);
+      done = moveCards(hook.result.current, graph, [card], "machines" as RoomId);
     });
     expect(hook.result.current.flights).toHaveLength(1);
     gate.release();
@@ -386,8 +489,9 @@ describe("moveCards", () => {
       });
     let done: Promise<unknown> = Promise.resolve();
     act(() => {
-      done = moveCards(hook.result.current, graph, [card], "games" as RoomId);
+      done = moveCards(hook.result.current, graph, [card], "machines" as RoomId, { passkey: false });
     });
+    expect(hook.result.current.flights.map((flight) => flight.passkey)).toEqual([false]);
     await waitFor(() => expect(hook.result.current.flights.map((flight) => flight.passkey)).toEqual([true]));
     gate.release();
     await act(async () => {
@@ -395,8 +499,152 @@ describe("moveCards", () => {
     });
     expect(hook.result.current.flights).toEqual([]);
     expect(hook.result.current.snapshot?.graph.cards.find((each) => each.id === "docs")?.roomId).toBe(
-      "games",
+      "machines",
     );
+  });
+
+  it("sends a move that the preview knows needs a passkey through the passkey app from the first call", async () => {
+    const { source, hook } = await mountDemo();
+    const graph = buildGraph(
+      hook.result.current.snapshot?.graph ?? { rooms: [], cards: [], members: [], wires: [] },
+    );
+    const card = graph.cards.get("docs" as CardId);
+    if (!card) throw new Error("no docs card");
+    const gate = held<void>();
+    const send = source.call;
+    const call = vi.spyOn(source, "call").mockImplementationOnce(async (name, input) => {
+      await gate.promise;
+      return send(name, input);
+    });
+    const slot = { col: 2, row: 0, w: 1, h: 1 };
+    let landed = false;
+    let done: Promise<unknown> = Promise.resolve();
+    act(() => {
+      done = moveCards(hook.result.current, graph, [card], "machines" as RoomId, {
+        passkey: true,
+        slots: new Map([[card.id, slot]]),
+        onLanded: () => {
+          landed = true;
+        },
+      });
+    });
+    // No `Moving…` first: the flight waits for the passkey from the start, in the dropped slot.
+    expect(hook.result.current.flights.map((flight) => [flight.passkey, flight.slot])).toEqual([
+      [true, slot],
+    ]);
+    expect(call.mock.calls[0]?.[2]).toEqual({ passkey: true });
+    gate.release();
+    await act(async () => {
+      await done;
+    });
+    expect(call).toHaveBeenCalledTimes(1);
+    expect(landed).toBe(true);
+    expect(hook.result.current.flights).toEqual([]);
+    expect(hook.result.current.snapshot?.graph.cards.find((each) => each.id === "docs")?.roomId).toBe(
+      "machines",
+    );
+  });
+
+  it("opens the passkey login on the click of a batch that needs it, before any call, and stops if it fails", async () => {
+    const demo = demoRoomsSource({ latencyMs: 0, live: false });
+    const login = held<void>();
+    let fail: (error: Error) => void = () => {};
+    const failed = new Promise<void>((_, reject) => (fail = reject));
+    const preparePasskey = vi.fn<() => Promise<void> | null>().mockReturnValueOnce(failed);
+    const source: RoomsSource = { ...demo, asks: { ...demo.asks, preparePasskey } };
+    const hook = renderHook(() => useRooms(source, () => {}));
+    await waitFor(() => expect(hook.result.current.snapshot).not.toBeNull());
+    const call = vi.spyOn(source, "call");
+    const move = {
+      name: "card.move",
+      input: { cardId: "docs" as CardId, toRoomId: "machines" as RoomId },
+    } as const;
+    let done: Promise<readonly unknown[]> = Promise.resolve([]);
+    act(() => {
+      done = hook.result.current.runBatch([move], { passkey: true, click: true });
+    });
+    // On the stack of the click, so the browser lets the popup open; no call goes out before the login.
+    expect(preparePasskey).toHaveBeenCalledTimes(1);
+    expect(call).not.toHaveBeenCalled();
+    fail(new OpTransportError(401, "Passkey confirmation cancelled."));
+    await act(async () => {
+      expect(await done).toEqual([
+        { ok: false, error: { code: "refused", message: "Passkey confirmation cancelled." } },
+      ]);
+    });
+    expect(call).not.toHaveBeenCalled();
+    expect(hook.result.current.actions).toEqual([]);
+
+    // A batch that does not start on a click never opens the popup; one that needs no passkey neither.
+    await act(async () => {
+      await hook.result.current.runBatch([move], { passkey: true });
+      await hook.result.current.runBatch([move], { passkey: false, click: true });
+    });
+    expect(preparePasskey).toHaveBeenCalledTimes(1);
+    expect(call).toHaveBeenCalledTimes(2);
+
+    // A blocked gesture popup falls through to the normal send so the in-page prompt can take over.
+    preparePasskey.mockReturnValueOnce(
+      Promise.reject(new OpTransportError(401, "Confirm your passkey first: allow popups.", true)),
+    );
+    await act(async () => {
+      await hook.result.current.runBatch([move], { passkey: true, click: true });
+    });
+    expect(call).toHaveBeenCalledTimes(3);
+    expect(call).toHaveBeenLastCalledWith("card.move", move.input, { passkey: true });
+
+    // A login that completes lets the batch run through the passkey app.
+    preparePasskey.mockReturnValueOnce(login.promise);
+    const back = {
+      name: "card.move",
+      input: { cardId: "docs" as CardId, toRoomId: "sites" as RoomId },
+    } as const;
+    act(() => {
+      done = hook.result.current.runBatch([back], { passkey: true, click: true });
+    });
+    expect(call).toHaveBeenCalledTimes(3);
+    login.release();
+    await act(async () => {
+      await done;
+    });
+    expect(call).toHaveBeenLastCalledWith("card.move", back.input, { passkey: true });
+  });
+
+  it("keeps a landed move's flight until a snapshot shows it, when a newer load makes its own stale", async () => {
+    const { source, hook } = await mountDemo();
+    const graph = buildGraph(
+      hook.result.current.snapshot?.graph ?? { rooms: [], cards: [], members: [], wires: [] },
+    );
+    const card = graph.cards.get("docs" as CardId);
+    if (!card) throw new Error("no docs card");
+    const load = source.load.bind(source);
+    const slowLoad = held<void>();
+    // The move's own load ends after a newer one started (a live reload), so it is stale.
+    vi.spyOn(source, "load").mockImplementationOnce(async () => {
+      const result = await load();
+      await slowLoad.promise;
+      return result;
+    });
+    let done: Promise<unknown> = Promise.resolve();
+    act(() => {
+      done = moveCards(hook.result.current, graph, [card], "machines" as RoomId);
+    });
+    await waitFor(() => expect(source.load).toHaveBeenCalledTimes(1));
+    let newer: Promise<void> = Promise.resolve();
+    act(() => {
+      newer = hook.result.current.reload();
+    });
+    await act(async () => {
+      await newer;
+    });
+    slowLoad.release();
+    await act(async () => {
+      await done;
+    });
+    expect(hook.result.current.snapshot?.graph.cards.find((each) => each.id === "docs")?.roomId).toBe(
+      "machines",
+    );
+    expect(hook.result.current.flights).toEqual([]);
   });
 
   it("clears a landed batch's flight and updates the snapshot while another batch stays in flight", async () => {
@@ -423,8 +671,8 @@ describe("moveCards", () => {
     let doneA: Promise<unknown> = Promise.resolve();
     let doneB: Promise<unknown> = Promise.resolve();
     act(() => {
-      doneA = moveCards(hook.result.current, graph, [first], "games" as RoomId);
-      doneB = moveCards(hook.result.current, graph, [second], "games" as RoomId);
+      doneA = moveCards(hook.result.current, graph, [first], "machines" as RoomId);
+      doneB = moveCards(hook.result.current, graph, [second], "machines" as RoomId);
     });
     expect(hook.result.current.flights.map((flight) => flight.cardId)).toEqual(["docs", "notes"]);
 
@@ -435,7 +683,7 @@ describe("moveCards", () => {
     // Batch A landed immediately even though Batch B is still in flight.
     expect(hook.result.current.flights.map((flight) => flight.cardId)).toEqual(["notes"]);
     expect(hook.result.current.snapshot?.graph.cards.find((each) => each.id === "docs")?.roomId).toBe(
-      "games",
+      "machines",
     );
 
     gateB.release();
@@ -444,8 +692,89 @@ describe("moveCards", () => {
     });
     expect(hook.result.current.flights).toEqual([]);
     expect(hook.result.current.snapshot?.graph.cards.find((each) => each.id === "notes")?.roomId).toBe(
-      "games",
+      "machines",
     );
+  });
+
+  it("clears a landed flight on a newer snapshot even if a later move redirected the card elsewhere, and lets the demo cancel its own Ask", async () => {
+    const source = demoRoomsSource({ latencyMs: 0, live: false });
+    const hook = renderHook(() => useRooms(source, () => {}));
+    await waitFor(() => expect(hook.result.current.snapshot).not.toBeNull());
+    const graph = buildGraph(hook.result.current.snapshot!.graph);
+    const docs = graph.cards.get("docs" as CardId);
+    if (!docs) throw new Error("missing docs");
+
+    const origLoad = source.load;
+    const slowLoad = held<void>();
+    vi.spyOn(source, "load")
+      .mockImplementationOnce(async () => {
+        await slowLoad.promise;
+        return origLoad();
+      })
+      .mockImplementation(() => origLoad());
+
+    let moveA: Promise<unknown> = Promise.resolve();
+    act(() => {
+      moveA = moveCards(hook.result.current, graph, [docs], "machines" as RoomId);
+    });
+    await waitFor(() => expect(hook.result.current.flights).toHaveLength(1));
+    let moveB: Promise<unknown> = Promise.resolve();
+    act(() => {
+      moveB = moveCards(hook.result.current, graph, [docs], "home-lab" as RoomId);
+    });
+    await act(async () => {
+      await moveB;
+      slowLoad.release();
+      await moveA;
+    });
+    expect(hook.result.current.flights).toEqual([]);
+    expect(hook.result.current.snapshot?.graph.cards.find((each) => each.id === "docs")?.roomId).toBe(
+      "home-lab",
+    );
+
+    // Demo Ask made by moving into Games can be cancelled cleanly.
+    const moved = await source.call("card.move", { cardId: "docs" as CardId, toRoomId: "games" as RoomId });
+    expect(moved.ok).toBe(false);
+    if (moved.ok || !("askId" in moved)) throw new Error("expected askId");
+    const cancelled = await source.call("ask.cancel", { askId: moved.askId });
+    expect(cancelled).toEqual({ ok: true, data: {} });
+    expect((await source.mine()).some((ask) => ask.id === moved.askId)).toBe(false);
+  });
+
+  it("handles a batch referencing a missing card or Wire without throwing or wedging live reloads", async () => {
+    const demo = demoRoomsSource({ latencyMs: 0, live: false });
+    let push: (event: LiveEvent) => void = () => {};
+    const load = vi.fn(demo.load);
+    const source: RoomsSource = {
+      ...demo,
+      load,
+      subscribe: (onEvent) => {
+        push = onEvent;
+        return () => {};
+      },
+    };
+    const hook = renderHook(() => useRooms(source, () => {}));
+    await waitFor(() => expect(hook.result.current.snapshot).not.toBeNull());
+
+    await act(async () => {
+      await expect(
+        hook.result.current.run("card.delete", { cardId: "gone-card" as CardId }),
+      ).resolves.toBeDefined();
+      await expect(
+        hook.result.current.run("wire.delete", { wireId: "gone-wire" as never }),
+      ).resolves.toBeDefined();
+      await expect(
+        hook.result.current.run("card.move", {
+          cardId: "gone-card" as CardId,
+          toRoomId: "machines" as RoomId,
+        }),
+      ).resolves.toBeDefined();
+    });
+    const afterOps = load.mock.calls.length;
+
+    // Live reload must still run (running.current must be back at 0).
+    act(() => push({ type: "graph.changed", changeId: null }));
+    await waitFor(() => expect(load.mock.calls.length).toBeGreaterThan(afterOps));
   });
 });
 
@@ -463,11 +792,11 @@ describe("card health", () => {
     };
     const hook = renderHook(() => useRooms(source, () => {}));
     await waitFor(() => expect(hook.result.current.snapshot).not.toBeNull());
-    expect(hook.result.current.snapshot?.cardHealth?.["riffle"]?.state).toBe("unhealthy");
+    expect(hook.result.current.snapshot?.cardHealth["riffle"]?.state).toBe("unhealthy");
     const loads = vi.mocked(source.load).mock.calls.length;
     const loop = { state: "crash-loop", since: 1, service: "web", restarts: 4, exitCode: 1 } as const;
     act(() => push({ type: "card.health", cardId: "jellyfin", health: loop }));
-    expect(hook.result.current.snapshot?.cardHealth?.["jellyfin"]).toEqual(loop);
+    expect(hook.result.current.snapshot?.cardHealth["jellyfin"]).toEqual(loop);
     act(() => push({ type: "card.health", cardId: "riffle", health: null }));
     expect(hook.result.current.snapshot?.cardHealth).not.toHaveProperty("riffle");
     expect(vi.mocked(source.load).mock.calls.length).toBe(loads);

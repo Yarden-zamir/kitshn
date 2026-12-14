@@ -9,7 +9,7 @@ import type {
   HistoryJobItem,
 } from "@kitshn/core/history";
 import { useEffect, useState, type ReactNode } from "react";
-import { resultNotice } from "../lib/op.ts";
+import { resultNotice } from "../lib/plugin-op.ts";
 import { Button } from "../primitives/Button.tsx";
 import { CopyButton } from "../primitives/CopyButton.tsx";
 import { Tag } from "../primitives/Tag.tsx";
@@ -24,11 +24,12 @@ import {
   hasOutput,
   isActiveJob,
   jobGate,
+  jobMachine,
   outputOp,
   type JobsSource,
 } from "../rooms/jobs.ts";
 import { MatrixDiff } from "../rooms/MatrixDiff.tsx";
-import { changeDiff, duration, fieldChanges, fullTime, jobDuration, statusTag } from "./history.ts";
+import { askHref, changeDiff, duration, fieldChanges, fullTime, jobDuration, statusTag } from "./history.ts";
 import { messageOf } from "./load.tsx";
 import { restorePointOf, type PanelsSource } from "./source.ts";
 
@@ -145,6 +146,7 @@ function ChangeView(props: HistoryDetailProps & { item: HistoryChangeItem }) {
         <section className="history-section" aria-label="Approved Ask">
           <span className="label">Approved Ask · {item.linkedAsk.duration}</span>
           <pre className="history-code mono">{item.linkedAsk.text}</pre>
+          <Review item={item.linkedAsk} />
           <span className="muted">
             Asked by{" "}
             <MemberRef
@@ -239,7 +241,7 @@ function ChangeBody({
   // An Undo happens now, so its diff reads the Wires as they are now: a timed Wire that ended counts as gone.
   const at = direction === "undo" ? now : detail.at;
   const access = changeDiff(graph, detail, direction, at);
-  const rows = fieldChanges(detail).filter((row) => row.fields.length > 0);
+  const rows = fieldChanges(detail, graph).filter((row) => row.fields.length > 0);
   return (
     <>
       {access !== null && (
@@ -261,8 +263,10 @@ function ChangeBody({
         <section className="history-section" aria-label="Changed fields">
           <span className="label">Changed fields</span>
           {rows.map((row) => (
-            <div key={row.label} className="field-diff">
-              <div className="field-diff-title mono">{row.label}</div>
+            <div key={`${row.id} ${row.label}`} className="field-diff">
+              <div className="field-diff-title">
+                {row.label} <CopyButton text={row.id} label={`Copy row ID ${row.id}`} />
+              </div>
               {row.fields.map((field) => (
                 <div key={field.field} className="field-diff-row">
                   <span className="field-diff-key mono">{field.field}</span>
@@ -308,6 +312,7 @@ function JobView(props: HistoryDetailProps & { item: HistoryJobItem }) {
   const card = job.cardId === null ? undefined : graph.cards.get(job.cardId);
   const [note, setNote] = useState<string | null>(null);
   const exit = exitText(job);
+  const machine = jobMachine(job);
   const ran = jobDuration(item, now);
   const point = restorePointOf({ ...job, id: job.jobId });
   const outputGate =
@@ -347,9 +352,9 @@ function JobView(props: HistoryDetailProps & { item: HistoryJobItem }) {
         <Fact label="Target">
           <CardRef graph={graph} id={job.cardId} nav={nav} />
         </Fact>
-        {job.placeId !== null && job.placeId !== job.cardId && (
+        {machine !== null && machine !== job.cardId && (
           <Fact label="Machine">
-            <CardRef graph={graph} id={job.placeId} nav={nav} />
+            <CardRef graph={graph} id={machine} nav={nav} />
           </Fact>
         )}
         <Fact label="Caller">
@@ -432,6 +437,24 @@ function JobView(props: HistoryDetailProps & { item: HistoryJobItem }) {
 
 // ── Ask ─────────────────────────────────────────────────────────────────────
 
+function Review({ item }: { item: Pick<HistoryAskItem, "effects" | "grants" | "job"> }) {
+  const grants = item.grants;
+  const lines = [
+    ...(item.effects ?? []),
+    ...(item.job ? [item.job] : []),
+    ...(grants?.revoked ? ["Approval grants withdrawn"] : []),
+    ...(grants?.details ?? []),
+    ...(grants?.changed.length ? ["Edited separately · " + grants.changed.length] : []),
+    ...(grants?.remaining ?? []),
+  ];
+  return lines.length ? (
+    <ul aria-label="Approval effects">
+      {lines.map((line, index) => (
+        <li key={index}>{line}</li>
+      ))}
+    </ul>
+  ) : null;
+}
 function AskView({ item, graph, nav }: HistoryDetailProps & { item: HistoryAskItem }) {
   const room = item.roomId === null ? undefined : graph.rooms.get(item.roomId as never);
   return (
@@ -441,6 +464,7 @@ function AskView({ item, graph, nav }: HistoryDetailProps & { item: HistoryAskIt
           Call · <span className="mono">{item.op}</span>
         </span>
         <pre className="history-code mono">{item.text}</pre>
+        <Review item={item} />
       </section>
       {item.intent !== null && (
         <div className="history-intent">
@@ -479,18 +503,13 @@ function AskView({ item, graph, nav }: HistoryDetailProps & { item: HistoryAskIt
         <Fact label="Created">{fullTime(item.at)}</Fact>
         <Fact label={item.state === "pending" ? "Expires" : "Expiry"}>{fullTime(item.expiresAt)}</Fact>
       </dl>
-      {item.state === "pending" && item.readable && (
+      {item.readable && (item.state === "pending" || item.grants?.active.length) ? (
         <div className="history-actions">
-          <a
-            className="btn sm primary"
-            href={`/ask/${encodeURIComponent(item.askId)}`}
-            target="_blank"
-            rel="noreferrer"
-          >
+          <a className="btn sm primary" href={askHref(item.askId)} target="_blank" rel="noreferrer">
             Open Approval ↗
           </a>
         </div>
-      )}
+      ) : null}
     </div>
   );
 }

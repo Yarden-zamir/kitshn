@@ -1,8 +1,9 @@
 // The native MCP server (`/mcp`, docs/v3/architecture.md section 6.1). Its tools are the kernel OpRegistry and the
 // plugin ops, and a tool call is `runOp` with the same caller and the same rule as `/op`: there is no agent branch
-// (pillar 6).
+// (pillar 2).
 import {
   ASK_DURATIONS,
+  REQUEST_ID,
   COMPOSE_MACHINE_OPS,
   composeOps,
   execOps,
@@ -13,7 +14,7 @@ import {
   eventOps,
   statsOps,
   type AskDuration,
-  type ExecOpName,
+  execOpNames,
 } from "@kitshn/core";
 import { Option, Schema } from "effect";
 import type { Registry } from "../plugins/registry.ts";
@@ -34,8 +35,7 @@ const CallParams = Schema.Struct({ name: Schema.String, arguments: Schema.option
 const DURATION_ARG = "_duration";
 
 const INSTRUCTIONS = `kitshn tools are the same ops as /op, under the same rule. A call that needs approval answers \
-with ok: false, askId and askUrl: share askUrl with a person, read ask.read { askId } until it is approved, then \
-retry the exact same call once. On a call that can need approval, add ${INTENT_ARG} (why you ask, shown to the \
+with ok: false, askId and askUrl: share askUrl with a person, read ask.read { askId } and follow its next instruction. Never retry an unconfirmed Job. On a call that can need approval, add ${INTENT_ARG} (why you ask, shown to the \
 approver) and ${DURATION_ARG} (${ASK_DURATIONS.join(", ")}: the window you want).`;
 
 /** A passkey session comes only from a person in the browser, so an MCP agent cannot retry on `/op/passkey/*`. */
@@ -56,6 +56,12 @@ interface ToolMeta {
 }
 
 const hintProperties = {
+  _requestId: {
+    type: "string",
+    pattern: REQUEST_ID.source,
+    description:
+      "Unique id for command recovery. Use command.status with this requestId after a lost reply. Use requestId on organize and release commands.",
+  },
   [INTENT_ARG]: {
     type: "string",
     maxLength: INTENT_MAX_CHARS,
@@ -96,23 +102,18 @@ export const kernelTools: readonly McpTool[] = opNames.map((name) => {
  * rule checks `action.<name>`) and `jobs.*`. `exec.ssh`, `exec.forward`, `ports.connect` and `jobs.attach` answer a
  * Pass for a Session, which a tool call cannot open, so the CLI runs them.
  */
-const EXEC_TOOLS = [
-  "exec.run",
-  "action.run",
-  "jobs.list",
-  "jobs.get",
-  "jobs.output",
-  "jobs.stop",
-] as const satisfies readonly ExecOpName[];
-
-export const execTools: readonly McpTool[] = EXEC_TOOLS.map((name) => {
+// A required Session key binds the Pass to a direct connection. MCP cannot open one.
+// An optional key still permits a JSON answer (wait or detach).
+export const execTools: readonly McpTool[] = execOpNames.flatMap((name) => {
   const def = execOps[name];
-  return tool(name, def.input, { description: def.description, read: "read" in def && def.read === true });
+  const descriptor = tool(name, def.input, { description: def.description, read: def.read === true });
+  const { required } = descriptor.inputSchema as { readonly required?: readonly string[] };
+  return required?.includes("key") ? [] : [descriptor];
 });
 
 /** The stats ops: reads that an agent calls like any tool (`readOnlyHint`). */
 export const statsTools: readonly McpTool[] = statsOpNames.map((name) =>
-  tool(name, statsOps[name].input, { description: statsOps[name].description, read: true }),
+  tool(name, statsOps[name].input, { description: statsOps[name].description, read: statsOps[name].read }),
 );
 
 /** The event ops that an agent manages like any tool; the lease ops and `events.publish` are for machines only. */
@@ -157,6 +158,7 @@ export const isToolCall = (body: unknown) =>
 
 /** What a tool call tells a new Ask: the `_intent` and `_duration` arguments. */
 export interface McpAskHint {
+  readonly requestId?: string;
   readonly intent: string | null;
   readonly requestedDuration: AskDuration;
 }
@@ -174,7 +176,9 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 /** The op input without the Ask arguments, and the hint they give; or what is wrong with them. */
 function splitArguments(args: unknown): { readonly input: unknown; readonly hint: McpAskHint } | string {
   if (!isRecord(args)) return { input: args, hint: { intent: null, requestedDuration: "once" } };
-  const { [INTENT_ARG]: rawIntent, [DURATION_ARG]: rawDuration, ...input } = args;
+  const { _requestId: requestId, [INTENT_ARG]: rawIntent, [DURATION_ARG]: rawDuration, ...input } = args;
+  if (requestId !== undefined && (typeof requestId !== "string" || !REQUEST_ID.test(requestId)))
+    return "Invalid command request id.";
   if (rawIntent !== undefined && typeof rawIntent !== "string") return `${INTENT_ARG} is text.`;
   const intent = rawIntent?.trim() || null;
   if (intent !== null && intent.length > INTENT_MAX_CHARS)
@@ -182,7 +186,7 @@ function splitArguments(args: unknown): { readonly input: unknown; readonly hint
   const requestedDuration =
     rawDuration === undefined ? "once" : ASK_DURATIONS.find((each) => each === rawDuration);
   if (requestedDuration === undefined) return `${DURATION_ARG} is one of ${ASK_DURATIONS.join(", ")}.`;
-  return { input, hint: { intent, requestedDuration } };
+  return { input, hint: { intent, requestedDuration, ...(requestId === undefined ? {} : { requestId }) } };
 }
 
 /** The tool result of an op result. An Ask is no error: the call waits, and the agent gets what to do next. */
@@ -190,7 +194,7 @@ function toolResult(result: AnyOpResult, askUrl: (askId: string) => string): obj
   let structured: object = result;
   if (!result.ok && "askId" in result) {
     const url = askUrl(result.askId);
-    const message = `Waiting for approval. Share ${url} with an approver. When ask.read { "askId": "${result.askId}" } says approved, retry this exact call (same tool, same arguments) once.`;
+    const message = `Waiting for approval. Share ${url} with an approver. When ask.read { "askId": "${result.askId}" } returns, follow its next instruction. Never retry an unconfirmed Job.`;
     structured = { ...result, state: "pending", askUrl: url, message };
   } else if (!result.ok && result.error.code === "passkey")
     structured = { ok: false, error: { code: "passkey", message: MCP_PASSKEY_MESSAGE } };

@@ -16,7 +16,8 @@ import type { AskView } from "../ask/model.ts";
 import { httpSource, pendingAskViews, toAskView, type AskSource } from "../ask/source.ts";
 import { LAYOUT_SCOPE, decodeAsk, getJson, isRecord, type KernelState } from "../lib/kernel.ts";
 import { decodeState, graphOf } from "../lib/state.ts";
-import { callOp, pluginData, type CallOpOptions } from "../lib/op.ts";
+import { callOp, type CallOpOptions } from "../lib/op.ts";
+import { pluginData } from "../lib/plugin-op.ts";
 import { callPluginOpWithPasskey } from "../lib/op-passkey.ts";
 import { connectLive, liveUrl, type LiveStatus } from "../lib/ws.ts";
 import { httpPanelsSource, type PanelsSource } from "../panels/source.ts";
@@ -46,6 +47,7 @@ export type Call = { readonly [K in OpName]: { readonly name: K; readonly input:
 
 export interface RoomsSnapshot {
   readonly graph: GraphInput;
+  readonly siteReleases: KernelState["siteReleases"];
   /** `pause` stops changes and new Asks; `lockdown` also closes public cards behind Access (K-1504). */
   readonly pauseMode: PauseMode;
   /** The leaf Member of the viewer: the one rule runs for them before a call (impact.ts). */
@@ -54,12 +56,14 @@ export interface RoomsSnapshot {
   readonly admin: boolean;
   /** The `ui_layout` body of the map scope. */
   readonly layout: Layout;
+  /** Cards with a stored recipe, including previews. Absent when the viewer lacks unrestricted control. */
+  readonly recipeCards?: readonly CardId[];
   /** The recipe `needs` between visible cards (app card → the cards that it needs), for the Links lens. */
-  readonly recipeNeeds?: Readonly<Record<string, readonly CardId[]>>;
+  readonly recipeNeeds: Readonly<Record<string, readonly CardId[]>>;
   /** The Compose cards with a health problem, kept live by `card.health`. A missing card is healthy. */
-  readonly cardHealth?: Readonly<Record<string, CardHealth>>;
+  readonly cardHealth: Readonly<Record<string, CardHealth>>;
   /** The cards with expiring or expired keys or failing checks; `card.alerts` reloads them. A missing card has none. */
-  readonly cardAlerts?: Readonly<Record<string, CardAlerts>>;
+  readonly cardAlerts: Readonly<Record<string, CardAlerts>>;
   /**
    * The machines whose daemon reported to this tab, kept live by `place.status`; an offline machine leaves it. Known
    * limit: `/api/state` does not carry it, so it holds only what changed since the tab opened. The join dialog needs
@@ -142,6 +146,7 @@ export interface RoomsSource {
   readonly sites: SitesSource;
   /** `proxy.configure` of the cards with a `proxy` capability. */
   readonly endpoints: EndpointsSource;
+  readonly linkRepo: (cardId: CardId, repo: string) => Promise<void>;
 }
 
 const EVENT_TYPES = [
@@ -160,13 +165,15 @@ export const isLiveEvent = (value: unknown): value is LiveEvent =>
 
 const snapshotOfState = (state: KernelState): RoomsSnapshot => ({
   graph: graphOf(state),
+  siteReleases: state.siteReleases,
   pauseMode: state.pauseMode,
   viewer: state.viewer,
   admin: state.admin,
   layout: decodeLayout(state.uiLayout[LAYOUT_SCOPE]),
-  recipeNeeds: isRecord(state.recipeNeeds) ? state.recipeNeeds : {},
-  cardHealth: state.cardHealth ?? {},
-  cardAlerts: state.cardAlerts ?? {},
+  recipeNeeds: state.recipeNeeds,
+  ...(state.recipeCards === undefined ? {} : { recipeCards: state.recipeCards }),
+  cardHealth: state.cardHealth,
+  cardAlerts: state.cardAlerts,
 });
 
 /** The snapshot with the new health of one card; a healthy card leaves the map. */
@@ -175,7 +182,7 @@ export function withCardHealth(
   cardId: string,
   health: CardHealth | null,
 ): RoomsSnapshot {
-  const { [cardId]: _old, ...rest } = snapshot.cardHealth ?? {};
+  const { [cardId]: _old, ...rest } = snapshot.cardHealth;
   return { ...snapshot, cardHealth: health === null ? rest : { ...rest, [cardId]: health } };
 }
 
@@ -194,8 +201,11 @@ export function snapshotOf(body: unknown): RoomsSnapshot {
   return snapshotOfState(decodeState(body));
 }
 
-function seedFromState(store: SiteMetaStore, cards: readonly Card[], raw: unknown): void {
-  if (!isRecord(raw)) return;
+function seedFromState(
+  store: SiteMetaStore,
+  cards: readonly Card[],
+  raw: Readonly<Record<string, unknown>>,
+): void {
   const entries: SiteMetaSeed[] = [];
   for (const card of cards) {
     if (!Object.hasOwn(raw, card.id)) continue;
@@ -262,6 +272,9 @@ export const httpRoomsSource: RoomsSource = {
   devices: httpDevices,
   sites: httpSites,
   endpoints: httpEndpoints,
+  async linkRepo(cardId, repo) {
+    pluginData(await callPluginOpWithPasskey("github.link_repo", { cardId, repo }));
+  },
   async upload(cardId, file) {
     const input = {
       cardId,

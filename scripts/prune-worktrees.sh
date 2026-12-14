@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Removes worktrees whose branch is merged into origin/<base> (default: v3), and deletes their local branch.
+# Removes worktrees whose branch is merged into origin/<base> (default: main), and deletes their local branch.
 # Keeps main/v3 worktrees, detached checkouts, dirty/untracked worktrees, busy cwd worktrees, and fresh branches.
 # Usage: scripts/prune-worktrees.sh [--dry-run] [base-branch]
 # Called by: the coordinator (.claude/skills/kitshn-coordinate/SKILL.md).
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 dry=""
-base="v3"
+base="main"
 for arg in "$@"; do
   case "$arg" in
     --dry-run) dry="--dry-run" ;;

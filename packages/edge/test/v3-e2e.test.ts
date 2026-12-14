@@ -1,12 +1,18 @@
+import { wire as testWire, world as testWorld } from "../src/v3/reconcile/testkit.ts";
+import { cardTarget, machinePolicy } from "@kitshn/core";
+import { gatePasses } from "../src/v3/kernel/passes.ts";
 import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { signAttestation, signPluginCall } from "@kitshn/core/attest";
 import { connectText, fingerprintOf, newMachineKey, signText } from "@kitshn/core/machine";
-import { KITSHN_ROOM_ID, PRIVATE_ROOM_ID, cardLook } from "@kitshn/core/client";
+import { type CardId, KITSHN_ROOM_ID, PLACE_EDGE_ID, PRIVATE_ROOM_ID, cardLook } from "@kitshn/core/client";
 import {
   deleteCard,
   deleteMember,
+  deleteWire,
+  markCapabilityDesired,
+  capabilitySyncOf,
   getCard,
   getJob,
   getMember,
@@ -16,6 +22,7 @@ import {
   putMember,
   putCfObject,
   putPluginKv,
+  putRoom,
   putWire,
   removeMemberEdge,
   type Json,
@@ -38,35 +45,32 @@ import { createRegistry } from "../src/v3/plugins/registry.ts";
 import { BACKOFF_BASE_MS } from "../src/v3/reconcile/engine.ts";
 import type { AccessAppListing } from "../src/v3/reconcile/plan.ts";
 import { FakeCloudflare } from "../src/v3/reconcile/testkit.ts";
-import type { Machine } from "@kitshn/core/machine";
 import { backupPassword } from "../src/v3/kernel/backup.ts";
 import { secretsKey, writeSecret } from "../src/v3/kernel/secrets.ts";
 import { redeemPass } from "../src/v3/kernel/passes.ts";
 import { CONNECT_PING, V3_PROTOCOL } from "../../daemon/src/v3/protocol.ts";
-import { exportSessionJwk, jwkThumbprint, newSessionKey, proveSession, type MemberId } from "@kitshn/core";
+import {
+  exportSessionJwk,
+  jwkThumbprint,
+  newSessionKey,
+  passHash,
+  proveSession,
+  type MemberId,
+} from "@kitshn/core";
 import { subscriberCaller } from "../src/v3/kernel/event-ops.ts";
 import type { V3State } from "../src/v3/kernel/state.ts";
 import type { PluginsList, StateSummary } from "../src/v3/shared/reads.ts";
-import { routeKernel } from "../src/v3/kernel/router.ts";
-import worker, { ProductionKitshnV3, type V3Env, v3Verifier } from "../src/v3/worker.ts";
-import {
-  ADMIN_RESOURCE_ID,
-  type Actor,
-  type Circle,
-  type Resource,
-  actorIdOf,
-} from "../src/v3/migrate/v2/model.ts";
-import { seed } from "../src/v3/migrate/v2/seed.ts";
+import { routeKernel, type Verify } from "../src/v3/kernel/router.ts";
+import type { VerifiedIdentity } from "../src/v3/plugins/contract.ts";
+import worker, { ProductionKitshnV3, type V3Env, relaySession, v3Verifier } from "../src/v3/worker.ts";
 import { getMeta, putMeta, stateRows } from "../src/v3/db/store.ts";
 import { SIGNED_OUT_KEY } from "../src/v3/kernel/content.ts";
-import { INPUT_HEADER, TAB_TAG } from "../src/v3/kernel/do.ts";
+import { INPUT_HEADER } from "../src/v3/kernel/do.ts";
 import { MACHINE_OFFLINE_GRACE_MS, OFFLINE_SINCE_KEY } from "../src/v3/kernel/parity.ts";
 import { findLeaf, loadGraph } from "../src/v3/kernel/graph.ts";
 import { PAUSE_MODE_KEY } from "../src/v3/kernel/op.ts";
 import { BACKUP_ACCESS_MS, backupAccess } from "../src/v3/kernel/backup.ts";
-import { IMPORTED_KEY, NATIVE_UPGRADE_KEY } from "../src/v3/migrate/import.ts";
 import { adminHosts, serveHost } from "../src/v3/worker.ts";
-import { migrate } from "../src/v3/migrate/v2/migrations.ts";
 import { accessToken, stubAccessCerts, devEnv } from "./access.ts";
 import { legacyCard, legacyOpInput, withCapability } from "../src/v3/db/testkit.ts";
 import type { JsonObject } from "@kitshn/core";
@@ -138,8 +142,8 @@ async function until(check: () => boolean, what: string) {
 }
 
 /**
- * Seeds the demo map through a localhost request, then gives the place `vps-1` the machine of the in-place importer:
- * its service token and a new key. Returns the private key, as the daemon keeps it.
+ * Seeds the demo map through a localhost request, then gives the place `vps-1` a machine: its service token and a new
+ * key. Returns the private key, as the daemon keeps it.
  */
 async function seedWithMachine() {
   await state("dev");
@@ -295,6 +299,51 @@ async function waitDaemonStatus(placeId: string, minPlugins = 1) {
 }
 
 describe("/connect", () => {
+  it("settles only the dispatched machine generation after acknowledgement", async () => {
+    const key = await seedWithMachine();
+    const object = v3Env.KITSHN.getByName("kitshn");
+    const change = () =>
+      runInDurableObject(object, (_, durable) =>
+        markCapabilityDesired(durable.storage.sql, "vps-1", "place", 1),
+      );
+    const applied = () =>
+      runInDurableObject(
+        object,
+        (_, durable) =>
+          capabilitySyncOf(durable.storage.sql, "vps-1").find((row) => row.capability === "place")
+            ?.appliedVersion,
+      );
+    await change();
+    const daemon = await connect();
+    try {
+      await answer(daemon, key, V3_PROTOCOL);
+      const first = (await daemon.next("grants"))["policy"] as {
+        revision: number;
+        issuedAt: number;
+        expiresAt: number;
+      };
+      expect(first.expiresAt - first.issuedAt).toBe(120000);
+      expect(await applied()).toBeNull();
+      await change();
+      daemon.send({ type: "policy-applied", revision: first.revision });
+      const seen = daemon.messages.length;
+      daemon.send({ type: "policy-refresh" });
+      const fresh = (await daemon.next("grants", seen))["policy"] as { revision: number };
+      expect(fresh.revision).toBeGreaterThan(first.revision);
+      expect(await applied()).toBeNull();
+      daemon.send({ type: "policy-applied", revision: first.revision });
+      daemon.send({ type: "ping", barrier: true });
+      await daemon.next("pong");
+      expect(await applied()).toBeNull();
+      daemon.send({ type: "policy-applied", revision: fresh.revision });
+      for (let i = 0; i < 40 && (await applied()) === null; i++)
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(await applied()).toBe(1);
+    } finally {
+      daemon.socket.close();
+    }
+  });
+
   it("accepts a v3 daemon, pushes its grant table, and pushes it again after a graph change", async () => {
     const key = await seedWithMachine();
     const daemon = await connect();
@@ -641,6 +690,7 @@ describe("plugins.list and state.read on the production Worker", () => {
       connected: true,
       protocol: "v3",
       version: "3.0.0",
+      os: "linux",
       plugins: [
         {
           name: "compose",
@@ -771,23 +821,6 @@ describe("K-627 legacy daemon update", () => {
       daemon.socket.close();
     });
   });
-
-  it("closes v2 sockets with no v3 tag when the object starts, so their daemons connect again", async () => {
-    await runInDurableObject(v3Env.KITSHN.getByName("kitshn"), (_, durable) => {
-      // The client ends stay unaccepted, so no close answer comes back into this object.
-      const open = (tags?: string[]) => {
-        const [, server] = Object.values(new WebSocketPair()) as [WebSocket, WebSocket];
-        durable.acceptWebSocket(server, tags);
-        return server;
-      };
-      const v2 = open();
-      const tab = open([TAB_TAG, "owner"]);
-      new ProductionKitshnV3(durable, v3Env);
-      expect(v2.readyState).toBe(WebSocket.CLOSING);
-      expect(tab.readyState).toBe(WebSocket.OPEN);
-      tab.close(1000, "done");
-    });
-  });
 });
 
 describe("K-627 v3 daemon update", () => {
@@ -852,6 +885,37 @@ describe("K-627 v3 daemon update", () => {
       await report(again, OLD, "after-failure");
       expect(jobsOf(again)).toHaveLength(1);
       again.socket.close();
+    });
+  });
+
+  it("acknowledges failed updates before status and preserves a newer retry on duplicates", async () => {
+    const key = await seedWithMachine();
+    await withBridge(onRelease(), async () => {
+      const first = await v3Daemon(key);
+      await report(first, OLD, "failed");
+      const id = (await first.next("job"))["id"];
+      first.socket.close();
+      const back = await v3Daemon(key);
+      const failure = {
+        type: "jobResult",
+        id,
+        updateVersion: NEW,
+        result: { ok: false, output: "Interrupted." },
+      };
+      back.send(failure);
+      expect((await back.next("result-ack"))["id"]).toBe(id);
+      await report(back, OLD, "retry");
+      const retry = (await back.next("job"))["id"];
+      expect(retry).not.toBe(id);
+      back.send(failure);
+      await back.next("result-ack");
+      back.send({ ...failure, id: retry, updateVersion: OLD });
+      await back.next("result-ack");
+      back.socket.close();
+      const final = await v3Daemon(key);
+      await report(final, OLD, "in-progress");
+      expect(jobsOf(final)).toHaveLength(0);
+      final.socket.close();
     });
   });
 
@@ -1876,152 +1940,7 @@ describe("the Access tokens of a person (K-110, H2)", () => {
   });
 });
 
-describe("production cutover", () => {
-  const PUBLIC_PAGE = "abcdefghjkmnpqrstuvw";
-  const PRIVATE_PAGE = "bcdefghjkmnpqrstuvwx";
-  const page = (id: string, name: string): Resource => ({
-    id,
-    kind: "page",
-    name,
-    addresses: [`pages.example.com/${name}`],
-    status: "running",
-    group: null,
-    machine: null,
-  });
-
-  /** The live v2 Durable Object: the real v2 migrations, owner and Everyone circles, two pages, a job, an Access app. */
-  function seedV2(sql: SqlStorage) {
-    migrate((query) => void sql.exec(query), 0);
-    const initial = seed(["owner@example.com"], HOST);
-    const body = (table: string, id: string, value: unknown) =>
-      sql.exec(`INSERT INTO ${table} (id, body) VALUES (?, ?)`, id, JSON.stringify(value));
-    for (const actor of initial.actors) body("actors", actor.id, actor);
-    for (const circle of initial.circles) body("circles", circle.id, circle);
-    // The Everyone circle (at x 760) makes `hello` public; `notes` stays in Owner.
-    const cards: Array<[Resource, { x: number; y: number }]> = [
-      [initial.resources[0]!, initial.places[0]![1]],
-      [page(PUBLIC_PAGE, "hello"), { x: 760, y: 0 }],
-      [page(PRIVATE_PAGE, "notes"), { x: 0, y: -100 }],
-    ];
-    for (const [card, point] of cards) {
-      body("resources", card.id, card);
-      sql.exec("INSERT INTO places (id, x, y) VALUES (?, ?, ?)", card.id, point.x, point.y);
-      if (card.kind !== "page") continue;
-      sql.exec(
-        "INSERT INTO library (id, kind, title, size, content_type, created_at) VALUES (?, 'page', ?, 5, 'text/html', 0)",
-        card.id,
-        card.name,
-      );
-      sql.exec(
-        "INSERT INTO library_addresses (kind, name, item_id) VALUES ('page', ?, ?)",
-        card.name,
-        card.id,
-      );
-    }
-    sql.exec(
-      "INSERT INTO access_objects (key, cf_id, aud, body, tried, error) VALUES (?, 'app-1', 'aud-1', ?, '', NULL)",
-      `app:${ADMIN_RESOURCE_ID}:${HOST}`,
-      JSON.stringify({ name: "kitshn admin" }),
-    );
-    sql.exec(
-      `INSERT INTO jobs (machine_id, labels, command, state, created_at, expires_at, actor, visitor, output)
-       VALUES ('m1', '[]', '{}', 'done', 0, 0, '{}', '{}', '')`,
-    );
-  }
-
-  /** A Durable Object that holds the v2 state of `seedV2` (and `more`) only, restarted, so its next start imports it. */
-  async function liveV2Object(more: (sql: SqlStorage) => void = () => undefined) {
-    const name = crypto.randomUUID();
-    const first = v3Env.KITSHN.getByName(name);
-    // The first access starts v3 on an empty store; drop those tables, so the object holds v2 state only, then restart.
-    await runInDurableObject(first, async (_, durable) => {
-      await durable.storage.deleteAll();
-      seedV2(durable.storage.sql);
-      more(durable.storage.sql);
-    });
-    await runInDurableObject(first, (_, durable) => durable.abort("restart")).catch(() => undefined);
-    // A stub of an aborted object stays broken, so the Worker of the cutover gets a new one.
-    return v3Env.KITSHN.getByName(name);
-  }
-
-  it("imports the live v2 Durable Object on its first start and serves its sites, pages and offline page", async () => {
-    const object = await liveV2Object();
-
-    // The first request starts the new instance, which imports the v2 state in place.
-    const routed = await routeKernel(await request("owner", "/api/state"), object, v3Verifier(v3Env));
-    expect(routed?.status).toBe(200);
-    const owner = (await routed!.json()) as V3State;
-    expect(owner.rooms.map((room) => room.id).sort()).toEqual(
-      ["circle:everyone", "circle:owner", KITSHN_ROOM_ID, PRIVATE_ROOM_ID].sort(),
-    );
-    expect(owner.cards.map((card) => card.id).sort()).toEqual(
-      // The Worker makes the zone card of KITSHN_ZONE on its first start too, and place-edge is built in.
-      [ADMIN_RESOURCE_ID, PRIVATE_PAGE, PUBLIC_PAGE, "place-edge", "zone-example_com"].sort(),
-    );
-    expect(owner.wires.length).toBeGreaterThan(0);
-    await runInDurableObject(object, (_, durable) => {
-      const sql = durable.storage.sql;
-      expect(getMeta(sql, IMPORTED_KEY)).not.toBeNull();
-      // The v2 jobs stay next to the v3 ones.
-      expect(sql.exec("SELECT count(*) AS n FROM v2_jobs").one()["n"]).toBe(1);
-      expect(sql.exec("SELECT count(*) AS n FROM jobs").one()["n"]).toBe(0);
-      // A site card that the files plugin published after the cutover.
-      putCard(
-        sql,
-        legacyCard({
-          id: "docs",
-          kind: "site",
-          placeId: null,
-          roomId: PRIVATE_ROOM_ID,
-          body: { hostname: "docs.example.com" },
-        }),
-      );
-      putWire(sql, shareWire("docs"));
-    });
-
-    const bucket = v3Env.BUCKET!;
-    await bucket.put("files/docs/index.html", "<h1>docs</h1>", {
-      httpMetadata: { contentType: "text/html" },
-    });
-    await bucket.put("files/docs/guide/index.html", "<h1>guide</h1>", {
-      httpMetadata: { contentType: "text/html" },
-    });
-    await bucket.put(`pages/${PUBLIC_PAGE}.html`, "<h1>hello</h1>");
-    await bucket.put(`pages/${PRIVATE_PAGE}.html`, "<h1>notes</h1>");
-    const assets = { fetch: async (input: Request) => new Response(new URL(input.url).pathname) } as Fetcher;
-    const env: V3Env = { ...v3Env, ASSETS: assets };
-    const get = async (url: string) => {
-      const response = await serveHost(new Request(url), env, object);
-      return {
-        status: response.status,
-        type: response.headers.get("content-type"),
-        text: await response.text(),
-      };
-    };
-
-    expect(await get("https://docs.example.com/")).toEqual({
-      status: 200,
-      type: "text/html",
-      text: "<h1>docs</h1>",
-    });
-    expect((await get("https://docs.example.com/guide")).text).toBe("<h1>guide</h1>");
-    expect((await get("https://docs.example.com/missing.css")).status).toBe(404);
-    // v2 pages keep their address; a private one stays closed to an anonymous visitor.
-    expect(await get("https://pages.example.com/hello")).toEqual({
-      status: 200,
-      type: "text/html; charset=utf-8",
-      text: "<h1>hello</h1>",
-    });
-    expect((await get(`https://pages.example.com/${PUBLIC_PAGE}`)).text).toBe("<h1>hello</h1>");
-    expect((await get("https://pages.example.com/notes")).status).toBe(403);
-    expect((await get("http://pages.example.com/hello")).status).toBe(308);
-    // A live site without a card goes to its origin; the stubbed fetch fails, as a down tunnel does.
-    expect(await get("https://shop.example.com/")).toMatchObject({ status: 503, text: "/offline.html" });
-
-    // The Approval page of the admin host.
-    const ask = await worker.fetch(await request("owner", "/ask/ask-1"), env);
-    expect(await ask.text()).toBe("/ask.html");
-  });
+describe("hosts of the production Worker", () => {
   it("keeps a private card answer out of shared caches, and answers 503 for a hostname that two cards claim", async () => {
     await state("dev");
     const object = v3Env.KITSHN.getByName("kitshn");
@@ -2088,195 +2007,207 @@ describe("production cutover", () => {
     expect(await broken.text()).not.toContain("family-copy");
   });
 
-  it("upgrades an older import on its next start: native app cards with their logs, static sites on their origin", async () => {
-    const AGENT_CLIENT_ID = "deploy-agent.access";
-    const deployer: Actor = {
-      id: "a-deploy",
-      name: "deploy",
-      credentials: [{ _tag: "token", tokenId: "tok-deploy", clientId: AGENT_CLIENT_ID, name: "deploy" }],
-    };
-    const agents: Circle = {
-      id: "agents",
-      name: "Agents",
-      color: "#000000",
-      level: "control",
-      members: [{ _tag: "actor", actorId: deployer.id }],
-      match: "any",
-      needsPasskey: false,
-      endsAt: null,
-      x: 3000,
-      y: 0,
-      r: 200,
-    };
-    const machine: Machine = {
-      id: "m1",
-      name: "box",
-      labels: [],
-      order: 0,
-      serviceTokenId: "st-m1",
-      clientId: "cid-m1",
-      tunnelId: "tun-m1",
-    };
-    const app = (id: string, kind: Resource["kind"], at: number): [Resource, number] => [
-      {
-        id,
-        kind,
-        name: id,
-        addresses: [`${id}.example.com`],
-        status: "running",
-        group: null,
-        machine: kind === "site.compose" ? machine.id : null,
-      },
-      at,
-    ];
-    const object = await liveV2Object((sql) => {
-      const body = (table: string, id: string, value: unknown) =>
-        sql.exec(`INSERT INTO ${table} (id, body) VALUES (?, ?)`, id, JSON.stringify(value));
-      body("actors", deployer.id, deployer);
-      body("circles", agents.id, agents);
-      body("machines", machine.id, machine);
-      // `app` and `api` sit in Agents; `blog` sits in Everyone (x 760).
-      for (const [resource, x] of [
-        app("app", "site.compose", 3000),
-        app("api", "site.worker", 3050),
-        app("blog", "site.static", 760),
-      ]) {
-        body("resources", resource.id, resource);
-        sql.exec("INSERT INTO places (id, x, y) VALUES (?, 0, 0)", resource.id);
-        sql.exec("UPDATE places SET x = ? WHERE id = ?", x, resource.id);
-      }
-      sql.exec(
-        `INSERT INTO deploys (id, repo, environment, resource_id, address, script, kind, sha, state, expires_at, app)
-         VALUES ('d1', 'o/api', 'prod', 'api', 'api.example.com', 'kitshn-api', 'deploy', 'a', 'done', 1, 'worker')`,
-      );
-    });
-    expect((await routeKernel(await request("owner", "/api/state"), object, v3Verifier(v3Env)))?.status).toBe(
-      200,
-    );
-    // Turn the fresh import into the one that an older importer left: v2 kinds, and Agents clamped to `view`.
+  it("serves edge sites deployed with hostnames arrays and leaves machine-hosted sites to their origin", async () => {
+    const object = v3Env.KITSHN.getByName(`v3-hostnames-${crypto.randomUUID()}`);
+    await object.fetch("https://kitshn.internal/state");
     await runInDurableObject(object, (_, durable) => {
       const sql = durable.storage.sql;
-      sql.exec("DELETE FROM meta WHERE key = ?", NATIVE_UPGRADE_KEY);
-      for (const [id, kind] of [
-        ["app", "site.compose"],
-        ["api", "site.worker"],
-      ] as const) {
-        putCard(
-          sql,
-          legacyCard({
-            ...getCard(sql, id)!,
-            kind,
-            roomId: PRIVATE_ROOM_ID,
-            body: { name: id, v2: { kind } },
-          }),
-        );
-        putWire(sql, {
-          id: `w:${id}:agents`,
-          targetKind: "card",
-          targetId: id,
-          who: "circle:agents",
-          level: "view",
-          ops: null,
-          needsPasskey: false,
-          asks: null,
-          endsAt: null,
-        });
-      }
-    });
-    await runInDurableObject(object, (_, durable) => durable.abort("restart")).catch(() => undefined);
-    const restarted = v3Env.KITSHN.get(object.id);
-
-    // The next start upgrades the store.
-    await runInDurableObject(restarted, (_, durable) => {
-      const sql = durable.storage.sql;
-      expect(getMeta(sql, NATIVE_UPGRADE_KEY)).not.toBeNull();
-      expect(getCard(sql, "app")).toMatchObject({
-        capabilities: { workload: { config: { driver: "compose" } } },
-        roomId: "circle:agents",
-        placeId: "m1",
+      putRoom(sql, { id: "family", parentRoomId: null, name: "Family" });
+      putCard(sql, {
+        id: "ensured-site",
+        placeId: PLACE_EDGE_ID,
+        roomId: "family",
+        name: "Ensured site",
+        icon: null,
+        notes: "",
+        links: [],
+        tags: [],
+        capabilities: {
+          workload: {
+            version: 1,
+            config: {
+              driver: "site",
+              status: "online",
+              appKey: "demo",
+              hostname: "stale.example.com",
+              hostnames: ["ensured-a.example.com", "ensured-b.example.com"],
+              address: "ensured-a.example.com",
+            },
+            grantedBy: null,
+          },
+          data: { version: 2, config: { kv: true }, grantedBy: null },
+        },
       });
-      expect(getCard(sql, "api")).toMatchObject({
-        capabilities: { workload: { config: { driver: "cf-worker", script: "kitshn-api" } } },
+      putWire(sql, shareWire("ensured-site"));
+      putCard(sql, {
+        id: "machine-site-place",
+        placeId: null,
+        roomId: PRIVATE_ROOM_ID,
+        name: "Machine",
+        icon: null,
+        notes: "",
+        links: [],
+        tags: [],
+        capabilities: { place: { version: 1, config: {}, grantedBy: null } },
       });
-      expect(sql.exec("SELECT count(*) AS n FROM wires WHERE target_id IN ('app', 'api')").one()["n"]).toBe(
-        0,
-      );
+      putCard(sql, {
+        id: "machine-site",
+        placeId: "machine-site-place",
+        roomId: "family",
+        name: "Machine site",
+        icon: null,
+        notes: "",
+        links: [],
+        tags: [],
+        capabilities: {
+          workload: {
+            version: 1,
+            config: { driver: "site", status: "online", hostnames: ["on-machine.example.com"] },
+            grantedBy: null,
+          },
+          data: { version: 2, config: { kv: true }, grantedBy: null },
+        },
+      });
+      putWire(sql, shareWire("machine-site"));
     });
-
-    // A static site keeps its kind, so its address goes to its origin, never to R2 objects of the same card id.
-    await v3Env.BUCKET!.put("files/blog/index.html", "<h1>from r2</h1>");
-    const assets = { fetch: async (input: Request) => new Response(new URL(input.url).pathname) } as Fetcher;
-    const blog = await serveHost(
-      new Request("https://blog.example.com/"),
-      { ...v3Env, ASSETS: assets },
-      restarted,
-    );
-    expect({ status: blog.status, text: await blog.text() }).toEqual({ status: 503, text: "/offline.html" });
+    await v3Env.BUCKET!.put("files/ensured-site/index.html", "<h1>demo ok</h1>", {
+      httpMetadata: { contentType: "text/html" },
+    });
+    await v3Env.BUCKET!.put("files/machine-site/index.html", "<h1>wrong place</h1>", {
+      httpMetadata: { contentType: "text/html" },
+    });
+    for (const host of ["ensured-a.example.com", "Ensured-B.example.com"]) {
+      const page = await serveHost(new Request(`https://${host}/`), v3Env, object);
+      expect(page.status, host).toBe(200);
+      expect(await page.text()).toBe("<h1>demo ok</h1>");
+      const me = await serveHost(new Request(`https://${host}/_kitshn/me`), v3Env, object);
+      expect(me.status, host).toBe(200);
+      expect(await me.json()).toMatchObject({ signedIn: false, level: "view" });
+    }
+    // `hostnames` takes precedence over a stale singular `hostname`, matching `siteHostnames` in files.ts.
+    expect(
+      await object.content({ kind: "host", hostname: "stale.example.com", pathname: "/" }, null),
+    ).toEqual({ kind: "none" });
+    // A site placed on a machine serves from its daemon over the tunnel, never from R2 or edge SiteDO.
+    expect(
+      await object.content({ kind: "host", hostname: "on-machine.example.com", pathname: "/" }, null),
+    ).toEqual({ kind: "none" });
+    expect(await object.activeSite("on-machine.example.com", null, null)).toEqual({ kind: "none" });
   });
 
-  it("opens private v2 pages and files to the people who hold them, by their v2 memberships (K-1004)", async () => {
+  it("serves migrated v2 library pages and files with Access, sign-out, pause, HTTP redirect and offline page (K-1004, K-110, K-1108)", async () => {
+    const PUBLIC_PAGE = "abcdefghjkmnpqrstuvw";
+    const PRIVATE_PAGE = "bcdefghjkmnpqrstuvwx";
     const PLANS_PAGE = "cdefghjkmnpqrstuvwxy";
     const PLAN_FILE = "defghjkmnpqrstuvwxyz";
-    const partner: Actor = {
-      id: actorIdOf({ _tag: "login", email: "partner@example.com" }),
-      name: "partner@example.com",
-      credentials: [{ _tag: "login", email: "partner@example.com" }],
-    };
-    const friends: Circle = {
-      id: "friends",
-      name: "Friends",
-      color: "#FFD43B",
-      level: "view",
-      members: [{ _tag: "actor", actorId: partner.id }],
-      match: "any",
-      needsPasskey: false,
-      endsAt: null,
-      x: 2000,
-      y: 0,
-      r: 100,
-    };
-    const object = await liveV2Object((sql) => {
-      const body = (table: string, id: string, value: unknown) =>
-        sql.exec(`INSERT INTO ${table} (id, body) VALUES (?, ?)`, id, JSON.stringify(value));
-      body("actors", partner.id, partner);
-      body("circles", friends.id, friends);
-      body("resources", PLANS_PAGE, page(PLANS_PAGE, "plans"));
-      const file: Resource = {
-        ...page(PLAN_FILE, "plan"),
-        kind: "file",
-        addresses: ["files.example.com/plan"],
-      };
-      body("resources", PLAN_FILE, file);
+    const object = v3Env.KITSHN.getByName(`v3-library-${crypto.randomUUID()}`);
+    await object.fetch("https://kitshn.internal/state");
+    await runInDurableObject(object, (_, durable) => {
+      const sql = durable.storage.sql;
+      sql.exec(
+        `CREATE TABLE IF NOT EXISTS library (id TEXT PRIMARY KEY, kind TEXT NOT NULL, title TEXT NOT NULL,
+          file_name TEXT, thread TEXT, machine TEXT, size INTEGER NOT NULL, content_type TEXT NOT NULL,
+          created_at INTEGER NOT NULL, current_slot INTEGER NOT NULL DEFAULT 0, source TEXT UNIQUE)`,
+      );
+      sql.exec(
+        `CREATE TABLE IF NOT EXISTS library_addresses (kind TEXT NOT NULL, name TEXT NOT NULL,
+          item_id TEXT NOT NULL, PRIMARY KEY (kind, name))`,
+      );
+      putMember(sql, {
+        id: "lib-owner",
+        kind: "leaf",
+        verifier: "person",
+        externalId: "lib-owner@example.com",
+        body: { name: "lib-owner@example.com" },
+      });
+      putMember(sql, {
+        id: "lib-partner",
+        kind: "leaf",
+        verifier: "person",
+        externalId: "lib-partner@example.com",
+        body: { name: "lib-partner@example.com" },
+      });
+      putRoom(sql, { id: "public", parentRoomId: null, name: "Public" });
+      putRoom(sql, { id: "owner-room", parentRoomId: null, name: "Owner" });
+      putRoom(sql, { id: "friends", parentRoomId: null, name: "Friends" });
+      putWire(sql, {
+        id: "w-public",
+        targetKind: "room",
+        targetId: "public",
+        who: "everyone",
+        level: "view",
+        ops: null,
+        needsPasskey: false,
+        asks: null,
+        endsAt: null,
+      });
+      putWire(sql, {
+        id: "w-owner",
+        targetKind: "room",
+        targetId: "owner-room",
+        who: "lib-owner",
+        level: "control",
+        ops: null,
+        needsPasskey: true,
+        asks: null,
+        endsAt: null,
+      });
+      putWire(sql, {
+        id: "w-friends",
+        targetKind: "room",
+        targetId: "friends",
+        who: "lib-partner",
+        level: "view",
+        ops: null,
+        needsPasskey: false,
+        asks: null,
+        endsAt: null,
+      });
+      const addCard = (id: string, roomId: string, name: string) =>
+        putCard(sql, {
+          id,
+          roomId,
+          placeId: null,
+          name,
+          icon: null,
+          notes: "",
+          links: [],
+          tags: [],
+          capabilities: { "external:kitshn2": { version: 1, config: { kind: "page" }, grantedBy: null } },
+        });
+      addCard(PUBLIC_PAGE, "public", "hello");
+      addCard(PRIVATE_PAGE, "owner-room", "notes");
+      addCard(PLANS_PAGE, "friends", "plans");
+      addCard(PLAN_FILE, "friends", "plan");
       sql.exec(
         `INSERT INTO library (id, kind, title, file_name, size, content_type, created_at)
-         VALUES (?, 'page', 'plans', NULL, 5, 'text/html', 0), (?, 'file', 'plan', 'plan.txt', 5, 'text/plain', 0)`,
+         VALUES (?, 'page', 'hello', NULL, 14, 'text/html', 0),
+                (?, 'page', 'notes', NULL, 14, 'text/html', 0),
+                (?, 'page', 'plans', NULL, 14, 'text/html', 0),
+                (?, 'file', 'plan', 'plan.txt', 4, 'text/plain', 0)`,
+        PUBLIC_PAGE,
+        PRIVATE_PAGE,
         PLANS_PAGE,
         PLAN_FILE,
       );
       sql.exec(
-        "INSERT INTO library_addresses (kind, name, item_id) VALUES ('page', 'plans', ?), ('file', 'plan', ?)",
+        `INSERT INTO library_addresses (kind, name, item_id)
+         VALUES ('page', 'hello', ?), ('page', 'notes', ?), ('page', 'plans', ?), ('file', 'plan', ?)`,
+        PUBLIC_PAGE,
+        PRIVATE_PAGE,
         PLANS_PAGE,
         PLAN_FILE,
       );
-      // Migration 50 of kitshn 2: explicit memberships. `notes` sits inside Everyone, but its membership is Owner.
-      sql.exec("UPDATE places SET x = 760, y = 0 WHERE id = ?", PRIVATE_PAGE);
-      sql.exec("CREATE TABLE IF NOT EXISTS memberships (id TEXT PRIMARY KEY, body TEXT NOT NULL)");
-      const memberships: Array<[string, string[]]> = [
-        [ADMIN_RESOURCE_ID, ["owner"]],
-        [PUBLIC_PAGE, ["everyone"]],
-        [PRIVATE_PAGE, ["owner"]],
-        [PLANS_PAGE, ["friends"]],
-        [PLAN_FILE, ["friends"]],
-      ];
-      for (const [id, circles] of memberships) body("memberships", id, circles);
     });
     const bucket = v3Env.BUCKET!;
     await bucket.put(`pages/${PUBLIC_PAGE}.html`, "<h1>hello</h1>");
     await bucket.put(`pages/${PRIVATE_PAGE}.html`, "<h1>notes</h1>");
     await bucket.put(`pages/${PLANS_PAGE}.html`, "<h1>plans</h1>");
     await bucket.put(`files/${PLAN_FILE}/plan.txt`, "plan");
+    const assets = { fetch: async (input: Request) => new Response(new URL(input.url).pathname) } as Fetcher;
     const env: V3Env = {
       ...v3Env,
+      ASSETS: assets,
       PAGES_LOGIN_AUD: "pages-login-aud",
       PAGES_PASSKEY_AUD: "pages-passkey-aud",
       FILES_LOGIN_AUD: "files-login-aud",
@@ -2297,11 +2228,23 @@ describe("production cutover", () => {
       const response = await serveHost(new Request(url, { headers }), env, object);
       return { status: response.status, text: await response.text() };
     };
-    const ownerPasskey = { aud: "pages-passkey-aud", email: "OWNER@example.com" };
+    const ownerPasskey = { aud: "pages-passkey-aud", email: "LIB-OWNER@example.com" };
 
-    // The import read the memberships: `notes` is private although it sits inside Everyone.
+    // HTTP redirects to HTTPS with 308.
+    const redirected = await serveHost(new Request("http://pages.example.com/hello"), env, object);
+    expect(redirected.status).toBe(308);
+    expect(redirected.headers.get("location")).toBe("https://pages.example.com/hello");
+
+    // Public page opens by name and by id; unknown host shows the offline page (K-1108).
+    expect(await get("https://pages.example.com/hello")).toEqual({ status: 200, text: "<h1>hello</h1>" });
+    expect(await get(`https://pages.example.com/${PUBLIC_PAGE}`)).toEqual({
+      status: 200,
+      text: "<h1>hello</h1>",
+    });
+    expect(await get("https://missing.example.com/")).toEqual({ status: 503, text: "/offline.html" });
+
+    // Private passkey page refuses anonymous, plain login, wrong user, and files-app token.
     expect((await get("https://pages.example.com/notes")).status).toBe(403);
-    // The Owner circle needs a passkey: a plain login does not open `notes`, the passkey login does.
     expect(
       (await get("https://pages.example.com/notes", { ...ownerPasskey, aud: "pages-login-aud" })).status,
     ).toBe(403);
@@ -2320,16 +2263,16 @@ describe("production cutover", () => {
         })
       ).status,
     ).toBe(200);
-    // A person who holds nothing, and a token of an app that does not cover the host, stay out.
     expect(
-      (await get("https://pages.example.com/notes", { ...ownerPasskey, email: "partner@example.com" }))
+      (await get("https://pages.example.com/notes", { ...ownerPasskey, email: "lib-partner@example.com" }))
         .status,
     ).toBe(403);
     expect(
       (await get("https://pages.example.com/notes", { ...ownerPasskey, aud: "files-passkey-aud" })).status,
     ).toBe(403);
-    // Friends needs no passkey: a plain login opens its page and its file.
-    const partner1 = { aud: "pages-login-aud", email: "partner@example.com" };
+
+    // Friends plain login opens its page and file; anonymous is refused on the file.
+    const partner1 = { aud: "pages-login-aud", email: "lib-partner@example.com" };
     expect(await get("https://pages.example.com/plans", partner1)).toEqual({
       status: 200,
       text: "<h1>plans</h1>",
@@ -2340,7 +2283,7 @@ describe("production cutover", () => {
     });
     expect((await get("https://files.example.com/plan")).status).toBe(403);
 
-    // K-110: a login from before "Sign out everywhere" counts as anonymous.
+    // K-110: a login from before "Sign out everywhere" counts as anonymous; a fresh cookie still wins.
     const now = Math.floor(Date.now() / 1000);
     await runInDurableObject(object, (_, durable) =>
       putMeta(durable.storage.sql, SIGNED_OUT_KEY, String((now - 60) * 1000)),
@@ -2349,16 +2292,14 @@ describe("production cutover", () => {
       403,
     );
     expect((await get("https://pages.example.com/plans", partner1)).status).toBe(200);
-    // A stale cookie from before the sign-out never hides a fresh login of the same request.
     const stale = await accessToken(
       "pages-login-aud",
-      { email: "partner@example.com" },
+      { email: "lib-partner@example.com" },
       { issuedAt: now - 120 },
     );
-    const fresh = await accessToken("pages-login-aud", { email: "partner@example.com" });
+    const fresh = await accessToken("pages-login-aud", { email: "lib-partner@example.com" });
     const both = await serveHost(
       new Request("https://pages.example.com/plans", {
-        // The header comes first, so the stale token is the one that the request names first.
         headers: { "cf-access-jwt-assertion": stale, cookie: `CF_Authorization=${fresh}` },
       }),
       env,
@@ -2367,7 +2308,7 @@ describe("production cutover", () => {
     expect(both.status).toBe(200);
     await both.body?.cancel();
 
-    // A pause closes private content; lockdown closes public content too.
+    // Pause closes private content; lockdown closes public content too.
     await runInDurableObject(object, (_, durable) => putMeta(durable.storage.sql, PAUSE_MODE_KEY, "pause"));
     expect((await get("https://pages.example.com/notes", ownerPasskey)).status).toBe(403);
     expect((await get("https://pages.example.com/hello")).status).toBe(200);
@@ -2501,6 +2442,83 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
     );
     expect(allowed.status).toBe(200);
     expect(await subLeaf("agents")).toBe(leafId);
+  });
+
+  it("upgrades a generated thread label without changing identity, restoring grants or overwriting an owner name", async () => {
+    const key = await seedWithMachine();
+    const subject = "thread-123";
+    const externalId = "vps-1/t3:thread-123";
+    const group = "agents";
+    const now = Date.now();
+    const run = async (displayName: string, offset = 0) => {
+      const { token } = await signAttestation(
+        key,
+        {
+          placeId: "vps-1",
+          plugin: "t3",
+          subject,
+          group,
+          labels: { displayName, displayNameAt: String(now + offset) },
+        },
+        now,
+        offset === 1 ? 3_600_000 : 300_000,
+      );
+      return call("machine", "state.read", {}, { "x-kitshn-attest": token });
+    };
+    await run("  ");
+    const id = (await subLeaf(subject))!;
+    const groupId = await attestedGroupId("vps-1", "t3", group);
+    const name = () => inDurable((sql) => loadGraph(sql).members.get(id)?.name);
+    expect(await name()).toBe("T3 thread on vps-1");
+    expect(await inDurable((sql) => loadGraph(sql).members.get(groupId)?.name)).toBe("T3 agents on vps-1");
+    const leaf = { id, kind: "leaf", verifier: "place", externalId } as const;
+    await inDurable((sql) => {
+      removeMemberEdge(sql, groupId, id);
+      putMember(sql, { ...leaf, body: { name: "t3:thread-123 on vps-1", parentPlaceId: "vps-1" } });
+    });
+    expect(await name()).toBe("T3 thread on vps-1");
+    await run("  Project \u202eAtlas  ", 2);
+    expect(await name()).toBe("Project Atlas · T3 on vps-1");
+    const revision = () => inDurable((sql) => getMeta(sql, "graph_revision"));
+    await run("Project Atlas", 3);
+    const first = await revision();
+    await run("Project Atlas", 3);
+    await run("Old title", 1);
+    await run("");
+    expect(await revision()).toBe(first);
+    const request = async () =>
+      call(
+        "machine",
+        "room.rename",
+        { roomId: "family", name: "Family" },
+        {
+          "x-kitshn-attest": await attest(key, subject),
+        },
+      );
+    await wire("w-title-family", id, "family", { asks: "owner" });
+    const pending = await request();
+    expect(pending.status).toBe(202);
+    await run("Revised title", 4);
+    expect(await name()).toBe("Revised title · T3 on vps-1");
+    expect(
+      (
+        await op("owner", "ask.answer", {
+          askId: pending.body.askId,
+          answer: "approve",
+          duration: "once",
+          targetScope: "card",
+          opScope: "op",
+        })
+      ).status,
+    ).toBe(200);
+    await run("Another title", 5);
+    expect((await request()).status).toBe(200);
+    await inDurable((sql) => deleteWire(sql, "w-title-family"));
+    expect(await subLeaf(subject)).toBe(id);
+    expect(await inDurable((sql) => membersOf(sql, groupId))).toEqual([]);
+    await inDurable((sql) => putMember(sql, { ...leaf, body: { name: "Owner label" } }));
+    await run("Replacement", 6);
+    expect(await name()).toBe("Owner label");
   });
 
   it("makes no attested leaf on an Ask read, an MCP read, or during a pause", async () => {
@@ -2751,6 +2769,40 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
     expect(bare.status).toBe(403);
   });
 
+  it("labels T3 machine visitors and peers without naming an ungranted remote machine", async () => {
+    const key = await seedWithMachine();
+    await addSecondMachine();
+    await inDurable((sql) => {
+      putCard(sql, { ...getCard(sql, "vps-1")!, name: "Kitchen" });
+      putCard(sql, { ...getCard(sql, "vps-2")!, name: "Hidden" });
+      putCard(sql, legacyCard({ id: "local-t3", kind: "t3-app", placeId: "vps-1", roomId: "dev", body: {} }));
+    });
+    await wire("w-direct", "vps-1", "dev");
+    const daemon = await connect();
+    await answer(daemon, key, V3_PROTOCOL);
+    const grants = await daemon.next("grants");
+    expect(grants["tables"]).toContainEqual(
+      expect.objectContaining({
+        cardId: "local-t3",
+        rows: expect.arrayContaining([
+          expect.objectContaining({ verifier: "place", externalId: "vps-1", displayName: "Kitchen" }),
+        ]),
+      }),
+    );
+    const peers = (grants["policy"] as { peers: { machineId: string }[] }).peers;
+    expect(peers).toContainEqual(expect.objectContaining({ cardId: "local-t3", machineName: "Kitchen" }));
+    const remote = peers.find((p) => p.machineId === "vps-2");
+    expect(remote).toBeDefined();
+    expect(remote).not.toHaveProperty("machineName");
+    daemon.socket.close();
+    await inDurable((sql) => {
+      putCard(sql, { ...getCard(sql, "vps-1")!, name: "vps-1" });
+      putCard(sql, { ...getCard(sql, "vps-2")!, name: "vps-2" });
+      deleteCard(sql, "local-t3");
+      deleteWire(sql, "w-direct");
+    });
+  });
+
   it("pushes access, reach and the places of machine grants on accept", async () => {
     const key = await seedWithMachine();
     await inDurable((sql) => {
@@ -2829,13 +2881,19 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
       putPluginKv(
         sql,
         DAEMON_EXPOSURES_KIND,
-        "vps-2",
+        "vps-2/t3",
         new TextEncoder().encode(JSON.stringify([tunnel])).buffer as ArrayBuffer,
       );
       sql.exec(
-        "INSERT INTO cf_objects (kind, key, desired, applied) VALUES ('access_app', ?, NULL, ?)",
+        "INSERT INTO cf_objects (kind, key, desired, applied) VALUES ('access_app', ?, ?, ?)",
         "groceries:groceries.example.com",
-        JSON.stringify({ id: "app-1", aud: "aud-groceries" }),
+        JSON.stringify({ domain: "groceries.example.com" }),
+        JSON.stringify({
+          id: "app-1",
+          aud: "aud-groceries",
+          revoke: false,
+          body: { domain: "groceries.example.com" },
+        }),
       );
     });
     await wire("w-vps1-dev-peer", "vps-1", "dev");
@@ -2852,11 +2910,12 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
       (table) => table.cardId === "groceries",
     );
     expect(groceries?.rows.some((row) => row.verifier === "place")).toBe(true);
-    expect(await daemon.next("access")).toMatchObject({
+    const policy = grants["policy"] as Record<string, unknown>;
+    expect(policy).toMatchObject({
       teamDomain: "team.example.com",
       cards: [{ cardId: "groceries", audiences: [{ aud: "aud-groceries", passkey: false }] }],
     });
-    expect((await daemon.next("reach"))["peers"]).toEqual([
+    expect(policy["peers"]).toEqual([
       {
         cardId: "llm",
         machineId: "edge",
@@ -3084,7 +3143,7 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
       putPluginKv(
         sql,
         DAEMON_EXPOSURES_KIND,
-        "vps-2",
+        "vps-2/t3",
         new TextEncoder().encode(JSON.stringify([far])).buffer as ArrayBuffer,
       );
     });
@@ -3124,6 +3183,7 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
       };
       daemon.send({
         type: "exposures",
+        plugin: "t3",
         exposures: [
           tunnel("t3-app", "app.example.com"),
           sock,
@@ -3140,7 +3200,7 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
       });
       const stored = async () =>
         inDurable((sql) => {
-          const blob = getPluginKv(sql, DAEMON_EXPOSURES_KIND, "vps-1");
+          const blob = getPluginKv(sql, DAEMON_EXPOSURES_KIND, "vps-1/t3");
           return blob === null ? null : (JSON.parse(new TextDecoder().decode(blob)) as unknown);
         });
       for (let i = 0; i < 100 && (await stored()) === null; i++) await new Promise((r) => setTimeout(r, 10));
@@ -3172,19 +3232,27 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
         () =>
           daemon.messages.some(
             (message) =>
-              message.type === "access" &&
-              (message["cards"] as Array<{ cardId: string }>).some((card) => card.cardId === "t3-app"),
+              message.type === "grants" &&
+              ((message["policy"] as Record<string, unknown>)["cards"] as Array<{ cardId: string }>).some(
+                (card) => card.cardId === "t3-app",
+              ),
           ),
         "the access push of t3-app",
       );
-      const access = daemon.messages.filter((message) => message.type === "access").at(-1)!;
+      const access = daemon.messages.filter((message) => message.type === "grants").at(-1)![
+        "policy"
+      ] as Record<string, unknown>;
       const t3 = (access["cards"] as Array<{ cardId: string; audiences: Array<{ aud: string }> }>).find(
         (card) => card.cardId === "t3-app",
       );
       expect(t3?.audiences).toHaveLength(2);
       // The same list again changes nothing, so no second reconciler run is due.
       const puts = fake.calls.length;
-      daemon.send({ type: "exposures", exposures: [sock, tunnel("t3-app", "app.example.com")] });
+      daemon.send({
+        type: "exposures",
+        plugin: "t3",
+        exposures: [sock, tunnel("t3-app", "app.example.com")],
+      });
       await new Promise((resolve) => setTimeout(resolve, 50));
       expect(fake.calls.length).toBe(puts);
       // A card that goes away loses its exposure at once.
@@ -3206,7 +3274,7 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
     }
   });
 
-  it("isolates per-plugin exposure buckets and migrates pre-bucket flat rows without dropping other plugins", async () => {
+  it("isolates per-plugin exposure buckets, and a flat row from before buckets holds no hostname", async () => {
     const key = await seedWithMachine();
     await inDurable((sql) => {
       putCard(
@@ -3241,35 +3309,24 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
       }
       throw new Error(`Timed out waiting for ${what}`);
     };
-    // Start with a pre-bucket flat row holding both groceries and t3-app.
-    daemon.send({
-      type: "exposures",
-      exposures: [tunnel("groceries", "groceries.example.com"), tunnel("t3-app", "t3.example.com")],
-    });
-    await waitFor(async () => ((await readKey("vps-1"))?.length ?? 0) === 2, "flat row stored");
-    // An upgraded daemon reports only the "legacy" bucket at boot before "t3" connects:
-    // groceries moves to vps-1/legacy while t3 stays preserved in the flat row until "t3" reports.
-    // Another card in "legacy" cannot hijack t3.example.com out of the flat row.
+    // A flat `<placeId>` row from before per-plugin buckets (#355) holds no hostname.
+    await inDurable((sql) =>
+      putPluginKv(
+        sql,
+        DAEMON_EXPOSURES_KIND,
+        "vps-1",
+        new TextEncoder().encode(JSON.stringify([tunnel("t3-app", "old.example.com")])).buffer as ArrayBuffer,
+      ),
+    );
     daemon.send({
       type: "exposures",
       plugin: "legacy",
-      exposures: [tunnel("groceries", "groceries.example.com"), tunnel("groceries", "t3.example.com")],
+      exposures: [tunnel("groceries", "groceries.example.com"), tunnel("groceries", "old.example.com")],
     });
-    await waitFor(async () => ((await readKey("vps-1/legacy"))?.length ?? 0) === 1, "legacy bucket stored");
-    expect(await readKey("vps-1/legacy")).toEqual([
-      { cardId: "groceries", hostname: "groceries.example.com", service: { kind: "port", port: 3773 } },
-    ]);
-    expect(await readKey("vps-1")).toEqual([
-      { cardId: "t3-app", hostname: "t3.example.com", service: { kind: "port", port: 3773 } },
-    ]);
-    // Once "t3" reports its bucket, the old flat row becomes empty and deletes itself.
-    daemon.send({
-      type: "exposures",
-      plugin: "t3",
-      exposures: [tunnel("t3-app", "t3.example.com")],
-    });
-    await waitFor(async () => (await readKey("vps-1")) === null, "flat row pruned");
-    expect(await readKey("vps-1/t3")).toHaveLength(1);
+    await waitFor(async () => ((await readKey("vps-1/legacy"))?.length ?? 0) === 2, "legacy bucket stored");
+    daemon.send({ type: "exposures", plugin: "t3", exposures: [tunnel("t3-app", "t3.example.com")] });
+    await waitFor(async () => ((await readKey("vps-1/t3"))?.length ?? 0) === 1, "t3 bucket stored");
+    expect(await readKey("vps-1/legacy")).toHaveLength(2);
     // Reporting an empty "legacy" bucket leaves "t3" untouched.
     daemon.send({ type: "exposures", plugin: "legacy", exposures: [] });
     await waitFor(async () => (await readKey("vps-1/legacy")) === null, "legacy bucket cleared");
@@ -3280,7 +3337,7 @@ describe("plugin contract: attested sub-identities, bare plugin calls and pushes
     daemon.socket.close();
   });
 
-  it("tells a daemon of protocol 3.1 which hostnames it dropped, and that a freed one is taken now", async () => {
+  it("tells the daemon which hostnames it dropped, and that a freed one is taken now", async () => {
     const key = await seedWithMachine();
     const key2 = await addSecondMachine();
     await inDurable((sql) => {
@@ -3588,6 +3645,7 @@ describe("tunnel rules of placed cards (#348)", () => {
     });
     expect(cf.calls.filter((call) => call.op === "put" && call.kind === "tunnel_ingress")).toEqual([]);
     expect(result).toMatchObject({ settled: false, nextRetryAt: T + BACKOFF_BASE_MS });
+    expect(result.heldCards.has("money" as CardId)).toBe(true);
   });
 
   it("keeps per-plugin exposure buckets independent and exposes extra KITSHN_ZONES hostnames on the card's tunnel", async () => {
@@ -3749,6 +3807,11 @@ describe("exec ops, Passes and Sessions (#401)", () => {
     daemon.socket.addEventListener("message", (event) => {
       if (typeof event.data !== "string") return;
       const message = JSON.parse(event.data) as Message;
+      if (message.type === "grants")
+        daemon.send({
+          type: "policy-applied",
+          revision: (message["policy"] as { revision: number }).revision,
+        });
       if (!["job-start", "job-stop", "job-output", "op"].includes(message.type)) return;
       const data = reply(message);
       daemon.send(
@@ -3758,7 +3821,8 @@ describe("exec ops, Passes and Sessions (#401)", () => {
       );
     });
     daemon.send({ type: "status", version: "3.0.0", os: "linux", plugins, user });
-    await daemon.next("grants");
+    const snapshot = await daemon.next("grants");
+    daemon.send({ type: "policy-applied", revision: (snapshot["policy"] as { revision: number }).revision });
     for (let i = 0; i < 100; i++) {
       const list = (await (await send("owner", "/api/plugins")).json()) as PluginsList;
       const machine = list.machines.find((each) => each.placeId === "vps-1");
@@ -3961,6 +4025,12 @@ describe("exec ops, Passes and Sessions (#401)", () => {
         await new Promise((resolve) => setTimeout(resolve, 10));
       expect((await jobRow(grant.jobId))?.state).toBe("running");
       daemon.send({ type: "job-report", jobId: grant.jobId, event: { kind: "exit", code: 0, signal: null } });
+      expect(await daemon.next("job-ack")).toEqual({ type: "job-ack", jobId: grant.jobId });
+      const winner = await jobRow(grant.jobId);
+      const seen = daemon.messages.length;
+      daemon.send({ type: "job-report", jobId: grant.jobId, event: { kind: "exit", code: 2, signal: null } });
+      expect(await daemon.next("job-ack", seen)).toEqual({ type: "job-ack", jobId: grant.jobId });
+      expect(await jobRow(grant.jobId)).toEqual(winner);
       for (let i = 0; i < 50 && (await jobRow(grant.jobId))?.state === "running"; i++)
         await new Promise((resolve) => setTimeout(resolve, 10));
       expect(await jobRow(grant.jobId)).toMatchObject({
@@ -4180,7 +4250,10 @@ describe("exec ops, Passes and Sessions (#401)", () => {
       expect(asked.status).toBe(202);
       const askId = (asked.body as { askId?: string }).askId;
       expect(daemon.messages.some((message) => message.type === "job-start")).toBe(false);
-      expect((await approveOnce(askId)).body).toEqual({ ok: true, data: { wireId: null } });
+      expect((await approveOnce(askId)).body).toEqual({
+        ok: true,
+        data: { job: expect.stringMatching(/^Job .+ started/) },
+      });
       const started = await daemon.next("job-start");
       expect(started).toMatchObject({ spec: { kind: "run", argv: ["backup.sh"], env: {} }, wait: null });
       // The approval was the call: the same call again makes a new Ask.
@@ -4200,8 +4273,12 @@ describe("exec ops, Passes and Sessions (#401)", () => {
       }
       const refused = await approveOnce((next.body as { askId?: string }).askId);
       expect(refused.status).toBe(503);
+      // This fixture rotates the machine key on reconnect. The old approval cannot target the replacement.
       daemon = await execDaemon();
-      expect((await approveOnce((next.body as { askId?: string }).askId)).status).toBe(200);
+      expect((await approveOnce((next.body as { askId?: string }).askId)).status).toBe(403);
+      const fresh = await op("partner", "exec.run", { ...call, argv: ["other.sh"] });
+      expect(fresh.status).toBe(202);
+      expect((await approveOnce((fresh.body as { askId?: string }).askId)).status).toBe(200);
       expect(await daemon.next("job-start")).toMatchObject({ spec: { argv: ["other.sh"] } });
     } finally {
       await dropWires();
@@ -4209,6 +4286,28 @@ describe("exec ops, Passes and Sessions (#401)", () => {
     }
   });
 
+  it("preserves the approved decision without claiming a Job start after a lost acknowledgement", async () => {
+    const daemon = await execDaemon();
+    daemon.onRequest(() => new Error("private machine error"));
+    await askingWires(["exec.run"]);
+    try {
+      const asked = await op("partner", "exec.run", { cardId: "vps-1", argv: ["backup.sh"], detach: true });
+      const askId = (asked.body as { askId?: string }).askId;
+      const job = "Start unconfirmed. Check Jobs before retrying.";
+      expect((await approveOnce(askId)).body).toEqual({ ok: true, data: { job } });
+      expect((await op("partner", "ask.read", { askId })).body.data).toMatchObject({
+        state: "approved",
+        used: true,
+        job,
+        next: job,
+      });
+      expect((await approveOnce(askId)).status).not.toBe(200);
+      expect(daemon.messages.filter((m) => m.type === "job-start")).toHaveLength(1);
+    } finally {
+      await dropWires();
+      daemon.socket.close();
+    }
+  });
   it("closes the Sessions of a Job whose Wire goes away, and every Session in a lockdown", async () => {
     const daemon = await execDaemon();
     await inObject((sql) =>
@@ -4610,6 +4709,100 @@ describe("exec ops, Passes and Sessions (#401)", () => {
     }
   });
 
+  it("relays the Session of a GitHub Actions run on /deploy/session, with its OIDC token only", async () => {
+    const daemon = await execDaemon();
+    const relayed: Request[] = [];
+    const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      relayed.push(new Request(input, init));
+      return new Response("relayed");
+    });
+    const shop: VerifiedIdentity = {
+      verifier: "repo",
+      externalId: "acme/shop",
+      passkeyApp: false,
+      preview: false,
+    };
+    try {
+      await inObject(async (sql) => {
+        writeSecret(
+          sql,
+          await secretsKey(String(v3Env.KITSHN_STORES_KEY)),
+          "session-relay-token",
+          JSON.stringify({ id: "st-relay", clientId: "relay.access", clientSecret: "relay-secret" }),
+        );
+        putMember(sql, {
+          id: "repo:acme/shop",
+          kind: "leaf",
+          verifier: "repo",
+          externalId: "acme/shop",
+          body: { name: "acme/shop" },
+        });
+      });
+      const { thumbprint } = await sessionKey();
+      const grant = (
+        await op("owner", "exec.run", { cardId: "vps-1", argv: ["sh"], stdin: true, key: thumbprint })
+      ).body.data as { pass: string };
+      // The Pass of a deploy: `deploy.start` answers one to the repo that called it.
+      const hash = await passHash(grant.pass);
+      await inObject((sql) => sql.exec("UPDATE passes SET caller = 'repo:acme/shop' WHERE hash = ?", hash));
+      const path = `/deploy/session?pass=${encodeURIComponent(grant.pass)}`;
+      const upgrade = {
+        upgrade: "websocket",
+        "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==",
+        authorization: "Bearer gh-jwt",
+        cookie: "CF_Authorization=x",
+      };
+      // Access bypasses `/deploy`: a person's token or the dev identity never acts there.
+      const githubEnv = { ...v3Env, DEPLOY_OWNER_IDS: "7" };
+      expect((await worker.fetch(await request("owner", path, { headers: upgrade }), githubEnv)).status).toBe(
+        401,
+      );
+      expect((await send("dev", path, { headers: upgrade })).status).toBe(401);
+      const scopes: unknown[] = [];
+      const as =
+        (identity: VerifiedIdentity | null): Verify =>
+        async (_, scope) => {
+          scopes.push(scope);
+          return identity;
+        };
+      const stub = v3Env.KITSHN.getByName("kitshn");
+      const relay = (verify: Verify, headers: Record<string, string> = upgrade) =>
+        relaySession(new Request(`https://${HOST}${path}`, { headers }), stub, verify, "deploy");
+      expect((await relay(as(null))).status).toBe(401);
+      // H2, also for a verifier that would take a login on a deploy path.
+      expect((await relay(as({ ...shop, verifier: "person", externalId: "owner@example.com" }))).status).toBe(
+        403,
+      );
+      // Only the repo that holds the Pass gets the relay.
+      expect((await relay(as({ ...shop, externalId: "acme/other" }))).status).toBe(404);
+      expect((await relay(as(shop), { ...upgrade, origin: "https://evil.example" })).status).toBe(403);
+      // A plain GET tells the CLI why a dial would fail: here it would pass.
+      const { upgrade: _, ...plain } = upgrade;
+      expect((await relay(as(shop), plain)).status).toBe(426);
+      expect(relayed).toEqual([]);
+      expect(await (await relay(as(shop))).text()).toBe("relayed");
+      expect(scopes.every((scope) => scope === "deploy")).toBe(true);
+      const [out] = relayed;
+      expect(out?.url).toBe(
+        `https://kitshn-s-vps-1.example.com/session?pass=${encodeURIComponent(grant.pass)}`,
+      );
+      // The OIDC token and the cookie stay behind; the daemon sees the relay's own service token.
+      expect(Object.fromEntries(out!.headers)).toEqual({
+        upgrade: "websocket",
+        "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==",
+        "cf-access-client-id": "relay.access",
+        "cf-access-client-secret": "relay-secret",
+      });
+    } finally {
+      spy.mockRestore();
+      await inObject((sql) => {
+        sql.exec("DELETE FROM secrets WHERE name = 'session-relay-token'");
+        deleteMember(sql, "repo:acme/shop");
+      });
+      daemon.socket.close();
+    }
+  });
+
   it("answers the keepalive of a daemon without its message handler", async () => {
     const daemon = await execDaemon();
     try {
@@ -4827,13 +5020,8 @@ describe("exec ops, Passes and Sessions (#401)", () => {
       // A store that goes away closes the Session of its Job, and the push to the daemons still runs.
       const stored = await open(["tmp-store"], "s1");
       const seen = daemon.messages.length;
-      await inObject((sql) => {
-        sql.exec("DELETE FROM wires WHERE id = 'w-partner-tmp'");
-        sql.exec("DELETE FROM cards WHERE id = 'tmp-store'");
-      });
-      expect((await op("owner", "room.rename", { roomId: "databases", name: "Databases!" })).status).toBe(
-        200,
-      );
+      // Exercise the actual deletion. A later unrelated rename no longer invalidates the machine policy.
+      expect((await op("owner", "card.delete", { cardId: "tmp-store" })).status).toBe(200);
       expect(await daemon.next("sessions-close", seen)).toEqual({
         type: "sessions-close",
         jobIds: [stored.jobId],
@@ -5505,4 +5693,22 @@ describe("machine metrics and Compose health (protocol 4.1)", () => {
       daemon.socket.close();
     }
   });
+});
+
+it("ends direct Sessions at the transition to approval-only access and rechecks an actual approver", () => {
+  const requirement = { ...cardTarget("mac" as CardId), op: "exec.run", level: "control" } as const;
+  const gate = { caller: "alice", passkey: false, requirements: [requirement] };
+  const temporary = testWire("temporary", { card: "mac" }, "alice", { level: "control", endsAt: 60000 });
+  const ask = testWire("ask", { card: "mac" }, "alice", { level: "control", asks: "bob" });
+  const authority = testWire("authority", { card: "mac" }, "bob", { level: "control", endsAt: 90000 });
+  const graph = testWorld([temporary, ask, authority]);
+  const snapshot = (session: Parameters<typeof gatePasses>[1]) =>
+    machinePolicy(graph, 1, 120001, (t) => gatePasses(graph, session, t));
+  expect(snapshot(gate)).toMatchObject({ current: true, transitions: [{ at: 60000, value: false }] });
+  const approval = { by: "bob", approver: "bob", passkey: false, pending: [requirement] };
+  expect(snapshot({ ...gate, approval })).toMatchObject({
+    current: true,
+    transitions: [{ at: 90000, value: false }],
+  });
+  expect(gatePasses(graph, { ...gate, approval: { ...approval, pending: [] } }, 70000)).toBe(false);
 });

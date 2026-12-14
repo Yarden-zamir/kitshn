@@ -22,6 +22,12 @@ body,
   box-shadow: var(--shadow);
 }
 .brand {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
   display: inline-flex;
   align-items: center;
   gap: 7px;
@@ -29,6 +35,13 @@ body,
   font-weight: 800;
   font-size: 1.12rem;
   letter-spacing: -0.02em;
+}
+.brand:hover {
+  text-decoration: underline;
+}
+.panel-title-edit {
+  min-width: 0;
+  width: 100%;
 }
 .logo {
   width: 1.65rem;
@@ -74,8 +87,13 @@ body,
   position: relative;
   display: flex;
 }
-.stage > .map {
+.stage > .map,
+.map-host > .map {
   flex: 1;
+}
+/* The map under a view (App.tsx): no box of its own, so the map stays the flex item of the stage. */
+.map-host {
+  display: contents;
 }
 .map-message {
   display: flex;
@@ -114,6 +132,13 @@ body,
   .top-search {
     min-width: 6rem;
     max-width: none;
+    padding-inline: 5px;
+  }
+  .top-search:placeholder-shown::-webkit-search-cancel-button {
+    display: none;
+  }
+  .topbar > .grow {
+    display: none;
   }
   /* A phone shows the icon of a topbar button that has one; its aria-label keeps the name. */
   .top-label {
@@ -269,4 +294,103 @@ body,
   display: inline-flex;
   align-items: center;
   gap: 8px;
+}
+
+/* --- The five views (ViewNav.tsx) ------------------------------------------------------------------------ */
+.view-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  background: var(--raised);
+  border: var(--bw) solid var(--border);
+  border-radius: var(--r-ctl);
+}
+.view-tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  font: inherit;
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--ink);
+  background: transparent;
+  border: var(--bw) solid transparent;
+  border-radius: var(--r-tag);
+  cursor: pointer;
+  transition:
+    transform 150ms var(--spring),
+    box-shadow 150ms var(--spring);
+}
+.view-tab .icon {
+  width: 0.95rem;
+  height: 0.95rem;
+}
+.view-tab:hover:not(:disabled, [aria-current="page"]) {
+  background: var(--surface);
+  border-color: var(--hairline);
+}
+.view-tab:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 1px;
+}
+.view-tab[aria-current="page"] {
+  color: var(--accent-fg);
+  background: var(--accent);
+  border-color: var(--border);
+  box-shadow: var(--shadow-sm);
+}
+.view-tab:active:not(:disabled) {
+  transform: translate(1px, 1px);
+  box-shadow: none;
+}
+.view-tab:disabled {
+  color: var(--muted);
+  cursor: default;
+}
+.view-tab .badge {
+  position: absolute;
+  top: -8px;
+  right: -3px;
+  min-width: 1.1rem;
+  line-height: 1.1rem;
+  text-align: center;
+  border: var(--bw) solid var(--surface);
+}
+@media (min-width: 1181px) {
+  .view-tab .badge {
+    position: static;
+  }
+}
+.badge.badge-alert {
+  color: #19191b;
+  background: var(--coral);
+}
+@media (max-width: 1180px) {
+  /* A laptop keeps the icons; the label returns on a phone, where the nav has its own row. */
+  .view-tab-label {
+    display: none;
+  }
+  .view-tab {
+    padding: 4px 7px;
+  }
+}
+@media (max-width: 720px) {
+  .view-nav {
+    order: 99;
+    flex-basis: 100%;
+    justify-content: space-between;
+  }
+  .view-tab {
+    flex: 1;
+    flex-direction: column;
+    gap: 1px;
+    padding: 3px 2px;
+    font-size: 0.68rem;
+  }
+  .view-tab-label {
+    display: inline;
+  }
 }

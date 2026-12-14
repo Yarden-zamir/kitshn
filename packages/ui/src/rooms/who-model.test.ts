@@ -29,6 +29,10 @@ const snapshotOf = (graph: GraphInput): RoomsSnapshot => ({
   viewer: M("you"),
   admin: true,
   layout: EMPTY_LAYOUT,
+  recipeNeeds: {},
+  cardHealth: {},
+  cardAlerts: {},
+  siteReleases: {},
 });
 const demo = () => {
   const input = demoGraph(NOW);

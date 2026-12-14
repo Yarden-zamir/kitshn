@@ -1,5 +1,6 @@
 // The `?demo=1` fake of the panel routes. Machines and the Library come from the demo graph; jobs, push devices,
 // notifications and waiting runs are local fixtures that the actions change.
+import { demoJob } from "../rooms/demo-exec.ts";
 import {
   EVERYONE_MEMBER_ID,
   type CardId,
@@ -23,7 +24,7 @@ import {
   type HistoryItem,
   type HistoryJob,
 } from "@kitshn/core/history";
-import { PluginOpRefused } from "../lib/op.ts";
+import { PluginOpRefused } from "../lib/plugin-op.ts";
 import { cardFace } from "../rooms/face.ts";
 import { addressUrl } from "../viewers/AddressPill.tsx";
 import { demoStats } from "./demo-stats.ts";
@@ -232,6 +233,15 @@ const daemonPlugins = (external: boolean): PluginsList["machines"][number]["plug
     : []),
 ];
 
+export const demoRouteProblem = (now: number) =>
+  ({
+    kind: "worker-route",
+    key: "docs:docs.example.com",
+    state: "error",
+    error: "Cloudflare: zone example.com has no route pattern for docs.example.com (10020).",
+    retryAt: now + 10 * 60_000,
+  }) as const;
+
 export function demoPanelsSource({
   wait,
   graph,
@@ -274,21 +284,22 @@ export function demoPanelsSource({
     cardId === null ? null : ((cards().find((card) => card.id === cardId)?.placeId ?? null) as CardId | null);
   const roomOf = (cardId: string | null) =>
     cardId === null ? null : (cards().find((card) => card.id === cardId)?.roomId ?? null);
-  const historyJob = (job: Job): HistoryJob => ({
-    jobId: job.id as HistoryJob["jobId"],
-    kind: job.kind as JobKind,
-    state: job.state as HistoryJob["state"],
-    cardId: job.cardId as CardId | null,
-    placeId: placeOf(job.cardId),
-    caller: (job.callerName === "you" ? "you" : "kitshn-schedule") as MemberId,
-    callerName: job.callerName,
-    summary: job.summary,
-    exitCode: job.state === "succeeded" ? 0 : null,
-    signal: null,
-    createdAt: job.createdAt,
-    endedAt: job.state === "running" ? null : job.createdAt + 42_000,
-    progress: job.progress,
-  });
+  const historyJob = (job: Job): HistoryJob =>
+    demoJob({
+      jobId: job.id as HistoryJob["jobId"],
+      kind: job.kind as JobKind,
+      state: job.state as HistoryJob["state"],
+      cardId: job.cardId as CardId | null,
+      placeId: placeOf(job.cardId),
+      caller: (job.callerName === "you" ? "you" : "kitshn-schedule") as MemberId,
+      callerName: job.callerName,
+      summary: job.summary,
+      exitCode: job.state === "succeeded" ? 0 : null,
+      signal: null,
+      createdAt: job.createdAt,
+      endedAt: job.state === "running" ? null : job.createdAt + 42_000,
+      progress: job.progress,
+    });
   const historyItems = async (): Promise<HistoryItem[]> => {
     const runs = await cardJobs();
     const jobItems = [
@@ -336,7 +347,13 @@ export function demoPanelsSource({
     return [...jobItems, ...changeItems, ...demoHistoryAsks(now)].sort((a, b) => b.at - a.at);
   };
 
-  return {
+  const source: PanelsSource = {
+    async diagnostics() {
+      return {
+        plugins: await source.plugins(),
+        problems: cards().some((card) => card.id === "docs") ? [demoRouteProblem(now)] : [],
+      };
+    },
     async changes(cardId) {
       await wait();
       return changes(cardId);
@@ -364,10 +381,13 @@ export function demoPanelsSource({
         items: kept.slice(from, from + limit),
         next: from + limit < kept.length ? String(from + limit) : null,
         includeChanges: true,
-        counts: {
-          running: scoped.filter((item) => hasStatus(item, "running")).length,
-          failed: scoped.filter((item) => categoriesOf(item).has("failures")).length,
-        },
+        counts:
+          query.counts === false || query.before
+            ? null
+            : {
+                running: scoped.filter((item) => hasStatus(item, "running")).length,
+                failed: scoped.filter((item) => categoriesOf(item).has("failures")).length,
+              },
       };
     },
     async changeDetail(changeId): Promise<ChangeDetail> {
@@ -430,6 +450,7 @@ export function demoPanelsSource({
             connected,
             protocol: connected ? "v3" : "offline",
             version: connected ? "3.0.0" : null,
+            os: connected ? "linux x64" : null,
             plugins: connected ? daemonPlugins(card.id === "studio") : [],
           };
         });
@@ -473,6 +494,37 @@ export function demoPanelsSource({
             enabled: true,
             looks: [],
             ops: ops("plugins", "view", ["list"]),
+          },
+          // The ops of packages/edge/src/v3/plugins/proxy.ts and site.ts. A null level: the rule of the call decides.
+          {
+            name: "proxy",
+            scope: "edge",
+            enabled: true,
+            looks: ["proxy"],
+            ops: [...ops("proxy", "control", ["configure"]), ...ops("proxy", "use", ["call"])],
+          },
+          {
+            name: "site",
+            scope: "edge",
+            enabled: true,
+            looks: ["site"],
+            ops: [
+              ...ops("site", "control", ["configure"]),
+              ...ops("site", null, [
+                "deliveries",
+                "replay",
+                "rows_list",
+                "rows_mutate",
+                "sql",
+                "uploads_stats",
+                "export",
+                "import",
+                "kv_get",
+                "kv_set",
+                "kv_patch",
+                "kv_delete",
+              ]),
+            ],
           },
           {
             name: "github",
@@ -631,4 +683,5 @@ export function demoPanelsSource({
       },
     },
   };
+  return source;
 }

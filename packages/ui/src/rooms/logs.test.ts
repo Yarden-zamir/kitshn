@@ -76,6 +76,20 @@ describe("httpRoomsSource.logs", () => {
     expect(httpRoomsSource.logs(card("notes", { driver: "site", file: "notes.html" }))).toBeNull();
   });
 
+  it("reads service log lines once without opening a Session", async () => {
+    const fetch = opFetch({
+      "/op/service.logs": () => Response.json({ ok: true, data: { lines: ["started", "ready"] } }),
+    });
+    const { lines, end } = await collect(httpRoomsSource.logs(card("web", { driver: "service" }))!);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(bodyOf(fetch, "/op/service.logs")).toEqual({ cardId: "web" });
+    expect(lines.map(({ channel, text }) => [channel, text])).toEqual([
+      ["stdout", "started"],
+      ["stdout", "ready"],
+    ]);
+    expect(end.kind).toBe("done");
+  });
+
   it("opens the Session of compose.logs_live with the page key, and splits stdout and stderr into whole lines", async () => {
     const fetch = opFetch({ "/op/compose.logs_live": granted });
     const { sessions, opened } = fakeSessions();

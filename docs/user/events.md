@@ -15,6 +15,7 @@ An event is a fact about a card: a machine booted, a person logged in, a service
 | `github.tagged` | a repo card | `view` | when a tag is pushed |
 | `github.pr_synced` | a repo card | `view` | when a pull request is opened, updated or reopened |
 | `site.submitted` | an Active Site | `use` | when a visitor adds a row |
+| `app.event` | a Compose card | `view` | when its app sends a signal on its own mesh socket ([below](#signals-from-a-compose-app)) |
 | `action.failed` | any card | `control` | when an Action that starts on its own starts failing: at once on `401` or `403` of an `http` Action, else after 2 failed runs in a row ([Actions](actions.md#health-failing-and-recovered)) |
 | `action.recovered` | any card | `control` | when such an Action passes again |
 | `value.expiring` | any card | `control` | when a key with an `expiresAt` enters its warning time, and again with 24 hours left ([key details](cards.md#key-details-expiry-and-tests)) |
@@ -25,10 +26,12 @@ You need the event's level on the card, or a Wire that names `event:<type>` (`ev
 ## What runs
 
 - **A command** on a machine: a shell command line. The event is in `$KITSHN_EVENT_JSON`, with `$KITSHN_DELIVERY_ID`, `$KITSHN_ATTEMPT` and `$KITSHN_CHECKPOINT`. Exit 0 is done; any other exit runs it again later.
-- **A function of your recipe** on a machine: `async (event, ctx) => ...` in `kitshn.recipe.ts`. The machine fetches the repo (branches and tags only, so a pull request from a fork never runs) and runs the function with Bun. Return `ack()`, `retry("1m")`, `snooze("10m")` (wait without spending an attempt) or `term("reason")`; returning nothing is `ack()`. Call `ctx.heartbeat(checkpoint)` in long work: it keeps a small JSON checkpoint for the next attempt (`ctx.checkpoint`), and answers `fenced` or `canceled` when you must stop. The repo card must be linked (`github.link_repo`).
+- **A function of your recipe** on a machine: `async (event, ctx) => ...` in `kitshn.recipe.ts`. The CLI pins the function to the full Git revision of the deploy. The machine runs that code with Bun on every attempt. A later push changes the event data only. Deploy again to change the function. If no branch or tag of the linked repo holds the revision, the callback stops. Return `ack()`, `retry("1m")`, `snooze("10m")` (wait without spending an attempt) or `term("reason")`; returning nothing is `ack()`. Call `ctx.heartbeat(checkpoint)` in long work: it keeps a small JSON checkpoint for the next attempt (`ctx.checkpoint`), and answers `fenced` or `canceled` when you must stop. The repo card must be linked (`github.link_repo`).
 - **An op**, with no machine: kitshn runs `{ op, input }` as you. It may not be an op that grants access, edits the map or reads secrets (the same list as an Active Site op button). An op that needs an approval does not run.
 
 A command or a function runs on a machine of `runOn` where you hold `exec.run`. `secrets` names vault cards whose keys it gets as variables, read under your Wires each time it runs and never written to disk.
+
+For an example that checks a trusted pull request in a separate checkout, see [Optional CI Macs](ci-macs.md).
 
 ## In a recipe
 
@@ -69,7 +72,7 @@ export default defineApp(
 );
 ```
 
-`kitshn deploy` (and `kitshn apply`) keeps the subscriptions of the recipe in step, as the Member who deploys: it adds new names, changes changed ones, and removes the names that the recipe no longer holds. Each name is unique in the recipe, and `where.subject` defaults to the card of the app. Times are `30s`, `10m`, `2h` or `1d`.
+Both `kitshn deploy` and `kitshn apply` update your recipe subscriptions in one change. If a subscription fails validation or another deploy changes the set, the entire update fails. The CLI keeps subscriptions of skipped apps. Each edit cancels pending deliveries and asks active handlers of the previous version to stop. Each name is unique in the recipe, and `where.subject` defaults to the card of the app. Times are `30s`, `10m`, `2h` or `1d`.
 
 The policies: `concurrency` (`queue`, `cancel-previous` or `drop`, with `limit` and a payload `key`), `debounce`, `throttle`, `retry: { maxAttempts }` (default 4), `onLost` (what a machine that drops its run does: `wait-for-place`, `retry-elsewhere` or `fail`), `catchUp` (keep one run while every machine is offline), `startTimeout`, `timeout` (how long one run on a machine may take before the machine stops it and runs it again later: default `15m`, at most `1h`) and `notify` (`on-fail`, the default, pushes your devices when a run fails; `always` or `never`).
 
@@ -114,17 +117,49 @@ kitshn op github.set_check_run '{"cardId":"repo-1","name":"kitshn ci","headSha":
 kitshn op github.dispatch '{"cardId":"repo-1","workflow":"ci.yml","ref":"main","inputs":{"pr":"7"}}'
 ```
 
-[Check pull requests on your own machines](ci-macs.md) puts both ops together: checks on your machines, and GitHub Actions when they are offline.
-
 The App needs the permissions Checks (write) and Actions (write) for these ops, and its webhook set to `https://<your kitshn host>/join/hooks/github` with the events Push and Pull requests and a secret. Give that secret to the install script as `KITSHN_GITHUB_WEBHOOK_SECRET`. Without it, kitshn takes no GitHub webhook.
 
 ## Kernel events
 
 kitshn publishes `job.ended` when a Job of a card ends, and `site.submitted` when a visitor, an inbound webhook or `site.rows_mutate` adds a row to an Active Site on the edge. When an op handler starts a Job or adds a row, the event counts one step deeper, so a chain of handlers stops at depth 4.
 
+## Signals from a Compose app
+
+A Compose app tells kitshn that something happened, such as "a new item is in the inbox", with no key and no polling: it POSTs to its own mesh socket, `$KITSHN_MESH_SOCKET` (`/run/kitshn/mesh.sock` in every container, see [proxy cards](proxies.md#call-it-from-a-compose-container)).
+
+```sh
+curl --unix-socket "$KITSHN_MESH_SOCKET" http://unix/_kitshn/event \
+  -H "content-type: application/json" -d '{"name":"inbox.ready","data":{"items":3}}'
+```
+
+kitshn publishes it as `app.event` about the app's card, with `cardId`, `name` and `data`. The socket names the card, so an app never speaks for another card, and a `cardId` in the body is refused.
+
+- `name`: 1 to 64 of `a-z`, `0-9`, `.`, `_` and `-`. `data`: an optional JSON object of at most 4096 characters. Never put a secret in it: every subscriber with `view` on the card reads it.
+- The answer is `202` with `deliveries`, the number of subscriptions that took it. `400`, `405`, `413` and `415` refuse a bad request, `429` (with `Retry-After`) a card that sends more than 20 signals at once and more than 1 a minute after that, `503` while kitshn is unreachable or paused. kitshn keeps no signal to send later: send it again, or let the next one say the same thing.
+- Only the card's own socket takes a signal. The loopback mesh port (`4783`) never does, because any user of the machine can call it.
+
+Subscribe with `match` on the name. In the recipe of the app, `where.subject` is the app's card:
+
+```ts
+export default defineApp(
+  compose({
+    subscriptions: {
+      // An op with no machine: run the sync Action of the app each time its inbox is ready.
+      sync: subscribe({
+        on: "app.event",
+        where: { match: { name: "inbox.ready" } },
+        run: { op: "action.run", input: { cardId: "groceries", action: "sync", detach: true } },
+      }),
+    },
+  }),
+);
+```
+
 ## In the map
 
-The panel of a card has an Events section: the subscriptions about the card or its Room, what each runs and where, and the deliveries of the card's events with their state (`pending`, `running`, `succeeded`, `failed`, `dead`, `canceled`, `dropped`), attempts and error. A subscriber replays a delivery that ended; you cancel one that is open, and delete a subscription that you made or whose card you control. Only its subscriber sees a command.
+The panel of a card has an Events section: the subscriptions about the card or its Room, what each runs and where, and the deliveries of the card's events with their state (`pending`, `running`, `succeeded`, `failed`, `dead`, `canceled`, `dropped`), attempts and error. You can cancel open work. The subscriber can replay a failed, dead, canceled or dropped delivery of the current version after its handler stops. You can delete a subscription that you own or whose card you control. Only its subscriber sees a command.
+
+Use `kitshn op deliveries.list` to see earlier versions and retired deliveries for seven days. Each execution lists its attempt, owner, target, times and outcome. A canceled delivery accepts no more work. An execution with state `stopping` still awaits confirmation. When the row budget runs out, kitshn resumes due work at midnight UTC.
 
 ## Offline
 

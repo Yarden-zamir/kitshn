@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { AccessTable, GrantTable } from "./grants.ts";
@@ -502,17 +502,16 @@ describe("ports plugin (K-2005)", () => {
     const fake = fakeRunner();
     const grants = new GrantTable();
     grants.replace([{ cardId: C("mc"), public: false, rows: [] }], "h");
-    const host = new PluginHost([
-      portsPlugin({
-        data,
-        runner: fake.runner,
-        grants,
-        publicAddresses: async () => ({ v4: "203.0.113.7", v6: "2001:db8::7" }),
-        log: () => {},
-      }),
-    ]);
+    const ports = portsPlugin({
+      data,
+      runner: fake.runner,
+      grants,
+      publicAddresses: async () => ({ v4: "203.0.113.7", v6: "2001:db8::7" }),
+      log: () => {},
+    });
+    const host = new PluginHost([ports]);
     const lastScript = () => fake.calls.at(-1)?.options?.stdin ?? "";
-    return { host, grants, lastScript, fake };
+    return { host, grants, lastScript, fake, ports };
   }
 
   it("declares A, AAAA and SRV records and gates the port", async () => {
@@ -533,23 +532,37 @@ describe("ports plugin (K-2005)", () => {
   });
 
   it("opens a door for a person's address, times it out in nftables, and needs none on a public card", async () => {
-    const { host, grants, lastScript, fake } = setup();
+    const { host, grants, lastScript, fake, ports } = setup();
+    grants.replace(
+      [
+        {
+          cardId: C("mc"),
+          public: false,
+          rows: [{ ...owner, verifier: "person", level: "use", needsPasskey: false }],
+        },
+      ],
+      "h1",
+      [],
+      Date.now() + 120000,
+    );
     await host.call("ports.set", at("mc", minecraft));
     expect(await host.call("ports.open_door", at("mc", { ip: "198.51.100.4" }))).toEqual({
       open: true,
       door: true,
       seconds: DOOR_SECONDS,
     });
-    expect(lastScript()).toContain(`elements = { 198.51.100.4 timeout ${DOOR_SECONDS}s }`);
+    expect(lastScript()).toMatch(/198.51.100.4 timeout 1[012]\d{4}ms/);
     await expect(host.call("ports.open_door", at("mc", { ip: "nope" }))).rejects.toThrow("not an IP address");
     const token: Caller = { ...owner, verifier: "token" };
     await expect(host.call("ports.open_door", at("mc", { ip: "198.51.100.4" }, token))).rejects.toThrow(
       "only a person",
     );
     const runs = fake.calls.length;
-    grants.replace([{ cardId: C("mc"), public: true, rows: [] }], "h2");
+    grants.replace([{ cardId: C("mc"), public: true, rows: [] }], "h2", [], Date.now() + 60000);
+    await ports.syncDoors();
     expect(fake.calls.length).toBe(runs + 1);
-    expect(lastScript()).not.toContain("dport 25565");
+    expect(lastScript()).toContain("dport @public0 accept");
+    expect(lastScript()).toContain("dport 25565 drop");
     expect(await host.call("ports.open_door", at("mc", { ip: "198.51.100.5" }))).toEqual({
       open: true,
       door: false,
@@ -661,7 +674,17 @@ describe("validateTarGz", () => {
       yield new TextEncoder().encode('{"env":{}}\n');
       for (let i = 0; i < 4; i++) yield new Uint8Array(1024);
     })();
-    await expect(receiveBundle(stdin, archive, 3000)).rejects.toThrow("larger than 3000 bytes");
+    await expect(receiveBundle(stdin, archive, { maxBytes: 3000 })).rejects.toThrow("larger than 3000 bytes");
+  });
+
+  it("gives up on a client that stops sending, and deletes the partial bundle", async () => {
+    const archive = join(tempFolder(), "idle.tar.gz");
+    const stdin = (async function* () {
+      yield new TextEncoder().encode('{"env":{}}\nabc');
+      await new Promise(() => {});
+    })();
+    await expect(receiveBundle(stdin, archive, { idleMs: 20 })).rejects.toThrow("sent no bundle bytes");
+    expect(existsSync(archive)).toBe(false);
   });
 });
 

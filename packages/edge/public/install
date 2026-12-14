@@ -36,9 +36,39 @@ die() {
   exit 1
 }
 
+# install_hint PACKAGE...: the command that installs the packages with the package manager of this machine.
+install_hint() {
+  sudo=sudo
+  [ "$(id -u 2>/dev/null)" != 0 ] || sudo=""
+  for manager in apt-get dnf yum pacman apk zypper brew; do
+    command -v "$manager" >/dev/null 2>&1 || continue
+    case $manager in
+    apt-get) say "  ${sudo:+$sudo }apt-get update && ${sudo:+$sudo }apt-get install -y $*" ;;
+    dnf | yum) say "  ${sudo:+$sudo }$manager install -y $*" ;;
+    pacman) say "  ${sudo:+$sudo }pacman -S --noconfirm $*" ;;
+    apk) say "  ${sudo:+$sudo }apk add $*" ;;
+    zypper) say "  ${sudo:+$sudo }zypper install -y $*" ;;
+    brew) say "  brew install $*" ;;
+    esac
+    return 0
+  done
+  say "  with the package manager of this system: $*"
+}
+
+missing=""
+packages=""
 for tool in curl jq tar base64; do
-  command -v "$tool" >/dev/null 2>&1 || die "this script needs $tool. Install it and run the script again."
+  command -v "$tool" >/dev/null 2>&1 && continue
+  missing="${missing:+$missing, }$tool"
+  # base64 comes with coreutils; the other tools have packages of their own name.
+  case $tool in base64) package=coreutils ;; *) package=$tool ;; esac
+  packages="${packages:+$packages }$package"
 done
+[ -z "$missing" ] || die "this script needs $missing. Install them, then run the script again:
+$(
+  # shellcheck disable=SC2086 # one word per package
+  install_hint $packages
+)"
 [ -n "${CLOUDFLARE_API_TOKEN:-}" ] || die "set CLOUDFLARE_API_TOKEN. Make a token with this link, and give its Zone permissions all zones of the account: $TOKEN_LINK"
 [ -n "${KITSHN_HOST:-}" ] || die "set KITSHN_HOST to the admin address, for example kitshn.example.com."
 [ -n "${KITSHN_OWNER_EMAILS:-}" ] || die "set KITSHN_OWNER_EMAILS to your email (a comma-separated list for more)."
@@ -131,7 +161,15 @@ if [ "$TOKEN_KIND" = account ]; then
 fi
 [ "$TOKEN_STATUS" = active ] || die "the API token is $TOKEN_STATUS, not active."
 NEED='"Zone > Zone > Read"'
-zones=$(api GET "/zones?account.id=$ACCOUNT&per_page=50")
+# Every zone of the account, page by page: Cloudflare gives at most 50 a page.
+zones='[]'
+zone_page=1
+while :; do
+  zone_batch=$(api GET "/zones?account.id=$ACCOUNT&per_page=50&page=$zone_page")
+  zones=$(printf '%s\n%s' "$zones" "$zone_batch" | jq -cs 'add')
+  [ "$zone_page" -lt "$(jq -r '.result_info.total_pages // 1' "$WORK/out")" ] || break
+  zone_page=$((zone_page + 1))
+done
 ZONE=$(printf '%s' "$zones" | jq -r --arg host "$KITSHN_HOST" \
   '[.[] | . as $z | select($z.name == $host or ($host | endswith("." + $z.name)))] | sort_by(.name | length) | last | .id // empty')
 [ -n "$ZONE" ] || die "no zone of this account contains $KITSHN_HOST. Add the domain to Cloudflare first (K-1111)."
@@ -248,7 +286,9 @@ app() {
       ;;
     *) die "the Access application \"$name\" already covers $1. kitshn does not change it. Remove it or pick another KITSHN_HOST." ;;
     esac
-    printf '%s' "$found" | jq -r .aud
+    aud=$(printf '%s' "$found" | jq -r '.aud // empty')
+    [ -n "$aud" ] || die "the Access application \"$name\" on $1 has no audience tag."
+    printf '%s' "$aud"
     return
   fi
   fields=${6:-}
@@ -260,7 +300,9 @@ app() {
       + (if $page == "" then {} else {custom_pages:[$page]} end) + $fields')
   created=$(api POST "/accounts/$ACCOUNT/access/apps" "$body")
   changed "created the application \"$2\" on $1" >&2
-  printf '%s' "$created" | jq -r .aud
+  aud=$(printf '%s' "$created" | jq -r '.aud // empty')
+  [ -n "$aud" ] || die "Cloudflare made the Access application \"$2\" on $1 with no audience tag."
+  printf '%s' "$aud"
 }
 # After the first run the Worker owns the admin application and the Owner policy, and it may rename
 # the policy with the circle. So the script makes the Owner policy only with a new admin application.
@@ -409,19 +451,25 @@ with_old() {
     printf 'warning: no kitshn application covers %s%s, so only the new host takes this path (K-1209).\n' "$KITSHN_OLD_HOST" "$2" >&2
   if [ -n "$old" ] && [ "$old" != "$1" ]; then printf '%s,%s' "$1" "$old"; else printf '%s' "$1"; fi
 }
-ADMIN_AUD=$(with_old "$(app "$KITSHN_HOST" "kitshn admin" 24h "${owner_policy:+$owner_policy }$machines_policy")" "")
+# Each tag goes into a variable of its own first: a failed `app` in an argument of `with_old` would not stop the run
+# (set -e skips a command substitution inside an argument), and the Worker would deploy with an empty audience tag.
+tag=$(app "$KITSHN_HOST" "kitshn admin" 24h "${owner_policy:+$owner_policy }$machines_policy")
+ADMIN_AUD=$(with_old "$tag" "")
 app "$KITSHN_HOST/install" "kitshn install (public)" 24h "$public_policy" >/dev/null
 # K-602: the join script and the join code exchange. The one-time code protects the exchange.
 app "$KITSHN_HOST/join" "kitshn join (public)" 24h "$public_policy" >/dev/null
 # K-811: GitHub Actions deploys here; the Worker checks its OIDC token.
 app "$KITSHN_HOST/deploy" "kitshn deploy (public)" 24h "$public_policy" >/dev/null
 # The Worker makes the application of /ask itself, from the people of the circles, so no stranger takes a seat (K-111).
-CONNECT_AUD=$(with_old "$(app "$KITSHN_HOST/connect" "kitshn connect" 24h "$machines_policy" "$(page login)")" /connect)
+tag=$(app "$KITSHN_HOST/connect" "kitshn connect" 24h "$machines_policy" "$(page login)")
+CONNECT_AUD=$(with_old "$tag" /connect)
 # K-718: agent keys reach /agent with their service token; the Worker decides what each key may do.
-AGENT_AUD=$(with_old "$(app "$KITSHN_HOST/agent" "kitshn agent keys" 24h "$machines_policy" "$(page login)")" /agent)
+tag=$(app "$KITSHN_HOST/agent" "kitshn agent keys" 24h "$machines_policy" "$(page login)")
+AGENT_AUD=$(with_old "$tag" /agent)
 # K-1601: phones and desktop apps read their machines on /device/machines with their service token (pairing runs on the
 # public /join/device route); the Worker decides what each token opens. An application of a kitshn 2 run stays as it is.
-DEVICE_AUD=$(with_old "$(app "$KITSHN_HOST/device" "kitshn devices" 24h "$machines_policy" "$(page login)")" /device)
+tag=$(app "$KITSHN_HOST/device" "kitshn devices" 24h "$machines_policy" "$(page login)")
+DEVICE_AUD=$(with_old "$tag" /device)
 # K-1504, K-1723: the passkey ops (Resume, answers, join codes) post to /op/passkey and need a fresh passkey: a 10-minute
 # application and MFA session for the owner emails. It has no machines policy, because only people prove a passkey.
 # Its cookie stays on its path, so the admin application's cookie of the whole host does not replace it.
@@ -431,7 +479,8 @@ DEVICE_AUD=$(with_old "$(app "$KITSHN_HOST/device" "kitshn devices" 24h "$machin
 fresh_rules=$(printf '%s' "$KITSHN_OWNER_EMAILS" | jq -Rc 'split(",") | map(gsub("^\\s+|\\s+$"; "") | select(length > 0) | {email: {email: .}})')
 fresh_policy=$(policy "kitshn fresh passkey" "$(jq -nc --argjson include "$fresh_rules" \
   '{name:"kitshn fresh passkey",decision:"allow",include:$include,require:[],exclude:[],mfa_config:{allowed_authenticators:["biometrics","security_key"],session_duration:"10m"}}')")
-PASSKEY_AUD=$(with_old "$(app "$KITSHN_HOST/op/passkey" "kitshn passkey" 10m "$fresh_policy" "$(page chef)" '{"path_cookie_attribute":true}')" /op/passkey)
+tag=$(app "$KITSHN_HOST/op/passkey" "kitshn passkey" 10m "$fresh_policy" "$(page chef)" '{"path_cookie_attribute":true}')
+PASSKEY_AUD=$(with_old "$tag" /op/passkey)
 # K-1004: pages and files have no Access application on the whole host; the Worker checks the shares.
 # Only the login paths have one. The Worker gives them the policies of the circles that may log in, so
 # the script makes them with the machines policy only (the passkey paths with none) and never changes
@@ -544,8 +593,8 @@ case "$migration_tag" in
 esac
 # binding_type NAME: the type of the binding NAME of the running Worker, or nothing.
 binding_type() { printf '%s' "$settings" | jq -r --arg n "$1" '[.bindings[]? | select(.name == $n) | .type][0] // empty'; }
-# The upload keeps the secret_text bindings, and an operator may set the variables below as secrets
-# (docs/v3/migration.md). A plain_text binding of the same name would clash, so bind updates such a secret instead.
+# The upload keeps the secret_text bindings, and an operator may set the variables below as secrets.
+# A plain_text binding of the same name would clash, so bind updates such a secret instead.
 PLAIN='[]'
 SECRET_UPDATES='[]'
 # bind NAME VALUE: the variable NAME of the Worker, as plain_text or as an update of its secret.
@@ -572,8 +621,8 @@ switch() {
     fi
   fi
 }
-# A new install turns the reconciler on. A Worker of an older run without the variable keeps it off, because
-# docs/v3/migration.md turns it on only after every daemon runs v3.
+# A new install turns the reconciler on. An existing Worker without the variable keeps it off so an operator can
+# turn it on explicitly.
 reconcile_default=""
 [ "$settings" != "{}" ] || reconcile_default=1
 switch KITSHN_V3_RECONCILE "${KITSHN_V3_RECONCILE+set}" "${KITSHN_V3_RECONCILE:-}" "$reconcile_default"

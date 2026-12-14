@@ -29,6 +29,10 @@ function setup(props: Partial<JoinDialogProps> = {}) {
     viewer: "you" as MemberId,
     admin: true,
     layout: EMPTY_LAYOUT,
+    recipeNeeds: {},
+    cardHealth: {},
+    cardAlerts: {},
+    siteReleases: {},
   };
   const run = vi.fn(
     async () =>

@@ -1,11 +1,13 @@
 import { buildGraph, type AskId, type CardId, type RoomId } from "@kitshn/core/client";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { OpTransportError } from "../lib/op.ts";
+import type { AskSource } from "../ask/source.ts";
 import type { AskView } from "../ask/model.ts";
 import { demoMoveAsks } from "../ask/demo.ts";
 import { demoGraph } from "./demo.ts";
 import { layoutRoomsFrom } from "./model.ts";
-import { connectorPath, placeMoves } from "./PendingMoves.tsx";
-import { ghostCounts, moveInput, pendingMoves } from "./pending-moves.ts";
+import { answerMove, connectorPath, itemBox, placeMoves } from "./PendingMoves.tsx";
+import { flightMoves, ghostCounts, moveInput, pendingMoves } from "./pending-moves.ts";
 
 const NOW = Date.UTC(2026, 11, 1, 12, 0, 0);
 const graph = buildGraph(demoGraph(NOW));
@@ -58,7 +60,7 @@ describe("pendingMoves", () => {
       'card.move {"cardId":"docs","toRoomId":"media"}',
     );
     const moves = pendingMoves(graph, [docs, intoMedia], [], NOW);
-    expect([...ghostCounts(moves)]).toEqual([["home-lab" as RoomId, 2]]);
+    expect([...ghostCounts(moves)]).toEqual([["home-lab" as RoomId, { count: 2, bottom: 0 }]]);
   });
 });
 
@@ -81,6 +83,63 @@ describe("placeMoves", () => {
     ]);
   });
 
+  it("puts a dropped card's ghost in a free dropped slot, falls back below the grid when occupied, and never overlaps unslotted ghosts", () => {
+    const docsCard = graph.cards.get("docs" as CardId);
+    const notesCard = graph.cards.get("notes" as CardId);
+    if (!docsCard || !notesCard) throw new Error("no demo cards");
+    const plain = layoutRoomsFrom(graph, {}, {});
+    const plainHome = plain.find((box) => box.room.id === "home-lab");
+    if (!plainHome) throw new Error("no Home lab");
+    // Find a genuinely free cell inside Home lab's existing grid, and an occupied one.
+    const freeSlot = (() => {
+      for (let row = 0; row < plainHome.rows; row += 1)
+        for (let col = 0; col < plainHome.cols; col += 1)
+          if (
+            !plainHome.items.some(
+              ({ rect }) =>
+                col >= rect.col && col < rect.col + rect.w && row >= rect.row && row < rect.row + rect.h,
+            )
+          )
+            return { col, row, w: 1, h: 1 };
+      throw new Error("no free slot in Home lab");
+    })();
+    const occupiedSlot = { col: plainHome.items[0]!.rect.col, row: plainHome.items[0]!.rect.row, w: 1, h: 1 };
+    let id = 0;
+    const flight = (cardId: CardId, slot?: { col: number; row: number; w: number; h: number }) => ({
+      id: (id += 1),
+      steps: [{ kind: "card.move" as const, cardId, toRoomId: "home-lab" as RoomId, slot }],
+      passkey: true,
+      created: [],
+    });
+    const inside = flightMoves(graph, [flight(docsCard.id, freeSlot)]);
+    const boxes = layoutRoomsFrom(graph, {}, {}, ghostCounts(inside));
+    const home = boxes.find((box) => box.room.id === "home-lab");
+    if (!home) throw new Error("no Home lab");
+    // A free slot inside the grid: no extra row, so the Room does not bounce.
+    expect(home.height).toBe(plainHome.height);
+    const { places, extraRows } = placeMoves(graph, boxes, inside);
+    expect(extraRows.has("home-lab" as RoomId)).toBe(false);
+    expect(places[0]?.ghost).toEqual(itemBox(home, freeSlot));
+
+    // An occupied slot falls back below the grid instead of covering the existing tile.
+    const occupied = flightMoves(graph, [flight(docsCard.id, occupiedSlot)]);
+    const occPlaced = placeMoves(graph, plain, occupied);
+    expect(occPlaced.extraRows.get("home-lab" as RoomId)).toBe(1);
+    expect(occPlaced.places[0]?.ghost.y).toBeGreaterThanOrEqual(
+      itemBox(plainHome, { col: 0, row: plainHome.rows, w: 1, h: 1 }).y,
+    );
+
+    // A slotted ghost below the grid + an unslotted ghost in the same Room must never overlap.
+    const mixed = flightMoves(graph, [
+      flight(docsCard.id, { col: 0, row: plainHome.rows, w: 1, h: 1 }),
+      flight(notesCard.id),
+    ]);
+    const mixedBoxes = layoutRoomsFrom(graph, {}, {}, ghostCounts(mixed));
+    const mixedPlaced = placeMoves(graph, mixedBoxes, mixed);
+    expect(mixedPlaced.extraRows.get("home-lab" as RoomId)).toBe(2);
+    expect(mixedPlaced.places[0]?.ghost).not.toEqual(mixedPlaced.places[1]?.ghost);
+  });
+
   it("bends the connector along the axis where the boxes are farther apart", () => {
     const from = { x: 0, y: 0, width: 100, height: 50 };
     expect(connectorPath(from, { x: 400, y: 0, width: 100, height: 50 })).toBe(
@@ -88,6 +147,47 @@ describe("placeMoves", () => {
     );
     expect(connectorPath(from, { x: 0, y: 400, width: 100, height: 50 })).toBe(
       "M 50 50 C 50 225, 50 225, 50 400",
+    );
+  });
+});
+
+describe("answerMove", () => {
+  const [move] = pendingMoves(graph, [docs], [], NOW);
+  if (!move) throw new Error("no pending move");
+  const keyed = { ...move, ask: { ...move.ask, needsPasskey: true } };
+  const sourceWith = (preparePasskey: AskSource["preparePasskey"]) => {
+    const answer = vi.fn<AskSource["answer"]>(async () => ({ ok: true, data: {} }) as never);
+    return { answer, source: { answer, preparePasskey } as unknown as AskSource };
+  };
+
+  it("opens the passkey login on the click of an approval that needs it, before it sends", async () => {
+    let finish: () => void = () => {};
+    const login = new Promise<void>((resolve) => (finish = resolve));
+    const prepare = vi.fn(() => login);
+    const { answer, source } = sourceWith(prepare);
+    const done = answerMove(source, keyed, true);
+    expect(prepare).toHaveBeenCalledTimes(1);
+    expect(answer).not.toHaveBeenCalled();
+    finish();
+    expect(await done).toMatch(/^Approved the move of /);
+    expect(answer).toHaveBeenCalledWith(expect.objectContaining({ answer: "approve" }), {
+      passkey: true,
+      keepalive: false,
+    });
+  });
+
+  it("sends nothing when the passkey login is cancelled, and opens no login for a deny", async () => {
+    const prepare = vi.fn(() => Promise.reject(new OpTransportError(401, "Passkey confirmation cancelled.")));
+    const { answer, source } = sourceWith(prepare);
+    expect(await answerMove(source, keyed, true)).toBe(
+      "Could not answer the Ask: Passkey confirmation cancelled.",
+    );
+    expect(answer).not.toHaveBeenCalled();
+    await answerMove(source, keyed, false);
+    expect(prepare).toHaveBeenCalledTimes(1);
+    expect(answer).toHaveBeenCalledWith(
+      { askId: move.ask.id, answer: "deny" },
+      { passkey: false, keepalive: false },
     );
   });
 });

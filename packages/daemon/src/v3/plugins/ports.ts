@@ -2,7 +2,6 @@
 // records as a `dns` exposure, and keeps per-person nftables doors (K-2005): a public card needs no door; otherwise a
 // person with reach opens a door for their address, which the kernel's nftables set times out on its own.
 import type { CardId } from "@kitshn/core/client";
-import { Schema } from "effect";
 import { isIP } from "node:net";
 import { join } from "node:path";
 import type { BackupHook } from "../backup.ts";
@@ -10,37 +9,18 @@ import type { GrantTable } from "../grants.ts";
 import type { MachinePlugin } from "../plugin.ts";
 import type { DnsRecord, Exposure } from "../protocol.ts";
 import { type Argv, type Runner, must } from "../run.ts";
-import { Command, Hostname, Port, Text, cardOf, decode, readJson, writeJson } from "./common.ts";
+import { cardOf, decode, readJson, writeJson } from "./common.ts";
+import { SetInput, DoorInput } from "../driver-contracts.ts";
 
 /** The nftables table of the doors. kitshn changes no other table. */
 export const DOORS_TABLE = "kitshn_doors";
 /** A door stays open this long after a person opened it. */
 export const DOOR_SECONDS = 12 * 3600;
 
-const SetInput = Schema.Struct({
-  hostname: Hostname,
-  port: Port,
-  protocol: Schema.Literals(["tcp", "udp"]),
-  /** The SRV service name, such as `minecraft`; null for no SRV record. */
-  srv: Schema.NullOr(Schema.String.check(Schema.isPattern(/^[a-z0-9-]{1,32}$/))),
-  /** Capability 7: a world folder and optional commands, such as `rcon save-off` and `save-on`. */
-  backup: Schema.NullOr(
-    Schema.Struct({
-      folder: Text,
-      dump: Schema.NullOr(Command),
-      quiesce: Schema.NullOr(Command),
-      resume: Schema.NullOr(Command),
-      stop: Schema.NullOr(Command),
-      start: Schema.NullOr(Command),
-    }),
-  ),
-});
 type PortCard = typeof SetInput.Type & {
   readonly cardId: CardId;
   readonly addresses: { readonly v4: string | null; readonly v6: string | null };
 };
-
-const DoorInput = Schema.Struct({ ip: Text });
 
 export interface PublicAddresses {
   readonly v4: string | null;
@@ -63,6 +43,8 @@ export interface PortsOptions {
 export interface Door {
   readonly cardId: CardId;
   readonly ip: string;
+  readonly externalId: string;
+  readonly expiresAt: number;
 }
 
 const asCommand = (command: readonly string[] | null) => (command ? (command as unknown as Argv) : undefined);
@@ -84,24 +66,34 @@ export function dnsRecords(card: PortCard): DnsRecord[] {
 
 /**
  * The whole doors table as one nft script: it replaces the table in one transaction. A gated port accepts only the
- * addresses in its sets and drops the rest; a public port gets no rule. Each door times out in the kernel.
+ * addresses in its sets and drops the rest; a public port has a timed allow rule. Each door times out in the kernel.
  */
 export function doorsScript(
   cards: readonly PortCard[],
   doors: readonly Door[],
   isPublic: (cardId: CardId) => boolean,
+  until: number,
+  now: number,
 ) {
   const sets: string[] = [];
   const rules: string[] = [];
   cards.forEach((card, index) => {
-    if (isPublic(card.cardId)) return;
+    if (isPublic(card.cardId) && until > now) {
+      sets.push(
+        `  set public${index} { type inet_service; flags timeout; elements = { ${card.port} timeout ${until - now}ms }; }`,
+      );
+      rules.push(
+        `    ${card.protocol} dport @public${index} accept`,
+        `    ${card.protocol} dport ${card.port} drop`,
+      );
+      return;
+    }
     const mine = doors.filter((door) => door.cardId === card.cardId);
     for (const family of ["v4", "v6"] as const) {
-      const ips = mine.filter((door) => isIP(door.ip) === (family === "v4" ? 4 : 6)).map((door) => door.ip);
-      const elements =
-        ips.length > 0
-          ? ` elements = { ${ips.map((ip) => `${ip} timeout ${DOOR_SECONDS}s`).join(", ")} };`
-          : "";
+      const ips = mine
+        .filter((door) => isIP(door.ip) === (family === "v4" ? 4 : 6))
+        .map((door) => `${door.ip} timeout ${Math.min(door.expiresAt, until) - now}ms`);
+      const elements = ips.length > 0 ? ` elements = { ${ips.join(", ")} };` : "";
       sets.push(
         `  set door${index}_${family} { type ${family === "v4" ? "ipv4_addr" : "ipv6_addr"}; flags timeout;${elements} }`,
       );
@@ -126,7 +118,7 @@ export function doorsScript(
   ].join("\n");
 }
 
-export function portsPlugin(options: PortsOptions): MachinePlugin {
+export function portsPlugin(options: PortsOptions): MachinePlugin & { syncDoors: () => Promise<void> } {
   const { data, runner, grants } = options;
   const cardsFile = join(data, "ports.json");
   const doorsFile = join(data, "doors.json");
@@ -134,16 +126,37 @@ export function portsPlugin(options: PortsOptions): MachinePlugin {
   const doors = () => readJson<Door[]>(doorsFile, []);
   const doorsCommand: Argv = options.doorsCommand ?? ["sudo", "-n", "nft", "-f", "-"];
   const isPublic = (cardId: CardId) => grants.get(cardId)?.public ?? false;
-  const apply = (nextCards: readonly PortCard[], nextDoors: readonly Door[]) =>
-    must(runner, "nft", doorsCommand, { stdin: doorsScript(nextCards, nextDoors, isPublic) });
-  // A card that turns public or private changes its rule at once (K-2005).
-  grants.onChange((changed) => {
-    const all = cards();
-    if (all.some((card) => changed.includes(card.cardId)))
-      apply(all, doors()).catch((error: unknown) =>
-        options.log(`the doors of port cards did not change: ${String(error)}`),
-      );
-  });
+  const authorized = (door: Door) =>
+    grants.check(door.cardId, { verifier: "person", externalId: door.externalId, passkey: false }, "use")
+      .allowed;
+  const live = (entries: readonly Door[], now: number) =>
+    entries.filter((door) => door.expiresAt > now && grants.validUntil > now && authorized(door));
+  const apply = async (nextCards: readonly PortCard[], nextDoors: readonly Door[]) => {
+    const now = grants.policyTime();
+    const until = Math.min(grants.validUntil, now + DOOR_SECONDS * 1000);
+    await must(runner, "nft", doorsCommand, {
+      stdin: doorsScript(nextCards, live(nextDoors, now), isPublic, until, now),
+    });
+  };
+  let tail = Promise.resolve();
+  function serialize<T>(task: () => Promise<T>) {
+    const run = tail.then(task);
+    tail = run.then(
+      () => {},
+      () => {},
+    );
+    return run;
+  }
+  function syncDoors() {
+    return serialize(async () => {
+      const all = cards();
+      if (all.length === 0) return;
+      const before = doors();
+      const next = live(before, grants.policyTime());
+      await apply(all, next);
+      if (next.length !== before.length) writeJson(doorsFile, next);
+    });
+  }
   const find = (cardId: CardId) => {
     const card = cards().find((candidate) => candidate.cardId === cardId);
     if (card === undefined) throw new Error(`${cardId} is not a port card of this machine`);
@@ -152,6 +165,7 @@ export function portsPlugin(options: PortsOptions): MachinePlugin {
 
   return {
     name: "ports",
+    syncDoors,
     capability: { workload: ["port"] },
     version: "3.0.0",
     exposures: (): Exposure[] =>
@@ -163,14 +177,16 @@ export function portsPlugin(options: PortsOptions): MachinePlugin {
         async run(context) {
           const cardId = cardOf(context, "ports.set");
           const input = decode(SetInput, context.input);
-          const next = [
-            ...cards().filter((card) => card.cardId !== cardId),
-            { ...input, cardId, addresses: await options.publicAddresses() },
-          ];
-          // The firewall changes before the record, so a failed nft run leaves the old state everywhere.
-          await apply(next, doors());
-          writeJson(cardsFile, next);
-          return { records: dnsRecords(next.at(-1)!) };
+          const addresses = await options.publicAddresses();
+          return serialize(async () => {
+            const next = [
+              ...cards().filter((card) => card.cardId !== cardId),
+              { ...input, cardId, addresses },
+            ];
+            await apply(next, doors());
+            writeJson(cardsFile, next);
+            return { records: dnsRecords(next.at(-1)!) };
+          });
         },
       },
       /** K-2005: the Worker ran the rule; a door is for a person, at the address that their browser came from. */
@@ -184,12 +200,19 @@ export function portsPlugin(options: PortsOptions): MachinePlugin {
           if (context.caller.verifier !== "person") throw new Error("only a person opens a door (K-2005)");
           find(cardId);
           if (isPublic(cardId)) return { open: true, door: false };
-          const next = [
-            ...doors().filter((door) => !(door.cardId === cardId && door.ip === ip)),
-            { cardId, ip },
-          ];
-          await apply(cards(), next);
-          writeJson(doorsFile, next);
+          const door = {
+            cardId,
+            ip,
+            externalId: context.caller.externalId,
+            expiresAt: grants.policyTime() + DOOR_SECONDS * 1000,
+          };
+          await serialize(async () => {
+            find(cardId);
+            if (!authorized(door)) throw new Error("This door needs a current use grant.");
+            const next = [...doors().filter((door) => !(door.cardId === cardId && door.ip === ip)), door];
+            await apply(cards(), next);
+            writeJson(doorsFile, next);
+          });
           return { open: true, door: true, seconds: DOOR_SECONDS };
         },
       },
@@ -200,11 +223,13 @@ export function portsPlugin(options: PortsOptions): MachinePlugin {
         async run(context) {
           const cardId = cardOf(context, "ports.remove");
           find(cardId);
-          const nextCards = cards().filter((card) => card.cardId !== cardId);
-          const nextDoors = doors().filter((door) => door.cardId !== cardId);
-          await apply(nextCards, nextDoors);
-          writeJson(cardsFile, nextCards);
-          writeJson(doorsFile, nextDoors);
+          await serialize(async () => {
+            const nextCards = cards().filter((card) => card.cardId !== cardId);
+            const nextDoors = doors().filter((door) => door.cardId !== cardId);
+            await apply(nextCards, nextDoors);
+            writeJson(cardsFile, nextCards);
+            writeJson(doorsFile, nextDoors);
+          });
           return null;
         },
       },

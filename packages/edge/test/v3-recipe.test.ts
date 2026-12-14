@@ -499,8 +499,8 @@ describe("typed env: stores.check, stores.env and the bindings of the map (K-808
   });
 });
 
-/** The `recipeNeeds` of `GET /api/state` for `who`; fails the test when the route does not answer 200. */
-async function stateNeeds(object: string, who: Identity): Promise<unknown> {
+/** The recipe fields of `GET /api/state` for `who`; fails the test when the route does not answer 200. */
+async function stateRecipes(object: string, who: Identity) {
   const response = await worker.fetch(
     new Request("https://kit.example.com/api/state", {
       headers: {
@@ -511,7 +511,7 @@ async function stateNeeds(object: string, who: Identity): Promise<unknown> {
     testEnv,
   );
   expect(response.status).toBe(200);
-  return ((await response.json()) as { recipeNeeds: unknown }).recipeNeeds;
+  return (await response.json()) as { recipeNeeds: unknown; recipeCards?: string[] };
 }
 
 describe("stored compiled recipes (K-803)", () => {
@@ -649,7 +649,21 @@ describe("stored compiled recipes (K-803)", () => {
       apps: { app: { ...app, needs: { apps: ["docs", "api", "later"] } }, docs: app, api: app, later: app },
       cards: { app: "web", docs: "docs", api: "api" },
     });
-    const needsOf = (who: Identity) => stateNeeds(object, who);
+    await inDb(object, (sql) =>
+      putCard(
+        sql,
+        legacyCard({
+          id: "web-pr-5",
+          kind: "compose-app",
+          placeId: null,
+          roomId: "team",
+          body: { previewOf: "web", pr: 5, headRef: "feature" },
+        }),
+      ),
+    );
+    const needsOf = async (who: Identity) => (await stateRecipes(object, who)).recipeNeeds;
+    expect((await stateRecipes(object, ana)).recipeCards?.sort()).toEqual(["api", "docs", "web", "web-pr-5"]);
+    expect(await stateRecipes(object, bob)).not.toHaveProperty("recipeCards");
     // `later` has no card yet, so it draws no pair.
     expect(await needsOf(ana)).toEqual({ web: ["docs", "api"] });
     // bob views web only: a pair with a card that bob does not see stays out.
@@ -678,7 +692,7 @@ describe("stored compiled recipes (K-803)", () => {
       apps: { app, constructor: { ...app, needs: { apps: ["app"] } } },
       cards: { app: "web", constructor: "constructor" },
     });
-    expect(await stateNeeds(object, ana)).toEqual({ constructor: ["web"] });
+    expect((await stateRecipes(object, ana)).recipeNeeds).toEqual({ constructor: ["web"] });
   });
 });
 
@@ -826,6 +840,16 @@ describe("the suggest of a first deploy (K-819)", () => {
         ].sort(),
       );
     });
+    const read = await data(object, ana, "ask.read", { askId });
+    expect(read).toMatchObject({ grants: { wireIds: expect.arrayContaining([expect.any(String)]) } });
+    expect((read["grants"] as { wireIds: string[] }).wireIds).toHaveLength(3);
+    expect(await data(object, ana, "ask.answer", { askId, answer: "revoke" })).toMatchObject({
+      grants: { active: [], revoked: true },
+    });
+    await inDb(object, (sql) => {
+      expect(getCard(sql, shopCard)).not.toBeNull();
+      expect([...loadGraph(sql).wires.values()].filter((w) => w.targetId === shopCard)).toEqual([]);
+    });
   });
 
   it("puts the card in an existing Room that the approver picks, with no Wires when the approver keeps none", async () => {
@@ -844,7 +868,7 @@ describe("the suggest of a first deploy (K-819)", () => {
     });
   });
 
-  it("skips an approved Wire whose Member or approver is deleted before the deploy writes it", async () => {
+  it("requires fresh consent when an approved Member or approver disappears", async () => {
     const object = await seed();
     const askId = (await op(object, shop, "deploy.ensure_card", input)).body.askId!;
     const approved = (who: Record<string, unknown>, asks: string | null) => ({
@@ -867,26 +891,13 @@ describe("the suggest of a first deploy (K-819)", () => {
     for (const memberId of ["bob", "family"])
       expect((await op(object, ana, "member.delete", { memberId })).body.ok).toBe(true);
 
-    expect(await data(object, shop, "deploy.ensure_card", input)).toMatchObject({
-      created: true,
-      skipped: [
-        "the Wire for Family: no Member named Family",
-        "the Wire for Nobody: no Member named Nobody",
-        "the Wire for bob: No Member bob.",
-        "the Wire for carol@example.com: No Member family to ask.",
-      ],
-    });
-    await inDb(object, (sql) => {
-      const graph = loadGraph(sql);
-      expect(findLeaf(graph, "person", "carol@example.com")).toBeNull();
-      const whos = [...graph.wires.values()]
-        .filter((each) => each.targetId === shopCard)
-        .map((each) => each.who);
-      expect(whos.sort()).toEqual(["eve", "repo:acme/shop"]);
-    });
+    const retry = await op(object, shop, "deploy.ensure_card", input);
+    expect(retry.status).toBe(202);
+    expect(retry.body.askId).not.toBe(askId);
+    expect(await inDb(object, (sql) => getCard(sql, shopCard))).toBeNull();
   });
 
-  it("refuses with invalid when the approved Room is deleted before the deploy replays", async () => {
+  it("asks again when the approved Room is deleted before the deploy replays", async () => {
     const object = await seed();
     const made = await data(object, ana, "room.create", { name: "Spare", parentRoomId: null });
     const spareId = made["roomId"] as string;
@@ -897,8 +908,8 @@ describe("the suggest of a first deploy (K-819)", () => {
     expect((await op(object, ana, "room.delete", { roomId: spareId })).body.ok).toBe(true);
 
     const replay = await op(object, shop, "deploy.ensure_card", input);
-    expect(replay.status).toBe(400);
-    expect(replay.body.error).toMatchObject({ code: "invalid", message: expect.stringContaining(spareId) });
+    expect(replay.status).toBe(202);
+    expect(replay.body.askId).not.toBe(askId);
   });
 
   it("refuses room and wires on an Ask that is no first deploy, and a Wire for a Member that does not exist", async () => {
@@ -973,7 +984,21 @@ describe("the suggest of a first deploy (K-819)", () => {
         driver: "site",
         hostnames: ["shop-pr-5.example.com"],
       });
+      // Site activation records the same repo and app key on the preview and its parent.
+      const workload = preview.capabilities.workload!;
+      putCard(sql, {
+        ...preview,
+        capabilities: {
+          workload: { ...workload, config: { ...workload.config, repoId: "777", appKey: "app" } },
+        },
+      });
     });
+    for (const caller of [shopPreview, shop]) {
+      expect(await data(object, caller, "deploy.ensure_card", site)).toMatchObject({
+        cardId: shopCard,
+        created: false,
+      });
+    }
   });
 
   it("keeps a preview of an app that does not open to everyone closed, whatever it suggests", async () => {

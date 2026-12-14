@@ -4,6 +4,7 @@ import {
   GraphError,
   buildGraph,
   cardTarget,
+  childrenOf,
   type Card,
   type CardId,
   type ChangeId,
@@ -17,7 +18,9 @@ import {
   daemonGrants,
   hasCapability,
   isMachineCard,
+  siteFile,
   workloadDriver,
+  resourceLogs,
 } from "@kitshn/core/client";
 import {
   Suspense,
@@ -63,6 +66,7 @@ import {
   type Activity,
 } from "../rooms/activity.ts";
 import { AccessMatrix } from "../rooms/AccessMatrix.tsx";
+import { CardAbout } from "../rooms/CardAbout.tsx";
 import { CardCapabilities } from "../rooms/CardCapabilities.tsx";
 import { CardOps } from "../rooms/AppOps.tsx";
 import { CardEvents } from "../rooms/CardEvents.tsx";
@@ -83,8 +87,9 @@ import { NewCardDialog } from "../rooms/NewCardDialog.tsx";
 import { NewRoomDialog } from "../rooms/NewRoomDialog.tsx";
 import { memberIcon } from "../rooms/MatrixDiff.tsx";
 import { glyph } from "../rooms/RoomCard.tsx";
-import { publicCalls } from "../rooms/apply.ts";
-import { publicGate } from "../rooms/impact.ts";
+import { pauseModeOf, publicCalls } from "../rooms/apply.ts";
+import { accessPending, topbarPending } from "../rooms/pending-actions.ts";
+import { publicGate, kernelGate } from "../rooms/impact.ts";
 import { RoomsMap, type RoomsMapHandle } from "../rooms/RoomsMap.tsx";
 import type { TakenDrop } from "../rooms/drop/take.ts";
 import type { DropCandidate, DropOps, DropResult } from "../rooms/drop/types.ts";
@@ -112,7 +117,21 @@ import { PortsReposPanel } from "../panels/PortsReposPanel.tsx";
 import { SettingsPanel } from "../panels/SettingsPanel.tsx";
 import { WhoPanel } from "../panels/WhoPanel.tsx";
 import { BASE_LENS_IDS, LENS_LABEL, baseLens } from "../rooms/lenses.ts";
+import { ActivityView } from "../views/ActivityView.tsx";
+import { HealthView } from "../views/HealthView.tsx";
+import { healthIssues } from "../views/health.ts";
+import { ReleasesView } from "../views/ReleasesView.tsx";
 import { Palette, type PaletteEntry } from "./Palette.tsx";
+import { ViewNav } from "./ViewNav.tsx";
+import {
+  MAP_ROUTE,
+  VIEWS,
+  VIEW_IDS,
+  hashOfRoute,
+  routeOfHash,
+  type ViewId,
+  type ViewRoute,
+} from "./views.ts";
 import { applyTheme, readTheme, type Theme } from "./theme.ts";
 
 /** The drop dialog loads with the rest of the drop code, on the first drop that needs a choice. */
@@ -218,10 +237,9 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
   const [theme, setTheme] = useState<Theme>(readTheme);
   const [search, setSearch] = useState("");
   const deferredSearch = useDeferredValue(search);
-  const [asks, setAsks] = useState<readonly AskView[]>([]);
+  const [inboxAsks, setAsks] = useState<readonly AskView[]>([]);
   const [myAsks, setMyAsks] = useState<readonly AskView[]>([]);
-  const [inboxOpen, setInboxOpen] = useState(false);
-  const [askToast, setAskToast] = useState<AskView | null>(null);
+  const [toastId, setToastId] = useState<string | null>(null);
   const [openCard, setOpenCard] = useState<CardId | null>(null);
   /** The selected cards on the map. 2 or more open the Group Detail panel in the slot of the card panel. */
   const [selection, setSelection] = useState<ReadonlySet<CardId>>(NO_CARDS);
@@ -249,6 +267,8 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
   const [historyInit, setHistoryInit] = useState<HistoryFilterInit | null>(null);
   /** Counts the live events that may add History entries, so an open History can refresh. */
   const [liveTick, setLiveTick] = useState(0);
+  const [systemTick, setSystemTick] = useState(0);
+  const [jobsTick, setJobsTick] = useState(0);
   const [panelMenu, setPanelMenu] = useState<MenuAnchor | null>(null);
   const [pauseOpen, setPauseOpen] = useState(false);
   const [dropChoice, setDropChoice] = useState<DropChoice | null>(null);
@@ -263,6 +283,35 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
   const [activities, setActivities] = useState<ReadonlyMap<string, Activity>>(new Map());
   const map = useRef<RoomsMapHandle>(null);
   const now = useNow(CLOCK_MS);
+  /** The view that covers the map, from the address hash (`#releases/riffle`), so a link or a reload lands on it. */
+  const [route, setRoute] = useState<ViewRoute>(() => routeOfHash(window.location.hash));
+  const inboxOpen = route.view === "inbox";
+  useEffect(() => {
+    const onHash = () => {
+      const next = routeOfHash(window.location.hash);
+      setRoute(next);
+      if (next.view === "map") return;
+      setPanel(null);
+      setOpenCard(null);
+      setSelection(NO_CARDS);
+      setSpotlight(null);
+    };
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, []);
+  /** Shows a view and records it in the address; Back returns to the view before. */
+  const go = useCallback((next: ViewRoute) => {
+    setRoute(next);
+    const hash = hashOfRoute(next);
+    if (hash === window.location.hash) return;
+    const { pathname, search } = window.location;
+    window.history.pushState(null, "", `${pathname}${search}${hash}`);
+  }, []);
+  /** Back to the map, for a panel or a card that opens over it. */
+  const toMap = useCallback(() => {
+    if (window.location.hash !== "") go(MAP_ROUTE);
+    else setRoute(MAP_ROUTE);
+  }, [go]);
 
   const putActivity = (activity: Activity) => {
     setActivities((current) => {
@@ -299,21 +348,19 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
       return;
     }
     setAsks(list);
-    if (announce !== null) setAskToast(list.find((ask) => ask.id === announce) ?? null);
+    if (announce !== null) setToastId(announce);
   };
   useLayoutEffect(() => {
     onEventRef.current = (event: LiveEvent) => {
       if (event.type === "ask.created") void loadInbox(event.askId);
-      if (event.type === "ask.answered") void loadInbox(null);
+      if (event.type === "ask.answered" || event.type === "graph.changed") void loadInbox(null);
       // A job that starts or changes state is a new History entry or a new tag; a progress line is neither.
       const jobMoved = event.type === "job.updated" && activities.get(event.jobId)?.state !== event.state;
-      if (
-        event.type === "graph.changed" ||
-        event.type === "ask.created" ||
-        event.type === "ask.answered" ||
-        jobMoved
-      )
-        setLiveTick((tick) => tick + 1);
+      const graphChanged = event.type === "graph.changed";
+      const askChanged = event.type === "ask.created" || event.type === "ask.answered";
+      if (graphChanged || askChanged || jobMoved) setLiveTick((tick) => tick + 1);
+      if (graphChanged || askChanged || event.type === "place.status") setSystemTick((tick) => tick + 1);
+      if (graphChanged || (jobMoved && event.cardId === route.cardId)) setJobsTick((tick) => tick + 1);
       if (event.type === "job.updated") putActivity(activityOf(event));
     };
   });
@@ -344,15 +391,23 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
     applyTheme(next);
     setTheme(next);
   };
-  /** `pause.set` outside the optimistic view: its answer may ask for the passkey route, which the dialog offers. */
-  const setPause: SetPause = async (input, passkey) => {
-    const result = await source.call("pause.set", input, { passkey });
-    if (result.ok) await store.reload();
-    return result;
-  };
+  /**
+   * `pause.set` outside the store's batches: its answer may ask for the passkey route, which the dialog offers. The
+   * topbar shows it as pending until the reload after it lands.
+   */
+  const setPause: SetPause = (input, passkey) =>
+    store.trackAction(
+      [{ kind: "pause", mode: pauseModeOf(input) }],
+      async () => {
+        const result = await source.call("pause.set", input, { passkey });
+        if (result.ok) await store.reload();
+        return result;
+      },
+      { passkey },
+    );
   /** One overlay at a time on the right: a panel, the Inbox, a card or a selection. */
   const openPanel = (name: PanelName) => {
-    setInboxOpen(false);
+    toMap();
     setOpenCard(null);
     setSelection(NO_CARDS);
     setHistoryInit(null);
@@ -361,7 +416,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
   };
   /** Opens the History on one card, Room or Member. */
   const openHistory = useCallback((init: HistoryFilterInit) => {
-    setInboxOpen(false);
+    toMap();
     setOpenCard(null);
     setSelection(NO_CARDS);
     setSpotlight(null);
@@ -374,9 +429,9 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
   }, []);
   /** Selects one card and opens its panel. */
   const openCardPanel = useCallback((cardId: CardId) => {
+    toMap();
     setPanel(null);
     setSpotlight(null);
-    setInboxOpen(false);
     setSelection(new Set([cardId]));
     setOpenCard(cardId);
   }, []);
@@ -389,13 +444,13 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
     setSelection(next);
     setOpenCard(null);
     if (next.size < 2) return;
+    toMap();
     setPanel(null);
     setSpotlight(null);
-    setInboxOpen(false);
   }, []);
   /** Opens the Who panel on a Member, or on the first one. */
   const inspectMember = useCallback((memberId: MemberId | null) => {
-    setInboxOpen(false);
+    toMap();
     setOpenCard(null);
     setSelection(NO_CARDS);
     setSpotlight(null);
@@ -408,20 +463,71 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
     [],
   );
   const openInbox = () => {
+    go({ view: "inbox", cardId: null });
     closePanel();
     setOpenCard(null);
     setSelection(NO_CARDS);
-    setAskToast(null);
-    setInboxOpen(true);
+    setToastId(null);
   };
 
   const snapshot = store.snapshot;
+  // History, diagnostics and Job logs have independent grants. Changing a Wire or membership
+  // can remove one without changing map access. Discard both cached and pending reads immediately.
+  const viewKey = useMemo(() => {
+    if (!snapshot) return "";
+    const { cards, rooms, members, wires } = snapshot.graph;
+    return JSON.stringify([
+      snapshot.viewer,
+      snapshot.admin,
+      wires.filter((wire) => wire.endsAt === null || wire.endsAt > now),
+      members.map((member) => [member.id, childrenOf(member)]),
+      rooms.map((room) => [room.id, room.parentRoomId]),
+      cards.map((card) => [card.id, card.roomId, card.placeId]),
+    ]);
+  }, [snapshot, now]);
   const graph = useMemo(() => (snapshot === null ? null : graphOf(snapshot.graph)), [snapshot]);
+  /** Opens a view from the nav or the palette. A view covers the map, so the panels over the map close. */
+  const selectView = (view: ViewId) => {
+    if (view === "inbox") {
+      if (inboxOpen) toMap();
+      else openInbox();
+      return;
+    }
+    if (view === "map") {
+      toMap();
+      return;
+    }
+    closePanel();
+    setOpenCard(null);
+    setSelection(NO_CARDS);
+    go({ view, cardId: null });
+  };
   const status = demo ? { dot: "unknown" as const, text: "Demo" } : LIVE[store.live];
   const pauseMode = snapshot?.pauseMode ?? "off";
+  /** An Undo or a pause change under way: the topbar button says so until it lands. */
+  const topPending = topbarPending(store.actions);
   const shownPanels = PANEL_NAMES.filter((name) => !PANELS[name].admin || snapshot?.admin === true);
   const ready = graph === null || graph instanceof GraphError ? null : graph;
   const card = openCard === null ? undefined : ready?.cards.get(openCard);
+  /** The critical issues that the map snapshot alone shows, for the Health badge; the view reads the rest. */
+  const criticalCount = useMemo(
+    () =>
+      ready === null || snapshot === null
+        ? 0
+        : healthIssues({
+            graph: ready,
+            now,
+            pauseMode: snapshot.pauseMode,
+            cardHealth: snapshot.cardHealth,
+            cardAlerts: snapshot.cardAlerts,
+            liveMachines: snapshot.liveMachines,
+            machines: null,
+            diagnostics: null,
+            failures: [],
+            waitingRuns: [],
+          }).filter((issue) => issue.severity === "critical").length,
+    [ready, snapshot, now],
+  );
   /** The selected cards that still exist: a delete or an Undo can take one away. */
   const selected = ready === null ? [] : [...selection].flatMap((id) => ready.cards.get(id) ?? []);
 
@@ -499,6 +605,22 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
   );
 
   const editedMember = memberEdit === null ? undefined : ready?.members.get(memberEdit);
+  // A queued Ask can predate the map's display name. Keep the Worker's review and command intact.
+  const asks = useMemo(
+    () =>
+      inboxAsks.map((ask) => {
+        const member = ready?.members.get(ask.caller.id);
+        if (!member || ask.caller.name === member.name) return ask;
+        if (
+          ask.caller.name !== member.id &&
+          (member.kind !== "leaf" || ask.caller.name !== member.externalId)
+        )
+          return ask;
+        return { ...ask, caller: { ...ask.caller, name: member.name } };
+      }),
+    [inboxAsks, ready],
+  );
+  const askToast = asks.find((ask) => ask.id === toastId);
   const whoAsks = useMemo(() => [...asks, ...myAsks], [asks, myAsks]);
 
   /** What `+` of the topbar and the palette create. */
@@ -604,6 +726,14 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
       keywords: "dark light",
       run: () => changeTheme(otherTheme(theme)),
     },
+    ...VIEW_IDS.map((view): PaletteEntry => ({
+      id: `view:${view}`,
+      group: "View",
+      label: `Go to ${VIEWS[view].label}`,
+      icon: <Icon name={VIEWS[view].icon} />,
+      keywords: VIEWS[view].question,
+      run: () => selectView(view),
+    })),
     ...shownPanels.map((name): PaletteEntry => ({
       id: `panel:${name}`,
       group: "Panel",
@@ -612,14 +742,6 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
       keywords: PANELS[name].keywords,
       run: () => openPanel(name),
     })),
-    {
-      id: "inbox",
-      group: "Panel",
-      label: "Open Inbox",
-      icon: <Icon name="bell" />,
-      keywords: "asks approvals",
-      run: openInbox,
-    },
     ...mapRooms(graph).map((room): PaletteEntry => ({
       id: `room:${room.id}`,
       group: "Room",
@@ -671,10 +793,20 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
     <RoomColors value={ready === null ? NO_COLORS : roomColors(ready)}>
       <div className="shell">
         <header className="topbar">
-          <span className="brand">
+          <button
+            type="button"
+            className="brand"
+            aria-label="Kitshn map"
+            onClick={() => {
+              closePanel();
+              setOpenCard(null);
+              setSelection(NO_CARDS);
+              toMap();
+            }}
+          >
             <Logo />
             kitshn
-          </span>
+          </button>
           <span className="live">
             <Dot state={status.dot} label={status.text} />
             <span aria-hidden="true">{status.text}</span>
@@ -682,11 +814,18 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
           {looseJobs > 0 && (
             <Tag tone="info">{looseJobs === 1 ? "1 job running" : `${looseJobs} jobs running`}</Tag>
           )}
+          <ViewNav
+            current={route.view}
+            onSelect={selectView}
+            inbox={asks.length}
+            health={criticalCount}
+            disabled={ready === null}
+          />
           <input
             className="field top-search"
             type="search"
             aria-label="Search cards"
-            placeholder="Search cards…"
+            placeholder="Search"
             value={search}
             onChange={(event) => setSearch(event.target.value)}
           />
@@ -727,30 +866,23 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
           >
             <Icon name="people" /> <span className="top-label">Who</span>
           </Button>
-          <Tooltip content="Asks that wait for you.">
+          <Tooltip content="Undo your last change on the map.">
             <Button
               size="sm"
-              icon
-              className="top-inbox"
-              aria-label={asks.length === 0 ? "Inbox" : `Inbox, ${asks.length} waiting`}
-              pressed={inboxOpen}
-              onClick={() => (inboxOpen ? setInboxOpen(false) : openInbox())}
+              disabled={!store.canUndo || topPending.undo !== null}
+              aria-busy={topPending.undo !== null}
+              onClick={store.undo}
             >
-              <Icon name="inbox" />
-              {asks.length > 0 && (
-                <span className="badge" aria-hidden="true">
-                  {asks.length}
-                </span>
-              )}
-            </Button>
-          </Tooltip>
-          <Tooltip content="Undo your last change on the map.">
-            <Button size="sm" disabled={!store.canUndo} onClick={store.undo}>
-              Undo
+              {topPending.undo === null ? "Undo" : `${topPending.undo.passkey ? "🔑" : "⏳"} Undoing…`}
             </Button>
           </Tooltip>
           <Tooltip content="Pause stops changes and new Asks. Lockdown also closes public sites.">
-            <BigRedButton mode={pauseMode} disabled={snapshot === null} onOpen={() => setPauseOpen(true)} />
+            <BigRedButton
+              mode={pauseMode}
+              pending={topPending.pause}
+              disabled={snapshot === null}
+              onOpen={() => setPauseOpen(true)}
+            />
           </Tooltip>
           <Tooltip content="Panels & settings">
             <Button
@@ -790,42 +922,108 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
           </main>
         ) : (
           <main className="stage">
-            <RoomsMap
-              graph={ready}
-              snapshot={snapshot}
-              layout={layout}
-              onLayout={setLayout}
-              search={deferredSearch}
-              spotlight={spotlight}
-              now={now}
-              store={store}
-              flights={store.flights}
-              activity={cardActivity}
-              selection={selection}
-              onSelect={selectCards}
-              onOpenCard={openCardPanel}
-              envCheck={source.stores.check}
-              removedApps={removedApps}
-              onDrop={(roomId, taken) => void dropOn(roomId, taken)}
-              asksToAnswer={asks}
-              myAsks={myAsks}
-              askSource={source.asks}
-              onAsksChanged={() => void loadInbox(null)}
-              onOpenInbox={openInbox}
-              onNewRoom={() => setNewRoom(true)}
-              onOpenHistory={openHistory}
-              onHighlightChange={setMapWho}
-              onInspectMember={inspectMember}
-              onNewMember={newMemberFor}
-              ref={map}
-              lensHost={lensHost}
-            />
+            {/* A view covers the map but keeps it mounted, so its place and zoom survive; inert takes it out of focus. */}
+            <div className="map-host" inert={route.view !== "map" && !inboxOpen}>
+              <RoomsMap
+                graph={ready}
+                snapshot={snapshot}
+                layout={layout}
+                onLayout={setLayout}
+                search={deferredSearch}
+                spotlight={spotlight}
+                now={now}
+                store={store}
+                actions={store.actions}
+                activity={cardActivity}
+                selection={selection}
+                onSelect={selectCards}
+                onOpenCard={openCardPanel}
+                envCheck={source.stores.check}
+                removedApps={removedApps}
+                onDrop={(roomId, taken) => void dropOn(roomId, taken)}
+                asksToAnswer={asks}
+                myAsks={myAsks}
+                askSource={source.asks}
+                onAsksChanged={() => void loadInbox(null)}
+                onOpenInbox={openInbox}
+                onNewRoom={() => setNewRoom(true)}
+                onOpenHistory={openHistory}
+                onHighlightChange={setMapWho}
+                onInspectMember={inspectMember}
+                onNewMember={newMemberFor}
+                ref={map}
+                lensHost={lensHost}
+              />
+            </div>
+            {route.view === "activity" && (
+              <ActivityView
+                key={viewKey}
+                source={source.panels}
+                jobs={source.jobs}
+                graph={ready}
+                viewer={snapshot.viewer}
+                now={now}
+                admin={snapshot.admin}
+                gateOptions={{ complete: snapshot.admin, pauseMode: snapshot.pauseMode }}
+                cardId={route.cardId}
+                onCard={(cardId) => go({ view: "activity", cardId })}
+                liveTick={liveTick}
+                undo={(changeId) => store.run("change.undo", { changeId: changeId as ChangeId })}
+                onOpenReleases={(cardId) => go({ view: "releases", cardId })}
+                nav={entityNav}
+              />
+            )}
+            {route.view === "releases" && (
+              <ReleasesView
+                key={viewKey}
+                panels={source.panels}
+                jobsTick={jobsTick}
+                apps={source.apps}
+                jobs={source.jobs}
+                graph={ready}
+                viewer={snapshot.viewer}
+                now={now}
+                admin={snapshot.admin}
+                gateOptions={{ complete: snapshot.admin, pauseMode: snapshot.pauseMode }}
+                siteReleases={snapshot.siteReleases}
+                onRefresh={() => void store.reload()}
+                cardHealth={snapshot.cardHealth}
+                cardId={route.cardId}
+                onCard={(cardId) => go({ view: "releases", cardId })}
+                liveTick={liveTick}
+                onOpenActivity={(cardId) => go({ view: "activity", cardId })}
+                onOpenInbox={openInbox}
+                nav={entityNav}
+              />
+            )}
+            {route.view === "health" && (
+              <HealthView
+                key={viewKey}
+                panels={source.panels}
+                graph={ready}
+                snapshot={snapshot}
+                now={now}
+                gateOptions={{ complete: snapshot.admin, pauseMode: snapshot.pauseMode }}
+                systemTick={systemTick}
+                live={{ text: status.text, online: status.dot === "online" }}
+                liveTick={liveTick}
+                onOpenActivity={(cardId) => go({ view: "activity", cardId })}
+                onOpenReleases={(cardId) => go({ view: "releases", cardId })}
+                onOpenSettings={() => openPanel("settings")}
+                onOpenRoom={(roomId) => {
+                  toMap();
+                  map.current?.focusRoom(roomId);
+                }}
+                nav={entityNav}
+              />
+            )}
             {panel === "who" && (
               <WhoPanel
                 graph={ready}
                 snapshot={snapshot}
                 now={now}
                 store={store}
+                actions={store.actions}
                 devices={source.devices}
                 asks={whoAsks}
                 initialMemberId={whoInit.memberId}
@@ -844,7 +1042,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
             {panel === "history" && (
               <HistoryPanel
                 // A new deep link starts the panel fresh with its filter.
-                key={JSON.stringify(historyInit)}
+                key={viewKey + JSON.stringify(historyInit)}
                 source={source.panels}
                 jobs={source.jobs}
                 graph={ready}
@@ -895,11 +1093,14 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
                 source={source.panels}
                 graph={ready}
                 nav={entityNav}
-                setPublic={async (card, open) =>
-                  (await store.runBatch(publicCalls(ready, cardTarget(card.id), open))).find(
-                    (result) => !result.ok,
-                  ) ?? null
-                }
+                setPublic={async (card, open) => {
+                  if (accessPending(store.actions, cardTarget(card.id)) !== null) return null;
+                  return (
+                    (await store.runBatch(publicCalls(ready, cardTarget(card.id), open))).find(
+                      (result) => !result.ok,
+                    ) ?? null
+                  );
+                }}
                 gateOf={(card, open) =>
                   publicGate(ready, snapshot.viewer, [card], open, now, {
                     complete: snapshot.admin,
@@ -929,7 +1130,8 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
                 source={source.asks}
                 graph={ready}
                 complete={snapshot.admin}
-                onClose={() => setInboxOpen(false)}
+                graphInput={snapshot.graph}
+                onClose={toMap}
               />
             )}
             {card && (
@@ -949,6 +1151,11 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
                 onHistory={() => openHistory({ cardId: card.id })}
                 onAppRemoved={(cardId) => setRemovedApps((before) => new Set(before).add(cardId))}
                 onNewMember={newMemberFor}
+                onIntegrate={(target) => {
+                  closeCardPanel();
+                  if (target === "plugins" || target === "machines") openPanel(target);
+                  else setJoining(true);
+                }}
                 onClose={closeCardPanel}
               />
             )}
@@ -968,7 +1175,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
           </main>
         )}
 
-        {ready && snapshot && newRoom && <NewRoomDialog run={store.run} onClose={() => setNewRoom(false)} />}
+        {ready && snapshot && newRoom && <NewRoomDialog store={store} onClose={() => setNewRoom(false)} />}
         {ready && dropChoice && (
           <Suspense fallback={null}>
             <DropDialog
@@ -1086,7 +1293,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
         )}
 
         {askToast && !inboxOpen && (
-          <AskToast ask={askToast} onOpen={openInbox} onDismiss={() => setAskToast(null)} />
+          <AskToast ask={askToast} onOpen={openInbox} onDismiss={() => setToastId(null)} />
         )}
         {loginPrompt && <LoginDialog prompt={loginPrompt} />}
         {store.notice !== null && (
@@ -1157,7 +1364,13 @@ function LoginDialog({ prompt }: { readonly prompt: PendingLogin }) {
   );
 }
 
+function selectName(input: HTMLInputElement | null) {
+  input?.focus();
+  input?.select();
+}
+
 interface CardPanelProps {
+  readonly onIntegrate: (target: "plugins" | "machine" | "machines") => void;
   readonly card: Card;
   readonly graph: Graph;
   readonly snapshot: RoomsSnapshot;
@@ -1195,22 +1408,23 @@ function CardPanel({
   nav,
   onHistory,
   onAppRemoved,
+  onIntegrate,
   onNewMember,
   onClose,
 }: CardPanelProps) {
   const face = cardFace(card);
-  const health = healthOf(snapshot.cardHealth ?? {}, card.id);
+  const health = healthOf(snapshot.cardHealth, card.id);
   const status = effectiveStatus(face.status, health);
   // One stream per card: a new source restarts the viewer. The panel has a `key` per card.
   const logsOf = () => ({
     source,
     id: card.id,
-    kind: cardLook(card),
+    driver: workloadDriver(card),
     stream: source.logs(card),
     passkeyStream: source.logs(card, { passkey: true }),
   });
   const [logsEntry, setLogsEntry] = useState(logsOf);
-  if (logsEntry.source !== source || logsEntry.id !== card.id || logsEntry.kind !== cardLook(card)) {
+  if (logsEntry.source !== source || logsEntry.id !== card.id || logsEntry.driver !== workloadDriver(card)) {
     setLogsEntry(logsOf());
   }
   const logs = logsEntry.stream;
@@ -1218,19 +1432,58 @@ function CardPanel({
   const logsGated = logs === null ? null : logsGate(graph, snapshot.viewer, card, now, gateOpts);
   const host = card.placeId === null ? undefined : graph.cards.get(card.placeId);
   const [tab, setTab] = useState<AppTab>("overview");
-  const app = appKindOf(cardLook(card)) !== null;
+  const app = appKindOf(card) !== null;
   const machine = isMachineCard(card);
   const driver = workloadDriver(card);
   // A site of many files has the Active Site tab; a site in single-file mode (`kitshn share`) has none.
-  const site = cardLook(card) === "site";
+  const site = driver === "site" && siteFile(card) === null;
   const endpoint = hasCapability(card, "proxy");
   const vault = hasCapability(card, "values_meta");
   const lanPort = daemonGrants(graph, card.id, now, snapshot.pauseMode).lanPort;
   const [siteTab, setSiteTab] = useState<SiteTab>("overview");
   const siteTabs = useId();
+  const [section, setSection] = useState<"data" | "automation" | undefined>();
+  const [addRequest, setAddRequest] = useState<{ secret: boolean } | null>(null);
+  const [proxyRequest, setProxyRequest] = useState(0);
+
+  const [editingName, editName] = useState(false);
+  const canRename =
+    kernelGate(graph, snapshot.viewer, { op: "card.set_data", input: { cardId: card.id } }, now, gateOpts)
+      .kind !== "deny";
   return (
     <OverlayPanel
-      heading={face.title}
+      heading={
+        !canRename ? (
+          face.title
+        ) : editingName ? (
+          <input
+            className="field panel-title-edit"
+            aria-label="Rename card"
+            maxLength={120}
+            defaultValue={card.name}
+            ref={selectName}
+            onBlur={() => editName(false)}
+            onKeyDown={(event) => {
+              if (event.key === "Escape") {
+                event.preventDefault();
+                event.stopPropagation();
+                editName(false);
+              }
+              if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+                event.preventDefault();
+                const name = event.currentTarget.value.trim();
+                if (!name) return;
+                editName(false);
+                if (name !== card.name) void store.run("card.set_data", { cardId: card.id, name });
+              }
+            }}
+          />
+        ) : (
+          <Tooltip content="Double-click to rename">
+            <span onDoubleClick={() => editName(true)}>{face.title}</span>
+          </Tooltip>
+        )
+      }
       onClose={onClose}
       wide={app || vault || endpoint || (site && siteTab === "active")}
     >
@@ -1238,6 +1491,7 @@ function CardPanel({
       {site && siteTab === "active" && (
         <div id={`${siteTabs}-panel`} role="tabpanel" aria-labelledby={`${siteTabs}-active`}>
           <ActiveSitePanel
+            initialSection={section}
             card={card}
             graph={graph}
             viewer={snapshot.viewer}
@@ -1322,7 +1576,44 @@ function CardPanel({
             read={statsRead(graph, snapshot.viewer, card.id, "compose.stats", now)}
           />
         )}
-        <CardCapabilities card={card} graph={graph} viewer={snapshot.viewer} now={now} store={store} />
+        <CardAbout
+          card={card}
+          graph={graph}
+          viewer={snapshot.viewer}
+          now={now}
+          gateOptions={gateOpts}
+          store={store}
+        />
+        <CardCapabilities
+          card={card}
+          graph={graph}
+          viewer={snapshot.viewer}
+          now={now}
+          store={store}
+          setup={{
+            source,
+            admin: snapshot.admin,
+            reload: store.reload,
+            open(target) {
+              switch (target) {
+                case "data":
+                case "automation":
+                  setSection(target);
+                  setSiteTab("active");
+                  break;
+                case "secret":
+                case "value":
+                  setAddRequest({ secret: target === "secret" });
+                  break;
+                case "proxy":
+                  setProxyRequest((n) => n + 1);
+                  break;
+                default:
+                  onIntegrate(target);
+              }
+            },
+          }}
+        />
         <AccessMatrix
           graph={graph}
           snapshot={snapshot}
@@ -1333,6 +1624,7 @@ function CardPanel({
           store={store}
           onMove={(toRoomId, intent) => void moveCards(store, graph, [card], toRoomId, { intent })}
           onNewMember={onNewMember}
+          pending={accessPending(store.actions, cardTarget(card.id))}
           dropTier={null}
           highlight={null}
           nav={nav}
@@ -1364,8 +1656,9 @@ function CardPanel({
           source={source.events}
           refreshKey={activity === undefined ? "" : `${activity.id} ${activity.state}`}
         />
-        <CardValues key={card.id} card={card} open={vault}>
+        <CardValues key={card.id} card={card} open={vault || !!addRequest}>
           <StoreEditor
+            addRequest={addRequest}
             card={card}
             stores={source.stores}
             run={store.run}
@@ -1375,8 +1668,9 @@ function CardPanel({
             runAction={source.runAction}
           />
         </CardValues>
-        {endpoint && (
+        {(endpoint || proxyRequest > 0) && (
           <EndpointEditor
+            focusRequest={proxyRequest}
             card={card}
             graph={graph}
             viewer={snapshot.viewer}
@@ -1392,7 +1686,7 @@ function CardPanel({
             askSource={(intent) => source.logs(card, { intent }) ?? logs}
             gate={logsGated ?? undefined}
             label={`Logs of ${face.title}`}
-            startLabel="Open live logs"
+            startLabel={resourceLogs(card)?.transport === "snapshot" ? "Read recent logs" : "Open live logs"}
           />
         )}
         {driver === "site" && card.placeId === PLACE_EDGE_ID && (

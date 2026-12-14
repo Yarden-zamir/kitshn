@@ -2,6 +2,7 @@
 import {
   KITSHN_ROOM_ID,
   type CardHealth,
+  type SiteReleaseState,
   callerLeaves,
   childrenOf,
   cardTarget,
@@ -33,7 +34,7 @@ import type { SiteMeta } from "../shared/reads.ts";
 import * as store from "../db/store.ts";
 import { answerableAsks } from "./asks.ts";
 import { pauseModeOf } from "./op.ts";
-import { recipeNeedsMap } from "./recipes.ts";
+import { recipeMap } from "./recipes.ts";
 import { cachedMetas } from "./site-meta.ts";
 import { cardAlertsOf } from "./expiry.ts";
 import { cardHealthOf } from "./stats.ts";
@@ -43,6 +44,9 @@ import { cardHealthOf } from "./stats.ts";
  * holds a store value: those stay in `values` and leave only through the `stores` ops.
  */
 export interface V3State {
+  readonly siteReleases: Readonly<
+    Record<string, { revision: string; state: SiteReleaseState; active: string | null }>
+  >;
   readonly rooms: readonly Room[];
   readonly cards: readonly Card[];
   readonly members: readonly Member[];
@@ -50,8 +54,6 @@ export interface V3State {
   readonly wires: readonly Wire[];
   /** Each `ui_layout` scope with its body. */
   readonly uiLayout: Readonly<Record<string, store.Json>>;
-  /** `pauseMode !== "off"`, kept for readers that know only Pause. */
-  readonly paused: boolean;
   readonly pauseMode: PauseMode;
   /** The leaf Member of the viewer, so the UI can run the one rule for them before a call. */
   readonly viewer: MemberId;
@@ -61,6 +63,8 @@ export interface V3State {
   readonly pendingAsksCount: number;
   /** Warm cached site metadata for cards in `cards`, keyed by card id. Cold cards still load through `/meta`. */
   readonly siteMeta: Readonly<Record<string, SiteMeta>>;
+  /** Cards with a stored recipe, including previews. Absent when the viewer lacks unrestricted control. */
+  readonly recipeCards?: readonly CardId[];
   /** The recipe `needs` between cards in `cards` (app card → the cards that it needs), for the Links lens. */
   readonly recipeNeeds: Readonly<Record<string, readonly string[]>>;
   /** The Compose cards in `cards` with a health problem (stats.ts). A card that is missing is healthy. */
@@ -251,8 +255,32 @@ export function shownCard(graph: Graph, viewer: MemberId, card: Card, now: numbe
   return nextCaps === card.capabilities ? card : { ...card, capabilities: nextCaps };
 }
 
+/** Expose only revision and progress. Retained files, callers, hostnames and retirement plans stay private. */
+export function visibleReleases(
+  sql: SqlStorage,
+  cards: readonly Pick<Card, "id">[],
+): V3State["siteReleases"] {
+  const visible = new Set(cards.map((card) => card.id));
+  const summaries = new Map<string, V3State["siteReleases"][string]>();
+  for (const row of sql.exec<{
+    card_id: CardId;
+    revision: string;
+    state: SiteReleaseState;
+    active: string | null;
+  }>(`
+    SELECT r.card_id,r.revision,r.state,NULLIF(h.revision,'') AS active
+    FROM site_releases r LEFT JOIN site_heads h ON h.card_id=r.card_id
+    WHERE r.current=1 OR r.state IN ('staging','activating')
+    ORDER BY r.card_id,r.revision DESC`)) {
+    if (!visible.has(row.card_id) || summaries.has(row.card_id)) continue;
+    summaries.set(row.card_id, { revision: row.revision, state: row.state, active: row.active });
+  }
+  return Object.fromEntries(summaries);
+}
+
 export function readState(sql: SqlStorage, graph: Graph, viewer: MemberId, now: number): V3State {
-  const admin = holdsTopRoom(graph, viewer, READ_MAP, now);
+  const grants = topRoomGrants(graph, viewer, READ_MAP, now);
+  const admin = grants.length > 0;
   const { rooms, cards, wires, members } = admin
     ? {
         rooms: [...graph.rooms.values()],
@@ -284,13 +312,17 @@ export function readState(sql: SqlStorage, graph: Graph, viewer: MemberId, now: 
     ),
     wires,
     uiLayout,
-    paused: pauseMode !== "off",
     pauseMode,
     admin,
     viewer,
     pendingAsksCount: answerableAsks(sql, graph, viewer, now).length,
     siteMeta: cachedMetas(sql, cards, now),
-    recipeNeeds: recipeNeedsMap(sql, cards),
+    siteReleases: visibleReleases(sql, shownCards),
+    ...recipeMap(
+      sql,
+      cards,
+      grants.some((grant) => hasFullControl(grant) && !grant.needsPasskey),
+    ),
     cardHealth: cardHealthOf(sql, graph, cards),
     cardAlerts: cardAlertsOf(sql, shownCards, now),
   };

@@ -5,7 +5,7 @@ import { cardTarget, inheritanceChain, type Graph } from "@kitshn/core/client";
 import { Option, Schema } from "effect";
 import type { CfObject, Json, Wire } from "../db/store.ts";
 import type { AccessPolicyListing } from "./plan.ts";
-import { ACCESS_KIND as LEGACY_ACCESS_KIND } from "../migrate/import.ts";
+import { ACCESS_KIND as LEGACY_ACCESS_KIND } from "../kernel/kinds.ts";
 import {
   ACCESS_NAME_PREFIX,
   CF_KINDS,
@@ -210,6 +210,8 @@ export interface ReconcileResult {
   readonly nextRetryAt: number | null;
   /** Every object equals its plan and no revoke waits. */
   readonly settled: boolean;
+  /** DNS and Worker routes belong to individual hosts. Access revocation and tunnel changes still block all moves. */
+  readonly routesSettled: (hosts: readonly string[]) => boolean;
 }
 
 class OutOfCalls extends Error {}
@@ -587,7 +589,8 @@ export async function reconcile({
   }
 
   let nextRetryAt: number | null = outOfCalls ? now : null;
-  let settled = !outOfCalls;
+  const pendingHosts = new Set<string>();
+  let sharedReady = !outOfCalls;
   for (const row of rows.values()) {
     if (row.retryAt !== null)
       nextRetryAt = nextRetryAt === null ? row.retryAt : Math.min(nextRetryAt, row.retryAt);
@@ -596,8 +599,10 @@ export async function reconcile({
       !row.held &&
       ((row.desired === null) !== (row.applied === null) ||
         (row.applied && (row.applied.revoke || !sameJson(body, row.applied.body))))
-    )
-      settled = false;
+    ) {
+      if (row.kind === "dns" || row.kind === "worker_route") pendingHosts.add(row.key);
+      else sharedReady = false;
+    }
     if (!row.dirty) continue;
     if (row.desired === null && row.applied === null && row.error === null) store.remove(row.kind, row.key);
     else
@@ -610,7 +615,12 @@ export async function reconcile({
         retryAt: row.retryAt,
       });
   }
-  return { calls, nextRetryAt, settled };
+  return {
+    calls,
+    nextRetryAt,
+    settled: sharedReady && !pendingHosts.size,
+    routesSettled: (hosts) => sharedReady && hosts.every((host) => !pendingHosts.has(host)),
+  };
 }
 
 /** Section 7: an app that the v2 importer adopted keeps its id and AUD, so tunnels that check the AUD never break. */

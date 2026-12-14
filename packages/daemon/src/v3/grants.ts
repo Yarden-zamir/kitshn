@@ -2,6 +2,7 @@
 // `check` for its plugins from it, so no plugin parses an Access token or evaluates a Wire. Only full-level, no-ask
 // grants of persons, tokens and places reach this table; the `/op` middleware alone enforces `ops` and `asks` Wires.
 import {
+  accessPathOrder,
   atLeast,
   type CardId,
   type DaemonGrants,
@@ -9,7 +10,7 @@ import {
   type Level,
   type ReachVerifier,
 } from "@kitshn/core/client";
-import { type JWTVerifyGetKey, createRemoteJWKSet, jwtVerify } from "jose";
+import { type JWTPayload, type JWTVerifyGetKey, createRemoteJWKSet, jwtVerify } from "jose";
 import type { CardAccess, Checked, PlaceClient } from "./protocol.ts";
 
 /** A visitor that the daemon verified from the Access token of its request. */
@@ -22,10 +23,24 @@ export interface Visitor {
 
 export type GrantsListener = (changed: readonly CardId[]) => void;
 
+function changedCards<T>(before: ReadonlyMap<CardId, T>, after: ReadonlyMap<CardId, T>, all: boolean) {
+  return [...new Set([...before.keys(), ...after.keys()])].filter(
+    (id) => all || JSON.stringify(before.get(id)) !== JSON.stringify(after.get(id)),
+  );
+}
+
 /** The grant table of a card with what only the daemon reads: `meshProxies` (`CardGrants` of protocol.ts). */
-export type PlacedGrants = DaemonGrants & { readonly meshProxies?: readonly CardId[] };
+export type PlacedGrants = DaemonGrants & {
+  readonly meshProxies?: readonly CardId[];
+  readonly siteRoute?: boolean;
+  readonly tunnelHosts?: readonly string[];
+};
 
 export class GrantTable {
+  authority = () => true;
+  /** Read deadlines on the same clock that advances machine policy. */
+  policyTime = () => Date.now();
+  validUntil = Infinity;
   #tables = new Map<CardId, PlacedGrants>();
   /** The place of each machine's Access service token client id, as the Worker pushed it. */
   #places = new Map<string, CardId>();
@@ -41,13 +56,15 @@ export class GrantTable {
     tables: readonly PlacedGrants[],
     hash: string,
     places: readonly PlaceClient[] = [],
+    validUntil = Infinity,
   ): readonly CardId[] {
     const next = new Map(tables.map((table) => [table.cardId, table]));
     if (next.size !== tables.length) throw new Error("the grant table names a card twice");
+    this.validUntil = validUntil;
+    const before = JSON.stringify([...this.#places]);
     this.#places = new Map(places.map((place) => [place.clientId, place.placeId]));
-    const changed = [...new Set([...this.#tables.keys(), ...next.keys()])].filter(
-      (cardId) => JSON.stringify(this.#tables.get(cardId)) !== JSON.stringify(next.get(cardId)),
-    );
+    const remapped = before !== JSON.stringify([...this.#places]);
+    const changed = changedCards(this.#tables, next, remapped);
     this.#tables = next;
     this.#hash = hash;
     if (changed.length > 0) for (const listener of this.#listeners) listener(changed);
@@ -61,7 +78,7 @@ export class GrantTable {
 
   /** The number of cards that the table names. */
   get size(): number {
-    return this.#tables.size;
+    return this.authority() ? this.#tables.size : 0;
   }
 
   /** Every card that the table names. */
@@ -70,12 +87,12 @@ export class GrantTable {
   }
 
   get(cardId: CardId): PlacedGrants | null {
-    return this.#tables.get(cardId) ?? null;
+    return this.authority() ? (this.#tables.get(cardId) ?? null) : null;
   }
 
   /** A card is on this machine when the Worker placed it: the table names every card of the place. */
   has(cardId: CardId): boolean {
-    return this.#tables.has(cardId);
+    return this.get(cardId) !== null;
   }
 
   /**
@@ -94,8 +111,8 @@ export class GrantTable {
    */
   check(cardId: CardId, visitor: Visitor | null, level: Level): Pick<Checked, "allowed" | "reason"> {
     const refuse = (reason: string) => ({ allowed: false, reason });
-    const table = this.#tables.get(cardId);
-    if (table === undefined) return refuse("the card is not placed on this machine");
+    const table = this.get(cardId);
+    if (table === null) return refuse("the card is not placed on this machine");
     if (table.public && level === "view") return { allowed: true, reason: null };
     if (visitor === null) return refuse("no valid visitor token");
     const rows = table.rows.filter(
@@ -110,18 +127,95 @@ export class GrantTable {
   }
 }
 
+// A newer observation can admit newer logins without invalidating existing ones.
+function preservesAccess(before: CardAccess["audiences"], after: CardAccess["audiences"]) {
+  return (
+    before === after ||
+    (before.length === after.length &&
+      before.every((old, i) => {
+        const next = after[i]!;
+        return (
+          old.aud === next.aud &&
+          old.passkey === next.passkey &&
+          old.passkeyAfter === next.passkeyAfter &&
+          (old.passkeyBefore ?? 0) <= (next.passkeyBefore ?? 0)
+        );
+      }))
+  );
+}
+
 /** The Access settings of this machine's cards, as the Worker pushes them. */
 export class AccessTable {
   teamDomain: string | null = null;
-  #cards = new Map<CardId, CardAccess["audiences"]>();
+  readonly #listeners = new Set<GrantsListener>();
+  onChange(listener: GrantsListener) {
+    this.#listeners.add(listener);
+    return () => this.#listeners.delete(listener);
+  }
+  #cards = new Map<CardId, CardAccess>();
+  requestCheck?: () => void;
+  #pending: Promise<void> | undefined;
+  #wake: (() => void) | undefined;
 
-  replace(teamDomain: string, cards: readonly CardAccess[]) {
+  async recheck(issued: number) {
+    if (!this.requestCheck) return;
+    if (!this.#pending) {
+      // Access timestamps have one-second precision. Observe the policy after the issuance second.
+      this.#pending = new Promise<void>((resolve) => {
+        const send = setTimeout(
+          () => this.requestCheck?.(),
+          Math.max(0, (issued + 1) * 1000 - Date.now() + 100),
+        );
+        const timeout = setTimeout(() => this.#wake?.(), 5000);
+        this.#wake = () => {
+          clearTimeout(send);
+          clearTimeout(timeout);
+          this.#wake = undefined;
+          this.#pending = undefined;
+          resolve();
+        };
+      });
+    }
+    await this.#pending;
+  }
+
+  replace(teamDomain: string | null, cards: readonly CardAccess[]) {
+    const next = new Map<CardId, CardAccess>();
+    // Duplicate cards leave no authoritative set of audiences.
+    for (const card of cards)
+      next.set(
+        card.cardId,
+        next.has(card.cardId)
+          ? { cardId: card.cardId, audiences: [] }
+          : card.paths
+            ? { ...card, paths: card.paths.toSorted(accessPathOrder) }
+            : card,
+      );
+    const changed = changedCards(this.#cards, next, teamDomain !== this.teamDomain);
+    if (teamDomain === this.teamDomain && changed.length === 0) return;
+    const removed = changed.filter((id) => {
+      const before = this.#cards.get(id);
+      const after = next.get(id);
+      return (
+        teamDomain !== this.teamDomain ||
+        !before ||
+        !after ||
+        JSON.stringify(before.paths) !== JSON.stringify(after.paths) ||
+        !preservesAccess(before.audiences, after.audiences)
+      );
+    });
     this.teamDomain = teamDomain;
-    this.#cards = new Map(cards.map((card) => [card.cardId, card.audiences]));
+    this.#cards = next;
+    this.#wake?.();
+    if (removed.length) for (const listener of this.#listeners) listener(removed);
   }
 
   audiences(cardId: CardId): CardAccess["audiences"] {
-    return this.#cards.get(cardId) ?? [];
+    return this.#cards.get(cardId)?.audiences ?? [];
+  }
+
+  paths(cardId: CardId) {
+    return this.#cards.get(cardId)?.paths ?? [];
   }
 }
 
@@ -138,6 +232,31 @@ export const accessKeys = (teamDomain: string): JWTVerifyGetKey => {
 
 export const ACCESS_TOKEN_HEADER = "cf-access-jwt-assertion";
 
+function provesPasskey(audiences: CardAccess["audiences"], payload: JWTPayload, email: string): boolean {
+  // jose accepts any overlap. Proof must identify one application and one rule for it.
+  const tags = typeof payload.aud === "string" ? [payload.aud] : (payload.aud ?? []);
+  if (tags.length !== 1) return false;
+  const matches = audiences.filter(({ aud }) => aud === tags[0]);
+  if (matches.length !== 1) return false;
+  const { passkey, passkeyAfter, passkeyBefore } = matches[0]!;
+  if (passkeyAfter === undefined) return passkey && passkeyBefore === undefined;
+  const { iat, exp } = payload;
+  const now = Math.floor(Date.now() / 1000);
+  return (
+    iat !== undefined &&
+    Number.isSafeInteger(iat) &&
+    iat > passkeyAfter &&
+    passkeyBefore !== undefined &&
+    iat < passkeyBefore &&
+    iat <= now &&
+    exp !== undefined &&
+    Number.isSafeInteger(exp) &&
+    exp > now &&
+    /^[^\s@]{1,64}@[^\s@]{1,253}$/.test(email) &&
+    (payload["common_name"] === undefined || payload["common_name"] === "")
+  );
+}
+
 /**
  * Verifies the Access token of a request to a card. A person token has an `email`; a service token has the client
  * id as `common_name` and no email. Returns null for a missing or invalid token.
@@ -150,21 +269,53 @@ export async function verifyVisitor(
 ): Promise<(Visitor & { readonly verifier: ReachVerifier }) | null> {
   const token = Object.entries(headers).find(([name]) => name.toLowerCase() === ACCESS_TOKEN_HEADER)?.[1];
   const audiences = access.audiences(cardId);
-  if (token === undefined || access.teamDomain === null || audiences.length === 0) return null;
+  const team = access.teamDomain;
+  if (token === undefined || team === null || audiences.length === 0) return null;
   let payload;
   try {
-    ({ payload } = await jwtVerify(token, keys(access.teamDomain), {
-      issuer: `https://${access.teamDomain}`,
+    ({ payload } = await jwtVerify(token, keys(team), {
+      issuer: `https://${team}`,
       audience: audiences.map((audience) => audience.aud),
     }));
   } catch {
     return null;
   }
-  const tokenAudiences = typeof payload.aud === "string" ? [payload.aud] : (payload.aud ?? []);
-  const passkey = audiences.some((audience) => audience.passkey && tokenAudiences.includes(audience.aud));
+  const stillValid = () => access.teamDomain === team && preservesAccess(audiences, access.audiences(cardId));
+  if (!stillValid()) return null;
   const email = payload["email"];
-  if (typeof email === "string" && email !== "")
-    return { verifier: "person", externalId: email.toLowerCase(), passkey };
+  if (typeof email === "string" && email !== "") {
+    const tags = typeof payload.aud === "string" ? [payload.aud] : payload.aud;
+    const observed = () =>
+      tags?.length === 1 ? access.audiences(cardId).find((a) => a.aud === tags[0]) : undefined;
+    const entry = observed();
+    if (
+      entry?.passkeyBefore !== undefined &&
+      entry.passkeyAfter !== undefined &&
+      payload.exp !== undefined &&
+      payload.iat !== undefined &&
+      Number.isSafeInteger(payload.iat) &&
+      payload.iat > entry.passkeyAfter &&
+      payload.iat >= entry.passkeyBefore &&
+      payload.iat <= Math.floor(Date.now() / 1000) &&
+      !payload["common_name"]
+    ) {
+      // A concurrent login may have joined a check started in its issuance second.
+      // Retry once only if the observation advanced but still stopped short of this token.
+      let before = entry.passkeyBefore;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        await access.recheck(payload.iat);
+        if (payload.exp <= Date.now() / 1000 || !stillValid()) return null;
+        const latest = observed()?.passkeyBefore;
+        if (latest === undefined || latest <= before || latest > payload.iat) break;
+        before = latest;
+      }
+    }
+    return {
+      verifier: "person",
+      externalId: email.toLowerCase(),
+      passkey: provesPasskey(access.audiences(cardId), payload, email),
+    };
+  }
   const clientId = payload["common_name"];
   if (typeof clientId === "string" && clientId !== "")
     return { verifier: "token", externalId: clientId, passkey: false };

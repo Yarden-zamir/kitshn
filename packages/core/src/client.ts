@@ -1,4 +1,5 @@
 // The browser entry: the pure core and the op types, with no runtime import of `effect` (client.test.ts checks it).
+export * from "./commands.ts";
 export * from "./model.ts";
 export * from "./card.ts";
 export * from "./card-look.ts";
@@ -6,6 +7,7 @@ export * from "./capability-rules.ts";
 export * from "./build.ts";
 export * from "./audience.ts";
 export * from "./rule.ts";
+export * from "./organize.ts";
 export * from "./compile.ts";
 export * from "./k105.ts";
 export * from "./ask.ts";
@@ -44,7 +46,6 @@ export type {
   CardConfigDrift,
   CardDeployState,
   ComposeOpName,
-  ComposeOpOutput,
   ComposeOpRequest,
   DeployMeta,
   HealthcheckSpec,
@@ -64,6 +65,8 @@ export type { EventDef, EventEnvelope, EventPayload, EventType } from "./events.
 export type {
   DeliveryState,
   DeliveryView,
+  Execution,
+  MachineHandler,
   EventOpInput,
   EventOpName,
   EventOpOutput,
@@ -77,3 +80,6 @@ export type {
   SubscriptionView,
 } from "./event-ops.ts";
 export * from "./auto-sets.ts";
+
+export * from "./builtin-client.ts";
+export * from "./drivers.ts";

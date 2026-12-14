@@ -5,9 +5,10 @@
 // `stores.consumers` shows which app reads each key with what rules, which keys apps want here, and checks an edit or
 // a delete against every app that reads the key before it is saved.
 import type { Card, CardId, Graph, JsonObject, KeyMeta } from "@kitshn/core/client";
+import { capabilityConfig } from "@kitshn/core/client";
 import type { StoreConsumers } from "@kitshn/edge/store-env";
-import { useEffect, useMemo, useRef, useState } from "react";
-import { resultNotice } from "../lib/op.ts";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { resultNotice } from "../lib/plugin-op.ts";
 import { Button } from "../primitives/Button.tsx";
 import { Dialog } from "../primitives/Dialog.tsx";
 import { Field } from "../primitives/Field.tsx";
@@ -16,6 +17,7 @@ import { Tag } from "../primitives/Tag.tsx";
 import { Toast, ToastRegion } from "../primitives/Toast.tsx";
 import { Checkbox, Switch } from "../primitives/Toggle.tsx";
 import { cx } from "../primitives/cx.ts";
+import { cardFace, cardTitle, cardReference } from "../rooms/face.ts";
 import type { EntityNav } from "../rooms/EntityText.tsx";
 import {
   actionsOf,
@@ -71,6 +73,7 @@ const breaks = (now: readonly Consumer[], then: readonly Consumer[]) =>
   });
 
 export interface StoreEditorProps {
+  readonly addRequest?: { secret: boolean } | null;
   readonly card: Card;
   readonly stores: StoresSource;
   readonly run: ReturnType<typeof useRooms>["run"];
@@ -87,7 +90,17 @@ export interface StoreEditorProps {
 
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
-export function StoreEditor({ card, stores, run, graph, nav, schedules, runAction, now }: StoreEditorProps) {
+export function StoreEditor({
+  addRequest,
+  card,
+  stores,
+  run,
+  graph,
+  nav,
+  schedules,
+  runAction,
+  now,
+}: StoreEditorProps) {
   const [load, setLoad] = useState<Load>({ status: "loading" });
   const [usage, setUsage] = useState<StoreConsumers | null>(null);
   const [revealed, setRevealed] = useState<ReadonlyMap<string, string>>(new Map());
@@ -104,6 +117,19 @@ export function StoreEditor({ card, stores, run, graph, nav, schedules, runActio
   const [newValue, setNewValue] = useState("");
   /** Whether a new key is sealed: picked in the add form, else as the keys that the card holds now. */
   const [sealNew, setSealNew] = useState<boolean | null>(null);
+  const valueInput = useRef<HTMLDivElement>(null);
+  const keyInput = useRef<HTMLInputElement>(null);
+  useLayoutEffect(() => {
+    if (!addRequest) return;
+    // Never reveal an existing secret draft just because the user navigated to Value.
+    if (addRequest.secret || !valueInput.current?.querySelector("input")?.value)
+      setSealNew(addRequest.secret);
+    else if (valueInput.current.querySelector("input")?.type === "password")
+      setNotice("Your draft is still secret. Clear it before adding a plain value.");
+  }, [addRequest]);
+  useEffect(() => {
+    if (addRequest) keyInput.current?.focus();
+  }, [addRequest]);
   const [notice, setNotice] = useState<string | null>(null);
   /** The rows of `actions.schedules`: the health of each test Action. */
   const [tests, setTests] = useState<readonly ActionSchedule[]>([]);
@@ -114,7 +140,6 @@ export function StoreEditor({ card, stores, run, graph, nav, schedules, runActio
   /** The Action that Test now or Rotate now runs. */
   const [busy, setBusy] = useState<string | null>(null);
   const undoTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const valueInput = useRef<HTMLDivElement>(null);
 
   // Each key is a sealed secret or a plain value. A new key follows the card: plain when every key it holds is plain.
   const sealedByDefault = load.status !== "ready" || load.list.kind === SECRET_STORE;
@@ -140,7 +165,7 @@ export function StoreEditor({ card, stores, run, graph, nav, schedules, runActio
     )
       return;
     schedules(card.id).then(
-      (rows) => setTests(rows ?? []),
+      (rows) => setTests(rows),
       () => setTests([]),
     );
   };
@@ -350,17 +375,19 @@ export function StoreEditor({ card, stores, run, graph, nav, schedules, runActio
 
   const readers =
     usage === null ? [] : [...new Set([...usage.consumers, ...usage.wanted].map((each) => each.cardId))];
+  const affectedApps = (apps: readonly Consumer[]) =>
+    [...new Set(apps.map((each) => each.cardId))].map((id) => cardReference(graph, id)).join(", ");
   const appChip = (cardId: string, onClick: () => void) =>
     nav?.onOpenCard ? (
       <button type="button" className="entity-chip entity-card" onClick={onClick}>
-        {cardId}
+        {cardTitle(graph, cardId)}
       </button>
     ) : (
-      <strong>{cardId}</strong>
+      <strong>{cardTitle(graph, cardId)}</strong>
     );
 
   return (
-    <section className="store" aria-label={`Secrets & values of ${card.id}`}>
+    <section className="store" aria-label={`Secrets & values of ${cardFace(card).title}`}>
       {usage !== null && (
         <p className="store-readers">
           {readers.length === 0 ? (
@@ -382,7 +409,7 @@ export function StoreEditor({ card, stores, run, graph, nav, schedules, runActio
             {usage.wanted.map((each, at) => (
               <span key={`${each.cardId}.${each.envKey}`}>
                 {at > 0 && ", "}
-                <strong>{each.cardId}</strong> wants <code>{each.envKey}</code>
+                <strong>{cardReference(graph, each.cardId)}</strong> wants <code>{each.envKey}</code>
                 {each.constraint !== each.kind && ` (${each.constraint})`}
               </span>
             ))}{" "}
@@ -454,9 +481,7 @@ export function StoreEditor({ card, stores, run, graph, nav, schedules, runActio
                     (refs.length === 0 ? (
                       <Tag tone="stone">unused</Tag>
                     ) : failing.length > 0 ? (
-                      <Tag tone="coral">
-                        fails {[...new Set(failing.map((each) => each.cardId))].join(", ")}
-                      </Tag>
+                      <Tag tone="coral">fails {affectedApps(failing)}</Tag>
                     ) : ambiguous ? (
                       <Tag tone="warning">ambiguous</Tag>
                     ) : hidden ? (
@@ -562,6 +587,7 @@ export function StoreEditor({ card, stores, run, graph, nav, schedules, runActio
                     secret={secret}
                     meta={meta}
                     testName={testNameOf(key)}
+                    actions={capabilityConfig(card, "actions") ?? {}}
                     onSave={(next) =>
                       void setKeyMeta(key, next).then((saved) => {
                         if (saved) setDetails(null);
@@ -593,7 +619,7 @@ export function StoreEditor({ card, stores, run, graph, nav, schedules, runActio
                       <div className={cx("store-guard", broken.length === 0 && "ok")} aria-live="polite">
                         <span>
                           {broken.length > 0
-                            ? `Saving this breaks ${[...new Set(broken.map((each) => each.cardId))].join(", ")}:`
+                            ? `Saving this breaks ${affectedApps(broken)}:`
                             : `Every app that reads ${key} takes this value:`}
                         </span>
                         <ul className="env-checks">
@@ -604,7 +630,7 @@ export function StoreEditor({ card, stores, run, graph, nav, schedules, runActio
                                 each.status === "valid" ? "ok" : each.status === "hidden" ? "idle" : "bad"
                               }
                             >
-                              {each.cardId} · {each.envKey} · {each.constraint}
+                              {cardReference(graph, each.cardId)} · {each.envKey} · {each.constraint}
                               {each.message !== null && ` · ${each.message}`}
                             </li>
                           ))}
@@ -618,9 +644,7 @@ export function StoreEditor({ card, stores, run, graph, nav, schedules, runActio
                         disabled={edit.value === "" && edit.preview === ""}
                         onClick={() => saveEdit(edit)}
                       >
-                        {broken.length > 0
-                          ? `Save anyway · breaks ${[...new Set(broken.map((each) => each.cardId))].join(", ")}`
-                          : "Save"}
+                        {broken.length > 0 ? `Save anyway · breaks ${affectedApps(broken)}` : "Save"}
                       </Button>
                       {previewOverride && (
                         <Button
@@ -661,6 +685,7 @@ export function StoreEditor({ card, stores, run, graph, nav, schedules, runActio
           className="mono"
           placeholder="API_TOKEN"
           spellCheck={false}
+          ref={keyInput}
           value={newKey}
           error={keyError}
           onChange={(event) => setNewKey(event.target.value)}
@@ -712,7 +737,7 @@ export function StoreEditor({ card, stores, run, graph, nav, schedules, runActio
               <ul className="env-impact">
                 {deleting.broken.map((each) => (
                   <li key={`${each.cardId}.${each.envKey}`}>
-                    <strong>{each.cardId}</strong> · <code>{each.envKey}</code>{" "}
+                    <strong>{cardReference(graph, each.cardId)}</strong> · <code>{each.envKey}</code>{" "}
                     <Tag tone="coral">{STATUS[each.status].text}</Tag>
                   </li>
                 ))}

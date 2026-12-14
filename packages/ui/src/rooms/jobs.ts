@@ -13,7 +13,8 @@ import {
   type JobView,
   type MemberId,
 } from "@kitshn/core/client";
-import { callExecOp, type CallOpOptions, type ExecOpResult } from "../lib/op.ts";
+import type { CallOpOptions } from "../lib/op.ts";
+import { callExecOp, type ExecOpResult } from "../lib/plugin-op.ts";
 import {
   httpSessions,
   lineSplitter,
@@ -73,6 +74,9 @@ const ACTIVE: ReadonlySet<JobState> = new Set(ACTIVE_JOB_STATES);
 export const isActiveJob = (job: Pick<JobView, "state">) => ACTIVE.has(job.state);
 /** A Job of an `http` Action ran in kitshn itself, on `place-edge`: its summary is all of its output, and no process stops. */
 const inKitshn = (job: Pick<JobView, "placeId">) => job.placeId === PLACE_EDGE_ID;
+/** The machine that ran a Job: null for a Job of no place, and for one that ran in kitshn itself (`place-edge`). */
+export const jobMachine = (job: Pick<JobView, "placeId">): CardId | null =>
+  job.placeId === null || inKitshn(job) ? null : job.placeId;
 export const hasOutput = (job: Pick<JobView, "kind" | "placeId">) =>
   OUTPUT_KINDS.has(job.kind) && !inKitshn(job);
 export const canStop = (job: Pick<JobView, "kind" | "state" | "placeId">) =>

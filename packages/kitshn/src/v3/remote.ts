@@ -9,11 +9,29 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import { constants, tmpdir } from "node:os";
-import { basename, dirname, join, posix, resolve } from "node:path";
+import { dirname, join, posix, resolve, win32 } from "node:path";
 import type { Writable } from "node:stream";
 import { CliError, errorText, fail } from "../cli-error.ts";
-import { hasOidc, opClient, serviceToken, type CallOptions, type Fetch, type OpClient } from "./client.ts";
-import { EXIT, callData, isRecord, usage, type CliIo, type LocalSignal } from "./common.ts";
+import {
+  credentials,
+  hasOidc,
+  opClient,
+  serviceToken,
+  type CallOptions,
+  type Fetch,
+  type OpClient,
+} from "./client.ts";
+import {
+  EXIT,
+  callData,
+  isRecord,
+  nameWithId,
+  safeText,
+  usage,
+  type CliIo,
+  type LocalSignal,
+} from "./common.ts";
+import { linuxPackageManager, onPath, opensshClientMissing } from "./install-hint.ts";
 import {
   ACCESS_TOKEN_HEADER,
   configDir,
@@ -28,8 +46,10 @@ import {
   SessionError,
   bridgeDial,
   closeText,
+  dialOf,
   directProblem,
   pumpJob,
+  relayProblem,
   sessionKey,
   webSocket,
   type JobExit,
@@ -116,6 +136,8 @@ export interface Place {
   readonly name: string;
   readonly connected: boolean;
   readonly protocol: string;
+  /** The platform and architecture of the connected daemon (`win32 x64`). An older Worker sends none. */
+  readonly os?: string | null;
 }
 export interface CardRef {
   readonly id: string;
@@ -139,6 +161,7 @@ export interface RoomRef {
   readonly name: string;
 }
 interface AskRef {
+  readonly effects: readonly string[];
   readonly id: string;
   readonly op: string;
   readonly text: string;
@@ -158,6 +181,7 @@ export async function readState(client: OpClient) {
       id: text(ask["id"]),
       op: text(ask["op"]),
       text: text(ask["text"]),
+      effects: Array.isArray(ask["effects"]) ? ask["effects"].map(text) : [],
       callerName: text(ask["callerName"]),
       approverName: text(ask["approverName"]),
     }));
@@ -165,11 +189,13 @@ export async function readState(client: OpClient) {
   return {
     /** The Member id of the caller, or empty when the answer names none. */
     viewerId: text(viewer["memberId"]),
+    viewerName: text(viewer["name"]),
     places: list(state["places"]).map((place): Place => ({
       placeId: text(place["placeId"]),
       name: text(place["name"]),
       connected: place["connected"] === true,
       protocol: text(place["protocol"]),
+      os: typeof place["os"] === "string" ? place["os"] : null,
     })),
     rooms: list(state["rooms"]).map((room): RoomRef => ({ id: text(room["id"]), name: text(room["name"]) })),
     cards: list(state["cards"]).map((card): CardRef => ({
@@ -224,10 +250,10 @@ export async function machineOf(client: OpClient, target: string): Promise<Place
   if (card !== undefined) {
     const host = places.find((entry) => entry.placeId === card.placeId);
     return usage(
-      `${target} is a ${card.look} card, not a machine.${host === undefined ? "" : ` It runs on ${host.name}.`}`,
+      `${nameWithId(card.title, card.id)} is a ${card.look} card, not a machine.${host === undefined ? "" : ` It runs on ${host.name}.`}`,
     );
   }
-  const known = places.map((entry) => `${entry.name} (${entry.placeId})`).join(", ");
+  const known = places.map((entry) => nameWithId(entry.name, entry.placeId)).join(", ");
   return usage(`No machine is named ${target}. The machines that you reach: ${known || "none"}.`);
 }
 
@@ -235,14 +261,16 @@ export async function machineOf(client: OpClient, target: string): Promise<Place
 export async function statsTarget(
   client: OpClient,
   target: string,
-): Promise<{ readonly cardId: string; readonly kind: "place" | "compose" }> {
+): Promise<{ readonly cardId: string; readonly kind: "place" | "compose"; readonly name: string }> {
   const { places, cards } = await readState(client);
   const place = findPlace(places, target);
-  if (place !== null) return { cardId: place.placeId, kind: "place" };
+  if (place !== null) return { cardId: place.placeId, kind: "place", name: place.name };
   const card = cards.find((entry) => entry.id === target);
-  if (card?.look === "compose") return { cardId: card.id, kind: "compose" };
+  if (card?.look === "compose") return { cardId: card.id, kind: "compose", name: card.title };
   if (card !== undefined)
-    return usage(`${target} is a ${card.look} card: stats reads a machine or a Compose app.`);
+    return usage(
+      `${nameWithId(card.title, card.id)} is a ${card.look} card: stats reads a machine or a Compose app.`,
+    );
   return usage(`No machine or card is named ${target}.`);
 }
 
@@ -253,7 +281,11 @@ async function cardOf(client: OpClient, target: string): Promise<string> {
 
 // ── Sessions ────────────────────────────────────────────────────────────────
 
-/** How this caller reaches a session host: the link socket of the daemon, a service token, or a person's login. */
+/**
+ * How this caller reaches a session host: the link socket of the daemon, a service token, the `/deploy/session` relay
+ * for a GitHub Actions run, or a person's login. Neither Access app of a session host or of `/session` takes a GitHub
+ * token, so a run dials the relay with the OIDC token of the same `--server` origin that its ops use (K-811, K-1209).
+ */
 export async function sessionRoute(remote: Remote): Promise<SessionRoute> {
   const { io } = remote;
   if (io.linkSocket !== undefined) return { kind: "link", socket: io.linkSocket };
@@ -263,13 +295,16 @@ export async function sessionRoute(remote: Remote): Promise<SessionRoute> {
     return fail(
       "an attested caller opens Sessions through the link socket of its daemon, and this daemon names none. Update kitshn on this machine.",
     );
+  // The ops of this run went out with its OIDC token before any login (`credentials`), so the Pass is the repo's.
+  if (hasOidc(io.env))
+    return {
+      kind: "relay",
+      server: remote.client.server,
+      credentials: credentials(remote.client.server, io.env, remote.fetch),
+    };
   const origin = new URL(remote.client.server).origin;
   const sessions = liveToken((await remote.login.read(origin))?.sessions ?? null);
   if (sessions !== null) return { kind: "direct", headers: { [ACCESS_TOKEN_HEADER]: sessions } };
-  if (hasOidc(io.env))
-    return fail(
-      "a GitHub Actions run has no route to the session host of a machine. Use kitshn run --json, which waits on kitshn and needs no Session.",
-    );
   return fail(`opening a Session needs KITSHN_TOKEN, or kitshn login as a person to ${origin}.`);
 }
 
@@ -290,13 +325,19 @@ export function openSession(
   key: SessionKey,
   route: SessionRoute,
 ): Promise<Session> {
-  return Session.open(grant, key, route, remote.io.openSocket ?? webSocket, (failure) =>
-    route.kind === "direct"
-      ? directProblem(grant.direct, route.headers, remote.fetch, grant.placeId)
-      : Promise.resolve(
-          `the link proxy of the daemon did not open the Session${failure === null ? "" : ` (${failure})`}. This machine may not reach ${grant.placeId}.`,
-        ),
-  );
+  return Session.open(grant, key, route, remote.io.openSocket ?? webSocket, async (failure) => {
+    switch (route.kind) {
+      case "direct":
+        return directProblem(grant.direct, route.headers, remote.fetch, grant.placeId);
+      case "relay": {
+        // The probe asks the relay with the credentials of the dial, so it hears the same refusal.
+        const { url, headers } = await dialOf(grant, route);
+        return relayProblem(url, headers, remote.fetch, grant.placeId);
+      }
+      case "link":
+        return `the link proxy of the daemon did not open the Session${failure === null ? "" : ` (${failure})`}. This machine may not reach ${grant.placeId}.`;
+    }
+  });
 }
 
 const decoder = () => new TextDecoder();
@@ -321,10 +362,20 @@ export function exitCodeOf(exit: Pick<JobExit, "code" | "signal">): number {
   return number === undefined ? EXIT.remote : 128 + number;
 }
 
-/** A command that could not start (for example a missing program), as a shell answers it. */
+/**
+ * A command that could not start (for example a missing program), or whose end is unknown: the code that a shell gives
+ * a missing program.
+ */
 const NOT_STARTED = 127;
 /** A command that the caller ended with a second Ctrl-C, as a shell answers SIGINT. */
 const INTERRUPTED = 130;
+
+/** The exit code of a Job Session; a Job that did not start, or whose output broke off, says why on stderr. */
+function jobCode(io: CliIo, exit: JobExit): number {
+  if (exit.error === undefined) return exitCodeOf(exit);
+  io.err(`kitshn: the command failed: ${exit.error}`);
+  return NOT_STARTED;
+}
 
 /**
  * Streams a Job Session to this process: stdout, stderr, stdin (this process's when `true`, or the given bytes), and
@@ -349,9 +400,7 @@ export async function runJobSession(
       stderr: stderrOf(io),
       stdin: stdin === true ? (io.input?.() ?? null) : stdin === false ? null : stdin,
     });
-    if (exit.error === undefined) return exitCodeOf(exit);
-    io.err(`kitshn: the command did not start: ${exit.error}`);
-    return NOT_STARTED;
+    return jobCode(io, exit);
   } catch (error) {
     if (interrupts > 1 && error instanceof SessionError) return INTERRUPTED;
     throw error;
@@ -564,10 +613,13 @@ export function sshArgs(options: {
   ];
 }
 
-const tool = (command: string, args: readonly string[]) =>
+/** Runs a program to its end; a missing program fails with `missing`. */
+const tool = (command: string, args: readonly string[], missing: string) =>
   new Promise<void>((done, reject) =>
     execFile(command, [...args], (error) =>
-      error === null ? done() : reject(new CliError(`${command} failed: ${errorText(error)}`)),
+      error === null
+        ? done()
+        : reject(new CliError(error.code === "ENOENT" ? missing : `${command} failed: ${errorText(error)}`)),
     ),
   );
 
@@ -625,8 +677,20 @@ export async function ssh(remote: Remote, target: string, user: string | null, c
     ) ?? (() => {});
   let opening: Promise<Session> | null = null;
   let dials: DialServer | null = null;
+  const missing = (program: string) =>
+    opensshClientMissing(
+      program,
+      process.platform,
+      process.platform === "linux" ? linuxPackageManager((name) => onPath(name)) : null,
+    );
   try {
-    await step(tool("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-C", "kitshn", "-f", join(dir, "id")]));
+    await step(
+      tool(
+        "ssh-keygen",
+        ["-q", "-t", "ed25519", "-N", "", "-C", "kitshn", "-f", join(dir, "id")],
+        missing("ssh-keygen"),
+      ),
+    );
     const key = await step(sessionKey());
     const sshPublicKey = readFileSync(join(dir, "id.pub"), "utf8").trim();
     const data = await step(
@@ -658,7 +722,7 @@ export async function ssh(remote: Remote, target: string, user: string | null, c
       command,
     });
     child = spawn("ssh", args, { stdio: "inherit", env: { ...process.env, [SSH_SOCKET_ENV]: socket } });
-    return await exitOf(child, "kitshn ssh needs OpenSSH: install ssh.");
+    return await exitOf(child, missing("ssh"));
   } catch (error) {
     if (error instanceof Interrupted) return exitCodeOf({ code: null, signal: error.signal });
     throw error;
@@ -751,11 +815,12 @@ export async function forward(remote: Remote, target: string, ports: string) {
 /** `kitshn connect <port card> [--port <local>]`: one Session of `ports.connect`, each local connection a stream. */
 export async function connect(remote: Remote, cardId: string, local: number | null) {
   const card = (await readState(remote.client)).cards.find((entry) => entry.id === cardId);
-  if (card === undefined || card.look !== "port") return usage(`${cardId} is no port card that you reach.`);
+  const label = nameWithId(card?.title, cardId);
+  if (card === undefined || card.look !== "port") return usage(`${label} is no port card that you reach.`);
   const body = configOf(card, "workload");
-  if (body["protocol"] === "udp") return usage(`${cardId} is a UDP port; kitshn connect carries TCP only.`);
+  if (body["protocol"] === "udp") return usage(`${label} is a UDP port; kitshn connect carries TCP only.`);
   const port =
-    typeof body["port"] === "number" ? body["port"] : fail(`the port card ${cardId} names no port.`);
+    typeof body["port"] === "number" ? body["port"] : fail(`the port card ${label} names no port.`);
   const route = await sessionRoute(remote);
   const key = await sessionKey();
   const data = await callData(remote.client, "ports.connect", { cardId, key: key.thumbprint });
@@ -778,23 +843,53 @@ export function cpEnd(arg: string, cwd: string): CpEnd {
   return { kind: "local", path: resolve(cwd, arg) };
 }
 
+/** A path that only Windows reads: it starts with a drive (`C:`) or holds a backslash. */
+export const isWindowsPath = (path: string) => /^[A-Za-z]:/.test(path) || path.includes("\\");
+
+/** Whether a machine runs Windows, from the `os` that its daemon reported, or else from the form of the path. */
+const onWindows = (place: Place, path: string) => place.os?.startsWith("win32") ?? isWindowsPath(path);
+
 /** The remote argv that writes `path` (a file or a folder) as a tar stream on stdout. */
-export const tarCreate = (path: string) => [
-  "tar",
-  "-cf",
-  "-",
-  "-C",
-  posix.dirname(path),
-  posix.basename(path),
-];
-/** The remote argv that unpacks a tar stream from stdin into the folder `dir`, which it makes when missing. */
-export const tarExtract = (dir: string) => [
-  "sh",
-  "-c",
-  'mkdir -p -- "$1" && exec tar -xf - -C "$1"',
-  "kitshn-cp",
-  dir,
-];
+export function tarCreate(path: string, windows = isWindowsPath(path)): string[] {
+  const paths = windows ? win32 : posix;
+  // `parse` handles POSIX roots (`/`), Windows drive roots (`C:\`, `C:`) and UNC share roots (`\\server\share`):
+  // all have an empty `base`, so tar packs the whole folder with `.`.
+  const { dir, base } = paths.parse(path);
+  return ["tar", "-cf", "-", "-C", dir || ".", base || "."];
+}
+
+/** A remote command, and the variables that it reads. */
+export interface RemoteCommand {
+  readonly argv: readonly [string, ...string[]];
+  readonly env?: Readonly<Record<string, string>>;
+}
+
+/**
+ * The remote command that unpacks a tar stream from stdin into the folder `dir`, which it makes when missing. Windows
+ * has no `sh`, so it runs in `cmd`. The folder goes in a variable, already in quotes: the job-shim quotes each
+ * argument as a C program reads it, so a `"` in the script would reach `cmd` as `\"`. `cmd` expands `!...!` after it
+ * read the line, so no character of the folder (`&`, `%`, `^`, `!`) changes the command. `mkdir` fails quietly on a
+ * folder that exists, and `tar -C` then says why a folder is missing.
+ */
+export function tarExtract(dir: string, windows = isWindowsPath(dir)): RemoteCommand {
+  if (!windows) return { argv: ["sh", "-c", 'mkdir -p -- "$1" && exec tar -xf - -C "$1"', "kitshn-cp", dir] };
+  if (/["\0\r\n]/.test(dir)) throw new CliError("a Windows folder path cannot hold quotes or line breaks.");
+  const folder = dir.replaceAll("/", "\\");
+  // A `\` before the closing quote would escape it for tar: `C:\dir\` becomes `C:\dir\.`.
+  const quoted = `"${folder.endsWith("\\") ? `${folder}.` : folder}"`;
+  return {
+    argv: [
+      "cmd.exe",
+      "/d",
+      "/s",
+      "/e:on",
+      "/v:on",
+      "/c",
+      "mkdir !KITSHN_CP_DIR! 2>nul & tar -xf - -C !KITSHN_CP_DIR!",
+    ],
+    env: { KITSHN_CP_DIR: quoted },
+  };
+}
 
 /**
  * Bytes that one side pushes and the other reads, one chunk at a time: a push resolves when the chunk is taken. A
@@ -887,14 +982,24 @@ export async function cp(remote: Remote, from: string, to: string) {
     return usage("kitshn cp copies to or from a machine: name one side as <machine>:<path>.");
   const route = await sessionRoute(remote);
   // Both calls first, so an Ask of either opens no Session; both Passes then open within their 60 s.
-  const start = async (target: string, argv: readonly string[], stdin: boolean) => {
-    const cardId = await placeOf(remote.client, target);
+  const start = async (end: Extract<CpEnd, { kind: "remote" }>, stdin: boolean) => {
+    const place = await machineOf(remote.client, end.target);
+    const windows = onWindows(place, end.path);
+    const { argv, env } = stdin
+      ? tarExtract(end.path, windows)
+      : { argv: tarCreate(end.path, windows), env: undefined };
     const key = await sessionKey();
-    const input = { cardId, argv, stdin, key: key.thumbprint };
+    const input = {
+      cardId: place.placeId,
+      argv,
+      ...(env === undefined ? {} : { env }),
+      stdin,
+      key: key.thumbprint,
+    };
     return { key, grant: grantOf("exec.run", await callData(remote.client, "exec.run", input)) };
   };
-  const reading = source.kind === "remote" ? await start(source.target, tarCreate(source.path), false) : null;
-  const writing = sink.kind === "remote" ? await start(sink.target, tarExtract(sink.path), true) : null;
+  const reading = source.kind === "remote" ? await start(source, false) : null;
+  const writing = sink.kind === "remote" ? await start(sink, true) : null;
   const stderr = stderrOf(remote.io);
   const missingTar = "kitshn cp needs tar on this machine.";
 
@@ -912,7 +1017,8 @@ export async function cp(remote: Remote, from: string, to: string) {
     let produced: Promise<number>;
     let stopReading: () => void;
     if (readSession === null) {
-      const tar = spawn("tar", ["-cf", "-", "-C", dirname(source.path), basename(source.path)], {
+      const [, ...tarArgs] = tarCreate(source.path, process.platform === "win32");
+      const tar = spawn("tar", tarArgs, {
         stdio: ["ignore", "pipe", "inherit"],
       });
       produced = exitOf(tar, missingTar);
@@ -924,7 +1030,7 @@ export async function cp(remote: Remote, from: string, to: string) {
         .finally(bytes.end);
     } else {
       produced = pumpJob(readSession, { stdout: bytes.push, stderr, stdin: null })
-        .then(exitCodeOf)
+        .then((exit) => jobCode(remote.io, exit))
         .finally(bytes.end);
       stopReading = () => readSession.close(SESSION_CLOSE.ended, "the copy stopped");
     }
@@ -938,7 +1044,9 @@ export async function cp(remote: Remote, from: string, to: string) {
       written.catch(() => {});
       consumed = exitOf(tar, missingTar).then((code) => (code === 0 ? written.then(() => code) : code));
     } else
-      consumed = pumpJob(writeSession, { stdout: remote.io.write, stderr, stdin: bytes }).then(exitCodeOf);
+      consumed = pumpJob(writeSession, { stdout: remote.io.write, stderr, stdin: bytes }).then((exit) =>
+        jobCode(remote.io, exit),
+      );
     let cut = false;
     const [read, written] = await Promise.allSettled([
       produced,
@@ -992,12 +1100,12 @@ export async function jobs(
         const when = typeof job["createdAt"] === "number" ? new Date(job["createdAt"]).toISOString() : "";
         io.out(
           [
-            text(job["jobId"]),
+            safeText(text(job["summary"])),
             text(job["kind"]),
             `${text(job["state"])}${end}`,
-            text(job["callerName"]),
+            safeText(text(job["callerName"]) || text(job["caller"])),
             when,
-            text(job["summary"]),
+            text(job["jobId"]),
           ]
             .filter((part) => part !== "")
             .join("  "),
@@ -1060,7 +1168,7 @@ export async function asks(remote: Remote, json: boolean) {
   const { myAsks, asksToAnswer } = await readState(remote.client);
   if (json) return void remote.io.out(JSON.stringify({ myAsks, asksToAnswer }));
   const line = (ask: AskRef) =>
-    `${ask.id}  ${ask.op}  ${ask.text}  (${ask.callerName} → ${ask.approverName})`;
+    `${safeText(ask.callerName)} → ${safeText(ask.approverName)}  ${ask.text}  ${ask.op}  ${ask.id}${ask.effects.map((line) => "\n    · " + line).join("")}`;
   remote.io.out(myAsks.length === 0 ? "Your Asks: none" : "Your Asks:");
   for (const ask of myAsks) remote.io.out(`  ${line(ask)}`);
   remote.io.out(asksToAnswer.length === 0 ? "To answer: none" : "To answer:");
@@ -1069,7 +1177,7 @@ export async function asks(remote: Remote, json: boolean) {
 
 /**
  * `kitshn asks wait <askId|link> [--timeout <s>]`: reads `ask.read` until the Ask is answered. Exits 0 when approved
- * (run the same command again), 1 when denied or expired, and 3 when it still waits at `--timeout`. Without
+ * (read the next instruction before retrying), 1 when denied or expired, and 3 when it still waits at `--timeout`. Without
  * `--timeout`, it reads until kitshn says the Ask is no longer pending, which kitshn says once the Ask expires.
  */
 export async function waitAsk(remote: Remote, value: string, timeoutMs: number | null, json: boolean) {
@@ -1168,7 +1276,8 @@ export async function login(
   const kitshn = await accessLogin(`${origin}/`);
   const email = jwtClaims(kitshn).email;
   const client = opClient(server, async () => ({ [ACCESS_TOKEN_HEADER]: kitshn }), fetcher);
-  const hosts = sessionHosts(await readState(client));
+  const state = await readState(client);
+  const hosts = sessionHosts(state);
   let sessions: string | null = null;
   let failedHost: string | null = null;
   let sessionsError: string | null = null;
@@ -1199,8 +1308,10 @@ export async function login(
     passkeyExp === null
       ? ""
       : ` Passkey sign-in valid for about ${Math.max(1, Math.round((passkeyExp * 1000 - Date.now()) / 60_000))} min.`;
+  const viewer = state.viewerName === state.viewerId ? "" : state.viewerName;
+  const account = email === null ? safeText(viewer) : nameWithId(viewer, email);
   io.out(
-    `kitshn: signed in to ${origin}${email === null ? "" : ` as ${email}`}. Tokens saved in ${where}.${passkeyLeft}`,
+    `kitshn: signed in to ${origin}${account ? ` as ${account}` : ""}. Tokens saved in ${where}.${passkeyLeft}`,
   );
   if (hosts.length === 0)
     io.err(
@@ -1327,10 +1438,18 @@ export async function logsLive(
   follow: (url: string) => Promise<void>,
 ) {
   const name = `${kind}.logs_live`;
+  // Every kind but `cf-app` (a wss tail) answers a Pass, so check the route first: a caller that cannot open a Session
+  // fails before the op mints a Pass or makes an Ask. Like `logsInput`, the CLI knows only the built-in kinds.
+  const route = kind === "cf-app" ? null : await sessionRoute(remote);
   const key = await sessionKey();
   const data = await callData(remote.client, name, { cardId, key: key.thumbprint });
   if (isRecord(data) && data["kind"] === "session") {
-    const session = await openSession(remote, grantOf(name, data), key, await sessionRoute(remote));
+    const session = await openSession(
+      remote,
+      grantOf(name, data),
+      key,
+      route ?? (await sessionRoute(remote)),
+    );
     return runJobSession(remote.io, session, false);
   }
   if (isRecord(data) && typeof data["url"] === "string" && data["url"].startsWith("wss://")) {

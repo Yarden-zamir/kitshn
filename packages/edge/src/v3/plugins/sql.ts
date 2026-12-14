@@ -128,6 +128,21 @@ export const sqlCfKv = (sql: SqlStorage): CfKvStore => {
       }
       return [...byName.entries()].map(([name, namespaceId]) => ({ name, namespaceId }));
     },
+    removeExact(cardId, name, namespaceId) {
+      sql.exec(
+        "DELETE FROM plugin_kv WHERE plugin_kind=? AND scope_key=? AND blob=?",
+        CF_KV_KIND,
+        cardId + "/" + name,
+        encode(namespaceId),
+      );
+      if (hasV2Table())
+        sql.exec(
+          "DELETE FROM worker_storage WHERE card_id=? AND kind='kv' AND name=? AND cf_id=?",
+          cardId,
+          name,
+          namespaceId,
+        );
+    },
     removeAll(cardId) {
       const prefix = `${cardId}/`;
       sql.exec(

@@ -13,6 +13,21 @@ async function clientFor(answer: Reply) {
 }
 
 describe("opClient", () => {
+  it("checks a receipt once without sending a second mutation", async () => {
+    server = await fakeKitshn(() =>
+      run({ op: "room.create", outcome: "confirmed", result: { roomId: "r", changeId: "c" } }),
+    );
+    const client = opClient(server.url, credentials(server.url, TOKEN), async (url, init) => {
+      if (url.pathname === "/op/room.create") throw new TypeError("disconnected");
+      return fetch(url, init);
+    });
+    expect(await client.call("room.create", {}, { requestId: "create-room" })).toEqual({
+      ok: true,
+      data: { roomId: "r", changeId: "c" },
+    });
+    expect(server.calls).toHaveLength(1);
+    expect(server.calls[0]?.input).toEqual({ requestId: "create-room" });
+  });
   it("Run: posts JSON to /op/<name> with the service token and returns the data", async () => {
     const client = await clientFor(run({ changeId: "c1" }));
     const answer = await client.call("card.move", { cardId: "a", toRoomId: "r" });
