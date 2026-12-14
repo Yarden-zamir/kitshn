@@ -3,6 +3,7 @@
 import { createHmac } from "node:crypto";
 import {
   canonicalJson,
+  kernelOps,
   childrenOf,
   type OpInput,
   type Member,
@@ -114,6 +115,8 @@ const AskSpec = Schema.Struct({
   effects: Schema.optionalKey(Schema.Array(Schema.String)),
   // References only. Never copy a raw input or capability config to the approval.
   wire: Schema.optionalKey(Schema.String),
+  // Only the validated access fields. The approver must hold this grant at answer and use.
+  requestedWire: Schema.optionalKey(kernelOps["wire.set"].input),
   subjects: Schema.optionalKey(Schema.Array(Schema.String)),
   job: Schema.optionalKey(Schema.String),
   superseded: Schema.optionalKey(Schema.Boolean),
@@ -395,6 +398,7 @@ export function askView(ask: store.Ask, graph: Graph, now: number, options?: Ask
             caller: ask.caller as MemberId,
             approverId: ask.approver as MemberId,
             requirements: spec.requirements,
+            requestedWire: spec.requestedWire,
           },
         },
         [],
@@ -785,6 +789,7 @@ export function reviewKey(
     requirements,
     run: spec.run,
     oneUse: spec.oneUse,
+    ...(spec.requestedWire ? { requestedWire: spec.requestedWire } : {}),
     pending: spec.pending,
     effects: spec.effects,
     deploy: spec.deploy,
@@ -874,6 +879,15 @@ export function proposedEffects(graph: Graph, spec: AskSpec, now: number): strin
     effects.push(
       `${place ? label(graph, cardTarget(place)) : "No machine"} → ${label(graph, to)} on the next deploy`,
     );
+  }
+  if (spec.requestedWire) {
+    const grant = spec.requestedWire;
+    const scope = grant.ops === null ? "full " : "";
+    const lifetime = grant.endsAt === null ? " permanently" : "";
+    effects.push(
+      `${showValue(nameOf(graph, grant.who))} gains ${scope}${permission(graph, grant)} on ${label(graph, grant)}${lifetime}.`,
+    );
+    effects.push("Approval permits one creation of this Wire.");
   }
   if (spec.wire) {
     const wire = graph.wires.get(spec.wire as WireId);

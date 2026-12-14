@@ -181,6 +181,8 @@ export interface AnswerRequest {
     readonly caller: MemberId;
     /** The `asks` Member of the Wire that made the Ask. */
     readonly approverId: MemberId;
+    /** A one-use request to create a specific Wire on the approver's authority. */
+    readonly requestedWire?: WireGrant | undefined;
     readonly requirements: readonly Requirement[];
   };
   /** The Wire that a timed or permanent approval creates; null for a one-shot approval. */
@@ -201,6 +203,11 @@ export function evaluateAnswer(graph: Graph, request: AnswerRequest, now: number
     evaluateRule(graph, { caller: request.approver, passkey: request.passkey, requirements }, now).verdict ===
     "run";
   if (!asApprover(request.ask.requirements)) return { verdict: "refuse", reason: "approver-lacks-level" };
+  if (
+    request.ask.requestedWire &&
+    !holdsGrant(graph, request.approver, request.passkey, request.ask.requestedWire, now)
+  )
+    return { verdict: "refuse", reason: "grant-above-approver" };
   if (
     request.grant !== null &&
     !holdsGrant(graph, request.approver, request.passkey, { ...request.grant, asks: null }, now)

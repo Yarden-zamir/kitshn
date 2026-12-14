@@ -77,7 +77,7 @@ The [kernel](../../packages/edge/src/v3/kernel/asks.ts) computes redacted effect
 
 An Ask expires after 24 hours. The [store](../../packages/edge/src/v3/db/store.ts) reuses a matching pending Ask before it applies the limit of ten per caller. Anonymous visitors share that limit. Each new anonymous request gets a private `continuation`. Repeat the same call with `_continuation` to claim its answer. The Ask ID alone grants nothing.
 
-Anonymous requests, Room organization and Site release Asks allow one use only. Other approvals can create timed or permanent Wires. A one-time answer can still authorize a lasting change, such as a first deploy that grants the repo control. The original approver can [revoke unchanged grants together](../internals/agent-rights.md#consent-and-revocation).
+Anonymous requests, Room organization, Site releases and [new Wires that require the approver’s authority](../internals/agent-rights.md#consent-and-revocation) allow one use only. Other approvals can create timed or permanent Wires. A one-time answer can still authorize a lasting change, such as a first deploy that grants the repo control. The original approver can [revoke unchanged grants together](../internals/agent-rights.md#consent-and-revocation).
 
 Normally the caller repeats the approved request. For an [eligible detached Job](../internals/agent-rights.md#calls-and-approvals), approval starts the work. If the start remains unconfirmed, check Jobs before another attempt.
 
