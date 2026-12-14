@@ -376,7 +376,7 @@ async function provision(account: AccountApi, placeId: CardId, prewarmed: Servic
 
 /**
  * Public route (K-602, K-1703): trades a join code, once and before it ends, for the sealed machine secrets. The trade
- * makes the machine's service token and tunnel, and writes its place card in Private, its place leaf and its key in
+ * makes the machine's service token and tunnel, and writes its place card in the selected Room (Private by default), its place leaf and its key in
  * one change. The code goes before the Cloudflare calls, so two trades of one code never both make a machine; a failed
  * call puts it back.
  */

@@ -1,0 +1,77 @@
+# Add a machine to kitshn
+
+Join a machine to run commands, host apps or connect a local plugin such as T3 Code. You can use a machine behind a router or VPN if it can reach kitshn and Cloudflare Tunnel.
+
+## Before you join
+
+- **Choose the account.** Use a regular OS account with only the permissions the machine needs. The installer uses this account for both services and creates no user. Remote commands run with its permissions, including any access to Docker or passwordless sudo.
+- **Check the network policy.** The machine opens an outbound tunnel that lets authorized clients reach services from outside the local network. On a managed machine, get approval for the tunnel, remote commands, updates and any external data transfers first.
+- **Check the map.** Review Wires on the destination Room and its parents. Also check grants to **All machines**. The new machine joins that set automatically. Choose **Private** to avoid grants from a shared Room. Grants from the top Room still apply.
+- **On a shared host**, other local users can use the loopback mesh with the machine’s access. To disable it, set `KITSHN_MESH_PORT=off` in the daemon service environment. On Linux, you can create a user service override before the join.
+
+### Disable the mesh on Linux
+
+```sh
+mkdir -p ~/.config/systemd/user/kitshn.service.d
+```
+
+Put these lines in `~/.config/systemd/user/kitshn.service.d/mesh.conf`. Preserve any existing settings.
+
+```ini
+[Service]
+Environment=KITSHN_MESH_PORT=off
+```
+
+For an existing installation, run `systemctl --user daemon-reload` and `kitshn service restart` after the edit.
+
+## Join and verify
+
+1. On the map, open **Machines → Add machine**. Give the machine a unique name, check the Room and select **Make join command**. You need `control` for `machine.join` on that Room. The default Private destination uses the top Room.
+2. Select the target OS. Copy the command to a private terminal on the target. The code works once for one hour. Keep it out of chat, logs and saved shell history.
+3. Run the command as the account that will run the daemon. Use a normal PowerShell window on Windows. Leave the dialog open to follow progress. The installer downloads the daemon, checks its checksum, registers the machine, installs the daemon and tunnel services and installs the agent skill.
+4. On the target, run `kitshn status`. On Linux or macOS, use `~/.local/bin/kitshn` if the shell cannot find it. On Windows, open a new PowerShell window.
+5. Wait for **Online** on the map. This confirms the daemon connection. From an authorized client, test the tunnel separately with `kitshn run box -- whoami`. Replace `box` with the machine name or card ID. Check that the result names the expected OS account.
+
+The map command includes all install steps. With an existing daemon binary, `kitshn join <code> --server <address>` only registers the machine. Then run `kitshn service install` and `kitshn skill install` as the same user.
+
+### What stays on the machine
+
+| OS | Services | Default configuration and data |
+| --- | --- | --- |
+| Linux | systemd user units `kitshn.service` and `kitshn-tunnel.service` | `~/.config/kitshn` and `~/.local/share/kitshn` |
+| macOS | launchd agents `com.kitshn.daemon` and `com.kitshn.tunnel` | `~/Library/Application Support/kitshn` |
+| Windows | Task Scheduler tasks `\kitshn\daemon` and `\kitshn\tunnel` | `%LOCALAPPDATA%\kitshn` |
+
+Keep these folders private. They contain the machine key and service credentials. The daemon includes its runtime. The join works without Node.js or Docker.
+
+On Linux, check `loginctl show-user "$USER" -p Linger`. To start the services without a login, use `loginctl enable-linger "$USER"` if your administrator permits it. Check both units with `systemctl --user is-active kitshn.service kitshn-tunnel.service`. On macOS and Windows the user needs a login session.
+
+### Network requirements
+
+- Allow DNS lookups. Allow outbound HTTPS on port 443 to your kitshn server, GitHub and its release download hosts. The daemon keeps a secure WebSocket open to `/connect`. Clients need HTTPS and WebSockets to the session and app hostnames they use.
+- Allow outbound Cloudflare Tunnel traffic to `region1.v2.argotunnel.com` and `region2.v2.argotunnel.com` on port 7844. The tunnel uses TCP for HTTP/2 or UDP for QUIC. The daemon also uses TCP for regional checks and pinned connections. See [Cloudflare’s firewall requirements](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/configure-tunnels/tunnel-with-firewall/).
+- The tunnel needs no public inbound port. The mesh listens on loopback port 4783 by default. Sessions, the app gate and tunnel metrics use separate local ports. [LAN access](places.md) and public game ports are separate choices. LAN mode keeps the machine’s Session tunnel.
+
+## Choose what to allow
+
+- **Commands.** Give the caller `control` for `exec.run` on the machine card. [SSH](local-cli.md#log-in-to-a-machine-kitshn-ssh) needs its own permission and setup. Both use the daemon’s OS account.
+- **Deployments.** In **Who**, add the machine to **Deploy machines** only if you want repositories to deploy there. Check [how recipes select a machine](places.md#which-machine-a-deploy-picks-sets-and-runson).
+- **T3 Code links.** Run the Kitshn-aware T3 server as the same user so it can access the private plugin socket. Allow Kitshn registration in T3’s background network settings. Check for **Connected to kitshn** in T3 and a **T3 on …** card on the map. With tunnel ingress, the plugin requests a hostname through the machine’s tunnel. Check its applied address before you try a link.
+
+To link from another machine, give the **source machine Member** a Wire on the **destination T3 card**. Start with `view` for read-only access. Check `t3_environment_links` on the source. The reverse direction needs a separate grant. This Wire grants no shell access on the machine card.
+
+## If setup stops
+
+- **The skill failed to install.** Check `kitshn skill check` and retry `kitshn skill install`. The daemon can work without the skill.
+- **You reset the machine key.** The machine can only report status until it proves its new key. Run the one-time `kitshn rekey <code>` command from the machine panel as the daemon user. Check `kitshn status` again.
+- **Registered but offline.** Check `kitshn status` and `kitshn service logs` locally. If registration succeeded but service installation failed, run `kitshn service install` as the original user. Reuse the saved registration. A new join creates another machine.
+- **Online but commands fail.** Check the caller’s Wire, the Session problem in `kitshn status` and `kitshn service logs --tunnel`. A running tunnel process can still lack a connection. An SSH-only warning does not block `kitshn run`.
+- **The code expired or the reply was lost.** Check the map and local status before you request a new code. A machine card can exist even if the installer never received its credentials. Resolve any incomplete registration before you retry.
+
+## Retire a machine
+
+Move or stop its workloads and preserve the data you need. Stop external plugins that recreate their cards. Remove or move hosted cards. Keep an independent way to reach the host.
+
+Run `kitshn service uninstall` locally as the service user. This removes the user services and the separate tunnel token file. The binary, configuration, machine key, local data and any SSH trust configuration remain. Protect them until you decide what to keep.
+
+In **Machines**, open the machine details and select **Remove… → Remove machine**. This step cannot uninstall local services. Check for a remaining machine Member, its Wires and any provider resources before you dispose of the host.

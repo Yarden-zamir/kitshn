@@ -40,6 +40,8 @@ A timed decision grants access beyond the immediate request. Check its targets, 
 
 ## On a joined machine
 
+To set up a host, follow [Add a machine](machines.md). The map command installs both services. A bare `kitshn join` only registers the machine.
+
 Use `kitshn state` for the map, `kitshn inspect box` for diagnostics, `kitshn plugins` and `kitshn ops` for discovery, and `kitshn status` for the daemon. `kitshn mesh` lists local URLs such as `http://photos.kitshn.localhost:4783/`. Every local user can borrow the machine’s access. On shared machines, set `KITSHN_MESH_PORT=off` in the daemon service and restart it.
 
 Use `kitshn skill show` to read the bundled guide offline. On a joined machine, `kitshn skill install` installs the global skill. Inside a Git repo, `kitshn skill install --repo` writes a copy in `.claude/skills/kitshn`. Use `kitshn skill check` to compare versions.
@@ -178,7 +180,7 @@ Each app goes to the card that the recipe names in `card`, else to the card of t
 
 ## Run a command and check its Job
 
-Name the machine or use its card id. Each command uses the caller’s Wires.
+Name the machine or use its card ID. The caller needs `control` for `exec.run`. The command runs as the daemon’s OS user. On Unix, check with `kitshn run box -- id -un` before you inspect account-specific settings. `--as-machine` changes the caller identity in kitshn. It cannot select another OS account.
 
 ```sh
 kitshn run box -- uptime
@@ -222,7 +224,14 @@ kitshn ssh gpu-box
 kitshn ssh gpu-box -- uptime
 ```
 
-It runs your OpenSSH client with a short-lived certificate, through kitshn, so the machine opens no port. Your computer needs the OpenSSH client (`ssh` and `ssh-keygen`). The machine needs an OpenSSH server that listens on `127.0.0.1:22`, and one run of `sudo ~/.local/bin/kitshn ssh install` (or the exact command `kitshn status` prints; on Windows, `kitshn ssh install` in an administrator PowerShell), which makes sshd trust kitshn. When a part is missing, kitshn prints the command that installs or starts it on that system: the package manager of a Linux machine, PowerShell on Windows, or Remote Login on a Mac.
+Omit the username. kitshn issues a short-lived certificate only for the daemon’s non-root OS account. Both `user@machine` and `--user` must match that account. A different user or `root` fails before approval. To check another account’s login, use an authorized session for that account.
+
+SSH is optional. `kitshn run` and `kitshn cp` work without it. For a shell you need `control` for `exec.ssh` on the machine card.
+
+1. Install the OpenSSH client (`ssh` and `ssh-keygen`) on your computer.
+2. On the target, check `kitshn status`. The OpenSSH server must accept connections on `127.0.0.1:22`. The tunnel needs no public SSH port.
+3. Have an administrator run the SSH setup command from the map or status output. This makes the system SSH server trust kitshn’s SSH certificate authority. Repeat the step if that authority changes.
+4. Run `kitshn ssh gpu-box -- whoami` from your computer. A matching certificate authority file alone cannot confirm that the server accepts a login.
 
 ## Run a named command of a card: `kitshn do`
 

@@ -54,7 +54,7 @@
           <li class="card reveal">
             <span class="idea-icon" aria-hidden="true">🔌</span>
             <h2>Machine tunnels</h2>
-            <p>A daemon on each machine runs your apps and opens an outbound tunnel. No inbound port is needed.</p>
+            <p>The daemon runs your apps. A separate cloudflared service opens an outbound tunnel. No public inbound port is needed.</p>
           </li>
         </ul>
         <nav class="jump" aria-label="On this page">
@@ -354,12 +354,12 @@
           <div class="card fact reveal">
             <span class="fact-icon" aria-hidden="true">🪪</span>
             <h3>Attested agents</h3>
-            <p>An agent on a machine gets a short attestation, sent as <code>X-Kitshn-Attest</code>. kitshn acts as that agent, never as the machine, and the agent gets only the Wires on it or on its group.</p>
+            <p>An integration can supply a short-lived attestation in <code>X-Kitshn-Attest</code>. kitshn checks the agent’s own Wires and group memberships.</p>
           </div>
           <div class="card fact reveal">
             <span class="fact-icon" aria-hidden="true">🛰️</span>
             <h3>Sessions over the tunnel</h3>
-            <p><code>kitshn run</code>, <code>ssh</code>, <code>cp</code>, <code>send</code>, <code>forward</code> and live logs move their bytes in a Session: one WebSocket to the machine through its tunnel. The op answers a Pass, and the daemon checks it. No bytes pass through the Durable Object. Only <code>send --offline</code> stores a file, in R2, until the machine connects.</p>
+            <p>A Session carries interactive output and files through the tunnel. The daemon checks a Pass before it accepts a connection. <code>kitshn run</code> runs as the daemon user. <code>kitshn ssh</code> requires separate SSH setup and permits only that same non-root account.</p>
           </div>
           <div class="card fact reveal">
             <span class="fact-icon" aria-hidden="true">🔑</span>

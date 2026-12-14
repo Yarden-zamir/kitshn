@@ -183,7 +183,7 @@ export const execOps = {
     level: "control",
     target: "place",
     description:
-      "Run a command on a machine. Answers a Pass for a Session, or with wait: true the exit code and output, or with detach: true the started Job.",
+      "Run a command as the machine daemon’s OS user. Answers a Pass for a Session, or with wait: true the exit code and output, or with detach: true the started Job.",
     ask: RUN_ASK,
   }),
   "exec.ssh": defineExecOp({
@@ -197,7 +197,7 @@ export const execOps = {
     level: "control",
     target: "place",
     description:
-      "Open an SSH shell on a machine: a Pass for a Session to its sshd, and a short-lived SSH certificate for sshPublicKey as user. The only user is the one that the machine's daemon runs as; with no user, the call takes it and answers it.",
+      "Open an SSH shell with a Session Pass and a short-lived certificate for sshPublicKey. Omit user to use the daemon’s OS account. An explicit user must match that account. Root is never allowed.",
     ask: { text: "open an SSH shell as {user} on {card}" },
   }),
   "exec.forward": defineExecOp({

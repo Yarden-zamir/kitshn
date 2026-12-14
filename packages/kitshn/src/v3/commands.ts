@@ -328,7 +328,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     name: "run",
     scope: "app",
     group: "Machines & remote",
-    summary: "run a command on a machine",
+    summary: "run a command as the machine daemon’s OS user",
     server: true,
     usage: [
       "run <machine> [-n] [--cwd <dir>] [--env K=V]... [--secrets <store>]... [--detach] [--notify] [--json [--timeout <s>]] -- <command...>",
@@ -379,12 +379,15 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     name: "ssh",
     scope: "app",
     group: "Machines & remote",
-    summary: "OpenSSH with a short-lived certificate",
+    summary: "open an SSH session as the daemon’s OS user",
     server: true,
     usage: ["ssh [<user>@]<machine> [--user <name>] [-- <command...>]"],
     args: ["machine"],
-    flags: [{ name: "user", value: "name", about: "the user on the machine" }],
-    examples: ["kitshn ssh my-box", "kitshn ssh deploy@my-box -- uptime"],
+    flags: [{ name: "user", value: "name", about: "must match the daemon’s OS user" }],
+    examples: ["kitshn ssh my-box", "kitshn ssh my-box -- whoami"],
+    notes: [
+      "Omit the username to use the daemon’s account. Both user@machine and --user reject other accounts and root.",
+    ],
   },
   {
     name: "forward",
@@ -741,7 +744,10 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     server: false,
     usage: ["join <code> --server <address>"],
     flags: [{ name: "server", value: "address", about: "the kitshn server" }],
-    examples: ["kitshn join k3-abc123 --server https://kitshn.example.com"],
+    examples: ["kitshn join <code> --server https://kitshn.example.com"],
+    notes: [
+      "Run as the account that will own the daemon. After registration, run kitshn service install and kitshn skill install. The map command includes these steps.",
+    ],
   },
   {
     name: "rekey",
@@ -751,7 +757,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     server: false,
     usage: ["rekey <code>"],
     flags: [],
-    examples: ["kitshn rekey k3-key-abc123"],
+    examples: ["kitshn rekey <code>"],
   },
   {
     name: "service",
@@ -767,7 +773,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     ],
     subcommands: [
       { name: "install", about: "run the daemon as a user service" },
-      { name: "uninstall", about: "stop and remove the user service" },
+      { name: "uninstall", about: "remove both user services and keep configuration and data" },
       { name: "restart", about: "restart the daemon (or the tunnel) service" },
       { name: "logs", about: "show the daemon or tunnel log" },
     ],
@@ -822,7 +828,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     usage: ["ssh install [--data <folder>]   (run with sudo)"],
     subcommands: [{ name: "install", about: "make sshd trust the SSH user CA of kitshn" }],
     flags: [DATA],
-    examples: ["sudo kitshn ssh install"],
+    examples: ["sudo ~/.local/bin/kitshn ssh install"],
   },
   {
     name: "run",

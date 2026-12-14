@@ -250,7 +250,7 @@ describe("Machines", () => {
     expect(command.textContent).toBe(
       `curl -fsSL ${window.location.origin}/join | sh -s -- kjt_demo0001 ${window.location.origin}`,
     );
-    expect(within(join).getByText(/shows only once/)).toBeTruthy();
+    expect(within(join).getByText(/Remote commands run as the user who runs this installer/)).toBeTruthy();
     await userEvent.click(within(join).getByRole("button", { name: "Copy the join command" }));
     expect(writeText).toHaveBeenLastCalledWith(command.textContent);
 
@@ -283,7 +283,7 @@ describe("Machines", () => {
     expect((await within(pi).findByLabelText("Rekey command of pi")).textContent).toBe(
       "kitshn rekey kjr_demo0001",
     );
-    expect(within(pi).getByText(/closed until it rekeys/)).toBeTruthy();
+    expect(within(pi).getByText(/can only report status until you replace its key/)).toBeTruthy();
     expect(within(pi).getByRole("button", { name: "Copy the rekey command" })).toBeTruthy();
     await userEvent.click(within(pi).getByRole("button", { name: "Done" }));
     expect(within(pi).queryByLabelText("Rekey command of pi")).toBeNull();
