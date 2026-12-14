@@ -191,12 +191,21 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     group: "Apps & recipes",
     summary: "deploy each app of the recipe",
     server: true,
-    usage: ["deploy [--dir <app>] [--app <key>]"],
-    flags: [DIR, { name: "app", value: "key", about: "deploy only this app of the recipe" }],
+    usage: ["deploy [--dir <app>] [--app <key>] [--wait-for-approval <s>]"],
+    flags: [
+      DIR,
+      { name: "app", value: "key", about: "deploy only this app of the recipe" },
+      {
+        name: "wait-for-approval",
+        value: "s",
+        about: "wait up to this many seconds per local Worker upload or deploy Ask (maximum 86400)",
+      },
+    ],
     notes: [
+      "With --wait-for-approval, choose Once at each link. The CLI retries only that call. A timeout exits 3.",
       "A production deploy also keeps the subscriptions of the recipe in step, as you: it creates, changes and deletes the ones that it made before.",
     ],
-    examples: ["kitshn deploy", "kitshn deploy --app api"],
+    examples: ["kitshn deploy", "kitshn deploy --app api --wait-for-approval 120"],
   },
   {
     name: "apply",

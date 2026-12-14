@@ -35,7 +35,9 @@ import { skillText } from "../skill.ts";
 import { isHiddenName } from "../names.ts";
 import { deployOrder, missingNeeds, type AppResult } from "../recipe.ts";
 import {
+  askLink,
   credentials,
+  hasOidc,
   opClient,
   stripAmbientCredentials,
   type CallOptions,
@@ -738,6 +740,30 @@ function printSkipped(io: CliIo, key: string, skipped: unknown) {
     io.err(`kitshn: ${key}: suggest: not made: ${String(line)}.`);
 }
 
+async function waitForWorkerApproval(target: remote.Remote, name: string, askId: string, approvalMs: number) {
+  const signal = AbortSignal.timeout(approvalMs);
+  const { state, data } = await remote.pollAsk(target, askId, approvalMs, signal);
+  if (signal.aborted || state === "pending")
+    throw new AskedError(`${name} timed out after ${approvalMs / 1000} s. The CLI did not retry the call.`);
+  if (state === "denied" || state === "expired") return fail(`${name} approval ${state}.`);
+  // ask.read exposes withdrawal and supersession to the caller only through its next instruction.
+  if (
+    state !== "approved" ||
+    !isRecord(data) ||
+    data["askId"] !== askId ||
+    data["op"] !== name ||
+    data["job"] !== null ||
+    data["used"] !== false ||
+    typeof data["expiresAt"] !== "number" ||
+    data["expiresAt"] <= Date.now() ||
+    !isRecord(data["answer"]) ||
+    data["answer"]["duration"] !== "once" ||
+    typeof data["next"] !== "string" ||
+    !data["next"].startsWith("Approved. Retry the exact same call")
+  )
+    return fail(`${name} has no usable one-time approval. Check the Ask and any Job before another deploy.`);
+}
+
 /** Deploys one app with its plugin's deploy op. Returns its production card and the lines to print, or null when skipped. */
 async function deployApp(
   target: remote.Remote,
@@ -748,9 +774,9 @@ async function deployApp(
   gh: GithubRunContext,
   deployParams: DeployParams,
   artifact: Artifact | null,
-  io: CliIo,
+  approvalMs: number | null,
 ): Promise<{ readonly cardId: string; readonly prodCardId: string; readonly lines: string[] } | null> {
-  const { client } = target;
+  const { client, io } = target;
   const field = pluginFieldOf(app);
   const backup = app.backup ?? null;
   const preview = gh.eventName === "pull_request";
@@ -921,13 +947,38 @@ async function deployApp(
         for (const name of storage.created ?? []) io.err(`kitshn: ${label}created KV namespace ${name}.`);
       }
 
+      // A new upload changes the deploy JWT. Only repeat the individual call that the user approved.
+      const workerCall = async (name: string, input: object) => {
+        const answer = await client.call(name, input);
+        if (answer.ok || !("askId" in answer) || io.env["GITHUB_ACTIONS"] === "true" || hasOidc(io.env))
+          return dataOf(client, name, answer);
+
+        const { askId } = answer;
+        const link = askLink(client.server, askId);
+        if (approvalMs === null) {
+          if (name === FIELD_TARGETS["cf-app"].deploy && cfApp.assets)
+            throw new AskedError(
+              `${name} waits for approval: ${link}\nA new upload needs its own approval. Repeat the deploy with --wait-for-approval 120 and approve the new Ask.`,
+            );
+          return dataOf(client, name, answer);
+        }
+        io.err(`kitshn: ${label}${name} waits for approval: ${link}`);
+        await waitForWorkerApproval(target, name, askId, approvalMs);
+        const retry = await client.call(name, input);
+        if (!retry.ok && "askId" in retry)
+          throw new AskedError(
+            `${name} still needs approval after one retry: ${askLink(client.server, retry.askId)}`,
+          );
+        return dataOf(client, name, retry);
+      };
+
       const uploadedAssets =
         cfApp.assets === undefined
           ? null
           : await uploadAssets(
               insideRepo(dir, cfApp.assets.folder, "the assets folder"),
               async (manifest) =>
-                (await callData(client, "cf-app.assets_session", {
+                (await workerCall("cf-app.assets_session", {
                   cardId: targetCardId,
                   manifest,
                 })) as AssetSession,
@@ -974,7 +1025,7 @@ async function deployApp(
         ...(hostnames === undefined ? {} : { hostnames }),
       };
 
-      const data = await callData(client, FIELD_TARGETS["cf-app"].deploy, payload);
+      const data = await workerCall(FIELD_TARGETS["cf-app"].deploy, payload);
       const script = isRecord(data) ? String(data["script"]) : "?";
       const urls = (hostnames ?? []).map((h) => `https://${h}`);
       return done([`Worker ${script}`, ...urls]);
@@ -1120,7 +1171,12 @@ async function deployApp(
  * K-820: each app after the apps that it needs. An app that fails or waits for an Ask does not stop the others, but
  * the apps that need it do not deploy.
  */
-async function deploy(target: remote.Remote, dir: string, only: string | null): Promise<number> {
+async function deploy(
+  target: remote.Remote,
+  dir: string,
+  only: string | null,
+  approvalMs: number | null,
+): Promise<number> {
   const { client, io } = target;
   // Before the recipe runs: the params file leaves the disk, so no repo code reads it.
   const deployParams = readDeployParams(io);
@@ -1161,7 +1217,7 @@ async function deploy(target: remote.Remote, dir: string, only: string | null): 
         gh,
         deployParams,
         artifacts.get(key) ?? null,
-        io,
+        approvalMs,
       );
       if (deployed !== null) {
         cards[key] = deployed.prodCardId;
@@ -1461,6 +1517,7 @@ export const OPTIONS = {
   notify: { type: "boolean" },
   json: { type: "boolean" },
   timeout: { type: "string" },
+  "wait-for-approval": { type: "string" },
   user: { type: "string" },
   follow: { type: "boolean" },
   window: { type: "string" },
@@ -1642,6 +1699,8 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
       return usage(errorText(error));
     }
     const { values, positionals } = parsed;
+    if (values["wait-for-approval"] !== undefined && command !== "deploy")
+      return usage("--wait-for-approval goes with deploy.");
     const rest = positionals.slice(1);
     if (command === "skill") {
       if (sub !== "show" || own.length !== 2 || tail.length) return usage("Use kitshn skill show.");
@@ -1727,8 +1786,13 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
     if (values.out !== undefined && !(command === "run" && values.sync === true))
       return usage("--out goes with run --sync: it names a path to copy back from the scratch folder.");
     switch (command) {
-      case "deploy":
-        return await deploy(target, dir, values.app ?? null);
+      case "deploy": {
+        const wait = values["wait-for-approval"];
+        const approvalMs = wait === undefined ? null : Math.round(Number(wait) * 1000);
+        if (approvalMs !== null && !(approvalMs > 0 && approvalMs <= 86_400_000))
+          return usage("--wait-for-approval takes positive seconds up to 86400.");
+        return await deploy(target, dir, values.app ?? null, approvalMs);
+      }
       case "apply":
         return await apply(target, dir, values.app ?? null, values.machine);
       case "restart":

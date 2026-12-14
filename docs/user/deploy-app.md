@@ -106,7 +106,19 @@ jobs:
 2. Deploy production first. A push needs a trusted ref for production. The defaults are `main`, `master` and tags. Check the repo card’s `trustedRefs` and the recipe’s `branch` filter.
 3. If kitshn refuses a new `repo:<owner/name>` Member, check its Wires and sets. Ask an owner for the required grant. Retry the workflow after the grant.
 4. For Compose, Workers and sites, omit `card` to find or create the card by repo and app key. Review the first deploy’s `/ask` link. Check the Room, machine, keys and each suggested Wire. Approval can restart the workflow and grant the repo `control` on the card. An explicit `card` needs that grant in advance.
-5. Verify the result in the workflow and open the app. Use `previews: true` for pull request previews. Use `previews.stores` to swap stores or exclude one with `null`. Closing the pull request tears down its preview. For local deployment to an explicit card, use `kitshn deploy --app web`.
+5. Verify the result in the workflow and open the app. Use `previews: true` for pull request previews. Use `previews.stores` to swap stores or exclude one with `null`. Closing the pull request tears down its preview.
+
+## Deploy a Worker locally with approval
+
+Set `card` in the recipe. Use `kitshn deploy --app web` for a local deploy. If the Worker has assets and needs approval, keep the command open during review.
+
+```sh
+kitshn deploy --app web --wait-for-approval 120
+```
+
+Open each printed link, review the request and choose **Once**. The limit applies separately to each `cf-app.assets_session` and `cf-app.deploy` Ask. Use a positive number of seconds up to 86400. The CLI keeps the input in memory and retries that call once. It does not repeat the build or upload.
+
+Without the flag, an Ask exits 3. A timeout or another Ask on retry also exits 3. After the CLI exits, a new upload gets a new token. Start the command with the flag and approve the new request. Denial, expiry or an unusable approval exits 1. Check the Ask and any Job before another deploy. GitHub Actions keeps its own workflow retry.
 
 ## Recover a deploy
 

@@ -4,7 +4,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as build from "../build.ts";
 import { EXIT, runCli } from "./cli.ts";
 import { ask, fakeKitshn, refuse, run, type FakeKitshn, type Recorded, type Reply } from "./testkit.ts";
 
@@ -754,6 +755,212 @@ export default defineApp(compose({ card: "app-web-1-prod", file: "compose.yml", 
     ]);
     expect(op("compose.deploy")?.input).toMatchObject({
       env: { FROM_VAULT: "vault", OWN: "card", SHARED: "from-param", FLAG: "flags" },
+    });
+  });
+
+  describe("Worker approval", () => {
+    const wait = ["deploy", "--wait-for-approval", "5"];
+    const approved = (name: string) => ({
+      state: "approved",
+      askId: name,
+      op: name,
+      used: false,
+      job: null,
+      expiresAt: Date.now() + 60_000,
+      answer: { duration: "once" },
+      next: "Approved. Retry the exact same call (same op, same input) now: it runs once.",
+    });
+    const calls = (name: string) => server.calls.filter((call) => call.path === `/op/${name}`);
+
+    beforeEach(() => {
+      files({
+        "kitshn.recipe.ts": recipe(
+          `{ web: cfApp({ card: "web", main: "worker.js", compatibilityDate: "2026-10-20", assets: "dist", secrets: true }) }`,
+        ),
+        "dist/index.html": "hello",
+      });
+      vi.spyOn(build, "bundleWorker").mockReturnValue({
+        file: "worker.js",
+        module: "export default {}",
+        size: 17,
+      });
+    });
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    it("exits 3 by default and each new invocation gets a different upload token", async () => {
+      const inputs: unknown[] = [];
+      for (const jwt of ["first", "second"]) {
+        const code = await cli(["deploy"], (call) => {
+          if (call.path === "/op/cf-app.assets_session") return run({ jwt, buckets: [] });
+          if (call.path === "/op/cf-app.deploy") {
+            inputs.push(call.input);
+            return ask("cf-app.deploy");
+          }
+          return answer(call);
+        });
+        expect(code, err.join("\n")).toBe(EXIT.asked);
+        expect(op("ask.read")).toBeUndefined();
+        expect(err.join("\n")).toContain("--wait-for-approval");
+        await server.close();
+      }
+      expect(inputs).toMatchObject([{ assets: { jwt: "first" } }, { assets: { jwt: "second" } }]);
+    });
+
+    it("retries only the exact approved calls with one bundle, upload and secret lookup", async () => {
+      const fetcher = globalThis.fetch;
+      let uploads = 0;
+      vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+        if (url !== "https://upload.invalid/") return fetcher(url, init);
+        uploads++;
+        return Response.json({ success: true, result: { jwt: "completion-token" } });
+      });
+      const code = await cli(wait, (call) => {
+        const name = call.path.slice("/op/".length);
+        if (name === "ask.read") return run(approved((call.input as { askId: string }).askId));
+        if (name === "secrets.inject") return run({ values: { KEY: "private-binding" } });
+        if (name === "cf-app.assets_session" || name === "cf-app.deploy") {
+          if (op(name) === call) return ask(name);
+          if (name === "cf-app.deploy") return run({ script: "worker" });
+          const { manifest } = call.input as { manifest: Record<string, { hash: string }> };
+          return run({
+            jwt: "upload-token",
+            buckets: [[manifest["/index.html"]!.hash]],
+            uploadUrl: "https://upload.invalid/",
+          });
+        }
+        return answer(call);
+      });
+      expect(code, err.join("\n")).toBe(EXIT.ok);
+      expect(build.bundleWorker).toHaveBeenCalledTimes(1);
+      expect(uploads).toBe(1);
+      expect(calls("secrets.inject")).toHaveLength(1);
+      for (const name of ["cf-app.assets_session", "cf-app.deploy"]) {
+        const requests = calls(name);
+        expect(requests).toHaveLength(2);
+        expect(requests[1]!.body).toEqual(requests[0]!.body);
+        expect(err.join("\n")).toContain(`${server.url}/ask/${name}`);
+      }
+      expect(op("cf-app.deploy")?.input).toMatchObject({
+        assets: { jwt: "completion-token" },
+        secrets: { KEY: "private-binding" },
+      });
+      expect([...out, ...err].join("\n")).not.toMatch(/completion-token|upload-token|private-binding/);
+      expect(out).toContain("kitshn: deployed web: Worker worker");
+    });
+
+    const session = "cf-app.assets_session";
+    it.each([
+      { state: "denied" },
+      { state: "expired" },
+      { state: "unknown" },
+      { used: true },
+      { expiresAt: 0 },
+      { askId: "other" },
+      { op: "other" },
+      { job: "Start unconfirmed. Check Jobs before retrying." },
+      { next: "The effects changed. Review the new request." },
+      { next: "The approval was withdrawn. Check remaining access before retrying." },
+      { answer: { duration: "15m" } },
+    ])("stops before upload on %j", async (status) => {
+      const code = await cli(wait, (call) => {
+        if (call.path === "/op/ask.read") return run({ ...approved(session), ...status });
+        return call.path === `/op/${session}` ? ask(session) : answer(call);
+      });
+      expect(code).toBe(EXIT.failed);
+      expect(calls(session)).toHaveLength(1);
+      expect(calls("ask.read")).toHaveLength(1);
+      expect(op("cf-app.deploy")).toBeUndefined();
+    });
+
+    it("stops after one retry if the server needs a new Ask", async () => {
+      const code = await cli(wait, (call) => {
+        if (call.path === "/op/ask.read") return run(approved(session));
+        if (call.path === `/op/${session}`) return ask(op(session) === call ? session : "new");
+        return answer(call);
+      });
+      expect(code).toBe(EXIT.asked);
+      expect(calls(session)).toHaveLength(2);
+      expect(calls("ask.read")).toHaveLength(1);
+      expect(err.join("\n")).toContain(`${server.url}/ask/new`);
+    });
+
+    it("reports refusal on the approved retry without another attempt", async () => {
+      const code = await cli(wait, (call) => {
+        if (call.path === "/op/ask.read") return run(approved(session));
+        if (call.path === `/op/${session}`)
+          return op(session) === call ? ask(session) : refuse("access changed");
+        return answer(call);
+      });
+      expect(code).toBe(EXIT.failed);
+      expect(err.join("\n")).toContain("access changed (refused)");
+      expect(calls(session)).toHaveLength(2);
+      expect(op("cf-app.deploy")).toBeUndefined();
+    });
+
+    it("leaves other Asks in the same deploy alone", async () => {
+      const code = await cli(wait, (call) => {
+        if (call.path === `/op/${session}`) return run({ jwt: "unused", buckets: [] });
+        if (call.path === "/op/secrets.inject") return ask("keys");
+        return answer(call);
+      });
+      expect(code).toBe(EXIT.asked);
+      expect(op("ask.read")).toBeUndefined();
+      expect(op("cf-app.deploy")).toBeUndefined();
+    });
+
+    it("bounds a pending Ask without a retry", async () => {
+      const code = await cli(["deploy", "--wait-for-approval", "0.05"], (call) => {
+        if (call.path === "/op/ask.read") return run({ state: "pending" });
+        return call.path === `/op/${session}` ? ask(session) : answer(call);
+      });
+      expect(code).toBe(EXIT.asked);
+      expect(err.join("\n")).toContain("timed out");
+      expect(calls(session)).toHaveLength(1);
+      expect(op("cf-app.deploy")).toBeUndefined();
+    });
+
+    it("also bounds the approval read if the server stops responding", async () => {
+      const fetcher = globalThis.fetch;
+      let aborted = false;
+      vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+        if (!(url instanceof URL) || url.pathname !== "/op/ask.read") return fetcher(url, init);
+        const signal = init?.signal;
+        if (!signal) throw new Error("missing deadline");
+        return new Promise<Response>((_, reject) => {
+          signal.addEventListener(
+            "abort",
+            () => {
+              aborted = true;
+              reject(signal.reason);
+            },
+            { once: true },
+          );
+        });
+      });
+      const code = await cli(["deploy", "--wait-for-approval", "0.05"], (call) =>
+        call.path === `/op/${session}` ? ask(session) : answer(call),
+      );
+      expect(code).toBe(EXIT.asked);
+      expect(aborted).toBe(true);
+      expect(calls(session)).toHaveLength(1);
+    });
+
+    it.each([
+      { GITHUB_ACTIONS: "true" },
+      { ACTIONS_ID_TOKEN_REQUEST_URL: "https://oidc.invalid", ACTIONS_ID_TOKEN_REQUEST_TOKEN: "fixture" },
+    ])("leaves workflow approvals to GitHub Actions with %j", async (env) => {
+      expect(
+        await cli(wait, (call) => (call.path === `/op/${session}` ? ask(session) : answer(call)), env),
+      ).toBe(EXIT.asked);
+      expect(op("ask.read")).toBeUndefined();
+      expect(calls(session)).toHaveLength(1);
+    });
+
+    it.each(["0", "-1", "NaN", "Infinity", "86401"])("rejects %s seconds before any call", async (value) => {
+      expect(await cli(["deploy", `--wait-for-approval=${value}`], answer)).toBe(EXIT.usage);
+      expect(server.calls).toHaveLength(0);
     });
   });
 
