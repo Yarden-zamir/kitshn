@@ -3,6 +3,7 @@ import { integrationLooks } from "@kitshn/core/plugin-names";
 import {
   PLACE_EDGE_ID,
   addressCapabilities,
+  siteFile,
   workloadDriver,
   cardLook,
   externalPluginOf,
@@ -105,7 +106,10 @@ export function cardWebsite(card: Card) {
     if (address)
       return {
         address,
-        provider: key === "workload" ? lookName(workloadDriver(card) ?? "workload") : lookName(key),
+        provider:
+          key === "workload"
+            ? lookName(siteFile(card) !== null ? "file" : (workloadDriver(card) ?? "workload"))
+            : lookName(key),
       };
   }
   return null;

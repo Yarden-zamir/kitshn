@@ -9,10 +9,7 @@
 .card-icon-picker fieldset {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 14px;
-}
-.card-icon-picker .panel-body {
-  padding: 16px;
+  gap: 12px;
 }
 .card-icon-picker fieldset {
   min-width: 0;
@@ -73,6 +70,8 @@
   font-size: 0.74rem;
   font-weight: 500;
   color: var(--muted);
+  white-space: normal;
+  line-height: 1.35;
 }
 .icon-options {
   display: grid;
@@ -85,11 +84,11 @@
 .card-icon-picker .icon-option {
   justify-content: flex-start;
   flex: 1;
-  gap: 10px;
+  gap: 8px;
   text-align: left;
   white-space: normal;
   min-width: 0;
-  padding: 7px;
+  padding: 7px 5px;
   box-shadow: none;
   border-color: transparent;
 }
@@ -137,7 +136,7 @@
 .icon-palette {
   display: grid;
   grid-template-columns: repeat(6, minmax(0, 1fr));
-  gap: 8px;
+  gap: 6px;
 }
 .icon-palette .btn {
   padding: 0;
@@ -152,7 +151,7 @@
 }
 .icon-inputs {
   display: grid;
-  grid-template-columns: 1fr 2fr;
+  grid-template-columns: minmax(4.2rem, 1fr) minmax(9.5rem, 2fr);
   gap: 12px;
   align-items: start;
   padding-top: 12px;
@@ -171,46 +170,13 @@
   text-align: center;
   font-size: 0.7rem;
 }
-.card-icon-picker .seg button {
-  min-height: 34px;
-}
-.card-icon-picker button:focus-visible {
-  outline: 2px solid var(--ink);
-  outline-offset: 2px;
-  z-index: 1;
-}
 @media (max-width: 24rem) {
-  .card-icon-picker .panel-body {
-    padding: 12px;
-  }
-  .icon-palette {
-    gap: 6px;
-  }
   .card-icon-picker .btn,
-  .card-icon-picker .seg button,
   .icon-inputs .field {
     min-height: 42px;
   }
   .card-icon-picker .panel-foot .btn {
     padding-inline: 8px;
-  }
-}
-@media (max-width: 22rem) {
-  .card-icon-picker .icon-option {
-    gap: 6px;
-    padding: 6px 4px;
-  }
-  .card-icon-picker .panel-body,
-  .card-icon-picker fieldset {
-    gap: 9px;
-  }
-  .card-icon-picker .icon-site .btn.sm {
-    padding-inline: 5px;
-  }
-  .icon-inputs {
-    grid-template-columns: 4.2rem minmax(0, 1fr);
-    padding-top: 8px;
-    gap: 8px;
   }
 }
 
@@ -220,9 +186,4 @@
 .icon-origin {
   font-size: 0.77rem;
   line-height: 1.4;
-}
-.card-icon-picker .icon-copy small {
-  white-space: normal;
-  overflow-wrap: anywhere;
-  line-height: 1.35;
 }

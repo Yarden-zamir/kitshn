@@ -254,6 +254,8 @@ export function demoGraph(now: number): GraphInput {
         placeId: PLACE_EDGE_ID,
         capabilities: {
           workload: { driver: "site", status: "online", address: "trek.example.com" },
+          "external:camera": { icon: "📷" },
+          "external:journal": { icon: "📔" },
           // An Active Site, so the Active Site tab shows each of its sections (demo-site.ts).
           data: DEMO_ACTIVE as unknown as JsonObject,
         },

@@ -65,6 +65,7 @@ describe("card address", () => {
       capabilities: { workload: { driver: "site" }, "external:t3": { hostname: "plugin.example.com" } },
     });
     expect(cardWebsite(mixed)).toEqual({ address: "plugin.example.com", provider: "T3 Code" });
+    expect(cardWebsite(card({ file: "index.json", hostname: "data.example.com" }))?.provider).toBe("File");
     expect(cardFace(mixed).icon).toEqual({ kind: "glyph", name: "globe" });
     expect(address({ hostname: "a.example.com" })).toBe("a.example.com");
     expect(address({ hostnames: [" b.example.com ", "c.example.com"] })).toBe("b.example.com");

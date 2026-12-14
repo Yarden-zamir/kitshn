@@ -6,7 +6,6 @@ import {
   suppliedIcon,
   type CapabilityKey,
   CARD_ICON_MAX_BYTES as MAX_BYTES,
-  lookCapability,
   type Card,
   CARD_ICON_TYPES as IMAGE_TYPES,
   CARD_ICON_COLORS as ICON_COLORS,
@@ -50,7 +49,7 @@ export function CardIconPicker({ card, siteMeta, gate, stageGate, onClose, onSav
   const { title, icon, address } = cardFace(card);
   const website = cardWebsite(card);
   const supplied = capabilityKeys(card).filter((key) => suppliedIcon(card, key));
-  const defaultSource = lookCapability(card) ? lookName(lookOf(card)) : "Card";
+  const defaultSource = lookName(lookOf(card));
   const defaultLabel =
     icon.kind === "text" ? defaultSource + " · Supplied icon" : "Kitshn · " + defaultSource + " symbol";
   const { state, refresh } = useSiteMeta(siteMeta, card.id, address);
@@ -252,6 +251,7 @@ export function CardIconPicker({ card, siteMeta, gate, stageGate, onClose, onSav
       </div>
       <fieldset disabled={saving}>
         <Segmented
+          size="lg"
           label="Icon mode"
           options={modes}
           value={isCustom ? "custom" : "auto"}
@@ -259,11 +259,7 @@ export function CardIconPicker({ card, siteMeta, gate, stageGate, onClose, onSav
         />
         {isCustom ? (
           <>
-            <small className="icon-origin muted">
-              {website
-                ? "Your icon stays on the map even if the " + website.provider + " favicon changes."
-                : "Your icon stays on the map when capabilities change."}
-            </small>
+            <small className="icon-origin muted">Your icon stays on the map when other icons change.</small>
             {palette("Symbol", ICON_SYMBOLS, symbol, setSymbol, (item) => (
               <Icon name={item} />
             ))}

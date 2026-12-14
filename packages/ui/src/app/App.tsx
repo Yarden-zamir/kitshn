@@ -11,6 +11,7 @@ import {
   type CardId,
   type ChangeId,
   type Graph,
+  type KernelCall,
   type Level,
   type MemberId,
   type RoomId,
@@ -234,14 +235,6 @@ function graphOf(input: Parameters<typeof buildGraph>[0]): Graph | GraphError {
     if (error instanceof GraphError) return error;
     throw error;
   }
-}
-
-function iconBase64(bytes: Uint8Array): string {
-  // base64 spreads its input into fromCharCode. Split on triples so only the last chunk gets padding.
-  const chunk = 3 * 8192;
-  let encoded = "";
-  for (let i = 0; i < bytes.length; i += chunk) encoded += base64(bytes.subarray(i, i + chunk));
-  return encoded;
 }
 
 export function App({ demo, source }: { readonly demo: boolean; readonly source: RoomsSource }) {
@@ -523,29 +516,20 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
   const shownPanels = PANEL_NAMES.filter((name) => !PANELS[name].admin || snapshot?.admin === true);
   const ready = graph === null || graph instanceof GraphError ? null : graph;
   const iconCard = iconTarget === null ? undefined : ready?.cards.get(iconTarget);
-  const iconGate =
-    ready && snapshot && iconCard
-      ? kernelGate(ready, snapshot.viewer, { op: "card.set_data", input: { cardId: iconCard.id } }, now, {
-          complete: snapshot.admin,
-          pauseMode,
-        })
-      : null;
-  const stageGate =
-    ready && snapshot && iconCard
-      ? kernelGate(
-          ready,
-          snapshot.viewer,
-          {
-            op: "card.stage_icon",
-            input: { cardId: iconCard.id, contentType: CARD_ICON_TYPES[0], base64: "" },
-          },
-          now,
-          {
-            complete: snapshot.admin,
-            pauseMode,
-          },
-        )
-      : null;
+  function iconGates(cardId: CardId) {
+    if (!ready || !snapshot) return null;
+    const gate = (call: KernelCall) =>
+      kernelGate(ready, snapshot.viewer, call, now, { complete: snapshot.admin, pauseMode });
+    return {
+      gate: gate({ op: "card.set_data", input: { cardId } }),
+      stageGate: gate({
+        op: "card.stage_icon",
+        input: { cardId, contentType: CARD_ICON_TYPES[0], base64: "" },
+      }),
+    };
+  }
+  const gates = iconCard && iconGates(iconCard.id);
+
   async function saveIcon(cardId: CardId, viewer: MemberId, choice: string | null | File) {
     function approvalRequested(message: string): never {
       store.setNotice(message);
@@ -565,7 +549,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
         const upload = await store.run("card.stage_icon", {
           cardId,
           contentType,
-          base64: iconBase64(bytes),
+          base64: base64(bytes),
         });
         if (!upload.ok) {
           if ("askId" in upload)
@@ -1217,12 +1201,11 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
                 onClose={toMap}
               />
             )}
-            {iconCard && iconGate && stageGate && (
+            {iconCard && gates && (
               <CardIconPicker
                 key={`icon:${iconCard.id}`}
                 card={iconCard}
-                gate={iconGate}
-                stageGate={stageGate}
+                {...gates}
                 siteMeta={source.siteMeta}
                 onClose={() => setIconTarget(null)}
                 onSave={(choice) => saveIcon(iconCard.id, snapshot.viewer, choice)}
