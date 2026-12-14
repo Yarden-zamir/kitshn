@@ -152,14 +152,16 @@ test("live discovery fails on an empty result or a broken recipe", () => {
   });
 });
 
-function workflow(name: string) {
-  return Bun.YAML.parse(readFileSync(join(root, ".github/workflows", name + ".yml"), "utf8")) as {
+function workflow(name: string, folder = ".github/workflows") {
+  return Bun.YAML.parse(readFileSync(join(root, folder, name + ".yml"), "utf8")) as {
     on: Record<string, unknown>;
     permissions: { contents: string };
     jobs: Record<
       string,
       {
         permissions?: { contents: string };
+        needs?: string[];
+        if?: string;
         outputs?: Record<string, string>;
         steps: {
           id?: string;
@@ -222,11 +224,34 @@ test("the combined revision gets the same offline checks and only publication ca
   }
 });
 
+test("only the current head of an open same-repository pull request reaches fallback CI", () => {
+  const { validate, check, report } = workflow("ci-fallback", "docs/examples").jobs;
+  expect(check?.needs).toContain("validate");
+  expect(report?.needs).toContain("validate");
+  expect(report?.if).toContain("needs.validate.result == 'success'");
+  const script = validate!.steps[0]!.run!;
+  sandbox('echo "$REPLY"', (dir) => {
+    const repo = { full_name: "owner/repo", id: 1 };
+    const run = (head = { repo, sha }, state = "open", pr = "1") =>
+      shell(dir, ["-c", script], {
+        PR: pr,
+        SHA: sha,
+        GITHUB_REPOSITORY: repo.full_name,
+        REPLY: JSON.stringify({ head, base: { repo }, state }),
+      }).status;
+    expect(run()).toBe(0);
+    expect(run({ repo, sha: other })).not.toBe(0);
+    expect(run({ repo: { ...repo, id: 2 }, sha })).not.toBe(0);
+    expect(run(undefined, "closed")).not.toBe(0);
+    expect(run(undefined, "open", "0")).not.toBe(0);
+  });
+});
+
 test("the pinned Mac callback checks and reports only the event revision", () => {
   sandbox(
     `[[ "$*" == 'op --as-machine github.set_check_run --input -' ]]
-     cat >> calls
-     echo >> calls`,
+     cat >> ../calls
+     echo >> ../calls`,
     (dir) => {
       const env = { GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", HOME: dir };
       const run = (script: string, extra = {}) => {
@@ -253,11 +278,14 @@ test("the pinned Mac callback checks and reports only the event revision", () =>
          echo 'test "$(git rev-parse HEAD)" = "$KITSHN_SHA" && test -z "$KITSHN_EVENT_JSON"' > scripts/ci-check.sh
          git commit -qam candidate
          git rev-parse HEAD
-         git switch -q --detach main`,
+         git commit --allow-empty -qm newer
+         git clone --quiet --bare . mirror.git
+         git --git-dir=mirror.git worktree add -q --detach callback main`,
         { ROOT: root },
       ).output.trim();
       const { calls } = run(
-        `bun -e '
+        `cd callback
+         bun -e '
              import { execFileSync } from "node:child_process";
              const { runRecipeCallback } = await import(process.env.CALLBACK);
              process.execPath = process.cwd() + "/gh";

@@ -21,19 +21,32 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: read
+    steps:
+      - name: Check the inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ inputs.pr }}
+          SHA: ${{ inputs.sha }}
+        run: |
+          [[ "$PR" =~ ^[1-9][0-9]*$ ]] || { echo "Invalid pull request number"; exit 1; }
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "Invalid revision"; exit 1; }
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" |
+            jq -e --arg repo "$GITHUB_REPOSITORY" --arg sha "$SHA" '
+              .state == "open" and .head.sha == $sha and
+              .head.repo.full_name == $repo and .head.repo.id == .base.repo.id'
+
   check:
+    needs: [validate]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: read
     steps:
-      - name: Check the inputs
-        env:
-          PR: ${{ inputs.pr }}
-          SHA: ${{ inputs.sha }}
-        run: |
-          [[ "$PR" =~ ^[0-9]+$ ]] || { echo "Invalid pull request number"; exit 1; }
-          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "Invalid revision"; exit 1; }
       - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.sha }}
@@ -52,8 +65,8 @@ jobs:
 
   # Holds the Checks token and runs none of the code of the pull request.
   report:
-    needs: [check]
-    if: always()
+    needs: [validate, check]
+    if: always() && needs.validate.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
