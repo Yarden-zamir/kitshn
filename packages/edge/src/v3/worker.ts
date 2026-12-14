@@ -302,7 +302,8 @@ export class ProductionKitshnV3 extends KitshnV3<V3Env> {
         : off("cf-app", "CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID"),
       env.BUCKET
         ? filesPlugin({
-            library: (id) => libraryUpload(sql, id, libraryHost("file", env.KITSHN_ZONE)),
+            library: (id) =>
+              libraryUpload(sql, id, env.KITSHN_ZONE ? libraryHost("file", env.KITSHN_ZONE) : null),
             bucket: r2Bucket(env.BUCKET),
             cards,
             revision: (id) => activeSiteRevision(sql, id),

@@ -1,4 +1,5 @@
 import { resolveContent } from "../src/v3/kernel/content.ts";
+import { libraryUpload } from "../src/v3/kernel/library.ts";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
@@ -2086,13 +2087,23 @@ describe("plugin ops", () => {
     const current = await seed();
     await inDb(current, (sql) => {
       sql.exec(
-        "CREATE TABLE library (id TEXT PRIMARY KEY,kind TEXT,file_name TEXT,content_type TEXT,current_slot INTEGER,size INTEGER,previous_size INTEGER,previous_type TEXT)",
+        `CREATE TABLE library (id TEXT PRIMARY KEY, kind TEXT NOT NULL, title TEXT NOT NULL, file_name TEXT,
+          thread TEXT, machine TEXT, size INTEGER NOT NULL, content_type TEXT NOT NULL, created_at INTEGER NOT NULL,
+          source TEXT UNIQUE, added_by TEXT, current_slot INTEGER NOT NULL DEFAULT 0, agent_tray INTEGER NOT NULL DEFAULT 0,
+          previous_size INTEGER, previous_type TEXT)`,
       );
-      sql.exec("CREATE TABLE library_addresses (kind TEXT,name TEXT,item_id TEXT)");
-      sql.exec("INSERT INTO library VALUES ('app','file','app.txt','text/csv',1,8,NULL,NULL)");
+      sql.exec("CREATE INDEX library_previous ON library (previous_size) WHERE previous_size IS NOT NULL");
+      sql.exec("CREATE INDEX library_added ON library (kind) WHERE added_by IS NOT NULL");
+      sql.exec(
+        "CREATE TABLE library_addresses (kind TEXT NOT NULL, name TEXT NOT NULL, item_id TEXT NOT NULL, PRIMARY KEY (kind, name))",
+      );
+      sql.exec("CREATE INDEX library_addresses_item ON library_addresses (item_id)");
+      sql.exec(`INSERT INTO library (id,kind,title,file_name,content_type,current_slot,size,created_at)
+        VALUES ('app','file','App','app.txt','text/csv',1,8,0)`);
       sql.exec(
         "INSERT INTO library_addresses VALUES ('file','earlier','app'), ('file','friendly','app'), ('file','other','another')",
       );
+      expect(libraryUpload(sql, "app", null)).not.toHaveProperty("address");
       putWire(sql, wire("public", { who: "everyone", targetKind: "card", targetId: "app", level: "view" }));
     });
     const input = JSON.stringify({ cardId: "app", path: null, contentType: "text/plain" });

@@ -236,7 +236,7 @@ export function filesPlugin(config: FilesConfig): Plugin {
               !library.activate(written.size, input.contentType)
             )
               throw new PluginError("invalid", "The library item changed during upload.");
-            return { key: library.key, address: library.address };
+            return library.address ? { key: library.key, address: library.address } : { key: library.key };
           });
         },
       }),

@@ -26,12 +26,13 @@ export function hasLibrary(sql: SqlStorage) {
 function libraryFile(sql: SqlStorage, id: string) {
   if (!hasLibrary(sql)) return null;
   const row = sql
-    .exec<{ file_name: string; current_slot: number }>(
+    .exec<{ file_name: string | null; current_slot: number }>(
       "SELECT file_name,current_slot FROM library WHERE id=? AND kind='file'",
       id,
     )
     .toArray()[0];
   if (!row) return null;
+  if (!row.file_name) throw new Error("Missing library file name.");
   if (row.current_slot !== 0 && row.current_slot !== 1) throw new Error("Invalid file slot.");
   return { id, kind: "file" as const, fileName: row.file_name, slot: row.current_slot as 0 | 1 };
 }
@@ -42,7 +43,7 @@ export function singleFileKey(sql: SqlStorage, id: string, fileName: string) {
 }
 
 /** K-1117. Reserve the inactive slot in the caller until the stream finishes, then switch in one write. */
-export function libraryUpload(sql: SqlStorage, id: string, host: string) {
+export function libraryUpload(sql: SqlStorage, id: string, host: string | null) {
   const item = libraryFile(sql, id);
   if (!item) return null;
   const next = item.slot === 0 ? 1 : 0;
@@ -57,8 +58,11 @@ export function libraryUpload(sql: SqlStorage, id: string, host: string) {
   return {
     fileName: item.fileName,
     key: slotKey(item, next),
-    address: `https://${host}/${encodeURIComponent(alias)}/${encodeURIComponent(item.fileName)}`,
+    ...(host
+      ? { address: `https://${host}/${encodeURIComponent(alias)}/${encodeURIComponent(item.fileName)}` }
+      : {}),
     activate(size: number, contentType: string) {
+      // rowsWritten includes the library_previous index as well as the matching primary key.
       return (
         sql.exec(
           `UPDATE library SET previous_size=size, previous_type=content_type, current_slot=?, content_type=?, size=?
@@ -69,7 +73,7 @@ export function libraryUpload(sql: SqlStorage, id: string, host: string) {
           id,
           item.fileName,
           item.slot,
-        ).rowsWritten === 1
+        ).rowsWritten > 0
       );
     },
   };
