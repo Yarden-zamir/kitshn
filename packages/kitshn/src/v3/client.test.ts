@@ -13,6 +13,21 @@ async function clientFor(answer: Reply) {
 }
 
 describe("opClient", () => {
+  it("stops waiting for credentials on abort and never sends a late Ask read", async () => {
+    server = await fakeKitshn(() => run({}));
+    const lookup = Promise.withResolvers<Record<string, string>>();
+    const controller = new AbortController();
+    const client = opClient(server.url, () => lookup.promise);
+    const call = client.call("ask.read", { askId: "pending" }, { signal: controller.signal });
+    controller.abort();
+    try {
+      await expect(call).rejects.toBe(controller.signal.reason);
+    } finally {
+      lookup.resolve({});
+    }
+    expect(server.calls).toHaveLength(0);
+  }, 1000);
+
   it("checks a receipt once without sending a second mutation", async () => {
     server = await fakeKitshn(() =>
       run({ op: "room.create", outcome: "confirmed", result: { roomId: "r", changeId: "c" } }),

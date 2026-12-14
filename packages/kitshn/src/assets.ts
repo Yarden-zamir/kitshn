@@ -36,6 +36,21 @@ export function jsonOf<T>(text: string): { ok: true; value: T } | { ok: false; t
  */
 export type AssetSession = { jwt: string; buckets: Array<Array<string>>; uploadUrl: string };
 
+function assetHash(path: string, base64: string) {
+  return createHash("sha256")
+    .update(base64 + extname(path).toLowerCase().slice(1))
+    .digest("hex")
+    .slice(0, 32);
+}
+
+// The build directory can change during approval. Check the same buffer we send.
+function readApproved(path: string, hash: string) {
+  const bytes = readFileSync(path);
+  const base64 = bytes.toString("base64");
+  if (assetHash(path, base64) !== hash) fail(`${path} changed after the manifest was built. Deploy again.`);
+  return { bytes, base64 };
+}
+
 /**
  * K-805, K-1123: uploads the files of `output` as Workers static assets. `open` asks kitshn for the upload session of
  * the manifest: a repo deploy with its GitHub token, a folder site with the agent key.
@@ -62,11 +77,7 @@ export async function uploadAssets(
       continue;
     }
     const bytes = readFileSync(path);
-    const extension = extname(path).toLowerCase();
-    const hash = createHash("sha256")
-      .update(bytes.toString("base64") + extension.slice(1))
-      .digest("hex")
-      .slice(0, 32);
+    const hash = assetHash(path, bytes.toString("base64"));
     const sitePath = `/${relative(output, path).split("\\").join("/")}`;
     manifest[sitePath] = { hash, size: bytes.length };
     byPath.set(sitePath, path);
@@ -80,7 +91,7 @@ export async function uploadAssets(
     for (const hash of bucket) {
       const file = byHash.get(hash);
       if (!file) fail(`Cloudflare asked for an unknown file ${hash}.`);
-      form.append(hash, new Blob([readFileSync(file!.path).toString("base64")], { type: file!.type }), hash);
+      form.append(hash, new Blob([readApproved(file!.path, hash).base64], { type: file!.type }), hash);
     }
     // Files are keyed by their hash, so a failed upload is safe to repeat; Cloudflare refuses it now and then.
     let failure = "";
@@ -108,7 +119,7 @@ export async function uploadAssets(
   // K-1112: the card icon comes from the files; a site without one gets its kind icon.
   const { icon, notes } = await pickSiteIcon((path) => {
     const file = byPath.get(path);
-    return file === undefined ? null : readFileSync(file);
+    return file === undefined ? null : readApproved(file, manifest[path]!.hash).bytes;
   });
   for (const note of notes) console.log(`kitshn: icon: ${note}`);
   console.log(

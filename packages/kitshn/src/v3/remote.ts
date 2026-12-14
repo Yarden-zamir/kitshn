@@ -1200,7 +1200,12 @@ export async function pollAsk(
   const sleep = remote.io.sleep ?? wait;
   for (;;) {
     if (signal?.aborted) return { state: "aborted", data: null };
-    const data = await callData(remote.client, "ask.read", { askId });
+    const data = await callData(remote.client, "ask.read", { askId }, signal ? { signal } : {}).catch(
+      (error) => {
+        if (signal?.aborted) return null;
+        throw error;
+      },
+    );
     if (signal?.aborted) return { state: "aborted", data: null };
     const state = isRecord(data) ? text(data["state"]) : "";
     if (state !== "pending" || (until !== null && Date.now() >= until)) return { state, data };
