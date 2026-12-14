@@ -60,6 +60,13 @@ On Linux, check `loginctl show-user "$USER" -p Linger`. To start the services wi
 
 To link from another machine, give the **source machine Member** a Wire on the **destination T3 card**. Start with `view` for read-only access. Check `t3_environment_links` on the source. The reverse direction needs a separate grant. This Wire grants no shell access on the machine card.
 
+For MCP clients that sign in with OAuth, enable **MCP OAuth address** in T3 under **Settings → Machines → kitshn**. Use the second address, for example `https://t3-studio-mcp.example.com/mcp`. Keep the primary T3 address and the approval pages behind Access.
+
+The second host needs one separate Access path application with an unconditional Bypass for everyone. The owner manages this application. It must list exactly these paths on that host.
+
+- Discovery uses `/.well-known/oauth-authorization-server` and `/.well-known/oauth-protected-resource/mcp`.
+- Kitshn also forwards POST to `/oauth/mcp/register`, `/oauth/mcp/token` and `/mcp`. T3 checks OAuth requests and MCP credentials.
+
 ## If setup stops
 
 - **The skill failed to install.** Check `kitshn skill check` and retry `kitshn skill install`. The daemon can work without the skill.

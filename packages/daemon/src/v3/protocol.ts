@@ -186,6 +186,8 @@ export const CardGrants = Schema.Struct({
 const _grantsMatchCore: DaemonGrants = {} as typeof CardGrants.Type;
 void _grantsMatchCore;
 
+export const T3_MCP_POST_PATHS: readonly string[] = ["/oauth/mcp/register", "/oauth/mcp/token", "/mcp"];
+
 /** K-1723: the Access applications of one card. A passkey application proves a passkey login. */
 export const CardAccess = Schema.Struct({
   cardId: CardId,
@@ -196,6 +198,8 @@ export const CardAccess = Schema.Struct({
         hostname: Text,
         path: Text,
         aud: Schema.NullOr(Text),
+        /** Primary address of the T3 card whose dedicated MCP application covers this path. */
+        t3McpSite: Schema.optionalKey(Text),
       }),
     ),
   ),

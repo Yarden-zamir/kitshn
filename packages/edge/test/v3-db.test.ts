@@ -1672,6 +1672,88 @@ it("issues path rules only for a current host with unambiguous Access applicatio
     }
   }));
 
+it.each([
+  ["studio", "studio"],
+  ["a".repeat(60), "a".repeat(56)],
+  ["a".repeat(55) + "-desk", "a".repeat(55)],
+])("binds the dedicated T3 MCP paths to one public application for t3-%s", async (primary, shortened) =>
+  withDb(async (sql) => {
+    putCard(sql, fixture("host", { capabilities: { place: { kind: "machine" } } }));
+    const site = `t3-${primary}.example.com`;
+    const domain = `t3-${shortened}-mcp.example.com`;
+    const place = (address: string, capability = "external:t3") =>
+      putCard(sql, fixture("app", { placeId: "host", capabilities: { [capability]: { address } } }));
+    place(site);
+    const host = { type: "self_hosted", id: "app", aud: "aud", name: "kitshn " + domain, domain };
+    store.putCfObject(sql, {
+      kind: "access_app",
+      key: "app:" + domain,
+      desired: { domain, policyKeys: ["app:people"] },
+      applied: { id: host.id, aud: host.aud, revoke: false, body: { domain, policies: [] } },
+      error: null,
+      retryAt: null,
+    });
+    const paths = [
+      "/.well-known/oauth-protected-resource/mcp",
+      "/.well-known/oauth-authorization-server",
+      "/oauth/mcp/register",
+      "/oauth/mcp/token",
+      "/mcp",
+    ];
+    const domains = paths.map((path) => domain + path);
+    const app = {
+      ...host,
+      id: "oauth",
+      name: "Public protocol",
+      aud: "oauth-aud",
+      domain: domains[0]!,
+      self_hosted_domains: domains,
+      policies: [{ decision: "bypass", include: [{ everyone: {} }], require: [], exclude: [] }],
+    };
+    let live: unknown[] = [host, app];
+    const proofs = new MachineAccess(
+      sql,
+      async () => live,
+      () => {},
+    );
+    const read = (now = NOW) =>
+      cardAccess(sql, loadGraph(sql), "host" as CardId, now, proofs)[0]?.paths ?? [];
+    expect(read()).toEqual([]);
+    await proofs.pending;
+    expect(read()).toEqual(paths.map((path) => ({ hostname: domain, path, aud: null, t3McpSite: site })));
+    for (const address of [domain, "t3-other.example.com", `t3-${primary}.other.example.com`]) {
+      place(address);
+      expect(read().some((rule) => rule.t3McpSite)).toBe(false);
+    }
+    place(site, "external:other");
+    expect(read().some((rule) => rule.t3McpSite)).toBe(false);
+    place(site);
+    for (const apps of [
+      [{ ...app, self_hosted_domains: domains.slice(0, -1) }],
+      [{ ...app, self_hosted_domains: [...domains, site + "/mcp"] }],
+      [{ ...app, self_hosted_domains: [...domains, domain + "/extra"] }],
+      [
+        { ...app, self_hosted_domains: domains.slice(0, -1) },
+        { ...app, id: "second", aud: "second", domain: domain + "/mcp", self_hosted_domains: [] },
+      ],
+      [{ ...app, policies: [{ decision: "allow" }] }],
+    ]) {
+      live = [host, ...apps];
+      proofs.graphChanged();
+      read();
+      await proofs.pending;
+      expect(read().some((rule) => rule.t3McpSite)).toBe(false);
+    }
+    live = [host, app];
+    proofs.graphChanged();
+    read();
+    await proofs.pending;
+    expect(read()).toEqual(paths.map((path) => ({ hostname: domain, path, aud: null, t3McpSite: site })));
+    expect(read(proofs.expiresAt)).toEqual([]);
+    await proofs.pending;
+  }),
+);
+
 it("requires both the exact Cloudflare policy and an exclusively passkey-gated machine card", () =>
   withDb(async (sql) => {
     putMember(sql, { id: "ana", kind: "leaf", verifier: "person", externalId: "ana@example.com", body: {} });

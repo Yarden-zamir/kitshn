@@ -200,6 +200,7 @@ describe("machine policy", () => {
       access,
       () => [
         {
+          plugin: "test",
           kind: "tunnel",
           cardId,
           hostname: "127.0.0.1",
@@ -239,6 +240,7 @@ it("ends an upgraded tunnel stream at the local deadline", async () => {
     access,
     () => [
       {
+        plugin: "test",
         kind: "tunnel",
         cardId,
         hostname: "canonical.example",

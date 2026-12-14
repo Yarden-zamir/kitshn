@@ -173,7 +173,9 @@ describe("visitor check from the Access token", async () => {
     const gate = await tunnelGate(
       grants,
       current,
-      () => [{ kind: "tunnel", cardId, hostname, service: { kind: "port", port: origin.port! } }],
+      () => [
+        { plugin: "test", kind: "tunnel", cardId, hostname, service: { kind: "port", port: origin.port! } },
+      ],
       0,
       () => jwks,
     );
@@ -231,6 +233,143 @@ describe("visitor check from the Access token", async () => {
     current.replace(team, [{ cardId, audiences, paths }]);
     grants.authority = () => false;
     expect(await request("/favicon.ico")).toEqual([403, ""]);
+  });
+
+  it("forwards OAuth and MCP POST only on the paired T3 tunnel with explicit path evidence", async () => {
+    const cardId = C("app");
+    const site = "t3-studio.example.com";
+    const hostname = "t3-studio-mcp.example.com";
+    const grants = new GrantTable();
+    const current = new AccessTable();
+    const grant = { ...table("app", []), capabilities: ["external:t3"], tunnelHosts: [site, hostname] };
+    grants.replace([grant], "h");
+    const post = [
+      {
+        path: "/oauth/mcp/register",
+        contentType: "application/json",
+        body: '{"redirect_uris":["https://client.example.com/callback"]}',
+        authorization: null,
+      },
+      {
+        path: "/oauth/mcp/token",
+        contentType: "application/x-www-form-urlencoded",
+        body: "grant_type=authorization_code&code=synthetic",
+        authorization: null,
+      },
+      {
+        path: "/mcp",
+        contentType: "application/json",
+        body: '{"jsonrpc":"2.0","id":1,"method":"ping"}',
+        authorization: "Bearer synthetic",
+      },
+    ];
+    const discovery = [
+      "/.well-known/oauth-authorization-server",
+      "/.well-known/oauth-protected-resource/mcp",
+    ];
+    const paths = [...post.map(({ path }) => path), ...discovery].map((path) => ({
+      hostname,
+      path,
+      aud: null,
+    }));
+    const policy = { cardId, audiences: [], paths: paths.map((rule) => ({ ...rule, t3McpSite: site })) };
+    current.replace(team, [Schema.decodeUnknownSync(CardAccess)(policy)]);
+    const origin = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(req) {
+        if (new URL(req.url).pathname === "/mcp" && !req.headers.has("authorization"))
+          return new Response(null, { status: 401, headers: { "www-authenticate": "Bearer" } });
+        return Response.json({
+          method: req.method,
+          url: req.url,
+          body: await req.text(),
+          authorization: req.headers.get("authorization"),
+          cookie: req.headers.get("cookie"),
+          access: req.headers.get(ACCESS_TOKEN_HEADER),
+          contentType: req.headers.get("content-type"),
+        });
+      },
+    });
+    onTestFinished(() => void origin.stop(true));
+    const service = { kind: "port" as const, port: origin.port! };
+    const mcp = { plugin: "t3", kind: "tunnel" as const, cardId, hostname, service };
+    const ui = { ...mcp, hostname: site };
+    let routes = [ui, mcp];
+    const gate = await tunnelGate(
+      grants,
+      current,
+      () => routes,
+      0,
+      () => jwks,
+    );
+    onTestFinished(() => gate.stop());
+    const send = (path: string, method = "POST", host = hostname, input?: (typeof post)[number]) =>
+      fetch("http://127.0.0.1:" + gate.port + path, {
+        method,
+        keepalive: false,
+        headers: {
+          host,
+          [ACCESS_TOKEN_HEADER]: "ignored",
+          cookie: "CF_Authorization=ignored; app=value",
+          ...(input && { "content-type": input.contentType }),
+          ...(input?.authorization && { authorization: input.authorization }),
+        },
+        ...(input && { body: input.body }),
+      });
+    for (const input of post) {
+      const { path, contentType, authorization, body } = input;
+      const response = await send(path, "POST", hostname, input);
+      expect(response.status, path).toBe(200);
+      expect(await response.json()).toEqual({
+        method: "POST",
+        url: "http://" + hostname + path,
+        authorization,
+        contentType,
+        cookie: "app=value",
+        access: null,
+        body,
+      });
+      expect((await send(path, "POST", site)).status).toBe(403);
+      expect((await send(path, "DELETE")).status).toBe(403);
+    }
+    const challenge = await send("/mcp");
+    expect(challenge.status).toBe(401);
+    expect(challenge.headers.get("www-authenticate")).toBe("Bearer");
+    for (const path of discovery) {
+      expect((await send(path, "GET")).status).toBe(200);
+      expect((await send(path, "HEAD")).status).toBe(200);
+    }
+    for (const path of [
+      ...discovery,
+      "/",
+      "/oauth/mcp/authorize",
+      "/oauth/mcp/approval",
+      "/oauth/mcp/decision",
+      "/oauth/mcp/revoke",
+      "/mcp/",
+    ]) {
+      expect((await send(path)).status, path).toBe(403);
+    }
+    expect((await send("/", "GET", site)).status).toBe(403);
+    for (routes of [
+      [ui],
+      [mcp],
+      [ui, { ...mcp, plugin: "other" }],
+      [{ ...ui, cardId: C("other") }, mcp],
+      [{ ...ui, service: { ...service, port: 1 } }, mcp],
+    ]) {
+      expect((await send("/mcp")).status).toBe(403);
+    }
+    routes = [ui, mcp];
+    grants.replace([{ ...grant, capabilities: ["external:other"] }], "other");
+    expect((await send("/mcp")).status).toBe(403);
+    grants.replace([grant], "h");
+    current.replace(team, [{ ...policy, paths }]);
+    expect((await send("/mcp")).status).toBe(403);
+    current.replace(team, [policy]);
+    grants.authority = () => false;
+    expect((await send("/mcp")).status).toBe(403);
   });
 
   it("reads a person, a passkey login and a service token", async () => {
@@ -378,6 +517,7 @@ describe("visitor check from the Access token", async () => {
       current,
       () => [
         {
+          plugin: "test",
           kind: "tunnel",
           cardId,
           hostname: "127.0.0.1",
