@@ -4,9 +4,9 @@
 // same identity; with a machine it is that machine's, behind `use` on its card.
 import { spawn } from "node:child_process";
 import { CliError, errorText, fail } from "../cli-error.ts";
-import { EXIT, callData, isRecord, usage, type CliIo } from "./common.ts";
+import { EXIT, callData, isRecord, nameWithId, usage, type CliIo } from "./common.ts";
 import { expiresInMs } from "./recipe.ts";
-import { placeOf, type Remote } from "./remote.ts";
+import { machineOf, type Remote } from "./remote.ts";
 
 /** The bounds of the Worker (`CLIPBOARD_*` of plugins/clipboard.ts), checked here too so a refusal comes early. */
 export const MAX_CLIP_BYTES = 262_144;
@@ -157,16 +157,16 @@ export interface ClipFlags {
   readonly json: boolean;
 }
 
-/** The place card of the call, or undefined for the caller's own clipboard. */
-async function cardOf(remote: Remote, flags: ClipFlags, machineFlag: string): Promise<string | undefined> {
+/** Resolve the clipboard once for both the op input and the message. */
+async function clipboardTarget(remote: Remote, flags: ClipFlags, machineFlag: string) {
   if (flags.machine !== undefined && flags.card !== undefined)
     return usage(`${machineFlag} and --card both name a machine: give one.`);
-  if (flags.card !== undefined) return flags.card;
-  return flags.machine === undefined ? undefined : await placeOf(remote.client, flags.machine);
+  if (flags.machine === undefined) return { cardId: flags.card, label: flags.card };
+  const machine = await machineOf(remote.client, flags.machine);
+  return { cardId: machine.placeId, label: nameWithId(machine.name, machine.placeId) };
 }
 
 const scope = (cardId: string | undefined) => (cardId === undefined ? {} : { cardId });
-const whose = (flags: ClipFlags) => flags.machine ?? flags.card;
 
 /** The text to clip: piped stdin, else the clipboard of this computer. */
 async function clipText(io: CliIo, local: LocalClipboard): Promise<string> {
@@ -190,8 +190,8 @@ export async function clip(
   if (flags.clear && (flags.ttl !== undefined || flags.once))
     return usage("clip --clear takes no --ttl or --once.");
   const ttlSeconds = ttlSecondsOf(flags.ttl ?? DEFAULT_TTL);
-  const cardId = await cardOf(remote, flags, "--to");
-  const where = whose(flags) === undefined ? "your clipboard" : `the clipboard of ${whose(flags)}`;
+  const { cardId, label } = await clipboardTarget(remote, flags, "--to");
+  const where = label === undefined ? "your clipboard" : `the clipboard of ${label}`;
   if (flags.clear) {
     const data = await callData(client, "clipboard.clear", scope(cardId));
     if (flags.json) io.out(JSON.stringify(data));
@@ -225,13 +225,13 @@ export async function paste(
   local: LocalClipboard,
 ): Promise<number> {
   const { io, client } = remote;
-  const cardId = await cardOf(remote, flags, "--from");
+  const { cardId, label } = await clipboardTarget(remote, flags, "--from");
   const data = await callData(client, "clipboard.read", {
     ...scope(cardId),
     ...(flags.clear ? { clear: true } : {}),
   });
   if (!isRecord(data)) return fail("clipboard.read answered no clipboard.");
-  const where = whose(flags) === undefined ? "Your clipboard" : `The clipboard of ${whose(flags)}`;
+  const where = label === undefined ? "Your clipboard" : `The clipboard of ${label}`;
   if (data["empty"] === true) {
     if (flags.json) io.out(JSON.stringify(data));
     io.err(`kitshn: ${where} is empty, or its text expired.`);

@@ -33,6 +33,10 @@ Built-in machine operations have [contracts](../../packages/edge/src/v3/plugins/
 
 A machine can sign a short-lived [attestation](../../packages/core/src/attest.ts) for an integration identity. The kernel evaluates that identity's Wires. An attestation grants no Access service token.
 
+T3 can supply a public thread title in `labels.displayName`. The title appears with the integration and machine in the Member directory, approvals and History. Omit private or provisional titles. Send the title event time in `labels.displayNameAt` as epoch milliseconds in a string. Without a timestamp, a title can only fill an empty label. Only a later title event can replace a label. The machine, plugin and subject still identify the caller. A title refresh preserves approvals and group membership. An owner’s explicit Member name takes precedence.
+
+For T3, an allowed machine or device visitor can carry `visitor.displayName`. A peer may include `machineName` for the local machine or a remote machine the caller can view. These labels are optional. Keep using the verified external ID and machine ID for identity.
+
 ### 1.4 The local plugin socket
 
 The [socket server](../../packages/daemon/src/v3/socket.ts) validates [messages](../../packages/daemon/src/v3/protocol.ts), routes calls and limits visitor checks and grant updates to the integration's Cards. The daemon uses its current policy snapshot for local checks. The integration can declare a [recipe schema](../../packages/core/src/json-schema.ts).
@@ -41,7 +45,7 @@ The [socket server](../../packages/daemon/src/v3/socket.ts) validates [messages]
 
 ### 1.5 Active Sites
 
-The [router](../../packages/edge/src/v3/shared/site-router.ts) and [data layer](../../packages/edge/src/v3/shared/site-data.ts) serve `/_kitshn/*`. The [edge](../../packages/edge/src/v3/site/do.ts), [machine](../../packages/daemon/src/v3/plugins/site-active.ts) and [local trial](../../packages/kitshn/src/v3/active-try.ts) supply identity, storage and external services. They share [permission scenarios](../../packages/edge/src/v3/shared/site-conformance.ts). Local trials use an explicit test identity. See the [runtime limits](../user/active-sites.md#limits).
+The [router](../../packages/edge/src/v3/shared/site-router.ts) and [data layer](../../packages/edge/src/v3/shared/site-data.ts) serve `/_kitshn/*`. The [edge](../../packages/edge/src/v3/site/do.ts), [machine](../../packages/daemon/src/v3/plugins/site-active.ts) and [local trial](../../packages/kitshn/src/v3/active-try.ts) supply identity, storage and external services. They share [permission scenarios](../../packages/edge/test/site-conformance.ts). Local trials use an explicit test identity. See the [runtime limits](../user/active-sites.md#limits).
 
 The edge Site saves a submission with the data change and schedules delivery. Its [outbox](../../packages/edge/src/v3/site/submissions.ts) keeps the event ID across retries until the kernel acknowledges it. Machine Sites do not publish `site.submitted`.
 
@@ -129,11 +133,15 @@ The [event engine](../internals/events.md) stops new leases at 50,000 row writes
 
 ### 6.2 React 19 + Vite frontend
 
-The [app](../../packages/ui/src/app/App.tsx) owns gestures, navigation and previews. The URL preserves the view, for example `#releases/<cardId>`. The map stays mounted and inert behind other views.
+The [app](../../packages/ui/src/app/App.tsx) owns gestures, navigation and previews. The URL preserves the view, for example `#releases/<cardId>`. The map stays mounted and inert behind other views. Below 65% zoom by default, desktop cards show lines in place of small text. Hover, focus or zoom in to read a name. Phone layouts keep labels.
 
 Map shows resources and access. Inbox collects decisions. Activity explains cause and recovery. Releases separates reported revisions and drift from deploy attempts. Health highlights faults and exposed access. The views identify people with full control. A restricted graph can hide some of them. Each action still passes the kernel gate.
 
-The standalone [approval page](../../packages/ui/src/ask/AskApp.tsx) shows server effects without the map. The [mobile comparison](../../packages/ui/scripts/approval-performance.ts) measures cold transfer, requests and time to read and answer. Its HTML prototype uses a local fixture. The [device invite](../../packages/ui/vite.join.config.ts) has its own public entry under `/join`.
+The full map includes an index of recipe cards for viewers with unrestricted control. The UI skips environment checks that have no stored recipe. Other viewers keep the per-card permission checks.
+
+[Live refreshes](../../packages/ui/src/panels/load.tsx) group view updates over 250 ms. A pending read can delay a queued refresh by up to ten seconds. Inbox updates, access changes and manual reloads bypass the delay. Releases labels the last report when a deploy fails or loses contact. Health and Releases skip [History counts](../internals/history-and-pause.md#history-and-undo).
+
+The standalone [approval page](../../packages/ui/src/ask/AskApp.tsx) shows server effects without the map. For Site moves, both approval views keep permanent deletions visible. Expand the review for the exact command and permissions. The [mobile check](../../packages/ui/scripts/approval-performance.ts) measures cold transfer, requests and time to read and answer. The [device invite](../../packages/ui/vite.join.config.ts) has its own public entry under `/join`.
 
 ## 7. Delivery and migration
 

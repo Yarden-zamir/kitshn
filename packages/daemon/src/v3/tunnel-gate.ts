@@ -1,14 +1,49 @@
 // The managed tunnel points here. The service behind it can keep its loopback listener across a loss of authority.
 import { createServer, request, type IncomingMessage, type ServerResponse } from "node:http";
 import { connect, type Socket } from "node:net";
+import { jwtVerify } from "jose";
 import type { CardId } from "@kitshn/core/client";
-import { type AccessTable, type GrantTable, verifyVisitor, ACCESS_TOKEN_HEADER } from "./grants.ts";
+import {
+  type AccessTable,
+  type GrantTable,
+  accessKeys,
+  verifyVisitor,
+  ACCESS_TOKEN_HEADER,
+} from "./grants.ts";
+import { withoutAccessCookie } from "./link.ts";
 import type { Exposure } from "./protocol.ts";
 
 type Route = Extract<Exposure, { kind: "tunnel" }>;
 type Routes = () => readonly Route[];
 
-export async function tunnelGate(grants: GrantTable, access: AccessTable, routes: Routes, port: number) {
+// Match only canonical origin paths. The proxy forwards the original URL, so no
+// decoding or normalization can turn a public path into a different upstream route.
+function pathRule(access: AccessTable, cardId: CardId, hostname: string, url: string) {
+  const path = url.split("?", 1)[0]!;
+  if (
+    !/^\/[A-Za-z0-9._~/-]+$/.test(path) ||
+    path.includes("//") ||
+    path.split("/").some((part) => part === "." || part === "..")
+  )
+    return;
+  return access
+    .paths(cardId)
+    .find(
+      (rule) =>
+        rule.hostname === hostname &&
+        (rule.path.endsWith("/*")
+          ? path.startsWith(rule.path.slice(0, -1))
+          : path === rule.path || (rule.aud !== null && path.startsWith(rule.path + "/"))),
+    );
+}
+
+export async function tunnelGate(
+  grants: GrantTable,
+  access: AccessTable,
+  routes: Routes,
+  port: number,
+  keys = accessKeys,
+) {
   const active = new Map<Socket, Set<CardId>>();
   const authorize = async (req: IncomingMessage) => {
     const hostname = req.headers.host?.split(":")[0]?.toLowerCase();
@@ -19,11 +54,41 @@ export async function tunnelGate(grants: GrantTable, access: AccessTable, routes
     if (!route) return null;
     const { cardId } = route;
     const token = req.headers[ACCESS_TOKEN_HEADER];
-    const visitor =
-      typeof token === "string"
-        ? await verifyVisitor(access, cardId, { [ACCESS_TOKEN_HEADER]: token })
-        : null;
-    if (!grants.check(cardId, grants.resolve(visitor), "view").allowed) return null;
+    const rule = pathRule(access, cardId, hostname, req.url ?? "");
+    if (rule) {
+      // No path application grants a general tunnel or WebSocket session.
+      if (req.headers.upgrade || req.method === "CONNECT") return null;
+      const cookie = withoutAccessCookie(req.headers.cookie ?? "");
+      if (cookie) req.headers.cookie = cookie;
+      else delete req.headers.cookie;
+      for (const key of Object.keys(req.headers)) if (key.startsWith("cf-access-")) delete req.headers[key];
+      if (rule.aud === null) {
+        if (req.method !== "GET" && req.method !== "HEAD") return null;
+      } else {
+        const team = access.teamDomain;
+        if (!team || typeof token !== "string") return null;
+        const verified = await jwtVerify(token, keys(team), {
+          issuer: "https://" + team,
+          audience: rule.aud,
+          requiredClaims: ["exp"],
+        }).catch(() => null);
+        if (!verified || (Array.isArray(verified.payload.aud) && verified.payload.aud.length !== 1))
+          return null;
+        req.headers[ACCESS_TOKEN_HEADER] = token;
+        if (team !== access.teamDomain || pathRule(access, cardId, hostname, req.url ?? "")?.aud !== rule.aud)
+          return null;
+      }
+    } else {
+      const visitor =
+        typeof token === "string"
+          ? await verifyVisitor(access, cardId, { [ACCESS_TOKEN_HEADER]: token }, keys)
+          : null;
+      if (
+        !grants.check(cardId, grants.resolve(visitor), "view").allowed ||
+        pathRule(access, cardId, hostname, req.url ?? "")
+      )
+        return null;
+    }
     if (!grants.get(cardId)?.tunnelHosts?.includes(hostname)) return null;
     if (!routes().some((item) => JSON.stringify(item) === JSON.stringify(route))) return null;
     const socket = req.socket;
@@ -97,12 +162,11 @@ export async function tunnelGate(grants: GrantTable, access: AccessTable, routes
   });
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("No port for tunnel access checks.");
-  const offAccess = access.onChange(() => {
-    for (const socket of active.keys()) socket.destroy();
-  });
-  const off = grants.onChange((changed) => {
+  const closeChanged = (changed: readonly CardId[]) => {
     for (const [socket, cards] of active) if (changed.some((id) => cards.has(id))) socket.destroy();
-  });
+  };
+  const offAccess = access.onChange(closeChanged);
+  const off = grants.onChange(closeChanged);
   return {
     port: address.port,
     stop() {

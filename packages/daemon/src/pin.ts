@@ -39,7 +39,7 @@ export async function chooseMetricsPort(
 
 const removedMark = (data: string) => join(data, "tunnel-removed");
 export const clearTunnelRemoved = (data: string) => rmSync(removedMark(data), { force: true });
-/** K-615: whether "Remove machine" removed the tunnel of this machine. */
+/** K-615: honor an existing tunnel removal marker until a new join. */
 export const isTunnelRemoved = (data: string) => existsSync(removedMark(data));
 export const unlessTunnelRemoved = async (data: string, work: () => Promise<void>) => {
   if (!isTunnelRemoved(data)) await work();

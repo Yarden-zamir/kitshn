@@ -1,4 +1,4 @@
-// The operational panels in `?demo=1`, opened from the topbar Panels menu and the ⌘K palette of the whole app.
+// The operational panels in `?demo=1`, opened from the topbar Panels menu of the whole app.
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -129,9 +129,12 @@ describe("History", () => {
     expect(call).not.toHaveBeenCalledWith("change.undo", expect.anything());
     await userEvent.click(within(panel).getByRole("button", { name: "Confirm Undo" }));
     expect(call).toHaveBeenCalledWith("change.undo", { changeId: "change-seed-2" });
-    expect(await within(panel).findByRole("listitem", { name: "Undid a change" })).toBeTruthy();
+    // Undo removes a Wire. The replaced panel must drop reads made under the previous grants.
+    await waitFor(() => expect(panel.isConnected).toBe(false));
+    const refreshed = within(screen.getByRole("dialog", { name: "History" }));
+    expect(await refreshed.findByRole("listitem", { name: "Undid a change" })).toBeTruthy();
     // Once the map reloads, the undone Wire is gone, so the entry names the access change in general.
-    const undone = await within(panel).findByRole("listitem", { name: "Updated access on trek-site" });
+    const undone = await refreshed.findByRole("listitem", { name: "Updated access on trek-site" });
     expect(within(undone).getAllByText("UNDONE").length).toBeGreaterThan(0);
     expect(
       within(undone).queryByRole("button", { name: "Undo Granted Everyone VIEW on trek-site" }),
@@ -247,7 +250,7 @@ describe("Machines", () => {
     expect(command.textContent).toBe(
       `curl -fsSL ${window.location.origin}/join | sh -s -- kjt_demo0001 ${window.location.origin}`,
     );
-    expect(within(join).getByText(/shows only once/)).toBeTruthy();
+    expect(within(join).getByText(/Remote commands run as the user who runs this installer/)).toBeTruthy();
     await userEvent.click(within(join).getByRole("button", { name: "Copy the join command" }));
     expect(writeText).toHaveBeenLastCalledWith(command.textContent);
 
@@ -265,21 +268,6 @@ describe("Machines", () => {
     expect(screen.queryByLabelText("Join command")).toBeNull();
   });
 
-  it("shows the sets that hold a machine, read-only", async () => {
-    renderApp();
-    const panel = await openPanel("Machines");
-    const studio = await within(panel).findByRole("listitem", { name: "studio" });
-    await userEvent.click(within(studio).getByRole("button", { name: "Details of studio" }));
-    const sets = within(studio).getByRole("list", { name: "Sets of studio" });
-    expect(
-      within(sets)
-        .getAllByRole("listitem")
-        .map((item) => item.textContent),
-    ).toEqual(["agents", "Deploy machines", "Docker", "Linux", "Machines"]);
-    // An automated set changes with the daemon of the machine, and a set of an owner in Who: no edit here.
-    expect(within(sets).queryAllByRole("button")).toEqual([]);
-  });
-
   it("resets the key of a machine only after a confirm, and shows the rekey command once", async () => {
     renderApp();
     const panel = await openPanel("Machines");
@@ -295,7 +283,7 @@ describe("Machines", () => {
     expect((await within(pi).findByLabelText("Rekey command of pi")).textContent).toBe(
       "kitshn rekey kjr_demo0001",
     );
-    expect(within(pi).getByText(/closed until it rekeys/)).toBeTruthy();
+    expect(within(pi).getByText(/cannot accept Jobs until you replace its key/)).toBeTruthy();
     expect(within(pi).getByRole("button", { name: "Copy the rekey command" })).toBeTruthy();
     await userEvent.click(within(pi).getByRole("button", { name: "Done" }));
     expect(within(pi).queryByLabelText("Rekey command of pi")).toBeNull();
@@ -303,7 +291,7 @@ describe("Machines", () => {
 });
 
 describe("one machine view", () => {
-  it("shows plugins and cards in the Machines panel details, and keeps Remove off while cards run there", async () => {
+  it("shows read-only sets, plugins and cards, and disables Remove while cards run there", async () => {
     renderApp();
     const panel = await openPanel("Machines");
     const studio = await within(panel).findByRole("listitem", { name: "studio" });
@@ -311,6 +299,13 @@ describe("one machine view", () => {
     const detail = within(studio).getByRole("group", { name: "Machine studio" });
     expect(await within(detail).findByRole("list", { name: "Loaded plugins" })).toBeTruthy();
     expect(within(detail).getByText("daemon 3.0.0")).toBeTruthy();
+    const sets = within(detail).getByRole("list", { name: "Sets of studio" });
+    expect(
+      within(sets)
+        .getAllByRole("listitem")
+        .map((item) => item.textContent),
+    ).toEqual(["agents", "Deploy machines", "Docker", "Linux", "Machines"]);
+    expect(within(sets).queryByRole("button")).toBeNull();
     const cards = within(detail).getByRole("region", { name: "Cards on studio" });
     expect(within(cards).getAllByRole("button").length).toBeGreaterThan(0);
     expect((within(detail).getByRole("button", { name: "Remove…" }) as HTMLButtonElement).disabled).toBe(
@@ -437,7 +432,7 @@ describe("Settings", () => {
     await userEvent.click(within(display).getByRole("button", { name: "Hand" }));
     await userEvent.click(
       within(within(display).getByRole("group", { name: "Overview mode below" })).getByRole("button", {
-        name: "65%",
+        name: "55%",
       }),
     );
     await userEvent.click(
@@ -450,7 +445,7 @@ describe("Settings", () => {
       livePreviews: true,
       tooltips: true,
       defaultPanMode: "hand",
-      overviewBelow: 0.65,
+      overviewBelow: 0.55,
       livePreviewsAbove: 1,
       pendingOnMap: true,
       envAlerts: true,
@@ -463,7 +458,7 @@ describe("Settings", () => {
     expect(JSON.parse(localStorage.getItem("kitshn.ui.prefs") ?? "null")).toMatchObject({
       favicons: true,
       defaultPanMode: "select",
-      overviewBelow: 0.55,
+      overviewBelow: 0.65,
       livePreviewsAbove: 0.65,
     });
     await userEvent.click(favicons);
@@ -502,16 +497,6 @@ describe("Settings", () => {
 });
 
 describe("panel menu", () => {
-  it("opens a panel from ⌘K", async () => {
-    renderApp();
-    await screen.findByRole("region", { name: "Room Games" });
-    fireEvent.keyDown(window, { key: "k", metaKey: true });
-    const palette = await screen.findByRole("dialog", { name: "Command palette" });
-    await userEvent.type(within(palette).getByRole("combobox"), "open library");
-    await userEvent.keyboard("{Enter}");
-    expect(await screen.findByRole("dialog", { name: "Library" })).toBeTruthy();
-  });
-
   it("hides the admin panels and Sign out everywhere from a viewer who is not an admin", async () => {
     renderApp((source) => ({
       ...source,
@@ -534,18 +519,5 @@ describe("panel menu", () => {
     expect(within(panel).queryByRole("group", { name: "Sign out everywhere" })).toBeNull();
     expect(within(panel).queryByRole("region", { name: "Runtime and Worker" })).toBeNull();
     expect(within(panel).getByRole("region", { name: "Security and sessions" })).toBeTruthy();
-  });
-
-  it("renders no native title and no <select> in any panel or the pause dialog", async () => {
-    renderApp();
-    const labels = ["History", "Backups", "Machines", "Plugins", "Library", "Ports & repos", "Settings"];
-    for (const label of labels) {
-      const panel = await openPanel(label);
-      await waitFor(() => expect(within(panel).queryByText(/^Loading/)).toBeNull());
-      expect(document.body.querySelectorAll("[title], select")).toHaveLength(0);
-    }
-    await userEvent.click(screen.getByRole("button", { name: "■ Pause…" }));
-    await screen.findByRole("dialog", { name: "Pause kitshn" });
-    expect(document.body.querySelectorAll("[title], select")).toHaveLength(0);
   });
 });

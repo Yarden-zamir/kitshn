@@ -28,6 +28,11 @@ export function decodeState(body: unknown): KernelState {
     throw new Error(`${where}: pendingAsksCount is not a number`);
   for (const field of ["siteMeta", "recipeNeeds", "cardHealth", "cardAlerts"] as const)
     if (!isRecord(body[field])) throw new Error(`${where}: ${field} is not an object`);
+  if (
+    body.recipeCards !== undefined &&
+    (!Array.isArray(body.recipeCards) || !body.recipeCards.every((id) => typeof id === "string"))
+  )
+    throw new Error(`${where}: invalid recipe cards`);
   if (!isRecord(body.siteReleases)) throw new Error(`${where}: siteReleases is not an object`);
   for (const release of Object.values(body.siteReleases)) {
     if (

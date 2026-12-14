@@ -151,6 +151,7 @@ async function seed() {
     putCard(
       sql,
       card("web", {
+        name: "Storefront",
         roomId: "deployments",
         placeId: PLACE_EDGE_ID,
         capabilities: {
@@ -230,11 +231,18 @@ const toSite = (cardId: string, hostnames: string[]) => ({
     ],
   },
 });
-async function upload(object: string, who: Identity, cardId: string, revision: unknown, body = "hello") {
+async function upload(
+  object: string,
+  who: Identity,
+  cardId: string,
+  revision: unknown,
+  body = "hello",
+  path = "index.html",
+) {
   return call(object, who, "/op/release.upload", {
     method: "POST",
     headers: {
-      "x-kitshn-input": JSON.stringify({ cardId, revision, path: "index.html" }),
+      "x-kitshn-input": JSON.stringify({ cardId, revision, path }),
       "content-type": "application/octet-stream",
     },
     body,
@@ -293,10 +301,15 @@ describe("moving a card to a site (release.deploy)", () => {
     expect(view.text).toContain("move from cf-worker");
     expect(view.text).toContain("in Room deployments");
     expect(view.text).toContain("cannot be undone");
+    expect(view.cardId).toBeNull();
+    expect(view.pending.map(({ requirement }) => requirement.targetId)).toEqual(["deployments"]);
     expect(view.deploy).toMatchObject({
       roomId: "deployments",
       wires: [],
       transition: {
+        cardId: "web",
+        cardName: "Storefront",
+        additionalEffects: [],
         from: "cf-worker",
         fromPlaceId: PLACE_EDGE_ID,
         toPlaceId: PLACE_EDGE_ID,
@@ -313,7 +326,7 @@ describe("moving a card to a site (release.deploy)", () => {
       askId: asked.body.askId,
       answer: "approve",
       duration: "once",
-      targetScope: "card",
+      targetScope: "room",
       opScope: "op",
       room: { roomId: "deployments" },
       wires: [],
@@ -371,6 +384,49 @@ describe("moving a card to a site (release.deploy)", () => {
     expect(await driverOf(object, "web")).toBe("site");
     // The reconciler sends the hostname to the kitshn Worker, which serves the files of the site.
     await until(async () => (await routeScript(object, "web.example.com")) === "kitshn");
+  });
+
+  it("names the moved card and all Active Site access even when only the API and Room need approval", async () => {
+    const object = await seed();
+    await inDb(object, (sql) => deleteWire(sql, "w-shop-api"));
+    const input = toSite("web", ["web.example.com"]);
+    const active = {
+      hooks: {
+        submit: {
+          target: { kind: "card", cardId: "api", path: "/submit" },
+          turnstile: { secretStore: { storeId: "web", key: "TOKEN" } },
+        },
+      },
+    };
+    const asked = await op(object, shop, "release.deploy", {
+      ...input,
+      manifest: { ...input.manifest, active },
+    });
+    expect(asked.status).toBe(202);
+    const view = (await (await call(object, ana, `/api/asks/${asked.body.askId}`)).json()) as AskView;
+    expect(view.cardId).toBe("api");
+    expect(view.deploy?.transition).toMatchObject({
+      cardId: "web",
+      cardName: "Storefront",
+      additionalEffects: ["Replace Active Site config", "Use api", "Read secret TOKEN from Storefront (web)"],
+    });
+    expect(view.effects).toContain("control on Storefront · secrets.read.TOKEN");
+    const caller = (await (await call(object, shop, `/api/asks/${asked.body.askId}`)).json()) as AskView;
+    expect(caller.deploy?.transition).toMatchObject({ cardName: "web", additionalEffects: [] });
+  });
+
+  it("identifies a Compose move in the Inbox even when only the Room needs approval", async () => {
+    const object = await seed();
+    const asked = await op(object, shop, "release.deploy", toSite("api", ["api.example.com"]));
+    expect(asked.status).toBe(202);
+    const { asks } = (await (await call(object, ana, "/api/asks/pending")).json()) as { asks: AskView[] };
+    expect(asks[0]?.deploy?.transition).toMatchObject({
+      cardId: "api",
+      cardName: "api",
+      from: "compose",
+      deletes: [],
+      additionalEffects: [],
+    });
   });
 
   it("stops stale cleanup after a namespace replacement, without forgetting new bindings", async () => {
@@ -469,7 +525,8 @@ describe("moving a card to a site (release.deploy)", () => {
           {
             cardId: "api",
             hostname: "api.example.com",
-            service: { kind: "unix", path: "/" + plugin + ".sock" },
+            service: { kind: "port", port: 4000 },
+            ...(plugin === "site" ? { siteSocket: "/site.sock" } : {}),
           },
         ];
         putPluginKv(
@@ -504,7 +561,7 @@ describe("moving a card to a site (release.deploy)", () => {
     expect(await driverOf(object, "api")).toBe("compose");
   });
 
-  it.each(["ingress", "tunnel", "service", "eligibility"])(
+  it.each(["ingress", "tunnel", "service", "gate", "eligibility"])(
     "keeps Compose after a change to %s",
     async (change) => {
       const object = await seed();
@@ -519,7 +576,7 @@ describe("moving a card to a site (release.deploy)", () => {
         await runInDurableObject(stub(object), (machine) => {
           machine.tunnels.set("box", "tunnel-2");
         });
-      } else if (change === "service") {
+      } else if (change === "service" || change === "gate") {
         await inDb(object, (sql) =>
           putPluginKv(
             sql,
@@ -530,7 +587,8 @@ describe("moving a card to a site (release.deploy)", () => {
                 {
                   cardId: "api",
                   hostname: "api.example.com",
-                  service: { kind: "unix", path: "/another.sock" },
+                  service: { kind: "port", port: change === "gate" ? 4567 : 4000 },
+                  siteSocket: change === "gate" ? "/site.sock" : "/another.sock",
                 },
               ]),
             ).buffer as ArrayBuffer,
@@ -637,10 +695,20 @@ describe("moving a card to a site (release.deploy)", () => {
         ),
       );
     expect(await read()).toMatchObject({ keys: ["site-releases/web/" + ref.revision + "/index.html"] });
-    const next = { ...input, requestId: "next", manifest: { ...input.manifest, active: { kv: true } } };
+    const next = {
+      ...input,
+      requestId: "next",
+      manifest: {
+        ...input.manifest,
+        files: [{ ...input.manifest.files[0]!, path: "_redirects" }, ...input.manifest.files],
+        active: { kv: true },
+      },
+    };
     const plan = await op(object, ana, "release.deploy", next);
     const revision = plan.body.data?.["revision"];
     expect((await upload(object, ana, "web", revision)).ok).toBe(true);
+    expect((await upload(object, ana, "web", revision, "hello", "_redirects")).ok).toBe(true);
+    expect(await read()).not.toHaveProperty("redirectsFile");
     expect(await read()).toMatchObject({ keys: ["site-releases/web/" + ref.revision + "/index.html"] });
     expect(
       (await op(object, ana, "release.activate", { cardId: "web", revision, manifest: input.manifest })).body
@@ -650,7 +718,10 @@ describe("moving a card to a site (release.deploy)", () => {
       (await op(object, ana, "release.activate", { cardId: "web", revision, manifest: next.manifest })).body
         .ok,
     ).toBe(true);
-    expect(await read()).toMatchObject({ keys: ["site-releases/web/" + revision + "/index.html"] });
+    expect(await read()).toMatchObject({
+      keys: ["site-releases/web/" + revision + "/index.html"],
+      redirectsFile: "hello",
+    });
     expect((await op(object, ana, "release.activate", ref)).body.ok).toBe(false);
     expect(await deletes(object)).toEqual(retired);
   });

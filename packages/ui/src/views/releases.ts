@@ -106,7 +106,7 @@ export function releaseRows(
   );
 }
 
-export type StandingKind = "deploying" | "waiting" | "failed" | "drift" | "active" | "none";
+type StandingKind = "deploying" | "waiting" | "failed" | "drift" | "active" | "none";
 const STANDING_ORDER: Record<StandingKind, number> = {
   failed: 0,
   waiting: 1,
@@ -116,7 +116,7 @@ const STANDING_ORDER: Record<StandingKind, number> = {
   none: 5,
 };
 
-export interface Standing {
+interface Standing {
   readonly kind: StandingKind;
   readonly tone: TagTone;
   /** The tag text. */
@@ -193,12 +193,16 @@ export function releaseStanding(row: ReleaseRow, viewer?: string): Standing {
       text: `A ${row.waiting.op} waits for ${row.waiting.approverId === viewer ? "your" : `${row.waiting.approverName}'s`} answer. ${reported}`,
     };
   if (job !== undefined && FAILED_JOB_STATES.has(job.state)) {
-    const kept = row.deploy === null ? "kitshn has no release record, so what runs is unknown." : reported;
+    const record = row.deploy === null ? "No release on record. " : "";
     return {
       kind: "failed",
       tone: job.state === "lost" ? "warning" : "coral",
       label: `${job.kind} ${job.state}`,
-      text: `The last ${job.kind} ${job.state === "lost" ? "lost its machine" : "failed"}. ${kept}`,
+      text:
+        record +
+        (job.state === "lost"
+          ? "The outcome is unknown. Check which version serves traffic before you retry."
+          : "Check the app and its logs. Fix the cause before you retry."),
     };
   }
   if (row.drift !== null)

@@ -56,6 +56,8 @@ export interface RoomsSnapshot {
   readonly admin: boolean;
   /** The `ui_layout` body of the map scope. */
   readonly layout: Layout;
+  /** Cards with a stored recipe, including previews. Absent when the viewer lacks unrestricted control. */
+  readonly recipeCards?: readonly CardId[];
   /** The recipe `needs` between visible cards (app card → the cards that it needs), for the Links lens. */
   readonly recipeNeeds: Readonly<Record<string, readonly CardId[]>>;
   /** The Compose cards with a health problem, kept live by `card.health`. A missing card is healthy. */
@@ -144,6 +146,7 @@ export interface RoomsSource {
   readonly sites: SitesSource;
   /** `proxy.configure` of the cards with a `proxy` capability. */
   readonly endpoints: EndpointsSource;
+  readonly linkRepo: (cardId: CardId, repo: string) => Promise<void>;
 }
 
 const EVENT_TYPES = [
@@ -168,6 +171,7 @@ const snapshotOfState = (state: KernelState): RoomsSnapshot => ({
   admin: state.admin,
   layout: decodeLayout(state.uiLayout[LAYOUT_SCOPE]),
   recipeNeeds: state.recipeNeeds,
+  ...(state.recipeCards === undefined ? {} : { recipeCards: state.recipeCards }),
   cardHealth: state.cardHealth,
   cardAlerts: state.cardAlerts,
 });
@@ -268,6 +272,9 @@ export const httpRoomsSource: RoomsSource = {
   devices: httpDevices,
   sites: httpSites,
   endpoints: httpEndpoints,
+  async linkRepo(cardId, repo) {
+    pluginData(await callPluginOpWithPasskey("github.link_repo", { cardId, repo }));
+  },
   async upload(cardId, file) {
     const input = {
       cardId,

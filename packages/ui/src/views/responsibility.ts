@@ -9,7 +9,7 @@ import {
   type Target,
 } from "@kitshn/core/client";
 
-export interface Responsibility {
+interface Responsibility {
   /** The people who control the target in full, each once (an account in place of its leaves), sorted by name. */
   readonly people: readonly Member[];
   /** The viewer holds full `control` on the target. A passkey or an Ask can still stand before an op. */
@@ -44,18 +44,4 @@ export function responsibilityFor(
     viewerCan: grants.some((grant) => grant.leafId === viewer) || people.has(viewerShown),
     complete,
   };
-}
-
-const listText = (names: readonly string[]) =>
-  names.length <= 1 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} or ${names.at(-1)}`;
-
-/** One sentence for who acts: `You can fix this.`, `Sam or Dana can fix this.`, or that nobody visible can. */
-export function responsibilityText(responsibility: Responsibility): string {
-  if (responsibility.viewerCan) return "You control it, so you can fix this.";
-  const names = responsibility.people.map((member) => member.name);
-  if (names.length > 0)
-    return `${listText(names)} ${names.length === 1 ? "controls" : "control"} it: ask them.`;
-  return responsibility.complete
-    ? "Nobody holds full control on it, so no one can fix this yet."
-    : "Nobody you can see controls it. An owner of kitshn can.";
 }

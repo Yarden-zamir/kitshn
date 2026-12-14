@@ -46,7 +46,7 @@ import { Segmented } from "../primitives/Segmented.tsx";
 import { Tooltip } from "../primitives/Tooltip.tsx";
 import type { Activity } from "./activity.ts";
 import { AccessMatrix, tierCounts } from "./AccessMatrix.tsx";
-import { newWireCall } from "./apply.ts";
+import { kernelCall, newWireCall } from "./apply.ts";
 import { appKindOf } from "./app-ops.ts";
 import { AppDeleteDialog } from "./AppOps.tsx";
 import type { AppEnvCheck } from "@kitshn/edge/store-env";
@@ -86,6 +86,7 @@ import {
   type Lifted,
   type SlotIntent,
 } from "./drop.ts";
+import { useNameClick } from "./quick-rename.ts";
 import { FolderWindow, WIN_HEAD } from "./FolderWindow.tsx";
 import { carriesDrop, takeDataTransfer, type TakenDrop } from "./drop/take.ts";
 import { INITIAL_LOD, resolveMapLod, type LodState } from "./lod.ts";
@@ -161,9 +162,9 @@ import {
 import { FOLDER_SIZE_PRESETS, displayOf, resizeTile, sizeKey, tileSpan } from "./display.ts";
 import { FolderFace, FolderTile, GhostTile, RoomCard } from "./RoomCard.tsx";
 import { addressUrl } from "../viewers/AddressPill.tsx";
-import { cardFace } from "./face.ts";
+import { cardFace, cardTitle } from "./face.ts";
 import { movesOf, organize, organizeGate } from "./organize.ts";
-import type { RoomsSnapshot } from "./source.ts";
+import type { Call, RoomsSnapshot } from "./source.ts";
 import { moveCards, type MoveOptions, type useRooms } from "./store.ts";
 import {
   accessPending,
@@ -813,7 +814,13 @@ export function RoomsMap(props: RoomsMapProps) {
     [],
   );
   useEffect(() => onHighlightChange?.(who), [who]);
-  const [renaming, setRenaming] = useState<{ readonly roomId: RoomId; readonly value: string } | null>(null);
+  const nameClick = useNameClick();
+  const [renaming, setRenaming] = useState<{
+    readonly target: Target;
+    readonly original: string;
+    readonly value: string;
+    readonly inline: boolean;
+  } | null>(null);
   /** The `targetKey` of the card or Folder tile that just landed. */
   const [landed, setLanded] = useState<string | null>(null);
   const [landedRooms, setLandedRooms] = useState<ReadonlySet<RoomId>>(NO_ROOMS);
@@ -914,10 +921,7 @@ export function RoomsMap(props: RoomsMapProps) {
   }, [graph, boxes, laidOut, allMoves, actionPlan]);
   /** The mark of each card, Folder and Room that a change under way touches in place (a delete, a rename, access). */
   const marks = useMemo(() => {
-    const byTarget = pendingMarks(actions, (cardId) => {
-      const card = graph.cards.get(cardId);
-      return card ? cardFace(card).title : cardId;
-    });
+    const byTarget = pendingMarks(actions, (cardId) => cardTitle(graph, cardId));
     for (const [key, mark] of actionPlan.created) byTarget.set(key, mark);
     return byTarget;
   }, [actions, graph, actionPlan]);
@@ -958,7 +962,11 @@ export function RoomsMap(props: RoomsMapProps) {
   const override = useMemo<Highlight | null>(
     () =>
       spotlight != null && graph.cards.has(spotlight)
-        ? { label: spotlight, cards: new Map([[spotlight, null]]), rooms: new Set<RoomId>() }
+        ? {
+            label: cardTitle(graph, spotlight),
+            cards: new Map([[spotlight, null]]),
+            rooms: new Set<RoomId>(),
+          }
         : search.trim() !== ""
           ? searchReach(graph, search)
           : null,
@@ -1001,16 +1009,23 @@ export function RoomsMap(props: RoomsMapProps) {
     );
 
   // One `stores.check` per app card that the viewer may check with no Ask or passkey, once per map change, and only
-  // while a lens shows env (Env alerts, Links, Placement, or a store or app under the focus). Known limit: N calls for
-  // N apps; revisit with a batch read if maps grow past a few dozen apps. A card with no stored recipe answers
-  // not-found and draws no tag.
+  // while a lens shows env. Partial snapshots omit the recipe index, so keep checking all eligible cards.
+  const recipeCards = useMemo(
+    () => (snapshot.recipeCards === undefined ? null : new Set(snapshot.recipeCards)),
+    [snapshot.recipeCards],
+  );
   const checkable = useMemo(
     () =>
       [...graph.cards.values()]
-        .filter((card) => appKindOf(card) !== null && canCheckEnv(graph, snapshot.viewer, card.id, now))
+        .filter(
+          (card) =>
+            (recipeCards === null || recipeCards.has(card.id)) &&
+            appKindOf(card) !== null &&
+            canCheckEnv(graph, snapshot.viewer, card.id, now),
+        )
         .map((card) => card.id)
         .join("\0"),
-    [graph, snapshot.viewer, now],
+    [graph, snapshot.viewer, now, recipeCards],
   );
   const wantChecks =
     envCheck !== undefined &&
@@ -1281,7 +1296,7 @@ export function RoomsMap(props: RoomsMapProps) {
     boxesRef.current = boxes;
     phoneRef.current = phone;
     matrixAnchorRef.current = matrixAnchor;
-    // Phones snap one Room to viewport width, which can dip below 55% on wide Rooms; keep Full/Compact controls accessible.
+    // Phones snap one Room to viewport width, which can dip below the overview threshold on wide Rooms; keep Full/Compact controls accessible.
     lodPrefsRef.current = {
       overviewBelow: phone ? 0 : uiPrefs.overviewBelow,
       livePreviewsAbove: uiPrefs.livePreviewsAbove,
@@ -2319,6 +2334,7 @@ export function RoomsMap(props: RoomsMapProps) {
     clearRoomTilts(current);
     commitDragState(null);
     if (!current) return;
+    if (current.moved) nameClick.cancel();
     // A room drag or a toggle click ends on its tab, which then fires a click that must not toggle the Access Matrix.
     justDragged.current = current.kind === "room" && (current.moved || current.toggle);
     // A release outside the tab fires no click there, so the flag must not wait for one. The click of a release on
@@ -2328,14 +2344,17 @@ export function RoomsMap(props: RoomsMapProps) {
         justDragged.current = false;
       }, 0);
     if (!current.moved) {
-      if (current.kind === "card") clickCard(current.card, current.toggle);
+      if (current.kind === "card") {
+        if (picking !== null || current.toggle) clickCard(current.card, current.toggle);
+        else nameClick.open(() => clickCard(current.card, false));
+      }
       if (current.kind === "room" && current.toggle) toggleRoom(current.roomId);
       // A click on empty canvas clears the selection. The touch draft stays until Done or Cancel.
       if ((current.kind === "marquee" || current.kind === "pan") && event.button === 0 && picking === null)
         clearSelection();
       if (current.kind === "folder") {
         const folderId = current.folder.room.id;
-        setOpenFolder((id) => (id === folderId ? null : folderId));
+        nameClick.open(() => setOpenFolder((id) => (id === folderId ? null : folderId)));
       }
       return;
     }
@@ -2436,10 +2455,12 @@ export function RoomsMap(props: RoomsMapProps) {
   // A click anywhere outside the open Folder window closes it. Capture phase: tiles and rooms stop propagation.
   // Panels, menus and the Access Matrix stay out, since they act on what the window holds.
   const onOutsideDown = useEffectEvent((event: PointerEvent) => {
+    nameClick.down(event);
     const outside =
       openFolder !== null &&
       event.target instanceof Element &&
-      event.target.closest(".window, [data-folder], [role='dialog'], [role='menu'], .matrix") === null;
+      event.target.closest(".window, [data-folder], dialog, [role='dialog'], [role='menu'], .matrix") ===
+        null;
     outsidePress.current = outside ? { x: event.clientX, y: event.clientY } : null;
   });
   const onOutsideClick = useEffectEvent((event: MouseEvent) => {
@@ -2463,6 +2484,7 @@ export function RoomsMap(props: RoomsMapProps) {
   }, []);
 
   const onKey = useEffectEvent((event: KeyboardEvent) => {
+    if (event.type === "keydown") nameClick.cancel();
     if (event.code === "Space" && !takesSpace(event.target)) {
       event.preventDefault();
       setSpace(event.type === "keydown");
@@ -2503,6 +2525,7 @@ export function RoomsMap(props: RoomsMapProps) {
   });
   useEffect(() => {
     const release = () => {
+      nameClick.cancel();
       setSpace(false);
       if (dragRef.current !== null) cancelDrag();
     };
@@ -2767,7 +2790,29 @@ export function RoomsMap(props: RoomsMapProps) {
     onAsksChanged?.();
   };
 
-  const startRename = (roomId: RoomId) => setRenaming({ roomId, value: roomName(roomId) });
+  const currentName = (target: Target) => {
+    if (target.targetKind === "card") {
+      const card = graph.cards.get(target.targetId);
+      return card && cardFace(card).title;
+    }
+    return graph.rooms.get(target.targetId)?.name;
+  };
+  const checkedRename = (target: Target, name: string): Call | null => {
+    const call: Call =
+      target.targetKind === "card"
+        ? { name: "card.set_data", input: { cardId: target.targetId, name } }
+        : { name: "room.rename", input: { roomId: target.targetId, name } };
+    const gate = kernelGate(graph, snapshot.viewer, kernelCall(call), now, gateOpts);
+    if (gate.kind !== "deny") return call;
+    store.setNotice(gate.reason);
+    return null;
+  };
+  const startRename = (target: Target, inline = false) => {
+    if (target.targetKind === "room" && target.targetId === PRIVATE_ROOM_ID) return;
+    const original = currentName(target);
+    if (original === undefined || !checkedRename(target, original)) return;
+    setRenaming({ target, original, value: original, inline });
+  };
   const deleteRoom = async (room: Room) => {
     const deleted = await store.run("room.delete", { roomId: room.id });
     if (deleted.ok) store.setNotice(`Deleted ${room.name}. Undo brings it back.`);
@@ -2780,10 +2825,16 @@ export function RoomsMap(props: RoomsMapProps) {
 
   const commitRename = () => {
     if (!renaming) return;
-    const name = renaming.value.trim().slice(0, 80);
+    const { target, original } = renaming;
+    const name = renaming.value.trim();
     setRenaming(null);
-    if (name !== "" && name !== roomName(renaming.roomId))
-      void store.run("room.rename", { roomId: renaming.roomId, name });
+    if (name === "" || name === original) return;
+    if (currentName(target) !== original) {
+      store.setNotice("The name changed or disappeared. Check the map and try again.");
+      return;
+    }
+    const call = checkedRename(target, name);
+    if (call) void store.runCall(call);
   };
 
   const dropTier = (target: Target): Level | null => {
@@ -2792,15 +2843,14 @@ export function RoomsMap(props: RoomsMapProps) {
     return spot.kind === "tier" && targetKey(spot.target) === targetKey(target) ? spot.level : null;
   };
 
-  const copyAddress = (address: string) => {
-    const url = addressUrl(address) ?? address;
+  const copy = (text: string) => {
     if (!navigator.clipboard) {
       store.setNotice("This browser gives no clipboard to the page.");
       return;
     }
-    navigator.clipboard.writeText(url).then(
-      () => store.setNotice(`Copied ${url}.`),
-      (error: unknown) => store.setNotice(`Could not copy ${url}: ${String(error)}`),
+    navigator.clipboard.writeText(text).then(
+      () => store.setNotice(`Copied ${text}.`),
+      (error: unknown) => store.setNotice(`Could not copy ${text}: ${String(error)}`),
     );
   };
   /** A drag from outside the page directly over the map (not a portaled menu or dialog): no kitshn drag runs. */
@@ -2857,12 +2907,13 @@ export function RoomsMap(props: RoomsMapProps) {
       { id: "access", label: "Access Matrix", onSelect: () => setMatrix(cardTarget(card.id)) },
       { id: "move", label: "Move to…", onSelect: () => setMoving(card.id) },
       ...historyItem({ cardId: card.id }),
+      { id: "copy-id", label: "Copy card ID", onSelect: () => copy(card.id) },
       {
         id: "copy",
         label: "Copy address",
         disabled: address === null,
         onSelect: () => {
-          if (address !== null) copyAddress(address);
+          if (address !== null) copy(addressUrl(address) ?? address);
         },
       },
       {
@@ -2895,10 +2946,11 @@ export function RoomsMap(props: RoomsMapProps) {
       ? []
       : [
           { id: "access", label: "Access Matrix", onSelect: () => setMatrix(roomTarget(box.room.id)) },
-          { id: "rename", label: "Rename", onSelect: () => startRename(box.room.id) },
+          { id: "rename", label: "Rename", onSelect: () => startRename(roomTarget(box.room.id), true) },
         ]),
     { id: "focus", label: "Focus", onSelect: () => focusRoom(box) },
     ...historyItem({ roomId: box.room.id }),
+    { id: "copy-id", label: "Copy Room ID", onSelect: () => copy(box.room.id) },
     {
       id: "folder",
       label: "New folder",
@@ -2945,8 +2997,9 @@ export function RoomsMap(props: RoomsMapProps) {
         onSelect: () => setOpenFolder(openFolder === folder.id ? null : folder.id),
       },
       { id: "access", label: "Access Matrix", onSelect: () => setMatrix(roomTarget(folder.id)) },
-      { id: "rename", label: "Rename", onSelect: () => startRename(folder.id) },
+      { id: "rename", label: "Rename", onSelect: () => startRename(roomTarget(folder.id)) },
       ...historyItem({ roomId: folder.id }),
+      { id: "copy-id", label: "Copy Folder ID", onSelect: () => copy(folder.id) },
       {
         id: "move",
         label: "Move to…",
@@ -3005,11 +3058,6 @@ export function RoomsMap(props: RoomsMapProps) {
     setMapMenu({ label: "Map actions", items: canvasItems, anchor });
   };
   const menuCard = cardMenu === null ? undefined : graph.cards.get(cardMenu.cardId);
-  /** A Folder has no name field on the map, so its rename opens a dialog. */
-  const renamingFolder = (() => {
-    const room = renaming === null ? undefined : graph.rooms.get(renaming.roomId);
-    return room?.parentRoomId == null ? undefined : room;
-  })();
   const movingCard = moving === null ? undefined : graph.cards.get(moving);
   const deletingCard = deleting === null ? undefined : graph.cards.get(deleting);
   const deletingApp = deletingCard === undefined ? null : appKindOf(deletingCard);
@@ -3232,7 +3280,7 @@ export function RoomsMap(props: RoomsMapProps) {
           const target = event.target as Element;
           if (
             target.closest(
-              "[data-card], [data-folder], button, input, a, .knob, .matrix, .who-dock, .pick-bar",
+              "[data-card], [data-folder], button, input, a, .knob, .matrix, .who-dock, .pick-bar, .pager",
             )
           )
             return;
@@ -3304,6 +3352,7 @@ export function RoomsMap(props: RoomsMapProps) {
           onDrop(verdict.roomId, takeDataTransfer(event.dataTransfer));
         }}
         onContextMenuCapture={(event) => {
+          nameClick.cancel();
           // A touch long-press selects cards (`press`): the menu that Android opens for the same press opens nothing.
           const native = event.nativeEvent;
           const mouse = "pointerType" in native && native.pointerType === "mouse";
@@ -3319,7 +3368,14 @@ export function RoomsMap(props: RoomsMapProps) {
         onContextMenu={onMapContextMenu}
         onDoubleClick={(event) => {
           const target = event.target as Element;
-          if (target.closest("[data-card], [data-folder], button, input, .matrix, .who-dock, .window"))
+          const rename = nameClick.doubleClick(event);
+          if (rename) {
+            if (picking === null) startRename(rename, target.closest(".room-tab") !== null);
+            return;
+          }
+          if (
+            target.closest("[data-card], [data-folder], button, input, .matrix, .who-dock, .window, .pager")
+          )
             return;
           const roomElement = target.closest<HTMLElement>("[data-drop^='room|']");
           const index = roomElement
@@ -3342,7 +3398,7 @@ export function RoomsMap(props: RoomsMapProps) {
             const direct = directWires(graph, roomTarget(box.room.id));
             const isPublic = publicRooms.has(box.room.id);
             const recommendedHoistCount = recommendedHoistCounts.get(box.room.id) ?? 0;
-            const isRenaming = renaming?.roomId === box.room.id;
+            const isRenaming = renaming?.inline && renaming.target.targetId === box.room.id;
             const items = roomItems(box);
             const mark: PendingMark | undefined = marks.get(targetKey(roomTarget(box.room.id)));
             return (
@@ -3387,9 +3443,11 @@ export function RoomsMap(props: RoomsMapProps) {
                       value={renaming.value}
                       maxLength={80}
                       autoFocus
-                      onChange={(event) => setRenaming({ roomId: box.room.id, value: event.target.value })}
+                      onFocus={(event) => event.currentTarget.select()}
+                      onChange={(event) => setRenaming({ ...renaming, value: event.target.value })}
                       onBlur={commitRename}
                       onKeyDown={(event) => {
+                        if (event.nativeEvent.isComposing) return;
                         if (event.key === "Enter") commitRename();
                         if (event.key === "Escape") setRenaming(null);
                       }}
@@ -3411,19 +3469,19 @@ export function RoomsMap(props: RoomsMapProps) {
                             group: roomGroupOf(box.room.id),
                           })
                         }
-                        onClick={() => {
+                        onClick={(event) => {
                           if (justDragged.current) {
                             justDragged.current = false;
                             return;
                           }
-                          if (!box.isPrivate) toggleMatrix(box.room.id);
-                        }}
-                        onDoubleClick={(event) => {
-                          event.stopPropagation();
-                          if (!box.isPrivate) startRename(box.room.id);
+                          if (box.isPrivate) return;
+                          if (event.detail === 0) toggleMatrix(box.room.id);
+                          else nameClick.open(() => toggleMatrix(box.room.id));
                         }}
                       >
-                        <span className="clip">{box.room.name}</span>
+                        <span className="clip" data-rename-room={box.isPrivate ? undefined : box.room.id}>
+                          {box.room.name}
+                        </span>
                         <span className="count">{box.cardCount}</span>
                         {box.isPrivate && <span className="room-note">· 0 Wires</span>}
                       </button>
@@ -3685,7 +3743,9 @@ export function RoomsMap(props: RoomsMapProps) {
               ‹
             </Button>
             <span className="pager-title">
-              <strong className="clip">{jumpBox.room.name}</strong>
+              <strong className="clip" data-rename-room={jumpBox.isPrivate ? undefined : jumpBox.room.id}>
+                {jumpBox.room.name}
+              </strong>
               <span className="count">
                 {Math.min(jump, boxes.length - 1) + 1} / {boxes.length}
               </span>
@@ -3772,11 +3832,12 @@ export function RoomsMap(props: RoomsMapProps) {
             }}
           />
         )}
-        {renamingFolder && renaming && (
+        {renaming && !renaming.inline && (
           <Dialog
             open
             onClose={() => setRenaming(null)}
-            heading={`Rename ${renamingFolder.name}`}
+            className="rename-dialog"
+            heading={`Rename ${renaming.original}`}
             footer={
               <>
                 <Button onClick={() => setRenaming(null)}>Cancel</Button>
@@ -3796,9 +3857,10 @@ export function RoomsMap(props: RoomsMapProps) {
               <Field
                 label="Name"
                 value={renaming.value}
-                maxLength={80}
+                maxLength={renaming.target.targetKind === "card" ? 120 : 80}
                 autoFocus
-                onChange={(event) => setRenaming({ roomId: renamingFolder.id, value: event.target.value })}
+                onFocus={(event) => event.currentTarget.select()}
+                onChange={(event) => setRenaming({ ...renaming, value: event.target.value })}
               />
             </form>
           </Dialog>

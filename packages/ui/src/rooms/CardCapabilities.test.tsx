@@ -4,12 +4,18 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { DEMO_VIEWER } from "../ask/demo.ts";
 import { CardCapabilities } from "./CardCapabilities.tsx";
-import { demoGraph } from "./demo.ts";
+import { demoGraph, demoRoomsSource } from "./demo.ts";
 import { lanDoors } from "./model.ts";
 import type { RoomsStore } from "./store.ts";
 
 const NOW = Date.UTC(2026, 11, 1, 12);
 const graph: Graph = buildGraph(demoGraph(NOW));
+const setup = {
+  source: demoRoomsSource({ latencyMs: 0, live: false }),
+  admin: true,
+  open: vi.fn(),
+  reload: vi.fn(async () => {}),
+};
 
 function renderCard(cardId: string) {
   const run = vi.fn(async () => ({ ok: true, data: {} }));
@@ -21,6 +27,7 @@ function renderCard(cardId: string) {
       viewer={DEMO_VIEWER}
       now={NOW}
       store={store}
+      setup={setup}
     />,
   );
   return { run, section: screen.getByRole("region", { name: "Capabilities" }) };
@@ -29,31 +36,62 @@ function renderCard(cardId: string) {
 const menuItem = (name: string) => screen.getByRole("menuitem", { name: new RegExp(`^${name}`) });
 
 describe("card capabilities", () => {
-  it("lists one row per capability, and offers no Add when the card can take nothing more", () => {
+  it("keeps dedicated setup available on a card with a workload", async () => {
     const { section } = renderCard("riffle");
     expect(
       within(section)
         .getAllByRole("listitem")
         .map((row) => row.getAttribute("aria-label")),
     ).toEqual(["Actions capability", "Vault preview policy capability", "Workload capability"]);
-    // Its workload, policy and Actions are held, and the rest have their own op or belong to kitshn.
-    expect(within(section).queryByRole("button", { name: "+ Add capability" })).toBeNull();
+    await userEvent.click(within(section).getByRole("button", { name: "+ Add capability" }));
+    expect(screen.getByRole("button", { name: /^Compose app/ }).hasAttribute("disabled")).toBe(true);
+    await userEvent.click(screen.getByRole("button", { name: /^Secret / }));
+    expect(setup.open).toHaveBeenCalledWith("secret");
   });
 
-  it("offers only what card.set_capability can add: a site or Worker on a card with no place", async () => {
+  it.each(["riffle", "attic", "place-edge"])("keeps the existing route on %s", async (id) => {
+    renderCard(id);
+    await userEvent.click(screen.getByText("+ Add capability"));
+    expect(
+      screen.getByRole("button", { name: /^API proxy Use a separate card/ }).hasAttribute("disabled"),
+    ).toBe(true);
+  });
+
+  it("explains machine requirements and confirms a site on a card with no place", async () => {
     const { run, section } = renderCard("secrets");
     await userEvent.click(within(section).getByRole("button", { name: "+ Add capability" }));
-    // A machine driver needs a machine, and a place, proxy, repo or Actions never come from this menu.
-    expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual([
-      "Workload · Cloudflare Worker",
-      "Workload · Static site",
-    ]);
-    await userEvent.click(menuItem("Workload · Static site"));
+    expect(
+      screen.getByRole("button", { name: /^Compose app Requires a machine/ }).hasAttribute("disabled"),
+    ).toBe(true);
+    await userEvent.click(screen.getByRole("button", { name: /^Website/ }));
+    expect(run).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "Add Website" }));
     expect(run).toHaveBeenCalledWith("card.set_capability", {
       cardId: "secrets",
       capability: "workload",
       config: { driver: "site" },
     });
+  });
+
+  it("links the repository only after confirmation and refreshes the graph", async () => {
+    const link = vi.spyOn(setup.source, "linkRepo").mockResolvedValueOnce(undefined);
+    renderCard("riffle");
+    await userEvent.click(screen.getByText("+ Add capability"));
+    await userEvent.click(screen.getByRole("button", { name: /^GitHub repository/ }));
+    await userEvent.type(screen.getByPlaceholderText("owner/repository"), "example/reader");
+    expect(link).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "Link repository" }));
+    expect(link).toHaveBeenCalledWith("riffle", "example/reader");
+    expect(setup.reload).toHaveBeenCalled();
+    link.mockRestore();
+  });
+
+  it("starts a scheduled action without saving anything", async () => {
+    const { run } = renderCard("riffle");
+    await userEvent.click(screen.getByText("+ Add capability"));
+    await userEvent.click(screen.getByRole("button", { name: /^Schedule / }));
+    expect(screen.getByRole("dialog", { name: "Schedule an action riffle" })).toBeTruthy();
+    expect(run).not.toHaveBeenCalled();
   });
 
   it("removes an open preview policy at once, and asks first for a closed one or what Undo cannot restore", async () => {
@@ -141,7 +179,16 @@ describe("card capabilities", () => {
     const nextGraph = { ...graph, cards: new Map([...graph.cards, [perKey.id, perKey]]) };
     const run = vi.fn().mockResolvedValue({ ok: true });
     const store = { run } as unknown as RoomsStore;
-    render(<CardCapabilities card={perKey} graph={nextGraph} viewer={DEMO_VIEWER} now={NOW} store={store} />);
+    render(
+      <CardCapabilities
+        card={perKey}
+        graph={nextGraph}
+        viewer={DEMO_VIEWER}
+        now={NOW}
+        store={store}
+        setup={setup}
+      />,
+    );
     const section = screen.getByRole("region", { name: "Capabilities" });
     expect(within(section).getByText("1 key blocked in previews")).toBeTruthy();
     await userEvent.click(

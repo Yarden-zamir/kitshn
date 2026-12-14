@@ -8,9 +8,13 @@ import { RecipePanel } from "./RecipePanel.tsx";
 
 beforeEach(() => localStorage.clear());
 
-function renderEnv(cardId = "notes") {
+function renderEnv(cardId = "notes", names: Record<string, string> = {}) {
   const source = demoRoomsSource({ latencyMs: 0, live: false });
-  const graph = buildGraph(demoGraph(Date.now()));
+  const input = demoGraph(Date.now());
+  const graph = buildGraph({
+    ...input,
+    cards: input.cards.map((card) => ({ ...card, name: names[card.id] ?? card.name })),
+  });
   const card = graph.cards.get(cardId as CardId)!;
   const setBindings = vi.spyOn(source.stores, "setBindings");
   const set = vi.spyOn(source.stores, "set");
@@ -58,11 +62,11 @@ describe("Env & Stores panel", () => {
   });
 
   it("pins the store that wins an ambiguous key, with Undo", async () => {
-    const { setBindings } = renderEnv();
+    const { setBindings } = renderEnv("notes", { "shared-smtp": "Outbound mail" });
     const ambiguous = await row("API_TOKEN");
     const pick = within(ambiguous).getByRole("group", { name: "Pick which store wins for API_TOKEN" });
     await waitFor(() => expect(within(pick).getAllByText("passes")).toHaveLength(2));
-    await userEvent.click(within(pick).getByRole("button", { name: /shared-smtp/ }));
+    await userEvent.click(within(pick).getByRole("button", { name: "Outbound mail (shared-smtp) passes" }));
     expect(setBindings).toHaveBeenLastCalledWith(
       "notes",
       expect.objectContaining({ pins: { API_TOKEN: "shared-smtp" } }),

@@ -58,7 +58,6 @@ describe("Sparkline", () => {
     expect(document.querySelector(".spark-readout")?.textContent).toContain("10%");
     fireEvent.keyDown(plot, { key: "ArrowRight" });
     expect(document.querySelector(".spark-readout")?.textContent).toContain("80%");
-    expect(document.querySelectorAll("[title], select")).toHaveLength(0);
   });
 
   it("says when there are no samples yet", () => {

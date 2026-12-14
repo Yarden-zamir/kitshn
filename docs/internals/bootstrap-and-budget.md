@@ -20,6 +20,14 @@ The [free plan](https://developers.cloudflare.com/durable-objects/platform/prici
 
 The [event engine](events.md) reserves only part of the write budget for deliveries. Its [tests](../../packages/edge/test/v3-events.test.ts) measure fan-out and check the UTC reset. The [graph tests](../../packages/edge/test/v3-db.test.ts) check read costs and cache invalidation. Neither test measures a whole installation.
 
+### Measure a busy installation
+
+In Workers Logs, filter for `event = "kitshn-sql"` and group by `operation`. Compare sample frequencies and rows per call. The [sampler](../../packages/edge/src/v3/db/cost.ts) selects one in 16 calls on average. It records statement counts, rows read and written, and uncompressed JSON bytes for the map and History. It logs no SQL, bindings, payloads or identifiers and writes no database rows.
+
+Samples cover direct SQL during map, History, state and diagnostic reads and during alarm scheduling, expiry and delivery maintenance. They omit graph loading, nested work using other storage handles, alarm settings and network calls. When `truncated` is true, row totals cover only the first 512 statements. Compare with namespace totals before attributing a spike.
+
+[Schema 17](../../packages/edge/src/v3/db/schema.ts) builds partial indexes for Undo links, failed or lost Jobs and terminal delivery retention. Budget for a one-time scan and index writes on upgrade. Earlier Workers reject the newer schema. For a rollback, ship the previous behavior with a Worker that understands schema 17.
+
 ## kitshn 2 rules that v3 still cites
 
 These rules describe kitshn 2. v3 does not follow them. They stay because something still cites them: a kitshn 2 procedure in `docs/operations/`, or a field that v3 carries over from kitshn 2.

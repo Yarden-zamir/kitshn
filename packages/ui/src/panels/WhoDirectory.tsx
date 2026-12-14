@@ -231,14 +231,18 @@ function Row(props: {
           )}
           {row.pendingAsks > 0 && <Tag tone="warning">{`${row.pendingAsks} ask`}</Tag>}
         </span>
-        <span
-          className={cx(
-            "who-row-sub clip",
-            member.kind === "leaf" && member.verifier !== "everyone" && member.verifier !== "place" && "mono",
-          )}
-        >
-          {row.sub}
-        </span>
+        {row.sub && (
+          <span
+            className={cx(
+              "who-row-sub clip",
+              member.kind === "leaf" &&
+                (member.verifier === "person" || member.verifier === "repo") &&
+                "mono",
+            )}
+          >
+            {row.sub}
+          </span>
+        )}
       </span>
       <span className="who-row-right">
         <span className={cx("who-row-reach", row.reach === 0 && "muted")}>{reachText(row.reach)}</span>

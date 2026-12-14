@@ -10,6 +10,7 @@ import { RELEASE_CALLS } from "../../../../daemon/src/v3/driver-contracts.ts";
 import {
   LEASE_MS,
   machinePolicy,
+  compileAccess,
   cardTarget,
   daemonGrants,
   evaluateRule,
@@ -78,6 +79,8 @@ import {
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 import * as store from "../db/store.ts";
+import { signedOutAt } from "./content.ts";
+import { MachineAccess } from "./machine-access.ts";
 import { ACCESS_KIND } from "./kinds.ts";
 import { appKey } from "../reconcile/plan.ts";
 import { CardIdSchema, PluginError, callOp, type Need, type Plugin } from "../plugins/contract.ts";
@@ -143,6 +146,7 @@ export interface ConnectConfig {
   readonly upgradeLegacy?: boolean;
   /** The Access team of the `access` push (K-1723). Missing or empty: daemons get no `access` push. */
   readonly teamDomain?: string;
+  readonly listAccessApps?: () => Promise<readonly unknown[]>;
   /** The DNS zone of tunnel exposures that daemons report. Missing or empty: the Worker takes none (fails closed). */
   readonly zone?: string;
   /** K-1111, K-817: further DNS zones from `KITSHN_ZONES` whose apex and subdomains cards may expose. */
@@ -256,7 +260,13 @@ export function acceptExposures(
       continue;
     }
     taken.add(hostname);
-    accepted.push({ cardId, hostname, service, ...(httpHostHeader === undefined ? {} : { httpHostHeader }) });
+    accepted.push({
+      cardId,
+      hostname,
+      service,
+      ...(plugin === "site" && exposure.siteSocket ? { siteSocket: exposure.siteSocket } : {}),
+      ...(httpHostHeader === undefined ? {} : { httpHostHeader }),
+    });
   }
   const order = (tunnel: DaemonTunnel) => `${tunnel.cardId} ${tunnel.hostname}`;
   return {
@@ -364,7 +374,7 @@ interface Attachment {
   readonly placeId: CardId;
   readonly challenge: string;
   /**
-   * `keyless`: the machine has no key, so the socket reports status only (K-1708). `v3` and `legacy`: the answer
+   * `keyless`: only legacy daemons send status without a key (K-1708). `v3` and `legacy`: the answer
    * passed, and its protocol chose the path.
    */
   readonly phase: "challenged" | "keyless" | "v3" | "legacy";
@@ -522,6 +532,8 @@ export class ConnectBridge {
     { revision: number; dispatch: CapabilityDispatch; revoked: readonly JobId[] }
   >();
   private readonly calls = new Map<string, PendingCall>();
+  private readonly machineAccess: MachineAccess | undefined;
+  private accessGraph: Graph | undefined;
 
   constructor(
     private readonly ctx: DurableObjectState,
@@ -549,7 +561,16 @@ export class ConnectBridge {
     private readonly startedDaemon: (placeId: CardId) => void = () => {},
     /** The event engine, for the `events` push of protocol 4.3; null pushes none. */
     private readonly events: EventEngine | null = null,
-  ) {}
+  ) {
+    if (config.listAccessApps)
+      this.machineAccess = new MachineAccess(this.ctx.storage.sql, config.listAccessApps, (read) => {
+        this.ctx.waitUntil(
+          read.then((changed) => {
+            if (changed) return this.pushGrants(loadGraph(this.ctx.storage.sql), Date.now());
+          }),
+        );
+      });
+  }
 
   /** The hosts of kitshn itself, in lowercase: no daemon exposure and no address of the direct path may name one. */
   private reservedHosts(): ReadonlySet<string> {
@@ -583,8 +604,8 @@ export class ConnectBridge {
   }
 
   /**
-   * How the daemon of a place is connected now, its version and the plugins that it reported. A daemon with no key
-   * reports status only (K-1708), as a legacy one does.
+   * How the daemon of a place is connected now, its version and the plugins that it reported. A keyless v3 daemon
+   * can appear online without any status report (K-1708).
    */
   report(placeId: CardId): MachineReport {
     for (const socket of this.ctx.getWebSockets(placeTag(placeId))) {
@@ -751,7 +772,7 @@ export class ConnectBridge {
       return;
     }
     const version = "status" in message.value ? message.value.status.version : message.value.version;
-    // K-1708: a machine with no key reports status only and gets no job. One `update` job per release and socket.
+    // K-1708: a machine with no key gets no job. One `update` job per release and socket.
     const update =
       this.config.upgradeLegacy !== false &&
       attachment.phase === "legacy" &&
@@ -870,9 +891,20 @@ export class ConnectBridge {
       case "link-audit":
         // Known limit: machine state has no table yet (K-1108). Revisit with WP3 machine state.
         return;
-      case "policy-refresh":
-        if (speaksPolicy(attachment.protocol ?? "")) return this.pushTo(socket, graph(), Date.now());
-        return;
+      case "policy-refresh": {
+        if (!speaksPolicy(attachment.protocol ?? "")) return;
+        const now = Date.now();
+        // A cold heartbeat or a new login can wait for the observation. Revocations still push immediately.
+        if (this.machineAccess && this.config.teamDomain && (message.checkAccess || !this.accessGraph)) {
+          if (message.checkAccess) this.machineAccess.recheck(now);
+          this.policyCards(graph(), attachment.placeId, now);
+          if (this.machineAccess.pending) {
+            if (await this.machineAccess.pending) return; // The observation publishes grants to all machines.
+            return this.pushTo(socket, loadGraph(this.ctx.storage.sql), Date.now());
+          }
+        }
+        return this.pushTo(socket, graph(), now);
+      }
       case "policy-applied": {
         const pending = this.pending.get(socket);
         if (
@@ -1254,7 +1286,13 @@ export class ConnectBridge {
     }));
     const teamDomain = this.config.teamDomain ?? "";
     if (teamDomain !== "") {
-      const cards = cardAccess(this.ctx.storage.sql, graph, placeId);
+      const cards = this.policyCards(graph, placeId, now).map(({ cardId, audiences }) => ({
+        cardId,
+        // Older protocols cannot expire observations. Send only ordinary reconciled audiences.
+        audiences: audiences
+          .filter(({ aud }) => !this.machineAccess?.needsObservation(aud))
+          .map(({ aud }) => ({ aud, passkey: false })),
+      }));
       await this.pushOnce(socket, "accessHash", { teamDomain, cards }, (hash) => ({
         type: "access",
         teamDomain,
@@ -1275,6 +1313,15 @@ export class ConnectBridge {
     return this.pushEvents(socket, graph, now, attachment);
   }
 
+  private policyCards(graph: Graph, placeId: CardId, now: number) {
+    if (!this.config.teamDomain) return [];
+    if (this.accessGraph !== graph) {
+      this.machineAccess?.graphChanged();
+      this.accessGraph = graph;
+    }
+    return cardAccess(this.ctx.storage.sql, graph, placeId, now, this.machineAccess);
+  }
+
   /** Reserve revisions once per connection. Hibernation preserves the cursor without a write per heartbeat. */
   private sendPolicy(socket: WebSocket, attachment: Attachment, graph: Graph, now: number) {
     const sql = this.ctx.storage.sql;
@@ -1290,7 +1337,9 @@ export class ConnectBridge {
     const mode = pauseModeOf(sql);
     const adminHost = this.config.hosts[0]?.toLowerCase() ?? null;
     const teamDomain = this.config.teamDomain || null;
-    const cards = teamDomain === null ? [] : cardAccess(sql, graph, placeId);
+    const cards = this.policyCards(graph, placeId, now).map((card) =>
+      mode === "lockdown" ? { cardId: card.cardId, audiences: card.audiences } : card,
+    );
     const tunnels = new Map(daemonTunnels(sql, graph).map((t) => [t.cardId, t.hostname]));
     const rules = {
       zone: this.config.zone?.toLowerCase() || null,
@@ -1310,31 +1359,51 @@ export class ConnectBridge {
       list.push(hostname);
       hosts.set(id, list);
     }
-    const { current, transitions, expiresAt } = machinePolicy(
-      graph,
-      now,
-      now + LEASE_MS,
-      (at): PolicyView => {
-        if (!graph.cards.has(placeId)) return { tables: [], places: [], peers: [], revoked: null };
-        const tables = withMeshProxies(
-          graph,
-          placeId,
-          [...placeGrantTable(graph, placeId, at, mode).values()].map((table) => ({
-            ...table,
-            tunnelHosts: hosts.get(table.cardId) ?? [],
-          })),
-          at,
-          adminHost,
-          mode,
-        );
-        return {
-          tables,
-          places: placeClients(graph, tables),
-          peers: mode === "off" ? reachOf(graph, placeId, at, tunnels, rules) : [],
-          revoked: mode === "lockdown" ? null : (revokedJobs(sql, graph, at).get(placeId) ?? []),
-        };
-      },
-    );
+    // A heartbeat may reuse evidence while the provider refresh runs. It cannot renew that evidence.
+    let deadline = now + LEASE_MS;
+    if (this.machineAccess && cards.some((card) => card.paths?.length))
+      deadline = Math.min(deadline, this.machineAccess.expiresAt);
+    for (const card of cards)
+      for (const audience of card.audiences) {
+        if (audience.passkeyBefore !== undefined)
+          deadline = Math.min(deadline, audience.passkeyBefore * 1000 + LEASE_MS);
+        if (this.machineAccess?.needsObservation(audience.aud))
+          deadline = Math.min(deadline, this.machineAccess.expiresAt);
+      }
+    const { current, transitions, expiresAt } = machinePolicy(graph, now, deadline, (at): PolicyView => {
+      if (!graph.cards.has(placeId)) return { tables: [], places: [], peers: [], revoked: null };
+      const tables = withMeshProxies(
+        graph,
+        placeId,
+        [...placeGrantTable(graph, placeId, at, mode).values()].map((table) => ({
+          ...table,
+          ...(table.capabilities?.includes("external:t3")
+            ? {
+                rows: table.rows.map((row) => {
+                  const name =
+                    row.verifier === "place"
+                      ? graph.cards.get(row.externalId as CardId)?.name
+                      : row.verifier === "token"
+                        ? graph.members.get(row.leafId)?.name
+                        : undefined;
+                  return name && name !== row.externalId ? { ...row, displayName: name } : row;
+                }),
+              }
+            : {}),
+          ...(workloadDriver(graph.cards.get(table.cardId)!) === "site" ? { siteRoute: true } : {}),
+          tunnelHosts: hosts.get(table.cardId) ?? [],
+        })),
+        at,
+        adminHost,
+        mode,
+      );
+      return {
+        tables,
+        places: placeClients(graph, tables),
+        peers: mode === "off" ? reachOf(graph, placeId, at, tunnels, rules) : [],
+        revoked: mode === "lockdown" ? null : (revokedJobs(sql, graph, at).get(placeId) ?? []),
+      };
+    });
     const dispatch = captureCapabilitySync(sql, "daemon", placeId);
     this.pending.set(socket, { revision, dispatch, revoked: current.revoked ?? [] });
     socket.serializeAttachment({ ...attachment, revision, expiresAt });
@@ -1932,28 +2001,79 @@ const textField = (body: unknown, key: string) => {
   return typeof value === "string" && value !== "" ? value : null;
 };
 
-/**
- * K-1723: the Access applications of each card of the place, from `cf_objects`: the reconciler's `access_app` rows
- * and the adopted v2 rows (`app:<cardId>:<host>`). Known limit: v3 puts passkey policies in the card's own app, so no
- * app proves a passkey and `passkey` is false. Revisit when the reconciler makes a passkey app per card.
- */
-function cardAccess(sql: SqlStorage, graph: Graph, placeId: CardId): CardAccess[] {
+/** Only a reconciled binding can grant card access. A stale row can still conflict with a path. */
+export function cardAccess(
+  sql: SqlStorage,
+  graph: Graph,
+  placeId: CardId,
+  now: number,
+  proofs?: MachineAccess,
+): CardAccess[] {
   const rows = sql
-    .exec<{ kind: string; key: string; aud: string }>(
-      `SELECT kind, key, json_extract(applied, '$.aud') AS aud FROM cf_objects
+    .exec<{
+      kind: string;
+      key: string;
+      aud: string;
+      id: string | null;
+      domain: string | null;
+      current: number;
+      policy: string | null;
+      role: string | null;
+    }>(
+      `SELECT kind, key, json_extract(applied, '$.aud') AS aud, json_extract(applied,'$.id') AS id,
+          json_extract(applied,'$.body.domain') AS domain,
+          (error IS NULL AND retry_at IS NULL AND json_extract(desired,'$.domain')=json_extract(applied,'$.body.domain')
+            AND json_extract(applied,'$.revoke')=0) AS current,
+          CASE WHEN json_array_length(applied,'$.body.policies')=1 AND json_array_length(desired,'$.policyKeys')=1
+            THEN json_extract(applied,'$.body.policies[0].id') END AS policy,
+          json_extract(desired,'$.policyKeys[0]') AS role
+       FROM cf_objects
        WHERE kind IN (?, 'access_app') AND json_type(applied, '$.aud') = 'text' AND json_extract(applied, '$.aud') != ''`,
       ACCESS_KIND,
     )
     .toArray();
   const cards: CardAccess[] = [];
+  let cutoff: number | undefined;
   for (const card of graph.cards.values()) {
     if (ownerPlace(card) !== placeId) continue;
-    const prefix = (kind: string) => (kind === ACCESS_KIND ? `app:${card.id}:` : appKey(card.id, ""));
-    const auds = [
-      ...new Set(rows.filter((row) => row.key.startsWith(prefix(row.kind))).map((row) => row.aud)),
-    ];
-    if (auds.length > 0)
-      cards.push({ cardId: card.id, audiences: auds.sort().map((aud) => ({ aud, passkey: false })) });
+    const matches = rows.filter(
+      (row): row is typeof row & { id: string; domain: string } =>
+        !!row.current &&
+        row.kind === "access_app" &&
+        !!row.id &&
+        !!row.domain &&
+        row.key === appKey(card.id, row.domain) &&
+        (!proofs || proofs.allowsAudience(row.id, row.aud, row.domain, now)),
+    );
+    if (!matches.length) continue;
+    const audiences = [...new Set(matches.map((row) => row.aud))].sort().map((aud) => {
+      const plain = { aud, passkey: false };
+      const row = matches.find((r) => r.aud === aud)!;
+      if (
+        !proofs ||
+        !row.policy ||
+        row.role !== card.id + ":people-passkey" ||
+        rows.some((other) => other !== row && other.aud === aud)
+      )
+        return plain;
+      const access = compileAccess(graph, card.id, now);
+      if (
+        access.bypass ||
+        !access.allow.length ||
+        !access.allow.every((entry) => entry.verifier === "person" && entry.needsPasskey)
+      )
+        return plain;
+      const interval = proofs.interval(
+        { cardId: card.id, domain: row.domain, id: row.id, aud, policyId: row.policy },
+        now,
+      );
+      if (!interval) return plain;
+      const after = Math.max(interval.after, (cutoff ??= Math.floor(signedOutAt(sql) / 1000)));
+      return { ...plain, passkeyAfter: after, passkeyBefore: interval.before };
+    });
+    const paths = matches.flatMap((row) => proofs?.pathsFor(row.id, row.aud, row.domain, now) ?? []);
+    const conflict = paths.some((path) => rows.some((row) => row.aud === path.aud));
+    cards.push({ cardId: card.id, audiences, ...(paths.length && !conflict ? { paths } : {}) });
   }
   return cards.sort((a, b) => (a.cardId < b.cardId ? -1 : 1));
 }
@@ -1984,6 +2104,7 @@ function reachOf(
       : null;
   };
   const peers: Peer[] = [];
+  const visibleMachines = new Set([placeId]);
   for (const card of graph.cards.values()) {
     if (hasCapability(card, "proxy")) {
       const peer = rules.adminHost === null ? null : proxyPeer(graph, card, leaf, rules.adminHost, now);
@@ -2010,6 +2131,7 @@ function reachOf(
       continue;
     }
     if (isPlaceCard(card)) {
+      if (level !== null) visibleMachines.add(machineId);
       // Plan #401: an agent opens a Session of another machine through its own daemon (`/<placeId>/session?pass=…` on
       // the link socket). The Pass decides and Access admits every machine, so each machine with a session host is a
       // peer at that host, with the level that this machine holds on it, if any.
@@ -2028,7 +2150,13 @@ function reachOf(
     if (address !== null && level !== null)
       peers.push({ cardId: card.id, machineId, address, capabilities: capabilityKeys(card), level });
   }
-  return peers.sort((a, b) => (a.cardId < b.cardId ? -1 : 1));
+  return peers
+    .map((peer) => {
+      const id = peer.machineId as CardId;
+      const machineName = visibleMachines.has(id) ? graph.cards.get(id)?.name : undefined;
+      return machineName && machineName !== id ? { ...peer, machineName } : peer;
+    })
+    .sort((a, b) => (a.cardId < b.cardId ? -1 : 1));
 }
 
 /**

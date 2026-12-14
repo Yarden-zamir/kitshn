@@ -381,10 +381,13 @@ export function demoPanelsSource({
         items: kept.slice(from, from + limit),
         next: from + limit < kept.length ? String(from + limit) : null,
         includeChanges: true,
-        counts: {
-          running: scoped.filter((item) => hasStatus(item, "running")).length,
-          failed: scoped.filter((item) => categoriesOf(item).has("failures")).length,
-        },
+        counts:
+          query.counts === false || query.before
+            ? null
+            : {
+                running: scoped.filter((item) => hasStatus(item, "running")).length,
+                failed: scoped.filter((item) => categoriesOf(item).has("failures")).length,
+              },
       };
     },
     async changeDetail(changeId): Promise<ChangeDetail> {

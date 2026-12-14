@@ -47,6 +47,7 @@ import {
   subscriptionShapeProblems,
 } from "@kitshn/core/subscription-rules";
 import { Schema } from "effect";
+import { sampleSql } from "../db/cost.ts";
 import * as store from "../db/store.ts";
 import { resolveRunOn } from "./placement.ts";
 
@@ -609,10 +610,10 @@ export class EventEngine {
   }
 
   /** Runs `write` and counts what it wrote. Every write of the engine goes through it. */
-  #write(now: number, write: (exec: Exec) => void): void {
+  #write(now: number, write: (exec: Exec) => void, sql = this.#sql): void {
     let rows = 0;
     write((query, ...bindings) => {
-      const cursor = this.#sql.exec(query, ...bindings);
+      const cursor = sql.exec(query, ...bindings);
       // A cursor runs as it is read: read it to the end before its count.
       const read = cursor.toArray();
       rows += cursor.rowsWritten;
@@ -1456,7 +1457,10 @@ export class EventEngine {
     now: number,
     graph: () => Graph,
   ): { readonly lost: number; readonly dropped: number; readonly orphaned: number; readonly pruned: number } {
-    const sql = this.#sql;
+    return sampleSql(this.#sql, "alarm.deliveries", (sql) => this.#maintain(sql, now, graph));
+  }
+
+  #maintain(sql: SqlStorage, now: number, graph: () => Graph) {
     const lost = sql
       .exec<DeliveryRow>(
         "SELECT * FROM deliveries WHERE state = 'leased' AND lease_until <= ? LIMIT 200",
@@ -1515,71 +1519,70 @@ export class EventEngine {
       }
     }
     let pruned = 0;
-    this.#atomic(() =>
-      this.#write(now, (exec) => {
-        for (const row of lost) {
-          const sub = this.subscription(row.subscription_id);
-          const onLost = row.target === "machine" ? (sub?.spec.onLost ?? "wait-for-place") : "fail";
-          const maxAttempts = sub?.spec.retry?.maxAttempts ?? DEFAULT_MAX_ATTEMPTS;
-          const outOfAttempts = row.attempt - row.attempt_base - row.snoozes >= maxAttempts;
-          const [state, placeId, lastPlaceId, error]: [DeliveryState, string | null, string | null, string] =
-            onLost === "fail" || outOfAttempts
+    const settle = (exec: Exec) => {
+      for (const row of lost) {
+        const sub = this.subscription(row.subscription_id);
+        const onLost = row.target === "machine" ? (sub?.spec.onLost ?? "wait-for-place") : "fail";
+        const maxAttempts = sub?.spec.retry?.maxAttempts ?? DEFAULT_MAX_ATTEMPTS;
+        const outOfAttempts = row.attempt - row.attempt_base - row.snoozes >= maxAttempts;
+        const [state, placeId, lastPlaceId, error]: [DeliveryState, string | null, string | null, string] =
+          onLost === "fail" || outOfAttempts
+            ? [
+                "failed",
+                row.place_id,
+                null,
+                `The lease on ${row.place_id} ran out${outOfAttempts ? " on the last attempt" : ""}.`,
+              ]
+            : onLost === "retry-elsewhere"
               ? [
-                  "failed",
+                  "pending",
+                  null,
+                  row.place_id,
+                  `The lease on ${row.place_id} ran out; another machine runs it first.`,
+                ]
+              : [
+                  "pending",
                   row.place_id,
                   null,
-                  `The lease on ${row.place_id} ran out${outOfAttempts ? " on the last attempt" : ""}.`,
-                ]
-              : onLost === "retry-elsewhere"
-                ? [
-                    "pending",
-                    null,
-                    row.place_id,
-                    `The lease on ${row.place_id} ran out; another machine runs it first.`,
-                  ]
-                : [
-                    "pending",
-                    row.place_id,
-                    null,
-                    `The lease on ${row.place_id} ran out; it waits for that machine.`,
-                  ];
-          const changed =
-            exec(
-              `UPDATE deliveries SET state = ?, lease_until = NULL, next_at = ?, place_id = ?, last_place_id = ?, error = ?, attempts=?,
+                  `The lease on ${row.place_id} ran out; it waits for that machine.`,
+                ];
+        const changed =
+          exec(
+            `UPDATE deliveries SET state = ?, lease_until = NULL, next_at = ?, place_id = ?, last_place_id = ?, error = ?, attempts=?,
                  updated_at = ?
                WHERE id = ? AND state = 'leased' AND attempt = ? AND lease_until <= ? RETURNING id`,
-              state,
-              state === "pending" ? now : null,
-              placeId,
-              lastPlaceId,
-              error,
-              finishAttempt(row, "lost", now),
-              now,
-              row.id,
-              row.attempt,
-              now,
-            ).rows.length > 0;
-          if (changed) this.#noteEnd(sub, row.id, row.event, state);
-        }
-        for (const row of stale)
-          exec(
-            `UPDATE deliveries SET state = 'dropped', next_at = NULL, error = 'No machine took it before startTimeout.',
-               updated_at = ?
-             WHERE id = ? AND state = 'pending' AND attempt = ?`,
+            state,
+            state === "pending" ? now : null,
+            placeId,
+            lastPlaceId,
+            error,
+            finishAttempt(row, "lost", now),
             now,
             row.id,
             row.attempt,
-          );
-        pruned = exec(
-          `DELETE FROM deliveries WHERE id IN (
+            now,
+          ).rows.length > 0;
+        if (changed) this.#noteEnd(sub, row.id, row.event, state);
+      }
+      for (const row of stale)
+        exec(
+          `UPDATE deliveries SET state = 'dropped', next_at = NULL, error = 'No machine took it before startTimeout.',
+               updated_at = ?
+             WHERE id = ? AND state = 'pending' AND attempt = ?`,
+          now,
+          row.id,
+          row.attempt,
+        );
+      pruned = exec(
+        `DELETE FROM deliveries WHERE id IN (
              SELECT id FROM deliveries WHERE state NOT IN ('pending', 'leased') AND updated_at < ? LIMIT ${PRUNE_BATCH})
            RETURNING id`,
-          now - DELIVERIES_KEPT_MS,
-        ).rows.length;
-        exec(`DELETE FROM event_subscriptions WHERE id IN (SELECT id FROM event_subscriptions s WHERE retired_at IS NOT NULL
+        now - DELIVERIES_KEPT_MS,
+      ).rows.length;
+      exec(`DELETE FROM event_subscriptions WHERE id IN (SELECT id FROM event_subscriptions s WHERE retired_at IS NOT NULL
           AND NOT EXISTS (SELECT 1 FROM deliveries WHERE subscription_id=s.id) LIMIT ${PRUNE_BATCH})`);
-      }),
-    );
+    };
+    this.#atomic(() => this.#write(now, settle, sql));
     return { lost: lost.length, dropped: stale.length, orphaned, pruned };
   }
 

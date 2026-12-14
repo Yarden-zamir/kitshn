@@ -480,7 +480,13 @@ export class Connection {
           return exposure;
         // Keep Host for routing. The gate restores any localhost override at the origin.
         const { httpHostHeader: _header, ...rest } = exposure;
-        return { ...rest, service: { kind: "port" as const, port } };
+        return {
+          ...rest,
+          service: { kind: "port" as const, port },
+          ...(plugin === "site" && exposure.service.kind === "unix"
+            ? { siteSocket: exposure.service.path }
+            : {}),
+        };
       });
       const encoded = JSON.stringify(reported);
       if (!all && this.#sentExposures.get(plugin) === encoded) continue;
@@ -547,7 +553,7 @@ export class Connection {
     if (this.#phase !== "challenged") return this.#refuse("the Worker sent a second challenge");
     if (message.fingerprint === null) {
       this.#keyless = true;
-      log("kitshn has no key for this machine, so it gets status only and no job (K-1708).");
+      log("kitshn has no key for this machine. Use kitshn rekey before the daemon can accept Jobs (K-1708).");
       return;
     }
     let key: MachinePrivateKey | null;
@@ -588,6 +594,7 @@ export class Connection {
         if (deps.policy) {
           const { policy, tables, places } = message;
           if (!policy || !places || !this.#leased) return;
+          deps.access.requestCheck = () => this.#send({ type: "policy-refresh", checkAccess: true });
           this.#refreshAt = Math.min(Date.now() + POLICY_REFRESH_MS, policy.expiresAt - KEEPALIVE_MS);
           void deps.policy
             .apply(policy, { tables, places, peers: policy.peers, revoked: policy.revoked })
@@ -967,26 +974,25 @@ export function wsTransport(ws: WebSocket): Transport {
   };
 }
 
-/** The longest wait between tries while a fresh machine waits for its first `accepted`. */
+/** Cap the delay while joining or recovering a recently accepted connection. */
 export const FAST_RETRY_MS = 3000;
-/** How long after the daemon starts it retries fast, unless `machine.json` is younger (`fastRetryUntil`). */
+/** Recovery retries do not change the lifetime of the last signed machine policy. */
 export const FAST_RETRY_WINDOW_MS = 2 * 60_000;
 const MAX_RETRY_MS = 60_000;
 
 /**
  * The wait before the next try: 1 s doubling to 60 s, and back to 1 s after a connection that held for a minute. While
- * `fast` (a new machine whose Access token may still be propagating), it never waits more than `FAST_RETRY_MS`.
+ * joining or recovering a recent disconnect, it never waits more than `FAST_RETRY_MS`.
  */
-export function nextConnectDelay(previous: number, heldMs: number, fast: boolean): number {
+export function nextConnectDelay(previous: number, heldMs: number, fastRemainingMs: number): number {
   if (heldMs > 60_000) return 1000;
   const next = Math.min(previous * 2, MAX_RETRY_MS);
-  return fast ? Math.min(next, FAST_RETRY_MS) : next;
+  return fastRemainingMs > 0 ? Math.min(next, FAST_RETRY_MS) : next;
 }
 
 /**
- * Reconnects after each close until the signal aborts (`nextConnectDelay`). Until the first `accepted`, and before
- * `fastUntil` (default: two minutes after the start), the waits stay short, so a just joined machine shows online
- * as soon as Cloudflare Access lets it in.
+ * Only an accepted connection earns a fresh recovery window. A server that refuses the upgrade
+ * or never completes the handshake cannot keep the daemon on fast retries indefinitely.
  */
 export async function connectLoop(
   deps: ConnectionDeps,
@@ -994,22 +1000,39 @@ export async function connectLoop(
   onConnection: (connection: Connection | null) => void,
   fastUntil: number = Date.now() + FAST_RETRY_WINDOW_MS,
 ): Promise<void> {
-  let everAccepted = false;
+  let acceptedAt: number | undefined;
+  let offlineSince: number | undefined;
   const loopDeps: ConnectionDeps = {
     ...deps,
     jobHub: deps.jobHub ?? new JobHub(),
     onAccepted: (handshake) => {
-      everAccepted = true;
+      acceptedAt = Date.now();
+      if (offlineSince !== undefined)
+        deps.log(`kitshn reconnected after ${Math.max(0, acceptedAt - offlineSince)} ms offline`);
+      offlineSince = undefined;
       deps.onAccepted?.(handshake);
     },
   };
   let delay = 1000;
   while (!signal.aborted) {
-    const startedAt = Date.now();
-    const code = await connect(loopDeps, onConnection);
+    let code: number;
+    try {
+      code = await connect(loopDeps, onConnection);
+    } catch {
+      // A constructor failure has no WebSocket close event. Never log request headers.
+      deps.log("Could not open the kitshn WebSocket.");
+      code = DEAD_LINK;
+    }
     onConnection(null);
-    deps.log(`the connection to kitshn closed (${code})`);
-    delay = nextConnectDelay(delay, Date.now() - startedAt, !everAccepted && Date.now() < fastUntil);
+    if (signal.aborted) return;
+    const now = Date.now();
+    offlineSince ??= now;
+    const held = acceptedAt === undefined ? 0 : Math.max(0, now - acceptedAt);
+    if (acceptedAt !== undefined) fastUntil = now + FAST_RETRY_WINDOW_MS;
+    delay = nextConnectDelay(delay, held, fastUntil - now);
+    const phase = acceptedAt === undefined ? "before acceptance" : `after ${held} ms online`;
+    deps.log(`the connection to kitshn closed (${code}) ${phase}. Retrying in ${delay} ms`);
+    acceptedAt = undefined;
     await new Promise((resolve) => setTimeout(resolve, delay));
   }
 }

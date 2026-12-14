@@ -92,6 +92,9 @@ export interface SuggestedWire {
 
 /** A card that moves from a Worker or a Compose app to a site: it keeps its id, Room, Wires and keys. */
 export interface TransitionPart {
+  readonly cardId: CardId;
+  readonly cardName: string;
+  readonly additionalEffects: readonly string[];
   readonly from: "cf-worker" | "compose";
   readonly fromPlaceId: CardId | null;
   readonly fromPlaceName: string | null;
@@ -119,7 +122,7 @@ export interface DeployPart {
   }[];
   readonly approvedWires?: readonly ApprovedWire[] | null;
   readonly approvedRoom: ApprovedRoom | null;
-  /** An existing card that moves to a site (`deploy.ensure_card`); null for a first deploy. */
+  /** An existing card that moves to a Site (`release.deploy`), or null for a first deploy. */
   readonly transition: TransitionPart | null;
   /** The Rooms and Members that the approver may pick; empty for the caller. */
   readonly inherited?: readonly string[];
@@ -160,6 +163,8 @@ export interface AskView {
   readonly caller: { readonly id: MemberId; readonly name: string; readonly verifier: Verifier | null };
   /** The name of the Member that the Ask goes to, often a set of approvers. */
   readonly approver: string;
+  /** The Worker supplies this even when two approvers share a name. Demo requests can omit it. */
+  readonly approverId?: MemberId;
   /** null: the Ask acts on a whole Room. */
   readonly card: { readonly id: CardId; readonly name: string } | null;
   /** null: this viewer does not see the Room of the card. */
@@ -183,7 +188,7 @@ export interface AskView {
   readonly choices: readonly PlaceChoice[] | null;
   /** The machine that the approver picked. */
   readonly chosenPlaceId: CardId | null;
-  /** The first deploy of an app; null for any other Ask. */
+  /** A first deploy or a move to a Site. */
   readonly deploy: DeployPart | null;
 }
 
@@ -236,7 +241,9 @@ export const initialChoice = (ask: AskView): Choice =>
 
 /** The name of what the Ask acts on, for one line of text. */
 export const targetName = (ask: AskView): string =>
-  ask.card?.name ?? (ask.room === null ? "an unknown Room" : `Room ${ask.room.name}`);
+  ask.deploy?.transition?.cardName ??
+  ask.card?.name ??
+  (ask.room === null ? "an unknown Room" : `Room ${ask.room.name}`);
 
 /** The status at `now`: a pending Ask past its expiry shows as expired before the server says so. */
 export const statusAt = (ask: AskView, now: number): AskStatus =>

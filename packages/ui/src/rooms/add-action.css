@@ -1,0 +1,62 @@
+.dialog.add-action[open] {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100dvh - 24px);
+  overflow-wrap: anywhere;
+}
+.add-action .panel-head h2,
+.add-action-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.add-action .panel-head .muted {
+  margin-inline-start: auto;
+  max-width: 40%;
+  font-size: 0.82rem;
+}
+.add-action fieldset {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+.add-action-kinds {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.add-action-kinds .btn {
+  flex: 1 0 auto;
+}
+.add-action textarea {
+  resize: vertical;
+}
+.add-action-row {
+  border-top: var(--bw) solid var(--hairline);
+  padding-top: 10px;
+  flex-wrap: wrap;
+  justify-content: space-between;
+}
+.add-action .seg {
+  max-width: 100%;
+  flex-wrap: wrap;
+}
+.add-action .panel-foot {
+  flex-wrap: wrap;
+}
+.add-action .panel-foot .field-error {
+  flex-basis: 100%;
+  max-height: 20dvh;
+  overflow: auto;
+}
+@media (max-width: 32rem) {
+  .add-action .field {
+    font-size: 1rem;
+  }
+  .add-action .btn,
+  .add-action .seg button,
+  .add-action .toggle {
+    min-height: 44px;
+  }
+}

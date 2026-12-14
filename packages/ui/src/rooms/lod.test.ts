@@ -3,9 +3,9 @@ import { DEFAULT_UI_PREFS, decodeUiPrefs } from "../lib/prefs.ts";
 import { INITIAL_LOD, resolveMapLod } from "./lod.ts";
 
 describe("resolveMapLod", () => {
-  it("switches between overview, compact, and full at the configured defaults with hysteresis", () => {
+  it("switches between overview, compact, and full at separate thresholds with hysteresis", () => {
     const prefs = {
-      overviewBelow: DEFAULT_UI_PREFS.overviewBelow, // 0.55
+      overviewBelow: 0.55 as const,
       livePreviewsAbove: DEFAULT_UI_PREFS.livePreviewsAbove, // 0.65
     };
     const full = resolveMapLod(1, prefs, INITIAL_LOD);
@@ -26,6 +26,13 @@ describe("resolveMapLod", () => {
     // Inside hysteresis above 0.55 stays overview until >= 0.58.
     expect(resolveMapLod(0.56, prefs, overview)).toEqual({ lod: "overview", liveZoom: false });
     expect(resolveMapLod(0.59, prefs, overview)).toEqual({ lod: "compact", liveZoom: false });
+  });
+
+  it("uses abstract cards below 65% by default, keeping the deadband when zooming back in", () => {
+    const overview = resolveMapLod(0.64, DEFAULT_UI_PREFS, INITIAL_LOD);
+    expect(overview).toEqual({ lod: "overview", liveZoom: false });
+    expect(resolveMapLod(0.66, DEFAULT_UI_PREFS, overview)).toEqual(overview);
+    expect(resolveMapLod(0.69, DEFAULT_UI_PREFS, overview).lod).toBe("full");
   });
 
   it("supports overviewBelow: 0 (Off) and livePreviewsAbove: 0 (Always), and never mounts iframes in overview", () => {

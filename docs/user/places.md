@@ -1,6 +1,6 @@
 # Where a card runs: place-edge, machines and the LAN
 
-Every workload runs on a place. A place is the Cloudflare edge (`place-edge`, built in) or a machine that joined kitshn.
+Every workload runs on a place. A place is the Cloudflare edge (`place-edge`, built in) or a [machine that joined kitshn](machines.md).
 
 | Workload | place-edge | A machine |
 | --- | --- | --- |
@@ -70,6 +70,13 @@ After approval, kitshn reruns the workflow. The card keeps its id, Room, Wires, 
 
 If routing or cleanup is pending, the CLI prints a `kitshn op release.activate` command with the card id and revision. Retry with the same identity. In GitHub Actions, rerun the same workflow run. A failed cleanup leaves the new Site active. If the old deployment, storage mapping or project changed, kitshn leaves it alone. A Compose move needs a known release. A move to a machine needs a verifiable tunnel. Resolve pending retirement before another release, workload removal or card deletion. A deleted machine Site keeps its card id reserved. The edge cannot erase the local database.
 
+### Static rules on the edge
+
+For revisioned edge Sites, kitshn reads the root `_redirects` and `_headers` files at activation. Each file can use up to 16 KiB. Check the rules before a move. Only these forms work.
+
+- Match a path with at most one `*`. Redirect to a local path or an HTTPS URL. Use `:splat` once in the destination path for the matched text. Supported codes are 301, 302 (default), 303, 307 and 308.
+- Put header lines under a path. Use `Content-Disposition: attachment` for downloads. Public responses also accept `Cache-Control` and `Access-Control-Allow-Origin`. Private responses keep `private, no-store`.
+
 ### Who may move a card
 
 - The move needs `control` for `release.deploy` on the card and on its Room, as a first deploy does, and the op that retires the old app on the card (`cf-app.teardown` or `compose.remove`). A Wire for `deploy.ensure_card` alone does not do. A repo with an `asks` Wire on the Room gets the Ask, and an Owner moves it at once.
@@ -92,6 +99,6 @@ On the map, the ingress control of the machine card does the same. With `lan`, k
 - on the same machine, through the loopback mesh (`http://<card>.kitshn.localhost:4783`, see [the loopback mesh](local-cli.md#reach-your-cards-from-local-tools-kitshn-mesh)),
 - from another machine, with `kitshn forward` or a Session.
 
-To open a card to the LAN, give `everyone` a `view` Wire on it and set `lanPort` in its workload. The daemon then listens on that port of every address of the machine and passes each connection to the card. The map shows such a card with a `LAN · Everyone` badge and its port. Remove the Wire, or enter Lockdown, and the port closes. `kitshn status` on the machine lists the open LAN ports.
+To open a card to the LAN, give `everyone` a `view` Wire on it and set `lanPort` in its workload. The daemon then listens on that port of every address of the machine and passes each connection to the card. The map shows such a card with a `LAN · Everyone` badge and its port. Remove the Wire, or enter Lockdown, and the port closes. On the machine, check `daemon.lanDoors` in `kitshn status --json` for each LAN port and any error.
 
 The session host of the machine keeps its Tunnel, so Sessions, `kitshn run` and `kitshn ssh` keep working.

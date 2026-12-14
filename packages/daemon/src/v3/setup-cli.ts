@@ -246,8 +246,8 @@ async function installTunnel(config: JoinSecrets, background: boolean) {
 }
 
 /**
- * K-603, K-615: stops and removes the tunnel service and its token file, after "Remove machine" or on
- * `kitshn service uninstall`. The cloudflared binary stays in the data folder.
+ * K-603, K-615: stops and removes the tunnel service and its token file, on `kitshn service uninstall`.
+ * Map removal does not call this function. The cloudflared binary stays in the data folder.
  */
 function removeTunnel() {
   for (const step of tunnel.stop) run(step.argv, step.mayFail);
@@ -324,7 +324,7 @@ async function serviceCommand(action: string | undefined, args: ReadonlyArray<st
     console.log(
       `Removed ${file}, ${paths.tunnelService} and the tunnel token. These folders stay: ${folders.join(", ")}` +
         ` (${paths.config} and machine.key hold the machine token and key; the data folder holds cloudflared,` +
-        ` the apps and the sample history). Delete them with: rm -r ${folders.map((folder) => `"${folder}"`).join(" ")}`,
+        ` the apps and their data). Delete them with: rm -r ${folders.map((folder) => `"${folder}"`).join(" ")}`,
     );
   } else if (action === "restart") restartService(args.includes("--tunnel"));
   else if (action === "logs") showLogs(args, lines);

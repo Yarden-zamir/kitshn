@@ -1,8 +1,19 @@
 // This entry carries no runtime schema code. Dynamic calls keep their separate, unknown result.
-import type { BuiltinOperations } from "./operations.generated.ts";
-import type { OpName, OpResult } from "./ops.ts";
+import type { AdapterOperations } from "./operations.generated.ts";
+import type { composeOps } from "./compose-ops.ts";
+import type { eventOps } from "./event-ops.ts";
+import type { execOps } from "./exec-ops.ts";
+import type { statsOps } from "./stats-ops.ts";
+import type { kernelOps, OpName, OpResult } from "./ops.ts";
 
-export type { BuiltinOperations };
+// The client sends encoded inputs. Defaults only exist after the authority decodes them.
+type Core = typeof kernelOps & typeof statsOps & typeof execOps & typeof eventOps & typeof composeOps;
+export type BuiltinOperations = AdapterOperations & {
+  readonly [K in keyof Core]: {
+    readonly input: Core[K]["input"]["Encoded"];
+    readonly output: Core[K]["output"]["Type"];
+  };
+};
 export type BuiltinName = keyof BuiltinOperations;
 export type BuiltinInput<K extends BuiltinName> = BuiltinOperations[K]["input"];
 export type BuiltinOutput<K extends BuiltinName> = BuiltinOperations[K]["output"];

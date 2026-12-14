@@ -4,7 +4,7 @@ import { Icon } from "../primitives/Icons.tsx";
 import { cx } from "../primitives/cx.ts";
 import { VIEWS, VIEW_IDS, type ViewId } from "./views.ts";
 
-export interface ViewNavProps {
+interface ViewNavProps {
   readonly current: ViewId;
   readonly onSelect: (view: ViewId) => void;
   /** Asks that wait for the viewer. */

@@ -3,6 +3,7 @@ import { fireEvent, render, screen, within } from "@testing-library/react";
 import type { ReactElement } from "react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
+import { makeAsk } from "../ask/fixture.ts";
 import { demoGraph } from "../rooms/demo.ts";
 import { EMPTY_LAYOUT } from "../rooms/grid.ts";
 import type { Call, RoomsSnapshot } from "../rooms/source.ts";
@@ -114,6 +115,49 @@ describe("WhoPanel", () => {
     await userEvent.click(within(panel).getByRole("button", { name: /^All/ }));
     await userEvent.type(within(panel).getByRole("searchbox", { name: "Search members" }), "dana@");
     expect(names(list)).toEqual(["dana"]);
+  });
+
+  it("finds a token by either ID and shows its IDs on request", async () => {
+    const input = demoGraph(NOW);
+    const externalId = "t3:thread-12345678-1234-1234-1234-123456789012";
+    const { panel, list, inspector, open } = setup(
+      {},
+      {
+        ...input,
+        members: [
+          ...input.members,
+          { kind: "leaf", id: M("token-123"), name: "Fix labels on Mac", verifier: "token", externalId },
+        ],
+      },
+    );
+    const search = within(panel).getByRole("searchbox", { name: "Search members" });
+    for (const id of [externalId, "token-123"]) {
+      fireEvent.change(search, { target: { value: id } });
+      expect(names(list)).toEqual(["Fix labels on Mac"]);
+      expect(list.textContent).not.toContain(id);
+    }
+    await open("Fix labels on Mac");
+    const toggle = within(inspector).getByRole("button", { name: "Show IDs" });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(inspector.textContent).not.toContain(externalId);
+    await userEvent.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(within(inspector).getByText("token-123")).toBeTruthy();
+    expect(within(inspector).getByText(externalId)).toBeTruthy();
+    expect(within(inspector).getByRole("button", { name: "Copy external ID" })).toBeTruthy();
+  });
+
+  it("matches the approver by ID and uses the current caller name", async () => {
+    const ask = makeAsk({
+      approverId: M("sam"),
+      approver: "dana",
+      caller: { id: M("ops-bot"), name: "ops-bot", verifier: "token" },
+    });
+    const { inspector, open } = setup({ asks: [ask] });
+    await open("sam");
+    expect(inspector.textContent).toContain("ops bot → compose.deploy");
+    await open("dana");
+    expect(inspector.textContent).not.toContain("compose.deploy");
   });
 
   it("shows where a Member reaches by Room, with inherited Wires and their tags", async () => {
@@ -452,7 +496,7 @@ describe("WhoPanel", () => {
     ).toBe(false);
   });
 
-  it("moves with arrow keys, closes an inline editor before the panel, and has no native title or select", async () => {
+  it("moves with arrow keys and closes an inline editor before the panel", async () => {
     const { list, inspector, onClose } = setup();
     expect(within(list).getByRole("option", { selected: true }).textContent).toContain("Everyone");
     fireEvent.keyDown(list, { key: "ArrowDown" });
@@ -466,6 +510,5 @@ describe("WhoPanel", () => {
     expect(onClose).not.toHaveBeenCalled();
     fireEvent.keyDown(list, { key: "Escape" });
     expect(onClose).toHaveBeenCalled();
-    expect(document.body.querySelectorAll("[title], select")).toHaveLength(0);
   });
 });

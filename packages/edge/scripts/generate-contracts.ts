@@ -18,6 +18,7 @@ import {
   DeployStrategySchema,
   BUILT_IN_EVENTS,
   EventEnvelopeSchema,
+  composeOps,
   eventOps,
   execOps,
   kernelOps,
@@ -65,7 +66,8 @@ for (const kind of EDGE_BUILT_IN_PLUGINS)
 for (const kind of registry.plugins.keys())
   if (!EDGE_BUILT_IN_PLUGINS.includes(kind)) throw new Error(`Unreserved edge provider ${kind}`);
 const edge = Object.fromEntries([...registry.ops].map(([name, { op }]) => [name, op]));
-const all = { ...kernelOps, ...statsOps, ...execOps, ...eventOps, ...machineContracts, ...edge };
+const adapters = { ...machineContracts, ...edge };
+const all = { ...kernelOps, ...statsOps, ...execOps, ...eventOps, ...adapters };
 const count = [kernelOps, statsOps, execOps, eventOps, machineContracts, edge].reduce(
   (n, ops) => n + Object.keys(ops).length,
   0,
@@ -126,17 +128,19 @@ export const receiptOperations: ReadonlySet<string> = new Set(${JSON.stringify(e
 `,
 );
 const operations = types(
-  "BuiltinOperations",
+  "AdapterOperations",
   Schema.Struct(
     Object.fromEntries(
-      entries.map(([name, op]) => [
-        name,
-        Schema.Struct({
-          input: op.input,
-          output: Schema.toType(op.output),
-          ...("body" in op && op.body === "bytes" ? { body: Schema.Literal("bytes") } : {}),
-        }),
-      ]),
+      entries
+        .filter(([name]) => Object.hasOwn(adapters, name) && !Object.hasOwn(composeOps, name))
+        .map(([name, op]) => [
+          name,
+          Schema.Struct({
+            input: op.input,
+            output: Schema.toType(op.output),
+            ...("body" in op && op.body === "bytes" ? { body: Schema.Literal("bytes") } : {}),
+          }),
+        ]),
     ),
   ),
 );
@@ -218,7 +222,7 @@ await emit(
 
 <!-- ${origin} -->
 
-The [client contracts](../../packages/core/src/operations.generated.ts) give each input and result.
+The [client contracts](../../packages/core/src/builtin-client.ts) combine the core schemas with [generated adapter types](../../packages/core/src/operations.generated.ts).
 The table includes optional providers. The installed providers determine which calls work.
 External integrations declare their own operations at registration.
 

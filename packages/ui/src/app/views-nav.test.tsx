@@ -1,6 +1,6 @@
 // The view nav of the topbar: each view opens over the map and lands in the address, and a card link in a view
 // goes back to the map with the card panel open.
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { demoRoomsSource } from "../rooms/demo.ts";
@@ -17,6 +17,15 @@ const nav = () => screen.getByRole("navigation", { name: "Views" });
 const ready = () => screen.findByRole("region", { name: "Room Games" });
 
 describe("view nav", () => {
+  it("returns to the map from a deep link with the Kitshn title", async () => {
+    window.history.replaceState(null, "", "/#releases/riffle");
+    renderApp();
+    await screen.findByRole("region", { name: "Release detail" });
+    await userEvent.click(screen.getByRole("button", { name: "Kitshn map" }));
+    await ready();
+    expect(window.location.hash).toBe("");
+    expect(within(nav()).getByRole("button", { name: "Map" }).getAttribute("aria-current")).toBe("page");
+  });
   it("opens Releases over the map, records it in the hash, and goes back to the map", async () => {
     renderApp();
     await ready();
@@ -41,6 +50,24 @@ describe("view nav", () => {
     expect(await screen.findByRole("heading", { name: "Activity" })).toBeTruthy();
     expect(window.location.hash).toBe("#activity/riffle");
     expect(await screen.findByRole("button", { name: "All cards" })).toBeTruthy();
+  });
+
+  it("ignores late pagination after switching Activity lanes", async () => {
+    window.history.replaceState(null, "", "/#activity");
+    const source = demoRoomsSource({ latencyMs: 0, live: false });
+    const first = await source.panels.history({});
+    const late = Promise.withResolvers<typeof first>();
+    vi.spyOn(source.panels, "history").mockImplementation(async (query) => {
+      if (query.before) return late.promise;
+      return query.category === "all" ? { ...first, next: "older" } : { ...first, items: [], next: null };
+    });
+    render(<App demo source={source} />);
+    await userEvent.click(await screen.findByText("Load 50 more"));
+    await userEvent.click(screen.getByText("Deploys"));
+    const empty = "Nothing happened here yet.";
+    expect(await screen.findByText(empty)).toBeTruthy();
+    await act(async () => late.resolve(first));
+    expect(screen.getByText(empty)).toBeTruthy();
   });
 
   it("shows Site route recovery for the exact revision without machine deploy controls", async () => {
@@ -69,6 +96,7 @@ describe("view nav", () => {
   it("marks missing diagnostics as partial until Retry succeeds", async () => {
     window.history.replaceState(null, "", "/#health");
     const source = demoRoomsSource({ latencyMs: 0, live: false });
+    const history = vi.spyOn(source.panels, "history");
     const read = vi.spyOn(source.panels, "diagnostics").mockRejectedValueOnce(new Error("Offline"));
     render(<App demo source={source} />);
     expect(await screen.findByText("System diagnostics: Offline")).toBeTruthy();
@@ -77,6 +105,7 @@ describe("view nav", () => {
     await userEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(await within(integrations).findByText(/Cloudflare: zone example.com/)).toBeTruthy();
     expect(read).toHaveBeenCalledTimes(2);
+    expect(history).toHaveBeenCalledTimes(1);
   });
 
   it("skips system diagnostics on a partial map", async () => {
@@ -100,12 +129,17 @@ describe("view nav", () => {
     await waitFor(() => expect(screen.queryByRole("heading", { name: "Health" })).toBeNull());
   });
 
-  it("names the Inbox with its count, and opens it over the map", async () => {
-    renderApp();
+  it("shows the waiting count and closes the card panel when opening Inbox", async () => {
+    const source = demoRoomsSource({ latencyMs: 0, live: false });
+    const pending = await source.inbox();
+    render(<App demo source={source} />);
     await ready();
-    const inbox = within(nav()).getByRole("button", { name: /^Inbox/ });
+    fireEvent.keyDown(screen.getByRole("button", { name: /^riffle/ }), { key: "Enter" });
+    await screen.findByRole("dialog", { name: "riffle" });
+    const inbox = await within(nav()).findByRole("button", { name: `Inbox, ${pending.length} waiting` });
     await userEvent.click(inbox);
     expect(await screen.findByRole("dialog", { name: "Inbox" })).toBeTruthy();
+    expect(screen.queryByRole("dialog", { name: "riffle" })).toBeNull();
     expect(inbox.getAttribute("aria-current")).toBe("page");
     expect(window.location.hash).toBe("#inbox");
     window.history.back();

@@ -1,0 +1,12 @@
+{
+  "overrides": [
+    {
+      "files": ["packages/ui/src/**/*.tsx"],
+      "plugins": ["unicorn", "typescript", "oxc", "react"],
+      "rules": {
+        "react/forbid-dom-props": ["error", { "forbid": ["title"] }],
+        "react/forbid-elements": ["error", { "forbid": ["select"] }]
+      }
+    }
+  ]
+}

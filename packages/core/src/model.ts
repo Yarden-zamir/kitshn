@@ -104,6 +104,15 @@ export const machinePlace = (card: {
   return place === PLACE_EDGE_ID ? null : place;
 };
 
+/** A new proxy takes over mesh routing and writes the card's store link. */
+export function proxySetupProblem(
+  card: Parameters<typeof machinePlace>[0] & Pick<Card, "links">,
+): string | null {
+  if (card.capabilities.proxy !== undefined) return null;
+  if (card.capabilities.place || machinePlace(card)) return "Use a separate card to keep the machine route";
+  return card.links.some((link) => link.relation === "uses") ? "Already uses a linked store" : null;
+}
+
 /**
  * Where a deploy or an event handler runs: one Member (a machine's place leaf or a set of machines), an ordered
  * priority list (the first that has an online machine wins), or the machines in every Member of `allOf`. Each entry

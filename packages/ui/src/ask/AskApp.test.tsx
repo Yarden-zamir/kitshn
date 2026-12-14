@@ -375,9 +375,4 @@ describe("AskApp", () => {
     expect(source.load).not.toHaveBeenCalled();
     expect(subscribe).not.toHaveBeenCalled();
   });
-
-  it("renders no native title and no <select>", async () => {
-    await mount([makeAsk()]);
-    expect(document.body.querySelectorAll("[title], select")).toHaveLength(0);
-  });
 });

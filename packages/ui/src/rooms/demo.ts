@@ -65,6 +65,7 @@ import {
   DEMO_ENV_VALUES,
   DEMO_ENV_WIRES,
   demoEnvOps,
+  DEMO_RECIPE,
   demoRecipeNeeds,
   demoRecipes,
 } from "./demo-env.ts";
@@ -716,6 +717,7 @@ export function demoRoomsSource({
     admin: true,
     layout: EMPTY_LAYOUT,
     recipeNeeds: demoRecipeNeeds(graph0),
+    recipeCards: Object.values(DEMO_RECIPE.current.cards) as CardId[],
     cardHealth: demoHealth(Date.now()),
     siteReleases: {
       "trek-site": {
@@ -864,7 +866,7 @@ export function demoRoomsSource({
         secrets.delete(key);
       }
     },
-    async configureActions(cardId, actions) {
+    async configureActions(cardId, actions, mode) {
       await wait();
       if (paused()) throw new PluginOpRefused("kitshn is paused. Resume to change the map.");
       const stamped =
@@ -878,7 +880,12 @@ export function demoRoomsSource({
             ) as JsonObject);
       const cards = snapshot.graph.cards.map((each) => {
         if (each.id !== cardId) return each;
-        const { actions: _old, ...rest } = each.capabilities;
+        const { actions: previous, ...rest } = each.capabilities;
+        if (
+          mode === "append" &&
+          Object.keys(stamped ?? {}).some((key) => Object.hasOwn(previous?.config ?? {}, key))
+        )
+          throw new PluginOpRefused("That Action name is already in use.");
         return {
           ...each,
           capabilities:
@@ -888,7 +895,7 @@ export function demoRoomsSource({
                   ...rest,
                   actions: {
                     version: (each.capabilities.actions?.version ?? 0) + 1,
-                    config: stamped,
+                    config: mode === "append" ? { ...previous?.config, ...stamped } : stamped,
                     grantedBy: "you",
                   },
                 },
@@ -1309,6 +1316,23 @@ export function demoRoomsSource({
         record(next, { summary: `site.configure ${cardId}`, memberName: "you", cards: [cardId] }, null);
       },
     }),
+    async linkRepo(cardId, repo) {
+      await wait();
+      if (paused()) throw new Error("Kitshn is paused.");
+      const cards = snapshot.graph.cards.map((each) =>
+        each.id !== cardId
+          ? each
+          : {
+              ...each,
+              capabilities: { ...each.capabilities, repo: { version: 1, config: { repo }, grantedBy: null } },
+            },
+      );
+      record(
+        { ...snapshot, graph: { ...snapshot.graph, cards } },
+        { summary: "github.link_repo " + cardId + " " + repo, memberName: "you", cards: [cardId] },
+        null,
+      );
+    },
     endpoints: demoEndpoints({
       wait,
       graph: () => snapshot.graph,

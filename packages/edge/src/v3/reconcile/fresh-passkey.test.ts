@@ -198,8 +198,14 @@ describe("syncFreshPasskey", () => {
     expect(await sync(cf, world(["alice"]), known)).toEqual({ known, settled: false });
     cf.heal();
     cf.fail(() => true, 404);
-    expect(await sync(cf, world(["alice"]), known)).toEqual({ known: null, settled: false });
-    // A 404 never turns into a create.
-    expect(cf.calls.every((call) => call.op === "put" && call.id === "policy-1")).toBe(true);
+    const missing = await sync(cf, world(["alice"]), known);
+    expect(missing).toEqual({ known: null, settled: false });
+    expect(cf.calls.map((call) => call.id)).toEqual(["policy-1", "policy-1"]);
+    expect(cf.take()).toEqual(["put access_policy", "put access_policy"]);
+    cf.heal();
+    cf.accessPolicies = [live("bob")];
+    const next = await sync(cf, world(["alice"]), missing.known);
+    expect(next.settled).toBe(true);
+    expect([cf.policyLists, cf.take()]).toEqual([1, ["put access_policy"]]);
   });
 });

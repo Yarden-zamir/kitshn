@@ -161,6 +161,7 @@ export const CardGrants = Schema.Struct({
       leafId: MemberId,
       verifier: Schema.Literals(DAEMON_VERIFIERS),
       externalId: Text,
+      displayName: Schema.optionalKey(Text),
       level: Level,
       needsPasskey: Schema.Boolean,
     }),
@@ -170,6 +171,7 @@ export const CardGrants = Schema.Struct({
    * mesh.ts) reaches. Absent: the card gets no socket. A daemon before this field ignores it.
    */
   meshProxies: Schema.optionalKey(Schema.Array(CardId)),
+  siteRoute: Schema.optionalKey(Schema.Boolean),
   tunnelHosts: Schema.optionalKey(Schema.Array(Text)),
   /** A `site` card with `data`: the daemon serves its Active Site (`plugins/site.ts`). */
   activeSite: Schema.optionalKey(
@@ -187,7 +189,25 @@ void _grantsMatchCore;
 /** K-1723: the Access applications of one card. A passkey application proves a passkey login. */
 export const CardAccess = Schema.Struct({
   cardId: CardId,
-  audiences: Schema.Array(Schema.Struct({ aud: Text, passkey: Schema.Boolean })),
+  /** K-1623. Path applications are never card-wide audiences. Longest path first. */
+  paths: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        hostname: Text,
+        path: Text,
+        aud: Schema.NullOr(Text),
+      }),
+    ),
+  ),
+  audiences: Schema.Array(
+    Schema.Struct({
+      aud: Text,
+      passkey: Schema.Boolean,
+      /** Only tokens issued after this UTC epoch second prove the application's exclusive MFA policy. */
+      passkeyAfter: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+      passkeyBefore: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+    }),
+  ),
 });
 export type CardAccess = typeof CardAccess.Type;
 
@@ -207,6 +227,7 @@ const Rev = Text;
 export const Peer = Schema.Struct({
   cardId: CardId,
   machineId: Text,
+  machineName: Schema.optionalKey(Text),
   address: Text,
   capabilities: Schema.optionalKey(Schema.Array(Text).check(Schema.isMaxLength(20))),
   level: Schema.optionalKey(Level),
@@ -257,6 +278,7 @@ export const Exposure = Schema.Union([
     cardId: CardId,
     hostname: Text,
     service: Service,
+    siteSocket: Schema.optionalKey(Text),
     /** K-1105: a dev server gets the Host header `localhost`. */
     httpHostHeader: Schema.optionalKey(Schema.Literal("localhost")),
   }),
@@ -917,7 +939,7 @@ export const DaemonV3Message = Schema.Union([
       Schema.Struct({ kind: Schema.Literal("lost") }),
     ]),
   }),
-  Schema.Struct({ type: Schema.Literal("policy-refresh") }),
+  Schema.Struct({ type: Schema.Literal("policy-refresh"), checkAccess: Schema.optionalKey(Schema.Boolean) }),
   Schema.Struct({ type: Schema.Literal("policy-applied"), revision: Schema.Int }),
   Schema.Struct({ type: Schema.Literal("ping") }),
 ]);
@@ -1136,6 +1158,7 @@ export interface Checked {
   readonly visitor: {
     readonly verifier: (typeof DAEMON_VERIFIERS)[number];
     readonly externalId: string;
+    readonly displayName?: string;
     readonly passkey: boolean;
   } | null;
   readonly reason: string | null;

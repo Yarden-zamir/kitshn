@@ -23,6 +23,15 @@ import {
   type MemberId,
 } from "./model.ts";
 
+/** Both the ingress and the gate take the first match. A literal beats an equally long wildcard. */
+export function accessPathOrder(a: { path: string }, b: { path: string }) {
+  return (
+    b.path.length - a.path.length ||
+    Number(a.path.includes("*")) - Number(b.path.includes("*")) ||
+    (a.path < b.path ? -1 : a.path > b.path ? 1 : 0)
+  );
+}
+
 /** What an Access token proves: an email, or the client id of a service token. */
 export const REACH_VERIFIERS = ["person", "token"] as const;
 export type ReachVerifier = (typeof REACH_VERIFIERS)[number];
@@ -128,6 +137,8 @@ export function compileAccess(
 }
 
 export interface GrantRow {
+  /** Display only. Never used to match a visitor. */
+  readonly displayName?: string;
   readonly leafId: MemberId;
   readonly verifier: DaemonVerifier;
   readonly externalId: string;

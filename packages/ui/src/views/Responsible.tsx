@@ -3,7 +3,7 @@
 import type { Graph, MemberId, Target } from "@kitshn/core/client";
 import { Tag } from "../primitives/Tag.tsx";
 import { MemberChip, type EntityNav } from "../rooms/EntityText.tsx";
-import { responsibilityFor, responsibilityText } from "./responsibility.ts";
+import { responsibilityFor } from "./responsibility.ts";
 
 export function Responsible({
   graph,
@@ -25,10 +25,7 @@ export function Responsible({
     return (
       <div className="view-responsible">
         <span className="label">Who can fix it</span>
-        {complete && <Tag tone="accent">You</Tag>}
-        <span className="muted view-responsible-text">
-          {complete ? "An owner of kitshn, and you are one." : "An owner of kitshn."}
-        </span>
+        {complete ? <Tag tone="accent">You · Owner</Tag> : <Tag>Owner</Tag>}
       </div>
     );
   const responsibility = responsibilityFor(graph, target, viewer, now, complete);
@@ -42,7 +39,11 @@ export function Responsible({
         .map((member) => (
           <MemberChip key={member.id} member={member} nav={nav} />
         ))}
-      <span className="muted view-responsible-text">{responsibilityText(responsibility)}</span>
+      {!responsibility.viewerCan && responsibility.people.length === 0 && (
+        <span className="muted view-responsible-text">
+          {responsibility.complete ? "Nobody has full control." : "No contacts visible. Ask an owner."}
+        </span>
+      )}
     </div>
   );
 }

@@ -13,6 +13,7 @@ body {
 }
 .ask-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
   padding: 5px 7px;
@@ -23,13 +24,14 @@ body {
 }
 .ask-count {
   color: var(--ink);
-  min-width: 5.6rem;
+  white-space: nowrap;
   text-align: center;
 }
 .ask-map {
   margin-left: auto;
 }
 .ask-body {
+  min-width: 0;
   flex: 1;
   display: flex;
   flex-direction: column;
@@ -63,15 +65,21 @@ body {
   max-height: 7.5rem;
   overflow: auto;
 }
-.ask-intent-none {
-  margin: 0;
-  font-size: 0.85rem;
+
+.ask-caller-details {
+  overflow-wrap: anywhere;
+  color: var(--muted);
+}
+.ask-caller-details summary {
+  cursor: pointer;
 }
 .ask-route {
   display: flex;
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
   align-items: center;
   gap: 6px;
-  font-size: 1.12rem;
+  font-size: 1rem;
   min-width: 0;
 }
 .ask-route strong {
@@ -80,9 +88,12 @@ body {
   min-width: 0;
 }
 .ask-room {
+  overflow-wrap: anywhere;
   font-size: 0.82rem;
 }
 .ask-op-line {
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -97,7 +108,7 @@ body {
   max-height: 7.5rem;
   overflow: auto;
   white-space: pre-wrap;
-  word-break: break-word;
+  overflow-wrap: anywhere;
   line-height: 1.45;
   background: var(--raised);
   border: var(--bw) solid var(--border);
@@ -285,6 +296,7 @@ body {
 }
 .ask-approve {
   flex: 65 1 0;
+  flex-wrap: wrap;
 }
 .ask-revoke {
   flex: 1;

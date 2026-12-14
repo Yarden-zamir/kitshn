@@ -21,7 +21,16 @@ import {
   type Fetch,
   type OpClient,
 } from "./client.ts";
-import { EXIT, callData, isRecord, usage, type CliIo, type LocalSignal } from "./common.ts";
+import {
+  EXIT,
+  callData,
+  isRecord,
+  nameWithId,
+  safeText,
+  usage,
+  type CliIo,
+  type LocalSignal,
+} from "./common.ts";
 import { linuxPackageManager, onPath, opensshClientMissing } from "./install-hint.ts";
 import {
   ACCESS_TOKEN_HEADER,
@@ -180,6 +189,7 @@ export async function readState(client: OpClient) {
   return {
     /** The Member id of the caller, or empty when the answer names none. */
     viewerId: text(viewer["memberId"]),
+    viewerName: text(viewer["name"]),
     places: list(state["places"]).map((place): Place => ({
       placeId: text(place["placeId"]),
       name: text(place["name"]),
@@ -240,10 +250,10 @@ export async function machineOf(client: OpClient, target: string): Promise<Place
   if (card !== undefined) {
     const host = places.find((entry) => entry.placeId === card.placeId);
     return usage(
-      `${target} is a ${card.look} card, not a machine.${host === undefined ? "" : ` It runs on ${host.name}.`}`,
+      `${nameWithId(card.title, card.id)} is a ${card.look} card, not a machine.${host === undefined ? "" : ` It runs on ${host.name}.`}`,
     );
   }
-  const known = places.map((entry) => `${entry.name} (${entry.placeId})`).join(", ");
+  const known = places.map((entry) => nameWithId(entry.name, entry.placeId)).join(", ");
   return usage(`No machine is named ${target}. The machines that you reach: ${known || "none"}.`);
 }
 
@@ -251,14 +261,16 @@ export async function machineOf(client: OpClient, target: string): Promise<Place
 export async function statsTarget(
   client: OpClient,
   target: string,
-): Promise<{ readonly cardId: string; readonly kind: "place" | "compose" }> {
+): Promise<{ readonly cardId: string; readonly kind: "place" | "compose"; readonly name: string }> {
   const { places, cards } = await readState(client);
   const place = findPlace(places, target);
-  if (place !== null) return { cardId: place.placeId, kind: "place" };
+  if (place !== null) return { cardId: place.placeId, kind: "place", name: place.name };
   const card = cards.find((entry) => entry.id === target);
-  if (card?.look === "compose") return { cardId: card.id, kind: "compose" };
+  if (card?.look === "compose") return { cardId: card.id, kind: "compose", name: card.title };
   if (card !== undefined)
-    return usage(`${target} is a ${card.look} card: stats reads a machine or a Compose app.`);
+    return usage(
+      `${nameWithId(card.title, card.id)} is a ${card.look} card: stats reads a machine or a Compose app.`,
+    );
   return usage(`No machine or card is named ${target}.`);
 }
 
@@ -803,11 +815,12 @@ export async function forward(remote: Remote, target: string, ports: string) {
 /** `kitshn connect <port card> [--port <local>]`: one Session of `ports.connect`, each local connection a stream. */
 export async function connect(remote: Remote, cardId: string, local: number | null) {
   const card = (await readState(remote.client)).cards.find((entry) => entry.id === cardId);
-  if (card === undefined || card.look !== "port") return usage(`${cardId} is no port card that you reach.`);
+  const label = nameWithId(card?.title, cardId);
+  if (card === undefined || card.look !== "port") return usage(`${label} is no port card that you reach.`);
   const body = configOf(card, "workload");
-  if (body["protocol"] === "udp") return usage(`${cardId} is a UDP port; kitshn connect carries TCP only.`);
+  if (body["protocol"] === "udp") return usage(`${label} is a UDP port; kitshn connect carries TCP only.`);
   const port =
-    typeof body["port"] === "number" ? body["port"] : fail(`the port card ${cardId} names no port.`);
+    typeof body["port"] === "number" ? body["port"] : fail(`the port card ${label} names no port.`);
   const route = await sessionRoute(remote);
   const key = await sessionKey();
   const data = await callData(remote.client, "ports.connect", { cardId, key: key.thumbprint });
@@ -1087,12 +1100,12 @@ export async function jobs(
         const when = typeof job["createdAt"] === "number" ? new Date(job["createdAt"]).toISOString() : "";
         io.out(
           [
-            text(job["jobId"]),
+            safeText(text(job["summary"])),
             text(job["kind"]),
             `${text(job["state"])}${end}`,
-            text(job["callerName"]),
+            safeText(text(job["callerName"]) || text(job["caller"])),
             when,
-            text(job["summary"]),
+            text(job["jobId"]),
           ]
             .filter((part) => part !== "")
             .join("  "),
@@ -1155,7 +1168,7 @@ export async function asks(remote: Remote, json: boolean) {
   const { myAsks, asksToAnswer } = await readState(remote.client);
   if (json) return void remote.io.out(JSON.stringify({ myAsks, asksToAnswer }));
   const line = (ask: AskRef) =>
-    `${ask.id}  ${ask.op}  ${ask.text}  (${ask.callerName} → ${ask.approverName})${ask.effects.map((line) => "\n    · " + line).join("")}`;
+    `${safeText(ask.callerName)} → ${safeText(ask.approverName)}  ${ask.text}  ${ask.op}  ${ask.id}${ask.effects.map((line) => "\n    · " + line).join("")}`;
   remote.io.out(myAsks.length === 0 ? "Your Asks: none" : "Your Asks:");
   for (const ask of myAsks) remote.io.out(`  ${line(ask)}`);
   remote.io.out(asksToAnswer.length === 0 ? "To answer: none" : "To answer:");
@@ -1263,7 +1276,8 @@ export async function login(
   const kitshn = await accessLogin(`${origin}/`);
   const email = jwtClaims(kitshn).email;
   const client = opClient(server, async () => ({ [ACCESS_TOKEN_HEADER]: kitshn }), fetcher);
-  const hosts = sessionHosts(await readState(client));
+  const state = await readState(client);
+  const hosts = sessionHosts(state);
   let sessions: string | null = null;
   let failedHost: string | null = null;
   let sessionsError: string | null = null;
@@ -1294,8 +1308,10 @@ export async function login(
     passkeyExp === null
       ? ""
       : ` Passkey sign-in valid for about ${Math.max(1, Math.round((passkeyExp * 1000 - Date.now()) / 60_000))} min.`;
+  const viewer = state.viewerName === state.viewerId ? "" : state.viewerName;
+  const account = email === null ? safeText(viewer) : nameWithId(viewer, email);
   io.out(
-    `kitshn: signed in to ${origin}${email === null ? "" : ` as ${email}`}. Tokens saved in ${where}.${passkeyLeft}`,
+    `kitshn: signed in to ${origin}${account ? ` as ${account}` : ""}. Tokens saved in ${where}.${passkeyLeft}`,
   );
   if (hosts.length === 0)
     io.err(

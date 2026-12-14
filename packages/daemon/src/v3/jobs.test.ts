@@ -59,6 +59,32 @@ const sh = (script: string, stdin = false) => ({
   stdin,
 });
 
+it("recovers only pending exits and keeps acknowledged spools out of reconnects", async () => {
+  const clock = { now: Date.now() };
+  const first = jobsIn(tempFolder(), { value: false }, () => clock.now);
+  for (let i = 0; i < 40; i++) {
+    const id = J("old-" + i);
+    first.jobs.openSession(id);
+    first.jobs.closeSession(id, { code: 0, signal: null });
+    first.jobs.acknowledge(id);
+  }
+  const pending = J("pending");
+  first.jobs.openSession(pending);
+  first.jobs.closeSession(pending, { code: 1, signal: null });
+  const { jobs, reports } = jobsIn(first.data, { value: true }, () => clock.now);
+  await jobs.recover();
+  jobs.flushReports();
+  expect(reports.map((row) => row.jobId)).toEqual([pending, pending]);
+  jobs.acknowledge(pending);
+  jobs.flushReports();
+  expect(reports).toHaveLength(2);
+  expect(existsSync(jobs.folder("old-1"))).toBe(true);
+  clock.now += 8 * 86400_000;
+  await jobs.prune();
+  expect(existsSync(jobs.folder("old-1"))).toBe(false);
+  expect(existsSync(jobs.folder(pending))).toBe(false);
+});
+
 describe.skipIf(process.platform === "win32")("Jobs and the job-shim", { timeout: SHIM.timeout }, () => {
   it("runs a process in a shim: live output, the real exit, the spool and the reports", async () => {
     const { jobs, reports } = jobsIn();
@@ -284,6 +310,32 @@ describe.skipIf(process.platform === "win32")("Jobs and the job-shim", { timeout
     expect(size).toBe(2_000_000);
   });
 
+  it("replays a saved exit while its Session is still draining output", async () => {
+    const { jobs, reports } = jobsIn();
+    const id = J("slow-read");
+    const stall = Promise.withResolvers<void>();
+    const handle = await jobs.start(id, sh("echo data; exit 4"), {
+      output: () => stall.promise,
+      exit() {},
+      replaced() {},
+    });
+    try {
+      await until(() => existsSync(join(handle.folder, JOB_FILES.exit)), "the shim exit", SHIM.waitMs);
+      expect(jobs.get(id)).toBe(handle);
+      jobs.flushReports();
+      expect(reports).toEqual([
+        { jobId: id, event: { kind: "start" } },
+        { jobId: id, event: { kind: "exit", code: 4, signal: null } },
+      ]);
+      jobs.acknowledge(id);
+      jobs.flushReports();
+    } finally {
+      stall.resolve();
+    }
+    await handle.ended;
+    expect(reports).toHaveLength(2);
+  });
+
   it("stays until the daemon handles exit, however long a slow Session stalls after exit.json", async () => {
     // K-641: on Windows a named pipe holds megabytes that the daemon has not read when the program ends. The shim
     // writes `exit` without closing and waits for the daemon to close the socket after handling `exit`.
@@ -431,14 +483,14 @@ describe.skipIf(process.platform === "win32")("Jobs and the job-shim", { timeout
     ]);
     clock.now += 8 * 86400_000;
     writeFileSync(join(jobs.folder("sent"), JOB_FILES.reported), "");
-    jobs.prune();
+    await jobs.prune();
     const second = jobsIn(data, { value: true }, () => clock.now);
     await second.jobs.recover();
     expect(second.reports).toEqual([exits()[0]]);
     second.jobs.acknowledge(J("sent"));
     second.jobs.flushReports();
     expect(second.reports).toHaveLength(1);
-    second.jobs.prune();
+    await second.jobs.prune();
     expect(existsSync(jobs.folder("sent"))).toBe(false);
   });
 });

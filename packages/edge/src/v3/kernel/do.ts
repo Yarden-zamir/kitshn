@@ -14,6 +14,7 @@ import {
   isOpName,
   isEventOpName,
   principalOf,
+  proxySetupProblem,
   type AskId,
   type Card,
   type CardId,
@@ -57,6 +58,7 @@ import {
 import { Option, Schema } from "effect";
 import { migrateV3 } from "../db/schema.ts";
 import type { SiteSubmission, SubmissionReply } from "../site/submissions.ts";
+import { sampleSql } from "../db/cost.ts";
 import * as store from "../db/store.ts";
 import { claimSitePurge, deletedSites, forgetDeletedSite, nextSitePurge } from "./site-retention.ts";
 import type { ContentAudiences, ContentLogin } from "../plugins/cf-access.ts";
@@ -111,7 +113,7 @@ import {
   BACKUP_PLUGIN,
   backupAccess,
   backups,
-  dailyBackupCards,
+  hasDailyBackupCards,
   type BackupAccess,
   type Backups,
   type BucketLister,
@@ -216,7 +218,7 @@ import {
   type Broadcast,
   type LiveEvent,
 } from "./events.ts";
-import { cardTitle, findLeaf, loadGraph, nameOf } from "./graph.ts";
+import { cardTitle, findLeaf, loadGraph, nameOf, threadName } from "./graph.ts";
 import { introspectionPlugins, type Deployment } from "./introspect.ts";
 import type { PlaceRuntimeInfo } from "./placement.ts";
 import { handleMcp, isToolCall, mcpTools } from "./mcp.ts";
@@ -1335,7 +1337,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   }
 
   /** Immutable Site artifacts. Staging needs both a conditional write and a complete inventory. */
-  protected releaseBucket(): Pick<R2Bucket, "list" | "put"> | null {
+  protected releaseBucket(): Pick<R2Bucket, "list" | "put" | "get"> | null {
     return null;
   }
 
@@ -2086,7 +2088,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           ? null
           : new ConnectBridge(
               this.ctx,
-              config,
+              {
+                ...config,
+                listAccessApps: () => this.cloudflare()?.client.listAccessApps() ?? Promise.resolve([]),
+              },
               (events) => this.publish(events),
               () =>
                 void this.exposuresChanged().catch((scheduleError: unknown) => {
@@ -2414,6 +2419,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const changeId = this.ctx.storage.transactionSync(() => {
       const card = store.getCard(sql, cardId);
       if (card === null) throw new PluginError("not-found", `No card ${cardId}.`);
+      const problem = proxySetupProblem(card);
+      if (problem) throw new PluginError("invalid", problem);
       const writer = new Writer(sql);
       const others = card.links.filter((link) => link.relation !== "uses");
       writer.cardRow(cardId, {
@@ -2951,7 +2958,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         return error(403, "refused", "The map is for people; agents call /op and /mcp.");
       if (path === STATE_PATH) {
         if (request.method !== "GET") return error(405, "invalid", "Read the state with GET.");
-        return Response.json(readState(sql, graph, memberId, now));
+        return sampleSql(sql, "map", (measured, json) => json(readState(measured, graph, memberId, now)));
       }
       if (request.method !== "PUT") return error(405, "invalid", "Write a layout with PUT.");
       // The layout is one shared map arrangement, so only a member with control on the top Room writes it.
@@ -2996,6 +3003,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     if (site !== null) return this.site(request, graph, memberId, site, now);
     if (isParityPath(path))
       return parityRoute(request, path, {
+        signedOut: () => this.pushGrants(),
         sql,
         graph,
         viewer: memberId,
@@ -3213,6 +3221,12 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private async attestedLeaf(payload: AttestPayload, create: boolean): Promise<MemberId | null | "paused"> {
     const sql = this.ctx.storage.sql;
     const externalId = attestedExternalId(payload.placeId, payload.plugin, payload.subject);
+    const thread = payload.plugin === "t3" && payload.subject.startsWith("thread-");
+    const title = thread
+      ? payload.labels?.["displayName"]?.replace(/\p{Bidi_Control}/gu, "").trim()
+      : undefined;
+    const stamp = Number(payload.labels?.["displayNameAt"]);
+    const titleAt = Number.isSafeInteger(stamp) && stamp > 0 && stamp <= payload.exp ? stamp : 0;
     const { group } = payload;
     const groupId =
       group === undefined ? null : await attestedGroupId(payload.placeId, payload.plugin, group);
@@ -3220,15 +3234,30 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       // Read again: another request may have made the leaf while the signature was checked.
       const graph = loadGraph(sql);
       const found = findLeaf(graph, "place", externalId);
-      if (found !== null) return { memberId: found, changeId: null };
+      if (found !== null && (!create || !title)) return { memberId: found, changeId: null };
       if (!create) return { memberId: null, changeId: null };
-      if (pauseModeOf(sql) !== "off") return { memberId: "paused" as const, changeId: null };
+      if (pauseModeOf(sql) !== "off") return { memberId: found ?? ("paused" as const), changeId: null };
       const place = graph.cards.get(payload.placeId as CardId);
       const machineLeaf = findLeaf(graph, "place", payload.placeId);
       if (place === undefined || machineLeaf === null)
         throw new Error(`the attested place ${payload.placeId} has no card or leaf`);
-      const memberId = crypto.randomUUID() as MemberId;
-      const name = `${payload.plugin}:${payload.subject} on ${cardTitle(place)}`;
+      const memberId = found ?? (crypto.randomUUID() as MemberId);
+      let name = `${payload.plugin}:${payload.subject} on ${cardTitle(place)}`;
+      if (found !== null) {
+        // Only a newer title event can replace a title. Token lifetime is independent.
+        const body = store.getMember(sql, found)?.body;
+        if (
+          typeof body !== "object" ||
+          body === null ||
+          !("parentPlaceId" in body) ||
+          body.parentPlaceId !== payload.placeId ||
+          !("name" in body) ||
+          typeof body.name !== "string" ||
+          ("titleAt" in body && typeof body.titleAt === "number" && body.titleAt >= titleAt)
+        )
+          return { memberId, changeId: null };
+        name = body.name;
+      }
       const writer = new Writer(sql);
       writer.member(memberId, {
         member: {
@@ -3236,11 +3265,11 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
           kind: "leaf",
           verifier: "place",
           externalId,
-          body: { name, parentPlaceId: payload.placeId },
+          body: { name, parentPlaceId: payload.placeId, ...(title ? { title, titleAt } : {}) },
         },
         memberIds: [],
       });
-      if (groupId !== null && group !== undefined) {
+      if (found === null && groupId !== null && group !== undefined) {
         const set = store.getMember(sql, groupId);
         if (set !== null && set.kind !== "set") throw new Error(`member ${groupId} of a group is no set`);
         writer.member(groupId, {
@@ -3253,7 +3282,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         });
       }
       const now = Date.now();
-      return { memberId, changeId: commit(sql, writer, machineLeaf, `member.attest ${name}`, now, null) };
+      const label = thread ? threadName(cardTitle(place), title) : name;
+      return { memberId, changeId: commit(sql, writer, machineLeaf, `member.attest ${label}`, now, null) };
     });
     if (created.changeId !== null)
       this.publish([{ event: { type: "graph.changed", changeId: created.changeId }, to: "all" }]);
@@ -3294,6 +3324,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
         {
           sql,
           fetcher: this.siteFetch(),
+          icons: card.icon === null ? this.releaseBucket() : null,
           adminHost: this.deployment()?.host ?? null,
           now,
           ...(fileName === undefined
@@ -3380,7 +3411,8 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     for (const { event } of outcome.events)
       if (event.type === "ask.created") this.pushLater(`Ask ${event.askId}`, () => this.pushAsk(event.askId));
     this.notifyEnded();
-    if (outcome.result.ok) {
+    // An immutable file upload only writes R2. Avoid scanning schedules and keys for every asset.
+    if (outcome.result.ok && (name !== "release.upload" || outcome.events.length)) {
       if (startsDeliveries(name, outcome.result.data)) this.deliveriesDue();
       const reconcile =
         this.cloudflare() !== null && outcome.events.some(({ event }) => event.type === "graph.changed");
@@ -3547,7 +3579,13 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
   private async scheduleAlarm(requested: number | null): Promise<void> {
     const now = Date.now();
     const due = this.reconcileAgain ? Math.min(requested ?? now, now) : requested;
-    const sql = this.ctx.storage.sql;
+    const next = sampleSql(this.ctx.storage.sql, "alarm.schedule", (sql) => this.nextAlarm(sql, now, due));
+    if (next === null) return;
+    const current = await this.ctx.storage.getAlarm();
+    if (current === null || next < current) await this.ctx.storage.setAlarm(next);
+  }
+
+  private nextAlarm(sql: SqlStorage, now: number, due: number | null): number | null {
     const expiry = store.nextWireExpiry(sql);
     // An offline push that is past due runs with the alarm that is due now; a step that keeps failing waits a
     // retry time, so it cannot spin the alarm. Every op sets the alarm, so a bad row here must not fail it.
@@ -3565,7 +3603,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     const purge = nextSitePurge(sql);
     const drop = this.dropBucket() === null ? null : nextDropDue(sql, now);
     // K-1817: the daily backup is a row of `action_schedules`, there only while backups are on with a card to back up.
-    syncBackupSchedule(sql, this.backups() !== null && dailyBackupCards(sql).length > 0, now);
+    syncBackupSchedule(sql, this.backups() !== null && hasDailyBackupCards(sql), now);
     // A past-due run that the last step left (more than one batch) waits a retry time, so it cannot spin the alarm.
     const action = nextScheduleAt(sql);
     // The next key that crosses a stage of its expiry, or now for a row to bring up to date (expiry.ts).
@@ -3591,10 +3629,7 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
       passkeyCli === null || passkeyCli > now ? passkeyCli : now + ALARM_RETRY_MS,
       join,
     ].filter((time): time is number => time !== null);
-    if (times.length === 0) return;
-    const next = Math.min(...times);
-    const current = await this.ctx.storage.getAlarm();
-    if (current === null || next < current) await this.ctx.storage.setAlarm(next);
+    return times.length === 0 ? null : Math.min(...times);
   }
 
   /** One reconciler run; the expired Wires make it the K-409 run. Returns its next retry time. */
@@ -3676,8 +3711,10 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
     try {
       const now = Date.now();
       try {
-        sweepReceipts(this.ctx.storage.sql, now);
-        sweepPasskeyCli(this.ctx.storage.sql, now);
+        sampleSql(this.ctx.storage.sql, "alarm.expiry", (sql) => {
+          sweepReceipts(sql, now);
+          sweepPasskeyCli(sql, now);
+        });
       } catch (sweepError) {
         console.error("v3 receipts or expired CLI passkey logins not swept", sweepError);
       }

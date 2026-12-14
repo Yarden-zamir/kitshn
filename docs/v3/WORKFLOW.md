@@ -6,6 +6,17 @@ Assign one writer per domain and checkout. Queue changes that touch the same fil
 
 Use [kitshn-coordinate](../../.claude/skills/kitshn-coordinate/SKILL.md) for handback and review. Use [kitshn-pr-flow](../../.claude/skills/kitshn-pr-flow/SKILL.md) for publication and merge.
 
+## Models
+
+Use these defaults unless the user specifies another model.
+
+- Astra orchestrates and designs, with research subagents when useful. Neon reviews complex designs.
+- Astra implements, using Opus for easier work.
+- Neon reviews code. For critical changes, the coordinator can request additional reviews from Fable and Opus.
+- On a recurring schedule, Opus, Neon and Astra review direction, recent pull requests, logs and issues in parallel at medium effort or below. These reviews are read-only and report to the orchestrator.
+
+The coordinator owns the schedule, checks, publication and merge.
+
 ## Evidence
 
 1. During implementation, run the affected tests and type checks. For a defect, reproduce the failure first. Compare a suspected unrelated failure against the base.

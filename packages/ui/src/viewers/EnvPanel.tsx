@@ -24,6 +24,7 @@ import { Tag } from "../primitives/Tag.tsx";
 import { Toast, ToastRegion } from "../primitives/Toast.tsx";
 import { Switch } from "../primitives/Toggle.tsx";
 import { cx } from "../primitives/cx.ts";
+import { cardFace, cardTitle, cardReference } from "../rooms/face.ts";
 import { PRIVATE_ROOM_ID } from "../rooms/model.ts";
 import type { EntityNav } from "../rooms/EntityText.tsx";
 import {
@@ -205,6 +206,7 @@ export function EnvPanel({ card, graph, stores, recipes, nav, focusKey = null, o
   const simulate = async (next: EnvBindings) =>
     impactOf(check, await stores.check({ cardId: card.id, bindings: next }));
 
+  const app = cardFace(card).title;
   const cardOf = (id: string) => graph.cards.get(id as CardId);
   const isPrivate = (id: string) => cardOf(id)?.roomId === PRIVATE_ROOM_ID;
   const attachable = storeCards(graph).filter((each) => !reaching.some((wired) => wired.id === each.id));
@@ -226,9 +228,10 @@ export function EnvPanel({ card, graph, stores, recipes, nav, focusKey = null, o
       ? [{ id: "none", label: "Every store is wired", onSelect: () => {}, disabled: true }]
       : attachable.map((each) => ({
           id: each.id,
-          label: `${each.id} · ${cardLook(each)}`,
+          label: `${cardReference(graph, each.id)} · ${cardLook(each)}`,
           hint: attachHints.get(each.id) ?? "checking…",
-          onSelect: () => void setBindings(attach(bindings, each.id), `Attached ${each.id}.`),
+          onSelect: () =>
+            void setBindings(attach(bindings, each.id), `Attached ${cardTitle(graph, each.id)}.`),
         }));
 
   const problems = problemKeys(check, mode);
@@ -277,7 +280,7 @@ export function EnvPanel({ card, graph, stores, recipes, nav, focusKey = null, o
   })();
 
   return (
-    <div className="env" aria-label={`Env and stores of ${card.id}`}>
+    <div className="env" aria-label={`Env and stores of ${app}`}>
       {mode === "prod" ? (
         <div
           className={cx("env-sum", problems.length > 0 ? "bad" : onlyPreviews.length > 0 ? "warn" : "ok")}
@@ -288,7 +291,7 @@ export function EnvPanel({ card, graph, stores, recipes, nav, focusKey = null, o
             <span>
               <strong>
                 {problems.length > 0
-                  ? `Next deploy of ${card.id} fails: ${problems.length} ${problems.length === 1 ? "key needs" : "keys need"} you.`
+                  ? `Next deploy of ${app} fails: ${problems.length} ${problems.length === 1 ? "key needs" : "keys need"} you.`
                   : onlyPreviews.length > 0
                     ? "Prod is ready."
                     : "Ready: every required key resolves, in prod and in previews."}
@@ -332,9 +335,7 @@ export function EnvPanel({ card, graph, stores, recipes, nav, focusKey = null, o
       </div>
       <div className="env-wired">
         {reaching.length === 0 && (
-          <span className="muted">
-            No store reaches {card.id}. Secrets and values have nowhere to come from.
-          </span>
+          <span className="muted">No store reaches {app}. Secrets and values have nowhere to come from.</span>
         )}
         {reaching.map(({ id, byName }) => {
           const used = check.keys.filter((each) => each.source?.storeId === id).length;
@@ -354,7 +355,7 @@ export function EnvPanel({ card, graph, stores, recipes, nav, focusKey = null, o
                 className="env-store-name"
                 onClick={() => nav?.onOpenCard?.(id as CardId)}
               >
-                {id}
+                {cardTitle(graph, id)}
               </button>
               <span className="muted mono">{used} used</span>
               {byName && <Tag tone="plain">by name</Tag>}
@@ -362,7 +363,7 @@ export function EnvPanel({ card, graph, stores, recipes, nav, focusKey = null, o
               <Button
                 size="sm"
                 icon
-                aria-label={`Detach ${id}`}
+                aria-label={`Detach ${cardReference(graph, id)}`}
                 onClick={() =>
                   void simulate(detach(bindings, id)).then(
                     (impact) => setDetaching({ storeId: id, impact }),
@@ -495,7 +496,7 @@ export function EnvPanel({ card, graph, stores, recipes, nav, focusKey = null, o
       <Dialog
         open={detaching !== null}
         onClose={() => setDetaching(null)}
-        heading={`Detach ${detaching?.storeId ?? ""}?`}
+        heading={`Detach ${detaching === null ? "" : cardReference(graph, detaching.storeId)}?`}
         footer={
           <>
             <Button onClick={() => setDetaching(null)}>Cancel</Button>
@@ -504,7 +505,10 @@ export function EnvPanel({ card, graph, stores, recipes, nav, focusKey = null, o
               onClick={() => {
                 if (detaching === null) return;
                 setDetaching(null);
-                void setBindings(detach(bindings, detaching.storeId), `Detached ${detaching.storeId}.`);
+                void setBindings(
+                  detach(bindings, detaching.storeId),
+                  `Detached ${cardTitle(graph, detaching.storeId)}.`,
+                );
               }}
             >
               Detach
@@ -516,15 +520,15 @@ export function EnvPanel({ card, graph, stores, recipes, nav, focusKey = null, o
           <div className="env-detach">
             {!(bindings.stores ?? []).includes(detaching.storeId) && (
               <p>
-                {detaching.storeId} reaches {card.id} by its name. Detaching turns the convention stores off
-                for {card.id} (<code>noConvention</code>).
+                {cardTitle(graph, detaching.storeId)} reaches {app} by ID. Detaching turns the convention
+                stores off for {app} (<code>noConvention</code>).
               </p>
             )}
             {impactWords(detaching.impact).length === 0 ? (
-              <p>No key of {card.id} changes.</p>
+              <p>No key of {app} changes.</p>
             ) : (
               <>
-                <p>These keys of {card.id} change:</p>
+                <p>These keys of {app} change:</p>
                 <ul className="env-impact">
                   {detaching.impact.breaks.map((key) => (
                     <li key={key}>
@@ -672,7 +676,7 @@ function EnvRow(props: EnvRowProps) {
       ? [
           {
             id: "open",
-            label: `Open ${source.storeId}`,
+            label: `Open ${cardTitle(props.graph, source.storeId)}`,
             onSelect: () => nav?.onOpenCard?.(source.storeId as CardId),
           },
         ]
@@ -715,7 +719,7 @@ function EnvRow(props: EnvRowProps) {
             onClick={() => nav?.onOpenCard?.(source.storeId as CardId)}
           >
             {source.storeKey !== entry.key && "← "}
-            {source.storeId}
+            {cardTitle(props.graph, source.storeId)}
             {source.storeKey !== entry.key && `.${source.storeKey}`}
             <span className="env-via">{VIA_TEXT[source.via]}</span>
           </button>
@@ -829,10 +833,13 @@ function SimilarKey(props: EnvRowProps & { readonly storeId: string; readonly st
       type="button"
       className="env-jump mono"
       onClick={() =>
-        props.onBindings(next, `${props.entry.key} now reads ${props.storeId}.${props.storeKey}.`)
+        props.onBindings(
+          next,
+          `${props.entry.key} now reads ${cardTitle(props.graph, props.storeId)}.${props.storeKey}.`,
+        )
       }
     >
-      Map ← {props.storeId}.{props.storeKey} <PassTag status={status} />
+      Map ← {cardReference(props.graph, props.storeId)}.{props.storeKey} <PassTag status={status} />
     </button>
   );
 }
@@ -844,10 +851,12 @@ function AmbiguousOption(props: EnvRowProps & { readonly storeId: string }) {
     <button
       type="button"
       className="env-opt"
-      onClick={() => props.onBindings(next, `${props.storeId} now wins ${props.entry.key}.`)}
+      onClick={() =>
+        props.onBindings(next, `${cardTitle(props.graph, props.storeId)} now wins ${props.entry.key}.`)
+      }
     >
       <Icon name="key" />
-      {props.storeId} <PassTag status={status} />
+      {cardReference(props.graph, props.storeId)} <PassTag status={status} />
     </button>
   );
 }
@@ -926,7 +935,7 @@ function SetEditor(props: EnvRowProps & { readonly spec: SecretSpec | ValueSpec 
       <div className="env-edit">
         <p>
           <strong>
-            No {storeKindFor(spec.kind)} reaches {card.id}.
+            No {storeKindFor(spec.kind)} reaches {cardFace(card).title}.
           </strong>{" "}
           A {spec.kind} lives only in a {storeKindFor(spec.kind)}: attach one above, or use another key.
         </p>
@@ -936,6 +945,7 @@ function SetEditor(props: EnvRowProps & { readonly spec: SecretSpec | ValueSpec 
       </div>
     );
 
+  const destination = cardReference(props.graph, target);
   const generated = spec.kind === "secret" ? generateSecret(spec) : null;
   const save = () =>
     onChange(async () => {
@@ -1073,11 +1083,15 @@ function SetEditor(props: EnvRowProps & { readonly spec: SecretSpec | ValueSpec 
         <div className="env-edit-row">
           <MenuButton
             label="Store to write to"
-            aria-label={`Write to ${target}${storeKey !== entry.key ? `.${storeKey}` : ""}`}
-            items={targets.fit.map((id) => ({ id, label: id, onSelect: () => setTarget(id) }))}
+            aria-label={`Write to ${destination}${storeKey !== entry.key ? `.${storeKey}` : ""}`}
+            items={targets.fit.map((id) => ({
+              id,
+              label: cardReference(props.graph, id),
+              onSelect: () => setTarget(id),
+            }))}
           >
             <Icon name={storeIcon(spec.kind === "secret" ? SECRET_STORE : VALUE_STORE)} />
-            {target}
+            {destination}
             {storeKey !== entry.key && `.${storeKey}`}
           </MenuButton>
           <span className="muted">only {storeKindFor(spec.kind)}s</span>
@@ -1115,7 +1129,7 @@ function SetEditor(props: EnvRowProps & { readonly spec: SecretSpec | ValueSpec 
           disabled={!(typed || previewValue !== "") || !valueOk || !previewOk}
           onClick={save}
         >
-          Save to {target}
+          Save to {destination}
         </Button>
         {spec.kind === "value" && spec.default !== undefined && current !== null && (
           <Button
@@ -1183,14 +1197,18 @@ function AliasPicker(props: EnvRowProps & { readonly spec: SecretSpec | ValueSpe
             <div key={store.id} className="env-alias-store">
               <div className="env-alias-head">
                 <Icon name={storeIcon(lists.get(store.id)?.kind ?? kind)} />
-                {store.id}
+                {cardReference(graph, store.id)}
                 {props.reaching.includes(store.id) ? (
                   <Tag tone="green">wired</Tag>
                 ) : (
                   <Tag tone="warning">not wired: attaches</Tag>
                 )}
               </div>
-              <div className="env-alias-keys" role="radiogroup" aria-label={`Keys of ${store.id}`}>
+              <div
+                className="env-alias-keys"
+                role="radiogroup"
+                aria-label={`Keys of ${cardReference(graph, store.id)}`}
+              >
                 {keys.length === 0 && <span className="muted">No keys.</span>}
                 {keys.map((key) => (
                   <AliasKey
@@ -1212,9 +1230,9 @@ function AliasPicker(props: EnvRowProps & { readonly spec: SecretSpec | ValueSpe
           <span className="muted">Pick a key above.</span>
         ) : (
           <>
-            {entry.key} ← {picked.storeId}.{picked.key}
+            {entry.key} ← {cardReference(graph, picked.storeId)}.{picked.key}
             {!props.reaching.includes(picked.storeId) && (
-              <Tag tone="warning">also attaches {picked.storeId}</Tag>
+              <Tag tone="warning">also attaches {cardTitle(graph, picked.storeId)}</Tag>
             )}
           </>
         )}
@@ -1228,7 +1246,7 @@ function AliasPicker(props: EnvRowProps & { readonly spec: SecretSpec | ValueSpe
             picked !== null &&
             onBindings(
               attach(alias(bindings, entry.key, picked.storeId, picked.key), picked.storeId),
-              `${entry.key} now reads ${picked.storeId}.${picked.key}.`,
+              `${entry.key} now reads ${cardTitle(graph, picked.storeId)}.${picked.key}.`,
             )
           }
         >

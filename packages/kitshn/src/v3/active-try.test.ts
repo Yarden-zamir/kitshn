@@ -1,4 +1,4 @@
-import { testConfig, scenarios, checkSite } from "../../../edge/src/v3/shared/site-conformance.ts";
+import { testConfig, scenarios, checkSite } from "../../../edge/test/site-conformance.ts";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";

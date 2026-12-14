@@ -4,6 +4,7 @@ import {
   GraphError,
   buildGraph,
   cardTarget,
+  childrenOf,
   type Card,
   type CardId,
   type ChangeId,
@@ -88,7 +89,7 @@ import { memberIcon } from "../rooms/MatrixDiff.tsx";
 import { glyph } from "../rooms/RoomCard.tsx";
 import { pauseModeOf, publicCalls } from "../rooms/apply.ts";
 import { accessPending, topbarPending } from "../rooms/pending-actions.ts";
-import { publicGate } from "../rooms/impact.ts";
+import { publicGate, kernelGate } from "../rooms/impact.ts";
 import { RoomsMap, type RoomsMapHandle } from "../rooms/RoomsMap.tsx";
 import type { TakenDrop } from "../rooms/drop/take.ts";
 import type { DropCandidate, DropOps, DropResult } from "../rooms/drop/types.ts";
@@ -236,9 +237,9 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
   const [theme, setTheme] = useState<Theme>(readTheme);
   const [search, setSearch] = useState("");
   const deferredSearch = useDeferredValue(search);
-  const [asks, setAsks] = useState<readonly AskView[]>([]);
+  const [inboxAsks, setAsks] = useState<readonly AskView[]>([]);
   const [myAsks, setMyAsks] = useState<readonly AskView[]>([]);
-  const [askToast, setAskToast] = useState<AskView | null>(null);
+  const [toastId, setToastId] = useState<string | null>(null);
   const [openCard, setOpenCard] = useState<CardId | null>(null);
   /** The selected cards on the map. 2 or more open the Group Detail panel in the slot of the card panel. */
   const [selection, setSelection] = useState<ReadonlySet<CardId>>(NO_CARDS);
@@ -266,6 +267,8 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
   const [historyInit, setHistoryInit] = useState<HistoryFilterInit | null>(null);
   /** Counts the live events that may add History entries, so an open History can refresh. */
   const [liveTick, setLiveTick] = useState(0);
+  const [systemTick, setSystemTick] = useState(0);
+  const [jobsTick, setJobsTick] = useState(0);
   const [panelMenu, setPanelMenu] = useState<MenuAnchor | null>(null);
   const [pauseOpen, setPauseOpen] = useState(false);
   const [dropChoice, setDropChoice] = useState<DropChoice | null>(null);
@@ -345,7 +348,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
       return;
     }
     setAsks(list);
-    if (announce !== null) setAskToast(list.find((ask) => ask.id === announce) ?? null);
+    if (announce !== null) setToastId(announce);
   };
   useLayoutEffect(() => {
     onEventRef.current = (event: LiveEvent) => {
@@ -353,13 +356,11 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
       if (event.type === "ask.answered" || event.type === "graph.changed") void loadInbox(null);
       // A job that starts or changes state is a new History entry or a new tag; a progress line is neither.
       const jobMoved = event.type === "job.updated" && activities.get(event.jobId)?.state !== event.state;
-      if (
-        event.type === "graph.changed" ||
-        event.type === "ask.created" ||
-        event.type === "ask.answered" ||
-        jobMoved
-      )
-        setLiveTick((tick) => tick + 1);
+      const graphChanged = event.type === "graph.changed";
+      const askChanged = event.type === "ask.created" || event.type === "ask.answered";
+      if (graphChanged || askChanged || jobMoved) setLiveTick((tick) => tick + 1);
+      if (graphChanged || askChanged || event.type === "place.status") setSystemTick((tick) => tick + 1);
+      if (graphChanged || (jobMoved && event.cardId === route.cardId)) setJobsTick((tick) => tick + 1);
       if (event.type === "job.updated") putActivity(activityOf(event));
     };
   });
@@ -466,10 +467,24 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
     closePanel();
     setOpenCard(null);
     setSelection(NO_CARDS);
-    setAskToast(null);
+    setToastId(null);
   };
 
   const snapshot = store.snapshot;
+  // History, diagnostics and Job logs have independent grants. Changing a Wire or membership
+  // can remove one without changing map access. Discard both cached and pending reads immediately.
+  const viewKey = useMemo(() => {
+    if (!snapshot) return "";
+    const { cards, rooms, members, wires } = snapshot.graph;
+    return JSON.stringify([
+      snapshot.viewer,
+      snapshot.admin,
+      wires.filter((wire) => wire.endsAt === null || wire.endsAt > now),
+      members.map((member) => [member.id, childrenOf(member)]),
+      rooms.map((room) => [room.id, room.parentRoomId]),
+      cards.map((card) => [card.id, card.roomId, card.placeId]),
+    ]);
+  }, [snapshot, now]);
   const graph = useMemo(() => (snapshot === null ? null : graphOf(snapshot.graph)), [snapshot]);
   /** Opens a view from the nav or the palette. A view covers the map, so the panels over the map close. */
   const selectView = (view: ViewId) => {
@@ -590,6 +605,22 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
   );
 
   const editedMember = memberEdit === null ? undefined : ready?.members.get(memberEdit);
+  // A queued Ask can predate the map's display name. Keep the Worker's review and command intact.
+  const asks = useMemo(
+    () =>
+      inboxAsks.map((ask) => {
+        const member = ready?.members.get(ask.caller.id);
+        if (!member || ask.caller.name === member.name) return ask;
+        if (
+          ask.caller.name !== member.id &&
+          (member.kind !== "leaf" || ask.caller.name !== member.externalId)
+        )
+          return ask;
+        return { ...ask, caller: { ...ask.caller, name: member.name } };
+      }),
+    [inboxAsks, ready],
+  );
+  const askToast = asks.find((ask) => ask.id === toastId);
   const whoAsks = useMemo(() => [...asks, ...myAsks], [asks, myAsks]);
 
   /** What `+` of the topbar and the palette create. */
@@ -762,10 +793,20 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
     <RoomColors value={ready === null ? NO_COLORS : roomColors(ready)}>
       <div className="shell">
         <header className="topbar">
-          <span className="brand">
+          <button
+            type="button"
+            className="brand"
+            aria-label="Kitshn map"
+            onClick={() => {
+              closePanel();
+              setOpenCard(null);
+              setSelection(NO_CARDS);
+              toMap();
+            }}
+          >
             <Logo />
             kitshn
-          </span>
+          </button>
           <span className="live">
             <Dot state={status.dot} label={status.text} />
             <span aria-hidden="true">{status.text}</span>
@@ -916,6 +957,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
             </div>
             {route.view === "activity" && (
               <ActivityView
+                key={viewKey}
                 source={source.panels}
                 jobs={source.jobs}
                 graph={ready}
@@ -933,7 +975,9 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
             )}
             {route.view === "releases" && (
               <ReleasesView
+                key={viewKey}
                 panels={source.panels}
+                jobsTick={jobsTick}
                 apps={source.apps}
                 jobs={source.jobs}
                 graph={ready}
@@ -954,11 +998,13 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
             )}
             {route.view === "health" && (
               <HealthView
+                key={viewKey}
                 panels={source.panels}
                 graph={ready}
                 snapshot={snapshot}
                 now={now}
                 gateOptions={{ complete: snapshot.admin, pauseMode: snapshot.pauseMode }}
+                systemTick={systemTick}
                 live={{ text: status.text, online: status.dot === "online" }}
                 liveTick={liveTick}
                 onOpenActivity={(cardId) => go({ view: "activity", cardId })}
@@ -996,7 +1042,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
             {panel === "history" && (
               <HistoryPanel
                 // A new deep link starts the panel fresh with its filter.
-                key={JSON.stringify(historyInit)}
+                key={viewKey + JSON.stringify(historyInit)}
                 source={source.panels}
                 jobs={source.jobs}
                 graph={ready}
@@ -1105,6 +1151,11 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
                 onHistory={() => openHistory({ cardId: card.id })}
                 onAppRemoved={(cardId) => setRemovedApps((before) => new Set(before).add(cardId))}
                 onNewMember={newMemberFor}
+                onIntegrate={(target) => {
+                  closeCardPanel();
+                  if (target === "plugins" || target === "machines") openPanel(target);
+                  else setJoining(true);
+                }}
                 onClose={closeCardPanel}
               />
             )}
@@ -1242,7 +1293,7 @@ export function App({ demo, source }: { readonly demo: boolean; readonly source:
         )}
 
         {askToast && !inboxOpen && (
-          <AskToast ask={askToast} onOpen={openInbox} onDismiss={() => setAskToast(null)} />
+          <AskToast ask={askToast} onOpen={openInbox} onDismiss={() => setToastId(null)} />
         )}
         {loginPrompt && <LoginDialog prompt={loginPrompt} />}
         {store.notice !== null && (
@@ -1313,7 +1364,13 @@ function LoginDialog({ prompt }: { readonly prompt: PendingLogin }) {
   );
 }
 
+function selectName(input: HTMLInputElement | null) {
+  input?.focus();
+  input?.select();
+}
+
 interface CardPanelProps {
+  readonly onIntegrate: (target: "plugins" | "machine" | "machines") => void;
   readonly card: Card;
   readonly graph: Graph;
   readonly snapshot: RoomsSnapshot;
@@ -1351,6 +1408,7 @@ function CardPanel({
   nav,
   onHistory,
   onAppRemoved,
+  onIntegrate,
   onNewMember,
   onClose,
 }: CardPanelProps) {
@@ -1384,9 +1442,48 @@ function CardPanel({
   const lanPort = daemonGrants(graph, card.id, now, snapshot.pauseMode).lanPort;
   const [siteTab, setSiteTab] = useState<SiteTab>("overview");
   const siteTabs = useId();
+  const [section, setSection] = useState<"data" | "automation" | undefined>();
+  const [addRequest, setAddRequest] = useState<{ secret: boolean } | null>(null);
+  const [proxyRequest, setProxyRequest] = useState(0);
+
+  const [editingName, editName] = useState(false);
+  const canRename =
+    kernelGate(graph, snapshot.viewer, { op: "card.set_data", input: { cardId: card.id } }, now, gateOpts)
+      .kind !== "deny";
   return (
     <OverlayPanel
-      heading={face.title}
+      heading={
+        !canRename ? (
+          face.title
+        ) : editingName ? (
+          <input
+            className="field panel-title-edit"
+            aria-label="Rename card"
+            maxLength={120}
+            defaultValue={card.name}
+            ref={selectName}
+            onBlur={() => editName(false)}
+            onKeyDown={(event) => {
+              if (event.key === "Escape") {
+                event.preventDefault();
+                event.stopPropagation();
+                editName(false);
+              }
+              if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+                event.preventDefault();
+                const name = event.currentTarget.value.trim();
+                if (!name) return;
+                editName(false);
+                if (name !== card.name) void store.run("card.set_data", { cardId: card.id, name });
+              }
+            }}
+          />
+        ) : (
+          <Tooltip content="Double-click to rename">
+            <span onDoubleClick={() => editName(true)}>{face.title}</span>
+          </Tooltip>
+        )
+      }
       onClose={onClose}
       wide={app || vault || endpoint || (site && siteTab === "active")}
     >
@@ -1394,6 +1491,7 @@ function CardPanel({
       {site && siteTab === "active" && (
         <div id={`${siteTabs}-panel`} role="tabpanel" aria-labelledby={`${siteTabs}-active`}>
           <ActiveSitePanel
+            initialSection={section}
             card={card}
             graph={graph}
             viewer={snapshot.viewer}
@@ -1486,7 +1584,36 @@ function CardPanel({
           gateOptions={gateOpts}
           store={store}
         />
-        <CardCapabilities card={card} graph={graph} viewer={snapshot.viewer} now={now} store={store} />
+        <CardCapabilities
+          card={card}
+          graph={graph}
+          viewer={snapshot.viewer}
+          now={now}
+          store={store}
+          setup={{
+            source,
+            admin: snapshot.admin,
+            reload: store.reload,
+            open(target) {
+              switch (target) {
+                case "data":
+                case "automation":
+                  setSection(target);
+                  setSiteTab("active");
+                  break;
+                case "secret":
+                case "value":
+                  setAddRequest({ secret: target === "secret" });
+                  break;
+                case "proxy":
+                  setProxyRequest((n) => n + 1);
+                  break;
+                default:
+                  onIntegrate(target);
+              }
+            },
+          }}
+        />
         <AccessMatrix
           graph={graph}
           snapshot={snapshot}
@@ -1529,8 +1656,9 @@ function CardPanel({
           source={source.events}
           refreshKey={activity === undefined ? "" : `${activity.id} ${activity.state}`}
         />
-        <CardValues key={card.id} card={card} open={vault}>
+        <CardValues key={card.id} card={card} open={vault || !!addRequest}>
           <StoreEditor
+            addRequest={addRequest}
             card={card}
             stores={source.stores}
             run={store.run}
@@ -1540,8 +1668,9 @@ function CardPanel({
             runAction={source.runAction}
           />
         </CardValues>
-        {endpoint && (
+        {(endpoint || proxyRequest > 0) && (
           <EndpointEditor
+            focusRequest={proxyRequest}
             card={card}
             graph={graph}
             viewer={snapshot.viewer}

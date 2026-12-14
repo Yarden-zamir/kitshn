@@ -38,6 +38,7 @@ The [recipe](../../packages/kitshn/src/index.ts) describes the app. The [workflo
 ## The first deploy and the GitHub App
 
 - **K-819** For a new app without an explicit Card, `deploy.ensure_card` checks the Room and any machine placement. If the caller lacks authority, the first deploy can request approval.
+  - To find an existing production Card after a repository rename, kitshn matches the repository ID and app key. It skips Cards with a `preview_of` link because Site previews share both values with the production Card.
   - The approver can choose the destination and edit suggested Wires. Creating a Room or Member requires the corresponding authority on the top Room. Each grant must fit the approver's rights at the destination.
   - The [kernel](../../packages/edge/src/v3/kernel/deploy.ts) commits the Room, Members, Card and Wires together. The deployer gets full control on the new Card. A one-time answer can authorize this lasting change. The Ask records the new grants for [withdrawal](agent-rights.md#consent-and-revocation).
   - A preview creates no Room or Member. Unless an administrator deploys it, its public audience cannot exceed the parent app's public access.
@@ -53,7 +54,7 @@ For a recipe that changes a Worker or Compose app to a Site, omit `card`. The [d
 1. [release.deploy](../../packages/edge/src/v3/kernel/release.ts) checks control on the original Card and Room, plus authority to retire the workload. Close open previews first. A repo must match the stored repo ID or the deterministic Card ID of a migrated app without one.
 2. The default destination is the edge. Only Compose can move to a machine Site, on its current eligible machine. A move keeps the Room and Wires. The Ask allows one use and identifies permanent losses, including Worker KV namespaces and Durable Object data.
 3. Stage the approved file hashes and configuration. The edge uses immutable R2 objects. A machine needs a daemon that supports staging. Omission of the Active Site configuration preserves it.
-4. Activation selects the new revision. Before cleanup, verify the active route and audience. A machine must also report the expected revision and configuration. A held route keeps the predecessor.
+4. Activation selects the new revision. Before cleanup, verify the active route and audience. A machine must also report the expected revision, configuration, gate port and Site socket. A held route keeps the predecessor. DNS and Worker route failures block only the affected hosts. Pending Access or tunnel changes still block cleanup across hosts.
 5. After a lost reply, reuse the caller, Card, request ID and manifest. Once active, resume `release.activate` with the same Card and revision. A cleanup failure leaves the Site active. Cleanup can retire only the identified Worker deployment and namespaces or the identified Compose release. Compose volumes survive.
 
 ## kitshn 2 rules that v3 still cites

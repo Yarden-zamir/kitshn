@@ -29,7 +29,7 @@ import {
   type ParamDrafts,
   type RunAction,
 } from "./actions.ts";
-import { cardFace } from "./face.ts";
+import { cardTitle, memberName } from "./face.ts";
 import { ALLOW, type Gate, type GateOptions } from "./impact.ts";
 import {
   LOST_TEXT,
@@ -111,7 +111,7 @@ export function CardActions(props: CardActionsProps) {
   const scheduled = all.some((action) => action.schedule !== null || action.trigger !== null);
   const rows = useLoad(
     async () => (scheduled ? schedules(card.id) : null),
-    `${card.id} ${refreshKey} ${scheduled}`,
+    `${card.id} ${card.capabilities.actions?.version} ${refreshKey} ${scheduled}`,
   );
   if (shown.length === 0 && hiddenAuto.length === 0) return null;
 
@@ -219,10 +219,7 @@ function ActionDetails({
 }) {
   const notify = notifyText(action.notify);
   const ranAt = view?.lastOutcome === "started" || view?.lastOutcome === "failed" ? view.lastRunAt : null;
-  const stores = action.secrets.map((storeId) => {
-    const store = graph.cards.get(storeId);
-    return store === undefined ? storeId : cardFace(store).title;
-  });
+  const stores = action.secrets.map((storeId) => cardTitle(graph, storeId));
   return (
     <div className="ops-item-main">
       {(action.schedule !== null || notify !== null) && (
@@ -474,7 +471,7 @@ function JobRow({
           {exit !== null && <Tag tone={job.exitCode === 0 ? "green" : "coral"}>{exit}</Tag>}
         </span>
         <span className="muted ops-meta">
-          {when(job.createdAt)} · {job.callerName}
+          {when(job.createdAt)} · {memberName(graph, job.caller, job.callerName)}
         </span>
         {job.summary !== null && <span className="ops-meta mono card-ops-wrap">{job.summary}</span>}
         {job.state === "lost" && <span className="ops-meta card-ops-wrap">{LOST_TEXT}</span>}

@@ -6,6 +6,7 @@ import {
   type Graph,
   type SiteReleaseState,
 } from "@kitshn/core";
+import { ingressOf, type daemonTunnels } from "./hosts.ts";
 import { routesSite, lanCardsOf, type Plan } from "../reconcile/plan.ts";
 
 export function routeEvidence(graph: Graph, id: CardId, now: number) {
@@ -60,14 +61,36 @@ export function pendingSiteRoutes(sql: SqlStorage) {
     .toArray();
 }
 
+/** All addresses must reach the same Site socket through the daemon's access gate. */
+export function siteIngress(
+  reports: ReturnType<typeof daemonTunnels>,
+  cardId: CardId,
+  socket: string,
+  hostnames: readonly string[],
+) {
+  const own = reports.filter((item) => item.cardId === cardId);
+  const first = own[0];
+  if (!first) return null;
+  const endpoint = ingressOf(first.service);
+  return hostnames.every((host) => {
+    const route = own.find((item) => item.hostname === host) ?? first;
+    return (
+      route.service.kind === "port" && route.siteSocket === socket && ingressOf(route.service) === endpoint
+    );
+  })
+    ? endpoint
+    : null;
+}
+
 export function observeSiteRoutes(
   sql: SqlStorage,
   pending: ReturnType<typeof pendingSiteRoutes>,
+  reports: ReturnType<typeof daemonTunnels>,
   graph: Graph,
   plan: Plan,
   edgeScript: string,
   now: number,
-  settled: boolean,
+  settled: (hosts: readonly string[]) => boolean,
 ) {
   for (const row of pending) {
     const { hostnames, retire, tunnelId } = JSON.parse(row.plan) as {
@@ -89,14 +112,19 @@ export function observeSiteRoutes(
               item.body.content === tunnelId + ".cfargotunnel.com",
           ),
         ));
+    const endpoint = row.socket === null ? null : siteIngress(reports, row.card_id, row.socket, hostnames);
     const verified =
       card &&
       !plan.heldCards.has(row.card_id) &&
       (local ||
-        (settled && approvedTunnel && routesSite(plan, row.card_id, hostnames, edgeScript, row.socket)));
+        (settled(hostnames) &&
+          approvedTunnel &&
+          (row.socket === null || endpoint !== null) &&
+          routesSite(plan, row.card_id, hostnames, edgeScript, endpoint)));
     const evidence = verified ? routeEvidence(graph, row.card_id, now) : null;
     sql.exec(
-      "UPDATE site_releases SET routed_at=CASE WHEN activated=? THEN ? ELSE NULL END WHERE revision=? AND current=1 AND state IN ('routing','cleanup') AND (routed_at IS NULL OR routed_at<=?)",
+      "UPDATE site_releases SET plan=json_set(plan, '$.routedService', ?), routed_at=CASE WHEN activated=? THEN ? ELSE NULL END WHERE revision=? AND current=1 AND state IN ('routing','cleanup') AND (routed_at IS NULL OR routed_at<=?)",
+      endpoint,
       evidence,
       now,
       row.revision,

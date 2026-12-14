@@ -38,23 +38,23 @@
       <section class="wrap how-hero">
         <h1>How kitshn <span class="mark">works</span></h1>
         <p class="lede">
-          kitshn is a Cloudflare Worker and one SQLite Durable Object that store your map, plus a small daemon on each of your machines. Your map has four nouns: Cards, Rooms, Wires and Members. kitshn compiles the Wires into Cloudflare Access, and Access checks every visit, so opening an app does not go through kitshn.
+          Your map connects Cards, Rooms, Wires and Members. A Worker on Cloudflare checks each change. Your machines run apps and report what they applied.
         </p>
         <ul class="ideas">
           <li class="card reveal">
             <span class="idea-icon" aria-hidden="true">🗄️</span>
             <h2>Control plane</h2>
-            <p>A Cloudflare Worker and one Durable Object keep the map in relational SQLite tables. One reconciler writes every Cloudflare object.</p>
+            <p>One SQLite Durable Object keeps your map, decisions and command receipts. Activity shows what happened after a change.</p>
           </li>
           <li class="card reveal">
             <span class="idea-icon" aria-hidden="true">🚪</span>
             <h2>Access control</h2>
-            <p>Rooms and Wires, including Wires of the built-in <code>Everyone</code> Member, become Access policies. Cloudflare checks them at its edge on every visit.</p>
+            <p>Cloudflare Access checks visitors at the edge. Each daemon also checks its current permissions before it forwards a request.</p>
           </li>
           <li class="card reveal">
             <span class="idea-icon" aria-hidden="true">🔌</span>
             <h2>Machine tunnels</h2>
-            <p>A daemon on each machine runs your apps and opens an outbound tunnel. No inbound port is needed.</p>
+            <p>The daemon runs your apps. A separate cloudflared service opens an outbound tunnel. No public inbound port is needed.</p>
           </li>
         </ul>
         <nav class="jump" aria-label="On this page">
@@ -182,7 +182,7 @@
         <div class="head">
           <h2>How Wires become Access policies</h2>
           <p class="lede">
-            kitshn does not check visitors itself. It compiles the Wires of each card into Cloudflare Access, and Access checks each visit at the edge.
+            kitshn turns eligible Wires into Cloudflare Access policies. The daemon applies a short-lived copy of the rules on the machine.
           </p>
         </div>
 
@@ -251,13 +251,13 @@
           </div>
           <div class="card fact reveal">
             <span class="fact-icon" aria-hidden="true">✂️</span>
-            <h3>Revoking access ends sessions</h3>
-            <p>When you remove a Wire, move a card to Private, or a timed Wire ends, kitshn ends the open sessions of that card.</p>
+            <h3>What happens after revocation</h3>
+            <p>kitshn checks active Sessions again. A different Wire can still give access. If the machine loses contact, protected access ends within two minutes. Apps keep running.</p>
           </div>
           <div class="card fact reveal">
             <span class="fact-icon" aria-hidden="true">🔁</span>
-            <h3>Tunnels validate the token</h3>
-            <p>A machine's tunnel also validates the Access token, so a wrong DNS record cannot bypass the login.</p>
+            <h3>The daemon checks the route</h3>
+            <p>The tunnel forwards requests to a local gate. The daemon checks access before it forwards traffic to the app.</p>
           </div>
         </div>
 
@@ -297,13 +297,13 @@
             <dl>
               <dt>Durable Object SQLite</dt>
               <dd>Relational tables: <code>rooms</code>, <code>cards</code>, <code>wires</code>, <code>members</code>, <code>asks</code> and <code>jobs</code></dd>
-              <dd><code>changes</code>: 90 days of history, for Undo</dd>
+              <dd>Command receipts, Site revisions and History. Undo can restore eligible map changes.</dd>
               <dd><code>values</code>: app values, and secrets, encrypted</dd>
               <dd><code>cf_objects</code>: what the reconciler wants and what Cloudflare holds</dd>
-              <dt>One more Durable Object per Active Site</dt>
+              <dt>One more Durable Object per edge Active Site</dt>
               <dd>Its keys, rows, upload list, queued hook calls and crons, in SQLite. A plain static site has none.</dd>
               <dt>R2</dt>
-              <dd>Pages and files, Active Site uploads, backups of Compose apps, the source of a deploy while it runs, and files of <code>kitshn send --offline</code> until their machine takes them</dd>
+              <dd>Site releases, files, Active Site uploads, Compose backups and files of <code>kitshn send --offline</code> until their machine takes them</dd>
               <dt>The Durable Object's memory</dt>
               <dd>The text of <code>kitshn clip</code>, for 15 minutes at most. Never in SQLite, R2 or the history.</dd>
               <dt>Access, DNS, routes, tunnels</dt>
@@ -319,8 +319,8 @@
               <dd>Compose data and logs, the last 5 releases of each Compose app, and the output of each Job</dd>
               <dt>The daemon's memory</dt>
               <dd>24 hours of CPU, memory and disk samples</dd>
-              <dt>Never on the disk</dt>
-              <dd>The keys of <code>kitshn vault run</code> and the GitHub tokens of <code>kitshn git-cred</code>. kitshn hands them to the command and writes them to no file</dd>
+              <dt>Offline keys</dt>
+              <dd>When you enable offline vault access, kitshn keeps an encrypted copy until its deadline. A process can keep a key it already received.</dd>
             </dl>
           </div>
           <div class="card home-col reveal">
@@ -342,7 +342,7 @@
         <div class="head">
           <h2>Ops, agents and machines</h2>
           <p class="lede">
-            Every action is an op. The map, the <code>kitshn</code> command and agents call the same ops under the same rule.
+            The map, CLI and agents use the same permission rule. After a lost reply, check the command receipt and the target before you retry.
           </p>
         </div>
         <div class="facts">
@@ -354,12 +354,12 @@
           <div class="card fact reveal">
             <span class="fact-icon" aria-hidden="true">🪪</span>
             <h3>Attested agents</h3>
-            <p>An agent on a machine gets a short attestation, sent as <code>X-Kitshn-Attest</code>. kitshn acts as that agent, never as the machine, and the agent gets only the Wires on it or on its group.</p>
+            <p>An integration can supply a short-lived attestation in <code>X-Kitshn-Attest</code>. kitshn checks the agent’s own Wires and group memberships.</p>
           </div>
           <div class="card fact reveal">
             <span class="fact-icon" aria-hidden="true">🛰️</span>
             <h3>Sessions over the tunnel</h3>
-            <p><code>kitshn run</code>, <code>ssh</code>, <code>cp</code>, <code>send</code>, <code>forward</code> and live logs move their bytes in a Session: one WebSocket to the machine through its tunnel. The op answers a Pass, and the daemon checks it. No bytes pass through the Durable Object. Only <code>send --offline</code> stores a file, in R2, until the machine connects.</p>
+            <p>A Session carries interactive output and files through the tunnel. The daemon checks a Pass before it accepts a connection. <code>kitshn run</code> runs as the daemon user. <code>kitshn ssh</code> requires separate SSH setup and permits only that same non-root account.</p>
           </div>
           <div class="card fact reveal">
             <span class="fact-icon" aria-hidden="true">🔑</span>
@@ -384,7 +384,7 @@
           <div class="card fact reveal">
             <span class="fact-icon" aria-hidden="true">↩️</span>
             <h3>History and Undo</h3>
-            <p>Each change is a row in <code>changes</code> with its actor and time, kept 90 days, and the map can undo it.</p>
+            <p>Activity shows who acted and what happened. Undo restores eligible map changes. For a failed deployment, check Releases before you retry.</p>
           </div>
         </div>
       </section>
@@ -393,7 +393,7 @@
         <h2>Further reading</h2>
         <p>
           The <a href="https://github.com/Yarden-zamir/kitshn/blob/main/docs/v3/architecture.md">architecture</a>
-          is the full v3 specification: the four nouns, the plugin contract, the SQLite schema and the Approval page.
+          explains how decisions, machine permissions, execution and recovery fit together.
           The <a href="https://github.com/Yarden-zamir/kitshn/blob/main/docs/v3/pillars.md">pillars</a> list the values
           that every part keeps.
         </p>

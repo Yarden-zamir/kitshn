@@ -8,7 +8,7 @@ import {
 import type { ServerWebSocket } from "bun";
 import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, it, onTestFinished } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   type Connection,
   type ConnectionDeps,
@@ -24,9 +24,11 @@ import {
   PluginStates,
   PROTOCOL_ERROR,
   connect,
+  connectLoop,
   redeemOverLink,
   wsTransport,
   FAST_RETRY_MS,
+  FAST_RETRY_WINDOW_MS,
   nextConnectDelay,
 } from "./connect.ts";
 import { MachinePolicy } from "./policy.ts";
@@ -182,7 +184,7 @@ async function setup(
   await until(worker.open, "the WebSocket");
   // The fake Worker sees the socket open before the daemon's own `open` event runs, so wait for that too.
   await until(() => connection !== null, "the daemon side of the WebSocket");
-  return { worker, key, grants, states, closed, connection: () => connection! };
+  return { worker, key, grants, states, closed, deps, connection: () => connection! };
 }
 
 /** Runs the handshake and returns the index after the first status. */
@@ -241,12 +243,12 @@ describe("/connect handshake (K-1704)", () => {
     expect(() => wsTransport(ws).send("early")).not.toThrow();
   });
 
-  it("gives status only without a key, and closes on a message before accepted", async () => {
+  it("sends no status or answer without a key and closes on grants before acceptance", async () => {
     const { worker, closed } = await setup({ key: null });
     worker.send({ type: "challenge", challenge: "c", fingerprint: null });
     worker.send({ type: "grants", tables: [], hash: "h" });
     expect(await closed).toBe(PROTOCOL_ERROR);
-    expect(worker.texts.some((message) => message.type === "answer")).toBe(false);
+    expect(worker.texts).toEqual([]);
   });
 
   it("signs with a key from kitshn join or rekey once the challenge names it, and makes it machine.key", async () => {
@@ -793,19 +795,69 @@ describe("/connect offline drops (protocol 4.2)", () => {
 });
 
 describe("connectLoop retry delays", () => {
-  it("waits at most 3 s while a fresh machine waits for its first accepted, then backs off to 60 s", () => {
-    const delays = (fast: boolean) => {
+  it("retries when the WebSocket constructor fails synchronously", async () => {
+    const { deps, connection, closed } = await setup();
+    connection().close();
+    await closed;
+    const stop = new AbortController();
+    let attempts = 0;
+    vi.useFakeTimers();
+    try {
+      vi.stubGlobal(
+        "WebSocket",
+        class {
+          constructor() {
+            if (++attempts === 2) stop.abort();
+            throw new Error("network unavailable");
+          }
+        },
+      );
+      const loop = connectLoop(deps, stop.signal, () => {});
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(attempts).toBe(2);
+      await loop;
+    } finally {
+      stop.abort();
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps trying through a short outage, then backs off when no connection was accepted", () => {
+    const delays = (remainingMs: number) => {
       const out: number[] = [];
       let delay = 1000;
-      for (let tries = 0; tries < 8; tries++) out.push((delay = nextConnectDelay(delay, 0, fast)));
+      for (let tries = 0; tries < 8; tries++) {
+        delay = nextConnectDelay(delay, 0, remainingMs);
+        remainingMs -= delay;
+        out.push(delay);
+      }
       return out;
     };
-    expect(delays(true)).toEqual([2000, 3000, 3000, 3000, 3000, 3000, 3000, 3000]);
-    expect(delays(false)).toEqual([2000, 4000, 8000, 16000, 32000, 60000, 60000, 60000]);
+    expect(delays(FAST_RETRY_WINDOW_MS)).toEqual([2000, 3000, 3000, 3000, 3000, 3000, 3000, 3000]);
+    expect(delays(5000)).toEqual([2000, 3000, 6000, 12000, 24000, 48000, 60000, 60000]);
+    expect(delays(0)).toEqual([2000, 4000, 8000, 16000, 32000, 60000, 60000, 60000]);
     // A connection that held for a minute was healthy: the next try starts fast again.
-    expect(nextConnectDelay(60_000, 61_000, false)).toBe(1000);
+    expect(nextConnectDelay(60_000, 61_000, FAST_RETRY_WINDOW_MS)).toBe(1000);
     expect(FAST_RETRY_MS).toBe(3000);
   });
+});
+
+it("reports both the Site origin and the gate that fronts it", async () => {
+  const origin = {
+    kind: "tunnel" as const,
+    cardId: C("app"),
+    hostname: "app.example.com",
+    service: { kind: "unix" as const, path: "/app/site.sock" },
+  };
+  const host = new PluginHost([
+    { ...demo, name: "site", capability: { workload: ["site"] }, ops: {}, exposures: () => [origin] },
+  ]);
+  const { worker } = await setup({ host, extra: { tunnelPort: 4000 } });
+  await handshake(worker);
+  expect((await worker.next("exposures")).exposures).toEqual([
+    { ...origin, service: { kind: "port", port: 4000 }, siteSocket: origin.service.path },
+  ]);
 });
 
 it("points managed tunnel traffic at the lease gate and keeps Sessions at their proof endpoint", async () => {
@@ -863,7 +915,19 @@ it("reports application only once the whole lease lands, and ignores stale or sp
       issuedAt,
       expiresAt: issuedAt + 120000,
       teamDomain: "team.example",
-      cards: [{ cardId: "app", audiences: [{ aud: "app", passkey: false }] }],
+      cards: [
+        {
+          cardId: "app",
+          audiences: [
+            {
+              aud: "app",
+              passkey: false,
+              passkeyAfter: Math.floor(issuedAt / 1000) - 20,
+              passkeyBefore: Math.floor(issuedAt / 1000),
+            },
+          ],
+        },
+      ],
       peers: [{ cardId: "peer", address: "peer.example", machineId: "m" }],
       transitions: [],
       revoked: [],
@@ -872,6 +936,8 @@ it("reports application only once the whole lease lands, and ignores stale or sp
   worker.send(snapshot);
   await until(() => grants.hash === "7", "the local policy");
   expect(worker.texts.filter((m) => m.type === "policy-applied")).toEqual([]);
+  access.requestCheck?.();
+  expect(await worker.next("policy-refresh")).toEqual({ type: "policy-refresh", checkAccess: true });
   wait.resolve();
   expect(await worker.next("policy-applied")).toEqual({ type: "policy-applied", revision: 7 });
   worker.send({ ...snapshot, tables: [], policy: { ...snapshot.policy, revision: 6 } });

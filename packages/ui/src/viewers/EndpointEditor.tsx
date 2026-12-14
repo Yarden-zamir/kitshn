@@ -1,7 +1,7 @@
 // The panel of a card with a `proxy` capability: where callers reach it (the proxy route and the loopback mesh name), then its config,
 // which `proxy.configure` saves as a whole. The panel names the card and key of the secret only: it never reads a value.
-import { secretReadOp, type Card, type Graph, type MemberId } from "@kitshn/core/client";
-import { useEffect, useState } from "react";
+import { proxySetupProblem, secretReadOp, type Card, type Graph, type MemberId } from "@kitshn/core/client";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "../primitives/Button.tsx";
 import { CopyButton } from "../primitives/CopyButton.tsx";
 import { Field } from "../primitives/Field.tsx";
@@ -9,6 +9,7 @@ import { Icon } from "../primitives/Icons.tsx";
 import { Tag } from "../primitives/Tag.tsx";
 import { Checkbox, Switch } from "../primitives/Toggle.tsx";
 import { GateTag, gateSentence } from "../rooms/ActionGate.tsx";
+import { cardFace } from "../rooms/face.ts";
 import { cardOpGate, worstGate, type GateOptions } from "../rooms/impact.ts";
 import { Pick, storeOptions } from "./ActiveSiteParts.tsx";
 import {
@@ -33,6 +34,7 @@ import "./active-site.css";
 import "./endpoint.css";
 
 export interface EndpointEditorProps {
+  readonly focusRequest?: number;
   readonly card: Card;
   readonly graph: Graph;
   readonly viewer: MemberId;
@@ -62,7 +64,19 @@ function Route({
   );
 }
 
-export function EndpointEditor({ card, graph, viewer, now, endpoints, gateOptions }: EndpointEditorProps) {
+export function EndpointEditor({
+  card,
+  graph,
+  viewer,
+  now,
+  endpoints,
+  gateOptions,
+  focusRequest,
+}: EndpointEditorProps) {
+  const baseInput = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (focusRequest) baseInput.current?.focus();
+  }, [focusRequest]);
   const serverConfig = endpointOf(card);
   const [localConfig, setLocalConfig] = useState<ProxyConfig | null>(null);
   // Reset optimistic config once the live snapshot delivers a fresh card body.
@@ -101,8 +115,9 @@ export function EndpointEditor({ card, graph, viewer, now, endpoints, gateOption
   // Card `control` decides whether the form is editable; reading the key gates saving so picking a card whose key the
   // viewer may not read never locks them out of choosing another card or turning the API key off.
   const gate = worstGate([cardGate, ...(storeGate === null ? [] : [storeGate])]);
-  const editable = cardGate.kind !== "deny" && !saving;
-  const canSave = gate.kind !== "deny" && !saving;
+  const routeProblem = proxySetupProblem(card);
+  const editable = cardGate.kind !== "deny" && !saving && !routeProblem;
+  const canSave = editable && gate.kind !== "deny";
   const problems = formProblems(form);
   const ready = canSave && touched && Object.keys(problems).length === 0;
   const shown = (field: keyof typeof problems) => (touched ? (problems[field] ?? null) : null);
@@ -116,6 +131,7 @@ export function EndpointEditor({ card, graph, viewer, now, endpoints, gateOption
     edit({ headers: form.headers.map((row, at) => (at === index ? { ...row, ...patch } : row)) });
 
   const save = async () => {
+    if (!ready) return;
     setSaving(true);
     setAlert(null);
     try {
@@ -138,7 +154,7 @@ export function EndpointEditor({ card, graph, viewer, now, endpoints, gateOption
     config?.grantedBy === undefined ? undefined : graph.members.get(config.grantedBy as MemberId);
 
   return (
-    <section className="ep" aria-label={`Proxy ${card.id}`}>
+    <section className="ep" aria-label={`Proxy ${cardFace(card).title}`}>
       <div className="ep-group">
         <div className="ep-head">
           <Icon name="plug" />
@@ -173,6 +189,7 @@ export function EndpointEditor({ card, graph, viewer, now, endpoints, gateOption
           <span className="grow" />
           <GateTag gate={gate} />
         </div>
+        {routeProblem && <p role="alert">{routeProblem}</p>}
         {cardGate.kind === "deny" && (
           <p className="muted">{gateSentence(cardGate)} Only control on the card changes it.</p>
         )}
@@ -185,6 +202,7 @@ export function EndpointEditor({ card, graph, viewer, now, endpoints, gateOption
         )}
         <Field
           label="Base URL"
+          ref={baseInput}
           className="mono"
           value={form.baseUrl}
           placeholder="https://api.example.com/v1"

@@ -139,7 +139,6 @@ describe("PluginsPanel", () => {
     const nas = screen.getByRole("group", { name: "Machine nas" });
     expect(within(nas).getByText("LEGACY")).toBeTruthy();
     expect(within(nas).getByText("This machine loaded no plugin.")).toBeTruthy();
-    expect(document.body.querySelectorAll("[title], select")).toHaveLength(0);
   });
 
   it("says so when no machine joined, and reads again on Refresh", async () => {

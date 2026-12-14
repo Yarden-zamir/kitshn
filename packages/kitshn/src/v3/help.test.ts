@@ -116,7 +116,12 @@ describe("kitshn --help", () => {
     // The daemon binary adds --as-machine, and shows both commands of a shared name.
     expect(commandHelp("vault", "daemon")).toContain("--as-machine");
     expect(commandHelp("ssh", "daemon")).toContain("kitshn ssh install");
-    expect(commandHelp("ssh", "app")).not.toContain("ssh install");
+    expect(commandHelp("ssh", "daemon")).toContain(
+      "use --data with the full path to the daemon user’s data folder",
+    );
+    const ssh = commandHelp("ssh", "app")!;
+    expect(ssh).not.toContain("ssh install");
+    expect(ssh).toContain("Both user@machine and --user reject other accounts and root.");
     expect(commandHelp("status", "app")).toBeNull();
   });
 });

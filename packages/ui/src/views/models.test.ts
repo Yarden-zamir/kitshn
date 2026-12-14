@@ -19,7 +19,7 @@ import { demoGraph } from "../rooms/demo.ts";
 import { causeOf, recoveryOf } from "./activity.ts";
 import { healthIssues, type HealthInput } from "./health.ts";
 import { releaseRows, releaseStanding, siteRecoveryCommand } from "./releases.ts";
-import { responsibilityFor, responsibilityText } from "./responsibility.ts";
+import { responsibilityFor } from "./responsibility.ts";
 
 const NOW = Date.UTC(2026, 11, 1, 12);
 const M = (id: string) => id as MemberId;
@@ -81,7 +81,7 @@ describe("responsibilityFor", () => {
     expect(minecraft.viewerCan).toBe(true);
     const riffle = responsibilityFor(graph, cardTarget(C("riffle")), M("sam"), NOW, true);
     expect(riffle.viewerCan).toBe(false);
-    expect(responsibilityText(riffle)).toBe("you controls it: ask them.");
+    expect(riffle.people.map((member) => member.name)).toEqual(["you"]);
   });
 
   it("drops a control Wire once it ends", () => {
@@ -102,15 +102,29 @@ describe("recoveryOf", () => {
     expect(recoveryOf(change({ undoneBy: "c2" })).kind).toBe("undone");
     expect(recoveryOf(job({ kind: "deploy", state: "failed" }))).toMatchObject({
       kind: "compensatable",
-      label: "Roll back or redeploy",
+      label: "Check release",
+    });
+    expect(recoveryOf(job({ kind: "deploy", state: "lost" }))).toMatchObject({
+      label: "Outcome unknown",
+      tone: "warning",
     });
     expect(recoveryOf(job({ kind: "exec.run", state: "failed" })).kind).toBe("irreversible");
     expect(recoveryOf(job({ kind: "exec.run", state: "lost" })).label).toBe("Outcome unknown");
     expect(recoveryOf(job({ kind: "teardown", state: "succeeded" })).kind).toBe("irreversible");
   });
 
+  it("uses the same caller as the map, or the recorded name outside the visible graph", () => {
+    const { graph } = demo();
+    const run = job({ kind: "exec.run", state: "succeeded", caller: M("ops-bot"), callerName: "ops-bot" });
+    expect(causeOf(run, graph)).toBe("ops bot started it");
+    expect(causeOf(change({ actorId: "gone", actorName: "Former owner" }), graph)).toBe(
+      "Former owner changed the map",
+    );
+  });
+
   it("names the Ask that an approved change came from", () => {
     const item = change({
+      actorId: "dana",
       actorName: "dana",
       linkedAsk: {
         askId: "a1",
@@ -122,7 +136,7 @@ describe("recoveryOf", () => {
         duration: "once",
       },
     });
-    expect(causeOf(item)).toBe("dana approved sam's Ask: “tidy up”");
+    expect(causeOf(item, demo().graph)).toBe("dana approved sam's Ask: “tidy up”");
   });
 });
 
@@ -162,15 +176,16 @@ describe("releaseStanding", () => {
     expect(rows[0]?.card.id).toBe("riffle");
     const standing = releaseStanding(riffle);
     expect(standing.kind).toBe("failed");
-    expect(standing.text).toBe(
-      `The last deploy failed. The last reported release is ${riffle.deploy?.activeRelease}.`,
-    );
+    expect(riffle.deploy?.activeRelease).toBeTruthy();
+    expect(releaseStanding({ ...riffle, lastJob: job({ kind: "deploy", state: "lost" }) })).toMatchObject({
+      tone: "warning",
+      text: "The outcome is unknown. Check which version serves traffic before you retry.",
+    });
+    expect(standing.text).toBe("Check the app and its logs. Fix the cause before you retry.");
     const notes = releaseRows(graph, [job({ kind: "deploy", state: "failed", cardId: C("notes") })], {}).find(
       (row) => row.card.id === "notes",
     )!;
-    expect(releaseStanding(notes).text).toBe(
-      "The last deploy failed. kitshn has no release record, so what runs is unknown.",
-    );
+    expect(releaseStanding(notes).text).toBe("No release on record. " + standing.text);
   });
 
   it("says whose answer a waiting deploy needs", () => {

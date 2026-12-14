@@ -15,6 +15,7 @@ import {
   showValue,
   isZoneCard,
   isValueReadOp,
+  secretReadOp,
   SECRETS_READ_ALL,
   VALUES_READ_ALL,
   type Target,
@@ -48,7 +49,7 @@ import {
 import { Schema } from "effect";
 import * as store from "../db/store.ts";
 import { automaticMemberships } from "../db/schema.ts";
-import { cardTitle, nameOf } from "./graph.ts";
+import { cardTitle, nameOf, reviewMember } from "./graph.ts";
 import { PluginError } from "../plugins/contract.ts";
 import { matchingPlaces, runOnText, type PlaceCandidate, type PlaceRuntimeInfo } from "./placement.ts";
 import { SuggestedWireView, cardRooms } from "./suggest.ts";
@@ -74,7 +75,7 @@ export const RequirementSchema = Schema.Union([
   }),
 ]);
 
-/** A card that `deploy.ensure_card` moves to a site, as its Ask names it. */
+/** A card that `release.deploy` moves to a Site. */
 const TransitionSchema = Schema.Struct({
   from: Schema.Literals(["cf-worker", "compose"]),
   fromPlaceId: Schema.NullOr(Schema.String),
@@ -404,8 +405,9 @@ export function askView(ask: store.Ask, graph: Graph, now: number, options?: Ask
       if (!(error instanceof MissingError)) throw error;
     }
   }
+  const decision = decisionDetails(graph, ask, spec, viewer, now);
   return {
-    ...decisionDetails(graph, ask, spec, viewer, now),
+    ...decision,
     review: viewer !== undefined && viewer !== ask.caller ? displayReview(graph, ask, spec, now) : null,
     oneUse: spec.oneUse === true,
     id: ask.id,
@@ -446,7 +448,7 @@ export function askView(ask: store.Ask, graph: Graph, now: number, options?: Ask
     placeRunsOn: spec.placeCriteria === undefined ? null : runOnText(spec.placeCriteria.runsOn),
     choices,
     chosenPlaceId: spec.answer?.choice ?? null,
-    deploy: spec.deploy === undefined ? null : deployView(spec.deploy, ask, graph, now, options?.viewer),
+    deploy: deployView(spec, ask, graph, now, viewer, decision.effects.length > 0),
     answeredBy: spec.answer?.by ?? null,
     answeredByName: spec.answer === null ? null : nameOf(graph, spec.answer.by),
     chosenDuration: spec.answer?.duration ?? null,
@@ -457,16 +459,19 @@ export function askView(ask: store.Ask, graph: Graph, now: number, options?: Ask
 }
 
 /**
- * The first-deploy part of an Ask for the Approval UI. The Rooms and Members that the approver may pick for its own
+ * The deploy part of an Ask for the Approval UI. The Rooms and Members that the approver may pick for its own
  * Wires go only to a viewer who is not the caller, so a repo that asks learns no names of the map.
  */
 function deployView(
-  deploy: NonNullable<AskSpec["deploy"]>,
+  spec: AskSpec,
   ask: store.Ask,
   graph: Graph,
   now: number,
   viewer: MemberId | undefined,
+  showEffects: boolean,
 ) {
+  const { deploy } = spec;
+  if (!deploy) return null;
   const approver = viewer !== undefined && viewer !== ask.caller;
   const controls = (roomId: RoomId) =>
     viewer !== undefined &&
@@ -491,13 +496,9 @@ function deployView(
     transition:
       deploy.transition === undefined
         ? null
-        : {
-            ...deploy.transition,
-            fromPlaceName: placeTitle(graph, deploy.transition.fromPlaceId),
-            toPlaceName: placeTitle(graph, deploy.transition.toPlaceId),
-          },
-    approvedWires: approver && ask.state === "approved" ? (decodeSpec(ask.spec).answer?.wires ?? null) : null,
-    approvedRoom: ask.state === "pending" ? null : (decodeSpec(ask.spec).answer?.room ?? null),
+        : transitionView(graph, deploy.transition, spec.requirements, showEffects),
+    approvedWires: approver && ask.state === "approved" ? (spec.answer?.wires ?? null) : null,
+    approvedRoom: ask.state === "pending" ? null : (spec.answer?.room ?? null),
     inherited: approver && controls(KITSHN_ROOM_ID) ? inheritedAccess(graph, KITSHN_ROOM_ID, now) : [],
     rooms: approver
       ? cardRooms(graph).map((room) => {
@@ -518,6 +519,38 @@ function deployView(
           verifier: member.kind === "leaf" ? member.verifier : null,
         }))
       : [],
+  };
+}
+
+/** The retirement identifies the card even when only the Room or another card needs approval. */
+function transitionView(
+  graph: Graph,
+  move: typeof TransitionSchema.Type,
+  requirements: readonly Requirement[],
+  showEffects: boolean,
+) {
+  const card = requirements.find((need) => need.op === "cf-app.teardown" || need.op === "compose.remove");
+  if (card?.targetKind !== "card") throw new Error("Site move has no predecessor card");
+  const additionalEffects = new Set<string>();
+  if (showEffects) {
+    const read = secretReadOp("");
+    for (const need of requirements) {
+      const name = title(graph, need);
+      const target =
+        name === need.targetId ? showValue(name) : `${showValue(name)} (${showValue(need.targetId)})`;
+      if (need.level === "use") additionalEffects.add(`Use ${target}`);
+      else if (need.op === "site.configure") additionalEffects.add("Replace Active Site config");
+      else if (need.op?.startsWith(read))
+        additionalEffects.add(`Read secret ${need.op.slice(read.length)} from ${target}`);
+    }
+  }
+  return {
+    ...move,
+    cardId: card.targetId,
+    cardName: showEffects ? title(graph, card) : card.targetId,
+    additionalEffects: [...additionalEffects],
+    fromPlaceName: placeTitle(graph, move.fromPlaceId),
+    toPlaceName: placeTitle(graph, move.toPlaceId),
   };
 }
 
@@ -609,7 +642,7 @@ function membershipContext(graph: Graph, subjects: readonly string[], now: numbe
     }
   for (const id of ids) for (const parent of parents.get(id) ?? []) ids.add(parent);
   return {
-    members: [...ids].map((id) => graph.members.get(id as MemberId)),
+    members: [...ids].map((id) => reviewMember(graph.members.get(id as MemberId))),
     wires: [...graph.wires.values()].filter(
       (wire) => isActive(wire, now) && (ids.has(wire.who) || (wire.asks !== null && ids.has(wire.asks))),
     ),
@@ -736,13 +769,13 @@ export function reviewKey(
   const members = subjects.map((id) => [
     id,
     graph.members.get(id as MemberId)?.kind,
-    [...(graph.leavesOf.get(id as MemberId) ?? [])].map((leaf) => graph.members.get(leaf)),
+    [...(graph.leavesOf.get(id as MemberId) ?? [])].map((leaf) => reviewMember(graph.members.get(leaf))),
   ]);
   const newRoom = answer?.room && "create" in answer.room ? answer.room.create : null;
   const conflict =
     newRoom && [...graph.rooms.values()].find((room) => room.name.toLowerCase() === newRoom.toLowerCase());
   return fingerprint(ask.argsHash, {
-    caller: graph.members.get(ask.caller as MemberId),
+    caller: reviewMember(graph.members.get(ask.caller as MemberId)),
     approver: ask.approver,
     targets,
     members,
@@ -756,7 +789,7 @@ export function reviewKey(
     effects: spec.effects,
     deploy: spec.deploy,
     conflict,
-    approverLeaf: answer ? graph.members.get(answer.by as MemberId) : null,
+    approverLeaf: answer ? reviewMember(graph.members.get(answer.by as MemberId)) : null,
     approved: answer ? [answer.choice, answer.room, answer.wires] : null,
   });
 }
@@ -768,7 +801,7 @@ export function displayReview(graph: Graph, ask: store.Ask, spec: AskSpec, now: 
   return fingerprint(ask.argsHash, [
     base,
     [...graph.rooms.values()],
-    [...graph.members.values()],
+    [...graph.members.values()].map(reviewMember),
     [...graph.wires.values()].filter((wire) => wire.targetKind === "room" && isActive(wire, now)),
     [...graph.cards.values()].filter((card) => card.capabilities.place !== undefined),
   ]);
@@ -841,8 +874,6 @@ export function proposedEffects(graph: Graph, spec: AskSpec, now: number): strin
     effects.push(
       `${place ? label(graph, cardTarget(place)) : "No machine"} → ${label(graph, to)} on the next deploy`,
     );
-  } else if (spec.op === "member.set" || spec.op === "member.delete") {
-    for (const id of spec.subjects ?? []) effects.push(`Affected Member · ${showValue(nameOf(graph, id))}`);
   }
   if (spec.wire) {
     const wire = graph.wires.get(spec.wire as WireId);

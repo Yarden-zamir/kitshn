@@ -241,7 +241,7 @@ function ChangeBody({
   // An Undo happens now, so its diff reads the Wires as they are now: a timed Wire that ended counts as gone.
   const at = direction === "undo" ? now : detail.at;
   const access = changeDiff(graph, detail, direction, at);
-  const rows = fieldChanges(detail).filter((row) => row.fields.length > 0);
+  const rows = fieldChanges(detail, graph).filter((row) => row.fields.length > 0);
   return (
     <>
       {access !== null && (
@@ -263,8 +263,10 @@ function ChangeBody({
         <section className="history-section" aria-label="Changed fields">
           <span className="label">Changed fields</span>
           {rows.map((row) => (
-            <div key={row.label} className="field-diff">
-              <div className="field-diff-title mono">{row.label}</div>
+            <div key={`${row.id} ${row.label}`} className="field-diff">
+              <div className="field-diff-title">
+                {row.label} <CopyButton text={row.id} label={`Copy row ID ${row.id}`} />
+              </div>
               {row.fields.map((field) => (
                 <div key={field.field} className="field-diff-row">
                   <span className="field-diff-key mono">{field.field}</span>

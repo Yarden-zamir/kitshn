@@ -165,7 +165,7 @@ async function focusDana(page: Page) {
  */
 function tileOverlaps(): string[] {
   const PARTS =
-    ".tile-icon, .tile-name, .tile-sub, .tile-drift, .tile-job, .health-badge, .tier-mark, .wire-pill, .lens-public, .lens-pips, .lens-host, .pending-sticker, .dot";
+    ".tile-icon, .folder-mini, .folder-count, .tile-name, .tile-sub, .tile-drift, .tile-job, .health-badge, .tier-mark, .wire-pill, .lens-public, .lens-pips, .lens-host, .pending-sticker, .dot";
   const shown = (el: Element, tile: Element) => {
     let { left, top, right, bottom } = el.getBoundingClientRect();
     for (let up = el.parentElement; up !== null && up !== tile.parentElement; up = up.parentElement) {
@@ -189,6 +189,13 @@ function tileOverlaps(): string[] {
     };
     for (const el of tile.querySelectorAll(PARTS)) {
       const r = el.getBoundingClientRect();
+      if (
+        el instanceof HTMLElement &&
+        el.matches(".tile-name") &&
+        getComputedStyle(el).color !== "rgba(0, 0, 0, 0)" &&
+        el.clientHeight + 1 < parseFloat(getComputedStyle(el).lineHeight)
+      )
+        found.push(`${name(el)} clips its first line`);
       if (r.height > 0 && (r.top < inner.top - 0.5 || r.bottom > inner.bottom + 0.5))
         found.push(`${tile.getAttribute("data-card")}: ${name(el)} passes the tile border`);
     }
@@ -220,6 +227,33 @@ const map = (name: string, open: Check["open"]): Check => ({ name, path: "?demo=
 
 const CHECKS: readonly Check[] = [
   map("map", tilesApart),
+  map("folder-preview", async (page) => {
+    await page.evaluate(() => {
+      localStorage.setItem(
+        "kitshn-layout-demo",
+        JSON.stringify({ version: 1, slots: { "room:previews": { col: 0, row: 0, w: 3, h: 1 } } }),
+      );
+    });
+    try {
+      await page.reload();
+      await page.locator(".folder-slot-name").first().waitFor({ state: "attached" });
+    } finally {
+      await page.evaluate(() => localStorage.removeItem("kitshn-layout-demo"));
+    }
+    const folder = page.locator('.world [data-folder="previews"].s3x1');
+    await folder.focus();
+    // Focus restores the full labels even in Overview. The title bar must leave a whole line for each.
+    await folder.evaluate((tile) => {
+      const bottom = tile.querySelector(".tile-titlebar")!.getBoundingClientRect().top;
+      for (const label of tile.querySelectorAll<HTMLElement>(".folder-slot-name")) {
+        if (
+          label.clientHeight < Math.round(parseFloat(getComputedStyle(label).lineHeight)) ||
+          label.getBoundingClientRect().bottom > bottom
+        )
+          throw new Error(`Folder preview clips ${label.textContent}`);
+      }
+    });
+  }),
   map("palette", (page) => page.getByRole("button", { name: "Find" }).click()),
   map("inbox", (page) => page.getByRole("button", { name: /^Inbox/ }).click()),
   map("activity", async (page) => {
@@ -285,6 +319,17 @@ const CHECKS: readonly Check[] = [
     const panel = await openCard(page, "minecraft");
     await panel.locator(".wire-chip").first().click();
     await panel.locator(".wire-editor").scrollIntoViewIfNeeded();
+  }),
+  map("capability-picker", async (page) => {
+    const panel = await openCard(page, "riffle");
+    await panel.getByRole("button", { name: "+ Add capability" }).click();
+    await page.getByRole("dialog", { name: "Add capability" }).waitFor();
+  }),
+  map("capability-proxy", async (page) => {
+    const panel = await openCard(page, "secrets");
+    await panel.getByRole("button", { name: "+ Add capability" }).click();
+    await page.getByRole("button", { name: /^API proxy / }).click();
+    await panel.getByLabel("Base URL", { exact: true }).waitFor();
   }),
   map("card-riffle-add", async (page) => {
     const panel = await openCard(page, "riffle");
@@ -459,6 +504,11 @@ const CHECKS: readonly Check[] = [
     path: `ask/${id}?demo=1`,
     open: (page) => page.getByText(/^ASK \d+ OF \d+$/).waitFor(),
   })),
+  {
+    name: "ask-move-details",
+    path: "ask/ask-move-to-site?demo=1",
+    open: (page) => page.getByText("Command and permissions").click(),
+  },
   {
     name: "join",
     path: `join/device#code=${"0123456789abcdef".repeat(2)}`,

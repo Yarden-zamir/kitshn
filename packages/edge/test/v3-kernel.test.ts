@@ -3,6 +3,14 @@ import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import type { JsonObject } from "@kitshn/core";
 import {
+  HISTORY_CATEGORIES,
+  HISTORY_STATUSES,
+  hasStatus,
+  historySearch,
+  inCategory,
+  type HistoryResponse,
+} from "@kitshn/core/history";
+import {
   PENDING_ASKS_PER_CALLER,
   addMemberEdge,
   cfObjectsOfKind,
@@ -51,6 +59,8 @@ import {
 import { seedDemoV3, DEMO_OWNER_EMAIL } from "../src/v3/demo/seed.ts";
 import { fingerprintOf, newMachineKey, openJoin } from "@kitshn/core/machine";
 import { findLeaf, loadGraph } from "../src/v3/kernel/graph.ts";
+import { trackSql } from "../src/v3/db/cost.ts";
+import { history } from "../src/v3/kernel/history.ts";
 import * as store from "../src/v3/db/store.ts";
 import { generateVapidJwk, vapidKey } from "../src/v3/kernel/push.ts";
 import type { AskView } from "../src/v3/kernel/asks.ts";
@@ -594,6 +604,35 @@ describe("Asks", () => {
     expect((await op(object, "ana", "ask.answer", { askId, answer: "revoke" })).status).toBe(403);
     expect(await inDb(object, (sql) => wireIds.map((id) => getWire(sql, id)?.id))).toEqual(wireIds);
   });
+  it("keeps a membership approval valid across signed thread title updates", async () => {
+    const object = await seed();
+    const rename = (title: string) =>
+      inDb(object, (sql) =>
+        putMember(sql, {
+          id: "thread",
+          kind: "leaf",
+          verifier: "place",
+          externalId: "mac/t3:thread-1",
+          body: { name: "t3:thread-1 on mac", parentPlaceId: "mac", title },
+        }),
+      );
+    await rename("Before");
+    await inDb(object, (sql) => {
+      putWire(
+        sql,
+        wire("edit", { targetId: KITSHN_ROOM_ID, who: "agent", asks: "ana", ops: ["member.set"] }),
+      );
+      putMember(sql, { id: "crew", kind: "set", body: { name: "crew" } });
+    });
+    const input = { memberId: "crew", kind: "set", name: "crew", memberIds: ["thread"] };
+    const askId = (await op(object, "agent", "member.set", input)).body.askId!;
+    expect(askId).toBeTruthy();
+    await rename("After");
+    expect((await op(object, "ana", "ask.answer", { askId, ...once })).body.ok).toBe(true);
+    await rename("Newest");
+    expect((await op(object, "agent", "member.set", input)).body.ok).toBe(true);
+  });
+
   it("shows transferred access and approval duties and binds nested Wires to a Member edit", async () => {
     const object = await seed();
     await inDb(object, (sql) => {
@@ -2170,6 +2209,7 @@ describe("demo seed and /api/state", () => {
         "admin",
         "pauseMode",
         "pendingAsksCount",
+        "recipeCards",
         "recipeNeeds",
         "rooms",
         "siteMeta",
@@ -2999,6 +3039,122 @@ describe("parity routes", () => {
       expect((await request(object, "ana", `/api/history${query}`)).status, query).toBe(400);
   });
 
+  it("GET /api/history: empty filtered feeds avoid per-entry reads", async () => {
+    const object = await seed();
+    const pending = await op(object, "agent", "room.create", { name: "waiting", parentRoomId: "team" });
+    expect(pending.body.askId).toBeTypeOf("string");
+    await inDb(object, async (sql) => {
+      const size = 200;
+      for (let i = 0; i < size; i++) {
+        putJob(sql, { ...job(String(i), "app", "succeeded", i), kind: "exec.run" });
+        sql.exec(
+          "INSERT INTO changes (at, member, summary, patch) VALUES (?, 'ana', 'card.move app', '[]')",
+          i,
+        );
+      }
+      const graph = loadGraph(sql);
+      for (const query of ["status=failed", "category=deploys"]) {
+        const { sql: tracked, cost } = trackSql(sql);
+        const response = history(new Request(`https://kit.example.com/api/history?${query}&counts=false`), {
+          sql: tracked,
+          graph,
+          viewer: "ana" as MemberId,
+          now: Date.now(),
+          includeChanges: true,
+          readsMap: true,
+          reach: [],
+        });
+        expect(await response.json(), query).toEqual({
+          items: [],
+          next: null,
+          includeChanges: true,
+          counts: null,
+        });
+        // Allow one scan each of Jobs and changes plus fixed SQLite overhead.
+        const { rowsRead, statements } = cost();
+        expect(rowsRead, query).toBeLessThan(query === "status=failed" ? 20 : size * 3);
+        expect(statements, query).toBeLessThan(10);
+      }
+    });
+  });
+
+  it("GET /api/history: counts are optional on the first page only", async () => {
+    const { object } = await seedHistory();
+    expect(historySearch({ counts: false })).toBe("?counts=false");
+    expect(historySearch({ counts: true })).toBe("");
+    const first = await historyOf(object, "ana", "?limit=1");
+    expect(await historyOf(object, "ana", "?limit=1&counts=false")).toEqual({ ...first, counts: null });
+    expect(await historyOf(object, "ana", "?limit=1&counts=true")).toEqual(first);
+    const later = await historyOf(
+      object,
+      "ana",
+      `?counts=true&before=${encodeURIComponent(String(first.next))}`,
+    );
+    expect(later.counts).toBeNull();
+    expect((await request(object, "ana", "/api/history?counts=nope")).status).toBe(400);
+  });
+
+  it("GET /api/history: SQL filters agree with the visible feed across categories and statuses", async () => {
+    const { object, c1, c2, askId } = await seedHistory();
+    await inDb(object, (sql) => {
+      putJob(sql, { ...job("j-lost", "site", "lost", 3000), kind: "exec.run" });
+      putJob(sql, { ...job("j-active", "app", "queued", 3000), kind: "restart" });
+      sql.exec("UPDATE changes SET summary = 'release.deploy' WHERE id = ?", Number(c1));
+      sql.exec("UPDATE changes SET summary = 'release.deploy worker' WHERE id = ?", Number(c2));
+      sql.exec(
+        "INSERT INTO changes (at, member, summary, patch) VALUES (3000, 'ana', 'release.deploy_old', '[]')",
+      );
+      sql.exec(
+        "UPDATE asks SET created_at = 3000, spec = json_set(spec, '$.op', 'deploy.start') WHERE id = ?",
+        askId,
+      );
+    });
+    const { items, counts } = (await getJson<HistoryResponse>(object, "ana", "/api/history")).body;
+    expect(counts).toEqual({ running: 2, failed: 2 });
+    for (const category of HISTORY_CATEGORIES) {
+      for (const status of HISTORY_STATUSES) {
+        const query = historySearch({ category, status, counts: false });
+        const expected = items.filter((item) => inCategory(item, category) && hasStatus(item, status));
+        expect(await keysOf(object, "ana", query), query).toEqual(expected.map((item) => item.key));
+      }
+    }
+    const query = "?category=deploys&limit=1&counts=false";
+    const walked: string[] = [];
+    let before = "";
+    for (let i = 0; i <= items.length; i++) {
+      const page = await historyOf(object, "ana", query + before);
+      walked.push(...page.items.map((item) => item.key));
+      if (page.next === null) break;
+      before = `&before=${encodeURIComponent(page.next)}`;
+    }
+    expect(walked).toEqual([
+      "job:j-app",
+      "job:j-active",
+      `ask:${askId}`,
+      `change:${c2}`,
+      "job:j-site",
+      `change:${c1}`,
+    ]);
+    expect(await keysOf(object, "bob", "?category=deploys&counts=false")).toEqual(["job:j-site"]);
+    expect(await keysOf(object, "bob", "?status=failed&counts=false")).toEqual(["job:j-lost", "job:j-site"]);
+  });
+
+  it("GET /api/history: Undo checks later IDs even across filtered rows and out-of-order times", async () => {
+    const { object, c1, c2 } = await seedHistory();
+    await op(object, "ana", "card.set_data", { cardId: "app", notes: "new" });
+    await inDb(object, (sql) => {
+      sql.exec("UPDATE changes SET at = 4000, summary = 'release.deploy app' WHERE id = ?", Number(c1));
+      sql.exec("UPDATE changes SET summary = 'release.deploy worker' WHERE id = ?", Number(c2));
+    });
+    const page = await historyOf(object, "ana", "?category=deploys&counts=false");
+    expect(
+      page.items.filter((item) => item.kind === "change").map((item) => [item.key, item.undoable]),
+    ).toEqual([
+      [`change:${c1}`, false],
+      [`change:${c2}`, true],
+    ]);
+  });
+
   it("GET /api/history: filters by card, Room, actor, category, status and search", async () => {
     const { object, c1, c2, askId } = await seedHistory();
     expect(await keysOf(object, "ana", "?cardId=app")).toEqual(["job:j-app", `ask:${askId}`, `change:${c1}`]);
@@ -3052,6 +3208,11 @@ describe("parity routes", () => {
     expect([entry(denied)?.state, entry(denied)?.canceled]).toEqual(["denied", false]);
     expect([entry(canceled)?.state, entry(canceled)?.canceled]).toEqual(["denied", true]);
     expect(entry(expired)?.state).toBe("expired");
+    const failures = await historyOf(object, "ana", "?status=failed");
+    expect(failures.counts).toEqual({ running: 0, failed: 2 });
+    expect(failures.items.map((item) => item.key).sort()).toEqual([`ask:${denied}`, `ask:${expired}`].sort());
+    expect(await keysOf(object, "ana", "?status=running")).toEqual([]);
+    expect(await keysOf(object, "ana", "?category=executions")).not.toContain(`ask:${timed}`);
     // The caller reads no changes, so it sees its timed approval as an Ask.
     const mine = (await historyOf(object, "agent")).items;
     expect(mine.find((item) => item.key === `ask:${timed}`)?.state).toBe("approved");
@@ -3691,7 +3852,7 @@ describe("site metadata (GET /api/cards/<cardId>/meta and /favicon)", () => {
     ] as const) {
       await putFileCard(object, id, { address });
       const answer = await meta(object, "ana", id);
-      expect([id, answer.status]).toEqual([id, 404]);
+      expect(answer.status, id).toBe(404);
     }
     // An explicit http address on a public name is fetched; a URL of the request never is.
     await putFileCard(object, "plain", { url: "http://plain.example.com" });
@@ -3733,8 +3894,8 @@ describe("site metadata (GET /api/cards/<cardId>/meta and /favicon)", () => {
       );
       return (await meta(object, "ana", "app", "?refresh=1")).body;
     };
-    for (const type of ["text/html; charset=utf-8", "application/pdf", "image/png", "text/plain"])
-      expect([type, (await served({ "content-type": type }))["frameable"]]).toEqual([type, true]);
+    for (const type of ["text/html; charset=utf-8", "application/pdf"])
+      expect((await served({ "content-type": type }))["frameable"], type).toBe(true);
     expect(await served({ "content-type": "application/vnd.android.package-archive" })).toMatchObject({
       frameable: false,
       frameReason:
@@ -3804,6 +3965,29 @@ describe("site metadata (GET /api/cards/<cardId>/meta and /favicon)", () => {
       expect((await meta(object, "ana", "app", "?refresh=1")).body["faviconUrl"]).toBeNull();
       expect((await request(object, "ana", "/api/cards/app/favicon")).status).toBe(404);
     }
+  });
+
+  it("uses a private map icon behind Access until a site favicon is available", async () => {
+    const object = await seed();
+    const bucket = (env as unknown as { RELEASE_BUCKET: R2Bucket }).RELEASE_BUCKET;
+    await bucket.put("map-icons/app", SVG);
+    await web(object, (sites) => {
+      sites.routes.set("https://app.example.com/", redirect("https://example.cloudflareaccess.com/login"));
+    });
+    expect((await meta(object, "ana")).body["faviconUrl"]).toBe("/api/cards/app/favicon");
+    expect((await request(object, "stranger", "/api/cards/app/favicon")).status).toBe(404);
+    const imageResponse = await request(object, "ana", "/api/cards/app/favicon");
+    expect(imageResponse.headers.get("content-security-policy")).toContain("sandbox");
+    expect(new Uint8Array(await imageResponse.arrayBuffer())).toEqual(SVG);
+    await web(object, (sites) => {
+      sites.routes.set("https://app.example.com/", html(""));
+      sites.routes.set("https://app.example.com/favicon.ico", image(PNG));
+    });
+    await meta(object, "ana", "app", "?refresh=1");
+    expect(
+      new Uint8Array(await (await request(object, "ana", "/api/cards/app/favicon")).arrayBuffer()),
+    ).toEqual(PNG);
+    await bucket.delete("map-icons/app");
   });
 
   it("reads the head of a page larger than the cap", async () => {

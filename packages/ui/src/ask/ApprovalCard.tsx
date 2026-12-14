@@ -304,8 +304,8 @@ export function ApprovalCard({
   const intro = (
     <>
       <AskDoes ask={ask} />
-      <AskSays ask={ask} />
       <AskWho ask={ask} />
+      <AskSays ask={ask} />
     </>
   );
 

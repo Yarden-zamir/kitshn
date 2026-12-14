@@ -1,6 +1,6 @@
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   EVERYONE_MEMBER_ID,
   KITSHN_ROOM_ID,
@@ -11,7 +11,12 @@ import {
   everyoneViews,
   type CardId,
 } from "@kitshn/core/client";
+import { sampleSql, trackSql } from "../src/v3/db/cost.ts";
+import { hasDailyBackupCards } from "../src/v3/kernel/backup.ts";
 import { loadGraph } from "../src/v3/kernel/graph.ts";
+import { cardAccess } from "../src/v3/kernel/connect.ts";
+import { SIGNED_OUT_KEY } from "../src/v3/kernel/content.ts";
+import { MachineAccess } from "../src/v3/kernel/machine-access.ts";
 import { visibleReleases } from "../src/v3/kernel/state.ts";
 import { TABLES, V3_SCHEMA_VERSION, migrateV3 } from "../src/v3/db/schema.ts";
 import {
@@ -157,29 +162,71 @@ const wire = (id: string, overrides: Partial<Wire> = {}): Wire => ({
   ...overrides,
 });
 
+it("samples consumed rows and UTF-8 response size without logging request or response data", () =>
+  withDb(async (sql) => {
+    const random = vi.spyOn(Math, "random").mockReturnValueOnce(0).mockReturnValueOnce(1);
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      const data = { name: "private 🌱" };
+      const read = () =>
+        sampleSql(sql, "map", (db, json) => {
+          expect(db.exec("SELECT ? AS name FROM rooms LIMIT 2", data.name).toArray()).toHaveLength(2);
+          return json(data);
+        });
+      const sampled = read();
+      const plain = read();
+      expect(await sampled.text()).toEqual(await plain.text());
+      expect(sampled.headers.get("content-type")).toBe(plain.headers.get("content-type"));
+      expect(log.mock.calls).toEqual([
+        [
+          {
+            event: "kitshn-sql",
+            operation: "map",
+            statements: 1,
+            rowsRead: 2,
+            rowsWritten: 0,
+            truncated: false,
+            responseBytes: new TextEncoder().encode(JSON.stringify(data)).length,
+          },
+        ],
+      ]);
+    } finally {
+      random.mockRestore();
+      log.mockRestore();
+    }
+  }));
+
+it("plans backups only for placed Compose cards outside previews and stops at the first match", () =>
+  withDb((sql) => {
+    expect(hasDailyBackupCards(sql)).toBe(false);
+    putCard(sql, fixture("host", { capabilities: { place: { kind: "machine" } } }));
+    putCard(sql, fixture("site", { placeId: "host", capabilities: { workload: { driver: "site" } } }));
+    const capabilities = { workload: { driver: "compose" } };
+    putCard(sql, fixture("unplaced", { capabilities }));
+    putCard(
+      sql,
+      fixture("preview", {
+        placeId: "host",
+        capabilities,
+        links: [{ relation: "preview_of", toCardId: "unplaced", config: {} }],
+      }),
+    );
+    expect(hasDailyBackupCards(sql)).toBe(false);
+    for (let i = 0; i < 40; i++) putCard(sql, fixture("app" + i, { placeId: "host", capabilities }));
+    const measured = trackSql(sql);
+    expect(hasDailyBackupCards(measured.sql)).toBe(true);
+    expect(measured.cost().rowsRead).toBeLessThan(20);
+  }));
+
 it("reads a graph in a fixed number of queries as the map grows", () =>
   withDb((sql) => {
     const measure = () => {
-      let reads = 0;
-      const cursors: SqlStorageCursor<Record<string, SqlStorageValue>>[] = [];
-      const tracked = new Proxy(sql, {
-        get(target, key) {
-          if (key === "exec")
-            return (statement: string, ...args: SqlStorageValue[]) => {
-              reads++;
-              const cursor = target.exec(statement, ...args);
-              cursors.push(cursor);
-              return cursor;
-            };
-          return Reflect.get(target, key, target);
-        },
-      });
+      const { sql: tracked, cost } = trackSql(sql);
       const graph = loadGraph(tracked);
-      const coldReads = reads;
-      const rows = () => cursors.reduce((sum, c) => sum + c.rowsRead, 0);
-      const coldRows = rows();
+      const { statements: coldReads, rowsRead: coldRows } = cost();
       for (let i = 0; i < 100; i++) expect(loadGraph(tracked)).toBe(graph);
-      const hotRows = rows() - coldRows;
+      expect(cost().truncated).toBe(false);
+      const hotRows = cost().rowsRead - coldRows;
       expect(hotRows).toBeLessThanOrEqual(200);
       return { reads: coldReads, graph, coldRows, hotRows };
     };
@@ -233,6 +280,47 @@ it("reuses the graph without retaining a rolled-back grant or skipping a cascade
   }));
 
 describe("migrateV3", () => {
+  it("indexes existing Undo links, failures and terminal deliveries without scanning unrelated rows", () =>
+    withDbAt(16, (sql, storage) => {
+      putMember(sql, leaf("ana"));
+      sql.exec(
+        "INSERT INTO event_subscriptions(id,owner,event_type,subject_kind,subject_id,spec,created_at,updated_at) VALUES ('sub','ana','job.ended','card','app','{}',1,1)",
+      );
+      const seq = "WITH RECURSIVE seq(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM seq WHERE x<100) ";
+      sql.exec(
+        seq +
+          "INSERT INTO jobs(id,kind,caller,state,created_at) SELECT 'j'||x,'exec.run','ana',CASE x WHEN 1 THEN 'failed' WHEN 2 THEN 'lost' ELSE 'succeeded' END,x FROM seq",
+      );
+      sql.exec(
+        seq +
+          "INSERT INTO changes(id,at,member,summary,patch,undoes) SELECT x,x,'ana','demo','[]',CASE WHEN x=2 THEN 1 END FROM seq",
+      );
+      sql.exec(
+        seq +
+          "INSERT INTO deliveries(id,subscription_id,event_source,event_id,event,state,created_at,updated_at,next_at) SELECT 'd'||x,'sub','demo','id'||x,'{}',CASE WHEN x=1 THEN 'pending' ELSE 'succeeded' END,1,x,CASE WHEN x=1 THEN x END FROM seq",
+      );
+      migrateV3(storage);
+      const measured = trackSql(sql);
+      const db = measured.sql;
+      expect(db.exec("SELECT id FROM changes WHERE undoes = ?", 1).toArray()).toEqual([{ id: 2 }]);
+      expect(
+        db
+          .exec(
+            "SELECT id FROM jobs WHERE state='failed' AND created_at > ? ORDER BY created_at DESC,id LIMIT 10",
+            0,
+          )
+          .toArray(),
+      ).toEqual([{ id: "j1" }]);
+      expect(
+        db
+          .exec(
+            "SELECT id FROM deliveries WHERE state NOT IN ('pending','leased') AND updated_at < ? LIMIT 250",
+            3,
+          )
+          .toArray(),
+      ).toEqual([{ id: "d2" }]);
+      expect(measured.cost().rowsRead).toBeLessThan(30);
+    }));
   it("creates every table once, records its version, and turns foreign keys on", () =>
     withDb((sql, storage) => {
       expect(migrateV3(storage)).toBe(V3_SCHEMA_VERSION);
@@ -393,7 +481,7 @@ describe("migrateV3", () => {
           .map((row) => row.name)
           .filter((name) => !name.startsWith("sqlite_"))
           .toSorted(),
-      ).toEqual(["jobs_created_at", "jobs_place_state", "live_session_jobs"]);
+      ).toEqual(["jobs_created_at", "jobs_failed", "jobs_place_state", "live_session_jobs"]);
       // A second start does nothing.
       expect(migrateV3(storage)).toBe(V3_SCHEMA_VERSION);
       expect(getJob(sql, "j2")?.state).toBe("lost");
@@ -611,7 +699,7 @@ describe("migrateV3", () => {
           .map((row) => row.name)
           .filter((name) => !name.startsWith("sqlite_"))
           .toSorted(),
-      ).toEqual(["jobs_created_at", "jobs_place_state", "live_session_jobs"]);
+      ).toEqual(["jobs_created_at", "jobs_failed", "jobs_place_state", "live_session_jobs"]);
     }));
 
   it("takes a version 5 store to version 6: members keep every row and take the identity flag", () =>
@@ -1394,3 +1482,274 @@ describe("state export", () => {
       expect(getCard(sql, "store")).toEqual(card("store", "team"));
     }));
 });
+
+it("issues path rules only for a current host with unambiguous Access applications", () =>
+  withDb(async (sql) => {
+    putCard(sql, fixture("host", { capabilities: { place: { kind: "machine" } } }));
+    putCard(sql, fixture("web", { placeId: "host", capabilities: { workload: { driver: "local-port" } } }));
+    const domain = "web.example.com";
+    const host = {
+      type: "self_hosted",
+      id: "app",
+      aud: "aud",
+      name: "kitshn " + domain,
+      domain,
+      policies: [{ decision: "allow" }, { decision: "non_identity" }],
+    };
+    const row = {
+      kind: "access_app",
+      key: "web:" + domain,
+      desired: { domain, policyKeys: ["web:people", "web:tokens"] },
+      applied: { id: host.id, aud: host.aud, revoke: false, body: { domain, policies: [] } },
+      error: null,
+      retryAt: null,
+    };
+    store.putCfObject(sql, row);
+    const bypass = { decision: "bypass", include: [{ everyone: {} }], require: [], exclude: [] };
+    const files = {
+      ...host,
+      id: "static",
+      name: "App files",
+      aud: "static-aud",
+      domain: domain + "/assets/*",
+      self_hosted_domains: [domain + "/assets/*", domain + "/favicon.ico", "other.example.com/icon"],
+      policies: [bypass],
+    };
+    const guest = {
+      ...host,
+      id: "guest",
+      name: "Guest",
+      aud: "guest-aud",
+      domain: domain + "/guest",
+      self_hosted_domains: [domain + "/api/guest/*"],
+      policies: [{ decision: "allow" }],
+    };
+    let live: unknown[] = [host, files, guest];
+    const restart = () =>
+      new MachineAccess(
+        sql,
+        async () => live,
+        () => {},
+      );
+    let proofs = restart();
+    const read = (now = NOW) => cardAccess(sql, loadGraph(sql), "host" as CardId, now, proofs)[0]!;
+    const stale = {
+      ...row,
+      key: "web:old.example.com",
+      error: "pending",
+      applied: { ...row.applied, aud: guest.aud },
+    };
+    store.putCfObject(sql, stale);
+    const ordinary = { cardId: "web", audiences: [{ aud: host.aud, passkey: false }] };
+    expect(read()).toEqual(ordinary);
+    await proofs.pending;
+    expect(read()).toEqual(ordinary);
+    // Keep the conflicting row through a provider failure and a complete list
+    // with no guest app. Neither observation proves a host-wide binding.
+    for (const listing of [[], [host]]) {
+      live = listing;
+      proofs.graphChanged();
+      read();
+      await proofs.pending;
+      expect(read()).toEqual(ordinary);
+    }
+    const old = "old.example.com";
+    const restored = { ...host, id: guest.id, aud: guest.aud, domain: old, name: "kitshn " + old };
+    store.putCfObject(sql, {
+      ...row,
+      key: stale.key,
+      desired: { ...row.desired, domain: old },
+      applied: { ...row.applied, id: restored.id, aud: restored.aud, body: { domain: old, policies: [] } },
+    });
+    // A restart forgets positive observations, never the scope restriction.
+    proofs = restart();
+    expect(read()).toEqual(ordinary);
+    await proofs.pending;
+    expect(read()).toEqual(ordinary);
+    for (const candidate of [
+      { ...restored, id: "wrong" },
+      { ...restored, self_hosted_domains: [old + "/guest"] },
+      restored,
+    ]) {
+      live = [host, candidate];
+      proofs.graphChanged();
+      read();
+      await proofs.pending;
+      expect(read().audiences).toEqual(
+        candidate === restored
+          ? [...ordinary.audiences, { aud: guest.aud, passkey: false }]
+          : ordinary.audiences,
+      );
+    }
+    store.deleteCfObject(sql, stale.kind, stale.key);
+    live = [host, files, guest];
+    proofs.graphChanged();
+    read();
+    await proofs.pending;
+    expect(read()).toEqual({
+      cardId: "web",
+      audiences: [{ aud: "aud", passkey: false }],
+      paths: [
+        { hostname: domain, path: "/favicon.ico", aud: null },
+        { hostname: domain, path: "/api/guest/*", aud: "guest-aud" },
+        { hostname: domain, path: "/assets/*", aud: null },
+        { hostname: domain, path: "/guest", aud: "guest-aud" },
+      ],
+    });
+    expect(proofs.expiresAt).toBe(NOW + 120000);
+
+    for (const changed of [
+      { ...row, error: "pending" },
+      { ...row, applied: { ...row.applied, revoke: true } },
+      { ...row, applied: { ...row.applied, id: "replaced" } },
+    ]) {
+      store.putCfObject(sql, changed);
+      expect(read()?.paths).toBeUndefined();
+    }
+    store.putCfObject(sql, row);
+    live = [];
+    expect(read(NOW + 60000).paths).toHaveLength(4);
+    expect(read(NOW + 120000).paths).toBeUndefined();
+    await proofs.pending;
+    expect(read(NOW + 60000).paths).toBeUndefined();
+    for (const policy of [
+      { ...bypass, require: [{}] },
+      { ...bypass, exclude: [{}] },
+      { ...bypass, include: [{ ip: {} }] },
+      { decision: "bypass" },
+    ]) {
+      live = [host, { ...files, policies: [policy] }];
+      proofs.graphChanged();
+      read();
+      await proofs.pending;
+      expect(read().paths).toBeUndefined();
+    }
+    for (const extra of [
+      { ...guest, id: undefined, domain: domain + "/assets/private" },
+      { aud: files.aud },
+      { ...guest, aud: files.aud },
+      { ...guest, domain: files.domain },
+      { ...guest, domain: domain + "/*" },
+      { ...files, policies: [bypass, { decision: "allow" }] },
+    ]) {
+      live = [host, files, extra];
+      proofs.graphChanged();
+      read();
+      await proofs.pending;
+      expect(read().paths).toBeUndefined();
+    }
+  }));
+
+it("requires both the exact Cloudflare policy and an exclusively passkey-gated machine card", () =>
+  withDb(async (sql) => {
+    putMember(sql, { id: "ana", kind: "leaf", verifier: "person", externalId: "ana@example.com", body: {} });
+    putCard(sql, fixture("host", { capabilities: { place: { kind: "machine" } } }));
+    putCard(sql, fixture("local", { placeId: "host", capabilities: { workload: { driver: "local-port" } } }));
+    const who = wire("private", { targetKind: "card", targetId: "local", needsPasskey: true });
+    putWire(sql, who);
+    const domain = "local.example.com";
+    const applied = { id: "app", aud: "aud", revoke: false, body: { domain, policies: [{ id: "policy" }] } };
+    const row = {
+      kind: "access_app",
+      key: "local:" + domain,
+      desired: { domain, policyKeys: ["local:people-passkey"] },
+      applied,
+      error: null,
+      retryAt: null,
+    };
+    store.putCfObject(sql, row);
+    const policy = {
+      id: "policy",
+      name: "kitshn local people-passkey",
+      decision: "allow",
+      updated_at: new Date(NOW - 3000).toISOString(),
+      mfa_config: { mfa_disabled: false, allowed_authenticators: ["security_key"] },
+    };
+    const app = {
+      id: "app",
+      aud: "aud",
+      domain,
+      name: "kitshn " + domain,
+      updated_at: new Date(NOW - 5000).toISOString(),
+      policies: [policy],
+    };
+    let live: unknown = app;
+    let duplicate = false;
+    let calls = 0;
+    let pending: Promise<boolean> | undefined;
+    const proofs = new MachineAccess(
+      sql,
+      async () => {
+        calls++;
+        return duplicate ? [live, { aud: app.aud }] : [live];
+      },
+      (read) => {
+        pending = read;
+      },
+    );
+    const read = (at = NOW) =>
+      cardAccess(sql, loadGraph(sql), "host" as CardId, at, proofs)[0]?.audiences ?? [];
+    const plain = [{ aud: "aud", passkey: false }];
+    expect(read()).toEqual(plain);
+    expect(read()).toEqual(plain);
+    expect(calls).toBe(1);
+    await pending;
+    expect(read()).toEqual([{ ...plain[0], passkeyAfter: NOW / 1000 - 3, passkeyBefore: NOW / 1000 }]);
+    putCard(sql, fixture("unrelated"));
+    proofs.graphChanged();
+    expect(read()[0]).toMatchObject({ passkeyBefore: NOW / 1000 });
+    await pending;
+    store.putMeta(sql, SIGNED_OUT_KEY, String(NOW - 1000));
+    expect(read()[0]).toMatchObject({ passkeyAfter: NOW / 1000 - 1 });
+    // A refresh cannot extend the old observation, even when the provider has drifted.
+    live = { ...app, policies: [policy, { decision: "allow" }] };
+    proofs.recheck(NOW + 2000);
+    expect(read(NOW + 2000)[0]).toMatchObject({ passkeyBefore: NOW / 1000 });
+    expect(read(NOW + 120000)).toEqual(plain);
+    await pending;
+    expect(read(NOW + 2000)).toEqual(plain);
+    live = app;
+    proofs.graphChanged();
+    read();
+    await pending;
+    putWire(sql, { ...who, needsPasskey: false });
+    expect(read()).toEqual(plain);
+    putWire(sql, who);
+    store.putCfObject(sql, { ...row, applied: { ...applied, revoke: true } });
+    expect(read()).toEqual([]);
+    store.putCfObject(sql, { ...row, error: "waiting" });
+    expect(read()).toEqual([]);
+    store.putCfObject(sql, row);
+    for (const current of [
+      { ...app, policies: [policy, { decision: "allow" }] },
+      { ...app, policies: [{ ...policy, decision: "bypass" }] },
+      { ...app, policies: [{ ...policy, id: "other" }] },
+      { ...app, policies: [{ ...policy, mfa_config: { ...policy.mfa_config, mfa_disabled: true } }] },
+      {
+        ...app,
+        policies: [{ ...policy, mfa_config: { mfa_disabled: false, allowed_authenticators: ["otp"] } }],
+      },
+      { ...app, updated_at: "unknown" },
+      { ...app, id: "other" },
+      { ...app, aud: "other" },
+      { ...app, domain: "other.example.com" },
+    ]) {
+      live = current;
+      proofs.graphChanged();
+      read();
+      await pending;
+      expect(read()).toEqual(plain);
+    }
+    live = app;
+    duplicate = true;
+    proofs.graphChanged();
+    read();
+    await pending;
+    expect(read()).toEqual(plain);
+    duplicate = false;
+    proofs.graphChanged();
+    read();
+    proofs.graphChanged();
+    await pending;
+    expect(read()).toEqual(plain);
+  }));

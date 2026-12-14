@@ -52,6 +52,9 @@ describe("EntityText and ChangeSummary", () => {
       "Granted sam CONTROL on minecraft",
     );
     expect(formatChangeText("room.create Games", g)).toBe("Created Room Games");
+    expect(formatChangeText("member.attest Fix room:games · T3 on Kitchen", g)).toBe(
+      "Identified caller Fix room:games · T3 on Kitchen",
+    );
     expect(formatChangeText("ask.answer 550e8400-e29b-41d4-a716-446655440000 1h", g)).toBe(
       "Approved a request (1h)",
     );
@@ -68,6 +71,14 @@ describe("EntityText and ChangeSummary", () => {
     expect(onOpenCard).toHaveBeenCalledWith("riffle" as CardId);
     await userEvent.click(screen.getByRole("button", { name: "Games" }));
     expect(onFocusRoom).toHaveBeenCalledWith("games" as RoomId);
+  });
+
+  it("names cards and devices in change summaries, including deleted names with spaces", () => {
+    const g = graph();
+    expect(formatChangeText("card.set_capability studio workload", g)).toBe("Updated workload on studio");
+    expect(formatChangeText("card.delete Team notes c1", g)).toBe("Deleted Team notes");
+    expect(formatChangeText("device.revoke My laptop token-1", g)).toBe("Revoked My laptop");
+    expect(formatChangeText("machine.join Work laptop place-1", g)).toBe("Joined Work laptop");
   });
 
   it("handles bare context ids, unknown ids, and null graph safely", () => {

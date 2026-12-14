@@ -22,7 +22,7 @@ import {
   type SiteRelease,
   COMMIT_SHA,
   NO_ASK_HEADER,
-  type ComposeOpOutput,
+  type BuiltinOutput,
   type RunOnTarget,
 } from "@kitshn/core/client";
 import { Option, Schema } from "effect";
@@ -50,6 +50,7 @@ import {
   dataOf,
   isRecord,
   missing,
+  nameWithId,
   usage,
   type CliIo,
 } from "./common.ts";
@@ -545,6 +546,9 @@ async function apply(
       io.err(`kitshn: made the card ${key} (${cardId}) on ${place.name}.`);
       state = await remote.readState(client);
     }
+    const title = state.cards.find((card) => card.id === cardId)?.title ?? key;
+    const label = nameWithId(title, cardId);
+    const appLabel = title === key ? label : `${key}: ${label}`;
     if (field === "service") {
       const env = await appEnv(client, app, cardId, false, params);
       await callData(
@@ -552,11 +556,11 @@ async function apply(
         FIELD_TARGETS.service.deploy,
         serviceInput(app.service!, { cardId, key, environment: "prod", env }),
       );
-      io.out(`${key}: running \`${app.service!.command.join(" ")}\` on ${place.name} (${cardId})`);
+      io.out(`${appLabel}: running \`${app.service!.command.join(" ")}\` on ${place.name}`);
     } else {
       const actions = app.actions ?? {};
       await callData(client, FIELD_TARGETS["card-actions"].deploy, { cardId, actions });
-      io.out(`${key}: ${Object.keys(actions).length} Action(s) on ${cardId}`);
+      io.out(`${appLabel}: ${Object.keys(actions).length} Action(s)`);
     }
     cards[key] = cardId;
     applied++;
@@ -1298,7 +1302,7 @@ async function restart(client: OpClient, io: CliIo, cardId: string, service: str
   const data = (await callData(client, "compose.restart", {
     cardId,
     ...(service === undefined ? {} : { service }),
-  })) as ComposeOpOutput<"compose.restart">;
+  })) as BuiltinOutput<"compose.restart">;
   io.out(
     `kitshn: restarted ${service ?? "every service"} of ${cardId}${data.releaseTag === null ? "" : ` (release ${data.releaseTag})`}.`,
   );
@@ -1327,7 +1331,7 @@ async function rollback(
     cardId,
     ...(release === undefined ? {} : { releaseTag: release }),
     ...(env === undefined ? {} : { env: env.values, secretKeys: [...env.secretKeys] }),
-  })) as ComposeOpOutput<"compose.rollback">;
+  })) as BuiltinOutput<"compose.rollback">;
   io.out(
     `kitshn: ${cardId} runs release ${data.releaseTag}${data.commit === null ? "" : ` (commit ${data.commit.slice(0, 7)})`}, after ${data.previousReleaseTag ?? "none"}. Kept: ${data.retainedReleases.join(", ")}.`,
   );
@@ -1338,7 +1342,7 @@ async function redeploy(client: OpClient, io: CliIo, cardId: string, rebuild: bo
   const data = (await callData(client, "deploy.redeploy", {
     cardId,
     ...(rebuild ? { rebuild: true } : {}),
-  })) as ComposeOpOutput<"deploy.redeploy">;
+  })) as BuiltinOutput<"deploy.redeploy">;
   switch (data.mode) {
     case "machine":
       io.out(

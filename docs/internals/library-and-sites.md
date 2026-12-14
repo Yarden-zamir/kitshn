@@ -1,6 +1,6 @@
 # Library, files and sites
 
-The Worker serves the page and file libraries. [Site releases](deploys.md#site-moves-and-recovery) use a separate revision model. [Active Sites](../v3/architecture.md#15-active-sites) share routes and data rules across the edge, machines and local trials.
+The Worker serves the page and file libraries. [Site releases](deploys.md#site-moves-and-recovery) use a separate revision model. Single files and Sites without a release still use the mutable file prefix. The first release switches a Site to immutable revisions and closes direct file writes. Keep the prefix until those older Sites have a release. [Active Sites](../v3/architecture.md#15-active-sites) share routes and data rules across the edge, machines and local trials.
 
 ## Pages and files
 

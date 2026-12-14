@@ -179,14 +179,17 @@ export async function bucketBytes(bucket: BucketLister): Promise<number> {
  * a backup hook (such as `ports` with a world folder) back up only on "Back up now"; revisit when `PluginReport`
  * names which workload drivers have a backup hook.
  */
-export const dailyBackupCards = (sql: SqlStorage): CardId[] =>
+const BACKUP_CARDS = `SELECT c.id FROM cards c JOIN card_capabilities w ON w.card_id = c.id AND w.capability = 'workload'
+  WHERE json_extract(w.config, '$.driver') = 'compose' AND c.place_id IS NOT NULL
+    AND NOT EXISTS (SELECT 1 FROM card_links l WHERE l.from_card_id = c.id AND l.relation = 'preview_of')`;
+
+/** Scheduling needs one match. Only the daily run enumerates and sorts all matches. */
+export const hasDailyBackupCards = (sql: SqlStorage): boolean =>
+  sql.exec<{ eligible: number }>(`SELECT EXISTS(${BACKUP_CARDS}) AS eligible`).one().eligible === 1;
+
+const dailyBackupCards = (sql: SqlStorage): CardId[] =>
   sql
-    .exec<{ id: string }>(
-      `SELECT c.id FROM cards c JOIN card_capabilities w ON w.card_id = c.id AND w.capability = 'workload'
-       WHERE json_extract(w.config, '$.driver') = 'compose' AND c.place_id IS NOT NULL
-         AND NOT EXISTS (SELECT 1 FROM card_links l WHERE l.from_card_id = c.id AND l.relation = 'preview_of')
-       ORDER BY c.id`,
-    )
+    .exec<{ id: string }>(`${BACKUP_CARDS} ORDER BY c.id`)
     .toArray()
     .map((row) => row.id as CardId);
 
