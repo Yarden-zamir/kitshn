@@ -1,4 +1,5 @@
 import { skillText } from "../skill.ts";
+import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -1382,22 +1383,129 @@ describe("kitshn logs", () => {
 });
 
 describe("kitshn share", () => {
+  const argv = ["share", "clip.mp4", "--card", "clip"];
+  const address = "https://files.example.com/friendly/clip.mp4";
+  const imported = { kind: "imported", cardId: "clip", address, revision: 7, binding: "opaque" };
+  const receipt = { key: "files/clip/clip.mp4.1", address, revision: 8 };
+  const catalog = (tools: unknown[]) => ({ json: { jsonrpc: "2.0", id: 1, result: { tools } } });
+  const support = catalog([{ name: "files.destination", _meta: { "kitshn.com/passive": 1 } }]);
+  const shareFile = (destination: Reply, publish: Reply, listing = support) =>
+    cli(argv, ({ path }) => {
+      if (path === "/mcp") return listing;
+      if (path === "/op/files.destination") return destination;
+      return publish;
+    });
+
+  it("binds the imported destination and exact binary content before publishing once", async () => {
+    const bytes = Buffer.alloc(150_000, 0xff);
+    writeFileSync(join(dir, "clip.mp4"), bytes);
+    expect(await shareFile(run(imported), run(receipt))).toBe(EXIT.ok);
+    expect(server.calls.map((call) => call.path)).toEqual([
+      "/mcp",
+      "/op/files.destination",
+      "/op/files.publish",
+    ]);
+    expect(server.calls[0]?.input).toMatchObject({ method: "tools/list" });
+    expect(op("files.destination")?.input).toEqual({ _passive: true, cardId: "clip" });
+    expect(op("files.publish")?.input).toEqual({
+      cardId: "clip",
+      contentType: "video/mp4",
+      replacement: {
+        expectedRevision: 7,
+        binding: "opaque",
+        size: bytes.length,
+        sha256: createHash("sha256").update(bytes).digest("hex"),
+      },
+    });
+    expect(op("files.publish")?.body.equals(bytes)).toBe(true);
+    expect(out).toEqual([address]);
+  });
+
+  it("recomputes the approval input after a same-size edit", async () => {
+    files({ "clip.mp4": "first" });
+    expect(await shareFile(run(imported), ask("approve-file"))).toBe(EXIT.asked);
+    expect(err.join(" ")).toContain("/ask/approve-file");
+    const first = op("files.publish")?.input;
+    await server.close();
+    files({ "clip.mp4": "other" });
+    expect(await shareFile(run(imported), ask("changed-file"))).toBe(EXIT.asked);
+    expect(op("files.publish")?.input).not.toEqual(first);
+    expect(out).toEqual([]);
+  });
+
+  it.each([
+    refuse("restricted"),
+    run({ kind: "unsupported", cardId: "clip", reason: "Imported page" }),
+    run({ kind: "ordinary", cardId: "another" }),
+    run({ ...imported, revision: -1 }),
+    run({ ...imported, binding: "" }),
+    run({ ...imported, address: null }),
+    run({ ...imported, kind: "unknown" }),
+  ])("stops before upload on a failed or unsupported destination %j", async (reply) => {
+    files({ "clip.mp4": "video" });
+    expect(await shareFile(reply, run(receipt))).toBe(EXIT.failed);
+    expect(op("files.publish")).toBeUndefined();
+    expect(out).toEqual([]);
+  });
+
+  it.each([
+    run({ ...receipt, key: "files/other/clip.mp4" }),
+    run({ ...receipt, address: "https://other.example.com/" }),
+    run({ ...receipt, revision: 7 }),
+    run({ ...receipt, revision: 9 }),
+    refuse("predecessor changed"),
+    { status: 502, json: null },
+  ])("never retries or reports a URL on an unconfirmed replacement %j", async (reply) => {
+    files({ "clip.mp4": "video" });
+    expect(await shareFile(run(imported), reply)).toBe(EXIT.failed);
+    expect(server.calls.filter((call) => call.path === "/op/files.publish")).toHaveLength(1);
+    expect(out).toEqual([]);
+  });
+
+  it("requires positive passive support before looking up the destination", async () => {
+    files({ "clip.mp4": "video" });
+    expect(
+      await shareFile(refuse("unexpected"), run(receipt), catalog([{ name: "files.destination" }])),
+    ).toBe(EXIT.ok);
+    expect(op("files.destination")).toBeUndefined();
+    expect(op("files.publish")?.input).toEqual({ cardId: "clip", path: null, contentType: "video/mp4" });
+  });
+
+  it("does not upload again after losing the response to a completed request", async () => {
+    files({ "clip.mp4": "video" });
+    const send = globalThis.fetch;
+    const transport = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+      const response = await send(url, init);
+      if (response.url.endsWith("/op/files.publish")) {
+        await response.body?.cancel();
+        throw new TypeError("connection lost");
+      }
+      return response;
+    });
+    try {
+      expect(await shareFile(run(imported), run(receipt))).toBe(EXIT.failed);
+      expect(server.calls.filter((call) => call.path === "/op/files.publish")).toHaveLength(1);
+      expect(err.join(" ")).toContain("unconfirmed");
+      expect(out).toEqual([]);
+    } finally {
+      transport.mockRestore();
+    }
+  });
+
   it("prints the existing library address even when the upload uses the alternate slot", async () => {
     files({ "clip.mp4": "video" });
-    const address = "https://files.example.com/friendly/clip.mp4";
-    expect(
-      await cli(["share", "clip.mp4", "--card", "clip"], () =>
-        run({ key: "files/clip/clip.mp4.1", address }),
-      ),
-    ).toBe(EXIT.ok);
+    expect(await shareFile(refuse("unexpected"), run({ key: receipt.key, address }), catalog([]))).toBe(
+      EXIT.ok,
+    );
+    expect(op("files.destination")).toBeUndefined();
     expect(out).toEqual([address]);
   });
 
   it("does not invent a web address from a short name", async () => {
     files({ "clip.mp4": "video" });
     expect(
-      await cli(["share", "clip.mp4", "--card", "clip", "--hostname", "friendly"], () =>
-        run({ key: "files/clip/clip.mp4" }),
+      await cli([...argv, "--hostname", "friendly"], ({ path }) =>
+        path === "/mcp" ? catalog([]) : run({ key: "files/clip/clip.mp4" }),
       ),
     ).toBe(EXIT.ok);
     expect(out).toEqual(["Uploaded to clip. The server returned no web address."]);
@@ -1405,9 +1513,11 @@ describe("kitshn share", () => {
 
   it("publishes a file and prints its address", async () => {
     files({ "clip.mp4": "video" });
-    const code = await cli(["share", "clip.mp4", "--card", "clip", "--hostname", "clip.example.com"], () =>
-      run({ key: "files/clip/clip.mp4" }),
-    );
+    const code = await cli([...argv, "--hostname", "clip.example.com"], ({ path }) => {
+      if (path === "/mcp") return support;
+      if (path === "/op/files.destination") return run({ kind: "ordinary", cardId: "clip" });
+      return run({ key: "files/clip/clip.mp4" });
+    });
     expect(code).toBe(EXIT.ok);
     expect(op("files.publish")?.input).toEqual({ cardId: "clip", path: null, contentType: "video/mp4" });
     expect(out).toEqual(["https://clip.example.com/clip.mp4"]);

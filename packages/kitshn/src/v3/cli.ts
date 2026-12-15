@@ -103,7 +103,7 @@ import { clip, paste, systemClipboard } from "./clip.ts";
 import { isLocalSshAgent, sshAgentCommand } from "./ssh-agent.ts";
 import { vault } from "./vault.ts";
 import { access } from "./access-cli.ts";
-import { discover } from "./discover.ts";
+import { discover, discoverySupport } from "./discover.ts";
 import { logLimitError, validateCommand } from "./grammar.ts";
 import { commandHelp, overview, unknownCommand, usageHint } from "./help.ts";
 import { commandFirst, COMMAND_SPECS, specsNamed, type Scope } from "./commands.ts";
@@ -1425,8 +1425,48 @@ async function redeploy(client: OpClient, io: CliIo, cardId: string, rebuild: bo
 
 const LOCALHOST = "localhost:";
 
+async function importedDestination(client: OpClient, mcp: McpTarget, cardId: string) {
+  const { tools } = await discoverySupport(mcp);
+  const meta = tools.find((tool) => tool.name === "files.destination")?.["_meta"];
+  if (!isRecord(meta) || meta["kitshn.com/passive"] !== 1) return null;
+
+  const data = await callData(client, "files.destination", { _passive: true, cardId });
+  if (!isRecord(data) || data.cardId !== cardId)
+    return fail("files.destination did not confirm the requested card.");
+  if (data.kind === "ordinary") return null;
+  if (data.kind === "unsupported" && typeof data.reason === "string")
+    return fail(`Cannot replace this file. ${data.reason}`);
+  const { address, revision, binding } = data;
+  if (
+    data.kind !== "imported" ||
+    typeof address !== "string" ||
+    !URL.canParse(address) ||
+    new URL(address).protocol !== "https:" ||
+    typeof revision !== "number" ||
+    !Number.isSafeInteger(revision) ||
+    revision < 0 ||
+    revision >= Number.MAX_SAFE_INTEGER ||
+    typeof binding !== "string" ||
+    !binding.trim()
+  )
+    return fail("files.destination returned an invalid file destination.");
+  return { address, revision, binding };
+}
+
+async function replacementOf(body: Blob, destination: { revision: number; binding: string }) {
+  const hash = createHash("sha256");
+  for await (const chunk of body.stream()) hash.update(chunk);
+  return {
+    expectedRevision: destination.revision,
+    binding: destination.binding,
+    size: body.size,
+    sha256: hash.digest("hex"),
+  };
+}
+
 async function share(
   client: OpClient,
+  mcp: McpTarget,
   io: CliIo,
   target: string,
   cardId: string,
@@ -1447,18 +1487,31 @@ async function share(
   }
   const file = resolve(io.cwd, target);
   if (!existsSync(file)) return usage(`${target} does not exist.`);
-  const data = await callData(
-    client,
-    "files.publish",
-    { cardId, path: null, contentType: contentType(target) },
-    { body: await openAsBlob(file) },
-  );
+  const destination = await importedDestination(client, mcp, cardId);
+  const body = await openAsBlob(file);
+  const input = {
+    cardId,
+    contentType: contentType(target),
+    ...(destination ? { replacement: await replacementOf(body, destination) } : { path: null }),
+  };
+  const answer = await client.call("files.publish", input, { body }).catch((error: unknown) => {
+    if (!destination) throw error;
+    return fail("File replacement is unconfirmed. Check the file at its existing address before retrying.");
+  });
+  const data = dataOf(client, "files.publish", answer);
   // The R2 exposure serves the objects under `files/<card>/` at the card's hostname.
   const prefix = `files/${cardId}/`;
   const key = isRecord(data) ? data["key"] : undefined;
-  if (typeof key !== "string" || !key.startsWith(prefix))
+  if (typeof key !== "string" || !key.startsWith(prefix) || key === prefix)
     return fail(`files.publish answered with no object key under ${prefix}.`);
   const address = isRecord(data) ? data["address"] : undefined;
+  if (
+    destination &&
+    (address !== destination.address || !isRecord(data) || data.revision !== destination.revision + 1)
+  )
+    return fail(
+      "files.publish did not confirm the existing address and next revision. Check the file before retrying.",
+    );
   if (typeof address === "string") io.out(address);
   else if (hostname?.includes(".")) io.out(`https://${hostname}/${key.slice(prefix.length)}`);
   else io.out(`Uploaded to ${cardId}. The server returned no web address.`);
@@ -1844,7 +1897,7 @@ export async function runCli(argv: readonly string[], io: CliIo): Promise<number
             values.machine !== undefined
           )
             return usage("--ttl, --public, --room and --machine only work without --card.");
-          return await share(client, io, what, required("card"), values.hostname);
+          return await share(client, mcp, io, what, required("card"), values.hostname);
         }
         return await shareEphemeral(target, {
           port,
