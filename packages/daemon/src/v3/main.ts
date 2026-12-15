@@ -1,6 +1,7 @@
 // The daemon binary starts here (`node scripts/build.ts`). K-629: the update gate runs before the daemon
 // modules load, so a release that crashes while it loads or starts still rolls back. Keep the static imports small:
 // every command but `run` and `version` loads its modules when it runs.
+import { commandFirst, isAppRun } from "kitshn/commands";
 import { platform } from "node:os";
 import { posix, win32 } from "node:path";
 import { parseArgs } from "node:util";
@@ -22,13 +23,6 @@ export const SETUP_COMMANDS = ["join", "rekey", "service", "skill", "servers", "
 export type SetupCommand = (typeof SETUP_COMMANDS)[number];
 const isSetupCommand = (name: string): name is SetupCommand =>
   (SETUP_COMMANDS as readonly string[]).includes(name);
-
-/**
- * `kitshn run <machine|card> -- <command>` of the app CLI. The daemon's `kitshn run`, which the service files start,
- * takes only flags, so a first argument that is no flag, or a `--`, names the app command.
- */
-const isAppRun = (rest: readonly string[]) =>
-  rest.includes("--") || (rest[0] !== undefined && !rest[0].startsWith("-"));
 
 export interface DaemonConfig {
   readonly os: Platform;
@@ -68,6 +62,7 @@ export type Command =
    */
   | {
       readonly kind: "app";
+      readonly originalArgv?: readonly string[];
       readonly argv: readonly string[];
       readonly machineFile: string;
       readonly pluginSocket: string;
@@ -112,29 +107,6 @@ const isHelp = (args: readonly string[]) => {
   return own.includes("--help") || own.includes("-h");
 };
 const AS_MACHINE = "--as-machine";
-const HELP_OR_VERSION: ReadonlySet<string> = new Set(["--help", "-h", "--version", "-v"]);
-/** The flags of the daemon commands that take a value, so a value never reads as the command. */
-const VALUE_FLAGS: ReadonlySet<string> = new Set(["--server", "--config", "--data", "--socket"]);
-
-/**
- * The words with the command first: `kitshn --as-machine state` and `kitshn --json --config f state` read as
- * `kitshn state --as-machine ...`, so the flags of a command may come before it. Known limit: only the value flags of
- * the daemon commands (`VALUE_FLAGS`) take their value here, so `kitshn --dir x deploy` still needs the command first.
- */
-function commandFirst(argv: readonly string[]): readonly string[] {
-  let index = 0;
-  while (
-    index < argv.length &&
-    argv[index]!.startsWith("-") &&
-    argv[index] !== "--" &&
-    !HELP_OR_VERSION.has(argv[index]!)
-  )
-    index += VALUE_FLAGS.has(argv[index]!) ? 2 : 1;
-  const word = argv[index];
-  if (index === 0 || word === undefined || word.startsWith("-")) return argv;
-  return [word, ...argv.slice(0, index), ...argv.slice(index + 1)];
-}
-
 /** The command of this start from its arguments and environment. The defaults are the paths of kitshn 2. */
 export function parseCommand(
   argv: ReadonlyArray<string>,
@@ -151,11 +123,18 @@ export function parseCommand(
       return { kind: "usage", error: `unexpected argument ${rest.join(" ")}`, command: "version" };
     return { kind: "version", json };
   }
+  if (name === AS_MACHINE && rest.length > 0)
+    return { kind: "usage", command: null, error: "Name a command after --as-machine." };
   if (name === undefined || name === AS_MACHINE || name === "--help" || name === "-h")
     return { kind: "help", command: null };
   if (name === "help" && rest.filter((word) => !word.startsWith("-")).length > 1)
     return { kind: "usage", command: "help", error: "help takes one command." };
   if (name === "help") {
+    if (
+      rest.some((word) => word.startsWith("-") && !["--help", "-h", AS_MACHINE].includes(word)) ||
+      rest.filter((word) => word === AS_MACHINE).length > 1
+    )
+      return { kind: "usage", command: "help", error: "Use kitshn help [command]." };
     // `kitshn help --help` is the help of help; `kitshn help --as-machine run` the help of run.
     const target = rest.find((word) => !word.startsWith("-"));
     return { kind: "help", command: target ?? (isHelp(rest) ? "help" : null) };
@@ -195,7 +174,7 @@ export function parseCommand(
     };
     return name === "ssh-shim"
       ? { kind: "ssh-shim", argv: rest, ...files }
-      : { kind: "app", argv: words, ...files };
+      : { kind: "app", argv: words, ...(words === argv ? {} : { originalArgv: argv }), ...files };
   }
   if (isHelp(rest)) return { kind: "help", command: name };
   const usage = (error: string): Command => ({ kind: "usage", error, command: name });

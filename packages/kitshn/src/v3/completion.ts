@@ -272,7 +272,14 @@ export function planCompletion(typed: readonly string[], scope: Scope): Plan & P
   let asMachine = false;
   const positionals: string[] = [];
   let pending: FlagSpec | null = null;
-  const specs = () => (command === null ? [] : specsNamed(command, scope));
+  const specs = () => {
+    if (command === null) return [];
+    const matches = specsNamed(command, scope);
+    if (!positionals.length || matches.length < 2) return matches;
+    const setup =
+      command === "ssh" ? positionals[0] === "install" : command === "skill" && positionals[0] !== "show";
+    return matches.filter((spec) => (spec.scope === "daemon") === setup);
+  };
   const flags = (): FlagSpec[] => [
     ...(command === null && scope === "daemon" ? [AS_MACHINE_FLAG] : []),
     ...specs().flatMap((spec) =>

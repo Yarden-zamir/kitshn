@@ -39,6 +39,7 @@ export type Completes =
   | { readonly values: readonly string[] };
 
 export interface FlagSpec {
+  readonly requiresTarget?: true;
   /** The long name, without `--`. */
   readonly name: string;
   readonly short?: string;
@@ -694,7 +695,7 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     group: "Tools & API",
     summary: "list or call the MCP tools of kitshn",
     server: true,
-    serverFlags: ["server", "intent"],
+    serverFlags: ["server"],
     usage: [
       "tool list [--json]",
       "tool call <tool> [<json> | --input <file|->] [--arg key=value]... [--json]",
@@ -705,6 +706,11 @@ export const COMMAND_SPECS: readonly CommandSpec[] = [
     ],
     flags: [
       JSON_FLAG,
+      {
+        ...SERVER_FLAGS.find((flag) => flag.name === "intent")!,
+        only: ["call"],
+        about: "with call: tell the approver why",
+      },
       {
         name: "input",
         only: ["call"],
@@ -1026,17 +1032,52 @@ export const flagsOf = (spec: CommandSpec): readonly FlagSpec[] => [
 
 /** The same available flags feed offline help, validation and shell completion. */
 export function flagsFor(spec: CommandSpec, scope: Scope, sub?: string): readonly FlagSpec[] {
+  if (spec.name === "__complete")
+    return [{ name: "shell", value: "shell", completes: "shell", about: "shell requesting completion" }];
   const flags = flagsOf(spec).filter((flag) => {
-    if (spec.name === "tool" && sub === "list" && flag.name === "intent") return false;
     if (spec.name === "ssh-agent" && sub === "init" && SERVER_FLAGS.some((f) => f.name === flag.name))
       return false;
     return sub === undefined || !flag.only || flag.only.includes(sub);
   });
-  return scope === "daemon" &&
+  const applicable =
+    scope === "daemon" &&
     spec.scope === "app" &&
     spec.server &&
     spec.name !== "login" &&
     !(spec.name === "ssh-agent" && sub === "init")
-    ? [...flags.slice(0, -1), AS_MACHINE_FLAG, HELP_FLAG]
-    : flags;
+      ? [...flags.slice(0, -1), AS_MACHINE_FLAG, HELP_FLAG]
+      : flags;
+  if (spec.name !== "ssh-agent") return applicable;
+  return applicable.map((flag) =>
+    SERVER_FLAGS.some((server) => server.name === flag.name) || flag.name === "as-machine"
+      ? { ...flag, only: ["", "list"], requiresTarget: true, about: flag.about + " (with --target only)" }
+      : flag,
+  );
 }
+
+// Both entry points must agree on which word names the command, even when a flag value is itself a command.
+const valueFlags = new Set(
+  COMMAND_SPECS.flatMap((spec) =>
+    flagsOf(spec)
+      .filter((flag) => flag.value !== undefined)
+      .map((flag) => "--" + flag.name),
+  ),
+);
+export function commandIndex(words: readonly string[]): number | undefined {
+  for (let i = 0; i < words.length; i++) {
+    const word = words[i]!;
+    if (word === "--" || word === "--help" || word === "-h" || word === "--version" || word === "-v") return;
+    if (word === "-" || !word.startsWith("-")) return i;
+    // ssh-agent has a boolean --env. Every other --env takes KEY=VALUE.
+    if (word === "--env" && words[i + 1] === "ssh-agent") return i + 1;
+    if (valueFlags.has(word)) i++;
+  }
+  return undefined;
+}
+export function commandFirst(argv: readonly string[]): readonly string[] {
+  const index = commandIndex(argv);
+  if (!index) return argv;
+  return [argv[index]!, ...argv.slice(0, index), ...argv.slice(index + 1)];
+}
+/** A daemon run has flags alone. A positional target or a separator selects the app form. */
+export const isAppRun = (rest: readonly string[]) => rest.includes("--") || commandIndex(rest) !== undefined;

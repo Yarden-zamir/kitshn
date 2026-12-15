@@ -6,12 +6,9 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { errorText, fail } from "../cli-error.ts";
 import { AskedError, EXIT, callData, isRecord, nameWithId, usage, type CliIo } from "./common.ts";
-import { expiresInMs } from "./recipe.ts";
+import { shareTtlOf } from "./syntax.ts";
 import { findPlace, readState, type Place, type Remote } from "./remote.ts";
 
-/** The kind of card that the `localhost` plugin of the daemon serves. */
-/** The longest --ttl: a timer cannot wait longer than about 24 days, and a share is meant to be short. */
-const MAX_TTL_MS = 7 * 86_400_000;
 const DEFAULT_TTL = "1h";
 
 export interface EphemeralShare {
@@ -110,13 +107,7 @@ async function waitForStop(io: CliIo, ms: number, signal: Promise<"signal">): Pr
 export async function shareEphemeral(remote: Remote, share: EphemeralShare): Promise<number> {
   const { client, io } = remote;
   const ttlText = share.ttl ?? DEFAULT_TTL;
-  let ttl: number;
-  try {
-    ttl = expiresInMs(ttlText);
-  } catch (error) {
-    return usage(`--ttl: ${errorText(error)}`);
-  }
-  if (ttl > MAX_TTL_MS) return usage("--ttl takes at most 7d.");
+  const ttl = shareTtlOf(ttlText);
   const state = await readState(client);
   const machine = machineOf(state.places, share.machine, io.env);
   const roomId =

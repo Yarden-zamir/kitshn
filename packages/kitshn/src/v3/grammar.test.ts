@@ -7,6 +7,23 @@ import { commandHelp } from "./help.ts";
 
 describe("local argument checks", () => {
   it.each([
+    "run box echo --detach",
+    "run box echo -- -n",
+    "run box ls --help",
+    "ssh box echo --user me",
+    "vault run personal df -h",
+    "ssh-agent --target box --env --",
+    "share 0",
+    "share localhost:99999 --card c --hostname h",
+    "logs box --plugin bad/name",
+    "do box bad/name",
+    "forward box notaport",
+    "forward box 123:456:789",
+    "cp a b",
+    "send a.txt box --offline --ttl bad",
+    "clip --ttl bad",
+    "op state.read {bad",
+    "tool call state.read null",
     "deploy --app web --app docs",
     "deploy --app=",
     "deploy -- web",
@@ -89,6 +106,11 @@ describe("local argument checks", () => {
     expect(errors.join("")).not.toContain("hidden");
   });
   it.each([
+    "run box echo --as-machine",
+    "ssh box echo --as-machine",
+    "vault run personal echo --as-machine",
+    "--repo skill install",
+    "--tunnel service restart",
     "service install --tunnel",
     "service restart --lines 8",
     "service logs --lines 1 --lines 2",
@@ -105,6 +127,11 @@ describe("local argument checks", () => {
     expect(validateCommand(line.split(" "), "daemon")).not.toBeNull(),
   );
   it.each([
+    "run box uptime",
+    "run --json box uptime",
+    "--dir deploy check",
+    "--app web deploy",
+    "--env ssh-agent --target box",
     "run box -- df -h",
     "run box -- --as-machine --as-machine --help",
     "ssh box -- echo --server x",
@@ -125,6 +152,14 @@ describe("local argument checks", () => {
   ])("preserves %s", (line) => {
     for (const scope of ["app", "daemon"] as const)
       expect(validateCommand(line.split(" "), scope), scope).toBeNull();
+  });
+  it("narrows overloaded daemon flags after selecting the form", () => {
+    const flags = (name: string, word: string) =>
+      planCompletion([name, word, "--"], "daemon").candidates.map((c) => c.value);
+    expect(flags("ssh", "install")).toEqual(["--data", "--help"]);
+    expect(flags("ssh", "box")).not.toContain("--data");
+    expect(flags("run", "box")).not.toContain("--config");
+    expect(flags("run", "box")).toContain("--as-machine");
   });
   it("offers only the installed flags for each selected subcommand", () => {
     for (const scope of ["app", "daemon"] as const)

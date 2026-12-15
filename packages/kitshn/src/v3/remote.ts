@@ -1,6 +1,7 @@
 // The remote commands of the CLI: `run`, `do`, `ssh`, `forward`, `connect`, `cp`, `jobs`,
 // `asks`, `login` and the Session of `logs --live`. Each calls one op, and a Pass in its answer opens a Session
 // (session.ts). A machine name resolves to its place card through `state.read`.
+import { remoteEndpoint, validPort } from "./syntax.ts";
 import { ACTION_NAME, ghAddMaskLines, secretValuesOf } from "@kitshn/core";
 import type { SessionGrant } from "@kitshn/core/client";
 import { SESSION_CLOSE, sessionHostname } from "@kitshn/core/client";
@@ -794,9 +795,7 @@ async function serveDials(io: CliIo, session: Session, port: number, local: numb
 
 const portOf = (value: string, what: string) => {
   const port = Number(value);
-  return Number.isInteger(port) && port >= 1 && port <= 65535
-    ? port
-    : usage(`${what} takes a port from 1 to 65535, not ${value}.`);
+  return validPort(port) ? port : usage(`${what} takes a port from 1 to 65535, not ${value}.`);
 };
 
 /** `kitshn forward <machine> <port>[:<local>]`: `exec.forward`, served on localhost. */
@@ -836,10 +835,8 @@ type CpEnd =
 
 /** `<machine>:<path>`, or a local path. A one-letter name before `:` is a Windows drive, not a machine. */
 export function cpEnd(arg: string, cwd: string): CpEnd {
-  const colon = arg.indexOf(":");
-  const target = colon > 1 ? arg.slice(0, colon) : "";
-  if (target !== "" && !target.includes("/") && !target.includes("\\"))
-    return { kind: "remote", target, path: arg.slice(colon + 1) || "." };
+  const target = remoteEndpoint(arg);
+  if (target !== null) return { kind: "remote", target, path: arg.slice(target.length + 1) || "." };
   return { kind: "local", path: resolve(cwd, arg) };
 }
 

@@ -1,24 +1,8 @@
 // Validate before identity selection. Only the words on our side of -- belong to Kitshn.
+import { ACTION_NAME } from "@kitshn/core/client";
+import { dropTtlOf, PLUGIN_KIND, remoteEndpoint, shareTtlOf, ttlSecondsOf, validPort } from "./syntax.ts";
 import { parseArgs, type ParseArgsConfig } from "node:util";
-import { COMMAND_SPECS, flagsFor, specsNamed, type Scope, type CommandSpec } from "./commands.ts";
-
-const valueFlags = new Set(
-  COMMAND_SPECS.flatMap((spec) =>
-    flagsFor(spec, "daemon")
-      .filter((flag) => flag.value !== undefined)
-      .map((flag) => "--" + flag.name),
-  ),
-);
-
-/** Locate the command without treating a global flag value as its name. */
-function commandIndex(words: readonly string[]) {
-  for (let i = 0; i < words.length; i++) {
-    const word = words[i]!;
-    if (!word.startsWith("-")) return i;
-    if (valueFlags.has(word)) i++;
-  }
-  return undefined;
-}
+import { commandIndex, isAppRun, flagsFor, specsNamed, type Scope, type CommandSpec } from "./commands.ts";
 
 function optionsOf(spec: CommandSpec, scope: Scope) {
   const options: NonNullable<ParseArgsConfig["options"]> = Object.create(null);
@@ -70,7 +54,7 @@ export function validateCommand(argv: readonly string[], scope: Scope): string |
   const name = own[index]!;
   const specs = specsNamed(name, scope);
   // Keep the existing unknown-command suggestions, help and private completion protocol.
-  if (!specs.length || name === "__complete" || own.includes("--help") || own.includes("-h")) return null;
+  if (!specs.length || name === "__complete") return null;
   const first = own[index + 1];
   const spec =
     specs.find(
@@ -81,10 +65,12 @@ export function validateCommand(argv: readonly string[], scope: Scope): string |
           : name === "skill"
             ? first !== "show"
             : name === "run"
-              ? at < 0 && (first === undefined || first.startsWith("-"))
+              ? at < 0 && !isAppRun(own.slice(index + 1))
               : true),
     ) ?? specs[0]!;
   const options = optionsOf(spec, scope);
+  const help = own.includes("--help") || own.includes("-h");
+  if (help && !spec.passthrough && name !== "vault") return null;
   let parsed;
   try {
     parsed = parseArgs({ args: [...own], allowPositionals: true, options, tokens: true });
@@ -109,6 +95,13 @@ export function validateCommand(argv: readonly string[], scope: Scope): string |
   }
   const [, ...rest] = parsed.positionals;
   const sub = spec.subcommands?.find((s) => s.name === rest[0]);
+  // Keep legacy flagless child commands. After the first child word no option belongs to Kitshn.
+  if (name === "run" || name === "ssh" || (name === "vault" && sub?.name === "run")) {
+    const child = parsed.tokens.filter((t) => t.kind === "positional")[sub ? 3 : 2];
+    if (child && (at >= 0 || parsed.tokens.some((t) => t.kind === "option" && t.index > child.index)))
+      return "Pass -- before remote command flags (for example: kitshn run box -- df -h).";
+  }
+  if (help) return null;
   if (spec.subcommands && !sub && spec.arity === undefined)
     return `${name} takes ${spec.subcommands.map((s) => s.name).join(", ")}.`;
   const form = sub ?? spec;
@@ -132,6 +125,7 @@ export function validateCommand(argv: readonly string[], scope: Scope): string |
   }
   const has = (f: string) => seen.has(f);
   const v = parsed.values;
+  if (at >= 0 && form.passthrough && (!tail.length || !tail[0])) return "Name a command after --.";
   if (at >= 0 && !form.passthrough) return `${label} takes no command after --.`;
   const arity = form.arity ?? 0;
   const [min, max] = typeof arity === "number" ? [arity, arity] : arity;
@@ -162,8 +156,39 @@ export function validateCommand(argv: readonly string[], scope: Scope): string |
     const ms = Math.round(Number(v["wait-for-approval"]) * 1000);
     if (!(ms > 0 && ms <= 86400000)) return "--wait-for-approval takes positive seconds up to 86400.";
   }
-  if (has("port") && !(Number.isInteger(Number(v.port)) && Number(v.port) >= 1 && Number(v.port) <= 65535))
-    return "--port takes a number from 1 to 65535.";
+  if (has("port") && !validPort(Number(v.port))) return "--port takes a number from 1 to 65535.";
+  if (typeof v.plugin === "string" && !PLUGIN_KIND.test(v.plugin)) return "--plugin takes a plugin kind.";
+  if (name === "do" && !ACTION_NAME.test(operands[1]!)) return "Use a valid Action name.";
+  if (name === "cp" && !operands.some(remoteEndpoint))
+    return "kitshn cp copies to or from a machine: name one side as <machine>:<path>.";
+  if (name === "forward") {
+    const ports = operands[1]!.split(":");
+    if (ports.length > 2 || ports.some((p) => !validPort(Number(p))))
+      return "forward takes <port>[:<local>] with ports from 1 to 65535.";
+  }
+  if (name === "share" && (!has("card") || operands[0]!.startsWith("localhost:"))) {
+    const port = operands[0]!.replace(/^localhost:/, "");
+    if ((has("card") || /^[0-9]+$/.test(port)) && !validPort(Number(port)))
+      return "Share a port from 1 to 65535.";
+  }
+  if (typeof v.ttl === "string") {
+    try {
+      if (name === "clip") ttlSecondsOf(v.ttl);
+      if (name === "send") dropTtlOf(v.ttl);
+      if (name === "share") shareTtlOf(v.ttl);
+    } catch (error) {
+      return error instanceof Error ? error.message : "Invalid --ttl.";
+    }
+  }
+  if ((name === "op" || label === "tool call") && operands[1] !== undefined) {
+    try {
+      const data: unknown = JSON.parse(operands[1]);
+      if (name === "tool" && (!data || typeof data !== "object" || Array.isArray(data)))
+        return "The tool input is a JSON object.";
+    } catch {
+      return "The input is not JSON.";
+    }
+  }
   if (has("tail")) {
     if (!(Number.isInteger(Number(v.tail)) && Number(v.tail) >= 1 && Number(v.tail) <= 5000))
       return "--tail takes a number from 1 to 5000.";
@@ -221,6 +246,7 @@ export function validateCommand(argv: readonly string[], scope: Scope): string |
             ? "--arg takes key=value."
             : "--env takes KEY=VALUE.";
       const key = pair.slice(0, equals);
+      if (name === "do" && !ACTION_NAME.test(key)) return "Use a valid Action parameter name.";
       if (keys.has(key)) return "Each input key may be given only once.";
       keys.add(key);
     }

@@ -103,7 +103,7 @@ import { isLocalSshAgent, sshAgentCommand } from "./ssh-agent.ts";
 import { vault } from "./vault.ts";
 import { logLimitError, validateCommand } from "./grammar.ts";
 import { commandHelp, overview, unknownCommand, usageHint } from "./help.ts";
-import { COMMAND_SPECS, specsNamed, type Scope } from "./commands.ts";
+import { commandFirst, COMMAND_SPECS, specsNamed, type Scope } from "./commands.ts";
 import {
   COMPLETE_COMMAND,
   COMPLETION_INTENT,
@@ -1654,7 +1654,7 @@ async function complete(own: readonly string[], words: readonly string[], io: Cl
 export async function runCli(argv: readonly string[], io: CliIo): Promise<number> {
   // The words after `--` are the remote command of `run` and `ssh`; kitshn reads none of their flags.
   const split = argv.indexOf("--");
-  const own = split < 0 ? argv : argv.slice(0, split);
+  const own = commandFirst(split < 0 ? argv : argv.slice(0, split));
   const tail = split < 0 ? [] : argv.slice(split + 1);
   if (own[0] === COMPLETE_COMMAND) return complete(own, tail, io);
   const scope = io.scope ?? "app";

@@ -307,7 +307,7 @@ function checkExamples(spec: CommandSpec, scopes: readonly Scope[]) {
 function flagLabel(flag: FlagSpec) {
   const name = `${flag.short ? `-${flag.short}, ` : ""}--${flag.name}`;
   const value = flag.value ? ` <${flag.value}>` : "";
-  const only = flag.only?.map((sub) => sub || "main form").join(", ");
+  const only = flag.requiresTarget ? "with --target" : flag.only?.map((sub) => sub || "main form").join(", ");
   return `\`${name}${value}${flag.multiple ? "..." : ""}\`${only ? ` (${only} only)` : ""}`;
 }
 

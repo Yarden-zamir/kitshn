@@ -27,6 +27,8 @@ import { subscriptionShapeProblems } from "@kitshn/core/subscription-rules";
 import { Schema } from "effect";
 import { AppKey, deployOrder } from "../recipe.ts";
 import { EnvSchema, envSchemaIssues } from "./env.ts";
+import { PLUGIN_KIND, EXPIRES_IN } from "./syntax.ts";
+export { PLUGIN_KIND, EXPIRES_IN, expiresInMs } from "./syntax.ts";
 
 /** The card ids of the kernel, so a recipe and the Worker never disagree on what an id is. */
 const CardId = kernelOps["card.move"].input.fields.cardId;
@@ -101,8 +103,6 @@ const RepoPath = Text.check(
   ),
 );
 const Identifier = Schema.String.check(Schema.isPattern(/^[A-Za-z_][A-Za-z0-9_]{0,63}$/));
-/** A plugin kind: the same rule as the plugin registry of the Worker. */
-export const PLUGIN_KIND = /^[a-z][a-z0-9-]{0,63}$/;
 const PluginKind = Schema.String.check(Schema.isPattern(PLUGIN_KIND));
 
 /**
@@ -635,8 +635,6 @@ export const FIELD_TARGETS: Record<
   "card-actions": { kind: "actions", deploy: "actions.configure", env: false, backup: false, driver: null },
 };
 
-/** How long a suggested Wire lasts, such as `15m`, `1h` or `7d`. */
-export const EXPIRES_IN = /^([1-9][0-9]{0,3})([mhd])$/;
 /** Who a suggested Wire is for (`suggest.wires[].who`). */
 const Who = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("everyone") }),
@@ -670,14 +668,6 @@ export const Suggest = Schema.Struct({
   wires: Schema.optionalKey(Schema.Array(SuggestedWire).check(Schema.isMaxLength(20))),
 });
 export type Suggest = typeof Suggest.Type;
-
-/** The milliseconds of an `expiresIn`. */
-export function expiresInMs(text: string): number {
-  const match = EXPIRES_IN.exec(text);
-  if (match === null) throw new Error(`${text} is no duration such as 15m, 1h or 7d.`);
-  const unit = { m: 60_000, h: 3_600_000, d: 86_400_000 }[match[2] as "m" | "h" | "d"];
-  return Number(match[1]) * unit;
-}
 
 // ── Subscriptions (docs/v3/architecture.md section 1.6) ──────────────────────
 

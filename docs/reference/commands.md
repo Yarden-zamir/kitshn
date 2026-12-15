@@ -465,9 +465,9 @@ kitshn ssh-agent init [--data <dir>] [--comment <label>] [--force]
 kitshn ssh-agent list [--target <machine> | --data <dir>] [--json]
 ~~~
 
-**Flags**  `--target <machine>` (main form, list only), `--socket <path>` (main form only), `--ask-timeout <s>` (main form only), `--env` (main form only), `--data <dir>` (init, list only), `--comment <label>` (init only), `--force` (init only), `--json` (list only), `--server <url>`, `--passkey`, `--intent <text>`, `-h, --help`
+**Flags**  `--target <machine>` (main form, list only), `--socket <path>` (main form only), `--ask-timeout <s>` (main form only), `--env` (main form only), `--data <dir>` (init, list only), `--comment <label>` (init only), `--force` (init only), `--json` (list only), `--server <url>` (with --target only), `--passkey` (with --target only), `--intent <text>` (with --target only), `-h, --help`
 
-**Daemon only**  `--as-machine`
+**Daemon only**  `--as-machine` (with --target only)
 
 - `init` — make the key that this machine's daemon signs with
 - `list` — the keys of a machine, or of this machine
@@ -543,7 +543,7 @@ kitshn tool list [--json]
 kitshn tool call <tool> [<json> | --input <file|->] [--arg key=value]... [--json]
 ~~~
 
-**Flags**  `--json`, `--input <file|->` (call only), `--arg <key=value>...` (call only), `--server <url>`, `--intent <text>`, `-h, --help`
+**Flags**  `--json`, `--intent <text>` (call only), `--input <file|->` (call only), `--arg <key=value>...` (call only), `--server <url>`, `-h, --help`
 
 **Daemon only**  `--as-machine`
 
@@ -865,4 +865,4 @@ kitshn help vault
 kitshn __complete --shell zsh|bash|fish -- <words...>
 ~~~
 
-**Flags**  `-h, --help`
+**Flags**  `--shell <shell>`

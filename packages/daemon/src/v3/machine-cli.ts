@@ -657,10 +657,11 @@ async function app(
   files: MachineFiles & { readonly data?: string },
   io: MachineIo,
   shim = false,
+  originalArgv = argv,
 ): Promise<number> {
   if (!shim) {
     const { validateCommand } = await import("kitshn/grammar");
-    const problem = validateCommand(argv, "daemon");
+    const problem = validateCommand(originalArgv, "daemon");
     if (problem !== null) {
       const { usageHint } = await import("kitshn/help");
       const hint = argv[0] && !argv[0].startsWith("-") ? usageHint(argv[0], "daemon", argv[1]) : "";
@@ -794,7 +795,7 @@ export async function runMachineCommand(command: MachineCommand, io: MachineIo):
       case "inspect":
         return await read(command, io);
       case "app":
-        return await app(command.argv, command, io);
+        return await app(command.argv, command, io, false, command.originalArgv);
       case "ssh-shim":
         return await app(command.argv, command, io, true);
     }

@@ -87,6 +87,23 @@ describe.each([
   });
 
   it.each([
+    "- restart",
+    "- inspect",
+    "run box echo --detach",
+    "vault run personal df -h",
+    "share 0",
+    "logs box --plugin bad/name",
+    "op state.read {bad",
+    "do box bad/name",
+    "cp a b",
+    "clip --ttl bad",
+    "ssh-agent --target box --ask-timeout abc",
+  ])("refuses %s before identity selection", async (line) => {
+    const result = await invoke(executable, line, "invalid");
+    expect(result.code, result.stderr).toBe(2);
+    expect(result.calls).toEqual([]);
+  });
+  it.each([
     ["deploy web", /--app web/],
     ["deploy --check", /\bkitshn check\b/],
     ["restart box api", /--service/],
@@ -107,8 +124,8 @@ describe.each([
     expect(result.stderr).toMatch(hint);
   });
 
-  it("deploy --app web requests approval for web alone", async () => {
-    const result = await invoke(executable, "deploy --app web");
+  it.each(["deploy --app web", "--app web deploy"])("%s requests approval for web alone", async (line) => {
+    const result = await invoke(executable, line);
     expect(result.code, result.stderr).toBe(3);
     expect(result.evaluated).toBe(true);
     expect(result.calls).toMatchObject([
@@ -155,6 +172,21 @@ describe.each([
       ]);
     },
   );
+});
+
+it.each([
+  "run box echo --as-machine",
+  "ssh box echo --as-machine",
+  "vault run personal echo --as-machine",
+  "help --bogus",
+  "help deploy --json",
+  "--as-machine --bogus",
+  "help -- deploy",
+  "--server https://example.invalid join example",
+])("rejects %s before daemon dispatch", async (line) => {
+  const result = await invoke([binary], line, "invalid");
+  expect(result.code, result.stderr).toBe(2);
+  expect(result.calls).toEqual([]);
 });
 
 it.each(["--as-machine state --as-machine", "--as-machine deploy --as-machine"])(

@@ -249,6 +249,21 @@ describe("the command of a daemon v3 start", () => {
       expect(parseCommand([name!, ...args], {}, "linux", "/h")).toEqual({ kind: "setup", name, args });
   });
 
+  it.each([
+    ["--dir deploy check", "check"],
+    ["--app deploy try", "try"],
+    ["--as-machine run box uptime", "run"],
+    ["--env ssh-agent --target box", "ssh-agent"],
+    ["--app web deploy", "deploy"],
+  ])("keeps the original words and routes %s to %s", (line, name) => {
+    const originalArgv = line.split(" ");
+    expect(parseCommand(originalArgv, {}, "linux", "/h")).toMatchObject({
+      kind: "app",
+      originalArgv,
+      argv: [name, ...originalArgv.filter((w) => w !== name)],
+    });
+  });
+
   it("sends every other name to the app CLI", () => {
     // The app CLI owns its command list (machine-cli.ts).
     expect(parseCommand(["nope"], {}, "linux", "/h")).toMatchObject({ kind: "app", argv: ["nope"] });

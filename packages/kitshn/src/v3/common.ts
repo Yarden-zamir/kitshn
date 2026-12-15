@@ -1,5 +1,5 @@
 // What the commands of the CLI share: its errors and exit codes, and how an op answer becomes data.
-import { CliError, fail } from "../cli-error.ts";
+import { CliError, UsageError, fail } from "../cli-error.ts";
 import type { SignalName } from "@kitshn/core/client";
 import {
   askLink,
@@ -31,17 +31,7 @@ export function nameWithId(name: string | undefined, id: string): string {
   return safeText(title && title !== id ? `${title} (${id})` : id);
 }
 
-/** Bad arguments, which exit 2. `synopsis`: the CLI prints the synopsis of the command after the message. */
-export class UsageError extends CliError {
-  readonly synopsis: boolean;
-  constructor(message: string, synopsis = true) {
-    super(message);
-    this.synopsis = synopsis;
-  }
-}
-export const usage = (text: string): never => {
-  throw new UsageError(text);
-};
+export { UsageError, usage } from "../cli-error.ts";
 /** A missing setting, such as the server: exit 2 like bad arguments, with no synopsis, which would not help. */
 export const missing = (text: string): never => {
   throw new UsageError(text, false);
