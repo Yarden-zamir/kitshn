@@ -269,11 +269,11 @@ describe("guided setup (K-1201)", { timeout: 30_000 }, () => {
     "GET /accounts/acc/workers/scripts/kitshn/settings": ok({
       bindings: [
         { type: "durable_object_namespace", class_name: "Kitshn" },
-        { name: "KITSHN_HOST", text: HOST },
+        { name: "KITSHN_HOST", text: HOST.toUpperCase() },
         { name: "OWNER_EMAILS", text: owners },
       ],
     }),
-    [apps]: firstPage,
+    [apps]: { ...ok([]), result_info: { total_count: 51, per_page: 0 } },
     [apps + second]: migratedRoutes[apps],
     [policies]: firstPage,
     [policies + second]: ok([
@@ -294,7 +294,7 @@ describe("guided setup (K-1201)", { timeout: 30_000 }, () => {
         id: attached ? policyId(policy.name) : "unattached",
         include: [
           ...policy.include,
-          { email: { email: "first@example.com" } },
+          // The other original owner was removed from the graph.
           { email: { email: "participant@example.com" } },
         ],
       };
@@ -302,6 +302,15 @@ describe("guided setup (K-1201)", { timeout: 30_000 }, () => {
       expect(run.stderr).toContain(attached ? "setup cancelled" : "different owner rules");
     },
   );
+  it("refuses an original owner missing from the current passkey policy", () => {
+    const fresh = {
+      ...policy,
+      id: policyId(policy.name),
+      include: [{ email: { email: "first@example.com" } }],
+    };
+    const { run } = bootstrap({ ...rerun, [policies + second]: ok([fresh]) }, {}, answers + "n\n");
+    expect(run.stderr).toContain("different owner rules");
+  });
   it("confirms the saved host and owners and reuses later pages", () => {
     const { run, plain, calls } = bootstrap(rerun, {}, answers + "y\n");
     expect(run.status, run.stderr).toBe(0);
@@ -338,6 +347,7 @@ describe("guided setup (K-1201)", { timeout: 30_000 }, () => {
     { decision: "bypass" },
     { require: [{ everyone: {} }] },
     { exclude: policy.include },
+    { include: [{ everyone: {} }] },
     { include: [{ ...policy.include[0], everyone: {} }] },
     { include: [] },
   ])("refuses changed rules on the last policy page %#", (change) => {

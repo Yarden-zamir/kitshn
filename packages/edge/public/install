@@ -164,7 +164,7 @@ list_all() {
   while :; do
     batch=$(api GET "$1${separator}per_page=50&page=$page_number") || exit 1
     printf '%s\n' "$batch" >>"$WORK/list"
-    pages=$(jq -r '.result_info | .total_pages // (((.total_count // 0) / (.per_page // 50)) | ceil)' "$WORK/out")
+    pages=$(jq -r '.result_info | .total_pages // (((.total_count // 0) / ((.per_page | select(type == "number" and . > 0)) // 50)) | ceil)' "$WORK/out")
     [ "$page_number" -lt "$pages" ] || break
     page_number=$((page_number + 1))
   done
@@ -285,15 +285,16 @@ read_access() {
     managed=$(printf '%s' "$APPS" | jq -c --arg d "$KITSHN_HOST/op/passkey" '
       [.[] | select(.domain == $d and .name == "kitshn passkey") | .policies[]?.id | strings | select(length > 0)]')
   fi
-  printf '%s' "$POLICIES" | jq -e --argjson owners "$(owner_rules)" --argjson managed "$managed" '
-    def normalized: map(.email.email |= ascii_downcase) | sort;
+  printf '%s' "$POLICIES" | jq -e --argjson owners "$(owner_rules)" --argjson managed "$managed" --arg entered "$guided_owner" '
+    def normalized: map(.email.email |= ascii_downcase) | unique;
     def email_only: keys == ["email"] and (.email | keys) == ["email"] and
       (.email.email | type == "string" and test("^[^@,[:space:]]+@[^@,[:space:]]+$"));
     all(.[] | select(.name == "kitshn circle Owner" or .name == "kitshn fresh passkey");
       .id as $id |
       .decision == "allow" and .require == [] and .exclude == [] and
+      (.include | type == "array" and all(.[]; email_only)) and
       (if .name == "kitshn fresh passkey" and ($managed | index($id)) != null then
-        all(.include[]; email_only) and ((($owners | normalized) - (.include | normalized)) == [])
+        any(.include[]; (.email.email | ascii_downcase) == $entered)
       else (.include | normalized) == ($owners | normalized) end))' >/dev/null ||
     die "an earlier setup has different owner rules. Check the kitshn circle Owner and kitshn fresh passkey policies in Cloudflare Access before retrying."
 }
@@ -318,9 +319,10 @@ check_dns() {
 }
 
 if [ "${1:-}" = --interactive ]; then
+  guided_owner=$KITSHN_OWNER_EMAILS
   [ "$ZONE_NAME" = "$domain" ] || die "enter the Cloudflare zone $ZONE_NAME, then run setup again."
   if [ "$settings" != "{}" ]; then
-    existing_host=$(printf '%s' "$settings" | jq -r '.bindings[] | select(.name == "KITSHN_HOST") | .text // empty')
+    existing_host=$(printf '%s' "$settings" | jq -r '.bindings[] | select(.name == "KITSHN_HOST") | .text // empty | ascii_downcase')
     existing_owners=$(printf '%s' "$settings" | jq -r '.bindings[] | select(.name == "OWNER_EMAILS") | .text // empty')
     printf '%s' "$existing_host" | jq -Rse 'test("^([a-zA-Z0-9-]+[.])+[a-zA-Z0-9-]+$")' >/dev/null &&
       [ "$(zone_for "$existing_host")" = "$ZONE" ] || die "this account already runs kitshn at $existing_host. Use its Cloudflare zone."
