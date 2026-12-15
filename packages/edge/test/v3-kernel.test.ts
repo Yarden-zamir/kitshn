@@ -3090,7 +3090,7 @@ describe("plugin ops", () => {
       const before = (await op(current, "agent", "state.file_destination", { _passive: true, cardId: "app" }))
         .body.data!;
       const replacement = { expectedRevision: 0, binding: before.binding, size: 6, sha256: "0".repeat(64) };
-      const { askId } = await (
+      const answer = await (
         await request(current, "agent", "/op/files.publish", {
           method: "POST",
           headers: {
@@ -3099,7 +3099,8 @@ describe("plugin ops", () => {
           body: "report",
         })
       ).json<OpAnswer>();
-      expect(askId).toBeTruthy();
+      expect(answer).toMatchObject({ askId: expect.any(String), requestRecovery: "unavailable" });
+      const { askId } = answer;
       const approve = (duration: string) =>
         op(current, "ana", "ask.answer", {
           askId,
