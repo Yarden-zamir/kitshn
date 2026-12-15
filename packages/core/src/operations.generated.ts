@@ -818,8 +818,19 @@ export type AdapterOperations = {
     readonly body: "bytes";
   };
   readonly "files.publish": {
-    readonly input: { readonly cardId: string; readonly path: string | null; readonly contentType: string };
-    readonly output: { readonly key: string; readonly address?: string };
+    readonly input:
+      | { readonly cardId: string; readonly path: string | null; readonly contentType: string }
+      | {
+          readonly cardId: string;
+          readonly contentType: string;
+          readonly replacement: {
+            readonly expectedRevision: number;
+            readonly binding: string;
+            readonly size: number;
+            readonly sha256: string;
+          };
+        };
+    readonly output: { readonly key: string; readonly address?: string; readonly revision?: number };
     readonly body: "bytes";
   };
   readonly "github.delete_run_logs": {
@@ -2329,6 +2340,20 @@ export type AdapterOperations = {
               } | null;
             };
           }>;
+        };
+    readonly passive: true;
+  };
+  readonly "state.file_destination": {
+    readonly input: { readonly cardId: string; readonly _passive: true };
+    readonly output:
+      | { readonly kind: "ordinary"; readonly cardId: string }
+      | { readonly kind: "unsupported"; readonly cardId: string; readonly reason: string }
+      | {
+          readonly kind: "imported";
+          readonly cardId: string;
+          readonly address: string;
+          readonly revision: number;
+          readonly binding: string;
         };
     readonly passive: true;
   };

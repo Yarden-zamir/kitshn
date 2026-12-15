@@ -1011,7 +1011,8 @@ const uploadBindings = {
   "files.drop_offline": "verified-digest",
   "release.upload": "release-manifest",
 } as const satisfies Record<UploadName, "unbound" | "verified-digest" | "release-manifest">;
-function unboundUpload(op: string) {
+function unboundUpload(op: string, verifiedFile?: true) {
+  if (op === "files.publish" && verifiedFile) return false;
   return Object.hasOwn(uploadBindings, op) && uploadBindings[op as UploadName] === "unbound";
 }
 const UNBOUND_UPLOAD =
@@ -1030,6 +1031,7 @@ export function gate(
     text: string;
     hash: string;
     requirements: readonly Requirement[];
+    verifiedFile?: true;
     oneUse?: boolean;
     /** Only redacted, server-computed effects. Never forward caller-provided text here. */
     effects?: readonly string[];
@@ -1105,7 +1107,7 @@ export function gate(
     if (
       verdict.reason === "missing" &&
       verdict.passkeyHelps &&
-      unboundUpload(call.op) &&
+      unboundUpload(call.op, call.verifiedFile) &&
       evaluateRule(graph, { caller: caller.memberId, passkey: true, requirements: call.requirements }, now)
         .verdict === "ask"
     )
@@ -1116,7 +1118,7 @@ export function gate(
     command?.requireExactAsk(undefined);
     return { kind: "run", approval: null };
   }
-  if (unboundUpload(call.op)) throw new OpFailure("refused", UNBOUND_UPLOAD);
+  if (unboundUpload(call.op, call.verifiedFile)) throw new OpFailure("refused", UNBOUND_UPLOAD);
   if (call.requestedWire) validateRequestedWire(graph, call.requestedWire, now);
   if (call.op === "organize.createRoomAndMove" && !organizeApprover(verdict.pending))
     throw new OpFailure("refused", "No approver covers every part of this change.");
@@ -1201,6 +1203,42 @@ async function runPlugin(
 ): Promise<OpOutcome> {
   const call = plugins.registry.prepare(name, rawInput);
   const text = pluginAskText(loadGraph(storage.sql), call, rawInput);
+  // Only a decoded replacement can opt into byte-bound approval. Ordinary uploads stay unbound.
+  let verifiedFile: true | undefined;
+  let uploadEffects: string[] | undefined;
+  if (name === "files.publish" && isRecord(rawInput) && Object.hasOwn(rawInput, "replacement")) {
+    if (
+      !isRecord(call.input) ||
+      !isRecord(call.input["replacement"]) ||
+      Object.hasOwn(rawInput, "path") ||
+      caller.preview ||
+      caller.siteButton ||
+      caller.plugin ||
+      !plugins.body
+    )
+      throw invalid("Invalid file replacement.");
+    const replacement = call.input["replacement"];
+    const check = plugins.registry.prepare("state.file_destination", {
+      cardId: call.input["cardId"],
+      _passive: true,
+    });
+    const view = await plugins.registry.run(check, {
+      caller: { memberId: caller.memberId, preview: false, passkey: caller.passkey, noAsk: true },
+      now,
+      body: null,
+    });
+    if (
+      !isRecord(view) ||
+      view["kind"] !== "imported" ||
+      view["binding"] !== replacement["binding"] ||
+      view["revision"] !== replacement["expectedRevision"]
+    )
+      throw invalid("File destination or access changed. Review the file again.");
+    verifiedFile = true;
+    uploadEffects = [
+      `Replace revision ${view["revision"]} at ${view["address"]} with ${replacement["size"]} bytes. SHA-256 ${replacement["sha256"]}.`,
+    ];
+  }
   // The rule and the use of an approval below run with no await between them, as in `run`. The binding covers the raw
   // input: a machine op gets every field of it, not only the target that the registry decodes.
   const hash = await askBinding(plugins.askKey, text, withoutFields(rawInput, call.op.unbound ?? []));
@@ -1232,7 +1270,13 @@ async function runPlugin(
         storage,
         graph,
         caller,
-        { op: name, text, hash, requirements: call.requirements },
+        {
+          op: name,
+          text,
+          hash,
+          requirements: call.requirements,
+          ...(verifiedFile ? { verifiedFile, oneUse: true, effects: uploadEffects! } : {}),
+        },
         paused,
         now,
         plugins.command,
@@ -1246,6 +1290,29 @@ async function runPlugin(
       plugins.command?.dispatch(used?.id);
     });
   const context: OpContext = {
+    ...(verifiedFile
+      ? {
+          canActivate: () => {
+            if (isPaused(sql)) return false;
+            const current = loadGraph(sql);
+            const at = Date.now();
+            if (!used)
+              return (
+                evaluateRule(
+                  current,
+                  { caller: caller.memberId, passkey: caller.passkey, requirements: call.requirements },
+                  at,
+                ).verdict === "run"
+              );
+            const stored = store.getAsk(sql, used.id);
+            return (
+              stored?.state === "approved" &&
+              !decodeSpec(stored.spec).revoked &&
+              reusable(current, used, call.requirements, at)
+            );
+          },
+        }
+      : {}),
     caller: {
       ...(used ? { approvalId: used.id as AskId } : {}),
       memberId: caller.memberId,
@@ -1455,6 +1522,7 @@ export function createAsk(
   caller: Caller,
   ask: {
     client?: AskSpec["client"];
+    verifiedFile?: true;
     op: string;
     text: string;
     hash: string;
@@ -1484,6 +1552,7 @@ export function createAsk(
   const member = ask.memberChange ? memberReview(storage.sql, graph, ask.memberChange, now) : undefined;
   const base: AskSpec = {
     ...(ask.client ? { client: ask.client } : {}),
+    ...(ask.verifiedFile ? { verifiedFile: true as const } : {}),
     callerPasskey: caller.passkey,
     oneUse:
       caller.memberId === EVERYONE_MEMBER_ID ||
@@ -2148,7 +2217,8 @@ async function answer(
       throw new OpFailure("passkey", "This answer needs a passkey: retry on /op/passkey/ask.answer.");
     throw refusal(graph, caller.memberId, verdict, "ask.answer", now);
   }
-  if (input.duration === "once" && unboundUpload(spec.op)) throw new OpFailure("refused", UNBOUND_UPLOAD);
+  if (input.duration === "once" && unboundUpload(spec.op, spec.verifiedFile))
+    throw new OpFailure("refused", UNBOUND_UPLOAD);
   // K-1780: this approval starts the Job of the Ask, so it checks now what the start needs: a connected machine, and a
   // caller who still holds the Wires of the call (its store grants are among them). The Ask holds no raw variable.
   const run = spec.run;
@@ -2321,7 +2391,8 @@ function nextStep(sql: SqlStorage, graph: Graph, caller: Caller, ask: store.Ask,
   });
   switch (askState(ask, now)) {
     case "pending":
-      if (unboundUpload(spec.op)) return step(UNBOUND_UPLOAD, { kind: "verify", reason: "unbound" });
+      if (unboundUpload(spec.op, spec.verifiedFile))
+        return step(UNBOUND_UPLOAD, { kind: "verify", reason: "unbound" });
       return step("Waiting for approval. Share askUrl with an approver, then read this Ask again.", {
         kind: "wait",
         onApproval: spec.run ? "startJob" : "returnToClient",
@@ -2390,7 +2461,7 @@ function nextStep(sql: SqlStorage, graph: Graph, caller: Caller, ask: store.Ask,
           kind: "stop",
           reason: "expired",
         });
-      if (unboundUpload(spec.op))
+      if (unboundUpload(spec.op, spec.verifiedFile))
         return step(UNBOUND_UPLOAD + " Check the destination and contents before continuing.", {
           kind: "verify",
           reason: "unbound",

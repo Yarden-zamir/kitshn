@@ -1,3 +1,4 @@
+import { fileDestination } from "../src/v3/kernel/file-destination.ts";
 import { libraryUpload } from "../src/v3/kernel/library.ts";
 import { activeSiteRevision } from "../src/v3/kernel/release-store.ts";
 import { jobSpecHash, VERIFIERS, type CardId } from "@kitshn/core";
@@ -75,7 +76,8 @@ export class MemoryBucket implements Bucket {
       text: await new Response(body).text(),
       contentType: options.httpMetadata.contentType,
     });
-    return { size: new TextEncoder().encode(this.objects.get(key)!.text).length };
+    const bytes = new TextEncoder().encode(this.objects.get(key)!.text);
+    return { size: bytes.length, checksums: { sha256: await crypto.subtle.digest("SHA-256", bytes) } };
   }
   async delete(keys: string | string[]) {
     for (const key of typeof keys === "string" ? [keys] : keys) this.objects.delete(key);
@@ -264,6 +266,7 @@ export class TestKitshnV3 extends KitshnV3 {
     return [
       ...valuesPlugins(this.storesConfig(sql)!),
       filesPlugin({
+        fileDestination: fileDestination(sql, "files.example.com", this.masterKey()),
         library: (id) => libraryUpload(sql, id, "files.example.com"),
         bucket: this.bucket,
         cards,

@@ -1388,11 +1388,11 @@ describe("kitshn share", () => {
   const imported = { kind: "imported", cardId: "clip", address, revision: 7, binding: "opaque" };
   const receipt = { key: "files/clip/clip.mp4.1", address, revision: 8 };
   const catalog = (tools: unknown[]) => ({ json: { jsonrpc: "2.0", id: 1, result: { tools } } });
-  const support = catalog([{ name: "files.destination", _meta: { "kitshn.com/passive": 1 } }]);
+  const support = catalog([{ name: "state.file_destination", _meta: { "kitshn.com/passive": 1 } }]);
   const shareFile = (destination: Reply, publish: Reply, listing = support) =>
     cli(argv, ({ path }) => {
       if (path === "/mcp") return listing;
-      if (path === "/op/files.destination") return destination;
+      if (path === "/op/state.file_destination") return destination;
       return publish;
     });
 
@@ -1402,11 +1402,11 @@ describe("kitshn share", () => {
     expect(await shareFile(run(imported), run(receipt))).toBe(EXIT.ok);
     expect(server.calls.map((call) => call.path)).toEqual([
       "/mcp",
-      "/op/files.destination",
+      "/op/state.file_destination",
       "/op/files.publish",
     ]);
     expect(server.calls[0]?.input).toMatchObject({ method: "tools/list" });
-    expect(op("files.destination")?.input).toEqual({ _passive: true, cardId: "clip" });
+    expect(op("state.file_destination")?.input).toEqual({ _passive: true, cardId: "clip" });
     expect(op("files.publish")?.input).toEqual({
       cardId: "clip",
       contentType: "video/mp4",
@@ -1465,9 +1465,9 @@ describe("kitshn share", () => {
   it("requires positive passive support before looking up the destination", async () => {
     files({ "clip.mp4": "video" });
     expect(
-      await shareFile(refuse("unexpected"), run(receipt), catalog([{ name: "files.destination" }])),
+      await shareFile(refuse("unexpected"), run(receipt), catalog([{ name: "state.file_destination" }])),
     ).toBe(EXIT.ok);
-    expect(op("files.destination")).toBeUndefined();
+    expect(op("state.file_destination")).toBeUndefined();
     expect(op("files.publish")?.input).toEqual({ cardId: "clip", path: null, contentType: "video/mp4" });
   });
 
@@ -1497,7 +1497,7 @@ describe("kitshn share", () => {
     expect(await shareFile(refuse("unexpected"), run({ key: receipt.key, address }), catalog([]))).toBe(
       EXIT.ok,
     );
-    expect(op("files.destination")).toBeUndefined();
+    expect(op("state.file_destination")).toBeUndefined();
     expect(out).toEqual([address]);
   });
 
@@ -1515,7 +1515,7 @@ describe("kitshn share", () => {
     files({ "clip.mp4": "video" });
     const code = await cli([...argv, "--hostname", "clip.example.com"], ({ path }) => {
       if (path === "/mcp") return support;
-      if (path === "/op/files.destination") return run({ kind: "ordinary", cardId: "clip" });
+      if (path === "/op/state.file_destination") return run({ kind: "ordinary", cardId: "clip" });
       return run({ key: "files/clip/clip.mp4" });
     });
     expect(code).toBe(EXIT.ok);

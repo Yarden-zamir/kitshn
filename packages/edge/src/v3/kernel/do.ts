@@ -1,4 +1,5 @@
 // The v3 Durable Object: one SQLite graph, one alarm, and one Hibernatable WebSocket per open tab.
+import { fileDestination } from "./file-destination.ts";
 import {
   EVERYONE_MEMBER_ID,
   type KeyRef,
@@ -1965,7 +1966,9 @@ export class KitshnV3<Env = Cloudflare.Env> extends DurableObject<Env> {
    */
   private kernelPlugins(): Plugin[] {
     const sql = this.ctx.storage.sql;
+    const zone = this.deployment()?.zone;
     const introspection = introspectionPlugins({
+      fileDestination: fileDestination(sql, zone ? "files." + zone : null, this.masterKey()),
       sql,
       registry: () => this.registry(),
       off: () => this.offOnce,

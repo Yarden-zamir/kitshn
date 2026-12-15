@@ -74,6 +74,7 @@ export interface Deployment {
 
 /** Everything the introspection ops read, from the Durable Object. */
 export interface IntrospectSource {
+  readonly fileDestination?: ReturnType<typeof import("./file-destination.ts").fileDestination>;
   readonly sql: SqlStorage;
   /** The edge registry, which holds these plugins too, so it is read on each call. */
   readonly registry: () => Registry;
@@ -650,6 +651,34 @@ export function introspectionPlugins(source: IntrospectSource): Plugin[] {
     {
       kind: "state",
       ops: {
+        file_destination: callOp({
+          description: "Check whether an existing file supports verified replacement at its current address.",
+          level: "view",
+          read: "caller",
+          passive: true,
+          requires: () => [],
+          input: Schema.Struct({ cardId: CardIdSchema, _passive: Schema.Literal(true) }),
+          output: Schema.Union([
+            Schema.Struct({ kind: Schema.Literal("ordinary"), cardId: CardIdSchema }),
+            Schema.Struct({
+              kind: Schema.Literal("unsupported"),
+              cardId: CardIdSchema,
+              reason: Schema.String,
+            }),
+            Schema.Struct({
+              kind: Schema.Literal("imported"),
+              cardId: CardIdSchema,
+              address: Schema.String,
+              revision: Schema.Number,
+              binding: Schema.String,
+            }),
+          ]),
+          async run(context, { cardId }) {
+            if (!source.fileDestination || !source.registry().ops.has("files.publish"))
+              throw new PluginError("refused", "File destination lookup unavailable.");
+            return source.fileDestination(cardId, context.caller, context.now);
+          },
+        }),
         access: callOp({
           description:
             "Read visible access to one card or preview a Wire change. A partial result omits hidden Wires, group members and Site policy.",

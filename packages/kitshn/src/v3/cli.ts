@@ -41,6 +41,7 @@ import {
   hasOidc,
   opClient,
   stripAmbientCredentials,
+  UnconfirmedCommandError,
   type CallOptions,
   type Fetch,
   type OpClient,
@@ -1427,12 +1428,12 @@ const LOCALHOST = "localhost:";
 
 async function importedDestination(client: OpClient, mcp: McpTarget, cardId: string) {
   const { tools } = await discoverySupport(mcp);
-  const meta = tools.find((tool) => tool.name === "files.destination")?.["_meta"];
+  const meta = tools.find((tool) => tool.name === "state.file_destination")?.["_meta"];
   if (!isRecord(meta) || meta["kitshn.com/passive"] !== 1) return null;
 
-  const data = await callData(client, "files.destination", { _passive: true, cardId });
+  const data = await callData(client, "state.file_destination", { _passive: true, cardId });
   if (!isRecord(data) || data.cardId !== cardId)
-    return fail("files.destination did not confirm the requested card.");
+    return fail("state.file_destination did not confirm the requested card.");
   if (data.kind === "ordinary") return null;
   if (data.kind === "unsupported" && typeof data.reason === "string")
     return fail(`Cannot replace this file. ${data.reason}`);
@@ -1449,7 +1450,7 @@ async function importedDestination(client: OpClient, mcp: McpTarget, cardId: str
     typeof binding !== "string" ||
     !binding.trim()
   )
-    return fail("files.destination returned an invalid file destination.");
+    return fail("state.file_destination returned an invalid file destination.");
   return { address, revision, binding };
 }
 
@@ -1495,7 +1496,7 @@ async function share(
     ...(destination ? { replacement: await replacementOf(body, destination) } : { path: null }),
   };
   const answer = await client.call("files.publish", input, { body }).catch((error: unknown) => {
-    if (!destination) throw error;
+    if (!destination || !(error instanceof UnconfirmedCommandError)) throw error;
     return fail("File replacement is unconfirmed. Check the file at its existing address before retrying.");
   });
   const data = dataOf(client, "files.publish", answer);

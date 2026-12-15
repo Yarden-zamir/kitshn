@@ -2134,6 +2134,7 @@ describe("/mcp", () => {
     ).toMatchObject([
       { name: "secrets.names", inputSchema: { properties: { _passive: { enum: [true] } } } },
       { name: "state.access" },
+      { name: "state.file_destination" },
       { name: "state.read", inputSchema: { properties: { _passive: { enum: [true] } } } },
     ]);
   });
@@ -2780,7 +2781,7 @@ describe("plugin ops", () => {
     expect(JSON.stringify(asks)).not.toContain("hunter2");
   });
 
-  it("publishes to the object served by the migrated file address", async () => {
+  async function migratedFile() {
     const current = await seed();
     await inDb(current, (sql) => {
       sql.exec(
@@ -2803,6 +2804,110 @@ describe("plugin ops", () => {
       expect(libraryUpload(sql, "app", null)).not.toHaveProperty("address");
       putWire(sql, wire("public", { who: "everyone", targetKind: "card", targetId: "app", level: "view" }));
     });
+    return current;
+  }
+  it.each(["ana", "agent"] as const)(
+    "verified library replacement for %s binds bytes, address and revision",
+    async (who) => {
+      const current = await migratedFile();
+      const read = async () =>
+        (await op(current, who, "state.file_destination", { _passive: true, cardId: "app" })).body;
+      const before = await read();
+      expect(before).toMatchObject({
+        ok: true,
+        data: { kind: "imported", revision: 0, address: "https://files.example.com/friendly/app.txt" },
+      });
+      const sha256 = Array.from(
+        new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode("report"))),
+        (x) => x.toString(16).padStart(2, "0"),
+      ).join("");
+      const replacement = { expectedRevision: 0, binding: before.data?.binding, size: 6, sha256 };
+      const send = async (body: string) =>
+        (
+          await request(current, who, "/op/files.publish", {
+            method: "POST",
+            headers: {
+              [INPUT_HEADER]: JSON.stringify({ cardId: "app", contentType: "text/plain", replacement }),
+            },
+            body,
+          })
+        ).json<OpAnswer>();
+      const approve = async () => {
+        const ask = await send("report");
+        expect(ask.askId, JSON.stringify(ask)).toBeTruthy();
+        const answer = await op(current, "ana", "ask.answer", {
+          askId: ask.askId,
+          answer: "approve",
+          duration: "once",
+          targetScope: "card",
+          opScope: "op",
+        });
+        expect(answer.body.ok, JSON.stringify(answer.body)).toBe(true);
+        expect(
+          (await op(current, who, "ask.read", { askId: ask.askId })).body.data?.nextAction,
+        ).toMatchObject({ kind: "retryExact" });
+      };
+      if (who === "agent") await approve();
+      expect((await send("change")).ok).toBe(false);
+      expect(await read()).toEqual(before);
+      if (who === "agent") await approve();
+      const sent = await send("report");
+      expect(sent).toMatchObject({
+        ok: true,
+        data: { revision: 1, address: before.data?.address, key: "files/app/app.txt" },
+      });
+      expect(await send("report")).toMatchObject({ ok: false, error: { code: "invalid" } });
+      expect(await read()).toMatchObject({ data: { revision: 1 } });
+      for (const target of [
+        { kind: "host", hostname: "app.example.com", pathname: "/app.txt" },
+        { kind: "file", segment: "earlier" },
+        { kind: "file", segment: "friendly" },
+      ] as const) {
+        const resolved = await inDb(current, (sql) =>
+          resolveContent(sql, target, { login: null, now: Date.now() }),
+        );
+        expect(resolved).toMatchObject({ keys: [sent.data?.key] });
+      }
+      expect(
+        await runInDurableObject(
+          stub(current),
+          (instance) => instance.bucket.objects.get("files/app/app.txt")?.text,
+        ),
+      ).toBe("report");
+    },
+  );
+  it("rejects an audience change before creating an upload Ask and withholds unsupported imported pages", async () => {
+    const current = await migratedFile();
+    const read = () => op(current, "agent", "state.file_destination", { _passive: true, cardId: "app" });
+    const before = (await read()).body.data!;
+    await inDb(current, (sql) =>
+      putWire(sql, wire("extra", { targetKind: "card", targetId: "app", who: "bob", level: "view" })),
+    );
+    const after = (await read()).body.data!;
+    expect(after.binding).not.toEqual(before.binding);
+    expect(after.revision).toBe(before.revision);
+    const response = await request(current, "agent", "/op/files.publish", {
+      method: "POST",
+      body: "test",
+      headers: {
+        [INPUT_HEADER]: JSON.stringify({
+          cardId: "app",
+          contentType: "text/plain",
+          replacement: { expectedRevision: 0, binding: before.binding, size: 4, sha256: "0".repeat(64) },
+        }),
+      },
+    });
+    expect(await response.json()).toMatchObject({ ok: false, error: { code: "invalid" } });
+    await inDb(current, (sql) => {
+      sql.exec("UPDATE library SET kind='page',file_name=NULL WHERE id='app'");
+    });
+    expect((await read()).body.data).toMatchObject({
+      kind: "unsupported",
+      reason: expect.stringContaining("Imported pages"),
+    });
+  });
+  it("publishes to the object served by the migrated file address", async () => {
+    const current = await migratedFile();
     const input = JSON.stringify({ cardId: "app", path: null, contentType: "text/plain" });
     const response = await request(current, "ana", "/op/files.publish", {
       method: "POST",

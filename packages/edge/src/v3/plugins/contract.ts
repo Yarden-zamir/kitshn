@@ -153,6 +153,8 @@ export interface PluginCaller {
 }
 
 export interface OpContext {
+  /** Check authority again after staging bytes, immediately before switching the active slot. */
+  readonly canActivate?: () => boolean;
   readonly caller: PluginCaller;
   readonly now: number;
   /** The raw body of an op with `body: "bytes"`, streamed and never buffered; null for every other op. */

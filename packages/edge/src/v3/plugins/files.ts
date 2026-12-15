@@ -1,6 +1,8 @@
 // The `files` edge plugin: `site` cards on the edge in R2 with an `r2` exposure, the ops `publish` and `delete`, and
 // `drop_offline` (drops.ts), which queues a file for a machine.
 // Imported files retain two library slots. Ordinary files and mutable sites replace their object in place.
+import type { fileDestination } from "../kernel/file-destination.ts";
+import { replaceLibraryFile } from "../kernel/library-replacement.ts";
 import type { libraryUpload } from "../kernel/library.ts";
 import { revisionPrefix } from "../kernel/release-store.ts";
 import { isRelativePath } from "@kitshn/core/paths";
@@ -93,6 +95,7 @@ export async function deletePrefix(
 }
 
 export interface FilesConfig {
+  readonly fileDestination?: ReturnType<typeof fileDestination>;
   readonly library?: (id: CardId) => ReturnType<typeof libraryUpload>;
   readonly bucket: Bucket;
   readonly cards: CardReader;
@@ -177,6 +180,8 @@ export function filesPlugin(config: FilesConfig): Plugin {
     },
   });
 
+  const contentType = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200));
+  const digest = Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/));
   return {
     kind: "files",
     // `file` is the look of a site in single-file mode (`cardLook`); both are the same `site` workload.
@@ -207,17 +212,57 @@ export function filesPlugin(config: FilesConfig): Plugin {
        */
       publish: callOp({
         description: "Upload one file, sent as the raw request body, to a files card. Only over HTTP.",
-        input: Schema.Struct({
-          cardId: CardIdSchema,
-          path: Schema.NullOr(Schema.String),
-          contentType: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(200)),
+        input: Schema.Union([
+          Schema.Struct({ cardId: CardIdSchema, path: Schema.NullOr(Schema.String), contentType }),
+          Schema.Struct({
+            cardId: CardIdSchema,
+            contentType,
+            replacement: Schema.Struct({
+              expectedRevision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+              binding: digest,
+              size: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+              sha256: digest,
+            }),
+          }),
+        ]),
+        output: Schema.Struct({
+          key: Schema.String,
+          address: Schema.optionalKey(Schema.String),
+          revision: Schema.optionalKey(Schema.Number),
         }),
-        output: Schema.Struct({ key: Schema.String, address: Schema.optionalKey(Schema.String) }),
         ...onCard("control"),
         body: "bytes",
         async run(context, input) {
           if (context.body === null)
             throw new PluginError("invalid", "A publish needs the file as its body.");
+          if ("replacement" in input) {
+            const body = context.body;
+            const { cardId, replacement } = input;
+            return exclusive(cardId, async () => {
+              const upload = config.library?.(cardId);
+              const current = () => {
+                const view = config.fileDestination?.(cardId, context.caller, Date.now());
+                return (
+                  view?.kind === "imported" &&
+                  view.binding === replacement.binding &&
+                  view.revision === replacement.expectedRevision &&
+                  destination(cardId, null).file === upload?.fileName
+                );
+              };
+              if (!upload || !context.canActivate || !current())
+                throw new PluginError(
+                  "refused",
+                  "The file or its access changed. Review the destination again.",
+                );
+              return replaceLibraryFile(
+                upload,
+                bucket,
+                body,
+                { ...replacement, contentType: input.contentType },
+                () => context.canActivate?.() === true && current(),
+              );
+            });
+          }
           const { key, file, address } = destination(input.cardId, input.path);
           const library = file === undefined ? null : config.library?.(input.cardId);
           const options = { httpMetadata: { contentType: input.contentType } };
