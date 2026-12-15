@@ -16,6 +16,45 @@ permissions:
   id-token: write
 
 jobs:
+  # Site-only pushes have no edge run. Verify both public downloads against one release manifest.
+  bootstrap:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    concurrency:
+      group: site-bootstrap-${{ github.ref }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Verify the guided installer and Worker are available together
+        id: downloads
+        shell: bash
+        run: |
+          release=https://github.com/Yarden-zamir/kitshn/releases/download/edge
+          expected=$(sha256sum < packages/edge/public/install | cut -d ' ' -f1)
+          download() { curl -fsSL --max-time 30 "$release/$1"; }
+          ready() {
+            local sums worker
+            sums=$(download SHA256SUMS) || return 1
+            grep -Fxq "$expected  kitshn-install.sh" <<< "$sums" || return 1
+            download kitshn-install.sh | cmp -s - packages/edge/public/install || return 1
+            worker=$(download kitshn-edge.tar.gz | sha256sum | cut -d ' ' -f1) || return 1
+            grep -Fxq "$worker  kitshn-edge.tar.gz" <<< "$sums"
+          }
+          for attempt in {1..60}; do
+            if ready; then exit 0; fi
+            echo "Waiting for the guided installer and Worker on edge ($attempt/60)."
+            sleep 20
+          done
+          echo "::error::Check edge publication before rerunning the site deployment."
+          exit 1
+
   deploy:
+    needs: bootstrap
+    if: "!cancelled() && (github.event_name == 'pull_request' || needs.bootstrap.result == 'success')"
     uses: ./.github/workflows/kitshn-deploy.yml
     secrets: inherit
