@@ -81,6 +81,9 @@ import {
 import { EventEngine } from "../src/v3/kernel/pubsub.ts";
 import { NEEDS_ASK } from "../src/v3/kernel/event-ops.ts";
 import { approvedWireProblem } from "../src/v3/kernel/suggest.ts";
+import { reconcileCloudflare } from "../src/v3/kernel/cloudflare.ts";
+import { filesPlugin } from "../src/v3/plugins/files.ts";
+import { sqlCards } from "../src/v3/plugins/sql.ts";
 import { createRegistry } from "../src/v3/plugins/registry.ts";
 import { cleanJoins } from "../src/v3/kernel/join.ts";
 import { claimedHostnames } from "../src/v3/kernel/hosts.ts";
@@ -2527,6 +2530,52 @@ describe("plugin ops", () => {
 });
 
 describe("Cloudflare reconciler", () => {
+  it("keeps an existing primary apex Site's route, DNS and Access through upgrade", async () => {
+    const object = await seed();
+    await runInDurableObject(stub(object), async (instance, state) => {
+      const sql = state.storage.sql;
+      const hostname = "example.com";
+      const saveSite = (body: { hostname?: string }) =>
+        putCard(sql, legacyCard({ id: "site", kind: "site", placeId: null, roomId: "lab", body }));
+      saveSite({ hostname });
+      const registry = createRegistry([filesPlugin({ bucket: instance.bucket, cards: sqlCards(sql) })]);
+      const reconcile = (zone: string | null) =>
+        reconcileCloudflare({
+          sql,
+          graph: loadGraph(sql),
+          registry,
+          now: Date.now(),
+          expired: [],
+          config: {
+            client: instance.cf,
+            zone,
+            zoneId: "zone-1",
+            edgeScript: "kitshn",
+            tunnelOf: () => null,
+            teamName: null,
+            reservedHosts: new Set(["kit.example.com"]),
+          },
+        });
+      // Seed applied objects under the old R2 behavior, which skipped the tunnel zone check.
+      await reconcile(null);
+      const applied = () =>
+        CF_KINDS.flatMap((kind) => cfObjectsOfKind(sql, kind)).filter(
+          ({ key, applied }) => applied !== null && (key === hostname || key.startsWith("site:")),
+        );
+      const before = applied();
+      expect(new Set(before.map(({ kind }) => kind))).toEqual(
+        new Set(["worker_route", "dns", "access_app", "access_policy"]),
+      );
+      instance.cf.take();
+      await reconcile("EXAMPLE.com");
+      expect(instance.cf.take()).toEqual([]);
+      expect(applied()).toEqual(before);
+      saveSite({});
+      await reconcile("example.com");
+      expect(applied()).toEqual([]);
+    });
+  });
+
   it("runs after a Wire edit and not after a layout edit", async () => {
     const object = await seed();
     const changed = await op(object, "ana", "wire.set", {
